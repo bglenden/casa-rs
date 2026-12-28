@@ -18,7 +18,7 @@
 <a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span><span class="kw">crate</span>::schema::{ArrayShapeContract, ColumnSchema, ColumnType, SchemaError, TableSchema};
 <a href=#19 id=19 data-nosnippet>19</a><span class="kw">use </span><span class="kw">crate</span>::storage::virtual_engine::VirtualColumnBinding;
 <a href=#20 id=20 data-nosnippet>20</a><span class="kw">use </span><span class="kw">crate</span>::storage::{CompositeStorage, StorageSnapshot, TableInfo};
-<a href=#21 id=21 data-nosnippet>21</a><span class="kw">use </span><span class="kw">crate</span>::table::columns::collect_undefined_cells_for_schema;
+<a href=#21 id=21 data-nosnippet>21</a><span class="kw">use </span><span class="kw">crate</span>::table::columns::initialize_missing_cells;
 <a href=#22 id=22 data-nosnippet>22</a><span class="kw">use </span><span class="kw">crate</span>::table_impl::TableImpl;
 <a href=#23 id=23 data-nosnippet>23</a>
 <a href=#24 id=24 data-nosnippet>24</a><span class="kw">mod </span>asdm_reference;
@@ -1172,10 +1172,10 @@
 <a href=#1172 id=1172 data-nosnippet>1172</a>    /// Returns [`TableError`] if any row violates the schema. On success, the
 <a href=#1173 id=1173 data-nosnippet>1173</a>    /// schema is stored and future mutations are also validated.
 <a href=#1174 id=1174 data-nosnippet>1174</a>    </span><span class="kw">pub fn </span>from_rows_with_schema(
-<a href=#1175 id=1175 data-nosnippet>1175</a>        rows: Vec&lt;RecordValue&gt;,
+<a href=#1175 id=1175 data-nosnippet>1175</a>        <span class="kw-2">mut </span>rows: Vec&lt;RecordValue&gt;,
 <a href=#1176 id=1176 data-nosnippet>1176</a>        schema: TableSchema,
 <a href=#1177 id=1177 data-nosnippet>1177</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="self">Self</span>, TableError&gt; {
-<a href=#1178 id=1178 data-nosnippet>1178</a>        <span class="kw">let </span>undefined_cells = collect_undefined_cells_for_schema(<span class="kw-2">&amp;</span>rows, <span class="kw-2">&amp;</span>schema);
+<a href=#1178 id=1178 data-nosnippet>1178</a>        <span class="kw">let </span>undefined_cells = initialize_missing_cells(<span class="kw-2">&amp;mut </span>rows, <span class="kw-2">&amp;</span>schema);
 <a href=#1179 id=1179 data-nosnippet>1179</a>        <span class="kw">let </span>table = <span class="self">Self </span>{
 <a href=#1180 id=1180 data-nosnippet>1180</a>            inner: TableImpl::with_rows_keywords_and_schema(
 <a href=#1181 id=1181 data-nosnippet>1181</a>                rows,
@@ -1288,10 +1288,10 @@
 <a href=#1288 id=1288 data-nosnippet>1288</a>    /// schema is stored and future mutations are validated. The table is
 <a href=#1289 id=1289 data-nosnippet>1289</a>    /// transient.
 <a href=#1290 id=1290 data-nosnippet>1290</a>    </span><span class="kw">pub fn </span>from_rows_with_schema_memory(
-<a href=#1291 id=1291 data-nosnippet>1291</a>        rows: Vec&lt;RecordValue&gt;,
+<a href=#1291 id=1291 data-nosnippet>1291</a>        <span class="kw-2">mut </span>rows: Vec&lt;RecordValue&gt;,
 <a href=#1292 id=1292 data-nosnippet>1292</a>        schema: TableSchema,
 <a href=#1293 id=1293 data-nosnippet>1293</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="self">Self</span>, TableError&gt; {
-<a href=#1294 id=1294 data-nosnippet>1294</a>        <span class="kw">let </span>undefined_cells = collect_undefined_cells_for_schema(<span class="kw-2">&amp;</span>rows, <span class="kw-2">&amp;</span>schema);
+<a href=#1294 id=1294 data-nosnippet>1294</a>        <span class="kw">let </span>undefined_cells = initialize_missing_cells(<span class="kw-2">&amp;mut </span>rows, <span class="kw-2">&amp;</span>schema);
 <a href=#1295 id=1295 data-nosnippet>1295</a>        <span class="kw">let </span>table = <span class="self">Self </span>{
 <a href=#1296 id=1296 data-nosnippet>1296</a>            inner: TableImpl::with_rows_keywords_and_schema(
 <a href=#1297 id=1297 data-nosnippet>1297</a>                rows,

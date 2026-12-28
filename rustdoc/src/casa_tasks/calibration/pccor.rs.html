@@ -51,7 +51,7 @@
 <a href=#51 id=51 data-nosnippet>51</a>                .map(|window| {
 <a href=#52 id=52 data-nosnippet>52</a>                    <span class="kw">let </span>columns = window.time.len();
 <a href=#53 id=53 data-nosnippet>53</a>                    (
-<a href=#54 id=54 data-nosnippet>54</a>                        window.window.to_string(),
+<a href=#54 id=54 data-nosnippet>54</a>                        <span class="macro">format!</span>(<span class="string">"spw_{}"</span>, window.window),
 <a href=#55 id=55 data-nosnippet>55</a>                        CasaValue::dict([
 <a href=#56 id=56 data-nosnippet>56</a>                            (<span class="string">"time"</span>, vector(window.time)),
 <a href=#57 id=57 data-nosnippet>57</a>                            (<span class="string">"scan"</span>, vector(window.scan)),
@@ -68,7 +68,7 @@
 <a href=#68 id=68 data-nosnippet>68</a>                    )
 <a href=#69 id=69 data-nosnippet>69</a>                })
 <a href=#70 id=70 data-nosnippet>70</a>                .collect();
-<a href=#71 id=71 data-nosnippet>71</a>            (antenna.name, CasaValue::dict(windows))
+<a href=#71 id=71 data-nosnippet>71</a>            (<span class="macro">format!</span>(<span class="string">"ant_{}"</span>, antenna.name), CasaValue::dict(windows))
 <a href=#72 id=72 data-nosnippet>72</a>        })
 <a href=#73 id=73 data-nosnippet>73</a>        .collect();
 <a href=#74 id=74 data-nosnippet>74</a>    TaskSuccess::new(

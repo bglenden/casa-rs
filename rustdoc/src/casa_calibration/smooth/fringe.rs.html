@@ -4,14 +4,14 @@
 <a href=#4 id=4 data-nosnippet>4</a></span><span class="kw">use </span>casa_core::ArrayValue;
 <a href=#5 id=5 data-nosnippet>5</a><span class="kw">use </span>ndarray::ArrayD;
 <a href=#6 id=6 data-nosnippet>6</a>
-<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use super</span>::{Smoother, smooth_series};
+<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use super</span>::{Reduction, smooth_series};
 <a href=#8 id=8 data-nosnippet>8</a>
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>apply(
 <a href=#10 id=10 data-nosnippet>10</a>    parameters: <span class="kw-2">&amp;mut </span>[ArrayValue],
 <a href=#11 id=11 data-nosnippet>11</a>    flags: <span class="kw-2">&amp;mut </span>[ArrayD&lt;bool&gt;],
 <a href=#12 id=12 data-nosnippet>12</a>    rows: <span class="kw-2">&amp;</span>[(usize, f64)],
 <a href=#13 id=13 data-nosnippet>13</a>    windows: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span>[usize]],
-<a href=#14 id=14 data-nosnippet>14</a>    smoother: Smoother,
+<a href=#14 id=14 data-nosnippet>14</a>    reduction: <span class="kw-2">&amp;</span>Reduction&lt;<span class="lifetime">'_</span>&gt;,
 <a href=#15 id=15 data-nosnippet>15</a>    reference_frequency: f64,
 <a href=#16 id=16 data-nosnippet>16</a>    ratesmooth: bool,
 <a href=#17 id=17 data-nosnippet>17</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), String&gt; {
@@ -40,7 +40,7 @@
 <a href=#40 id=40 data-nosnippet>40</a>            .iter()
 <a href=#41 id=41 data-nosnippet>41</a>            .map(|row| !row[[rate_index, <span class="number">0</span>]])
 <a href=#42 id=42 data-nosnippet>42</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#43 id=43 data-nosnippet>43</a>        <span class="kw">let </span>initial_rates = smooth_series(<span class="kw-2">&amp;</span>rates, <span class="kw-2">&amp;</span>valid_rates, windows, smoother);
+<a href=#43 id=43 data-nosnippet>43</a>        <span class="kw">let </span>initial_rates = smooth_series(<span class="kw-2">&amp;</span>rates, <span class="kw-2">&amp;</span>valid_rates, windows, reduction);
 <a href=#44 id=44 data-nosnippet>44</a>        <span class="kw">for </span>(row, rate) <span class="kw">in </span>data.iter_mut().zip(initial_rates) {
 <a href=#45 id=45 data-nosnippet>45</a>            row[[rate_index, <span class="number">0</span>]] = rate;
 <a href=#46 id=46 data-nosnippet>46</a>        }
@@ -72,7 +72,7 @@
 <a href=#72 id=72 data-nosnippet>72</a>            .iter()
 <a href=#73 id=73 data-nosnippet>73</a>            .map(|row| !row[[phase_index, <span class="number">0</span>]])
 <a href=#74 id=74 data-nosnippet>74</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#75 id=75 data-nosnippet>75</a>        <span class="kw">let </span>smoothed = smooth_series(<span class="kw-2">&amp;</span>unwrapped, <span class="kw-2">&amp;</span>valid_phase, windows, smoother);
+<a href=#75 id=75 data-nosnippet>75</a>        <span class="kw">let </span>smoothed = smooth_series(<span class="kw-2">&amp;</span>unwrapped, <span class="kw-2">&amp;</span>valid_phase, windows, reduction);
 <a href=#76 id=76 data-nosnippet>76</a>        <span class="kw">for </span>(i, (row, selected)) <span class="kw">in </span>data.iter_mut().zip(windows).enumerate() {
 <a href=#77 id=77 data-nosnippet>77</a>            <span class="kw">if </span>selected.iter().any(|<span class="kw-2">&amp;</span>index| valid_phase[index]) {
 <a href=#78 id=78 data-nosnippet>78</a>                row[[phase_index, <span class="number">0</span>]] = wrap_phase(smoothed[i]);
@@ -86,7 +86,7 @@
 <a href=#86 id=86 data-nosnippet>86</a>        <span class="kw">let </span>cell = [parameter, <span class="number">0</span>];
 <a href=#87 id=87 data-nosnippet>87</a>        <span class="kw">let </span>valid = flags.iter().map(|row| !row[cell]).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
 <a href=#88 id=88 data-nosnippet>88</a>        <span class="kw">let </span>values = data.iter().map(|row| row[cell]).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#89 id=89 data-nosnippet>89</a>        <span class="kw">let </span>smoothed = smooth_series(<span class="kw-2">&amp;</span>values, <span class="kw-2">&amp;</span>valid, windows, smoother);
+<a href=#89 id=89 data-nosnippet>89</a>        <span class="kw">let </span>smoothed = smooth_series(<span class="kw-2">&amp;</span>values, <span class="kw-2">&amp;</span>valid, windows, reduction);
 <a href=#90 id=90 data-nosnippet>90</a>        <span class="kw">for </span>(((row, flag), window), value) <span class="kw">in </span>data
 <a href=#91 id=91 data-nosnippet>91</a>            .iter_mut()
 <a href=#92 id=92 data-nosnippet>92</a>            .zip(flags.iter_mut())

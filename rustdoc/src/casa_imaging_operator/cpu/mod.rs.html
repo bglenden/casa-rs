@@ -1342,4 +1342,32 @@
 <a href=#1342 id=1342 data-nosnippet>1342</a><span class="kw">fn </span>widen(value: Complex32) -&gt; Complex64 {
 <a href=#1343 id=1343 data-nosnippet>1343</a>    Complex64::new(f64::from(value.re), f64::from(value.im))
 <a href=#1344 id=1344 data-nosnippet>1344</a>}
+<a href=#1345 id=1345 data-nosnippet>1345</a>
+<a href=#1346 id=1346 data-nosnippet>1346</a><span class="attr">#[test]
+<a href=#1347 id=1347 data-nosnippet>1347</a></span><span class="kw">fn </span>reversed_taps_reuse_initialized_spill_across_support_changes() {
+<a href=#1348 id=1348 data-nosnippet>1348</a>    <span class="kw">let </span><span class="kw-2">mut </span>inline = [Complex32::default(); kernel::REV_TAP_INLINE];
+<a href=#1349 id=1349 data-nosnippet>1349</a>    <span class="kw">let </span><span class="kw-2">mut </span>spill = Vec::new();
+<a href=#1350 id=1350 data-nosnippet>1350</a>    <span class="kw">let </span>max_taps = <span class="number">33 </span>* <span class="number">33</span>;
+<a href=#1351 id=1351 data-nosnippet>1351</a>    <span class="kw">let </span><span class="kw-2">mut </span>initialized = <span class="number">0</span>;
+<a href=#1352 id=1352 data-nosnippet>1352</a>    <span class="kw">let </span><span class="kw-2">mut </span>capacity = <span class="prelude-val">None</span>;
+<a href=#1353 id=1353 data-nosnippet>1353</a>    <span class="kw">for </span>(pass, n) <span class="kw">in </span>[<span class="number">256</span>, <span class="number">289</span>, max_taps, <span class="number">257</span>, <span class="number">9</span>, <span class="number">289</span>].into_iter().enumerate() {
+<a href=#1354 id=1354 data-nosnippet>1354</a>        <span class="kw">let </span>src: Vec&lt;<span class="kw">_</span>&gt; = (<span class="number">0</span>..n)
+<a href=#1355 id=1355 data-nosnippet>1355</a>            .map(|i| Complex32::new(i <span class="kw">as </span>f32, -(pass <span class="kw">as </span>f32)))
+<a href=#1356 id=1356 data-nosnippet>1356</a>            .collect();
+<a href=#1357 id=1357 data-nosnippet>1357</a>        <span class="kw">let </span>reversed = kernel::reverse_taps(<span class="kw-2">&amp;</span>src, max_taps, <span class="kw-2">&amp;mut </span>inline, <span class="kw-2">&amp;mut </span>spill);
+<a href=#1358 id=1358 data-nosnippet>1358</a>        <span class="macro">assert_eq!</span>(reversed.len(), n);
+<a href=#1359 id=1359 data-nosnippet>1359</a>        <span class="kw">for </span>(i, tap) <span class="kw">in </span>reversed.iter().enumerate() {
+<a href=#1360 id=1360 data-nosnippet>1360</a>            <span class="kw">let </span>expected = src[n - <span class="number">1 </span>- i];
+<a href=#1361 id=1361 data-nosnippet>1361</a>            <span class="macro">assert_eq!</span>(tap.re.to_bits(), expected.re.to_bits());
+<a href=#1362 id=1362 data-nosnippet>1362</a>            <span class="macro">assert_eq!</span>(tap.im.to_bits(), expected.im.to_bits());
+<a href=#1363 id=1363 data-nosnippet>1363</a>        }
+<a href=#1364 id=1364 data-nosnippet>1364</a>        <span class="kw">if </span>n &gt; kernel::REV_TAP_INLINE {
+<a href=#1365 id=1365 data-nosnippet>1365</a>            initialized = initialized.max(n);
+<a href=#1366 id=1366 data-nosnippet>1366</a>            <span class="kw">let </span>reserved = spill.capacity();
+<a href=#1367 id=1367 data-nosnippet>1367</a>            <span class="macro">assert!</span>(reserved &gt;= max_taps);
+<a href=#1368 id=1368 data-nosnippet>1368</a>            <span class="macro">assert_eq!</span>(<span class="kw-2">*</span>capacity.get_or_insert(reserved), reserved);
+<a href=#1369 id=1369 data-nosnippet>1369</a>        }
+<a href=#1370 id=1370 data-nosnippet>1370</a>        <span class="macro">assert_eq!</span>(spill.len(), initialized);
+<a href=#1371 id=1371 data-nosnippet>1371</a>    }
+<a href=#1372 id=1372 data-nosnippet>1372</a>}
 </code></pre></div></section></main></body></html>

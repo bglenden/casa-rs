@@ -258,123 +258,128 @@
 <a href=#258 id=258 data-nosnippet>258</a>            squared_error += <span class="number">4. </span>* weight * (<span class="number">0.5 </span>* residual).sin().powi(<span class="number">2</span>);
 <a href=#259 id=259 data-nosnippet>259</a>            total_weight += weight;
 <a href=#260 id=260 data-nosnippet>260</a>            observations += <span class="number">1</span>;
-<a href=#261 id=261 data-nosnippet>261</a>            <span class="kw">let </span>curvature = weight * (observed - predict(<span class="kw-2">&amp;</span>terms[..n], initial)).cos();
-<a href=#262 id=262 data-nosnippet>262</a>            <span class="kw">let </span>[<span class="kw">_</span>, delay, rate, dispersion] = design;
-<a href=#263 id=263 data-nosnippet>263</a>            <span class="comment">// CASA evaluates the AIPS phase covariance at the initial FFT estimate.
-<a href=#264 id=264 data-nosnippet>264</a>            </span><span class="kw">let </span>local = [
-<a href=#265 id=265 data-nosnippet>265</a>                [<span class="number">1.</span>, delay, rate, dispersion * delay],
-<a href=#266 id=266 data-nosnippet>266</a>                [
-<a href=#267 id=267 data-nosnippet>267</a>                    delay,
-<a href=#268 id=268 data-nosnippet>268</a>                    delay * delay,
-<a href=#269 id=269 data-nosnippet>269</a>                    rate * delay,
-<a href=#270 id=270 data-nosnippet>270</a>                    dispersion * delay * delay,
-<a href=#271 id=271 data-nosnippet>271</a>                ],
-<a href=#272 id=272 data-nosnippet>272</a>                [
-<a href=#273 id=273 data-nosnippet>273</a>                    rate,
+<a href=#261 id=261 data-nosnippet>261</a>            <span class="comment">// CASA keeps small positive weights in the fit and residual power,
+<a href=#262 id=262 data-nosnippet>262</a>            // but omits them when building the phase covariance.
+<a href=#263 id=263 data-nosnippet>263</a>            </span><span class="kw">if </span>sample.weight &lt; f32::EPSILON {
+<a href=#264 id=264 data-nosnippet>264</a>                <span class="kw">return</span>;
+<a href=#265 id=265 data-nosnippet>265</a>            }
+<a href=#266 id=266 data-nosnippet>266</a>            <span class="kw">let </span>curvature = weight * (observed - predict(<span class="kw-2">&amp;</span>terms[..n], initial)).cos();
+<a href=#267 id=267 data-nosnippet>267</a>            <span class="kw">let </span>[<span class="kw">_</span>, delay, rate, dispersion] = design;
+<a href=#268 id=268 data-nosnippet>268</a>            <span class="comment">// CASA evaluates the AIPS phase covariance at the initial FFT estimate.
+<a href=#269 id=269 data-nosnippet>269</a>            </span><span class="kw">let </span>local = [
+<a href=#270 id=270 data-nosnippet>270</a>                [<span class="number">1.</span>, delay, rate, dispersion * delay],
+<a href=#271 id=271 data-nosnippet>271</a>                [
+<a href=#272 id=272 data-nosnippet>272</a>                    delay,
+<a href=#273 id=273 data-nosnippet>273</a>                    delay * delay,
 <a href=#274 id=274 data-nosnippet>274</a>                    rate * delay,
-<a href=#275 id=275 data-nosnippet>275</a>                    rate * rate * delay,
-<a href=#276 id=276 data-nosnippet>276</a>                    rate * dispersion * delay * delay,
-<a href=#277 id=277 data-nosnippet>277</a>                ],
-<a href=#278 id=278 data-nosnippet>278</a>                [
-<a href=#279 id=279 data-nosnippet>279</a>                    dispersion * delay,
-<a href=#280 id=280 data-nosnippet>280</a>                    dispersion * delay * delay,
+<a href=#275 id=275 data-nosnippet>275</a>                    dispersion * delay * delay,
+<a href=#276 id=276 data-nosnippet>276</a>                ],
+<a href=#277 id=277 data-nosnippet>277</a>                [
+<a href=#278 id=278 data-nosnippet>278</a>                    rate,
+<a href=#279 id=279 data-nosnippet>279</a>                    rate * delay,
+<a href=#280 id=280 data-nosnippet>280</a>                    rate * rate * delay,
 <a href=#281 id=281 data-nosnippet>281</a>                    rate * dispersion * delay * delay,
-<a href=#282 id=282 data-nosnippet>282</a>                    dispersion * dispersion * (rate / SCALE[<span class="number">2</span>]) * delay * delay,
-<a href=#283 id=283 data-nosnippet>283</a>                ],
-<a href=#284 id=284 data-nosnippet>284</a>            ];
-<a href=#285 id=285 data-nosnippet>285</a>            <span class="kw">for </span>(left, left_sign) <span class="kw">in </span>antenna_indices.into_iter().zip([<span class="number">1.</span>, -<span class="number">1.</span>]) {
-<a href=#286 id=286 data-nosnippet>286</a>                <span class="kw">for </span>(right, right_sign) <span class="kw">in </span>antenna_indices.into_iter().zip([<span class="number">1.</span>, -<span class="number">1.</span>]) {
-<a href=#287 id=287 data-nosnippet>287</a>                    <span class="kw">for </span>(left_parameter, left) <span class="kw">in </span>left.into_iter().enumerate() {
-<a href=#288 id=288 data-nosnippet>288</a>                        <span class="kw">for </span>(right_parameter, right) <span class="kw">in </span>right.into_iter().enumerate() {
-<a href=#289 id=289 data-nosnippet>289</a>                            <span class="kw">if let </span>(<span class="prelude-val">Some</span>(row), <span class="prelude-val">Some</span>(column)) = (left, right) {
-<a href=#290 id=290 data-nosnippet>290</a>                                covariance[row * size + column] += curvature
-<a href=#291 id=291 data-nosnippet>291</a>                                    * left_sign
-<a href=#292 id=292 data-nosnippet>292</a>                                    * right_sign
-<a href=#293 id=293 data-nosnippet>293</a>                                    * local[left_parameter][right_parameter];
-<a href=#294 id=294 data-nosnippet>294</a>                            }
-<a href=#295 id=295 data-nosnippet>295</a>                        }
-<a href=#296 id=296 data-nosnippet>296</a>                    }
-<a href=#297 id=297 data-nosnippet>297</a>                }
-<a href=#298 id=298 data-nosnippet>298</a>            }
-<a href=#299 id=299 data-nosnippet>299</a>        },
-<a href=#300 id=300 data-nosnippet>300</a>        options,
-<a href=#301 id=301 data-nosnippet>301</a>    )<span class="question-mark">?</span>;
-<a href=#302 id=302 data-nosnippet>302</a>    <span class="kw">let </span><span class="kw-2">mut </span>snr = <span class="macro">vec!</span>[<span class="number">0.</span>; size];
-<a href=#303 id=303 data-nosnippet>303</a>    <span class="kw">if </span>observations &lt;= size || total_weight &lt;= <span class="number">0. </span>{
-<a href=#304 id=304 data-nosnippet>304</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(snr);
-<a href=#305 id=305 data-nosnippet>305</a>    }
-<a href=#306 id=306 data-nosnippet>306</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(pivot) = factor(<span class="kw-2">&amp;mut </span>covariance, size, options.control)<span class="question-mark">? </span><span class="kw">else </span>{
-<a href=#307 id=307 data-nosnippet>307</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(snr);
-<a href=#308 id=308 data-nosnippet>308</a>    };
-<a href=#309 id=309 data-nosnippet>309</a>    <span class="kw">let </span>sigma2 = squared_error.max(<span class="number">1e-25</span>) / (observations - size) <span class="kw">as </span>f64 * observations <span class="kw">as </span>f64
-<a href=#310 id=310 data-nosnippet>310</a>        / total_weight;
-<a href=#311 id=311 data-nosnippet>311</a>    <span class="kw">for </span>phase <span class="kw">in </span>indices.iter().flatten().filter_map(|indices| indices[<span class="number">0</span>]) {
-<a href=#312 id=312 data-nosnippet>312</a>        options.control.check()<span class="question-mark">?</span>;
-<a href=#313 id=313 data-nosnippet>313</a>        <span class="kw">let </span>variance = inverse_entry(<span class="kw-2">&amp;</span>covariance, <span class="kw-2">&amp;</span>pivot, phase);
-<a href=#314 id=314 data-nosnippet>314</a>        <span class="kw">let </span>error = (<span class="number">0.5 </span>* sigma2 * variance).sqrt();
-<a href=#315 id=315 data-nosnippet>315</a>        <span class="kw">let </span>error = <span class="kw">if </span>error &gt; <span class="number">9999.999 </span>{ <span class="number">9999.999 </span>} <span class="kw">else </span>{ error };
-<a href=#316 id=316 data-nosnippet>316</a>        snr[phase] = <span class="kw">if </span>error &gt; <span class="number">1e-20 </span>{
-<a href=#317 id=317 data-nosnippet>317</a>            error.recip() <span class="kw">as </span>f32
-<a href=#318 id=318 data-nosnippet>318</a>        } <span class="kw">else </span>{
-<a href=#319 id=319 data-nosnippet>319</a>            error <span class="kw">as </span>f32
-<a href=#320 id=320 data-nosnippet>320</a>        };
-<a href=#321 id=321 data-nosnippet>321</a>    }
-<a href=#322 id=322 data-nosnippet>322</a>    <span class="prelude-val">Ok</span>(snr)
-<a href=#323 id=323 data-nosnippet>323</a>}
-<a href=#324 id=324 data-nosnippet>324</a>
-<a href=#325 id=325 data-nosnippet>325</a><span class="kw">fn </span>factor(
-<a href=#326 id=326 data-nosnippet>326</a>    matrix: <span class="kw-2">&amp;mut </span>[f64],
-<a href=#327 id=327 data-nosnippet>327</a>    size: usize,
-<a href=#328 id=328 data-nosnippet>328</a>    control: SolveControl&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#329 id=329 data-nosnippet>329</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;Vec&lt;usize&gt;&gt;, GainSolveError&gt; {
-<a href=#330 id=330 data-nosnippet>330</a>    <span class="kw">let </span><span class="kw-2">mut </span>permutation = (<span class="number">0</span>..size).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#331 id=331 data-nosnippet>331</a>    <span class="kw">for </span>column <span class="kw">in </span><span class="number">0</span>..size {
-<a href=#332 id=332 data-nosnippet>332</a>        control.check()<span class="question-mark">?</span>;
-<a href=#333 id=333 data-nosnippet>333</a>        <span class="kw">let </span>index = |row: usize| row * size + column;
-<a href=#334 id=334 data-nosnippet>334</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(pivot) = (column..size).max_by(|<span class="kw-2">&amp;</span>left, <span class="kw-2">&amp;</span>right| {
-<a href=#335 id=335 data-nosnippet>335</a>            matrix[index(left)]
-<a href=#336 id=336 data-nosnippet>336</a>                .abs()
-<a href=#337 id=337 data-nosnippet>337</a>                .total_cmp(<span class="kw-2">&amp;</span>matrix[index(right)].abs())
-<a href=#338 id=338 data-nosnippet>338</a>        }) <span class="kw">else </span>{
-<a href=#339 id=339 data-nosnippet>339</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#340 id=340 data-nosnippet>340</a>        };
-<a href=#341 id=341 data-nosnippet>341</a>        <span class="kw">let </span>diagonal = matrix[index(pivot)];
-<a href=#342 id=342 data-nosnippet>342</a>        <span class="kw">if </span>!diagonal.is_finite() || diagonal.abs() &lt; f64::EPSILON {
-<a href=#343 id=343 data-nosnippet>343</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#344 id=344 data-nosnippet>344</a>        }
-<a href=#345 id=345 data-nosnippet>345</a>        permutation.swap(column, pivot);
-<a href=#346 id=346 data-nosnippet>346</a>        <span class="kw">for </span>col <span class="kw">in </span><span class="number">0</span>..size {
-<a href=#347 id=347 data-nosnippet>347</a>            matrix.swap(column * size + col, pivot * size + col);
-<a href=#348 id=348 data-nosnippet>348</a>        }
-<a href=#349 id=349 data-nosnippet>349</a>        <span class="kw">for </span>row <span class="kw">in </span>column + <span class="number">1</span>..size {
-<a href=#350 id=350 data-nosnippet>350</a>            <span class="kw">let </span>scale = matrix[index(row)] / diagonal;
-<a href=#351 id=351 data-nosnippet>351</a>            matrix[index(row)] = scale;
-<a href=#352 id=352 data-nosnippet>352</a>            <span class="kw">for </span>col <span class="kw">in </span>column + <span class="number">1</span>..size {
-<a href=#353 id=353 data-nosnippet>353</a>                matrix[row * size + col] -= scale * matrix[column * size + col];
-<a href=#354 id=354 data-nosnippet>354</a>            }
-<a href=#355 id=355 data-nosnippet>355</a>        }
-<a href=#356 id=356 data-nosnippet>356</a>    }
-<a href=#357 id=357 data-nosnippet>357</a>    <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(permutation))
-<a href=#358 id=358 data-nosnippet>358</a>}
-<a href=#359 id=359 data-nosnippet>359</a>
-<a href=#360 id=360 data-nosnippet>360</a><span class="kw">fn </span>inverse_entry(matrix: <span class="kw-2">&amp;</span>[f64], permutation: <span class="kw-2">&amp;</span>[usize], index: usize) -&gt; f64 {
-<a href=#361 id=361 data-nosnippet>361</a>    <span class="kw">let </span>size = permutation.len();
-<a href=#362 id=362 data-nosnippet>362</a>    <span class="kw">let </span><span class="kw-2">mut </span>rhs = permutation
-<a href=#363 id=363 data-nosnippet>363</a>        .iter()
-<a href=#364 id=364 data-nosnippet>364</a>        .map(|<span class="kw-2">&amp;</span>row| f64::from(row == index))
-<a href=#365 id=365 data-nosnippet>365</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#366 id=366 data-nosnippet>366</a>    <span class="kw">for </span>row <span class="kw">in </span><span class="number">0</span>..size {
-<a href=#367 id=367 data-nosnippet>367</a>        <span class="kw">let </span>correction = (<span class="number">0</span>..row)
-<a href=#368 id=368 data-nosnippet>368</a>            .map(|column| matrix[row * size + column] * rhs[column])
-<a href=#369 id=369 data-nosnippet>369</a>            .sum::&lt;f64&gt;();
-<a href=#370 id=370 data-nosnippet>370</a>        rhs[row] -= correction;
-<a href=#371 id=371 data-nosnippet>371</a>    }
-<a href=#372 id=372 data-nosnippet>372</a>    <span class="kw">for </span>row <span class="kw">in </span>(index..size).rev() {
-<a href=#373 id=373 data-nosnippet>373</a>        <span class="kw">let </span>correction = (row + <span class="number">1</span>..size)
-<a href=#374 id=374 data-nosnippet>374</a>            .map(|column| matrix[row * size + column] * rhs[column])
-<a href=#375 id=375 data-nosnippet>375</a>            .sum::&lt;f64&gt;();
-<a href=#376 id=376 data-nosnippet>376</a>        rhs[row] = (rhs[row] - correction) / matrix[row * size + row];
-<a href=#377 id=377 data-nosnippet>377</a>    }
-<a href=#378 id=378 data-nosnippet>378</a>    rhs[index]
-<a href=#379 id=379 data-nosnippet>379</a>}
+<a href=#282 id=282 data-nosnippet>282</a>                ],
+<a href=#283 id=283 data-nosnippet>283</a>                [
+<a href=#284 id=284 data-nosnippet>284</a>                    dispersion * delay,
+<a href=#285 id=285 data-nosnippet>285</a>                    dispersion * delay * delay,
+<a href=#286 id=286 data-nosnippet>286</a>                    rate * dispersion * delay * delay,
+<a href=#287 id=287 data-nosnippet>287</a>                    dispersion * dispersion * (rate / SCALE[<span class="number">2</span>]) * delay * delay,
+<a href=#288 id=288 data-nosnippet>288</a>                ],
+<a href=#289 id=289 data-nosnippet>289</a>            ];
+<a href=#290 id=290 data-nosnippet>290</a>            <span class="kw">for </span>(left, left_sign) <span class="kw">in </span>antenna_indices.into_iter().zip([<span class="number">1.</span>, -<span class="number">1.</span>]) {
+<a href=#291 id=291 data-nosnippet>291</a>                <span class="kw">for </span>(right, right_sign) <span class="kw">in </span>antenna_indices.into_iter().zip([<span class="number">1.</span>, -<span class="number">1.</span>]) {
+<a href=#292 id=292 data-nosnippet>292</a>                    <span class="kw">for </span>(left_parameter, left) <span class="kw">in </span>left.into_iter().enumerate() {
+<a href=#293 id=293 data-nosnippet>293</a>                        <span class="kw">for </span>(right_parameter, right) <span class="kw">in </span>right.into_iter().enumerate() {
+<a href=#294 id=294 data-nosnippet>294</a>                            <span class="kw">if let </span>(<span class="prelude-val">Some</span>(row), <span class="prelude-val">Some</span>(column)) = (left, right) {
+<a href=#295 id=295 data-nosnippet>295</a>                                covariance[row * size + column] += curvature
+<a href=#296 id=296 data-nosnippet>296</a>                                    * left_sign
+<a href=#297 id=297 data-nosnippet>297</a>                                    * right_sign
+<a href=#298 id=298 data-nosnippet>298</a>                                    * local[left_parameter][right_parameter];
+<a href=#299 id=299 data-nosnippet>299</a>                            }
+<a href=#300 id=300 data-nosnippet>300</a>                        }
+<a href=#301 id=301 data-nosnippet>301</a>                    }
+<a href=#302 id=302 data-nosnippet>302</a>                }
+<a href=#303 id=303 data-nosnippet>303</a>            }
+<a href=#304 id=304 data-nosnippet>304</a>        },
+<a href=#305 id=305 data-nosnippet>305</a>        options,
+<a href=#306 id=306 data-nosnippet>306</a>    )<span class="question-mark">?</span>;
+<a href=#307 id=307 data-nosnippet>307</a>    <span class="kw">let </span><span class="kw-2">mut </span>snr = <span class="macro">vec!</span>[<span class="number">0.</span>; size];
+<a href=#308 id=308 data-nosnippet>308</a>    <span class="kw">if </span>observations &lt;= size || total_weight &lt;= <span class="number">0. </span>{
+<a href=#309 id=309 data-nosnippet>309</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(snr);
+<a href=#310 id=310 data-nosnippet>310</a>    }
+<a href=#311 id=311 data-nosnippet>311</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(pivot) = factor(<span class="kw-2">&amp;mut </span>covariance, size, options.control)<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#312 id=312 data-nosnippet>312</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(snr);
+<a href=#313 id=313 data-nosnippet>313</a>    };
+<a href=#314 id=314 data-nosnippet>314</a>    <span class="kw">let </span>sigma2 = squared_error.max(<span class="number">1e-25</span>) / (observations - size) <span class="kw">as </span>f64 * observations <span class="kw">as </span>f64
+<a href=#315 id=315 data-nosnippet>315</a>        / total_weight;
+<a href=#316 id=316 data-nosnippet>316</a>    <span class="kw">for </span>phase <span class="kw">in </span>indices.iter().flatten().filter_map(|indices| indices[<span class="number">0</span>]) {
+<a href=#317 id=317 data-nosnippet>317</a>        options.control.check()<span class="question-mark">?</span>;
+<a href=#318 id=318 data-nosnippet>318</a>        <span class="kw">let </span>variance = inverse_entry(<span class="kw-2">&amp;</span>covariance, <span class="kw-2">&amp;</span>pivot, phase);
+<a href=#319 id=319 data-nosnippet>319</a>        <span class="kw">let </span>error = (<span class="number">0.5 </span>* sigma2 * variance).sqrt();
+<a href=#320 id=320 data-nosnippet>320</a>        <span class="kw">let </span>error = <span class="kw">if </span>error &gt; <span class="number">9999.999 </span>{ <span class="number">9999.999 </span>} <span class="kw">else </span>{ error };
+<a href=#321 id=321 data-nosnippet>321</a>        snr[phase] = <span class="kw">if </span>error &gt; <span class="number">1e-20 </span>{
+<a href=#322 id=322 data-nosnippet>322</a>            error.recip() <span class="kw">as </span>f32
+<a href=#323 id=323 data-nosnippet>323</a>        } <span class="kw">else </span>{
+<a href=#324 id=324 data-nosnippet>324</a>            error <span class="kw">as </span>f32
+<a href=#325 id=325 data-nosnippet>325</a>        };
+<a href=#326 id=326 data-nosnippet>326</a>    }
+<a href=#327 id=327 data-nosnippet>327</a>    <span class="prelude-val">Ok</span>(snr)
+<a href=#328 id=328 data-nosnippet>328</a>}
+<a href=#329 id=329 data-nosnippet>329</a>
+<a href=#330 id=330 data-nosnippet>330</a><span class="kw">fn </span>factor(
+<a href=#331 id=331 data-nosnippet>331</a>    matrix: <span class="kw-2">&amp;mut </span>[f64],
+<a href=#332 id=332 data-nosnippet>332</a>    size: usize,
+<a href=#333 id=333 data-nosnippet>333</a>    control: SolveControl&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#334 id=334 data-nosnippet>334</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;Vec&lt;usize&gt;&gt;, GainSolveError&gt; {
+<a href=#335 id=335 data-nosnippet>335</a>    <span class="kw">let </span><span class="kw-2">mut </span>permutation = (<span class="number">0</span>..size).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#336 id=336 data-nosnippet>336</a>    <span class="kw">for </span>column <span class="kw">in </span><span class="number">0</span>..size {
+<a href=#337 id=337 data-nosnippet>337</a>        control.check()<span class="question-mark">?</span>;
+<a href=#338 id=338 data-nosnippet>338</a>        <span class="kw">let </span>index = |row: usize| row * size + column;
+<a href=#339 id=339 data-nosnippet>339</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(pivot) = (column..size).max_by(|<span class="kw-2">&amp;</span>left, <span class="kw-2">&amp;</span>right| {
+<a href=#340 id=340 data-nosnippet>340</a>            matrix[index(left)]
+<a href=#341 id=341 data-nosnippet>341</a>                .abs()
+<a href=#342 id=342 data-nosnippet>342</a>                .total_cmp(<span class="kw-2">&amp;</span>matrix[index(right)].abs())
+<a href=#343 id=343 data-nosnippet>343</a>        }) <span class="kw">else </span>{
+<a href=#344 id=344 data-nosnippet>344</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#345 id=345 data-nosnippet>345</a>        };
+<a href=#346 id=346 data-nosnippet>346</a>        <span class="kw">let </span>diagonal = matrix[index(pivot)];
+<a href=#347 id=347 data-nosnippet>347</a>        <span class="kw">if </span>!diagonal.is_finite() || diagonal.abs() &lt; f64::EPSILON {
+<a href=#348 id=348 data-nosnippet>348</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#349 id=349 data-nosnippet>349</a>        }
+<a href=#350 id=350 data-nosnippet>350</a>        permutation.swap(column, pivot);
+<a href=#351 id=351 data-nosnippet>351</a>        <span class="kw">for </span>col <span class="kw">in </span><span class="number">0</span>..size {
+<a href=#352 id=352 data-nosnippet>352</a>            matrix.swap(column * size + col, pivot * size + col);
+<a href=#353 id=353 data-nosnippet>353</a>        }
+<a href=#354 id=354 data-nosnippet>354</a>        <span class="kw">for </span>row <span class="kw">in </span>column + <span class="number">1</span>..size {
+<a href=#355 id=355 data-nosnippet>355</a>            <span class="kw">let </span>scale = matrix[index(row)] / diagonal;
+<a href=#356 id=356 data-nosnippet>356</a>            matrix[index(row)] = scale;
+<a href=#357 id=357 data-nosnippet>357</a>            <span class="kw">for </span>col <span class="kw">in </span>column + <span class="number">1</span>..size {
+<a href=#358 id=358 data-nosnippet>358</a>                matrix[row * size + col] -= scale * matrix[column * size + col];
+<a href=#359 id=359 data-nosnippet>359</a>            }
+<a href=#360 id=360 data-nosnippet>360</a>        }
+<a href=#361 id=361 data-nosnippet>361</a>    }
+<a href=#362 id=362 data-nosnippet>362</a>    <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(permutation))
+<a href=#363 id=363 data-nosnippet>363</a>}
+<a href=#364 id=364 data-nosnippet>364</a>
+<a href=#365 id=365 data-nosnippet>365</a><span class="kw">fn </span>inverse_entry(matrix: <span class="kw-2">&amp;</span>[f64], permutation: <span class="kw-2">&amp;</span>[usize], index: usize) -&gt; f64 {
+<a href=#366 id=366 data-nosnippet>366</a>    <span class="kw">let </span>size = permutation.len();
+<a href=#367 id=367 data-nosnippet>367</a>    <span class="kw">let </span><span class="kw-2">mut </span>rhs = permutation
+<a href=#368 id=368 data-nosnippet>368</a>        .iter()
+<a href=#369 id=369 data-nosnippet>369</a>        .map(|<span class="kw-2">&amp;</span>row| f64::from(row == index))
+<a href=#370 id=370 data-nosnippet>370</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#371 id=371 data-nosnippet>371</a>    <span class="kw">for </span>row <span class="kw">in </span><span class="number">0</span>..size {
+<a href=#372 id=372 data-nosnippet>372</a>        <span class="kw">let </span>correction = (<span class="number">0</span>..row)
+<a href=#373 id=373 data-nosnippet>373</a>            .map(|column| matrix[row * size + column] * rhs[column])
+<a href=#374 id=374 data-nosnippet>374</a>            .sum::&lt;f64&gt;();
+<a href=#375 id=375 data-nosnippet>375</a>        rhs[row] -= correction;
+<a href=#376 id=376 data-nosnippet>376</a>    }
+<a href=#377 id=377 data-nosnippet>377</a>    <span class="kw">for </span>row <span class="kw">in </span>(index..size).rev() {
+<a href=#378 id=378 data-nosnippet>378</a>        <span class="kw">let </span>correction = (row + <span class="number">1</span>..size)
+<a href=#379 id=379 data-nosnippet>379</a>            .map(|column| matrix[row * size + column] * rhs[column])
+<a href=#380 id=380 data-nosnippet>380</a>            .sum::&lt;f64&gt;();
+<a href=#381 id=381 data-nosnippet>381</a>        rhs[row] = (rhs[row] - correction) / matrix[row * size + row];
+<a href=#382 id=382 data-nosnippet>382</a>    }
+<a href=#383 id=383 data-nosnippet>383</a>    rhs[index]
+<a href=#384 id=384 data-nosnippet>384</a>}
 </code></pre></div></section></main></body></html>

@@ -245,83 +245,84 @@
 <a href=#245 id=245 data-nosnippet>245</a>                nrdim: <span class="number">0</span>,
 <a href=#246 id=246 data-nosnippet>246</a>                shape: <span class="macro">vec!</span>[],
 <a href=#247 id=247 data-nosnippet>247</a>                max_length: <span class="number">0</span>,
-<a href=#248 id=248 data-nosnippet>248</a>                keywords: RecordValue::default(),
-<a href=#249 id=249 data-nosnippet>249</a>                is_array: <span class="bool-val">false</span>,
-<a href=#250 id=250 data-nosnippet>250</a>                primitive_type: <span class="prelude-val">Some</span>(ptype),
-<a href=#251 id=251 data-nosnippet>251</a>            }
-<a href=#252 id=252 data-nosnippet>252</a>        };
-<a href=#253 id=253 data-nosnippet>253</a>
-<a href=#254 id=254 data-nosnippet>254</a>        <span class="kw">let </span>i_desc = make_desc(<span class="string">"I_COL"</span>, CasacoreDataType::TpInt, PrimitiveType::Int32, <span class="number">0</span>);
-<a href=#255 id=255 data-nosnippet>255</a>        <span class="kw">let </span>d_default_desc = make_desc(
-<a href=#256 id=256 data-nosnippet>256</a>            <span class="string">"D_DEF"</span>,
-<a href=#257 id=257 data-nosnippet>257</a>            CasacoreDataType::TpDouble,
-<a href=#258 id=258 data-nosnippet>258</a>            PrimitiveType::Float64,
-<a href=#259 id=259 data-nosnippet>259</a>            <span class="number">2</span>,
-<a href=#260 id=260 data-nosnippet>260</a>        );
-<a href=#261 id=261 data-nosnippet>261</a>        <span class="kw">let </span>s_desc = make_desc(
-<a href=#262 id=262 data-nosnippet>262</a>            <span class="string">"S_COL"</span>,
-<a href=#263 id=263 data-nosnippet>263</a>            CasacoreDataType::TpString,
-<a href=#264 id=264 data-nosnippet>264</a>            PrimitiveType::String,
-<a href=#265 id=265 data-nosnippet>265</a>            <span class="number">0</span>,
-<a href=#266 id=266 data-nosnippet>266</a>        );
-<a href=#267 id=267 data-nosnippet>267</a>        <span class="kw">let </span>col_descs = [i_desc.clone(), d_default_desc.clone(), s_desc.clone()];
-<a href=#268 id=268 data-nosnippet>268</a>        <span class="kw">let </span>refs = [<span class="kw-2">&amp;</span>i_desc, <span class="kw-2">&amp;</span>d_default_desc, <span class="kw-2">&amp;</span>s_desc];
-<a href=#269 id=269 data-nosnippet>269</a>
-<a href=#270 id=270 data-nosnippet>270</a>        <span class="kw">let </span>row_count = <span class="number">96usize</span>;
-<a href=#271 id=271 data-nosnippet>271</a>        <span class="kw">let </span>i_vals: Vec&lt;<span class="prelude-ty">Option</span>&lt;ScalarValue&gt;&gt; = (<span class="number">0</span>..row_count)
-<a href=#272 id=272 data-nosnippet>272</a>            .map(|r| <span class="prelude-val">Some</span>(ScalarValue::Int32((r / <span class="number">7</span>) <span class="kw">as </span>i32 * <span class="number">5</span>)))
-<a href=#273 id=273 data-nosnippet>273</a>            .collect();
-<a href=#274 id=274 data-nosnippet>274</a>        <span class="kw">let </span>d_vals: Vec&lt;<span class="prelude-ty">Option</span>&lt;ScalarValue&gt;&gt; = (<span class="number">0</span>..row_count)
-<a href=#275 id=275 data-nosnippet>275</a>            .map(|r| {
-<a href=#276 id=276 data-nosnippet>276</a>                <span class="kw">let </span>v = <span class="kw">if </span>r % <span class="number">11 </span>== <span class="number">3 </span>{ (r <span class="kw">as </span>f64) * <span class="number">1.25 </span>} <span class="kw">else </span>{ <span class="number">0.0 </span>};
-<a href=#277 id=277 data-nosnippet>277</a>                <span class="prelude-val">Some</span>(ScalarValue::Float64(v))
-<a href=#278 id=278 data-nosnippet>278</a>            })
-<a href=#279 id=279 data-nosnippet>279</a>            .collect();
-<a href=#280 id=280 data-nosnippet>280</a>        <span class="kw">let </span>s_vals: Vec&lt;<span class="prelude-ty">Option</span>&lt;ScalarValue&gt;&gt; = (<span class="number">0</span>..row_count)
-<a href=#281 id=281 data-nosnippet>281</a>            .map(|r| <span class="prelude-val">Some</span>(ScalarValue::String(<span class="macro">format!</span>(<span class="string">"g{}"</span>, r / <span class="number">13</span>))))
-<a href=#282 id=282 data-nosnippet>282</a>            .collect();
-<a href=#283 id=283 data-nosnippet>283</a>
-<a href=#284 id=284 data-nosnippet>284</a>        <span class="kw">let </span>dir = tempfile::tempdir().expect(<span class="string">"tempdir"</span>);
-<a href=#285 id=285 data-nosnippet>285</a>        <span class="kw">for </span>big_endian <span class="kw">in </span>[<span class="bool-val">false</span>, <span class="bool-val">true</span>] {
-<a href=#286 id=286 data-nosnippet>286</a>            <span class="kw">let </span>path = dir.path().join(<span class="macro">format!</span>(<span class="string">"ism_be_{big_endian}.f0"</span>));
-<a href=#287 id=287 data-nosnippet>287</a>            <span class="kw">let </span>dm_blob = write_ism_scalar_columns_with_layout(
-<a href=#288 id=288 data-nosnippet>288</a>                <span class="kw-2">&amp;</span>path,
-<a href=#289 id=289 data-nosnippet>289</a>                <span class="kw-2">&amp;</span>col_descs,
-<a href=#290 id=290 data-nosnippet>290</a>                <span class="kw-2">&amp;</span>[i_vals.as_slice(), d_vals.as_slice(), s_vals.as_slice()],
-<a href=#291 id=291 data-nosnippet>291</a>                (big_endian, <span class="prelude-val">Some</span>(<span class="number">128</span>), <span class="number">1</span>),
-<a href=#292 id=292 data-nosnippet>292</a>            )
-<a href=#293 id=293 data-nosnippet>293</a>            .expect(<span class="string">"write multi-bucket ISM"</span>);
-<a href=#294 id=294 data-nosnippet>294</a>
-<a href=#295 id=295 data-nosnippet>295</a>            <span class="kw">let </span>contiguous: Vec&lt;usize&gt; = (<span class="number">10</span>..<span class="number">85</span>).collect();
-<a href=#296 id=296 data-nosnippet>296</a>            <span class="kw">let </span>reversed: Vec&lt;usize&gt; = contiguous.iter().copied().rev().collect();
-<a href=#297 id=297 data-nosnippet>297</a>            <span class="kw">for </span>preserve_defaults <span class="kw">in </span>[<span class="bool-val">false</span>, <span class="bool-val">true</span>] {
-<a href=#298 id=298 data-nosnippet>298</a>                <span class="kw">let </span>got_contig = read_ism_scalar_columns_rows_uncached(
-<a href=#299 id=299 data-nosnippet>299</a>                    <span class="kw-2">&amp;</span>path,
-<a href=#300 id=300 data-nosnippet>300</a>                    <span class="kw-2">&amp;</span>dm_blob,
-<a href=#301 id=301 data-nosnippet>301</a>                    <span class="prelude-val">None</span>,
-<a href=#302 id=302 data-nosnippet>302</a>                    <span class="kw-2">&amp;</span>refs,
-<a href=#303 id=303 data-nosnippet>303</a>                    <span class="kw-2">&amp;</span>contiguous,
-<a href=#304 id=304 data-nosnippet>304</a>                    preserve_defaults,
-<a href=#305 id=305 data-nosnippet>305</a>                )
-<a href=#306 id=306 data-nosnippet>306</a>                .expect(<span class="string">"contiguous read"</span>);
-<a href=#307 id=307 data-nosnippet>307</a>                <span class="kw">let </span><span class="kw-2">mut </span>got_rev = read_ism_scalar_columns_rows_uncached(
-<a href=#308 id=308 data-nosnippet>308</a>                    <span class="kw-2">&amp;</span>path,
-<a href=#309 id=309 data-nosnippet>309</a>                    <span class="kw-2">&amp;</span>dm_blob,
-<a href=#310 id=310 data-nosnippet>310</a>                    <span class="prelude-val">None</span>,
-<a href=#311 id=311 data-nosnippet>311</a>                    <span class="kw-2">&amp;</span>refs,
-<a href=#312 id=312 data-nosnippet>312</a>                    <span class="kw-2">&amp;</span>reversed,
-<a href=#313 id=313 data-nosnippet>313</a>                    preserve_defaults,
-<a href=#314 id=314 data-nosnippet>314</a>                )
-<a href=#315 id=315 data-nosnippet>315</a>                .expect(<span class="string">"reversed read"</span>);
-<a href=#316 id=316 data-nosnippet>316</a>                <span class="kw">for </span>col <span class="kw">in </span><span class="kw-2">&amp;mut </span>got_rev {
-<a href=#317 id=317 data-nosnippet>317</a>                    col.reverse();
-<a href=#318 id=318 data-nosnippet>318</a>                }
-<a href=#319 id=319 data-nosnippet>319</a>                <span class="macro">assert_eq!</span>(
-<a href=#320 id=320 data-nosnippet>320</a>                    got_contig, got_rev,
-<a href=#321 id=321 data-nosnippet>321</a>                    <span class="string">"endian={big_endian} preserve_defaults={preserve_defaults}"
-<a href=#322 id=322 data-nosnippet>322</a>                </span>);
-<a href=#323 id=323 data-nosnippet>323</a>            }
-<a href=#324 id=324 data-nosnippet>324</a>        }
-<a href=#325 id=325 data-nosnippet>325</a>    }
-<a href=#326 id=326 data-nosnippet>326</a>}
+<a href=#248 id=248 data-nosnippet>248</a>                scalar_default: Default::default(),
+<a href=#249 id=249 data-nosnippet>249</a>                keywords: RecordValue::default(),
+<a href=#250 id=250 data-nosnippet>250</a>                is_array: <span class="bool-val">false</span>,
+<a href=#251 id=251 data-nosnippet>251</a>                primitive_type: <span class="prelude-val">Some</span>(ptype),
+<a href=#252 id=252 data-nosnippet>252</a>            }
+<a href=#253 id=253 data-nosnippet>253</a>        };
+<a href=#254 id=254 data-nosnippet>254</a>
+<a href=#255 id=255 data-nosnippet>255</a>        <span class="kw">let </span>i_desc = make_desc(<span class="string">"I_COL"</span>, CasacoreDataType::TpInt, PrimitiveType::Int32, <span class="number">0</span>);
+<a href=#256 id=256 data-nosnippet>256</a>        <span class="kw">let </span>d_default_desc = make_desc(
+<a href=#257 id=257 data-nosnippet>257</a>            <span class="string">"D_DEF"</span>,
+<a href=#258 id=258 data-nosnippet>258</a>            CasacoreDataType::TpDouble,
+<a href=#259 id=259 data-nosnippet>259</a>            PrimitiveType::Float64,
+<a href=#260 id=260 data-nosnippet>260</a>            <span class="number">2</span>,
+<a href=#261 id=261 data-nosnippet>261</a>        );
+<a href=#262 id=262 data-nosnippet>262</a>        <span class="kw">let </span>s_desc = make_desc(
+<a href=#263 id=263 data-nosnippet>263</a>            <span class="string">"S_COL"</span>,
+<a href=#264 id=264 data-nosnippet>264</a>            CasacoreDataType::TpString,
+<a href=#265 id=265 data-nosnippet>265</a>            PrimitiveType::String,
+<a href=#266 id=266 data-nosnippet>266</a>            <span class="number">0</span>,
+<a href=#267 id=267 data-nosnippet>267</a>        );
+<a href=#268 id=268 data-nosnippet>268</a>        <span class="kw">let </span>col_descs = [i_desc.clone(), d_default_desc.clone(), s_desc.clone()];
+<a href=#269 id=269 data-nosnippet>269</a>        <span class="kw">let </span>refs = [<span class="kw-2">&amp;</span>i_desc, <span class="kw-2">&amp;</span>d_default_desc, <span class="kw-2">&amp;</span>s_desc];
+<a href=#270 id=270 data-nosnippet>270</a>
+<a href=#271 id=271 data-nosnippet>271</a>        <span class="kw">let </span>row_count = <span class="number">96usize</span>;
+<a href=#272 id=272 data-nosnippet>272</a>        <span class="kw">let </span>i_vals: Vec&lt;<span class="prelude-ty">Option</span>&lt;ScalarValue&gt;&gt; = (<span class="number">0</span>..row_count)
+<a href=#273 id=273 data-nosnippet>273</a>            .map(|r| <span class="prelude-val">Some</span>(ScalarValue::Int32((r / <span class="number">7</span>) <span class="kw">as </span>i32 * <span class="number">5</span>)))
+<a href=#274 id=274 data-nosnippet>274</a>            .collect();
+<a href=#275 id=275 data-nosnippet>275</a>        <span class="kw">let </span>d_vals: Vec&lt;<span class="prelude-ty">Option</span>&lt;ScalarValue&gt;&gt; = (<span class="number">0</span>..row_count)
+<a href=#276 id=276 data-nosnippet>276</a>            .map(|r| {
+<a href=#277 id=277 data-nosnippet>277</a>                <span class="kw">let </span>v = <span class="kw">if </span>r % <span class="number">11 </span>== <span class="number">3 </span>{ (r <span class="kw">as </span>f64) * <span class="number">1.25 </span>} <span class="kw">else </span>{ <span class="number">0.0 </span>};
+<a href=#278 id=278 data-nosnippet>278</a>                <span class="prelude-val">Some</span>(ScalarValue::Float64(v))
+<a href=#279 id=279 data-nosnippet>279</a>            })
+<a href=#280 id=280 data-nosnippet>280</a>            .collect();
+<a href=#281 id=281 data-nosnippet>281</a>        <span class="kw">let </span>s_vals: Vec&lt;<span class="prelude-ty">Option</span>&lt;ScalarValue&gt;&gt; = (<span class="number">0</span>..row_count)
+<a href=#282 id=282 data-nosnippet>282</a>            .map(|r| <span class="prelude-val">Some</span>(ScalarValue::String(<span class="macro">format!</span>(<span class="string">"g{}"</span>, r / <span class="number">13</span>))))
+<a href=#283 id=283 data-nosnippet>283</a>            .collect();
+<a href=#284 id=284 data-nosnippet>284</a>
+<a href=#285 id=285 data-nosnippet>285</a>        <span class="kw">let </span>dir = tempfile::tempdir().expect(<span class="string">"tempdir"</span>);
+<a href=#286 id=286 data-nosnippet>286</a>        <span class="kw">for </span>big_endian <span class="kw">in </span>[<span class="bool-val">false</span>, <span class="bool-val">true</span>] {
+<a href=#287 id=287 data-nosnippet>287</a>            <span class="kw">let </span>path = dir.path().join(<span class="macro">format!</span>(<span class="string">"ism_be_{big_endian}.f0"</span>));
+<a href=#288 id=288 data-nosnippet>288</a>            <span class="kw">let </span>dm_blob = write_ism_scalar_columns_with_layout(
+<a href=#289 id=289 data-nosnippet>289</a>                <span class="kw-2">&amp;</span>path,
+<a href=#290 id=290 data-nosnippet>290</a>                <span class="kw-2">&amp;</span>col_descs,
+<a href=#291 id=291 data-nosnippet>291</a>                <span class="kw-2">&amp;</span>[i_vals.as_slice(), d_vals.as_slice(), s_vals.as_slice()],
+<a href=#292 id=292 data-nosnippet>292</a>                (big_endian, <span class="prelude-val">Some</span>(<span class="number">128</span>), <span class="number">1</span>),
+<a href=#293 id=293 data-nosnippet>293</a>            )
+<a href=#294 id=294 data-nosnippet>294</a>            .expect(<span class="string">"write multi-bucket ISM"</span>);
+<a href=#295 id=295 data-nosnippet>295</a>
+<a href=#296 id=296 data-nosnippet>296</a>            <span class="kw">let </span>contiguous: Vec&lt;usize&gt; = (<span class="number">10</span>..<span class="number">85</span>).collect();
+<a href=#297 id=297 data-nosnippet>297</a>            <span class="kw">let </span>reversed: Vec&lt;usize&gt; = contiguous.iter().copied().rev().collect();
+<a href=#298 id=298 data-nosnippet>298</a>            <span class="kw">for </span>preserve_defaults <span class="kw">in </span>[<span class="bool-val">false</span>, <span class="bool-val">true</span>] {
+<a href=#299 id=299 data-nosnippet>299</a>                <span class="kw">let </span>got_contig = read_ism_scalar_columns_rows_uncached(
+<a href=#300 id=300 data-nosnippet>300</a>                    <span class="kw-2">&amp;</span>path,
+<a href=#301 id=301 data-nosnippet>301</a>                    <span class="kw-2">&amp;</span>dm_blob,
+<a href=#302 id=302 data-nosnippet>302</a>                    <span class="prelude-val">None</span>,
+<a href=#303 id=303 data-nosnippet>303</a>                    <span class="kw-2">&amp;</span>refs,
+<a href=#304 id=304 data-nosnippet>304</a>                    <span class="kw-2">&amp;</span>contiguous,
+<a href=#305 id=305 data-nosnippet>305</a>                    preserve_defaults,
+<a href=#306 id=306 data-nosnippet>306</a>                )
+<a href=#307 id=307 data-nosnippet>307</a>                .expect(<span class="string">"contiguous read"</span>);
+<a href=#308 id=308 data-nosnippet>308</a>                <span class="kw">let </span><span class="kw-2">mut </span>got_rev = read_ism_scalar_columns_rows_uncached(
+<a href=#309 id=309 data-nosnippet>309</a>                    <span class="kw-2">&amp;</span>path,
+<a href=#310 id=310 data-nosnippet>310</a>                    <span class="kw-2">&amp;</span>dm_blob,
+<a href=#311 id=311 data-nosnippet>311</a>                    <span class="prelude-val">None</span>,
+<a href=#312 id=312 data-nosnippet>312</a>                    <span class="kw-2">&amp;</span>refs,
+<a href=#313 id=313 data-nosnippet>313</a>                    <span class="kw-2">&amp;</span>reversed,
+<a href=#314 id=314 data-nosnippet>314</a>                    preserve_defaults,
+<a href=#315 id=315 data-nosnippet>315</a>                )
+<a href=#316 id=316 data-nosnippet>316</a>                .expect(<span class="string">"reversed read"</span>);
+<a href=#317 id=317 data-nosnippet>317</a>                <span class="kw">for </span>col <span class="kw">in </span><span class="kw-2">&amp;mut </span>got_rev {
+<a href=#318 id=318 data-nosnippet>318</a>                    col.reverse();
+<a href=#319 id=319 data-nosnippet>319</a>                }
+<a href=#320 id=320 data-nosnippet>320</a>                <span class="macro">assert_eq!</span>(
+<a href=#321 id=321 data-nosnippet>321</a>                    got_contig, got_rev,
+<a href=#322 id=322 data-nosnippet>322</a>                    <span class="string">"endian={big_endian} preserve_defaults={preserve_defaults}"
+<a href=#323 id=323 data-nosnippet>323</a>                </span>);
+<a href=#324 id=324 data-nosnippet>324</a>            }
+<a href=#325 id=325 data-nosnippet>325</a>        }
+<a href=#326 id=326 data-nosnippet>326</a>    }
+<a href=#327 id=327 data-nosnippet>327</a>}
 </code></pre></div></section></main></body></html>

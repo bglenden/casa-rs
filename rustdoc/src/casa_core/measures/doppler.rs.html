@@ -39,7 +39,7 @@
 <a href=#39 id=39 data-nosnippet>39</a>///
 <a href=#40 id=40 data-nosnippet>40</a>/// When parsing from strings:
 <a href=#41 id=41 data-nosnippet>41</a>/// - `OPTICAL` → [`Z`](DopplerRef::Z)
-<a href=#42 id=42 data-nosnippet>42</a>/// - `RELATIVISTIC` → [`BETA`](DopplerRef::BETA)
+<a href=#42 id=42 data-nosnippet>42</a>/// - `TRUE` or `RELATIVISTIC` → [`BETA`](DopplerRef::BETA)
 <a href=#43 id=43 data-nosnippet>43</a></span><span class="attr">#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 <a href=#44 id=44 data-nosnippet>44</a></span><span class="kw">pub enum </span>DopplerRef {
 <a href=#45 id=45 data-nosnippet>45</a>    <span class="doccomment">/// Radio convention: v = c(1 − f/f₀). Value is v/c.
@@ -108,7 +108,7 @@
 <a href=#108 id=108 data-nosnippet>108</a>            <span class="string">"RADIO" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::RADIO),
 <a href=#109 id=109 data-nosnippet>109</a>            <span class="string">"Z" </span>| <span class="string">"OPTICAL" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::Z),
 <a href=#110 id=110 data-nosnippet>110</a>            <span class="string">"RATIO" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::RATIO),
-<a href=#111 id=111 data-nosnippet>111</a>            <span class="string">"BETA" </span>| <span class="string">"RELATIVISTIC" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::BETA),
+<a href=#111 id=111 data-nosnippet>111</a>            <span class="string">"BETA" </span>| <span class="string">"TRUE" </span>| <span class="string">"RELATIVISTIC" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::BETA),
 <a href=#112 id=112 data-nosnippet>112</a>            <span class="string">"GAMMA" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::GAMMA),
 <a href=#113 id=113 data-nosnippet>113</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(MeasureError::UnknownRefType {
 <a href=#114 id=114 data-nosnippet>114</a>                input: s.to_owned(),

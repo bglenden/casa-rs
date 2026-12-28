@@ -2419,6 +2419,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#applycal-accepts-a-non-finite-visibility-or-solution-time" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        applycal accepts a non-finite visibility or solution time
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#a-gain-tables-solved-window-records-its-frequency-as-its-resolution-and-total-bandwidth" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3712,6 +3723,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#casa-compares-some-bare-numpy-scalars-as-zero" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CASA compares some bare NumPy scalars as zero
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#a-non-frequency-component-unit-corrupts-casas-spectrum" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4063,6 +4085,17 @@
     <span class="md-ellipsis">
       
         Frame display can report UT1 outside the Earth-orientation table
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#a-nan-utc-date-can-produce-an-apparent-ut1-result" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A NaN UTC date can produce an apparent UT1 result
       
     </span>
   </a>
@@ -13129,6 +13162,23 @@ parameter that takes a string or a list. So <code>simobserve</code> lays a map o
 a single direction exactly as given, whether a string or a list of one. A
 list of several is the pointings themselves, as in CASA. The rounding
 carries no information, so the exact direction is the better answer.</p>
+<h2 id="applycal-accepts-a-non-finite-visibility-or-solution-time"><code>applycal</code> accepts a non-finite visibility or solution time<a class="headerlink" href="#applycal-accepts-a-non-finite-visibility-or-solution-time" title="Permanent link">&para;</a></h2>
+<p>With CASA 6.7.6.14, use the ordered 120-row <code>alternating_fields</code> fixture
+from <code>tools/casa-compat/gaincal_oracle.py</code> with <code>first=0</code> and its G table.
+On separate copies set either MAIN <code>TIME</code> at row 10 or solution <code>TIME</code> at
+row 0 to NaN. Keep <code>TIME_CENTROID</code> unchanged. Run <code>applycal</code> with that
+table, <code>gainfield=['0']</code>, <code>interp=['linear']</code>, <code>calwt=False</code>,
+<code>applymode='calonly'</code> and <code>flagbackup=False</code>.</p>
+<p>CASA completes both requests with finite corrected data in all 120 rows.
+With the invalid solution time, the first correlation and channel at
+row 20 change from 1.00750065 to 1.08416677, both real. A non-finite
+time cannot locate a visibility or a gain on the interpolation axis.</p>
+<p>casa-rs rejects a non-finite <code>TIME</code> in a selected visibility or a loaded
+parameter solution and identifies the offending row before correction.
+This leaves the usual rejected-request setup, including any requested
+flag backup, unchanged. The checks use <code>TIME</code> alone. See
+<code>apply_rejects_only_selected_nonfinite_main_times</code> and
+<code>apply_rejects_nonfinite_solution_times_before_correction</code>.</p>
 <h2 id="a-gain-tables-solved-window-records-its-frequency-as-its-resolution-and-total-bandwidth">A gain table's solved window records its frequency as its resolution and total bandwidth<a class="headerlink" href="#a-gain-tables-solved-window-records-its-frequency-as-its-resolution-and-total-bandwidth" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Status: CASA behaviour casa-rs follows, for CASA's append (#917)</li>
@@ -15177,6 +15227,20 @@ while an equivalent Python complex or NumPy complex128 value raises an error.
 CASA also treats the complex64 value as zero in other quantity operations.
 casa-rs preserves both parts and raises <code>Wrong QuantumHolder to convert
 asQuantumDouble</code> rather than silently discarding them.</p>
+<h2 id="casa-compares-some-bare-numpy-scalars-as-zero">CASA compares some bare NumPy scalars as zero<a class="headerlink" href="#casa-compares-some-bare-numpy-scalars-as-zero" title="Permanent link">&para;</a></h2>
+<p>With CASA 6.7.6-14, CPython 3.12 and NumPy 2.5.5 on Linux x86-64,
+<code>qa.gt(np.uint32(2), 1.0)</code> returns false and
+<code>qa.eq(np.uint32(2), 0.0)</code> returns true. The same loss occurs with
+unsigned 8-, 16- and 64-bit scalars, <code>np.bool_(True)</code> and
+<code>np.longdouble(2)</code> (16-byte storage here). Swapping the operands in
+the equality check still treats the scalar as zero. Python integers
+and <code>np.int32(2)</code> preserve their values.</p>
+<p>Silently substituting zero reverses threshold decisions. For bare real
+scalars, casa-rs compares the numeric value converted to double, so
+the two calls above return true and false, respectively. The examples
+use exactly representable values. Quantity records and arrays have
+separate conversion rules. See <code>test_comparison_preserves_bare_numpy_scalars</code>
+in <code>frontends/casars-python/python/tests/test_quanta_relational.py</code>.</p>
 <h2 id="a-non-frequency-component-unit-corrupts-casas-spectrum">A non-frequency component unit corrupts CASA's spectrum<a class="headerlink" href="#a-non-frequency-component-unit-corrupts-casas-spectrum" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Status: CASA changes the spectrum before raising and later aborts; casa-rs refuses the unit without changing the spectrum (#1053).</li>
@@ -15784,6 +15848,18 @@ the frame visible after <code>framenow()</code> when the Earth-orientation table
 does not cover the current date. The fixture retains CASA's exact
 display and uses direct TDB and TT conversions as independent controls
 (#1252).</p>
+<h2 id="a-nan-utc-date-can-produce-an-apparent-ut1-result">A NaN UTC date can produce an apparent UT1 result<a class="headerlink" href="#a-nan-utc-date-can-produce-an-apparent-ut1-result" title="Permanent link">&para;</a></h2>
+<p>With the bundled IERS tables, CASA 6.7.6.14 accepts
+<code>me.epoch("UTC", qa.quantity(float("nan"), "d"))</code>. Passing that epoch to
+<code>me.measure(epoch, "UT1")</code> reports that the date is outside IERS coverage
+and returns a UT1 record whose value is NaN.</p>
+<p>A NaN date cannot identify two daily samples. In casa-rs the table
+returns no sample and the runtime reports an IERS model error during
+UTC to UT1 conversion. The Python measures tool logs the error and
+returns an empty record. A finite date outside coverage still follows
+the ordinary missing-data path. The public Rust regression
+<code>a_nan_epoch_cannot_produce_an_earth_orientation_sample</code> also checks
+that a later valid query succeeds.</p>
 <h2 id="component-spectrum-changes-can-discard-data">Component spectrum changes can discard data<a class="headerlink" href="#component-spectrum-changes-can-discard-data" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Status: CASA clears a frequency error or leaves a partial update after an error; casa-rs preserves existing data (#1053).</li>
