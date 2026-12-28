@@ -1057,7 +1057,8 @@ impl PyTableTool {
         })
     }
 
-    /// Read a slice of an array column, the rows last; `trc` may be `-1`.
+    /// Read a slice of an array column with rows last. On each axis, `-1`
+    /// in `blc` selects the first index and in `trc` the last.
     #[pyo3(signature = (columnname, blc, trc, incr, startrow = None, nrow = None, rowincr = None), text_signature = "($self, columnname, blc, trc, incr, startrow=0, nrow=-1, rowincr=1)")]
     fn getcolslice(
         &self,
