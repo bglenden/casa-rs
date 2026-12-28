@@ -314,3 +314,23 @@ def test_ms_index_queries_parse_taql_without_reading_visibility_cells(native_dat
             assert ms.nrow(True) == count
             same_record(ms.msselectedindices(), indices)
         assert ms.done()
+
+
+def test_msseltoindex_clamps_channel_bounds_per_window_in_request_order(two_spws_dataset):
+    # Window 1 ends at 2, window 0 at 3. The reported stop is inclusive
+    # even when the stride skips it. A later whole window keeps earlier rows.
+    channels = np.array(
+        [[1, 1, 2, 2], [1, 2, 2, 1], [0, 1, 3, 2], [0, 3, 3, 1], [1, 0, 2, 1]],
+        dtype=np.int64,
+    )
+    windows = np.array([1, 0, 1], dtype=np.int64)
+    for api in (pinned_casa(), tools):
+        ms = api.ms()
+        # Reversal is checked before both endpoints would clamp to 2.
+        with pytest.raises(RuntimeError, match="Start of range greater than end of range"):
+            ms.msseltoindex(two_spws_dataset, spw="1:4~3")
+        indices = ms.msseltoindex(two_spws_dataset, spw="1;0:1~4^2;3,1")
+        np.testing.assert_array_equal(indices["channel"], channels, strict=True)
+        for key in ("spw", "spwdd", "dd"):
+            np.testing.assert_array_equal(indices[key], windows, strict=True, err_msg=key)
+        assert ms.done() is False
