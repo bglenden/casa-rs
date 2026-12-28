@@ -381,7 +381,7 @@ impl EopTable {
         })
     }
 
-    /// Interpolate EOP values for the given MJD.
+    /// Interpolate EOP values. An out-of-range MJD or NaN returns `None`.
     pub fn interpolate(&self, mjd: f64) -> Option<EopValues> {
         interp::interpolate(self.entries(), mjd)
     }
@@ -908,18 +908,18 @@ impl MeasuresProvider for MeasuresRuntime {
     }
 
     fn eop_values(&self, utc_mjd: f64) -> Result<Option<ProviderEopValues>, String> {
-        self.eop()
-            .map(|table| {
-                table.interpolate(utc_mjd).map(|value| ProviderEopValues {
-                    dut1_seconds: value.dut1_seconds,
-                    x_arcsec: value.x_arcsec,
-                    y_arcsec: value.y_arcsec,
-                    dx_mas: value.dx_mas,
-                    dy_mas: value.dy_mas,
-                    is_predicted: value.is_predicted,
-                })
-            })
-            .map_err(|error| error.to_string())
+        if utc_mjd.is_nan() {
+            return Err("UTC MJD cannot be NaN".to_owned());
+        }
+        let table = self.eop().map_err(|error| error.to_string())?;
+        Ok(table.interpolate(utc_mjd).map(|value| ProviderEopValues {
+            dut1_seconds: value.dut1_seconds,
+            x_arcsec: value.x_arcsec,
+            y_arcsec: value.y_arcsec,
+            dx_mas: value.dx_mas,
+            dy_mas: value.dy_mas,
+            is_predicted: value.is_predicted,
+        }))
     }
 
     fn tai_minus_utc_seconds(&self, utc_mjd: f64) -> Result<f64, String> {
