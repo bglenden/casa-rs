@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! The heap a typed selected read holds stays within the footprint
-//! casa-tables publishes for its column's data manager.
-//!
-//! A counting global allocator records the peak live heap above the level
-//! before one warm read. The law measures in its own test process.
+//! Process-isolated allocation checks for materializing indirect cells and
+//! for the published footprint of typed selected reads.
 
 use super::memory_harness::{alone, peak_temporary_heap};
 use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, Value};
@@ -255,4 +252,39 @@ fn check_reference_cells(parent: &std::path::Path, cell_bytes: usize) {
         peak < (ROWS - rows.len()) * cell_bytes,
         "sparse RefTable read held {peak} temporary bytes, at least one unrequested parent array column"
     );
+}
+
+/// The decoded indirect column belongs to the materialized rows. Allow
+/// bookkeeping and read buffers, but no second copy of the array payload.
+#[test]
+fn loading_rows_does_not_duplicate_the_indirect_array_payload() {
+    if !alone() {
+        return;
+    }
+    let payload = ROWS * CORRELATIONS * CHANNELS * size_of::<f32>();
+    for manager in [
+        DataManagerKind::StandardStMan,
+        DataManagerKind::IncrementalStMan,
+    ] {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("wide.tbl");
+        wide_table(CellShape::Variable)
+            .save(TableOptions::new(&path).with_data_manager(manager))
+            .expect("save");
+        let table = Table::open(TableOptions::new(&path)).expect("open");
+        let peak = peak_temporary_heap(|| {
+            assert_eq!(table.rows().expect("rows").len(), ROWS);
+        });
+        assert!(
+            peak < payload / 2,
+            "{manager:?} held {peak} temporary bytes loading {payload} array bytes"
+        );
+        for (r, row) in table.rows().unwrap().iter().enumerate() {
+            let Some(Value::Array(ArrayValue::Float32(data))) = row.get("DATA") else {
+                panic!("missing DATA at row {r}");
+            };
+            assert_eq!(data.shape(), &[CORRELATIONS, CHANNELS]);
+            assert_eq!(data[[1, CHANNELS - 1]], sample(r, CHANNELS - 1, 1));
+        }
+    }
 }
