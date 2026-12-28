@@ -186,6 +186,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn single_channel_reference_edits_keep_a_constant_and_reject_overflow() {
+        use crate::{Coordinate, TabularEdit};
+        let mut axis =
+            SpectralCoordinate::from_channel_frequencies(FrequencyRef::LSRK, vec![1450e6], 1420e6)
+                .unwrap();
+        axis.edit_live_reference(TabularEdit::ReferencePixel(1.))
+            .unwrap();
+        axis.edit_live_reference(TabularEdit::Increment(-12e6))
+            .unwrap();
+        axis = axis
+            .with_linear_transform(-2.)
+            .unwrap()
+            .with_reference_frequency_hz(1420e6)
+            .unwrap();
+        assert_eq!(axis.to_world(&[-8.]).unwrap(), vec![1396e6]);
+        assert_eq!(axis.to_pixel(&[1420e6]).unwrap(), vec![0.]);
+        let before = axis.to_record();
+        for edit in [
+            TabularEdit::ReferencePixel(f64::MAX),
+            TabularEdit::Increment(f64::NAN),
+            TabularEdit::ReferenceValue(f64::INFINITY),
+        ] {
+            assert!(axis.edit_live_reference(edit).is_err());
+            assert_eq!(axis.to_record(), before);
+        }
+        assert!(axis.clone().with_linear_transform(f64::MAX).is_err());
+        assert!(axis.clone().with_linear_transform(f64::NAN).is_err());
+        let restored = SpectralCoordinate::from_record(&before).unwrap();
+        assert_eq!(restored.reference_pixel(), vec![0.]);
+        assert_eq!(restored.increment(), vec![0.]);
+        assert_eq!(restored.to_world(&[9.]).unwrap(), vec![1396e6]);
+        axis.edit_live_reference(TabularEdit::Increment(0.))
+            .unwrap();
+        assert_eq!(axis.to_world(&[9.]).unwrap(), vec![1420e6]);
+    }
+
+    #[test]
     fn reversed_grid_matches_evaluating_every_knot_and_validating_every_channel() {
         for count in 3..=65 {
             for sign in [-1.0, 1.0] {

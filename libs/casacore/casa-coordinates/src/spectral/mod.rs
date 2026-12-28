@@ -346,6 +346,31 @@ impl SpectralCoordinate {
     /// # Errors
     /// Returns an error if the axis has no samples or the edit is invalid.
     pub fn edit_live_reference(&mut self, edit: TabularEdit) -> Result<(), CoordinateError> {
+        if let SpectralMapping::Tabular {
+            pixel_values,
+            world_values,
+            crval,
+            cdelt,
+            crpix,
+        } = &mut self.mapping
+            && let ([sample], [world]) = (pixel_values.as_slice(), world_values.as_mut_slice())
+        {
+            // A one-channel corrector always selects the sole pixel. There
+            // is no interval to rescale, and a zero increment is valid.
+            let next = edit.apply([*crval, *cdelt, *crpix]);
+            let [value, increment, pixel] = next;
+            let constant = value + increment * (*sample - pixel);
+            if !constant.is_finite()
+                || !scaled_world(constant, value, self.linear_transform).is_finite()
+            {
+                return Err(CoordinateError::InvalidRecord(
+                    "invalid single-channel spectral reference".into(),
+                ));
+            }
+            [*crval, *cdelt, *crpix] = next;
+            *world = constant;
+            return Ok(());
+        }
         validate_live_edit(edit)?;
         self.apply_table_edit(edit, true).map(|_| ())
     }
@@ -358,18 +383,12 @@ impl SpectralCoordinate {
     pub fn with_reference_frequency_hz(mut self, frequency: f64) -> Result<Self, CoordinateError> {
         let value = self.value_from_hz(frequency)?;
         let edit = TabularEdit::ReferenceValue(value);
-        validate_live_edit(edit)?;
         match &mut self.mapping {
-            SpectralMapping::Linear { crval, .. } => *crval = value,
-            SpectralMapping::Tabular {
-                crval,
-                world_values,
-                ..
-            } if world_values.len() == 1 => {
+            SpectralMapping::Linear { crval, .. } => {
+                validate_live_edit(edit)?;
                 *crval = value;
-                world_values[0] = value;
             }
-            SpectralMapping::Tabular { .. } => self.apply_table_edit(edit, true).map(|_| ())?,
+            SpectralMapping::Tabular { .. } => self.edit_live_reference(edit)?,
         }
         Ok(self)
     }
@@ -472,7 +491,15 @@ impl SpectralCoordinate {
             ..
         } = &self.mapping
         {
-            validate_transform_samples(world_values, *crval, transform)?;
+            if let [world] = world_values.as_slice() {
+                if !transform.is_finite() || !scaled_world(*world, *crval, transform).is_finite() {
+                    return Err(CoordinateError::InvalidRecord(
+                        "invalid single-channel spectral transform".into(),
+                    ));
+                }
+            } else {
+                validate_transform_samples(world_values, *crval, transform)?;
+            }
         } else if !transform.is_finite() || transform == 0.0 {
             return Err(CoordinateError::InvalidRecord(
                 "wcs wcsset_error: Linear transformation matrix is singular".into(),
