@@ -394,6 +394,62 @@ fn fixed_phase_centres_and_sources_follow_the_shared_sky_labels() {
     ));
 }
 
+/// The ephemeris samples and per-integration centres can have different
+/// lengths, but share one component coordinate.
+#[test]
+fn moving_directions_follow_the_shared_sky_labels() {
+    let root = tempfile::tempdir().expect("root");
+    let store = fixture(root.path(), "ms_trial_ephemeris.ps.zarr");
+    let original = Msv4Observation::open(&store).expect("original");
+    let zarr = Arc::new(FilesystemStore::new(&store).expect("store"));
+    let array = |name: &str| {
+        let path = format!("/ms_trial_ephemeris_0/field_and_source_base_xds/{name}");
+        Array::open(zarr.clone(), &path).expect("array")
+    };
+    let labels = array("sky_dir_label");
+    labels
+        .store_array_subset(
+            &labels.subset_all(),
+            &[vec!['d', 'e', 'c'], vec!['r', 'a']][..],
+        )
+        .expect("dec first");
+    for name in ["SOURCE_DIRECTION", "FIELD_PHASE_CENTER_DIRECTION"] {
+        let array = array(name);
+        let subset = array.subset_all();
+        let mut values: Vec<f64> = array.retrieve_array_subset(&subset).expect("directions");
+        for pair in values.as_chunks_mut::<2>().0 {
+            pair.swap(0, 1);
+        }
+        array.store_array_subset(&subset, &values).expect("swap");
+    }
+    let reversed = Msv4Observation::open(&store).expect("dec first");
+    let expected = &original.catalogue().fields[0];
+    let actual = &reversed.catalogue().fields[0];
+    assert_eq!(
+        actual
+            .ephemeris
+            .as_ref()
+            .expect("ephemeris")
+            .directions_rad(),
+        expected
+            .ephemeris
+            .as_ref()
+            .expect("original ephemeris")
+            .directions_rad()
+    );
+    assert_eq!(
+        actual.phase_centre.as_angles(),
+        expected.phase_centre.as_angles()
+    );
+
+    labels
+        .store_array_subset(&labels.subset_all(), &[vec!['r', 'a'], vec!['r', 'a']][..])
+        .expect("duplicate");
+    assert!(matches!(Msv4Observation::open(&store),
+        Err(ObservationError::InvalidStore { reason }) if reason.contains("sky_dir_label")
+    ));
+}
+
 /// Shift the phase centres of the `field_and_source` dataset at `path` by
 /// `offset` radians in longitude.
 fn shift_phase_centres(store: &Path, path: &str, offset: f64) {

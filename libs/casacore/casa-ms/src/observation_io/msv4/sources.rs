@@ -72,19 +72,24 @@ fn variable(
     Ok(Some((values, array.attributes().clone())))
 }
 
-/// Both fixed directions use the same coordinate. The frame names the
+/// Source and phase directions share one coordinate. The frame names the
 /// celestial system and the coordinate determines which component comes first.
-fn sky_axes(store: &Arc<ReadStore>, path: &str) -> Result<[usize; 2], ObservationError> {
+pub(super) fn sky_axes(
+    store: &Arc<ReadStore>,
+    path: &str,
+) -> Result<Option<[usize; 2]>, ObservationError> {
     let path = format!("{path}/sky_dir_label");
-    let axis = optional_array(store, &path)?.ok_or_else(|| invalid(format!("missing {path}")))?;
+    let Some(axis) = optional_array(store, &path)? else {
+        return Ok(None);
+    };
     require_layout(&axis, &path, "fixed_length_utf32", &["sky_dir_label"])?;
     if axis.shape() == [2] {
         let labels = array_strings(&axis)?;
         if labels == ["ra", "dec"] {
-            return Ok([0, 1]);
+            return Ok(Some([0, 1]));
         }
         if labels == ["dec", "ra"] {
-            return Ok([1, 0]);
+            return Ok(Some([1, 0]));
         }
     }
     Err(invalid(format!("{path} must name ra and dec once each")))
@@ -109,7 +114,8 @@ pub(super) fn fixed_fields(
             what: "an MSv4 data group whose UVW frame is not its phase centres' frame",
         });
     }
-    let axes @ [ra, dec] = sky_axes(store, path)?;
+    let axes @ [ra, dec] =
+        sky_axes(store, path)?.ok_or_else(|| invalid(format!("missing {path}/sky_dir_label")))?;
     let stated = Stated::read(store, path, rows)?;
     Ok((0..rows).map(move |row| {
         let phase = MDirection::from_angles(centres[2 * row + ra], centres[2 * row + dec], frame);
