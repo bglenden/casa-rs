@@ -390,6 +390,61 @@ fn delete_with_limit() {
 // ── GROUP BY / Aggregate tests ──
 
 #[test]
+fn group_dispersion_resolves_seconds_at_measurement_set_epochs() {
+    let table = catalog_table();
+    // The first three samples are one second apart at an MJD-scale offset.
+    let result = table
+        .query_result(
+            "SELECT GVARIANCE(5e9 + id) AS v, GSTDDEV(5e9 + id) AS sd, \
+             GSAMPLEVARIANCE(5e9 + id) AS sv, GSAMPLESTDDEV(5e9 + id) AS ssd \
+             WHERE id < 3",
+        )
+        .unwrap();
+    assert_eq!(result.row_count(), 1);
+    let row = result.row(0).unwrap();
+    let variance = 2.0_f64 / 3.0;
+    for (name, expected) in [
+        ("v", variance),
+        ("sd", variance.sqrt()),
+        ("sv", 1.0),
+        ("ssd", 1.0),
+    ] {
+        assert_eq!(
+            row.get(name),
+            Some(&Value::Scalar(ScalarValue::Float64(expected)))
+        );
+    }
+}
+
+#[test]
+fn sample_dispersion_stays_numeric_in_singleton_groups() {
+    let table = catalog_table();
+    let result = table
+        .query_result(
+            "SELECT category, GSAMPLEVARIANCE(id) AS v, GSAMPLESTDDEV(id) AS sd \
+             WHERE id < 6 GROUP BY category",
+        )
+        .unwrap();
+    assert_eq!(result.row_count(), 5);
+    for i in 0..result.row_count() {
+        let row = result.row(i).unwrap();
+        // Only 'star' has two samples (0 and 5). casacore returns double zero for the rest.
+        let Some(Value::Scalar(ScalarValue::String(category))) = row.get("category") else {
+            panic!("missing category");
+        };
+        let variance: f64 = if category == "star" { 12.5 } else { 0.0 };
+        assert_eq!(
+            row.get("v"),
+            Some(&Value::Scalar(ScalarValue::Float64(variance)))
+        );
+        assert_eq!(
+            row.get("sd"),
+            Some(&Value::Scalar(ScalarValue::Float64(variance.sqrt())))
+        );
+    }
+}
+
+#[test]
 fn select_count_star() {
     let mut table = catalog_table();
     let stmt = taql::parse("SELECT COUNT(*)").unwrap();
