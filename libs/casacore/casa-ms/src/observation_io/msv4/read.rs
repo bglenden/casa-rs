@@ -10,7 +10,7 @@ use std::sync::Arc;
 use casa_core::measures::direction::{DirectionRef, MDirection};
 use casa_core::measures::frequency::MFrequency;
 use casa_core::measures::position::MPosition;
-use casa_core::measures::{EpochRef, MEpoch};
+use casa_core::measures::{EpochRef, MEpoch, MjdHighPrec};
 use casa_core::quanta::time::MvTime;
 use casa_observation::{
     AccessRequest, AntennaEntry, AntennaId, BoundCursor, Catalogue, Correlation, DataGroupEntry,
@@ -1420,10 +1420,12 @@ fn iso_utc(text: &str) -> Option<MEpoch> {
     let mut time = time.splitn(3, ':');
     let (hour, minute) = (time.next()?.parse().ok()?, time.next()?.parse().ok()?);
     let second: f64 = time.next()?.parse().ok()?;
-    let instant =
-        MvTime::from_ymd_hms_utc(i32::try_from(year).ok()?, month, day, hour, minute, second)?;
-    Some(MEpoch::from_mjd_seconds(
-        instant.as_mjd_seconds(),
+    // Parse the clock relative to MJD zero. Combining it with the date
+    // in one f64 would lose the fractional seconds on every rewrite.
+    let date = MvTime::from_ymd_hms_utc(i32::try_from(year).ok()?, month, day, 0, 0, 0.0)?;
+    let clock = MvTime::from_ymd_hms_utc(1858, 11, 17, hour, minute, second)?;
+    Some(MEpoch::new(
+        MjdHighPrec::new(date.as_mjd_days(), clock.as_mjd_days()),
         EpochRef::UTC,
     ))
 }

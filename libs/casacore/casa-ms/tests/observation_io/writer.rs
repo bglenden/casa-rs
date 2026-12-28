@@ -96,6 +96,44 @@ fn write_partition(
     }
 }
 
+/// Session release and dataset creation describe different instants.
+#[test]
+fn msv4_preserves_the_observation_release_date() {
+    use casa_core::measures::{EpochRef, MEpoch, MjdHighPrec};
+
+    let root = tempfile::tempdir().expect("root");
+    let (_, source) = open_both(root.path());
+    let (mut catalogue, grid) = declaration(&source, false);
+    let out = root.path().join("release.ps.zarr");
+    let set = Msv4ProcessingSetWriter::create(&out).expect("create");
+    // 2032-02-29T23:59:59.125 UTC, long after the writer's creation date.
+    catalogue.observations[0].release_date = Some(MEpoch::new(
+        MjdHighPrec::new(63_291.0, 86_399.125 / 86_400.0),
+        EpochRef::UTC,
+    ));
+    let mut writer = set
+        .dataset(&catalogue, PartitionId(0), &["base"], &grid, &storage())
+        .expect("declare");
+    write_all(&mut writer, &source, 12);
+    publish(set, writer).expect("publish");
+    let group: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("ms_trial_0/zarr.json")).expect("group"))
+            .expect("metadata");
+    let attrs = &group["attributes"];
+    assert_eq!(attrs["creation_date"], storage().creation_date);
+    assert_eq!(
+        attrs["observation_info"]["release_date"],
+        "2032-02-29T23:59:59.125000000"
+    );
+    let reopened = Msv4Observation::open(&out).expect("reopen");
+    let date = reopened.catalogue().observations[0]
+        .release_date
+        .as_ref()
+        .expect("release date")
+        .value();
+    assert_eq!(date.frac() * 86_400.0, 86_399.125);
+}
+
 #[test]
 fn distinct_groups_must_have_distinct_visibility_arrays() {
     let root = tempfile::tempdir().expect("root");
