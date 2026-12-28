@@ -337,13 +337,13 @@ fn group_shapes<'a>(
     let mut groups: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
     for (row, cell) in cells {
         let shape = match cell {
-            Some(Value::Array(array)) => array_shape(array),
-            _ => vec![],
+            Some(Value::Array(array)) => array.shape(),
+            _ => &[],
         };
-        if let Some((_, indices)) = groups.iter_mut().find(|(candidate, _)| *candidate == shape) {
+        if let Some((_, indices)) = groups.iter_mut().find(|(candidate, _)| candidate == shape) {
             indices.push(row);
         } else {
-            groups.push((shape, vec![row]));
+            groups.push((shape.to_vec(), vec![row]));
         }
     }
     groups
@@ -975,7 +975,7 @@ pub(super) fn save_tiled_shape_stman(
         col_descs.first(),
         col_data_types,
     );
-    let Some(first) = col_descs.first() else {
+    let Some((first, others)) = col_descs.split_first() else {
         return index.save(
             table_path,
             user_tile_shape,
@@ -983,6 +983,24 @@ pub(super) fn save_tiled_shape_stman(
             profiler,
         );
     };
+    // A row has one cube position for all its data columns. Check the
+    // dimensions before writing any cube, even when element counts agree.
+    for column in others {
+        for (row_idx, row) in rows.iter().enumerate() {
+            if let (Some(Value::Array(expected)), Some(Value::Array(actual))) =
+                (row.get(&first.col_name), row.get(&column.col_name))
+                && actual.shape() != expected.shape()
+            {
+                return Err(StorageError::FormatMismatch(format!(
+                    "TiledShapeStMan column '{}' row {row_idx} has shape {:?}, expected {:?} to match '{}'",
+                    column.col_name,
+                    actual.shape(),
+                    expected.shape(),
+                    first.col_name
+                )));
+            }
+        }
+    }
     let shape_groups = group_shapes(
         rows.iter()
             .enumerate()
