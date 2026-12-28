@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 
 use casa_coordinates::{Coordinate, CoordinateModel, CoordinateSystem, CoordinateType};
 use casa_core::measures::MeasureError;
-use casa_images::{ImageError, ImageInfo, PagedImage};
+use casa_images::{ImageError, ImageInfo, MutableImageInterface, PagedImage};
 use casa_imaging_model::{
     CompileObservationError, CompileProblemError, ModelContractError, ProductValidityPolicyError,
 };
 use casa_imaging_products::{ProductsError, publish_staged_image};
 use casa_imaging_runtime::{Admission, Cancelled, charge_process_caches};
-use ndarray::{ArrayD, IxDyn};
+use ndarray::{ArrayD, ArrayViewD, IxDyn};
 use thiserror::Error;
 
 use crate::compile::domains::direction_model_spec;
@@ -191,7 +191,9 @@ struct TaylorInputs {
     direction_spec: casa_imaging_model::DirectionCoordinateSpec,
     template_info: ImageInfo,
     template_units: String,
-    template_mask: Option<Vec<bool>>,
+    template_mask: Option<(String, ArrayD<bool>)>,
+    mask_names: Vec<String>,
+    derived_names: [String; 2],
     reffreq_hz: f64,
 }
 
@@ -246,20 +248,17 @@ fn inspect_taylor_inputs(
     let coordinates = img0.coordinates().clone();
     let template_info = img0.image_info()?;
     let template_units = img0.units().to_string();
-    let template_mask = if img0.default_mask_name().is_some() {
-        img0.get_mask_slice(&[0, 0, 0, 0], &expected_shape, &[1; 4])?
-            .map(|arr| {
-                let mut mask = vec![false; nx * ny];
-                for x in 0..nx {
-                    for y in 0..ny {
-                        mask[x * ny + y] = arr[&[x, y, 0, 0][..]];
-                    }
-                }
-                mask
-            })
-    } else {
-        None
-    };
+    let template_mask = img0
+        .default_mask_name()
+        .map(|name| img0.get_named_mask(&name).map(|mask| (name, mask)))
+        .transpose()?;
+    let mask_names = img0.mask_names();
+    let regions = img0.region_names();
+    // CASA's calcmask appends the first free name, including gaps.
+    let mut free = (0..)
+        .map(|i| format!("mask{i}"))
+        .filter(|name| !mask_names.contains(name) && !regions.contains(name));
+    let derived_names = std::array::from_fn(|_| free.next().expect("a free mask name"));
     drop(img0);
 
     for path in image_paths.iter().skip(1).chain(&residual_paths) {
@@ -302,8 +301,47 @@ fn inspect_taylor_inputs(
         template_info,
         template_units,
         template_mask,
+        mask_names,
+        derived_names,
         reffreq_hz,
     })
+}
+
+impl TaylorInputs {
+    // CASA copies TT0 for every term. Its corrected TT0 is itself the
+    // template for the spectral products, which keep the PB mask as well.
+    fn write_masks(
+        &self,
+        image: &mut PagedImage<f32>,
+        beam: Option<&ArrayD<bool>>,
+        active: &ArrayD<bool>,
+    ) -> Result<(), ImageError> {
+        for name in &self.mask_names {
+            image.create_filled_mask(name, false)?;
+            let stored;
+            let pixels = if let Some((default, mask)) = &self.template_mask
+                && default == name
+            {
+                mask
+            } else {
+                // A PagedImage caches each named mask. Limit extra resident
+                // storage to one inactive mask, regardless of the catalogue.
+                stored = PagedImage::<f32>::open_with_cache(&self.image_paths[0], CACHE_BYTES)?
+                    .get_named_mask(name)?;
+                &stored
+            };
+            image.put_mask_slice(name, pixels, &[0; 4])?;
+        }
+        let [first, second] = &self.derived_names;
+        let name = if let Some(pb) = beam {
+            image.put_mask_slice(first, pb, &[0; 4])?;
+            second
+        } else {
+            first
+        };
+        image.put_mask_slice(name, active, &[0; 4])?;
+        image.set_default_mask(name)
+    }
 }
 
 fn execute_pbcor_action(
@@ -322,15 +360,15 @@ fn execute_pbcor_action(
         inputs.direction_spec,
         &inputs.template_info,
         &inputs.template_units,
-        inputs.template_mask.as_deref(),
+        inputs.template_mask.as_ref().map(|(_, mask)| mask),
         inputs.reffreq_hz,
     )?;
 
     let corrected = divide_pb_polynomial(request.nterms, &pb.pb_taylor, inp_images);
-    let pb_mask: Vec<bool> = pb.pb_taylor[0]
-        .iter()
-        .map(|&v| v > request.pbmin as f32)
-        .collect();
+    let mut pb_mask = ArrayD::from_elem(IxDyn(&[nx, ny, 1, 1]), false);
+    for (valid, &value) in pb_mask.iter_mut().zip(&pb.pb_taylor[0]) {
+        *valid = value > request.pbmin as f32;
+    }
 
     let mut pbcor_images = Vec::with_capacity(request.nterms);
     for (term, plane) in corrected.iter().enumerate() {
@@ -342,7 +380,7 @@ fn execute_pbcor_action(
             &inputs.template_info,
             &inputs.template_units,
             plane,
-            Some(&pb_mask),
+            |img| inputs.write_masks(img, None, &pb_mask),
         )?;
         pbcor_images.push(out_path);
     }
@@ -355,10 +393,8 @@ fn execute_pbcor_action(
             .collect::<Result<_, _>>()?;
         let out = compute_and_write_alpha_beta(
             &format!("{prefix}.pbcor"),
-            [nx, ny],
-            &inputs.coordinates,
-            &inputs.template_info,
-            request.nterms,
+            inputs,
+            Some(&pb_mask),
             &corrected,
             &res_images,
             request.threshold_jy,
@@ -397,10 +433,8 @@ fn execute_calcalpha_action(
             .collect::<Result<_, _>>()?;
         let out = compute_and_write_alpha_beta(
             prefix,
-            [nx, ny],
-            &inputs.coordinates,
-            &inputs.template_info,
-            request.nterms,
+            inputs,
+            None,
             inp_images,
             &res_images,
             request.threshold_jy,
@@ -505,29 +539,26 @@ struct SpectralProductPaths {
     beta: Option<PathBuf>,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compute_and_write_alpha_beta(
     out_prefix: &str,
-    shape: [usize; 2],
-    coordinates: &CoordinateSystem,
-    template_info: &ImageInfo,
-    nterms: usize,
+    inputs: &TaylorInputs,
+    beam: Option<&ArrayD<bool>>,
     taylor: &[Vec<f32>],
     residual: &[Vec<f32>],
     threshold: f64,
 ) -> Result<SpectralProductPaths, WidebandPbcorError> {
-    let [nx, ny] = shape;
+    let [nx, ny] = inputs.shape;
     let cells = nx * ny;
     let mut alpha = vec![0.0_f32; cells];
     let mut alpha_error = vec![0.0_f32; cells];
-    let mut beta = (nterms > 2).then(|| vec![0.0_f32; cells]);
-    let mut mask = vec![false; cells];
+    let mut beta = (taylor.len() > 2).then(|| vec![0.0_f32; cells]);
+    let mut mask = ArrayD::from_elem(IxDyn(&[nx, ny, 1, 1]), false);
 
-    for c in 0..cells {
+    for (c, valid) in mask.iter_mut().enumerate() {
         // CASA getchunk promotes Float pixels before _compute_alpha_beta
         // compares them with the Jy threshold and the 1 µJy divisor floor.
         let intensity = f64::from(taylor[0][c]);
-        mask[c] = intensity > threshold;
+        *valid = intensity > threshold;
         let t0 = if intensity < 1.0e-6 || intensity < threshold {
             1.0
         } else {
@@ -554,48 +585,26 @@ fn compute_and_write_alpha_beta(
         alpha_error[c] = a.abs() * ((r0 / t0).powi(2) + (r1 / t1).powi(2)).sqrt();
     }
 
-    let alpha_path = PathBuf::from(format!("{out_prefix}.image.alpha"));
-    write_staged_image(
-        &alpha_path,
-        shape,
-        coordinates,
-        template_info,
-        "",
-        &alpha,
-        Some(&mask),
-    )?;
-
-    let error_path = PathBuf::from(format!("{out_prefix}.image.alpha.error"));
-    write_staged_image(
-        &error_path,
-        shape,
-        coordinates,
-        template_info,
-        "",
-        &alpha_error,
-        Some(&mask),
-    )?;
-
-    let beta_path = if let Some(beta_plane) = &beta {
-        let path = PathBuf::from(format!("{out_prefix}.image.beta"));
+    let write = |suffix: &str, values: &[f32]| -> Result<_, WidebandPbcorError> {
+        let path = PathBuf::from(format!("{out_prefix}.image.{suffix}"));
         write_staged_image(
             &path,
-            shape,
-            coordinates,
-            template_info,
+            inputs.shape,
+            &inputs.coordinates,
+            &inputs.template_info,
             "",
-            beta_plane,
-            Some(&mask),
+            values,
+            |img| inputs.write_masks(img, beam, &mask),
         )?;
-        Some(path)
-    } else {
-        None
+        Ok(path)
     };
-
     Ok(SpectralProductPaths {
-        alpha: alpha_path,
-        alpha_error: error_path,
-        beta: beta_path,
+        alpha: write("alpha", &alpha)?,
+        alpha_error: write("alpha.error", &alpha_error)?,
+        beta: beta
+            .as_deref()
+            .map(|values| write("beta", values))
+            .transpose()?,
     })
 }
 
@@ -606,7 +615,7 @@ pub(super) fn write_staged_image(
     info: &ImageInfo,
     units: &str,
     payload_x_major: &[f32],
-    mask_x_major: Option<&[bool]>,
+    write_masks: impl FnOnce(&mut PagedImage<f32>) -> Result<(), ImageError>,
 ) -> Result<(), WidebandPbcorError> {
     let [nx, ny] = shape;
     let parent = target
@@ -632,13 +641,8 @@ pub(super) fn write_staged_image(
         })?;
     let staged_path = stage_dir.path().join("image");
 
-    let mut data = ArrayD::zeros(IxDyn(&[nx, ny, 1, 1]));
-    for x in 0..nx {
-        for y in 0..ny {
-            data[[x, y, 0, 0]] = payload_x_major[x * ny + y];
-        }
-    }
-
+    let data = ArrayViewD::from_shape(IxDyn(&[nx, ny, 1, 1]), payload_x_major)
+        .map_err(|err| ImageError::InvalidMetadata(err.to_string()))?;
     let mut img = PagedImage::<f32>::create_with_tile_shape_and_cache(
         vec![nx, ny, 1, 1],
         vec![nx, ny, 1, 1],
@@ -646,17 +650,8 @@ pub(super) fn write_staged_image(
         &staged_path,
         CACHE_BYTES,
     )?;
-    img.put_slice(&data, &[0, 0, 0, 0])?;
-    if let Some(mask_vals) = mask_x_major {
-        let mut mask = ArrayD::from_elem(IxDyn(&[nx, ny, 1, 1]), false);
-        for x in 0..nx {
-            for y in 0..ny {
-                mask[[x, y, 0, 0]] = mask_vals[x * ny + y];
-            }
-        }
-        img.put_mask_slice("mask0", &mask, &[0, 0, 0, 0])?;
-        img.set_default_mask("mask0")?;
-    }
+    img.put_slice_view(data, &[0; 4])?;
+    write_masks(&mut img)?;
     img.set_units(units)?;
     img.set_image_info(info)?;
     img.save()?;
