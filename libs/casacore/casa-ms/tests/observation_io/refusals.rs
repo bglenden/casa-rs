@@ -558,6 +558,68 @@ pub(super) fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+#[test]
+fn phase_calibration_names_must_index_the_tone_cubes() {
+    use zarrs::array::{ArrayBuilder, data_type};
+
+    let root = tempfile::tempdir().expect("root");
+    let store = fixture(root.path(), "ms_trial.ps.zarr");
+    let dataset = dataset(&store);
+    let group = dataset.join("phase_calibration_xds");
+    let names = group.join("antenna_name");
+    copy_dir(&dataset.join("antenna_xds/antenna_name"), &names);
+    copy_dir(&dataset.join("time"), &group.join("time_phase_cal"));
+    edit_json(&group.join("time_phase_cal/zarr.json"), |value| {
+        value["dimension_names"] = serde_json::json!(["time_phase_cal"]);
+    });
+
+    // Fill values suffice for this test of the shared antenna axis.
+    let files = Arc::new(FilesystemStore::new(&group).expect("store"));
+    let axes = [
+        "antenna_name",
+        "time_phase_cal",
+        "receptor_label",
+        "tone_label",
+    ];
+    for (name, rank, units) in [
+        ("/PHASE_CAL_CABLE_CAL", 2, "s"),
+        ("/PHASE_CAL_TONE_FREQUENCY", 4, "Hz"),
+        ("/PHASE_CAL", 4, ""),
+    ] {
+        let shape = [5, 12, 2, 2][..rank].to_vec();
+        let mut array = if units.is_empty() {
+            ArrayBuilder::new(
+                shape.clone(),
+                shape,
+                data_type::complex64(),
+                [1.0.into(), 0.0.into()],
+            )
+        } else {
+            let mut array = ArrayBuilder::new(shape.clone(), shape, data_type::float64(), 0.);
+            array.attributes_mut().insert("units".into(), units.into());
+            array
+        };
+        array
+            .dimension_names(Some(axes[..rank].iter().copied()))
+            .build(files.clone(), name)
+            .expect("array")
+            .store_metadata()
+            .expect("metadata");
+    }
+    let read = || {
+        Msv4Observation::open(&store)
+            .expect("open")
+            .phase_calibration(PartitionId(0), 128 << 20)
+    };
+    assert_eq!(read().expect("tones").antennas, [0, 1, 2, 3, 4]);
+    edit_json(&names.join("zarr.json"), |value| {
+        value["dimension_names"] = serde_json::json!(["unrelated"]);
+    });
+    assert!(
+        matches!(read(), Err(ObservationError::InvalidStore { reason }) if reason.contains("antenna_name") && reason.contains("unrelated"))
+    );
+}
+
 /// An XRADIO processing set with two datasets stating the same window.
 fn shared_msv4_window(root: &Path) -> (PathBuf, PathBuf) {
     let store = fixture(root, "ms_trial.ps.zarr");

@@ -475,6 +475,60 @@ fn window_patch_preserves_untouched_channel_tiles_and_handles_permutations_and_e
 }
 
 #[test]
+fn failed_window_patch_reloads_rows_written_before_the_error() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("window.ms");
+    let mut table = create_complex_tiled_table(
+        &path,
+        DataManagerKind::TiledShapeStMan,
+        EndianFormat::LittleEndian,
+        &[(2, 4); 3],
+        vec![2, 4, 1],
+    );
+    let cached = |table: &Table| {
+        let column = table.column_accessor("DATA").unwrap();
+        let ArrayValue::Complex32(cell) = column.array_cell(0).unwrap() else {
+            panic!("expected complex DATA");
+        };
+        cell[[0, 0]]
+    };
+    assert_eq!(cached(&table), Complex32::new(1.0, -1.0));
+
+    // Separate runs for rows 0 and 2. Omit the last tile so the second
+    // read-modify-write fails after the first has changed the file.
+    let manager = table
+        .data_manager_info()
+        .iter()
+        .find(|info| info.columns == ["DATA"])
+        .unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path.join(format!("table.f{}_TSM0", manager.seq_nr)))
+        .unwrap()
+        .set_len(2 * 2 * 4 * 8)
+        .unwrap();
+    let replacement = Complex32::new(91.0, -23.0);
+    let values = Array3::from_elem((2, 1, 1), replacement);
+    let patch = TiledComplex32WindowPatch {
+        present: &[(0, 0), (1, 2)],
+        first_channel: 0,
+        cell_channels: 4,
+        cell_correlations: 2,
+        products: &[0],
+        values: values.view(),
+        written: None,
+    };
+    table
+        .prepare_patch()
+        .unwrap()
+        .patch_tiled_complex32_window("DATA", &patch)
+        .unwrap_err();
+
+    assert_eq!(read_complex_cell(&table, "DATA", 0)[[0, 0]], replacement);
+    assert_eq!(cached(&table), replacement);
+}
+
+#[test]
 fn window_patch_respects_written_mask_fallbacks_and_linked_descriptor() {
     let root = tempdir().expect("tempdir");
     let path = root.path().join("mask_and_fallback.ms");

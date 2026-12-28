@@ -287,6 +287,18 @@ def main():
     ]
     for name, options in cases:
         compare(root, native, vis, gains, name, options)
+    # A phase ramp in reverse time order distinguishes window membership
+    # from the order of addition in CASA's masked mean.
+    reverse = root/'reverse.cal'
+    copy_ms(gains, reverse)
+    with opened(reverse, True) as t:
+        times = t.getcol('TIME')
+        slot = np.searchsorted(np.unique(times), times)
+        t.putcol('FIELD_ID', np.zeros(t.nrows(), dtype=np.int32))
+        t.putcol('TIME', times[::-1].copy())
+        phase = np.array([2.9 + 2.17 * slot, -2.9 - .9 * slot])
+        t.putcol('CPARAM', np.exp(1j * phase)[:, None].astype(np.complex64))
+    compare(root, native, vis, reverse, 'reverse-mean', {'smoothtype': 'mean', 'smoothtime': 60.})
     compare(root, native, vis, gains, 'in-place', {'smoothtype': 'mean'}, in_place=True)
     for subtype, real, width in [('K Jones', True, 2), ('B Jones', False, 2), ('T Jones', False, 1)]:
         source = root/f'{subtype}.cal'
@@ -354,7 +366,7 @@ def main():
     compare(root, native, vis, linked, 'file-linked-input', {})
     assert_detached_tables(linked, root/'native-file-linked-input.cal', originals)
     apply_round_trip(root, native, vis, 'mean-edges')
-    print('29 paired CASA smoothcal case groups and four downstream applications')
+    print('30 paired CASA smoothcal case groups and four downstream applications')
 
 
 if __name__ == '__main__':

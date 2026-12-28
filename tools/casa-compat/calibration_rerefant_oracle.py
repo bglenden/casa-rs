@@ -25,15 +25,15 @@ from calibration_smoothcal_oracle import (
 
 
 def reference_fixture(vis, path, subtype, *, real=False, width=2, channels=1,
-                      single_polarization=False):
+                      single_polarization=False, intervals=6):
     synthetic_table(vis, path, subtype, real, width)
     with opened(path, True) as t:
-        times = t.getcol('TIME')
-        t.addrows(24)
-        antenna = np.tile(np.arange(5, dtype=np.int32), times.size)
-        slot = np.repeat(np.arange(times.size), 5)
+        start = t.getcell('TIME', 0)
+        t.addrows(5 * intervals - t.nrows())
+        antenna = np.tile(np.arange(5, dtype=np.int32), intervals)
+        slot = np.repeat(np.arange(intervals), 5)
         shape = (width, channels, antenna.size)
-        t.putcol('TIME', times[slot])
+        t.putcol('TIME', start + 512. * slot)
         t.putcol('ANTENNA1', antenna)
         t.putcol('ANTENNA2', np.full(antenna.size, 4, dtype=np.int32))
         t.putcol('INTERVAL', np.full(antenna.size, 512.))
@@ -106,6 +106,10 @@ def main():
             expected_references=[0, 3, 3, 4, 3, 0])
     compare(root, native, vis, gains, 'strict-recovery', '0,1,3', 'strict', positional=True,
             expected_references=[0, 4, 4, 4, 0, 0])
+    # Reusing the last corrected reference phase can accumulate rounding over a long scan.
+    long_gains = root/'long-gains.cal'
+    reference_fixture(vis, long_gains, 'G Jones', intervals=256)
+    compare(root, native, vis, long_gains, 'long-continuity', 'A0,A1,A3', 'flex')
     compare(root, native, vis, gains, 'nearest-fallback', 'A0', 'flex')
     compare(root, native, vis, gains, 'alias', 'A0,A3', alias=True,
             expected_references=[0, 3, 3, 4, 3, 0])
@@ -182,7 +186,7 @@ def main():
     compare(root, native, vis, linked, 'file-linked-input', 'A0,A1,A3')
     assert_detached_tables(linked, root/'native-file-linked-input.cal', originals)
     apply_round_trip(root, native, vis, 'apply-pair')
-    print('24 paired CASA rerefant case groups and four downstream applications')
+    print('25 paired CASA rerefant case groups and four downstream applications')
 
 
 if __name__ == '__main__':
