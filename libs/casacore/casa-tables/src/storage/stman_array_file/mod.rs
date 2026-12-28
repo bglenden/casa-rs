@@ -587,8 +587,8 @@ pub(crate) struct StManArrayFileWriter {
     bo: ArrayFileByteOrder,
     version: u32,
     file_length: i64,
-    /// Known logical EOF after numeric payloads; string indirection and
-    /// finishing the file can leave its cursor elsewhere.
+    /// Logical EOF when the cursor follows the last complete record.
+    /// Header rewrites and incomplete writes invalidate it.
     sequential_end: Option<i64>,
 }
 
@@ -701,9 +701,8 @@ impl StManArrayFileWriter {
         let data_bytes = (total as f64 * elem_bytes + 0.95) as i64;
         self.file_length = offset + header_bytes + data_bytes;
 
-        // Write the actual array data.
-        let sequential = self.write_typed_data(value, dt)?;
-        self.sequential_end = sequential.then_some(self.file_length);
+        self.write_typed_data(value, dt)?;
+        self.sequential_end = Some(self.file_length);
 
         Ok(offset)
     }
@@ -712,7 +711,7 @@ impl StManArrayFileWriter {
         &mut self,
         value: &ArrayValue,
         dt: CasacoreDataType,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<(), StorageError> {
         match (value, dt) {
             (ArrayValue::Bool(arr), CasacoreDataType::TpBool) => {
                 let flat = fortran_flat_iter(arr);
@@ -777,39 +776,38 @@ impl StManArrayFileWriter {
                 }
             }
             (ArrayValue::String(arr), CasacoreDataType::TpString) => {
-                // Write u32 offset placeholders, then append strings.
-                let flat = fortran_flat_iter(arr);
-                if flat.iter().all(String::is_empty) {
-                    for _ in 0..flat.len() {
+                // An all-zero offset table has no bodies or ordering cost.
+                if arr.iter().all(String::is_empty) {
+                    for _ in 0..arr.len() {
                         write_u32(&mut self.file, 0, self.bo)?;
                     }
-                    return Ok(true);
+                    return Ok(());
                 }
-                let offsets_pos = self.file.stream_position()?;
-                // Write zero placeholders.
-                for _ in 0..flat.len() {
-                    write_u32(&mut self.file, 0, self.bo)?;
-                }
-                // Now append each string and record its offset.
-                let mut string_offsets = Vec::with_capacity(flat.len());
-                for s in flat.iter() {
-                    if s.is_empty() {
-                        string_offsets.push(0u32);
+                // The offset table is already included in file_length. In
+                // column order, each body starts just after its predecessor.
+                let strings = arr.view().reversed_axes();
+                for text in &strings {
+                    let offset = if text.is_empty() {
+                        0
                     } else {
-                        let pos = self.file_length;
-                        self.file.seek(SeekFrom::Start(pos as u64))?;
-                        write_u32(&mut self.file, s.len() as u32, self.bo)?;
-                        self.file.write_all(s.as_bytes())?;
-                        self.file_length = pos + 4 + s.len() as i64;
-                        string_offsets.push(pos as u32);
+                        let offset = u32::try_from(self.file_length).map_err(|_| {
+                            StorageError::FormatMismatch("array string offset exceeds u32".into())
+                        })?;
+                        let len = u32::try_from(text.len()).map_err(|_| {
+                            StorageError::FormatMismatch("array string length exceeds u32".into())
+                        })?;
+                        self.file_length += 4 + i64::from(len);
+                        offset
+                    };
+                    write_u32(&mut self.file, offset, self.bo)?;
+                }
+                for text in &strings {
+                    if !text.is_empty() {
+                        // The offset pass checked every nonempty byte length.
+                        write_u32(&mut self.file, text.len() as u32, self.bo)?;
+                        self.file.write_all(text.as_bytes())?;
                     }
                 }
-                // Go back and fill in the offsets.
-                self.file.seek(SeekFrom::Start(offsets_pos))?;
-                for off in &string_offsets {
-                    write_u32(&mut self.file, *off, self.bo)?;
-                }
-                return Ok(false);
             }
             _ => {
                 return Err(StorageError::FormatMismatch(format!(
@@ -817,7 +815,7 @@ impl StManArrayFileWriter {
                 )));
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     fn flush_header(&mut self) -> Result<(), StorageError> {
