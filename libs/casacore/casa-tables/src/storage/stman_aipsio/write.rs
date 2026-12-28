@@ -424,28 +424,6 @@ pub(super) fn write_scalar_column(
     Ok(())
 }
 
-pub(crate) fn scalar_value_is_default(value: &Value, pt: PrimitiveType) -> bool {
-    match (pt, value) {
-        (PrimitiveType::Bool, Value::Scalar(ScalarValue::Bool(v))) => !*v,
-        (PrimitiveType::UInt8, Value::Scalar(ScalarValue::UInt8(v))) => *v == 0,
-        (PrimitiveType::Int16, Value::Scalar(ScalarValue::Int16(v))) => *v == 0,
-        (PrimitiveType::UInt16, Value::Scalar(ScalarValue::UInt16(v))) => *v == 0,
-        (PrimitiveType::Int32, Value::Scalar(ScalarValue::Int32(v))) => *v == 0,
-        (PrimitiveType::UInt32, Value::Scalar(ScalarValue::UInt32(v))) => *v == 0,
-        (PrimitiveType::Float32, Value::Scalar(ScalarValue::Float32(v))) => *v == 0.0,
-        (PrimitiveType::Float64, Value::Scalar(ScalarValue::Float64(v))) => *v == 0.0,
-        (PrimitiveType::Int64, Value::Scalar(ScalarValue::Int64(v))) => *v == 0,
-        (PrimitiveType::Complex32, Value::Scalar(ScalarValue::Complex32(v))) => {
-            v.re == 0.0 && v.im == 0.0
-        }
-        (PrimitiveType::Complex64, Value::Scalar(ScalarValue::Complex64(v))) => {
-            v.re == 0.0 && v.im == 0.0
-        }
-        (PrimitiveType::String, Value::Scalar(ScalarValue::String(v))) => v.is_empty(),
-        _ => false,
-    }
-}
-
 /// Write array column data per-row without count prefix (putNR=false).
 /// C++ StManColumnArrayAipsIO writes each row's data with ios.put(nrelem, data, False).
 pub(super) fn write_flat_array_column_raw(

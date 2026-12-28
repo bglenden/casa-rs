@@ -83,7 +83,6 @@ use self::standard_stman::{
     read_ssm_scalar_column_rows, write_ssm_file_column_sources, write_ssm_file_indexed,
     write_ssm_file_with_options,
 };
-use self::stman_aipsio::scalar_value_is_default;
 use self::stman_aipsio::{
     ColumnRawData, StManColumnData, StManColumnInfo, extract_row_value,
     read_stman_array_column_rows, read_stman_file, read_stman_scalar_column,

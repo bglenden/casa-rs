@@ -458,13 +458,25 @@ pub(super) fn read_column_desc(io: &mut AipsIo) -> Result<ColumnDescContents, St
 
     // Type-specific descriptor (ScalarColumnDesc or ArrayColumnDesc)
     let _type_version = io.get_u32()?; // version=1
-    if is_array {
-        // ArrayColumnDesc: hasDefault (Bool)
+    let scalar_default = if is_array {
         let _has_default = io.get_bool()?;
+        Default::default()
+    } else if let Some(ty) = primitive_type {
+        if data_type != CasacoreDataType::from_primitive_type(ty, false) {
+            return Err(StorageError::FormatMismatch(format!(
+                "scalar column {col_name} has incompatible type {data_type:?} for {class_name}"
+            )));
+        }
+        let Value::Scalar(value) = read_record_field_value(io, data_type)? else {
+            return Err(StorageError::FormatMismatch(format!(
+                "invalid scalar default for {col_name}"
+            )));
+        };
+        crate::schema::ScalarDefault::new(value)
     } else {
-        // ScalarColumnDesc: default value
-        skip_default_value(io, data_type)?;
-    }
+        // ScalarRecordColumnDesc has no default value.
+        Default::default()
+    };
 
     Ok(ColumnDescContents {
         class_name,
@@ -477,63 +489,11 @@ pub(super) fn read_column_desc(io: &mut AipsIo) -> Result<ColumnDescContents, St
         nrdim,
         shape,
         max_length,
+        scalar_default,
         keywords,
         is_array,
         primitive_type,
     })
-}
-
-pub(super) fn skip_default_value(
-    io: &mut AipsIo,
-    dt: CasacoreDataType,
-) -> Result<(), StorageError> {
-    match dt {
-        CasacoreDataType::TpBool => {
-            io.get_bool()?;
-        }
-        CasacoreDataType::TpUChar => {
-            io.get_u8()?;
-        }
-        CasacoreDataType::TpShort => {
-            io.get_i16()?;
-        }
-        CasacoreDataType::TpUShort => {
-            io.get_u16()?;
-        }
-        CasacoreDataType::TpInt => {
-            io.get_i32()?;
-        }
-        CasacoreDataType::TpUInt => {
-            io.get_u32()?;
-        }
-        CasacoreDataType::TpFloat => {
-            io.get_f32()?;
-        }
-        CasacoreDataType::TpDouble => {
-            io.get_f64()?;
-        }
-        CasacoreDataType::TpComplex => {
-            io.get_complex32()?;
-        }
-        CasacoreDataType::TpDComplex => {
-            io.get_complex64()?;
-        }
-        CasacoreDataType::TpString => {
-            io.get_string()?;
-        }
-        CasacoreDataType::TpInt64 => {
-            io.get_i64()?;
-        }
-        // ScalarRecordColumnDesc has no default value.
-        CasacoreDataType::TpRecord => {}
-        _ => {
-            return Err(StorageError::FormatMismatch(format!(
-                "cannot skip default value for type {:?}",
-                dt
-            )));
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn read_column_set(

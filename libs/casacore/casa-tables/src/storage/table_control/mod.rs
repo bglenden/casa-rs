@@ -185,6 +185,7 @@ pub(crate) struct ColumnDescContents {
     pub nrdim: i32,
     pub shape: Vec<i32>,
     pub max_length: u32,
+    pub scalar_default: crate::schema::ScalarDefault,
     pub keywords: RecordValue,
     pub is_array: bool,
     /// The primitive element type. `None` for record columns (`TpRecord`).
@@ -192,6 +193,13 @@ pub(crate) struct ColumnDescContents {
 }
 
 impl ColumnDescContents {
+    // Some readers represent the implicit zero of an Undefined scalar as
+    // an absent field. With a custom default, keep the stored value (even
+    // zero) and let the schema answer is_cell_defined.
+    pub(crate) fn omits_scalar(&self, value: &ScalarValue) -> bool {
+        self.option & 2 != 0 && self.scalar_default.can_omit(value)
+    }
+
     /// Return the primitive element type, or a `StorageError` for record columns.
     ///
     /// Most storage managers only handle typed (scalar/array) columns; this
@@ -462,6 +470,7 @@ impl TableDatContents {
                 .checked_add(column.data_manager_type.capacity())?
                 .checked_add(column.data_manager_group.capacity())?
                 .checked_add(column.shape.capacity().checked_mul(size_of::<i32>())?)?
+                .checked_add(column.scalar_default.retained_heap_bytes()?)?
                 .checked_add(column.keywords.retained_heap_bytes()?)?;
         }
 
@@ -999,7 +1008,9 @@ impl ColumnDescContents {
                     .map_err(|err| StorageError::FormatMismatch(err.to_string()))
             }
         } else {
-            ColumnSchema::scalar(&self.col_name, pt)
+            let mut column = ColumnSchema::scalar(&self.col_name, pt);
+            column.scalar_default = self.scalar_default.clone();
+            column
                 .with_comment(self.comment.clone())
                 .with_max_length(self.max_length)
                 .with_options(options)
@@ -1023,6 +1034,7 @@ impl ColumnDescContents {
                 nrdim: 0,
                 shape: vec![],
                 max_length: col.max_length(),
+                scalar_default: col.scalar_default.clone(),
                 keywords: RecordValue::default(),
                 is_array: false,
                 primitive_type: None,
@@ -1091,6 +1103,7 @@ impl ColumnDescContents {
             nrdim,
             shape,
             max_length: col.max_length(),
+            scalar_default: col.scalar_default.clone(),
             keywords: RecordValue::default(),
             is_array,
             primitive_type: Some(pt),

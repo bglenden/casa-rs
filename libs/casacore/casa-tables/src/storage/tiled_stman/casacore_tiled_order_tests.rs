@@ -303,6 +303,7 @@ fn an_empty_tiled_manager_is_casacores() {
         nrdim: 2,
         shape: vec![2, 3],
         max_length: 0,
+        scalar_default: Default::default(),
         keywords: RecordValue::default(),
         is_array: true,
         primitive_type: Some(PrimitiveType::Int32),

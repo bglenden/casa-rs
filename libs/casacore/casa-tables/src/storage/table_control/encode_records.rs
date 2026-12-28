@@ -189,39 +189,11 @@ pub(super) fn write_column_desc(
     io.put_u32(1)?; // version=1
     if col.is_array {
         io.put_bool(false)?; // hasDefault=false
-    } else {
-        write_default_value(io, col.data_type)?;
+    } else if !col.is_record() {
+        let value = col.scalar_default.value(col.require_primitive_type()?);
+        write_record_field_value(io, &Value::Scalar(value))?;
     }
 
-    Ok(())
-}
-
-pub(super) fn write_default_value(
-    io: &mut AipsIo,
-    dt: CasacoreDataType,
-) -> Result<(), StorageError> {
-    match dt {
-        CasacoreDataType::TpBool => io.put_bool(false)?,
-        CasacoreDataType::TpUChar => io.put_u8(0)?,
-        CasacoreDataType::TpShort => io.put_i16(0)?,
-        CasacoreDataType::TpUShort => io.put_u16(0)?,
-        CasacoreDataType::TpInt => io.put_i32(0)?,
-        CasacoreDataType::TpUInt => io.put_u32(0)?,
-        CasacoreDataType::TpFloat => io.put_f32(0.0)?,
-        CasacoreDataType::TpDouble => io.put_f64(0.0)?,
-        CasacoreDataType::TpComplex => io.put_complex32(Complex32::new(0.0, 0.0))?,
-        CasacoreDataType::TpDComplex => io.put_complex64(Complex64::new(0.0, 0.0))?,
-        CasacoreDataType::TpString => io.put_string("")?,
-        CasacoreDataType::TpInt64 => io.put_i64(0)?,
-        // ScalarRecordColumnDesc has no default value.
-        CasacoreDataType::TpRecord => {}
-        _ => {
-            return Err(StorageError::FormatMismatch(format!(
-                "cannot write default for type {:?}",
-                dt
-            )));
-        }
-    }
     Ok(())
 }
 

@@ -618,32 +618,36 @@ pub(crate) fn validate_row_against_schema(
     Ok(())
 }
 
-pub(crate) fn collect_undefined_cells_for_schema(
-    rows: &[RecordValue],
+pub(crate) fn initialize_missing_cells(
+    rows: &mut [RecordValue],
     schema: &TableSchema,
 ) -> Vec<HashSet<String>> {
-    rows.iter()
-        .map(|row| undefined_columns_for_row(row, schema))
+    rows.iter_mut()
+        .map(|row| initialize_missing_fields(row, schema))
         .collect()
 }
 
-/// The `Undefined` columns `row` leaves out. Record columns are never
-/// among them: casacore's `ScalarRecordColumnData::isDefined` is always true,
-/// and a missing record reads as an empty one, with or without the option.
-pub(crate) fn undefined_columns_for_row(
-    row: &RecordValue,
+/// Fill omitted scalars whose descriptor specifies a custom default. This
+/// keeps a valid zero distinct from an omission when a writer fills absent
+/// fields with zero. Record columns always read as defined, even when absent.
+pub(crate) fn initialize_missing_fields(
+    row: &mut RecordValue,
     schema: &TableSchema,
 ) -> HashSet<String> {
-    schema
-        .columns()
-        .iter()
-        .filter(|column| {
-            column.options().undefined
-                && !matches!(column.column_type(), ColumnType::Record)
-                && row.get(column.name()).is_none()
-        })
-        .map(|column| column.name().to_string())
-        .collect()
+    let mut undefined = HashSet::new();
+    for column in schema.columns() {
+        if column.options().undefined
+            && !matches!(column.column_type(), ColumnType::Record)
+            && row.get(column.name()).is_none()
+        {
+            if let Some(default) = column.scalar_default.explicit() {
+                row.upsert(column.name().to_owned(), Value::Scalar(default.clone()));
+            } else {
+                undefined.insert(column.name().to_owned());
+            }
+        }
+    }
+    undefined
 }
 
 pub(crate) fn validate_cell_against_schema_column(

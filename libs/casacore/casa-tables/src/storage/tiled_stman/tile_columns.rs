@@ -556,6 +556,7 @@ mod tests {
             nrdim,
             shape: Vec::new(),
             max_length: 0,
+            scalar_default: Default::default(),
             keywords: RecordValue::default(),
             is_array: nrdim > 0,
             primitive_type: None,

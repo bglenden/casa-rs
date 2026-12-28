@@ -188,3 +188,122 @@ fn record_cells_stay_defined_under_the_undefined_option() {
         );
     }
 }
+
+#[test]
+fn scalar_definedness_uses_the_descriptor_default_without_losing_the_value() {
+    // StandardStMan, written by casacore 3.8.0 in CASA 6.7.6.14. Five
+    // explicit rows and one initialized row. EPHEMERIS_ID defaults to -1.
+    let scratch = tempfile::tempdir().unwrap();
+    let input = scratch.path().join("input.tab");
+    std::fs::create_dir(&input).unwrap();
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/scalar_defaults");
+    for name in ["table.dat", "table.f0"] {
+        std::fs::copy(fixture.join(name), input.join(name)).unwrap();
+    }
+
+    fn check(table: &Table) {
+        for (column, states) in [
+            ("ID", "111111"),
+            ("EPHEMERIS_ID", "011010"),
+            ("QUALITY", "010100"),
+            ("UNIT", "011100"),
+            ("WEIGHT", "001110"),
+            ("GAIN", "011010"),
+            ("STATE", "011010"),
+            ("NOISE", "011010"),
+            ("RESIDUAL", "111111"), // NaN never compares equal, even to a NaN default.
+            ("TIMETAG", "011100"),
+        ] {
+            let mask: String = (0..table.row_count())
+                .map(|row| {
+                    if table.is_cell_defined(row, column).unwrap() {
+                        '1'
+                    } else {
+                        '0'
+                    }
+                })
+                .collect();
+            assert_eq!(mask, states, "{column}");
+        }
+        let id = table.cell_accessor(0, "EPHEMERIS_ID").unwrap();
+        assert!(!id.is_defined().unwrap());
+        assert_eq!(id.scalar().unwrap(), &ScalarValue::Int32(-1));
+        let initial = table.schema().unwrap().default_row();
+        assert_eq!(initial.get("RUN_ID"), Some(&ScalarValue::Int32(99).into()));
+        assert_eq!(
+            initial.get("TIMETAG"),
+            Some(&ScalarValue::Int64(9_007_199_254_740_993).into())
+        );
+    }
+
+    let table = Table::open(TableOptions::new(input)).unwrap();
+    check(&table);
+    assert!(table.can_project_rows().unwrap());
+    let mut memory = table.to_memory().unwrap();
+    check(&memory);
+    for manager in [
+        DataManagerKind::StandardStMan,
+        DataManagerKind::StManAipsIO,
+        DataManagerKind::IncrementalStMan,
+    ] {
+        let out = scratch.path().join(format!("{manager:?}.tab"));
+        memory
+            .save(TableOptions::new(&out).with_data_manager(manager))
+            .unwrap();
+        let reopened = Table::open(TableOptions::new(out)).unwrap();
+        check(&reopened);
+        assert_eq!(reopened.schema(), memory.schema());
+        if manager == DataManagerKind::StManAipsIO {
+            let ScalarValue::Float64(weight) =
+                reopened.row_accessor().scalar_cell(1, "WEIGHT").unwrap()
+            else {
+                panic!("expected a double weight");
+            };
+            assert_eq!(weight.to_bits(), (-0.0_f64).to_bits());
+        }
+        assert_eq!(
+            reopened
+                .row_accessor()
+                .scalar_cell(1, "EPHEMERIS_ID")
+                .unwrap(),
+            &ScalarValue::Int32(0)
+        );
+    }
+    let mut row = memory.schema().unwrap().default_row();
+    row.remove("EPHEMERIS_ID");
+    row.remove("STATE");
+    let schema = memory.schema().unwrap().clone();
+    let initial = schema.default_row();
+    let check_missing = |table: &Table, index| {
+        for name in ["EPHEMERIS_ID", "STATE"] {
+            assert!(!table.is_cell_defined(index, name).unwrap());
+            assert_eq!(
+                table.row_accessor().row(index).unwrap().get(name),
+                initial.get(name)
+            );
+        }
+    };
+    let mut inserted = Table::from_rows_with_schema(vec![row.clone()], schema.clone()).unwrap();
+    check_missing(&inserted, 0);
+    inserted.insert_row(0, row.clone()).unwrap();
+    check_missing(&inserted, 0);
+    let mut attached = Table::from_rows(vec![row.clone()]);
+    attached.set_schema(schema).unwrap();
+    check_missing(&attached, 0);
+    memory.add_row(row).unwrap();
+    let out = scratch.path().join("missing.tab");
+    memory
+        .save(TableOptions::new(&out).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    let reopened = Table::open(TableOptions::new(out)).unwrap();
+    check_missing(&memory, 6);
+    check_missing(&reopened, 6);
+    for (value, defined) in [(0, true), (-1, false)] {
+        memory
+            .row_accessor_mut()
+            .set_cell(0, "EPHEMERIS_ID", ScalarValue::Int32(value).into())
+            .unwrap();
+        assert_eq!(memory.is_cell_defined(0, "EPHEMERIS_ID").unwrap(), defined);
+    }
+}

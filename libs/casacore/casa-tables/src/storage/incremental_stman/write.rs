@@ -542,11 +542,7 @@ pub(super) fn load_scalar_bucket_values(
                     )));
                 }
             };
-            let value = if (col_desc.option & 2) != 0
-                && scalar_value_is_default(
-                    &casa_core::Value::Scalar(scalar.clone()),
-                    col_desc.require_primitive_type()?,
-                ) {
+            let value = if col_desc.omits_scalar(&scalar) {
                 None
             } else {
                 Some(scalar)
@@ -570,12 +566,7 @@ pub(super) fn load_scalar_bucket_values(
                     )));
                 }
             };
-            if (col_desc.option & 2) != 0
-                && scalar_value_is_default(
-                    &casa_core::Value::Scalar(scalar.clone()),
-                    col_desc.require_primitive_type()?,
-                )
-            {
+            if col_desc.omits_scalar(&scalar) {
                 column.push(None);
             } else {
                 column.push(Some(scalar));
@@ -624,13 +615,7 @@ pub(super) fn decode_ism_scalar_bucket_cell(
             col_desc.col_name
         )));
     };
-    if !decode.preserve_defaults
-        && (col_desc.option & 2) != 0
-        && scalar_value_is_default(
-            &casa_core::Value::Scalar(scalar.clone()),
-            col_desc.require_primitive_type()?,
-        )
-    {
+    if !decode.preserve_defaults && col_desc.omits_scalar(&scalar) {
         Ok(None)
     } else {
         Ok(Some(scalar))

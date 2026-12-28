@@ -332,6 +332,7 @@ mod tests {
             nrdim: -1,
             shape: Vec::new(),
             max_length: 0,
+            scalar_default: Default::default(),
             keywords,
             is_array: true,
             primitive_type: Some(casa_core::PrimitiveType::Bool),

@@ -18,7 +18,7 @@ use crate::lock::{LockMode, LockOptions, LockType};
 use crate::schema::{ArrayShapeContract, ColumnSchema, ColumnType, SchemaError, TableSchema};
 use crate::storage::virtual_engine::VirtualColumnBinding;
 use crate::storage::{CompositeStorage, StorageSnapshot, TableInfo};
-use crate::table::columns::collect_undefined_cells_for_schema;
+use crate::table::columns::initialize_missing_cells;
 use crate::table_impl::TableImpl;
 
 mod asdm_reference;
@@ -1172,10 +1172,10 @@ impl Table {
     /// Returns [`TableError`] if any row violates the schema. On success, the
     /// schema is stored and future mutations are also validated.
     pub fn from_rows_with_schema(
-        rows: Vec<RecordValue>,
+        mut rows: Vec<RecordValue>,
         schema: TableSchema,
     ) -> Result<Self, TableError> {
-        let undefined_cells = collect_undefined_cells_for_schema(&rows, &schema);
+        let undefined_cells = initialize_missing_cells(&mut rows, &schema);
         let table = Self {
             inner: TableImpl::with_rows_keywords_and_schema(
                 rows,
@@ -1288,10 +1288,10 @@ impl Table {
     /// schema is stored and future mutations are validated. The table is
     /// transient.
     pub fn from_rows_with_schema_memory(
-        rows: Vec<RecordValue>,
+        mut rows: Vec<RecordValue>,
         schema: TableSchema,
     ) -> Result<Self, TableError> {
-        let undefined_cells = collect_undefined_cells_for_schema(&rows, &schema);
+        let undefined_cells = initialize_missing_cells(&mut rows, &schema);
         let table = Self {
             inner: TableImpl::with_rows_keywords_and_schema(
                 rows,
