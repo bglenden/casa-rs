@@ -342,12 +342,6 @@ impl TabularCoordinate {
         &self.world_values
     }
 
-    fn has_reversed_pixel_interval(&self) -> bool {
-        self.pixel_values.len() > 2
-            && (self.pixel_values[1] > self.pixel_values[0])
-                != (self.pixel_values.last().unwrap() > &self.pixel_values[0])
-    }
-
     /// The multiplier applied to offsets from the reference world value.
     pub fn linear_transform(&self) -> f64 {
         self.linear_transform
@@ -407,7 +401,7 @@ impl TabularCoordinate {
         if self.linear.is_some() {
             self.linear = Some((crval, cdelt, crpix));
         } else {
-            if self.has_reversed_pixel_interval() {
+            if has_reversed_pixel_interval(&self.pixel_values) {
                 // The stored first sample was evaluated in a later interval.
                 // Recover the initial endpoint of the live interpolation.
                 self.world_values[0] = crval + cdelt * (self.pixel_values[0] - crpix);
@@ -516,6 +510,10 @@ impl TabularCoordinate {
         }
         Ok(Self::new(pixel_values, world_values, name, unit))
     }
+}
+
+pub(crate) fn has_reversed_pixel_interval(pixels: &[f64]) -> bool {
+    pixels.len() > 2 && (pixels[1] > pixels[0]) != (pixels[pixels.len() - 1] > pixels[0])
 }
 
 /// Linear interpolation: given tables `xs` and `ys`, find the `y` value
@@ -751,7 +749,7 @@ impl TabularCoordinate {
         );
         let world_values = if self.world_values.len() == 1 {
             vec![self.constant_world()]
-        } else if self.has_reversed_pixel_interval() {
+        } else if has_reversed_pixel_interval(&self.pixel_values) {
             // Casacore saves evaluated samples, including when the first
             // supplied pixel falls in a later interval of the table.
             self.pixel_values
