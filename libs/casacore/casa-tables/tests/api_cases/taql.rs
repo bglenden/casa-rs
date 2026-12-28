@@ -142,11 +142,36 @@ fn mscal_subtable_link_resolves_relative_to_reopened_reference_view() {
 fn select_where_compound_and_or() {
     let table = catalog_table();
     let view = table
-        .query("SELECT * WHERE flux > 20.0 AND category = 'star'")
+        .query("SELECT * WHERE id = 2 OR flux > 20.0 AND category = 'star'")
         .unwrap();
-    // flux > 20.0 means id >= 40 (flux = 0.1 + id * 0.5), stars are id % 5 == 0
-    // ids: 40, 45
-    assert_eq!(view.row_count(), 2);
+    assert_eq!(view.row_numbers(), &[2, 40, 45]);
+
+    let grouped = table
+        .query("SELECT * WHERE (id = 2 OR flux > 20.0) AND category = 'star'")
+        .unwrap();
+    assert_eq!(grouped.row_numbers(), &[40, 45]);
+}
+
+#[test]
+fn select_boolean_guards_still_reject_invalid_operands() {
+    use taql::TaqlError;
+
+    let table = catalog_table();
+    let run = |query| taql::execute_readonly_for_tool(&taql::parse(query).unwrap(), &table);
+
+    // A decisive left operand cannot hide an invalid column, type, or constant.
+    assert!(matches!(
+        run("SELECT * WHERE FALSE AND missing"),
+        Err(TaqlError::ColumnNotFound { name }) if name == "missing"
+    ));
+    assert!(matches!(
+        run("SELECT * WHERE TRUE OR name"),
+        Err(TaqlError::TypeError { .. })
+    ));
+    assert!(matches!(
+        run("SELECT * WHERE FALSE AND datetime('bad') > datetime('2000/01/01')"),
+        Err(TaqlError::TypeError { message }) if message.contains("bad")
+    ));
 }
 
 #[test]
