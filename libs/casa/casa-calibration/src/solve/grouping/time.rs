@@ -250,17 +250,6 @@ impl SolveAccumulator {
         }
     }
 
-    pub(super) fn cross_hand_centroid_weight(&mut self, weight: f64, input: SolveInputRows) -> f64 {
-        if input.is_accor() {
-            // CASA tests buffer viability before dropping cross-hand weights.
-            self.attempted |= weight > 0.;
-            if input == SolveInputRows::Autocorrelations {
-                return 0.;
-            }
-        }
-        weight
-    }
-
     pub(in crate::solve) fn first_input_buffer(&self) -> Option<(i32, i32)> {
         self.first_t_buffer
             .map(|buffer| (buffer.field, buffer.data_desc_id))

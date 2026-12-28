@@ -1142,7 +1142,11 @@ impl SolveAccumulator {
                         normalization,
                         options.channelized,
                     );
-                    row_weight += self.cross_hand_centroid_weight(weight, options.input_rows);
+                    if options.input_rows.is_accor() {
+                        // Cross-hands alone can make the buffer eligible for ACCOR.
+                        self.attempted |= weight > 0.;
+                    }
+                    row_weight += weight;
                 }
                 continue;
             }

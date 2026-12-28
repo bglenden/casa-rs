@@ -737,6 +737,105 @@ fn flag_row_outlier_is_excluded_from_bandpass_with_a_prior_table() {
     common::assert_corrected_rows_are_unit_model_except(&ms_path, &[0]);
 }
 
+fn set_linear_polarization(ms_path: &Path) {
+    use ndarray::{IxDyn, ShapeBuilder};
+
+    let pol_path = ms_path.join("POLARIZATION");
+    let mut pol = Table::open(TableOptions::new(&pol_path)).expect("open POLARIZATION");
+    pol.cell_accessor_mut(0, "NUM_CORR")
+        .and_then(|mut cell| cell.set(Value::Scalar(ScalarValue::Int32(4))))
+        .expect("set NUM_CORR");
+    pol.cell_accessor_mut(0, "CORR_TYPE")
+        .and_then(|mut cell| {
+            cell.set(Value::Array(ArrayValue::Int32(
+                ArrayD::from_shape_vec(vec![4], vec![9, 10, 11, 12]).unwrap(),
+            )))
+        })
+        .expect("set CORR_TYPE");
+    pol.cell_accessor_mut(0, "CORR_PRODUCT")
+        .and_then(|mut cell| {
+            cell.set(Value::Array(ArrayValue::Int32(
+                ArrayD::from_shape_vec(IxDyn(&[2, 4]).f(), vec![0, 0, 0, 1, 1, 0, 1, 1]).unwrap(),
+            )))
+        })
+        .expect("set CORR_PRODUCT");
+    pol.save(TableOptions::new(&pol_path))
+        .expect("save POLARIZATION");
+}
+
+#[test]
+fn accor_uses_cross_hands_for_antenna_times_but_only_parallel_hands_for_gains() {
+    use casa_calibration::solve::{
+        CalibrationDataset, CalibrationSolveRequest, GainSolveModelSource, RefAntSelector,
+        solve_calibration,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let clusters = [100., 114.].map(|time| cluster(time, [Complex32::ONE; 3]));
+    let ms_path = common::create_gain_solve_fixture_ms_from_clusters(dir.path(), &clusters);
+    set_linear_polarization(&ms_path);
+
+    let mut main = Table::open(TableOptions::new(&ms_path)).unwrap();
+    for row in 0..main.row_count() {
+        let antenna = (row % 3) as i32;
+        let mut set = |column: &str, value| {
+            main.cell_accessor_mut(row, column)
+                .unwrap()
+                .set(value)
+                .unwrap()
+        };
+        for column in ["ANTENNA1", "ANTENNA2"] {
+            set(column, Value::Scalar(ScalarValue::Int32(antenna)));
+        }
+        let power = if row < 3 {
+            [4., 78., 78., 9.]
+        } else {
+            [14., 78., 78., 23.]
+        };
+        let data = ArrayD::from_shape_fn(vec![4, 2], |i| Complex32::new(power[i[0]], 0.));
+        set("DATA", Value::Array(ArrayValue::Complex32(data)));
+        set(
+            "FLAG",
+            Value::Array(ArrayValue::Bool(ArrayD::from_elem(vec![4, 2], false))),
+        );
+        let sigma = if row == 0 {
+            [1., 0.5, 0.5, 1.]
+        } else {
+            [1.; 4]
+        };
+        for (column, values) in [("SIGMA", sigma), ("WEIGHT", sigma.map(|s| 1. / (s * s)))] {
+            set(
+                column,
+                Value::Array(ArrayValue::Float32(
+                    ArrayD::from_shape_vec(vec![4], values.to_vec()).unwrap(),
+                )),
+            );
+        }
+    }
+    main.save(TableOptions::new(&ms_path)).unwrap();
+
+    let output = dir.path().join("accor.cal");
+    let request = GainSolveRequest {
+        model_source: GainSolveModelSource::FromMeasurementSet,
+        solve_mode: GainSolveMode::Amplitude,
+        refant: RefAntSelector::Unspecified,
+        ..phase_gain_request(output.clone())
+    };
+    solve_calibration(
+        CalibrationDataset::path(&ms_path),
+        CalibrationSolveRequest::Accor(request),
+    )
+    .unwrap();
+
+    // The first antenna's row weights are 10 and 4, giving t=104 s.
+    // Each antenna carries equal parallel-hand weight in the final mean.
+    for row in read_single_interval(&output, [2, 1]) {
+        assert_close(row.time, (104. + 107. + 107.) / 3., "ACCOR time");
+        assert_eq!(row.flags, [false, false]);
+        assert_eq!(row.gains, [Complex32::new(3., 0.), Complex32::new(4., 0.)]);
+    }
+}
+
 #[test]
 fn linear_feed_parang_propagates_prior_flags_in_viscal_order() {
     use casa_core::{ArrayValue, Complex32, ScalarValue, Value};
@@ -773,28 +872,7 @@ fn linear_feed_parang_propagates_prior_flags_in_viscal_order() {
             .save(TableOptions::new(&antenna_path))
             .expect("save ANTENNA");
 
-        let pol_path = ms_path.join("POLARIZATION");
-        let mut pol = Table::open(TableOptions::new(&pol_path)).expect("open POLARIZATION");
-        pol.cell_accessor_mut(0, "NUM_CORR")
-            .and_then(|mut cell| cell.set(Value::Scalar(ScalarValue::Int32(4))))
-            .expect("set NUM_CORR");
-        pol.cell_accessor_mut(0, "CORR_TYPE")
-            .and_then(|mut cell| {
-                cell.set(Value::Array(ArrayValue::Int32(
-                    ArrayD::from_shape_vec(vec![4], vec![9, 10, 11, 12]).unwrap(),
-                )))
-            })
-            .expect("set CORR_TYPE");
-        pol.cell_accessor_mut(0, "CORR_PRODUCT")
-            .and_then(|mut cell| {
-                cell.set(Value::Array(ArrayValue::Int32(
-                    ArrayD::from_shape_vec(IxDyn(&[2, 4]).f(), vec![0, 0, 0, 1, 1, 0, 1, 1])
-                        .unwrap(),
-                )))
-            })
-            .expect("set CORR_PRODUCT");
-        pol.save(TableOptions::new(&pol_path))
-            .expect("save POLARIZATION");
+        set_linear_polarization(&ms_path);
 
         let mut main = Table::open(TableOptions::new(&ms_path)).expect("open MAIN");
         let stokes_i = Complex32::new(1.0, 0.0);
