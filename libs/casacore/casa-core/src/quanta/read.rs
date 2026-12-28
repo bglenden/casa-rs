@@ -114,16 +114,8 @@ impl Quantity {
         let error = || QuantityReadError {
             input: text.to_string(),
         };
-        // casacore reads strings with no digit after their leading blanks and
-        // punctuation (and no `today` or `now`) as "0.0" followed by them, so
-        // "Jy" is zero Jy.
-        let lower = text.to_ascii_lowercase();
         let prefixed;
-        let source = if !text.is_empty()
-            && !lower.contains("today")
-            && !lower.contains("now")
-            && !starts_with_number(text)
-        {
+        let source = if needs_zero_prefix(text) {
             prefixed = format!("0.0{text}");
             prefixed.as_str()
         } else {
@@ -133,10 +125,14 @@ impl Quantity {
         if cursor.eos() {
             return Ok(Quantity::dimensionless(0.0));
         }
-        if let Some(degrees) = read_angle(&mut cursor, true) {
+        // Each attempt gets its own position so a failed parse leaves the
+        // value-and-unit fallback at the first nonblank byte.
+        cursor.skip_blank();
+        let mut angle = cursor;
+        if let Some(degrees) = read_angle(&mut angle, true) {
             return Quantity::new(degrees, "deg").map_err(|_| error());
         }
-        if let Some(days) = read_time(&mut cursor, true, now_mjd) {
+        if let Some(days) = read_time(cursor, now_mjd) {
             return Quantity::new(days, "d").map_err(|_| error());
         }
         let value = cursor.get_double();
@@ -197,11 +193,18 @@ fn system_mjd() -> f64 {
     UNIX_EPOCH_MJD + since_unix_s / 86_400.0
 }
 
-/// Whether `text` matches casacore's `^[[:space:][:punct:]]*[[:digit:]]`.
-fn starts_with_number(text: &str) -> bool {
-    text.bytes()
+/// casacore prefixes a bare unit such as `Jy` with `0.0`. A digit after
+/// leading blanks and punctuation, or `today` or `now` anywhere, prevents it.
+fn needs_zero_prefix(text: &str) -> bool {
+    let starts_with_number = text
+        .bytes()
         .find(|&byte| !(byte.is_ascii_punctuation() || is_c_space(byte)))
-        .is_some_and(|byte| byte.is_ascii_digit())
+        .is_some_and(|byte| byte.is_ascii_digit());
+    if text.is_empty() || starts_with_number {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    !lower.contains("today") && !lower.contains("now")
 }
 
 /// C's `isspace` in the C locale.
@@ -306,11 +309,9 @@ fn calendar_mjd(year: i32, month: i32, day: f64) -> f64 {
         + f64::from(gregorian)
 }
 
-/// casacore's `MVAngle::read(Quantity&, MUString&, chk)`: an angle in
-/// degrees, or `None` with the cursor where it was.
+/// casacore's `MVAngle::read` in degrees. Only ISO timestamps can have
+/// another field (the time zone) after the angle.
 fn read_angle(cursor: &mut Cursor<'_>, check_end: bool) -> Option<f64> {
-    cursor.skip_blank();
-    cursor.push();
     let sign = cursor.get_sign();
     let mut value = f64::from(cursor.get_uint());
     // 1: degrees, 2: hours, 3: colon time, 4: dotted degrees.
@@ -336,7 +337,6 @@ fn read_angle(cursor: &mut Cursor<'_>, check_end: bool) -> Option<f64> {
             form = 0;
         } else {
             let separator = if form == 3 { b':' } else { b'm' };
-            cursor.push();
             let minutes = f64::from(cursor.get_uint());
             if cursor.t_skip_one_char_nc(separator) {
                 value += minutes / 60.0 + cursor.get_double() / 3600.0;
@@ -357,75 +357,47 @@ fn read_angle(cursor: &mut Cursor<'_>, check_end: bool) -> Option<f64> {
                 // `h` is not an angle.
                 form = 0;
             }
-            cursor.unpush();
             value *= sign;
         }
     }
-    if check_end {
-        cursor.skip_blank();
-        if !cursor.eos() {
-            form = 0;
-        }
+    if check_end && !cursor.at_end() {
+        return None;
     }
-    let degrees = match form {
-        1 | 4 => value,
+    match form {
+        1 | 4 => Some(value),
         // Hours (or a colon time) at 15 degrees per hour, computed as
         // casacore does: `Quantity(r/240., "h").getBaseValue()` degrees.
-        2 | 3 => value / 240.0 * 3600.0,
-        _ => {
-            cursor.pop();
-            return None;
-        }
-    };
-    cursor.unpush();
-    Some(degrees)
+        2 | 3 => Some(value / 240.0 * 3600.0),
+        _ => None,
+    }
 }
 
 /// The time of day after a date: an angle as a fraction of a day.
 fn read_day_fraction(cursor: &mut Cursor<'_>, check_end: bool) -> Option<f64> {
+    cursor.skip_blank();
     read_angle(cursor, check_end).map(|degrees| degrees / 360.0)
 }
 
-/// casacore's `MVTime::read(Quantity&, MUString&, chk)`: a date-time in
-/// days, or `None` with the cursor where it was.
-fn read_time(cursor: &mut Cursor<'_>, check_end: bool, now_mjd: f64) -> Option<f64> {
-    cursor.skip_blank();
-    cursor.push();
+/// casacore's `MVTime::read` in days.
+fn read_time(mut cursor: Cursor<'_>, now_mjd: f64) -> Option<f64> {
     let sign = cursor.get_sign();
     let days = if cursor.t_skip_string_nc("today")
         || cursor.t_skip_string_nc("now")
         || cursor.test_char(b'/')
     {
         if cursor.t_skip_all(b'/') || cursor.t_skip_all(b'-') || cursor.t_skip_all(b' ') {
-            let Some(fraction) = read_day_fraction(cursor, check_end) else {
-                cursor.pop();
-                return None;
-            };
-            fraction + f64::from(now_mjd as i32)
+            read_day_fraction(&mut cursor, true)? + f64::from(now_mjd as i32)
         } else {
             now_mjd
         }
     } else {
-        let Some(days) = read_calendar(cursor, check_end) else {
-            cursor.pop();
-            return None;
-        };
-        days
+        read_calendar(&mut cursor)?
     };
-    let days = days * sign;
-    if check_end {
-        cursor.skip_blank();
-        if !cursor.eos() {
-            cursor.pop();
-            return None;
-        }
-    }
-    cursor.unpush();
-    Some(days)
+    cursor.at_end().then_some(days * sign)
 }
 
 /// The date (and optional time) part of `MVTime::read`, after the sign.
-fn read_calendar(cursor: &mut Cursor<'_>, check_end: bool) -> Option<f64> {
+fn read_calendar(cursor: &mut Cursor<'_>) -> Option<f64> {
     let mut year = cursor.get_uint() as i32;
     let mut month = 0;
     let mut day = 0.0;
@@ -436,11 +408,11 @@ fn read_calendar(cursor: &mut Cursor<'_>, check_end: bool) -> Option<f64> {
             cursor.skip_one();
         }
         if cursor.test_alpha() {
-            let name = cursor.get_alpha();
+            let name = cursor.get_alpha()?;
             if name.len() < 3 {
                 return None;
             }
-            month = unique_prefix_index(&name, &MONTHS)? as i32 + 1;
+            month = unique_prefix_index(name, &MONTHS)? as i32 + 1;
         } else {
             month = if cursor.test_char(b'-') {
                 1
@@ -487,7 +459,7 @@ fn read_calendar(cursor: &mut Cursor<'_>, check_end: bool) -> Option<f64> {
     }
     let mut fraction = 0.0;
     if cursor.t_skip_all(b'/') || cursor.t_skip_all(b'-') || cursor.t_skip_all(b' ') {
-        fraction = read_day_fraction(cursor, check_end)?;
+        fraction = read_day_fraction(cursor, true)?;
     } else if cursor.t_skip_all(b'T') {
         fraction = read_day_fraction(cursor, false)?;
         // An ISO 8601 zone offset, or a UTC `Z`.
@@ -509,12 +481,11 @@ fn read_calendar(cursor: &mut Cursor<'_>, check_end: bool) -> Option<f64> {
     })
 }
 
-/// A port of casacore's `MUString`: a byte cursor over a string with a stack
-/// of saved positions.
+/// A byte cursor over the input, following casacore's `MUString`.
+#[derive(Clone, Copy)]
 struct Cursor<'a> {
     text: &'a [u8],
     position: usize,
-    saved: Vec<usize>,
 }
 
 impl<'a> Cursor<'a> {
@@ -522,20 +493,12 @@ impl<'a> Cursor<'a> {
         Self {
             text: text.as_bytes(),
             position: 0,
-            saved: Vec::new(),
         }
     }
 
-    fn push(&mut self) {
-        self.saved.push(self.position);
-    }
-
-    fn pop(&mut self) {
-        self.position = self.saved.pop().unwrap_or(0);
-    }
-
-    fn unpush(&mut self) {
-        self.saved.pop();
+    fn at_end(&mut self) -> bool {
+        self.skip_blank();
+        self.eos()
     }
 
     fn eos(&self) -> bool {
@@ -690,12 +653,12 @@ impl<'a> Cursor<'a> {
     }
 
     /// `getAlpha`: leading letters and underscores.
-    fn get_alpha(&mut self) -> String {
+    fn get_alpha(&mut self) -> Option<&'a str> {
         let start = self.position;
         while self.test_alpha() {
             self.position += 1;
         }
-        String::from_utf8_lossy(&self.text[start..self.position]).into_owned()
+        std::str::from_utf8(&self.text[start..self.position]).ok()
     }
 
     /// `freqChar`: occurrences of `wanted` from the cursor on.

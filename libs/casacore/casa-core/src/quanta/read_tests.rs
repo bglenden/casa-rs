@@ -133,6 +133,23 @@ fn strings_read_as_casa_reads_them() {
 }
 
 #[test]
+fn calendar_dates_consume_the_whole_input() {
+    // CASA 6.7.6.14 accepts the zone only after the ISO time separator.
+    for (text, mjd) in [
+        ("1999-12-31T23:30:00-00:30", 51_544.0),
+        ("2000-01-01T00:30:00+06:30", 51_543.75),
+        ("31-Dec-49", 69_806.0),
+        ("01-JAN-50", 33_282.0),
+    ] {
+        let q = Quantity::read(text).unwrap();
+        assert_eq!((q.value(), q.unit().name()), (mjd, "d"), "{text}");
+    }
+    for text in ["2000/01/01/12:30:00Z", "2000-01-01T12:00:00Zjunk"] {
+        assert_eq!(Quantity::read(text).unwrap_err().input(), text);
+    }
+}
+
+#[test]
 fn strings_casa_rejects_are_rejected() {
     for &text in CASA_REJECTS {
         let error = Quantity::read_at(text, 60_000.25).expect_err(text);
