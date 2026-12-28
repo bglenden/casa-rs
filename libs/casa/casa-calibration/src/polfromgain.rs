@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Estimate fractional linear polarization from receptor gain amplitude ratios.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::f64::consts::{PI, TAU};
 use std::path::Path;
 
@@ -173,6 +173,7 @@ impl FeedGeometry {
         antenna: usize,
         window: usize,
         direction: [f64; 2],
+        sidereal_times: &mut BTreeMap<u64, MEpoch>,
     ) -> Result<f64, PolFromGainError> {
         let receptor_angle = match self.angles[antenna][window] {
             Some(angle) => angle,
@@ -194,7 +195,17 @@ impl FeedGeometry {
             .position()
             .ok_or_else(|| "antenna frame lacks a position".to_owned())?
             .latitude_rad();
-        let local_time = MEpoch::from_mjd_seconds(time, EpochRef::UTC)
+        // UTC to GAST depends only on the epoch. Apply each antenna's
+        // longitude separately when converting to local sidereal time.
+        let greenwich = match sidereal_times.entry(time.to_bits()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(
+                MEpoch::from_mjd_seconds(time, EpochRef::UTC)
+                    .convert_to(EpochRef::GAST, &frame)
+                    .map_err(error_text)?,
+            ),
+        };
+        let local_time = greenwich
             .convert_to(EpochRef::LAST, &frame)
             .map_err(error_text)?
             .value()
@@ -337,11 +348,18 @@ fn estimate(
         for &window in &rows.windows {
             let mut series = Vec::new();
             if let Some(antennas) = rows.groups.get(&(field, window)) {
+                let mut sidereal_times = BTreeMap::new();
                 for (&antenna, times) in antennas {
                     let samples = times
                         .iter()
                         .map(|&(row, epoch)| {
-                            let angle = geometry.angle(epoch, antenna, window, direction)?;
+                            let angle = geometry.angle(
+                                epoch,
+                                antenna,
+                                window,
+                                direction,
+                                &mut sidereal_times,
+                            )?;
                             read_sample(table, row, angle).map_err(PolFromGainError::Calibration)
                         })
                         .collect::<Result<Vec<_>, _>>()?;
