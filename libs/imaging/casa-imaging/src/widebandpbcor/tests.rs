@@ -155,20 +155,27 @@ fn request_validation_checks_inputs_and_lists() {
         .parameter,
         "spwlist"
     );
-    assert_eq!(
+    let threshold_request = |threshold: &str| {
         WidebandPbcorRequest::from_parameters(&params_with(json!({
-            "vis": ms_path.display().to_string(),
+            "vis": ms_path,
             "imagename": "mt",
             "nterms": 2,
-            "threshold": "0.1",
+            "threshold": threshold,
             "spwlist": [0, 0],
             "chanlist": [0, 1],
             "weightlist": [1.0, 1.0]
         })))
-        .unwrap_err()
-        .parameter,
-        "threshold"
+    };
+    assert_eq!(
+        threshold_request("1.0mJy/beam").unwrap().threshold_jy,
+        0.001
     );
+    for invalid in ["0.1", "-1mJy/beam", "1K/beam", "1mJy/pixel"] {
+        assert_eq!(
+            threshold_request(invalid).unwrap_err().parameter,
+            "threshold"
+        );
+    }
     assert_eq!(
         WidebandPbcorRequest::from_parameters(&params_with(json!({
             "vis": ms_path.display().to_string(),
