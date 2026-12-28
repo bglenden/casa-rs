@@ -39,6 +39,38 @@ def test_replacement_indexes_creation_order_after_transpose():
     np.testing.assert_allclose(target.topixel([3.0, 14.0])["numeric"], [3.0, 2.0])
 
 
+def test_replacement_reopens_with_a_hidden_sibling_in_an_older_record():
+    original = tools.coordsys().newcoordsys(linear=1)
+    assert original.addcoordinate(linear=2)
+    record = original.torecord()
+    for index in range(2):
+        axis = record.pop(f"linear{index}")
+        axis["coordinate_type"] = "Linear"
+        record[f"coordinate{index}"] = axis
+    record["coordinate1"]["axes"] = np.array(["Distance", "Depth"])
+    for prefix in ("pixel", "world"):
+        record[f"{prefix}map0"] = np.array([1], dtype=np.int32)
+        record[f"{prefix}map1"] = np.array([0, -3], dtype=np.int32)
+    record["pixelreplace1"] = np.array([0.0, 7.0])
+    record["worldreplace1"] = np.array([0.0, 25.0])
+    target = tools.coordsys()
+    assert target.fromrecord(record)
+    source = tools.coordsys().newcoordsys(tabular=True)
+    assert source.setnames(["Offset"])
+    assert source.setunits(["m"])
+    assert source.settabular([0, 2, 5], [10, 14, 30])
+    assert target.replace(source.torecord(), 0, 0)
+
+    stored = target.torecord()
+    reopened = tools.coordsys()
+    assert reopened.fromrecord(stored)
+    assert reopened.names() == ["Distance", "Offset"]
+    assert reopened.units() == ["km", "m"]
+    np.testing.assert_allclose(reopened.toworld([3.0, 1.0])["numeric"], [3.0, 12.0])
+    _assert_value(stored["linear1"], record["coordinate1"])
+    _assert_value(stored["worldreplace1"], record["worldreplace1"])
+
+
 def test_replacement_uses_the_full_hidden_local_coordinate(casa):
     for api in (tools, casa):
         original = api.coordsys().newcoordsys(linear=2)
