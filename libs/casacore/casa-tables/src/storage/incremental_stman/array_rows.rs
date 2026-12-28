@@ -71,25 +71,23 @@ pub(crate) fn read_ism_array_column_rows(
         return Ok(Some(values));
     }
 
-    if descriptor.shape.is_empty() || ism_element_size(kind) == 0 {
+    if descriptor.shape.is_empty() {
         return Ok(None);
     }
     let shape: Vec<_> = descriptor.shape.iter().map(|&size| size as usize).collect();
     let (elements, bytes) = direct_size(kind, &shape)?;
+    let min_bytes = bytes.unwrap_or(size_of::<u32>());
     let mut source = ArrayRows::open(path, columns.len(), column, false)?;
     let big_endian = source.header.big_endian;
     rows.iter()
         .map(|&row| {
             let value = match source.payload(row)? {
-                Some(payload) => decode_array_cell(
-                    payload
-                        .get(..bytes)
-                        .ok_or_else(|| invalid("array cell exceeds bucket"))?,
-                    kind,
-                    elements,
-                    &descriptor.shape,
-                    big_endian,
-                )?,
+                Some(payload) if payload.len() < min_bytes => {
+                    return Err(invalid("array cell exceeds bucket"));
+                }
+                Some(payload) => {
+                    decode_array_cell(payload, kind, elements, &descriptor.shape, big_endian)?
+                }
                 None => make_empty_array(kind, &shape),
             };
             array(value).map(Some)
@@ -250,6 +248,7 @@ pub(crate) fn read_ism_array_rows_with_shape(
         ));
     }
     let (elements, width) = direct_size(kind, shape)?;
+    let width = width.ok_or_else(|| invalid("variable-width direct array"))?;
     let mut bytes = vec![0; width];
     read_selected_rows(path, column, selected, width, |file, big_endian| {
         let value = match file {
@@ -263,7 +262,12 @@ pub(crate) fn read_ism_array_rows_with_shape(
     })
 }
 
-fn direct_size(kind: CasacoreDataType, shape: &[usize]) -> Result<(usize, usize), StorageError> {
+/// Direct strings have a known element count but carry their byte length
+/// in the cell itself (casacore `ISMColumn::fromString`).
+fn direct_size(
+    kind: CasacoreDataType,
+    shape: &[usize],
+) -> Result<(usize, Option<usize>), StorageError> {
     let elements = shape.iter().try_fold(1usize, |count, &size| {
         count
             .checked_mul(size)
@@ -271,7 +275,7 @@ fn direct_size(kind: CasacoreDataType, shape: &[usize]) -> Result<(usize, usize)
     })?;
     let width = ism_element_size(kind);
     if width == 0 {
-        return Err(invalid("variable-width direct array"));
+        return Ok((elements, None));
     }
     let bytes = if kind == CasacoreDataType::TpBool {
         elements.div_ceil(8)
@@ -280,7 +284,7 @@ fn direct_size(kind: CasacoreDataType, shape: &[usize]) -> Result<(usize, usize)
             .checked_mul(width)
             .ok_or_else(|| invalid("array size overflow"))?
     };
-    Ok((elements, bytes))
+    Ok((elements, Some(bytes)))
 }
 
 fn read_indirect_rows<T>(
