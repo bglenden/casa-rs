@@ -101,7 +101,7 @@ pub(super) fn read(
         (times_s.to_vec(), "time")
     };
     let samples = sample_times_s.len();
-    let (directions, attributes) = series(
+    let (mut directions, attributes) = series(
         store,
         path,
         "SOURCE_DIRECTION",
@@ -127,8 +127,7 @@ pub(super) fn read(
         "m/s",
     )?;
     require_geocentric(store, path)?;
-    let directions: Vec<[f64; 2]> = directions.as_chunks::<2>().0.to_vec();
-    let (centres, attributes) = series(
+    let (mut centres, attributes) = series(
         store,
         path,
         "FIELD_PHASE_CENTER_DIRECTION",
@@ -141,6 +140,20 @@ pub(super) fn read(
             what: "an MSv4 moving phase centre in another frame than its ephemeris",
         });
     }
+    // FieldSourceEphemerisXds defaults to RA, Dec when the coordinate
+    // is absent. Both series must be in that order before interpolation
+    // and subtraction, even when their time grids differ.
+    if super::sources::sky_axes(store, path)? == Some([1, 0]) {
+        for pair in directions
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .chain(centres.as_chunks_mut::<2>().0)
+        {
+            pair.swap(0, 1);
+        }
+    }
+    let directions: Vec<[f64; 2]> = directions.as_chunks::<2>().0.to_vec();
     let names = strings(store, &format!("{path}/field_name"))?;
     let sources = strings(store, &format!("{path}/source_name"))?;
     if names != per_time || sources.len() != names.len() {
