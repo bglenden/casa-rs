@@ -165,6 +165,63 @@ fn fill_visibility_buffer_reads_selected_channels_columnar() {
 }
 
 #[test]
+fn fill_visibility_buffer_keeps_row_weights_distinct_from_optional_spectra() {
+    let dir = tempfile::tempdir().unwrap();
+    let create = |name: &str, builder: MeasurementSetBuilder| {
+        let path = dir.path().join(name);
+        let mut ms =
+            MeasurementSet::create(&path, builder.with_main_column(OptionalMainColumn::Data))
+                .unwrap();
+        add_visibility_test_row(ms.main_table_mut(), 0);
+        add_visibility_test_row(ms.main_table_mut(), 1);
+        ms.save().unwrap();
+        MeasurementSet::open(&path).unwrap()
+    };
+    let with_spectrum = create(
+        "spectral.ms",
+        MeasurementSetBuilder::new().with_main_column(OptionalMainColumn::WeightSpectrum),
+    );
+    let row_only = create("row.ms", MeasurementSetBuilder::new());
+    let mut buffer = VisibilityBuffer::default();
+    let request = VisibilityBufferRequest::imaging(VisibilityDataColumn::Data, vec![1, 0], 1, 3);
+    let report = with_spectrum
+        .fill_visibility_buffer(&request, &mut buffer)
+        .unwrap();
+    assert!(report.columns.iter().any(|c| c.column == "WEIGHT_SPECTRUM"));
+
+    let Some(VisibilityFloatSamples::Float32(weights)) = &buffer.weights else {
+        panic!("expected row weights");
+    };
+    assert_eq!(weights, &[11.0, 12.0, 1.0, 2.0]);
+    let Some(VisibilityFloatSamples::Float32(spectrum)) = &buffer.weight_spectrum else {
+        panic!("expected channel weights");
+    };
+    // Each channel plane contains both requested rows, with correlations adjacent.
+    assert_eq!(
+        spectrum,
+        &[
+            110.5, 111.5, 10.5, 11.5, 120.5, 121.5, 20.5, 21.5, 130.5, 131.5, 30.5, 31.5,
+        ]
+    );
+    assert_eq!(
+        buffer.flags.as_ref().unwrap(),
+        &[
+            true, false, false, true, false, true, true, false, true, false, false, true,
+        ]
+    );
+
+    let last = VisibilityBufferRequest::imaging(VisibilityDataColumn::Data, vec![0], 3, 1);
+    let report = row_only.fill_visibility_buffer(&last, &mut buffer).unwrap();
+    assert!(buffer.weight_spectrum.is_none());
+    assert!(!report.columns.iter().any(|c| c.column == "WEIGHT_SPECTRUM"));
+    let Some(VisibilityFloatSamples::Float32(weights)) = &buffer.weights else {
+        panic!("expected refreshed row weights");
+    };
+    assert_eq!(weights, &[1.0, 2.0]);
+    assert_eq!(buffer.flags.as_ref().unwrap(), &[false, true]);
+}
+
+#[test]
 fn fill_visibility_buffer_rejects_source_partition_shape_mismatch() {
     let dir = tempfile::tempdir().expect("tempdir");
     let ms_path = dir.path().join("visibility-buffer-shape-mismatch.ms");

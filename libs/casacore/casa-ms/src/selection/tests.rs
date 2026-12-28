@@ -278,6 +278,53 @@ fn state_selection() {
 }
 
 #[test]
+fn tool_field_selection_keeps_duplicate_names_and_unused_catalogue_ids() {
+    use crate::subtable_rows::{i, row_from_defs};
+
+    let mut ms = MeasurementSet::create_memory(crate::MeasurementSetBuilder::new()).unwrap();
+    let names = [
+        "PhaseCal",
+        "Target",
+        "TargetNorth",
+        "Bandpass",
+        "Target",
+        "TargetSouth",
+        "Unused",
+    ];
+    add_selection_test_fields(&mut ms, names.len());
+    let mut fields = ms.field_mut().unwrap();
+    for (id, name) in names.into_iter().enumerate() {
+        fields.set_string(id, "NAME", name).unwrap();
+    }
+    for id in [4, 0, 1, 2, 5, 4, 3, 1] {
+        ms.main_table_mut()
+            .add_row(row_from_defs(
+                crate::schema::main_table::REQUIRED_COLUMNS,
+                &[("FIELD_ID", i(id))],
+            ))
+            .unwrap();
+    }
+
+    // FIELD IDs come from the catalogue. MAIN rows retain their original order and multiplicity.
+    let mut indices = MsSelectionIndices::default();
+    for (selector, ids, rows) in [
+        ("Target", &[1, 4][..], &[0, 2, 5, 7][..]),
+        ("4", &[4], &[0, 5]),
+        ("Target*,4,Target", &[1, 2, 4, 5], &[0, 2, 3, 4, 5, 7]),
+        ("6,Target", &[1, 4, 6], &[0, 2, 5, 7]),
+        ("Unused", &[6], &[]),
+    ] {
+        let request = MsSelection {
+            field: Some(selector.into()),
+            ..MsSelection::default()
+        };
+        let parsed = ms.parse_ms_tool_selection(&request, &mut indices).unwrap();
+        assert_eq!(indices.field, ids, "{selector}");
+        assert_eq!(parsed.select_rows(&ms).unwrap(), rows, "{selector}");
+    }
+}
+
+#[test]
 fn field_edits_use_catalogue_matches_even_for_wide_numeric_ranges() {
     use casa_core::{ScalarValue, Value};
     let mut ms =
@@ -407,6 +454,62 @@ fn apply_time_range_selection() {
     let sel = MsSelection::new().time_range(200.0, 400.0);
     let rows = apply_for_test(&sel, &ms);
     assert_eq!(rows.len(), 3);
+}
+
+#[test]
+fn tool_baselines_keep_first_orientation_and_select_both_row_orders() {
+    use crate::subtable_rows::{i, row_from_defs};
+
+    let mut ms = MeasurementSet::create_memory(crate::MeasurementSetBuilder::new()).unwrap();
+    for (name, station) in [("ea01", "W01"), ("ea02", "W02"), ("ea03", "W03")] {
+        ms.antenna_mut()
+            .unwrap()
+            .add_antenna(
+                name,
+                station,
+                "GROUND-BASED",
+                "ALT-AZ",
+                [0.0; 3],
+                [0.0; 3],
+                25.0,
+            )
+            .unwrap();
+    }
+    for (first, second) in [(0, 2), (2, 2), (2, 0), (1, 2), (0, 0), (1, 1), (0, 2)] {
+        ms.main_table_mut()
+            .add_row(row_from_defs(
+                crate::schema::main_table::REQUIRED_COLUMNS,
+                &[("ANTENNA1", i(first)), ("ANTENNA2", i(second))],
+            ))
+            .unwrap();
+    }
+
+    let select = |selector: &str| {
+        let request = MsSelection {
+            antenna: Some(selector.into()),
+            ..MsSelection::default()
+        };
+        let mut indices = MsSelectionIndices::default();
+        let parsed = ms.parse_ms_tool_selection(&request, &mut indices).unwrap();
+        (indices, parsed.select_rows(&ms).unwrap())
+    };
+
+    // The tool reports each pair once in selector order. MAIN keeps every matching row.
+    let (pair, rows) = select("ea03&ea01");
+    assert_eq!(pair.antenna1, [2]);
+    assert_eq!(pair.antenna2, [0]);
+    assert_eq!(pair.baselines.unwrap(), [[2, 0]]);
+    assert_eq!(rows, [0, 2, 6]);
+
+    let (cross, rows) = select("ea03,ea01&");
+    assert_eq!(cross.baselines.unwrap(), [[2, 0]]);
+    assert_eq!(rows, [0, 2, 6]);
+
+    let (both, rows) = select("ea03,ea01&&");
+    assert_eq!(both.antenna1, [2, 0]);
+    assert_eq!(both.antenna2, [2, 0]);
+    assert_eq!(both.baselines.unwrap(), [[2, 2], [2, 0], [0, 0]]);
+    assert_eq!(rows, [0, 1, 2, 4, 6]);
 }
 
 #[test]
@@ -711,6 +814,81 @@ fn numeric_row_filters_intersect_intent_and_polarization_ids() {
     let disjoint = compiled.state(&[0]);
     assert!(disjoint.apply(&ms).unwrap().is_empty());
     assert!(disjoint.to_taql().contains("FALSE"));
+}
+
+#[test]
+fn tool_correlations_follow_each_description_on_a_shared_window() {
+    use crate::schema;
+    use crate::subtable_rows::{f, f64_array, i, i32_array, row_from_defs};
+
+    let mut ms = MeasurementSet::create_memory(crate::MeasurementSetBuilder::new()).unwrap();
+    for frequency in [1.25e9, 1.35e9, 1.45e9] {
+        ms.subtable_mut(SubtableId::SpectralWindow)
+            .unwrap()
+            .add_row(row_from_defs(
+                schema::spectral_window::REQUIRED_COLUMNS,
+                &[
+                    ("NUM_CHAN", i(1)),
+                    ("CHAN_FREQ", f64_array(&[frequency], vec![1])),
+                    ("CHAN_WIDTH", f64_array(&[1.0e6], vec![1])),
+                    ("REF_FREQUENCY", f(frequency)),
+                    ("TOTAL_BANDWIDTH", f(1.0e6)),
+                ],
+            ))
+            .unwrap();
+    }
+    // XX,YY and YY,YX,XY,XX store the same parallel hands in opposite order.
+    for codes in [&[9, 12][..], &[12, 11, 10, 9], &[5, 8]] {
+        ms.subtable_mut(SubtableId::Polarization)
+            .unwrap()
+            .add_row(row_from_defs(
+                schema::polarization::REQUIRED_COLUMNS,
+                &[
+                    ("NUM_CORR", i(i32::try_from(codes.len()).unwrap())),
+                    ("CORR_TYPE", i32_array(codes, vec![codes.len()])),
+                ],
+            ))
+            .unwrap();
+    }
+    for (window, polarization) in [(2, 1), (0, 0), (1, 2), (2, 0), (0, 1), (1, 1)] {
+        ms.subtable_mut(SubtableId::DataDescription)
+            .unwrap()
+            .add_row(row_from_defs(
+                schema::data_description::REQUIRED_COLUMNS,
+                &[
+                    ("SPECTRAL_WINDOW_ID", i(window)),
+                    ("POLARIZATION_ID", i(polarization)),
+                ],
+            ))
+            .unwrap();
+    }
+    for id in [3, 2, 0, 5, 4, 1, 0, 3, 2, 4, 5] {
+        ms.main_table_mut()
+            .add_row(row_from_defs(
+                schema::main_table::REQUIRED_COLUMNS,
+                &[("DATA_DESC_ID", i(id))],
+            ))
+            .unwrap();
+    }
+
+    let request = MsSelection {
+        correlation: Some("2:YY,XX".into()),
+        ..MsSelection::default()
+    };
+    let mut indices = MsSelectionIndices::default();
+    let parsed = ms.parse_ms_tool_selection(&request, &mut indices).unwrap();
+    assert_eq!(indices.poldd, [3, 0]);
+    assert_eq!(parsed.select_rows(&ms).unwrap(), [0, 2, 6, 7]);
+    let projections = parsed.into_correlations();
+    assert_eq!(projections.len(), 2);
+    for (plan, (id, positions)) in projections.iter().zip([(3, [1, 0]), (0, [0, 3])]) {
+        assert_eq!(plan.description_id, id);
+        assert_eq!(plan.indices, positions);
+        assert_eq!(
+            plan.types.iter().map(|t| t.code()).collect::<Vec<_>>(),
+            [12, 9]
+        );
+    }
 }
 
 #[test]
