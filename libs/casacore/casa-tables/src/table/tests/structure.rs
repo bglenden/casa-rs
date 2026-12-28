@@ -287,6 +287,34 @@ fn a_column_renamed_twice_keeps_the_name_its_manager_knows_it_by() {
 }
 
 #[test]
+fn a_column_rename_can_reuse_a_name_from_another_manager() {
+    let root = layered_table("rename_swap");
+    let before = files(&root);
+    let mut table = open(&root);
+
+    // Both columns are Int32, so a stale binding could return plausible values.
+    table.rename_column_in_place("id", "pending").unwrap();
+    table.rename_column_in_place("tag", "id").unwrap();
+    let intermediate = files(&root);
+    assert!(table.rename_column_in_place("pending", "id").is_err());
+    assert!(changed(&intermediate, &files(&root)).is_empty());
+    table.rename_column_in_place("pending", "tag").unwrap();
+
+    assert_eq!(changed(&before, &files(&root)), ["table.dat"]);
+    for table in [&table, &open(&root)] {
+        assert_eq!(ids(table, "tag"), [1, 2, 3]);
+        assert_eq!(ids(table, "id"), [100, 101, 102]);
+        let standard = table
+            .data_manager_info()
+            .iter()
+            .find(|manager| manager.dm_type == "StandardStMan")
+            .expect("standard manager");
+        assert_eq!(standard.columns, ["tag"]);
+    }
+    std::fs::remove_dir_all(&root).expect("cleanup test dir");
+}
+
+#[test]
 fn the_names_of_renamed_columns_are_charged_to_the_retained_metadata() {
     let root = layered_table("rename_accounting");
     let mut table = open(&root);
