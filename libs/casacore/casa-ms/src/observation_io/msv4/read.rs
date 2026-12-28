@@ -1092,6 +1092,27 @@ fn merge_orders<T, K: Eq + std::hash::Hash>(lists: Vec<Vec<T>>, key: impl Fn(&T)
     merged
 }
 
+/// Component indices in an antenna position. Without the optional
+/// coordinate the schema order is x, y, z.
+fn cartesian_axes(store: &Arc<ReadStore>, path: &str) -> Result<[usize; 3], ObservationError> {
+    let path = format!("{path}/cartesian_pos_label");
+    let Some(axis) = optional_array(store, &path)? else {
+        return Ok([0, 1, 2]);
+    };
+    require_layout(&axis, &path, "fixed_length_utf32", &["cartesian_pos_label"])?;
+    if axis.shape() != [3] {
+        return Err(invalid(format!("{path} must have three labels")));
+    }
+    let labels = array_strings(&axis)?;
+    let index = |name: &str| {
+        labels
+            .iter()
+            .position(|label| label == name)
+            .ok_or_else(|| invalid(format!("{path} has no {name} component")))
+    };
+    Ok([index("x")?, index("y")?, index("z")?])
+}
+
 /// The antennas of the `antenna_xds` at `path`, with their receptors.
 fn read_antennas(
     store: &Arc<ReadStore>,
@@ -1111,13 +1132,27 @@ fn read_antennas(
     } else {
         Vec::new()
     };
-    let (positions, attributes) = numbers::<f64>(store, &format!("{path}/ANTENNA_POSITION"))?;
-    require_units(&attributes, "m", "ANTENNA_POSITION")?;
-    if text(&attributes, "frame", "ANTENNA_POSITION")? != "ITRS" {
+    let variable = format!("{path}/ANTENNA_POSITION");
+    let position = open_array(store, &variable)?;
+    require_layout(
+        &position,
+        &variable,
+        "float64",
+        &["antenna_name", "cartesian_pos_label"],
+    )?;
+    if position.shape() != [names.len() as u64, 3] {
+        return Err(invalid(format!("{variable} needs one triple per antenna")));
+    }
+    require_units(position.attributes(), "m", "ANTENNA_POSITION")?;
+    if text(position.attributes(), "frame", "ANTENNA_POSITION")? != "ITRS" {
         return Err(ObservationError::Unsupported {
             what: "MSv4 antenna positions in other than ITRS",
         });
     }
+    let [x, y, z] = cartesian_axes(store, path)?;
+    let positions: Vec<f64> = position
+        .retrieve_array_subset_opt(&position.subset_all(), &super::codec_options())
+        .map_err(storage)?;
     let (diameters, attributes) = numbers::<f64>(store, &format!("{path}/ANTENNA_DISH_DIAMETER"))?;
     require_units(&attributes, "m", "ANTENNA_DISH_DIAMETER")?;
     let angles = if types.is_empty() {
@@ -1131,7 +1166,6 @@ fn read_antennas(
     let count = names.len();
     let receptors = types.len() / count.max(1);
     if [stations.len(), mounts.len(), diameters.len()] != [count; 3]
-        || positions.len() != 3 * count
         || types.len() != receptors * count
         || angles.len() != receptors * count
     {
@@ -1146,9 +1180,9 @@ fn read_antennas(
                     name: names[index].clone(),
                     station: stations[index].clone(),
                     position: MPosition::new_itrf(
-                        positions[3 * index],
-                        positions[3 * index + 1],
-                        positions[3 * index + 2],
+                        positions[3 * index + x],
+                        positions[3 * index + y],
+                        positions[3 * index + z],
                     ),
                     mount: mounts[index].clone(),
                     dish_diameter: metres(diameters[index]),
