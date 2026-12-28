@@ -209,6 +209,21 @@ fn new_buffered_array_column(row_count: usize) -> BufferedArrayColumn {
     (0..row_count).map(|_| OnceLock::new()).collect()
 }
 
+// The caller validated a nonempty, strictly increasing list of original rows.
+// Compact each parallel vector once and move the untouched tail as one block.
+fn remove_sorted_indices<T>(values: &mut Vec<T>, indices: &[usize]) {
+    let mut row = indices[0];
+    let last = indices[indices.len() - 1];
+    let mut removed = indices.iter().copied().peekable();
+    values
+        .extract_if(row..=last, |_| {
+            let remove = removed.next_if_eq(&row).is_some();
+            row += 1;
+            remove
+        })
+        .for_each(drop);
+}
+
 fn eager_loaded_rows(
     rows: Vec<RecordValue>,
     mut undefined_cells: Vec<HashSet<String>>,
@@ -871,15 +886,39 @@ impl TableImpl {
         Ok(self.ensure_loaded_mut()?.undefined_cells.get_mut(row_index))
     }
 
-    pub(crate) fn remove_row(&mut self, index: usize) -> Result<RecordValue, TableError> {
+    pub(crate) fn remove_rows(&mut self, indices: &[usize]) -> Result<(), TableError> {
+        let Some(&first) = indices.first() else {
+            return Ok(());
+        };
+        // A construction descriptor has an output count but no source rows.
+        if self.lazy_rows.is_none() && !self.rows_are_loaded() {
+            return Err(TableError::RowOutOfBounds {
+                row_index: first,
+                row_count: 0,
+            });
+        }
         self.note_change();
         let loaded = self.ensure_loaded_mut()?;
-        loaded.undefined_cells.remove(index);
-        let removed = loaded.rows.remove(index);
+        // Strictly increasing indices filling the suffix only remove tail rows.
+        if indices.len() == loaded.rows.len() - first {
+            for _ in indices {
+                loaded.undefined_cells.pop();
+                loaded.rows.pop();
+            }
+        } else if indices.len() <= 2 {
+            // Avoid scanning the gap between two removals.
+            for &index in indices.iter().rev() {
+                loaded.undefined_cells.remove(index);
+                loaded.rows.remove(index);
+            }
+        } else {
+            remove_sorted_indices(&mut loaded.rows, indices);
+            remove_sorted_indices(&mut loaded.undefined_cells, indices);
+        }
         self.persisted_row_count = loaded.rows.len();
         self.lazy_rows = None;
         *self.rows_reshaped.get_mut() = true;
-        Ok(removed)
+        Ok(())
     }
 
     pub(crate) fn insert_row(&mut self, index: usize, row: RecordValue) -> Result<(), TableError> {

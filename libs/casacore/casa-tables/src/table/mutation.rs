@@ -334,7 +334,6 @@ impl Table {
         let auto_unlock = self.begin_buffered_mutation("remove_rows")?;
         let result = (|| {
             let row_count = self.row_count();
-            // Validate sorted, unique, and in bounds.
             for (i, &idx) in indices.iter().enumerate() {
                 if idx >= row_count {
                     return Err(TableError::RowOutOfBounds {
@@ -350,11 +349,7 @@ impl Table {
                     });
                 }
             }
-            // Remove in reverse order to preserve earlier indices.
-            for &idx in indices.iter().rev() {
-                let _ = self.inner.remove_row(idx)?;
-            }
-            Ok(())
+            self.inner.remove_rows(indices)
         })();
         self.finish_write_operation(auto_unlock, result)
     }

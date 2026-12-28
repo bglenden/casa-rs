@@ -1134,38 +1134,41 @@ fn rename_column_round_trips_through_disk() {
 
 #[test]
 fn remove_rows_compacts() {
-    let mut table = build_mutation_test_table();
-    // Add 2 more rows so we have 5 total (ids 0..5)
-    for i in 3..5 {
-        table
-            .add_row(RecordValue::new(vec![
-                RecordField::new("id", Value::Scalar(ScalarValue::Int32(i))),
-                RecordField::new(
-                    "name",
-                    Value::Scalar(ScalarValue::String(format!("row{i}"))),
-                ),
-            ]))
-            .expect("add row");
+    let optional = ColumnSchema::array_variable("samples", PrimitiveType::Float64, Some(1))
+        .with_options(crate::schema::ColumnOptions {
+            direct: false,
+            undefined: true,
+        })
+        .unwrap();
+    let schema = TableSchema::new(vec![
+        ColumnSchema::scalar("id", PrimitiveType::Int32),
+        optional,
+    ])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    for i in 0..6 {
+        let mut row = RecordValue::new(vec![RecordField::new(
+            "id",
+            Value::Scalar(ScalarValue::Int32(i)),
+        )]);
+        if i != 2 {
+            row.push(RecordField::new(
+                "samples",
+                Value::Array(ArrayValue::Float64(ArrayD::from_elem(vec![1], 1.0))),
+            ));
+        }
+        table.add_row(row).unwrap();
     }
-    assert_eq!(table.row_count(), 5);
 
-    // Remove rows at indices 1 and 3 (ids 1, 3)
-    table.remove_rows(&[1, 3]).expect("remove rows");
+    table.remove_rows(&[1, 3, 4]).unwrap();
 
     assert_eq!(table.row_count(), 3);
-    // Remaining rows should be ids 0, 2, 4
-    assert_eq!(
-        table_cell(&table, 0, "id"),
-        Ok(Some(&Value::Scalar(ScalarValue::Int32(0))))
-    );
-    assert_eq!(
-        table_cell(&table, 1, "id"),
-        Ok(Some(&Value::Scalar(ScalarValue::Int32(2))))
-    );
-    assert_eq!(
-        table_cell(&table, 2, "id"),
-        Ok(Some(&Value::Scalar(ScalarValue::Int32(4))))
-    );
+    let undefined = table.undefined_cells().unwrap();
+    assert_eq!(undefined.len(), 3);
+    for (row, id) in [0, 2, 5].into_iter().enumerate() {
+        assert_eq!(table_scalar(&table, row, "id"), Ok(&ScalarValue::Int32(id)));
+        assert_eq!(undefined[row].contains("samples"), id == 2);
+    }
 }
 
 #[test]
@@ -1191,6 +1194,25 @@ fn remove_rows_round_trips_through_disk() {
         );
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
+}
+
+#[test]
+fn remove_rows_rejects_missing_construction_rows_without_loading_them() {
+    let disk = tempfile::tempdir().unwrap();
+    let options = TableOptions::new(disk.path());
+    build_mutation_test_table().save(options.clone()).unwrap();
+    let mut table = Table::open_metadata_for_construction(options, 5).unwrap();
+
+    table.remove_rows(&[]).unwrap();
+    assert_eq!(
+        table.remove_rows(&[1, 3]),
+        Err(TableError::RowOutOfBounds {
+            row_index: 1,
+            row_count: 0,
+        })
+    );
+    assert_eq!(table.row_count(), 5);
+    assert!(!table.inner.has_loaded_rows());
 }
 
 #[test]
