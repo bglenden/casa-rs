@@ -1126,9 +1126,10 @@ impl Table {
                 table: &source_path,
                 managers: &managers,
             };
+            // A later tile run can fail after earlier runs reached disk.
+            self.inner.invalidate_cached_array_column(column);
             apply(prepared)?;
             drop(cache_invalidation);
-            self.inner.invalidate_cached_array_column(column);
             Ok(true)
         })();
         if matches!(result, Ok(true)) {
