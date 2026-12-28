@@ -351,7 +351,7 @@ fn terms_are_ored_and_later_terms_read_row_zeros_defaults() {
         first_term: field_one,
         later_terms: first_row(),
     };
-    let selection = resolve_time_selector("10:30:00.5,10:40:00.5", defaults).unwrap();
+    let selection = resolve_time_selector("10:30:00.5,10:40:00.5,10:50:00.5", defaults).unwrap();
     assert_eq!(
         selection
             .terms()
@@ -367,13 +367,37 @@ fn terms_are_ored_and_later_terms_read_row_zeros_defaults() {
                 time_s: DAY + 38_400.5,
                 tolerance_s: 1.0,
             },
+            TimeCondition::Near {
+                time_s: DAY + 39_000.5,
+                tolerance_s: 1.0,
+            },
         ]
     );
     assert!(selection.holds(DAY + 86_400.0 + 37_803.5));
     assert!(selection.holds(DAY + 38_401.5) && !selection.holds(DAY + 38_402.0));
-    assert_eq!(selection.time_list().len(), 2);
+    assert_eq!(selection.time_list().len(), 3);
+    assert!(refusal("*,*,10:00:00~09:00:00").contains("time selection term 3"));
     let both = resolve("09:00:00.5~09:00:04.5,09:30:00.5");
     assert!(both.holds(T0 + 4.0) && both.holds(T0 + 1_800.0) && !both.holds(T0 + 6.0));
+}
+
+#[test]
+fn later_defaults_are_checked_only_after_a_successful_first_term() {
+    let defaults = TimeSelectorDefaults {
+        first_term: first_row(),
+        later_terms: TimeDefaults {
+            time_mjd_s: f64::NAN,
+            ..first_row()
+        },
+    };
+    assert_eq!(resolve_time_selector("*", defaults).unwrap(), resolve("*"));
+    let error = resolve_time_selector("*,*", defaults).unwrap_err();
+    assert!(error.to_string().contains("default row TIME"), "{error}");
+    let error = resolve_time_selector("10:00:00~09:00:00,*", defaults).unwrap_err();
+    assert!(
+        error.to_string().contains("lower bound > upper bound"),
+        "{error}"
+    );
 }
 
 #[test]
