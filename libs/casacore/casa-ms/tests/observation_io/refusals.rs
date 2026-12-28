@@ -73,6 +73,65 @@ fn an_msv4_unix_time_in_tai_is_refused() {
     ));
 }
 
+#[test]
+fn antenna_positions_require_one_cartesian_triple_per_antenna() {
+    for (key, value) in [
+        (
+            "dimension_names",
+            serde_json::json!(["cartesian_pos_label", "antenna_name"]),
+        ),
+        ("shape", serde_json::json!([3, 5])),
+    ] {
+        let root = tempfile::tempdir().expect("root");
+        let store = fixture(root.path(), "ms_trial.ps.zarr");
+        let path = dataset(&store).join("antenna_xds/ANTENNA_POSITION/zarr.json");
+        edit_json(&path, |metadata| metadata[key] = value);
+        assert!(
+            matches!(Msv4Observation::open(&store), Err(ObservationError::InvalidStore { reason }) if reason.contains("ANTENNA_POSITION")),
+            "{key} must be checked even when the array still holds 15 values"
+        );
+    }
+}
+
+#[test]
+fn antenna_positions_follow_the_cartesian_component_labels() {
+    let root = tempfile::tempdir().expect("root");
+    let store = fixture(root.path(), "ms_trial.ps.zarr");
+    let zarr = Arc::new(FilesystemStore::new(&store).expect("store"));
+    let labels = Array::open(zarr, "/ms_trial_0/antenna_xds/cartesian_pos_label").expect("labels");
+    let relabel = |order: [char; 3]| {
+        labels
+            .store_array_subset(&labels.subset_all(), order.map(|c| vec![c]).as_slice())
+            .expect("relabel");
+    };
+    let [x, y, z] = Msv4Observation::open(&store)
+        .expect("original")
+        .catalogue()
+        .antennas[0]
+        .position
+        .values();
+    relabel(['z', 'x', 'y']);
+    let reordered = Msv4Observation::open(&store).expect("permuted");
+    assert_eq!(
+        reordered.catalogue().antennas[0].position.values(),
+        [y, z, x]
+    );
+
+    relabel(['x', 'y', 'x']);
+    assert!(matches!(
+        Msv4Observation::open(&store),
+        Err(ObservationError::InvalidStore { reason }) if reason.contains("cartesian_pos_label")
+    ));
+
+    std::fs::remove_dir_all(dataset(&store).join("antenna_xds/cartesian_pos_label"))
+        .expect("omit the optional coordinate");
+    let unlabelled = Msv4Observation::open(&store).expect("implicit xyz");
+    assert_eq!(
+        unlabelled.catalogue().antennas[0].position.values(),
+        [x, y, z]
+    );
+}
+
 /// The reader decodes bytes into the caller's typed buffers, so a variable
 /// of another data type, even one of the same width (an `int32` weight, a
 /// `uint8` bitmask flag, a `float64` "visibility"), or with its dimensions
