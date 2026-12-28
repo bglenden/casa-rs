@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use casa_coordinates::{CoordinateModel, CoordinateSystem, CoordinateType};
+use casa_coordinates::{Coordinate, CoordinateModel, CoordinateSystem, CoordinateType};
 use casa_core::measures::MeasureError;
 use casa_images::{ImageError, ImageInfo, PagedImage};
 use casa_imaging_model::{
@@ -428,7 +428,9 @@ fn extract_reffreq_hz(coordinates: &CoordinateSystem) -> Option<f64> {
     let CoordinateModel::Spectral(spec) = coordinates.coordinate(idx) else {
         return None;
     };
-    spec.world_frequency_hz(0.0)
+    // CASA uses ia.summary()["refval"] even when the spectral reference
+    // pixel lies outside the single-channel image.
+    spec.value_in_hz(spec.reference_value()[0])
         .ok()
         .filter(|hz| hz.is_finite() && *hz > 0.0)
 }
