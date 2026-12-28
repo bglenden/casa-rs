@@ -321,6 +321,20 @@ fn memory<T>(array: &ArrayD<T>) -> MsResult<&[T]> {
         .ok_or_else(|| input("visibility block is not contiguous"))
 }
 
+fn check_correlation_axis<T: PartialEq>(first: &[T], other: &[T]) -> MsResult<()> {
+    if first.len() != other.len() {
+        return Err(input(
+            "selected data descriptions have different correlation counts",
+        ));
+    }
+    if first != other {
+        return Err(input(
+            "selected data descriptions have different correlation types or order",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn axis_info(
     ms: &MeasurementSet,
     ids: &[i32],
@@ -342,21 +356,38 @@ pub(super) fn axis_info(
             first_row
         })
         .ok_or_else(|| input("no data descriptions in selection"))?;
+    let descriptions = indices.collect::<MsResult<BTreeSet<_>>>()?;
+    // A shared axis describes the output products, even when the stored slots
+    // differ. Legacy axes instead describe the selector's initialized layout.
+    let first_id = usize::try_from(*first).map_err(|_| input("negative DATA_DESC_ID"))?;
+    let others = descriptions.iter().copied().filter(|&id| id != first_id);
     let labels = options.legacy_axes.and_then(|axes| axes.correlation_labels);
     let correlations = if let Some(labels) = labels {
         labels.to_vec()
     } else if let Some(polarization) = options.polarization {
-        polarization
-            .types(*first)?
-            .iter()
-            .map(|name| name.name().to_owned())
-            .collect()
+        let types = polarization.types(*first)?;
+        if options.legacy_axes.is_none() {
+            for id in others {
+                check_correlation_axis(types, polarization.types(id as i32)?)?;
+            }
+        }
+        types.iter().map(|name| name.name().to_owned()).collect()
     } else {
-        let first = usize::try_from(*first).map_err(|_| input("negative DATA_DESC_ID"))?;
-        let pol_id = usize::try_from(dd.polarization_id(first)?)
-            .map_err(|_| input("negative POLARIZATION_ID"))?;
-        ms.polarization()?
-            .corr_type(pol_id)?
+        let pol_id = |id| {
+            usize::try_from(dd.polarization_id(id)?).map_err(|_| input("negative POLARIZATION_ID"))
+        };
+        let pol = ms.polarization()?;
+        let first_pol = pol_id(first_id)?;
+        let codes = pol.corr_type(first_pol)?;
+        if options.legacy_axes.is_none() {
+            for id in others {
+                let other = pol_id(id)?;
+                if other != first_pol {
+                    check_correlation_axis(&codes, &pol.corr_type(other)?)?;
+                }
+            }
+        }
+        codes
             .into_iter()
             .map(|code| {
                 StokesType::from_code(code)
@@ -365,7 +396,6 @@ pub(super) fn axis_info(
             })
             .collect()
     };
-    let descriptions = indices.collect::<MsResult<BTreeSet<_>>>()?;
     let windows = descriptions
         .into_iter()
         .map(|id| dd.spectral_window_id(id))
