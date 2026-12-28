@@ -48,7 +48,7 @@ pub enum LatticeError {
         got: usize,
     },
 
-    /// Shape mismatch between source and destination in a copy or put operation.
+    /// A supplied lattice or array has the wrong shape.
     #[error("shape mismatch: expected {expected:?}, got {got:?}")]
     ShapeMismatch {
         /// Expected shape.

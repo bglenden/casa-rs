@@ -346,22 +346,62 @@ fn duplicate_or_out_of_bounds_axes_error_cleanly() {
 }
 
 #[test]
-fn empty_selection_returns_nan_stats_and_no_positions() {
-    let lat = ArrayLattice::new(ArrayD::from_shape_fn(IxDyn(&[8]), |idx| idx[0] as f32));
+fn zero_extent_statistics_reject_the_cursor_on_any_axis() {
+    for shape in [&[0, 2][..], &[2, 0], &[2, 0, 1]] {
+        let lat = ArrayLattice::<f32>::zeros(shape.to_vec());
+        assert_eq!(lat.nice_cursor_shape(), shape);
+        let stats = LatticeStatistics::new(&lat);
+        assert!(matches!(
+            stats.get_statistic(Statistic::Npts),
+            Err(LatticeError::InvalidTraversal(_))
+        ));
+    }
+}
+
+#[test]
+fn mismatched_masks_fail_before_reading_and_can_be_replaced() {
+    let lat = CountingLattice::new(ArrayD::from_elem(IxDyn(&[2, 3]), 7.0_f32));
     let mut stats = LatticeStatistics::new(&lat);
-    stats.set_include_range(100.0, 200.0);
+    for shape in [&[1, 3][..], &[3, 3], &[3], &[3, 2]] {
+        stats.set_pixel_mask(ArrayD::from_elem(IxDyn(shape), true));
+        for stat in [Statistic::Sum, Statistic::Median] {
+            assert!(matches!(
+                stats.get_statistic(stat),
+                Err(LatticeError::ShapeMismatch { expected, got })
+                    if expected == [2, 3] && got == shape
+            ));
+        }
+    }
+    stats.set_axes(vec![0]);
+    assert!(matches!(
+        stats.get_min_max_pos(),
+        Err(LatticeError::ShapeMismatch { .. })
+    ));
+    assert_eq!(lat.slice_calls(), 0);
+    stats.set_pixel_mask(ArrayD::from_elem(IxDyn(&[2, 3]), true));
+    let sums = stats.get_statistic(Statistic::Sum).unwrap();
+    assert_eq!(sums, ArrayD::from_elem(IxDyn(&[3]), 14.0));
+}
 
-    let mean = stats.get_statistic(Statistic::Mean).unwrap();
-    let sigma = stats.get_statistic(Statistic::Sigma).unwrap();
-    let median = stats.get_statistic(Statistic::Median).unwrap();
-    let (min_pos, max_pos) = stats.get_min_max_pos().unwrap();
+#[test]
+fn empty_selections_return_empty_global_stats_and_no_positions() {
+    let lat = ArrayLattice::new(ArrayD::from_shape_fn(IxDyn(&[8]), |idx| idx[0] as f32));
+    let mut ranged = LatticeStatistics::new(&lat);
+    ranged.set_include_range(100.0, 200.0);
+    let mut masked = LatticeStatistics::new(&lat);
+    masked.set_pixel_mask(ArrayD::from_elem(IxDyn(lat.shape()), false));
 
-    assert!(stats.get_statistic(Statistic::Npts).unwrap().is_empty());
-    assert!(mean.is_empty());
-    assert!(sigma.is_empty());
-    assert!(median.is_empty());
-    assert_eq!(min_pos, None);
-    assert_eq!(max_pos, None);
+    for stats in [ranged, masked] {
+        for stat in [
+            Statistic::Npts,
+            Statistic::Mean,
+            Statistic::Sigma,
+            Statistic::Median,
+        ] {
+            assert_eq!(stats.get_statistic(stat).unwrap().shape(), &[0]);
+        }
+        assert_eq!(stats.get_min_max_pos().unwrap(), (None, None));
+    }
 }
 
 #[test]
