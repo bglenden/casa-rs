@@ -585,6 +585,16 @@ impl VirtualColumnEngine for CompressComplexEngine {
         bound_cols: &[(usize, &PlainColumnEntry)],
         rows: &mut [RecordValue],
     ) -> Result<(), StorageError> {
+        self.materialize_with_undefined(ctx, bound_cols, rows, &mut [])
+    }
+
+    fn materialize_with_undefined(
+        &self,
+        ctx: &VirtualContext,
+        bound_cols: &[(usize, &PlainColumnEntry)],
+        rows: &mut [RecordValue],
+        undefined: &mut [std::collections::HashSet<String>],
+    ) -> Result<(), StorageError> {
         for &(desc_idx, _pc) in bound_cols {
             let col_desc = &ctx.col_descs[desc_idx];
             let col_name = &col_desc.col_name;
@@ -640,6 +650,13 @@ impl VirtualColumnEngine for CompressComplexEngine {
                             decompress_complex_sd(v, scale, offset, target_type)?
                         }
                     },
+                    None if undefined
+                        .get(row_idx)
+                        .is_some_and(|cells| cells.contains(&stored_col_name)) =>
+                    {
+                        undefined[row_idx].insert(col_name.clone());
+                        continue;
+                    }
                     None => {
                         return Err(StorageError::FormatMismatch(format!(
                             "CompressComplex: stored column '{stored_col_name}' \

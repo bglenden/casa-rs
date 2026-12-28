@@ -246,3 +246,44 @@ fn variable_string_shapes_fall_back_to_cells_for_standard_storage() {
     assert_eq!(reopened.array_shape(0, "DATA").unwrap(), Some(vec![2]));
     assert_eq!(reopened.array_shape_uncached(1, "DATA").unwrap(), None);
 }
+
+#[test]
+fn compressed_complex_rows_inherit_undefined_packed_cells() {
+    let schema = TableSchema::new(vec![
+        ColumnSchema::array_variable("PACKED", PrimitiveType::Int32, Some(2)),
+        ColumnSchema::array_variable("DATA", PrimitiveType::Complex32, Some(2)),
+    ])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    table
+        .bind_compress_complex_column("DATA", "PACKED", 1.0, 0.0, false)
+        .unwrap();
+    table.add_row(RecordValue::default()).unwrap();
+    let packed = ArrayD::from_elem(IxDyn(&[2, 3]), 65_538);
+    table
+        .add_row(RecordValue::new(vec![RecordField::new(
+            "PACKED",
+            Value::Array(ArrayValue::Int32(packed)),
+        )]))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("compressed");
+    table
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    let selected = reopened
+        .column_accessor("DATA")
+        .unwrap()
+        .array_cells_owned_uncached(&[1, 0])
+        .unwrap();
+    assert!(selected[1].is_none());
+    let rows = reopened.rows().unwrap();
+    assert!(rows[0].get("DATA").is_none());
+    assert!(reopened.undefined_cells().unwrap()[0].contains("DATA"));
+    let Some(Value::Array(ArrayValue::Complex32(data))) = rows[1].get("DATA") else {
+        panic!("expected complex DATA");
+    };
+    assert_eq!(data[[1, 2]], casa_core::Complex32::new(1.0, 2.0));
+}

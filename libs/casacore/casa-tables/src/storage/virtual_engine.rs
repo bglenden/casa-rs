@@ -60,6 +60,18 @@ pub(crate) trait VirtualColumnEngine: fmt::Debug {
         bound_cols: &[(usize, &PlainColumnEntry)],
         rows: &mut [RecordValue],
     ) -> Result<(), StorageError>;
+
+    /// Engines with optional source cells can propagate the storage
+    /// manager's explicit undefined markers to their virtual columns.
+    fn materialize_with_undefined(
+        &self,
+        ctx: &VirtualContext,
+        bound_cols: &[(usize, &PlainColumnEntry)],
+        rows: &mut [RecordValue],
+        _undefined: &mut [std::collections::HashSet<String>],
+    ) -> Result<(), StorageError> {
+        self.materialize(ctx, bound_cols, rows)
+    }
 }
 
 /// Look up a virtual engine implementation by its C++ type name.

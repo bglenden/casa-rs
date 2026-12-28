@@ -377,6 +377,7 @@ impl CompositeStorage {
             nrrow,
             requested_columns,
             &mut rows,
+            &mut undefined_cells,
         )?;
         Ok(LoadedPlainRows {
             rows,
@@ -485,6 +486,7 @@ fn materialize_virtual_columns(
     nrrow: usize,
     requested_columns: Option<&HashSet<&str>>,
     rows: &mut [RecordValue],
+    undefined_cells: &mut [HashSet<String>],
 ) -> Result<HashSet<String>, StorageError> {
     let mut virtual_columns = HashSet::new();
     let has_virtual = table_dat
@@ -533,7 +535,7 @@ fn materialize_virtual_columns(
             nrrow,
         };
 
-        engine.materialize(&ctx, &bound_cols, rows)?;
+        engine.materialize_with_undefined(&ctx, &bound_cols, rows, undefined_cells)?;
     }
     Ok(virtual_columns)
 }
