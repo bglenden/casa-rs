@@ -258,6 +258,11 @@ fn signal_to_noise(
             squared_error += 4. * weight * (0.5 * residual).sin().powi(2);
             total_weight += weight;
             observations += 1;
+            // CASA keeps small positive weights in the fit and residual power,
+            // but omits them when building the phase covariance.
+            if sample.weight < f32::EPSILON {
+                return;
+            }
             let curvature = weight * (observed - predict(&terms[..n], initial)).cos();
             let [_, delay, rate, dispersion] = design;
             // CASA evaluates the AIPS phase covariance at the initial FFT estimate.
