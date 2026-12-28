@@ -17,7 +17,7 @@ pub(crate) fn interpolate(entries: &[EopEntry], mjd: f64) -> Option<EopValues> {
     let first_mjd = entries[0].mjd;
     let last_mjd = entries[entries.len() - 1].mjd;
 
-    if mjd < first_mjd || mjd > last_mjd {
+    if !(first_mjd..=last_mjd).contains(&mjd) {
         return None;
     }
 

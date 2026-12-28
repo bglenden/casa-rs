@@ -14,6 +14,33 @@ fn release_snapshot_path() -> PathBuf {
 }
 
 #[test]
+fn a_nan_epoch_cannot_produce_an_earth_orientation_sample() {
+    use std::sync::Arc;
+
+    use casa_core::measures::{EpochRef, MEpoch, MeasFrame, MeasureError, MeasuresProvider};
+
+    let directory = tempfile::tempdir().unwrap();
+    install_packaged_snapshot(&release_snapshot_path(), directory.path()).unwrap();
+    let runtime =
+        Arc::new(MeasuresRuntime::open(directory.path(), RuntimePolicy::default()).unwrap());
+    let frame = MeasFrame::new().with_measures(runtime.clone());
+    let epoch = MEpoch::from_mjd(f64::NAN, EpochRef::UTC);
+    assert!(matches!(
+        epoch.convert_to(EpochRef::UT1, &frame),
+        Err(MeasureError::ModelError {
+            model: "IERS EOP",
+            ..
+        })
+    ));
+    assert!(runtime.eop().unwrap().interpolate(f64::NAN).is_none());
+    assert!(runtime.eop_values(f64::NAN).is_err());
+    assert!(frame.polar_motion_for_mjd(f64::NAN).is_err());
+    // A valid but unavailable date still has the ordinary missing-data result.
+    assert!(runtime.eop_values(30_000.0).unwrap().is_none());
+    assert!(runtime.eop_values(60_000.0).unwrap().is_some());
+}
+
+#[test]
 fn packaged_runtime_reports_the_2017_leap_second() {
     let directory = tempfile::tempdir().unwrap();
     let archive = release_snapshot_path();

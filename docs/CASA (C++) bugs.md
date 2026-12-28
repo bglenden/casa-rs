@@ -6192,6 +6192,21 @@ does not cover the current date. The fixture retains CASA's exact
 display and uses direct TDB and TT conversions as independent controls
 (#1252).
 
+## A NaN UTC date can produce an apparent UT1 result
+
+With the bundled IERS tables, CASA 6.7.6.14 accepts
+`me.epoch("UTC", qa.quantity(float("nan"), "d"))`. Passing that epoch to
+`me.measure(epoch, "UT1")` reports that the date is outside IERS coverage
+and returns a UT1 record whose value is NaN.
+
+A NaN date cannot identify two daily samples. In casa-rs the table
+returns no sample and the runtime reports an IERS model error during
+UTC to UT1 conversion. The Python measures tool logs the error and
+returns an empty record. A finite date outside coverage still follows
+the ordinary missing-data path. The public Rust regression
+`a_nan_epoch_cannot_produce_an_earth_orientation_sample` also checks
+that a later valid query succeeds.
+
 ## Component spectrum changes can discard data
 
 - Status: CASA clears a frequency error or leaves a partial update after an error; casa-rs preserves existing data (#1053).
