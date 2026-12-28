@@ -3228,6 +3228,27 @@ a single direction exactly as given, whether a string or a list of one. A
 list of several is the pointings themselves, as in CASA. The rounding
 carries no information, so the exact direction is the better answer.
 
+## `applycal` accepts a non-finite visibility or solution time
+
+With CASA 6.7.6.14, use the ordered 120-row `alternating_fields` fixture
+from `tools/casa-compat/gaincal_oracle.py` with `first=0` and its G table.
+On separate copies set either MAIN `TIME` at row 10 or solution `TIME` at
+row 0 to NaN. Keep `TIME_CENTROID` unchanged. Run `applycal` with that
+table, `gainfield=['0']`, `interp=['linear']`, `calwt=False`,
+`applymode='calonly'` and `flagbackup=False`.
+
+CASA completes both requests with finite corrected data in all 120 rows.
+With the invalid solution time, the first correlation and channel at
+row 20 change from 1.00750065 to 1.08416677, both real. A non-finite
+time cannot locate a visibility or a gain on the interpolation axis.
+
+casa-rs rejects a non-finite `TIME` in a selected visibility or a loaded
+parameter solution and identifies the offending row before correction.
+This leaves the usual rejected-request setup, including any requested
+flag backup, unchanged. The checks use `TIME` alone. See
+`apply_rejects_only_selected_nonfinite_main_times` and
+`apply_rejects_nonfinite_solution_times_before_correction`.
+
 ## A gain table's solved window records its frequency as its resolution and total bandwidth
 
 - Status: CASA behaviour casa-rs follows, for CASA's append (#917)

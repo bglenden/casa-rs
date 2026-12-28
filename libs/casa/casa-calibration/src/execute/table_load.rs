@@ -103,6 +103,12 @@ pub(super) fn load_parameters(
             continue;
         };
         let time_seconds = scalars.time(&table, row_index)?;
+        if !time_seconds.is_finite() {
+            return Err(ApplyExecutionError::UnsupportedCalibrationTable {
+                path: path.display().to_string(),
+                reason: format!("non-finite TIME at row {row_index}"),
+            });
+        }
         if let Some(col) = batch_param_col
             && row_index.is_multiple_of(gain_arrays::GainArrayBatch::ROWS)
         {
