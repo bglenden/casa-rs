@@ -100,6 +100,28 @@ def test_world_offsets_of_a_sliced_direction_axis(casa, axes):
         _assert_value(getattr(left, name)(value, 1), getattr(right, name)(value, 1))
 
 
+@pytest.mark.parametrize("order", [[2, 0, 1], [1, 2, 0], [0, 2, 1]])
+def test_transposed_slice_reuses_the_hidden_longitude_for_each_world_column(casa, order):
+    source = casa.coordsys().newcoordsys(direction=True, stokes="I Q", linear=1)
+    assert source.setunits(["deg", "deg"], "direction")
+    assert source.setreferencevalue([20.0, 5.0], "direction")
+    record = source.torecord()
+    record["worldreplace0"] = np.array([7.0, 0.0])
+    for i, axes in enumerate(([-1, 0], [1], [2])):
+        record[f"pixelmap{i}"] = record[f"worldmap{i}"] = np.array(axes, dtype=np.int32)
+    world = np.array([[4.5, 5.0, 5.8, 4.5], [2., 1., 2., 2.], [8., 12., 20., 8.]])[order]
+    rust = tools.coordsys()
+    oracle = casa.coordsys()
+    for cs in (rust, oracle):
+        assert cs.fromrecord(record)
+        assert cs.transpose(order)
+    expected = oracle.torelmany(world, 1)
+    actual = rust.torelmany(world, 1)
+    _assert_value(actual, expected)
+    _assert_value(rust.toabsmany(actual), oracle.toabsmany(expected))
+    np.testing.assert_array_equal(actual["numeric"][:, 0], actual["numeric"][:, -1])
+
+
 def test_absolute_offset_measures_keep_the_native_frames(casa):
     original = casa.coordsys().newcoordsys(direction=True, spectral=True)
     record = original.torecord()
