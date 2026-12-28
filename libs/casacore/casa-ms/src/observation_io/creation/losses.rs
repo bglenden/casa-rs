@@ -143,6 +143,14 @@ pub fn inventory(
         // An MSv4 holds no sigma: an MSv2 destination states one.
         if destination == Store::Msv2 {
             losses.push(Loss::SigmaDerived);
+        } else if catalogue
+            .sources
+            .iter()
+            .any(|source| !source.records.is_empty())
+        {
+            // The MSv4 writer keeps source names, but omits source
+            // directions and lines, just as for an MSv2 SOURCE table.
+            losses.push(Loss::Table(SubtableId::Source.name().to_string()));
         }
     } else {
         let ms = crate::MeasurementSet::open_retained_read(source).map_err(storage)?;
