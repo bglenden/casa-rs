@@ -360,7 +360,7 @@ fn destination(
     data_groups: &[&str],
     grid: &TimeBaselineGrid,
 ) -> Result<(Destination, Vec<f64>), ObservationError> {
-    let groups = data_groups
+    let mut groups = data_groups
         .iter()
         .map(|name| {
             catalogue
@@ -382,11 +382,20 @@ fn destination(
             what: "data groups that do not share the first group's flags, weights and UVW",
         });
     }
-    let mut names: Vec<&str> = data_groups.to_vec();
-    names.sort_unstable();
-    names.dedup();
-    if names.len() != data_groups.len() {
+    if crate::observation_io::distinct(data_groups).len() != data_groups.len() {
         return Err(request_error("a data group is declared twice"));
+    }
+    // Distinct group names can acquire the same uppercase suffix. Resolve
+    // the destination variables once for both the group records and arrays.
+    let mut variables = HashMap::new();
+    for (index, group) in groups.iter_mut().enumerate() {
+        group.visibilities = visibility_variable(index, &group.name);
+        if let Some(other) = variables.insert(&group.visibilities, &group.name) {
+            return Err(request_error(format!(
+                "data groups {other} and {} would both write {}",
+                group.name, group.visibilities
+            )));
+        }
     }
     let entry = catalogue.partition(partition).clone();
     let times = grid.times_s.len();
@@ -538,11 +547,11 @@ impl Msv4Writer {
         fields_xds: &str,
     ) -> Result<(), ObservationError> {
         let mut groups = serde_json::Map::new();
-        for (index, group) in self.target.groups.iter().enumerate() {
+        for group in &self.target.groups {
             groups.insert(
                 group.name.clone(),
                 json!({
-                    "correlated_data": visibility_variable(index, &group.name),
+                    "correlated_data": group.visibilities,
                     "flag": "FLAG",
                 "weight": "WEIGHT",
                 "uvw": "UVW",
@@ -738,11 +747,10 @@ impl Msv4Writer {
             .target
             .groups
             .iter()
-            .enumerate()
-            .map(|(index, group)| {
+            .map(|group| {
                 create_array(
                     store,
-                    &format!("{root}/{}", visibility_variable(index, &group.name)),
+                    &format!("{root}/{}", group.visibilities),
                     cube(
                         "complex64",
                         8,

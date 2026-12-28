@@ -131,8 +131,9 @@ impl Msv4ProcessingSetWriter {
     /// # Errors
     ///
     /// When the processing set already has a dataset of that name, the
-    /// declaration is inconsistent (a group missing, declared twice, or
-    /// not sharing the first's flags, weights and UVW), a shared spectral
+    /// declaration is inconsistent (a group missing, declared twice,
+    /// colliding with another group's visibility variable, or not
+    /// sharing the first's flags, weights and UVW), a shared spectral
     /// window has conflicting metadata, or a frame, scale or unit is
     /// outside the profile. A conflict leaves the dataset incomplete and
     /// prevents [`Self::finish`] from publishing the set.
