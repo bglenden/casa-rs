@@ -187,3 +187,46 @@ def test_velocity_axis_survives_all_native_writer_reader_pairs(casa, tmp_path):
                 np.testing.assert_allclose(coords.topixel([expected])["numeric"], [1.0], atol=1.e-9)
             finally:
                 image.done()
+
+
+@pytest.mark.parametrize(
+    "field,values",
+    [
+        ("worldvalues", [1450e6, 1443e6, 1444e6, 1420e6]),
+        ("worldvalues", [1450e6, 1443e6, 1443e6, 1420e6]),
+        ("pixelvalues", [0.0, 2.0, 1.0, 3.0]),
+    ],
+)
+def test_restore_checks_spectral_samples_before_renumbering_channels(casa, field, values):
+    source = casa.coordsys().newcoordsys(spectral=True)
+    assert source.setspectral(frequencies=samples([1450, 1443, 1442, 1420], "MHz"))
+    record = source.torecord()
+    record["spectral0"]["tabular"][field] = np.array(values)
+    for api in (tools, casa):
+        cs = api.coordsys().newcoordsys(spectral=True)
+        before = cs.toworld([2.0])
+        with pytest.raises(RuntimeError, match="monotonically"):
+            cs.fromrecord(record)
+        _assert_value(cs.toworld([2.0]), before)
+
+
+def test_failed_spectral_replacement_keeps_the_native_image_readable(casa, tmp_path):
+    cs = casa.coordsys().newcoordsys(spectral=True)
+    assert cs.setspectral(frequencies=samples([1450, 1443, 1442, 1420], "MHz"))
+    path = str(tmp_path / "spectrum.im")
+    image = tools.image()
+    assert image.fromshape(path, [4], cs.torecord())
+    try:
+        invalid = cs.torecord()
+        invalid["spectral0"]["tabular"]["worldvalues"][2] = 1444e6
+        with pytest.raises(RuntimeError, match="monotonically"):
+            image.setcoordsys(invalid)
+        np.testing.assert_allclose(image.coordsys().toworld([2.0])["numeric"], [1442e6])
+    finally:
+        image.done()
+    reopened = casa.image()
+    assert reopened.open(path)
+    try:
+        np.testing.assert_allclose(reopened.coordsys().toworld([2.0])["numeric"], [1442e6])
+    finally:
+        reopened.done()
