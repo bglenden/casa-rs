@@ -54,7 +54,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 
 use casa_core::cancellation::Cancellation;
-use ndarray::{ArrayD, Dimension, IxDyn};
+use ndarray::{ArrayD, Dimension};
 
 use crate::execution::{
     ChunkTask, ExecutionInputs, ExecutionMode, ExecutionPolicy, ExecutionResources,
@@ -445,13 +445,11 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
         Ok(())
     }
 
-    fn filter_state<'b>(&'b self, _mask_strides: Option<&'b [usize]>) -> FilterState<'b> {
+    fn filter_state(&self) -> FilterState<'_> {
         FilterState {
             include_range: self.include_range,
             exclude_range: self.exclude_range,
             mask: self.mask.as_ref(),
-            mask_slice: None,
-            mask_strides: None,
         }
     }
 
@@ -493,11 +491,7 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
 
     fn build_global_basic_cache(&self) -> Result<BasicStatsCache, LatticeError> {
         let cancellation = self.cancellation;
-        let mask_strides = self.mask.as_ref().and_then(|mask| {
-            mask.as_slice_memory_order()
-                .map(|_| c_order_strides(self.lattice.shape()))
-        });
-        let filters = self.filter_state(mask_strides.as_deref());
+        let filters = self.filter_state();
 
         let strategy = self.basic_execution_strategy(std::mem::size_of::<GlobalBasicPartial>())?;
         let partial = try_reduce_read_chunks(
@@ -531,11 +525,7 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
 
     fn build_axis_basic_cache(&self, layout: &AxisLayout) -> Result<BasicStatsCache, LatticeError> {
         let cancellation = self.cancellation;
-        let mask_strides = self.mask.as_ref().and_then(|mask| {
-            mask.as_slice_memory_order()
-                .map(|_| c_order_strides(self.lattice.shape()))
-        });
-        let filters = self.filter_state(mask_strides.as_deref());
+        let filters = self.filter_state();
         let per_worker_state_bytes = layout
             .n_out
             .saturating_mul(std::mem::size_of::<RunningStats>());
@@ -567,11 +557,7 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
 
     fn build_global_order_cache(&self) -> Result<OrderStatsCache, LatticeError> {
         let cancellation = self.cancellation;
-        let mask_strides = self.mask.as_ref().and_then(|mask| {
-            mask.as_slice_memory_order()
-                .map(|_| c_order_strides(self.lattice.shape()))
-        });
-        let filters = self.filter_state(mask_strides.as_deref());
+        let filters = self.filter_state();
         let reserve = global_order_reserve(self.lattice.nelements(), self.has_sparse_filter());
         let strategy = self.order_execution_strategy(
             reserve
@@ -603,11 +589,7 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
 
     fn build_axis_order_cache(&self, layout: &AxisLayout) -> Result<OrderStatsCache, LatticeError> {
         let cancellation = self.cancellation;
-        let mask_strides = self.mask.as_ref().and_then(|mask| {
-            mask.as_slice_memory_order()
-                .map(|_| c_order_strides(self.lattice.shape()))
-        });
-        let filters = self.filter_state(mask_strides.as_deref());
+        let filters = self.filter_state();
         let reserve_per_bucket = axis_order_reserve(
             layout.collapsed_size,
             self.has_sparse_filter(),
@@ -797,8 +779,6 @@ struct FilterState<'a> {
     include_range: Option<[f64; 2]>,
     exclude_range: Option<[f64; 2]>,
     mask: Option<&'a ArrayD<bool>>,
-    mask_slice: Option<&'a [bool]>,
-    mask_strides: Option<&'a [usize]>,
 }
 
 fn accumulate_global_basic_chunk<T: StatsElement>(
@@ -808,29 +788,44 @@ fn accumulate_global_basic_chunk<T: StatsElement>(
 ) -> Result<(), LatticeError> {
     let compare_ties = !chunk.data.view().reversed_axes().is_standard_layout();
     for_each_accepted_value_in_chunk(chunk, filters, |idx, value| {
-        if partial.accum.npts == 0
-            || value < partial.accum.min
-            || (compare_ties
-                && value == partial.accum.min
-                && earlier_pixel(idx, partial.min_pos.as_deref()))
-        {
-            partial.min_pos = Some(idx.to_vec());
+        if partial.accum.npts == 0 || value < partial.accum.min {
+            store_position(&mut partial.min_pos, idx);
+        } else if compare_ties && value == partial.accum.min {
+            keep_earlier_pixel(&mut partial.min_pos, idx);
         }
-        if partial.accum.npts == 0
-            || value > partial.accum.max
-            || (compare_ties
-                && value == partial.accum.max
-                && earlier_pixel(idx, partial.max_pos.as_deref()))
-        {
-            partial.max_pos = Some(idx.to_vec());
+        if partial.accum.npts == 0 || value > partial.accum.max {
+            store_position(&mut partial.max_pos, idx);
+        } else if compare_ties && value == partial.accum.max {
+            keep_earlier_pixel(&mut partial.max_pos, idx);
         }
         partial.accum.push(value);
     })
 }
 
-fn earlier_pixel(pixel: &[usize], previous: Option<&[usize]>) -> bool {
-    // casacore visits pixels with axis zero varying fastest.
-    previous.is_none_or(|previous| pixel.iter().rev().lt(previous.iter().rev()))
+fn store_position(position: &mut Option<Vec<usize>>, pixel: &[usize]) {
+    match position {
+        Some(previous) => previous.copy_from_slice(pixel),
+        None => *position = Some(pixel.to_vec()),
+    }
+}
+
+fn keep_earlier_pixel(position: &mut Option<Vec<usize>>, pixel: &[usize]) {
+    let previous = position.get_or_insert_with(|| pixel.to_vec());
+    // Axis zero varies fastest in casacore order. On a tie the slower axes
+    // already agree, so a reversed run usually needs just one coordinate write.
+    for axis in (0..pixel.len()).rev() {
+        match pixel[axis].cmp(&previous[axis]) {
+            Ordering::Equal => continue,
+            Ordering::Greater => return,
+            Ordering::Less => {
+                previous[axis] = pixel[axis];
+                if axis != 0 {
+                    previous[..axis].copy_from_slice(&pixel[..axis]);
+                }
+                return;
+            }
+        }
+    }
 }
 
 fn accumulate_axis_basic_chunk<T: StatsElement>(
@@ -873,22 +868,27 @@ fn for_each_accepted_value_in_chunk<T: StatsElement>(
     let origin = &chunk.cursor.position;
 
     if let Some(values) = chunk.data.as_slice_memory_order() {
-        let axis_order = memory_order_axis_path(chunk.data.strides());
-        let mut full_idx = origin.clone();
-        let last = values.len().saturating_sub(1);
-        for (i, value) in values.iter().enumerate() {
+        if values.is_empty() {
+            return Ok(());
+        }
+        let strides = chunk.data.strides();
+        let mut full_idx = Vec::with_capacity(strides.len());
+        let mut axes = Vec::with_capacity(strides.len());
+        for (axis, &stride) in strides.iter().enumerate() {
+            let low = origin[axis];
+            let high = low + (chunk.cursor.shape[axis] - 1);
+            // The lowest address lies at the high logical end of each reversed axis.
+            let (first, last) = if stride < 0 { (high, low) } else { (low, high) };
+            full_idx.push(first);
+            axes.push(MemoryAxis { axis, first, last });
+        }
+        axes.sort_unstable_by_key(|a| (strides[a.axis].unsigned_abs(), a.axis));
+        for value in values {
             let fv = value.to_f64_stats();
             if accept_idx_fast(filters, fv, &full_idx) {
                 f(&full_idx, fv);
             }
-            if i != last {
-                advance_position_in_axis_order(
-                    &mut full_idx,
-                    origin,
-                    &chunk.cursor.shape,
-                    &axis_order,
-                );
-            }
+            advance_position_in_axis_order(&mut full_idx, &axes);
         }
         return Ok(());
     }
@@ -905,18 +905,10 @@ fn for_each_accepted_value_in_chunk<T: StatsElement>(
 }
 
 fn accept_idx_fast(filters: &FilterState<'_>, value: f64, idx: &[usize]) -> bool {
-    if let Some(mask) = filters.mask {
-        let accept = if let (Some(mask_slice), Some(mask_strides)) =
-            (filters.mask_slice, filters.mask_strides)
-        {
-            let flat = flat_index(idx, mask_strides);
-            mask_slice[flat]
-        } else {
-            mask[IxDyn(idx)]
-        };
-        if !accept {
-            return false;
-        }
+    if let Some(mask) = filters.mask
+        && !mask[idx]
+    {
+        return false;
     }
 
     accept_value(filters, value)
@@ -1094,23 +1086,19 @@ impl GlobalBasicPartial {
             *self = other;
             return;
         }
-        if other.accum.min < self.accum.min
-            || (other.accum.min == self.accum.min
-                && other
-                    .min_pos
-                    .as_deref()
-                    .is_some_and(|position| earlier_pixel(position, self.min_pos.as_deref())))
-        {
+        if other.accum.min < self.accum.min {
             self.min_pos = other.min_pos;
-        }
-        if other.accum.max > self.accum.max
-            || (other.accum.max == self.accum.max
-                && other
-                    .max_pos
-                    .as_deref()
-                    .is_some_and(|position| earlier_pixel(position, self.max_pos.as_deref())))
+        } else if other.accum.min == self.accum.min
+            && let Some(pixel) = other.min_pos.as_deref()
         {
+            keep_earlier_pixel(&mut self.min_pos, pixel);
+        }
+        if other.accum.max > self.accum.max {
             self.max_pos = other.max_pos;
+        } else if other.accum.max == self.accum.max
+            && let Some(pixel) = other.max_pos.as_deref()
+        {
+            keep_earlier_pixel(&mut self.max_pos, pixel);
         }
         self.accum.merge(other.accum);
     }
@@ -1149,28 +1137,25 @@ fn merge_order_values(
     Ok(())
 }
 
-fn advance_position_in_axis_order(
-    full_idx: &mut [usize],
-    origin: &[usize],
-    shape: &[usize],
-    axis_order: &[usize],
-) {
-    for (order_pos, &axis) in axis_order.iter().enumerate() {
-        let limit = origin[axis] + shape[axis];
-        if full_idx[axis] + 1 < limit {
-            full_idx[axis] += 1;
-            for &reset_axis in axis_order.iter().take(order_pos) {
-                full_idx[reset_axis] = origin[reset_axis];
-            }
-            return;
-        }
-    }
+struct MemoryAxis {
+    axis: usize,
+    first: usize,
+    last: usize,
 }
 
-fn memory_order_axis_path(strides: &[isize]) -> Vec<usize> {
-    let mut axes: Vec<usize> = (0..strides.len()).collect();
-    axes.sort_by_key(|&axis| (strides[axis].unsigned_abs(), axis));
-    axes
+fn advance_position_in_axis_order(full_idx: &mut [usize], axes: &[MemoryAxis]) {
+    for &MemoryAxis { axis, first, last } in axes {
+        let index = &mut full_idx[axis];
+        if *index < last {
+            *index += 1;
+            return;
+        }
+        if *index > last {
+            *index -= 1;
+            return;
+        }
+        *index = first;
+    }
 }
 
 fn thread_parallelism() -> usize {
@@ -1187,13 +1172,6 @@ pub(crate) fn c_order_strides(shape: &[usize]) -> Vec<usize> {
         stride *= shape[axis];
     }
     strides
-}
-
-fn flat_index(idx: &[usize], strides: &[usize]) -> usize {
-    idx.iter()
-        .zip(strides.iter())
-        .map(|(&index, &stride)| index * stride)
-        .sum()
 }
 
 fn out_flat_index(full_idx: &[usize], out_axes: &[usize], out_strides: &[usize]) -> usize {

@@ -2,6 +2,8 @@
 
 use std::cell::Cell;
 
+use ndarray::{Axis, IxDyn, array};
+
 use super::*;
 use crate::{ArrayLattice, near_tol};
 
@@ -168,6 +170,44 @@ fn global_stats_respect_non_standard_mask_layout() {
     assert_eq!(
         stats.get_statistic(Statistic::Median).unwrap()[IxDyn(&[0])],
         10.5
+    );
+}
+
+#[test]
+fn reversed_contiguous_pixels_use_logical_positions_for_masks_and_axes() {
+    // Logical rows are [1, 2, 3] and [11, 12, 13], with both axes reversed in memory.
+    let mut data = array![[13_f32, 12., 11.], [3., 2., 1.]];
+    data.invert_axis(Axis(0));
+    data.invert_axis(Axis(1));
+    let lat = ArrayLattice::new(data.into_dyn());
+    let mut stats = LatticeStatistics::new(&lat);
+    assert_eq!(
+        stats.get_min_max_pos().unwrap(),
+        (Some(vec![0, 0]), Some(vec![1, 2]))
+    );
+
+    stats.set_pixel_mask(array![[true, false, true], [false, true, false]].into_dyn());
+    assert_eq!(stats.get_statistic(Statistic::Sum).unwrap()[[0]], 16.);
+    assert_eq!(stats.get_statistic(Statistic::Median).unwrap()[[0]], 3.);
+    stats.set_axes(vec![1]);
+    assert_eq!(
+        stats.get_statistic(Statistic::Sum).unwrap(),
+        array![4., 12.].into_dyn()
+    );
+    assert_eq!(
+        stats.get_statistic(Statistic::Median).unwrap(),
+        array![2., 12.].into_dyn()
+    );
+}
+
+#[test]
+fn reversed_extremum_ties_use_axis_zero_fastest() {
+    let mut data = array![[9., 4.], [1., 9.], [5., 1.]].reversed_axes();
+    data.invert_axis(Axis(1));
+    let lat = ArrayLattice::new(data.into_dyn());
+    assert_eq!(
+        LatticeStatistics::new(&lat).get_min_max_pos().unwrap(),
+        (Some(vec![1, 0]), Some(vec![1, 1]))
     );
 }
 
