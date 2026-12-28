@@ -660,21 +660,9 @@ impl Msv4Observation {
         }
         let names = strings(store, &format!("{path}/field_name"))?;
         let sources = strings(store, &format!("{path}/source_name"))?;
-        let (centres, attributes) =
-            numbers::<f64>(store, &format!("{path}/FIELD_PHASE_CENTER_DIRECTION"))?;
-        require_units(&attributes, "rad", "FIELD_PHASE_CENTER_DIRECTION")?;
-        let frame = direction_frame(&attributes, "FIELD_PHASE_CENTER_DIRECTION")?;
-        if frame != uvw_frame {
-            return Err(ObservationError::Unsupported {
-                what: "an MSv4 data group whose UVW frame is not its phase centres' frame",
-            });
-        }
-        if centres.len() != 2 * names.len() {
-            return Err(invalid(format!("{path} has one phase centre per field")));
-        }
-        let records = super::sources::records(store, path, names.len(), window)?;
+        let fixed = super::sources::fixed_fields(store, path, names.len(), window, uvw_frame)?;
         let mut indices = Vec::new();
-        for ((row, name), record) in names.iter().enumerate().zip(records) {
+        for ((row, name), (phase_centre, record)) in names.iter().enumerate().zip(fixed) {
             // XRADIO's placeholder for an absent source is none.
             let source_name = sources
                 .get(row)
@@ -685,11 +673,7 @@ impl Msv4Observation {
             });
             let entry = FieldEntry {
                 name: name.clone(),
-                phase_centre: MDirection::from_angles(
-                    centres[2 * row],
-                    centres[2 * row + 1],
-                    frame,
-                ),
+                phase_centre,
                 // MSv4 phase centres are in celestial frames (fk5, icrs).
                 reference_epoch: None,
                 source_name,

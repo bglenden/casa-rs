@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! A `field_and_source` dataset's sources (#976): each field's source
-//! direction and spectral lines, as XRADIO's `FieldSourceXds` states them
-//! for the dataset's window, read into the catalogue's logical sources.
+//! A `field_and_source` dataset's fixed phase centres and sources (#976).
+//! Its directions share one sky coordinate. Source records also carry
+//! the spectral lines for the dataset's window.
 //!
 //! XRADIO's converter fills them from the MSv2 `SOURCE` rows of the
 //! partition's window (`SPECTRAL_WINDOW_ID` equal to it, not −1), the first
@@ -30,8 +30,8 @@ use serde_json::{Map, Value};
 use zarrs::array::ArraySubset;
 
 use super::metadata::{
-    direction_frame, frequency_frame, has_node, invalid, open_array, require_layout, require_units,
-    storage, strings,
+    array_strings, direction_frame, frequency_frame, has_node, invalid, open_array, optional_array,
+    require_layout, require_units, storage, strings,
 };
 use super::read_store::ReadStore;
 
@@ -72,22 +72,49 @@ fn variable(
     Ok(Some((values, array.attributes().clone())))
 }
 
-/// The record each of the `rows` fields of the `field_and_source` dataset
-/// at `path` states of its source for `window`: `None` for a field whose
-/// source the dataset states nothing of.
-///
-/// # Errors
-///
-/// A variable whose shape is not one value (two for a direction) per field
-/// and line, whose units are not the schema's, or whose frame is unknown.
-pub(super) fn records(
+/// Both fixed directions use the same coordinate. The frame names the
+/// celestial system and the coordinate determines which component comes first.
+fn sky_axes(store: &Arc<ReadStore>, path: &str) -> Result<[usize; 2], ObservationError> {
+    let path = format!("{path}/sky_dir_label");
+    let axis = optional_array(store, &path)?.ok_or_else(|| invalid(format!("missing {path}")))?;
+    require_layout(&axis, &path, "fixed_length_utf32", &["sky_dir_label"])?;
+    if axis.shape() == [2] {
+        let labels = array_strings(&axis)?;
+        if labels == ["ra", "dec"] {
+            return Ok([0, 1]);
+        }
+        if labels == ["dec", "ra"] {
+            return Ok([1, 0]);
+        }
+    }
+    Err(invalid(format!("{path} must name ra and dec once each")))
+}
+
+/// Each fixed field's phase centre and its optional source record for
+/// `window`, in field order. The phase centres must share the UVW frame.
+pub(super) fn fixed_fields(
     store: &Arc<ReadStore>,
     path: &str,
     rows: usize,
     window: WindowId,
-) -> Result<Vec<Option<SourceRecord>>, ObservationError> {
+    uvw_frame: DirectionRef,
+) -> Result<impl Iterator<Item = (MDirection, Option<SourceRecord>)>, ObservationError> {
+    let name = "FIELD_PHASE_CENTER_DIRECTION";
+    let (centres, attributes) = variable(store, path, name, rows, 2, "sky_dir_label")?
+        .ok_or_else(|| invalid(format!("missing {path}/{name}")))?;
+    require_units(&attributes, "rad", name)?;
+    let frame = direction_frame(&attributes, name)?;
+    if frame != uvw_frame {
+        return Err(ObservationError::Unsupported {
+            what: "an MSv4 data group whose UVW frame is not its phase centres' frame",
+        });
+    }
+    let axes @ [ra, dec] = sky_axes(store, path)?;
     let stated = Stated::read(store, path, rows)?;
-    Ok((0..rows).map(|row| stated.record(row, window)).collect())
+    Ok((0..rows).map(move |row| {
+        let phase = MDirection::from_angles(centres[2 * row + ra], centres[2 * row + dec], frame);
+        (phase, stated.record(row, window, axes))
+    }))
 }
 
 /// What a `field_and_source` dataset states of its fields' sources, each
@@ -210,12 +237,12 @@ impl Stated {
 
     /// Field `row`'s record for `window`, or `None` when nothing of its
     /// source is stated.
-    fn record(&self, row: usize, window: WindowId) -> Option<SourceRecord> {
+    fn record(&self, row: usize, window: WindowId, [ra, dec]: [usize; 2]) -> Option<SourceRecord> {
         let stated = self.stated_lines(row);
         let direction = self
             .directions
             .as_ref()
-            .map(|(values, frame)| (values[2 * row], values[2 * row + 1], *frame))
+            .map(|(values, frame)| (values[2 * row + ra], values[2 * row + dec], *frame))
             .filter(|(longitude, latitude, _)| !longitude.is_nan() && !latitude.is_nan())
             .map(|(longitude, latitude, frame)| {
                 MDirection::from_angles(longitude, latitude, frame)
@@ -297,7 +324,7 @@ pub(super) fn add(
 }
 
 /// Whether two records of an MSv4 state the same: their window, direction
-/// and lines, bit for bit (what [`records`] reads).
+/// and lines, bit for bit (what [`fixed_fields`] reads).
 fn same_record(a: &SourceRecord, b: &SourceRecord) -> bool {
     let direction = |record: &SourceRecord| {
         record.direction.as_ref().map(|direction| {
