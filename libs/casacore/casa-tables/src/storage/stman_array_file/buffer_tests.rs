@@ -77,8 +77,8 @@ fn empty_string_records_keep_buffers_and_canonical_offsets() {
                 Some(number)
             );
             // In v0 the four padding bytes can contain a separately stored
-            // zero-length string. A nonzero offset must still invalidate the
-            // cursor, despite the resulting value also being an empty string.
+            // zero-length string. Its length word advances the cursor even
+            // though the resulting string is empty.
             if version == 0 {
                 let mut file = OpenOptions::new().write(true).open(&path).unwrap();
                 file.seek(SeekFrom::Start(24)).unwrap();
@@ -97,7 +97,7 @@ fn empty_string_records_keep_buffers_and_canonical_offsets() {
                 reader
                     .read_array_at(first, CasacoreDataType::TpString)
                     .unwrap();
-                assert_eq!(reader.pos, u64::MAX);
+                assert_eq!(reader.pos, 32);
                 assert_eq!(
                     reader
                         .read_array_at(second, CasacoreDataType::TpFloat)
@@ -368,4 +368,47 @@ fn string_offset_above_u32_is_refused_before_it_can_wrap_to_empty() {
         writer.write_typed_data(&text, CasacoreDataType::TpString),
         Err(StorageError::FormatMismatch(_))
     ));
+}
+
+#[test]
+fn reading_adjacent_and_reused_string_bodies_preserves_read_ahead() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("bodies.arr");
+    let mut writer = StManArrayFileWriter::create(&path, false, 0).unwrap();
+    let strings = ArrayValue::from_string_vec(vec!["a".into(), "bc".into(), "".into(), "d".into()]);
+    let first = writer
+        .write_array_value(&strings, CasacoreDataType::TpString)
+        .unwrap();
+    let next = Value::Array(ArrayValue::from_i32_vec(vec![123; 8192]));
+    let second = writer.write_array(&next, CasacoreDataType::TpInt).unwrap();
+    writer.finish().unwrap();
+    drop(writer);
+
+    // Reuse the first body in slot three. The last slot still points past
+    // the second body, so the reader has to move both backwards and forwards.
+    let mut file = OpenOptions::new().write(true).open(&path).unwrap();
+    file.seek(SeekFrom::Start(32)).unwrap();
+    file.write_all(&40u32.to_le_bytes()).unwrap();
+    drop(file);
+    let mut reader = StManArrayFileReader::open(&path, false).unwrap();
+    let buffered = reader.file.buffer().len();
+    assert_eq!(
+        reader
+            .read_array_at(first, CasacoreDataType::TpString)
+            .unwrap(),
+        Some(Value::Array(ArrayValue::from_string_vec(vec![
+            "a".into(),
+            "bc".into(),
+            "a".into(),
+            "d".into()
+        ])))
+    );
+    // The first record occupies bytes 16..56, entirely in the initial buffer.
+    assert_eq!(reader.file.buffer().len() + 40, buffered);
+    assert_eq!(
+        reader
+            .read_array_at(second, CasacoreDataType::TpInt)
+            .unwrap(),
+        Some(next)
+    );
 }

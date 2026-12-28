@@ -408,35 +408,19 @@ impl StManArrayFileReader {
         dt: CasacoreDataType,
         shape: &[usize],
     ) -> Result<Value, StorageError> {
-        let total = shape.iter().try_fold(1usize, |size, &dimension| {
+        let count = shape.iter().try_fold(1usize, |size, &dimension| {
             size.checked_mul(dimension).ok_or_else(|| {
                 StorageError::FormatMismatch("indirect array shape overflows usize".to_string())
             })
         })?;
-        if total == 0 {
+        if count == 0 {
             return Ok(make_empty_array(dt, shape));
         }
         // Typed reads can fail after consuming part of a cell, including
         // strings that seek internally. Restore knowledge only on success.
         let data_position = std::mem::replace(&mut self.pos, u64::MAX);
-        let (array_value, sequential) = self.read_typed_data(dt, total, shape)?;
-        // String offset zero reads no external payload and preserves buffering.
-        // Nonzero offsets can seek even when their decoded string is empty.
-        self.pos = if sequential {
-            data_position + (total as f64 * canonical_elem_bytes(dt) + 0.95) as u64
-        } else {
-            u64::MAX
-        };
-        Ok(Value::Array(array_value))
-    }
-
-    fn read_typed_data(
-        &mut self,
-        dt: CasacoreDataType,
-        count: usize,
-        shape: &[usize],
-    ) -> Result<(ArrayValue, bool), StorageError> {
-        match dt {
+        let mut end = data_position + (count as f64 * canonical_elem_bytes(dt) + 0.95) as u64;
+        let value = match dt {
             CasacoreDataType::TpBool => {
                 let byte_count = count.div_ceil(8);
                 let mut buf = vec![0u8; byte_count];
@@ -449,14 +433,14 @@ impl StManArrayFileReader {
                 }
                 let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
                     .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                Ok((ArrayValue::Bool(arr), true))
+                ArrayValue::Bool(arr)
             }
             CasacoreDataType::TpUChar => {
                 let mut vals = vec![0u8; count];
                 self.file.read_exact(&mut vals)?;
                 let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
                     .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                Ok((ArrayValue::UInt8(arr), true))
+                ArrayValue::UInt8(arr)
             }
             CasacoreDataType::TpShort => {
                 let mut vals = Vec::with_capacity(count);
@@ -465,7 +449,7 @@ impl StManArrayFileReader {
                 }
                 let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
                     .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                Ok((ArrayValue::Int16(arr), true))
+                ArrayValue::Int16(arr)
             }
             CasacoreDataType::TpUShort => {
                 let mut vals = Vec::with_capacity(count);
@@ -474,7 +458,7 @@ impl StManArrayFileReader {
                 }
                 let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
                     .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                Ok((ArrayValue::UInt16(arr), true))
+                ArrayValue::UInt16(arr)
             }
             CasacoreDataType::TpInt => {
                 let mut vals = Vec::with_capacity(count);
@@ -483,7 +467,7 @@ impl StManArrayFileReader {
                 }
                 let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
                     .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                Ok((ArrayValue::Int32(arr), true))
+                ArrayValue::Int32(arr)
             }
             CasacoreDataType::TpUInt => {
                 let mut vals = Vec::with_capacity(count);
@@ -492,7 +476,7 @@ impl StManArrayFileReader {
                 }
                 let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
                     .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                Ok((ArrayValue::UInt32(arr), true))
+                ArrayValue::UInt32(arr)
             }
             CasacoreDataType::TpInt64 => {
                 let mut vals = Vec::with_capacity(count);
@@ -501,7 +485,7 @@ impl StManArrayFileReader {
                 }
                 let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
                     .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                Ok((ArrayValue::Int64(arr), true))
+                ArrayValue::Int64(arr)
             }
             CasacoreDataType::TpFloat => {
                 let mut vals = Vec::with_capacity(count);
@@ -510,7 +494,7 @@ impl StManArrayFileReader {
                 }
                 let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
                     .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                Ok((ArrayValue::Float32(arr), true))
+                ArrayValue::Float32(arr)
             }
             CasacoreDataType::TpDouble => {
                 let mut vals = Vec::with_capacity(count);
@@ -519,7 +503,7 @@ impl StManArrayFileReader {
                 }
                 let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
                     .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                Ok((ArrayValue::Float64(arr), true))
+                ArrayValue::Float64(arr)
             }
             CasacoreDataType::TpComplex => {
                 let mut vals = Vec::with_capacity(count);
@@ -530,7 +514,7 @@ impl StManArrayFileReader {
                 }
                 let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
                     .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                Ok((ArrayValue::Complex32(arr), true))
+                ArrayValue::Complex32(arr)
             }
             CasacoreDataType::TpDComplex => {
                 let mut vals = Vec::with_capacity(count);
@@ -541,7 +525,7 @@ impl StManArrayFileReader {
                 }
                 let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
                     .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                Ok((ArrayValue::Complex64(arr), true))
+                ArrayValue::Complex64(arr)
             }
             CasacoreDataType::TpString => {
                 // Read u32 file offsets, then resolve each to a string.
@@ -549,29 +533,42 @@ impl StManArrayFileReader {
                 for _ in 0..count {
                     offsets.push(read_u32(&mut self.file, self.bo)?);
                 }
-                let sequential = offsets.iter().all(|&offset| offset == 0);
+                // The first body often follows the offsets. Later offsets
+                // can revisit a body or skip ahead in the same read buffer.
+                let mut cursor = i64::try_from(end).map_err(|_| {
+                    StorageError::FormatMismatch("string offset table exceeds i64 position".into())
+                })?;
                 let mut strings = Vec::with_capacity(count);
                 for &off in &offsets {
                     if off == 0 {
                         strings.push(String::new());
                     } else {
-                        self.file.seek(SeekFrom::Start(off as u64))?;
-                        let len = read_u32(&mut self.file, self.bo)? as usize;
-                        let mut buf = vec![0u8; len];
+                        let target = i64::from(off);
+                        if target != cursor {
+                            self.file.seek_relative(target - cursor)?;
+                        }
+                        let len = read_u32(&mut self.file, self.bo)?;
+                        let mut buf = vec![0u8; len as usize];
                         self.file.read_exact(&mut buf)?;
+                        cursor = target + 4 + i64::from(len);
                         strings.push(String::from_utf8(buf).map_err(|e| {
                             StorageError::FormatMismatch(format!("invalid UTF-8: {e}"))
                         })?);
                     }
                 }
+                end = cursor as u64;
                 let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), strings)
                     .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                Ok((ArrayValue::String(arr), sequential))
+                ArrayValue::String(arr)
             }
-            _ => Err(StorageError::FormatMismatch(format!(
-                "unsupported array file data type: {dt:?}"
-            ))),
-        }
+            _ => {
+                return Err(StorageError::FormatMismatch(format!(
+                    "unsupported array file data type: {dt:?}"
+                )));
+            }
+        };
+        self.pos = end;
+        Ok(Value::Array(value))
     }
 }
 
