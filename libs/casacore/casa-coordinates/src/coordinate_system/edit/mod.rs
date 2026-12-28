@@ -249,6 +249,14 @@ fn edit_spectral_table(
     use crate::spectral::SpectralCoordinate;
     let mut spectral = SpectralCoordinate::from_record(record)?;
     let old = spectral.edit_tabular(tabular_edit(field, value)?)?;
+    store_spectral_table(record, &spectral)?;
+    Ok(old)
+}
+
+fn store_spectral_table(
+    record: &mut RecordValue,
+    spectral: &crate::SpectralCoordinate,
+) -> Result<(), CoordinateError> {
     let generated = spectral.to_record();
     let Some(Value::Record(source)) = generated.get("tabular") else {
         return Err(CoordinateError::InvalidRecord(
@@ -260,8 +268,7 @@ fn edit_spectral_table(
             "missing spectral table".into(),
         ));
     };
-    copy_tabular_fields(target, source)?;
-    Ok(old)
+    copy_tabular_fields(target, source)
 }
 
 fn edit_generic_table(
@@ -1053,6 +1060,61 @@ impl CoordinateSystem {
         value: f64,
     ) -> Result<(Self, f64), CoordinateError> {
         Self::set_axis_scalar_in_record(record, pixel_axis, "crval", value, true)
+    }
+
+    /// Edit a sampled spectral reference in an unscaled live record. The
+    /// coordinate index belongs to this system's layout. Prior edits in the
+    /// record are retained, including a displaced reference pixel.
+    ///
+    /// # Errors
+    /// The index, stored table, requested edit or a direction reference is invalid.
+    pub fn edit_live_spectral_reference_in_record(
+        &self,
+        record: &mut RecordValue,
+        index: usize,
+        edit: crate::TabularEdit,
+    ) -> Result<(), CoordinateError> {
+        let placements = self.coordinates_in_record(record)?;
+        let placement = placements
+            .get(index)
+            .ok_or_else(|| CoordinateError::InvalidRecord("missing spectral coordinate".into()))?;
+        let crate::CoordinateModel::Spectral(spectral) = placement.model(record)? else {
+            return Err(CoordinateError::InvalidRecord(
+                "expected a spectral coordinate".into(),
+            ));
+        };
+        let Some(Value::Record(stored)) = record.get(&placement.field) else {
+            return Err(CoordinateError::InvalidRecord(
+                "missing spectral record".into(),
+            ));
+        };
+        let mut spectral = spectral.with_live_reference(stored)?;
+        spectral.edit_live_reference(edit)?;
+
+        // Stage only the affected coordinates. A direction rebuild can fail
+        // after the spectral edit succeeds, so publish them together.
+        let mut changed = stored.clone();
+        store_spectral_table(&mut changed, &spectral)?;
+        let mut directions = Vec::new();
+        if matches!(edit, crate::TabularEdit::ReferenceValue(_)) {
+            for axis in &placements {
+                if !axis.field.starts_with("direction") {
+                    continue;
+                }
+                let Some(Value::Record(mut direction)) = record.get(&axis.field).cloned() else {
+                    return Err(CoordinateError::InvalidRecord(
+                        "missing direction coordinate".into(),
+                    ));
+                };
+                rebuild_direction_reference(&mut direction)?;
+                directions.push((&axis.field, direction));
+            }
+        }
+        record.upsert(&placement.field, Value::Record(changed));
+        for (field, direction) in directions {
+            record.upsert(field, Value::Record(direction));
+        }
+        Ok(())
     }
 
     /// Update a public world axis's reference value in its declared unit.

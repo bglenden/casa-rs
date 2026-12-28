@@ -264,3 +264,86 @@ fn reference_pixel_edits_follow_transposed_maps_and_are_atomic() {
     assert_eq!(unchanged.pixel_axis_type(0), Some(CoordinateType::Stokes));
     assert_eq!(record, before);
 }
+
+#[test]
+fn live_spectral_reference_edits_preserve_placement_and_fail_atomically() {
+    use crate::TabularEdit;
+    use casa_core::measures::frequency::FrequencyRef;
+
+    let mut system = CoordinateSystem::new();
+    system.add_coordinate(LinearCoordinate::new(
+        1,
+        vec!["x".into()],
+        vec!["pix".into()],
+    ));
+    system.add_coordinate(
+        SpectralCoordinate::from_channel_frequencies(FrequencyRef::LSRK, vec![10., 12., 20.], 10.)
+            .unwrap(),
+    );
+    system.transpose_axes(&[1, 0], &[1, 0]).unwrap();
+    let mut record = system.to_record();
+    for edit in [
+        TabularEdit::ReferencePixel(1.),
+        TabularEdit::ReferenceValue(20.),
+    ] {
+        system
+            .edit_live_spectral_reference_in_record(&mut record, 1, edit)
+            .unwrap();
+    }
+    let live = system.restore_live_record_with_layout(&record).unwrap();
+    assert_eq!(live.coordinate_pixel_axes(1).unwrap(), vec![Some(0)]);
+    assert_eq!(live.coordinate(1).reference_pixel(), vec![1.]);
+    assert_eq!(live.coordinate(1).reference_value(), vec![20.]);
+    assert_eq!(live.to_world(&[1., 0.]).unwrap(), vec![17., 0.]);
+    let restored = system.restore_record_with_layout(&record).unwrap();
+    assert_eq!(restored.coordinate(1).reference_pixel(), vec![0.]);
+    assert_eq!(restored.coordinate(1).reference_value(), vec![15.]);
+    assert_eq!(restored.to_world(&[1., 0.]).unwrap(), vec![17., 0.]);
+
+    let before = record.clone();
+    for (index, edit) in [
+        (0, TabularEdit::ReferencePixel(1.)),
+        (1, TabularEdit::ReferencePixel(f64::INFINITY)),
+        (1, TabularEdit::Increment(0.)),
+        (2, TabularEdit::ReferenceValue(1.)),
+    ] {
+        assert!(
+            system
+                .edit_live_spectral_reference_in_record(&mut record, index, edit)
+                .is_err()
+        );
+        assert_eq!(record, before);
+    }
+}
+
+#[test]
+fn failed_direction_rebuild_does_not_publish_a_live_spectral_edit() {
+    use crate::{DirectionCoordinate, Projection, ProjectionType, TabularEdit};
+    use casa_core::measures::direction::DirectionRef;
+    use casa_core::measures::frequency::FrequencyRef;
+
+    let mut system = CoordinateSystem::new();
+    system.add_coordinate(DirectionCoordinate::new(
+        DirectionRef::J2000,
+        Projection::new(ProjectionType::SFL),
+        [0.0, 0.4],
+        [-0.01, 0.01],
+        [0.0, 0.0],
+    ));
+    system.add_coordinate(
+        SpectralCoordinate::from_channel_frequencies(FrequencyRef::LSRK, vec![10., 12., 20.], 10.)
+            .unwrap(),
+    );
+    system.transpose_axes(&[2, 0, 1], &[2, 0, 1]).unwrap();
+    let mut record = system.to_record();
+    let Some(Value::Record(direction)) = record.get_mut("direction0") else {
+        panic!("missing direction")
+    };
+    direction.upsert("pc", Value::Scalar(ScalarValue::Float64(1.)));
+    let before = record.clone();
+    let error = system
+        .edit_live_spectral_reference_in_record(&mut record, 1, TabularEdit::ReferenceValue(20.))
+        .unwrap_err();
+    assert!(error.to_string().contains("direction PC matrix"));
+    assert_eq!(record, before);
+}

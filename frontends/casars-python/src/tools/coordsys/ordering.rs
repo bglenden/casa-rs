@@ -256,7 +256,7 @@ fn transpose(state: &mut CoordinateState, order: Vec<i32>) -> PyResult<bool> {
         .collect::<PyResult<Vec<_>>>()?;
 
     let mut record = state.editable_record()?;
-    let mut coordinates = CoordinateSystem::from_mapped_record(&record).map_err(raised)?;
+    let mut coordinates = CoordinateSystem::from_live_mapped_record(&record).map_err(raised)?;
     coordinates.transpose_axes(&order, &order).map_err(raised)?;
     let mapped = coordinates.to_record();
     // CASA transposes the placements and keeps every coordinate in creation order.
