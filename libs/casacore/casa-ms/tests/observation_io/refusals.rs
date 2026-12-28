@@ -132,6 +132,20 @@ fn antenna_positions_follow_the_cartesian_component_labels() {
     );
 }
 
+/// Eight values on another axis cannot label the eight visibility channels.
+#[test]
+fn msv4_frequency_must_index_the_visibility_channels() {
+    let root = tempfile::tempdir().expect("root");
+    let store = fixture(root.path(), "ms_trial.ps.zarr");
+    edit_json(&dataset(&store).join("frequency/zarr.json"), |value| {
+        value["dimension_names"] = serde_json::json!(["other"]);
+    });
+    assert!(matches!(
+        Msv4Observation::open(&store),
+        Err(ObservationError::InvalidStore { reason }) if reason.contains("frequency")
+    ));
+}
+
 /// The reader decodes bytes into the caller's typed buffers, so a variable
 /// of another data type, even one of the same width (an `int32` weight, a
 /// `uint8` bitmask flag, a `float64` "visibility"), or with its dimensions
