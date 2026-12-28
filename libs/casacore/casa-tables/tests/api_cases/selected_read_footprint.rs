@@ -288,3 +288,70 @@ fn loading_rows_does_not_duplicate_the_indirect_array_payload() {
         }
     }
 }
+
+/// A direct Bool column shares bytes across row boundaries. Even distant
+/// rows in one bucket must fit the advertised shape-checked workspace.
+#[test]
+fn checked_flags_do_not_expand_the_gap_between_selected_rows() {
+    use casa_tables::{LockMode, LockOptions, LockType};
+
+    if !alone() {
+        return;
+    }
+    // 57 cells of 4113 bits fit in a single 32 KiB bucket.
+    let shape = [3, 1371];
+    let flag = |row: usize, bit: usize| (row * 17 + bit * 29 + row * bit) % 37 < 16;
+    let column = ColumnSchema::array_fixed("FLAG", PrimitiveType::Bool, shape.to_vec())
+        .with_options(ColumnOptions {
+            direct: true,
+            undefined: false,
+        })
+        .unwrap();
+    let mut table = Table::with_schema(TableSchema::new(vec![column]).unwrap());
+    for row in 0..57 {
+        let flags = ArrayD::from_shape_fn(IxDyn(&shape).f(), |index| {
+            flag(row, index[0] + shape[0] * index[1])
+        });
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "FLAG",
+                Value::Array(ArrayValue::Bool(flags)),
+            )]))
+            .unwrap();
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("flags.tbl");
+    table
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    let mut reopened = Table::open_with_lock(
+        TableOptions::new(&path),
+        LockOptions::new(LockMode::UserLocking),
+    )
+    .unwrap();
+    assert!(reopened.lock(LockType::Read, 1).unwrap());
+    let column = reopened.column_accessor("FLAG").unwrap();
+    let workspace = column.checked_array_workspace_bytes().unwrap();
+    let rows = [56, 3, 1, 3];
+    let mut cells = Vec::new();
+    let peak = peak_temporary_heap(|| {
+        cells = column
+            .read_checked_array_cells_with_shape(&rows, &shape)
+            .unwrap();
+    });
+    assert_eq!(cells.len(), rows.len());
+    for (row, cell) in rows.into_iter().zip(cells) {
+        let Some(ArrayValue::Bool(flags)) = cell else {
+            panic!("missing flags for row {row}");
+        };
+        assert_eq!(flags.shape(), shape);
+        for (index, value) in flags.indexed_iter() {
+            assert_eq!(*value, flag(row, index[0] + shape[0] * index[1]));
+        }
+    }
+    reopened.unlock().unwrap();
+    assert!(
+        peak <= workspace,
+        "{peak} temporary bytes exceed {workspace}"
+    );
+}

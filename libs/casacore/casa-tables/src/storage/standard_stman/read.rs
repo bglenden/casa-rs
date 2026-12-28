@@ -857,6 +857,20 @@ fn byte_range(
     Ok(start..end)
 }
 
+/// Bit range relative to the start of a packed Bool column in one bucket.
+pub(super) fn bucket_bool_bits(
+    header: &SsmHeader,
+    column_offset: usize,
+    first: usize,
+    count: usize,
+    nrelem: usize,
+) -> Result<std::ops::Range<usize>, StorageError> {
+    let bytes = (header.bucket_size as usize)
+        .checked_sub(column_offset)
+        .ok_or_else(invalid_range)?;
+    byte_range(0, first, count, nrelem, bytes.saturating_mul(8))
+}
+
 impl BucketColumn<'_> {
     fn output<T>(&self) -> Result<Vec<T>, StorageError> {
         let mut values = Vec::new();
@@ -931,21 +945,10 @@ impl BucketColumn<'_> {
             let bucket = read_bucket(file, header, bucket_nr)?;
             let row_in_bucket = (row as u64 - start_row) as usize;
             let rows_in_chunk = (end_row.saturating_add(1) as usize).min(end_exclusive) - row;
-            let bits = byte_range(
-                0,
-                row_in_bucket,
-                rows_in_chunk,
-                nrelem,
-                bucket.len().saturating_sub(column_offset).saturating_mul(8),
-            )?;
-            let bit_offset = bits.start;
-            let byte_offset = column_offset + bit_offset / 8;
-            let sub_bit = bit_offset % 8;
-            let bools = read_bool_bits(
-                bucket.get(byte_offset..).ok_or_else(invalid_range)?,
-                sub_bit,
-                rows_in_chunk * nrelem,
-            );
+            let bits =
+                bucket_bool_bits(header, column_offset, row_in_bucket, rows_in_chunk, nrelem)?;
+            let column = bucket.get(column_offset..).ok_or_else(invalid_range)?;
+            let bools = read_bool_bits(column, bits.start, bits.len());
             values.extend_from_slice(&bools);
             row += rows_in_chunk;
         }
