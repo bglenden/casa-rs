@@ -101,6 +101,38 @@ fn an_msv2_converts_to_the_msv4_xradio_makes_of_it() {
     );
 }
 
+/// A rewrite keeps source names but not their directions or spectral
+/// lines. Report the lost records once, even across several windows.
+#[test]
+fn msv4_rewrite_reports_source_records_but_keeps_names() {
+    let root = tempfile::tempdir().expect("root");
+    let source = fixture(root.path(), "ms_trial_lines.ps.zarr");
+    let copy = root.path().join("copy.ps.zarr");
+    let error = to_msv4(&source, &copy, &options(&[])).expect_err("unaccepted SOURCE");
+    assert!(matches!(error, ObservationError::InvalidRequest { reason }
+        if reason.contains("SOURCE") && reason.contains("tables")));
+    assert!(!copy.exists());
+
+    let report = to_msv4(&source, &copy, &options(&[LossKind::Tables])).expect("accepted");
+    assert_eq!(report.losses, [Loss::Table("SOURCE".into())]);
+    let opened = open(&copy, &OpenOptions::default()).expect("copy");
+    let kept = &opened.catalogue().sources[0];
+    assert_eq!(kept.name, "Lines_0");
+    assert!(kept.records.is_empty());
+    let again = root.path().join("again.ps.zarr");
+    to_msv4(&copy, &again, &options(&[])).expect("names alone are carried");
+
+    let back = root.path().join("back.ms");
+    to_msv2(
+        &source,
+        &back,
+        &options(&[LossKind::Sigma, LossKind::Defaulted]),
+    )
+    .expect("MSv2 carries both records");
+    let opened = open(&back, &OpenOptions::default()).expect("back");
+    assert_eq!(opened.catalogue().sources[0].records.len(), 2);
+}
+
 fn antennas() -> Vec<Antenna> {
     vec![
         Antenna::vla("VLA01", "N01", [-1_601_185.4, -5_041_977.5, 3_554_875.9]),
