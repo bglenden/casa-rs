@@ -113,7 +113,7 @@ fn polynomial_fit(windows: &[WindowFlux], order: usize) -> SpectralFit {
         .sum::<f64>()
         / windows.len() as f64;
     let size = order + 1;
-    let points = windows
+    let mut points = windows
         .iter()
         .filter_map(|window| {
             let sigma = window.flux_density_error_jy / window.flux_density_jy;
@@ -135,7 +135,23 @@ fn polynomial_fit(windows: &[WindowFlux], order: usize) -> SpectralFit {
             }
         }
     }
-    let coefficients = casa_numerics::solve_weighted_least_squares(&points, size)
+    // The SVD's absolute cutoff can discard a determined high power on
+    // a narrow band. Normalize the weighted columns for the solve only.
+    // Windows are frequency-sorted. Preserve the original minimum-norm
+    // convention when repeated frequencies leave the fit underdetermined.
+    let normalize = order > 1
+        && points.chunk_by(|a, b| a.0[1] == b.0[1]).count() >= size
+        && (0..size).all(|i| normal[i * size + i] > 0.);
+    let column_norm = |i: usize| normal[i * size + i].sqrt();
+    if normalize {
+        for i in 0..size {
+            let norm = column_norm(i);
+            for (basis, _, _) in &mut points {
+                basis[i] /= norm;
+            }
+        }
+    }
+    let mut coefficients = casa_numerics::solve_weighted_least_squares(&points, size)
         .unwrap_or_else(|| vec![f64::NAN; size]);
     let covariance = casa_numerics::invert_symmetric_positive_definite(&normal, size)
         .unwrap_or_else(|| vec![f64::NAN; size * size]);
@@ -159,6 +175,11 @@ fn polynomial_fit(windows: &[WindowFlux], order: usize) -> SpectralFit {
     let errors = (0..size)
         .map(|index| covariance[index * size + index].sqrt() * unit_error)
         .collect::<Vec<_>>();
+    if normalize {
+        for (i, coefficient) in coefficients.iter_mut().enumerate() {
+            *coefficient /= column_norm(i);
+        }
+    }
     let fluxd = 10_f64.powf(coefficients[0]);
     SpectralFit {
         ref_frequency_hz: 10_f64.powf(mean_log_frequency),
@@ -245,6 +266,49 @@ fn fit(windows: &[WindowFlux]) -> SpectralFit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_windows_retain_the_highest_determined_power() {
+        // A fit in log10(f/100 GHz) with a 16 MHz step. Although the
+        // fourth power is tiny, its contribution to log10(S) is not.
+        let step = 7e-5;
+        let windows = [-2., -1., 0., 1., 2.].map(|u: f64| {
+            let flux = 10_f64.powf(0.3 - 0.02 * u + 0.005 * u.powi(4));
+            WindowFlux {
+                frequency_hz: 1e11 * 10_f64.powf(step * u),
+                flux_density_jy: flux,
+                flux_density_error_jy: flux * (0.05 + 0.01 * u),
+            }
+        });
+        let fit = spectral_fit_order(&windows, 4);
+        close(fit.fluxd, 10_f64.powf(0.3));
+        close(fit.spidx[4] * step.powi(4), 0.005);
+        assert_eq!(fit.spidx_err, [0.; 5]);
+    }
+
+    #[test]
+    fn narrow_fit_reports_the_cubic_error_in_log_frequency_units() {
+        // This fourth difference is orthogonal to every cubic at u=-2..2.
+        // It adds residual power 70 * 0.001^2 with one degree of freedom.
+        let step = 1e-5;
+        let windows = std::array::from_fn::<_, 5, _>(|i| {
+            let u = i as f64 - 2.;
+            let residual = 0.001 * [1., -4., 6., -4., 1.][i];
+            let flux = 10_f64.powf(0.3 + 0.004 * u.powi(3) + residual);
+            WindowFlux {
+                frequency_hz: 1e11 * 10_f64.powf(step * u),
+                flux_density_jy: flux,
+                flux_density_error_jy: 0.1 * flux,
+            }
+        });
+        let fit = spectral_fit_order(&windows, 3);
+        close(fit.spidx[3] * step.powi(3), 0.004);
+        // The cubic diagonal of the inverse unweighted normal matrix is 10/144.
+        close(
+            fit.spidx_err[3] * step.powi(3),
+            0.001 * (700_f64 / 144.).sqrt(),
+        );
+    }
 
     #[test]
     fn arbitrary_degrees_match_casa_polynomial_and_covariance() {
