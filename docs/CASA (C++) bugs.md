@@ -5458,6 +5458,23 @@ CASA also treats the complex64 value as zero in other quantity operations.
 casa-rs preserves both parts and raises `Wrong QuantumHolder to convert
 asQuantumDouble` rather than silently discarding them.
 
+## CASA compares some bare NumPy scalars as zero
+
+With CASA 6.7.6-14, CPython 3.12 and NumPy 2.5.5 on Linux x86-64,
+`qa.gt(np.uint32(2), 1.0)` returns false and
+`qa.eq(np.uint32(2), 0.0)` returns true. The same loss occurs with
+unsigned 8-, 16- and 64-bit scalars, `np.bool_(True)` and
+`np.longdouble(2)` (16-byte storage here). Swapping the operands in
+the equality check still treats the scalar as zero. Python integers
+and `np.int32(2)` preserve their values.
+
+Silently substituting zero reverses threshold decisions. For bare real
+scalars, casa-rs compares the numeric value converted to double, so
+the two calls above return true and false, respectively. The examples
+use exactly representable values. Quantity records and arrays have
+separate conversion rules. See `test_comparison_preserves_bare_numpy_scalars`
+in `frontends/casars-python/python/tests/test_quanta_relational.py`.
+
 ## A non-frequency component unit corrupts CASA's spectrum
 
 - Status: CASA changes the spectrum before raising and later aborts; casa-rs refuses the unit without changing the spectrum (#1053).
