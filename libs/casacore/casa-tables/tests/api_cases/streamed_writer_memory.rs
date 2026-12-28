@@ -32,7 +32,7 @@ use casa_tables::{
     GeneratedScalarColumn, StreamedScalarType, StreamingScalarColumnWriter, Table, TableOptions,
     TableSchema, streamed_scalar_columns_resident_bytes,
 };
-use ndarray::{ArrayD, IxDyn};
+use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 use num_complex::Complex32;
 
 /// Small allocations a shape writer does not charge: its cube files'
@@ -453,4 +453,50 @@ fn the_ssm_column_writer_holds_a_string_bucket_or_two_whatever_the_cell() {
         "a {LONG_CELL_BYTES}-byte string array held {long_list} bytes, short cells {short}: \
          the writer holds more than the array's encoding and a bucket or two"
     );
+}
+
+/// Two packed FLAG cells share a 32 KiB bucket and meet inside a byte.
+/// Saving resident rows should need less scratch than one unpacked cell.
+#[test]
+fn the_ssm_writer_packs_flags_without_an_unpacked_cell_copy() {
+    if !alone() {
+        return;
+    }
+    let shape = [2, 65_535];
+    let flag = ColumnSchema::array_fixed("FLAG", PrimitiveType::Bool, shape.to_vec())
+        .with_options(casa_tables::ColumnOptions {
+            direct: true,
+            undefined: false,
+        })
+        .unwrap();
+    let mut table = Table::with_schema(TableSchema::new(vec![flag]).unwrap());
+    // Use ordinary data buckets beyond the small-table layout of 32 rows.
+    // Each pair starts with a contiguous Fortran cell and ends with a strided one.
+    for row in 0..33 {
+        let flags = ArrayD::from_shape_fn(IxDyn(&shape).set_f(row % 2 == 0), |index| {
+            (row + index[0] + index[1]).is_multiple_of(3)
+        });
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "FLAG",
+                Value::Array(ArrayValue::Bool(flags)),
+            )]))
+            .unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flags");
+    let options = TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan);
+    let baseline = LIVE.load(Ordering::Relaxed);
+    PEAK.store(baseline, Ordering::Relaxed);
+    table.save(options).unwrap();
+    let peak = PEAK.load(Ordering::Relaxed) - baseline;
+    assert!(peak < (shape[0] * shape[1]) as u64, "held {peak} bytes");
+
+    let saved = Table::open(TableOptions::new(&path)).unwrap();
+    for row in 0..2 {
+        assert_eq!(
+            saved.cell_accessor(row, "FLAG").unwrap().array().unwrap(),
+            table.cell_accessor(row, "FLAG").unwrap().array().unwrap()
+        );
+    }
 }
