@@ -710,6 +710,70 @@ fn selected_scalar_rows_decode_sparse_rows_within_large_bucket() {
 }
 
 #[test]
+fn selected_scalar_run_survives_a_bucket_split_in_another_column() {
+    use crate::{ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema};
+    use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("pointing.tab");
+    let schema = TableSchema::new(vec![
+        ColumnSchema::scalar("ANTENNA_ID", PrimitiveType::Int32),
+        ColumnSchema::scalar("TIME", PrimitiveType::Float64),
+    ])
+    .expect("schema");
+    let mut table = Table::with_schema(schema);
+    for row in 0..4099 {
+        let antenna = if (37..4083).contains(&row) { 12 } else { 7 };
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("ANTENNA_ID", Value::Scalar(ScalarValue::Int32(antenna))),
+                RecordField::new(
+                    "TIME",
+                    Value::Scalar(ScalarValue::Float64(f64::from(row) + 0.5)),
+                ),
+            ]))
+            .expect("add pointing row");
+    }
+    table
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::IncrementalStMan))
+        .expect("save");
+
+    // TIME changes on every row, forcing the long ANTENNA_ID run across
+    // buckets. Locate a real split without depending on the bucket size.
+    let mut file = std::fs::File::open(path.join("table.f0")).expect("manager file");
+    let header = parse_ism_header(&mut file).expect("ISM header");
+    let index = parse_ism_index(&mut file, &header).expect("ISM index");
+    let split = index
+        .rows
+        .into_iter()
+        .find(|row| (38..4082).contains(row))
+        .expect("bucket starts inside the repeated run") as usize;
+
+    let reopened = Table::open(TableOptions::new(&path)).expect("reopen");
+    let read = |name: &str, rows: &[usize]| {
+        reopened
+            .column_accessor(name)
+            .expect("column")
+            .scalar_cells_owned_for_rows(rows)
+            .expect("selected scalars")
+    };
+    let block: Vec<_> = (35..4086).collect();
+    let mut expected = vec![Some(ScalarValue::Int32(7)); block.len()];
+    expected[2..block.len() - 3].fill(Some(ScalarValue::Int32(12)));
+    assert_eq!(read("ANTENNA_ID", &block), expected);
+
+    let rows = [split, 36, split - 1, 4083, split, 37, 4082, split + 1];
+    assert_eq!(
+        read("TIME", &rows),
+        rows.map(|row| Some(ScalarValue::Float64(row as f64 + 0.5)))
+    );
+    assert_eq!(
+        read("ANTENNA_ID", &rows),
+        [12, 7, 12, 7, 12, 12, 12, 12].map(|id| Some(ScalarValue::Int32(id)))
+    );
+}
+
+#[test]
 fn selected_scalar_rows_handle_multi_bucket_missing_column_and_oob() {
     use casa_core::{PrimitiveType, RecordValue, ScalarValue};
     use tempfile::TempDir;
