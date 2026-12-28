@@ -136,14 +136,15 @@ pub fn execute_for_tool(
 ) -> Result<TaqlExecution, TaqlError> {
     let exec = execute_with_rows(stmt, table)?;
     if let TaqlResult::Select {
-        ref row_indices, ..
+        ref row_indices,
+        ref columns,
     } = exec.result
         && let Statement::Select(sel) = stmt
         && !sel.columns.is_empty()
         && has_computed_columns(&sel.columns)
     {
         return Ok(TaqlExecution {
-            result: materialize_select(sel, row_indices, table)?,
+            result: materialize_select(sel, row_indices, columns, table)?,
             affected_rows: Vec::new(),
         });
     }
@@ -374,13 +375,13 @@ pub(crate) fn execute_materializing_readonly(
     match result {
         TaqlResult::Select {
             ref row_indices,
-            columns: _,
+            ref columns,
         } => {
             if let Statement::Select(sel) = stmt
                 && !sel.columns.is_empty()
                 && has_computed_columns(&sel.columns)
             {
-                return materialize_select(sel, row_indices, table);
+                return materialize_select(sel, row_indices, columns, table);
             }
             Ok(result)
         }
@@ -402,6 +403,78 @@ fn has_computed_columns(columns: &[SelectColumn]) -> bool {
     })
 }
 
+/// A pure rename preserves the declared scalar type. Casacore evaluates the
+/// entire list as expressions if any source column is repeated or computed.
+fn project_renamed_scalars(
+    columns: &[SelectColumn],
+    indices: &[usize],
+    names: &[String],
+    table: &crate::Table,
+) -> Result<Option<crate::Table>, TaqlError> {
+    let Some(schema) = table.schema() else {
+        return Ok(None);
+    };
+    let mut occupied = HashSet::new();
+    let mut sources = Vec::new();
+    for column in columns {
+        let Expr::ColumnRef(cr) = &column.expr else {
+            return Ok(None);
+        };
+        if cr.table.is_some() || !occupied.insert(cr.column.as_str()) {
+            return Ok(None);
+        }
+        let Some(source) = schema.column(&cr.column) else {
+            return Err(TaqlError::ColumnNotFound {
+                name: cr.column.clone(),
+            });
+        };
+        if !matches!(source.column_type(), crate::ColumnType::Scalar) {
+            return Ok(None);
+        }
+        sources.push(source);
+    }
+
+    // The reference projects the original names first, then renames in order.
+    let mut descriptors = Vec::with_capacity(sources.len());
+    for (i, source) in sources.iter().enumerate() {
+        occupied.remove(source.name());
+        if !occupied.insert(&names[i]) {
+            return Err(TaqlError::Table(format!(
+                "TableDesc::renameColumn - new name {} already exists",
+                names[i]
+            )));
+        }
+        descriptors.push((*source).clone().renamed(names[i].clone()));
+    }
+    let schema =
+        crate::TableSchema::new(descriptors).map_err(|e| TaqlError::Table(e.to_string()))?;
+    let mut output = crate::Table::with_schema_memory(schema);
+    for (i, source) in sources.iter().enumerate() {
+        if let Some(keywords) = table.column_keywords(source.name()) {
+            output.set_column_keywords(&names[i], keywords.clone());
+        }
+    }
+    for &index in indices {
+        let row = table
+            .row_accessor()
+            .row(index)
+            .map_err(|e| TaqlError::Table(e.to_string()))?;
+        let mut fields = Vec::with_capacity(sources.len());
+        for (i, source) in sources.iter().enumerate() {
+            let value = row
+                .get(source.name())
+                .ok_or_else(|| TaqlError::ColumnNotFound {
+                    name: source.name().to_owned(),
+                })?;
+            fields.push(RecordField::new(&names[i], value.clone()));
+        }
+        output
+            .add_row(RecordValue::new(fields))
+            .map_err(|e| TaqlError::Table(format!("materialization error: {e}")))?;
+    }
+    Ok(Some(output))
+}
+
 /// Materialize a SELECT with computed columns into an in-memory Table.
 ///
 /// Evaluates each column expression for each selected row and builds a new
@@ -411,14 +484,18 @@ fn has_computed_columns(columns: &[SelectColumn]) -> bool {
 fn materialize_select(
     sel: &SelectStatement,
     row_indices: &[usize],
+    col_names: &[String],
     table: &crate::Table,
 ) -> Result<TaqlResult, TaqlError> {
     use crate::schema::{ColumnSchema, TableSchema};
 
     let style = sel.style;
 
-    // Determine column names
-    let col_names = extract_column_names(&sel.columns, table)?;
+    if let Some(output) = project_renamed_scalars(&sel.columns, row_indices, col_names, table)? {
+        return Ok(TaqlResult::Materialized {
+            table: Box::new(output),
+        });
+    }
 
     // Build result rows by evaluating each expression per row
     let mut result_rows: Vec<RecordValue> = Vec::with_capacity(row_indices.len());
@@ -442,7 +519,7 @@ fn materialize_select(
         result_rows.push(RecordValue::new(fields));
     }
 
-    // Build schema from first row (or column names if empty)
+    // Computed expressions still determine their output types from the first row.
     let mut mat_table = if let Some(first_row) = result_rows.first() {
         let schema_cols: Vec<ColumnSchema> = col_names
             .iter()
