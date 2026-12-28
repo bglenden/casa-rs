@@ -50,7 +50,7 @@ fn write_taylor_images(
         FrequencyRef::LSRK,
         reffreq_hz,
         1.0e8,
-        0.0,
+        2.5,
         reffreq_hz,
     ));
     let info = ImageInfo {
@@ -275,6 +275,7 @@ fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
     })))
     .unwrap();
     let out3 = wideband_pbcor(&req3, &ctx).unwrap();
+    assert_eq!(out3.reffreq_hz, reffreq_hz);
     assert_eq!(out3.pbcor_images.len(), 3);
     assert!(out3.workdirectory.as_ref().unwrap().exists());
     assert!(out3.pb_cube_image.as_ref().unwrap().exists());
@@ -323,10 +324,12 @@ fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
         "imagename": prefix.display().to_string(),
         "nterms": 3,
         "threshold": "1.5Jy",
+        "reffreq": "1.5GHz",
         "action": "calcalpha",
     })))
     .unwrap();
     let out_ca = wideband_pbcor(&req_ca, &ctx).unwrap();
+    assert_eq!(out_ca.reffreq_hz, 1.5e9);
     assert!(out_ca.pbcor_images.is_empty());
     let (ca_vals, ca_mask) = read_plane_and_mask(out_ca.alpha_image.as_ref().unwrap(), nx, ny);
     let true_count = ca_mask.iter().filter(|&&m| m).count();
