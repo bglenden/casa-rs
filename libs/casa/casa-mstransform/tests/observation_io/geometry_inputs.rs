@@ -553,6 +553,34 @@ fn pointing_the_destination_cannot_hold_is_reported_before_writing() {
     );
 }
 
+/// An antenna can be missing from the pointing grid, but two columns
+/// naming it cannot be resolved by taking the first one.
+#[test]
+fn a_repeated_pointing_antenna_is_invalid_even_when_losses_are_accepted() {
+    use std::sync::Arc;
+    use zarrs::array::Array;
+    use zarrs::filesystem::FilesystemStore;
+
+    let root = tempfile::tempdir().expect("root");
+    let (_, source) = mosaic(root.path(), 4);
+    let store = Arc::new(FilesystemStore::new(&source).expect("store"));
+    let names = Array::open(store, "/mosaic_0/pointing_xds/antenna_name").expect("names");
+    let mut labels: Vec<Vec<char>> = names
+        .retrieve_array_subset(&names.subset_all())
+        .expect("read");
+    labels[2] = labels[0].clone();
+    names
+        .store_array_subset(&names.subset_all(), labels.as_slice())
+        .expect("duplicate");
+
+    let copy = root.path().join("copy.ps.zarr");
+    let error = casa_mstransform::convert::to_msv4(&source, &copy, &conversion())
+        .expect_err("ambiguous pointing");
+    assert!(matches!(error, ObservationError::InvalidStore { reason }
+        if reason.contains("pointing_xds/antenna_name")));
+    assert!(!copy.exists());
+}
+
 /// Repeated times on the MSv4 grid lose a sample only when the same
 /// antenna supplies a beam twice. MSv2 can keep every sample.
 #[test]
