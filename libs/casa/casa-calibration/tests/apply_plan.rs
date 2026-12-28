@@ -395,3 +395,96 @@ fn plan_apply_allows_parang_without_caltables() {
     assert_eq!(plan.selected_row_count, 1);
     assert_eq!(plan.selected_field_ids, vec![0]);
 }
+
+#[test]
+fn apply_rejects_only_selected_nonfinite_main_times() {
+    use casa_calibration::apply::{ApplyExecutionError, ApplyPlanError, execute_apply_from_path};
+    use casa_ms::MsError;
+
+    for time in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let dir = TempDir::new().unwrap();
+        let path = common::create_apply_fixture_ms(dir.path(), true);
+        let mut ms = MeasurementSet::open(&path).unwrap();
+        ms.main_table_mut()
+            .cell_accessor_mut(1, "TIME")
+            .unwrap()
+            .set(Value::Scalar(ScalarValue::Float64(time)))
+            .unwrap();
+        ms.save().unwrap();
+        drop(ms);
+
+        let mut request = time_request(dir.path(), 100.);
+        let before = apply_outputs(&path);
+        request.selection = MsSelection::new().spw(&[1]);
+        let ApplyExecutionError::Plan(error) =
+            execute_apply_from_path(&path, &request).unwrap_err()
+        else {
+            panic!("expected an invalid MAIN time during planning");
+        };
+        assert!(matches!(*error, ApplyPlanError::Selection {
+            source: MsError::InvalidInput(ref message)
+        } if message.contains("MAIN row 1") && message.contains("TIME")));
+        assert_eq!(apply_outputs(&path), before);
+
+        request.selection = MsSelection::new().spw(&[0]);
+        let report = execute_apply_from_path(&path, &request).unwrap();
+        assert_eq!(report.updated_row_count, 1);
+        let after = apply_outputs(&path);
+        assert_ne!(after[0][0], before[0][0]);
+        assert_eq!(after[1], before[1]);
+    }
+}
+
+#[test]
+fn apply_rejects_nonfinite_solution_times_before_correction() {
+    use casa_calibration::apply::{ApplyExecutionError, execute_apply_from_path};
+
+    for time in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let dir = TempDir::new().unwrap();
+        let path = common::create_apply_fixture_ms(dir.path(), true);
+        let request = time_request(dir.path(), time);
+        let before = apply_outputs(&path);
+        let error = execute_apply_from_path(&path, &request).unwrap_err();
+        assert!(matches!(error,
+            ApplyExecutionError::UnsupportedCalibrationTable { path, reason }
+            if path == request.calibration_tables[0].path.display().to_string()
+                && reason.contains("TIME") && reason.contains("row 1")
+        ));
+        assert_eq!(apply_outputs(&path), before);
+    }
+}
+
+fn time_request(root: &std::path::Path, second_time: f64) -> ApplyPlanRequest {
+    use common::synthetic_tables::{SyntheticGainSolutionRow, create_apply_gain_caltable};
+
+    let rows =
+        [(0, 100.), (1, second_time)].map(|(antenna_id, time_seconds)| SyntheticGainSolutionRow {
+            time_seconds,
+            field_id: 0,
+            spectral_window_id: 0,
+            antenna_id,
+            gains: vec![casa_core::Complex32::new(2., 0.); 2],
+            flags: vec![false; 2],
+        });
+    let gain = create_apply_gain_caltable(&root.join("time.gcal"), &["TARGET0"], &rows);
+    ApplyPlanRequest {
+        selection: MsSelection::new().spw(&[0]),
+        apply_mode: ApplyMode::CalOnly,
+        parang: false,
+        calibration_tables: vec![ApplyCalibrationTableSpec::new(gain)],
+    }
+}
+
+fn apply_outputs(path: &std::path::Path) -> [[casa_core::ArrayValue; 3]; 2] {
+    let ms = MeasurementSet::open(path).unwrap();
+    [0, 1].map(|row| {
+        ["CORRECTED_DATA", "FLAG", "WEIGHT"].map(|column| {
+            ms.main_table()
+                .cell_accessor(row, column)
+                .unwrap()
+                .array()
+                .unwrap()
+                .clone()
+        })
+    })
+}

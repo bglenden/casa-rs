@@ -722,6 +722,17 @@ fn plan_selected_row_plans(
     requires_corrected_data_column: bool,
     selected_rows_ns: u64,
 ) -> Result<PlannedApplication, ApplyPlanError> {
+    if let Some(row) = selected_rows
+        .iter()
+        .find(|row| !row.time_seconds.is_finite())
+    {
+        return Err(ApplyPlanError::Selection {
+            source: MsError::InvalidInput(format!(
+                "MAIN row {} has a non-finite TIME",
+                row.row_index
+            )),
+        });
+    }
     let selected_field_ids = unique_i32(selected_rows.iter().map(|row| row.field_id));
     let selected_data_desc_ids = unique_i32(selected_rows.iter().map(|row| row.data_desc_id));
     let selected_data_spw_ids = unique_i32(selected_rows.iter().map(|row| row.data_spw_id));
