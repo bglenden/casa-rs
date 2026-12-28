@@ -124,3 +124,43 @@ def test_setrestfrequency_native_image_interoperability(casa, tmp_path):
             np.testing.assert_allclose(rest["value"], [1450.0, 1420.0])
             _assert_value(reopened.referencevalue("nm", "spectral"), cs.referencevalue("nm", "spectral"))
             assert image.done()
+
+
+def test_restfrequency_pads_near_duplicates_and_returns_an_independent_array(casa):
+    for backend in (tools, casa):
+        image = backend.image()
+        assert image.fromshape(shape=[3, 4, 1, 8])
+        cs = image.coordsys()
+        assert cs.setunits(["MHz"], "spectral")
+        listed = [1420.0, 1430.0, 1430.0 + 1e-10, 1440.0]
+        assert cs.setrestfrequency(listed, which=1)
+        assert image.setcoordsys(cs.torecord())
+        current = image.coordsys()
+        result = current.restfrequency()
+        assert result["unit"] == "MHz"
+        # CASA moves the active value first and pads skipped matches at the end.
+        expected = [1430.0, 1420.0, 1440.0, 0.0]
+        np.testing.assert_array_equal(result["value"], expected)
+        result["value"][0] = -1
+        np.testing.assert_array_equal(current.restfrequency()["value"], expected)
+        np.testing.assert_array_equal(current.torecord()["spectral2"]["restfreqs"], listed)
+        assert current.done()
+        assert cs.done()
+        assert image.done()
+
+
+def test_restfrequency_uses_coordinate_creation_order_when_axes_are_reversed(casa):
+    for backend in (tools, casa):
+        cs = backend.coordsys().newcoordsys(spectral=True)
+        assert cs.setrestfrequency([1.4e9, 1.5e9], which=1)
+        assert cs.addcoordinate(spectral=True)
+        record = cs.torecord()
+        record["spectral1"]["restfreq"] = 2.3e9
+        record["spectral1"]["restfreqs"] = np.array([2.3e9, 2.4e9])
+        for name in ("pixelmap", "worldmap"):
+            first, second = name + "0", name + "1"
+            record[first], record[second] = record[second], record[first]
+        assert cs.fromrecord(record)
+        np.testing.assert_array_equal(cs.findcoordinate("spectral")["pixel"], [1])
+        np.testing.assert_array_equal(cs.restfrequency()["value"], [1.5e9, 1.4e9])
+        assert cs.done()
