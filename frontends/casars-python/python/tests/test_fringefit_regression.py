@@ -44,6 +44,33 @@ def assert_fringe_table(caltable, reference, case):
     return params
 
 
+def test_fringe_covariance_excludes_sub_epsilon_weights(tmp_path, fringe_reference):
+    vis = tmp_path / "weighted.ms"
+    copytree(fringe_reference / "source.ms", vis)
+    with opened(vis, writable=True) as ms:
+        sigma = ms.getcol("SIGMA")
+        # Both hands can be fit. Only RR has weights above float32 epsilon,
+        # and there the reference baseline to antenna 1 falls below it.
+        sigma.fill(4096.)
+        sigma[0, (ms.getcol("ANTENNA1") != 0) | (ms.getcol("ANTENNA2") != 1)] = 2048.
+        assert ms.putcol("SIGMA", sigma)
+        assert ms.putcol("WEIGHT", 1 / sigma**2)
+
+    output = tmp_path / "fringe.cal"
+    tasks.fringefit(vis, output, field="FLUX", refant="A0", minsnr=2.,
+                    delaywindow=[-250., 250.], ratewindow=[-2e-12, 2e-12])
+    with opened(output) as table:
+        assert not table.getcol("FLAG").any()
+        params = table.getcol("FPARAM")
+        np.testing.assert_allclose(params[1::4, 0, 1], [23., 29.], rtol=0, atol=.00025)
+        np.testing.assert_allclose(params[2::4, 0, 1] * 8.4e9, [.003, .004], rtol=0, atol=3e-8)
+        # CASA 6.7.6.14 reports phase SNR for each active parameter.
+        snr = table.getcol("SNR")[:, 0, 1:]
+        expected = [130.49214, 155.79770, 155.71169, 156.04399]
+        np.testing.assert_allclose(snr[:3], [expected] * 3, rtol=1e-3)
+        np.testing.assert_array_equal(snr[4:], 0.)
+
+
 @pytest.mark.parametrize("case", [
     "fft", "global", "zero-rates", "phase-only", "noncontiguous", "low-snr",
     "reference-switch", "stokes", "parallel", "multiband-True", "multiband-False",
