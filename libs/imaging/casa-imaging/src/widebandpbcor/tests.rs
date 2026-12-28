@@ -326,7 +326,10 @@ fn calcalpha_keeps_finite_errors_for_small_nonzero_taylor_terms() {
         [0.0; 2],
         1.0e-5,
         1.5e9,
-        &[vec![1.0; 6], vec![tiny, -tiny, 0.0, 1.0, -0.5, 0.5]],
+        &[
+            vec![1.0, 2.0, 1.0, 1.0, 1.0, 1.0],
+            vec![tiny, -tiny, 0.0, 1.0, -0.5, 0.5],
+        ],
         &[
             vec![0.0, 0.0, 0.0, tiny, 0.25, 0.75],
             vec![0.25, -0.25, 0.25, 0.0, 0.0, 0.5],
@@ -342,7 +345,7 @@ fn calcalpha_keeps_finite_errors_for_small_nonzero_taylor_terms() {
     assert!(mask.iter().all(|&valid| valid));
     // CASA drops the TT1 residual only at exactly zero. The last pixel
     // combines independent 3/8 and 4/8 contributions in quadrature.
-    assert_eq!(errors, [0.25, 0.25, 0.0, tiny, 0.125, 0.625]);
+    assert_eq!(errors, [0.25, 0.125, 0.0, tiny, 0.125, 0.625]);
 }
 
 #[test]

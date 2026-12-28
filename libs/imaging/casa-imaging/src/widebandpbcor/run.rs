@@ -554,7 +554,8 @@ fn compute_and_write_alpha_beta(
     let mut beta = (taylor.len() > 2).then(|| vec![0.0_f32; cells]);
     let mut mask = ArrayD::from_elem(IxDyn(&[nx, ny, 1, 1]), false);
 
-    for (c, valid) in mask.iter_mut().enumerate() {
+    let validity = mask.as_slice_mut().expect("new mask has standard layout");
+    for (c, valid) in validity.iter_mut().enumerate() {
         // CASA getchunk promotes Float pixels before _compute_alpha_beta
         // compares them with the Jy threshold and the 1 µJy divisor floor.
         let intensity = f64::from(taylor[0][c]);
@@ -566,9 +567,8 @@ fn compute_and_write_alpha_beta(
         };
         let below = f64::from(t0) < threshold;
         let t1 = if below { 0.0 } else { taylor[1][c] };
-        // CASA computes in double precision. Squaring the residual ratio
-        // in Float can overflow for tiny TT1 even when the error is finite.
-        let a = f64::from(t1) / f64::from(t0);
+        let inv = 1.0 / f64::from(t0);
+        let a = f64::from(t1) * inv;
         alpha[c] = a as f32;
 
         if let Some(beta_plane) = &mut beta {
@@ -577,13 +577,18 @@ fn compute_and_write_alpha_beta(
             beta_plane[c] = (t2 / t0) - 0.5 * a * (a - 1.0);
         }
 
-        let r0 = f64::from(residual[0][c]) / f64::from(t0);
+        // Cancel TT1 before squaring: sigma = sqrt((alpha R0)^2 + R1^2) / TT0.
+        // CASA uses double intermediates and drops R1 only at exact zero.
+        let r0 = a * f64::from(residual[0][c]);
         let r1 = if t1 == 0.0 {
             0.0
+        } else if !t1.is_finite() {
+            // Preserve CASA's indeterminate ratio for infinite R1 and TT1.
+            f64::from(residual[1][c] / t1)
         } else {
-            f64::from(residual[1][c]) / f64::from(t1)
+            f64::from(residual[1][c])
         };
-        alpha_error[c] = (a.abs() * (r0 * r0 + r1 * r1).sqrt()) as f32;
+        alpha_error[c] = ((r0 * r0 + r1 * r1).sqrt() * inv) as f32;
     }
 
     let write = |suffix: &str, values: &[f32]| -> Result<_, WidebandPbcorError> {
