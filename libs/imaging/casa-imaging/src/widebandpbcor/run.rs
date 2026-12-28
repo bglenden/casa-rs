@@ -11,7 +11,7 @@ use casa_images::{ImageError, ImageInfo, PagedImage};
 use casa_imaging_model::{
     CompileObservationError, CompileProblemError, ModelContractError, ProductValidityPolicyError,
 };
-use casa_imaging_products::ProductsError;
+use casa_imaging_products::{ProductsError, publish_staged_image};
 use casa_imaging_runtime::{Admission, Cancelled, charge_process_caches};
 use ndarray::{ArrayD, IxDyn};
 use thiserror::Error;
@@ -661,17 +661,12 @@ pub(super) fn write_staged_image(
     img.save()?;
     drop(img);
 
-    if target.exists() {
-        fs::remove_dir_all(target).map_err(|source| WidebandPbcorError::Io {
-            operation: "removing existing target image",
+    // tempfile makes the staging path absolute even for a relative image stem.
+    std::path::absolute(target)
+        .and_then(|absolute| publish_staged_image(&staged_path, &absolute))
+        .map_err(|source| WidebandPbcorError::Io {
+            operation: "publishing staged image",
             path: target.to_path_buf(),
             source,
-        })?;
-    }
-    fs::rename(&staged_path, target).map_err(|source| WidebandPbcorError::Io {
-        operation: "publishing staged image",
-        path: target.to_path_buf(),
-        source,
-    })?;
-    Ok(())
+        })
 }
