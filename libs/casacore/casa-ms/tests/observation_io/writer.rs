@@ -96,6 +96,38 @@ fn write_partition(
     }
 }
 
+#[test]
+fn distinct_groups_must_have_distinct_visibility_arrays() {
+    let root = tempfile::tempdir().expect("root");
+    let input = super::fixture(root.path(), "ms_trial.ps.zarr");
+    let source = Msv4Observation::open(input).expect("source");
+    let (mut catalogue, grid) = declaration(&source, false);
+    let groups = &mut catalogue.partitions[0].data_groups;
+    for name in ["model", "MODEL", "BASE"] {
+        let mut group = groups[0].clone();
+        group.name = name.into();
+        group.visibilities = format!("VISIBILITY_{}", groups.len());
+        groups.push(group);
+    }
+
+    let out = root.path().join("collision.ps.zarr");
+    let set = Msv4ProcessingSetWriter::create(&out).expect("create");
+    let declare = |set: &Msv4ProcessingSetWriter, names: &[&str]| {
+        set.dataset(&catalogue, PartitionId(0), names, &grid, &storage())
+    };
+    let result = declare(&set, &["base", "model", "MODEL"]);
+    assert!(
+        matches!(&result, Err(ObservationError::InvalidRequest { reason }) if reason.contains("VISIBILITY_MODEL")),
+        "{result:?}"
+    );
+    assert!(set.finish().is_err());
+    assert!(!out.exists() && staging(&out).is_empty());
+
+    // The first group has no suffix, so BASE can use VISIBILITY_BASE.
+    let set = Msv4ProcessingSetWriter::create(&out).expect("create");
+    declare(&set, &["base", "BASE", "model"]).expect("distinct visibility arrays");
+}
+
 /// Split the fixture's times between two SPECTRAL_WINDOW rows of the
 /// same name, preserving every channel's metadata except for an optional
 /// change to the second row's REF_FREQUENCY.
