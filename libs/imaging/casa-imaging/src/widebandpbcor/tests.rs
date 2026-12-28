@@ -184,6 +184,53 @@ fn request_validation_checks_inputs_and_lists() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn calcalpha_refuses_to_replace_a_live_mask_and_can_retry_after_close() {
+    use casa_tables::{LockMode, LockOptions, Table, TableOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("held");
+    write_taylor_images(
+        &prefix,
+        [2, 2],
+        [0.0; 2],
+        1.0e-5,
+        1.5e9,
+        &[vec![0.25; 4], vec![-0.1; 4]],
+        &[vec![0.01; 4], vec![0.02; 4]],
+    );
+    let mut request = WidebandPbcorRequest::from_parameters(&params_with(json!({
+        "vis": dir.path(), "imagename": prefix, "action": "calcalpha",
+        "nterms": 2, "threshold": "0Jy",
+    })))
+    .unwrap();
+    let ctx = context(SINGLE_WORKER);
+    let out = wideband_pbcor(&request, &ctx).unwrap();
+    let target = out.alpha_error_image.unwrap();
+    let held = Table::open_with_lock(
+        TableOptions::new(target.join("mask0")),
+        LockOptions::new(LockMode::AutoLocking),
+    )
+    .unwrap();
+    request.threshold_jy = 0.5;
+    let error = wideband_pbcor(&request, &ctx).unwrap_err();
+    assert!(matches!(
+        error,
+        WidebandPbcorError::Io { path, source, .. }
+            if path == target && source.kind() == std::io::ErrorKind::ResourceBusy
+    ));
+    drop(held);
+    // Publication is atomic per image. The earlier alpha replacement succeeded.
+    assert_eq!(
+        read_plane_and_mask(&out.alpha_image.unwrap(), 2, 2).1,
+        [false; 4]
+    );
+    assert_eq!(read_plane_and_mask(&target, 2, 2).1, [true; 4]);
+    wideband_pbcor(&request, &ctx).unwrap();
+    assert_eq!(read_plane_and_mask(&target, 2, 2).1, [false; 4]);
+}
+
 #[test]
 fn cancelled_pbcor_does_not_inspect_inputs_or_publish_products() {
     let dir = tempfile::tempdir().unwrap();
