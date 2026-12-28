@@ -187,7 +187,8 @@ pub struct VisibilityReadOptions<'a> {
 /// Contiguous groups of logical rows can reuse open plain members supplied in
 /// concatenation order. Other views use the table's persisted row projection.
 /// # Errors
-/// A requested column cannot be read as a rectangular array.
+/// A requested column cannot be read as a rectangular array, or the selected
+/// products differ in type or order across rows of a shared correlation axis.
 pub fn read_tool_visibility(
     main: &Table,
     members: &[Table],
