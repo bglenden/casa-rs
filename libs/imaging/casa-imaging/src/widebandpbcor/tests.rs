@@ -316,6 +316,36 @@ fn calcalpha_compares_saved_intensities_to_the_requested_cutoffs() {
 }
 
 #[test]
+fn calcalpha_keeps_finite_errors_for_small_nonzero_taylor_terms() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("errors");
+    let tiny = 1.0e-25_f32;
+    write_taylor_images(
+        &prefix,
+        [2, 3],
+        [0.0; 2],
+        1.0e-5,
+        1.5e9,
+        &[vec![1.0; 6], vec![tiny, -tiny, 0.0, 1.0, -0.5, 0.5]],
+        &[
+            vec![0.0, 0.0, 0.0, tiny, 0.25, 0.75],
+            vec![0.25, -0.25, 0.25, 0.0, 0.0, 0.5],
+        ],
+    );
+    let request = WidebandPbcorRequest::from_parameters(&params_with(json!({
+        "vis": dir.path(), "imagename": prefix, "action": "calcalpha",
+        "nterms": 2, "threshold": "100mJy",
+    })))
+    .unwrap();
+    let out = wideband_pbcor(&request, &context(SINGLE_WORKER)).unwrap();
+    let (errors, mask) = read_plane_and_mask(&out.alpha_error_image.unwrap(), 2, 3);
+    assert!(mask.iter().all(|&valid| valid));
+    // CASA drops the TT1 residual only at exactly zero. The last pixel
+    // combines independent 3/8 and 4/8 contributions in quadrature.
+    assert_eq!(errors, [0.25, 0.25, 0.0, tiny, 0.125, 0.625]);
+}
+
+#[test]
 fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
     let dir = tempfile::tempdir().unwrap();
     let ms_path = crate::counting_heap::synthetic_observation::observation(dir.path(), 4);

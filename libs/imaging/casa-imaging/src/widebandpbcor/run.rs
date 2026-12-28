@@ -565,24 +565,25 @@ fn compute_and_write_alpha_beta(
             taylor[0][c]
         };
         let below = f64::from(t0) < threshold;
-        let mut t1 = if below { 0.0 } else { taylor[1][c] };
-        let a = t1 / t0;
-        alpha[c] = a;
+        let t1 = if below { 0.0 } else { taylor[1][c] };
+        // CASA computes in double precision. Squaring the residual ratio
+        // in Float can overflow for tiny TT1 even when the error is finite.
+        let a = f64::from(t1) / f64::from(t0);
+        alpha[c] = a as f32;
 
         if let Some(beta_plane) = &mut beta {
             let t2 = if below { 0.0 } else { taylor[2][c] };
+            let a = alpha[c];
             beta_plane[c] = (t2 / t0) - 0.5 * a * (a - 1.0);
         }
 
-        let r0 = residual[0][c];
-        let mut r1 = residual[1][c];
-        if t1 == 0.0 {
-            r1 = 0.0;
-        }
-        if r1 == 0.0 {
-            t1 = 1.0;
-        }
-        alpha_error[c] = a.abs() * ((r0 / t0).powi(2) + (r1 / t1).powi(2)).sqrt();
+        let r0 = f64::from(residual[0][c]) / f64::from(t0);
+        let r1 = if t1 == 0.0 {
+            0.0
+        } else {
+            f64::from(residual[1][c]) / f64::from(t1)
+        };
+        alpha_error[c] = (a.abs() * (r0 * r0 + r1 * r1).sqrt()) as f32;
     }
 
     let write = |suffix: &str, values: &[f32]| -> Result<_, WidebandPbcorError> {
