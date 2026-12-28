@@ -230,3 +230,27 @@ def test_failed_spectral_replacement_keeps_the_native_image_readable(casa, tmp_p
         np.testing.assert_allclose(reopened.coordsys().toworld([2.0])["numeric"], [1442e6])
     finally:
         reopened.done()
+
+
+def test_spectral_restore_checks_the_evaluated_grid_before_publication(casa):
+    source = casa.coordsys().newcoordsys(spectral=True)
+    assert source.setspectral(frequencies=samples([1450, 1443, 1442, 1420], "MHz"))
+    assert source.setunits(["MHz"])
+    record = source.torecord()
+    table = record["spectral0"]["tabular"]
+    table["pixelvalues"] = np.array([0., -1., 2., 3.])
+    for api in (tools, casa):
+        cs = api.coordsys()
+        assert cs.fromrecord(record)
+        actual = cs.torecord()["spectral0"]["tabular"]
+        np.testing.assert_array_equal(actual["pixelvalues"], np.arange(4))
+        np.testing.assert_allclose(cs.toworld([0.75])["numeric"], [1450.25], atol=1e-10, rtol=0)
+        np.testing.assert_allclose(cs.topixel([1450.0])["numeric"], [4 / 3], atol=1e-10, rtol=0)
+
+        invalid = source.torecord()
+        grid = invalid["spectral0"]["tabular"]
+        grid["pixelvalues"] = np.array([3., 0., 1., 2., 4., 5.])
+        grid["worldvalues"] = np.array([10., 20., 50., 51., 56., 70.]) * 1e6
+        with pytest.raises(RuntimeError, match="monotonically"):
+            cs.fromrecord(invalid)
+        _assert_value(cs.torecord()["spectral0"]["tabular"], actual)

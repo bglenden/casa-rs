@@ -2,6 +2,7 @@
 
 use casa_core::measures::frequency::FrequencyRef;
 
+use crate::tabular::{has_reversed_pixel_interval, interpolate_samples as interpolate};
 use crate::{CoordinateError, TabularCoordinate};
 
 use super::SpectralCoordinate;
@@ -36,6 +37,42 @@ impl SpectralNativeType {
             _ => Self::Frequency,
         }
     }
+}
+
+/// Casacore evaluates a validated table at its original pixels before
+/// replacing those pixels by channel numbers.
+pub(super) fn rebuild_channel_grid(
+    pixels: &mut [f64],
+    worlds: &mut [f64],
+) -> Result<(), CoordinateError> {
+    let reversed = has_reversed_pixel_interval(pixels);
+    if reversed {
+        // Only the first three knots can depend on the exceptional first
+        // interval. The lower-middle search can visit index 0 only with an
+        // exclusive upper bound <= 2. For a later knot i, the sorted tail
+        // keeps that bound >= i until the search finds the knot itself.
+        let mut prefix = [0.0; 3];
+        for (value, &pixel) in prefix.iter_mut().zip(pixels.iter()) {
+            *value = interpolate(pixels, worlds, pixel)?;
+        }
+        worlds[..3].copy_from_slice(&prefix);
+    }
+    for (index, pixel) in pixels.iter_mut().enumerate() {
+        *pixel = index as f64;
+    }
+    if reversed {
+        // Check the changed intervals and the new overall direction. The
+        // unchanged, strictly ordered tail needs only its two endpoints.
+        if let [a, b, c, d, .., last] = *worlds {
+            TabularCoordinate::validate_samples(
+                &[0., 1., 2., 3., pixels[pixels.len() - 1]],
+                &[a, b, c, d, last],
+            )?;
+        } else {
+            TabularCoordinate::validate_samples(pixels, worlds)?;
+        }
+    }
+    Ok(())
 }
 
 impl SpectralCoordinate {
@@ -141,5 +178,36 @@ impl SpectralCoordinate {
     pub fn with_native_type(mut self, native_type: SpectralNativeType) -> Self {
         self.native_type = native_type;
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reversed_grid_matches_evaluating_every_knot_and_validating_every_channel() {
+        for count in 3..=65 {
+            for sign in [-1.0, 1.0] {
+                for first in [0.25, 0.5 * (count - 2) as f64, (count - 2) as f64 - 0.25] {
+                    let mut pixels = vec![sign * first];
+                    pixels.extend((0..count - 1).map(|index| sign * index as f64));
+                    let mut worlds: Vec<_> =
+                        (0..count).map(|index| (index * index) as f64).collect();
+                    let expected: Vec<_> = pixels
+                        .iter()
+                        .map(|&pixel| interpolate(&pixels, &worlds, pixel).unwrap())
+                        .collect();
+                    let channels: Vec<_> = (0..count).map(|index| index as f64).collect();
+                    let valid = TabularCoordinate::validate_samples(&channels, &expected).is_ok();
+                    assert_eq!(
+                        rebuild_channel_grid(&mut pixels, &mut worlds).is_ok(),
+                        valid
+                    );
+                    assert_eq!(pixels, channels);
+                    assert_eq!(worlds, expected);
+                }
+            }
+        }
     }
 }
