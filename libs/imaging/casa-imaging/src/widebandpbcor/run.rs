@@ -361,7 +361,7 @@ fn execute_pbcor_action(
             request.nterms,
             &corrected,
             &res_images,
-            request.threshold_jy as f32,
+            request.threshold_jy,
         )?;
         (Some(out.alpha), Some(out.alpha_error), out.beta)
     } else {
@@ -403,7 +403,7 @@ fn execute_calcalpha_action(
             request.nterms,
             inp_images,
             &res_images,
-            request.threshold_jy as f32,
+            request.threshold_jy,
         )?;
         (Some(out.alpha), Some(out.alpha_error), out.beta)
     } else {
@@ -512,7 +512,7 @@ fn compute_and_write_alpha_beta(
     nterms: usize,
     taylor: &[Vec<f32>],
     residual: &[Vec<f32>],
-    threshold: f32,
+    threshold: f64,
 ) -> Result<SpectralProductPaths, WidebandPbcorError> {
     let [nx, ny] = shape;
     let cells = nx * ny;
@@ -522,23 +522,22 @@ fn compute_and_write_alpha_beta(
     let mut mask = vec![false; cells];
 
     for c in 0..cells {
-        let orig_i0 = taylor[0][c];
-        mask[c] = orig_i0 > threshold;
-
-        // Match CASA's _compute_alpha_beta clamping sequence.
-        let mut t0 = orig_i0;
-        if t0 < 1.0e-6 {
-            t0 = 1.0;
-        }
-        if t0 < threshold {
-            t0 = 1.0;
-        }
-        let mut t1 = if t0 < threshold { 0.0 } else { taylor[1][c] };
+        // CASA getchunk promotes Float pixels before _compute_alpha_beta
+        // compares them with the Jy threshold and the 1 µJy divisor floor.
+        let intensity = f64::from(taylor[0][c]);
+        mask[c] = intensity > threshold;
+        let t0 = if intensity < 1.0e-6 || intensity < threshold {
+            1.0
+        } else {
+            taylor[0][c]
+        };
+        let below = f64::from(t0) < threshold;
+        let mut t1 = if below { 0.0 } else { taylor[1][c] };
         let a = t1 / t0;
         alpha[c] = a;
 
         if let Some(beta_plane) = &mut beta {
-            let t2 = if t0 < threshold { 0.0 } else { taylor[2][c] };
+            let t2 = if below { 0.0 } else { taylor[2][c] };
             beta_plane[c] = (t2 / t0) - 0.5 * a * (a - 1.0);
         }
 

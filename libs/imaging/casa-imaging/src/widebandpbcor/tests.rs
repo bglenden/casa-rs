@@ -207,6 +207,47 @@ fn cancelled_pbcor_does_not_inspect_inputs_or_publish_products() {
 }
 
 #[test]
+fn calcalpha_compares_saved_intensities_to_the_requested_cutoffs() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("edges");
+    let floor = 1.0e-6_f32;
+    let images = [
+        vec![0.0, floor, floor.next_up(), 0.1_f32.next_down(), 0.1, 0.25],
+        vec![-5.0e-7; 6],
+        vec![0.0; 6],
+    ];
+    write_taylor_images(
+        &prefix,
+        [2, 3],
+        [0.0; 2],
+        1.0e-5,
+        1.5e9,
+        &images,
+        &vec![vec![0.0; 6]; 3],
+    );
+    let mut request = WidebandPbcorRequest::from_parameters(&params_with(json!({
+        "vis": dir.path(), "imagename": prefix, "action": "calcalpha",
+        "nterms": 3, "threshold": "100mJy",
+    })))
+    .unwrap();
+    let ctx = context(SINGLE_WORKER);
+    let out = wideband_pbcor(&request, &ctx).unwrap();
+    // The nearest Float32 to 0.1 lies above the requested threshold.
+    for path in [out.alpha_image, out.alpha_error_image, out.beta_image] {
+        let (_, mask) = read_plane_and_mask(&path.unwrap(), 2, 3);
+        assert_eq!(mask, [false, false, false, false, true, true]);
+    }
+
+    request.threshold_jy = 0.0;
+    let out = wideband_pbcor(&request, &ctx).unwrap();
+    let (alpha, mask) = read_plane_and_mask(&out.alpha_image.unwrap(), 2, 3);
+    assert_eq!(&mask[..3], &[false, true, true]);
+    // The nearest Float32 to 1 µJy falls just below CASA's divisor floor.
+    assert_eq!(alpha[1], -5.0e-7);
+    assert!((alpha[2] + 0.5).abs() < 1.0e-6);
+}
+
+#[test]
 fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
     let dir = tempfile::tempdir().unwrap();
     let ms_path = crate::counting_heap::synthetic_observation::observation(dir.path(), 4);
