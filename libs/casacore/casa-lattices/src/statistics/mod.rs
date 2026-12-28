@@ -45,7 +45,7 @@
 //! | `LatticeStatistics::set_axes`         | `LatticeStatistics::setAxes`            |
 //! | `LatticeStatistics::set_include_range`| `LatticeStatistics::setInExCludeRange(include, {})` |
 //! | `LatticeStatistics::set_exclude_range`| `LatticeStatistics::setInExCludeRange({}, exclude)` |
-//! | `LatticeStatistics::set_pixel_mask`   | `MaskedLattice::setPixelMask`           |
+//! | `LatticeStatistics::set_pixel_mask`   | `SubLattice::setPixelMask`              |
 //! | `LatticeStatistics::get_statistic`    | `LatticeStatistics::getStatistic`       |
 //! | `LatticeStatistics::get_min_max_pos`  | `LatticeStatistics::getMinMaxPos`       |
 //! | `Statistic` enum                      | `LatticeStatsBase::StatisticsTypes`     |
@@ -327,7 +327,10 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
         self.invalidate_caches();
     }
 
-    /// Apply a boolean pixel mask; pixels where `mask == false` are excluded.
+    /// Exclude pixels where the mask is false.
+    ///
+    /// The mask must match the lattice shape exactly. Otherwise statistics
+    /// queries return [`LatticeError::ShapeMismatch`] before reading pixels.
     pub fn set_pixel_mask(&mut self, mask: ArrayD<bool>) {
         self.mask = Some(mask);
         self.invalidate_caches();
@@ -393,8 +396,8 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
 
     /// Compute the requested statistic over the lattice.
     ///
-    /// Returns an `ArrayD<f64>` with shape `[1]` for global statistics, or the
-    /// shape of the non-collapsed dimensions when axes are set.
+    /// Global statistics have shape `[1]`, or `[0]` when no samples pass
+    /// the filters. Axis reductions keep the shape of the remaining axes.
     pub fn get_statistic(&self, stat: Statistic) -> Result<ArrayD<f64>, LatticeError> {
         if stat.is_order_stat() {
             self.ensure_order_cache()?;
@@ -431,7 +434,10 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
 
     fn ensure_basic_cache(&self) -> Result<(), LatticeError> {
         if self.basic_cache.borrow().is_none() {
-            let cache = self.build_basic_cache()?;
+            let cache = match self.validated_layout()? {
+                None => self.build_global_basic_cache()?,
+                Some(layout) => self.build_axis_basic_cache(&layout)?,
+            };
             *self.basic_cache.borrow_mut() = Some(cache);
         }
         Ok(())
@@ -439,7 +445,10 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
 
     fn ensure_order_cache(&self) -> Result<(), LatticeError> {
         if self.order_cache.borrow().is_none() {
-            let cache = self.build_order_cache()?;
+            let cache = match self.validated_layout()? {
+                None => self.build_global_order_cache()?,
+                Some(layout) => self.build_axis_order_cache(&layout)?,
+            };
             *self.order_cache.borrow_mut() = Some(cache);
         }
         Ok(())
@@ -467,26 +476,21 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
         self.execution_strategy(per_worker_state_bytes)
     }
 
-    fn build_basic_cache(&self) -> Result<BasicStatsCache, LatticeError> {
+    fn validated_layout(&self) -> Result<Option<AxisLayout>, LatticeError> {
         check(self.cancellation)?;
-        match &self.axes {
-            None => self.build_global_basic_cache(),
-            Some(axes) => match self.axis_layout(axes)? {
-                None => self.build_global_basic_cache(),
-                Some(layout) => self.build_axis_basic_cache(&layout),
-            },
+        let layout = match &self.axes {
+            None => None,
+            Some(axes) => self.axis_layout(axes)?,
+        };
+        if let Some(mask) = &self.mask
+            && mask.shape() != self.lattice.shape()
+        {
+            return Err(LatticeError::ShapeMismatch {
+                expected: self.lattice.shape().to_vec(),
+                got: mask.shape().to_vec(),
+            });
         }
-    }
-
-    fn build_order_cache(&self) -> Result<OrderStatsCache, LatticeError> {
-        check(self.cancellation)?;
-        match &self.axes {
-            None => self.build_global_order_cache(),
-            Some(axes) => match self.axis_layout(axes)? {
-                None => self.build_global_order_cache(),
-                Some(layout) => self.build_axis_order_cache(&layout),
-            },
-        }
+        Ok(layout)
     }
 
     fn build_global_basic_cache(&self) -> Result<BasicStatsCache, LatticeError> {

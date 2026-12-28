@@ -124,7 +124,8 @@ pub trait Lattice<T: LatticeElement> {
         let mut product = 1usize;
 
         for (i, &s) in shape.iter().enumerate() {
-            let can_fit = max_pixels / product;
+            // After a zero extent, any remaining axis fits the pixel budget.
+            let can_fit = max_pixels.checked_div(product).unwrap_or(usize::MAX);
             if can_fit == 0 {
                 break;
             }
