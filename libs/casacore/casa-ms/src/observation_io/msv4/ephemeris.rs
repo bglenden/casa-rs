@@ -27,10 +27,11 @@ use std::sync::Arc;
 
 use casa_core::measures::radial_velocity::RadialVelocityRef;
 use casa_observation::{FieldEntry, FieldEphemeris, FieldId, ObservationError};
+use zarrs::array::ArraySubset;
 
 use super::metadata::{
     UNIX_EPOCH_MJD, direction_frame, has_node, invalid, numbers, open_array, require_layout,
-    require_units, strings, text, time_reference,
+    require_units, storage, strings, text, time_reference,
 };
 use super::read_store::ReadStore;
 
@@ -229,7 +230,7 @@ fn series(
     units: &str,
 ) -> Result<(Vec<f64>, serde_json::Map<String, serde_json::Value>), ObservationError> {
     let variable = format!("{path}/{name}");
-    let array = open_array(store, &variable)?;
+    let mut array = open_array(store, &variable)?;
     require_layout(&array, &variable, "float64", dimensions)?;
     let expected: Vec<u64> = shape.iter().map(|n| *n as u64).collect();
     if array.shape() != expected {
@@ -239,7 +240,13 @@ fn series(
         )));
     }
     require_units(array.attributes(), units, name)?;
-    numbers::<f64>(store, &variable)
+    let values = array
+        .retrieve_array_subset_opt(
+            &ArraySubset::new_with_shape(expected),
+            &super::codec_options(),
+        )
+        .map_err(storage)?;
+    Ok((values, std::mem::take(array.attributes_mut())))
 }
 
 /// Refuse an ephemeris stated from anywhere but the Earth's centre: XRADIO
