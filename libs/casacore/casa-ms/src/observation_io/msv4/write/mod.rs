@@ -48,8 +48,8 @@ use std::sync::Arc;
 
 use casa_core::measures::frequency::MFrequency;
 use casa_core::measures::position::PositionRef;
-use casa_core::measures::{EpochView, MjdHighPrec};
-use casa_core::quanta::{Quantity, Unit};
+use casa_core::measures::{EpochRef, EpochView, MEpoch, MjdHighPrec};
+use casa_core::quanta::{MvTime, Quantity, Unit};
 use casa_observation::{
     AntennaEntry, AntennaId, Catalogue, Correlation, DataGroupEntry, ObservationError,
     PartitionEntry, PartitionId, Receptors, TimeBaselineGrid, VisibilityUnits,
@@ -318,6 +318,37 @@ fn value_in(quantity: &Quantity, unit: &str) -> Result<f64, ObservationError> {
         })
 }
 
+/// XRADIO records release dates as UTC calendar strings. Round the time
+/// separately so that a subsecond carry also advances the calendar date.
+fn release_date(epoch: &MEpoch) -> Result<String, ObservationError> {
+    if epoch.refer() != EpochRef::UTC {
+        return Err(ObservationError::Unsupported {
+            what: "writing an MSv4 release date in a scale other than UTC",
+        });
+    }
+    const NS_PER_DAY: f64 = 86_400e9;
+    let value = epoch.value();
+    let rounded = MjdHighPrec::new(
+        value.day(),
+        (value.frac() * NS_PER_DAY).round() / NS_PER_DAY,
+    );
+    // MJD bounds of ISO years 0000 through 9999.
+    if !(-678_941.0..2_973_484.0).contains(&rounded.as_mjd()) {
+        return Err(request_error(
+            "MSv4 release date outside the ISO calendar range",
+        ));
+    }
+    let date = MvTime::from_mjd_days(rounded.day());
+    let time = MvTime::from_mjd_days(rounded.frac());
+    Ok(format!(
+        "{:04}-{:02}-{:02}T{}",
+        date.year(),
+        date.month(),
+        date.month_day(),
+        time.format_time(9)
+    ))
+}
+
 const PAYLOAD_COORDINATES: &str =
     "baseline_antenna1_name baseline_antenna2_name field_name scan_name";
 
@@ -561,9 +592,14 @@ impl Msv4Writer {
                 }),
             );
         }
+        let release = observation
+            .release_date
+            .as_ref()
+            .map(release_date)
+            .transpose()?;
         let mut info = json!({
             "observer": observation.observers,
-            "release_date": options.creation_date,
+            "release_date": release.as_deref().unwrap_or(&options.creation_date),
             "project_UID": observation.project,
         });
         for (key, uid) in [
