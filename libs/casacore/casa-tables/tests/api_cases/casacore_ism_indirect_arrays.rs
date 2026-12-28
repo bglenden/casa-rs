@@ -173,3 +173,31 @@ fn incremental_indirect_arrays_casacore_wrote_read_back() {
         }
     }
 }
+
+// Linux accepts byte sequences in directory names that are not UTF-8.
+#[cfg(target_os = "linux")]
+#[test]
+fn indirect_array_file_uses_the_original_table_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join(OsStr::from_bytes(b"caf\xe9"));
+    let table = Table::open(TableOptions::new(fixture_copy("little", &parent))).unwrap();
+    let name = "Float64_var";
+    let column = table.column_accessor(name).unwrap();
+    assert_eq!(table.array_shape_uncached(1, name).unwrap(), Some(vec![2]));
+    assert_eq!(
+        column.array_shapes_uncached(&[2, 0]).unwrap(),
+        [Some(vec![3]), Some(vec![1])]
+    );
+    let expected = cell(PrimitiveType::Float64, &[3], 2);
+    assert_eq!(
+        column.array_cells_owned_uncached(&[2]).unwrap(),
+        [Some(expected.clone())]
+    );
+    assert_eq!(
+        table.rows().unwrap()[2].get(name),
+        Some(&Value::Array(expected))
+    );
+}

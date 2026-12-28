@@ -9,8 +9,8 @@ use super::{
     CasacoreDataType, ColumnDescContents, ColumnSources, EncodedCells, ISM_BUCKET_FALLBACK_ROWS,
     ISM_BUCKET_MIN_ROWS, ISM_BUCKET_TARGET_ROWS, ISM_HEADER_SIZE, ISM_MAX_AUTO_BUCKET_SIZE,
     ISM_MAX_BUCKET_SIZE, ISM_MIN_BUCKET_SIZE, ISM_UINT_SIZE, ISM_VAR_ELEMENT_ESTIMATE_BYTES,
-    SCALAR_BLOCK_CELLS, StorageError, encode_cell, is_ism_indirect_array, ism_element_size,
-    serialize_ism_dm_blob, serialize_ism_header, serialize_ism_index,
+    SCALAR_BLOCK_CELLS, StorageError, encode_cell, indirect_array_path, is_ism_indirect_array,
+    ism_element_size, serialize_ism_dm_blob, serialize_ism_header, serialize_ism_index,
     write_ism_file_scalar_run_columns,
 };
 
@@ -190,11 +190,7 @@ pub(super) fn write_ism_column_sources_with_layout(
     let mut arrays = col_descs
         .iter()
         .any(is_ism_indirect_array)
-        .then(|| {
-            let mut array_name = file_path.as_os_str().to_os_string();
-            array_name.push("i");
-            StManArrayFileWriter::create(Path::new(&array_name), big_endian, 1)
-        })
+        .then(|| StManArrayFileWriter::create(&indirect_array_path(file_path), big_endian, 1))
         .transpose()?;
 
     let mut bucket_start_rows: Vec<usize> = Vec::new();
