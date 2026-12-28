@@ -308,7 +308,7 @@ impl Msv4Observation {
             )));
         }
         let names_array = open_array(store, &format!("{path}/antenna_name"))?;
-        let names: Vec<String> = names_array
+        let mut names: Vec<String> = names_array
             .retrieve_array_subset_opt::<Vec<Vec<char>>>(
                 &ArraySubset::new_with_shape(names_array.shape().to_vec()),
                 &self.options,
@@ -348,7 +348,6 @@ impl Msv4Observation {
                 budget: request.budget_bytes,
             });
         }
-        let span = self.beam_values(&beam, first as u64..last as u64, 0..shape[1])?;
         // Each requested antenna's column; an antenna the dataset's pointing
         // does not name has no samples.
         let columns: Vec<(AntennaId, usize)> = request
@@ -364,6 +363,13 @@ impl Msv4Observation {
                 Some((*antenna, column))
             })
             .collect();
+        // XRADIO requires unique antenna names. Once the physical column
+        // indices are recorded, check the whole coordinate in place.
+        names.sort_unstable();
+        if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
+            return Err(invalid(format!("{path}/antenna_name repeats {}", pair[0])));
+        }
+        let span = self.beam_values(&beam, first as u64..last as u64, 0..shape[1])?;
         let wanted: Vec<usize> = columns.iter().map(|(_, column)| *column).collect();
         let before = self.nearest(&beam, &wanted, first, Outward::Before)?;
         let after = self.nearest(&beam, &wanted, last, Outward::After)?;
