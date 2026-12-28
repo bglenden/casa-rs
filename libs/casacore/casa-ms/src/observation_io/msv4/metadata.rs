@@ -538,6 +538,21 @@ pub(super) fn array_strings(
         .collect())
 }
 
+/// The main time or frequency axis. Its name binds the values to the cube.
+pub(super) fn main_axis(
+    store: &Arc<impl ReadableStorageTraits + 'static>,
+    dataset: &str,
+    name: &str,
+) -> Result<(Vec<f64>, Map<String, Value>), ObservationError> {
+    let path = format!("{dataset}/{name}");
+    let mut array = open_array(store, &path)?;
+    require_layout(&array, &path, "float64", &[name])?;
+    let values = array
+        .retrieve_array_subset_opt(&array.subset_all(), &super::codec_options())
+        .map_err(storage)?;
+    Ok((values, std::mem::take(array.attributes_mut())))
+}
+
 /// Every element of a numeric coordinate or small variable.
 pub(crate) fn numbers<T: zarrs::array::ElementOwned>(
     store: &Arc<impl ReadableStorageTraits + 'static>,

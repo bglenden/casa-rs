@@ -132,18 +132,20 @@ fn antenna_positions_follow_the_cartesian_component_labels() {
     );
 }
 
-/// Eight values on another axis cannot label the eight visibility channels.
+/// A matching number of values on another dimension cannot label a cube axis.
 #[test]
-fn msv4_frequency_must_index_the_visibility_channels() {
-    let root = tempfile::tempdir().expect("root");
-    let store = fixture(root.path(), "ms_trial.ps.zarr");
-    edit_json(&dataset(&store).join("frequency/zarr.json"), |value| {
-        value["dimension_names"] = serde_json::json!(["other"]);
-    });
-    assert!(matches!(
-        Msv4Observation::open(&store),
-        Err(ObservationError::InvalidStore { reason }) if reason.contains("frequency")
-    ));
+fn msv4_main_coordinates_must_index_their_visibility_axes() {
+    for axis in ["frequency", "time"] {
+        let root = tempfile::tempdir().expect("root");
+        let store = fixture(root.path(), "ms_trial.ps.zarr");
+        edit_json(&dataset(&store).join(axis).join("zarr.json"), |value| {
+            value["dimension_names"] = serde_json::json!(["other"]);
+        });
+        assert!(
+            matches!(Msv4Observation::open(&store), Err(ObservationError::InvalidStore { reason }) if reason.contains(axis)),
+            "{axis}"
+        );
+    }
 }
 
 /// The reader decodes bytes into the caller's typed buffers, so a variable

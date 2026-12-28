@@ -26,8 +26,9 @@ use super::cursor::Msv4Cursor;
 use super::ephemeris;
 use super::metadata::{
     DataGroupRecord, SCHEMA_VERSION, WindowMetadata, array_strings, direction_frame,
-    frequency_frame, has_node, invalid, numbers, open_array, optional_array, require_layout,
-    require_units, selected_data_groups, storage, strings, text, time_reference, visibility_units,
+    frequency_frame, has_node, invalid, main_axis, numbers, open_array, optional_array,
+    require_layout, require_units, selected_data_groups, storage, strings, text, time_reference,
+    visibility_units,
 };
 use super::opening::{self, OpeningProfile, open_processing_set};
 use super::read_store::ReadStore;
@@ -218,7 +219,7 @@ impl Msv4Observation {
         let baselines = baselines(store, path, antennas)?;
         let uvw_axes = triple_axes(store, path, "uvw_label", ["u", "v", "w"])?;
         let observation = self.observation_info(store, path, attributes, profile)?;
-        let (times, time_attributes) = numbers::<f64>(store, &format!("{path}/time"))?;
+        let (times, time_attributes) = main_axis(store, path, "time")?;
         let (time_scale, time_origin) = time_reference(&time_attributes, "time")?;
         let interval_s = time_attributes
             .get("integration_time")
@@ -521,13 +522,7 @@ impl Msv4Observation {
         store: &Arc<ReadStore>,
         path: &str,
     ) -> Result<(PartitionEntry, WindowEntry, f64), ObservationError> {
-        let variable = format!("{path}/frequency");
-        let frequency = open_array(store, &variable)?;
-        require_layout(&frequency, &variable, "float64", &["frequency"])?;
-        let frequencies_hz: Vec<f64> = frequency
-            .retrieve_array_subset_opt(&frequency.subset_all(), &self.options)
-            .map_err(storage)?;
-        let attributes = frequency.attributes();
+        let (frequencies_hz, attributes) = main_axis(store, path, "frequency")?;
         let reference_frequency = attributes
             .get("reference_frequency")
             .map(|quantity| {
@@ -543,7 +538,7 @@ impl Msv4Observation {
                     .ok_or_else(|| invalid(format!("{of} has no value")))
             })
             .transpose()?;
-        let frequency_frame = frequency_frame(attributes, "frequency")?;
+        let frequency_frame = frequency_frame(&attributes, "frequency")?;
         let width = attributes
             .get("channel_width")
             .ok_or_else(|| invalid("frequency has no channel_width"))?;
@@ -566,7 +561,7 @@ impl Msv4Observation {
                     .ok_or_else(|| invalid(format!("unknown polarization {label}")))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let name = text(attributes, "spectral_window_name", "frequency")?.to_string();
+        let name = text(&attributes, "spectral_window_name", "frequency")?.to_string();
         // XRADIO's frequency coordinate states the reference frequency; the
         // other members of an MSv2 window it does not carry.
         let window = WindowEntry {
