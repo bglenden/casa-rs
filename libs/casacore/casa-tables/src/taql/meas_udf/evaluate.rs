@@ -624,33 +624,74 @@ pub(super) fn meas_shift(
     Ok(ExprValue::Float(doppler.shift_frequency_hz(hz)))
 }
 
-/// `meas.doppler(target_ref, value [, src_ref])` — Doppler convention conversion.
-///
-/// Converts Doppler values between conventions (RADIO, Z, BETA, etc.).
-///
-/// # Arguments
-///
-/// - `target_ref` — target convention string (e.g. `"Z"`, `"RADIO"`)
-/// - `value` — Doppler parameter value
-/// - `src_ref` (optional) — source convention (default: `"RADIO"`)
-///
-/// # Returns
-///
-/// `Float` — Doppler value in the target convention.
+/// Convert a dimensionless Doppler value, a radial velocity, or a frequency
+/// and its rest frequency. Source frame tags are validated without changing
+/// frames. Unitless Doppler values default to RADIO.
 pub(super) fn meas_doppler(args: &[ExprValue], fn_name: &str) -> Result<ExprValue, TaqlError> {
-    check_arity_range(fn_name, args, 2, 3)?;
     if any_null(args) {
+        // Row-independent validation supplies null placeholders for every
+        // argument, so the source overload is not yet known.
+        check_arity_range(fn_name, args, 2, 4)?;
         return Ok(ExprValue::Null);
     }
-    let target: DopplerRef = parse_ref(&args[0], fn_name)?;
-    let value = args[1].to_float()?;
-    let src: DopplerRef = if args.len() == 3 {
-        parse_ref(&args[2], fn_name)?
-    } else {
-        DopplerRef::RADIO
+    let observed_hz = match args.get(1) {
+        Some(ExprValue::Quantity(q)) => casa_core::quanta::casacore::frequency_hz(q),
+        _ => None,
     };
-    let doppler = MDoppler::new(value, src);
+    if observed_hz.is_some() {
+        check_arity_range(fn_name, args, 3, 4)?;
+    } else {
+        check_arity_range(fn_name, args, 2, 3)?;
+    }
+    let target: DopplerRef = parse_ref(&args[0], fn_name)?;
     let frame = MeasFrame::new();
+    let doppler = if let Some(hz) = observed_hz {
+        use casa_core::quanta::UnitVal;
+
+        let rest = if args.len() == 4 {
+            parse_ref::<FrequencyRef>(&args[2], fn_name)?;
+            &args[3]
+        } else {
+            &args[2]
+        };
+        let rest_hz = match rest {
+            ExprValue::Int(_) | ExprValue::Float(_) => rest.to_float()?,
+            ExprValue::Quantity(q)
+                if q.unit().val().conformant(&(UnitVal::NODIM / UnitVal::TIME)) =>
+            {
+                q.get_si_value()
+            }
+            _ => {
+                return Err(TaqlError::TypeError {
+                    message: format!("{fn_name}: expected a numeric rest frequency"),
+                });
+            }
+        };
+        // MFrequency::toDoppler first constructs a relativistic Doppler.
+        MDoppler::new(hz / rest_hz, DopplerRef::RATIO)
+            .convert_to(DopplerRef::BETA, &frame)
+            .map_err(|e| measure_err(fn_name, e))?
+    } else if let ExprValue::Quantity(q) = &args[1] {
+        if let Some(reference) = args.get(2) {
+            parse_ref::<RadialVelocityRef>(reference, fn_name)?;
+        }
+        let c = casa_core::quanta::constants::c();
+        let ms = q.get_value_in(c.unit()).map_err(|_| TaqlError::TypeError {
+            message: format!(
+                "{fn_name}: expected a radial velocity or frequency, got {}",
+                q.unit().name()
+            ),
+        })?;
+        MDoppler::new(ms / c.value(), DopplerRef::BETA)
+    } else {
+        let value = args[1].to_float()?;
+        let src = if args.len() == 3 {
+            parse_ref(&args[2], fn_name)?
+        } else {
+            DopplerRef::RADIO
+        };
+        MDoppler::new(value, src)
+    };
     let converted = doppler
         .convert_to(target, &frame)
         .map_err(|e| measure_err(fn_name, e))?;

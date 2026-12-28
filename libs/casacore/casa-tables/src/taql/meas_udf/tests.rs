@@ -412,6 +412,57 @@ fn doppler_radio_to_z() {
 }
 
 #[test]
+fn doppler_from_signed_velocity() {
+    // C++ TaQL uses relativistic beta for a velocity quantity.
+    let ratio = scalar("meas.doppler", &[s("RATIO"), q(50.0, "km/s")]);
+    assert!((ratio - 0.999_833_231_858_207_3).abs() < 1e-14);
+    let beta = scalar(
+        "meas.redshift",
+        &[s("BETA"), q(-50_000.0, "m/s"), s("BARY")],
+    );
+    assert!((beta + 0.000_166_782_047_599_076_02).abs() < 1e-15);
+}
+
+#[test]
+fn doppler_from_observed_and_rest_frequencies() {
+    let beta = scalar(
+        "meas.doppler",
+        &[s("BETA"), q(1420.0, "MHz"), q(1.5, "GHz")],
+    );
+    assert!((beta - 0.054_753_422_088_880_58).abs() < 1e-14);
+    let z = scalar(
+        "meas.doppler",
+        &[s("Z"), q(1.5, "GHz"), s("LSRK"), f(1.42e9)],
+    );
+    assert!((z + 0.053_333_333_333_333_34).abs() < 1e-14);
+}
+
+#[test]
+fn doppler_allows_frequency_arity_before_row_evaluation() {
+    use crate::taql::functions::validate_function_call;
+
+    validate_function_call("meas.doppler", 4).unwrap();
+    assert!(validate_function_call("meas.doppler", 5).is_err());
+}
+
+#[test]
+fn doppler_rejects_mismatched_quantity_inputs() {
+    for args in [
+        vec![s("Z"), q(1.0, "GHz")],
+        vec![s("Z"), q(1.0, "GHz"), ExprValue::Bool(true)],
+        vec![s("Z"), q(1.0, "GHz"), q(1.0, "km/s")],
+        vec![s("Z"), q(1.0, "GHz"), s("BAD"), f(1.4e9)],
+        vec![s("Z"), q(1.0, "km/s"), s("RADIO")],
+        vec![s("Z"), q(1.0, "km/s"), s("BARY"), f(1.4e9)],
+    ] {
+        assert!(
+            call_meas_function("meas.doppler", &args).is_err(),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
 fn same_frame_preserves_frequency_and_velocity() {
     for name in ["meas.freq", "meas.frequency"] {
         let hz = scalar(name, &[s("LSRK"), f(1.4e9), s("LSRK")]);
