@@ -60,6 +60,7 @@ fn mjd_normalization_negative_frac() {
     let m = MjdHighPrec::new(51545.0, -0.3);
     assert!(close(m.day(), 51544.0, 1e-15));
     assert!(close(m.frac(), 0.7, 1e-15));
+    assert_eq!(MjdHighPrec::from_mjd(-1e-17), MjdHighPrec::new(0.0, 0.0));
 }
 
 #[test]
@@ -129,6 +130,49 @@ fn tai_to_tt() {
         close(diff_s, 32.184, 0.001),
         "TT−TAI = {diff_s}s, expected 32.184s"
     );
+}
+
+#[test]
+fn tai_tt_preserve_submicrosecond_intervals() {
+    let frame = MeasFrame::new();
+    let a = MjdHighPrec::new(60_000.0, 0.5);
+    let b = MjdHighPrec::new(60_000.0, 0.5 + 1e-12);
+    for (source, target) in [(EpochRef::TAI, EpochRef::TT), (EpochRef::TT, EpochRef::TAI)] {
+        let convert = |value| {
+            MEpoch::new(value, source)
+                .convert_to(target, &frame)
+                .unwrap()
+                .value()
+        };
+        assert!(
+            close(convert(b) - convert(a), 1e-12, 1e-15),
+            "{source} to {target}"
+        );
+    }
+}
+
+#[test]
+fn tt_razing_uses_the_converted_tai_day() {
+    // The stored f64 is about 106 ns short of TAI midnight. CASA 6.7.6.14
+    // returns day 59999 for this R_TDT input and 60000 for its next neighbor.
+    let tt = 60_000.000_372_5_f64;
+    for (input, expected) in [(tt, 59_999.0), (tt.next_up(), 60_000.0)] {
+        let tai = MEpoch::from_mjd(input, EpochRef::TT)
+            .with_razing(true)
+            .convert_to(EpochRef::TAI, &MeasFrame::new())
+            .unwrap();
+        assert_eq!(tai.value().as_mjd(), expected);
+    }
+}
+
+#[test]
+fn tt_to_tai_normalizes_a_fraction_rounded_to_one() {
+    // The last representable TT fraction before TAI midnight leaves a
+    // negative remainder so small that adding one day rounds to exactly 1.
+    let fraction = (32.184 / SECONDS_PER_DAY).next_down();
+    let tt = MEpoch::new(MjdHighPrec::new(60_000.0, fraction), EpochRef::TT);
+    let tai = tt.convert_to(EpochRef::TAI, &MeasFrame::new()).unwrap();
+    assert_eq!(tai.value(), MjdHighPrec::new(60_000.0, 0.0));
 }
 
 #[test]

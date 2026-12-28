@@ -50,7 +50,7 @@ pub(super) fn casacore_gast_rad(ut1: MjdHighPrec) -> f64 {
 /// High-precision Modified Julian Date stored as (whole days, fractional day).
 ///
 /// Equivalent to C++ `MVEpoch` which stores `(wDay, frDay)`. By keeping the
-/// integer day and sub-day fraction separate, arithmetic preserves ~10⁻¹⁶ s
+/// integer day and sub-day fraction separate, arithmetic preserves ~10⁻¹⁶ day
 /// precision — far better than a single `f64` MJD which loses precision for
 /// dates far from the epoch.
 ///
@@ -79,12 +79,9 @@ impl MjdHighPrec {
     ///
     /// The fractional part is normalized to [0, 1) by adjusting the day count.
     pub fn new(day: f64, frac: f64) -> Self {
-        let total_frac = frac;
-        let extra_days = total_frac.floor();
-        Self {
-            day: day + extra_days,
-            frac: total_frac - extra_days,
-        }
+        let mut value = Self::from_mjd(frac);
+        value.day += day;
+        value
     }
 
     /// Creates a `MjdHighPrec` by splitting a single MJD value.
@@ -92,9 +89,16 @@ impl MjdHighPrec {
     /// The integer part becomes `day` and the remainder becomes `frac`.
     pub fn from_mjd(mjd: f64) -> Self {
         let day = mjd.floor();
-        Self {
-            day,
-            frac: mjd - day,
+        let frac = mjd - day;
+        // As in MVEpoch::adjust, carry again if adding one to a tiny
+        // negative fraction rounded to exactly one.
+        if frac == 1.0 {
+            Self {
+                day: 0.0,
+                frac: 0.0,
+            }
+        } else {
+            Self { day, frac }
         }
     }
 
@@ -116,7 +120,7 @@ impl MjdHighPrec {
     /// Converts to a 2-part Julian Date suitable for sofars input.
     ///
     /// Returns `(2400000.5, day + frac)` so that JD1 + JD2 = JD.
-    /// This is the standard convention used by SOFA/sofars for maximum precision.
+    /// The second part has the same precision as [`Self::as_mjd`].
     pub fn as_jd_pair(&self) -> (f64, f64) {
         (MJD_OFFSET, self.day + self.frac)
     }
@@ -360,6 +364,7 @@ impl fmt::Display for EpochRef {
 /// frames. Most conversions are handled by the IAU SOFA algorithms via
 /// [`sofars`]. Some conversions require auxiliary data in a [`MeasFrame`]:
 ///
+/// - UTC ↔ TAI requires a measures provider with leap-second data.
 /// - UT1 ↔ UTC requires `dut1_seconds` (the UT1−UTC offset).
 /// - GMST1 ↔ LMST requires a position (for the observatory longitude).
 ///
@@ -474,10 +479,12 @@ impl MEpoch {
 
     /// Converts this epoch to a different reference frame.
     ///
-    /// Uses BFS on the routing graph to find the shortest conversion path,
-    /// then applies each hop sequentially through sofars functions.
+    /// Resolves the input offset in the source scale, follows the cached
+    /// conversion path, then applies any input RAZE flag in the target scale.
+    /// TAI ↔ TT keeps the whole day and fractional day separate.
     ///
     /// Some conversions require data in the [`MeasFrame`]:
+    /// - UTC ↔ TAI requires a measures provider with leap-second data.
     /// - UT1 ↔ UTC: requires `dut1_seconds`
     /// - GMST1 ↔ LMST and GAST ↔ LAST: require `position` (for longitude)
     pub fn convert_to(&self, target: EpochRef, frame: &MeasFrame) -> Result<MEpoch, MeasureError> {
@@ -490,7 +497,7 @@ impl MEpoch {
         if self.refer != target {
             let path = find_path(self.refer, target)?;
             let mut current_ref = self.refer;
-            for next_ref in path {
+            for &next_ref in path {
                 current = apply_hop(current, current_ref, next_ref, frame)?;
                 current_ref = next_ref;
             }
@@ -536,23 +543,9 @@ const ROUTING_EDGES: &[(EpochRef, EpochRef)] = &[
 type EpochPathMap = HashMap<(EpochRef, EpochRef), Result<Vec<EpochRef>, String>>;
 
 static PATH_CACHE: LazyLock<EpochPathMap> = LazyLock::new(|| {
-    let all_refs = [
-        EpochRef::LAST,
-        EpochRef::LMST,
-        EpochRef::GMST1,
-        EpochRef::GAST,
-        EpochRef::UT1,
-        EpochRef::UT2,
-        EpochRef::UTC,
-        EpochRef::TAI,
-        EpochRef::TT,
-        EpochRef::TCG,
-        EpochRef::TDB,
-        EpochRef::TCB,
-    ];
     let mut cache = HashMap::new();
-    for &src in &all_refs {
-        for &tgt in &all_refs {
+    for src in EpochRef::ALL {
+        for tgt in EpochRef::ALL {
             if src != tgt {
                 cache.insert((src, tgt), bfs_find_path(src, tgt));
             }
@@ -565,18 +558,20 @@ static PATH_CACHE: LazyLock<EpochPathMap> = LazyLock::new(|| {
 ///
 /// Returns the sequence of intermediate + final reference types to visit
 /// (excluding the source). Results are cached in `PATH_CACHE`.
-fn find_path(source: EpochRef, target: EpochRef) -> Result<Vec<EpochRef>, MeasureError> {
+fn find_path(source: EpochRef, target: EpochRef) -> Result<&'static [EpochRef], MeasureError> {
     PATH_CACHE
         .get(&(source, target))
         .expect("all pairs pre-computed")
-        .clone()
-        .map_err(|route| MeasureError::NotYetImplemented { route })
+        .as_deref()
+        .map_err(|route| MeasureError::NotYetImplemented {
+            route: route.clone(),
+        })
 }
 
 /// BFS implementation used to populate the path cache.
 fn bfs_find_path(source: EpochRef, target: EpochRef) -> Result<Vec<EpochRef>, String> {
-    let mut visited = [false; 12];
-    let mut parent: [Option<EpochRef>; 12] = [None; 12];
+    let mut visited = [false; EpochRef::ALL.len()];
+    let mut parent = [None; EpochRef::ALL.len()];
     let mut queue = VecDeque::new();
 
     let src_idx = epoch_ref_index(source);
@@ -676,16 +671,10 @@ fn apply_hop(
                 })?;
             Ok(MjdHighPrec::from_mjd(utc_mjd))
         }
-        (TAI, TT) => {
-            let (r1, r2) =
-                sofars::ts::taitt(jd1, jd2).map_err(|code| MeasureError::SofarsError { code })?;
-            Ok(MjdHighPrec::from_jd_pair(r1, r2))
-        }
-        (TT, TAI) => {
-            let (r1, r2) =
-                sofars::ts::tttai(jd1, jd2).map_err(|code| MeasureError::SofarsError { code })?;
-            Ok(MjdHighPrec::from_jd_pair(r1, r2))
-        }
+        // MCEpoch applies the fixed offset to the split epoch. Combining the
+        // MJD first can round across midnight before RAZE takes the day.
+        (TAI, TT) => Ok(value + sofars::consts::TTMTAI / SECONDS_PER_DAY),
+        (TT, TAI) => Ok(value - sofars::consts::TTMTAI / SECONDS_PER_DAY),
         (TT, TDB) => {
             let dtr = compute_dtdb(value, frame);
             let (r1, r2) = sofars::ts::tttdb(jd1, jd2, dtr)
