@@ -306,10 +306,10 @@ impl CompositeStorage {
                         &data_path,
                         &dm.data,
                         &table_dat.table_desc.columns,
-                        &bound_cols,
+                        &all_bound_cols,
                         &mut rows,
                         &mut undefined_cells,
-                        nrrow,
+                        requested_columns,
                     )
                     .map_err(|err| {
                         StorageError::FormatMismatch(format!(
@@ -328,10 +328,10 @@ impl CompositeStorage {
                         &data_path,
                         &dm.data,
                         &table_dat.table_desc.columns,
-                        &bound_cols,
+                        &all_bound_cols,
                         &mut rows,
                         &mut undefined_cells,
-                        nrrow,
+                        requested_columns,
                     )
                     .map_err(|err| {
                         StorageError::FormatMismatch(format!(
@@ -447,13 +447,9 @@ impl CompositeStorage {
 
         if let Some(requested_columns) = requested_columns {
             for row in &mut rows {
-                *row = RecordValue::new(
-                    row.fields()
-                        .iter()
-                        .filter(|field| requested_columns.contains(field.name.as_str()))
-                        .cloned()
-                        .collect(),
-                );
+                let mut fields = std::mem::take(row).into_fields();
+                fields.retain(|field| requested_columns.contains(field.name.as_str()));
+                *row = RecordValue::new(fields);
             }
             for undefined in &mut undefined_cells {
                 undefined.retain(|column| requested_columns.contains(column.as_str()));

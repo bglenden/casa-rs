@@ -87,8 +87,8 @@ fn replacements_preserve_aliases_undefined_cells_and_other_bucket_bytes() {
         }
         let arrays_after = std::fs::read(&array_path).unwrap();
         assert_eq!(&arrays_before[12..], &arrays_after[12..arrays_before.len()]);
-        let refs = descs.iter().collect::<Vec<_>>();
-        let columns = read_ssm_file(&path, &blob, &refs, records.len()).unwrap();
+        let refs = descs.iter().enumerate().collect::<Vec<_>>();
+        let columns = read_ssm_file_columns(&path, &blob, &refs, records.len()).unwrap();
         for (column, (_, values)) in columns.into_iter().take(2).enumerate() {
             let SsmColumnResult::Indirect(values) = values else {
                 panic!("indirect")
