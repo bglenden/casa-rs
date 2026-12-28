@@ -305,6 +305,79 @@ fn the_msv2_time_reference_is_read_not_assumed() {
     ));
 }
 
+#[test]
+fn fixed_phase_centres_require_field_major_pairs() {
+    for (key, value) in [
+        (
+            "dimension_names",
+            serde_json::json!(["sky_dir_label", "field_name"]),
+        ),
+        ("shape", serde_json::json!([2, 1])),
+    ] {
+        let root = tempfile::tempdir().expect("root");
+        let store = fixture(root.path(), "ms_trial.ps.zarr");
+        let path = dataset(&store)
+            .join("field_and_source_base_xds/FIELD_PHASE_CENTER_DIRECTION/zarr.json");
+        edit_json(&path, |metadata| metadata[key] = value);
+        assert!(
+            matches!(Msv4Observation::open(&store),
+                Err(ObservationError::InvalidStore { reason }) if reason.contains("FIELD_PHASE_CENTER_DIRECTION")
+            ),
+            "{key} must be checked even with the right element count"
+        );
+    }
+}
+
+#[test]
+fn fixed_phase_centres_and_sources_follow_the_shared_sky_labels() {
+    let root = tempfile::tempdir().expect("root");
+    let store = fixture(root.path(), "ms_trial_lines.ps.zarr");
+    let zarr = Arc::new(FilesystemStore::new(&store).expect("store"));
+    for window in 0..2 {
+        let array = |name: &str| {
+            let path = format!("/ms_trial_lines_{window}/field_and_source_base_xds/{name}");
+            Array::open(zarr.clone(), &path).expect("array")
+        };
+        let labels = array("sky_dir_label");
+        labels
+            .store_array_subset(
+                &labels.subset_all(),
+                &[vec!['d', 'e', 'c'], vec!['r', 'a']][..],
+            )
+            .expect("dec first");
+        for (name, pair) in [
+            ("FIELD_PHASE_CENTER_DIRECTION", [-0.45_f64, 1.23]),
+            ("SOURCE_DIRECTION", [-0.28, 0.77]),
+        ] {
+            let directions = array(name);
+            directions
+                .store_array_subset(&directions.subset_all(), pair.as_slice())
+                .expect("directions");
+        }
+    }
+    let opened = Msv4Observation::open(&store).expect("reversed axes");
+    let catalogue = opened.catalogue();
+    let (ra, dec) = catalogue.fields[0].phase_centre.as_angles();
+    assert!((ra - 1.23).abs() < 1e-14 && (dec + 0.45).abs() < 1e-14);
+    let records = &catalogue.sources[0].records;
+    assert_eq!(records.len(), 2);
+    for record in records {
+        let (ra, dec) = record.direction.as_ref().expect("source").as_angles();
+        assert!((ra - 0.77).abs() < 1e-14 && (dec + 0.28).abs() < 1e-14);
+    }
+    let labels = Array::open(
+        zarr,
+        "/ms_trial_lines_0/field_and_source_base_xds/sky_dir_label",
+    )
+    .expect("labels");
+    labels
+        .store_array_subset(&labels.subset_all(), &[vec!['r', 'a'], vec!['r', 'a']][..])
+        .expect("duplicate");
+    assert!(matches!(Msv4Observation::open(&store),
+        Err(ObservationError::InvalidStore { reason }) if reason.contains("sky_dir_label")
+    ));
+}
+
 /// Shift the phase centres of the `field_and_source` dataset at `path` by
 /// `offset` radians in longitude.
 fn shift_phase_centres(store: &Path, path: &str, offset: f64) {
