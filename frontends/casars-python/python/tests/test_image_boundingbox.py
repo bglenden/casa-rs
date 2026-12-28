@@ -43,6 +43,31 @@ def test_pixel_stride_and_world_corner_order(casa, kind):
         assert image.done()
 
 
+@pytest.mark.parametrize(
+    "trc, last, samples",
+    [
+        ([14, 16], [8, 9], [3, 4]),
+        ([6], [4, 9], [2, 4]),
+        ([6, -1], [4, 0], [2, 1]),
+    ],
+)
+def test_casa_pixel_box_clips_before_applying_stride(casa, trc, last, samples):
+    # CASA encodes an omitted upper axis differently from an explicit -1.
+    region = casa.regionmanager().box([-5, 0], trc, [4, 3])
+    rust, oracle = tools.image(), casa.image()
+    try:
+        for image in (rust, oracle):
+            assert image.fromshape(shape=[11, 12])
+        bounds = rust.boundingbox(region)
+        _assert_value(bounds, oracle.boundingbox(region))
+        np.testing.assert_array_equal(bounds["blc"], [0, 0])
+        np.testing.assert_array_equal(bounds["trc"], last)
+        np.testing.assert_array_equal(bounds["regionShape"], samples)
+    finally:
+        rust.done()
+        oracle.done()
+
+
 @pytest.mark.parametrize("kind,precision", [("d", "double"), ("cd", "complex<double>")])
 def test_double_precision_rejected(casa, kind, precision):
     for module in (tools, casa):
