@@ -13,6 +13,7 @@ from _ms_fixtures import (
     prepare_store,
     read_columns,
     trial_store,
+    uncompressed_trial_msv4,
     zarr_metadata,
 )
 from casars import tasks, tools
@@ -223,6 +224,31 @@ def _collapsed_weight(readback):
         assert np.allclose(weight, weight[:, :1, :], rtol=1e-6, atol=1e-6)
         return weight[:, 0, :]
     return weight
+
+
+@pytest.mark.parametrize(("mode", "expected"), [("ones", 1.0), ("nyq", 2 * 128e6 * 10.0)])
+def test_initweights_preserves_gaps_in_partly_populated_msv4_spectra(tmp_path, mode, expected):
+    # ms_trial has 10 s cross-correlations with 128 MHz effective bandwidth.
+    store = uncompressed_trial_msv4(tmp_path)
+    partition = _partition_dir(store)
+    weights = partition / "WEIGHT" / "c/0/0/0/0"
+    flags = partition / "FLAG" / "c/0/0/0/0"
+    shape = zarr_metadata(partition / "WEIGHT")["shape"]
+    values = np.fromfile(weights, dtype="<f4").reshape(shape)
+    mask = np.fromfile(flags, dtype=np.uint8).reshape(shape)
+    values.fill(7.0)
+    # First- and later-channel gaps in different products, next to a flagged zero weight.
+    values.view("<u4")[0, 0, [0, 1], [0, 1]] = 0x7FC00003
+    values[0, 0, 1, 0] = 0.0
+    mask[0, 0, :2, :2] = 1
+    values.tofile(weights)
+    mask.tofile(flags)
+
+    tasks.initweights(vis=store, wtmode=mode, dowtsp=True)
+
+    values[np.isfinite(values)] = expected
+    assert weights.read_bytes() == values.tobytes()
+    assert flags.read_bytes() == mask.tobytes()
 
 
 def test_initweights_and_statwt_formats(tmp_path, monkeypatch):

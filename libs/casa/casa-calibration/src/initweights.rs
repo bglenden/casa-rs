@@ -405,7 +405,6 @@ pub fn initialize_msv4(
         ObservationError, PatchValues, ReadEvent, Roles, TimeSelection, UpdateTarget,
         WeightChannels, WeightRequest, WritableRole,
     };
-    use ndarray::{Array3, s};
 
     if mode == Mode::Weight {
         let _obs = open(path, &OpenOptions::default())?;
@@ -485,17 +484,11 @@ pub fn initialize_msv4(
         let mut updater = session.updater(&request, &[0])?;
         let mut buffers = BatchBuffers::default();
         while let Some(ReadEvent::Batch(batch)) = traversal.next(&mut buffers)? {
-            let weights = batch.group.weights.expect("weights requested");
-            let mut out: Array3<f32> = weights.to_owned();
-            let [n_samples, n_chan, n_corr] = batch.shape();
+            let mut out = batch.group.weights.expect("weights requested").to_owned();
             let per_time = batch.samples_per_time().max(1);
             let mut any_written = false;
-            for sample in 0..n_samples {
-                if !weights
-                    .slice(s![sample, .., ..])
-                    .iter()
-                    .any(|w| w.is_finite())
-                {
+            for (sample, mut spectrum) in out.outer_iter_mut().enumerate() {
+                if !spectrum.iter().any(|w| w.is_finite()) {
                     continue;
                 }
                 any_written = true;
@@ -519,16 +512,14 @@ pub fn initialize_msv4(
                     }
                     _ => unreachable!(),
                 };
-                for chan in 0..n_chan {
-                    for corr in 0..n_corr {
-                        out[[sample, chan, corr]] = value;
-                    }
-                }
+                // A non-finite weight marks a missing cell even in a partially
+                // populated spectrum. Keep those cells when writing each channel.
+                spectrum.mapv_inplace(|old| if old.is_finite() { value } else { old });
             }
             if any_written {
                 let patch = [PatchValues::Weights {
                     values: out.view(),
-                    channels: WeightChannels::All,
+                    channels: WeightChannels::Delivered,
                 }];
                 updater.write(&batch, &patch)?;
             }
