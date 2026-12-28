@@ -202,8 +202,12 @@ def test_pccor_native_tones_match_msv2(tmp_path, fringe_reference):
     outputs = []
     for path, ref in [(vis, "A0"), (store, "A0_P0")]:
         output = tmp_path / (ref + ".cal")
-        tasks.pccor(vis=str(path), pccor_caltable=str(output), refant=ref, scan="1",
-                    ff_table=str(fringe), cablecal_correction=True)
+        report = tasks.pccor(vis=str(path), pccor_caltable=str(output), refant=ref, scan="1",
+                             ff_table=str(fringe), cablecal_correction=True)
+        reference = report[f"ant_{ref}"]["spw_0"]
+        np.testing.assert_array_equal(reference["time"], epochs)
+        expected = .02 / (2 * np.pi * 1.e6) + cable[0]
+        np.testing.assert_allclose(reference["delay"], [expected, expected], rtol=0, atol=1e-18)
         with opened(output) as result:
             assert result.nrows() == 15
             assert result.getkeyword("MSName") == path.name
