@@ -185,6 +185,30 @@ fn repeated_basic_stats_reuse_single_traversal() {
 }
 
 #[test]
+fn merging_unequal_partials_preserves_variance_on_a_large_baseline() {
+    let partial = |offsets: &[f64]| {
+        let mut stats = RunningStats::default();
+        for &offset in offsets {
+            stats.push(1e12 + offset);
+        }
+        stats
+    };
+
+    // The first two groups have mean offsets 1 and 28/3. Subtracting
+    // absolute means at this scale would round away part of the difference.
+    let mut merged = partial(&[0.0, 2.0]);
+    merged.merge(partial(&[4.0, 10.0, 14.0]));
+    merged.merge(partial(&[6.0]));
+
+    // The six offsets have mean 6 and squared deviations summing to 136.
+    let variance = merged.statistic(Statistic::Variance).unwrap();
+    assert!(
+        (variance - 136.0 / 5.0).abs() < 1e-12,
+        "variance was {variance}"
+    );
+}
+
+#[test]
 fn repeated_order_stats_reuse_single_traversal() {
     let lat = CountingLattice::new(ArrayD::from_shape_fn(IxDyn(&[256]), |idx| idx[0] as f32));
     let stats = LatticeStatistics::new(&lat);
