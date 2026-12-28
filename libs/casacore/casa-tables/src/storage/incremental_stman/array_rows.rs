@@ -140,7 +140,7 @@ impl ArrayRows {
         let mut file = DataFile::open(path)?;
         let header = parse_ism_header(&mut file)?;
         let index = parse_ism_index(&mut file, &header)?;
-        let array_path = PathBuf::from(format!("{}i", path.display()));
+        let array_path = indirect_array_path(path);
         let indirect = (indirect && DataFile::is_file(&array_path))
             .then(|| StManArrayFileReader::open(&array_path, header.big_endian))
             .transpose()?;
@@ -289,7 +289,7 @@ fn read_indirect_rows<T>(
     selected: &[usize],
     mut read: impl FnMut(&mut StManArrayFileReader, i64) -> Result<Option<T>, StorageError>,
 ) -> Result<Vec<Option<T>>, StorageError> {
-    let array_path = PathBuf::from(format!("{}i", path.display()));
+    let array_path = indirect_array_path(path);
     let mut reader = None;
     read_selected_rows(path, column, selected, 8, |file, big_endian| {
         let Some(file) = file else { return Ok(None) };

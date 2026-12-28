@@ -617,6 +617,13 @@ pub(crate) enum IsmColumnResult {
     Indirect(Vec<Option<casa_core::Value>>),
 }
 
+fn indirect_array_path(path: &Path) -> PathBuf {
+    let mut name = std::ffi::OsString::with_capacity(path.as_os_str().len() + 1);
+    name.push(path);
+    name.push("i");
+    name.into()
+}
+
 /// Whether casacore stores the array column `desc` as an `ISMIndColumn`:
 /// every array column without the Direct option, of fixed shape or not
 /// (`ArrayColumnData::createDataManagerColumn`). Its bucket values are the

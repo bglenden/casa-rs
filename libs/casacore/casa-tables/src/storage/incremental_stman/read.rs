@@ -40,7 +40,7 @@ pub(crate) fn read_ism_file_columns(
         .iter()
         .any(|(_, col_desc)| is_ism_indirect_array(col_desc))
     {
-        let array_path = PathBuf::from(format!("{}i", file_path.display()));
+        let array_path = indirect_array_path(file_path);
         if !DataFile::is_file(&array_path) {
             return Err(StorageError::MissingDataFile(array_path));
         }
