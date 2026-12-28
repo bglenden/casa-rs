@@ -638,16 +638,6 @@ fn extract_scalar_from_ssm_bytes(
 // Column data reader
 // ---------------------------------------------------------------------------
 
-pub(crate) fn read_ssm_file(
-    file_path: &Path,
-    dm_blob: &[u8],
-    col_descs: &[&ColumnDescContents],
-    nrrow: usize,
-) -> Result<Vec<(String, SsmColumnResult)>, StorageError> {
-    let columns = col_descs.iter().copied().enumerate().collect::<Vec<_>>();
-    read_ssm_file_columns(file_path, dm_blob, &columns, nrrow)
-}
-
 fn scalar_slice_as_bytes_mut<T>(values: &mut [T]) -> &mut [u8] {
     unsafe {
         std::slice::from_raw_parts_mut(

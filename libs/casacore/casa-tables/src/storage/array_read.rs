@@ -586,7 +586,7 @@ impl CompositeStorage {
                     &bound_cols,
                     &mut rows,
                     &mut undefined_cells,
-                    nrrow,
+                    None,
                 )?;
             }
             "IncrementalStMan" => {
@@ -600,7 +600,7 @@ impl CompositeStorage {
                     &bound_cols,
                     &mut rows,
                     &mut undefined_cells,
-                    nrrow,
+                    None,
                 )?;
             }
             "TiledColumnStMan" | "TiledShapeStMan" | "TiledCellStMan" | "TiledDataStMan" => {

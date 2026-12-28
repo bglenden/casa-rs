@@ -96,6 +96,24 @@ pub(super) fn load_stman_aipsio_columns(
     Ok(())
 }
 
+// Both bucket managers use physical column positions within the manager.
+// Keep those positions when a prepared row omits earlier columns.
+fn manager_columns<'a>(
+    descriptors: &'a [table_control::ColumnDescContents],
+    bound: &[(usize, &table_control::PlainColumnEntry)],
+    requested: Option<&HashSet<&str>>,
+) -> Vec<(usize, &'a table_control::ColumnDescContents)> {
+    bound
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, &(index, column))| {
+            requested
+                .is_none_or(|names| names.contains(column.original_name.as_str()))
+                .then_some((slot, &descriptors[index]))
+        })
+        .collect()
+}
+
 /// Load columns from a StandardStMan data file into row records.
 pub(super) fn load_ssm_columns(
     data_path: &Path,
@@ -104,18 +122,16 @@ pub(super) fn load_ssm_columns(
     bound_cols: &[(usize, &table_control::PlainColumnEntry)],
     rows: &mut [RecordValue],
     undefined_cells: &mut [HashSet<String>],
-    nrrow: usize,
+    requested_columns: Option<&HashSet<&str>>,
 ) -> Result<(), StorageError> {
-    let col_descs: Vec<&table_control::ColumnDescContents> = bound_cols
-        .iter()
-        .map(|(desc_idx, _)| &all_col_descs[*desc_idx])
-        .collect();
-
-    let ssm_columns = read_ssm_file(data_path, dm_blob, &col_descs, nrrow)?;
+    let nrrow = rows.len();
+    let col_descs = manager_columns(all_col_descs, bound_cols, requested_columns);
+    let ssm_columns = read_ssm_file_columns(data_path, dm_blob, &col_descs, nrrow)?;
 
     for (col_name, col_result) in &ssm_columns {
         let col_desc = col_descs
             .iter()
+            .map(|&(_, desc)| desc)
             .find(|c| c.col_name == *col_name)
             .ok_or_else(|| {
                 StorageError::FormatMismatch(format!(
@@ -158,18 +174,17 @@ pub(super) fn load_ism_columns(
     bound_cols: &[(usize, &table_control::PlainColumnEntry)],
     rows: &mut [RecordValue],
     undefined_cells: &mut [HashSet<String>],
-    nrrow: usize,
+    requested_columns: Option<&HashSet<&str>>,
 ) -> Result<(), StorageError> {
-    let col_descs: Vec<&table_control::ColumnDescContents> = bound_cols
-        .iter()
-        .map(|(desc_idx, _)| &all_col_descs[*desc_idx])
-        .collect();
-
-    let ism_columns = read_ism_file(data_path, dm_blob, &col_descs, nrrow)?;
+    let nrrow = rows.len();
+    let col_descs = manager_columns(all_col_descs, bound_cols, requested_columns);
+    let ism_columns =
+        read_ism_file_columns(data_path, dm_blob, &col_descs, bound_cols.len(), nrrow)?;
 
     for (col_name, col_result) in &ism_columns {
         let col_desc = col_descs
             .iter()
+            .map(|&(_, desc)| desc)
             .find(|c| c.col_name == *col_name)
             .ok_or_else(|| {
                 StorageError::FormatMismatch(format!(
