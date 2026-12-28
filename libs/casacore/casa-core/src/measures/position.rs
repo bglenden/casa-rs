@@ -258,8 +258,18 @@ impl MPosition {
     /// Returns the position as geocentric spherical coordinates
     /// `(longitude_rad, latitude_rad, radius_m)`.
     ///
-    /// This matches the format used by C++ `MVPosition::getRecordValue()`,
-    /// which stores positions in geocentric (not geodetic) spherical form.
+    /// For WGS84 this first converts to ITRF. Use [`Self::values`] for the
+    /// stored geodetic latitude and signed height above the ellipsoid.
+    ///
+    /// ```
+    /// use casa_core::measures::MPosition;
+    ///
+    /// let site = MPosition::new_wgs84(0.0, 45_f64.to_radians(), -100.0);
+    /// let (_, latitude, radius) = site.as_spherical();
+    /// // Geocentric values from ERFA gd2gc followed by p2s.
+    /// assert!((latitude - 0.782_039_691_977_343).abs() < 1e-12);
+    /// assert!((radius - 6_367_389.544_427_422).abs() < 1e-6);
+    /// ```
     pub fn as_spherical(&self) -> (f64, f64, f64) {
         let [x, y, z] = self.as_itrf();
         let r = (x * x + y * y + z * z).sqrt();
