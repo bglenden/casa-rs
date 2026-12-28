@@ -104,19 +104,18 @@ impl AxisMap {
     }
 
     fn gather(&self, public: &[f64], replacements: &[f64]) -> Vec<f64> {
-        let mut values = Vec::with_capacity(self.indices.len());
-        self.gather_into(public, replacements, &mut values);
-        values
+        self.gather_iter(public, replacements).collect()
     }
 
-    fn gather_into(&self, public: &[f64], replacements: &[f64], values: &mut Vec<f64>) {
-        values.clear();
-        values.extend(
-            self.indices
-                .iter()
-                .zip(replacements)
-                .map(|(&axis, &hidden)| usize::try_from(axis).map_or(hidden, |axis| public[axis])),
-        );
+    fn gather_iter<'a>(
+        &'a self,
+        public: &'a [f64],
+        replacements: &'a [f64],
+    ) -> impl Iterator<Item = f64> + 'a {
+        self.indices
+            .iter()
+            .zip(replacements)
+            .map(|(&axis, &hidden)| usize::try_from(axis).map_or(hidden, |axis| public[axis]))
     }
 
     fn scatter(&self, local: &[f64], public: &mut [f64]) {

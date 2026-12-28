@@ -118,8 +118,15 @@ def test_transposed_slice_reuses_the_hidden_longitude_for_each_world_column(casa
     expected = oracle.torelmany(world, 1)
     actual = rust.torelmany(world, 1)
     _assert_value(actual, expected)
-    _assert_value(rust.toabsmany(actual), oracle.toabsmany(expected))
+    absolute = rust.toabsmany(actual)
+    _assert_value(absolute, oracle.toabsmany(expected))
     np.testing.assert_array_equal(actual["numeric"][:, 0], actual["numeric"][:, -1])
+    for width in (1, 2):
+        prefix = rust.torelmany(world[:, :width], 1)
+        np.testing.assert_array_equal(prefix["numeric"], actual["numeric"][:, :width])
+        np.testing.assert_array_equal(
+            rust.toabsmany(prefix)["numeric"], absolute["numeric"][:, :width]
+        )
 
 
 def test_absolute_offset_measures_keep_the_native_frames(casa):

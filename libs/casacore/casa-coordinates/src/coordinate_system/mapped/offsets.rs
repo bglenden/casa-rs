@@ -24,6 +24,12 @@ fn convert_local_world_offsets(
     }
 }
 
+#[derive(Default)]
+struct OffsetBuffers {
+    hidden: Vec<Vec<f64>>,
+    local: Vec<f64>,
+}
+
 impl CoordinateSystem {
     /// Convert between absolute worlds and offsets from the reference
     /// coordinate, using each model's units (radians for directions).
@@ -36,7 +42,7 @@ impl CoordinateSystem {
         world: &mut [f64],
         absolute: bool,
     ) -> Result<(), CoordinateError> {
-        self.world_offset_converter(absolute)(world)
+        self.apply_world_offsets(world, absolute, self.n_world_axes(), None)
     }
 
     /// Convert successive world vectors in place, as in [`Self::convert_world_offsets`].
@@ -47,36 +53,56 @@ impl CoordinateSystem {
         absolute: bool,
     ) -> impl FnMut(&mut [f64]) -> Result<(), CoordinateError> + '_ {
         let rank = self.n_world_axes();
-        let mut hidden = Vec::new();
-        let mut local = Vec::new();
-        move |world| {
-            if world.len() != rank {
-                return Err(CoordinateError::DimensionMismatch {
-                    expected: rank,
-                    got: world.len(),
-                });
-            }
-            if let Some(maps) = self.nonconsecutive_maps() {
-                for (i, (model, placement)) in
-                    self.coordinates.iter().zip(&maps.placements).enumerate()
-                {
-                    // Prepare in first-use order so earlier conversion errors still win.
-                    if i == hidden.len() {
-                        hidden.push(placement.coordinate_world_replacements(model)?);
-                    }
-                    placement.world.gather_into(world, &hidden[i], &mut local);
-                    convert_local_world_offsets(model, &mut local, absolute)?;
-                    placement.world.scatter(&local, world);
-                }
-            } else {
-                let mut rest = world;
-                for model in &self.coordinates {
-                    let (values, next) = rest.split_at_mut(model.n_world_axes());
-                    convert_local_world_offsets(model, values, absolute)?;
-                    rest = next;
-                }
-            }
-            Ok(())
+        let mut buffers = OffsetBuffers::default();
+        move |world| self.apply_world_offsets(world, absolute, rank, Some(&mut buffers))
+    }
+
+    #[inline]
+    fn apply_world_offsets(
+        &self,
+        world: &mut [f64],
+        absolute: bool,
+        rank: usize,
+        mut buffers: Option<&mut OffsetBuffers>,
+    ) -> Result<(), CoordinateError> {
+        if world.len() != rank {
+            return Err(CoordinateError::DimensionMismatch {
+                expected: rank,
+                got: world.len(),
+            });
         }
+        if let Some(maps) = self.nonconsecutive_maps() {
+            for (i, (model, placement)) in self.coordinates.iter().zip(&maps.placements).enumerate()
+            {
+                let mut single;
+                let values = if let Some(batch) = buffers.as_deref_mut() {
+                    // Prepare in first-use order so earlier conversion errors still win.
+                    if i == batch.hidden.len() {
+                        batch
+                            .hidden
+                            .push(placement.coordinate_world_replacements(model)?);
+                    }
+                    batch.local.clear();
+                    batch
+                        .local
+                        .extend(placement.world.gather_iter(world, &batch.hidden[i]));
+                    &mut batch.local
+                } else {
+                    let hidden = placement.coordinate_world_replacements(model)?;
+                    single = placement.world.gather(world, &hidden);
+                    &mut single
+                };
+                convert_local_world_offsets(model, values, absolute)?;
+                placement.world.scatter(values, world);
+            }
+        } else {
+            let mut rest = world;
+            for model in &self.coordinates {
+                let (values, next) = rest.split_at_mut(model.n_world_axes());
+                convert_local_world_offsets(model, values, absolute)?;
+                rest = next;
+            }
+        }
+        Ok(())
     }
 }

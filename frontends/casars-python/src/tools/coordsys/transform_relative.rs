@@ -268,7 +268,8 @@ fn matrix_transform(
         )));
     }
     let mut vector = vec![0.0; scale.len()];
-    let mut convert_world = world.then(|| coordinates.world_offset_converter(output.absolute()));
+    let mut convert_world = (world && values.ncols() > 1)
+        .then(|| coordinates.world_offset_converter(output.absolute()));
     for mut column in values.columns_mut() {
         for (i, unit) in scale.iter().enumerate() {
             vector[i] = column[i] / unit;
@@ -276,7 +277,7 @@ fn matrix_transform(
         if let Some(convert) = &mut convert_world {
             convert(&mut vector).map_err(|error| raised(error.to_string()))?;
         } else {
-            output.apply(coordinates, &mut vector, false)?;
+            output.apply(coordinates, &mut vector, world)?;
         }
         for (i, unit) in scale.iter().enumerate() {
             column[i] = vector[i] * unit;
