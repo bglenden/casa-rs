@@ -105,6 +105,7 @@ impl Msv4Observation {
                 budget,
             });
         }
+        require_layout(&names, "antenna_name", "fixed_length_utf32", &axes[..1])?;
         let mut antennas = Vec::new();
         for name in array_strings(&names)? {
             let antenna = self
