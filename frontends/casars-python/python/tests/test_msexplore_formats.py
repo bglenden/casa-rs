@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Exercise summaries and UV coverage of both stored observation formats."""
 
-from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -223,9 +222,9 @@ def test_plain_msexplore_counts_sparse_msv4_acquisitions(tmp_path):
         "TARGET.ON_SOURCE"
     }
     info = zarr_metadata(dataset.parent)["attributes"]["observation_info"]
-    date = datetime.fromisoformat(info["release_date"].removesuffix("Z"))
-    mjd_origin = datetime(1858, 11, 17, tzinfo=timezone.utc)
-    expected_date = (date.replace(tzinfo=timezone.utc) - mjd_origin).total_seconds()
+    # Python 3.10's datetime.fromisoformat rejects MSv4 nanosecond timestamps.
+    date = np.datetime64(info["release_date"].removesuffix("Z"))
+    expected_date = (date - np.datetime64("1858-11-17")) / np.timedelta64(1, "s")
     assert summary["observations"][0]["release_date_mjd_seconds"] == pytest.approx(
         expected_date, abs=1e-6, rel=0
     )
