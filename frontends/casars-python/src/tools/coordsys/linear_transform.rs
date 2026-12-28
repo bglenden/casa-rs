@@ -98,10 +98,8 @@ fn edit_record(original: &RecordValue, changed: &CoordinateModel) -> PyResult<Re
             let Some(Value::Record(source)) = native.get(key) else {
                 return Err(raised(format!("Missing spectral coordinate field {key}")));
             };
-            if let Some(Value::Record(destination)) = updated.get(key) {
-                let mut destination = destination.clone();
-                write_fields(&mut destination, source, fields)?;
-                updated.upsert(key, Value::Record(destination));
+            if let Some(Value::Record(destination)) = updated.get_mut(key) {
+                write_fields(destination, source, fields)?;
             } else {
                 updated.upsert(key, Value::Record(source.clone()));
             }
@@ -139,7 +137,9 @@ pub(super) fn normalize_restored_matrix(
     } else if matches!(model, CoordinateModel::Spectral(_)) {
         let edited = edit_record(original, model)?;
         let normalized = recorded_coordinate(&edited, "tabular")?;
-        let changed = ["crpix", "crval", "cdelt"]
+        // Restore replaces stored sample positions with channel numbers.
+        // The three reference fields may already match on a different grid.
+        let changed = ["crpix", "crval", "cdelt", "pixelvalues"]
             .iter()
             .any(|field| table.get(field) != normalized.get(field));
         Ok(changed.then_some(edited))
