@@ -643,44 +643,20 @@ fn c_strides(shape: &[usize]) -> Vec<usize> {
     strides
 }
 
-#[allow(clippy::too_many_arguments)]
-fn accumulate_rebin_block<T: ImageExprValue>(
-    axis: usize,
-    base: usize,
-    los: &[usize],
-    his: &[usize],
-    in_strides: &[usize],
-    values: &[T],
-    mask: Option<&[bool]>,
-    sum: &mut T,
-    count: &mut usize,
-) {
-    if axis == 0 {
-        let valid = mask.is_none_or(|m| m[base]);
-        if valid {
-            if *count == 0 {
-                *sum = values[base];
-            } else {
-                *sum = *sum + values[base];
-            }
-            *count += 1;
-        }
+// Visit the first varying axis fastest, as CASA does. A scalar or a bin
+// containing only singleton axes has exactly one sample at its origin.
+fn visit_rebin_block(axes: &[(usize, usize)], origin: usize, visit: &mut impl FnMut(usize)) {
+    let Some((&(width, stride), inner)) = axes.split_last() else {
+        visit(origin);
         return;
-    }
-    let axis = axis - 1;
-    let stride = in_strides[axis];
-    for coord in los[axis]..his[axis] {
-        accumulate_rebin_block(
-            axis,
-            base + coord * stride,
-            los,
-            his,
-            in_strides,
-            values,
-            mask,
-            sum,
-            count,
-        );
+    };
+    for i in 0..width {
+        let offset = origin + i * stride;
+        if inner.is_empty() {
+            visit(offset);
+        } else {
+            visit_rebin_block(inner, offset, visit);
+        }
     }
 }
 
@@ -716,39 +692,36 @@ pub fn rebin_reduce_slice<T: ImageExprValue>(
     let mut out_vals = Vec::with_capacity(out_len);
     let mut out_mask = mask_slice.map(|_| Vec::with_capacity(out_len));
     let mut out_coord = vec![0usize; ndim];
-    let mut los = vec![0usize; ndim];
-    let mut his = vec![0usize; ndim];
+    let mut axes = Vec::with_capacity(ndim);
 
     for _ in 0..out_len {
+        let mut origin = 0;
+        axes.clear();
         for axis in 0..ndim {
-            let f = factors[axis];
-            let block_idx = out_coord[axis] * out_stride[axis];
-            los[axis] = block_idx * f;
-            his[axis] = ((block_idx + 1) * f).min(in_shape[axis]);
+            let factor = factors[axis];
+            let start = out_coord[axis] * out_stride[axis] * factor;
+            let width = factor.min(in_shape[axis].saturating_sub(start));
+            let stride = in_strides[axis];
+            origin += start * stride;
+            if width != 1 {
+                axes.push((width, stride));
+            }
         }
         let mut sum = T::default();
         let mut count = 0usize;
-        accumulate_rebin_block(
-            ndim,
-            0,
-            &los,
-            &his,
-            &in_strides,
-            val_slice,
-            mask_slice,
-            &mut sum,
-            &mut count,
-        );
+        visit_rebin_block(&axes, origin, &mut |offset| {
+            if mask_slice.is_none_or(|mask| mask[offset]) {
+                let value = val_slice[offset];
+                sum = if count == 0 { value } else { sum + value };
+                count += 1;
+            }
+        });
         if count > 0 {
-            out_vals.push(sum.div_by_real(count as f64));
-            if let Some(ref mut m) = out_mask {
-                m.push(true);
-            }
-        } else {
-            out_vals.push(T::default());
-            if let Some(ref mut m) = out_mask {
-                m.push(false);
-            }
+            sum = sum.div_by_real(count as f64);
+        }
+        out_vals.push(sum);
+        if let Some(mask) = &mut out_mask {
+            mask.push(count > 0);
         }
 
         for axis in (0..ndim).rev() {
