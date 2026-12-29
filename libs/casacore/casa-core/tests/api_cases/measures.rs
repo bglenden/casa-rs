@@ -940,6 +940,46 @@ fn direction_record_roundtrip() {
 // MFrequency conversions
 // ==========================================================================
 
+fn assert_geocentric_hz(frame: &MeasFrame, expected: f64) {
+    let actual = MFrequency::new(100e9, FrequencyRef::BARY)
+        .convert_to(FrequencyRef::GEO, frame)
+        .unwrap()
+        .hz();
+    assert!(
+        close(actual, expected, 1e-3),
+        "{actual} Hz vs {expected} Hz"
+    );
+}
+
+#[test]
+fn changing_frame_epoch_refreshes_motion_but_keeps_the_resolved_j2000_direction() {
+    // CASA 6.7.6-14, BARY to GEO at 100 GHz. Resetting the epoch changes
+    // Earth's velocity. Setting the JMEAN direction again also reprojects it.
+    let source = MDirection::from_angles(1.2, 0.4, DirectionRef::JMEAN);
+    let frame = MeasFrame::new()
+        .with_epoch(MEpoch::from_mjd(58849., EpochRef::TT))
+        .with_direction(source.clone());
+    assert_geocentric_hz(&frame, 99_995_008_467.281_74);
+
+    let frame = frame.with_epoch(MEpoch::from_mjd(59032., EpochRef::TT));
+    assert_geocentric_hz(&frame, 100_004_887_720.333_56);
+    let frame = frame.with_direction(source);
+    assert_geocentric_hz(&frame, 100_004_888_752.639_31);
+}
+
+#[test]
+fn changing_only_the_frame_epoch_origin_updates_frequency() {
+    let tdb = |mjd| MEpoch::from_mjd(mjd, EpochRef::TDB);
+    let epoch = |origin| tdb(58849.).with_offset(tdb(0.).with_offset(tdb(origin)));
+    let frame = MeasFrame::new()
+        .with_direction(MDirection::from_angles(0., 0., DirectionRef::J2000))
+        .with_epoch(epoch(0.));
+    // CASA 6.7.6-14 at TDB MJDs 58849 and 59032.
+    assert_geocentric_hz(&frame, 99_990_039_139.379_82);
+    let frame = frame.with_epoch(epoch(183.));
+    assert_geocentric_hz(&frame, 100_009_606_618.346_39);
+}
+
 #[test]
 fn frequency_lsrk_bary_shift() {
     // LSRK → BARY for a known direction; shift should be < 1 MHz at 1.42 GHz

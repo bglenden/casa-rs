@@ -118,6 +118,20 @@ impl Clone for FrameCache {
     }
 }
 
+// Compare the two-part dates and every origin without rounding to a single MJD.
+fn same_epoch(mut a: &MEpoch, mut b: &MEpoch) -> bool {
+    loop {
+        if a.value() != b.value() || a.refer() != b.refer() || a.is_razing() != b.is_razing() {
+            return false;
+        }
+        match (a.offset(), b.offset()) {
+            (Some(left), Some(right)) => (a, b) = (left, right),
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
 impl MeasFrame {
     /// Creates an empty frame with no context data set.
     pub fn new() -> Self {
@@ -136,7 +150,21 @@ impl MeasFrame {
     }
 
     /// Sets the reference epoch and returns `self` (builder pattern).
+    ///
+    /// Changing the epoch refreshes time-dependent conversions. As in
+    /// casacore's MCFrame::resetEpoch, a resolved J2000 direction remains
+    /// in use until the direction is set again.
     pub fn with_epoch(mut self, epoch: MEpoch) -> Self {
+        if self
+            .epoch
+            .as_ref()
+            .is_some_and(|previous| !same_epoch(previous, &epoch))
+        {
+            self.cache = FrameCache {
+                direction_j2000: self.cache.direction_j2000,
+                ..FrameCache::default()
+            };
+        }
         self.epoch = Some(epoch);
         self
     }
