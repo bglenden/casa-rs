@@ -572,3 +572,138 @@ fn iter_groups_nosort_merges_consecutive_equal() {
     assert_eq!(groups[0].row_indices, vec![0, 1]); // k=1
     assert_eq!(groups[1].row_indices, vec![2, 3, 4]); // k=2
 }
+
+#[test]
+fn grouped_iteration_reads_only_current_scalar_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let schema = TableSchema::new(vec![
+        ColumnSchema::scalar("FIELD_ID", PrimitiveType::Int32),
+        ColumnSchema::scalar("TIME", PrimitiveType::Float64),
+        ColumnSchema::array_fixed("DATA", PrimitiveType::Complex32, vec![2, 4]),
+    ])
+    .unwrap();
+    for manager in [
+        DataManagerKind::StandardStMan,
+        DataManagerKind::IncrementalStMan,
+    ] {
+        let path = dir.path().join(format!("{manager:?}"));
+        let mut source = Table::with_schema(schema_for_manager(&schema, manager));
+        for (field, time) in [(1, 30.), (0, 20.), (1, 10.), (0, 30.), (1, 30.)] {
+            source
+                .add_row(RecordValue::new(vec![
+                    RecordField::new("FIELD_ID", Value::Scalar(ScalarValue::Int32(field))),
+                    RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(time))),
+                    RecordField::new(
+                        "DATA",
+                        Value::Array(ArrayValue::Complex32(
+                            Array2::from_elem((2, 4), Complex32::new(time as f32, 1.)).into_dyn(),
+                        )),
+                    ),
+                ]))
+                .unwrap();
+        }
+        source
+            .save(TableOptions::new(&path).with_data_manager(manager))
+            .unwrap();
+        let mut table = Table::open(TableOptions::new(path)).unwrap();
+        let keys = [
+            ("FIELD_ID", SortOrder::Ascending),
+            ("TIME", SortOrder::Descending),
+        ];
+        assert!(matches!(
+            table.iter_groups(&[keys[0], ("DATA", SortOrder::Ascending)]),
+            Err(TableError::SortKeyNotScalar { .. })
+        ));
+        assert!(!table.inner.has_loaded_scalar_column("FIELD_ID"));
+
+        table_write_scalar_bound(&mut table, 1, "FIELD_ID", ScalarValue::Int32(1)).unwrap();
+        let groups: Vec<_> = table.iter_groups(&keys).unwrap().collect();
+        assert_eq!(
+            groups
+                .iter()
+                .map(|g| g.row_indices.as_slice())
+                .collect::<Vec<_>>(),
+            [&[3][..], &[0, 4], &[1], &[2]]
+        );
+        assert_eq!(
+            groups[1].keys,
+            RecordValue::new(vec![
+                RecordField::new("FIELD_ID", Value::Scalar(ScalarValue::Int32(1))),
+                RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(30.))),
+            ])
+        );
+        assert!(!table.inner.has_loaded_rows());
+
+        assert!(table.inner.has_loaded_scalar_column("FIELD_ID"));
+        table_write_scalar_bound(&mut table, 1, "FIELD_ID", ScalarValue::Int32(0)).unwrap();
+        let natural: Vec<_> = table
+            .iter_groups_nosort(&["FIELD_ID"])
+            .unwrap()
+            .map(|g| g.row_indices)
+            .collect();
+        assert_eq!(natural, [vec![0], vec![1], vec![2], vec![3], vec![4]]);
+        assert!(!table.inner.has_loaded_rows());
+        assert!(!table.inner.has_loaded_array_column("DATA"));
+        assert_eq!(
+            table.rows().unwrap()[1].get("FIELD_ID"),
+            Some(&Value::Scalar(ScalarValue::Int32(0)))
+        );
+    }
+}
+
+#[test]
+fn groups_compare_key_values_after_stable_sorting() {
+    let table = Table::from_rows(
+        [0.0, f64::NAN, -0.0, f64::NAN]
+            .map(|time| {
+                RecordValue::new(vec![RecordField::new(
+                    "TIME",
+                    Value::Scalar(ScalarValue::Float64(time)),
+                )])
+            })
+            .into(),
+    );
+    let groups = table
+        .iter_groups(&[("TIME", SortOrder::Ascending)])
+        .unwrap()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        groups
+            .iter()
+            .map(|g| g.row_indices.as_slice())
+            .collect::<Vec<_>>(),
+        [&[2, 0][..], &[1], &[3]]
+    );
+    let Some(Value::Scalar(ScalarValue::Float64(t))) = groups[0].keys.get("TIME") else {
+        panic!("missing time")
+    };
+    assert!(t.is_sign_negative());
+}
+
+#[test]
+fn grouping_drops_large_keys_without_discarding_pending_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = build_endian_test_table();
+    let repeated = source.rows().unwrap()[1].clone();
+    for _ in 2..512 {
+        source.add_row(repeated.clone()).unwrap();
+    }
+    let path = dir.path().join("large.tab");
+    source
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    let mut table = Table::open(TableOptions::new(path)).unwrap();
+    table_write_scalar_bound(&mut table, 511, "i32_col", ScalarValue::Int32(42)).unwrap();
+    let groups = table
+        .iter_groups(&[("i32_col", SortOrder::Descending)])
+        .unwrap()
+        .collect::<Vec<_>>();
+    assert_eq!(groups[0].row_indices, [0, 511]);
+    assert_eq!(groups[1].row_indices, (1..511).collect::<Vec<_>>());
+    assert!(!table.inner.has_loaded_rows());
+    assert!(!table.inner.has_loaded_scalar_column("i32_col"));
+    assert_eq!(
+        table.rows().unwrap()[511].get("i32_col"),
+        Some(&Value::Scalar(ScalarValue::Int32(42)))
+    );
+}

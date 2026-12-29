@@ -516,6 +516,34 @@ impl TableImpl {
         }
     }
 
+    // Borrow warm keys, including any edits. Keep small fixed-width keys
+    // warm for repeated passes over short tables, but don't pin a second
+    // full set of large keys if the caller subsequently reads all rows.
+    pub(crate) fn scalar_column_view(
+        &self,
+        column: &str,
+    ) -> Result<Option<ScalarColumnView<'_>>, TableError> {
+        let (Some(source), Some(cache)) = (&self.lazy_rows, self.loaded_scalar_columns.get(column))
+        else {
+            return Ok(None);
+        };
+        if let Some(values) = cache.get() {
+            return Ok(Some(ScalarColumnView::Borrowed(values)));
+        }
+        let values = self.load_scalar_column_now(source, column)?;
+        const CACHE_BYTES_PER_KEY: usize = 4096;
+        if size_of_val(values.as_slice()) <= CACHE_BYTES_PER_KEY
+            && !values
+                .iter()
+                .any(|v| matches!(v, Some(ScalarValue::String(_))))
+        {
+            return Ok(Some(ScalarColumnView::Borrowed(
+                cache.get_or_init(|| values),
+            )));
+        }
+        Ok(Some(ScalarColumnView::Owned(values)))
+    }
+
     pub(crate) fn scalar_column_values(
         &self,
         column: &str,

@@ -390,6 +390,40 @@ impl Table {
         crate::RefTableMut::from_rows(self, indices)
     }
 
+    // Avoid materializing visibility arrays for a pass over scalar keys.
+    // Keep resident rows, undefined defaults and managers that may read
+    // a whole snapshot per key on the ordinary row path.
+    pub(crate) fn group_key_columns(
+        &self,
+        names: &[String],
+    ) -> Result<Option<Vec<crate::table_impl::ScalarColumnView<'_>>>, TableError> {
+        let Some(schema) = self.schema() else {
+            return Ok(None);
+        };
+        if self.inner.rows_are_loaded()
+            || !schema
+                .columns()
+                .iter()
+                .any(|c| matches!(c.column_type(), ColumnType::Array(_)))
+            || names.iter().enumerate().any(|(i, name)| {
+                names[..i].contains(name)
+                    || schema
+                        .column(name)
+                        .is_none_or(|column| column.options().undefined)
+                    || !matches!(
+                        self.column_data_manager(name),
+                        Some("StandardStMan" | "IncrementalStMan")
+                    )
+            })
+        {
+            return Ok(None);
+        }
+        names
+            .iter()
+            .map(|name| self.inner.scalar_column_view(name))
+            .collect()
+    }
+
     /// Returns an iterator that groups rows by equal values in the key columns.
     ///
     /// The table is first sorted by the key columns, then consecutive rows

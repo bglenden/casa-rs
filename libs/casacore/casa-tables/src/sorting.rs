@@ -53,171 +53,153 @@ pub struct TableGroup {
 /// objects per group; the Rust version yields owned [`TableGroup`] values to
 /// avoid borrow conflicts.
 pub struct TableIterator<'a> {
-    table: &'a Table,
+    values: KeyValues<'a>,
     sorted_indices: Vec<usize>,
     key_columns: Vec<String>,
     cursor: usize,
 }
 
-impl<'a> TableIterator<'a> {
-    /// Creates a new iterator that groups rows by the given key columns.
-    ///
-    /// The table is sorted by the key columns first, then the iterator
-    /// walks the sorted order, collecting consecutive rows with equal
-    /// key values into groups.
-    pub(crate) fn new(table: &'a Table, keys: &[(&str, SortOrder)]) -> Result<Self, TableError> {
-        let sorted_indices = argsort(table, keys)?;
-        let key_columns: Vec<String> = keys.iter().map(|&(k, _)| k.to_string()).collect();
-        Ok(Self {
-            table,
-            sorted_indices,
-            key_columns,
-            cursor: 0,
-        })
-    }
+enum KeyValues<'a> {
+    Rows(&'a [RecordValue]),
+    Columns(Vec<crate::table_impl::ScalarColumnView<'a>>),
+}
 
-    /// Creates a new iterator that groups rows in natural (insertion) order.
-    ///
-    /// No sorting is performed — consecutive rows with equal key values are
-    /// grouped together, but non-adjacent duplicates remain in separate groups.
-    ///
-    /// # C++ equivalent
-    ///
-    /// `TableIterator` constructed with `TableIterator::NoSort`.
-    pub(crate) fn new_nosort(table: &'a Table, key_columns: &[&str]) -> Result<Self, TableError> {
-        for &col in key_columns {
-            validate_sort_column(table, col)?;
+impl KeyValues<'_> {
+    fn scalar(&self, row: usize, column: usize, name: &str) -> Option<&ScalarValue> {
+        match self {
+            Self::Columns(values) => values[column].get(row)?.as_ref(),
+            Self::Rows(rows) => match rows[row].get(name)? {
+                Value::Scalar(scalar) => Some(scalar),
+                _ => None,
+            },
         }
-        let _ = table.rows()?;
-        let sorted_indices: Vec<usize> = (0..table.row_count()).collect();
-        let key_columns: Vec<String> = key_columns.iter().map(|s| s.to_string()).collect();
-        Ok(Self {
-            table,
-            sorted_indices,
-            key_columns,
-            cursor: 0,
-        })
     }
 
-    /// Extracts key column values from the given parent row index.
-    fn extract_keys(&self, row_index: usize) -> RecordValue {
-        let mut fields = Vec::with_capacity(self.key_columns.len());
-        for col_name in &self.key_columns {
-            let value = self
-                .table
-                .cell_accessor(row_index, col_name)
-                .and_then(|cell| cell.value())
-                .expect("table rows were validated when the iterator was created")
+    fn sort(&self, indices: &mut [usize], keys: &[(&str, SortOrder)]) {
+        indices.sort_by(|&a, &b| {
+            for (column, &(name, order)) in keys.iter().enumerate() {
+                let left = self.scalar(a, column, name);
+                let right = self.scalar(b, column, name);
+                let cmp = match (left, right) {
+                    (Some(a), Some(b)) => a.sort_cmp(b).unwrap_or(Ordering::Equal),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => Ordering::Equal,
+                };
+                if !cmp.is_eq() {
+                    return match order {
+                        SortOrder::Ascending => cmp,
+                        SortOrder::Descending => cmp.reverse(),
+                    };
+                }
+            }
+            Ordering::Equal
+        });
+    }
+
+    // Preserve the original value even in schemaless rows. Group equality
+    // differs from sort order for missing keys, signed zero and NaNs.
+    fn group_value(&self, row: usize, column: usize, name: &str) -> Value {
+        match self {
+            Self::Rows(rows) => rows[row].get(name).cloned(),
+            Self::Columns(values) => values[column]
+                .get(row)
+                .and_then(Option::as_ref)
                 .cloned()
-                .unwrap_or(Value::Scalar(ScalarValue::Bool(false)));
-            fields.push(RecordField::new(col_name.as_str(), value));
+                .map(Value::Scalar),
         }
-        RecordValue::new(fields)
+        .unwrap_or(Value::Scalar(ScalarValue::Bool(false)))
     }
 }
 
-impl<'a> Iterator for TableIterator<'a> {
+impl<'a> TableIterator<'a> {
+    pub(crate) fn new(table: &'a Table, keys: &[(&str, SortOrder)]) -> Result<Self, TableError> {
+        if keys.is_empty() {
+            return Err(TableError::SortNoKeys);
+        }
+        let mut iter = Self::prepare(table, keys.iter().map(|&(name, _)| name))?;
+        iter.values.sort(&mut iter.sorted_indices, keys);
+        Ok(iter)
+    }
+
+    pub(crate) fn new_nosort(table: &'a Table, key_columns: &[&str]) -> Result<Self, TableError> {
+        Self::prepare(table, key_columns.iter().copied())
+    }
+
+    fn prepare<'b>(
+        table: &'a Table,
+        names: impl Iterator<Item = &'b str>,
+    ) -> Result<Self, TableError> {
+        let key_columns = names
+            .map(|name| {
+                validate_sort_column(table, name)?;
+                Ok(name.to_owned())
+            })
+            .collect::<Result<Vec<_>, TableError>>()?;
+        let values = match table.group_key_columns(&key_columns)? {
+            Some(columns) => KeyValues::Columns(columns),
+            None => KeyValues::Rows(table.rows()?),
+        };
+        Ok(Self {
+            values,
+            sorted_indices: (0..table.row_count()).collect(),
+            key_columns,
+            cursor: 0,
+        })
+    }
+}
+
+impl Iterator for TableIterator<'_> {
     type Item = TableGroup;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.cursor >= self.sorted_indices.len() {
-            return None;
-        }
-
-        let first = self.sorted_indices[self.cursor];
-        let keys = self.extract_keys(first);
-
-        let mut row_indices = vec![first];
+        let start = self.cursor;
+        let first = *self.sorted_indices.get(start)?;
+        let keys = RecordValue::new(
+            self.key_columns
+                .iter()
+                .enumerate()
+                .map(|(i, name)| RecordField::new(name, self.values.group_value(first, i, name)))
+                .collect(),
+        );
         self.cursor += 1;
-
-        while self.cursor < self.sorted_indices.len() {
-            let idx = self.sorted_indices[self.cursor];
-            let candidate_keys = self.extract_keys(idx);
-            if candidate_keys != keys {
+        while let Some(&row) = self.sorted_indices.get(self.cursor) {
+            if keys
+                .fields()
+                .iter()
+                .enumerate()
+                .any(|(i, field)| self.values.group_value(row, i, &field.name) != field.value)
+            {
                 break;
             }
-            row_indices.push(idx);
             self.cursor += 1;
         }
-
-        Some(TableGroup { keys, row_indices })
+        Some(TableGroup {
+            keys,
+            row_indices: self.sorted_indices[start..self.cursor].to_vec(),
+        })
     }
 }
 
-/// Compute an indirect sort permutation (argsort) over the given key columns.
-///
-/// Returns a `Vec<usize>` of row indices sorted according to the key columns
-/// and their respective [`SortOrder`]s.
+/// Compute the row permutation for sorted views and indexes.
 pub(crate) fn argsort(table: &Table, keys: &[(&str, SortOrder)]) -> Result<Vec<usize>, TableError> {
     if keys.is_empty() {
         return Err(TableError::SortNoKeys);
     }
-
-    // Validate all key columns.
-    for &(col_name, _) in keys {
-        validate_sort_column(table, col_name)?;
+    for &(name, _) in keys {
+        validate_sort_column(table, name)?;
     }
-
-    let n = table.row_count();
-    let mut indices: Vec<usize> = (0..n).collect();
-    let error = std::cell::RefCell::new(None);
-
-    indices.sort_by(|&a, &b| {
-        if error.borrow().is_some() {
-            return Ordering::Equal;
+    let mut indices: Vec<_> = (0..table.row_count()).collect();
+    if indices.len() > 1 {
+        let rows = table.rows()?;
+        if rows.len() < indices.len() {
+            return Err(TableError::RowOutOfBounds {
+                row_index: rows.len(),
+                row_count: rows.len(),
+            });
         }
-
-        for &(col_name, order) in keys {
-            let val_a = match table
-                .cell_accessor(a, col_name)
-                .and_then(|cell| cell.value())
-            {
-                Ok(value) => value.and_then(|v| match v {
-                    Value::Scalar(s) => Some(s),
-                    _ => None,
-                }),
-                Err(err) => {
-                    *error.borrow_mut() = Some(err);
-                    return Ordering::Equal;
-                }
-            };
-            let val_b = match table
-                .cell_accessor(b, col_name)
-                .and_then(|cell| cell.value())
-            {
-                Ok(value) => value.and_then(|v| match v {
-                    Value::Scalar(s) => Some(s),
-                    _ => None,
-                }),
-                Err(err) => {
-                    *error.borrow_mut() = Some(err);
-                    return Ordering::Equal;
-                }
-            };
-
-            let cmp = match (val_a, val_b) {
-                (Some(a), Some(b)) => a.sort_cmp(b).unwrap_or(Ordering::Equal),
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => Ordering::Equal,
-            };
-
-            let cmp = match order {
-                SortOrder::Ascending => cmp,
-                SortOrder::Descending => cmp.reverse(),
-            };
-
-            if cmp != Ordering::Equal {
-                return cmp;
-            }
-        }
-        Ordering::Equal
-    });
-
-    if let Some(err) = error.into_inner() {
-        return Err(err);
+        KeyValues::Rows(rows).sort(&mut indices, keys);
     }
-
     Ok(indices)
 }
 
