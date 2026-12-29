@@ -347,6 +347,44 @@ fn compiled_mask_expr_covers_logical_and_reduction_paths() {
 }
 
 #[test]
+fn conditional_mask_uses_the_selected_branch_in_logical_axis_order() {
+    let condition = MemorySnapshotImage {
+        data: Arc::new(
+            ndarray::array![[1.0f32, 0.0], [0.0, 1.0], [1.0, 0.0]]
+                .reversed_axes()
+                .into_dyn(),
+        ),
+        mask: Some(Arc::new(
+            ndarray::array![[true, true, false], [true, false, true]].into_dyn(),
+        )),
+        coordinates: make_coords(),
+        units: String::new(),
+        image_info: ImageInfo::default(),
+        misc_info: Default::default(),
+        legacy_coords: None,
+    };
+    let mut fallback = make_temp_image(vec![2, 3], vec![0.0; 6]);
+    fallback
+        .set_anonymous_mask(ndarray::array![[false, false, true], [true, true, true]].into_dyn())
+        .unwrap();
+    let result = ImageExprBuilder::iif(
+        ImageExprBuilder::from_image(&condition)
+            .unwrap()
+            .gt_scalar(0.0),
+        ImageExprBuilder::scalar(1.0),
+        ImageExprBuilder::from_image(&fallback).unwrap(),
+    )
+    .unwrap()
+    .compile()
+    .unwrap();
+    let mask = result.get_mask_slice(&[0, 0], &[2, 3]).unwrap().unwrap();
+    assert_eq!(
+        mask.as_slice().unwrap(),
+        &[true, false, false, true, false, true]
+    );
+}
+
+#[test]
 fn compiled_conditional_replace_and_mask_counts_work() {
     let image = make_temp_image(vec![2, 2], vec![1.0, 2.0, 3.0, 4.0]);
     let mask = ImageExprBuilder::from_image(&image).unwrap().gt_scalar(2.0);
