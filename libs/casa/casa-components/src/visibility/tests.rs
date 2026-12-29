@@ -319,6 +319,33 @@ fn a_descending_tabulation_interpolates_between_the_same_pairs() {
 }
 
 #[test]
+fn tabular_sampling_rejects_only_the_selected_repeated_pair() {
+    let sample = |last, at| {
+        let table = TabularSpectrum::new(
+            FrequencyRef::LSRK,
+            vec![220e9, GHZ_230, last],
+            vec![[1.0; 4], [2.0; 4], [3.0; 4]],
+        )
+        .unwrap();
+        SpectralModel::new(
+            MFrequency::new(220e9, FrequencyRef::LSRK),
+            SpectralKind::Tabular(table),
+        )
+        .sample_stokes(at, [0.0; 4])
+    };
+    assert_eq!(sample(GHZ_230, GHZ_230).unwrap(), [2.0; 4]);
+    assert!(matches!(
+        sample(GHZ_230, 231e9),
+        Err(ComponentError::Spectrum {
+            spectrum: "tabular",
+            ..
+        })
+    ));
+    let adjacent = GHZ_230.next_up();
+    assert_eq!(sample(adjacent, adjacent).unwrap(), [3.0; 4]);
+}
+
+#[test]
 fn a_components_visibility_is_its_sampled_flux_times_its_shape() {
     let gaussian = ShapeKind::Gaussian {
         axes: Ellipse::new(1.0 * ARCSEC, 0.5 * ARCSEC, 0.4).expect("axes"),
