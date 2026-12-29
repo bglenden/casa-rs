@@ -4,12 +4,14 @@
 use std::io::{BufReader, Read};
 use std::path::Path;
 
+use casa_core::quanta::Quantity;
+
 use crate::{
-    GaussianBeam, ImageError,
+    ImageError, StoredGaussianBeam,
     image::{ImageHistoryEntry, ImageHistoryRow},
 };
 
-pub(super) fn restoring_beam_from_history(rows: &[ImageHistoryRow]) -> Option<GaussianBeam> {
+pub(super) fn restoring_beam_from_history(rows: &[ImageHistoryRow]) -> Option<StoredGaussianBeam> {
     let keys = ["BMAJ", "BMIN", "BPA"];
     let line = rows
         .iter()
@@ -25,8 +27,16 @@ pub(super) fn restoring_beam_from_history(rows: &[ImageHistoryRow]) -> Option<Ga
     }) else {
         return None;
     };
-    (major >= minor && minor > 0.0)
-        .then(|| GaussianBeam::new(major.to_radians(), minor.to_radians(), pa.to_radians()))
+    if minor <= 0.0 {
+        return None;
+    }
+    // ImageInfo::getRestoringBeam retains HISTORY widths in degrees.
+    StoredGaussianBeam::new(
+        Quantity::new(major, "deg").ok()?,
+        Quantity::new(minor, "deg").ok()?,
+        Quantity::new(pa, "deg").ok()?,
+    )
+    .ok()
 }
 
 pub(crate) fn history_rows(path: &Path) -> Result<Vec<ImageHistoryRow>, ImageError> {

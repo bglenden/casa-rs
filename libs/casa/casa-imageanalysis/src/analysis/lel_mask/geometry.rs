@@ -82,7 +82,7 @@ impl MaskGeometry {
                     "FITS image '{name}' does not hold named masks"
                 )));
             }
-            let fits = FitsToolImport::open(path, 0, -1)?;
+            let fits = FitsToolImport::open_for_expression(path)?;
             return Ok(Self {
                 path: path.to_path_buf(),
                 shape: fits.shape().to_vec(),

@@ -42,6 +42,39 @@ def test_public_importfits_task(tmp_path):
         finally:
             tool.done()
 
+@pytest.mark.parametrize(
+    "primary, expected",
+    [
+        (True, {"major": (108.0, "arcsec"), "minor": (72.0, "arcsec"), "positionangle": (23.0, "deg")}),
+        (False, {"major": (0.04, "deg"), "minor": (0.01, "deg"), "positionangle": (41.0, "deg")}),
+    ],
+)
+def test_importfits_resolves_beam_before_reading_plane_table(tmp_path, primary, expected):
+    # Add competing beam sources in the unused header space of a CASA multibeam cube.
+    source = tmp_path / "beams.fits"
+    cards = [b"HISTORY AIPS CLEAN BMAJ= 0.04 BMIN= 0.01 BPA= 41.0"]
+    if primary:
+        cards.extend([b"BMAJ    =                 0.03", b"BMIN    =                 0.02", b"BPA     =                 23.0"])
+    data = (DATA / "cube.fits").read_bytes()
+    end = b"END".ljust(80)
+    extra = b"".join(card.ljust(80) for card in cards)
+    padding = end + b" " * len(extra)
+    assert padding in data
+    source.write_bytes(data.replace(padding, extra + end, 1))
+
+    output = tmp_path / "imported.im"
+    tasks.importfits(source, output)
+    image = tools.image()
+    try:
+        assert image.open(str(output))
+        beam = image.restoringbeam()
+        for name, (value, unit) in expected.items():
+            assert beam[name] == {"value": pytest.approx(value), "unit": unit}
+        assert image.open(str(source))
+        assert image.restoringbeam(channel=1, polarization=1)["major"] == {"value": 5.0, "unit": "arcsec"}
+    finally:
+        image.done()
+
 
 def test_importfits_preserves_existing_output_on_failure(tmp_path):
     product = tmp_path / "existing.im"

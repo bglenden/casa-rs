@@ -885,7 +885,7 @@ pub(super) fn open_fits_expression_with_history<T: ImageExprValue + From<f32>>(
     path: &Path,
     use_mask: bool,
 ) -> Result<(ImageExpression<T>, Vec<casa_images::ImageHistoryEntry>), ImageError> {
-    let fits = FitsToolImport::open(path, 0, -1)?;
+    let fits = FitsToolImport::open_for_expression(path)?;
     if fits.hdu_index() > 1 || fits.is_tile_compressed() {
         return Err(ImageError::CasaSelection(format!(
             "No data in the zeroth or first extension of {}",
