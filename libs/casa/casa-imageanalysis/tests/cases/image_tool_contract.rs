@@ -110,6 +110,37 @@ fn removefile_refuses_members_of_open_image_tables() {
 }
 
 #[test]
+fn chunk_means_and_masks_keep_the_retained_axes_in_column_major_order() {
+    use casa_imageanalysis::tool::ops_edit::put_region;
+
+    let shape = &[3, 2, 2, 3];
+    let pixels = ArrayD::from_shape_fn(IxDyn(shape), |i| {
+        (10 * i[0] + i[1] + 100 * i[2] + 2 * i[3]) as f32
+    });
+    let image = float_image("", pixels);
+    let mask = ArrayD::from_shape_fn(IxDyn(shape), |i| match (i[0], i[2]) {
+        (0, 0) => i[1] == 0 && i[3] == 0,
+        (1, 0) => false,
+        (2, 1) => i[1] == 1,
+        _ => true,
+    });
+    put_region(&image, None, Some(&mask), None, false, false, false, None).unwrap();
+
+    // Full groups average 0..=5. The last group averages only 1, 3 and 5.
+    let read = |mask| read_chunk_casa(&image, &[], &[], &[], &[3, 1], true, mask).unwrap();
+    let ChunkData::Floats { shape, values } = read(false) else {
+        panic!("expected image pixels");
+    };
+    assert_eq!(shape, [3, 2]);
+    assert_eq!(values, [0.0, 0.0, 22.5, 102.5, 112.5, 123.0]);
+    let ChunkData::Bools { shape, values } = read(true) else {
+        panic!("expected image mask");
+    };
+    assert_eq!(shape, [3, 2]);
+    assert_eq!(values, [true, false, true, true, true, true]);
+}
+
+#[test]
 fn chunk_writes_and_cubic_slices_use_image_tool_semantics() {
     let image = float_image("", ArrayD::zeros(IxDyn(&[4, 2])));
     write_chunk_casa(
