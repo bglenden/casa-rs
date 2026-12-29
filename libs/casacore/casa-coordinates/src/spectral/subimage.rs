@@ -173,7 +173,13 @@ impl SpectralCoordinate {
                     .ok_or_else(|| {
                         CoordinateError::InvalidRecord("spectral image section overflows".into())
                     })?;
-                interpolate(pixel_values, world_values, source as f64).map(|world| world * factor)
+                // Restoring the record numbers the samples from channel zero.
+                // Only channels beyond the table need extrapolation.
+                let world = match world_values.get(source) {
+                    Some(&value) => value,
+                    None => interpolate(pixel_values, world_values, source as f64)?,
+                };
+                Ok(world * factor)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let increment = (values[count - 1] - values[0]) / (count - 1).max(1) as f64;
