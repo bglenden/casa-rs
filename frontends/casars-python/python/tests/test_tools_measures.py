@@ -435,6 +435,35 @@ def test_conversions_with_the_frame_match_casa_within_the_data() -> None:
 
 
 @needs_measures_data
+def test_frequency_vector_uses_current_frame_and_both_offsets() -> None:
+    me = measures()
+    assert me.doframe(me.observatory("VLA"))
+    assert me.doframe(me.direction("J2000", "12h00m00", "45d00m00"))
+    channels = np.array([1.399, 1.4, 1.401, 1.81])
+    source = {
+        "type": "frequency", "refer": "LSRK", "m0": {"unit": "GHz", "value": channels},
+        "offset": frequency("LSRK", 125e6),
+    }
+    origin = frequency("TOPO", 500e6)
+    # CASA 6.7.6-14 with the same offsets, six months apart on one tool.
+    for day, expected in [
+        ("2020/01/01", [1024134689.9778223, 1025134778.3570731, 1026134866.7363236, 1435171013.8497941]),
+        ("2020/07/01", [1023938050.9073575, 1024938010.2583466, 1025937969.6093357, 1434921344.1638694]),
+    ]:
+        assert me.doframe(me.epoch("UTC", day))
+        result = me.measure(source, "TOPO", origin)
+        assert result["refer"] == "TOPO" and result["offset"] == origin
+        assert result["m0"]["unit"] == "Hz"
+        np.testing.assert_allclose(result["m0"]["value"], expected, rtol=1e-12, atol=0)
+        # Combining factors into a single scale can round channel edges differently.
+        scalar = [
+            me.measure({**source, "m0": q(float(v), "GHz")}, "TOPO", origin)["m0"]["value"]
+            for v in channels
+        ]
+        np.testing.assert_array_equal(result["m0"]["value"], scalar)
+
+
+@needs_measures_data
 def test_conversions_without_their_frame_fail_with_casas_message(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
