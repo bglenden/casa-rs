@@ -814,6 +814,7 @@ dependencies = [
  "casa-core",
  "casa-fft",
  "casa-imageanalysis",
+ "casa-images",
  "casa-measures",
  "casa-ms",
  "casa-mstransform",

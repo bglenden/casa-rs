@@ -624,8 +624,12 @@ fn sdfixscan_basket_weaving_handles_named_sprious_and_preexisting_basketweaving_
     let out_attached = AttachedImage::open(&out_bw).unwrap();
     assert_eq!(
         mask_handler_casa(&out_attached, "get", &[], false).unwrap(),
-        vec!["basketweaving".to_string()]
+        vec!["mask0", "basketweaving"]
     );
+    // CASA keeps the first image's original validity alongside the OR mask.
+    mask_handler_casa(&out_attached, "set", &["mask0".into()], false).unwrap();
+    assert_eq!(read_all_mask(&out_bw), read_all_mask(&im0));
+    mask_handler_casa(&out_attached, "set", &["basketweaving".into()], false).unwrap();
     drop(out_attached);
 
     let out_mask = read_all_mask(&out_bw);
@@ -660,6 +664,100 @@ fn sdfixscan_basket_weaving_handles_named_sprious_and_preexisting_basketweaving_
         imhead(&out_bw2).unwrap().default_mask.as_deref(),
         Some("basketweaving")
     );
+}
+
+#[test]
+fn sdfixscan_keeps_basket_masks_separate_across_channels_and_stokes() {
+    let dir = tempdir().unwrap();
+    let shape = IxDyn(&[9, 6, 2, 3]);
+    let mut left = ArrayD::from_elem(shape.clone().f(), true);
+    let mut right = left.clone();
+    left[[2, 4, 0, 1]] = false;
+    right[[2, 4, 0, 1]] = false;
+    left[[7, 3, 1, 2]] = false;
+    right[[5, 1, 1, 0]] = false;
+    let a = make_image(
+        &dir.path().join("a.im"),
+        ArrayD::from_elem(shape.clone().f(), 4.0),
+        Some(left.clone()),
+        "K",
+    );
+    let b = make_image(
+        &dir.path().join("b.im"),
+        ArrayD::from_elem(shape.f(), 10.0),
+        Some(right.clone()),
+        "K",
+    );
+    let out = dir.path().join("merged.im");
+    fix_scan(&SingleDishFixScan {
+        infiles: &[&a, &b],
+        mode: FixScanMode::BasketWeaving {
+            maskwidth: vec![0.],
+        },
+        direction: &[0., 90.],
+        tmin: 0.,
+        tmax: 8.,
+        outfile: &out,
+        overwrite: false,
+    })
+    .unwrap();
+    let (_, pixels) = read_all_f64(&out);
+    let mask = read_all_mask(&out);
+    for (index, &a_valid) in left.indexed_iter() {
+        let b_valid = right[&index];
+        let [x, y, p, c] = [index[0], index[1], index[2], index[3]];
+        let i = x + 9 * (y + 6 * (p + 2 * c));
+        // Zero-width masks give equal Fourier weights. Values above tmax
+        // are restored as their contribution to the two-image mean.
+        let expected = 2. * f64::from(a_valid) + 5. * f64::from(b_valid);
+        assert!((pixels[i] - expected).abs() < 1e-6);
+        assert_eq!(mask[i], a_valid || b_valid);
+    }
+}
+
+#[test]
+fn sdfixscan_combines_opposite_diagonal_modes_on_a_rectangular_grid() {
+    let dir = tempdir().unwrap();
+    let shape = IxDyn(&[8, 5]);
+    let phase = |x: usize, y: usize| 2. * PI * (x as f64 / 8. + y as f64 / 5.);
+    let a = make_image(
+        &dir.path().join("a.im"),
+        ArrayD::from_shape_fn(shape.clone().f(), |i| {
+            (2. + phase(i[0], i[1]).cos() + phase(i[0], 5 - i[1]).cos()) as f32
+        }),
+        None,
+        "K",
+    );
+    let b = make_image(
+        &dir.path().join("b.im"),
+        ArrayD::from_elem(shape.f(), 4.),
+        None,
+        "K",
+    );
+    let out = dir.path().join("merged.im");
+    fix_scan(&SingleDishFixScan {
+        infiles: &[&a, &b],
+        mode: FixScanMode::BasketWeaving {
+            maskwidth: vec![40.],
+        },
+        direction: &[45., 135.],
+        tmin: 0.,
+        tmax: 0.,
+        outfile: &out,
+        overwrite: false,
+    })
+    .unwrap();
+    // DC is the mean. The taper radius 0.2 sqrt(40) is below sqrt(2),
+    // so scan A contributes (1,1) and its conjugate, scan B the other pair.
+    // CASA's 1e-7 floor allows a small leak from each suppressed mode.
+    let (_, pixels) = read_all_f64(&out);
+    for (i, &pixel) in pixels.iter().enumerate() {
+        let expected = 3. + phase(i % 8, i / 8).cos();
+        assert!(
+            (pixel - expected).abs() < 1e-6,
+            "at {i}: {pixel} != {expected}"
+        );
+    }
 }
 
 #[test]

@@ -24,6 +24,7 @@ casa-calibration.workspace = true
 casa-core.workspace = true
 casa-fft.workspace = true
 casa-imageanalysis.workspace = true
+casa-images.workspace = true
 casa-measures.workspace = true
 casa-ms.workspace = true
 casa-mstransform.workspace = true
