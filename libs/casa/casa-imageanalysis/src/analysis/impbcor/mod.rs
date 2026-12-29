@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use casa_coordinates::CoordinateType;
 use casa_core::{ArrayD, RecordValue, Value, cancellation::Cancellation};
 use casa_tables::{Table, TableOptions};
-use ndarray::{ShapeBuilder, Zip};
+use ndarray::Zip;
 
 use super::axes::StridedSection;
 use super::image_output::Destination;
@@ -365,7 +365,7 @@ impl Correction {
                 expected: data.shape().to_vec(),
                 got: beam.shape().to_vec(),
             })?;
-        let all_valid = || ArrayD::from_elem(shape.clone().f(), true);
+        let all_valid = || ArrayD::from_elem(shape.clone(), true);
         let pairs = Zip::from(data).and(pixels);
         // Negative and NaN cutoffs leave validity unchanged. Keep all-valid
         // tiles implicit unless the cutoff or a beam mask needs to update them.
