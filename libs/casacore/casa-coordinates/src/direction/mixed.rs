@@ -182,7 +182,7 @@ impl DirectionCoordinate {
         // A celestial coordinate at a native pole does not determine native
         // longitude. Some projections map that pole onto an edge or a line.
         for theta in [FRAC_PI_2, -FRAC_PI_2] {
-            let (longitude, latitude) = self.native_to_celestial(0.0, theta);
+            let (longitude, latitude) = self.native_to_celestial(0.0, theta, false);
             let pole = [longitude, latitude];
             let (difference, unknown) = if known_axis == 0 {
                 ((known_world - pole[0]) % TAU, pole[1])

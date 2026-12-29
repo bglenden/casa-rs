@@ -840,8 +840,9 @@ impl DirectionCoordinate {
     /// context that is not yet available (#977).
     pub fn pixel_to_world(&self, pixel: [f64; 2]) -> Result<[f64; 2], CoordinateError> {
         let (x, y) = self.pixel_to_intermediate(&pixel);
+        let at_origin = x == 0.0 && y == 0.0;
         let (phi, theta) = self.projection.deproject(x, y)?;
-        let (longitude, latitude) = self.native_to_celestial(phi, theta);
+        let (longitude, latitude) = self.native_to_celestial(phi, theta, at_origin);
         self.convert_frame(
             [longitude, latitude],
             self.direction_ref,
@@ -939,7 +940,7 @@ impl DirectionCoordinate {
     /// Calabretta & Greisen (2002) spherical rotation (eq. 2).
     ///
     /// Uses the pre-computed native pole (alpha_p, delta_p).
-    fn native_to_celestial(&self, phi: f64, theta: f64) -> (f64, f64) {
+    fn native_to_celestial(&self, phi: f64, theta: f64, at_origin: bool) -> (f64, f64) {
         let [euler_0, delta_p] = self.native_pole.celestial_degrees;
         let radians_per_degree = PI / 180.0;
         let to_degrees = 1.0 / radians_per_degree;
@@ -987,7 +988,15 @@ impl DirectionCoordinate {
         let latitude_degrees = if dphi % 180.0 == 0.0 {
             let mut latitude = theta_degrees + cos_phi * euler_1;
             if latitude > 90.0 {
-                latitude = 180.0 - latitude;
+                // At the TAN origin with LONPOLE 0°, reflecting 90° + colatitude
+                // can move a region vertex off a microarcsecond pixel. Subtract
+                // the same colatitude the inverse rotation adds.
+                latitude = if at_origin && self.projection.projection_type() == ProjectionType::TAN
+                {
+                    90.0 - euler_1
+                } else {
+                    180.0 - latitude
+                };
             }
             if latitude < -90.0 {
                 latitude = -180.0 - latitude;
