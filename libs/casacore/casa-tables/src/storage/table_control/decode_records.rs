@@ -675,9 +675,9 @@ pub(super) fn read_table_record(io: &mut AipsIo) -> Result<RecordValue, StorageE
     let _record_type = io.get_i32()?; // RecordType enum
 
     let mut fields = Vec::with_capacity(desc.len());
-    for (name, field_type) in &desc {
-        let value = read_record_field_value(io, *field_type)?;
-        fields.push(RecordField::new(name.clone(), value));
+    for (name, field_type) in desc {
+        let value = read_record_field_value(io, field_type)?;
+        fields.push(RecordField::new(name, value));
     }
 
     io.getend()?;
@@ -794,8 +794,13 @@ pub(super) fn read_array_record_field(
 
     // Shape: ndim × u32 (NOT an IPosition AipsIO object).
     let mut shape = Vec::with_capacity(ndim.max(1));
+    let mut elements = 1_usize;
     for _ in 0..ndim {
-        shape.push(io.get_u32()? as usize);
+        let extent = io.get_u32()? as usize;
+        elements = elements
+            .checked_mul(extent)
+            .ok_or(casa_aipsio::AipsIoObjectError::LengthOverflow)?;
+        shape.push(extent);
     }
     let count = if ndim == 0 {
         // Older casa-rs omitted the count and value for this exact v3 frame.
@@ -819,7 +824,15 @@ pub(super) fn read_array_record_field(
         shape.push(0);
         0
     } else {
-        (io.get_u32()? as usize).min(shape.iter().product())
+        // ArrayIO.tcc requires equality even when the extra flags would
+        // fit in the padding of the last packed byte.
+        let count = io.get_u32()? as usize;
+        if count != elements {
+            return Err(StorageError::FormatMismatch(format!(
+                "record array of shape {shape:?} has element count {count}, expected {elements}"
+            )));
+        }
+        count
     };
 
     let av = match dt {
