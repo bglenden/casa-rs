@@ -141,7 +141,7 @@ pub(super) fn reduce_bool(name: &str, value: &ExprValue) -> Result<ExprValue, Ta
     })
 }
 
-fn require_array<'a>(
+pub(super) fn require_array<'a>(
     name: &str,
     val: &'a ExprValue,
 ) -> Result<(&'a ArrayValue, Option<&'a [bool]>), TaqlError> {

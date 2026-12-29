@@ -142,6 +142,24 @@ fn marray_replaces_the_mask_but_binary_operations_combine_masks() {
 }
 
 #[test]
+fn rms_excludes_flagged_samples_from_squares_and_count() {
+    let table = catalog_table();
+    let rms = "rms(marray([3,-4,100], [id > 0,id > 1,true]))";
+    let result = table
+        .query_result(&format!("SELECT {rms} AS r WHERE id < 3"))
+        .unwrap();
+    assert_eq!(result.row_count(), 3);
+    for (index, value) in [12.5_f64.sqrt(), 4.0, 0.0].into_iter().enumerate() {
+        assert_eq!(
+            result.row(index).unwrap().get("r"),
+            Some(&Value::Scalar(ScalarValue::Float64(value)))
+        );
+    }
+    let selected = table.query(&format!("SELECT * WHERE {rms} > 0")).unwrap();
+    assert_eq!(selected.row_numbers(), [0, 1]);
+}
+
+#[test]
 fn visibility_reductions_reject_non_numeric_and_non_boolean_operands() {
     let table = catalog_table();
     for predicate in [
@@ -151,6 +169,9 @@ fn visibility_reductions_reject_non_numeric_and_non_boolean_operands() {
         "ntrue(isnan([true,false])) > 0",
         "nfalse(isinf(category)) > 0",
         "all(marray([1,2], [true,true]))",
+        "rms(marray([name], [true])) > 0",
+        "rms(marray([true,false], [true,true])) > 0",
+        "rms([datetime('2020/01/01')]) > 0",
         "any(arraymask(marray(marray([1,2], [true,true]), [0,1])))",
         "any(arraymask(marray(marray([1,2], [true,true]), [false])))",
     ] {
