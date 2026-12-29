@@ -176,11 +176,10 @@ mod write;
 
 pub(in crate::storage) use read::fill_ism_f64_array_rows;
 pub(crate) use read::read_ism_file_columns;
-pub(in crate::storage) use read::read_ism_required_scalar_columns_rows;
-pub(in crate::storage) use read::read_ism_required_scalar_columns_rows_reusing;
 pub(crate) use read::read_ism_scalar_column;
 pub(in crate::storage) use read::read_ism_scalar_column_rows;
 use read::*;
+pub(in crate::storage) use read::{IsmScalarRows, read_ism_required_scalar_columns};
 pub(in crate::storage) use retained::{IncrementalReadMetadata, RetainedIsmLayout};
 pub(crate) use write::refuse_ism_indirect_fixed_arrays;
 pub(crate) use write::save_ism_file_scalar_columns_sparse_rows_in_place;
