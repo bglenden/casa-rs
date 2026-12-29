@@ -116,6 +116,49 @@ pub enum RecordExpressionType {
     NonBoolean,
 }
 
+/// A WHERE guard can skip a row-dependent sample only after both operands
+/// are known to be scalar Booleans. Keep the general evaluator for nullable
+/// or dynamic expressions, broadcasts, and constants that can fail (including
+/// a bad subscript on a fixed-shape column).
+pub(super) fn can_short_circuit(expr: &Expr, table: &Table) -> Result<bool, TaqlError> {
+    fn supported(expr: &Expr, schema: &crate::TableSchema) -> bool {
+        use BinaryOp::*;
+        match expr {
+            Expr::Literal(Literal::Bool(_) | Literal::Int(_) | Literal::Float(_) | Literal::String(_))
+            | Expr::RowNumber => true,
+            Expr::ColumnRef(column) => schema
+                .column(&column.column)
+                .is_some_and(|c| matches!(c.column_type(), ColumnType::Scalar)),
+            Expr::ArrayIndex { array, indices } => {
+                matches!(array.as_ref(), Expr::ColumnRef(column)
+                    if matches!(schema.column(&column.column).map(|c| c.column_type()),
+                        Some(ColumnType::Array(ArrayShapeContract::Variable { ndim: Some(_) }))))
+                    && indices.iter().all(|index| {
+                        matches!(index, IndexElement::Single(value) if supported(value, schema))
+                    })
+            }
+            Expr::Unary { op: UnaryOp::Not | UnaryOp::Negate, operand } => supported(operand, schema),
+            Expr::Binary { op: And | Or | Eq | Ne | Lt | Le | Gt | Ge, left, right } => {
+                supported(left, schema) && supported(right, schema)
+            }
+            _ => false,
+        }
+    }
+
+    if matches!(
+        expr,
+        Expr::Binary {
+            op: BinaryOp::And | BinaryOp::Or,
+            ..
+        }
+    ) && let Some(schema) = table.schema()
+        && supported(expr, schema)
+    {
+        return Ok(check(expr, table)? == scalar(Kind::Bool));
+    }
+    Ok(false)
+}
+
 fn check(expr: &Expr, table: &Table) -> Result<ExprType, TaqlError> {
     use Expr::*;
     let expression_type = match expr {

@@ -267,6 +267,62 @@ fn select_where_compound_and_or() {
 }
 
 #[test]
+fn select_scalar_guards_only_read_reachable_samples() {
+    let schema = TableSchema::new(vec![
+        ColumnSchema::scalar("DD", PrimitiveType::Int32),
+        ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, Some(1)),
+    ])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    for (dd, flags) in [
+        (2, vec![true]),
+        (1, vec![false, true]),
+        (1, vec![true, false]),
+    ] {
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("DD", Value::Scalar(ScalarValue::Int32(dd))),
+                RecordField::new("FLAG", Value::Array(ArrayValue::from_bool_vec(flags))),
+            ]))
+            .unwrap();
+    }
+    let rows = |filter| table.query(&format!("USING STYLE PYTHON SELECT * WHERE {filter}"));
+    assert_eq!(rows("DD=1 && FLAG[1]").unwrap().row_numbers(), &[1]);
+    assert_eq!(rows("DD!=1 || FLAG[1]").unwrap().row_numbers(), &[0, 1]);
+    assert_eq!(
+        rows("DD=1 && (FLAG[1] || FLAG[0])").unwrap().row_numbers(),
+        &[1, 2]
+    );
+    let result = table
+        .query_result("USING STYLE GLISH SELECT !FLAG[2] AS clear WHERE DD=1 AND !FLAG[2]")
+        .unwrap();
+    assert_eq!(result.row_count(), 1);
+    assert_eq!(
+        result.row(0).unwrap().get("clear"),
+        Some(&Value::Scalar(ScalarValue::Bool(true)))
+    );
+
+    for filter in [
+        "FLAG[1] && DD=1",
+        "FLAG[1] || DD!=1",
+        "DD=1 && FLAG[2]",
+        "FALSE && FLAG[missing]",
+        "TRUE || FLAG[0.5]",
+        "FALSE && FLAG[0,0]",
+        "TRUE || FLAG",
+        "FALSE && [TRUE,FALSE][2]",
+    ] {
+        assert!(rows(filter).is_err(), "{filter}");
+    }
+
+    // A scalar combined with an array must still broadcast before reduction.
+    assert_eq!(
+        rows("ntrue(TRUE || FLAG)=2").unwrap().row_numbers(),
+        &[1, 2]
+    );
+}
+
+#[test]
 fn select_boolean_guards_still_reject_invalid_operands() {
     use taql::TaqlError;
 
