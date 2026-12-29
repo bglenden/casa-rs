@@ -902,7 +902,6 @@ fn scan_direct_grid(
                 let mjd_s = b.time.seconds_since(t, mjd0);
                 let time_ok = selection.field_selected(field)
                     && selection.scan_selected(cat, scan)
-                    && selection.scan_intent_selected(cat, pid, scan)
                     && selection.time_selected(mjd_s);
                 let mut has_sample = false;
                 if time_ok {
@@ -1035,7 +1034,6 @@ fn scan_averaged_grid(
                 let mjd_s = b.time.seconds_since(t, mjd0);
                 if !(selection.field_selected(field)
                     && selection.scan_selected(cat, scan)
-                    && selection.scan_intent_selected(cat, pid, scan)
                     && selection.time_selected(mjd_s))
                 {
                     continue;

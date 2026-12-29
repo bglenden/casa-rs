@@ -140,6 +140,21 @@ fn concat_msv4_distinguishes_same_scan_number_with_different_intents() {
             .intents
             .contains(&"CALIBRATE_FLUX".to_string())
     );
+
+    // A scan summary includes both modes, but an intent-selected split
+    // must keep only the acquisitions from the matching partition.
+    let selected = root.path().join("target.ps.zarr");
+    let mut request = base_transform_request(&out, &selected);
+    request.selection.intent = Some("OBSERVE_TARGET".into());
+    let options = MsTransformTaskOptions {
+        output_format: TransformOutputFormat::Msv4,
+        ..Default::default()
+    };
+    let report = mstransform_task(&request, &options).unwrap();
+    assert_eq!(report.row_count, 120);
+    let split = Msv4Observation::open(&selected).unwrap();
+    assert_eq!(split.catalogue().partitions.len(), 1);
+    assert_eq!(split.catalogue().partitions[0].intents, ["OBSERVE_TARGET"]);
 }
 
 /// The writer carries one flag, weight and UVW array per dataset. A
