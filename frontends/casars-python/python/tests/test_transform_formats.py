@@ -12,7 +12,7 @@ import pytest
 
 from casars import tasks
 from casars.tools import ms, msmetadata, table
-from _ms_fixtures import read_columns, trial_store
+from _ms_fixtures import FIXTURES, read_columns, trial_store
 
 
 
@@ -123,6 +123,22 @@ def test_split_all_four_format_pairings(tmp_path, informat, outformat):
     # The flagged outlier cannot contribute to a bin with one valid sample.
     np.testing.assert_array_equal(baseline["data"][1, 0, 0], 7 + 9j)
     np.testing.assert_array_equal(baseline["flag"][1, :, 0], [False, True])
+
+
+@pytest.mark.parametrize(("spw", "reference_hz"), [("1:57~62", 84368429999.9), ("1:0~6", 86102804999.9)])
+def test_split_msv4_descending_band_reference(tmp_path, spw, reference_hz):
+    source = trial_store(tmp_path, "mssel_test_small.ms", fixtures=FIXTURES)
+    output = tmp_path / "selected.ps.zarr"
+    tasks.split(vis=source, outputvis=output, spw=spw, width=2, datacolumn="data", outformat="msv4")
+
+    # CASA 6.7.6.14 sets the reference at the low end of this descending
+    # window, including channel 6 even when its short bin is then dropped.
+    with closing(msmetadata()) as metadata:
+        assert metadata.open(str(output))
+        np.testing.assert_array_equal(metadata.chanwidths(0, "MHz"), [-62.5] * 3)
+        assert metadata.reffreq(0) == {
+            "m0": {"unit": "Hz", "value": reference_hz}, "refer": "TOPO", "type": "frequency",
+        }
 
 
 @pytest.mark.parametrize("informat", ("msv2", "msv4"))

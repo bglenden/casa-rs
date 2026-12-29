@@ -170,6 +170,9 @@ pub(super) fn execute(
     let mut spw_set = BTreeSet::new();
     let mut output_channels_by_spw = BTreeMap::new();
     let mut regrid_budget = GridBudget::new(memory_bytes / 4);
+    // A stride may yield just one index. Resolved indices alone then
+    // cannot tell us the frequency span of the selected channel.
+    let explicit_stride = request.spw.contains('^');
     for (&input_pid, sel_channels) in &selection.channels_by_partition {
         options.check_cancelled()?;
         let width = widths_by_pid[&input_pid];
@@ -201,11 +204,12 @@ pub(super) fn execute(
             out_catalogue.windows.len() as u32,
             &plan,
         );
-        let src_win =
-            &source.catalogue.windows[source.catalogue.partition(input_pid).window.0 as usize];
-        out_catalogue
-            .windows
-            .push(output_window(src_win, &entry, &plan));
+        out_catalogue.windows.push(output_window(
+            &source.catalogue,
+            &entry,
+            &plan,
+            explicit_stride,
+        ));
         out_catalogue.partitions.push(entry);
         plans.push(plan);
     }
@@ -1336,10 +1340,13 @@ fn build_out_partition_entry(
 }
 
 fn output_window(
-    source: &WindowEntry,
+    catalogue: &Catalogue,
     entry: &PartitionEntry,
     plan: &PartitionPlan,
+    explicit_stride: bool,
 ) -> WindowEntry {
+    let input = catalogue.partition(plan.input_pid);
+    let source = &catalogue.windows[input.window.0 as usize];
     if let Some(grid) = &plan.regrid {
         return WindowEntry {
             name: entry.spectral_window.clone(),
@@ -1359,7 +1366,7 @@ fn output_window(
             .map(|bin| bin.iter().map(|&c| values[c]).sum())
             .collect()
     };
-    WindowEntry {
+    let mut window = WindowEntry {
         name: entry.spectral_window.clone(),
         total_bandwidth_hz: source
             .total_bandwidth_hz
@@ -1367,7 +1374,21 @@ fn output_window(
         effective_bandwidths_hz: source.effective_bandwidths_hz.as_ref().map(rebin),
         resolutions_hz: source.resolutions_hz.as_ref().map(rebin),
         ..source.clone()
+    };
+    // CASA keeps a copied band's reference. For a contiguous channel
+    // transform it takes the lower of the two end bin centres, before
+    // dropping any short final bin. Strides have different footprints.
+    if !explicit_stride
+        && entry.frequencies_hz.len() != input.frequencies_hz.len()
+        && let Some((start, end)) = super::super::contiguous_channel_range(&plan.sel_channels)
+    {
+        let centre = |bin: &[f64]| (bin[0] + bin[bin.len() - 1]) * 0.5;
+        let mut bins = input.frequencies_hz[start..end].chunks(plan.chan_bins[0].len());
+        let first = centre(bins.next().expect("at least one complete channel bin"));
+        let last = bins.next_back().map_or(first, centre);
+        window.reference_frequency = Some(MFrequency::new(first.min(last), entry.frequency_frame));
     }
+    window
 }
 
 fn map_selection_error(
