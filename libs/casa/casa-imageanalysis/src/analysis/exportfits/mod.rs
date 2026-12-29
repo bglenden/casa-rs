@@ -19,7 +19,7 @@ use fitsio::{
     images::{ImageDescription, ImageType as FitsImageType, WriteImage},
     tables::{ColumnDataType, ColumnDescription},
 };
-use ndarray::IxDyn;
+use ndarray::{Array1, Axis, IxDyn};
 
 use super::{FitsExportSummary, SPEED_OF_LIGHT_M_S, import_fits_for_reading};
 use casa_images::{
@@ -329,7 +329,7 @@ fn write_staged_fits<T: ExportFitsPixel>(
     let description = ImageDescription {
         data_type: match encoded {
             PreparedPixels::Short(_) => FitsImageType::Short,
-            PreparedPixels::FloatArray(_) | PreparedPixels::FloatVec(_) => T::FITS_FLOAT_TYPE,
+            PreparedPixels::FloatArray(_) => T::FITS_FLOAT_TYPE,
         },
         dimensions: fits_dimensions,
     };
@@ -358,7 +358,7 @@ fn write_staged_fits<T: ExportFitsPixel>(
                     .map_err(|error| ImageError::Io(error.to_string()))?;
             }
         }
-        PreparedPixels::FloatArray(_) | PreparedPixels::FloatVec(_) => {
+        PreparedPixels::FloatArray(_) => {
             hdu.write_key(&mut fits, "BSCALE", 1.0_f64)
                 .map_err(|error| ImageError::Io(error.to_string()))?;
             hdu.write_key(&mut fits, "BZERO", 0.0_f64)
@@ -416,16 +416,12 @@ fn write_staged_fits<T: ExportFitsPixel>(
             hdu.write_image(&mut fits, &short.pixels)
                 .map_err(|error| ImageError::Io(error.to_string()))?;
         }
-        PreparedPixels::FloatArray(arr) => {
-            let slice = arr
-                .as_slice_memory_order()
-                .expect("verified contiguous Fortran slice");
-            hdu.write_image(&mut fits, slice)
-                .map_err(|error| ImageError::Io(error.to_string()))?;
-        }
-        PreparedPixels::FloatVec(flat) => {
-            hdu.write_image(&mut fits, flat)
-                .map_err(|error| ImageError::Io(error.to_string()))?;
+        PreparedPixels::FloatArray(pixels) => {
+            hdu.write_image(
+                &mut fits,
+                pixels.as_slice().expect("contiguous FITS pixels"),
+            )
+            .map_err(|error| ImageError::Io(error.to_string()))?;
         }
     }
 
@@ -559,8 +555,7 @@ impl ExportAxisPlan {
 }
 
 enum PreparedPixels<T> {
-    FloatArray(ArrayD<T>),
-    FloatVec(Vec<T>),
+    FloatArray(Array1<T>),
     Short(Int16Pixels),
 }
 
@@ -573,27 +568,8 @@ struct Int16Pixels {
     datamax: Option<f64>,
 }
 
-fn is_fortran_contiguous(strides: &[isize], shape: &[usize]) -> bool {
-    let mut expected = 1isize;
-    for (&stride, &dim) in strides.iter().zip(shape.iter()) {
-        if dim > 1 && stride != expected {
-            return false;
-        }
-        expected = expected.saturating_mul(dim as isize);
-    }
-    true
-}
-
-fn mask_pixels_in_place<T: ExportFitsPixel>(pixels: &mut [T], valid_mask: &[bool]) {
-    for (pixel, &valid) in pixels.iter_mut().zip(valid_mask.iter()) {
-        if !valid {
-            *pixel = T::fits_blank();
-        }
-    }
-}
-
 fn prepare_export_pixels<T: ExportFitsPixel>(
-    mut data: ArrayD<T>,
+    data: ArrayD<T>,
     mask: Option<ArrayD<bool>>,
     kept_orig_axes: &[usize],
     orig_shape: &[usize],
@@ -607,157 +583,67 @@ fn prepare_export_pixels<T: ExportFitsPixel>(
             data.shape()
         )));
     }
-    let monotonic = kept_orig_axes.windows(2).all(|w| w[0] < w[1]);
-    let data_fortran = is_fortran_contiguous(data.strides(), orig_shape);
-
-    if bitpix == 16 {
-        if monotonic
-            && data_fortran
-            && let Some(data_slice) = data.as_slice_memory_order()
-        {
-            return Ok(PreparedPixels::Short(match mask {
-                Some(ref m) => {
-                    if is_fortran_contiguous(m.strides(), orig_shape)
-                        && let Some(mslice) = m.as_slice_memory_order()
-                    {
-                        encode_int16(data_slice, Some(mslice), minpix, maxpix)
-                    } else {
-                        let mvec = collect_reordered_fortran(m, kept_orig_axes, orig_shape)?;
-                        encode_int16(data_slice, Some(&mvec), minpix, maxpix)
-                    }
-                }
-                None => encode_int16(data_slice, None, minpix, maxpix),
-            }));
-        }
-        let reordered_data = collect_reordered_fortran(&data, kept_orig_axes, orig_shape)?;
-        let reordered_mask = match mask {
-            Some(ref m) => Some(collect_reordered_fortran(m, kept_orig_axes, orig_shape)?),
-            None => None,
-        };
-        return Ok(PreparedPixels::Short(encode_int16(
-            &reordered_data,
-            reordered_mask.as_deref(),
-            minpix,
-            maxpix,
-        )));
-    }
-
-    if monotonic && data_fortran && data.as_slice_memory_order().is_some() {
-        if let Some(ref m) = mask {
-            if is_fortran_contiguous(m.strides(), orig_shape)
-                && let Some(mslice) = m.as_slice_memory_order()
-            {
-                let dslice = data
-                    .as_slice_memory_order_mut()
-                    .expect("verified contiguous Fortran slice");
-                mask_pixels_in_place(dslice, mslice);
-            } else {
-                let mvec = collect_reordered_fortran(m, kept_orig_axes, orig_shape)?;
-                let dslice = data
-                    .as_slice_memory_order_mut()
-                    .expect("verified contiguous Fortran slice");
-                mask_pixels_in_place(dslice, &mvec);
-            }
-        }
-        return Ok(PreparedPixels::FloatArray(data));
-    }
-
-    let mut flat = collect_reordered_fortran(&data, kept_orig_axes, orig_shape)?;
-    if let Some(ref m) = mask {
-        let mvec = collect_reordered_fortran(m, kept_orig_axes, orig_shape)?;
-        mask_pixels_in_place(&mut flat, &mvec);
-    }
-    Ok(PreparedPixels::FloatVec(flat))
-}
-
-fn collect_reordered_fortran<A: Copy>(
-    arr: &ArrayD<A>,
-    kept_orig_axes: &[usize],
-    orig_shape: &[usize],
-) -> Result<Vec<A>, ImageError> {
-    let out_shape: Vec<usize> = kept_orig_axes.iter().map(|&ax| orig_shape[ax]).collect();
-    let total: usize = out_shape.iter().product();
-    let mut out = Vec::with_capacity(total);
-    if total == 0 {
-        return Ok(out);
-    }
-
-    if is_fortran_contiguous(arr.strides(), orig_shape)
-        && let Some(src) = arr.as_slice_memory_order()
+    if let Some(mask) = &mask
+        && mask.shape() != orig_shape
     {
-        let mut orig_strides = vec![1usize; orig_shape.len()];
-        for ax in 1..orig_shape.len() {
-            orig_strides[ax] = orig_strides[ax - 1] * orig_shape[ax - 1];
-        }
-
-        // Coalesce leading axes that remain contiguous in source Fortran memory (for instance
-        // RA+Dec planes when only Spectral/Stokes axes are reordered).
-        let mut contig_len = 1usize;
-        let mut contig_axes = 0usize;
-        for &ax in kept_orig_axes {
-            let dim = orig_shape[ax];
-            if dim == 1 || orig_strides[ax] == contig_len {
-                contig_len *= dim;
-                contig_axes += 1;
-            } else {
-                break;
-            }
-        }
-
-        if contig_axes > 0 {
-            let outer_dims = &out_shape[contig_axes..];
-            let outer_axes = &kept_orig_axes[contig_axes..];
-            let outer_total: usize = outer_dims.iter().product();
-            let mut outer_idx = vec![0usize; outer_dims.len()];
-            for _ in 0..outer_total {
-                let mut base = 0usize;
-                for (pos, &ax) in outer_axes.iter().enumerate() {
-                    base += outer_idx[pos] * orig_strides[ax];
-                }
-                out.extend_from_slice(&src[base..base + contig_len]);
-                for pos in 0..outer_dims.len() {
-                    outer_idx[pos] += 1;
-                    if outer_idx[pos] < outer_dims[pos] {
-                        break;
-                    }
-                    outer_idx[pos] = 0;
-                }
-            }
-            return Ok(out);
-        }
-
-        let step0 = orig_strides[kept_orig_axes[0]];
-        let len0 = out_shape[0];
-        let outer_dims = &out_shape[1..];
-        let outer_axes = &kept_orig_axes[1..];
-        let outer_total: usize = outer_dims.iter().product();
-        let mut outer_idx = vec![0usize; outer_dims.len()];
-        for _ in 0..outer_total {
-            let mut base = 0usize;
-            for (pos, &ax) in outer_axes.iter().enumerate() {
-                base += outer_idx[pos] * orig_strides[ax];
-            }
-            for i in 0..len0 {
-                out.push(src[base + i * step0]);
-            }
-            for pos in 0..outer_dims.len() {
-                outer_idx[pos] += 1;
-                if outer_idx[pos] < outer_dims[pos] {
-                    break;
-                }
-                outer_idx[pos] = 0;
-            }
-        }
-        return Ok(out);
+        return Err(ImageError::ShapeMismatch {
+            expected: orig_shape.to_vec(),
+            got: mask.shape().to_vec(),
+        });
     }
-
-    // ndarray iterates a view in row-major order. Reverse the requested
-    // axes to walk the FITS order without reconstructing an index per pixel.
-    // Omitted axes are singletons and do not change the iteration order.
+    // ndarray's last axis varies fastest. Append omitted singleton axes so
+    // the same permutation works for a full-rank pixel array and its mask.
     let mut axes: Vec<_> = kept_orig_axes.iter().copied().rev().collect();
     axes.extend((0..orig_shape.len()).filter(|axis| !kept_orig_axes.contains(axis)));
-    out.extend(arr.view().permuted_axes(IxDyn(&axes)).iter().copied());
-    Ok(out)
+    let mut data = into_fits_order(data, &axes);
+    let mask = mask.map(|m| into_fits_order(m, &axes));
+    let pixels = data.as_slice_mut().expect("contiguous FITS pixels");
+    let valid = mask
+        .as_ref()
+        .map(|m| m.as_slice().expect("contiguous FITS mask"));
+    if bitpix == 16 {
+        return Ok(PreparedPixels::Short(encode_int16(
+            pixels, valid, minpix, maxpix,
+        )));
+    }
+    if let Some(valid) = valid {
+        for (pixel, &ok) in pixels.iter_mut().zip(valid) {
+            if !ok {
+                *pixel = T::fits_blank();
+            }
+        }
+    }
+    Ok(PreparedPixels::FloatArray(data))
+}
+
+fn into_fits_order<A: Copy>(array: ArrayD<A>, axes: &[usize]) -> Array1<A> {
+    let mut ordered = array.permuted_axes(IxDyn(axes));
+    let len = ordered.len();
+    // Moving a singleton Stokes axis changes the header but leaves the
+    // data in FITS order. Keep the original storage, including its offset.
+    if ordered.is_standard_layout() {
+        return ordered
+            .into_shape_with_order(len)
+            .expect("unchanged contiguous length");
+    }
+
+    // When varying planes really move, copy whole contiguous runs (e.g.
+    // RA and Dec) and let ndarray walk the remaining dimensions in order.
+    let last = Axis(ordered.ndim() - 1);
+    for axis in (0..last.index()).rev() {
+        if !ordered.merge_axes(Axis(axis), last) {
+            break;
+        }
+    }
+    let mut flat = Vec::with_capacity(len);
+    for row in ordered.rows() {
+        if let Some(slice) = row.as_slice() {
+            flat.extend_from_slice(slice);
+        } else {
+            flat.extend(row.iter().copied());
+        }
+    }
+    Array1::from_vec(flat)
 }
 
 fn scan_minmax<T: ExportFitsPixel>(
@@ -801,28 +687,24 @@ fn encode_int16<T: ExportFitsPixel>(
     minpix: f64,
     maxpix: f64,
 ) -> Int16Pixels {
-    let explicit = minpix <= maxpix;
-    let (min_valid, max_valid, has_valid, has_invalid) = scan_minmax(pixels, valid_mask);
-
-    let has_blanks = has_invalid || explicit;
-    if !has_valid && !explicit {
-        // CASA uses the supplied minpix/maxpix defaults (0 / -1) when all pixels are masked.
-        let bscale = (maxpix - minpix) / 65_534.0;
-        let bzero = 0.5 * (maxpix + minpix);
-        return Int16Pixels {
-            pixels: vec![SHORT_BLANK; pixels.len()],
-            bscale,
-            bzero,
-            blank: Some(i64::from(SHORT_BLANK)),
-            datamin: Some(minpix),
-            datamax: Some(maxpix),
-        };
-    }
-
-    let (dmin, mut dmax) = if explicit {
-        (minpix, maxpix)
+    let (dmin, mut dmax, has_blanks) = if minpix <= maxpix {
+        // Explicit limits always reserve the blank code. Neither the
+        // observed range nor the presence of blanks needs a first pass.
+        (minpix, maxpix, true)
     } else {
-        (min_valid, max_valid)
+        let (min_valid, max_valid, has_valid, has_invalid) = scan_minmax(pixels, valid_mask);
+        if !has_valid {
+            // CASA keeps the supplied limits when all pixels are masked.
+            return Int16Pixels {
+                pixels: vec![SHORT_BLANK; pixels.len()],
+                bscale: (maxpix - minpix) / 65_534.0,
+                bzero: 0.5 * (maxpix + minpix),
+                blank: Some(i64::from(SHORT_BLANK)),
+                datamin: Some(minpix),
+                datamax: Some(maxpix),
+            };
+        }
+        (min_valid, max_valid, has_invalid)
     };
 
     if (dmax - dmin).abs() == 0.0 {
