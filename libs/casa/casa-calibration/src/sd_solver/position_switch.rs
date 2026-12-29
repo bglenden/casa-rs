@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use casa_core::{ArrayValue, Complex32, PrimitiveType};
+use casa_core::{Complex32, PrimitiveType};
 use casa_ms::MeasurementSet;
 use casa_tables::{RequiredScalarColumnValues, RowChannelSliceMut, TableColumn, TileReadSession};
 
@@ -177,14 +177,7 @@ fn solve(
         .map(|row| spectral.num_chan(row).map(|channels| channels == 4))
         .collect::<Result<Vec<_>, _>>()
         .map_err(error_text)?;
-    let data_column = if main
-        .schema()
-        .is_some_and(|schema| schema.contains_column("FLOAT_DATA"))
-    {
-        "FLOAT_DATA"
-    } else {
-        "DATA"
-    };
+    let data_column = crate::model_columns::observed_column(ms);
     let mut off_rows = Vec::new();
     for (index, &row) in rows.iter().enumerate() {
         if antenna[index] != other_antenna[index]
@@ -254,7 +247,6 @@ fn accumulate_off_rows(
             accumulate_off_window(
                 &data_col,
                 &flag_col,
-                data_column,
                 data_type,
                 &chunk[pos..win_end],
                 &shapes[pos..win_end],
@@ -290,11 +282,9 @@ fn next_off_window_end(shapes: &[Option<Vec<usize>>], start: usize) -> usize {
     end
 }
 
-#[allow(clippy::too_many_arguments)]
 fn accumulate_off_window(
     data_col: &TableColumn<'_>,
     flag_col: &TableColumn<'_>,
-    data_column: &str,
     data_type: Option<PrimitiveType>,
     window: &[OffRow],
     shapes: &[Option<Vec<usize>>],
@@ -309,15 +299,7 @@ fn accumulate_off_window(
     {
         let slots: Vec<usize> = (0..window.len()).collect();
         return accumulate_uniform_off_batch(
-            data_col,
-            flag_col,
-            data_column,
-            data_type,
-            window,
-            &slots,
-            shape,
-            scratch,
-            solutions,
+            data_col, flag_col, data_type, window, &slots, shape, scratch, solutions,
         );
     }
     let mut by_shape = BTreeMap::<[usize; 2], Vec<usize>>::new();
@@ -331,26 +313,11 @@ fn accumulate_off_window(
     }
     for (shape, slots) in by_shape {
         accumulate_uniform_off_batch(
-            data_col,
-            flag_col,
-            data_column,
-            data_type,
-            window,
-            &slots,
-            shape,
-            scratch,
-            solutions,
+            data_col, flag_col, data_type, window, &slots, shape, scratch, solutions,
         )?;
     }
     if !fallback_slots.is_empty() {
-        accumulate_fallback_off_batch(
-            data_col,
-            flag_col,
-            data_column,
-            window,
-            &fallback_slots,
-            solutions,
-        )?;
+        accumulate_fallback_off_batch(data_col, flag_col, window, &fallback_slots, solutions)?;
     }
     Ok(())
 }
@@ -366,7 +333,6 @@ fn valid_sky_shape(shape: Option<&[usize]>) -> Option<[usize; 2]> {
 fn accumulate_uniform_off_batch(
     data_col: &TableColumn<'_>,
     flag_col: &TableColumn<'_>,
-    data_column: &str,
     data_type: Option<PrimitiveType>,
     window: &[OffRow],
     slots: &[usize],
@@ -449,7 +415,7 @@ fn accumulate_uniform_off_batch(
             FlagReadMode::Fallback => {}
         }
     }
-    accumulate_fallback_off_batch(data_col, flag_col, data_column, window, slots, solutions)
+    accumulate_fallback_off_batch(data_col, flag_col, window, slots, solutions)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -560,32 +526,15 @@ fn fill_flag_slice(
 fn accumulate_fallback_off_batch(
     data_col: &TableColumn<'_>,
     flag_col: &TableColumn<'_>,
-    data_column: &str,
     window: &[OffRow],
     slots: &[usize],
     solutions: &mut BTreeMap<ReferenceGroup, SkySpectrum>,
 ) -> Result<(), String> {
     let row_indices: Vec<usize> = slots.iter().map(|&slot| window[slot].row).collect();
-    let data_cells = data_col
-        .array_cells_owned_uncached(&row_indices)
-        .map_err(error_text)?;
-    let flag_cells = flag_col
-        .array_cells_owned_uncached(&row_indices)
-        .map_err(error_text)?;
-    for ((&slot, data_cell), flag_cell) in slots.iter().zip(data_cells).zip(flag_cells) {
+    let spectra = spectrum::read_spectra(data_col, flag_col, &row_indices)?;
+    for (&slot, spectrum) in slots.iter().zip(spectra) {
         let entry = &window[slot];
-        let power = match data_cell {
-            Some(ArrayValue::Float32(data)) => data,
-            Some(ArrayValue::Complex32(data)) => data.mapv(|value| value.re),
-            _ => {
-                return Err(format!(
-                    "MeasurementSet {data_column} is not single-precision visibility data."
-                ));
-            }
-        };
-        let Some(ArrayValue::Bool(flags)) = flag_cell else {
-            return Err("MeasurementSet FLAG is not Boolean.".into());
-        };
+        let (power, flags) = spectrum?;
         solutions
             .entry(entry.group)
             .or_insert_with(|| SkySpectrum::new(entry.spw, &power))

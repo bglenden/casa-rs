@@ -124,6 +124,36 @@ def test_sdcal_map_sky_references_match_casa(tmp_path, calibration_reference, ca
                                        rtol=2e-6, atol=8e-7)
 
 
+def test_sdcal_raster_flagged_last_reference(tmp_path, calibration_reference):
+    vis = tmp_path / "raster.ms"
+    copytree(calibration_reference / "maps/raster.ms", vis)
+    with opened(vis, writable=True) as table:
+        row_flags = table.getcol("FLAG_ROW")
+        row_flags[2] = True
+        assert table.putcol("FLAG_ROW", row_flags)
+        # CASA 6.7.6.14 skips the gap test on a flagged row. The first two
+        # samples therefore contribute to the far end of this 11-point strip.
+        rows = [0, 1, 8, 9, 10]
+        flags = table.getcol("FLAG")
+        flags[1, 0, rows] = True
+        assert table.putcol("FLAG", flags)
+        times = table.getcol("TIME")[rows]
+        exposure = table.getcol("EXPOSURE")[rows]
+        weights = np.where(flags[..., rows], 0., exposure)
+        signal = table.getcol("DATA").real[..., rows]
+    sky = tmp_path / "sky.cal"
+    tasks.sdcal(str(vis), "otfraster", noff=3, outfile=str(sky))
+    with opened(sky) as table:
+        assert table.nrows() == 43
+        assert table.getcell("TIME", 0) == pytest.approx(times.mean(), rel=0, abs=1e-6)
+        assert table.getcell("INTERVAL", 0) == exposure.sum()
+        total = weights.sum(axis=-1)
+        expected = np.divide((signal * weights).sum(axis=-1), total,
+                             out=np.zeros_like(total), where=total > 0)
+        np.testing.assert_array_equal(table.getcell("FLAG", 0), total == 0)
+        np.testing.assert_allclose(table.getcell("FPARAM", 0), expected, rtol=2e-6)
+
+
 def test_msv4_position_switch_sky_matches_casa(tmp_path, calibration_reference):
     source = calibration_reference / "tp.aca.tp.sd.ms"
     store = tmp_path / "tp.ps.zarr"
