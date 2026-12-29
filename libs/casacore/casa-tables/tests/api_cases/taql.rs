@@ -302,6 +302,19 @@ fn select_scalar_guards_only_read_reachable_samples() {
         &[2]
     );
     assert_eq!(rows("!(!(DD=1 && FLAG[1]))").unwrap().row_numbers(), &[1]);
+
+    let first = |filter| {
+        let sql = format!("USING STYLE PYTHON SELECT * WHERE {filter}");
+        let taql::Statement::Select(sel) = taql::parse(&sql).unwrap() else {
+            unreachable!()
+        };
+        taql::first_matching_row(&sel, &table).unwrap()
+    };
+    // DD is also the subscript. Dynamic predicates must collect their whole projection.
+    assert_eq!(first("NOT (DD!=1 OR NOT FLAG[DD])"), Some(1));
+    assert_eq!(first("DD=1 AND ANY(FLAG)"), Some(1));
+    assert_eq!(first("NOT (FALSE AND NULL)"), None);
+
     let result = table
         .query_result("USING STYLE GLISH SELECT !FLAG[2] AS clear WHERE DD=1 AND !FLAG[2]")
         .unwrap();
@@ -342,6 +355,13 @@ fn select_guard_validates_columns_on_empty_tables() {
         let stmt = taql::parse(&format!("SELECT * WHERE {guard}")).unwrap();
         assert!(matches!(
             taql::execute_readonly_for_tool(&stmt, &table),
+            Err(taql::TaqlError::ColumnNotFound { name }) if name == "missing"
+        ));
+        let taql::Statement::Select(sel) = stmt else {
+            unreachable!()
+        };
+        assert!(matches!(
+            taql::first_matching_row(&sel, &table),
             Err(taql::TaqlError::ColumnNotFound { name }) if name == "missing"
         ));
     }

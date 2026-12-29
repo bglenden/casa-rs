@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Physical first-row search for MeasurementSet time defaults.
 
-use std::collections::HashSet;
-
 use casa_core::{RecordField, RecordValue, Value};
 
 use super::TaqlError;
@@ -24,16 +22,21 @@ pub fn first_matching_row(
     };
     super::mscal_lookup::bind(&mut predicate, table, sel.style)?;
     super::mscal_help::fold_filter(&mut predicate, table, sel.style)?;
-    let scalar_guard = super::type_check::can_short_circuit(&predicate, table)?;
-    let mut columns = HashSet::new();
-    let mut all_columns = false;
-    collect_filter_columns(&mut predicate, &mut columns, &mut all_columns);
-    let schema = table.schema();
-    let columns = schema.map(|schema| {
-        schema
-            .columns()
-            .iter()
-            .filter(|column| all_columns || columns.contains(column.name()))
+    let mut indices = Vec::new();
+    let scalar_guard = super::type_check::check_guard(&predicate, table, |i| indices.push(i))?;
+    let columns = table.schema().map(|schema| {
+        if !scalar_guard {
+            indices.clear();
+            if collect_filter_columns(&mut predicate, schema, &mut indices).is_err() {
+                return schema.columns().iter().collect();
+            }
+        }
+        // Preserve schema read order and read repeated references only once.
+        indices.sort_unstable();
+        indices.dedup();
+        indices
+            .into_iter()
+            .map(|i| &schema.columns()[i])
             .collect::<Vec<_>>()
     });
     for row_index in 0..table.row_count() {
@@ -60,19 +63,19 @@ pub fn first_matching_row(
     Ok(None)
 }
 
-fn collect_filter_columns(expr: &mut Expr, names: &mut HashSet<String>, all_columns: &mut bool) {
+// Bound row functions and UDFs can inspect the entire row.
+fn collect_filter_columns(
+    expr: &mut Expr,
+    schema: &crate::TableSchema,
+    indices: &mut Vec<usize>,
+) -> Result<(), ()> {
     match expr {
-        Expr::ColumnRef(column) => {
-            names.insert(column.column.clone());
-        }
-        Expr::BoundRowFunction(_) => *all_columns = true,
-        Expr::FunctionCall { name, .. } if super::functions::has_udf(name) => *all_columns = true,
+        Expr::ColumnRef(column) => indices.extend(schema.column_index(&column.column)),
+        Expr::BoundRowFunction(_) => return Err(()),
+        Expr::FunctionCall { name, .. } if super::functions::has_udf(name) => return Err(()),
         _ => {}
     }
-    let Ok(()) = expr.try_for_each_child_mut(&mut |child| {
-        collect_filter_columns(child, names, all_columns);
-        Ok::<(), std::convert::Infallible>(())
-    });
+    expr.try_for_each_child_mut(&mut |child| collect_filter_columns(child, schema, indices))
 }
 
 fn read_expression_row(
