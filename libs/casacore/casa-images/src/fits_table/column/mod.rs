@@ -23,6 +23,7 @@ pub(super) struct Column {
     heap: bool,
     shape: Option<Vec<usize>>,
     row_shape: Option<usize>,
+    text_start: Option<i64>,
 }
 
 impl Column {
@@ -31,9 +32,20 @@ impl Column {
         // SAFETY: Ptr has exclusive use and ncols/status are writable.
         unsafe { sys::ffgncl(fits.ptr, &mut ncols, &mut status) };
         fits_status(status)?;
-        let mut cols = (1..=ncols)
-            .map(|number| Self::describe(fits, header, number))
-            .collect::<Result<Vec<_>>>()?;
+        let mut cols = Vec::new();
+        let mut first_byte = 1_i64;
+        for number in 1..=ncols {
+            let mut column = Self::describe_for(fits, header, number, false)?;
+            if !fits.ascii_table {
+                if column.code == sys::TSTRING && !column.heap {
+                    column.text_start = Some(first_byte);
+                }
+                first_byte = first_byte
+                    .checked_add(column.binary_row_bytes(header)?)
+                    .ok_or_else(|| invalid_column(&column.name, "row width out of bounds"))?;
+            }
+            cols.push(column);
+        }
         let row_shapes = cols
             .iter()
             .enumerate()
@@ -54,10 +66,6 @@ impl Column {
             cols[target].row_shape = Some(shaping);
         }
         Ok(cols)
-    }
-
-    fn describe(fits: &mut Reader, header: &Header, number: i32) -> Result<Self> {
-        Self::describe_for(fits, header, number, false)
     }
 
     fn describe_for(
@@ -99,8 +107,8 @@ impl Column {
             .text(&format!("TTYPE{number}"))
             .unwrap_or("")
             .to_owned();
-        let repeat = usize::try_from(if code == sys::TSTRING && !(listing && heap) {
-            width.max(repeat)
+        let repeat = usize::try_from(if code == sys::TSTRING && fits.ascii_table {
+            width
         } else {
             repeat
         })
@@ -157,6 +165,30 @@ impl Column {
             heap,
             shape,
             row_shape: None,
+            text_start: None,
+        })
+    }
+
+    fn binary_row_bytes(&self, header: &Header) -> Result<i64> {
+        if self.heap {
+            let format = header.text(&format!("TFORM{}", self.number)).unwrap_or("");
+            let descriptor_bytes = if format.contains('Q') { 16 } else { 8 };
+            Ok((self.repeat as i64).saturating_mul(descriptor_bytes))
+        } else {
+            self.value_bytes(self.repeat)
+        }
+    }
+
+    fn value_bytes(&self, len: usize) -> Result<i64> {
+        let length = i64::try_from(len).unwrap_or(i64::MAX);
+        Ok(match self.code {
+            sys::TBIT => len.div_ceil(8) as i64,
+            sys::TLOGICAL | sys::TSTRING | sys::TBYTE => length,
+            sys::TSHORT => length.saturating_mul(2),
+            sys::TLONG | sys::TINT | sys::TFLOAT => length.saturating_mul(4),
+            sys::TLONGLONG | sys::TDOUBLE | sys::TCOMPLEX => length.saturating_mul(8),
+            sys::TDBLCOMPLEX => length.saturating_mul(16),
+            _ => return Err(invalid_column(&self.name, "field type cannot be listed")),
         })
     }
 
@@ -387,25 +419,42 @@ impl Column {
             .checked_add(1)
             .ok_or_else(|| invalid_column(&self.name, "text width out of bounds"))?;
         let mut buffer = vec![0; len];
-        let (mut any_null, mut status) = (0, 0);
-        let mut strings = [buffer.as_mut_ptr()];
-        // SAFETY: Single writable string with space for the entire ASCII field
-        // and a NUL terminator. CFITSIO's nulval is unset.
-        unsafe {
-            sys::ffgcvs(
-                fits.ptr,
-                self.number,
-                row,
-                1,
-                1,
-                ptr::null_mut(),
-                strings.as_mut_ptr(),
-                &mut any_null,
-                &mut status,
-            )
-        };
+        let mut status = 0;
+        if let Some(start) = self.text_start {
+            // FITSTable takes the full character field. With TDIM or rAw,
+            // ffgcvs would stop at the first substring and drop the rest.
+            // SAFETY: start is the one-based field offset in this binary
+            // row. The buffer holds width bytes and a trailing zero.
+            unsafe {
+                sys::ffgtbb(
+                    fits.ptr,
+                    row,
+                    start,
+                    width as i64,
+                    buffer.as_mut_ptr().cast(),
+                    &mut status,
+                );
+            }
+        } else {
+            let mut strings = [buffer.as_mut_ptr()];
+            let mut any_null = 0;
+            // SAFETY: one ASCII or variable-length field plus a terminator.
+            unsafe {
+                sys::ffgcvs(
+                    fits.ptr,
+                    self.number,
+                    row,
+                    1,
+                    1,
+                    ptr::null_mut(),
+                    strings.as_mut_ptr(),
+                    &mut any_null,
+                    &mut status,
+                );
+            }
+        }
         fits_status(status)?;
-        // SAFETY: CFITSIO terminates the string in buffer on success.
+        // SAFETY: both paths leave a NUL terminator in the buffer.
         let s = unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy();
         Ok(s.trim_end_matches(' ').to_owned())
     }
