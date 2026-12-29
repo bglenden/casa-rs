@@ -184,6 +184,7 @@ impl CoordinateSystem {
                     world.push(spectral.world_at_pixel(pix_slice[0])?)
                 }
                 CoordinateModel::Stokes(stokes) => world.push(stokes.world_at_pixel(pix_slice[0])?),
+                CoordinateModel::Linear(linear) => world.extend(linear.world_values(pix_slice)),
                 _ => world.extend(coord.to_world(pix_slice)?),
             }
             pix_offset += np;
