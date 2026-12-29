@@ -521,9 +521,12 @@ impl TableSchema {
     /// Returns `None` if no column with the given name exists.
     /// Cf. C++ `TableDesc::columnDesc(name)`, which throws on a missing column.
     pub fn column(&self, name: &str) -> Option<&ColumnSchema> {
-        self.column_lookup
-            .get(name)
-            .and_then(|index| self.columns.get(*index))
+        self.column_index(name)
+            .and_then(|index| self.columns.get(index))
+    }
+
+    pub(crate) fn column_index(&self, name: &str) -> Option<usize> {
+        self.column_lookup.get(name).copied()
     }
 
     /// Return `true` if a column with the given name exists in this schema.

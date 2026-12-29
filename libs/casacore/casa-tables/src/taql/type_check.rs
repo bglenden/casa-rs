@@ -41,7 +41,11 @@ impl Kind {
         }
     }
 
-    fn require(self, allowed: &[Self], expression: &str) -> Result<(), TaqlError> {
+    fn require(
+        self,
+        allowed: &[Self],
+        expression: impl std::fmt::Display,
+    ) -> Result<(), TaqlError> {
         if self == Self::Unknown || allowed.contains(&self) {
             Ok(())
         } else {
@@ -121,30 +125,46 @@ pub enum RecordExpressionType {
 /// or dynamic expressions, broadcasts, and constants that can fail (including
 /// a bad subscript on a fixed-shape column).
 pub(super) fn can_short_circuit(expr: &Expr, table: &Table) -> Result<bool, TaqlError> {
-    fn supported(expr: &Expr, schema: &crate::TableSchema) -> bool {
+    check_guard(expr, table, |_| {})
+}
+
+/// Report resolved schema positions during eligibility checking. Only a
+/// successful scalar guard guarantees that the projection is complete.
+pub(super) fn check_guard(
+    mut expr: &Expr,
+    table: &Table,
+    mut visit: impl FnMut(usize),
+) -> Result<bool, TaqlError> {
+    fn supported<'a>(expr: &Expr, lookup: &mut impl FnMut(&str) -> Option<&'a ColumnType>) -> bool {
         use BinaryOp::*;
         match expr {
             Expr::Literal(Literal::Bool(_) | Literal::Int(_) | Literal::Float(_) | Literal::String(_))
             | Expr::RowNumber => true,
-            Expr::ColumnRef(column) => schema
-                .column(&column.column)
-                .is_some_and(|c| matches!(c.column_type(), ColumnType::Scalar)),
+            // Let check report unknown columns even on empty tables.
+            Expr::ColumnRef(column) => matches!(lookup(&column.column), None | Some(ColumnType::Scalar)),
             Expr::ArrayIndex { array, indices } => {
                 matches!(array.as_ref(), Expr::ColumnRef(column)
-                    if matches!(schema.column(&column.column).map(|c| c.column_type()),
+                    if matches!(lookup(&column.column),
                         Some(ColumnType::Array(ArrayShapeContract::Variable { ndim: Some(_) }))))
                     && indices.iter().all(|index| {
-                        matches!(index, IndexElement::Single(value) if supported(value, schema))
+                        matches!(index, IndexElement::Single(value) if supported(value, lookup))
                     })
             }
-            Expr::Unary { op: UnaryOp::Not | UnaryOp::Negate, operand } => supported(operand, schema),
+            Expr::Unary { op: UnaryOp::Not | UnaryOp::Negate, operand } => supported(operand, lookup),
             Expr::Binary { op: And | Or | Eq | Ne | Lt | Le | Gt | Ge, left, right } => {
-                supported(left, schema) && supported(right, schema)
+                supported(left, lookup) && supported(right, lookup)
             }
             _ => false,
         }
     }
 
+    while let Expr::Unary {
+        op: UnaryOp::Not,
+        operand,
+    } = expr
+    {
+        expr = operand;
+    }
     if matches!(
         expr,
         Expr::Binary {
@@ -152,9 +172,13 @@ pub(super) fn can_short_circuit(expr: &Expr, table: &Table) -> Result<bool, Taql
             ..
         }
     ) && let Some(schema) = table.schema()
-        && supported(expr, schema)
     {
-        return Ok(check(expr, table)? == scalar(Kind::Bool));
+        let mut lookup = |name: &str| {
+            let index = schema.column_index(name)?;
+            visit(index);
+            Some(schema.columns()[index].column_type())
+        };
+        return Ok(supported(expr, &mut lookup) && check(expr, table)? == scalar(Kind::Bool));
     }
     Ok(false)
 }
@@ -164,24 +188,29 @@ fn check(expr: &Expr, table: &Table) -> Result<ExprType, TaqlError> {
     let expression_type = match expr {
         Literal(value) => scalar(literal_kind(value)),
         RowNumber => scalar(Kind::Int),
-        ColumnRef(column) => table
-            .schema()
-            .and_then(|schema| schema.column(&column.column))
-            .map(|column| {
-                let shape = match column.column_type() {
-                    ColumnType::Scalar => Shape::Scalar,
-                    ColumnType::Array(ArrayShapeContract::Fixed { shape }) => {
-                        Shape::Array(Some(shape.len()))
-                    }
-                    ColumnType::Array(ArrayShapeContract::Variable { ndim }) => Shape::Array(*ndim),
-                    ColumnType::Record => Shape::Unknown,
-                };
-                (
-                    column.data_type().map_or(Kind::Unknown, primitive_kind),
-                    shape,
-                )
-            })
-            .unwrap_or((Kind::Unknown, Shape::Unknown)),
+        ColumnRef(column) => {
+            let Some(schema) = table.schema() else {
+                return Ok((Kind::Unknown, Shape::Unknown));
+            };
+            let column =
+                schema
+                    .column(&column.column)
+                    .ok_or_else(|| TaqlError::ColumnNotFound {
+                        name: column.to_string(),
+                    })?;
+            let shape = match column.column_type() {
+                ColumnType::Scalar => Shape::Scalar,
+                ColumnType::Array(ArrayShapeContract::Fixed { shape }) => {
+                    Shape::Array(Some(shape.len()))
+                }
+                ColumnType::Array(ArrayShapeContract::Variable { ndim }) => Shape::Array(*ndim),
+                ColumnType::Record => Shape::Unknown,
+            };
+            (
+                column.data_type().map_or(Kind::Unknown, primitive_kind),
+                shape,
+            )
+        }
         Unary { op, operand } => {
             let (kind, shape) = check(operand, table)?;
             match op {
@@ -305,7 +334,6 @@ fn binary(op: BinaryOp, left: ExprType, right: ExprType) -> Result<ExprType, Taq
     {
         return Ok((Kind::Bool, shape));
     }
-    let expression = format!("{op:?}");
     if matches!(op, Add | Sub) && (left.0 == Kind::Date || right.0 == Kind::Date) {
         let kinds = (left.0, right.0);
         match kinds {
@@ -326,8 +354,9 @@ fn binary(op: BinaryOp, left: ExprType, right: ExprType) -> Result<ExprType, Taq
         Add if left.0 == Kind::Text || right.0 == Kind::Text => &[Kind::Text][..],
         _ => NUMERIC,
     };
-    left.0.require(inputs, &expression)?;
-    right.0.require(inputs, &expression)?;
+    let expression = format_args!("{op:?}");
+    left.0.require(inputs, expression)?;
+    right.0.require(inputs, expression)?;
     let kind = match op {
         And | Or | Lt | Le | Gt | Ge => Kind::Bool,
         BitAnd | BitOr | BitXor => Kind::Int,
