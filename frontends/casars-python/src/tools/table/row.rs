@@ -22,7 +22,6 @@ use super::{LOGGER, PyTableTool, flag, integer, record_fields, values};
 use crate::convert::value::CasaValue;
 use crate::tools::{LogLine, emit};
 
-#[derive(Clone)]
 struct RowHandle {
     root: Arc<Mutex<RootOpen>>,
     alive: Arc<AtomicBool>,
@@ -34,7 +33,9 @@ struct RowHandle {
 /// Accessor over a subset of a table's columns, row by row (`tb.row`).
 #[pyclass(name = "tablerow", module = "casars.tools", frozen)]
 pub(crate) struct PyTableRowTool {
-    handle: Mutex<Option<RowHandle>>,
+    // Detached calls keep the selection alive without copying it or holding
+    // this mutex while they wait for the root table lock.
+    handle: Mutex<Option<Arc<RowHandle>>>,
 }
 
 impl RowHandle {
@@ -230,9 +231,8 @@ fn apply_row_put(
         let schema = table
             .schema()
             .and_then(|s| s.column(&field_name))
-            .ok_or_else(|| runtime_err(format!("Table column {field_name} is unknown")))?
-            .clone();
-        let cell = strict_into_cell(&field_name, incoming, &schema)?;
+            .ok_or_else(|| runtime_err(format!("Table column {field_name} is unknown")))?;
+        let cell = strict_into_cell(&field_name, incoming, schema)?;
         ShapeRule::of(table, &field_name).check(table, &field_name, root_row, &cell)?;
         updated_cols.push(field_name.clone());
         updates.push((field_name, cell));
@@ -250,13 +250,13 @@ fn apply_row_put(
 }
 
 impl PyTableRowTool {
-    fn clone_handle(&self) -> Result<RowHandle, Fail> {
+    fn clone_handle(&self) -> Result<Arc<RowHandle>, Fail> {
         let guard = self.handle.lock().unwrap_or_else(PoisonError::into_inner);
         let handle = guard
             .as_ref()
             .ok_or_else(|| runtime_err("use of uninitialized table row"))?;
         handle.ensure_alive()?;
-        Ok(handle.clone())
+        Ok(Arc::clone(handle))
     }
 
     fn read_normalized_index(&self, py: Python<'_>, idx: i64) -> PyResult<Py<PyAny>> {
@@ -365,19 +365,16 @@ pub(super) fn create(
         .table
         .schema()
         .ok_or_else(|| runtime_err("table has no schema"))?;
-    let schema_cols: Vec<String> = open
-        .visible_columns(&root.table)
-        .into_iter()
-        .map(|col| col.name().to_string())
-        .collect();
-    let selected = if exclude {
-        let excluded: HashSet<&str> = columnnames.iter().map(String::as_str).collect();
-        schema_cols
+    let selected = if exclude || columnnames.is_empty() {
+        let mut visible = open.visible_columns(&root.table);
+        if exclude {
+            let excluded: HashSet<&str> = columnnames.iter().map(String::as_str).collect();
+            visible.retain(|col| !excluded.contains(col.name()));
+        }
+        visible
             .into_iter()
-            .filter(|name| !excluded.contains(name.as_str()))
+            .map(|col| col.name().to_string())
             .collect()
-    } else if columnnames.is_empty() {
-        schema_cols
     } else {
         let mut seen = HashSet::with_capacity(columnnames.len());
         for name in &columnnames {
@@ -393,13 +390,13 @@ pub(super) fn create(
         columnnames
     };
     Ok(PyTableRowTool {
-        handle: Mutex::new(Some(RowHandle {
+        handle: Mutex::new(Some(Arc::new(RowHandle {
             root: Arc::clone(&open.root),
             alive: Arc::clone(&open.alive),
             row_map: open.row_map.clone(),
             name: open.name.clone(),
             columns: selected,
-        })),
+        }))),
     })
 }
 
@@ -485,23 +482,20 @@ impl PyTableRowTool {
         let result = py.detach(|| -> Result<(), Fail> {
             let handle = self.clone_handle()?;
             let table_name = handle.name.display().to_string();
-            let name_for_closure = table_name.clone();
-            let row_map = handle.row_map.clone();
-            let columns = handle.columns.clone();
             let mut root = handle.root.lock().unwrap_or_else(PoisonError::into_inner);
             handle.ensure_alive()?;
             match write_root(
                 &mut root,
                 &table_name,
                 Target::RowProxy,
-                row_map.as_deref(),
-                move |table, row_map| {
+                handle.row_map.as_deref(),
+                |table, row_map| {
                     apply_row_put(
                         table,
                         row_map,
                         row,
-                        &name_for_closure,
-                        &columns,
+                        &table_name,
+                        &handle.columns,
                         fields,
                         matching,
                     )
