@@ -9665,6 +9665,18 @@ image tool. The second call truncates the previously selected file even
 though `logfile` was omitted. casa-rs uses a logfile only on calls that
 explicitly supply its path.
 
+## Unequal rebin factors can shift a rotated sky image
+
+On an 8 × 8 SIN image with reference pixel `[0, 0]`, increments
+`[-1, 1]` arcmin and stored PC matrix `[[0, -1], [1, 0]]`, run
+`image.rebin("", [2, 1])`. Output pixel `[1, 0]` averages input pixels
+`[2, 0]` and `[3, 0]`. Its center `[2.5, 0]` has declination about
+−2.5 arcmin. CASA 6.7.6.14 labels the output pixel about −1.25 arcmin.
+
+The factors scale pixel axes. Scaling only the world increments moves the
+bin centers when the sky axes are coupled. Casa-rs adjusts the rotation
+matrix and increments together so the sky coordinates follow the bins.
+
 ## `image.rebin` can raise after writing an output with tuple factors
 
 CASA 6.7.6.14 writes the named output of `ia.rebin("output.im", (2, 2))`
