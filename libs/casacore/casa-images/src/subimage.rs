@@ -85,7 +85,15 @@ fn map_subimage_slice(
     let parent_stride: Vec<usize> = stride
         .iter()
         .zip(outer_stride.iter())
-        .map(|(&inner, &outer)| inner * outer)
+        .zip(shape)
+        // A single sample needs no step and two valid strides can overflow when composed.
+        .map(|((&inner, &outer), &n)| {
+            if n == 1 && inner != 0 && outer != 0 {
+                1
+            } else {
+                inner * outer
+            }
+        })
         .collect();
     Ok((parent_start, parent_stride))
 }
@@ -347,6 +355,45 @@ impl<'a, T: ImagePixel, I: ImageInterface<T> + LatticeMut<T>> ImageInterface<T>
     fn name(&self) -> Option<&Path> {
         self.parent.name()
     }
+
+    fn default_mask_name(&self) -> Option<String> {
+        self.parent.default_mask_name()
+    }
+
+    fn has_pixel_mask(&self) -> bool {
+        self.parent.has_pixel_mask()
+    }
+
+    fn default_mask(&self) -> Result<Option<ArrayD<bool>>, ImageError> {
+        self.parent
+            .get_mask_slice(&self.start, &self.shape, &self.stride)
+    }
+
+    fn get_mask_slice(
+        &self,
+        start: &[usize],
+        shape: &[usize],
+        stride: &[usize],
+    ) -> Result<Option<ArrayD<bool>>, ImageError> {
+        // Check the view bounds before mapping. A request outside the view
+        // can still be inside the parent.
+        if shape.contains(&0)
+            || stride.contains(&0)
+            || validate_subimage_args(&self.shape, start, shape, stride).is_err()
+        {
+            if !self.has_pixel_mask() {
+                return Ok(None);
+            }
+            return Err(ImageError::ShapeMismatch {
+                expected: self.shape.clone(),
+                got: start.to_vec(),
+            });
+        }
+        let (parent_start, parent_stride) =
+            map_subimage_slice(&self.shape, &self.start, &self.stride, start, shape, stride)?;
+        self.parent
+            .get_mask_slice(&parent_start, shape, &parent_stride)
+    }
 }
 
 #[cfg(test)]
@@ -381,6 +428,89 @@ mod tests {
         sub.put_at(3.5, &[1, 1]).unwrap();
         drop(sub);
         assert_eq!(image.get_at(&[2, 2]).unwrap(), 3.5);
+    }
+
+    #[test]
+    fn mutable_subimage_masks_invalid_profile_samples_after_writes() {
+        let mut image = TempImage::<f32>::new(
+            vec![17, 19],
+            CoordinateSystem::new(),
+            casa_lattices::TempStoragePolicy::Memory,
+        )
+        .unwrap();
+        let valid = ArrayD::from_shape_fn(IxDyn(&[17, 19]), |p| (2 * p[0] + 3 * p[1]) % 7 > 1);
+        image.make_mask("quality", true, true).unwrap();
+        image.put_mask("quality", &valid).unwrap();
+        let mut view = image
+            .sub_image_mut_with_stride(vec![1, 2], vec![7, 6], vec![2, 3])
+            .unwrap();
+        assert_eq!(view.default_mask_name().as_deref(), Some("quality"));
+        assert!(view.has_pixel_mask());
+        view.set(11.).unwrap();
+        view.put_at(1e7, &[1, 1]).unwrap();
+        let line = crate::get_slice(
+            &view,
+            &[0., 6.],
+            &[1., 1.],
+            [0, 1],
+            &[-1],
+            7,
+            crate::RegridMethod::Nearest,
+        )
+        .unwrap();
+        assert_eq!(line.mask, [true, false, true, false, true, true, true]);
+        assert_eq!(line.pixels, [11., 0., 11., 0., 11., 11., 11.]);
+        let inner = view
+            .get_mask_slice(&[1, 1], &[3, 3], &[2, 2])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            inner,
+            ndarray::array![
+                [false, true, false],
+                [false, true, true],
+                [true, true, true]
+            ]
+            .into_dyn()
+        );
+    }
+
+    #[test]
+    fn mutable_subimage_keeps_anonymous_mask_and_checks_local_bounds() {
+        let mut image = TempImage::<f32>::new(
+            vec![12],
+            CoordinateSystem::new(),
+            casa_lattices::TempStoragePolicy::Memory,
+        )
+        .unwrap();
+        let view = image.sub_image_mut(vec![1], vec![3]).unwrap();
+        assert!(view.get_mask_slice(&[0], &[1], &[1]).unwrap().is_none());
+        image
+            .set_anonymous_mask(ArrayD::from_shape_fn(IxDyn(&[12]), |p| p[0] != 5))
+            .unwrap();
+        let view = image
+            .sub_image_mut_with_stride(vec![1], vec![3], vec![2])
+            .unwrap();
+        assert!(view.default_mask_name().is_none());
+        assert!(view.has_pixel_mask());
+        assert_eq!(
+            view.get_mask().unwrap().unwrap(),
+            ndarray::array![true, true, false].into_dyn()
+        );
+        let end = view
+            .get_mask_slice(&[2], &[1], &[usize::MAX])
+            .unwrap()
+            .unwrap();
+        assert_eq!(end, ndarray::array![false].into_dyn());
+        for (start, count, stride) in [
+            (3, 1, 1),
+            (1, 2, 2),
+            (0, 0, 1),
+            (0, 2, 0),
+            (1, 2, usize::MAX),
+        ] {
+            assert!(view.get_mask_slice(&[start], &[count], &[stride]).is_err());
+        }
     }
 
     #[test]
