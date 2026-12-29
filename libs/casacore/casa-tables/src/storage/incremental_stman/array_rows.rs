@@ -29,14 +29,14 @@ pub(crate) fn read_ism_array_column_shapes(
     }
     if rows.len() == 1 {
         return read_indirect_rows(path, column, rows, |reader, offset| {
-            reader.read_shape_at(offset)
+            reader.read_shape_in_scan(offset)
         })
         .map(Some);
     }
     let mut source = ArrayRows::open(path, columns.len(), column, true)?;
     rows.iter()
         .map(|&row| match source.indirect_cell(row)? {
-            Some((reader, offset)) => reader.read_shape_at(offset),
+            Some((reader, offset)) => reader.read_shape_in_scan(offset),
             None => Ok(None),
         })
         .collect::<Result<Vec<_>, _>>()

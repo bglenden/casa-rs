@@ -299,6 +299,24 @@ impl StManArrayFileReader {
         })
     }
 
+    /// During a shape scan, skip payloads or revisit shared records without
+    /// discarding read-ahead. Leave distant seeks to the usual header reader.
+    pub(super) fn read_shape_in_scan(
+        &mut self,
+        offset: i64,
+    ) -> Result<Option<Vec<usize>>, StorageError> {
+        if offset > 0
+            && let Ok(position) = i64::try_from(self.pos)
+            && position != offset
+            && position.abs_diff(offset) <= self.file.capacity() as u64
+        {
+            self.pos = u64::MAX;
+            self.file.seek_relative(offset - position)?;
+            self.pos = offset as u64;
+        }
+        self.read_shape_at(offset)
+    }
+
     /// Read only an indirect cell's shape, without reading its payload.
     ///
     /// This is `StManArrayFile::getShape`: offset zero is undefined; a

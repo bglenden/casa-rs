@@ -59,7 +59,7 @@ impl ReadCell for Shapes {
         (row, _slot): (usize, usize),
     ) -> Result<Option<Self::Cell>, StorageError> {
         match reader {
-            Some(reader) => reader.read_shape_at(offset),
+            Some(reader) => reader.read_shape_in_scan(offset),
             None if offset == 0 => Ok(None),
             None => Err(StorageError::FormatMismatch(format!(
                 "SSM array column '{}' row {row} has an offset without an array file",
