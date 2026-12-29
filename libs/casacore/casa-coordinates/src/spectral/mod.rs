@@ -17,8 +17,7 @@ use casa_core::measures::doppler::DopplerRef;
 use casa_core::measures::epoch_to_record;
 use casa_core::measures::frequency::{FrequencyRef, MFrequency};
 use casa_core::measures::{
-    MPosition, MeasFrame, direction_from_record, epoch_from_record, position_from_record,
-    position_to_record,
+    MeasFrame, direction_from_record, epoch_from_record, position_from_record, position_to_record,
 };
 use casa_core::quanta::Unit;
 use casa_core::{ArrayValue, RecordValue, ScalarValue, Value};
@@ -1030,37 +1029,40 @@ fn parse_conversion(rec: &RecordValue) -> Result<Option<SpectralConversion>, Coo
     let position = position_from_record(position_rec).map_err(|err| {
         CoordinateError::InvalidRecord(format!("invalid spectral conversion position: {err}"))
     })?;
-    Ok(conversion_at(conversion, position))
-}
-
-fn conversion_at(conversion: &RecordValue, position: MPosition) -> Option<SpectralConversion> {
-    let target = FrequencyRef::from_str(&get_optional_string(conversion, "system")?).ok()?;
-    // An undefined conversion frame is a declaration, not a physical
-    // conversion. It was ignored before Undefined became a FrequencyRef;
-    // preserve the native coordinate rather than routing TOPO to Undefined.
+    let Some(Value::Scalar(ScalarValue::String(system))) = conversion.get("system") else {
+        return Ok(None);
+    };
+    let Ok(target) = FrequencyRef::from_str(system) else {
+        return Ok(None);
+    };
+    // An undefined conversion frame is a declaration, not a physical conversion.
     if target == FrequencyRef::Undefined {
-        return None;
+        return Ok(None);
     }
-    let Value::Record(direction_rec) = conversion.get("direction")? else {
-        return None;
+    let (Some(Value::Record(direction_rec)), Some(Value::Record(epoch_rec))) =
+        (conversion.get("direction"), conversion.get("epoch"))
+    else {
+        return Ok(None);
     };
-    let Value::Record(epoch_rec) = conversion.get("epoch")? else {
-        return None;
+    let direction = direction_from_record(direction_rec).map_err(|err| {
+        CoordinateError::InvalidRecord(format!("invalid spectral conversion direction: {err}"))
+    })?;
+    let Ok(epoch) = epoch_from_record(epoch_rec) else {
+        return Ok(None);
     };
-    let direction = direction_from_record(direction_rec).ok()?;
-    let epoch = epoch_from_record(epoch_rec).ok()?;
-    Some(SpectralConversion {
+    Ok(Some(SpectralConversion {
         frequency_ref: target,
         frame: MeasFrame::new()
             .with_direction(direction)
             .with_position(position)
             .with_epoch(epoch),
-    })
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use casa_core::measures::MPosition;
     use casa_core::measures::direction::{DirectionRef, MDirection};
     use casa_core::measures::epoch::{EpochRef, MEpoch};
 
