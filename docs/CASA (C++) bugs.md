@@ -7096,6 +7096,16 @@ visibility and flag arrays in YY, XX order while POLARIZATION labels them
 XX, YY. `getCorrMaps` sorts the metadata indices, and the visibility
 iterator gets its slices from the parser's original order.
 
+CASA 6.7.6.14 `hanningsmooth(datacolumn="data", correlation="YY,XX")`
+also swaps the parallel hands under unchanged XX, YY labels. A 120-row,
+32-channel test used constant XX = 10 + 2i and YY = 6 − 2i. CASA's
+`ms.selectpolarization(["Q"])` followed by `getdata(["data", "flag"])`
+reads −2 − 2i in all 3,600 unflagged samples. The expected (XX − YY) / 2
+is 2 + 2i. The wrong sign persists in all 320 unflagged samples after
+`split(datacolumn="data", width=2, timebin="60s")`. CASA with `"XX,YY"`
+and the native task with either order give the expected sign before and
+after averaging.
+
 Selecting XX, XY and YY can leave CORR_TYPE and CORR_PRODUCT undefined in
 an otherwise readable output. `fillPolTable` returns early for a partial
 selection of more than two products, and the caller continues writing.
