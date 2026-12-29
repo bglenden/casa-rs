@@ -8,7 +8,8 @@
 //!
 //! The rename is durable once its directory is synchronized: [`sync`]
 //! synchronizes every directory a replacement or erasure changed, and the
-//! updater calls it when it finishes. Stray temporary files are not swept.
+//! updater calls it in bounded groups and at finish. Stray temporary files
+//! are not swept.
 //!
 //! [`sync`]: ReplacingStore::sync
 //!
@@ -64,6 +65,10 @@ pub(super) struct StoreCounters {
     pub(super) erased: AtomicUsize,
 }
 
+// Keep a run of adjacent replacements in one directory cheap, without
+// retaining a directory per (time, baseline, channel) chunk until finish.
+const UPDATE_DIRECTORIES: usize = 64;
+
 /// See the module documentation.
 #[derive(Debug)]
 pub(in crate::observation_io) struct ReplacingStore {
@@ -111,6 +116,35 @@ impl ReplacingStore {
             #[cfg(test)]
             failure: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Called only for update windows. Group creation and flag snapshots
+    /// have their own synchronization points around metadata publication.
+    pub(super) fn sync_after_chunk(&self) -> Result<(), StorageError> {
+        let count = self
+            .touched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len();
+        if count >= UPDATE_DIRECTORIES {
+            self.sync()?;
+        }
+        Ok(())
+    }
+
+    /// Pending paths across all update windows. The last replacement may
+    /// create every ancestor of a four-dimensional slash-separated key.
+    pub(super) fn update_directory_bytes(&self, variable: &str) -> usize {
+        let path_bytes = variable.len() + "/c".len() + 4 * (1 + 20); // four decimal u64 indices
+        #[cfg(not(unix))]
+        let path_bytes = path_bytes.saturating_add(self.root.as_os_str().len());
+        let count = UPDATE_DIRECTORIES + Path::new(variable).components().count() + 5;
+        Self::directory_bytes(count, path_bytes)
+    }
+
+    /// During sync the hash table and the drained vector both hold handles.
+    pub(super) fn directory_bytes(count: usize, path_bytes: usize) -> usize {
+        count.saturating_mul(2 * path_bytes + 4 * size_of::<PathBuf>() + 4 * size_of::<usize>())
     }
 
     /// Synchronize every directory a replacement or erasure changed since

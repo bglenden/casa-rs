@@ -6,10 +6,10 @@
 //! Batches may come in any order; each moves the window, and a window left
 //! for another row is written then. Every chunk the updater writes replaces
 //! the stored object atomically: a failure leaves chunks already replaced
-//! replaced and the others as they were. Each updater replaces through a
-//! store of its own, so its reported reads and writes are that store's
-//! counts of chunk objects, and the directories it synchronizes when it
-//! finishes are those its own renames changed.
+//! intact and the others as they were. Each updater has its own store
+//! for counting chunk reads and writes and tracking changed directories.
+//! Large updates synchronize directories in batches during flush. Finish
+//! synchronizes any remaining directories.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -268,9 +268,8 @@ impl Msv4Update {
         }))
     }
 
-    /// The most bytes an updater of `targets` over `request` holds: one
-    /// partition's windows and a chunk of each decoded and encoded as it
-    /// is replaced, or the workspace to initialize the targets.
+    /// All bindings and claims survive initialization and writing. Only
+    /// one partition holds payloads, and only one chunk is replaced at a time.
     pub(in crate::observation_io) fn write_bytes(
         &self,
         request: &AccessRequest,
@@ -286,19 +285,27 @@ impl Msv4Update {
             )
             .map_err(storage)?,
         );
-        let windows = self
-            .partitions(&store, request, targets, declared)?
-            .iter()
-            .map(|partition| {
-                partition
-                    .targets
-                    .iter()
-                    .map(|target| target.held_bytes() + 2 * target.chunk_bytes())
-                    .sum::<usize>()
-            })
-            .max()
-            .unwrap_or(0);
-        Ok(windows.max(self.seed_bytes(&store, declared)?))
+        let mut bindings = 0usize;
+        let mut directories = 0usize;
+        let mut windows = 0usize;
+        for partition in self.partitions(&store, request, targets, declared)? {
+            let mut held = 0usize;
+            let mut replacement = 0usize;
+            for target in &partition.targets {
+                let variable = target.variable();
+                // The selected runs, candidate units and merged claim ranges.
+                let per_run = variable.len() + 4 * size_of::<Unit>();
+                let claims = partition.selected.runs().len().saturating_mul(per_run);
+                let (binding, chunk) = target.workspace_bytes();
+                bindings = bindings.saturating_add(binding).saturating_add(claims);
+                directories = directories.max(store.update_directory_bytes(variable));
+                held = held.saturating_add(target.held_bytes());
+                replacement = replacement.max(chunk);
+            }
+            windows = windows.max(held.saturating_add(replacement));
+        }
+        let writing = windows.saturating_add(directories);
+        Ok(bindings.saturating_add(writing.max(self.seed_bytes(&store, declared)?)))
     }
 
     /// Activation may initialize groups beyond the selected partitions.
@@ -548,10 +555,7 @@ pub(super) fn seed_directory_bytes<S>(array: &Array<S>, dataset: &str, variable:
     };
     let path_bytes = dataset.len() + variable.len() + key.as_str().len() + 2;
     // Include the dataset, the array, the chunk prefix and the store root.
-    // During sync the hash table and the drained vector both hold handles.
-    directories.saturating_add(4).saturating_mul(
-        2 * path_bytes + 4 * size_of::<std::path::PathBuf>() + 4 * size_of::<usize>(),
-    )
+    ReplacingStore::directory_bytes(directories.saturating_add(4), path_bytes)
 }
 
 impl Target {
@@ -581,12 +585,12 @@ impl Target {
         }
     }
 
-    /// Bytes one decoded chunk of the variable holds.
-    fn chunk_bytes(&self) -> usize {
+    /// Bound array and scratch for one replacement, respectively.
+    fn workspace_bytes(&self) -> (usize, usize) {
         match self {
-            Self::Visibilities(window) => window.chunk_bytes(),
-            Self::Flags(window) => window.chunk_bytes(),
-            Self::Weights(window) => window.chunk_bytes(),
+            Self::Visibilities(window) => window.workspace_bytes(),
+            Self::Flags(window) => window.workspace_bytes(),
+            Self::Weights(window) => window.workspace_bytes(),
         }
     }
 }
