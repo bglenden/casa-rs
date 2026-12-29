@@ -112,12 +112,46 @@ def compare_case(root, base, native, name, options, *, through_tool=False, field
                 if column in before:
                     np.testing.assert_array_equal(result[column][..., excluded], before[column][..., excluded])
         products.append(result)
+    if name == 'fit-half-zero':
+        reports[0] = expected_zero_center_fit(base, before, products[0], reports[0])
     for key in reports[0]:
         np.testing.assert_allclose(reports[1][key], reports[0][key], rtol=2e-7, atol=0, err_msg=key)
     assert products[1].keys() == products[0].keys()
     for column in products[0]:
         np.testing.assert_allclose(products[1][column], products[0][column], rtol=2e-7, atol=0,
                                    err_msg=column)
+
+
+def expected_zero_center_fit(base, before, reference, report):
+    """Check the combined-hand, three-timestamp fixture's empty fits independently."""
+    with opened(base) as table:
+        order = np.argsort(table.getcol("TIME"), kind="stable")
+        scan = table.getcol("SCAN_NUMBER")[order]
+        baselines = list(zip(table.getcol("ANTENNA1"), table.getcol("ANTENNA2")))
+    # The shifted times interleave scans. Each change starts a new run.
+    runs = np.cumsum(np.diff(scan, prepend=-1) != 0)
+    groups = {}
+    for row, run in zip(order, runs):
+        groups.setdefault((run, baselines[row]), []).append(row)
+    missing = np.zeros(len(order), dtype=bool)
+    flags = before["FLAG"]
+    for rows in groups.values():
+        for index, row in enumerate(rows):
+            start = max(0, min(index - 1, len(rows) - 3))
+            window = rows[start:start + 3]
+            values = before["CORRECTED_DATA"][:, :, window][~flags[:, :, window]]
+            missing[row] = values.size >= 2 and (np.all(values.real > 0) or np.all(values.imag > 0))
+    assert missing.any() and np.isnan(list(report.values())).all()
+    weights = reference["WEIGHT"]
+    np.testing.assert_array_equal(np.isnan(weights), np.broadcast_to(missing, weights.shape))
+    np.testing.assert_array_equal(reference["FLAG"], flags)
+    # Retain every supported CASA estimate. Count one weight per initially
+    # usable row for this combined-hand summary, including the new zeros.
+    weights[:, missing] = 0
+    reference["FLAG"][:, :, missing] = True
+    reference["FLAG_ROW"][missing] = True
+    samples = weights[0, ~flags.all(axis=(0, 1))].astype(np.float64)
+    return {"mean": samples.mean(), "variance": samples.var(ddof=1)}
 
 
 def compare_downstream(root, base, native):
@@ -145,6 +179,47 @@ def compare_downstream(root, base, native):
                     np.testing.assert_allclose(actual[column], expected[column], rtol=1e-3, atol=0,
                                                err_msg=column)
             print(f'{case.name} {result}')
+
+
+def compare_empty_fit_half(root, base, native):
+    """Recover the usable XX channels when only the first real half is empty."""
+    for name, api in (("casa", casa), ("native", native)):
+        vis = root / f"{name}-empty-half.ms"
+        copy_ms(base, vis)
+        with opened(vis, True) as table:
+            values = np.empty_like(table.getcol("CORRECTED_DATA"))
+            values[:, ::2] = -1 - 1j
+            values[:, 1::2] = 3 + 3j
+            values[1] *= 2
+            values[0, :4].real = np.arange(1, 5)[:, None]
+            table.putcol("CORRECTED_DATA", values)
+            table.putcol("FLAG", np.zeros(values.shape, dtype=bool))
+            table.putcol("FLAG_ROW", np.zeros(table.nrows(), dtype=bool))
+        args = dict(datacolumn="corrected", statalg="fit-half", center="zero",
+                    lside=True, chanbin=4, timebin=1, flagbackup=False)
+        preview = api.statwt(str(vis), preview=True, **args)
+        assert "WEIGHT_SPECTRUM" not in read(vis)
+        summary = api.statwt(str(vis), **args)
+        result = read(vis)
+        weights = result["WEIGHT_SPECTRUM"]
+        np.testing.assert_array_equal(weights[0, 4:], 1)
+        np.testing.assert_array_equal(weights[1], 0.25)
+        if name == "casa":
+            # CASA 6.7.6.14 leaves NaN weights active in this bin.
+            assert np.isnan(weights[0, :4]).all() and not result["FLAG"].any()
+            continue
+        assert preview == summary and np.isfinite(list(summary.values())).all()
+        np.testing.assert_array_equal(weights[0, :4], 0)
+        np.testing.assert_array_equal(result["FLAG"], weights == 0)
+        assert not result["FLAG_ROW"].any()
+        np.testing.assert_array_equal(result["WEIGHT"][0], 1)
+        np.testing.assert_array_equal(result["WEIGHT"][1], 0.25)
+        averaged = root / "empty-half-averaged.ms"
+        casa.split(str(vis), str(averaged), datacolumn="corrected", width=8, timebin="60s")
+        with opened(averaged) as table:
+            assert not table.getcol("FLAG").any()
+            np.testing.assert_array_equal(table.getcol("DATA")[0], 1 + 1j)
+            np.testing.assert_array_equal(table.getcol("DATA")[1], 2 + 2j)
 
 
 def compare_new_selected_spectrum(root, base, native):
@@ -419,6 +494,7 @@ def main():
     for name, options, through_tool in partitions:
         compare_case(root, base, native, name, options, through_tool=through_tool, multi_ms=True)
     compare_downstream(root, base, native)
+    compare_empty_fit_half(root, base, native)
     if args.large:
         compare_write_batches(root, base, native)
     total = len(cases) + len(selectors) + len(timed) + len(channels) + len(robust) + len(tools)

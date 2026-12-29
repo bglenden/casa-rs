@@ -7974,6 +7974,22 @@ retain the spectrum obtained by expanding their original scalar values.
 The paired fixture compares this result with CASA's documented two-call
 sequence and checks unselected rows (#1524).
 
+## `statwt` can leave unflagged NaN weights after an empty half fit
+
+CASA 6.7.6.14 `statwt(statalg="fit-half", center="zero", lside=True,
+chanbin=4)` can receive enough finite visibilities in a bin but have no
+nonpositive values for one component. In an eight-channel test the real
+parts of the first four XX samples were 1, 2, 3 and 4. The imaginary
+parts and both components in the other bin alternated between −1 and 3.
+
+CASA wrote unflagged NaN weights for the first bin and unit weights for
+the second. Its preview and saved weight summaries were NaN. Averaging
+all eight channels with `split` then flagged the entire XX average.
+
+The native estimator requires both component variances. If either fit
+has no samples on the selected side, it assigns zero weight and flags
+that bin. CASA `split` then recovers 1 + 1i from the four usable channels.
+
 ## Column statistics change when the same NaN moves between rows
 
 CASA 6.7.6.14 derives `table.statistics` and `calstat` quantiles from

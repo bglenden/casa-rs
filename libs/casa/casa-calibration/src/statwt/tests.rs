@@ -585,6 +585,30 @@ fn duration_bins_with_fit_channels_and_combination_are_invariant() {
 }
 
 #[test]
+fn fit_half_requires_support_for_both_visibility_components() {
+    for lower in [true, false] {
+        let estimator = StatWtAlgorithm::FitToHalf {
+            center: casa_lattices::robust_statistics::FitHalfCenter::Zero,
+            lower,
+        };
+        let outside = if lower { 1.0 } else { -1.0 };
+        let weight = |real, imaginary| {
+            let samples = [
+                (Complex32::new(outside, outside), 1.0),
+                (Complex32::new(real, imaginary), 1.0),
+            ];
+            estimator.variance(&samples).recip()
+        };
+        assert_eq!(weight(outside, -outside), 0.0);
+        assert_eq!(weight(-outside, outside), 0.0);
+        assert_eq!(weight(outside, outside), 0.0);
+        assert_eq!(weight(-outside, -outside), 1.0);
+        // Zero lies on the selected side for either choice of half.
+        assert_eq!(weight(0.0, -outside), 2.0);
+    }
+}
+
+#[test]
 fn robust_spectral_estimates_are_invariant() {
     assert_invariant(
         "hinges-fences",
