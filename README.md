@@ -4,6 +4,16 @@
 
 Last updated: 2026-12-23 · [Changelog](CHANGELOG.md)
 
+> [!WARNING]
+> **Check older Direct Boolean arrays before editing a table.** Releases
+> before 1.1.1 and the 1.2 RC1 build (1.2.0-rc1) can write fixed-shape Direct
+> Boolean arrays in `StManAipsIO` that CASA reads differently. Some 2–7-row
+> tables can silently yield different flags. Rewriting them can permanently
+> erase the original flags. **Keep the originals, avoid in-place edits and
+> recreate affected tables from source.** Ordinary tiled and indirect
+> MeasurementSet flags are unaffected. See the
+> [affected cell sizes and row counts](libs/casacore/casa-tables/README.md#legacy-direct-boolean-arrays).
+
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
 *1,000,000 lines of code, 100,000,000,000 tokens, 0 users.*

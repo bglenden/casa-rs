@@ -8,10 +8,10 @@ Milestone 1.2 focuses on end-to-end performance, memory discipline, single-dish
 total-power unblocking, and scientific parity across all 27 executable CASA
 Guides.
 
-- **Compatibility warning for pre-release Rust tables.** Fixed-shape Direct
-  Boolean arrays in `StManAipsIO` now use CASA row packing. Some old tables
+- **Compatibility warning for tables from releases before 1.1.1 and from 1.2 RC1.**
+  Fixed-shape Direct Boolean arrays in `StManAipsIO` now use CASA row packing. Some old tables
   can silently yield different flags. **Keep the originals and do not edit
-  affected tables in place.** See the [affected sizes and recovery guidance](libs/casacore/casa-tables/README.md#pre-release-direct-boolean-arrays).
+  affected tables in place.** See the [affected sizes and recovery guidance](libs/casacore/casa-tables/README.md#legacy-direct-boolean-arrays).
   Ordinary tiled and indirect MeasurementSet flags are unaffected.
 - **Tutorial suite performance & qualification (27/27 guides, 0 deferred, 0 fail).**
   On the same 24 GB Apple M2 Mac mini across all 26 paired CASA Guides, total

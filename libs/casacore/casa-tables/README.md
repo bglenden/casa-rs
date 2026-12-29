@@ -18,13 +18,13 @@ let table = Table::new();
 assert_eq!(table.row_count(), 0);
 ```
 
-## Pre-release Direct Boolean arrays
+## Legacy Direct Boolean arrays
 
-**Keep the original tables and do not edit them in place.** If a pre-release
-Rust writer created an affected table, recreate it from the source data
-before editing it. Writing back reinterpreted flags can irreversibly erase
-the original values. Ordinary tiled and indirect MeasurementSet flags are
-unaffected.
+**Keep the original tables and do not edit them in place.** Check tables
+written by casa-rs releases before 1.1.1 and by 1.2 RC1 (1.2.0-rc1).
+Recreate affected tables from source data before editing them. Writing
+back reinterpreted flags can irreversibly erase the original values.
+Ordinary tiled and indirect MeasurementSet flags are unaffected.
 
 This applies to fixed-shape Boolean arrays stored with the Direct option in
 `StManAipsIO`. CASA starts each row on a byte boundary. Older Rust writers
