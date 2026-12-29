@@ -432,13 +432,21 @@ impl AxisMaps {
         pixel: &[f64],
     ) -> Result<Vec<f64>, CoordinateError> {
         let mut world = vec![0.0; self.n_world];
+        self.write_world(models, pixel, &mut world)?;
+        Ok(world)
+    }
+
+    fn write_world(
+        &self,
+        models: &[CoordinateModel],
+        pixel: &[f64],
+        world: &mut [f64],
+    ) -> Result<(), CoordinateError> {
         for (model, placement) in models.iter().zip(&self.placements) {
             let local = placement.pixel.gather(pixel, &placement.pixel.replacements);
-            placement
-                .world
-                .scatter(&model.to_world(&local)?, &mut world);
+            placement.world.scatter(&model.to_world(&local)?, world);
         }
-        Ok(world)
+        Ok(())
     }
 
     pub(super) fn to_pixel(
@@ -862,7 +870,9 @@ impl CoordinateSystem {
                 &buffer
             };
             if let Some(maps) = maps {
-                result.extend(maps.to_world(&self.coordinates, column)?);
+                let start = result.len();
+                result.resize(start + n_world, 0.0);
+                maps.write_world(&self.coordinates, column, &mut result[start..])?;
             } else {
                 self.append_consecutive_world(column, &mut result)?;
             }

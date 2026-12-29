@@ -160,3 +160,24 @@ fn direction_cosines_preserve_the_spectral_conversion_on_restore() {
     }
     check(&record);
 }
+
+#[test]
+fn mapped_world_columns_keep_hidden_pixels_and_public_axis_order() {
+    use casa_coordinates::{StokesCoordinate, StokesType};
+    use ndarray::{array, s};
+
+    let mut system = CoordinateSystem::new();
+    system.add_coordinate(
+        LinearCoordinate::new(2, Vec::new(), Vec::new())
+            .with_pc_matrix(array![[2., 1.], [-1., 3.]]),
+    );
+    system.add_coordinate(StokesCoordinate::new(vec![StokesType::I, StokesType::Q]));
+    system.remove_pixel_axis(1, 4.).unwrap();
+    system.transpose_axes(&[1, 2, 0], &[1, 0]).unwrap();
+    let pixels = array![[0., 1., 0.], [2., 3., -1.]];
+    let world = system
+        .to_world_columns(pixels.slice(s![.., ..;-1]))
+        .unwrap();
+    assert_eq!(world, array![[13., 9., 10.], [1., 2., 1.], [2., 10., 8.]]);
+    assert!(world.view().reversed_axes().is_standard_layout());
+}
