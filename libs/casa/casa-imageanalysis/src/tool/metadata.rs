@@ -9,7 +9,7 @@ use casa_core::quanta::{Unit, unit::normalize_casa_unit_name};
 use super::attachment::AttachedImage;
 use super::coords::validate_restored_linear_coordinates;
 use super::error::{ImageToolError, ImageToolResult, ToolLogLine};
-use super::handle::{with_pixels, with_storage};
+use super::handle::{Storage, with_pixels, with_storage};
 
 /// Returns the image shape (`ia.shape()`).
 pub fn image_shape(attached: &AttachedImage) -> Vec<usize> {
@@ -100,15 +100,26 @@ pub fn set_misc_info(
     } else {
         attached.require_lock(&mut image, casa_tables::LockType::Write)?;
     }
+    let history = record_history.then(|| {
+        [
+            "Ran ia.setmiscinfo".to_owned(),
+            "ia.setmiscinfo(info={...})".to_owned(),
+        ]
+    });
+    let messages = history.as_slice().as_flattened();
+    let location = "::image::setmiscinfo";
+    with_pixels!(&mut *image, storage => if let Storage::Paged(paged) = storage {
+        paged.save_misc_info_with_history(info, location, messages)?;
+        return Ok(true);
+    });
     // CASA accepts this call on a MIRIAD attachment and records it
     // in history. Subsequent reads and exports see the empty record.
     if image.image_type_name() != "MIRIADImage" {
         image.set_misc_info(info)?;
     }
     if record_history {
-        image.record_history("setmiscinfo", "ia.setmiscinfo(info={...})".to_owned())?;
+        image.append_history_at(location, messages)?;
     }
-    image.save()?;
     Ok(true)
 }
 

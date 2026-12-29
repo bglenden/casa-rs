@@ -845,7 +845,6 @@ pub struct PagedImage<T: ImagePixel> {
     coords: CoordinateSystem,
     path: Option<PathBuf>,
     units: String,
-    misc_info: RecordValue,
     temp_masks: BTreeMap<String, ArrayD<bool>>,
     persistent_masks: RefCell<BTreeMap<String, PagedArray<bool>>>,
     temp_history: Vec<String>,

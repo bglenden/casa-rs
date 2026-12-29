@@ -128,7 +128,7 @@ impl<T: ImagePixel> PagedImage<T> {
     }
 
     fn refresh_image_cache(&mut self) -> Result<(), ImageError> {
-        let (coords, units, misc_info) = Self::read_table_metadata(&self.table)?;
+        let (coords, units) = Self::read_table_metadata(&self.table)?;
         if let (Some(path), Some(tile)) = (&self.path, &mut self.tiled_io) {
             let refreshed = Self::open_tiled_io(path, self.max_cache_bytes.get())?;
             self.shape = refreshed.cube_shape().to_vec();
@@ -139,7 +139,6 @@ impl<T: ImagePixel> PagedImage<T> {
         }
         self.coords = coords;
         self.units = units;
-        self.misc_info = misc_info;
         self.persistent_masks.get_mut().clear();
         Ok(())
     }

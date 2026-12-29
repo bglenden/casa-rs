@@ -48,6 +48,33 @@ fn tiled_shape_image_reads_map_from_the_first_table_row() {
     assert_eq!(pixels, ndarray::arr2(&[[5.0, 9.0], [6.0, 10.0]]).into_dyn());
 }
 
+#[cfg(unix)]
+#[test]
+fn refused_misc_info_preserves_an_absent_keyword_and_pending_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("image");
+    drop(PagedImage::<f32>::create(vec![2, 2], make_coords(), &path).unwrap());
+    let mut image = PagedImage::<f32>::open_read_locked_with_cache(&path, 0).unwrap();
+    assert!(image.lock(casa_tables::LockType::Write, 1).unwrap());
+    image.set_units("Jy/pixel").unwrap();
+    assert!(image.table().keywords().get("miscinfo").is_none());
+
+    let control = path.join("table.dat");
+    let hidden = path.join("hidden-control");
+    std::fs::rename(&control, &hidden).unwrap();
+    let result = image.save_misc_info_with_history(RecordValue::default(), "", &[]);
+    std::fs::rename(&hidden, &control).unwrap();
+
+    assert!(result.is_err());
+    assert!(image.table().keywords().get("miscinfo").is_none());
+    assert!(image.table().holds_unflushed_changes());
+    image.unlock().unwrap();
+    drop(image);
+    let reopened = PagedImage::<f32>::open(&path).unwrap();
+    assert!(reopened.table().keywords().get("miscinfo").is_none());
+    assert_eq!(reopened.units(), "Jy/pixel");
+}
+
 #[test]
 fn restoring_beam_edits_do_not_replace_malformed_image_info() {
     let directory = tempfile::tempdir().unwrap();

@@ -294,18 +294,18 @@ impl<T: ImagePixel> PagedImage<T> {
             let layout =
                 TiledArrayStorageLayout::read_header::<T>(path, sequence, MAP_COLUMN, cache)
                     .map_err(|error| ImageError::Io(error.to_string()))?;
-            let (coordinates, units, misc_info) = Self::read_table_metadata(&table)?;
+            let (coordinates, units) = Self::read_table_metadata(&table)?;
             return Ok(PagedImageReadHeader {
                 shape: layout.cube_shape().to_vec(),
                 coordinates,
                 units,
-                misc_info,
+                misc_info: Self::read_misc_info(&table),
                 read_buffer_bytes: cached_bytes(&layout)?,
             });
         }
 
         let table = Table::open(TableOptions::new(path))?;
-        let (coordinates, units, misc_info) = Self::read_table_metadata(&table)?;
+        let (coordinates, units) = Self::read_table_metadata(&table)?;
         Self::validate_map_type(Self::map_column_primitive_type(&table, None)?)?;
         let shape = Self::map_column_shape(&table)?;
         let codec_workspace = table
@@ -320,7 +320,7 @@ impl<T: ImagePixel> PagedImage<T> {
             shape,
             coordinates,
             units,
-            misc_info,
+            misc_info: Self::read_misc_info(&table),
             read_buffer_bytes,
         })
     }
@@ -495,7 +495,6 @@ impl<T: ImagePixel> PagedImage<T> {
             coords,
             path: Some(path),
             units: String::new(),
-            misc_info: RecordValue::default(),
             temp_masks: BTreeMap::new(),
             persistent_masks: RefCell::new(BTreeMap::new()),
             temp_history: Vec::new(),
@@ -577,7 +576,6 @@ impl<T: ImagePixel> PagedImage<T> {
             coords,
             path: Some(path),
             units: String::new(),
-            misc_info: RecordValue::default(),
             temp_masks: BTreeMap::new(),
             persistent_masks: RefCell::new(BTreeMap::new()),
             temp_history: Vec::new(),
@@ -618,7 +616,7 @@ impl<T: ImagePixel> PagedImage<T> {
         tiled_io: Option<RefCell<TiledArrayStorage>>,
         max_cache_bytes: usize,
     ) -> Result<Self, ImageError> {
-        let (coords, units, misc_info) = Self::read_table_metadata(&table)?;
+        let (coords, units) = Self::read_table_metadata(&table)?;
         Self::validate_map_type(Self::map_column_primitive_type(&table, tiled_io.as_ref())?)?;
         let (shape, tile_shape) = if let Some(ref tio) = tiled_io {
             let tio_ref = tio.borrow();
@@ -642,7 +640,6 @@ impl<T: ImagePixel> PagedImage<T> {
             coords,
             path: Some(path),
             units,
-            misc_info,
             temp_masks: BTreeMap::new(),
             persistent_masks: RefCell::new(BTreeMap::new()),
             temp_history: Vec::new(),
@@ -668,7 +665,7 @@ impl<T: ImagePixel> PagedImage<T> {
 
     pub(super) fn read_table_metadata(
         table: &Table,
-    ) -> Result<(CoordinateSystem, String, RecordValue), ImageError> {
+    ) -> Result<(CoordinateSystem, String), ImageError> {
         let coords = match table.keywords().get("coords") {
             Some(Value::Record(rec)) => CoordinateSystem::from_record(rec)
                 .map_err(|error| ImageError::InvalidMetadata(error.to_string()))?,
@@ -678,11 +675,14 @@ impl<T: ImagePixel> PagedImage<T> {
             Some(Value::Scalar(ScalarValue::String(s))) => s.clone(),
             _ => String::new(),
         };
-        let misc_info = match table.keywords().get("miscinfo") {
+        Ok((coords, units))
+    }
+
+    pub(super) fn read_misc_info(table: &Table) -> RecordValue {
+        match table.keywords().get("miscinfo") {
             Some(Value::Record(rec)) => rec.clone(),
             _ => RecordValue::default(),
-        };
-        Ok((coords, units, misc_info))
+        }
     }
 
     /// Opens an existing image from disk as the requested typed image.
