@@ -148,6 +148,27 @@ def test_putregion_writes_many_strided_mask_blocks_to_one_native_table(casa, tmp
         assert reopened.done()
 
 
+@pytest.mark.parametrize("kind,dtype", [("f", np.float32), ("cd", np.complex128)])
+def test_putregion_replicates_strided_pixels_and_mask_across_channels(casa, kind, dtype):
+    shape = [8, 10, 1, 3]
+    region = casa.regionmanager().box([1, 2, 0, 0], [7, 9, 0, 2], [2, 3, 1, 1])
+    pixels = np.arange(1, 13, dtype=dtype).reshape(4, 3)
+    if np.iscomplexobj(pixels):
+        pixels.imag = pixels[::-1].real
+    valid = pixels.real % 5 < 3
+    expected = np.zeros(shape, dtype=dtype)
+    mask = np.ones(shape, dtype=bool)
+    expected[1::2, 2::3, 0, :] = pixels[:, :, None]
+    mask[1::2, 2::3, 0, :] = valid[:, :, None]
+    for backend in (casa, tools):
+        image = backend.image()
+        assert image.fromshape(shape=shape, type=kind)
+        assert image.putregion(pixels, valid, region, usemask=False, replicate=True)
+        np.testing.assert_array_equal(image.getchunk(), expected)
+        np.testing.assert_array_equal(image.getchunk(getmask=True), mask)
+        assert image.done()
+
+
 def test_putregion_uses_the_bounding_box_of_native_compound_regions(casa):
     shape = [10, 12, 5]
     rg = casa.regionmanager()

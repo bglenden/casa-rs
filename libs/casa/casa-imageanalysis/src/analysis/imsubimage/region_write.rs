@@ -187,7 +187,7 @@ impl ImageRegionWrite {
 
     // Write contiguous blocks when possible. Splitting strided axes keeps
     // memory bounded even when only a few samples span a large pixel window.
-    fn write<T: Copy>(
+    fn write<T: Copy + Default>(
         &self,
         values: &ArrayD<T>,
         mut put: impl FnMut(&ArrayD<T>, &[usize]) -> Result<(), ImageError>,
@@ -205,17 +205,21 @@ impl ImageRegionWrite {
             .zip(&block_shape)
             .map(|(&count, &block)| count / block)
             .collect();
-        for index in indices(IxDyn(&grid)) {
-            let origin: Vec<_> = index
-                .slice()
-                .iter()
-                .enumerate()
-                .map(|(axis, &block)| {
-                    self.start[axis] + block * block_shape[axis] * self.stride[axis]
-                })
-                .collect();
+        let mut origin = self.start.clone();
+        let mut point = (!contiguous && block_shape.iter().all(|&len| len == 1))
+            .then(|| ArrayD::default(IxDyn(&block_shape)));
+        for mut index in indices(IxDyn(&grid)) {
+            for (axis, &block) in index.slice().iter().enumerate() {
+                origin[axis] = self.start[axis] + block * block_shape[axis] * self.stride[axis];
+            }
             if contiguous {
                 put(values, &origin)?;
+            } else if let Some(point) = &mut point {
+                for (i, &len) in index.slice_mut().iter_mut().zip(values.shape()) {
+                    *i %= len;
+                }
+                point.fill(values[index]);
+                put(point, &origin)?;
             } else {
                 let block = values.slice_each_axis(|axis| {
                     let dimension = axis.axis.index();
