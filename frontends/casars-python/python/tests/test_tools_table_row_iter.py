@@ -206,6 +206,25 @@ def test_getcoliter_semantics_and_edges(tmp_path: Path) -> None:
     assert [int(x[0]) for x in held] == [10, 999, 30]
 
 
+def test_getcol_stacks_only_selected_cells(visibility_table: tools.table) -> None:
+    tb = visibility_table
+    # The view skips the two-channel rows and repeats one 32-channel row.
+    samples = np.arange(128, dtype=np.float32).reshape(4, 32)
+    visibility = samples + 1j * (samples + 1)
+    assert tb.putcell("DATA", 2, visibility)
+    view = tb.selectrows([2, 0, 2])
+    first = np.arange(1, 5)[:, None] * np.full((4, 32), 3 + 4j)
+    expected = np.stack([visibility, first, visibility], axis=-1)
+    result = view.getcol("DATA")
+    np.testing.assert_array_equal(result, expected, strict=True)
+    assert result.flags.f_contiguous
+    result[0, 0, 0] = -1
+    assert result[0, 0, 2] == 1j
+    sliced = view.getcolslice("DATA", [1, 2], [3, 31], [2, 3])
+    np.testing.assert_array_equal(sliced, expected[1::2, 2::3, :], strict=True)
+    view.done()
+
+
 def test_getcoliter_consistency(visibility_table: tools.table) -> None:
     tb = visibility_table
     values = tb.getcol("TIME", 0, 7, 3)

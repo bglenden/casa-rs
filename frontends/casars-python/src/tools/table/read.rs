@@ -151,19 +151,15 @@ fn table_column<'a>(
         .ok_or_else(|| Fail::Runtime(refusal()))
 }
 
-/// The array cells of `rows`, each as casatools returns it.
-fn array_cells(table: &Table, column: &str, rows: &[usize]) -> Result<Vec<CasaValue>, Fail> {
+/// Require each selected cell before checking that the shapes conform.
+fn array_cells(table: &Table, column: &str, rows: &[usize]) -> Result<Vec<ArrayValue>, Fail> {
     let cells = table
         .column_accessor(column)?
         .array_cells_owned_uncached(rows)?;
     cells
-        .iter()
-        .zip(rows)
-        .map(|(cell, row)| {
-            cell.as_ref()
-                .map(values::array)
-                .ok_or_else(|| Open::undefined(*row, column))
-        })
+        .into_iter()
+        .enumerate()
+        .map(|(index, cell)| cell.ok_or_else(|| Open::undefined(rows[index], column)))
         .collect()
 }
 
@@ -244,7 +240,7 @@ impl Open {
                 let cells = scalar_cells(&root.table, column, &[row])?;
                 CasaValue::from_scalar(&cells[0])
             }
-            ColumnType::Array(_) => array_cells(&root.table, column, &[row])?.remove(0),
+            ColumnType::Array(_) => values::array(&array_cells(&root.table, column, &[row])?[0]),
         })
     }
 
@@ -321,7 +317,7 @@ impl Open {
                 .array_cells_owned_uncached(&root_rows)?
                 .into_iter()
                 .map(|cell| match cell {
-                    Some(array) => values::stack_rows(&[values::array(&array)]),
+                    Some(array) => values::stack_rows(&[array]),
                     None => Ok(CasaValue::Bool(false)),
                 })
                 .collect::<Result<Vec<_>, _>>()?,
