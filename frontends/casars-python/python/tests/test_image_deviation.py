@@ -284,6 +284,35 @@ def test_deviation_tracks_direction_axes_in_a_transposed_cube(casa):
             source.done()
 
 
+def test_deviation_dense_tiles_with_reversed_direction_axes_and_mask(casa):
+    x, y, z = np.indices((33, 35, 2))
+    values = (x*x + 3*y + 100*z).astype(np.float32)
+    valid = (x + 5*y + z) % 13 != 0
+    valid[31:33, 31:34, 0] = False
+    valid[32, 32, 0] = True
+    expected = np.zeros_like(values)
+    for i, j, k in zip(*np.where(valid)):
+        window = np.s_[max(i - 1, 0):i + 2, max(j - 2, 0):j + 3, k]
+        expected[i, j, k] = values[window][valid[window]].mean()
+    for api in (casa, tools):
+        source = api.image()
+        assert source.fromarray(pixels=values)
+        source.putregion(pixelmask=valid)
+        transposed = source.transpose(order=120)
+        try:
+            result = transposed.deviation(xlength=3, ylength=5, stattype="mean")
+            try:
+                mask = result.getchunk(getmask=True)
+                np.testing.assert_array_equal(mask, valid.transpose(1, 2, 0))
+                actual = result.getchunk()
+                np.testing.assert_allclose(actual[mask], expected.transpose(1, 2, 0)[mask], rtol=1e-6)
+            finally:
+                result.done()
+        finally:
+            transposed.done()
+            source.done()
+
+
 def test_deviation_region_product_native_interoperability(casa, tmp_path):
     x, y, z = np.indices((20, 21, 2))
     values = (x + 2*y + 100*z).astype(np.float32)
