@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Baseline/uvw construction, projection and pairwise expansion.
 use super::{State, record::Measures};
-use crate::convert::holder::{Measure, MeasureKind, MeasureValue};
+use crate::convert::holder::{Measure, MeasureKind, MeasureValue, spatial_spherical};
 use crate::convert::value::CasaValue;
 use crate::convert::{RecordArg, Variant};
 use crate::tools::LogLine;
@@ -10,13 +10,7 @@ use pyo3::PyResult;
 fn quantity_vector(values: Vec<f64>, unit: &str) -> CasaValue {
     CasaValue::record([
         ("unit", CasaValue::Text(unit.into())),
-        (
-            "value",
-            CasaValue::Floats {
-                shape: vec![values.len()],
-                values,
-            },
-        ),
+        ("value", CasaValue::floats(values)),
     ])
 }
 fn failed_tuple(lines: &mut Vec<LogLine>, message: impl Into<String>, n: usize) -> CasaValue {
@@ -34,10 +28,13 @@ fn cartesian(value: Measure) -> Result<[f64; 3], String> {
 
 /// Expand each ordered `i < j` pair to `position[j] - position[i]`, retaining metadata.
 /// CASA forces the input to uvw for decoding and restores its original labels.
-pub(super) fn expand(input: &RecordArg, lines: &mut Vec<LogLine>) -> CasaValue {
-    let mut fields = input.0.clone();
-    let labels = match (fields.get("type"), fields.get("refer")) {
-        (Some(Variant::Text(kind)), Some(Variant::Text(refer))) => (kind.clone(), refer.clone()),
+fn expand(input: RecordArg, lines: &mut Vec<LogLine>) -> CasaValue {
+    let mut fields = input.0;
+    let (kind, refer) = match (
+        fields.insert("type".into(), Variant::Text("uvw".into())),
+        fields.insert("refer".into(), Variant::Text("J2000".into())),
+    ) {
+        (Some(Variant::Text(kind)), Some(Variant::Text(refer))) => (kind, refer),
         _ => {
             return failed_tuple(
                 lines,
@@ -47,58 +44,58 @@ pub(super) fn expand(input: &RecordArg, lines: &mut Vec<LogLine>) -> CasaValue {
         }
     };
     if !matches!(
-        labels.0.to_ascii_lowercase().as_str(),
+        kind.to_ascii_lowercase().as_str(),
         "baseline" | "position" | "uvw"
     ) {
         return failed_tuple(lines, "Can only expand baselines, positions, or uvw", 2);
     }
-    fields.insert("type".into(), Variant::Text("uvw".into()));
-    fields.insert("refer".into(), Variant::Text("J2000".into()));
     let source = match Measures::read(&RecordArg(fields)) {
         Ok(source) => source,
         Err(error) => return failed_tuple(lines, error.message(), 2),
     };
     let positions: Vec<_> = source
         .values
-        .iter()
-        .map(|&v| cartesian(v).expect("decoded uvw"))
+        .into_iter()
+        .map(|v| cartesian(v).expect("decoded uvw"))
         .collect();
-    let mut vectors = Vec::new();
-    if positions.len() < 2 {
-        vectors.push(positions[0]);
+    let n = positions.len();
+    let count = (n * (n - 1) / 2).max(1);
+    let mut xyz = Vec::with_capacity(3 * count);
+    let [mut longitude, mut latitude, mut length] =
+        std::array::from_fn(|_| Vec::with_capacity(count));
+    // Keep only the four output arrays, without a Measure per antenna pair.
+    let mut append = |vector: [f64; 3]| {
+        xyz.extend(vector);
+        let (lon, lat, metres) = spatial_spherical(vector);
+        longitude.push(lon);
+        latitude.push(lat);
+        length.push(metres);
+    };
+    if n == 1 {
+        append(positions[0]);
     } else {
         for (i, first) in positions.iter().enumerate() {
             for second in &positions[i + 1..] {
-                vectors.push(std::array::from_fn(|axis| second[axis] - first[axis]));
+                append(std::array::from_fn(|axis| second[axis] - first[axis]));
             }
         }
     }
-    let mut result = Measures::scalar(Measure {
-        refer: "J2000",
-        value: MeasureValue::Uvw(vectors[0]),
-    });
-    result.vector = source.values.len() > 1;
-    result.values = vectors
-        .iter()
-        .map(|&v| Measure {
-            refer: "J2000",
-            value: MeasureValue::Uvw(v),
-        })
-        .collect();
-    let mut record = result.to_value();
-    if let CasaValue::Record(fields) = &mut record {
-        for (key, value) in fields {
-            match key.as_str() {
-                "type" => *value = CasaValue::Text(labels.0.clone()),
-                "refer" => *value = CasaValue::Text(labels.1.clone()),
-                _ => {}
-            }
+    // Two antennas yield a one-element vector. Only a single input is scalar.
+    let component = |values: Vec<f64>, unit: &str| {
+        if n == 1 {
+            CasaValue::quantity(values[0], unit)
+        } else {
+            quantity_vector(values, unit)
         }
-    }
-    CasaValue::Tuple(vec![
-        record,
-        quantity_vector(vectors.into_iter().flatten().collect(), "m"),
-    ])
+    };
+    let record = CasaValue::record([
+        ("type", CasaValue::Text(kind)),
+        ("refer", CasaValue::Text(refer)),
+        ("m0", component(longitude, "rad")),
+        ("m1", component(latitude, "rad")),
+        ("m2", component(length, "m")),
+    ]);
+    CasaValue::Tuple(vec![record, quantity_vector(xyz, "m")])
 }
 
 /// Project absolute J2000 baselines on the explicit frame direction, and
@@ -497,7 +494,7 @@ impl PyMeasures {
         #[pyo3(from_py_with=super::arguments::supplied)] v: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         let v = super::arguments::record(v.as_ref(), "v")?;
-        self.call(py, |_, lines| Ok(expand(&v, lines)))
+        self.call(py, |_, lines| Ok(expand(v, lines)))
     }
     /// Project baselines into uvw and uvw time derivatives.
     #[pyo3(signature=(v=None),text_signature="($self, v={})")]

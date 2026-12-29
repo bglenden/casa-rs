@@ -125,3 +125,40 @@ def test_geometry_matches_independent_casa(case, snapshot, monkeypatch):
             compare(actual, case.get("native_result", case["result"]))
     finally:
         tool.done()
+
+
+def test_expand_position_pairs_keep_columns_aligned():
+    # Include a repeated antenna and both orientations of a polar baseline.
+    points = np.array([
+        [0.001, 2.0, 3.0],
+        [0.004, 6.0, 3.0],
+        [0.001, 2.0, -3.0],
+        [0.001, 2.0, 3.0],
+    ])
+    positions = {
+        "type": "position",
+        "refer": "ITRF",
+        "m0": {"unit": "km", "value": points[:, 0]},
+        "m1": {"unit": "m", "value": points[:, 1]},
+        "m2": {"unit": "m", "value": points[:, 2]},
+    }
+    tool = measures()
+    try:
+        record, xyz = tool.expand(positions)
+    finally:
+        tool.done()
+
+    expected = np.array([
+        [3, 4, 0],
+        [0, 0, -6],
+        [0, 0, 0],
+        [-3, -4, -6],
+        [-3, -4, 0],
+        [0, 0, 6],
+    ])
+    assert record["type"] == "position"
+    assert record["refer"] == "ITRF"
+    assert xyz["unit"] == "m"
+    np.testing.assert_array_equal(xyz["value"], expected.ravel())
+    np.testing.assert_allclose(cartesian(record).T, expected, rtol=1e-14, atol=1e-14)
+    assert record["m0"]["value"][2] == record["m1"]["value"][2] == 0
