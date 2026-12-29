@@ -8,8 +8,8 @@ use casa_contracts::CasaValue;
 use casa_ms::observation_io::{OpenOptions, PlainSummaryError, open, summarize_plain};
 use casa_ms::{ListObsOptions, MeasurementSetSummaryOutputFormat, MsSelection};
 use casa_plot_data::msexplore::{
-    MsAxis, MsExploreSpec, MsExportFormat, build_observation_msexplore_output,
-    build_observation_msexplore_payload, export_msexplore_plot, reference_midnight,
+    MsAxis, MsExploreSpec, MsExportFormat, build_observation_msexplore_payload,
+    build_observation_plotms_output, export_msexplore_plot, reference_midnight,
 };
 
 use super::super::plotms_figure::{self, AxisPresentation};
@@ -231,13 +231,10 @@ pub(super) fn run_msv4_visibility_plot(
         let obs = open(&options.ms_path, &OpenOptions::default()).map_err(|error| {
             TaskFailure::execution(format!("open MSv4 {}: {error}", options.ms_path.display()))
         })?;
-        let include_flagged = plotms_options::raw_symbol_visibility(task).flagged;
-        let built = build_observation_msexplore_output(
+        let built = build_observation_plotms_output(
             obs.as_ref(),
             &spec,
-            true,
-            None,
-            include_flagged,
+            plotms_options::raw_symbol_visibility(task),
             text_file.is_some(),
         )
         .map_err(|error| TaskFailure::validation(error).at("vis"))?;

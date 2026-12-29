@@ -9,8 +9,9 @@ use casa_mstransform::convert::{ConversionOptions, LossKind, PaddingRows, to_msv
 use casa_plot_data::msexplore::{
     DEFAULT_MAX_PLOT_POINTS, MsAxis, MsColorAxis, MsDataColumn, MsExploreSpec, MsFlagAction,
     MsFlagEditSpec, MsFlagRegion, MsIterationAxis, MsPageExportRange, MsPlotPayload, MsPlotPreset,
-    MsPlotSpec, MsScatterPlotPayload, build_msexplore_payload, build_observation_msexplore_output,
-    build_observation_msexplore_payload,
+    MsPlotSpec, MsScatterPlotPayload, RawSymbolVisibility, build_msexplore_payload,
+    build_observation_msexplore_output, build_observation_msexplore_payload,
+    build_observation_plotms_output,
 };
 use flate2::read::GzDecoder;
 use tar::Archive;
@@ -258,6 +259,41 @@ fn msv4_observation_matches_msv2_across_scatter_averaging_and_pages() {
         )
         .expect("listobs preset");
         assert!(matches!(payload, MsPlotPayload::ListObs(_)));
+    }
+}
+
+#[test]
+fn uv_symbols_separate_flagged_wavelengths_and_skip_hidden_row_metadata() {
+    let (_temp, _msv2_path, path) = unpack_and_convert_fixture();
+    let obs = open(&path, &OpenOptions::default()).expect("open MSv4");
+    let mut plot = MsPlotSpec::from_preset(MsPlotPreset::UvCoverage);
+    plot.preset = None;
+    plot.color_by = MsColorAxis::None;
+    plot.x_axis = MsAxis::UWave;
+    plot.y_axes = vec![MsAxis::VWave];
+    let mut spec = spec_for(&path, plot);
+    spec.selection.scan = Some("3".into());
+    spec.selection.correlation = Some("XX".into());
+    // The 64-channel window and the single-channel window share 23 fully
+    // flagged baselines. Two more cells are flagged on otherwise clear rows.
+    for unflagged in [true, false] {
+        let symbols = RawSymbolVisibility {
+            unflagged,
+            flagged: true,
+        };
+        let out = build_observation_plotms_output(obs.as_ref(), &spec, symbols, true).unwrap();
+        let MsPlotPayload::Scatter(payload) = out.payload else {
+            panic!("expected UV scatter")
+        };
+        assert_eq!(payload.series.len(), 1 + usize::from(unflagged));
+        let flagged = payload
+            .series
+            .iter()
+            .find(|s| s.color_group == "flagged")
+            .unwrap();
+        assert_eq!(flagged.points.len(), 23 * 65 + 2);
+        assert_eq!(out.rows.len(), if unflagged { 368 * 2 } else { 23 * 2 + 2 });
+        assert!(flagged.provenance.iter().all(|p| p.row < out.rows.len()));
     }
 }
 
