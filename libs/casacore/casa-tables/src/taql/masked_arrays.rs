@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! TaQL mask construction, inspection, and Boolean reductions.
 
+use std::borrow::Cow;
+
 use super::TaqlError;
 use super::eval::{ArrayValue, ExprValue};
 
-pub(super) fn create(value: &ExprValue, flag_value: &ExprValue) -> Result<ExprValue, TaqlError> {
+pub(super) fn create(
+    value: Cow<'_, ExprValue>,
+    flag_value: &ExprValue,
+) -> Result<ExprValue, TaqlError> {
     // Casacore MArray(data, flags) takes the values of both operands.
     // To keep existing flags, the caller must include them in the new mask.
-    let (array, _) = require_array("marray", value)?;
+    let (array, _) = require_array("marray", &value)?;
     let (flags, _) = require_array("marray", flag_value)?;
     if array.shape != flags.shape || array.data.len() != flags.data.len() {
         return Err(type_error("marray() data and mask shapes differ"));
@@ -20,7 +25,12 @@ pub(super) fn create(value: &ExprValue, flag_value: &ExprValue) -> Result<ExprVa
             _ => Err(type_error("marray() needs a Boolean mask")),
         })
         .collect::<Result<_, _>>()?;
-    Ok(ExprValue::MaskedArray(Box::new(array.clone()), mask))
+    let data = match value {
+        Cow::Owned(ExprValue::Array(data)) => Box::new(data),
+        Cow::Owned(ExprValue::MaskedArray(data, _)) => data,
+        _ => Box::new(array.clone()),
+    };
+    Ok(ExprValue::MaskedArray(data, mask))
 }
 
 pub(super) fn inspect(name: &str, value: &ExprValue) -> Result<ExprValue, TaqlError> {

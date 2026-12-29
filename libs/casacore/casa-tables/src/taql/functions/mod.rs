@@ -139,6 +139,17 @@ pub(super) fn eval_call(
             return test.any(inner, &value);
         }
     }
+    if let [data, flags] = args
+        && name.eq_ignore_ascii_case("marray")
+    {
+        // Transfer the evaluated cell to MARRAY instead of cloning it per row.
+        let data = super::eval::eval_expr(data, ctx)?;
+        let flags = super::eval::eval_expr(flags, ctx)?;
+        if with_registry(|registry| registry.contains_key("marray")) {
+            return call_function(name, &[data, flags], ctx);
+        }
+        return masked_arrays::create(std::borrow::Cow::Owned(data), &flags);
+    }
     let values = args
         .iter()
         .map(|arg| super::eval::eval_expr(arg, ctx))
