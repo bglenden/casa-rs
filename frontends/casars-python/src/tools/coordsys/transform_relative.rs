@@ -34,6 +34,30 @@ fn text_field<'a>(record: &'a RecordValue, name: &str) -> Option<&'a str> {
     }
 }
 
+// Keep coordinate order even when public pixel axes have been transposed.
+fn visit_pixel_axes(
+    coordinates: &CoordinateSystem,
+    mut visit: impl FnMut(usize, f64, Option<usize>) -> PyResult<()>,
+) -> PyResult<()> {
+    for index in 0..coordinates.n_coordinates() {
+        let model = coordinates.coordinate(index);
+        let axes = coordinates
+            .coordinate_pixel_axes(index)
+            .expect("existing coordinate");
+        let planes = match model {
+            CoordinateModel::Stokes(stokes) => Some(stokes.n_stokes()),
+            CoordinateModel::Quality(quality) => Some(quality.values().len()),
+            _ => None,
+        };
+        for (axis, reference) in axes.into_iter().zip(model.reference_pixel()) {
+            if let Some(axis) = axis {
+                visit(axis, reference, planes)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum OutputFrame {
     Absolute,
@@ -53,12 +77,24 @@ impl OutputFrame {
         }
     }
 
-    fn difference(self, value: f64, reference: f64) -> f64 {
-        if self.absolute() {
-            value + reference
+    fn offset_pixel(self, value: &mut f64, reference: f64, planes: Option<usize>) -> PyResult<()> {
+        let result = if self.absolute() {
+            *value + reference
         } else {
-            value - reference
+            *value - reference
+        };
+        if let Some(count) = planes {
+            let absolute = if self.absolute() { result } else { *value };
+            let index = (absolute + 0.5).trunc();
+            if !(0.0..count as f64).contains(&index) {
+                return Err(raised(format!(
+                    "Absolute pixel {index} is out of range [0..{}]",
+                    count.saturating_sub(1)
+                )));
+            }
         }
+        *value = result;
+        Ok(())
     }
 
     fn world_input(
@@ -146,36 +182,9 @@ impl OutputFrame {
                 .map_err(|error| raised(error.to_string()));
         }
 
-        for index in 0..coordinates.n_coordinates() {
-            let model = coordinates.coordinate(index);
-            let axes = coordinates
-                .coordinate_pixel_axes(index)
-                .expect("existing coordinate");
-            for (axis, reference) in axes.into_iter().zip(model.reference_pixel()) {
-                let Some(axis) = axis else { continue };
-                let discrete_planes = match model {
-                    CoordinateModel::Stokes(stokes) => Some(stokes.n_stokes()),
-                    CoordinateModel::Quality(quality) => Some(quality.values().len()),
-                    _ => None,
-                };
-                if let Some(count) = discrete_planes {
-                    let absolute = if self.absolute() {
-                        values[axis] + reference
-                    } else {
-                        values[axis]
-                    };
-                    let index = (absolute + 0.5).trunc();
-                    if !(0.0..count as f64).contains(&index) {
-                        return Err(raised(format!(
-                            "Absolute pixel {index} is out of range [0..{}]",
-                            count.saturating_sub(1)
-                        )));
-                    }
-                }
-                values[axis] = self.difference(values[axis], reference);
-            }
-        }
-        Ok(())
+        visit_pixel_axes(coordinates, |axis, reference, planes| {
+            self.offset_pixel(&mut values[axis], reference, planes)
+        })
     }
 }
 
@@ -256,26 +265,36 @@ fn matrix_transform(
     let mut values = values
         .into_dimensionality::<Ix2>()
         .map_err(|_| raised("Failed AlwaysAssert valueIn.shape().nelements()==2"))?;
-    let scale = if world {
-        world_scale(coordinates)?
-    } else {
-        vec![1.0; coordinates.n_pixel_axes()]
-    };
-    if values.nrows() < scale.len() {
-        return Err(raised(format!(
-            "Expected at least {} coordinate rows",
-            scale.len()
-        )));
+    let scale = world.then(|| world_scale(coordinates)).transpose()?;
+    let rank = scale
+        .as_ref()
+        .map_or_else(|| coordinates.n_pixel_axes(), Vec::len);
+    if values.nrows() < rank {
+        return Err(raised(format!("Expected at least {rank} coordinate rows")));
     }
-    if world && values.ncols() > 1 {
-        let mut convert = coordinates.world_offset_converter(output.absolute());
-        transform_columns(&mut values, &scale, |vector| {
-            convert(vector).map_err(|error| raised(error.to_string()))
+    if let Some(scale) = scale {
+        if values.ncols() > 1 {
+            let mut convert = coordinates.world_offset_converter(output.absolute());
+            transform_columns(&mut values, &scale, |vector| {
+                convert(vector).map_err(|error| raised(error.to_string()))
+            })?;
+        } else {
+            transform_columns(&mut values, &scale, |vector| {
+                output.apply(coordinates, vector, true)
+            })?;
+        }
+    } else if values.ncols() > 0 {
+        // Reuse the same axis layout across columns. The first invalid column wins.
+        let mut axes = Vec::with_capacity(rank);
+        visit_pixel_axes(coordinates, |axis, reference, planes| {
+            axes.push((axis, reference, planes));
+            Ok(())
         })?;
-    } else {
-        transform_columns(&mut values, &scale, |vector| {
-            output.apply(coordinates, vector, world)
-        })?;
+        for mut column in values.columns_mut() {
+            for &(axis, reference, planes) in &axes {
+                output.offset_pixel(&mut column[axis], reference, planes)?;
+            }
+        }
     }
     Ok(output.record(
         CasaValue::Floats {
