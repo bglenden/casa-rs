@@ -10,6 +10,18 @@ fn make_2d_array_f(rows: usize, cols: usize, vals: Vec<f64>) -> ExprValue {
 }
 
 #[test]
+fn marray_takes_boolean_values_even_from_a_masked_argument() {
+    let data = make_float_array(vec![3., 4.]);
+    let first = make_bool_array(vec![true, false]);
+    let masked = call("marray", vec![data.clone(), first.clone()]);
+    let flags = call("marray", vec![make_bool_array(vec![false, true]), first]);
+    let result = call("MARRAY", vec![masked, flags]);
+    let (_, mask) = result.array_with_mask().unwrap();
+    assert_eq!(mask.unwrap(), [false, true]);
+    assert_eq!(call("arraydata", vec![result]), data);
+}
+
+#[test]
 fn partial_reductions_require_axes_and_keep_a_singleton_result() {
     for (op, expected) in [("sums", 6.), ("means", 2.), ("mins", 1.)] {
         let input = make_array(vec![3., 1., 2.]);

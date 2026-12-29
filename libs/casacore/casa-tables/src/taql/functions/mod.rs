@@ -139,6 +139,17 @@ pub(super) fn eval_call(
             return test.any(inner, &value);
         }
     }
+    if let [data, flags] = args
+        && name.eq_ignore_ascii_case("marray")
+    {
+        // Transfer the evaluated cell to MARRAY instead of cloning it per row.
+        let data = super::eval::eval_expr(data, ctx)?;
+        let flags = super::eval::eval_expr(flags, ctx)?;
+        if with_registry(|registry| registry.contains_key("marray")) {
+            return call_function(name, &[data, flags], ctx);
+        }
+        return masked_arrays::create(std::borrow::Cow::Owned(data), &flags);
+    }
     let values = args
         .iter()
         .map(|arg| super::eval::eval_expr(arg, ctx))
@@ -158,11 +169,16 @@ pub fn call_function(
     args: &[ExprValue],
     ctx: &EvalContext<'_>,
 ) -> Result<ExprValue, TaqlError> {
-    let lower = name.to_lowercase();
+    // Avoid allocating a lowercase name for every row of an RMS query.
+    let lower: &str = if name.eq_ignore_ascii_case("rms") {
+        "rms"
+    } else {
+        &name.to_lowercase()
+    };
 
     // Check UDF registry first (UDFs override built-ins)
     let udf_result = with_registry(|reg| {
-        reg.get(&lower).map(|entry| match entry {
+        reg.get(lower).map(|entry| match entry {
             UdfEntry::Trait(udf) => udf.call(args, ctx),
             UdfEntry::Fn(f) => f(args, ctx),
         })
@@ -170,7 +186,7 @@ pub fn call_function(
     if let Some(result) = udf_result {
         return result;
     }
-    call_builtin(&lower, name, args, ctx)
+    call_builtin(lower, name, args, ctx)
 }
 
 /// Validate a call's name and arity without reading a source row or calling

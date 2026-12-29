@@ -16,6 +16,9 @@ pub(super) fn call_builtin(
     args: &[ExprValue],
     ctx: &EvalContext<'_>,
 ) -> Result<ExprValue, TaqlError> {
+    if lower == "rms" {
+        return stats::rms(name, args);
+    }
     if let Some(test) = FloatTest::parse(lower) {
         return test.evaluate(name, args);
     }
@@ -128,7 +131,6 @@ pub(super) fn call_builtin(
             stats::dispersion(name, args, lower)
         }
         "avdev" => stats::avdev(name, args),
-        "rms" => stats::rms(name, args),
         "median" => stats::median(name, args),
         "fractile" => stats::fractile(name, args),
 

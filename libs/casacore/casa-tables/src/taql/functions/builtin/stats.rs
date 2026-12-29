@@ -63,17 +63,45 @@ pub(super) fn avdev(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlErr
 
 pub(super) fn rms(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
     check_arity(name, args, 1)?;
-    let arr = require_array(name, &args[0])?;
+    let (arr, mask) = masked_arrays::require_array(name, &args[0])?;
+    if mask.is_some_and(|flags| flags.len() != arr.data.len()) {
+        return Err(TaqlError::TypeError {
+            message: format!("{name}() data and mask lengths differ"),
+        });
+    }
     if arr.data.is_empty() {
         return Ok(ExprValue::Null);
     }
-    let squares = arr
-        .data
-        .iter()
-        .map(|value| value.to_float().map(|x| x * x))
-        .sum::<Result<f64, _>>()?;
-    let rms = (squares / arr.data.len() as f64).sqrt();
-    Ok(ExprValue::Float(rms))
+    // Check every element, including masked positions, before squaring.
+    let samples = arr.data.iter().map(|value| match value {
+        ExprValue::Float(x) => Ok(*x),
+        ExprValue::Int(x) => Ok(*x as f64),
+        _ => Err(TaqlError::TypeError {
+            message: format!("{name}() requires real elements, got {}", value.type_name()),
+        }),
+    });
+    let (squares, count) = if let Some(flags) = mask {
+        let (mut squares, mut count) = (0.0, 0_usize);
+        for (sample, &flag) in samples.zip(flags) {
+            let x = sample?;
+            if !flag {
+                squares += x * x;
+                count += 1;
+            }
+        }
+        (squares, count)
+    } else {
+        let squares = samples
+            .map(|value| value.map(|x| x * x))
+            .sum::<Result<f64, _>>()?;
+        (squares, arr.data.len())
+    };
+    // Casacore MArrayMath::rms returns zero for a fully masked cell.
+    Ok(ExprValue::Float(if count == 0 {
+        0.0
+    } else {
+        (squares / count as f64).sqrt()
+    }))
 }
 
 pub(super) fn median(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {

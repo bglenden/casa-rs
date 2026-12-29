@@ -109,6 +109,57 @@ fn all_checks_only_unmasked_values_even_when_none_remain() {
 }
 
 #[test]
+fn marray_replaces_the_mask_but_binary_operations_combine_masks() {
+    let table = catalog_table();
+    let nested = "marray(marray([9,4], [true,false]), [false,id > 0])";
+    let result = table
+        .query_result(&format!(
+            "SELECT arraymask({nested}) AS flags, arraydata({nested}) AS samples WHERE id < 2"
+        ))
+        .unwrap();
+    assert_eq!(result.row_count(), 2);
+    let samples = Value::Array(ArrayValue::Int64(ndarray::array![9, 4].into_dyn()));
+    for (index, flags) in [[false, false], [false, true]].into_iter().enumerate() {
+        let row = result.row(index).unwrap();
+        let expected = Value::Array(ArrayValue::Bool(ndarray::arr1(&flags).into_dyn()));
+        assert_eq!(row.get("flags"), Some(&expected));
+        assert_eq!(row.get("samples"), Some(&samples));
+    }
+
+    for (expr, expected) in [
+        (nested, vec![0, 1]),
+        ("marray([9,4], [true,false] OR [false,id > 0])", vec![0]),
+        (
+            "marray([9,4], [true,false]) + marray([0,0], [false,id > 0])",
+            vec![0],
+        ),
+    ] {
+        let view = table
+            .query(&format!("SELECT * WHERE id < 2 AND any({expr} > 0)"))
+            .unwrap();
+        assert_eq!(view.row_numbers(), expected, "{expr}");
+    }
+}
+
+#[test]
+fn rms_excludes_flagged_samples_from_squares_and_count() {
+    let table = catalog_table();
+    let rms = "rms(marray([3,-4,100], [id > 0,id > 1,true]))";
+    let result = table
+        .query_result(&format!("SELECT {rms} AS r WHERE id < 3"))
+        .unwrap();
+    assert_eq!(result.row_count(), 3);
+    for (index, value) in [12.5_f64.sqrt(), 4.0, 0.0].into_iter().enumerate() {
+        assert_eq!(
+            result.row(index).unwrap().get("r"),
+            Some(&Value::Scalar(ScalarValue::Float64(value)))
+        );
+    }
+    let selected = table.query(&format!("SELECT * WHERE {rms} > 0")).unwrap();
+    assert_eq!(selected.row_numbers(), [0, 1]);
+}
+
+#[test]
 fn visibility_reductions_reject_non_numeric_and_non_boolean_operands() {
     let table = catalog_table();
     for predicate in [
@@ -118,6 +169,11 @@ fn visibility_reductions_reject_non_numeric_and_non_boolean_operands() {
         "ntrue(isnan([true,false])) > 0",
         "nfalse(isinf(category)) > 0",
         "all(marray([1,2], [true,true]))",
+        "rms(marray([name], [true])) > 0",
+        "rms(marray([true,false], [true,true])) > 0",
+        "rms([datetime('2020/01/01')]) > 0",
+        "any(arraymask(marray(marray([1,2], [true,true]), [0,1])))",
+        "any(arraymask(marray(marray([1,2], [true,true]), [false])))",
     ] {
         let query = format!("SELECT * WHERE {predicate}");
         assert!(

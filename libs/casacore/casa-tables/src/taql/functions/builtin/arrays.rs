@@ -48,7 +48,7 @@ pub(super) fn inspect_mask(
 
 pub(super) fn marray(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
     check_arity(name, args, 2)?;
-    masked_arrays::create(&args[0], &args[1])
+    masked_arrays::create(std::borrow::Cow::Borrowed(&args[0]), &args[1])
 }
 
 pub(super) fn replace(name: &str, args: &[ExprValue], lower: &str) -> Result<ExprValue, TaqlError> {
