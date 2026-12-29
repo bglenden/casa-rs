@@ -14,9 +14,9 @@
 //! and as writable as the first tool (CASA shares one table, locks held
 //! included; here each tool has its own lock).
 //!
-//! `copyrows` writes the rows into the output table as `addrows` does, a
-//! table of one `StManAipsIO` group in full; it takes the columns both
-//! tables have, by name, and leaves the others as they are.
+//! `copyrows` copies only the columns visible in the input and present by
+//! name in the output. It rewrites the output table in full for supported
+//! single-group `StManAipsIO` and `StandardStMan` layouts.
 //!
 //! Not implemented, and refusing with `NotImplementedError`: `memorytable`,
 //! a `dminfo`, a copy that would have to copy subtables, and a copy that
@@ -266,9 +266,17 @@ struct Rows {
 /// `TableRow` puts it (`cell_convert`); a shared column of another kind
 /// (scalar, array, record), or of a type a cell cannot be converted to, is
 /// refused.
-fn shared_columns(source: &TableSchema, target: &TableSchema) -> Result<Vec<Shared>, Fail> {
+fn shared_columns(
+    source: &TableSchema,
+    view: &Open,
+    target: &TableSchema,
+) -> Result<Vec<Shared>, Fail> {
     let mut shared = Vec::new();
     for wanted in target.columns() {
+        // A projected input still shares its root table's full schema.
+        if !view.column_allowed(wanted.name()) {
+            continue;
+        }
         let Some(column) = source.column(wanted.name()) else {
             continue;
         };
@@ -446,12 +454,13 @@ fn put_in_order(plan: Plan) -> impl FnOnce(&mut Table, Option<&[usize]>) -> Resu
 /// number beyond it is refused.
 fn plan(
     source: &Table,
-    source_row_map: Option<&[usize]>,
+    view: &Open,
     target: &Table,
     start_in: i64,
     start_out: i64,
     count: i64,
 ) -> Result<Plan, Fail> {
+    let source_row_map = view.row_map.as_deref();
     let source_nrows = source_row_map.map_or_else(|| source.row_count(), <[usize]>::len);
     let view_rows = super::read::rows(
         source_nrows,
@@ -472,7 +481,7 @@ fn plan(
         ));
     }
     let shared = match (source.schema(), target.schema()) {
-        (Some(source), Some(target)) => shared_columns(source, target)?,
+        (Some(source), Some(target)) => shared_columns(source, view, target)?,
         _ => Vec::new(),
     };
     // A table whose rows casa-tables cannot add in place refuses before a
@@ -537,12 +546,11 @@ impl State {
             }
         };
         let output_open = Open::attach(out, &request, true)?;
-        let src_row_map = source.row_map.clone();
         let src_root = source.root();
         let wanted_root = output_open.root();
         let plan = plan(
             &src_root.table,
-            src_row_map.as_deref(),
+            source,
             &wanted_root.table,
             start_in,
             start_out,
@@ -575,7 +583,7 @@ impl State {
         self.make_writable()?;
         let open = self.open.as_ref().expect("checked above");
         let root = open.root();
-        let plan = plan(&root.table, None, &root.table, start_in, start_out, count)?;
+        let plan = plan(&root.table, open, &root.table, start_in, start_out, count)?;
         let target = Target::Structure("TableCopy::copyRows");
         if plan.reads_what_it_wrote() {
             drop(root);
