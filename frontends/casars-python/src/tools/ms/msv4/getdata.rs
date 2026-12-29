@@ -12,7 +12,7 @@ use casa_observation::{
     AccessRequest, BatchBuffers, CorrelationRequest, FieldSelection, Grouping, Observation,
     PartitionEntry, PartitionId, ReadEvent, Roles, TimeSelection, VisibilityBatch, WeightRequest,
 };
-use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+use ndarray::{Array2, ArrayD, IxDyn, ShapeBuilder};
 use num_complex::Complex32;
 use pyo3::PyResult;
 
@@ -435,7 +435,7 @@ struct DataCollector<'a> {
     w: Vec<f64>,
     uvdist: Vec<f64>,
     flag: Vec<bool>,
-    flag_sum: Vec<i64>,
+    flag_sum: Option<Array2<i64>>,
     weight: Vec<f32>,
     sigma: Vec<f32>,
     products: BTreeMap<&'static str, ProductBuffers>,
@@ -483,7 +483,7 @@ impl<'a> DataCollector<'a> {
             w: Vec::new(),
             uvdist: Vec::new(),
             flag: Vec::new(),
-            flag_sum: Vec::new(),
+            flag_sum: None,
             weight: Vec::new(),
             sigma: Vec::new(),
             products,
@@ -557,6 +557,9 @@ impl<'a> DataCollector<'a> {
         }
         self.n_chan = Some(out_chans);
         self.n_corr = Some(out_corr);
+        if self.nrows == 0 && self.names.contains("flag_sum") {
+            self.flag_sum = Some(Array2::zeros((out_corr, out_chans).f()));
+        }
         self.nrows += 1;
 
         self.push_row_scalars(batch, row, ddid);
@@ -664,7 +667,6 @@ impl<'a> DataCollector<'a> {
             model_map.and_then(|m| m.cells.get(&key).map(|v| (m.ncorr, v.as_slice())));
 
         let mut all_flagged = true;
-        let mut flag_count = 0i64;
         let mut unflagged_w_sum = vec![0.0f32; pol_indices.len()];
         let mut unflagged_s_sum = vec![0.0f32; pol_indices.len()];
         let mut unflagged_count = vec![0usize; pol_indices.len()];
@@ -681,7 +683,9 @@ impl<'a> DataCollector<'a> {
                     bin_channel_pol(batch, sample, &span, pol_in, None);
                 all_flagged &= flagged;
                 if flagged {
-                    flag_count += 1;
+                    if let Some(counts) = &mut self.flag_sum {
+                        counts[[pol_out, chan_idx]] += 1;
+                    }
                     flagged_w_sum[pol_out] += bin_w;
                     flagged_s_sum[pol_out] += sigma_from_weight(bin_w);
                     flagged_count[pol_out] += 1;
@@ -705,13 +709,8 @@ impl<'a> DataCollector<'a> {
                 }
             }
         }
-        if need_flag {
-            if self.names.contains("flag_row") {
-                self.flag_row.push(all_flagged);
-            }
-            if self.names.contains("flag_sum") {
-                self.flag_sum.push(flag_count);
-            }
+        if self.names.contains("flag_row") {
+            self.flag_row.push(all_flagged);
         }
         if need_weight {
             for p in 0..pol_indices.len() {
@@ -804,8 +803,8 @@ impl<'a> DataCollector<'a> {
         if self.names.contains("flag") {
             push("flag", ArrayValue::Bool(shaped_f(&shape3, self.flag)?));
         }
-        if self.names.contains("flag_sum") {
-            push("flag_sum", ArrayValue::Int64(vec1d(self.flag_sum)));
+        if let Some(counts) = self.flag_sum {
+            push("flag_sum", ArrayValue::Int64(counts.into_dyn()));
         }
         if self.names.contains("weight") {
             push(
