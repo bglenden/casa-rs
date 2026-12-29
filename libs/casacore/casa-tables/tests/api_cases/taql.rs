@@ -303,6 +303,31 @@ fn select_where_between() {
 }
 
 #[test]
+fn sign_maps_both_zeros_and_nan_to_positive_zero() {
+    let mut table = catalog_table();
+    let tiny = f64::from_bits(1);
+    for (i, value) in [-tiny, -0.0, 0.0, f64::NAN, tiny].into_iter().enumerate() {
+        table
+            .row_accessor_mut()
+            .set_cell(i, "flux", ScalarValue::Float64(value).into())
+            .unwrap();
+    }
+    let selected = table.query("SELECT * WHERE SIGN(flux) = 0").unwrap();
+    assert_eq!(selected.row_numbers(), &[1, 2, 3]);
+
+    let result = table
+        .query_result("SELECT sign(flux) AS s WHERE id < 5")
+        .unwrap();
+    for (i, expected) in [-1.0_f64, 0.0, 0.0, 0.0, 1.0].into_iter().enumerate() {
+        let row = result.row(i).unwrap();
+        let Some(Value::Scalar(ScalarValue::Float64(value))) = row.get("s") else {
+            panic!("expected a double sign at row {i}");
+        };
+        assert_eq!(value.to_bits(), expected.to_bits(), "row {i}");
+    }
+}
+
+#[test]
 fn between_uses_numeric_endpoints_for_signed_zero_and_nan() {
     let mut table = catalog_table();
     for (i, value) in [-0.0, 0.0, f64::NAN, -f64::NAN].into_iter().enumerate() {
