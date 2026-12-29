@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use casa_core::ArrayValue;
 use casa_core::measures::frequency::MFrequency;
 use casa_core::measures::record::frequency_to_record;
+use casa_core::{ArrayValue, ScalarValue};
 use casa_measures::table_measures::{ArrayMeasColumn, ScalarMeasColumn};
 use casa_ms::{MeasurementSet, MsError, MsResult, MsSource};
 use casa_observation::{Catalogue, SourceRecord, SourceWindow};
@@ -68,13 +68,24 @@ fn source_line_row(
     if sourceid < 0 {
         return Err(MsError::InvalidInput("sourceid cannot be negative".into()));
     }
+    let bind_id = |name: &'static str| {
+        let column = source.table().column_accessor(name);
+        move |row| {
+            if let Ok(column) = &column
+                && let ScalarValue::Int32(id) = column.scalar_cell(row)?
+            {
+                return Ok(*id);
+            }
+            // Preserve the subtable's missing-column and type errors in row order.
+            source.i32(row, name)
+        }
+    };
+    let source_id = bind_id("SOURCE_ID");
+    let window_id = bind_id("SPECTRAL_WINDOW_ID");
     let mut selected = None;
     let mut keys = BTreeSet::new();
     for row in 0..source.row_count() {
-        let key = (
-            source.i32(row, "SOURCE_ID")?,
-            source.i32(row, "SPECTRAL_WINDOW_ID")?,
-        );
+        let key = (source_id(row)?, window_id(row)?);
         if !keys.insert(key) {
             return Err(MsError::InvalidInput(
                 "Too few source keys found, there are duplicate SOURCE table keys".into(),

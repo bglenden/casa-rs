@@ -566,18 +566,21 @@ def test_msmetadata_source_measures_use_source_units_and_optional_cells(native_d
         assert native[axis]["value"] == pytest.approx(reference[axis]["value"], abs=2e-15)
 
     assert source.open(str(native_dataset / "SOURCE"), nomodify=False)
-    assert source.addrows(1)
-    assert source.putcell("SOURCE_ID", 1, 0)
-    assert source.putcell("SPECTRAL_WINDOW_ID", 1, 0)
+    # An unrelated duplicate also invalidates a lookup that matched the first row.
+    assert source.addrows(2)
+    for row in (1, 2):
+        assert source.putcell("SOURCE_ID", row, 1)
+        assert source.putcell("SPECTRAL_WINDOW_ID", row, 0)
     assert source.done()
     for module in (casatools, tools):
         metadata = module.msmetadata()
         assert metadata.open(str(native_dataset))
         try:
-            with pytest.raises(RuntimeError, match="duplicate SOURCE table keys"):
-                metadata.restfreqs()
-            with pytest.raises(RuntimeError, match="duplicate SOURCE table keys"):
-                metadata.transitions()
+            for source_id in (0, 1):
+                with pytest.raises(RuntimeError, match="duplicate SOURCE table keys"):
+                    metadata.restfreqs(source_id)
+                with pytest.raises(RuntimeError, match="duplicate SOURCE table keys"):
+                    metadata.transitions(source_id)
         finally:
             assert metadata.done()
 
