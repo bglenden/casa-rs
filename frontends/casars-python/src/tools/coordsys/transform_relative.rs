@@ -2,7 +2,7 @@
 
 use casa_coordinates::{CoordinateModel, CoordinateSystem};
 use casa_core::{ArrayD, ArrayValue, RecordValue, ScalarValue, Value};
-use ndarray::Ix2;
+use ndarray::{Array2, Ix2};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyString};
@@ -267,15 +267,15 @@ fn matrix_transform(
             scale.len()
         )));
     }
-    let mut vector = vec![0.0; scale.len()];
-    for mut column in values.columns_mut() {
-        for (i, unit) in scale.iter().enumerate() {
-            vector[i] = column[i] / unit;
-        }
-        output.apply(coordinates, &mut vector, world)?;
-        for (i, unit) in scale.iter().enumerate() {
-            column[i] = vector[i] * unit;
-        }
+    if world && values.ncols() > 1 {
+        let mut convert = coordinates.world_offset_converter(output.absolute());
+        transform_columns(&mut values, &scale, |vector| {
+            convert(vector).map_err(|error| raised(error.to_string()))
+        })?;
+    } else {
+        transform_columns(&mut values, &scale, |vector| {
+            output.apply(coordinates, vector, world)
+        })?;
     }
     Ok(output.record(
         CasaValue::Floats {
@@ -284,6 +284,24 @@ fn matrix_transform(
         },
         world,
     ))
+}
+
+fn transform_columns(
+    values: &mut Array2<f64>,
+    scale: &[f64],
+    mut convert: impl FnMut(&mut [f64]) -> PyResult<()>,
+) -> PyResult<()> {
+    let mut vector = vec![0.0; scale.len()];
+    for mut column in values.columns_mut() {
+        for (i, unit) in scale.iter().enumerate() {
+            vector[i] = column[i] / unit;
+        }
+        convert(&mut vector)?;
+        for (i, unit) in scale.iter().enumerate() {
+            column[i] = vector[i] * unit;
+        }
+    }
+    Ok(())
 }
 
 fn absolute_matrix(

@@ -10,6 +10,7 @@ use super::record_axes::{check_numbering, live_coordinate, read_models};
 use super::{CoordinateSystem, RecordCoordinate, coordinate_record_entries};
 
 mod mixed;
+mod offsets;
 use crate::coordinate::CoordinateModel;
 use crate::direction::convert_value_to_unit;
 use crate::error::CoordinateError;
@@ -103,11 +104,18 @@ impl AxisMap {
     }
 
     fn gather(&self, public: &[f64], replacements: &[f64]) -> Vec<f64> {
+        self.gather_iter(public, replacements).collect()
+    }
+
+    fn gather_iter<'a>(
+        &'a self,
+        public: &'a [f64],
+        replacements: &'a [f64],
+    ) -> impl Iterator<Item = f64> + 'a {
         self.indices
             .iter()
             .zip(replacements)
             .map(|(&axis, &hidden)| usize::try_from(axis).map_or(hidden, |axis| public[axis]))
-            .collect()
     }
 
     fn scatter(&self, local: &[f64], public: &mut [f64]) {
@@ -542,28 +550,6 @@ fn check_removal(axis: usize, naxes: usize, replacement: f64) -> Result<(), Coor
     Ok(())
 }
 
-fn convert_local_world_offsets(
-    model: &CoordinateModel,
-    values: &mut [f64],
-    absolute: bool,
-) -> Result<(), CoordinateError> {
-    match model {
-        CoordinateModel::Stokes(_) | CoordinateModel::Quality(_) => Ok(()),
-        CoordinateModel::Direction(direction) => direction.convert_world_offset(values, absolute),
-        CoordinateModel::System(system) => system.convert_world_offsets(values, absolute),
-        _ => {
-            for (value, reference) in values.iter_mut().zip(model.reference_value()) {
-                if absolute {
-                    *value += reference;
-                } else {
-                    *value -= reference;
-                }
-            }
-            Ok(())
-        }
-    }
-}
-
 impl CoordinateSystem {
     pub(super) fn nonconsecutive_maps(&self) -> Option<&AxisMaps> {
         self.maps.as_deref().filter(|maps| !maps.concatenated)
@@ -649,41 +635,6 @@ impl CoordinateSystem {
             axes.scatter(&local(model), &mut result);
         }
         result
-    }
-
-    /// Convert between absolute worlds and offsets from the reference
-    /// coordinate, using each model's units (radians for directions).
-    ///
-    /// # Errors
-    /// Returns an error if the vector has the wrong rank or a direction
-    /// cannot be converted.
-    pub fn convert_world_offsets(
-        &self,
-        world: &mut [f64],
-        absolute: bool,
-    ) -> Result<(), CoordinateError> {
-        if world.len() != self.n_world_axes() {
-            return Err(CoordinateError::DimensionMismatch {
-                expected: self.n_world_axes(),
-                got: world.len(),
-            });
-        }
-        if let Some(maps) = self.nonconsecutive_maps() {
-            for (model, placement) in self.coordinates.iter().zip(&maps.placements) {
-                let hidden = placement.coordinate_world_replacements(model)?;
-                let mut values = placement.world.gather(world, &hidden);
-                convert_local_world_offsets(model, &mut values, absolute)?;
-                placement.world.scatter(&values, world);
-            }
-        } else {
-            let mut rest = world;
-            for model in &self.coordinates {
-                let (values, next) = rest.split_at_mut(model.n_world_axes());
-                convert_local_world_offsets(model, values, absolute)?;
-                rest = next;
-            }
-        }
-        Ok(())
     }
 
     /// The fields and maps of this system's record, in this system's
@@ -1227,6 +1178,14 @@ mod tests {
         let delta = 35_f64.to_radians() - longitude_reference;
         let m = latitude.sin() * latitude_reference.cos()
             - latitude.cos() * latitude_reference.sin() * delta.cos();
+        let mut relative = mapped.world_offset_converter(false);
+        let mut first = [latitude_reference];
+        relative(&mut first).unwrap();
+        assert!(relative(&mut []).is_err());
+        let mut second = [latitude];
+        relative(&mut second).unwrap();
+        assert!((second[0] - m.asin()).abs() < 1e-12);
+
         let expected = 10.0 + m / 0.01;
         let actual = mapped.to_pixel(&[latitude]).unwrap()[0];
         assert!((actual - expected).abs() < 1e-10);
