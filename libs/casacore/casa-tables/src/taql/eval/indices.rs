@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Resolve a slice once per dimension, independently of the number of cells.
-use super::{EvalContext, IndexElement, IndexStyle, TaqlError, eval_expr};
+use super::{EvalContext, Expr, ExprValue, IndexElement, IndexStyle, TaqlError, eval_expr};
 
 pub(super) struct Axis {
     first: usize,
@@ -104,6 +104,52 @@ pub(crate) fn single_index(idx: i64, len: i64, style: IndexStyle) -> Result<usiz
         )));
     }
     Ok(first as usize)
+}
+
+// Read one typed sample for DATA[i,j]. The builtin complex phase can
+// commute with this index, so PHASE(DATA)[i,j] needs the same sample.
+// Do not infer the type of dynamic indices from their runtime values.
+pub(super) fn column_sample(
+    operand: &Expr,
+    indices: &[IndexElement],
+    ctx: &EvalContext<'_>,
+) -> Result<Option<ExprValue>, TaqlError> {
+    use casa_core::{ArrayValue, Value};
+
+    let (column, phase) = match operand {
+        Expr::ColumnRef(column) => (column, None),
+        Expr::FunctionCall { name, args }
+            if (name.eq_ignore_ascii_case("arg") || name.eq_ignore_ascii_case("phase"))
+                && let [Expr::ColumnRef(column)] = args.as_slice() =>
+        {
+            (column, Some(name))
+        }
+        _ => return Ok(None),
+    };
+    if !indices.iter().all(|index| {
+        matches!(index, IndexElement::Single(expr) if super::integer_literal(expr).is_some())
+    }) {
+        return Ok(None);
+    }
+    let Value::Array(array) = super::column_value(column, ctx)? else {
+        return Ok(None);
+    };
+    if indices.len() != array.ndim() {
+        return Ok(None);
+    }
+    if let Some(name) = phase
+        && (!matches!(array, ArrayValue::Complex32(_) | ArrayValue::Complex64(_))
+            || crate::taql::functions::has_udf(name))
+    {
+        return Ok(None);
+    }
+    let (axes, _) = plan(array.shape(), indices, ctx)?;
+    let index: Vec<_> = axes.iter().map(|axis| axis.first).collect();
+    let sample = super::array_value_to_expr(array, Some(&index));
+    Ok(Some(match sample {
+        ExprValue::Complex(c) if phase.is_some() => ExprValue::Float(c.arg()),
+        value => value,
+    }))
 }
 
 pub(super) fn plan(

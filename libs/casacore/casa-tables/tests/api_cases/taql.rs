@@ -1021,3 +1021,107 @@ fn any_checks_masked_classifier_inputs_after_a_match() {
         matches!(result, Err(TableError::Taql(msg)) if msg.contains("numeric operand, got String"))
     );
 }
+
+#[test]
+fn direct_complex_phase_preserves_precision_and_sample_order() {
+    use num_complex::{Complex32, Complex64};
+    let mut table = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("VIS", PrimitiveType::Complex32, Some(2)),
+            ColumnSchema::array_variable("DVIS", PrimitiveType::Complex64, Some(2)),
+        ])
+        .unwrap(),
+    );
+    let samples = ndarray::array![
+        [Complex32::new(1., 0.), Complex32::new(-1., -0.)],
+        [Complex32::new(2., 1.), Complex32::new(0., -1.)]
+    ];
+    let mut padded = ndarray::Array2::zeros((2, 4));
+    padded.slice_mut(ndarray::s![.., ..;2]).assign(&samples);
+    for vis in [
+        samples.clone(),
+        samples.t().as_standard_layout().to_owned().reversed_axes(),
+        padded.slice_move(ndarray::s![.., ..;2]),
+    ] {
+        let dvis = vis.mapv(|z| Complex64::new(z.re.into(), z.im.into()));
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("VIS", Value::Array(ArrayValue::Complex32(vis.into_dyn()))),
+                RecordField::new("DVIS", Value::Array(ArrayValue::Complex64(dvis.into_dyn()))),
+            ]))
+            .unwrap();
+    }
+    let result = table
+        .query_result(
+            "USING STYLE BASE0, FORTRANORDER SELECT pHaSe(VIS)[1,0] AS p, \
+             ARG(DVIS)[0,1] AS q, ARG(VIS[1,0]) AS r",
+        )
+        .unwrap();
+    assert_eq!(result.row_count(), 3);
+    for i in 0..3 {
+        let row = result.row(i).unwrap();
+        for name in ["p", "r"] {
+            assert_eq!(
+                row.get(name),
+                Some(&Value::Scalar(ScalarValue::Float64(1.0_f64.atan2(2.0))))
+            );
+        }
+        assert_eq!(
+            row.get("q"),
+            Some(&Value::Scalar(ScalarValue::Float64(-std::f64::consts::PI)))
+        );
+    }
+    for index in ["0,2", "true,0", "0.0,1", "iif(true,0,1.0),0"] {
+        let query = format!("USING STYLE PYTHON SELECT phase(VIS)[{index}] AS p");
+        assert!(
+            matches!(table.query_result(&query), Err(TableError::Taql(_))),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn literal_column_subscripts_preserve_scalar_types() {
+    use ArrayValue as A;
+    use ScalarValue as S;
+    for (cell, expected) in [
+        (A::from_bool_vec(vec![false, true]), S::Bool(true)),
+        (A::from_u8_vec(vec![0, u8::MAX]), S::Int64(255)),
+        (A::from_u16_vec(vec![0, u16::MAX]), S::Int64(65535)),
+        (A::from_u32_vec(vec![0, u32::MAX]), S::Int64(4294967295)),
+        (A::from_i16_vec(vec![0, i16::MIN]), S::Int64(-32768)),
+        (A::from_i32_vec(vec![0, i32::MIN]), S::Int64(-2147483648)),
+        (A::from_i64_vec(vec![0, i64::MAX]), S::Int64(i64::MAX)),
+        (
+            A::from_f32_vec(vec![0., 0.1]),
+            S::Float64(f64::from(0.1_f32)),
+        ),
+        (A::from_f64_vec(vec![0., 0.1]), S::Float64(0.1)),
+        (
+            A::from_string_vec(vec!["a".into(), "b".into()]),
+            S::String("b".into()),
+        ),
+    ] {
+        let mut table = Table::with_schema(
+            TableSchema::new(vec![ColumnSchema::array_variable(
+                "X",
+                cell.primitive_type(),
+                Some(1),
+            )])
+            .unwrap(),
+        );
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "X",
+                Value::Array(cell),
+            )]))
+            .unwrap();
+        let result = table
+            .query_result("USING STYLE PYTHON SELECT X[-1] AS v")
+            .unwrap();
+        assert_eq!(
+            result.row(0).unwrap().get("v"),
+            Some(&Value::Scalar(expected))
+        );
+    }
+}

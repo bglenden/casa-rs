@@ -411,54 +411,46 @@ impl From<&Value> for ExprValue {
     fn from(v: &Value) -> Self {
         match v {
             Value::Scalar(sv) => ExprValue::from(sv),
-            Value::Array(arr) => array_value_to_expr(arr),
+            Value::Array(arr) => array_value_to_expr(arr, None),
             // Records can't be directly used as ExprValues
             _ => ExprValue::Null,
         }
     }
 }
 
-/// Convert a casacore `ArrayValue` (typed ndarray) into an `ExprValue::Array`.
-///
-/// The flat data vector uses **column-major** (Fortran) order to match C++ casacore
-/// conventions, where the first dimension varies fastest. Transposing (`.t()`) and
-/// iterating in standard order yields column-major order regardless of whether the
-/// source `ArrayD` uses C or Fortran memory layout.
-fn array_value_to_expr(arr: &casa_core::ArrayValue) -> ExprValue {
+/// Convert one checked logical coordinate or the whole cell in casacore
+/// order. Both paths widen each element before evaluating any function.
+fn array_value_to_expr(arr: &casa_core::ArrayValue, at: Option<&[usize]>) -> ExprValue {
     use casa_core::ArrayValue as AV;
-    let shape: Vec<usize> = arr.shape().to_vec();
-
-    let data: Vec<ExprValue> = match arr {
-        AV::Bool(a) => casacore_order(a).map(|v| ExprValue::Bool(*v)).collect(),
-        AV::UInt8(a) => casacore_order(a)
-            .map(|v| ExprValue::Int(*v as i64))
-            .collect(),
-        AV::UInt16(a) => casacore_order(a)
-            .map(|v| ExprValue::Int(*v as i64))
-            .collect(),
-        AV::UInt32(a) => casacore_order(a)
-            .map(|v| ExprValue::Int(*v as i64))
-            .collect(),
-        AV::Int16(a) => casacore_order(a)
-            .map(|v| ExprValue::Int(*v as i64))
-            .collect(),
-        AV::Int32(a) => casacore_order(a)
-            .map(|v| ExprValue::Int(*v as i64))
-            .collect(),
-        AV::Int64(a) => casacore_order(a).map(|v| ExprValue::Int(*v)).collect(),
-        AV::Float32(a) => casacore_order(a)
-            .map(|v| ExprValue::Float(*v as f64))
-            .collect(),
-        AV::Float64(a) => casacore_order(a).map(|v| ExprValue::Float(*v)).collect(),
-        AV::Complex32(a) => casacore_order(a)
-            .map(|v| ExprValue::Complex(Complex64::new(v.re as f64, v.im as f64)))
-            .collect(),
-        AV::Complex64(a) => casacore_order(a).map(|v| ExprValue::Complex(*v)).collect(),
-        AV::String(a) => casacore_order(a)
-            .map(|v| ExprValue::String(v.clone()))
-            .collect(),
-    };
-    ExprValue::Array(ArrayValue { shape, data })
+    fn convert<T>(
+        values: &ndarray::ArrayD<T>,
+        at: Option<&[usize]>,
+        element: impl Fn(&T) -> ExprValue,
+    ) -> ExprValue {
+        if let Some(index) = at {
+            return element(&values[index]);
+        }
+        ExprValue::Array(ArrayValue {
+            shape: values.shape().to_vec(),
+            data: casacore_order(values).map(element).collect(),
+        })
+    }
+    match arr {
+        AV::Bool(a) => convert(a, at, |v| ExprValue::Bool(*v)),
+        AV::UInt8(a) => convert(a, at, |v| ExprValue::Int((*v).into())),
+        AV::UInt16(a) => convert(a, at, |v| ExprValue::Int((*v).into())),
+        AV::UInt32(a) => convert(a, at, |v| ExprValue::Int((*v).into())),
+        AV::Int16(a) => convert(a, at, |v| ExprValue::Int((*v).into())),
+        AV::Int32(a) => convert(a, at, |v| ExprValue::Int((*v).into())),
+        AV::Int64(a) => convert(a, at, |v| ExprValue::Int(*v)),
+        AV::Float32(a) => convert(a, at, |v| ExprValue::Float((*v).into())),
+        AV::Float64(a) => convert(a, at, |v| ExprValue::Float(*v)),
+        AV::Complex32(a) => convert(a, at, |v| {
+            ExprValue::Complex(Complex64::new(v.re.into(), v.im.into()))
+        }),
+        AV::Complex64(a) => convert(a, at, |v| ExprValue::Complex(*v)),
+        AV::String(a) => convert(a, at, |v| ExprValue::String(v.clone())),
+    }
 }
 
 /// The evaluation context: provides column values for the current row.
@@ -716,16 +708,16 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlEr
             Ok(ExprValue::Bool(if *negated { !found } else { found }))
         }
         Expr::ArrayIndex { array, indices } => {
-            let arr_val = eval_expr(array, ctx)?;
-            match arr_val {
-                ExprValue::Array(arr) => eval_array_index(&arr, None, indices, ctx),
-                ExprValue::MaskedArray(arr, mask) => {
-                    eval_array_index(&arr, Some(&mask), indices, ctx)
-                }
-                other => Err(TaqlError::TypeError {
-                    message: format!("array indexing requires Array, got {}", other.type_name()),
-                }),
+            if let Some(sample) = indices::column_sample(array, indices, ctx)? {
+                return Ok(sample);
             }
+            let arr_val = eval_expr(array, ctx)?;
+            let Some((values, mask)) = arr_val.array_with_mask() else {
+                return Err(TaqlError::TypeError {
+                    message: format!("array indexing requires Array, got {}", arr_val.type_name()),
+                });
+            };
+            eval_array_index(values, mask, indices, ctx)
         }
         Expr::Star => Ok(ExprValue::Null), // * in expression context is unusual
         Expr::RowNumber => Ok(ExprValue::Int(ctx.row_index as i64)),
