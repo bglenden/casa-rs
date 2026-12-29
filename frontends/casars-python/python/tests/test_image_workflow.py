@@ -173,6 +173,35 @@ def test_temporary_image_pixel_kinds(shape_type, array_type, input_dtype, pixel_
     assert not ia.isopen()
 
 
+@pytest.mark.parametrize("kind", ["f", "d", "c", "cd"])
+@pytest.mark.parametrize("strided", [False, True])
+def test_putchunk_repeats_tile_across_omitted_axes(kind, strided):
+    ia = tools.image()
+    shape = [5 if strided else 4, 6, 1, 3]
+    assert ia.fromshape(shape=shape, type=kind)
+    tile = np.array([[1.5, -2.0], [3.25, 4.0]])
+    if kind in ("c", "cd"):
+        tile = tile + 1j * tile[::-1]
+    expected = np.zeros(shape, dtype=tile.dtype)
+    if strided:
+        assert ia.putchunk(tile, blc=[1, 0, 0, 1], inc=[2, 1], replicate=True)
+        expected[1::2, :, 0, 1:] = np.tile(tile, (1, 3))[:, :, None]
+    else:
+        assert ia.putchunk(tile, replicate=True)
+        expected[:, :, 0, :] = np.tile(tile, (2, 3))[:, :, None]
+    np.testing.assert_array_equal(ia.getchunk(), expected)
+    assert ia.done()
+
+
+def test_putchunk_rejects_partial_tiles_before_writing():
+    ia = tools.image()
+    assert ia.fromshape(shape=[4, 6, 1, 3])
+    with pytest.raises(RuntimeError, match="integer multiple"):
+        ia.putchunk(np.ones((3, 2), dtype=np.float32), replicate=True)
+    np.testing.assert_array_equal(ia.getchunk(), 0)
+    assert ia.done()
+
+
 def test_failed_creation_and_pixel_edit_preserve_existing_image(tmp_path):
     ia = tools.image()
     path = str(tmp_path / "kept.im")

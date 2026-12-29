@@ -8818,6 +8818,18 @@ in the same attachment reads the mask from its new path when the
 rename succeeds.
 See [#1691](https://github.com/bglenden/casa-rs/issues/1691).
 
+## `ia.putchunk` can abort while repeating a partial tile
+
+On Linux with CASA 6.7.6.14, create a temporary Float image with
+`ia.fromshape(shape=[4, 6, 1, 3])` and call `ia.putchunk` with a
+`[3, 2]` Float array and `replicate=True`. The second tile on axis zero
+would span pixels 3 through 5. A `casacore::ArrayError` aborts Python
+because the last valid pixel is 3.
+
+casa-rs checks for a whole number of tiles on each sampled axis before
+writing. It reports an error and leaves the pixels intact. See
+`test_putchunk_rejects_partial_tiles_before_writing`.
+
 ## An attached virtual concatenation can write to a retargeted input symlink
 
 Create a `nomove` concatenation using a symlink as one input, then retarget
