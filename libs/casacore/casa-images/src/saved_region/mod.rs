@@ -82,8 +82,8 @@ use crate::image::{ImagePixel, PagedImage};
 /// One polygon is saved as a casacore `WCPolygon`; several are saved as a
 /// `WCUnion` of `WCPolygon`s, and the region is their union. Each vertex is
 /// `[x, y]` in world coordinates on [`pixel_axes`](Self::pixel_axes),
-/// expressed in [`units`](Self::units). Polygons are closed implicitly: the
-/// last vertex joins the first.
+/// expressed in [`units`](Self::units). The last vertex joins the first.
+/// A saved polygon may also repeat its first vertex at the end.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PolygonRegion {
     /// The two zero-based image pixel axes the polygons are drawn on.

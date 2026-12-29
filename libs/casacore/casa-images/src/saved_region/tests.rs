@@ -320,6 +320,25 @@ fn saved_region_round_trips_single_polygon() {
 }
 
 #[test]
+fn saved_polygon_can_repeat_its_first_vertex_without_crossing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("closed.image");
+    let mut image = ramp_image(&path);
+    let corners = [[1.0, 1.0], [4.0, 1.0], [1.0, 4.0], [1.0, 1.0]];
+    let region = region_with(image.coordinates(), &[&corners]);
+    image.put_polygon_region("triangle", &region).unwrap();
+    image.save().unwrap();
+    drop(image);
+
+    let image = PagedImage::<f32>::open(&path).unwrap();
+    let saved = image.get_polygon_region("triangle").unwrap();
+    assert_eq!(saved, region);
+    let stats = image.region_statistics(&saved).unwrap().unwrap();
+    assert_eq!(stats.pixel_count, 10);
+    assert_eq!(stats.sum, 220.0);
+}
+
+#[test]
 fn saved_region_round_trips_union_of_polygons() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("saved-region-union.image");
@@ -357,6 +376,9 @@ fn add_polygon_rejects_short_and_crossing_polygons() {
         ))
         .unwrap_err();
     assert!(crossing.to_string().contains("self-intersecting"));
+    // The closing edge itself crosses the opposite diagonal.
+    let closed = [[0.0, 0.0], [0.0, 2.0], [2.0, 0.0], [2.0, 2.0], [0.0, 0.0]];
+    assert!(region.add_polygon(world_polygon(&coords, &closed)).is_err());
     assert!(region.polygons.is_empty());
     assert!(region.to_record(&coords).is_err());
 }

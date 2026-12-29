@@ -123,20 +123,14 @@ fn polygon_self_intersects(vertices: &[[f64; 2]]) -> bool {
     if vertices.len() < 4 {
         return false;
     }
-    for left in 0..vertices.len() {
-        let next_left = (left + 1) % vertices.len();
-        for right in left + 1..vertices.len() {
-            let next_right = (right + 1) % vertices.len();
-            if left == right || left == next_right || next_left == right || next_left == next_right
+    // LCPolygon accepts both open and explicitly closed vertex lists.
+    // Count the shared endpoint once so the first and last edges are adjacent.
+    let n = vertices.len() - usize::from(vertices[0] == vertices[vertices.len() - 1]);
+    for (left, edge) in vertices[..n].windows(2).enumerate() {
+        for right in left + 2..n {
+            let next = (right + 1) % n;
+            if next != left && segments_intersect(edge[0], edge[1], vertices[right], vertices[next])
             {
-                continue;
-            }
-            if segments_intersect(
-                vertices[left],
-                vertices[next_left],
-                vertices[right],
-                vertices[next_right],
-            ) {
                 return true;
             }
         }
