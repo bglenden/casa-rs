@@ -14,6 +14,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use crate::quanta::{Quantity, UnitVal};
+
 use super::error::MeasureError;
 use super::provider::{MeasuresProvider, ObservatoryPosition};
 
@@ -84,6 +86,64 @@ impl FromStr for PositionRef {
 impl fmt::Display for PositionRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+/// The band of vector lengths in which casacore encodes WGS84 heights
+/// (`MVPosition::loLimit` and `hiLimit`).
+const LO_LIMIT_M: f64 = 743.568;
+const HI_LIMIT_M: f64 = 743.569;
+
+/// Encode a spherical length in metres as the scale of a casacore `MVPosition`
+/// vector. The nonzero scale at zero height preserves the direction.
+pub fn encode_position_length(length_m: f64) -> f64 {
+    let mut t = length_m;
+    if t < 0.0 && t > -7.0e6 {
+        t = t / 1.0e7 + HI_LIMIT_M;
+    } else if t > LO_LIMIT_M && t < HI_LIMIT_M {
+        t += 0.001;
+    }
+    if t == 0.0 { 1e-6 } else { t }
+}
+
+/// Recover the signed height in metres carried by a casacore `MVPosition`
+/// vector of the given magnitude.
+pub fn decode_position_length(length_m: f64) -> f64 {
+    if length_m > LO_LIMIT_M && length_m < HI_LIMIT_M {
+        (length_m - HI_LIMIT_M) * 1e7
+    } else {
+        length_m
+    }
+}
+
+/// The two forms of a casacore `MVPosition` record in SI units.
+/// A spherical length is a geocentric radius in ITRF and a height in WGS84.
+#[derive(Debug, Clone, Copy)]
+pub enum PositionComponents {
+    /// x, y and z in metres.
+    Cartesian([f64; 3]),
+    /// Longitude and latitude in radians, followed by length in metres.
+    Spherical([f64; 3]),
+}
+
+impl PositionComponents {
+    /// Read the three quantity layouts accepted by `MVPosition::putValue`.
+    /// Both length-first and angle-first spherical records are legal.
+    pub fn from_quantities(values: &[Quantity]) -> Option<Self> {
+        let [a, b, c] = values else { return None };
+        let length = |q: &Quantity| q.unit().val().conformant(&UnitVal::LENGTH);
+        let angle = |q: &Quantity| q.unit().val().conformant(&UnitVal::ANGLE);
+        if length(a) && length(b) && length(c) {
+            return Some(Self::Cartesian([a, b, c].map(Quantity::get_si_value)));
+        }
+        let spherical = if angle(a) && angle(b) && length(c) {
+            [a, b, c]
+        } else if length(a) && angle(b) && angle(c) {
+            [b, c, a]
+        } else {
+            return None;
+        };
+        Some(Self::Spherical(spherical.map(Quantity::get_si_value)))
     }
 }
 

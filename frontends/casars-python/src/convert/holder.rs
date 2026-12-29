@@ -35,17 +35,15 @@ use std::str::FromStr;
 use casa_core::measures::direction::{DirectionRef, MDirection};
 use casa_core::measures::doppler::{DopplerRef, MDoppler};
 use casa_core::measures::frequency::{FrequencyRef, MFrequency};
+use casa_core::measures::position::{
+    PositionComponents, decode_position_length, encode_position_length,
+};
 use casa_core::measures::radial_velocity::MRadialVelocity;
 use casa_core::measures::{EpochRef, MEpoch, MPosition, MjdHighPrec, PositionRef};
 use casa_core::quanta::{Dimension, Quantity, UnitDim, unique_prefix_index};
 
 use super::value::CasaValue;
 use super::{Variant, quantity_record};
-
-/// The band of vector lengths in which casacore encodes WGS84 heights
-/// (`MVPosition::loLimit` and `hiLimit`).
-const LO_LIMIT_M: f64 = 743.568;
-const HI_LIMIT_M: f64 = 743.569;
 
 /// The kinds of measure casa-rs holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -824,39 +822,12 @@ fn direction_value(values: &[Quantity]) -> Result<MeasureValue, HolderError> {
     Ok(MeasureValue::Direction(xyz))
 }
 
-/// `MVPosition::putValue`: three lengths (x, y, z), a length then two
-/// angles, or two angles then a length.
 fn position_value(values: &[Quantity]) -> Result<MeasureValue, HolderError> {
-    let [first, second, third] = values else {
-        return Err(illegal_quantity());
+    let vector = match PositionComponents::from_quantities(values).ok_or_else(illegal_quantity)? {
+        PositionComponents::Cartesian(xyz) => xyz,
+        PositionComponents::Spherical([lon, lat, length]) => position_vector(lon, lat, length),
     };
-    let (length, angle) = (Dimension::Length, Dimension::Angle);
-    let xyz = if has(first, length) {
-        if has(second, length) && has(third, length) {
-            [
-                first.get_si_value(),
-                second.get_si_value(),
-                third.get_si_value(),
-            ]
-        } else if has(second, angle) && has(third, angle) {
-            position_vector(
-                second.get_si_value(),
-                third.get_si_value(),
-                first.get_si_value(),
-            )
-        } else {
-            return Err(illegal_quantity());
-        }
-    } else if has(third, length) && has(first, angle) && has(second, angle) {
-        position_vector(
-            first.get_si_value(),
-            second.get_si_value(),
-            third.get_si_value(),
-        )
-    } else {
-        return Err(illegal_quantity());
-    };
-    Ok(MeasureValue::Position(xyz))
+    Ok(MeasureValue::Position(vector))
 }
 
 /// `MVFrequency::putValue`: none is 0 Hz; one value is a frequency, a
@@ -901,23 +872,14 @@ pub(crate) fn direction_angles(cosines: [f64; 3]) -> (f64, f64) {
 /// `MVPosition(length, lon, lat)`: the vector, its length encoding a WGS84
 /// height as casacore encodes it.
 pub(crate) fn position_vector(longitude: f64, latitude: f64, length_m: f64) -> [f64; 3] {
-    let mut t = length_m;
-    if t < 0.0 && t > -7.0e6 {
-        t = t / 1.0e7 + HI_LIMIT_M;
-    } else if t > LO_LIMIT_M && t < HI_LIMIT_M {
-        t += 0.001;
-    }
-    let scale = if t == 0.0 { 1e-6 } else { t };
+    let scale = encode_position_length(length_m);
     direction_cosines(longitude, latitude).map(|value| value * scale)
 }
 
 /// `MVPosition::get`: longitude, latitude and the (decoded) length.
 pub(crate) fn position_spherical(xyz: [f64; 3]) -> (f64, f64, f64) {
-    let (longitude, latitude, mut length) = spatial_spherical(xyz);
-    if length > LO_LIMIT_M && length < HI_LIMIT_M {
-        length = (length - HI_LIMIT_M) * 1e7;
-    }
-    (longitude, latitude, length)
+    let (longitude, latitude, length) = spatial_spherical(xyz);
+    (longitude, latitude, decode_position_length(length))
 }
 
 /// Raw vector angles and magnitude without position height decoding.
