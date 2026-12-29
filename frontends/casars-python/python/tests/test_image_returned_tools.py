@@ -62,6 +62,23 @@ def test_creation_factory_keeps_original_image_and_history_policy(
     _assert_value(ia.shape(), np.array([1, 2], dtype=np.int64))
 
 
+@pytest.mark.parametrize("precision", ["f", "d"])
+@pytest.mark.parametrize("method", ["fromarray", "newimagefromarray"])
+def test_array_factory_snapshots_strided_complex_pixels(backend, method, precision):
+    ia = backend.image()
+    real = np.arange(24).reshape(4, 6) + 2.0**-31
+    pixels = (real - 1j * (real + 0.25))[::-1, ::2]
+    expected = pixels.astype(np.complex64 if precision == "f" else np.complex128)
+    result = getattr(ia, method)(pixels=pixels, type=precision)
+    image = ia if method == "fromarray" else result
+    pixels.fill(0)
+    try:
+        assert image.pixeltype() == ("complex" if precision == "f" else "dcomplex")
+        np.testing.assert_array_equal(image.getchunk(), expected.astype(np.complex128), strict=True)
+    finally:
+        image.done()
+
+
 def test_failed_factory_leaves_original_tool_open(backend):
     ia = backend.image()
     assert ia.fromshape(shape=[2, 3])

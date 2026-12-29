@@ -23,20 +23,16 @@ use super::lifecycle::{resolve_image_path, resolve_image_path_result};
 use super::pixels::Pixels;
 
 impl Pixels {
-    fn into_input_and_history(self, kind: &str) -> (PixelArrayInput, String) {
-        let history = self.history();
-        let input = if self.is_complex() {
-            if kind.eq_ignore_ascii_case("d") || kind.eq_ignore_ascii_case("cd") {
-                PixelArrayInput::DComplex(self.c64())
-            } else {
-                PixelArrayInput::Complex(self.c32())
-            }
-        } else if kind.eq_ignore_ascii_case("d") {
-            PixelArrayInput::Double(self.f64())
-        } else {
-            PixelArrayInput::Float(self.f32())
+    fn into_payload(self) -> CasaArrayPayload {
+        let history_pixels = self.history();
+        let pixels = match self {
+            Self::Real(data) => PixelArrayInput::Double(data),
+            Self::Complex(data) => PixelArrayInput::DComplex(data),
         };
-        (input, history)
+        CasaArrayPayload {
+            pixels,
+            history_pixels,
+        }
     }
 }
 
@@ -144,8 +140,6 @@ impl PyImageTool {
         py.detach(|| {
             let mut state = self.state();
             state.image = None;
-            let pixels = pixels?;
-            let (input, hist) = pixels.into_input_and_history(r#type);
             let request = CasaCreateRequest {
                 method: "fromarray",
                 outfile,
@@ -160,10 +154,7 @@ impl PyImageTool {
                 create_casa_image(
                     &request,
                     None,
-                    Some(CasaArrayPayload {
-                        pixels: input,
-                        history_pixels: hist,
-                    }),
+                    Some(pixels?.into_payload()),
                     state.history,
                     external_open_check(),
                 )
@@ -229,8 +220,6 @@ impl PyImageTool {
         let pixels = Pixels::capture(py, pixels, true);
         let image = py.detach(|| {
             let history = self.state().history;
-            let pixels = pixels?;
-            let (input, hist) = pixels.into_input_and_history(r#type);
             let request = CasaCreateRequest {
                 method: "newimagefromarray",
                 outfile,
@@ -244,10 +233,7 @@ impl PyImageTool {
             create_casa_image(
                 &request,
                 None,
-                Some(CasaArrayPayload {
-                    pixels: input,
-                    history_pixels: hist,
-                }),
+                Some(pixels?.into_payload()),
                 history,
                 external_open_check(),
             )
