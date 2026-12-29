@@ -373,6 +373,23 @@ def _raw_fits(path, shape, keys=(), history=()):
         ("CRPIX2", 1), ("CRPIX3", 1), ("CRVAL2", 5), ("CRVAL3", 6),
         ("CDELT2", -0.02), ("CDELT3", 0.03),
     ]),
+    *[
+        ((7, 5, 6), [
+            ("CTYPE1", "RA---TAN"), ("CTYPE2", "DEC--TAN"),
+            ("CRPIX1", 3), ("CRPIX2", 2), ("CRVAL1", 152.5), ("CRVAL2", -21),
+            ("CTYPE3", "FREQ"), ("CUNIT3", "MHz"), ("CRPIX3", 2.25),
+            ("CRVAL3", 1420), ("SPECSYS", "LSRK"), ("RESTFRQ", 1420405751.77),
+            *matrix,
+        ])
+        for matrix in [
+            [("CD1_1", -0.003), ("CD2_2", 0.006), ("CD3_3", -0.125)],
+            [("CD1_1", -0.003), ("CD2_2", 0.006), ("CD3_3", 0.0)],
+            [("CDELT3", 0.25), ("PC3_3", -0.5)],
+            # Unlike zero CD, either zero factor in PC/CDELT makes the WCS singular.
+            [("CDELT3", 0.25), ("PC3_3", 0.0)],
+            [("CDELT3", 0.0), ("PC3_3", -0.5)],
+        ]
+    ],
     ((2, 2), [
         ("CTYPE1", "RA---TAN"), ("CTYPE2", "DEC--TAN"), ("CRVAL1", 5), ("CRVAL2", 6),
         ("CDELT1", -0.02), ("CDELT2", 0.03), ("PC1_2", 0.5),

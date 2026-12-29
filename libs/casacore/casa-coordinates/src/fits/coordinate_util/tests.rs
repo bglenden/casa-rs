@@ -369,6 +369,36 @@ fn spectral_roundtrip() {
 }
 
 #[test]
+fn frequency_matrix_preserves_signed_channel_spacing_and_reference() {
+    // CASA 6.7.6.14 stores PC and CDELT separately, with CD expressed
+    // as PC in Hz and a unit increment. All headers descend 125 kHz/channel.
+    for (cards, increment, pc) in [
+        (&["CDELT1  = 0.25", "PC1_1   = -0.5"][..], 250_000., -0.5),
+        (&["CD1_1   = -0.125"][..], 1., -125_000.),
+        // A leftover CD card must not override the PC matrix.
+        (
+            &["PC1_1   = -0.125", "CD1_1   = 4.0"][..],
+            1_000_000.,
+            -0.125,
+        ),
+    ] {
+        let mut header = FitsHeader::from_cards(cards);
+        header.set("CTYPE1", FitsValue::String("FREQ".into()));
+        header.set("CUNIT1", FitsValue::String("MHz".into()));
+        header.set("CRVAL1", FitsValue::Float(1420.));
+        header.set("CRPIX1", FitsValue::Float(2.25));
+        let cs = from_fits_header(&header, &[6]).unwrap();
+        for (pixel, hz) in [(0., 1_420_156_250.), (5., 1_419_531_250.)] {
+            assert_eq!(cs.to_world(&[pixel]).unwrap(), [hz]);
+            assert_eq!(cs.to_pixel(&[hz]).unwrap(), [pixel]);
+        }
+        let output = try_to_fits_header(&cs, &[6]).unwrap();
+        assert_eq!(output.get_float("CDELT1"), Some(increment));
+        assert_eq!(output.get_float("PC1_1"), Some(pc));
+    }
+}
+
+#[test]
 fn undefined_spectral_frame_does_not_claim_a_fits_reference_frame() {
     let mut cs = CoordinateSystem::new();
     cs.add_coordinate(
@@ -702,5 +732,67 @@ fn extended_stokes_codes_match_casa_fits_cards() {
             panic!("expected the FITS Stokes axis");
         };
         assert_eq!(stokes.stokes(), [StokesType::Undefined]);
+    }
+}
+
+#[test]
+fn cd_frequency_defaults_to_fits_pixel_zero() {
+    let header = FitsHeader::from_cards(&[
+        "CTYPE1  = 'FREQ'",
+        "CUNIT1  = 'MHz'",
+        "CRVAL1  = 1420",
+        "CD1_1   = -0.125",
+    ]);
+    let cs = from_fits_header(&header, &[6]).unwrap();
+    assert_eq!(cs.to_world(&[0.]).unwrap(), [1_419_875_000.]);
+    assert_eq!(cs.to_pixel(&[1_419_250_000.]).unwrap(), [5.]);
+    let emitted = try_to_fits_header(&cs, &[6]).unwrap();
+    assert_eq!(emitted.get_float("CRPIX1"), Some(0.));
+}
+
+#[test]
+fn cd_frequency_preserves_original_pixel_and_world_axes() {
+    for axes in [&[2, 0, 1][..], &[0, 2, 1], &[2, 0, 1, 3], &[0, 2, 1, 3]] {
+        let mut header = FitsHeader::new();
+        let mut shape = Vec::new();
+        for (i, &axis) in axes.iter().enumerate() {
+            let n = i + 1;
+            shape.push([7, 5, 6, 2][axis]);
+            let ctype = ["RA---TAN", "DEC--TAN", "FREQ", "STOKES"][axis];
+            header.set(format!("CTYPE{n}"), FitsValue::String(ctype.into()));
+            header.set(
+                format!("CRVAL{n}"),
+                FitsValue::Float([152.5, -21., 1.42e9, 1.][axis]),
+            );
+            header.set(
+                format!("CRPIX{n}"),
+                FitsValue::Float([3., 2., 2.25, 1.][axis]),
+            );
+            header.set(
+                format!("CD{n}_{n}"),
+                FitsValue::Float([-0.003, 0.006, -125000., 1.][axis]),
+            );
+        }
+        let cs = from_fits_header(&header, &shape).unwrap();
+        let emitted = try_to_fits_header(&cs, &shape).unwrap();
+        let restored = from_fits_header(&emitted, &shape).unwrap();
+        for cs in [&cs, &restored] {
+            for (channel, hz) in [(0., 1_420_156_250.), (5., 1_419_531_250.)] {
+                let pixel: Vec<_> = axes
+                    .iter()
+                    .map(|&axis| [2., 1., channel, 1.][axis])
+                    .collect();
+                let values = [152.5f64.to_radians(), (-21f64).to_radians(), hz, 2.];
+                let expected: Vec<_> = axes.iter().map(|&axis| values[axis]).collect();
+                let world = cs.to_world(&pixel).unwrap();
+                let back = cs.to_pixel(&expected).unwrap();
+                assert_eq!(world.len(), axes.len());
+                assert_eq!(back.len(), axes.len());
+                for i in 0..axes.len() {
+                    assert!((world[i] - expected[i]).abs() < 1e-12, "{axes:?} {world:?}");
+                    assert!((back[i] - pixel[i]).abs() < 1e-9, "{axes:?} {back:?}");
+                }
+            }
+        }
     }
 }
