@@ -444,6 +444,20 @@ fn select_signed_limits_follow_filtering_and_ordering() {
 }
 
 #[test]
+fn select_limit_at_signed_end_boundary() {
+    let table = Table::from_rows(vec![RecordValue::default(); 1058]);
+    // This limit is 2^63 - 1024. The resolved offsets are 1023, 1024
+    // and 1046, respectively, so only the first end fits in Int64.
+    for (offset, count) in [(-35, 35), (-34, 0), (-12, 0)] {
+        let query =
+            format!("SELECT * ORDER BY ROWID() DESC LIMIT 9223372036854774784 OFFSET {offset}");
+        let view = table.query(&query).unwrap();
+        let expected: Vec<usize> = (0..count).rev().collect();
+        assert_eq!(view.row_numbers(), expected, "{offset}");
+    }
+}
+
+#[test]
 fn select_page_expressions_use_the_query_style_and_numeric_values() {
     let table = catalog_table();
     for (style, expected) in [("PYTHON", &[0, 1, 2][..]), ("GLISH", &[1, 2])] {

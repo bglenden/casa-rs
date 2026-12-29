@@ -326,7 +326,12 @@ fn apply_select_limits(
     let end = if limit == 0 {
         count
     } else {
-        start.saturating_add(from_end(limit)).min(count)
+        // Pinned Linux CASA returns an empty page when the signed end
+        // overflows in TableParseQuery::doLimOff.
+        let Some(end) = start.checked_add(from_end(limit)) else {
+            return Ok(Vec::new());
+        };
+        end.min(count)
     };
     rows.truncate(end as usize);
     if start > 0 {
