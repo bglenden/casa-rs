@@ -18,6 +18,32 @@ let table = Table::new();
 assert_eq!(table.row_count(), 0);
 ```
 
+## Direct Boolean arrays in older tables
+
+**Check older Boolean tables before editing.** Releases before 1.1.1 and
+1.2.0-rc1 can read or write incorrect values in fixed-shape Boolean arrays
+stored with the Direct option in `StManAipsIO`. Ordinary tiled and indirect
+MeasurementSet flags are unaffected. **Keep the originals, avoid in-place
+edits and recreate affected tables from the source data.** When two layouts
+fit the same bytes, 1.2.0-rc2 uses CASA's interpretation. The original flags
+cannot always be recovered automatically.
+
+CASA starts each row on a byte boundary. Older Rust writers packed all rows
+into one continuous bit stream. For the sizes below, the same bytes can
+represent different flags.
+
+| Boolean elements per cell modulo 8 | Rows in the old single extent |
+| --- | --- |
+| 5 | 2 |
+| 6 | 2–3 |
+| 7 | 2–7 |
+
+Count all elements in a cell by multiplying its dimensions. For example,
+two rows of five flags can encode either `10101 / 00001` in the old Rust
+layout or `10101 / 01000` in CASA as the same two bytes, `15 02` in hex.
+When the old single extent is strictly shorter, ordinary full reads still
+use the old packing. Checked selected reads reject that shorter layout.
+
 ## Standalone records and log filtering
 
 Parse once with `taql::RecordExpression::parse("flux > 1.0 && valid")`, then

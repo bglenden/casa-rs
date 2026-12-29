@@ -23,22 +23,30 @@ Tasks that perform astronomical conversions also need a measures data tree; see
 ## Install a Python wheel
 
 These commands install the
-[1.2 RC1](https://github.com/bglenden/casa-rs/releases/tag/v1.2.0-rc1)
+[1.2 RC2](https://github.com/bglenden/casa-rs/releases/tag/v1.2.0-rc2)
 wheel in a new environment. Pip selects the wheel for your platform.
 
 ```bash
-python3.12 -m venv ~/venvs/casars-1.2-rc1
-source ~/venvs/casars-1.2-rc1/bin/activate
+python3.12 -m venv ~/venvs/casars-1.2-rc2
+source ~/venvs/casars-1.2-rc2/bin/activate
 python -m pip install --prefer-binary --only-binary=casa-rs-python \
-  --find-links https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.2.0-rc1 \
-  'casa-rs-python==1.2.0rc1'
+  --find-links https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.2.0-rc2 \
+  'casa-rs-python==1.2.0rc2'
 python -c 'import casars; print(casars.__version__, casars.__file__)'
 ```
 
-Check that the version is `1.2.0rc1` and the path is inside the new environment.
-For plotting, use `'casa-rs-python[plot]==1.2.0rc1'` in the same install command.
+Check that the version is `1.2.0rc2` and the path is inside the new environment.
+For plotting, use `'casa-rs-python[plot]==1.2.0rc2'` in the same install command.
 Set up [measures data](#measures-data-and-antenna-configurations) before
 running tasks that need astronomical conversions.
+
+**Check older Boolean tables before editing.** Releases before 1.1.1 and
+1.2.0-rc1 can read or write incorrect values in fixed-shape Boolean arrays
+stored with the Direct option in `StManAipsIO`. Ordinary tiled and indirect
+MeasurementSet flags are unaffected. **Keep the originals, avoid in-place
+edits and recreate affected tables from the source data.** When two layouts
+fit the same bytes, 1.2.0-rc2 uses CASA's interpretation. The original flags
+cannot always be recovered automatically.
 
 ### Switch versions and roll back
 
@@ -66,12 +74,12 @@ Best if you are writing your own Rust programs against the `casa-*` crates
 `casa-imaging`).
 
 The crates are not published on crates.io yet. Use Git dependencies pinned to
-a tag or commit, or `path` dependencies against a local checkout. For 1.2 RC1,
+a tag or commit, or `path` dependencies against a local checkout. For 1.2 RC2,
 you can pin to its tag in `Cargo.toml`.
 
 ```toml
 [dependencies]
-casa-tables = { git = "https://github.com/bglenden/casa-rs", tag = "v1.2.0-rc1" }
+casa-tables = { git = "https://github.com/bglenden/casa-rs", tag = "v1.2.0-rc2" }
 ```
 
 Use [Rust](https://rustup.rs/) at least as recent as the workspace

@@ -2,6 +2,15 @@
 
 All notable high-level changes to `casa-rs` are summarized in this file.
 
+## [1.2.0-rc2] — since [1.2.0-rc1](https://github.com/bglenden/casa-rs/tree/v1.2.0-rc1)
+
+- Fixed reads, writes and selected updates of fixed-shape Direct Boolean
+  arrays in `StManAipsIO`. Each row now starts on a byte boundary, as in CASA.
+  Releases before 1.1.1 and 1.2.0-rc1 can misinterpret these flags. Preserve
+  affected tables and recreate them from source before editing. Some older
+  files have [ambiguous flag values](libs/casacore/casa-tables/README.md#direct-boolean-arrays-in-older-tables).
+  The performance figures below describe the RC1 qualification runs.
+
 ## [1.2.0-rc1] — since [1.1.0](https://github.com/bglenden/casa-rs/releases/tag/v1.1.0)
 
 Milestone 1.2 focuses on end-to-end performance, memory discipline, single-dish

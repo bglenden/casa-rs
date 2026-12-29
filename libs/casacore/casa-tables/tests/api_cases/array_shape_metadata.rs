@@ -1097,6 +1097,54 @@ fn mapped_visibility_shapes_preserve_empty_and_undefined_backing_cells() {
 }
 
 #[test]
+fn direct_stman_bool_rows_start_on_byte_boundaries() {
+    // CASA writes the first axis fastest and rounds up *each* cell to bytes.
+    // The second cell's first flag must never land in the first cell's padding.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flags");
+    let flags = ColumnSchema::array_fixed("FLAG", PrimitiveType::Bool, vec![2, 3])
+        .with_options(ColumnOptions {
+            direct: true,
+            undefined: false,
+        })
+        .unwrap();
+    let mut table = Table::with_schema(TableSchema::new(vec![flags]).unwrap());
+    let cells = [
+        ndarray::arr2(&[[true, false, true], [false, false, true]]),
+        ndarray::arr2(&[[true, true, false], [false, true, false]]),
+        ndarray::arr2(&[[false, false, false], [true, false, false]]),
+        ndarray::arr2(&[[false, true, false], [false, false, true]]),
+    ]
+    .map(|cell| ArrayValue::Bool(cell.into_dyn()));
+    for cell in &cells {
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "FLAG",
+                Value::Array(cell.clone()),
+            )]))
+            .unwrap();
+    }
+    table
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StManAipsIO))
+        .unwrap();
+    let encoded = std::fs::read(path.join("table.f0")).unwrap();
+    assert!(encoded.ends_with(&[0x31, 0x0d, 0x02, 0x24]));
+
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    let column = reopened.column_accessor("FLAG").unwrap();
+    let rows = [3, 0, 2, 1, 3];
+    let expected = rows.map(|i| Some(cells[i].clone()));
+    assert_eq!(
+        column
+            .read_checked_array_cells_with_shape(&rows, &[2, 3])
+            .unwrap(),
+        expected
+    );
+    assert_eq!(column.array_cells_owned_uncached(&rows).unwrap(), expected);
+    assert_eq!(reopened.rows().unwrap(), table.rows().unwrap());
+}
+
+#[test]
 fn checked_legacy_array_batches_respect_shapes_and_row_order() {
     for (manager, fixed) in [
         (DataManagerKind::IncrementalStMan, true),

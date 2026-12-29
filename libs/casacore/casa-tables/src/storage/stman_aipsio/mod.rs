@@ -423,9 +423,8 @@ fn read_array_extent_data(
 
         // Read u32(total_elements) — sanity check, then per-row data
         let _total_elements = io.get_u32()?;
-        let total_values = extent_count as usize * nrelem;
-
-        let extent = read_raw_typed_values(io, dt, total_values)?;
+        let extent =
+            read_raw_typed_values(io, dt, extent_count as usize, nrelem, extent_count == nrval)?;
         append_column_data(&mut result, extent);
         nrd += extent_count;
     }
@@ -437,12 +436,30 @@ fn read_array_extent_data(
 fn read_raw_typed_values(
     io: &mut AipsIo,
     dt: CasacoreDataType,
-    count: usize,
+    rows: usize,
+    elements: usize,
+    single_extent: bool,
 ) -> Result<ColumnRawData, StorageError> {
+    let count = rows * elements;
     match dt {
         CasacoreDataType::TpBool => {
             let mut v = vec![false; count];
-            io.get_bool_into(&mut v)?;
+            // C++ packs each row separately. Older Rust writers made one
+            // continuous bitstream in a single extent. Recover that layout
+            // only when the object length distinguishes it unambiguously.
+            let compact = count.div_ceil(8);
+            let legacy = single_extent
+                && compact < rows * elements.div_ceil(8)
+                && io
+                    .remaining_object_bytes()?
+                    .is_some_and(|n| n as usize == compact);
+            if elements.is_multiple_of(8) || legacy {
+                io.get_bool_into(&mut v)?;
+            } else {
+                for row in v.chunks_exact_mut(elements) {
+                    io.get_bool_into(row)?;
+                }
+            }
             Ok(ColumnRawData::Bool(v))
         }
         CasacoreDataType::TpUChar => {
