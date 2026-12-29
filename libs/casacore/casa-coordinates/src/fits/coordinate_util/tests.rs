@@ -369,6 +369,36 @@ fn spectral_roundtrip() {
 }
 
 #[test]
+fn frequency_matrix_preserves_signed_channel_spacing_and_reference() {
+    // CASA 6.7.6.14 stores PC and CDELT separately, with CD expressed
+    // as PC in Hz and a unit increment. All headers descend 125 kHz/channel.
+    for (cards, increment, pc) in [
+        (&["CDELT1  = 0.25", "PC1_1   = -0.5"][..], 250_000., -0.5),
+        (&["CD1_1   = -0.125"][..], 1., -125_000.),
+        // A leftover CD card must not override the PC matrix.
+        (
+            &["PC1_1   = -0.125", "CD1_1   = 4.0"][..],
+            1_000_000.,
+            -0.125,
+        ),
+    ] {
+        let mut header = FitsHeader::from_cards(cards);
+        header.set("CTYPE1", FitsValue::String("FREQ".into()));
+        header.set("CUNIT1", FitsValue::String("MHz".into()));
+        header.set("CRVAL1", FitsValue::Float(1420.));
+        header.set("CRPIX1", FitsValue::Float(2.25));
+        let cs = from_fits_header(&header, &[6]).unwrap();
+        for (pixel, hz) in [(0., 1_420_156_250.), (5., 1_419_531_250.)] {
+            assert_eq!(cs.to_world(&[pixel]).unwrap(), [hz]);
+            assert_eq!(cs.to_pixel(&[hz]).unwrap(), [pixel]);
+        }
+        let output = try_to_fits_header(&cs, &[6]).unwrap();
+        assert_eq!(output.get_float("CDELT1"), Some(increment));
+        assert_eq!(output.get_float("PC1_1"), Some(pc));
+    }
+}
+
+#[test]
 fn undefined_spectral_frame_does_not_claim_a_fits_reference_frame() {
     let mut cs = CoordinateSystem::new();
     cs.add_coordinate(

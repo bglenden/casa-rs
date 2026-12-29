@@ -61,7 +61,7 @@ pub(crate) fn closest_rest_frequency(values: &[f64], target: f64) -> Option<usiz
         .map(|(index, _)| index)
 }
 
-fn frequency_unit_scale(unit: &str) -> Option<f64> {
+pub(super) fn frequency_unit_scale(unit: &str) -> Option<f64> {
     if unit == "Hz" {
         return Some(1.0);
     }

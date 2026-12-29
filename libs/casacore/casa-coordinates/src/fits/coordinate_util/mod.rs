@@ -44,7 +44,7 @@ use crate::error::CoordinateError;
 use crate::linear::LinearCoordinate;
 use crate::obs_info::ObsInfo;
 use crate::projection::{Projection, ProjectionType};
-use crate::spectral::SpectralCoordinate;
+use crate::spectral::{SpectralCoordinate, frequency_unit_scale};
 use crate::stokes::{StokesCoordinate, StokesType};
 
 /// Radians to degrees.
@@ -181,16 +181,18 @@ pub fn try_to_fits_header(
     Ok(permute_fits_world_rows(&h, &pixel_to_world))
 }
 
+fn is_pc_element(name: &str) -> bool {
+    name.strip_prefix("PC")
+        .and_then(|suffix| suffix.split_once('_'))
+        .is_some_and(|(row, col)| row.parse::<usize>().is_ok() && col.parse::<usize>().is_ok())
+}
+
 // The emitters build WCS in pixel order. FITS stores CRPIX by pixel column;
 // CTYPE, CRVAL, CDELT, CUNIT, PV and the rows of PC are world ordered.
 fn permute_fits_world_rows(header: &FitsHeader, output_row: &[usize]) -> FitsHeader {
     let mut result = FitsHeader::new();
     for keyword in header.iter() {
-        if keyword.name.strip_prefix("PC").is_some_and(|suffix| {
-            suffix.split_once('_').is_some_and(|(row, col)| {
-                row.parse::<usize>().is_ok() && col.parse::<usize>().is_ok()
-            })
-        }) {
+        if is_pc_element(&keyword.name) {
             continue;
         }
         let mut name = keyword.name.clone();
@@ -428,6 +430,11 @@ fn emit_spectral(
     h.set(format!("CRVAL{axis}"), FitsValue::Float(crval_hz));
     h.set(format!("CRPIX{axis}"), FitsValue::Float(crpix + 1.0));
     h.set(format!("CDELT{axis}"), FitsValue::Float(cdelt_hz));
+    // Tabular axes have already been linearized from their world samples.
+    let pc = spectral.linear_transform();
+    if spectral.has_linear_mapping() && pc != 1.0 {
+        h.set(format!("PC{axis}_{axis}"), FitsValue::Float(pc));
+    }
     h.set(format!("CUNIT{axis}"), FitsValue::String("Hz".into()));
 
     if !spectral.has_undefined_frame() {
@@ -665,7 +672,7 @@ pub fn from_fits_header_with_axis_order(
             || upper.starts_with("VELO")
             || (upper == "VOPT" && has_rest_frequency)
         {
-            let coord = parse_spectral(header, i + 1, shape.get(i).copied().unwrap_or(1))?;
+            let coord = parse_spectral(header, i + 1, shape.get(i).copied().unwrap_or(1), &upper)?;
             cs.add_coordinate(coord);
         } else if upper == "STOKES" {
             let axis_len = shape.get(i).copied().unwrap_or(1);
@@ -990,12 +997,15 @@ fn parse_spectral(
     h: &FitsHeader,
     axis: usize,
     axis_len: usize,
+    ctype: &str,
 ) -> Result<SpectralCoordinate, CoordinateError> {
+    let frequency_axis = ctype.starts_with("FREQ");
     let crval = h
         .get_float(&format!("CRVAL{axis}"))
         .ok_or_else(|| CoordinateError::InvalidRecord(format!("missing CRVAL{axis}")))?;
     let cdelt = h
         .get_float(&format!("CDELT{axis}"))
+        .or(frequency_axis.then_some(1.0))
         .ok_or_else(|| CoordinateError::InvalidRecord(format!("missing CDELT{axis}")))?;
     let crpix = h.get_float(&format!("CRPIX{axis}")).unwrap_or(1.0) - 1.0;
 
@@ -1017,39 +1027,32 @@ fn parse_spectral(
             "SOURCE" | "REST" => FrequencyRef::REST,
             _ => FrequencyRef::TOPO,
         }
-    } else if h
-        .get_string(&format!("CTYPE{axis}"))
-        .is_some_and(|ctype| ctype.to_ascii_uppercase().ends_with("-LSR"))
-    {
+    } else if ctype.ends_with("-LSR") {
         // FITSSpectralUtil::frameFromTag reads the pre-SPECSYS LSR tag.
         FrequencyRef::LSRK
     } else {
         FrequencyRef::TOPO
     };
 
-    let ctype = h
-        .get_string(&format!("CTYPE{axis}"))
-        .map_or_else(String::new, str::to_ascii_uppercase);
     let radio_velocity = ctype.starts_with("VRAD");
     let optical_velocity = ctype == "VOPT";
-    let unit = h
-        .get_string(&format!("CUNIT{axis}"))
-        .unwrap_or(if radio_velocity || optical_velocity {
-            "m/s"
-        } else {
-            "Hz"
-        })
-        .to_string();
+    let unit =
+        h.get_string(&format!("CUNIT{axis}"))
+            .unwrap_or(if radio_velocity || optical_velocity {
+                "m/s"
+            } else {
+                "Hz"
+            });
     // FITS permits the historical uppercase Hz spelling (Unit::addFITS in
     // casacore), including the ppdisk tutorial's CUNIT4='HZ'.
     let unit = if unit.eq_ignore_ascii_case("HZ") {
-        "Hz".to_owned()
+        "Hz"
     } else {
         unit
     };
 
     if radio_velocity || optical_velocity {
-        let velocity_unit = casa_core::quanta::Unit::new(&unit)
+        let velocity_unit = casa_core::quanta::Unit::new(unit)
             .map_err(|error| CoordinateError::InvalidRecord(error.to_string()))?;
         let metres_per_second =
             casa_core::quanta::Unit::new("m/s").expect("built-in velocity unit");
@@ -1100,24 +1103,34 @@ fn parse_spectral(
         ));
     }
 
-    let coordinate =
-        SpectralCoordinate::new(freq_ref, crval, cdelt, crpix, rest_freq).with_unit(unit);
-    // FITS RESTFRQ is always Hz. As casacore does, normalize a frequency
-    // axis itself to Hz too; the FITS axis unit can supply a scaling factor.
-    // Preserve the existing velocity-axis reader when the unit is not a frequency.
-    if let (Ok(reference_hz), Ok(increment_hz)) =
-        (coordinate.value_in_hz(crval), coordinate.value_in_hz(cdelt))
+    let Some(scale) = frequency_unit_scale(unit) else {
+        return Ok(
+            SpectralCoordinate::new(freq_ref, crval, cdelt, crpix, rest_freq).with_unit(unit),
+        );
+    };
+    // FITSCoordinateUtil retains WCSLIB's separate CDELT and PC. CD
+    // already includes the increment, so convert CD itself to Hz. RESTFRQ
+    // is always in Hz. A PC matrix takes precedence over CD.
+    let (increment, pc) = if !frequency_axis {
+        (cdelt * scale, 1.0)
+    } else if let Some(cd) = h.get_float(&format!("CD{axis}_{axis}"))
+        && !h.iter().any(|key| is_pc_element(&key.name))
     {
-        Ok(SpectralCoordinate::new(
-            freq_ref,
-            reference_hz,
-            increment_hz,
-            crpix,
-            rest_freq,
-        ))
+        // WCSLIB cdfix supplies unity for an empty separable CD row.
+        (1.0, if cd == 0.0 { scale } else { cd * scale })
     } else {
-        Ok(coordinate)
+        (
+            cdelt * scale,
+            h.get_float(&format!("PC{axis}_{axis}")).unwrap_or(1.0),
+        )
+    };
+    let singular = CoordinateError::SingularTransform("singular FITS frequency transform");
+    if frequency_axis && increment == 0.0 {
+        return Err(singular);
     }
+    SpectralCoordinate::new(freq_ref, crval * scale, increment, crpix, rest_freq)
+        .with_linear_transform(pc)
+        .map_err(|_| singular)
 }
 
 /// Parses a Stokes coordinate from the FITS header.
