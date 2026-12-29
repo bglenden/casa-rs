@@ -1201,18 +1201,6 @@ impl FastArrayPath {
         let out_chans = bins.len();
         let zero_copy = shape.contiguous_unit && corr_axes.is_none();
 
-        let align_mode = self.align_mode;
-        let (weights, sigmas) = self.selected_scalar_noise(corr_axes, n, in_corr);
-        match align_mode {
-            ScalarNoiseAlign::None => {}
-            ScalarNoiseAlign::Transform => {
-                visibility.align_scalar_weights_slices(weights, sigmas);
-            }
-            ScalarNoiseAlign::Split => {
-                legacy_split::align_row_noise_slices(visibility, weights, sigmas);
-            }
-        }
-
         let write_cols = self.write_cols.expect("direct mode writes rows");
         for (vis, vis_in) in self.vis_cols.iter_mut().zip(&self.front.vis_in) {
             let output_id = vis.output_id.expect("direct mode writes vis column");
@@ -1274,27 +1262,46 @@ impl FastArrayPath {
         write_session
             .push_f64_rows(write_cols.uvw_id, &[3], n, &self.front.uvw_in)
             .map_err(|source| write_err(output_path, source))?;
-        let (w_slice, s_slice) = if corr_axes.is_some() {
-            (&self.weight_out[..], &self.sigma_out[..])
-        } else {
-            (&self.front.weight_in[..], &self.front.sigma_in[..])
+        let write_spectra = |path: &mut Self, session: &mut MeasurementSetWriteSession| {
+            path.write_direct_spectra(
+                bins,
+                corr_axes,
+                dims,
+                zero_copy,
+                visibility.corrected_becomes_data(),
+                session,
+                output_path,
+            )
         };
+        self.selected_scalar_noise(corr_axes, n, in_corr);
+        // When no WEIGHT_SPECTRUM column was selected, usewtspectrum
+        // broadcasts the original WEIGHT before DATA derives 1/SIGMA².
+        let expand_scalars = self.fill_standard && !self.read_weight_spec;
+        if expand_scalars {
+            write_spectra(self, write_session)?;
+        }
+        let (weights, sigmas) = if corr_axes.is_some() {
+            (&mut self.weight_out[..], &mut self.sigma_out[..])
+        } else {
+            (&mut self.front.weight_in[..], &mut self.front.sigma_in[..])
+        };
+        match self.align_mode {
+            ScalarNoiseAlign::None => {}
+            ScalarNoiseAlign::Transform => visibility.align_scalar_weights_slices(weights, sigmas),
+            ScalarNoiseAlign::Split => {
+                legacy_split::align_row_noise_slices(visibility, weights, sigmas)
+            }
+        }
         write_session
-            .push_f32_rows(write_cols.weight_id, &[out_corr], n, w_slice)
+            .push_f32_rows(write_cols.weight_id, &[out_corr], n, weights)
             .map_err(|source| write_err(output_path, source))?;
         write_session
-            .push_f32_rows(write_cols.sigma_id, &[out_corr], n, s_slice)
+            .push_f32_rows(write_cols.sigma_id, &[out_corr], n, sigmas)
             .map_err(|source| write_err(output_path, source))?;
-
-        self.write_direct_spectra(
-            bins,
-            corr_axes,
-            dims,
-            zero_copy,
-            visibility.corrected_becomes_data(),
-            write_session,
-            output_path,
-        )
+        if !expand_scalars {
+            write_spectra(self, write_session)?;
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
