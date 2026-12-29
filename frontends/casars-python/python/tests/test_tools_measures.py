@@ -226,6 +226,22 @@ def test_records_are_queried_as_casa_queries_them(caplog: pytest.LogCaptureFixtu
     ]
 
 
+def test_getvalue_preserves_wrapped_components_without_sharing_arrays() -> None:
+    me = measures()
+    channels = np.array([[1400.25, 1400.75, 1401.5], [1410.0, 1411.5, 1413.75]])
+    offset = frequency("LSRK", 125.0)
+    component = {"unit": "MHz", "value": channels}
+    record = {"type": "frequency", "refer": "LSRK", "m0": component, "offset": offset}
+    result = me.getvalue({"return": record, "xyz": q(1.0, "m")})
+    assert list(result) == ["m0", "offset"]
+    assert result["offset"] == offset
+    assert result["m0"]["unit"] == "MHz"
+    values = result["m0"]["value"]
+    np.testing.assert_array_equal(values, channels, strict=True)
+    values[0, 0] = 0
+    assert channels[0, 0] == 1400.25
+
+
 def test_measures_show_as_casa_shows_them() -> None:
     me = measures()
     assert me.show(me.direction("J2000", "12h00m00", "45d00m00")) == "[3.14159, 0.785398] J2000"

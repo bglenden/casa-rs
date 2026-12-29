@@ -8,6 +8,8 @@
 //! and string ones of NumPy's unicode type, as casatools returns them.
 //! [`CasaValue::from_record`] converts a casacore record built in Rust.
 
+use std::collections::BTreeMap;
+
 use casa_core::{ArrayValue, RecordValue, ScalarValue, Value};
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 use num_complex::Complex64;
@@ -85,33 +87,32 @@ impl CasaValue {
         }
     }
 
-    /// An argument as CASA hands a record field back (`me.getvalue`).
-    pub(crate) fn from_variant(value: &Variant) -> Self {
+    /// Preserve the captured fields and their key order for `me.getvalue`.
+    pub(crate) fn from_variant_record(fields: BTreeMap<String, Variant>) -> Self {
+        Self::Record(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key, Self::from_variant(value)))
+                .collect(),
+        )
+    }
+
+    pub(super) fn from_variant(value: Variant) -> Self {
         match value {
             Variant::Empty => Self::List(Vec::new()),
-            Variant::Bool(flag) => Self::Bool(*flag),
-            Variant::Number(number) => Self::Float(*number),
-            Variant::Text(text) | Variant::Other(text) => Self::Text(text.clone()),
-            Variant::Texts(texts) => Self::Texts(texts.clone()),
-            Variant::Numbers(numbers) => Self::floats(numbers.clone()),
-            Variant::Complex(value) => Self::Complex(*value),
+            Variant::Bool(flag) => Self::Bool(flag),
+            Variant::Number(number) => Self::Float(number),
+            Variant::Text(text) | Variant::Other(text) => Self::Text(text),
+            Variant::Texts(texts) => Self::Texts(texts),
+            Variant::Numbers(numbers) => Self::floats(numbers),
+            Variant::Complex(value) => Self::Complex(value),
             Variant::Complexes(values) => Self::Complexes {
                 shape: vec![values.len()],
-                values: values.clone(),
+                values,
             },
-            Variant::ComplexArray { shape, values } => Self::Complexes {
-                shape: shape.clone(),
-                values: values.clone(),
-            },
-            Variant::Array { shape, values } => Self::Floats {
-                shape: shape.clone(),
-                values: values.clone(),
-            },
-            Variant::Record(record) => Self::record(
-                record
-                    .iter()
-                    .map(|(key, value)| (key.clone(), Self::from_variant(value))),
-            ),
+            Variant::ComplexArray { shape, values } => Self::Complexes { shape, values },
+            Variant::Array { shape, values } => Self::Floats { shape, values },
+            Variant::Record(record) => Self::from_variant_record(record.fields),
         }
     }
 
