@@ -181,7 +181,17 @@ impl TsysPlan {
         } else {
             (input.as_slice(), output.as_slice())
         };
-        ComplexSolution::of(grid)
+        let temperatures = ComplexSolution::of(grid);
+        // On an identical grid the real samples are already in output order.
+        // A flagged channel still needs the interpolator to fill the gap.
+        if temperatures.channels == input.len()
+            && !temperatures.flags.contains(&true)
+            && input == output
+            && input.iter().all(|frequency| frequency.is_finite())
+        {
+            return Ok(Some(temperatures));
+        }
+        temperatures
             .resample_real_array_frequency(input, output, self.table.interp.frequency_mode())
             .map(Some)
     }
@@ -279,10 +289,12 @@ fn valid_temperature(
 }
 
 fn inverse_mean(solution: Option<&ComplexSolution>, receptor: usize, channels: usize) -> f32 {
+    // CASA rounds both the channel sum and the mean to single precision
+    // before inversion. The difference accumulates across wide spectra.
     let (sum, count) = (0..channels)
         .filter_map(|channel| valid_temperature(solution, receptor, channel))
-        .fold((0.0_f64, 0), |(sum, count), value| {
-            (sum + f64::from(value), count + 1)
+        .fold((0.0_f32, 0_usize), |(sum, count), value| {
+            (sum + value, count + 1)
         });
     // A missing solution or an all-zero temperature leaves the scalar
     // weight factor at unity. The spectrum calculation uses each channel,
@@ -290,6 +302,6 @@ fn inverse_mean(solution: Option<&ComplexSolution>, receptor: usize, channels: u
     if sum == 0.0 {
         1.0
     } else {
-        (f64::from(count) / sum) as f32
+        (sum / count as f32).recip()
     }
 }
