@@ -1109,14 +1109,12 @@ fn write_prior_caltable(
         );
     }
     let specified_sky = crate::sd_solver::is_sky_subtype(subtype);
-    // Keep EOP observation order and the sky setter's order for identical
-    // antenna pairs. Switched power already has CASA's SPW, time, antenna
-    // order unless an append interleaves new and existing solutions.
-    if request.caltype == GencalType::Eop
-        || specified_sky
-        || (request.caltype.is_switched_power()
-            && mode != crate::output::CalibrationOutputMode::Append)
-    {
+    let eop = request.caltype == GencalType::Eop;
+    let ordered_power =
+        request.caltype.is_switched_power() && mode != crate::output::CalibrationOutputMode::Append;
+    // Keep EOP observation order and the sky setter's identical pairs.
+    // Only appends can disturb switched power's SPW, time, antenna order.
+    if eop || specified_sky || ordered_power {
         writer.preserve_row_order();
     }
 
@@ -1191,7 +1189,6 @@ fn write_prior_caltable(
     }
 
     let present_windows = rows.iter().map(|row| row.spw_id).collect::<BTreeSet<_>>();
-    let eop = request.caltype == GencalType::Eop;
     crate::table_maintenance::write_standard_calibration_subtables(
         ms,
         writer.output_path(),
