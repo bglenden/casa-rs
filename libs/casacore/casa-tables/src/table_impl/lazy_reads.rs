@@ -48,7 +48,8 @@ impl TableImpl {
         Ok(loaded)
     }
 
-    pub(super) fn load_scalar_column_now(
+    fn load_scalar_column_now(
+        &self,
         source: &LazyRowsSource,
         column: &str,
     ) -> Result<Vec<Option<ScalarValue>>, TableError> {
@@ -58,7 +59,7 @@ impl TableImpl {
         ));
         let storage = CompositeStorage;
         let row_hint = Some(source.row_count_hint as u64);
-        let values = match source.read_metadata.get() {
+        let mut values = match source.read_metadata.get() {
             Some(metadata) => storage.load_plain_scalar_column(
                 &source.path,
                 &metadata.table_dat,
@@ -82,6 +83,13 @@ impl TableImpl {
                     values.len()
                 )),
             );
+        }
+        if let Some(overrides) = self.pending_scalar_cells.by_column.get(column) {
+            for (&row, value) in overrides {
+                if let Some(cell) = values.get_mut(row) {
+                    *cell = Some(value.clone());
+                }
+            }
         }
         Ok(values)
     }
@@ -386,6 +394,9 @@ impl TableImpl {
             }
         }
         for (column, overrides) in &self.pending_scalar_cells.by_column {
+            if self.has_loaded_scalar_column(column) {
+                continue;
+            }
             apply_prepared_scalar_overrides(&mut loaded.rows, column, overrides);
             for row_index in overrides.keys() {
                 defined(column, *row_index);
@@ -446,18 +457,9 @@ impl TableImpl {
                 }
             }
         }
-        if !self.pending_scalar_cells.by_column.is_empty() {
-            let pending = std::mem::take(&mut self.pending_scalar_cells.by_column);
-            if let Some(loaded) = self.loaded_rows.get_mut() {
-                for (column, rows) in pending {
-                    for (row_index, value) in rows {
-                        if let Some(row) = loaded.rows.get_mut(row_index) {
-                            row.upsert(column.clone(), Value::Scalar(value));
-                        }
-                    }
-                }
-            }
-        }
+        // Both row initialization paths already overlaid the latest scalar
+        // writes. Reapplying earlier sparse values would undo cached edits.
+        self.pending_scalar_cells.by_column.clear();
         Ok(self
             .loaded_rows
             .get_mut()
@@ -486,22 +488,23 @@ impl TableImpl {
             return Ok(LazyScalarLookup::Unknown);
         };
 
+        let cached_column = self.loaded_scalar_columns.get(column);
+        if let Some(values) = cached_column.and_then(OnceLock::get) {
+            return match values.get(row_index) {
+                Some(Some(value)) => Ok(LazyScalarLookup::Hit(value)),
+                Some(None) | None => Ok(LazyScalarLookup::Missing),
+            };
+        }
         if let Some(overrides) = self.pending_scalar_cells.by_column.get(column)
             && let Some(value) = overrides.get(&row_index)
         {
             return Ok(LazyScalarLookup::Hit(value));
         }
 
-        let Some(cached_column) = self.loaded_scalar_columns.get(column) else {
+        let Some(cached_column) = cached_column else {
             return Ok(LazyScalarLookup::Unknown);
         };
-        if let Some(values) = cached_column.get() {
-            return match values.get(row_index) {
-                Some(Some(value)) => Ok(LazyScalarLookup::Hit(value)),
-                Some(None) | None => Ok(LazyScalarLookup::Missing),
-            };
-        }
-        let loaded = Self::load_scalar_column_now(source, column)?;
+        let loaded = self.load_scalar_column_now(source, column)?;
         let _ = cached_column.set(loaded);
         match cached_column
             .get()
@@ -529,7 +532,7 @@ impl TableImpl {
             return Ok(None);
         };
         if cached_column.get().is_none() {
-            let loaded = Self::load_scalar_column_now(source, column)?;
+            let loaded = self.load_scalar_column_now(source, column)?;
             let _ = cached_column.set(loaded);
         }
 
@@ -555,33 +558,18 @@ impl TableImpl {
         if let Some(cached_column) = self.loaded_scalar_columns.get(column)
             && let Some(values) = cached_column.get()
         {
-            let mut values = values.clone();
-            if let Some(overrides) = self.pending_scalar_cells.by_column.get(column) {
-                for (&row_index, value) in overrides {
-                    if let Some(cell) = values.get_mut(row_index) {
-                        *cell = Some(value.clone());
-                    }
-                }
-            }
-            return Ok(Some(values));
+            return Ok(Some(values.clone()));
         }
 
         let Some(source) = &self.lazy_rows else {
             return Ok(None);
         };
 
-        let mut values = Self::load_scalar_column_now(source, column)?;
+        let values = self.load_scalar_column_now(source, column)?;
         if let Some(cached_column) = self.loaded_scalar_columns.get(column)
             && cached_column.get().is_none()
         {
             let _ = cached_column.set(values.clone());
-        }
-        if let Some(overrides) = self.pending_scalar_cells.by_column.get(column) {
-            for (&row_index, value) in overrides {
-                if let Some(cell) = values.get_mut(row_index) {
-                    *cell = Some(value.clone());
-                }
-            }
         }
         Ok(Some(values))
     }

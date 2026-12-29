@@ -1380,7 +1380,7 @@ fn collect_sparse_scalar_group_values_from_current_cells(
         };
         let mut values = Vec::with_capacity(row_indices.len());
         for &row_index in row_indices {
-            if let Some(value) = pending_values.get(&row_index) {
+            if let Some(value) = pending_values(row_index) {
                 values.push((row_index, Some(value.clone())));
             }
         }

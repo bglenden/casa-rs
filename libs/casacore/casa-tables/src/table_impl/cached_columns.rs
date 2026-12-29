@@ -76,8 +76,8 @@ impl TableImpl {
             let values = values_by_column
                 .entry(column.to_string())
                 .or_insert_with(|| vec![None; source.row_count_hint]);
-            if let Some(overrides) = self.pending_scalar_cells.by_column.get(column) {
-                for (&row_index, value) in overrides {
+            if let Some(overrides) = self.scalar_edits(column) {
+                for (row_index, value) in overrides.iter() {
                     if let Some(cell) = values.get_mut(row_index) {
                         *cell = Some(value.clone());
                     }
@@ -180,8 +180,8 @@ impl TableImpl {
                     source.row_count_hint
                 )));
             }
-            if let Some(overrides) = self.pending_scalar_cells.by_column.get(column) {
-                for (&row_index, value) in overrides {
+            if let Some(overrides) = self.scalar_edits(column) {
+                for (row_index, value) in overrides.iter() {
                     set_required_scalar_column_value(values, row_index, value, column)?;
                 }
             }
@@ -240,9 +240,9 @@ impl TableImpl {
 
         let mut values =
             Self::load_scalar_column_rows_now(source, column, row_indices, preserve_ism_defaults)?;
-        if let Some(overrides) = self.pending_scalar_cells.by_column.get(column) {
+        if let Some(overrides) = self.scalar_edits(column) {
             for (out_idx, &row_index) in row_indices.iter().enumerate() {
-                if let Some(value) = overrides.get(&row_index)
+                if let Some(value) = overrides.get(row_index)
                     && let Some(cell) = values.get_mut(out_idx)
                 {
                     *cell = Some(value.clone());
@@ -302,9 +302,9 @@ impl TableImpl {
                     "required selected scalar column {column} was not loaded"
                 ))
             })?;
-            if let Some(overrides) = self.pending_scalar_cells.by_column.get(column) {
+            if let Some(overrides) = self.scalar_edits(column) {
                 for (out_idx, &row_index) in row_indices.iter().enumerate() {
-                    if let Some(value) = overrides.get(&row_index) {
+                    if let Some(value) = overrides.get(row_index) {
                         set_required_scalar_column_value(values, out_idx, value, column)?;
                     }
                 }
