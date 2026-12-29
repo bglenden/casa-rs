@@ -10765,6 +10765,22 @@ for the empty list, and the `atmcor` record conversion rejects
 `processspw` before it can write the requested data. casa-rs passes a
 typed empty list and writes window 23 with its spectra unchanged.
 
+## Atmospheric correction can substitute FLOAT_DATA for an explicit DATA selection
+
+With both columns present, CASA 6.7.6.14 writes the same spectra for
+`sdatmcor(datacolumn='data')` and `datacolumn='float_data'`, converting
+the latter to complex values with zero imaginary parts for the DATA
+output. On the atmospheric regression fixture, set the two DATA imaginary
+parts to 0.125 and −0.25 and FLOAT_DATA to half the real part of DATA.
+An off-source pair of 3+0.125i and 3−0.25i comes out as 1.5+0i in both
+hands. Removing only FLOAT_DATA restores the original pair.
+
+CASA's `VisibilityIteratorImpl2::visibilityObserved` reads FLOAT_DATA
+when that column exists. This happens before atmospheric subtraction.
+casa-rs reads the explicitly requested column so that the real correction
+preserves the complex data's imaginary part and leaves off-source samples
+unchanged.
+
 ## Atmospheric correction can index a cropped window from channel zero
 
 On `X320b_sel2.ms`, `sdatmcor(spw='19', outputspw='19:370~407^2',
