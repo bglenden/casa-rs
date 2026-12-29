@@ -113,7 +113,7 @@ pub use headers::wrap_header_segments;
 #[cfg(unix)]
 pub use observation::{
     ObservationPlotOutput, ObservationPlotRowMeta, build_observation_msexplore_output,
-    build_observation_msexplore_payload,
+    build_observation_msexplore_payload, build_observation_plotms_output,
 };
 pub use payload::MsPlotPayload;
 pub use payload::MsScatterGridPayload;

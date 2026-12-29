@@ -37,8 +37,9 @@ use super::spectral::parse_velocity_definition;
 use super::{
     ChannelBin, MsAxis, MsColorAxis, MsDataColumn, MsExploreSpec, MsIterationAxis, MsPlotPayload,
     MsPlotPreset, MsPlotSpec, MsScatterPageItemPayload, MsScatterPagePayload,
-    MsScatterPlotMsMetadata, MsScatterPlotPayload, MsScatterPointRef, PointBudget, build_plot_page,
-    resolve_page_header_lines_from_summary, uses_extended_averaging,
+    MsScatterPlotMsMetadata, MsScatterPlotPayload, MsScatterPointRef, PointBudget,
+    RawSymbolVisibility, build_plot_page, resolve_page_header_lines_from_summary,
+    uses_extended_averaging,
 };
 use crate::plot::{ListObsPlotKind, ListObsPlotSpec, build_listobs_plot_payload_from_summary};
 
@@ -123,6 +124,58 @@ pub fn build_observation_msexplore_output(
     include_flagged: bool,
     collect_rows: bool,
 ) -> Result<ObservationPlotOutput, String> {
+    build_output(
+        observation,
+        spec,
+        allow_decimation,
+        plain_summary,
+        include_flagged,
+        collect_rows,
+        None,
+    )
+}
+
+/// Build the PlotMS payload with the requested clear and flagged symbols.
+pub fn build_observation_plotms_output(
+    observation: &dyn Observation,
+    spec: &MsExploreSpec,
+    symbols: RawSymbolVisibility,
+    collect_rows: bool,
+) -> Result<ObservationPlotOutput, String> {
+    let uv_symbols = match spec.plots.as_slice() {
+        [plot]
+            if plot.x_axis.uses_uvw()
+                && plot.y_axes.len() == 1
+                && plot.y_axis().uses_uvw()
+                && plot.iteration.iteraxis.is_none()
+                && plot.color_by == MsColorAxis::None
+                && !uses_extended_averaging(plot)
+                && plot.averaging.avgchannel.is_none_or(|width| width <= 1) =>
+        {
+            Some(symbols)
+        }
+        _ => None,
+    };
+    build_output(
+        observation,
+        spec,
+        true,
+        None,
+        symbols.flagged,
+        collect_rows,
+        uv_symbols,
+    )
+}
+
+fn build_output(
+    observation: &dyn Observation,
+    spec: &MsExploreSpec,
+    allow_decimation: bool,
+    plain_summary: Option<&ListObsSummary>,
+    include_flagged: bool,
+    collect_rows: bool,
+    uv_symbols: Option<RawSymbolVisibility>,
+) -> Result<ObservationPlotOutput, String> {
     spec.validate()?;
     let needs_summary = !spec.header_items.is_empty()
         || spec.plots.iter().any(|plot| {
@@ -152,6 +205,7 @@ pub fn build_observation_msexplore_output(
     let mut opts = BuildOptions {
         point_budget: &mut point_budget,
         include_flagged,
+        uv_symbols,
         collect_rows,
         rows: &mut rows,
         min_time_mjd_s: None,
@@ -181,6 +235,7 @@ pub fn build_observation_msexplore_output(
 
 struct BuildOptions<'a> {
     point_budget: &'a mut PointBudget,
+    uv_symbols: Option<RawSymbolVisibility>,
     include_flagged: bool,
     collect_rows: bool,
     rows: &'a mut Vec<ObservationPlotRowMeta>,
@@ -526,6 +581,7 @@ struct ScatterContext<'a> {
     doppler_ref: casa_core::measures::doppler::DopplerRef,
     correlation_required: bool,
     multi_y: bool,
+    uv_symbols: Option<RawSymbolVisibility>,
     include_flagged: bool,
     collect_rows: bool,
     roles: Roles,
@@ -537,6 +593,7 @@ struct ScatterContext<'a> {
     avg_origin_time_s: Option<f64>,
     avg_buckets: BTreeMap<AvgBucketKey, AvgAccumulator>,
     min_time_mjd_s: Option<f64>,
+    saw_uv_row: bool,
     contributing_rows: usize,
     contributing_points: usize,
 }
@@ -593,6 +650,7 @@ fn build_scatter_plot_inner(
         doppler_ref,
         correlation_required,
         multi_y: plot.y_axes.len() > 1,
+        uv_symbols: opts.uv_symbols,
         include_flagged: opts.include_flagged,
         collect_rows: opts.collect_rows,
         roles,
@@ -604,6 +662,7 @@ fn build_scatter_plot_inner(
         avg_origin_time_s: None,
         avg_buckets: BTreeMap::new(),
         min_time_mjd_s: None,
+        saw_uv_row: false,
         contributing_rows: 0,
         contributing_points: 0,
     };
@@ -627,7 +686,12 @@ fn build_scatter_plot_inner(
                 .map_or(min_time, |prev| prev.min(min_time)),
         );
     }
-    if ctx.contributing_points == 0 {
+    if ctx.contributing_points == 0 && ctx.saw_uv_row {
+        // PlotMS exports an empty section when the selection has rows
+        // but the chosen symbols hide every projected point.
+        ctx.panel_order.push("all".into());
+        ctx.panels.insert("all".into(), PanelAccum::default());
+    } else if ctx.contributing_points == 0 {
         return Err(format!(
             "{} produced no unflagged visibility points for the current selection",
             plot.preset
@@ -933,6 +997,21 @@ fn process_batch(
                 params.corr_slots,
                 ctx.include_flagged,
             );
+            if let Some(symbols) = ctx.uv_symbols {
+                ctx.saw_uv_row = true;
+                // Do not retain text metadata for a row with no visible point.
+                if !symbols.unflagged
+                    && (!symbols.flagged
+                        || !flag_row
+                            && !params.bins.iter().any(|bin| {
+                                let flags = batch.group.flags.expect("requested flags");
+                                bin.channels()
+                                    .all(|ch| params.corr_slots.iter().all(|&c| flags[[s, ch, c]]))
+                            }))
+                {
+                    continue;
+                }
+            }
             if !has_any_cell {
                 continue;
             }
@@ -1033,16 +1112,14 @@ fn sample_presence(
                     .group
                     .weights
                     .is_none_or(|w| w[[sample, ch, corr]].is_finite());
-                let is_padding = flagged && !(finite_vals && finite_weights);
-                if !flagged {
-                    all_flagged = false;
-                }
-                if include_flagged {
-                    if !is_padding && finite_vals && finite_weights {
-                        any_usable = true;
-                    }
-                } else if !validity.excluded(sample, ch, corr) {
-                    any_usable = true;
+                all_flagged &= flagged;
+                any_usable |= if include_flagged {
+                    finite_vals && finite_weights
+                } else {
+                    !validity.excluded(sample, ch, corr)
+                };
+                if any_usable && !all_flagged {
+                    return (false, true);
                 }
             }
         }
@@ -1087,10 +1164,11 @@ fn emit_sample_points(
 
         for bin in bins {
             ids.channel = Some(bin.display_channel());
-            let series_group = series_group_for(ctx.plot.color_by, &ids);
+
             let mut bin_vals = Vec::new();
             let mut bin_weights = Vec::new();
-            let mut bin_flags = Vec::new();
+            let mut any_flagged = false;
+            let mut all_flagged = true;
             let mut bin_wspec = Vec::new();
             let (mut freq_sum, mut freq_n) = (0.0, 0usize);
 
@@ -1110,13 +1188,14 @@ fn emit_sample_points(
                         .weights
                         .is_none_or(|w| w[[info.sample, ch, c]].is_finite());
                     if ctx.include_flagged {
-                        if (flagged && !(finite_v && finite_w)) || !finite_v || !finite_w {
+                        if !finite_v || !finite_w {
                             continue;
                         }
                     } else if validity.excluded(info.sample, ch, c) {
                         continue;
                     }
-                    bin_flags.push(flagged);
+                    any_flagged |= flagged;
+                    all_flagged &= flagged;
                     let weight = batch
                         .group
                         .weights
@@ -1141,19 +1220,25 @@ fn emit_sample_points(
                     }
                 }
             }
-            if bin_flags.is_empty() {
+            if bin_wspec.is_empty() {
                 continue;
             }
-            let mean_weight = if bin_wspec.is_empty() {
-                1.0
-            } else {
-                bin_wspec.iter().sum::<f64>() / bin_wspec.len() as f64
+            // A UV point collapses the selected correlations, and in metres
+            // also all selected channels. A single clear cell keeps it clear.
+            let series_group = match ctx.uv_symbols {
+                Some(symbols) if all_flagged && symbols.flagged => helpers::SeriesGroup {
+                    key: "flagged".into(),
+                    label: "Flagged".into(),
+                },
+                Some(symbols) if !symbols.unflagged => continue,
+                _ => series_group_for(ctx.plot.color_by, &ids),
             };
+            let mean_weight = bin_wspec.iter().sum::<f64>() / bin_wspec.len() as f64;
             let eval_ctx = AxisEvalInput {
                 values: &bin_vals,
                 weights: &bin_weights,
                 weight_spectrum: &bin_wspec,
-                flag_any: bin_flags.iter().any(|&f| f),
+                flag_any: any_flagged,
                 flag_row: info.flag_row,
                 mean_weight,
                 time_mjd_s: info.time_mjd_s,

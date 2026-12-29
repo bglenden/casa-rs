@@ -6,8 +6,34 @@ import pytest
 
 from casars import tasks
 from casars.tools import table
-from _ms_fixtures import trial_store
+from _ms_fixtures import FIXTURES, TRIAL, trial_store
 
+
+@pytest.mark.parametrize(("suffix", "window", "channel"), [("ms", "1", 50), ("ps.zarr", "0", 13)])
+def test_plotms_uvw_flags_follow_the_displayed_point(tmp_path, suffix, window, channel):
+    source = trial_store(tmp_path, f"mssel_test_small.{suffix}",
+                         fixtures=FIXTURES if suffix == "ms" else TRIAL)
+    output = tmp_path / "uv.txt"
+    marked = dict(customflaggedsymbol=True, flaggedsymbolshape="diamond")
+    only_marked = dict(**marked, customsymbol=True, symbolshape="nosymbol")
+
+    def points(spw, **options):
+        tasks.plotms(vis=str(source), scan="3", spw=spw, correlation="XX", showgui=False,
+                     xaxis="u", yaxis="v", plotfile=str(output), overwrite=True, **options)
+        lines = output.read_text().splitlines()
+        return {tuple(line.split()) for line in lines if line and not line.startswith("#")}
+
+    # CASA PlotMS 2.9.1 on ALMA scan 3. Two points have a flag only in
+    # this channel. XRADIO stores the descending window in reverse order.
+    selected = f"{window}:{channel}"
+    clear = points(selected)
+    flagged = points(selected, **only_marked)
+    assert (len(clear), len(flagged)) == (343, 25)
+    assert clear.isdisjoint(flagged)
+    assert clear | flagged == points(selected, **marked)
+    assert len(points(window, **only_marked)) == 23
+    assert not points(selected, customsymbol=True, symbolshape="nosymbol")
+    assert "# No data to export" in output.read_text()
 
 
 def test_elevation_against_time_uses_array_position_per_buffer(tmp_path):
