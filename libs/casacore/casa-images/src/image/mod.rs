@@ -44,6 +44,9 @@ mod masks;
 mod metadata;
 mod replacement;
 mod storage;
+mod transpose;
+
+pub use transpose::copy_transposed_image;
 
 pub use history::add_image_history;
 pub use history::append_image_history_entries;

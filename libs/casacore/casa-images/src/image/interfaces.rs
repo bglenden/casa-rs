@@ -108,26 +108,11 @@ impl<T: ImagePixel> MutableImageInterface<T> for PagedImage<T> {
         name: &str,
         edit: impl FnOnce(&mut MaskSliceWriter<'_>) -> Result<(), ImageError>,
     ) -> Result<(), ImageError> {
-        let record = match self.table.keywords().get(MASKS_KEYWORD) {
-            Some(Value::Record(masks)) => masks.get(name),
-            _ => None,
-        };
-        let (Some(image_path), Some(Value::Record(record))) = (&self.path, record) else {
+        let Some(mut mask) = self.open_mask_writer(name)? else {
             return edit(&mut |data, start| self.put_mask_slice(name, data, start));
         };
-        let relative_path = Self::persistent_mask_relative_path(record)?;
-        let path = casa_tables::add_directory(&relative_path, image_path);
-        let mut mask = PagedArray::<bool>::open_with_cache(path, self.cache_bytes())?;
-        if mask.shape() != self.shape() {
-            return Err(ImageError::ShapeMismatch {
-                expected: self.shape.clone(),
-                got: mask.shape().to_vec(),
-            });
-        }
         let edited = edit(&mut |data, start| mask.put_slice(data, start).map_err(Into::into));
         let flushed = mask.flush().map_err(Into::into);
-        // Other names can point at the same on-disk mask.
-        self.persistent_masks.borrow_mut().clear();
         edited.and(flushed)
     }
 

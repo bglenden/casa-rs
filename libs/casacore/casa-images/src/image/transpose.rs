@@ -4,16 +4,18 @@
 
 use ndarray::{ArrayD, Axis, IxDyn};
 
-use casa_images::{ImageError, ImageInterface, MutableImageInterface};
-
-use super::axes::StridedSection;
+use super::{
+    ImageError, ImageInterface, MutableImageInterface, PagedImage, validate_mask_slice_write,
+};
+use casa_lattices::{LatticeMut, TraversalCursorIter, TraversalSpec};
 
 /// Copy an image into an already allocated transposed image.
 ///
 /// `order` names the old axis at each output axis. `reverse` is indexed by
 /// the old axes and selects those that should count from the far edge.
 /// If the source has a default pixel mask, its transposed result is the
-/// destination's default `mask0`.
+/// destination's default `mask0`. A paged mask shares one bounded tile cache
+/// across the copy and is flushed before it becomes the default.
 ///
 /// # Errors
 ///
@@ -48,40 +50,55 @@ pub fn copy_transposed_image(
         });
     }
 
-    let zeros = vec![0; rank];
     let ones = vec![1; rank];
-    let section = StridedSection {
-        start: &zeros,
-        shape,
-        stride: &ones,
-    };
+    let mut tile = source.nice_cursor_shape();
+    tile.truncate(rank);
+    tile.iter_mut().for_each(|n| *n = (*n).max(1));
+    let mut cursors = TraversalCursorIter::new(shape.to_vec(), tile, TraversalSpec::tiles());
     let mut mask_created = false;
-    for cursor in section.cursors(source.nice_cursor_shape()) {
+    let mut paged_mask = None;
+    let copied = cursors.try_for_each(|cursor| -> Result<(), ImageError> {
         let cursor = cursor?;
         let data = source.get_slice(&cursor.position, &cursor.shape, &ones)?;
-        let old_start = cursor
-            .position
+        let start = order
             .iter()
-            .zip(&cursor.shape)
-            .enumerate()
-            .map(|(axis, (&start, &count))| {
+            .map(|&axis| {
+                let origin = cursor.position[axis];
                 if reverse[axis] {
-                    shape[axis] - start - count
+                    shape[axis] - origin - cursor.shape[axis]
                 } else {
-                    start
+                    origin
                 }
             })
             .collect::<Vec<_>>();
-        let start: Vec<_> = order.iter().map(|&axis| old_start[axis]).collect();
         output.put_slice(&transpose(data, order, reverse), &start)?;
         if let Some(mask) = source.get_mask_slice(&cursor.position, &cursor.shape, &ones)? {
             if !mask_created {
                 output.create_filled_mask("mask0", true)?;
+                if let Some(image) = output
+                    .as_any()
+                    .and_then(|o| o.downcast_ref::<PagedImage<f32>>())
+                {
+                    image.check_writable()?;
+                    paged_mask = image.open_mask_writer("mask0")?;
+                }
                 mask_created = true;
             }
-            output.put_mask_slice("mask0", &transpose(mask, order, reverse), &start)?;
+            let mask = transpose(mask, order, reverse);
+            if let Some(writer) = &mut paged_mask {
+                validate_mask_slice_write(&expected, mask.shape(), &start)?;
+                writer.put_slice(&mask, &start)?;
+            } else {
+                output.put_mask_slice("mask0", &mask, &start)?;
+            }
         }
-    }
+        Ok(())
+    });
+    // Finish even after a failed read, preserving the first error. Flushing
+    // each slice would discard the decoded mask tiles before the next write.
+    let flushed = paged_mask.as_ref().map(|mask| mask.flush()).transpose();
+    copied?;
+    flushed?;
     if mask_created {
         output.set_default_mask("mask0")?;
     }
