@@ -308,33 +308,37 @@ pub fn compute_robust_stats_with_cancellation(
         }
         StatisticsAlgorithm::Chauvenet { zscore, maxiter } => {
             let max_iterations = if *maxiter < 0 { 1000 } else { *maxiter };
+            let mut current = sample;
             let mut kept = Vec::with_capacity(sample.len());
-            for batch in batches(sample, cancellation) {
-                kept.extend_from_slice(batch?);
-            }
-            let mut previous_npts: Option<f64> = None;
             let mut reductions = 0;
-            for iteration in 0..=max_iterations {
-                let stats = classical_stats(&kept, cancellation)?;
-                if iteration > 0 && previous_npts == Some(stats.npts) {
-                    break;
+            for _ in 0..=max_iterations {
+                // Only the final sample needs positions and order statistics.
+                let mut moments = RunningStats::default();
+                for batch in batches(current, cancellation) {
+                    for point in batch? {
+                        moments.push(point.value);
+                    }
                 }
+                let npts = current.len();
                 let z = if *zscore >= 0.0 {
                     *zscore
                 } else {
-                    max_zscore(stats.npts as u64)
+                    max_zscore(npts as u64)
                 };
-                let center = if stats.npts == 0. { 0. } else { stats.mean };
-                let low = center - z * stats.sigma;
-                let high = center + z * stats.sigma;
                 // Casacore replaces the range on the original data at each
                 // iteration. An empty previous range has mean and sigma zero.
+                let center = moments.statistic(Statistic::Mean).unwrap_or(0.0);
+                let width = z * moments.statistic(Statistic::Sigma).unwrap_or(0.0);
+                let (low, high) = (center - width, center + width);
                 kept.clear();
                 extend_range(&mut kept, sample, low, high, cancellation)?;
-                if kept.len() < stats.npts as usize {
+                if kept.len() == npts {
+                    break;
+                }
+                if kept.len() < npts {
                     reductions += 1;
                 }
-                previous_npts = Some(stats.npts);
+                current = &kept;
             }
             let mut stats = classical_stats(&kept, cancellation)?;
             stats.chauvenet_iterations = Some(reductions.min(max_iterations as usize));
@@ -369,7 +373,7 @@ pub fn compute_robust_stats_with_cancellation(
                     values.push(2.0 * center_value - point.value);
                 }
             }
-            let mut stats = classical_stats_of_values(&values, cancellation)?;
+            let mut stats = classical_stats_of_values(&mut values, cancellation)?;
             stats.median = center_value;
             let extremum = real_extremum(&reals, *upper, cancellation)?;
             if *upper {
@@ -446,8 +450,8 @@ fn classical_stats(
     sample: &[SamplePoint],
     cancellation: Option<&Cancellation>,
 ) -> Result<RobustSampleStats, StatisticsInterrupted> {
-    let values = sample_values(sample, cancellation)?;
-    let mut stats = classical_stats_of_values(&values, cancellation)?;
+    let mut values = sample_values(sample, cancellation)?;
+    let mut stats = classical_stats_of_values(&mut values, cancellation)?;
     let mut minpos = None;
     let mut maxpos = None;
     for batch in batches(sample, cancellation) {
@@ -467,9 +471,9 @@ fn classical_stats(
     Ok(stats)
 }
 
-/// The classical statistics of a bare value sample, without positions.
+/// Compute moments in sample order, then reuse the values for order statistics.
 fn classical_stats_of_values(
-    values: &[f64],
+    values: &mut [f64],
     cancellation: Option<&Cancellation>,
 ) -> Result<RobustSampleStats, StatisticsInterrupted> {
     let npts = values.len();
@@ -500,17 +504,13 @@ fn classical_stats_of_values(
         .map(|statistic| moments.finish(statistic))
     };
     check(cancellation)?;
-    let mut workspace = Vec::with_capacity(npts);
-    for batch in batches(values, cancellation) {
-        workspace.extend_from_slice(batch?);
-    }
     let OrderStatsSummary {
         median,
         q1,
         q3,
         quartile,
         mad: medabsdevmed,
-    } = framework_order_summary(&mut workspace, cancellation)?;
+    } = framework_order_summary(values, cancellation)?;
     Ok(RobustSampleStats {
         npts: npts as f64,
         min,
@@ -842,7 +842,7 @@ mod tests {
     #[test]
     fn framework_quantiles_and_median() {
         let stats =
-            classical_stats_of_values(&[7.0, 0.0, 2.0, 1.0, 6.0, 4.0, 5.0, 3.0], None).unwrap();
+            classical_stats_of_values(&mut [7.0, 0.0, 2.0, 1.0, 6.0, 4.0, 5.0, 3.0], None).unwrap();
         assert_eq!([stats.q1, stats.median, stats.q3], [1.0, 3.5, 5.0]);
         assert_eq!(
             sample_median(&sample(&[6.0, 4.0, 0.0, 2.0, 3.0, 5.0, 1.0]), None).unwrap(),
@@ -1052,6 +1052,26 @@ mod tests {
     }
 
     #[test]
+    fn chauvenet_reapplies_the_range_to_the_original_sample() {
+        // A zero-width range at 1.5 is empty. The next range is [0, 0],
+        // which admits the original zero again.
+        let points = sample(&[1.0, 2.0, 0.0, 3.0]);
+        for (maxiter, npts, pos, iterations) in [(0, 0.0, None, 0), (1, 1.0, Some(2), 1)] {
+            let algorithm = StatisticsAlgorithm::Chauvenet {
+                zscore: 0.0,
+                maxiter,
+            };
+            let RobustStats::Sample(stats) = compute_robust_stats(&points, &algorithm).unwrap()
+            else {
+                panic!("Chauvenet reports sample statistics");
+            };
+            assert_eq!(stats.npts, npts);
+            assert_eq!(stats.minpos, pos);
+            assert_eq!(stats.chauvenet_iterations, Some(iterations));
+        }
+    }
+
+    #[test]
     fn chauvenet_converges_on_a_clean_sample() {
         let mut values: Vec<f64> = (0..100).map(|index| index as f64).collect();
         values.push(1000.0);
@@ -1070,6 +1090,9 @@ mod tests {
         };
         assert_eq!(stats.npts, 100.0);
         assert_eq!(stats.max, 99.0);
+        assert_eq!(stats.chauvenet_iterations, Some(1));
+        assert_eq!((stats.q1, stats.median, stats.q3), (24.0, 49.5, 74.0));
+        assert_eq!(stats.medabsdevmed, 25.0);
         // A tight fixed z-score drives the sample to a stable core.
         let stats = match compute_robust_stats(
             &points,
