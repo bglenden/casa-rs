@@ -52,13 +52,21 @@ pub(super) fn sign(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlErro
 }
 
 pub(super) fn fmod(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
+    use ExprValue::{Float, Int, Null};
+
     check_arity(name, args, 2)?;
-    if args[0].is_null() || args[1].is_null() {
-        return Ok(ExprValue::Null);
+    match (&args[0], &args[1]) {
+        (Null, _) | (_, Null) => Ok(Null),
+        (Int(_), Int(0)) => Err(TaqlError::DivisionByZero),
+        // FMOD keeps the dividend's sign. MIN % -1 has remainder zero.
+        (Int(a), Int(b)) => Ok(Int(a.wrapping_rem(*b))),
+        (Float(a), Float(b)) => Ok(Float(a % b)),
+        (Int(a), Float(b)) => Ok(Float(*a as f64 % b)),
+        (Float(a), Int(b)) => Ok(Float(a % *b as f64)),
+        _ => Err(TaqlError::TypeError {
+            message: format!("{name} requires two real operands"),
+        }),
     }
-    let a = args[0].to_float()?;
-    let b = args[1].to_float()?;
-    Ok(ExprValue::Float(a % b))
 }
 
 pub(super) fn extreme(
