@@ -140,8 +140,8 @@ impl Column {
         header: &Header,
         ascii: bool,
     ) -> Result<i64> {
-        let format = header.text(&format!("TFORM{}", self.number)).unwrap_or("");
         if ascii {
+            let format = header.text(&format!("TFORM{}", self.number)).unwrap_or("");
             let format_width = format
                 .get(1..)
                 .unwrap_or("")
@@ -152,25 +152,7 @@ impl Column {
                 .parse::<i64>()
                 .map_err(|_| invalid_column(&self.name, "invalid ASCII field width"));
         }
-        if self.heap {
-            let descriptor_bytes = if format.contains('Q') { 16 } else { 8 };
-            Ok((self.repeat as i64).saturating_mul(descriptor_bytes))
-        } else {
-            self.value_bytes(self.repeat)
-        }
-    }
-
-    fn value_bytes(&self, len: usize) -> Result<i64> {
-        let length = i64::try_from(len).unwrap_or(i64::MAX);
-        Ok(match self.code {
-            sys::TBIT => len.div_ceil(8) as i64,
-            sys::TLOGICAL | sys::TSTRING | sys::TBYTE => length,
-            sys::TSHORT => length.saturating_mul(2),
-            sys::TLONG | sys::TINT | sys::TFLOAT => length.saturating_mul(4),
-            sys::TLONGLONG | sys::TDOUBLE | sys::TCOMPLEX => length.saturating_mul(8),
-            sys::TDBLCOMPLEX => length.saturating_mul(16),
-            _ => return Err(invalid_column(&self.name, "field type cannot be listed")),
-        })
+        self.binary_row_bytes(header)
     }
 
     fn listing_bits(

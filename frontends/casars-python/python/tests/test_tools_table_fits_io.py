@@ -152,6 +152,34 @@ def test_fromfits_second_hdu_ascii_and_heap(tmp_path):
     np.testing.assert_array_equal(heap_tab.getcell("DATA", 1), [7])
 
 
+def test_fromfits_keeps_whole_character_fields_and_row_shapes(tmp_path):
+    source = tmp_path / "labels.fits"
+    primary = _fits_header([("SIMPLE", True), ("BITPIX", 8), ("NAXIS", 0), ("EXTEND", True)])
+    # Each 8-byte field is a single CASA string, even when CFITSIO
+    # exposes two 4-byte substrings. The packed flags occupy two bytes.
+    rows = b"".join(
+        struct.pack(">4fH8s8si", 1, 2, 3, 4, 0x8080, name, shape, index)
+        for index, (name, shape) in enumerate([(b"NGC 253 ", b"(2,2)   "), (b"NGC 300 ", b"(1,3)   ")])
+    )
+    header = _fits_header([
+        ("XTENSION", "BINTABLE"), ("BITPIX", 8), ("NAXIS", 2), ("NAXIS1", len(rows) // 2),
+        ("NAXIS2", 2), ("PCOUNT", 0), ("GCOUNT", 1), ("TFIELDS", 5),
+        ("TTYPE1", "DATA"), ("TFORM1", "4E"), ("TTYPE2", "FLAGS"), ("TFORM2", "9X"),
+        ("TTYPE3", "SOURCE"), ("TFORM3", "8A"), ("TDIM3", "(4,2)"),
+        ("TTYPE4", "TDIM1"), ("TFORM4", "8A4"), ("TTYPE5", "ID"), ("TFORM5", "1J"),
+    ])
+    source.write_bytes(primary + header + rows.ljust(2880, b"\0"))
+    out = table().fromfits(str(tmp_path / "labels.table"), str(source))
+    try:
+        assert list(out.getcol("SOURCE")) == ["NGC 253", "NGC 300"]
+        assert list(out.getcol("TDIM1")) == ["(2,2)", "(1,3)"]
+        np.testing.assert_array_equal(out.getcell("DATA", 0), [[1, 3], [2, 4]])
+        np.testing.assert_array_equal(out.getcell("DATA", 1), [[1, 2, 3]])
+        np.testing.assert_array_equal(out.getcol("ID"), [0, 1])
+    finally:
+        out.done()
+
+
 def test_variable_length_tdim_text_uses_each_heap_record(tmp_path):
     source = tmp_path / "heap_tdim.fits"
     primary = _fits_header([("SIMPLE", True), ("BITPIX", 8), ("NAXIS", 0), ("EXTEND", True)])
