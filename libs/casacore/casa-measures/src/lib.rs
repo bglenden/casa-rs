@@ -1167,27 +1167,27 @@ fn load_observatories_from(root: &Path) -> Result<ObservatoryCatalog, MeasuresDa
 fn load_sources_from(root: &Path) -> Result<SourceCatalog, MeasuresDataError> {
     let table = RuntimeTable::open(&root.join("ephemerides/Sources"))?;
     let mjd = table.scalar_f64("MJD")?;
-    let name = table.scalar_string("Name")?;
-    let direction_type = table.scalar_string("Type")?;
+    let mut name = table.scalar_string("Name")?;
+    let mut direction_type = table.scalar_string("Type")?;
     let longitude_deg = table.scalar_f64("Long")?;
     let latitude_deg = table.scalar_f64("Lat")?;
-    let source_col = table.scalar_string("Source")?;
-    let comment = table.scalar_string("Comment")?;
+    let mut source_col = table.scalar_string("Source")?;
+    let mut comment = table.scalar_string("Comment")?;
 
-    let mut entries = Vec::with_capacity(table.row_count());
-    for row in 0..table.row_count() {
-        entries.push(SourceEntry {
-            mjd: mjd[row],
-            name: name[row].clone(),
-            direction_type: direction_type[row].clone(),
-            longitude_deg: longitude_deg[row],
-            latitude_deg: latitude_deg[row],
-            source: source_col[row].clone(),
-            comment: comment[row].clone(),
-        });
-    }
+    let rows = 0..table.row_count();
+    // Release the table's cached columns before allocating the catalog entries.
+    drop(table);
+    let entries = rows.map(|row| SourceEntry {
+        mjd: mjd[row],
+        name: std::mem::take(&mut name[row]),
+        direction_type: std::mem::take(&mut direction_type[row]),
+        longitude_deg: longitude_deg[row],
+        latitude_deg: latitude_deg[row],
+        source: std::mem::take(&mut source_col[row]),
+        comment: std::mem::take(&mut comment[row]),
+    });
 
-    Ok(SourceCatalog::from_entries(entries))
+    Ok(SourceCatalog::from_entries(entries.collect()))
 }
 
 fn load_spectral_lines_from(root: &Path) -> Result<SpectralLineCatalog, MeasuresDataError> {
