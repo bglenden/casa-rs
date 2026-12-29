@@ -14,6 +14,7 @@ import casatasks as casa
 import numpy as np
 
 from applycal_oracle import copy_ms
+from calibration_gencal_specify_oracle import with_second_window
 from calibration_smoothcal_oracle import opened
 from record_casa_returns import make_cal_ms
 
@@ -345,6 +346,27 @@ def selected_correlation(root, vis, correlation):
     return output
 
 
+def check_window_order(root, engines):
+    # Both windows have the same times but disjoint antennas. The missing
+    # antennas must stay flagged in the right window after parallel expansion.
+    vis = root/'two-windows.ms'
+    seed(vis)
+    with_second_window(vis)
+    for name in ('SYSPOWER', 'CALDEVICE'):
+        with opened(vis/name, True) as source:
+            source.putcol('SPECTRAL_WINDOW_ID', source.getcol('ANTENNA_ID') % 2)
+    expected = None
+    for writer, api in engines.items():
+        path = root/f'{writer}-two-windows.cal'
+        assert api.gencal(str(vis), str(path), 'rq') is None
+        actual = read_calibration(path)
+        if expected is None:
+            np.testing.assert_array_equal(actual['SPECTRAL_WINDOW_ID'], np.repeat([0, 1], 60))
+            expected = actual
+        else:
+            compare_columns(actual, expected)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', required=True, type=Path)
@@ -399,6 +421,7 @@ def main():
     parameter_and_failure_controls(root, vis, engines)
     if 'native' in engines:
         protect_external_input_tables(root, vis, engines['native'])
+    check_window_order(root, engines)
     print(f'{len(MODES)} switched-power modes and {applications} applications passed, '
           'plus solver preapply, mixed noise calibration, asynchronous times and refusal controls.')
 
