@@ -45,20 +45,50 @@ pub(super) fn dispersion(
 }
 
 pub(super) fn avdev(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
-    // Average absolute deviation from the mean
     check_arity(name, args, 1)?;
-    let arr = require_array(name, &args[0])?;
-    if arr.data.is_empty() {
+    let (array, mask) = masked_arrays::require_array(name, &args[0])?;
+    if mask.is_some_and(|flags| flags.len() != array.data.len()) {
+        return Err(TaqlError::TypeError {
+            message: format!("{name}() data and mask lengths differ"),
+        });
+    }
+    if array.data.is_empty() {
         return Ok(ExprValue::Null);
     }
-    let vals: Vec<f64> = arr
-        .data
-        .iter()
-        .map(|v| v.to_float())
-        .collect::<Result<_, _>>()?;
-    let mean = vals.iter().sum::<f64>() / vals.len() as f64;
-    let avdev = vals.iter().map(|v| (v - mean).abs()).sum::<f64>() / vals.len() as f64;
-    Ok(ExprValue::Float(avdev))
+
+    // Validate hidden elements too. Both passes use the same unflagged samples.
+    let samples = array.data.iter().enumerate().filter_map(|(i, value)| {
+        let x = match value {
+            ExprValue::Int(x) => Complex64::from(*x as f64),
+            ExprValue::Float(x) => Complex64::from(*x),
+            ExprValue::Complex(x) => *x,
+            _ => {
+                return Some(Err(TaqlError::TypeError {
+                    message: format!(
+                        "{name}() requires numeric elements, got {}",
+                        value.type_name()
+                    ),
+                }));
+            }
+        };
+        (!mask.is_some_and(|flags| flags[i])).then_some(Ok(x))
+    });
+    let mut sum = Complex64::default();
+    let mut count = 0_usize;
+    for x in samples.clone() {
+        sum += x?;
+        count += 1;
+    }
+    if count == 0 {
+        return Ok(ExprValue::Float(0.0));
+    }
+    let mean = sum / count as f64;
+    let mut deviation = 0.0;
+    for x in samples {
+        let d = x? - mean;
+        deviation += if d.im == 0.0 { d.re.abs() } else { d.norm() };
+    }
+    Ok(ExprValue::Float(deviation / count as f64))
 }
 
 pub(super) fn rms(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {

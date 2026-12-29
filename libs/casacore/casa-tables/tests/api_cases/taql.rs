@@ -1079,6 +1079,38 @@ fn any_checks_masked_classifier_inputs_after_a_match() {
 }
 
 #[test]
+fn avdev_measures_distance_from_the_unflagged_complex_mean() {
+    let table = catalog_table();
+    let samples = "[complex(2.,3.),complex(8.,11.),complex(100.,200.)]";
+    let expr = format!("aVdEv(marray({samples}, [id > 0,id > 1,true]))");
+    let result = table
+        .query_result(&format!("SELECT {expr} AS dev WHERE id < 3"))
+        .unwrap();
+    // The first pair is centered at 5+7i with distances 5 and 5.
+    for (i, expected) in [5.0, 0.0, 0.0].into_iter().enumerate() {
+        assert_eq!(
+            result.row(i).unwrap().get("dev"),
+            Some(&Value::Scalar(ScalarValue::Float64(expected)))
+        );
+    }
+    let selected = table.query(&format!("SELECT * WHERE {expr} > 0")).unwrap();
+    assert_eq!(selected.row_numbers(), [0]);
+}
+
+#[test]
+fn avdev_excludes_flagged_outliers_but_checks_their_types() {
+    let table = catalog_table();
+    let selected = table
+        .query("SELECT * WHERE avdev(marray([3,7,100],[false,false,id > 0])) > 2")
+        .unwrap();
+    assert_eq!(selected.row_numbers(), [0]);
+    for input in ["marray([true], [true])", "[datetime('2020/01/01')]"] {
+        let query = format!("SELECT * WHERE avdev({input}) > 0");
+        assert!(matches!(table.query(&query), Err(TableError::Taql(_))));
+    }
+}
+
+#[test]
 fn direct_complex_phase_preserves_precision_and_sample_order() {
     use num_complex::{Complex32, Complex64};
     let mut table = Table::with_schema(
