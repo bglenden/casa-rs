@@ -142,6 +142,34 @@ fn marray_replaces_the_mask_but_binary_operations_combine_masks() {
 }
 
 #[test]
+fn cell_ranks_use_only_unflagged_samples_in_projection_and_selection() {
+    let table = catalog_table();
+    let values = "marray([10,2,100], [id > 0,id > 1,true])";
+    let result = table
+        .query_result(&format!(
+            "SELECT MeDiAn({values}) AS m, FRACTILE({values},0.5) AS f, \
+             median(id) AS s WHERE id < 3"
+        ))
+        .unwrap();
+    assert_eq!(result.row_count(), 3);
+    for (i, (median, fractile)) in [(6., 2.), (2., 2.), (0., 0.)].into_iter().enumerate() {
+        let row = result.row(i).unwrap();
+        for (col, expected) in [("m", median), ("f", fractile), ("s", i as f64)] {
+            assert_eq!(
+                row.get(col),
+                Some(&Value::Scalar(ScalarValue::Float64(expected)))
+            );
+        }
+    }
+    let selected = table
+        .query(&format!(
+            "SELECT * WHERE median({values}) > fractile({values},0.5)"
+        ))
+        .unwrap();
+    assert_eq!(selected.row_numbers(), [0]);
+}
+
+#[test]
 fn rms_excludes_flagged_samples_from_squares_and_count() {
     let table = catalog_table();
     let rms = "rms(marray([3,-4,100], [id > 0,id > 1,true]))";
@@ -170,6 +198,9 @@ fn visibility_reductions_reject_non_numeric_and_non_boolean_operands() {
         "nfalse(isinf(category)) > 0",
         "all(marray([1,2], [true,true]))",
         "rms(marray([name], [true])) > 0",
+        "median(marray([true,false], [true,true])) > 0",
+        "fractile([1,2],true) > 0",
+        "fractile([1,2],1.01) > 0",
         "rms(marray([true,false], [true,true])) > 0",
         "rms([datetime('2020/01/01')]) > 0",
         "any(arraymask(marray(marray([1,2], [true,true]), [0,1])))",

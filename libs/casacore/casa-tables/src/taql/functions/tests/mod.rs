@@ -742,9 +742,26 @@ fn median_odd() {
 }
 
 #[test]
-fn median_even() {
-    let v = call("median", vec![make_float_array(vec![1.0, 2.0, 3.0, 4.0])]);
-    assert_eq!(v, ExprValue::Float(2.5));
+fn median_uses_the_original_cell_size_for_the_even_rule() {
+    use crate::taql::eval::ArrayValue;
+    for (size, expected) in [(100, 1.5), (101, 1.0)] {
+        let data = ArrayValue {
+            shape: vec![size],
+            data: (1..=size).map(|i| ExprValue::Int(i as i64)).collect(),
+        };
+        let mask = (0..size).map(|i| i >= 2).collect();
+        let input = ExprValue::MaskedArray(Box::new(data), mask);
+        assert_eq!(call("median", vec![input]), ExprValue::Float(expected));
+    }
+    let large = make_float_array((1..=256).rev().map(f64::from).collect());
+    assert_eq!(call("median", vec![large]), ExprValue::Float(128.0));
+}
+
+#[test]
+fn median_keeps_the_sign_of_the_middle_zero() {
+    let input = make_float_array(vec![0., -0., 0.]);
+    let value = call("median", vec![input]);
+    assert!(matches!(value, ExprValue::Float(x) if x.to_bits() == (-0.0f64).to_bits()));
 }
 
 #[test]
@@ -760,15 +777,12 @@ fn rms_array() {
 }
 
 #[test]
-fn fractile_array() {
-    let v = call(
-        "fractile",
-        vec![
-            make_float_array(vec![1.0, 2.0, 3.0, 4.0, 5.0]),
-            ExprValue::Float(0.5),
-        ],
-    );
-    assert_eq!(v, ExprValue::Float(3.0));
+fn fractile_uses_single_precision_and_casacore_rank_rounding() {
+    let array = make_float_array(vec![4.0, 3.0, 1.0, 2.0]);
+    for (fraction, expected) in [(0.32, 1.), (0.33, 2.), (0.5, 2.), (1.000000001, 4.)] {
+        let v = call("fractile", vec![array.clone(), ExprValue::Float(fraction)]);
+        assert_eq!(v, ExprValue::Float(expected));
+    }
 }
 
 #[test]

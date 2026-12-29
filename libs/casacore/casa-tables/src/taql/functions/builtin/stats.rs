@@ -148,42 +148,68 @@ pub(super) fn rms(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError
     }))
 }
 
-pub(super) fn median(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
-    check_arity(name, args, 1)?;
-    let arr = require_array(name, &args[0])?;
-    if arr.data.is_empty() {
-        return Ok(ExprValue::Null);
-    }
-    let mut vals: Vec<f64> = arr
-        .data
-        .iter()
-        .map(|v| v.to_float())
-        .collect::<Result<_, _>>()?;
-    vals.sort_by(|a, b| a.total_cmp(b));
-    let n = vals.len();
-    let med = if n.is_multiple_of(2) {
-        (vals[n / 2 - 1] + vals[n / 2]) / 2.0
-    } else {
-        vals[n / 2]
+pub(super) fn order_statistic(
+    name: &str,
+    args: &[ExprValue],
+    lower: &str,
+) -> Result<ExprValue, TaqlError> {
+    check_arity(name, args, if lower == "median" { 1 } else { 2 })?;
+    let real = |value: &ExprValue| match value {
+        ExprValue::Float(x) => Ok(*x),
+        ExprValue::Int(x) => Ok(*x as f64),
+        _ => Err(TaqlError::TypeError {
+            message: format!("{name}() requires real values, got {}", value.type_name()),
+        }),
     };
-    Ok(ExprValue::Float(med))
-}
-
-pub(super) fn fractile(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
-    check_arity(name, args, 2)?;
-    let arr = require_array(name, &args[0])?;
-    if arr.data.is_empty() {
-        return Ok(ExprValue::Null);
+    let fraction = args.get(1).map(real).transpose()?;
+    let Some((array, mask)) = args[0].array_with_mask() else {
+        return real(&args[0]).map(ExprValue::Float);
+    };
+    let size = array.data.len();
+    if mask.is_some_and(|flags| flags.len() != size) {
+        return Err(TaqlError::TypeError {
+            message: format!("{name}() data and mask lengths differ"),
+        });
     }
-    let fraction = args[1].to_float()?;
-    let mut vals: Vec<f64> = arr
-        .data
-        .iter()
-        .map(|v| v.to_float())
-        .collect::<Result<_, _>>()?;
-    vals.sort_by(|a, b| a.total_cmp(b));
-    let idx = ((vals.len() as f64 - 1.0) * fraction.clamp(0.0, 1.0)) as usize;
-    Ok(ExprValue::Float(vals[idx]))
+    let mut values = Vec::with_capacity(size);
+    for (i, value) in array.data.iter().enumerate() {
+        let x = real(value)?;
+        if !mask.is_some_and(|flags| flags[i]) {
+            values.push(x);
+        }
+    }
+    let n = values.len();
+    if n == 0 {
+        return Ok(ExprValue::Float(0.0));
+    }
+    let (rank, average) = if let Some(fraction) = fraction {
+        // ArrayMath::fractile takes a Float and allows 0.01 of a rank for rounding.
+        let f = fraction as f32;
+        if !(0.0..=1.0).contains(&f) {
+            return Err(TaqlError::TypeError {
+                message: format!("{name}() fraction must be between 0 and 1"),
+            });
+        }
+        let position = (n - 1) as f64 * f64::from(f) + 0.01;
+        (position as usize, false)
+    } else {
+        // MArrayMath::median chooses the even rule before removing flags.
+        ((n - 1) / 2, size <= 100 && n.is_multiple_of(2))
+    };
+    let order = |a: &f64, b: &f64| a.partial_cmp(b).unwrap_or_else(|| a.total_cmp(b));
+    // Only short medians need two ranks. Preserve the pinned order of signed
+    // zero ties in the small sorted base case of std::nth_element.
+    if average || n <= 3 {
+        values.sort_by(order);
+    } else {
+        values.select_nth_unstable_by(rank, order);
+    }
+    let result = if average {
+        (values[rank] + values[rank + 1]) * 0.5
+    } else {
+        values[rank]
+    };
+    Ok(ExprValue::Float(result))
 }
 
 pub(super) fn boolean_reduction(
