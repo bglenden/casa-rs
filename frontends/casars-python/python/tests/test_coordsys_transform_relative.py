@@ -84,6 +84,26 @@ def test_stokes_pixel_offsets_require_a_defined_polarization(casa):
             np.testing.assert_array_equal(method(pixel, 0)["numeric"], pixel)
 
 
+def test_pixel_offset_columns_follow_transposed_axes_and_live_references(casa):
+    pixels = np.array([
+        [43.0, 44.0, 47.0],
+        [0.0, 1.0, 0.0],
+        [12.0, 14.0, 12.0],
+        [25.0, 18.5, 25.0],
+        [10.0, 20.0, 30.0],
+    ])
+    for backend in (tools, casa):
+        cs = backend.coordsys().newcoordsys(direction=True, stokes="I Q", spectral=True)
+        assert cs.transpose([3, 2, 0, 1])
+        for reference in ([43.25, 0.0, 16.0, 18.5], [30.5, 0.0, 10.0, 7.0]):
+            assert cs.setreferencepixel(reference)
+            expected = pixels.copy()
+            expected[:4] -= np.array(reference)[:, None]
+            relative = cs.torelmany(pixels, isworld=0)
+            np.testing.assert_array_equal(relative["numeric"], expected)
+            np.testing.assert_array_equal(cs.toabsmany(relative)["numeric"], pixels)
+
+
 @pytest.mark.parametrize("axes", [[0, -2], [-2, 0]])
 def test_world_offsets_of_a_sliced_direction_axis(casa, axes):
     original = casa.coordsys().newcoordsys(direction=True, spectral=True)
