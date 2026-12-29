@@ -127,6 +127,18 @@ pub(super) fn eval_call(
         }
         return call_function(name, &[ExprValue::from(value)], ctx);
     }
+    if name.eq_ignore_ascii_case("any")
+        && let [super::ast::Expr::FunctionCall { name: inner, args }] = args
+        && let [operand] = args.as_slice()
+    {
+        let lower = inner.to_lowercase();
+        if let Some(test) = FloatTest::parse(&lower)
+            && !with_registry(|reg| reg.contains_key(&lower) || reg.contains_key("any"))
+        {
+            let value = super::eval::eval_expr(operand, ctx)?;
+            return test.any(inner, &value);
+        }
+    }
     let values = args
         .iter()
         .map(|arg| super::eval::eval_expr(arg, ctx))
@@ -241,17 +253,63 @@ impl FloatTest {
         self.real(re) || self.real(im)
     }
 
-    fn evaluate(self, name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
-        if matches!(self, Self::Finite) && matches!(args, [ExprValue::Null]) {
-            return Ok(ExprValue::Bool(false));
+    fn classify(self, name: &str, value: &ExprValue) -> Result<bool, TaqlError> {
+        match value {
+            ExprValue::Int(_) => Ok(matches!(self, Self::Finite)),
+            ExprValue::Float(x) => Ok(self.real(*x)),
+            ExprValue::Quantity(q) => Ok(self.real(q.value())),
+            ExprValue::Complex(c) => Ok(self.complex(c.re, c.im)),
+            _ => Err(TaqlError::TypeError {
+                message: format!(
+                    "{name}() requires a numeric operand, got {}",
+                    value.type_name()
+                ),
+            }),
         }
-        map_unary(name, args, |v| {
-            Ok(ExprValue::Bool(match v {
-                ExprValue::Float(x) => self.real(*x),
-                ExprValue::Complex(c) => self.complex(c.re, c.im),
-                _ => matches!(self, Self::Finite),
-            }))
-        })
+    }
+
+    fn any(self, name: &str, value: &ExprValue) -> Result<ExprValue, TaqlError> {
+        let Some((array, mask)) = value.array_with_mask() else {
+            let flag = self.evaluate(name, std::slice::from_ref(value))?;
+            return masked_arrays::reduce_bool("any", &flag);
+        };
+        // Classify every element even after a match. Masked and trailing inputs
+        // must raise the same errors as a separately materialized classifier.
+        let mut found = false;
+        for (index, element) in array.data.iter().enumerate() {
+            if !element.is_null() {
+                found |= self.classify(name, element)? && !mask.is_some_and(|flags| flags[index]);
+            }
+        }
+        Ok(ExprValue::Bool(found))
+    }
+
+    fn evaluate(self, name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
+        check_arity(name, args, 1)?;
+        let value = &args[0];
+        if let Some((array, mask)) = value.array_with_mask() {
+            // Write each flag directly, avoiding a fallible ExprValue temporary per sample.
+            let mut data = Vec::with_capacity(array.data.len());
+            for element in &array.data {
+                if element.is_null() {
+                    data.push(ExprValue::Null);
+                } else {
+                    data.push(ExprValue::Bool(self.classify(name, element)?));
+                }
+            }
+            return Ok(ExprValue::from_array_with_mask(
+                ArrayValue {
+                    shape: array.shape.clone(),
+                    data,
+                },
+                mask.map(<[bool]>::to_vec),
+            ));
+        }
+        match value {
+            ExprValue::Null if matches!(self, Self::Finite) => Ok(ExprValue::Bool(false)),
+            ExprValue::Null => Ok(ExprValue::Null),
+            _ => Ok(ExprValue::Bool(self.classify(name, value)?)),
+        }
     }
 }
 
