@@ -20,12 +20,15 @@ def make_table(root, vis):
     raw = root / "syscal.txt"
     with opened(vis) as main:
         times = np.unique(main.getcol("TIME"))
+    with opened(vis / "SPECTRAL_WINDOW") as windows:
+        nspw = windows.nrows()
+        channels = windows.getcell("NUM_CHAN", 0)
     records = []
     for index, time in enumerate((times[0], times[-1])):
-        for spw in range(2):
+        for spw in range(nspw):
             for antenna in range(5):
                 values = [100 + 5 * spw + 25 * index + 10 * antenna + 4 * receptor + 7 * channel
-                          for channel in range(8) for receptor in range(2)]
+                          for channel in range(channels) for receptor in range(2)]
                 records.append(" ".join(map(str, [antenna, 0, spw, time, 5, *values, "false"])))
     raw.write_text("\n".join(records) + "\n")
     handle = table()
@@ -33,7 +36,7 @@ def make_table(root, vis):
         str(syscal), str(raw), sep=" ",
         columnnames=["ANTENNA_ID", "FEED_ID", "SPECTRAL_WINDOW_ID", "TIME", "INTERVAL",
                      "TSYS_SPECTRUM", "TSYS_FLAG"],
-        datatypes=["I", "I", "I", "D", "D", "R2,8", "B"],
+        datatypes=["I", "I", "I", "D", "D", f"R2,{channels}", "B"],
     )
     handle.done()
     with opened(syscal, write=True) as handle:
@@ -160,7 +163,20 @@ def main():
     for index, create in enumerate((False, True), start=len(cases)):
         test_case(root, stokes_i, native, index, dict(wtmode="tsys", tsystable=str(cal),
                   dowtsp=create), "", False)
-    print(f"{len(cases) + 2} matched CASA Tsys initweights cases")
+    # A flat nonintegral temperature exposes accumulated float rounding
+    # across a wide band, independent of spectral interpolation.
+    wide = root / "wide"
+    wide.mkdir()
+    vis = wide / "input.ms"
+    make_cal_ms(str(vis), channels=255, scan_seconds=30)
+    wide_cal = make_table(wide, vis)
+    with opened(wide_cal, write=True) as handle:
+        values = handle.getcol("FPARAM")
+        values[:] = 88.1357 + 0.1 * values[:, :1]
+        handle.putcol("FPARAM", values)
+    test_case(wide, vis, native, 0, dict(wtmode="tinttsys", tsystable=str(wide_cal),
+              interp="nearest,linear", dowtsp=False), "", False)
+    print(f"{len(cases) + 3} matched CASA Tsys initweights cases")
 
 
 if __name__ == "__main__":
