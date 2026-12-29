@@ -572,25 +572,6 @@ fn array_reduce_float(
     Ok(ExprValue::Float(result))
 }
 
-/// Compute variance of an array.
-/// `population`: true for population variance (N), false for sample variance (N-1).
-fn array_variance(name: &str, val: &ExprValue, population: bool) -> Result<ExprValue, TaqlError> {
-    let arr = require_array(name, val)?;
-    let n = arr.data.len();
-    if n == 0 || (!population && n < 2) {
-        return Ok(ExprValue::Null);
-    }
-    let vals: Vec<f64> = arr
-        .data
-        .iter()
-        .map(|v| v.to_float())
-        .collect::<Result<_, _>>()?;
-    let mean = vals.iter().sum::<f64>() / n as f64;
-    let sum_sq: f64 = vals.iter().map(|v| (v - mean).powi(2)).sum();
-    let denom = if population { n } else { n - 1 } as f64;
-    Ok(ExprValue::Float(sum_sq / denom))
-}
-
 // ── Astronomy helpers ──────────────────────────────────────────────────
 
 /// Angular distance between two sky positions using the Vincenty formula.

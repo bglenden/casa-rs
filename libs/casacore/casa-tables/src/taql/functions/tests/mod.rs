@@ -1453,9 +1453,14 @@ fn streaming_reductions_preserve_empty_and_invalid_input_rules() {
 }
 
 #[test]
-fn sample_dispersion_requires_two_values_and_uses_n_minus_one() {
+fn sample_dispersion_returns_zero_below_two_values_and_uses_n_minus_one() {
     for name in ["samplevariance", "samplestddev"] {
-        assert!(call(name, vec![make_float_array(vec![5.0])]).is_null());
+        for values in [vec![], vec![5.0]] {
+            assert_eq!(
+                call(name, vec![make_float_array(values)]),
+                ExprValue::Float(0.0)
+            );
+        }
         let result = call(name, vec![make_float_array(vec![2.0, 4.0, 6.0])]);
         let expected = if name == "samplevariance" { 4.0 } else { 2.0 };
         assert!(matches!(result, ExprValue::Float(v) if v == expected));

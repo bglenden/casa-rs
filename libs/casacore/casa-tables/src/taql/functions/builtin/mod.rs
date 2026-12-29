@@ -127,10 +127,9 @@ pub(super) fn call_builtin(
         "product" => stats::product(name, args),
         "sumsqr" | "sumsquare" => stats::sumsqr(name, args),
         "mean" | "avg" => stats::mean(name, args),
-        "variance" | "samplevariance" | "stddev" | "samplestddev" => {
+        "variance" | "samplevariance" | "stddev" | "samplestddev" | "avdev" => {
             stats::dispersion(name, args, lower)
         }
-        "avdev" => stats::avdev(name, args),
         "median" => stats::median(name, args),
         "fractile" => stats::fractile(name, args),
 

@@ -37,22 +37,22 @@ pub(super) fn dispersion(
     lower: &str,
 ) -> Result<ExprValue, TaqlError> {
     check_arity(name, args, 1)?;
-    let population = !lower.starts_with("sample");
-    match array_variance(name, &args[0], population)? {
-        ExprValue::Float(v) if lower.ends_with("stddev") => Ok(ExprValue::Float(v.sqrt())),
-        other => Ok(other),
+    let absolute = lower == "avdev";
+    if !absolute
+        && matches!(
+            args[0],
+            ExprValue::Int(_) | ExprValue::Float(_) | ExprValue::Complex(_)
+        )
+    {
+        return Ok(ExprValue::Float(0.0));
     }
-}
-
-pub(super) fn avdev(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
-    check_arity(name, args, 1)?;
     let (array, mask) = masked_arrays::require_array(name, &args[0])?;
     if mask.is_some_and(|flags| flags.len() != array.data.len()) {
         return Err(TaqlError::TypeError {
             message: format!("{name}() data and mask lengths differ"),
         });
     }
-    if array.data.is_empty() {
+    if absolute && array.data.is_empty() {
         return Ok(ExprValue::Null);
     }
 
@@ -79,16 +79,30 @@ pub(super) fn avdev(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlErr
         sum += x?;
         count += 1;
     }
-    if count == 0 {
+    // Casacore MArrayMath returns zero for insufficient valid samples.
+    let ddof = usize::from(lower.starts_with("sample"));
+    if count <= ddof {
         return Ok(ExprValue::Float(0.0));
     }
     let mean = sum / count as f64;
     let mut deviation = 0.0;
-    for x in samples {
-        let d = x? - mean;
-        deviation += if d.im == 0.0 { d.re.abs() } else { d.norm() };
+    if absolute {
+        for x in samples {
+            let d = x? - mean;
+            deviation += if d.im == 0.0 { d.re.abs() } else { d.norm() };
+        }
+    } else {
+        // Complex variance sums the squared distances to the complex mean.
+        for x in samples {
+            deviation += (x? - mean).norm_sqr();
+        }
     }
-    Ok(ExprValue::Float(deviation / count as f64))
+    let result = deviation / (count - ddof) as f64;
+    Ok(ExprValue::Float(if lower.ends_with("stddev") {
+        result.sqrt()
+    } else {
+        result
+    }))
 }
 
 pub(super) fn rms(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
