@@ -80,8 +80,16 @@ impl Quantum {
     /// new unit depends only on the units, so an empty array gets it too.
     pub(crate) fn convert(mut self, target: Option<&Unit>) -> ConvertResult<Self> {
         let (scaling, unit) = conversion(&self.unit, target)?;
-        for value in &mut self.values {
-            *value = scaling.apply(*value);
+        // Select plain scaling once so the compiler can vectorize the product.
+        // Angle/time conversions retain casacore's order of operations.
+        if let casacore::Scaling::By(factor) = scaling {
+            for value in &mut self.values {
+                *value *= factor;
+            }
+        } else {
+            for value in &mut self.values {
+                *value = scaling.apply(*value);
+            }
         }
         self.unit = unit;
         Ok(self)

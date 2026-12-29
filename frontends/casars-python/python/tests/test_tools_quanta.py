@@ -290,6 +290,9 @@ def test_quantity_and_unit_return_independent_arrays_in_fortran_order() -> None:
     flat = qa.quantity(frequencies, "GHz")
     grid = qa.unit(frequencies, "GHz", keepshape=True)
     assert flat["unit"] == grid["unit"] == "GHz"
+    converted = qa.convert(grid, "MHz")
+    assert converted["unit"] == "MHz"
+    np.testing.assert_array_equal(converted["value"], [[6000, 8000, 10000], [0, 2000, 4000]])
     np.testing.assert_array_equal(flat["value"], [6, 0, 8, 2, 10, 4])
     flat["value"][0] = -1
     np.testing.assert_array_equal(grid["value"], [[6, 8, 10], [0, 2, 4]])
