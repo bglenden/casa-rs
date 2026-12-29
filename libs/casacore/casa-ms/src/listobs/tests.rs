@@ -100,6 +100,52 @@ fn summary_decodes_wgs84_vectors_but_keeps_task_offsets_in_the_stored_frame() {
 }
 
 #[test]
+fn summary_preserves_wgs84_height_boundaries_in_mixed_units() {
+    let mut ms = make_summary_fixture();
+    let mut antenna = ms.antenna_mut().unwrap();
+    // These persisted components land on the lower endpoint and one
+    // representable step below the upper endpoint after conversion to metres.
+    antenna
+        .put_position(
+            0,
+            [-68024.40408542157, -0.09162766892484446, 285947.17308224476],
+        )
+        .unwrap();
+    antenna
+        .put_position(
+            1,
+            [36890.149112850886, 0.6014088180125274, 234763.6709990224],
+        )
+        .unwrap();
+    let table = ms.subtable_mut(crate::SubtableId::Antenna).unwrap();
+    TableMeasDesc::new_fixed(
+        "POSITION",
+        casa_measures::table_measures::MeasureType::Position,
+        "WGS84",
+    )
+    .write(table)
+    .unwrap();
+    casa_tables::table_quantum::TableQuantumDesc::with_units("POSITION", &["cm", "km", "mm"])
+        .write(table)
+        .unwrap();
+
+    let plain = ListObsSummary::from_ms(&ms).unwrap();
+    let (task, _) = ListObsSummary::from_casa_task(&ms, &ListObsOptions::default()).unwrap();
+    for summary in [&plain, &task] {
+        assert_eq!(summary.antennas.len(), 2);
+        // ITRF metres reported by CASA 6.7.6.14 ms.summary and listobs.
+        for (row, expected) in summary.antennas.iter().zip([
+            [-5838530.931641, -786439.787903, 2437855.054363],
+            [3165395.148080, 5160446.895257, 2000927.284539],
+        ]) {
+            for (actual, target) in row.position_m.into_iter().zip(expected) {
+                assert!((actual - target).abs() < 1e-6);
+            }
+        }
+    }
+}
+
+#[test]
 fn scan_summary_merges_state_ids_like_casa_listobs() {
     let mut ms = MeasurementSet::create_memory(
         MeasurementSetBuilder::new().with_optional_subtable(crate::SubtableId::Source),

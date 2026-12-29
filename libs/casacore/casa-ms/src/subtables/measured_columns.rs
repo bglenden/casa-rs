@@ -169,19 +169,22 @@ impl<'a> PositionColumn<'a> {
                 .map(|&[sx, sy, sz]| [x * sx, y * sy, z * sz])
                 .map_err(|err| invalid(err.to_string()))
         };
-        match frame {
-            PositionRef::ITRF => {
+        match (frame, self.metric.as_ref()) {
+            (PositionRef::ITRF, _) => {
                 let [x, y, z] = scaled(&self.metric)?;
                 Ok(AntennaPosition::Measure(MPosition::new_itrf(x, y, z)))
             }
-            PositionRef::WGS84 if self.metric.is_err() => {
+            (PositionRef::WGS84, Err(_)) => {
                 let [height, lon, lat] = scaled(&self.spherical)?;
                 Ok(AntennaPosition::Measure(MPosition::new_wgs84(
                     lon, lat, height,
                 )))
             }
-            PositionRef::WGS84 => {
-                let [x, y, z] = scaled(&self.metric)?;
+            (PositionRef::WGS84, Ok(&[sx, sy, sz])) => {
+                // Match casacore's division by units per metre. Multiplying
+                // by metres per unit can round the norm across a boundary
+                // of MVPosition's signed-height encoding.
+                let [x, y, z] = [x / sx.recip(), y / sy.recip(), z / sz.recip()];
                 // MVPosition uses longitude zero on the polar axis, even
                 // when a signed zero would make atan2 return ±π.
                 let vector = if x == 0.0 && y == 0.0 {
