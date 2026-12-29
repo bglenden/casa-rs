@@ -157,6 +157,21 @@ def test_applycal_msv2_msv4_parity_modes(tmp_path, monkeypatch):
     assert not (_msv4_partition_dir("v4_flagonly.ps.zarr") / "VISIBILITY_CORRECTED").exists()
 
 
+def test_applycal_literal_comma_selects_one_gain_table(tmp_path, monkeypatch):
+    vis = "ms_trial.ms"
+    prepare_store(tmp_path, monkeypatch, vis)
+    literal = "first.cal,second.cal"
+    # Each interpretation names valid tables, but only one has gain 3.
+    for name, gain in [("first.cal", 2.0), ("second.cal", 4.0), (literal, 3.0)]:
+        tasks.gencal(vis=vis, caltable=name, caltype="amp", parameter=[gain])
+    before = _read_msv2_main(vis)
+    tasks.applycal(vis=vis, gaintable=literal, applymode="calonly", calwt=True, flagbackup=False)
+    after = _read_msv2_main(vis)
+    np.testing.assert_allclose(after["corrected"], before["data"] / 9, rtol=3e-7)
+    np.testing.assert_allclose(after["weight"], before["weight"] * 81, rtol=3e-7)
+    np.testing.assert_array_equal(after["flag"], before["flag"])
+
+
 def test_applycal_refuses_zero_dimensional_table_before_backup(tmp_path, monkeypatch):
     vis = "ms_trial.ms"
     prepare_store(tmp_path, monkeypatch, vis)

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from enum import Enum
 from importlib import import_module
 from json import dumps, loads
-from os import PathLike
+from os import PathLike, fspath
 from pathlib import Path
 from typing import Any, ClassVar, TypeAlias
 
@@ -133,8 +133,8 @@ class SurfaceParameters(MutableMapping[str, ParameterData]):
         self._workspace = Path.cwd() if workspace is None else Path(workspace)
         self._overrides: dict[str, ParameterData] = {}
         self._unset: set[str] = set()
-        self._snapshot: Any = None
-        self._refresh()
+        self._snapshot = self._resolve(self._overrides)
+        self._has_gaintable = "gaintable" in self._snapshot["states"]
 
     @classmethod
     def defaults(
@@ -455,14 +455,27 @@ class SurfaceParameters(MutableMapping[str, ParameterData]):
         }
 
     def _refresh(self) -> None:
+        overrides = self._overrides.copy()
+        if self._has_gaintable:
+            # A Python gain table is one path, even when it contains a comma.
+            # Keep the caller's original value for HISTORY and leave TOML alone.
+            table = overrides.get("gaintable")
+            if isinstance(table, (str, PathLike)):
+                path = fspath(table)
+                if isinstance(path, bytes):
+                    raise TypeError("parameter paths must resolve to text, not bytes")
+                overrides["gaintable"] = [path] if "," in path else path
+        self._snapshot = self._resolve(overrides)
+
+    def _resolve(self, overrides: dict[str, ParameterData]) -> Any:
         if self._base_source not in {"defaults", "file", "last", "last_successful"}:
             raise KeyError(self._base_source)
-        self._snapshot = _native().parameter_resolve(
+        return _native().parameter_resolve(
             self.surface,
             self._base_source,
             self._profile_toml,
             None if self._profile_path is None else str(self._profile_path),
-            dict(self._overrides),
+            overrides,
             sorted(self._unset),
         )
 

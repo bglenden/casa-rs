@@ -233,7 +233,9 @@ A flag repeated for a list without a fixed size adds to it, so
 `--archivefile a.exp --archivefile b.exp` names both archives; any other
 repeated flag takes its last value. A path list given as one string, on the
 command line, in a profile or in a `--json-run` request, is split at its
-commas before each path is normalized, so every route names the same paths.
+commas before each path is normalized. In Python a scalar `gaintable` names
+one file even when its name contains a comma. Pass a list such as
+`gaintable=["a.cal", "b.cal"]` to apply multiple tables.
 A refused value names its parameter, on the command line as in a reply's
 `parameter`.
 

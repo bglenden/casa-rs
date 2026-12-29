@@ -286,6 +286,43 @@ cell = "1arcsec"
     assert path.read_text(encoding="utf-8") == source
 
 
+@pytest.mark.parametrize("surface", [
+    "applycal", "gaincal", "bandpass", "blcal", "polcal", "fringefit", "accor",
+])
+def test_python_gaintable_preserves_literal_comma_through_profile(tmp_path, surface):
+    task = TaskParameters.defaults(surface, workspace=tmp_path)
+    task["vis"] = "data.ms"
+    if surface != "applycal":
+        task["caltable"] = "out.cal"
+    literal = "a.cal,b.cal"
+    task["gaintable"] = Path(literal)
+    assert json.loads(task.provider_invocation().stdin)["values"]["gaintable"] == [literal]
+    profile = tmp_path / "gains.toml"
+    task.save(profile)
+    assert TaskParameters.load(surface, profile, workspace=tmp_path)["gaintable"] == [literal]
+    # A scalar in a hand-written profile retains the documented list syntax.
+    profile.write_text(profile.read_text().replace('["a.cal,b.cal"]', '"a.cal,b.cal"'))
+    assert TaskParameters.load(surface, profile, workspace=tmp_path)["gaintable"] == ["a.cal", "b.cal"]
+
+
+def test_gaintable_edits_keep_slots_and_roll_back_invalid_paths(tmp_path):
+    class BytesPath:
+        def __fspath__(self):
+            return b"not,text"
+
+    task = TaskParameters.defaults("applycal", workspace=tmp_path)
+    slots = ["one.cal", "", "a.cal,b.cal"]
+    task.set_many({"vis": "data.ms", "gaintable": slots})
+    with pytest.raises(TypeError, match="parameter paths must resolve to text"):
+        task.set_many({"vis": "other.ms", "gaintable": BytesPath()})
+    assert task["vis"] == ["data.ms"]
+    assert task["gaintable"] == slots
+    task["gaintable"] = "a.cal,b.cal"
+    assert task.copy()["gaintable"] == ["a.cal,b.cal"]
+    task.reset("gaintable")
+    assert task["gaintable"] == []
+
+
 def test_inactive_applycal_spwmap_preserves_the_callers_collection(tmp_path):
     import json
     from casars.parameters import TaskParameters
