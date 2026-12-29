@@ -19,6 +19,10 @@ use casa_tables::{ColumnBinding, ColumnSchema, DataManagerKind, Table, TableOpti
 /// flux and a variable spectrum in StManAipsIO, time in IncrementalStMan,
 /// and a variable complex data column in TiledShapeStMan.
 fn mixed_table(path: &Path) {
+    mixed_table_with_rows(path, 3);
+}
+
+fn mixed_table_with_rows(path: &Path, count: usize) {
     let schema = TableSchema::new(vec![
         ColumnSchema::scalar("antenna", PrimitiveType::Int32),
         ColumnSchema::scalar("flux", PrimitiveType::Float64),
@@ -27,7 +31,7 @@ fn mixed_table(path: &Path) {
         ColumnSchema::array_variable("data", PrimitiveType::Complex32, Some(2)),
     ])
     .expect("schema");
-    let rows = (0..3)
+    let rows = (0..count)
         .map(|r: usize| {
             RecordValue::new(vec![
                 RecordField::new("antenna", Value::Scalar(ScalarValue::Int32(r as i32))),
@@ -80,6 +84,174 @@ fn mixed_table(path: &Path) {
             &bindings,
         )
         .expect("save with mixed managers");
+}
+
+fn write_antenna(table: &mut Table, index: usize, id: i32) {
+    let mut row = table.row_accessor_mut().prepare(&["antenna"]).unwrap();
+    row.seek(index).unwrap();
+    row.set_value_at(0, Value::Scalar(ScalarValue::Int32(id)))
+        .unwrap();
+    row.flush().unwrap();
+}
+
+#[test]
+fn a_scalar_rewritten_across_dense_and_sparse_batches_keeps_the_current_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed");
+    mixed_table_with_rows(&path, 8);
+    let mut table = Table::open(TableOptions::new(&path)).unwrap();
+    for i in 0..7 {
+        write_antenna(&mut table, i, 42);
+    }
+    table
+        .column_accessor("antenna")
+        .unwrap()
+        .scalar_cell(7)
+        .unwrap();
+    for i in 0..7 {
+        write_antenna(&mut table, i, 88);
+    }
+    table.rows().unwrap();
+    for rows in [&[0][..], &[1, 2], &[3, 4, 5, 6]] {
+        table
+            .prepare_patch()
+            .unwrap()
+            .save_selected_rows_without_standard_rewrite(&["antenna"], rows)
+            .unwrap();
+        table.discard_persisted_cell_updates(&["antenna"], rows);
+    }
+    let saved = Table::read_scalar_columns_from_disk(&path, &["antenna"]).unwrap();
+    assert_eq!(
+        saved["antenna"][..7],
+        [const { Some(ScalarValue::Int32(88)) }; 7]
+    );
+    assert_eq!(saved["antenna"][7], Some(ScalarValue::Int32(7)));
+}
+
+#[test]
+fn a_scalar_rewritten_after_reading_its_column_keeps_the_last_edit() {
+    use casa_tables::RequiredScalarColumnValues;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed");
+    mixed_table(&path);
+    let mut table = Table::open(TableOptions::new(&path)).unwrap();
+    write_antenna(&mut table, 1, 42);
+    // Reading a different row loads the column without hitting a sparse edit.
+    let column = table.column_accessor("antenna").unwrap();
+    column.scalar_cell(0).unwrap();
+    assert_eq!(
+        column.scalar_cells_owned_for_rows(&[2, 1]).unwrap(),
+        [Some(ScalarValue::Int32(2)), Some(ScalarValue::Int32(42))]
+    );
+    write_antenna(&mut table, 1, 88);
+    // Only row 1 has an earlier sparse entry. Both edits must survive.
+    write_antenna(&mut table, 2, 89);
+    assert_eq!(
+        table
+            .column_accessor("antenna")
+            .unwrap()
+            .scalar_cell(1)
+            .unwrap(),
+        &ScalarValue::Int32(88)
+    );
+    assert_eq!(
+        table
+            .required_scalar_columns_owned_for_rows(&["antenna"], &[2, 1, 2])
+            .unwrap()["antenna"],
+        RequiredScalarColumnValues::Int32(vec![89, 88, 89])
+    );
+
+    table
+        .prepare_patch()
+        .unwrap()
+        .save_selected_rows_without_standard_rewrite(&["antenna"], &[1])
+        .unwrap();
+    table.discard_persisted_cell_updates(&["antenna"], &[1]);
+    let before_flush = Table::open(TableOptions::new(&path)).unwrap();
+    assert_eq!(
+        before_flush
+            .required_scalar_columns_owned(&["antenna"])
+            .unwrap()["antenna"],
+        RequiredScalarColumnValues::Int32(vec![0, 88, 2])
+    );
+    drop(before_flush);
+    assert_eq!(
+        table
+            .column_accessor("antenna")
+            .unwrap()
+            .scalar_cell(2)
+            .unwrap(),
+        &ScalarValue::Int32(89)
+    );
+    table.flush().unwrap();
+    drop(table);
+
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    assert_eq!(
+        reopened
+            .required_scalar_columns_owned(&["antenna"])
+            .unwrap()["antenna"],
+        RequiredScalarColumnValues::Int32(vec![0, 88, 89])
+    );
+}
+
+#[test]
+fn a_scalar_rewritten_after_a_bulk_read_reaches_materialized_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed");
+    mixed_table(&path);
+    let mut table = Table::open(TableOptions::new(&path)).unwrap();
+    {
+        let mut row = table
+            .row_accessor_mut()
+            .prepare(&["antenna", "time"])
+            .unwrap();
+        row.seek(1).unwrap();
+        row.set_value_at(0, Value::Scalar(ScalarValue::Int32(42)))
+            .unwrap();
+        row.set_value_at(1, Value::Scalar(ScalarValue::Float64(123.5)))
+            .unwrap();
+        row.flush().unwrap();
+    }
+    table
+        .column_accessor("antenna")
+        .unwrap()
+        .scalar_cells_owned()
+        .unwrap();
+    write_antenna(&mut table, 1, 88);
+    let values = table.scalar_columns_owned(&["antenna", "time"]).unwrap();
+    assert_eq!(values["antenna"][1], Some(ScalarValue::Int32(88)));
+    assert_eq!(values["time"][1], Some(ScalarValue::Float64(123.5)));
+    let row = &table.rows().unwrap()[1];
+    assert_eq!(
+        row.get("antenna"),
+        Some(&Value::Scalar(ScalarValue::Int32(88)))
+    );
+    assert_eq!(
+        row.get("time"),
+        Some(&Value::Scalar(ScalarValue::Float64(123.5)))
+    );
+
+    // Inspecting the rows is read-only. A restricted sparse save must still
+    // work, even if its first attempt fails before opening the manager.
+    let file = path.join("table.f0");
+    let away = path.join("away");
+    std::fs::rename(&file, &away).unwrap();
+    let save = |table: &mut Table| {
+        table
+            .prepare_patch()?
+            .save_selected_rows_without_standard_rewrite(&["antenna"], &[1])
+    };
+    let failed = save(&mut table);
+    std::fs::rename(&away, &file).unwrap();
+    assert!(failed.is_err());
+    save(&mut table).unwrap();
+    let saved = Table::read_scalar_columns_from_disk(&path, &["antenna", "time"]).unwrap();
+    assert_eq!(saved["antenna"][1], Some(ScalarValue::Int32(88)));
+    assert_eq!(saved["time"][1], Some(ScalarValue::Float64(100.0)));
+    table.flush().unwrap();
+    let saved = Table::read_scalar_columns_from_disk(&path, &["time"]).unwrap();
+    assert_eq!(saved["time"][1], Some(ScalarValue::Float64(123.5)));
 }
 
 /// casacore's `StManAipsIO::open` refuses a data file whose sequence number

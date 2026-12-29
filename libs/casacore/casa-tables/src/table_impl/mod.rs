@@ -92,6 +92,35 @@ struct PendingScalarCells {
     by_column: HashMap<String, HashMap<usize, ScalarValue>>,
 }
 
+// A full scalar read incorporates earlier sparse writes. Further writes
+// update the column in place, so the original sparse values are no longer
+// authoritative while that column is resident.
+enum ScalarEdits<'a> {
+    Cached(&'a [Option<ScalarValue>]),
+    Sparse(&'a HashMap<usize, ScalarValue>),
+}
+
+impl<'a> ScalarEdits<'a> {
+    fn get(&self, row: usize) -> Option<&'a ScalarValue> {
+        match self {
+            Self::Cached(values) => values.get(row)?.as_ref(),
+            Self::Sparse(values) => values.get(&row),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (usize, &ScalarValue)> {
+        let (cached, sparse) = match self {
+            Self::Cached(values) => (*values, None),
+            Self::Sparse(values) => (&[][..], Some(*values)),
+        };
+        cached
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| Some((i, v.as_ref()?)))
+            .chain(sparse.into_iter().flatten().map(|(&i, v)| (i, v)))
+    }
+}
+
 #[derive(Debug, Default)]
 struct PendingArrayColumn {
     rows: Vec<(usize, ArrayValue)>,
@@ -692,8 +721,7 @@ impl TableImpl {
                 && let Some(values) = cached_column.get()
             {
                 apply_prepared_scalar_column(&mut rows, column, values);
-            }
-            if let Some(overrides) = self.pending_scalar_cells.by_column.get(column) {
+            } else if let Some(overrides) = self.pending_scalar_cells.by_column.get(column) {
                 apply_prepared_scalar_overrides(&mut rows, column, overrides);
             }
             if let Some(cached_column) = self.loaded_array_columns.get(column)
@@ -839,11 +867,36 @@ impl TableImpl {
             .reserve(additional);
     }
 
-    pub(crate) fn pending_scalar_cells(
-        &self,
-        column: &str,
-    ) -> Option<&HashMap<usize, ScalarValue>> {
-        self.pending_scalar_cells.by_column.get(column)
+    pub(crate) fn pending_scalar_cells<'a>(
+        &'a self,
+        column: &'a str,
+    ) -> Option<impl Fn(usize) -> Option<&'a ScalarValue>> {
+        let edits = self.scalar_edits(column)?;
+        // Reading the rows does not prevent a sparse save. After row access
+        // the row store owns the current value, even if the cache still exists.
+        let loaded = self.loaded_rows.get();
+        Some(move |index: usize| match loaded {
+            Some(rows) => match rows.rows.get(index)?.get(column)? {
+                Value::Scalar(value) => Some(value),
+                _ => None,
+            },
+            None => edits.get(index),
+        })
+    }
+
+    fn scalar_edits(&self, column: &str) -> Option<ScalarEdits<'_>> {
+        if self.generation() != 0
+            && let Some(values) = self
+                .loaded_scalar_columns
+                .get(column)
+                .and_then(OnceLock::get)
+        {
+            return Some(ScalarEdits::Cached(values));
+        }
+        self.pending_scalar_cells
+            .by_column
+            .get(column)
+            .map(ScalarEdits::Sparse)
     }
 
     pub(crate) fn pending_array_cells(&self, column: &str) -> Option<&[(usize, ArrayValue)]> {
@@ -853,15 +906,57 @@ impl TableImpl {
             .map(|cells| cells.rows.as_slice())
     }
 
+    // The dirty set still names every unpublished cell, including edits made
+    // directly to the warm column. Move only these cells back to sparse storage.
+    fn discard_scalar_cells(&mut self, column: &str, saved: &HashSet<usize>) {
+        let pending = &mut self.pending_scalar_cells.by_column;
+        let Some(cached) = self
+            .loaded_scalar_columns
+            .get_mut(column)
+            .filter(|c| c.get().is_some())
+        else {
+            if let Some(values) = pending.get_mut(column) {
+                values.retain(|row, _| !saved.contains(row));
+                if values.is_empty() {
+                    pending.remove(column);
+                }
+            }
+            return;
+        };
+        let mut sparse = pending.remove(column).unwrap_or_default();
+        let Some(rows) = self.dirty.as_mut().and_then(|dirty| {
+            dirty
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .cells
+                .get(column)
+        }) else {
+            cached.take();
+            return;
+        };
+        let values = cached.get_mut().expect("initialized scalar column");
+        // A dense set of outstanding edits can cost more to index by row
+        // than to keep in place, even before hash-table overhead.
+        if rows.len().saturating_mul(size_of::<(usize, ScalarValue)>())
+            >= std::mem::size_of_val(values.as_slice())
+        {
+            return;
+        }
+        sparse.clear();
+        sparse.reserve(rows.len());
+        for &row in rows {
+            if let Some(value) = values.get_mut(row).and_then(Option::take) {
+                sparse.insert(row, value);
+            }
+        }
+        pending.insert(column.to_owned(), sparse);
+        cached.take();
+    }
+
     pub(crate) fn discard_pending_cell_updates(&mut self, columns: &[&str], rows: &[usize]) {
         let rows = rows.iter().copied().collect::<HashSet<_>>();
         for column in columns {
-            if let Some(values) = self.pending_scalar_cells.by_column.get_mut(*column) {
-                values.retain(|row, _| !rows.contains(row));
-                if values.is_empty() {
-                    self.pending_scalar_cells.by_column.remove(*column);
-                }
-            }
+            self.discard_scalar_cells(column, &rows);
             if let Some(values) = self.pending_array_cells.by_column.get_mut(*column) {
                 values.discard(&rows);
                 if values.rows.is_empty() {
@@ -871,9 +966,6 @@ impl TableImpl {
             // Persisted values are now authoritative. Drop any lazy read cache
             // populated before the mutation so subsequent access observes the
             // just-written cells and long sessions release completed payloads.
-            if let Some(values) = self.loaded_scalar_columns.get_mut(*column) {
-                *values = OnceLock::new();
-            }
             if let Some(values) = self.loaded_array_columns.get_mut(*column) {
                 *values = OnceLock::new();
             }
@@ -1006,6 +1098,23 @@ impl TableImpl {
     }
 
     fn install_schema(&mut self, schema: Option<TableSchema>) {
+        // The schema can replace a cache before the rows are loaded. Return
+        // its current values to the earlier sparse slots, even after a flush.
+        if !self.rows_are_loaded() {
+            for (column, edits) in &mut self.pending_scalar_cells.by_column {
+                if let Some(mut values) = self
+                    .loaded_scalar_columns
+                    .get_mut(column)
+                    .and_then(OnceLock::take)
+                {
+                    for (&row, edit) in edits {
+                        if let Some(value) = values.get_mut(row).and_then(Option::take) {
+                            *edit = value;
+                        }
+                    }
+                }
+            }
+        }
         self.loaded_scalar_columns = lazy_scalar_column_store(schema.as_ref());
         self.loaded_array_columns = lazy_array_column_store(schema.as_ref());
         self.buffered_array_cells = lazy_buffered_array_cell_store(schema.as_ref());
