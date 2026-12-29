@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! In-memory lattice backed by an `ArrayD<T>`.
 
-use ndarray::{ArrayD, IxDyn, SliceInfoElem};
+use ndarray::{ArrayD, Axis, IxDyn, SliceInfoElem};
 
 use crate::element::LatticeElement;
 use crate::error::LatticeError;
@@ -175,43 +175,40 @@ impl<T: LatticeElement> LatticeMut<T> for ArrayLattice<T> {
     }
 
     fn put_slice(&mut self, data: &ArrayD<T>, start: &[usize]) -> Result<(), LatticeError> {
-        let shape = self.data.shape();
-        if start.len() != shape.len() {
+        let ndim = self.data.ndim();
+        if start.len() != ndim {
             return Err(LatticeError::NdimMismatch {
-                expected: shape.len(),
+                expected: ndim,
                 got: start.len(),
             });
         }
-        // Validate that data fits within lattice bounds.
-        for (axis, ((&s, &ds), &ls)) in start
-            .iter()
-            .zip(data.shape().iter())
-            .zip(shape.iter())
-            .enumerate()
-        {
-            if s + ds > ls {
+        if data.ndim() > ndim {
+            return Err(LatticeError::NdimMismatch {
+                expected: ndim,
+                got: data.ndim(),
+            });
+        }
+
+        // ArrayLattice::doPutSlice treats missing trailing axes as singletons.
+        // Fix those coordinates from the back so earlier axes keep their indices.
+        let mut view = self.data.view_mut();
+        for (axis, &origin) in start.iter().enumerate().rev() {
+            let extent = data.shape().get(axis).copied().unwrap_or(1);
+            let limit = view.shape()[axis];
+            let Some(end) = origin.checked_add(extent).filter(|&end| end <= limit) else {
                 return Err(LatticeError::SliceOutOfBounds {
                     start: start.to_vec(),
                     slice_shape: data.shape().to_vec(),
-                    stride: vec![1; shape.len()],
-                    lattice_shape: shape.to_vec(),
+                    stride: vec![1; ndim],
+                    lattice_shape: self.data.shape().to_vec(),
                 });
+            };
+            if axis >= data.ndim() {
+                view = view.index_axis_move(Axis(axis), origin);
+            } else if extent != limit {
+                view.slice_axis_inplace(Axis(axis), (origin..end).into());
             }
-            let _ = axis;
         }
-
-        // Write data into the lattice.
-        let slice_info: Vec<SliceInfoElem> = start
-            .iter()
-            .zip(data.shape().iter())
-            .map(|(&s, &n)| SliceInfoElem::Slice {
-                start: s as isize,
-                end: Some((s + n) as isize),
-                step: 1,
-            })
-            .collect();
-
-        let mut view = self.data.slice_mut(slice_info.as_slice());
         view.assign(data);
         Ok(())
     }
@@ -307,10 +304,46 @@ mod tests {
     }
 
     #[test]
-    fn put_slice_out_of_bounds() {
+    fn put_slice_fixes_omitted_trailing_axes() {
+        let mut lat = ArrayLattice::<i32>::zeros(vec![4, 5, 2, 3]);
+        let plane = ndarray::array![[1, 2], [3, 4], [5, 6]]
+            .reversed_axes()
+            .into_dyn();
+        lat.put_slice(&plane, &[1, 2, 1, 2]).unwrap();
+
+        let mut expected = ArrayD::zeros(IxDyn(&[4, 5, 2, 3]));
+        for (i, row) in [[1, 3, 5], [2, 4, 6]].iter().enumerate() {
+            for (j, &value) in row.iter().enumerate() {
+                expected[[i + 1, j + 2, 1, 2]] = value;
+            }
+        }
+        assert_eq!(lat.array(), &expected);
+    }
+
+    #[test]
+    fn put_slice_rejects_invalid_regions_before_writing() {
         let mut lat = ArrayLattice::<f64>::zeros(vec![4, 4]);
         let patch = ArrayD::from_elem(IxDyn(&[3, 3]), 1.0);
-        assert!(lat.put_slice(&patch, &[2, 2]).is_err());
+        for start in [[2, 2], [usize::MAX, 0]] {
+            assert!(matches!(
+                lat.put_slice(&patch, &start),
+                Err(LatticeError::SliceOutOfBounds { .. })
+            ));
+        }
+        let line = ArrayD::from_elem(IxDyn(&[2]), 1.0);
+        assert!(matches!(
+            lat.put_slice(&line, &[1, 4]),
+            Err(LatticeError::SliceOutOfBounds { .. })
+        ));
+        let cube = ArrayD::from_elem(IxDyn(&[2, 2, 1]), 1.0);
+        assert!(matches!(
+            lat.put_slice(&cube, &[0, 0]),
+            Err(LatticeError::NdimMismatch {
+                expected: 2,
+                got: 3
+            })
+        ));
+        assert!(lat.array().iter().all(|&v| v == 0.0));
     }
 
     #[test]
