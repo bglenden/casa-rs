@@ -385,8 +385,7 @@ fn run_direct_modes(
                 reason: "MSSelectionNullSelection : The selected table has zero rows.".into(),
             });
         }
-        let mut rep = acc.finish(totals.selected_rows);
-        rep.selected_rows = totals.selected_rows;
+        let rep = acc.finish(totals.selected_rows);
         let (peak_memory, peak_total_bytes) = tracker.peak();
         return Ok(ObservationFlagReport {
             report: rep,
@@ -543,7 +542,7 @@ fn run_direct_partition(
         )?;
 
         if let Some(acc) = ctx.summary.as_deref_mut() {
-            acc.record_batch(
+            ctx.totals.selected_rows += acc.record_batch(
                 &b,
                 cat,
                 pid,
@@ -552,37 +551,6 @@ fn run_direct_partition(
                 &corr_indices,
                 selection,
             );
-            let scans = b.scan.expect("scan");
-            let weights = b.group.weights.expect("weights");
-            let in_b = b.samples_per_time();
-            for t in 0..b.times() {
-                let mjd_s = b.time.seconds_since(t, ctx.mjd0);
-                if !selection.field_selected(b.field[t])
-                    || !selection.scan_selected(cat, scans[t])
-                    || !selection.scan_intent_selected(cat, pid, scans[t])
-                    || !selection.time_selected(mjd_s)
-                {
-                    continue;
-                }
-                for &bl_idx in kept_bls {
-                    let s = t * in_b + bl_idx;
-                    let bl = b.baselines[bl_idx];
-                    if request.autocorr && bl.antenna1 != bl.antenna2 {
-                        continue;
-                    }
-                    if corr_indices
-                        .iter()
-                        .any(|&p| sel_chans.iter().any(|&c| weights[[s, c, p]].is_finite()))
-                        && (selection.uv_intervals.is_none()
-                            || b.group.uvw.is_none_or(|uvw| {
-                                let m = uvw.metres();
-                                selection.uv_selected(pid, m[[s, 0]], m[[s, 1]])
-                            }))
-                    {
-                        ctx.totals.selected_rows += 1;
-                    }
-                }
-            }
             continue;
         }
 

@@ -1126,6 +1126,37 @@ fn manual_unflag_on_msv4_preserves_nan_weight_padding_cells() {
 }
 
 #[test]
+fn summary_counts_acquired_rows_and_channels_across_batches_and_windows() {
+    let temp = tempdir().unwrap();
+    let v2 = create_multi_spw_ms(temp.path(), "summary.ms", 2, 4, 8, true);
+    let v4 = convert_to_msv4(&v2, &temp.path().join("summary.ps.zarr"));
+    let mut req = request_for(FlagDataMode::Summary);
+    req.summary_options.spwchan = true;
+    req.summary_options.fieldcnt = true;
+    let policy = FlaggingRunPolicy {
+        batch_bytes: 1, // Force one integration per batch.
+        ..FlaggingRunPolicy::default()
+    };
+    for path in [v2, v4] {
+        let report = run_observation_flagdata_with_policy(&path, &req, false, policy)
+            .unwrap()
+            .report;
+        // Each window lacks baseline 0-2 at t=0. At t=1 all three baselines
+        // flag one product of channel 1.
+        assert_eq!(report.selected_rows, 2 * (4 * 3 - 1));
+        let summary = report.summary.unwrap();
+        let channels = summary.spw_channel.as_ref().unwrap();
+        assert_eq!(channels.len(), 16);
+        for spw in [0, 1] {
+            let counts = channels[&format!("{spw}:1")];
+            assert_eq!((counts.flagged, counts.total), (3, 44));
+        }
+        let field = summary.by_field.unwrap().into_values().next().unwrap();
+        assert_eq!(field.spw_channel, summary.spw_channel);
+    }
+}
+
+#[test]
 fn sweep3_peak_memory_is_flat_in_time_chunk_count_on_msv2_and_msv4() {
     let temp = tempdir().expect("tempdir");
     let ns = [2usize, 8, 32];
