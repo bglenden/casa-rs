@@ -84,15 +84,17 @@ pub fn convert_flux_quantity(
             "This method only supports Float valued images",
         ));
     }
-    let (_, direction) = CoordinateSystem::first_direction_in_record(&image.coordinate_record())?
-        .ok_or_else(|| {
+    // A sky slice still needs the original two increments for its pixel area.
+    let Some((_, direction)) =
+        CoordinateSystem::first_direction_in_record(&image.coordinate_record_view())?
+    else {
         let name = image
             .path()
             .map_or_else(|| "Temporary_Image".into(), |path| path.to_string_lossy());
-        ImageToolError::new(format!(
+        return Err(ImageToolError::new(format!(
             "Exception: Image {name} does not have required coordinate Direction."
-        ))
-    })?;
+        )));
+    };
     let radians = Unit::new("rad").expect("built-in angle unit");
     let major = checked_axis(&axes[0], "Major", &radians)?;
     let minor = checked_axis(&axes[1], "Minor", &radians)?;

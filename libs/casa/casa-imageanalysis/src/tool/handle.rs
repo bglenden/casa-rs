@@ -2,6 +2,7 @@
 
 //! Concrete pixel storage handles and file-identity helpers for the image tool.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
@@ -418,12 +419,17 @@ impl ImageHandle {
 
     /// Returns the preserved casacore coordinate record.
     pub fn coordinate_record(&self) -> RecordValue {
+        self.coordinate_record_view().into_owned()
+    }
+
+    /// Borrow the preserved record when available, including any hidden axes.
+    pub(super) fn coordinate_record_view(&self) -> Cow<'_, RecordValue> {
         with_pixels!(self, storage => match storage {
             Storage::Paged(image) => match image.table().keywords().get("coords") {
-                Some(Value::Record(record)) => record.clone(),
-                _ => image.coordinates().to_record(),
+                Some(Value::Record(record)) => Cow::Borrowed(record),
+                _ => Cow::Owned(image.coordinates().to_record()),
             },
-            Storage::Temp { record, .. } => record.clone(),
+            Storage::Temp { record, .. } => Cow::Borrowed(record),
         })
     }
 

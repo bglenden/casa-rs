@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-
 from casars import tools
 
 
@@ -151,3 +150,37 @@ def test_convertflux_validates_image_kind_and_gaussian_axes(casa):
         with pytest.raises(RuntimeError, match="Cannot convert units of Flux integral"):
             image.convertflux("3kg", "4arcsec", "2arcsec")
         assert image.done()
+
+
+def test_convertflux_uses_both_pixel_scales_after_dropping_longitude(casa, tmp_path):
+    image = casa.image()
+    assert image.fromshape(shape=[1, 6, 8])
+    assert image.setbrightnessunit("Jy/pixel")
+    cs = image.coordsys()
+    record = cs.torecord()
+    assert cs.done()
+    record["direction0"]["cdelt"] = np.array([-2.5, 1.25])
+    record["direction0"]["units"] = np.array(["arcsec", "arcsec"])
+    assert image.setcoordsys(record)
+    path = str(tmp_path / "slice.im")
+    section = image.subimage(path, dropdeg=True)
+    assert section.done()
+    assert image.done()
+
+    # The stored sky pixel still spans 2.5 by 1.25 arcsec.
+    area_ratio = np.pi / (4 * np.log(2)) * (12 * 3) / (2.5 * 1.25)
+    for api in (casa, tools):
+        reader = api.image()
+        assert reader.open(path)
+        try:
+            np.testing.assert_array_equal(reader.shape(), [6, 8])
+            compare(
+                reader.convertflux("2.5Jy", "12arcsec", "3arcsec"),
+                {"unit": "Jy/pixel", "value": 2.5 / area_ratio},
+            )
+            compare(
+                reader.convertflux("1.5Jy/pixel", "12arcsec", "3arcsec", topeak=False),
+                {"unit": "Jy", "value": 1.5 * area_ratio},
+            )
+        finally:
+            reader.done()
