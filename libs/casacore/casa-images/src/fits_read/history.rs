@@ -4,29 +4,60 @@
 use std::io::{BufReader, Read};
 use std::path::Path;
 
+use casa_core::quanta::Quantity;
+
 use crate::{
-    GaussianBeam, ImageError,
+    ImageError, StoredGaussianBeam,
     image::{ImageHistoryEntry, ImageHistoryRow},
 };
 
-pub(super) fn restoring_beam_from_history(rows: &[ImageHistoryRow]) -> Option<GaussianBeam> {
+// ImageInfo::getRestoringBeam extracts a double with operator>>. A token
+// such as "3.5E-2," or "45.0deg" ends the number before the suffix.
+fn history_number(token: &str) -> Option<f64> {
+    fn after_signed_digits(text: &str) -> &str {
+        text.strip_prefix(['+', '-'])
+            .unwrap_or(text)
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+    }
+
+    let mut rest = after_signed_digits(token);
+    if let Some(fraction) = rest.strip_prefix('.') {
+        rest = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    if let Some(exponent) = rest.strip_prefix(['e', 'E']) {
+        rest = after_signed_digits(exponent);
+    }
+    token[..token.len() - rest.len()]
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
+pub(super) fn restoring_beam_from_history(rows: &[ImageHistoryRow]) -> Option<StoredGaussianBeam> {
     let keys = ["BMAJ", "BMIN", "BPA"];
     let line = rows
         .iter()
         .map(|row| row.entry.message.as_str())
         .find(|line| keys.iter().all(|key| line.contains(key)))?;
     let [Some(major), Some(minor), Some(pa)] = keys.map(|key| {
-        line.split_whitespace()
+        let token = line
+            .split_whitespace()
             .skip_while(|field| !field.contains(key))
-            .nth(1)?
-            .parse::<f64>()
-            .ok()
-            .filter(|value| value.is_finite())
+            .nth(1)?;
+        history_number(token)
     }) else {
         return None;
     };
-    (major >= minor && minor > 0.0)
-        .then(|| GaussianBeam::new(major.to_radians(), minor.to_radians(), pa.to_radians()))
+    if minor <= 0.0 {
+        return None;
+    }
+    // ImageInfo::getRestoringBeam retains HISTORY widths in degrees.
+    StoredGaussianBeam::new(
+        Quantity::new(major, "deg").ok()?,
+        Quantity::new(minor, "deg").ok()?,
+        Quantity::new(pa, "deg").ok()?,
+    )
+    .ok()
 }
 
 pub(crate) fn history_rows(path: &Path) -> Result<Vec<ImageHistoryRow>, ImageError> {

@@ -60,15 +60,29 @@ pub struct FitsToolImport {
     pub history: Vec<ImageHistoryRow>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadMode {
+    Import,
+    Attach,
+    Concatenate,
+}
+
 impl FitsToolImport {
     /// Read the metadata from the requested image HDU and coordinate representation.
-    /// Negative HDU numbers select the first nonempty image.
+    /// Negative HDU numbers select the first nonempty image. Like CASA's
+    /// image converter, prefer a header or history beam to a BEAMS table.
     ///
     /// # Errors
     /// Returns an error for an unreadable FITS file, a missing image HDU,
     /// or invalid coordinate or beam metadata.
     pub fn open(path: &Path, which_rep: usize, which_hdu: i64) -> Result<Self, ImageError> {
-        Self::open_impl(FitsFile::open(path), path, which_rep, which_hdu, false)
+        Self::open_impl(
+            FitsFile::open(path),
+            path,
+            which_rep,
+            which_hdu,
+            ReadMode::Import,
+        )
     }
 
     /// Import from a resolved path, using the original name in FITS diagnostics.
@@ -84,7 +98,13 @@ impl FitsToolImport {
         if !path.is_file() {
             return Err(unreadable_fits(name));
         }
-        Self::open_impl(open_disk_file(path), name, which_rep, which_hdu, false)
+        Self::open_impl(
+            open_disk_file(path),
+            name,
+            which_rep,
+            which_hdu,
+            ReadMode::Import,
+        )
     }
 
     /// Open the FITS image used by the direct image attachment and copy tools.
@@ -149,7 +169,16 @@ impl FitsToolImport {
         if let Some(length) = length {
             validate_initial_image_record(path, &mut fits, hdu.number, length)?;
         }
-        Self::read_metadata(fits, hdu, 0, false)
+        Self::read_metadata(fits, hdu, 0, ReadMode::Attach)
+    }
+
+    /// Read the first nonempty HDU for a lazy image expression. Like a
+    /// direct FITS attachment, expressions use the per-plane beams.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub fn open_for_expression(path: &Path) -> Result<Self, ImageError> {
+        Self::open_impl(FitsFile::open(path), path, 0, -1, ReadMode::Attach)
     }
 
     /// Read the first FITS image using the linear WCS layout of CASA's image concatenator.
@@ -157,7 +186,7 @@ impl FitsToolImport {
     /// # Errors
     /// As [`Self::open`].
     pub fn open_for_concatenation(path: &Path) -> Result<Self, ImageError> {
-        Self::open_impl(FitsFile::open(path), path, 0, -1, true)
+        Self::open_impl(FitsFile::open(path), path, 0, -1, ReadMode::Concatenate)
     }
 
     fn open_impl(
@@ -165,7 +194,7 @@ impl FitsToolImport {
         name: &Path,
         which_rep: usize,
         which_hdu: i64,
-        group_linear_axes: bool,
+        mode: ReadMode,
     ) -> Result<Self, ImageError> {
         let mut fits = fits.map_err(|_| unreadable_fits(name))?;
         let missing_hdu = || {
@@ -185,14 +214,14 @@ impl FitsToolImport {
                 .filter(has_image_data)
         }
         .ok_or_else(missing_hdu)?;
-        Self::read_metadata(fits, hdu, which_rep, group_linear_axes)
+        Self::read_metadata(fits, hdu, which_rep, mode)
     }
 
     fn read_metadata(
         mut fits: FitsFile,
         hdu: FitsHdu,
         which_rep: usize,
-        group_linear_axes: bool,
+        mode: ReadMode,
     ) -> Result<Self, ImageError> {
         let HduInfo::ImageInfo {
             ref shape,
@@ -278,7 +307,7 @@ impl FitsToolImport {
                 LinearCoordinate::new(ndim, vec![String::new(); ndim], vec![String::new(); ndim])
                     .with_reference_pixel(vec![-1.0; ndim]),
             );
-        } else if group_linear_axes && !use_fallback {
+        } else if mode == ReadMode::Concatenate && !use_fallback {
             coordinates = group_linear_wcs(&coordinates, &axis_order, coordinate_header);
         }
         let obs = coordinates.obs_info_mut();
@@ -318,9 +347,16 @@ impl FitsToolImport {
             coordinates,
         };
         let history = history_from_cards(&cards, true);
-        let mut info = image_info_from_fits_header(&source.header).to_record();
-        if let Some((beams, records)) = source.beam_set()? {
-            info.remove("restoringbeam");
+        let mut info = image_info_from_fits_header(&source.header);
+        info.beam_set = Default::default();
+        let mut info = info.to_record();
+        let single = primary_restoring_beam(&source.header)
+            .or_else(|| restoring_beam_from_history(&history));
+        // ImageFITSConverter reads BEAMS only as a fallback. FITSImage
+        // attaches the table last, overriding any single restoring beam.
+        if (mode != ReadMode::Import || single.is_none())
+            && let Some((beams, records)) = source.beam_set()?
+        {
             if beams.is_single() {
                 if let Some(beam) = records.get("*0") {
                     info.upsert("restoringbeam", beam.clone());
@@ -332,11 +368,7 @@ impl FitsToolImport {
                 }
                 info.upsert("perplanebeams", Value::Record(grid));
             }
-        } else if let Some(beam) = primary_restoring_beam(&source.header) {
-            info.upsert("restoringbeam", Value::Record(beam.to_record()));
-        } else if info.get("restoringbeam").is_none()
-            && let Some(beam) = restoring_beam_from_history(&history)
-        {
+        } else if let Some(beam) = single {
             info.upsert("restoringbeam", Value::Record(beam.to_record()));
         }
         Ok(Self {
