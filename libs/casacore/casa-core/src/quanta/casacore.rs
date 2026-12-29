@@ -20,7 +20,7 @@
 use std::fmt;
 
 use super::format::{ANGLE, TIME, format_angle};
-use super::{Dimension, Quantity, Unit, UnitDim, UnitVal, casacore_unit_name};
+use super::{Dimension, Quantity, Unit, UnitDim, UnitVal};
 
 /// casacore's `C::circle`.
 const CIRCLE: f64 = 2.0 * std::f64::consts::PI;
@@ -52,10 +52,9 @@ pub fn flux_per_beam_numerator(text: &str) -> Option<&str> {
     Some(flux)
 }
 
-/// casacore's `Unit(name)`: the name normalised as `Unit::check` normalises
-/// it, then read.
+/// casacore's `Unit(name)`: resolve the unit before dropping power markers.
 pub fn casacore_unit(name: &str) -> Result<Unit, QuantumError> {
-    Unit::new(&casacore_unit_name(name))
+    Unit::from_casa(name)
         .map_err(|_| QuantumError(format!("Unit::check Illegal unit string '{name}'")))
 }
 

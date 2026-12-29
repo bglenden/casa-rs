@@ -42,12 +42,24 @@ impl Unit {
     pub fn new(s: &str) -> Result<Self, UnitError> {
         let val = match parse_unit(s) {
             Ok(value) => value,
-            Err(_) => parse_unit(&normalize_casa_unit_name(s))?,
+            Err(_) => parse_unit(&normalize(s, true))?,
         };
         Ok(Self {
             name: s.to_owned(),
             val,
         })
+    }
+
+    /// Like casacore Unit::check, resolve the value before removing explicit
+    /// power markers from the displayed name. MS^02 and MS02 display alike
+    /// but have different dimensions and must use different cache keys.
+    pub(super) fn from_casa(input: &str) -> Result<Self, UnitError> {
+        let mut name = normalize(input, true);
+        let val = parse_unit(&name)?;
+        if name.contains('^') {
+            name.retain(|ch| ch != '^');
+        }
+        Ok(Self { name, val })
     }
 
     /// Parse a unit using local definitions before looking up global units.
@@ -58,9 +70,8 @@ impl Unit {
         name: &str,
         definitions: &[(&str, UnitVal)],
     ) -> Result<Self, UnitError> {
-        let val = parse_unit_with_definitions(name, definitions).or_else(|_| {
-            parse_unit_with_definitions(&normalize_casa_unit_name(name), definitions)
-        })?;
+        let val = parse_unit_with_definitions(name, definitions)
+            .or_else(|_| parse_unit_with_definitions(&normalize(name, true), definitions))?;
         Ok(Self {
             name: name.to_owned(),
             val,
@@ -97,13 +108,18 @@ impl Unit {
 /// validate the expression, so callers should also parse it with [`Unit`].
 #[must_use]
 pub fn normalize_casa_unit_name(input: &str) -> String {
+    normalize(input, false)
+}
+
+fn normalize(input: &str, keep_powers: bool) -> String {
     let mut chars = input.chars().peekable();
-    let mut first = String::new();
+    let mut first = String::with_capacity(input.len());
     while let Some(ch) = chars.next() {
         match ch {
-            '^' => {}
-            '*' if chars.peek() == Some(&'*') => {
-                chars.next();
+            '^' | '*' if ch == '^' || chars.next_if_eq(&'*').is_some() => {
+                if keep_powers {
+                    first.push('^');
+                }
             }
             '*' => first.push('.'),
             ' ' => {
@@ -124,7 +140,7 @@ pub fn normalize_casa_unit_name(input: &str) -> String {
     }
     let first = first.trim_matches('.');
     let mut chars = first.chars().peekable();
-    let mut output = String::new();
+    let mut output = String::with_capacity(first.len());
     while let Some(ch) = chars.next() {
         if ch == '.' {
             let mut separator = '.';

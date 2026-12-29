@@ -140,7 +140,7 @@ impl Quantity {
         if !unit_text.bytes().all(is_unit_byte) {
             return Err(error());
         }
-        let unit = Unit::new(&casacore_unit_name(unit_text)).map_err(|_| error())?;
+        let unit = Unit::from_casa(unit_text).map_err(|_| error())?;
         Ok(Quantity::with_unit(value, unit))
     }
 }
@@ -232,64 +232,7 @@ fn is_unit_byte(byte: u8) -> bool {
 /// assert_eq!(casacore_unit_name("km/(s)"), "km/(s)");
 /// ```
 pub fn casacore_unit_name(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut first = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'^' => index += 1,
-            b'*' if bytes.get(index + 1) == Some(&b'*') => index += 2,
-            b'*' => {
-                first.push(b'.');
-                index += 1;
-            }
-            b' ' => {
-                let mut separator = b'.';
-                while matches!(bytes.get(index), Some(b' ' | b'/')) {
-                    if bytes[index] == b'/' {
-                        separator = b'/';
-                    }
-                    index += 1;
-                }
-                first.push(separator);
-            }
-            b'/' if bytes.get(index + 1) == Some(&b'/') => {
-                first.push(b'.');
-                index += 2;
-            }
-            other => {
-                first.push(other);
-                index += 1;
-            }
-        }
-    }
-    let start = first.iter().position(|&byte| byte != b'.');
-    let Some(start) = start else {
-        return String::new();
-    };
-    let end = first
-        .iter()
-        .rposition(|&byte| byte != b'.')
-        .unwrap_or(start)
-        + 1;
-    let mut name = Vec::with_capacity(end - start);
-    let mut index = start;
-    while index < end {
-        if first[index] == b'.' {
-            let mut separator = b'.';
-            while index < end && matches!(first[index], b'.' | b'/') {
-                if first[index] == b'/' {
-                    separator = b'/';
-                }
-                index += 1;
-            }
-            name.push(separator);
-        } else {
-            name.push(first[index]);
-            index += 1;
-        }
-    }
-    String::from_utf8_lossy(&name).into_owned()
+    super::unit::normalize_casa_unit_name(text)
 }
 
 /// casacore's `MVTime(yy, mm, dd)`: the MJD of a calendar date, Julian before
