@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use super::*;
+use crate::storage::cell_elements::{Cell, encode_bools};
 
 pub(crate) fn write_named_stman_file(
     path: &Path,
@@ -435,7 +436,7 @@ pub(super) fn write_flat_array_column_raw(
     let shape: Vec<usize> = col_desc.shape.iter().map(|&s| s as usize).collect();
     let elements_per_row: usize = shape.iter().product();
 
-    // Collect all values in row order (Fortran layout within each row), then write without count prefix
+    // Row order, Fortran layout within each row, no count prefix.
     match col_desc.require_primitive_type()? {
         PrimitiveType::Float32 => {
             let mut flat = Vec::with_capacity(rows.len() * elements_per_row);
@@ -518,20 +519,18 @@ pub(super) fn write_flat_array_column_raw(
             io.put_complex32_slice(&flat, false)?;
         }
         PrimitiveType::Bool => {
-            let mut flat = Vec::with_capacity(rows.len() * elements_per_row);
+            // Each AipsIO Bool put starts on a byte boundary. The unused
+            // high bits stay zero as the same fixed-size row is overwritten.
+            let mut packed = vec![0; elements_per_row.div_ceil(8)];
             for row in rows {
-                match row.get(col_name) {
-                    Some(Value::Array(ArrayValue::Bool(arr))) => {
-                        flat.extend(fortran_flat_iter(arr));
-                    }
-                    _ => {
-                        return Err(StorageError::FormatMismatch(format!(
-                            "expected Bool array for column {col_name}"
-                        )));
-                    }
-                }
+                let Some(Value::Array(array @ ArrayValue::Bool(_))) = row.get(col_name) else {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "expected Bool array for column {col_name}"
+                    )));
+                };
+                encode_bools(&mut packed, 0, Cell::Array(array), elements_per_row);
+                io.put_u8_slice(&packed, false)?;
             }
-            io.put_bool_slice(&flat, false)?;
         }
         PrimitiveType::UInt8 => {
             let mut flat = Vec::with_capacity(rows.len() * elements_per_row);
