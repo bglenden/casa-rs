@@ -300,7 +300,7 @@ impl Chunk {
         if getmask {
             let values = match mask {
                 None => vec![true; shape.iter().product()],
-                Some(mask) if axes.is_empty() => mask.reversed_axes().iter().copied().collect(),
+                Some(mask) if axes.is_empty() => pack_chunk(mask, std::convert::identity),
                 Some(mask) => {
                     let mut valid = vec![false; shape.iter().product()];
                     for (index, &pixel_valid) in mask.indexed_iter() {
@@ -318,10 +318,7 @@ impl Chunk {
         }
         let pixels = read()?;
         if axes.is_empty() {
-            return Ok(U::output(
-                output_shape,
-                pixels.reversed_axes().iter().copied().map(&widen).collect(),
-            ));
+            return Ok(U::output(output_shape, pack_chunk(pixels, widen)));
         }
 
         let mut sums = vec![U::default(); shape.iter().product()];
@@ -377,6 +374,44 @@ impl Chunk {
             }
         }
     }
+}
+
+/// Pack an owned section in CASA's first-axis-fastest order.
+fn pack_chunk<T: Copy, U>(data: ArrayD<T>, widen: impl Fn(T) -> U) -> Vec<U> {
+    let data = data.reversed_axes();
+    if size_of::<T>() != size_of::<U>() || !data.is_standard_layout() {
+        return data.iter().copied().map(widen).collect();
+    }
+
+    // Let Vec reuse compact native buffers for masks, Double and DComplex.
+    // A contiguous section can still own storage outside the selected pixels.
+    let len = data.len();
+    let (values, offset) = data.into_raw_vec_and_offset();
+    if values.capacity() == len {
+        return values.into_iter().map(widen).collect();
+    }
+    let start = offset.unwrap_or_default();
+    values[start..start + len]
+        .iter()
+        .copied()
+        .map(widen)
+        .collect()
+}
+
+#[test]
+fn pack_chunk_respects_section_bounds_and_logical_order() {
+    let pixels = ndarray::Array::from_shape_vec((3, 4).f(), (0..12).collect()).unwrap();
+    let section = pixels.slice_move(ndarray::s![.., 1..3]);
+    assert_eq!(
+        pack_chunk(section.into_dyn(), std::convert::identity),
+        [3, 4, 5, 6, 7, 8]
+    );
+
+    let rows = ndarray::array![[true, false, false], [true, true, false]];
+    assert_eq!(
+        pack_chunk(rows.into_dyn(), std::convert::identity),
+        [true, true, false, true, false, false]
+    );
 }
 
 fn widen_complex(value: Complex32) -> Complex64 {

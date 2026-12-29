@@ -35,6 +35,34 @@ def test_sparse_getchunk_reads_a_casa_image_with_nine_axes(casa, tmp_path):
             restored.done()
 
 
+@pytest.mark.parametrize("kind", ["d", "cd"])
+def test_getchunk_returns_independent_strided_pixels_and_masks(casa, tmp_path, kind):
+    index = np.arange(7 * 5 * 3).reshape(7, 5, 1, 3)
+    pixels = index + 2.0**-32
+    if kind == "cd":
+        pixels = pixels + 1j * pixels[::-1]
+    valid = index % 7 != 2
+    path = str(tmp_path / "masked.im")
+    source = casa.image()
+    try:
+        assert source.fromarray(path, pixels=pixels, type="d")
+        assert source.putregion(pixelmask=valid)
+    finally:
+        source.done()
+
+    for backend in (casa, tools):
+        image = backend.image()
+        try:
+            assert image.open(path)
+            for getmask, expected in ((False, pixels), (True, valid)):
+                result = image.getchunk(inc=[2, 1, 1, 2], dropdeg=True, getmask=getmask)
+                np.testing.assert_array_equal(result, expected[::2, :, 0, ::2], strict=True)
+                result[...] = 0
+                np.testing.assert_array_equal(image.getchunk(getmask=getmask), expected, strict=True)
+        finally:
+            image.done()
+
+
 @pytest.mark.skipif(os.name != "posix", reason="casacore file locks require POSIX")
 def test_lazy_getregion_reads_and_locks_its_native_operand(casa, tmp_path):
     pixels = np.arange(12, dtype=np.float32).reshape(3, 4)
