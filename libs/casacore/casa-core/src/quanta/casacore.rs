@@ -116,6 +116,14 @@ pub fn convert(value: &Quantity, target: Option<&Unit>) -> Result<Quantity, Quan
     Ok(Quantity::with_unit(scaling.apply(value.value()), unit))
 }
 
+fn inconsistent_units(source: &Unit, target: &Unit) -> QuantumError {
+    QuantumError(format!(
+        "From/to units not consistent. Cannot convert {} to {}",
+        source.name(),
+        target.name()
+    ))
+}
+
 /// Return `Quantum::getValue` in a conformant unit, preserving its operation order.
 ///
 /// Unlike [`convert`], casacore divides by the inverse unit ratio. The two
@@ -126,11 +134,7 @@ pub fn convert(value: &Quantity, target: Option<&Unit>) -> Result<Quantity, Quan
 /// Returns an error when the units have different dimensions.
 pub fn get_conformant_value(value: &Quantity, target: &Unit) -> Result<f64, QuantumError> {
     if value.unit().val().dim != target.val().dim {
-        return Err(QuantumError(format!(
-            "From/to units not consistent. Cannot convert {} to {}",
-            value.unit().name(),
-            target.name()
-        )));
+        return Err(inconsistent_units(value.unit(), target));
     }
     Ok(get_value(value, target))
 }
@@ -140,7 +144,28 @@ pub fn get_conformant_value(value: &Quantity, target: &Unit) -> Result<f64, Quan
 /// conversions; other mismatched dimensions use the unit-factor ratio.
 #[must_use]
 pub fn get_value(value: &Quantity, target: &Unit) -> f64 {
-    let source = value.unit().val();
+    let mut result = [value.value()];
+    get_values_in_place(&mut result, value.unit(), target, false)
+        .expect("unrestricted getValue accepts every unit pair");
+    result[0]
+}
+
+/// Apply casacore's `Quantum::getValue(target, requireConform)` to values
+/// sharing one unit. Unlike [`get_conformant_value`], this permits angle/time
+/// and frequency/wavelength conversions even when `require_conform` is true.
+///
+/// # Errors
+///
+/// If `require_conform` is true, other dimensional mismatches return an
+/// error without modifying the values.
+#[inline]
+pub fn get_values_in_place(
+    values: &mut [f64],
+    unit: &Unit,
+    target: &Unit,
+    require_conform: bool,
+) -> Result<(), QuantumError> {
+    let source = unit.val();
     let destination = target.val();
     let mut inverse = destination.factor / source.factor;
     let angle = UnitDim::basis(Dimension::Angle);
@@ -154,9 +179,20 @@ pub fn get_value(value: &Quantity, target: &Unit) -> f64 {
     } else if (source.dim == frequency && destination.dim == length)
         || (source.dim == length && destination.dim == frequency)
     {
-        return 299_792_458.0 / value.value() / source.factor / destination.factor;
+        for value in values {
+            *value = 299_792_458.0 / *value / source.factor / destination.factor;
+        }
+        return Ok(());
+    } else if require_conform && source.dim != destination.dim {
+        return Err(inconsistent_units(unit, target));
     }
-    value.value() / inverse
+    // Skip an identity pass on arrays. For one scalar, divide directly.
+    if values.len() == 1 || inverse != 1.0 {
+        for value in values {
+            *value /= inverse;
+        }
+    }
+    Ok(())
 }
 
 /// casacore's `Quantum::operator+`: the second value in the first's unit,

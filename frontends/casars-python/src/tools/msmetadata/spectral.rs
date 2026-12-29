@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use casa_core::measures::record::frequency_to_record;
-use casa_core::quanta::{Dimension, Quantity, Unit, UnitDim, casacore, constants};
+use casa_core::quanta::{Unit, casacore, constants};
 use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_ms::columns::frequency_columns::ChanFreqColumn;
 use casa_ms::observation_io::Msv4CatalogueSource;
@@ -130,40 +130,8 @@ fn convert_units(
 ) -> MsResult<()> {
     let target = casacore::casacore_unit(requested)
         .map_err(|error| MsError::InvalidInput(error.to_string()))?;
-    if source.val().dim == target.val().dim {
-        let inverse = target.val().factor / source.val().factor;
-        if inverse != 1.0 {
-            for value in values {
-                *value /= inverse;
-            }
-        }
-    } else {
-        if conformant {
-            let time = UnitDim::basis(Dimension::Time);
-            let angle = UnitDim::basis(Dimension::Angle);
-            let length = UnitDim::basis(Dimension::Length);
-            let frequency = time.pow(-1);
-            let dimensions = (source.val().dim, target.val().dim);
-            if ![
-                (time, angle),
-                (angle, time),
-                (length, frequency),
-                (frequency, length),
-            ]
-            .contains(&dimensions)
-            {
-                return Err(MsError::InvalidInput(format!(
-                    "From/to units not consistent. Cannot convert {} to {}",
-                    source.name(),
-                    target.name()
-                )));
-            }
-        }
-        for value in values {
-            *value = casacore::get_value(&Quantity::with_unit(*value, source.clone()), &target);
-        }
-    }
-    Ok(())
+    casacore::get_values_in_place(values, &source, &target, conformant)
+        .map_err(|error| MsError::InvalidInput(error.to_string()))
 }
 
 fn mean_frequency(windows: &MsSpectralWindow<'_>, row: usize) -> MsResult<f64> {

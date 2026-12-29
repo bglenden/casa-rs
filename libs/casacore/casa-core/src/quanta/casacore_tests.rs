@@ -3,8 +3,8 @@
 //! casa-simulation's `simutil_casa.json` holds the whole grid).
 
 use super::{
-    add, convert, div, formxxx, get_conformant_value, get_value, mul, mvangle_normalized,
-    stream_double, sub, tos,
+    add, convert, div, formxxx, get_conformant_value, get_value, get_values_in_place, mul,
+    mvangle_normalized, stream_double, sub, tos,
 };
 use crate::quanta::{Quantity, Unit};
 
@@ -24,6 +24,26 @@ fn get_value_uses_casacores_inverse_ratio_order() {
         get_value(&read("2Hz"), &Unit::new("'").unwrap()),
         6875.493541569879
     );
+}
+
+#[test]
+fn get_values_allows_reciprocal_units_even_with_conformance_required() {
+    let ghz = Unit::new("GHz").unwrap();
+    let cm = Unit::new("cm").unwrap();
+    let mut values = [1.42, -2.25];
+    get_values_in_place(&mut values, &ghz, &cm, true).unwrap();
+    assert_eq!(
+        values,
+        [1.42, -2.25].map(|f| 299_792_458.0 / f / 1e9 / 0.01)
+    );
+    let wavelengths = values;
+    get_values_in_place(&mut values, &cm, &ghz, true).unwrap();
+    assert_eq!(values, wavelengths.map(|w| 299_792_458.0 / w / 0.01 / 1e9));
+
+    let before = values;
+    let velocity = Unit::new("km/s").unwrap();
+    assert!(get_values_in_place(&mut values, &ghz, &velocity, true).is_err());
+    assert_eq!(values, before);
 }
 
 #[test]
