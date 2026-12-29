@@ -1390,16 +1390,16 @@ pub(super) fn slice_array_owned<T: Clone>(
     stride: &[usize],
 ) -> Result<ArrayD<T>, LatticeError> {
     validate_slice_request(array.shape(), start, shape, stride)?;
-    let ndim = array.ndim();
-    let slice_info: Vec<ndarray::SliceInfoElem> = (0..ndim)
-        .map(|axis| {
-            let end = start[axis] + shape[axis] * stride[axis];
-            ndarray::SliceInfoElem::Slice {
-                start: start[axis] as isize,
-                end: Some(end as isize),
-                step: stride[axis] as isize,
-            }
-        })
-        .collect();
-    Ok(array.slice(slice_info.as_slice()).to_owned())
+    let view = array.slice_each_axis(|axis| {
+        let i = axis.axis.index();
+        let count = shape[i];
+        if count == 0 {
+            return ndarray::Slice::from(..0);
+        }
+        // Stop just past the last validated sample. A singleton can have any stride.
+        let end = start[i] + (count - 1) * stride[i] + 1;
+        let step = if count == 1 { 1 } else { stride[i] as isize };
+        ndarray::Slice::from(start[i]..end).step_by(step)
+    });
+    Ok(view.to_owned())
 }
