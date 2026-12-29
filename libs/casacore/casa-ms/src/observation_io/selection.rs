@@ -37,6 +37,8 @@ pub struct ObservationSelection {
     /// Selected intent matchers (`None` = all).
     pub intents: Option<Vec<IntentSelector>>,
     /// Resolved channel indices (sorted, unique) per selected partition.
+    /// Intent selection is complete here. Field, scan and time may still
+    /// vary between integrations within a partition.
     pub channels_by_partition: BTreeMap<PartitionId, Vec<usize>>,
     /// Selected baseline indices (indices into `partition.baselines`) per partition.
     pub baselines_by_partition: BTreeMap<PartitionId, Vec<usize>>,
@@ -150,14 +152,9 @@ impl ObservationSelection {
                         .is_some_and(|n| ranges.iter().any(|&(a, b)| n >= a && n <= b))
                 })
             });
-            let intent_ok = intents.as_ref().is_none_or(|patterns| {
-                partition_or_scan_matches_intent(
-                    catalogue,
-                    entry.scans.as_slice(),
-                    &entry.intents,
-                    patterns,
-                )
-            });
+            let intent_ok = intents
+                .as_ref()
+                .is_none_or(|patterns| matches_intent(&entry.intents, patterns));
             obs_ok && field_ok && scan_ok && intent_ok
         });
         if channels_by_partition.is_empty() {
@@ -218,23 +215,19 @@ impl ObservationSelection {
         true
     }
 
-    /// Whether `(scan_id, partition_id)` passes the `intent` filter.
+    /// Whether the samples of this partition pass the intent filter.
+    /// All scans in a partition share its intents. The catalogue scan
+    /// also lists intents of other partitions with the same scan name.
     #[must_use]
     pub fn scan_intent_selected(
         &self,
         catalogue: &Catalogue,
         partition: PartitionId,
-        scan_id: ScanId,
+        _scan_id: ScanId,
     ) -> bool {
-        let Some(patterns) = &self.intents else {
-            return true;
-        };
-        let scan_intents = &catalogue.scans[scan_id.0 as usize].intents;
-        let part_intents = &catalogue.partition(partition).intents;
-        scan_intents
-            .iter()
-            .chain(part_intents.iter())
-            .any(|label| patterns.iter().any(|p| p.matches(label)))
+        self.intents.as_ref().is_none_or(|patterns| {
+            matches_intent(&catalogue.partition(partition).intents, patterns)
+        })
     }
 
     /// Whether `field_id` passes `fields`.
@@ -490,21 +483,10 @@ fn resolve_spw_channels(
     Ok(out)
 }
 
-fn partition_or_scan_matches_intent(
-    catalogue: &Catalogue,
-    scans: &[ScanId],
-    part_intents: &[String],
-    patterns: &[IntentSelector],
-) -> bool {
-    part_intents
+fn matches_intent(intents: &[String], patterns: &[IntentSelector]) -> bool {
+    intents
         .iter()
-        .any(|l| patterns.iter().any(|p| p.matches(l)))
-        || scans.iter().any(|s| {
-            catalogue.scans[s.0 as usize]
-                .intents
-                .iter()
-                .any(|l| patterns.iter().any(|p| p.matches(l)))
-        })
+        .any(|label| patterns.iter().any(|pattern| pattern.matches(label)))
 }
 
 fn resolve_baselines(

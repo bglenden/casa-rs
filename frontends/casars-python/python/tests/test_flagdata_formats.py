@@ -103,6 +103,10 @@ def test_flagdata_summary_intersects_field_scan_and_whole_window(
         assert {key: sum(item[key] for item in selected[axis].values()) for key in counts} == counts
     assert tasks.flagdata(**args, field="0", scan=">0&<2", spw=window) == selected
     assert tasks.flagdata(**args, field="0", scan="1é", spw=window) == selected
+    # CASA 6.7.6.14 selects 92 on-source or 69 off-source rows within scan 1.
+    for intent, rows in (("*#ON_SOURCE", 92), ("*#OFF_SOURCE", 69)):
+        subset = tasks.flagdata(**args, scan="1", spw=window, intent=intent)
+        assert subset["total"] == subset["flagged"] == rows * 64 * 4
     other = tasks.flagdata(**args, scan="3", spw=window)
     assert (other["flagged"], other["total"]) == (5890, 94208)
     # XRADIO stores this descending MSv2 window in increasing frequency order.

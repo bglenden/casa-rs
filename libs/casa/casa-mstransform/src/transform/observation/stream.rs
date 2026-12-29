@@ -458,7 +458,6 @@ fn stream_averaged_batches(
                 let mjd_s = b0.time.seconds_since(t, mjd0);
                 if !(selection.field_selected(field)
                     && selection.scan_selected(in_cat, scan)
-                    && selection.scan_intent_selected(in_cat, plan.input_pid, scan)
                     && selection.time_selected(mjd_s))
                 {
                     continue;
