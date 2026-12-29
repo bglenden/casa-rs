@@ -266,39 +266,52 @@ fn select_rows_impl(
         deduplicate_rows(&mut row_indices, &sel.columns, table, style)?;
     }
 
-    if project_groups {
-        return apply_view_limits(row_indices, sel.offset.as_ref(), sel.limit.as_ref());
+    if sel.offset.is_none() && sel.limit.is_none() {
+        return Ok(row_indices);
     }
-
-    // 4. OFFSET
-    if let Some(ref offset_expr) = sel.offset {
-        let offset = eval_const_int(offset_expr)? as usize;
-        if offset < row_indices.len() {
-            row_indices = row_indices[offset..].to_vec();
-        } else {
-            row_indices.clear();
-        }
-    }
-
-    // 5. LIMIT
-    if let Some(ref limit_expr) = sel.limit {
-        let limit = eval_const_int(limit_expr)? as usize;
-        row_indices.truncate(limit);
-    }
-
-    Ok(row_indices)
+    apply_select_limits(row_indices, sel.offset.as_ref(), sel.limit.as_ref(), style)
 }
 
 /// Apply casacore's signed row-view OFFSET and LIMIT to selected row indices.
-/// A zero limit preserves the rows after the offset.
+/// A zero limit preserves the rows after the offset. Bounds are evaluated
+/// in the default TaQL style and rounded to the nearest row, ties away from zero.
 ///
 /// # Errors
-/// An offset or limit is not a constant integer expression.
+/// An offset or limit cannot be evaluated as a numeric scalar.
 pub fn apply_view_limits(
-    mut rows: Vec<usize>,
+    rows: Vec<usize>,
     offset: Option<&Expr>,
     limit: Option<&Expr>,
 ) -> Result<Vec<usize>, TaqlError> {
+    apply_select_limits(rows, offset, limit, ast::IndexStyle::default())
+}
+
+fn apply_select_limits(
+    mut rows: Vec<usize>,
+    offset: Option<&Expr>,
+    limit: Option<&Expr>,
+    style: ast::IndexStyle,
+) -> Result<Vec<usize>, TaqlError> {
+    let bound = |expr: &Expr| {
+        // TableParseQuery::evalIntScaExpr rounds before resolving negative
+        // positions. Truncating 0.5 to zero would remove the limit entirely.
+        let value = match eval_bound(expr, style)? {
+            ExprValue::Int(n) => n as f64,
+            ExprValue::Float(n) => n,
+            ExprValue::Quantity(q) => q.value(),
+            _ => {
+                return Err(TaqlError::TypeError {
+                    message: "LIMIT and OFFSET require numeric scalars".into(),
+                });
+            }
+        };
+        // Pinned CASA converts non-finite and out-of-range bounds to
+        // Int64::MIN. Rust's NaN cast would give zero (unlimited).
+        if !(i64::MIN as f64..i64::MAX as f64).contains(&value) {
+            return Ok(i64::MIN);
+        }
+        Ok((value + 0.5_f64.copysign(value)) as i64)
+    };
     let count = rows.len() as i64;
     let from_end = |value: i64| {
         if value < 0 {
@@ -307,8 +320,8 @@ pub fn apply_view_limits(
             value
         }
     };
-    let offset = offset.map(eval_const_int).transpose()?.unwrap_or(0);
-    let limit = limit.map(eval_const_int).transpose()?.unwrap_or(0);
+    let offset = offset.map(bound).transpose()?.unwrap_or(0);
+    let limit = limit.map(bound).transpose()?.unwrap_or(0);
     let start = from_end(offset).min(count);
     let end = if limit == 0 {
         count
@@ -316,7 +329,11 @@ pub fn apply_view_limits(
         start.saturating_add(from_end(limit)).min(count)
     };
     rows.truncate(end as usize);
-    rows.drain(..start as usize);
+    if start > 0 {
+        rows.drain(..start as usize);
+        // A view of the last few rows can outlive the query.
+        rows.shrink_to_fit();
+    }
     Ok(rows)
 }
 
@@ -1192,17 +1209,20 @@ fn extract_column_names(
     Ok(names)
 }
 
-/// Evaluate a constant integer expression (for LIMIT/OFFSET).
+/// UPDATE and DELETE keep their existing integer conversion.
 fn eval_const_int(expr: &Expr) -> Result<i64, TaqlError> {
-    let empty = RecordValue::new(vec![]);
+    eval_bound(expr, ast::IndexStyle::default())?.to_int()
+}
+
+fn eval_bound(expr: &Expr, style: ast::IndexStyle) -> Result<ExprValue, TaqlError> {
+    let empty = RecordValue::default();
     let ctx = EvalContext {
         row: &empty,
         row_index: 0,
-        style: ast::IndexStyle::default(),
+        style,
         measures: None,
     };
-    let val = eval_expr(expr, &ctx)?;
-    val.to_int()
+    eval_expr(expr, &ctx)
 }
 
 /// Convert an ExprValue back to a table Value, matching the column's schema type.
