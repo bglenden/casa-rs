@@ -6,7 +6,7 @@ use std::sync::Arc;
 use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_ms::{MeasurementSet, MsError, MsResult};
 use casa_tables::{Table, TableColumn};
-use ndarray::{ArrayView2, Ix2};
+use ndarray::{ArrayView2, Axis, Ix2, Ix3};
 use pyo3::prelude::*;
 
 use super::main_scalar_batches::main_scalar_batches;
@@ -122,6 +122,14 @@ fn visit_flag_cells(
         .iter()
         .map(|&index| rows[index])
         .collect::<Vec<_>>();
+    if let Some(ArrayValue::Bool(packed)) = column.packed_2d_cells_uncached(&physical)?
+        && let Ok(cube) = packed.into_dimensionality::<Ix3>()
+    {
+        for (index, cell) in selected.into_iter().zip(cube.axis_iter(Axis(2))) {
+            visit(index, cell)?;
+        }
+        return Ok(());
+    }
     let flags_batch = column.array_cells_owned_uncached(&physical)?;
     for (index, value) in selected.into_iter().zip(&flags_batch) {
         visit(index, flags(value)?)?;
