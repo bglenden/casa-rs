@@ -428,6 +428,10 @@ pub(super) fn parse_direct_array_layout(
     col_desc: &ColumnDescContents,
     data_type: CasacoreDataType,
 ) -> Result<Option<SparseColumnLayout>, StorageError> {
+    // The fixed-width patch encoder cannot overwrite packed Bool rows.
+    if data_type == CasacoreDataType::TpBool {
+        return Ok(None);
+    }
     let Some(elem_width) = scalar_fixed_width_bytes(data_type) else {
         return Ok(None);
     };
@@ -624,6 +628,14 @@ pub(super) fn decode_fixed_scalar_value(
     Ok(scalar)
 }
 
+pub(super) fn direct_row_bytes(kind: CasacoreDataType, elements: usize) -> Option<usize> {
+    if kind == CasacoreDataType::TpBool {
+        Some(elements.div_ceil(8))
+    } else {
+        scalar_fixed_width_bytes(kind)?.checked_mul(elements)
+    }
+}
+
 pub(super) fn decode_fixed_array_value(
     data_type: CasacoreDataType,
     shape: &[usize],
@@ -636,7 +648,7 @@ pub(super) fn decode_fixed_array_value(
         ))
     })?;
     let elements_per_row: usize = shape.iter().product();
-    if bytes.len() != elements_per_row * elem_width {
+    if Some(bytes.len()) != direct_row_bytes(data_type, elements_per_row) {
         return Err(StorageError::FormatMismatch(format!(
             "direct StManAipsIO array column '{column_name}' row width {} does not match shape {:?} and type {:?}",
             bytes.len(),
@@ -647,7 +659,7 @@ pub(super) fn decode_fixed_array_value(
 
     match data_type {
         CasacoreDataType::TpBool => {
-            let values = bytes.iter().map(|byte| *byte != 0).collect();
+            let values = crate::storage::canonical::read_bool_bits(bytes, 0, elements_per_row);
             Ok(ArrayValue::Bool(array_from_fixed_row(shape, values)?))
         }
         CasacoreDataType::TpUChar | CasacoreDataType::TpChar => Ok(ArrayValue::UInt8(
