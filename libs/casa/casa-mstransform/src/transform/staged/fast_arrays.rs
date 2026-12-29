@@ -93,7 +93,7 @@ pub(super) struct FastArrayPath {
     fill_standard: bool,
     read_weight_spec: bool,
     read_sigma_spec: bool,
-    vis_bytes_per_sample: usize,
+    strip_bytes_per_sample: usize,
     last_corr: Option<usize>,
     pub(super) write_cols: Option<FastWriteColumns>,
     pub(super) vis_cols: Vec<FastVisCol>,
@@ -243,7 +243,9 @@ impl FastArrayPath {
 
         let mut vis_cols = Vec::with_capacity(copies.len());
         let mut vis_kinds = Vec::with_capacity(copies.len());
-        let mut vis_bytes_per_sample = 0usize;
+        // Size strips for FLAG and the planned spectra even when empty input
+        // columns can be skipped. Their output buffers still need the space.
+        let mut strip_bytes_per_sample = 1 + size_of::<f32>() * config.spectra_source.len();
         for copy in copies {
             let output_id = if config.writes_rows {
                 Some(write_session.array_column(copy.output.name()).ok()?)
@@ -253,11 +255,11 @@ impl FastArrayPath {
             let kind = copy.value_type();
             let output = match kind {
                 StreamedTiledShapeValueType::Complex32 => {
-                    vis_bytes_per_sample += std::mem::size_of::<Complex32>();
+                    strip_bytes_per_sample += size_of::<Complex32>();
                     VisOutput::Complex(Vec::new())
                 }
                 StreamedTiledShapeValueType::Float32 => {
-                    vis_bytes_per_sample += std::mem::size_of::<f32>();
+                    strip_bytes_per_sample += size_of::<f32>();
                     VisOutput::Float(Vec::new())
                 }
                 _ => return None,
@@ -310,7 +312,7 @@ impl FastArrayPath {
             fill_standard: config.fill_standard,
             read_weight_spec: config.spectra_source.contains(&"WEIGHT_SPECTRUM"),
             read_sigma_spec: config.spectra_source.contains(&"SIGMA_SPECTRUM"),
-            vis_bytes_per_sample,
+            strip_bytes_per_sample,
             last_corr: None,
             write_cols,
             vis_cols,
@@ -325,6 +327,49 @@ impl FastArrayPath {
             sigma_spec_out: Vec::new(),
             legacy_totals: Vec::new(),
         })
+    }
+
+    /// Only forced spectra need filling when the first selected weight is
+    /// missing. Check all physical rows before broadcasting the original
+    /// scalars. Leave mixed spectra and unavailable metadata to the reader.
+    pub(super) fn skip_undefined_spectra(
+        &mut self,
+        table: &Table,
+        spectra: &SpectrumProjection,
+        work: TimeWork<'_>,
+    ) -> Result<(), MsTransformError> {
+        if spectra.propagate_weights
+            || !self.fill_standard
+            || !self.read_weight_spec
+            || !matches!(self.mode, FastMode::Direct)
+        {
+            return Ok(());
+        }
+        let mut sigma_defined = None;
+        let mut rows = Vec::new();
+        for start in (0..table.row_count()).step_by(time_work::METADATA_ROWS) {
+            work.check()?;
+            rows.clear();
+            rows.extend((start..table.row_count()).take(time_work::METADATA_ROWS));
+            let shapes = |name| table.column_accessor(name)?.array_shapes_uncached(&rows);
+            if !shapes("WEIGHT_SPECTRUM").is_ok_and(|cells| cells.iter().all(Option::is_none)) {
+                return Ok(());
+            }
+            if self.read_sigma_spec {
+                let Ok(cells) = shapes("SIGMA_SPECTRUM") else {
+                    return Ok(());
+                };
+                for cell in cells {
+                    let defined = cell.is_some();
+                    if *sigma_defined.get_or_insert(defined) != defined {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        self.read_weight_spec = false;
+        self.read_sigma_spec = sigma_defined.unwrap_or(false);
+        Ok(())
     }
 
     pub(super) fn accessors<'a>(&self, table: &'a Table) -> Option<FastStripAccessors<'a>> {
@@ -394,12 +439,7 @@ impl FastArrayPath {
             FastMode::Direct | FastMode::Hanning(_) | FastMode::Baseline
         );
         let legacy_mode = matches!(self.mode, FastMode::LegacyAverage);
-        let (read_ws, read_ss, vis_bps, row_tile_hint) = (
-            self.read_weight_spec,
-            self.read_sigma_spec,
-            self.vis_bytes_per_sample,
-            accessors.row_tile_hint,
-        );
+        let strip_bytes_per_sample = self.strip_bytes_per_sample;
         let plan_at = |offset: usize, last_corr: Option<usize>| {
             plan_next_strip(
                 offset,
@@ -412,10 +452,8 @@ impl FastArrayPath {
                     strip_row_limit(
                         span_len,
                         last_corr,
-                        read_ws,
-                        read_ss,
-                        vis_bps,
-                        row_tile_hint,
+                        strip_bytes_per_sample,
+                        accessors.row_tile_hint,
                     )
                 },
             )
