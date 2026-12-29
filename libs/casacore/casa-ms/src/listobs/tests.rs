@@ -30,6 +30,122 @@ fn summary_collects_core_sections() {
 }
 
 #[test]
+fn summary_scales_both_antenna_and_unused_array_center() {
+    let mut ms = make_summary_fixture();
+    ms.subtable_mut(crate::SubtableId::Observation)
+        .unwrap()
+        .row_accessor_mut()
+        .set_cell(
+            0,
+            "TELESCOPE_NAME",
+            Value::Scalar(ScalarValue::String(String::new())),
+        )
+        .unwrap();
+    let mut antenna = ms.antenna_mut().unwrap();
+    antenna.put_position(1, [6378.001, 200.0, 3.0]).unwrap();
+    antenna
+        .add_antenna(
+            "CENTER",
+            "N:OUT",
+            "GROUND-BASED",
+            "ALT-AZ",
+            [6378.0, 0.0, 0.0],
+            [0.0; 3],
+            25.0,
+        )
+        .unwrap();
+    casa_tables::table_quantum::TableQuantumDesc::with_units("POSITION", &["km", "cm", "m"])
+        .write(ms.subtable_mut(crate::SubtableId::Antenna).unwrap())
+        .unwrap();
+
+    let summary = ListObsSummary::from_ms(&ms).unwrap();
+    assert_eq!(summary.antennas.len(), 2);
+    let row = &summary.antennas[1];
+    assert_eq!(row.position_m, [6_378_001.0, 2.0, 3.0]);
+    // At longitude and latitude zero, east, north and up follow Y, Z and X.
+    assert_eq!(row.offset_from_observatory_m, [2.0, 3.0, 1.0]);
+}
+
+#[test]
+fn summary_decodes_wgs84_vectors_but_keeps_task_offsets_in_the_stored_frame() {
+    let mut ms = make_summary_fixture();
+    let mut antenna = ms.antenna_mut().unwrap();
+    antenna.put_position(0, [-0.0, 0.0, 0.0]).unwrap();
+    // MVPosition encodes a height of -100 m as a length of 743.569 - 100 / 1e7.
+    antenna.put_position(1, [743.56899, 0.0, 0.0]).unwrap();
+    TableMeasDesc::new_fixed(
+        "POSITION",
+        casa_measures::table_measures::MeasureType::Position,
+        "WGS84",
+    )
+    .write(ms.subtable_mut(crate::SubtableId::Antenna).unwrap())
+    .unwrap();
+
+    let plain = ListObsSummary::from_ms(&ms).unwrap();
+    let (task, _) = ListObsSummary::from_casa_task(&ms, &ListObsOptions::default()).unwrap();
+    for summary in [&plain, &task] {
+        // A zero vector maps to the north pole but displays zero angles.
+        let pole = &summary.antennas[0];
+        assert!(pole.position_m[0].abs() < 1e-8);
+        assert!((pole.position_m[2] - 6_356_752.314_245).abs() < 1e-6);
+        assert_eq!(pole.longitude_radians, 0.0);
+        assert_eq!(pole.latitude_radians, 0.0);
+        let equator = &summary.antennas[1];
+        assert!((equator.position_m[0] - 6_378_037.0).abs() < 1e-6);
+    }
+    let [east, north, up] = task.antennas[1].offset_from_observatory_m;
+    let [e0, n0, u0] = task.antennas[0].offset_from_observatory_m;
+    assert_eq!([east, north], [e0, n0]);
+    assert!((up - u0 - 743.56899).abs() < 1e-8);
+}
+
+#[test]
+fn summary_preserves_wgs84_height_boundaries_in_mixed_units() {
+    let mut ms = make_summary_fixture();
+    let mut antenna = ms.antenna_mut().unwrap();
+    // These persisted components land on the lower endpoint and one
+    // representable step below the upper endpoint after conversion to metres.
+    antenna
+        .put_position(
+            0,
+            [-68024.40408542157, -0.09162766892484446, 285947.17308224476],
+        )
+        .unwrap();
+    antenna
+        .put_position(
+            1,
+            [36890.149112850886, 0.6014088180125274, 234763.6709990224],
+        )
+        .unwrap();
+    let table = ms.subtable_mut(crate::SubtableId::Antenna).unwrap();
+    TableMeasDesc::new_fixed(
+        "POSITION",
+        casa_measures::table_measures::MeasureType::Position,
+        "WGS84",
+    )
+    .write(table)
+    .unwrap();
+    casa_tables::table_quantum::TableQuantumDesc::with_units("POSITION", &["cm", "km", "mm"])
+        .write(table)
+        .unwrap();
+
+    let plain = ListObsSummary::from_ms(&ms).unwrap();
+    let (task, _) = ListObsSummary::from_casa_task(&ms, &ListObsOptions::default()).unwrap();
+    for summary in [&plain, &task] {
+        assert_eq!(summary.antennas.len(), 2);
+        // ITRF metres reported by CASA 6.7.6.14 ms.summary and listobs.
+        for (row, expected) in summary.antennas.iter().zip([
+            [-5838530.931641, -786439.787903, 2437855.054363],
+            [3165395.148080, 5160446.895257, 2000927.284539],
+        ]) {
+            for (actual, target) in row.position_m.into_iter().zip(expected) {
+                assert!((actual - target).abs() < 1e-6);
+            }
+        }
+    }
+}
+
+#[test]
 fn scan_summary_merges_state_ids_like_casa_listobs() {
     let mut ms = MeasurementSet::create_memory(
         MeasurementSetBuilder::new().with_optional_subtable(crate::SubtableId::Source),

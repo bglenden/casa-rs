@@ -29,7 +29,9 @@ use crate::observation_io::summary::{
 #[cfg(test)]
 use crate::selection::parser::{parse_correlation_selector, selection_from_options};
 use crate::selection::{MsSelection, resolve_row_indices_with_system_budget};
-use crate::subtables::measured_columns::selected_antenna_positions;
+use crate::subtables::measured_columns::{
+    AntennaPosition, antenna_position, selected_antenna_positions,
+};
 use crate::subtables::{
     FieldDirectionColumn, MetadataDirection, SubTable, antenna_observatory_offsets, get_i32,
 };
@@ -809,20 +811,11 @@ fn build_antennas(
     } else {
         (0..antenna.row_count()).collect()
     };
-    let positions = if tool_view {
-        selected_antenna_positions(antenna.table(), &rows)?
-    } else {
-        antenna
-            .positions(&rows)?
-            .into_iter()
-            .map(|[x, y, z]| MPosition::new_itrf(x, y, z))
-            .collect()
-    };
+    let positions = selected_antenna_positions(antenna.table(), &rows)?;
     let mut summaries = Vec::with_capacity(rows.len());
-    for (row, position) in rows.into_iter().zip(positions) {
-        let position_m = position.as_itrf();
-        let (longitude_radians, latitude_radians, offset_position) =
-            report_position(&position, position_m);
+    for (row, stored) in rows.into_iter().zip(positions) {
+        let (position_m, longitude_radians, latitude_radians, offset_position) =
+            report_position(stored);
         let offsets = match observatory.as_ref() {
             Some(center) if tool_view => {
                 antenna_observatory_offsets(offset_position, center.as_itrf())
@@ -845,7 +838,19 @@ fn build_antennas(
     Ok(summaries)
 }
 
-fn report_position(position: &MPosition, itrf: [f64; 3]) -> (f64, f64, [f64; 3]) {
+fn report_position(stored: AntennaPosition) -> ([f64; 3], f64, f64, [f64; 3]) {
+    let position = match stored {
+        AntennaPosition::Wgs84Vector(vector) => {
+            // The original vector sets the report angles and task offsets.
+            // Its zero direction displays zero angles even at the north pole.
+            let site = MPosition::from_wgs84_vector(vector);
+            let [lon, lat, _] = site.values();
+            let latitude = if vector == [0.0; 3] { vector[2] } else { lat };
+            return (site.as_itrf(), lon, latitude, vector);
+        }
+        AntennaPosition::Measure(position) => position,
+    };
+    let itrf = position.as_itrf();
     if position.refer() == PositionRef::WGS84 {
         // CASA displays converted ITRF coordinates, but its angle and offset
         // formulas use the vector represented in the original reference.
@@ -853,6 +858,7 @@ fn report_position(position: &MPosition, itrf: [f64; 3]) -> (f64, f64, [f64; 3])
         let (sin_latitude, cos_latitude) = latitude.sin_cos();
         let (sin_longitude, cos_longitude) = longitude.sin_cos();
         return (
+            itrf,
             longitude,
             latitude,
             [
@@ -863,7 +869,7 @@ fn report_position(position: &MPosition, itrf: [f64; 3]) -> (f64, f64, [f64; 3])
         );
     }
     let (longitude, latitude, _) = position.as_spherical();
-    (longitude, latitude, itrf)
+    (itrf, longitude, latitude, itrf)
 }
 
 fn observatory_position(
@@ -888,12 +894,7 @@ fn observatory_position(
         }
         let station = antenna.station(row)?;
         if station.ends_with(":OUT") {
-            let position = antenna.position(row)?;
-            return Ok(Some(MPosition::new_itrf(
-                position[0],
-                position[1],
-                position[2],
-            )));
+            return antenna_position(antenna.table(), row).map(Some);
         }
     }
     Ok(None)
