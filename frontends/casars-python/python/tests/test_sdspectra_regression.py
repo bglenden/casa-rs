@@ -245,39 +245,73 @@ def test_msv4_fits_refuse_unsupported_weights_and_averaging(tmp_path, total_powe
     assert not report.exists()
 
 
-@pytest.mark.parametrize("smooth", [False, True])
-def test_msv4_doublecircle_gain(tmp_path, total_power_stores, smooth):
-    source, _ = total_power_stores
-    vis = tmp_path / "circle.ms"
-    tasks.split(vis=str(source), outputvis=str(vis), spw="0:48", datacolumn="data")
-    # Put the known power ramp in a single scan and flag one receptor.
-    table = tools.table()
-    assert table.open(str(vis), nomodify=False)
-    try:
+def double_circle_scan(source, vis, spw):
+    tasks.split(vis=str(source), outputvis=str(vis), spw=spw, datacolumn="data")
+    with opened(vis, writable=True) as table:
         n = table.nrows()
         for name, value in (("FIELD_ID", 0), ("SCAN_NUMBER", 1), ("STATE_ID", 0)):
             assert table.putcol(name, np.full(n, value, dtype=np.int32))
+        # MSv2 associates sorted pointing queries with scan row order.
+        times = np.sort(table.getcol("TIME"))
+        for key in ("TIME", "TIME_CENTROID"):
+            assert table.putcol(key, times)
+    with opened(vis / "FIELD") as field:
+        center = field.getcell("REFERENCE_DIR", 0)
+    with opened(vis / "POINTING", writable=True) as table:
+        beam = table.getcol("DIRECTION")
+        beam[:] = center[..., None]
+        beam[0, 0, np.isin(table.getcol("TIME"), times[:5])] += .002
+        assert table.putcol("DIRECTION", beam)
+    return times
+
+
+def test_double_circle_selected_float_channel(tmp_path, total_power_stores):
+    vis = tmp_path / "circle.ms"
+    times = double_circle_scan(total_power_stores[0], vis, "0")
+    # Distinct receptor ramps at channel 48. Other channels are flagged,
+    # and neither the complex DATA nor an adjacent channel gives this gain.
+    with opened(vis, writable=True) as table:
+        flags = np.ones_like(table.getcol("FLAG"))
+        flags[:, 48] = False
+        flags[1, 48, 10] = True
+        assert table.putcol("FLAG", flags)
+        assert table.putcol("FLAG_ROW", np.arange(len(times)) == 21)
+        power = np.full(flags.shape, 9., dtype=np.float32)
+        power[:, 48] = np.linspace([1., 3.], [2., 1.], len(times)).T
+        assert table.addcols({"FLOAT_DATA": {"valueType": "float", "ndim": 2}})
+        assert table.putcol("FLOAT_DATA", power)
+    with opened(vis / "SPECTRAL_WINDOW", writable=True) as axis:
+        frequencies = axis.getcell("CHAN_FREQ", 0)
+        frequencies = frequencies[0] - np.arange(len(frequencies)) * 2.1e6
+        assert axis.putcell("CHAN_FREQ", 0, frequencies)
+        assert axis.putcell("CHAN_WIDTH", 0, np.full_like(frequencies, -2.1e6))
+        assert axis.putcell("EFFECTIVE_BW", 0, np.full_like(frequencies, 1.8e6))
+    cal = tmp_path / "gain.cal"
+    tasks.sdgaincal(str(vis), outfile=str(cal), spw="0:48", radius="15arcsec", smooth=False)
+    # CASA 6.7.6.14 writes the selected channel's absolute width to both columns.
+    with opened(cal / "SPECTRAL_WINDOW") as axis:
+        np.testing.assert_array_equal(axis.getcell("CHAN_FREQ", 0), frequencies[48:49])
+        for name in ("CHAN_WIDTH", "EFFECTIVE_BW"):
+            np.testing.assert_array_equal(axis.getcell(name, 0), [2.1e6])
+    keep = np.delete(np.arange(len(times)), [0, 1, 2, 3, 4, 10, 21])
+    selected = power[:, 48:49, keep].astype(float)
+    with opened(cal) as solution:
+        np.testing.assert_array_equal(solution.getcol("TIME"), times[keep])
+        np.testing.assert_array_equal(solution.getcol("FLAG"), False)
+        expected = np.sqrt(selected / selected.mean(axis=2, keepdims=True))
+        np.testing.assert_allclose(solution.getcol("CPARAM"), expected, rtol=2e-6)
+
+
+@pytest.mark.parametrize("smooth", [False, True])
+def test_msv4_doublecircle_gain(tmp_path, total_power_stores, smooth):
+    vis = tmp_path / "circle.ms"
+    n = len(double_circle_scan(total_power_stores[0], vis, "0:48"))
+    with opened(vis, writable=True) as table:
         power = np.broadcast_to(np.linspace(1, 2, n), (2, 1, n)).astype(np.complex64)
         assert table.putcol("DATA", power)
         flags = table.getcol("FLAG")
         flags[0, 0, 10] = True
         assert table.putcol("FLAG", flags)
-        # MSv2 associates sorted pointing queries with scan row order.
-        times = np.sort(table.getcol("TIME"))
-        for key in ("TIME", "TIME_CENTROID"):
-            assert table.putcol(key, times)
-    finally:
-        table.close()
-    with opened(vis / "FIELD") as field:
-        center = field.getcell("REFERENCE_DIR", 0)
-    assert table.open(str(vis / "POINTING"), nomodify=False)
-    try:
-        beam = table.getcol("DIRECTION")
-        beam[:] = center[..., None]
-        beam[0, 0, np.isin(table.getcol("TIME"), times[:5])] += .002
-        assert table.putcol("DIRECTION", beam)
-    finally:
-        table.close()
     store = tmp_path / "circle.ps.zarr"
     tasks.msconvert(vis=str(vis), outputvis=str(store), outformat="msv4", withpointing=True)
     results = []
