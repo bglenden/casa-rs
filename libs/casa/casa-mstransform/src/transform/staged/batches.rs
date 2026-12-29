@@ -719,7 +719,12 @@ where
     } else {
         None
     };
-    let projected_weights = if context.read_spectral_weights && !context.averaging_time {
+    // Polarization averaging also reads spectral weights. Only a baseline
+    // worker consumes a separate copy on the selected channel grid.
+    let projected_weights = if context.spectral_rows.is_some()
+        && context.read_spectral_weights
+        && !context.averaging_time
+    {
         let channels = &context.channel_selection[&setup.spw_id].channels;
         spectra_cells
             .weight
