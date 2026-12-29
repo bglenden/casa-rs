@@ -545,7 +545,7 @@ pub(super) fn apparent_parallax(
     if signed_distance_m == 0.0 {
         return Ok(cosines);
     }
-    let last = get_gast(frame, ctx)? + get_longitude(frame)?;
+    let last = get_last(frame, ctx)?;
     let zenith = sofars::vm::s2c(last, get_geocentric_latitude(frame)?);
     let scale = get_geocentric_radius(frame)? / signed_distance_m;
     let shifted = std::array::from_fn(|i| cosines[i] + scale * zenith[i]);
@@ -562,9 +562,7 @@ pub(super) fn topocentric_to_hadec(
     frame: &MeasFrame,
     ctx: &ConvCtx,
 ) -> Result<[f64; 3], MeasureError> {
-    let gast = get_gast(frame, ctx)?;
-    let lon = get_longitude(frame)?;
-    let last = gast + lon;
+    let last = get_last(frame, ctx)?;
 
     // Diurnal aberration: shift in direction of (LAST, geocentric_lat)
     let geo_lat = get_geocentric_latitude(frame)?;
@@ -594,9 +592,7 @@ pub(super) fn hadec_to_topocentric(
     frame: &MeasFrame,
     ctx: &ConvCtx,
 ) -> Result<[f64; 3], MeasureError> {
-    let gast = get_gast(frame, ctx)?;
-    let lon = get_longitude(frame)?;
-    let last = gast + lon;
+    let last = get_last(frame, ctx)?;
 
     // applyPolarMotion: negate y, then apply R
     let (_, ut2) = get_ut1_jd(frame, ctx)?;

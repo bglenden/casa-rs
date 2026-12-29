@@ -44,18 +44,24 @@ pub(super) fn get_tt_jd(frame: &MeasFrame, ctx: &ConvCtx) -> Result<(f64, f64), 
     ctx.get_tt_jd(frame)
 }
 
-/// Compute TT JD pair (uncached, used by ConvCtx).
-pub(super) fn compute_tt_jd(frame: &MeasFrame) -> Result<(f64, f64), MeasureError> {
-    let epoch = frame.epoch().ok_or(MeasureError::MissingFrameData {
-        what: "epoch (for precession/nutation)",
-    })?;
-
-    if epoch.refer() == EpochRef::TT {
+fn epoch_jd_pair(
+    frame: &MeasFrame,
+    scale: EpochRef,
+    what: &'static str,
+) -> Result<(f64, f64), MeasureError> {
+    let epoch = frame
+        .epoch()
+        .ok_or(MeasureError::MissingFrameData { what })?;
+    // Even in the requested scale an offset must be added before RAZE.
+    if epoch.refer() == scale && epoch.offset().is_none() && !epoch.is_razing() {
         return Ok(epoch.value().as_jd_pair());
     }
+    Ok(epoch.convert_to(scale, frame)?.value().as_jd_pair())
+}
 
-    let tt = epoch.convert_to(EpochRef::TT, frame)?;
-    Ok(tt.value().as_jd_pair())
+/// Compute TT JD pair (uncached, used by ConvCtx).
+pub(super) fn compute_tt_jd(frame: &MeasFrame) -> Result<(f64, f64), MeasureError> {
+    epoch_jd_pair(frame, EpochRef::TT, "epoch (for precession/nutation)")
 }
 
 /// Precession matrix (including frame bias): GCRS/J2000 → JMEAN (mean equator of date).
@@ -144,17 +150,20 @@ pub(super) fn earth_velocity_au_per_day(
     ctx.get_earth_vel(frame)
 }
 
-/// Get GAST (Greenwich Apparent Sidereal Time) from the frame.
-///
-/// Under either IAU model this is casacore's `MCEpoch::UT1_GAST`, which
-/// `MCFrame::getLASTr` uses for every HADEC conversion: the IAU 1982 GMST
-/// plus the IAU 1980 equation of the equinoxes of `Nutation::STANDARD`,
-/// without the 1994 complementary terms.
-pub(super) fn get_gast(frame: &MeasFrame, ctx: &ConvCtx) -> Result<f64, MeasureError> {
-    ctx.get_gast(frame)
+/// Local apparent sidereal time in radians.
+pub(super) fn get_last(frame: &MeasFrame, ctx: &ConvCtx) -> Result<f64, MeasureError> {
+    let last = ctx.get_gast(frame)? + get_longitude(frame)?;
+    // MCEpoch applies RAZE after converting to LAST, so MCFrame::getLASTr
+    // sees a whole sidereal day even at nonzero longitude.
+    if frame.epoch().is_some_and(|epoch| epoch.is_razing()) {
+        return Ok(0.0);
+    }
+    Ok(last)
 }
 
-/// Compute GAST (uncached, used by ConvCtx).
+/// Under either IAU model casacore's MCEpoch::UT1_GAST uses the IAU 1982
+/// GMST plus the IAU 1980 equation of the equinoxes of Nutation::STANDARD,
+/// without the 1994 complementary terms.
 pub(super) fn compute_gast(frame: &MeasFrame, ctx: &ConvCtx) -> Result<f64, MeasureError> {
     let (ut_a, ut_b) = ctx.get_ut1_jd(frame)?;
     Ok(casacore_gast_rad(MjdHighPrec::from_jd_pair(ut_a, ut_b)))
@@ -192,16 +201,7 @@ pub(super) fn get_ut1_jd(frame: &MeasFrame, ctx: &ConvCtx) -> Result<(f64, f64),
 
 /// Compute UT1 JD pair (uncached, used by ConvCtx).
 pub(super) fn compute_ut1_jd(frame: &MeasFrame) -> Result<(f64, f64), MeasureError> {
-    let epoch = frame.epoch().ok_or(MeasureError::MissingFrameData {
-        what: "epoch (for Earth rotation)",
-    })?;
-
-    if epoch.refer() == EpochRef::UT1 {
-        return Ok(epoch.value().as_jd_pair());
-    }
-
-    let ut1 = epoch.convert_to(EpochRef::UT1, frame)?;
-    Ok(ut1.value().as_jd_pair())
+    epoch_jd_pair(frame, EpochRef::UT1, "epoch (for Earth rotation)")
 }
 
 /// Get polar motion (xp, yp) in radians from the frame's EOP table.

@@ -884,6 +884,51 @@ fn direction_j2000_jmean_needs_epoch() {
 }
 
 #[test]
+fn frame_rotation_resolves_ut1_offsets_and_razes_local_sidereal_time() {
+    let ut1 = |day| MEpoch::from_mjd(day, EpochRef::UT1);
+    let frame = MeasFrame::new()
+        .with_measures(test_measures())
+        .with_position(MPosition::new_itrf(0., 6_371_200., 0.))
+        .with_epoch(ut1(59032.));
+    let source = MDirection::from_angles(0., 0., DirectionRef::TOPO);
+    let hour_angle = |f: &MeasFrame| {
+        source
+            .convert_to(DirectionRef::HADEC, f)
+            .unwrap()
+            .as_angles()
+            .0
+    };
+    let original = hour_angle(&frame);
+    let frame = frame.with_epoch(ut1(59031.75).with_offset(ut1(0.25)));
+    assert_eq!(hour_angle(&frame), original);
+
+    let frame = frame.with_epoch(ut1(59032.25));
+    let change = sofars::vm::anpm(hour_angle(&frame) - original);
+    assert!(close(change, std::f64::consts::FRAC_PI_2, 0.005));
+    // A whole LAST day yields zero hour angle for this source with no polar
+    // motion, even though the site is at 90 degrees east.
+    let frame = frame.with_epoch(ut1(59032.25).with_razing(true));
+    assert!(hour_angle(&frame).abs() < 1e-14);
+}
+
+#[test]
+fn frame_precession_resolves_tt_offsets_before_razing() {
+    let tt = |day| MEpoch::from_mjd(day, EpochRef::TT);
+    let source = MDirection::from_angles(1.2, 0.4, DirectionRef::J2000);
+    let mean = |f: &MeasFrame| source.convert_to(DirectionRef::JMEAN, f).unwrap().cosines();
+    let frame = MeasFrame::new().with_epoch(tt(59032.));
+    let original = mean(&frame);
+    let frame = frame.with_epoch(tt(58849.).with_offset(tt(183.)));
+    assert_eq!(mean(&frame), original);
+
+    let shifted = tt(59031.75).with_offset(tt(0.5));
+    let frame = frame.with_epoch(shifted.clone());
+    assert!(angular_sep(&mean(&frame), &original) > 1e-7);
+    let frame = frame.with_epoch(shifted.with_razing(true));
+    assert_eq!(mean(&frame), original);
+}
+
+#[test]
 fn direction_jmean_jtrue_roundtrip() {
     let dir = MDirection::from_angles(1.0, 0.5, DirectionRef::J2000);
     let epoch = MEpoch::from_mjd(J2000_MJD, EpochRef::UTC);
@@ -939,6 +984,46 @@ fn direction_record_roundtrip() {
 // ==========================================================================
 // MFrequency conversions
 // ==========================================================================
+
+fn assert_geocentric_hz(frame: &MeasFrame, expected: f64) {
+    let actual = MFrequency::new(100e9, FrequencyRef::BARY)
+        .convert_to(FrequencyRef::GEO, frame)
+        .unwrap()
+        .hz();
+    assert!(
+        close(actual, expected, 1e-3),
+        "{actual} Hz vs {expected} Hz"
+    );
+}
+
+#[test]
+fn changing_frame_epoch_refreshes_motion_but_keeps_the_resolved_j2000_direction() {
+    // CASA 6.7.6-14, BARY to GEO at 100 GHz. Resetting the epoch changes
+    // Earth's velocity. Setting the JMEAN direction again also reprojects it.
+    let source = MDirection::from_angles(1.2, 0.4, DirectionRef::JMEAN);
+    let frame = MeasFrame::new()
+        .with_epoch(MEpoch::from_mjd(58849., EpochRef::TT))
+        .with_direction(source.clone());
+    assert_geocentric_hz(&frame, 99_995_008_467.281_74);
+
+    let frame = frame.with_epoch(MEpoch::from_mjd(59032., EpochRef::TT));
+    assert_geocentric_hz(&frame, 100_004_887_720.333_56);
+    let frame = frame.with_direction(source);
+    assert_geocentric_hz(&frame, 100_004_888_752.639_31);
+}
+
+#[test]
+fn changing_only_the_frame_epoch_origin_updates_frequency() {
+    let tdb = |mjd| MEpoch::from_mjd(mjd, EpochRef::TDB);
+    let epoch = |origin| tdb(58849.).with_offset(tdb(0.).with_offset(tdb(origin)));
+    let frame = MeasFrame::new()
+        .with_direction(MDirection::from_angles(0., 0., DirectionRef::J2000))
+        .with_epoch(epoch(0.));
+    // CASA 6.7.6-14 at TDB MJDs 58849 and 59032.
+    assert_geocentric_hz(&frame, 99_990_039_139.379_82);
+    let frame = frame.with_epoch(epoch(183.));
+    assert_geocentric_hz(&frame, 100_009_606_618.346_39);
+}
 
 #[test]
 fn frequency_lsrk_bary_shift() {
