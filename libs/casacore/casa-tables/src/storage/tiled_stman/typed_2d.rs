@@ -160,33 +160,52 @@ fn collect_2d_patches_and_corr(
     StorageError,
 > {
     let mut patches_by_cube = std::collections::BTreeMap::<usize, Vec<SelectedCubeRow>>::new();
-    let mut mapped_rows = 0usize;
-    for (out_idx, &row_idx) in selected_rows.iter().enumerate() {
-        let Some((cube_idx, pos_in_cube)) = shape_row_location(header, mapping, row_idx)? else {
-            continue;
-        };
-        patches_by_cube
-            .entry(cube_idx)
-            .or_default()
-            .push(SelectedCubeRow {
+    // In one interval positions increase with row numbers. If row zero
+    // starts at position zero, every covered row is its own cube position.
+    // The interval can end before the table does (undefined trailing cells).
+    if mapping.nr_used_row_map == 1
+        && !selected_rows.is_empty()
+        && let Some((cube_idx, 0)) = shape_row_location(header, mapping, 0)?
+        && selected_rows
+            .iter()
+            .all(|&row| row <= mapping.row_map[0] as usize)
+    {
+        let patches = selected_rows
+            .iter()
+            .enumerate()
+            .map(|(out_idx, &pos_in_cube)| SelectedCubeRow {
                 out_idx,
                 pos_in_cube,
-            });
-        mapped_rows += 1;
-    }
-    if mapped_rows != selected_rows.len() {
-        return Err(StorageError::FormatMismatch(format!(
-            "typed selected read for {} mapped {} of {} requested rows",
-            col_desc.col_name,
-            mapped_rows,
-            selected_rows.len()
-        )));
+            })
+            .collect();
+        patches_by_cube.insert(cube_idx, patches);
+    } else {
+        let mut mapped_rows = 0usize;
+        for (out_idx, &row_idx) in selected_rows.iter().enumerate() {
+            let Some((cube_idx, pos_in_cube)) = shape_row_location(header, mapping, row_idx)?
+            else {
+                continue;
+            };
+            patches_by_cube
+                .entry(cube_idx)
+                .or_default()
+                .push(SelectedCubeRow {
+                    out_idx,
+                    pos_in_cube,
+                });
+            mapped_rows += 1;
+        }
+        if mapped_rows != selected_rows.len() {
+            return Err(StorageError::FormatMismatch(format!(
+                "typed selected read for {} mapped {} of {} requested rows",
+                col_desc.col_name,
+                mapped_rows,
+                selected_rows.len()
+            )));
+        }
     }
     let mut corr_count = None::<usize>;
-    for (&cube_idx, patches) in &patches_by_cube {
-        if patches.is_empty() {
-            continue;
-        }
+    for &cube_idx in patches_by_cube.keys() {
         let cube = header.cubes.get(cube_idx).ok_or_else(|| {
             StorageError::FormatMismatch(format!("typed selected read missing cube {cube_idx}"))
         })?;
@@ -452,62 +471,17 @@ pub(super) fn load_tiled_column_rows_shape_variant_2d_channel_range_typed_with_s
     channel_count: usize,
     session: &mut TileReadSession,
 ) -> Result<Option<SelectedArray2DCells>, StorageError> {
-    let n_intervals = mapping.nr_used_row_map as usize;
-    if n_intervals == 0 {
+    if mapping.nr_used_row_map == 0 {
         return Ok(None);
     }
-
-    let mut patches_by_cube: std::collections::BTreeMap<usize, Vec<SelectedCubeRow>> =
-        std::collections::BTreeMap::new();
-    let mut mapped_rows = 0usize;
-    for (out_idx, &row_idx) in selected_rows.iter().enumerate() {
-        let Some((cube_idx, pos_in_cube)) = shape_row_location(header, mapping, row_idx)? else {
-            continue;
-        };
-        patches_by_cube
-            .entry(cube_idx)
-            .or_default()
-            .push(SelectedCubeRow {
-                out_idx,
-                pos_in_cube,
-            });
-        mapped_rows += 1;
-    }
-    if mapped_rows != selected_rows.len() {
-        return Err(StorageError::FormatMismatch(format!(
-            "typed selected read for {} mapped {} of {} requested rows",
-            col_desc.col_name,
-            mapped_rows,
-            selected_rows.len()
-        )));
-    }
-
-    let mut corr_count = None::<usize>;
-    for (&cube_idx, patches) in &patches_by_cube {
-        if patches.is_empty() {
-            continue;
-        }
-        let cube = header.cubes.get(cube_idx).ok_or_else(|| {
-            StorageError::FormatMismatch(format!("typed selected read missing cube {cube_idx}"))
-        })?;
-        let shape = typed_2d_cube_shape(cube, channel_start, channel_count)?;
-        match corr_count {
-            Some(expected) if expected != shape.corr_count => {
-                return Err(StorageError::FormatMismatch(format!(
-                    "typed selected read for {} found mixed axis-0 lengths: {} and {expected}",
-                    col_desc.col_name, shape.corr_count
-                )));
-            }
-            None => corr_count = Some(shape.corr_count),
-            _ => {}
-        }
-    }
-    let corr_count = corr_count.ok_or_else(|| {
-        StorageError::FormatMismatch(format!(
-            "typed selected read for {} found no selected rows",
-            col_desc.col_name
-        ))
-    })?;
+    let (patches_by_cube, corr_count) = collect_2d_patches_and_corr(
+        header,
+        col_desc,
+        selected_rows,
+        mapping,
+        channel_start,
+        channel_count,
+    )?;
     let sample_count = channel_count
         .saturating_mul(selected_rows.len())
         .saturating_mul(corr_count);
@@ -641,59 +615,17 @@ pub(super) fn fill_tiled_column_rows_shape_variant_2d_channel_range_typed_with_s
     reuse_sparse_tiles: bool,
     session: &mut TileReadSession,
 ) -> Result<Option<SelectedArray2DShape>, StorageError> {
-    let n_intervals = mapping.nr_used_row_map as usize;
-    if n_intervals == 0 {
+    if mapping.nr_used_row_map == 0 {
         return Ok(None);
     }
-    let mut patches_by_cube = std::collections::BTreeMap::<usize, Vec<SelectedCubeRow>>::new();
-    let mut mapped_rows = 0usize;
-    for (out_idx, &row_idx) in selected_rows.iter().enumerate() {
-        let Some((cube_idx, pos_in_cube)) = shape_row_location(header, mapping, row_idx)? else {
-            continue;
-        };
-        patches_by_cube
-            .entry(cube_idx)
-            .or_default()
-            .push(SelectedCubeRow {
-                out_idx,
-                pos_in_cube,
-            });
-        mapped_rows += 1;
-    }
-    if mapped_rows != selected_rows.len() {
-        return Err(StorageError::FormatMismatch(format!(
-            "typed selected read for {} mapped {} of {} requested rows",
-            col_desc.col_name,
-            mapped_rows,
-            selected_rows.len()
-        )));
-    }
-    let mut corr_count = None::<usize>;
-    for (&cube_idx, patches) in &patches_by_cube {
-        if patches.is_empty() {
-            continue;
-        }
-        let cube = header.cubes.get(cube_idx).ok_or_else(|| {
-            StorageError::FormatMismatch(format!("typed selected read missing cube {cube_idx}"))
-        })?;
-        let shape = typed_2d_cube_shape(cube, channel_start, channel_count)?;
-        match corr_count {
-            Some(expected) if expected != shape.corr_count => {
-                return Err(StorageError::FormatMismatch(format!(
-                    "typed selected read for {} found mixed axis-0 lengths: {} and {expected}",
-                    col_desc.col_name, shape.corr_count
-                )));
-            }
-            None => corr_count = Some(shape.corr_count),
-            _ => {}
-        }
-    }
-    let corr_count = corr_count.ok_or_else(|| {
-        StorageError::FormatMismatch(format!(
-            "typed selected read for {} found no selected rows",
-            col_desc.col_name
-        ))
-    })?;
+    let (patches_by_cube, corr_count) = collect_2d_patches_and_corr(
+        header,
+        col_desc,
+        selected_rows,
+        mapping,
+        channel_start,
+        channel_count,
+    )?;
     let sample_count = channel_count
         .saturating_mul(selected_rows.len())
         .saturating_mul(corr_count);
