@@ -60,7 +60,8 @@ struct Attachment {
     max_cache_bytes: usize,
     spectral_windows: Option<usize>,
     snapshot: Option<Arc<MetadataSnapshot>>,
-    scans: Option<ScanIndex>,
+    // Reuse the admission estimate for this immutable index on linked queries.
+    scans: Option<(ScanIndex, usize)>,
     scan_source: Weak<MetadataSnapshot>,
 }
 
@@ -101,7 +102,7 @@ impl Attachment {
     fn retain_snapshot(&mut self, snapshot: Arc<MetadataSnapshot>) -> MsResult<()> {
         if let Source::Linked(link) = &self.source {
             link.verify_directory()?;
-            let scans = self.scans.as_ref().map_or(0, ScanIndex::cached_bytes);
+            let scan_bytes = self.scans.as_ref().map_or(0, |(_, bytes)| *bytes);
             let fits = self.max_cache_bytes > 0
                 && snapshot
                     .ms
@@ -109,7 +110,7 @@ impl Attachment {
                     .is_some_and(|bytes| {
                         let retained =
                             bytes.saturating_add(std::mem::size_of::<MetadataSnapshot>());
-                        retained <= self.max_cache_bytes.saturating_sub(scans)
+                        retained <= self.max_cache_bytes.saturating_sub(scan_bytes)
                     });
             self.snapshot = fits.then_some(snapshot);
         }
@@ -136,12 +137,14 @@ impl Attachment {
             self.scans = None;
             self.scan_source = Arc::downgrade(&snapshot);
         }
-        let result = if let Some(index) = &self.scans {
+        let result = if let Some((index, _)) = &self.scans {
             query(ms, index)
         } else {
             let index = ScanIndex::read(ms)?;
-            if index.cached_bytes() <= self.max_cache_bytes {
-                query(ms, self.scans.insert(index))
+            let bytes = index.cached_bytes();
+            if bytes <= self.max_cache_bytes {
+                let (index, _) = self.scans.insert((index, bytes));
+                query(ms, index)
             } else {
                 query(ms, &index)
             }
