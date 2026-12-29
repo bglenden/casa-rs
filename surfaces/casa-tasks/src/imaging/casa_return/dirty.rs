@@ -45,6 +45,8 @@ pub(super) fn summary_minor(
                 let read = |image: &PagedImage<f32>| {
                     image
                         .get_slice(&[0, 0, polarization, channel], &[shape[0], shape[1], 1, 1])
+                        .ok()?
+                        .into_dimensionality()
                         .ok()
                 };
                 // An image that exists and can't be read gives nan: CASA's
@@ -67,7 +69,9 @@ pub(super) fn summary_minor(
     nested(planes)
 }
 
-type Plane = ndarray::ArrayD<f32>;
+// Each slice has shape [x, y, 1, 1]. Keep the axis order for signed
+// peaks and flux sums, without dynamic rank checks at every pixel.
+type Plane = ndarray::Array4<f32>;
 
 /// One plane's `[peak, unmasked peak, model flux, mask sum]`: `None` when an
 /// image that exists could not be read.
@@ -268,11 +272,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn dirty_planes_keep_signed_peaks_and_logical_summation_order() {
+        use ndarray::ShapeBuilder;
+
+        // CASA stores x fastest. In logical order the two large terms
+        // cancel before adding 1 and 2. Storage order loses the 1.
+        let plane = |pixels| Plane::from_shape_vec((2, 2, 1, 1).f(), pixels).unwrap();
+        let data = plane(vec![-8.0, -2.0, -4.0, -6.0]);
+        let mask = plane(vec![0.125, 1.0, 0.5, 0.5]);
+        let model = plane(vec![1e20, 1.0, -1e20, 2.0]);
+        assert_eq!(
+            plane_summary(Some(&data), Some(Some(mask)), Some(Some(model))),
+            Some([-1.0, -2.0, 3.0, 2.125])
+        );
+    }
+
     /// An image that exists and can't be read gives nan, not a value that
     /// reads as measured.
     #[test]
     fn an_unreadable_image_gives_no_value() {
-        let data = Plane::from_elem(ndarray::IxDyn(&[2, 2]), 1.0_f32);
+        let data = Plane::from_elem([2, 2, 1, 1], 1.0_f32);
         assert!(plane_summary(None, None, None).is_none());
         assert!(plane_summary(Some(&data), Some(None), None).is_none());
         assert!(plane_summary(Some(&data), None, Some(None)).is_none());
@@ -280,7 +300,7 @@ mod tests {
             plane_summary(Some(&data), None, None),
             Some([1.0, 1.0, 0.0, 0.0])
         );
-        let mask = Plane::zeros(ndarray::IxDyn(&[2, 2]));
+        let mask = Plane::zeros([2, 2, 1, 1]);
         assert_eq!(
             plane_summary(Some(&data), Some(Some(mask)), None),
             Some([0.0, 1.0, 0.0, 0.0])
