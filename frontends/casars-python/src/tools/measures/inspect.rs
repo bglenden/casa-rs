@@ -56,26 +56,14 @@ pub(super) fn gettype(v: &RecordArg, lines: &mut Vec<LogLine>) -> CasaValue {
 
 /// `me.getvalue(v)`: the record (or its `return` field) without `type` and
 /// `refer`, as given; `{}` for a record that is not a measure.
-pub(super) fn getvalue(v: &RecordArg, lines: &mut Vec<LogLine>) -> CasaValue {
-    let record = match v.0.get("return") {
-        Some(crate::convert::Variant::Record(inner)) => RecordArg(
-            inner
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-        ),
-        _ => v.clone(),
-    };
+pub(super) fn getvalue(v: RecordArg, lines: &mut Vec<LogLine>) -> CasaValue {
+    let mut record = v.into_subrecord_or_self("return");
     if read(&record, "Incorrect input type for getvalue()", true, lines).is_none() {
         return CasaValue::empty_record();
     }
-    CasaValue::record(
-        record
-            .0
-            .iter()
-            .filter(|(key, _)| key.as_str() != "type" && key.as_str() != "refer")
-            .map(|(key, value)| (key.clone(), CasaValue::from_variant(value))),
-    )
+    record.0.remove("type");
+    record.0.remove("refer");
+    CasaValue::from_variant_record(record.0)
 }
 
 /// `me.ismeasure(v)`.

@@ -291,7 +291,7 @@ impl PyMeasures {
     /// A measure record without its `type` and `refer`.
     #[pyo3(signature = (v), text_signature = "($self, v)")]
     fn getvalue(&self, py: Python<'_>, v: RecordArg) -> PyResult<Py<PyAny>> {
-        self.call(py, |_, lines| Ok(inspect::getvalue(&v, lines)))
+        self.call(py, |_, lines| Ok(inspect::getvalue(v, lines)))
     }
 
     /// Whether `v` is a measure record.

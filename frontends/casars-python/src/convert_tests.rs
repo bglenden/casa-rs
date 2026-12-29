@@ -176,11 +176,11 @@ fn record_scalar_metadata_changes_only_quantity_interpretation() {
         fields,
         scalar_kind: Some(RecordScalarKind::NativeInteger(i64::MAX)),
     });
-    assert_eq!(
-        value::CasaValue::from_variant(&ordinary),
-        value::CasaValue::from_variant(&typed)
-    );
     assert_eq!(quantity(&typed).unwrap().value(), -1.0);
+    assert_eq!(
+        value::CasaValue::from_variant(ordinary),
+        value::CasaValue::from_variant(typed)
+    );
 }
 
 #[test]
@@ -198,7 +198,7 @@ fn zero_dimensional_float_arrays_survive_in_ordinary_records() {
         input.set_item("value", array).unwrap();
         input.set_item("unit", "m").unwrap();
         let record = variant_from_python(input.as_any()).unwrap();
-        let value::CasaValue::Record(fields) = value::CasaValue::from_variant(&record) else {
+        let value::CasaValue::Record(fields) = value::CasaValue::from_variant(record) else {
             panic!("expected an ordinary record");
         };
         assert_eq!(
@@ -225,7 +225,7 @@ fn complex_numpy_arrays_keep_values_and_shapes_in_ordinary_records() {
         let input = pyo3::types::PyDict::new(py);
         input.set_item("payload", array).unwrap();
         let record = variant_from_python(input.as_any()).unwrap();
-        let value::CasaValue::Record(fields) = value::CasaValue::from_variant(&record) else {
+        let value::CasaValue::Record(fields) = value::CasaValue::from_variant(record) else {
             panic!("expected an ordinary record");
         };
         assert_eq!(
@@ -257,7 +257,7 @@ fn bare_numpy_complex64_keeps_both_parts() {
         let input = pyo3::types::PyDict::new(py);
         input.set_item("value", scalar).unwrap();
         let record = variant_from_python(input.as_any()).unwrap();
-        let value::CasaValue::Record(fields) = value::CasaValue::from_variant(&record) else {
+        let value::CasaValue::Record(fields) = value::CasaValue::from_variant(record) else {
             panic!("expected an ordinary record");
         };
         assert_eq!(

@@ -871,6 +871,14 @@ impl RecordArg {
     pub(crate) fn empty() -> Self {
         Self(BTreeMap::new())
     }
+
+    /// Select a nested record if present, otherwise keep the original record.
+    pub(crate) fn into_subrecord_or_self(mut self, name: &str) -> Self {
+        if let Some(Variant::Record(inner)) = self.0.get_mut(name) {
+            self.0 = std::mem::take(&mut inner.fields);
+        }
+        self
+    }
 }
 
 impl<'a, 'py> FromPyObject<'a, 'py> for RecordArg {
