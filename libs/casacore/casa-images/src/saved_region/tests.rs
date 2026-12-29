@@ -144,23 +144,25 @@ fn region_statistics_follow_polygon_membership() {
 }
 
 #[test]
-fn single_pixel_region_at_sin_reference_survives_microarcsecond_cells() {
-    let mut coords = CoordinateSystem::new();
-    let reference = [1.0, 0.4];
-    let cell = (2e-6_f64 / 3600.0).to_radians();
-    coords.add_coordinate(DirectionCoordinate::new(
-        DirectionRef::J2000,
-        Projection::new(ProjectionType::SIN),
-        reference,
-        [-cell, cell],
-        [8.0, 8.0],
-    ));
-    // A saved one-pixel CRTF box has four coincident world vertices.
-    let mut region = PolygonRegion::new(&coords, [0, 1]).unwrap();
-    region.add_polygon(vec![reference; 4]).unwrap();
-    let mask = region.mask(&coords, &[17, 17]).unwrap();
-    assert!(mask[[8, 8]]);
-    assert_eq!(mask.iter().filter(|&&selected| selected).count(), 1);
+fn single_pixel_region_at_reference_survives_microarcsecond_cells() {
+    for kind in [ProjectionType::SIN, ProjectionType::TAN] {
+        let mut coords = CoordinateSystem::new();
+        let reference = [1.0, 0.4];
+        let cell = (2e-6_f64 / 3600.0).to_radians();
+        coords.add_coordinate(DirectionCoordinate::new(
+            DirectionRef::J2000,
+            Projection::new(kind),
+            reference,
+            [-cell, cell],
+            [8.0, 8.0],
+        ));
+        // A saved one-pixel CRTF box has four coincident world vertices.
+        let mut region = PolygonRegion::new(&coords, [0, 1]).unwrap();
+        region.add_polygon(vec![reference; 4]).unwrap();
+        let mask = region.mask(&coords, &[17, 17]).unwrap();
+        assert!(mask[[8, 8]], "{kind}");
+        assert_eq!(mask.iter().filter(|&&selected| selected).count(), 1);
+    }
 }
 
 #[test]
