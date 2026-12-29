@@ -131,6 +131,11 @@ def test_msmetadata_spectral_axes_follow_the_stored_window_order(tmp_path, suffi
     assert metadata.nchan(full) == 64
     np.testing.assert_allclose(metadata.chanfreqs(full), expected, atol=1e-4, rtol=0)
     np.testing.assert_array_equal(metadata.chanwidths(full, "MHz"), np.full(64, -31.25 if native else 31.25))
+    np.testing.assert_allclose(metadata.chanfreqs(full, "mm"), 299792458.0 / expected / 1e-3, atol=0, rtol=1e-13)
+    width_hz = -31250000.0 if native else 31250000.0
+    np.testing.assert_array_equal(metadata.chanwidths(full, "m"), np.full(64, 299792458.0 / width_hz))
+    with pytest.raises(RuntimeError, match="From/to units not consistent"):
+        metadata.chanwidths(full, "km/s")
     assert metadata.meanfreq(full, "GHz") == pytest.approx(expected.mean() / 1e9, rel=1e-12)
     assert metadata.reffreq(full) == {
         "m0": {"unit": "Hz", "value": 86305929999.9}, "refer": "TOPO", "type": "frequency",
