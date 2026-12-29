@@ -315,12 +315,16 @@ impl Measures {
         } else {
             None
         };
-        let plan = if self.values[0].refer != target
-            && matches!(
-                self.values[0].value,
-                MeasureValue::Baseline(_) | MeasureValue::Uvw(_) | MeasureValue::EarthMagnetic(_)
-            ) {
-            match super::geometry::Conversion::new(state, self.values[0], target)? {
+        let first = self.values[0];
+        let prepare = match first.value {
+            MeasureValue::Baseline(_) | MeasureValue::Uvw(_) | MeasureValue::EarthMagnetic(_) => {
+                true
+            }
+            MeasureValue::Frequency(_) => self.vector,
+            _ => false,
+        };
+        let plan = if first.refer != target && prepare {
+            match super::geometry::Conversion::new(state, first, target)? {
                 Ok(plan) => Some(plan),
                 Err(error) => return Ok(Err(error)),
             }

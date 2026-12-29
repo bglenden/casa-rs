@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Baseline/uvw construction, projection and pairwise expansion.
+//! Baseline/uvw construction, projection, pairwise expansion and frame operators.
 use super::{State, record::Measures};
 use crate::convert::holder::{Measure, MeasureKind, MeasureValue, spatial_spherical};
 use crate::convert::value::CasaValue;
@@ -167,14 +167,15 @@ pub(super) fn touvw(
     ]))
 }
 
-use casa_core::measures::MeasFrame;
 use casa_core::measures::baseline::baseline_rotation;
 use casa_core::measures::direction::DirectionRef;
 use casa_core::measures::earth_magnetic::{EarthMagneticRef, MEarthMagnetic};
+use casa_core::measures::{MeasFrame, PreparedFrequencyConversion};
 
 enum Operator {
     Matrix([[f64; 3]; 3]),
     Magnetic(Box<MeasFrame>, EarthMagneticRef),
+    Frequency(PreparedFrequencyConversion),
 }
 /// One operator for every element of a measure vector, compiled once per call.
 pub(super) struct Conversion {
@@ -192,21 +193,26 @@ impl Conversion {
             Err(error) => return Ok(Err(error)),
         };
         Ok((|| {
-            let operator = if input.kind() == MeasureKind::EarthMagnetic {
-                Operator::Magnetic(
-                    Box::new(frame),
-                    target
-                        .parse()
-                        .map_err(|e: casa_core::measures::MeasureError| e.to_string())?,
+            let error = |e: casa_core::measures::MeasureError| e.to_string();
+            let operator = if input.kind() == MeasureKind::Frequency {
+                // One observation frame for the entire spectrum. Keep the scalar
+                // route's multiplication order, including intermediate rounding.
+                Operator::Frequency(
+                    PreparedFrequencyConversion::new(
+                        input.refer.parse().map_err(error)?,
+                        target.parse().map_err(error)?,
+                        Some(&frame),
+                        Some(&frame),
+                    )
+                    .map_err(error)?,
                 )
+            } else if input.kind() == MeasureKind::EarthMagnetic {
+                Operator::Magnetic(Box::new(frame), target.parse().map_err(error)?)
             } else {
-                let from = input
-                    .refer
-                    .parse::<DirectionRef>()
-                    .map_err(|e| e.to_string())?;
-                let to = target.parse::<DirectionRef>().map_err(|e| e.to_string())?;
+                let from = input.refer.parse::<DirectionRef>().map_err(error)?;
+                let to = target.parse::<DirectionRef>().map_err(error)?;
                 let matrix = baseline_rotation(from, to, &frame, input.kind() == MeasureKind::Uvw)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(error)?;
                 Operator::Matrix(matrix)
             };
             Ok(Self {
@@ -217,6 +223,9 @@ impl Conversion {
     }
     pub(super) fn apply(&self, input: Measure) -> Result<Measure, String> {
         let value = match (&self.operator, input.value) {
+            (Operator::Frequency(plan), MeasureValue::Frequency(hz)) => {
+                MeasureValue::Frequency(plan.convert_hz(hz))
+            }
             (Operator::Matrix(m), MeasureValue::Baseline(v)) => {
                 MeasureValue::Baseline(rotate(*m, v))
             }
