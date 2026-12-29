@@ -142,6 +142,54 @@ fn synthetic_ms_matches_analytical_sensitivity_across_weights_and_flags() {
 }
 
 #[test]
+fn row_flags_exclude_samples_from_both_uniform_density_and_sensitivity() {
+    use casa_core::{ArrayValue, ScalarValue, Value as CoreValue};
+    use casa_simulation::synthetic::{ObservationRequest, generate, tutorial_vla_a_antennas};
+    use casa_tables::{Table, TableOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("row-flags.ms");
+    let mut observation = ObservationRequest::vla_ppdisk(
+        dir.path().join("unused.fits"),
+        &path,
+        tutorial_vla_a_antennas().into_iter().take(2).collect(),
+    );
+    observation.predict_model = false;
+    observation.duration_seconds = 30.0;
+    observation.integration_seconds = 10.0;
+    observation.spectral_windows[0].channel_count = 2;
+    generate(&observation).unwrap();
+
+    // The short track on one baseline fits in one density cell, with a
+    // separate conjugate. A common weight error cancels out of eff_sens.
+    let request = ApparentSensRequest::from_parameters(&params_with(json!({
+        "vis": path, "imsize": 64, "cell": "0.0001arcsec", "weighting": "uniform",
+    })))
+    .unwrap();
+    let measure = |row_flag: bool| {
+        let mut table = Table::open(TableOptions::new(&path)).unwrap();
+        assert_eq!(table.row_count(), 3);
+        let flags = ndarray::ArrayD::from_elem(ndarray::IxDyn(&[2, 2]), !row_flag);
+        let mut rows = table.row_accessor_mut();
+        rows.set_cell(
+            1,
+            "FLAG_ROW",
+            CoreValue::Scalar(ScalarValue::Bool(row_flag)),
+        )
+        .unwrap();
+        rows.set_cell(1, "FLAG", CoreValue::Array(ArrayValue::Bool(flags)))
+            .unwrap();
+        table.save(TableOptions::new(&path)).unwrap();
+        apparent_sensitivity(&request, &context(SINGLE_WORKER)).unwrap()
+    };
+    let flagged = measure(true);
+    assert_eq!(flagged.accepted_samples, 4);
+    // Each of the four surviving unit weights contributes 2 / 4.
+    assert_eq!(flagged.sum_weight, 2.0);
+    assert_eq!(flagged, measure(false));
+}
+
+#[test]
 fn sensitivity_uses_the_flags_of_the_two_parallel_hands() {
     use casa_core::{ArrayValue, Value as CoreValue};
     use casa_simulation::synthetic::{

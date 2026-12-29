@@ -11119,6 +11119,27 @@ marking all samples in the row bad, as the MeasurementSet defines it.
 This leaves total row counts and the effective-exposure bandwidth
 denominator unchanged (#1029).
 
+## Apparent sensitivity can include row-flagged data in the weight density
+
+In CASA 6.7.6.14, run `apparentsens` on a 100 m square of four VLA
+antennas with six 10 s integrations, 16 channels from 1.1 to 1.85 GHz,
+and RR and LL weights of 2 and 6. Flag every other cross-correlation row
+starting with the second. For Stokes I, 128 pixels, 20 arcsec cells and
+Briggs weighting at robust 0.5, setting only `FLAG_ROW` gives
+0.02193917 Jy/beam. Flagging every element of those rows' `FLAG` cells
+or removing those rows gives 0.02122666 Jy/beam.
+
+With only the row flags set, `getweightdensity` returns the unflagged
+grid, with total weight 4608 instead of 2304. Multiplying only those
+rejected rows' weights by 32 raises the result to 0.02459658 Jy/beam.
+Tapered Briggs, uniform and superuniform also retain that dependence.
+Natural weighting gives 0.02083333 Jy/beam with either flag encoding.
+
+[MeasurementSet MAIN](https://casacore.github.io/casacore/classcasacore_1_1MSMainEnums.html)
+defines `FLAG_ROW` to flag all data in the row. casa-rs excludes those
+samples from both the density grid and the sensitivity sums. Either flag
+encoding gives the same result as removing the rows.
+
 ## Summarizing an empty MeasurementSet can abort CASA
 
 Open a valid zero-row MeasurementSet, for example a disk reference view
