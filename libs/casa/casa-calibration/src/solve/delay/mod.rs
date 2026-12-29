@@ -99,15 +99,6 @@ pub(super) fn solve(
     }
     drop(input_phase);
     let _kernel_phase = crate::timing::Phase::start("gain_solve");
-    let selections = context
-        .rows
-        .iter()
-        .filter_map(|row| {
-            row.channel_selection
-                .as_ref()
-                .map(|selection| (row.data_spw_id, selection.clone()))
-        })
-        .collect::<BTreeMap<_, _>>();
     let mut rows = Vec::new();
     let mut attempted_spw_ids = BTreeSet::new();
     let parameters = request.gain_type.polarizations();
@@ -212,7 +203,7 @@ pub(super) fn solve(
         rows,
         refant_id: context.refant_id,
         attempted_spw_ids,
-        channel_selections: selections,
+        channel_selections: super::channel_selections(&context.rows),
         selected_data: context.selected_data,
         solve_stats,
     })

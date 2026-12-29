@@ -149,15 +149,7 @@ pub(crate) fn solve(
         rows: Vec::new(),
         refant_id: context.refant_id,
         attempted_spw_ids: BTreeSet::new(),
-        channel_selections: context
-            .rows
-            .iter()
-            .filter_map(|row| {
-                row.channel_selection
-                    .as_ref()
-                    .map(|channels| (row.data_spw_id, channels.clone()))
-            })
-            .collect(),
+        channel_selections: super::channel_selections(&context.rows),
         selected_data: context.selected_data,
         solve_stats: Default::default(),
     };
