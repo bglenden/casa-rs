@@ -302,14 +302,12 @@ pub(super) fn collect_ism_scalar_columns(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn collect_ism_required_scalar_columns(
     data_path: &Path,
     dm_blob: &[u8],
     all_col_descs: &[table_control::ColumnDescContents],
     bound_cols: &[(usize, &table_control::PlainColumnEntry)],
     requested_columns: &HashSet<&str>,
-    total_column_count: usize,
     nrrow: usize,
     columns: &mut HashMap<String, RequiredScalarColumnData>,
 ) -> Result<(), StorageError> {
@@ -322,8 +320,27 @@ pub(super) fn collect_ism_required_scalar_columns(
                 .then_some((dm_col_idx, &all_col_descs[*desc_idx]))
         })
         .collect();
+    use data_type::CasacoreDataType::{TpBool, TpDouble, TpFloat, TpInt};
+    if nrrow != 0
+        && col_descs.iter().all(|(_, col)| {
+            !col.is_array && matches!(col.data_type, TpBool | TpInt | TpFloat | TpDouble)
+        })
+    {
+        return read_ism_required_scalar_columns(
+            data_path,
+            dm_blob,
+            None,
+            bound_cols.len(),
+            &col_descs,
+            IsmScalarRows::All(nrrow),
+            columns,
+        );
+    }
+
+    // Keep the full reader's validation and diagnostics for empty tables
+    // and requests outside the typed scalar contract.
     let ism_columns =
-        read_ism_file_columns(data_path, dm_blob, &col_descs, total_column_count, nrrow)?;
+        read_ism_file_columns(data_path, dm_blob, &col_descs, bound_cols.len(), nrrow)?;
     for (col_name, col_result) in &ism_columns {
         let col_desc = col_descs
             .iter()

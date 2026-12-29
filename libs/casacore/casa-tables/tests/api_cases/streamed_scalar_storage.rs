@@ -222,3 +222,78 @@ fn streamed_sources_fill_standard_buckets_a_block_at_a_time() {
         );
     }
 }
+
+#[test]
+fn required_incremental_columns_expand_runs_without_a_row_sized_scratch_vector() {
+    use super::memory_harness::{alone, peak_temporary_heap};
+    use casa_tables::RequiredScalarColumnValues as Values;
+
+    if !alone() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("metadata");
+    let rows = 131_073;
+    save(
+        &path,
+        &COLUMNS.iter().collect::<Vec<_>>(),
+        rows,
+        DataManagerKind::IncrementalStMan,
+        EndianFormat::BigEndian,
+        true,
+    );
+    let table = Table::open(TableOptions::new(&path)).unwrap();
+    // Keep the result alive so the bound measures only scratch space.
+    let mut columns = HashMap::new();
+    let peak = peak_temporary_heap(|| {
+        columns = table
+            .required_scalar_columns_owned(&["TIME", "SCAN_NUMBER", "FLAG_ROW", "GAIN"])
+            .unwrap();
+    });
+    assert!(
+        peak < rows * size_of::<usize>(),
+        "temporary heap {peak} could hold an index for every row"
+    );
+    let (Values::Float64(times), Values::Int32(scans), Values::Bool(flags), Values::Float32(gains)) = (
+        &columns["TIME"],
+        &columns["SCAN_NUMBER"],
+        &columns["FLAG_ROW"],
+        &columns["GAIN"],
+    ) else {
+        panic!("wrong required column types");
+    };
+    for row in 0..rows {
+        assert_eq!(
+            times[row],
+            if row % 1000 == 999 {
+                0.0
+            } else {
+                4.0e9 + (row / 50) as f64
+            }
+        );
+        assert_eq!(scans[row], (row / 351) as i32);
+        assert_eq!(flags[row], row % 13 != 0 && row % 3 == 0);
+        assert_eq!(
+            gains[row],
+            if row % 17 == 5 {
+                0.0
+            } else {
+                (row / 7) as f32 * -0.25
+            }
+        );
+    }
+
+    // Cross several buckets and revisit one of them in caller order.
+    let rows = [rows - 1, 999, 0, 351, 999, 5];
+    let selected = table
+        .required_scalar_columns_owned_for_rows(&["GAIN", "TIME"], &rows)
+        .unwrap();
+    assert_eq!(
+        selected["TIME"],
+        Values::Float64(rows.map(|i| times[i]).to_vec())
+    );
+    assert_eq!(
+        selected["GAIN"],
+        Values::Float32(rows.map(|i| gains[i]).to_vec())
+    );
+}

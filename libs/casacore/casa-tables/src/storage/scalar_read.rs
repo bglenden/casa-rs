@@ -265,7 +265,7 @@ impl CompositeStorage {
             });
         }
 
-        let mut loaded = HashMap::new();
+        let mut loaded = HashMap::with_capacity(columns.len());
         for dm in &table_dat.column_set.data_managers {
             let bound_cols: Vec<(usize, &_)> = table_dat
                 .column_set
@@ -295,20 +295,15 @@ impl CompositeStorage {
                     &requested,
                     selected_rows,
                 )?),
-                "IncrementalStMan" => {
-                    let all_descs = bound_cols
-                        .iter()
-                        .map(|(desc_idx, _)| &table_dat.table_desc.columns[*desc_idx])
-                        .collect::<Vec<_>>();
-                    loaded.extend(read_ism_required_scalar_columns_rows(
-                        &data_path,
-                        &dm.data,
-                        table_dat.incremental.get(dm.seq_nr),
-                        &all_descs,
-                        &requested,
-                        selected_rows,
-                    )?);
-                }
+                "IncrementalStMan" => read_ism_required_scalar_columns(
+                    &data_path,
+                    &dm.data,
+                    table_dat.incremental.get(dm.seq_nr),
+                    bound_cols.len(),
+                    &requested,
+                    IsmScalarRows::Selected(selected_rows),
+                    &mut loaded,
+                )?,
                 _ => {}
             }
         }
@@ -403,21 +398,15 @@ impl CompositeStorage {
                         selected_rows,
                         &mut outputs,
                     )?,
-                    "IncrementalStMan" => {
-                        let all_descs = bound_cols
-                            .iter()
-                            .map(|(desc_idx, _)| &table_dat.table_desc.columns[*desc_idx])
-                            .collect::<Vec<_>>();
-                        read_ism_required_scalar_columns_rows_reusing(
-                            &data_path,
-                            &dm.data,
-                            table_dat.incremental.get(dm.seq_nr),
-                            &all_descs,
-                            &requested,
-                            selected_rows,
-                            &mut outputs,
-                        )?;
-                    }
+                    "IncrementalStMan" => read_ism_required_scalar_columns(
+                        &data_path,
+                        &dm.data,
+                        table_dat.incremental.get(dm.seq_nr),
+                        bound_cols.len(),
+                        &requested,
+                        IsmScalarRows::Selected(selected_rows),
+                        &mut outputs,
+                    )?,
                     // StManAipsIO (and any other manager) through the
                     // general selected-row reader, as casacore reads it.
                     _ => {
@@ -901,7 +890,6 @@ impl CompositeStorage {
                                 table_columns,
                                 &all_bound_cols,
                                 requested_columns,
-                                all_bound_cols.len(),
                                 nrrow,
                                 &mut columns,
                             )?;
