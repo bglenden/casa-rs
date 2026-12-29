@@ -100,6 +100,34 @@ def test_sdsmooth_spectra_and_flags_match_casa(tmp_path, reference_root, kernel)
                                        rtol=0, atol=1e-5)
 
 
+def test_sdsmooth_corrected_noise_distinguishes_nan_and_zero(tmp_path, reference_root):
+    vis = tmp_path / "input.ms"
+    copytree(reference_root / "smooth-input.ms", vis)
+    with opened(vis, writable=True) as table:
+        weights = np.full_like(table.getcol("WEIGHT_SPECTRUM"), 4.)
+        weights[:, 8] = np.nan
+        weights[1, 20] = 0.
+        flags = np.zeros_like(weights, dtype=bool)
+        flags[1, 8] = True
+        assert table.putcol("WEIGHT_SPECTRUM", weights)
+        assert table.putcol("FLAG", flags)
+
+    output = tmp_path / "smooth.ms"
+    tasks.sdsmooth(str(vis), outfile=str(output), kernel="boxcar", kwidth=2, datacolumn="corrected")
+    # CASA 6.7.6.14 propagates noise with [1/2, 1/2, 0]. Zero weight
+    # omits a variance term, but even 0 / NaN contaminates the sum.
+    expected = np.full(weights.shape[:2], 8.)
+    expected[:, [0, -1]] = 4.
+    expected[:, 7:10] = np.nan
+    expected[1, 20:22] = 16.
+    with opened(output) as table:
+        np.testing.assert_array_equal(table.getcell("WEIGHT_SPECTRUM", 0), expected)
+        np.testing.assert_array_equal(table.getcell("SIGMA_SPECTRUM", 0)[:, 7:10], -1.)
+        # Only the second hand excludes the NaN windows from its scalar mean.
+        np.testing.assert_array_equal(table.getcell("WEIGHT", 0), [np.nan, 8.])
+        np.testing.assert_array_equal(table.getcell("FLAG", 0), flags[:, :, 0])
+
+
 @pytest.mark.parametrize("kernel", ["boxcar", "gaussian"])
 def test_msv4_smoothing_matches_casa(tmp_path, reference_root, kernel):
     # The independent CASA fixture contains two cross-correlations. Only
