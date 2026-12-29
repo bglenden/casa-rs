@@ -123,11 +123,11 @@ fn selected_catalogue_windows(
             if sqld && is_square_law_detector(&window.name) {
                 matched = true;
             } else if !window.name.contains("WVR") {
-                let partition = catalogue
+                let mut partitions = catalogue
                     .partitions
                     .iter()
-                    .find(|entry| entry.window.0 as usize == row);
-                if let Some(partition) = partition {
+                    .filter(|entry| entry.window.0 as usize == row);
+                if let Some(partition) = partitions.next() {
                     let channels = partition.frequencies_hz.len();
                     if channels == 1 && !window.name.contains("FULL_RES") {
                         matched = chavg;
@@ -137,21 +137,14 @@ fn selected_catalogue_windows(
                             .iter()
                             .map(|width| width.abs())
                             .sum();
-                        let mut is_fdm = bandwidth < 2.0e9
+                        // CASA applies the product threshold only for one polarization ID.
+                        // MSv4 identifies a setup by its ordered correlation products.
+                        let is_fdm = bandwidth < 2.0e9
                             || channels >= 15
-                                && ![256, 128, 64, 32, 16, 248, 124, 62, 31].contains(&channels);
-                        if !is_fdm {
-                            let counts: BTreeSet<_> = catalogue
-                                .partitions
-                                .iter()
-                                .filter(|entry| entry.window.0 as usize == row)
-                                .map(|entry| entry.correlations.len())
-                                .collect();
-                            if counts.len() == 1 {
-                                let ncorrelations = *counts.first().expect("one count");
-                                is_fdm = channels * ncorrelations > 256;
-                            }
-                        }
+                                && ![256, 128, 64, 32, 16, 248, 124, 62, 31].contains(&channels)
+                            || channels.saturating_mul(partition.correlations.len()) > 256
+                                && partitions
+                                    .all(|other| other.correlations == partition.correlations);
                         matched = if is_fdm { fdm } else { tdm };
                     }
                 }

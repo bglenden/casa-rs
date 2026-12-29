@@ -5,7 +5,8 @@ import os
 import numpy as np
 import pytest
 
-from casars import tools
+from casars import tasks, tools
+from _ms_fixtures import opened
 from test_tools_simulator import configure, needs_measures
 from test_tools_simulator import measures as measures
 
@@ -121,6 +122,39 @@ def test_msmetadata_water_vapor_windows(native_dataset):
             assert len(metadata.wvrspws(complement=True)) == 0
         finally:
             assert metadata.done()
+
+
+@needs_measures
+@pytest.mark.parametrize("second", ["RR LL", "LL RR", "RL LR"])
+def test_msmetadata_msv4_classifies_windows_by_ordered_polarization(tmp_path, second):
+    vis = tmp_path / "products.ms"
+    sm = tools.simulator()
+    assert sm.open(str(vis))
+    configure(sm)
+    for name, products in [("first", "RR LL"), ("second", second)]:
+        assert sm.setspwindow(
+            spwname=name, freq="90GHz", deltafreq="7.8125MHz", freqresolution="7.8125MHz",
+            nchannels=256, stokes=products,
+        )
+    assert sm.observe("F", "first", starttime="0s", stoptime="10s")
+    assert sm.observe("F", "second", starttime="10s", stoptime="20s")
+    assert sm.close()
+
+    # Put both data descriptions on the same 2 GHz window.
+    with opened(str(vis / "DATA_DESCRIPTION"), writable=True) as table:
+        assert table.putcell("SPECTRAL_WINDOW_ID", 2, 1)
+        if second == "RR LL":
+            assert table.putcell("POLARIZATION_ID", 2, 1)
+    store = tmp_path / "products.ps.zarr"
+    result = tasks.msconvert(vis=vis, outputvis=store, outformat="msv4", withpointing=False)
+    assert result.successful and result.value["partitions"] == 2, result.describe()
+
+    # CASA 6.7.6.14 applies the >256 product rule only for a single polarization ID.
+    md = tools.msmetadata()
+    assert md.open(str(store))
+    assert md.fdmspws().tolist() == ([0] if second == "RR LL" else [])
+    assert md.tdmspws().tolist() == ([] if second == "RR LL" else [0])
+    assert md.done()
 
 
 def test_msmetadata_classification_and_channel_velocity(native_dataset):
