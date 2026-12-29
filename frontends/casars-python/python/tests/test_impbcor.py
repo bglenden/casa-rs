@@ -53,6 +53,37 @@ def test_numpy_beams_and_region_records(workspace):
             tool.done()
 
 
+@pytest.mark.parametrize("masked,cutoff", [(False, -1.0), (True, -1.0), (False, 0.25)])
+def test_beam_validity_across_channels(workspace, masked, cutoff):
+    data = np.arange(1, 25, dtype=np.float32).reshape(4, 3, 1, 2)
+    plane = np.linspace(-0.5, 1.0, 12, dtype=np.float32).reshape(4, 3)
+    valid = np.ones_like(plane, dtype=bool)
+    beam = tools.image()
+    assert beam.fromarray("pb.im", plane)
+    if masked:
+        valid[2, 1] = False
+        assert beam.putregion(pixelmask=valid)
+    beam.done()
+    source = tools.image()
+    assert source.fromarray("sky.im", data)
+    product = source.pbcor("pb.im", cutoff=cutoff)
+    source.done()
+    assert tasks.impbcor(imagename="sky.im", pbimage="pb.im", outfile="out.im", cutoff=cutoff) is None
+    saved = tools.image()
+    assert saved.open("out.im")
+    if cutoff >= 0:
+        valid &= plane >= cutoff
+    expected = np.broadcast_to(valid[:, :, None, None], data.shape)
+    for output in (product, saved):
+        try:
+            np.testing.assert_array_equal(output.getchunk(), data / plane[:, :, None, None])
+            np.testing.assert_array_equal(output.getchunk(getmask=True), expected)
+            assert output.maskhandler("default") == ([""] if valid.all() else ["mask0"])
+            assert output.maskhandler("get") == (["T"] if valid.all() else ["mask0"])
+        finally:
+            output.done()
+
+
 def test_casa_reopens_all_primary_beam_products(workspace):
     if not CASA_PYTHON.is_file():
         pytest.skip("CASA Python is unavailable")
