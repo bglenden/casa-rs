@@ -417,6 +417,7 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
     }
 
     /// Return the multi-dimensional positions of the global minimum and maximum.
+    /// Ties select the first pixel in casacore order (axis zero fastest).
     #[allow(clippy::type_complexity)]
     pub fn get_min_max_pos(
         &self,
@@ -790,16 +791,25 @@ fn accumulate_global_basic_chunk<T: StatsElement>(
     chunk: &ChunkTask<T>,
     filters: &FilterState<'_>,
 ) -> Result<(), LatticeError> {
-    let compare_ties = !chunk.data.view().reversed_axes().is_standard_layout();
+    // A Fortran-order tile can still start before a previous tile's
+    // extremum. Compare ties only if this tile could contain an earlier pixel.
+    let ordered = chunk.data.view().reversed_axes().is_standard_layout();
+    let compare_ties = |previous: Option<&[usize]>| {
+        !ordered
+            || previous
+                .is_some_and(|pixel| chunk.cursor.position.iter().rev().lt(pixel.iter().rev()))
+    };
+    let compare_min = compare_ties(partial.min_pos.as_deref());
+    let compare_max = compare_ties(partial.max_pos.as_deref());
     for_each_accepted_value_in_chunk(chunk, filters, |idx, value| {
         if partial.accum.npts == 0 || value < partial.accum.min {
             store_position(&mut partial.min_pos, idx);
-        } else if compare_ties && value == partial.accum.min {
+        } else if compare_min && value == partial.accum.min {
             keep_earlier_pixel(&mut partial.min_pos, idx);
         }
         if partial.accum.npts == 0 || value > partial.accum.max {
             store_position(&mut partial.max_pos, idx);
-        } else if compare_ties && value == partial.accum.max {
+        } else if compare_max && value == partial.accum.max {
             keep_earlier_pixel(&mut partial.max_pos, idx);
         }
         partial.accum.push(value);
