@@ -497,6 +497,27 @@ def test_append_to_casa_tiled_column_extends_row_coordinate(tmp_path: Path) -> N
     tool.done()
 
 
+@pytest.mark.parametrize("kind", ["complex", "dcomplex"])
+def test_packed_putcol_preserves_strided_rows_and_axis_order(tmp_path: Path, kind: str) -> None:
+    path = tmp_path / "strided.table"
+    tool = tools.table()
+    column = {"valueType": kind, "ndim": 2, "shape": [2, 5], "option": 4}
+    assert tool.create(str(path), {"VIS": column}, nrow=7)
+    values = np.arange(30, dtype=np.float32).reshape(2, 5, 3)
+    packed = np.asfortranarray(values + (2 * values - 13) * np.complex64(1j))
+    packed.flags.writeable = False
+    expected = np.zeros((2, 5, 7), dtype=np.complex128)
+    expected[..., 1::2] = packed
+    assert tool.putcol("VIS", packed, startrow=1, nrow=3, rowincr=2)
+    with pytest.raises(RuntimeError, match="conformance"):
+        tool.putcol("VIS", packed, startrow=0, nrow=2)
+    assert tool.close()
+    assert tool.open(str(path))
+    np.testing.assert_array_equal(tool.getcol("VIS"), expected, strict=True)
+    np.testing.assert_array_equal(packed, expected[..., 1::2])
+    assert tool.close()
+
+
 def test_packed_tiled_putcol_publishes_complete_tiles(tmp_path: Path) -> None:
     path = tmp_path / "tiled-complex.table"
     tool = tools.table()

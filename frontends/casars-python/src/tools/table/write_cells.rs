@@ -184,6 +184,35 @@ fn take(data: &Data, indices: impl Iterator<Item = usize>) -> Data {
     }
 }
 
+/// Validate the last axis before converting cells or pairing them with selected rows.
+fn column_cell_shape(
+    shape: &[usize],
+    array: bool,
+    column: &str,
+    wanted: usize,
+) -> Result<Option<Vec<usize>>, Fail> {
+    let nrows = match (array, shape) {
+        (false, [n]) if *n == wanted => return Ok(None),
+        (false, _) => {
+            return runtime(
+                "ScalarColumn::putColumn(Vector&): Table conformance error (#rows mismatch)".into(),
+            );
+        }
+        (true, [cell @ .., n]) if !cell.is_empty() => {
+            if *n == wanted {
+                return Ok(Some(cell.to_vec()));
+            }
+            *n
+        }
+        // Preserve the binding's rank check even for an empty selection.
+        (true, _) => 0,
+    };
+    runtime(format!(
+        "ArrayColumn::putColumn - column {column} has {wanted}, array has {nrows} rows: \
+         Table array conformance error"
+    ))
+}
+
 /// A column's values split into one value per row: the rows are the last
 /// axis of an array column's values (NumPy's, in C order), the only axis of
 /// a scalar column's.
@@ -193,37 +222,12 @@ pub(super) fn split_rows(
     column: &str,
     wanted: usize,
 ) -> Result<Vec<Wide>, Fail> {
-    let shape = wide.shape.clone().unwrap_or_else(|| vec![1]);
-    let (cell_shape, nrows) = if array {
-        match shape.split_last() {
-            Some((rows, cell)) if !cell.is_empty() => (Some(cell.to_vec()), *rows),
-            _ => (None, usize::MAX),
-        }
-    } else {
-        (
-            None,
-            if shape.len() == 1 {
-                shape[0]
-            } else {
-                usize::MAX
-            },
-        )
-    };
-    if nrows != wanted {
-        return runtime(if array {
-            format!(
-                "ArrayColumn::putColumn - column {column} has {wanted}, array has {} rows: \
-                 Table array conformance error",
-                if nrows == usize::MAX { 0 } else { nrows }
-            )
-        } else {
-            "ScalarColumn::putColumn(Vector&): Table conformance error (#rows mismatch)".into()
-        });
-    }
+    let cell_shape =
+        column_cell_shape(wide.shape.as_deref().unwrap_or(&[1]), array, column, wanted)?;
     let per_row: usize = cell_shape.as_ref().map_or(1, |cell| cell.iter().product());
-    Ok((0..nrows)
+    Ok((0..wanted)
         .map(|row| {
-            let indices = (0..per_row).map(|element| element * nrows + row);
+            let indices = (0..per_row).map(|element| element * wanted + row);
             Wide {
                 shape: cell_shape.clone(),
                 data: take(&wide.data, indices),
@@ -259,25 +263,45 @@ impl ColumnInput {
         super::keyword_value(py, value).map(Self::Normal)
     }
 
-    fn into_incoming(self) -> Incoming {
-        match self {
-            Self::Normal(value) => value,
-            Self::PackedComplex {
-                shape: [width, channels, rows],
-                values,
-            } => {
+    fn into_cells(
+        self,
+        ty: Option<PrimitiveType>,
+        array: bool,
+        column: &str,
+        selected: &[usize],
+    ) -> Result<Vec<(usize, Value)>, Fail> {
+        match (self, ty) {
+            (Self::Normal(Incoming::Wide(wide)), Some(ty)) => selected
+                .iter()
+                .zip(split_rows(wide, array, column, selected.len())?)
+                .map(|(&row, cell)| Ok((row, cell.into_cell(ty, array)?)))
+                .collect(),
+            (Self::PackedComplex { shape, values }, Some(ty)) => {
+                let cell_shape = column_cell_shape(&shape, array, column, selected.len())?;
+                let [width, channels, rows] = shape;
                 let reversed = ndarray::ArrayView3::from_shape((rows, channels, width), &values)
                     .expect("shape of the original NumPy array");
-                Incoming::Wide(Wide {
-                    shape: Some(vec![width, channels, rows]),
-                    data: Data::Complexes(
-                        reversed
+                // Fortran order already groups each row. Widen and reorder just
+                // that cell for the ordinary column conversion.
+                selected
+                    .iter()
+                    .zip(reversed.outer_iter())
+                    .map(|(&row, plane)| {
+                        let values = plane
                             .reversed_axes()
                             .iter()
-                            .map(|value| Complex64::new(f64::from(value.re), f64::from(value.im)))
-                            .collect(),
-                    ),
-                })
+                            .map(|v| Complex64::new(f64::from(v.re), f64::from(v.im)))
+                            .collect();
+                        let cell = Wide {
+                            shape: cell_shape.clone(),
+                            data: Data::Complexes(values),
+                        };
+                        Ok((row, cell.into_cell(ty, array)?))
+                    })
+                    .collect()
+            }
+            _ => {
+                runtime("TableProxy::putColumn not possible for a column containing records".into())
             }
         }
     }
@@ -373,24 +397,7 @@ impl State {
             {
                 return Ok(Persist::Done);
             }
-            let cells = match (value.into_incoming(), ty) {
-                (Incoming::Wide(wide), Some(_)) => {
-                    split_rows(wide, array, &column, selected.len())?
-                }
-                (value, _) => {
-                    // A record column is written a cell at a time with
-                    // `putcell`; `putcol` of one is not possible.
-                    let _ = value;
-                    return runtime(
-                        "TableProxy::putColumn not possible for a column containing records".into(),
-                    );
-                }
-            };
-            let cells = selected
-                .iter()
-                .zip(cells)
-                .map(|(row, cell)| Ok((*row, cell.into_cell(ty.expect("typed column"), array)?)))
-                .collect::<Result<Vec<_>, Fail>>()?;
+            let cells = value.into_cells(ty, array, &column, &selected)?;
             if cells.is_empty() {
                 return Ok(Persist::Nothing);
             }
