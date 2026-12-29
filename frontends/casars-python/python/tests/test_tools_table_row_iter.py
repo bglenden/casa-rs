@@ -308,6 +308,28 @@ def test_tablerow_put(visibility_table: tools.table) -> None:
     reader.done()
 
 
+def test_tablerow_selected_aliases(visibility_table: tools.table) -> None:
+    view = visibility_table.selectrows([7, 2, 7])
+    rows = view.row(["TIME", "DATA"])
+    times = tools.tablerow(view, ["TIME"])
+    first, middle, last = rows[:]
+    assert [first["TIME"], middle["TIME"], last["TIME"]] == [80, 30, 80]
+    first["DATA"].fill(0)
+    assert last["DATA"][0, 0] == 24 + 32j
+
+    assert rows.put(2, {"TIME": 81.0})
+    assert times[0] == {"TIME": 81.0}
+    assert visibility_table.getcell("TIME", 7) == 81
+    rows.done()
+    with pytest.raises(RuntimeError, match="use of uninitialized table row"):
+        rows.get(0)
+    assert times.get(1) == {"TIME": 30}
+    view.close()
+    with pytest.raises(RuntimeError, match="use of uninitialized table row"):
+        times.get(0)
+    times.done()
+
+
 def test_tablerow_all_rows(visibility_rows) -> None:
     rows = visibility_rows[:]
     assert len(rows) == 24
