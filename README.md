@@ -2,7 +2,7 @@
 
 <!-- Truth class: current descriptive -->
 
-Last updated: 2026-12-22 · [Changelog](CHANGELOG.md)
+Last updated: 2026-12-29 · [Changelog](CHANGELOG.md)
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
@@ -37,10 +37,28 @@ might be of interest if:
    told the agent to assume CASA was correct, sometimes a difference was
    ascribed to a bug in CASA.
 
+## Boolean flags in older tables
+
+**Releases before 1.1.1 have a packing bug in fixed-shape, direct Boolean
+arrays stored by `StManAipsIO`.** The 1.2.0-rc1 prerelease is also affected.
+When a cell's flag count isn't a multiple of eight, older writers can pack
+successive rows into the same byte. Exchanging these tables with CASA can
+silently change flags or cause a read error. Ordinary tiled and indirect
+MeasurementSet `FLAG` columns are unaffected.
+
+**Keep the originals and work on copies.** In some 2–7-row tables written by
+older casa-rs versions, the old and CASA layouts have identical lengths and
+can encode different flags in exactly the same bytes. Version 1.1.1 follows
+CASA on ties, so those flags may read differently. An in-place update can
+erase the original flags, even in rows you didn't edit. Recreate such tables
+from trusted inputs and verify the flags before updating them. There is no
+legacy importer. Ordinary reads still recognize a distinctly shorter legacy
+single extent. Checked row reads reject that layout.
+
 ## CASA coverage
 
 The [complete CASA task and tool tables](docs/casa-coverage.md) describe
-the [1.1.0 release](https://github.com/bglenden/casa-rs/releases/tag/v1.1.0).
+the [1.1.1 release](https://github.com/bglenden/casa-rs/releases/tag/v1.1.1).
 Check the status of individual methods and parameters before porting a
 script. An available entry point can still have unreviewed modes. For a
 published wheel, use the documentation for its [release](https://github.com/bglenden/casa-rs/releases).

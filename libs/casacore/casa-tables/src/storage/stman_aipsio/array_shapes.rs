@@ -155,9 +155,7 @@ fn read_direct_selected(
         .iter()
         .try_fold(1usize, |n, &d| n.checked_mul(d))
         .ok_or_else(invalid)?;
-    let width = scalar_fixed_width_bytes(kind)
-        .and_then(|w| w.checked_mul(elements))
-        .ok_or_else(invalid)?;
+    let width = direct_row_bytes(kind, elements).ok_or_else(invalid)?;
     let mut bytes = vec![0; width];
     let mut requests: Vec<_> = rows.iter().copied().enumerate().collect();
     requests.sort_unstable_by_key(|&(_, row)| row);

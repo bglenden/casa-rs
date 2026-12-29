@@ -2,6 +2,13 @@
 
 All notable high-level changes to `casa-rs` are summarized in this file.
 
+## [1.1.1] — since [1.1.0](https://github.com/bglenden/casa-rs/releases/tag/v1.1.0)
+
+Direct fixed-shape Boolean arrays in `StManAipsIO` now start each row on
+a byte boundary, matching CASA. Older files can be ambiguous. Keep originals
+and read the [flag safety guidance](README.md#boolean-flags-in-older-tables)
+before updating tables. [Install 1.1.1](docs/install.md) in a separate environment.
+
 ## [1.1.0] — since [1.0.0](https://github.com/bglenden/casa-rs/releases/tag/v1.0.0)
 
 - The Python package adds 42 CASA tasks, 13 top-level tool classes and
@@ -16,7 +23,7 @@ All notable high-level changes to `casa-rs` are summarized in this file.
 
 The implementation and dependencies match [1.1 RC1](https://github.com/bglenden/casa-rs/tree/v1.1.0-rc1).
 The wheels and source distribution carry the final version.
-[Install 1.1.0](docs/install.md) in a separate environment to keep your
+[Install 1.1.0](https://github.com/bglenden/casa-rs/blob/v1.1.0/docs/install.md) in a separate environment to keep your
 previous version available.
 
 ### Changes from 1.0 RC2 through 1.1 RC1
