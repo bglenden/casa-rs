@@ -212,6 +212,31 @@ fn reversed_extremum_ties_use_axis_zero_fastest() {
 }
 
 #[test]
+fn tiled_extremum_ties_use_axis_zero_fastest() {
+    use crate::{LatticeMut, PagedArray, TiledShape};
+
+    // The first tile sees -7 at [0, 1] and 9 at [1, 2]. Both occur
+    // earlier in logical pixel order in the clipped second tile.
+    let data = array![
+        [0_f32, -7., 0.],
+        [0., 0., 9.],
+        [0., 0., 0.],
+        [0., 9., 0.],
+        [-7., 0., 0.]
+    ];
+    let shape = TiledShape::with_tile_shape(data.shape().to_vec(), vec![3, 3]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut lat = PagedArray::create(shape, dir.path().join("pixels")).unwrap();
+    lat.put_slice(&data.into_dyn(), &[0, 0]).unwrap();
+    let mut stats = LatticeStatistics::new(&lat);
+    stats.set_execution_policy(ExecutionPolicy::Serial);
+    assert_eq!(
+        stats.get_min_max_pos().unwrap(),
+        (Some(vec![4, 0]), Some(vec![3, 1]))
+    );
+}
+
+#[test]
 fn repeated_basic_stats_reuse_single_traversal() {
     let lat = CountingLattice::new(ArrayD::from_shape_fn(IxDyn(&[256]), |idx| idx[0] as f32));
     let stats = LatticeStatistics::new(&lat);
