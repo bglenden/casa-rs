@@ -161,6 +161,15 @@ impl ComplexSolution {
         let mut values = Vec::with_capacity(size);
         let mut flags = Vec::with_capacity(size);
         let real = coefficients != Coefficients::Complex;
+        // InterpolateArray1D accumulates its cubic in table order. Reversing
+        // the stencil changes Float rounding on long unwrapped phase ramps.
+        // Use negative GHz for a descending cubic so the search axis increases
+        // while the samples stay in their original order.
+        let descending = input_hz.first() > input_hz.last();
+        let (axis_scale, reverse) = match (descending, interpolation) {
+            (true, FrequencyInterpolation::Cubic) => (-1e9, false),
+            _ => (1e9, descending),
+        };
         for receptor in 0..self.receptors {
             if self.channels == 1 {
                 values.extend(std::iter::repeat_n(
@@ -177,7 +186,7 @@ impl ComplexSolution {
                 if !self.flags[receptor * self.channels + channel] {
                     let value = self.value(receptor, channel);
                     points.push((
-                        frequency / 1.0e9,
+                        frequency / axis_scale,
                         if real { value.re } else { value.norm() },
                         if real { 0. } else { value.arg() },
                     ));
@@ -187,7 +196,7 @@ impl ComplexSolution {
             // constructing any curve or registering the original input flags.
             if points.len() == output_hz.len()
                 && points.iter().zip(output_hz).all(|(point, frequency)| {
-                    let output = frequency / 1e9;
+                    let output = frequency / axis_scale;
                     (point.0 - output).abs() <= 1e-10 * point.0.abs().max(output.abs())
                 })
             {
@@ -199,12 +208,8 @@ impl ComplexSolution {
                 flags.extend(std::iter::repeat_n(false, output_hz.len()));
                 continue;
             }
-            let descending = input_hz
-                .first()
-                .zip(input_hz.last())
-                .is_some_and(|(first, last)| first > last);
             if !points.windows(2).all(|pair| {
-                if descending {
+                if reverse {
                     pair[0].0 > pair[1].0
                 } else {
                     pair[0].0 < pair[1].0
@@ -217,13 +222,14 @@ impl ComplexSolution {
             for index in 1..points.len() {
                 points[index].2 = unwrap_phase(points[index - 1].2, points[index].2);
             }
-            if descending {
+            if reverse {
                 points.reverse();
             }
             if interpolation == FrequencyInterpolation::Cubic
                 && (2..4).contains(&points.len())
                 && output_hz.iter().any(|frequency| {
-                    frequency / 1e9 > points[0].0 && frequency / 1e9 < points[points.len() - 1].0
+                    frequency / axis_scale > points[0].0
+                        && frequency / axis_scale < points[points.len() - 1].0
                 })
             {
                 return Err(error(
@@ -240,7 +246,7 @@ impl ComplexSolution {
             for &frequency in output_hz {
                 let value = sample(
                     &points,
-                    frequency / 1.0e9,
+                    frequency / axis_scale,
                     interpolation.curve(),
                     descending,
                     &derivatives,
@@ -375,5 +381,30 @@ mod tests {
             );
             assert_eq!(actual.im, 0.0);
         }
+    }
+
+    #[test]
+    fn descending_cubic_preserves_table_order_after_many_phase_wraps() {
+        // CASA 6.7.6.14 applycal, nearest,cubic. With unit DATA and the
+        // second antenna at unity, channel 74 gives the inverse bandpass.
+        let channels = 2048;
+        let mut input = Vec::with_capacity(channels);
+        let mut values = Vec::with_capacity(channels);
+        for channel in 0..channels {
+            input.push(100e9 + (channels - 1 - channel) as f64 * 1e6);
+            let phase = 0.91 * channel as f64;
+            values.push(Complex32::new(phase.cos() as f32, phase.sin() as f32));
+        }
+        let solution = ComplexSolution {
+            receptors: 1,
+            channels,
+            values,
+            flags: vec![false; channels],
+        };
+        let output = solution
+            .resample_frequency(&input, &[100e9 + 74.5e6], FrequencyInterpolation::Cubic)
+            .unwrap();
+        let expected = Complex32::new(-0.42768484, 0.90392786);
+        assert!((output.values[0].inv() - expected).norm() < 1e-6);
     }
 }
