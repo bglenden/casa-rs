@@ -95,7 +95,7 @@ pub struct ApparentSensOutcome {
     pub sum_natural_weight: f64,
     /// Sum of `2 * w_img^2 / w_unpol` over accepted samples.
     pub sum_weight_sq_over_nat: f64,
-    /// Number of unflagged cross-correlation channel samples with `w_img > 0`.
+    /// Cross-correlation channel count with unflagged parallel hands and `w_img > 0`.
     pub accepted_samples: u64,
 }
 
@@ -245,7 +245,14 @@ fn measure(
             }
             let uvw_m = row.context.original_uvw_m.unwrap_or(row.uvw_m);
             for (ch, &freq_hz) in row.frequencies_hz.iter().enumerate() {
-                if row.flags.channel_any_flagged(npol, ch) {
+                // CASA tests the same parallel hands that supply the unpolarized weight.
+                // Cross-hand flags still participate in the separate density pass.
+                let flagged = if npol == 4 {
+                    row.flags.get(ch * 4) || row.flags.get(ch * 4 + 3)
+                } else {
+                    row.flags.channel_any_flagged(npol, ch)
+                };
+                if flagged {
                     continue;
                 }
                 let w_unpol = row.weights.unpolarized_channel(npol, ch);

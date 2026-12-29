@@ -142,6 +142,58 @@ fn synthetic_ms_matches_analytical_sensitivity_across_weights_and_flags() {
 }
 
 #[test]
+fn sensitivity_uses_the_flags_of_the_two_parallel_hands() {
+    use casa_core::{ArrayValue, Value as CoreValue};
+    use casa_simulation::synthetic::{
+        ObservationRequest, PolarizationBasis, PolarizationSetup, generate, tutorial_vla_a_antennas,
+    };
+    use casa_tables::{Table, TableOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("four.ms");
+    let mut observation = ObservationRequest::vla_ppdisk(
+        dir.path().join("unused.fits"),
+        &path,
+        tutorial_vla_a_antennas().into_iter().take(3).collect(),
+    );
+    observation.predict_model = false;
+    observation.duration_seconds = 10.0;
+    observation.integration_seconds = 10.0;
+    observation.spectral_windows[0].channel_count = 5;
+    observation.polarization_setup =
+        PolarizationSetup::new(PolarizationBasis::Circular, 4).unwrap();
+    generate(&observation).unwrap();
+    let mut table = Table::open(TableOptions::new(&path)).unwrap();
+    let rows = table.row_count();
+    // Flag RR, RL, LR, LL in turn, then both cross-hands on the last channel.
+    // The last channel distinguishes the parallel pair from any other pair.
+    let mut flags = ndarray::ArrayD::from_shape_fn(ndarray::IxDyn(&[4, 5]), |i| i[0] == i[1]);
+    flags[[1, 4]] = true;
+    flags[[2, 4]] = true;
+    for row in 0..rows {
+        table
+            .row_accessor_mut()
+            .set_cell(
+                row,
+                "FLAG",
+                CoreValue::Array(ArrayValue::Bool(flags.clone())),
+            )
+            .unwrap();
+    }
+    table.save(TableOptions::new(&path)).unwrap();
+
+    let request = ApparentSensRequest::from_parameters(&params_with(json!({
+        "vis": path, "imsize": 64, "cell": "0.012arcsec",
+    })))
+    .unwrap();
+    let out = apparent_sensitivity(&request, &context(SINGLE_WORKER)).unwrap();
+    assert_eq!(out.accepted_samples, 3 * rows as u64);
+    let expected_weight = 6.0 * rows as f64;
+    assert_eq!(out.sum_natural_weight, expected_weight);
+    assert!((out.eff_sens - expected_weight.sqrt().recip()).abs() < 1e-12);
+}
+
+#[test]
 fn parity_against_casa_6_7_6_14_on_refim_point_ms() {
     let Some(ms_path) = casa_test_support::refim_point_ms() else {
         return;
