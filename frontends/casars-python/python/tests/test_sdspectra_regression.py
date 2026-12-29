@@ -161,6 +161,18 @@ def total_power_stores(reference_root, tmp_path_factory):
     return source, store
 
 
+def test_total_power_row_counts(total_power_stores):
+    # CASA 6.7.6.14 on the two-window autocorrelation split.
+    for source in total_power_stores:
+        metadata = tools.msmetadata()
+        assert metadata.open(str(source))
+        assert metadata.nrows(autoc=False) == 0
+        assert metadata.nrows(autoc=False, flagged=False) == 0
+        assert metadata.nrows() == 240
+        assert metadata.nrows(flagged=False) == pytest.approx(229 + 1 / 24, abs=1e-10)
+        assert metadata.done()
+
+
 @pytest.mark.parametrize("case", ["separate", "joint", "lorentzian"])
 def test_msv4_sdfit_matches_casa(tmp_path, reference_root, total_power_stores, case):
     _, store = total_power_stores

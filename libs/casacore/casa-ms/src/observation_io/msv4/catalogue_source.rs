@@ -585,4 +585,40 @@ mod tests {
             120.0
         );
     }
+
+    #[test]
+    fn cross_row_count_skips_total_power_before_decode_admission() {
+        use casa_observation::{AntennaId, OrderedBaseline};
+
+        let scratch = tempfile::tempdir().expect("scratch");
+        let trial = include_bytes!("../../../tests/fixtures/ms_trial/ms_trial_lines.ps.zarr.tgz");
+        tar::Archive::new(flate2::read::GzDecoder::new(&trial[..]))
+            .unpack(scratch.path())
+            .expect("unpack two windows");
+        let mut source = Msv4CatalogueSource::open(scratch.path().join("ms_trial_lines.ps.zarr"))
+            .expect("attach");
+        let observation = &mut source.observation;
+        // Model three total-power antennas in both windows, preserving
+        // the shape of the trial's held payloads.
+        for part in &mut observation.catalogue_mut().partitions {
+            for (index, pair) in part.baselines.iter_mut().enumerate() {
+                let antenna = AntennaId(index as u32);
+                *pair = OrderedBaseline {
+                    antenna1: antenna,
+                    antenna2: antenna,
+                };
+            }
+        }
+        for flagged in [true, false] {
+            assert_eq!(
+                count_acquired_rows(observation, 0, false, flagged).unwrap(),
+                0.0
+            );
+            assert!(matches!(
+                count_acquired_rows(observation, 0, true, flagged),
+                Err(ObservationError::OverBudget { .. })
+            ));
+        }
+        assert_eq!(source.row_count(true, true).unwrap(), 42.0);
+    }
 }
