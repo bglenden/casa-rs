@@ -271,12 +271,21 @@ pub(super) fn define_three(
     off: &RecordArg,
     lines: &mut Vec<LogLine>,
 ) -> PyResult<CasaValue> {
+    let reference = |lines: &mut Vec<LogLine>| {
+        if kind == MeasureKind::Position {
+            super::define::position_reference(rf, lines)
+        } else {
+            kind.codes().resolve(rf).unwrap_or_else(|| {
+                lines.push(LogLine::warning("Illegal reference frame string."));
+                kind.codes().default_code()
+            })
+        }
+    };
     let array = quantum_holder(args[0])
         .ok()
         .flatten()
         .filter(|q| q.is_array() && !q.values.is_empty());
-    let mut triples = Vec::new();
-    if kind != MeasureKind::EarthMagnetic
+    let values = if kind != MeasureKind::EarthMagnetic
         && let Some(first) = array
     {
         let wrong_length = if kind == MeasureKind::Position {
@@ -284,24 +293,33 @@ pub(super) fn define_three(
         } else {
             "The length of the 3 quantities are not conformant \n"
         };
-        let mut quantities = vec![first];
-        for arg in &args[1..] {
-            let Some(q) = quantum_holder(arg).ok().flatten() else {
-                return Ok(failure(lines, wrong_length));
-            };
-            if q.values.len() != quantities[0].values.len() {
-                return Ok(failure(lines, wrong_length));
+        let n = first.values.len();
+        let component = |arg| {
+            quantum_holder(arg)
+                .ok()
+                .flatten()
+                .filter(|q| q.values.len() == n)
+        };
+        let Some(second) = component(args[1]) else {
+            return Ok(failure(lines, wrong_length));
+        };
+        let Some(third) = component(args[2]) else {
+            return Ok(failure(lines, wrong_length));
+        };
+        let refer = reference(lines);
+        let columns = [first, second, third];
+        let mut values = Vec::with_capacity(n);
+        // Keep only one row of quantities alive while building the measure vector.
+        for i in 0..n {
+            let row = columns
+                .each_ref()
+                .map(|q| Quantity::with_unit(q.values[i], q.unit.clone()));
+            match Measure::from_values(kind, refer, &row) {
+                Ok(value) => values.push(value),
+                Err(error) => return Ok(failure(lines, error.message())),
             }
-            quantities.push(q);
         }
-        for i in 0..quantities[0].values.len() {
-            triples.push(
-                quantities
-                    .iter()
-                    .map(|q| Quantity::with_unit(q.values[i], q.unit.clone()))
-                    .collect::<Vec<_>>(),
-            );
-        }
+        values
     } else {
         let Some(mut q) = args
             .iter()
@@ -327,37 +345,27 @@ pub(super) fn define_three(
                 ]
             };
         }
-        triples.push(q);
-    }
-    if kind == MeasureKind::EarthMagnetic {
-        use casa_core::quanta::{Dimension, UnitDim};
-        let angle = UnitDim::basis(Dimension::Angle);
-        if triples[0][1..].iter().any(|q| q.unit().val().dim != angle) {
-            return Ok(failure(
-                lines,
-                "earthmagnetic requires a field strength and two angles",
-            ));
+        if kind == MeasureKind::EarthMagnetic {
+            use casa_core::quanta::{Dimension, UnitDim};
+            let angle = UnitDim::basis(Dimension::Angle);
+            if q[1..].iter().any(|q| q.unit().val().dim != angle) {
+                return Ok(failure(
+                    lines,
+                    "earthmagnetic requires a field strength and two angles",
+                ));
+            }
         }
-    }
-    let refer = if kind == MeasureKind::Position {
-        super::define::position_reference(rf, lines)
-    } else {
-        kind.codes().resolve(rf).unwrap_or_else(|| {
-            lines.push(LogLine::warning("Illegal reference frame string."));
-            kind.codes().default_code()
-        })
+        match Measure::from_values(kind, reference(lines), &q) {
+            Ok(value) => vec![value],
+            Err(error) => return Ok(failure(lines, error.message())),
+        }
     };
-    let values = match triples
-        .iter()
-        .map(|q| Measure::from_values(kind, refer, q))
-        .collect::<Result<Vec<_>, _>>()
-    {
-        Ok(values) => values,
-        Err(error) => return Ok(failure(lines, error.message())),
+    let mut result = Measures {
+        vector: values.len() > 1,
+        values,
+        warning: None,
+        offset: None,
     };
-    let mut result = Measures::scalar(values[0]);
-    result.vector = values.len() > 1;
-    result.values = values;
     if !off.0.is_empty() {
         match Measures::read(off) {
             Ok(origin) if origin.values[0].kind() == kind => {
