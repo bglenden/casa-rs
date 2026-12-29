@@ -470,8 +470,9 @@ pub fn create_casa_image(
     history: bool,
     is_external_open: ExternalPathCheck<'_>,
 ) -> ImageToolResult<AttachedImage> {
+    let kind_lower = request.kind.to_ascii_lowercase();
     let (shape, pixels, history_pixels, is_complex_input) = if let Some(payload) = array_arg {
-        if !matches!(request.kind.to_ascii_lowercase().as_str(), "f" | "d") {
+        if !matches!(kind_lower.as_str(), "f" | "d") {
             return Err(ImageToolError::new(format!(
                 "Exception: Unsupported value for type: {:?}. Supported values are \"d\" and \"f\"",
                 request.kind
@@ -523,7 +524,6 @@ pub fn create_casa_image(
     if !request.csys_record.is_empty() {
         validate_restored_linear_coordinates(&coordinates, &record)?;
     }
-    let kind_lower = request.kind.to_ascii_lowercase();
     let pixel_type = match (kind_lower.as_str(), is_complex_input) {
         ("f", false) => ImagePixelType::Float32,
         ("d", false) => ImagePixelType::Float64,
@@ -551,8 +551,8 @@ pub fn create_casa_image(
         |path, _| {
             let mut image = match pixel_type {
                 ImagePixelType::Float32 => {
-                    let data = pixels.as_ref().map(|p| match p {
-                        PixelArrayInput::Float(a) => a.clone(),
+                    let data = pixels.map(|p| match p {
+                        PixelArrayInput::Float(a) => a,
                         PixelArrayInput::Double(a) => a.mapv(|v| v as f32),
                         _ => unreachable!("real pixels"),
                     });
@@ -564,8 +564,8 @@ pub fn create_casa_image(
                     )?)
                 }
                 ImagePixelType::Float64 => {
-                    let data = pixels.as_ref().map(|p| match p {
-                        PixelArrayInput::Double(a) => a.clone(),
+                    let data = pixels.map(|p| match p {
+                        PixelArrayInput::Double(a) => a,
                         PixelArrayInput::Float(a) => a.mapv(f64::from),
                         _ => unreachable!("real pixels"),
                     });
@@ -577,8 +577,8 @@ pub fn create_casa_image(
                     )?)
                 }
                 ImagePixelType::Complex32 => {
-                    let data = pixels.as_ref().map(|p| match p {
-                        PixelArrayInput::Complex(a) => a.clone(),
+                    let data = pixels.map(|p| match p {
+                        PixelArrayInput::Complex(a) => a,
                         PixelArrayInput::DComplex(a) => {
                             a.mapv(|v| Complex32::new(v.re as f32, v.im as f32))
                         }
@@ -593,8 +593,8 @@ pub fn create_casa_image(
                     )?)
                 }
                 ImagePixelType::Complex64 => {
-                    let data = pixels.as_ref().map(|p| match p {
-                        PixelArrayInput::DComplex(a) => a.clone(),
+                    let data = pixels.map(|p| match p {
+                        PixelArrayInput::DComplex(a) => a,
                         PixelArrayInput::Complex(a) => {
                             a.mapv(|v| Complex64::new(v.re.into(), v.im.into()))
                         }
