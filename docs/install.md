@@ -47,7 +47,7 @@ final release of the same version is published. Keep the wheel if you
 need that exact build. The original [Git tags](https://github.com/bglenden/casa-rs/tags)
 remain available for [source builds](#build-from-source).
 
-Before updating older tables, read the [Boolean flag warning](../README.md#boolean-flags-in-older-tables).
+Before updating older tables, read the [Boolean flag warning](https://github.com/bglenden/casa-rs/blob/v1.1.1/README.md#boolean-flags-in-older-tables).
 Keep your previous environment and data. Use a separate environment
 for each version and try tasks on copies of your data. To switch back,
 run `deactivate`, reactivate your previous environment and verify the
