@@ -163,6 +163,10 @@ def test_msmetadata_reports_stored_scan_and_intent_membership(tmp_path, suffix):
     np.testing.assert_array_equal(metadata.scannumbers(), [1, 3])
     np.testing.assert_array_equal(metadata.scannumbers(obsid=0), [1, 3])
     assert metadata.intents() == sorted(expected[1] + expected[3])
+    # Pinned CASA 6.7.6.14, at the last centre of scan 1 and in the gap to scan 3.
+    np.testing.assert_array_equal(metadata.scansfortimes(4917926175.36), [1])
+    assert metadata.scansfortimes(4917926200.0).size == 0
+    np.testing.assert_array_equal(metadata.scansfortimes(4917926200.0, tol=60.0), [1, 3])
     for scan, intents in expected.items():
         assert metadata.intentsforscan(scan, obsid=0) == intents
         for intent in intents:

@@ -475,6 +475,31 @@ mod tests {
     }
 
     #[test]
+    fn disjoint_scan_time_query_needs_no_weight_workspace() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let attached =
+            Msv4CatalogueSource::open(unpack(&scratch.path().join("trial"))).expect("attach");
+        // The catalogue has already been charged. This grant fits the
+        // scan map but cannot decode WEIGHT for even one integration.
+        let budget = 1024;
+        let observation = &attached.observation;
+        assert_eq!(
+            scans_at_times(observation, budget, &(0.0..=1.0), None)
+                .expect("trial lies outside the query"),
+            Vec::<i32>::new()
+        );
+        let all = 0.0..=f64::MAX;
+        assert!(matches!(
+            scans_at_times(observation, budget, &all, None),
+            Err(ObservationError::OverBudget { .. })
+        ));
+        assert_eq!(
+            scans_at_times(observation, usize::MAX, &all, None).unwrap(),
+            vec![1]
+        );
+    }
+
+    #[test]
     fn time_queries_reject_ambiguous_scan_names_in_the_held_catalogue() {
         use casa_observation::ScanId;
 
