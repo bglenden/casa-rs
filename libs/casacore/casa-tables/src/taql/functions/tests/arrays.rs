@@ -264,16 +264,18 @@ fn diagonal_preserves_planes_and_their_masks() {
 }
 
 #[test]
-fn avdev_rejects_mismatched_masks_from_external_functions() {
+fn dispersion_rejects_mismatched_masks_from_external_functions() {
     let data = ArrayValue {
         shape: vec![2],
         data: vec![ExprValue::Float(1.), ExprValue::Float(2.)],
     };
     for flags in [vec![false], vec![false; 3]] {
         let input = ExprValue::MaskedArray(Box::new(data.clone()), flags);
-        assert!(matches!(
-            call_err("avdev", &[input]),
-            Err(TaqlError::TypeError { .. })
-        ));
+        for name in ["avdev", "samplevariance"] {
+            assert!(matches!(
+                call_err(name, std::slice::from_ref(&input)),
+                Err(TaqlError::TypeError { .. })
+            ));
+        }
     }
 }
