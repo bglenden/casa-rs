@@ -40,12 +40,11 @@ pub(super) fn pow(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError
 
 pub(super) fn sign(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
     check_arity(name, args, 1)?;
-    if args[0].is_null() {
-        return Ok(ExprValue::Null);
-    }
     match &args[0] {
+        ExprValue::Null => Ok(ExprValue::Null),
         ExprValue::Int(n) => Ok(ExprValue::Int(n.signum())),
-        ExprValue::Float(v) => Ok(ExprValue::Float(v.signum())),
+        // Both comparisons are false for either signed zero and for NaN.
+        ExprValue::Float(v) => Ok(ExprValue::Float(f64::from(*v > 0.0) - f64::from(*v < 0.0))),
         other => Err(TaqlError::TypeError {
             message: format!("sign() cannot operate on {}", other.type_name()),
         }),
