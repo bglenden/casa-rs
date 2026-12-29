@@ -747,6 +747,24 @@ fn chained_transcendental_reuses_owned_snapshot() {
 }
 
 #[test]
+fn empty_broadcast_mask_returns_a_traversal_error() {
+    let mask = MaskExprBuilder::<f32>::from_constant(ArrayD::from_elem(IxDyn(&[4, 1]), true))
+        .compile()
+        .unwrap();
+    let read = |shape: &[usize]| mask.eval_section_for_shape(&[0, 0], shape, &[1, 2], &[4, 4]);
+
+    // The singleton maps the second stride to one, so the child plans a cursor.
+    for shape in [[0, 2], [3, 0]] {
+        validate_slice_request(&[4, 4], &[0, 0], &shape, &[1, 2]).unwrap();
+        assert!(matches!(read(&shape), Err(ImageError::Lattice(_))));
+    }
+    assert_eq!(
+        read(&[1, 2]).unwrap(),
+        ArrayD::from_elem(IxDyn(&[1, 2]), true)
+    );
+}
+
+#[test]
 fn edge_case_empty_and_degenerate() {
     // Degenerate 1-element image
     let mut image = make_persistent_image::<f32>(vec![1, 1]);
