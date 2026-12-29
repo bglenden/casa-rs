@@ -5,7 +5,9 @@ use std::fs;
 use std::path::Path;
 
 use casa_core::ArrayValue;
-use ndarray::{Array1, Array2, ArrayD, Axis};
+#[cfg(all(unix, feature = "msv4"))]
+use ndarray::Array2;
+use ndarray::{Array1, ArrayD, Axis};
 
 use casa_tables::TableError;
 
@@ -72,50 +74,64 @@ pub(super) fn statistics(
     kernel: &[f32],
     corrected: bool,
 ) -> Result<AveragedStatistics, TableError> {
-    let input = if corrected { weights } else { sigmas };
-    let ArrayValue::Float32(input) = input else {
-        return Err(TableError::Schema(
-            "Spectral weights must be Float32.".into(),
-        ));
-    };
     let &[correlations, channels] = flags.shape() else {
         return Err(TableError::Schema(
             "Spectral flags must have two axes.".into(),
         ));
     };
-    let mut weight_spectrum = Array2::zeros((correlations, channels));
-    let mut sigma_spectrum = Array2::zeros((correlations, channels));
+    // unaveraged_spectra builds two contiguous channel grids. Use one
+    // for the output weights and replace each input weight with its sigma
+    // after the validity check.
+    let (ArrayValue::Float32(mut weights), ArrayValue::Float32(mut sigmas)) = (weights, sigmas)
+    else {
+        return Err(TableError::Schema(
+            "Spectral weights must be Float32.".into(),
+        ));
+    };
+    if weights.shape() != flags.shape() || sigmas.shape() != flags.shape() {
+        return Err(TableError::Schema(
+            "Spectral weights and flags must match.".into(),
+        ));
+    }
+    if corrected {
+        std::mem::swap(&mut weights, &mut sigmas);
+    } else {
+        sigmas.mapv_inplace(weight_from_sigma);
+    }
     let mut weight = Array1::zeros(correlations);
     let mut sigma = Array1::zeros(correlations);
     for (correlation, mask) in flags.axis_iter(Axis(0)).enumerate() {
-        let incoming = input.index_axis(Axis(0), correlation);
-        let values = incoming
-            .iter()
-            .map(|&value| {
-                if corrected {
-                    value
-                } else {
-                    weight_from_sigma(value)
-                }
-            })
-            .collect::<Vec<_>>();
+        let mut spectrum = weights.index_axis_mut(Axis(0), correlation);
+        let mut deviations = sigmas.index_axis_mut(Axis(0), correlation);
+        let output = spectrum.as_slice_mut().expect("projected channel row");
+        let values = deviations.as_slice_mut().expect("projected channel row");
+        let mut centers = smooth_weights(values, output, kernel);
+        // Each complete window ends at `right`. CASA omits it from the
+        // scalar means for any flagged or missing contributor, even where
+        // the coefficient is zero. It still writes every channel weight.
+        let mut clean = 0;
         let mut valid = 0;
         let mut weight_sum = 0.;
         let mut sigma_sum = 0.;
-        for channel in 0..values.len() {
-            let (weighted, flag) = channel_weight(channel, &values, &mask, kernel);
-            let deviation = sigma_from_weight(weighted);
-            weight_spectrum[[correlation, channel]] = weighted;
-            sigma_spectrum[[correlation, channel]] = deviation;
-            if !flag {
-                weight_sum += weighted;
-                sigma_sum += deviation;
+        for (right, &flag) in mask.iter().enumerate() {
+            clean = if flag || values[right] <= f32::MIN_POSITIVE {
+                0
+            } else {
+                clean + 1
+            };
+            values[right] = sigma_from_weight(output[right]);
+            if right + 1 >= kernel.len()
+                && let Some(center) = centers.next()
+                && clean >= kernel.len()
+            {
+                weight_sum += output[center];
+                sigma_sum += values[center];
                 valid += 1;
             }
         }
         if valid == 0 {
-            weight_sum = weight_spectrum.row(correlation).sum();
-            sigma_sum = sigma_spectrum.row(correlation).sum();
+            weight_sum = spectrum.sum();
+            sigma_sum = deviations.sum();
             valid = channels;
         }
         weight[correlation] = weight_sum / valid as f32;
@@ -124,8 +140,8 @@ pub(super) fn statistics(
     Ok(AveragedStatistics {
         weight: ArrayValue::Float32(weight.into_dyn()),
         sigma: ArrayValue::Float32(sigma.into_dyn()),
-        weight_spectrum: ArrayValue::Float32(weight_spectrum.into_dyn()),
-        sigma_spectrum: ArrayValue::Float32(sigma_spectrum.into_dyn()),
+        weight_spectrum: ArrayValue::Float32(weights),
+        sigma_spectrum: ArrayValue::Float32(sigmas),
     })
 }
 
@@ -258,40 +274,37 @@ fn stage_spectra(
     commit
 }
 
-fn channel_weight(
-    channel: usize,
-    values: &[f32],
-    mask: &ndarray::ArrayViewD<'_, bool>,
-    kernel: &[f32],
-) -> (f32, bool) {
-    let channels = values.len();
-    let original = values[channel];
+// MSTransformManager::plainSmoothSpectrum. Accumulate one coefficient at a
+// time over contiguous channels, retaining CASA's f32 order at every center.
+fn smooth_weights(values: &[f32], output: &mut [f32], kernel: &[f32]) -> std::ops::Range<usize> {
     let half = kernel.len() / 2;
-    let interior = half <= channel && channel < channels.saturating_sub(half);
-    if interior {
-        let from = channel - half;
-        let mut inverse = 0.;
-        let mut flagged = false;
-        for (offset, &coefficient) in kernel.iter().enumerate() {
-            let value = values[from + offset];
-            if value > f32::MIN_POSITIVE {
-                inverse += coefficient * coefficient / value;
-                flagged |= mask[from + offset];
-            } else {
-                flagged = true;
-            }
-        }
-        (
-            if inverse > f32::MIN_POSITIVE {
-                inverse.recip()
-            } else {
-                inverse
-            },
-            flagged,
-        )
-    } else {
-        (original, true)
+    let interior = half..values.len().saturating_sub(half);
+    if interior.is_empty() {
+        output.copy_from_slice(values);
+        return interior;
     }
+    output[..half].copy_from_slice(&values[..half]);
+    output[interior.end..].copy_from_slice(&values[interior.end..]);
+    let sums = &mut output[interior.clone()];
+    sums.fill(0.);
+    for (offset, &coefficient) in kernel.iter().enumerate() {
+        let square = coefficient * coefficient;
+        let inputs = &values[offset..offset + sums.len()];
+        for (sum, &value) in sums.iter_mut().zip(inputs) {
+            // The <= test matters: a NaN weight must propagate.
+            *sum += if value <= f32::MIN_POSITIVE {
+                0.
+            } else {
+                square / value
+            };
+        }
+    }
+    for sum in sums {
+        if *sum > f32::MIN_POSITIVE {
+            *sum = sum.recip();
+        }
+    }
+    interior
 }
 
 #[cfg(all(unix, feature = "msv4"))]
@@ -311,11 +324,12 @@ pub(super) fn process_single_dish(
     match operation {
         SpectrumOperator::Convolution(kernel) => {
             kernel.apply(&mut data, &flags).map_err(invalid)?;
-            for (mut row, mask) in weights.rows_mut().into_iter().zip(flags.axis_iter(Axis(0))) {
-                let original = row.to_vec();
-                for (index, value) in row.iter_mut().enumerate() {
-                    *value = channel_weight(index, &original, &mask, kernel.weight_kernel()).0;
-                }
+            let coefficients = kernel.weight_kernel();
+            let mut original = vec![0.; weights.ncols()];
+            for mut row in weights.rows_mut() {
+                let output = row.as_slice_mut().expect("selected channel row");
+                original.copy_from_slice(output);
+                smooth_weights(&original, output, coefficients);
             }
         }
         SpectrumOperator::Baseline(worker) => {
