@@ -3,11 +3,11 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::storage::TABLE_INFO_FILE;
-use crate::storage::standard_stman::{DEFAULT_SSM_BUCKET_SIZE, SSM_HEADER_SIZE, StagedRecords};
+use crate::storage::standard_stman::{SSM_HEADER_SIZE, StagedRecords};
 use crate::storage::table_control::{StagedTableDat, TableDatCommit, TableDatContents};
 
 use super::{Extension, StagedEdit, StorageError, TABLE_CONTROL_FILE, tiled_stman};
@@ -33,6 +33,7 @@ enum Update {
     AppendStandard {
         file: File,
         original: File,
+        old_end: u64,
         records: StagedRecords,
     },
     Replace {
@@ -70,15 +71,15 @@ impl Update {
                 old_len,
                 new_len,
             } => file.set_len((*new_len).max(*old_len)),
-            Self::Rewrite { file, updated, .. } => rewrite(file, updated, None),
+            Self::Rewrite { file, updated, .. } => rewrite(file, updated),
             Self::FullRewrite(change) => change.apply(),
-            Self::AppendStandard { file, records, .. } => {
-                file.seek(SeekFrom::Start(records.retained_end))?;
-                std::io::copy(&mut records.tail, file)?;
-                file.set_len(records.new_end)?;
-                file.rewind()?;
-                file.write_all(&records.header)
-            }
+            Self::AppendStandard { file, records, .. } => write_ssm(
+                file,
+                records.retained_end,
+                records.new_end,
+                &records.header,
+                &mut records.tail,
+            ),
             Self::Replace { staged, target, .. } | Self::PublishControl { staged, target, .. } => {
                 fs::rename(staged, target)
             }
@@ -99,13 +100,19 @@ impl Update {
                 ..
             } => write_index(file, *offset, original),
             Self::Extend { file, old_len, .. } => file.set_len(*old_len),
-            Self::Rewrite { file, original, .. } => rewrite(file, original, None),
+            Self::Rewrite { file, original, .. } => rewrite(file, original),
             Self::FullRewrite(change) => change.undo(),
             Self::AppendStandard {
                 file,
                 original,
+                old_end,
                 records,
-            } => rewrite(file, original, Some(records.retained_end)),
+            } => {
+                original.rewind()?;
+                let mut header = [0; SSM_HEADER_SIZE as usize];
+                original.read_exact(&mut header)?;
+                write_ssm(file, records.retained_end, *old_end, &header, original)
+            }
             Self::Replace {
                 target,
                 original: Some(original),
@@ -193,16 +200,12 @@ impl FullRewrite {
         }
         let mut updated = File::open(&self.updated)?;
         self.started = true;
-        rewrite(&mut file, &mut updated, None)
+        rewrite(&mut file, &mut updated)
     }
 
     fn undo(&mut self) -> io::Result<()> {
         if self.started {
-            rewrite(
-                &mut self.open_target()?,
-                &mut File::open(&self.original)?,
-                None,
-            )?;
+            rewrite(&mut self.open_target()?, &mut File::open(&self.original)?)?;
         }
         Ok(())
     }
@@ -236,25 +239,47 @@ fn open_verified_private_file(target: &Path, identity: &fs::Metadata) -> io::Res
     Ok(file)
 }
 
-fn rewrite(
-    file: &mut File,
-    source: &mut File,
-    ssm_retained_end: Option<u64>,
-) -> std::io::Result<()> {
-    if let Some(end) = ssm_retained_end {
-        // The stage changed the file header and replaced or extended its
-        // tail. Leave the existing data buckets between them untouched.
-        let len = source.metadata()?.len();
-        file.seek(SeekFrom::Start(end))?;
-        source.seek(SeekFrom::Start(end))?;
-        let mut buckets = BufReader::with_capacity(DEFAULT_SSM_BUCKET_SIZE as usize, &mut *source);
-        std::io::copy(&mut buckets, file)?;
-        file.set_len(len)?;
-        file.rewind()?;
-        source.rewind()?;
-        std::io::copy(&mut source.take(SSM_HEADER_SIZE), file)?;
-        return Ok(());
+// StandardStMan appends leave all buckets before retained_end in place.
+// Keep the header and replaced suffix together, naming the split and offset
+// so the backup is usable even if automatic restoration fails.
+fn backup_ssm(mut file: File, backup: &Path, records: StagedRecords) -> io::Result<Update> {
+    let old_end = file.metadata()?.len();
+    let offset = records.retained_end.min(old_end);
+    let mut original = File::create_new(
+        backup.with_added_extension(format!("header{SSM_HEADER_SIZE}-tail{offset}")),
+    )?;
+    let mut header = [0; SSM_HEADER_SIZE as usize];
+    file.read_exact(&mut header)?;
+    original.write_all(&header)?;
+    file.seek(SeekFrom::Start(offset))?;
+    if io::copy(&mut file, &mut original)? != old_end - offset {
+        return Err(io::Error::other("incomplete StandardStMan tail backup"));
     }
+    Ok(Update::AppendStandard {
+        file,
+        original,
+        old_end,
+        records,
+    })
+}
+
+fn write_ssm(
+    file: &mut File,
+    offset: u64,
+    end: u64,
+    header: &[u8],
+    tail: &mut impl Read,
+) -> io::Result<()> {
+    file.seek(SeekFrom::Start(offset))?;
+    if io::copy(tail, file)? != end.saturating_sub(offset) {
+        return Err(io::Error::other("incomplete StandardStMan tail"));
+    }
+    file.set_len(end)?;
+    file.rewind()?;
+    file.write_all(header)
+}
+
+fn rewrite(file: &mut File, source: &mut File) -> io::Result<()> {
     file.seek(SeekFrom::Start(0))?;
     source.seek(SeekFrom::Start(0))?;
     let len = std::io::copy(source, file)?;
@@ -468,12 +493,7 @@ impl StagedEdit<'_> {
                     };
                     let backup =
                         rollback_path(staging, path.file_name().expect("manager filename"));
-                    fs::copy(&path, &backup)?;
-                    changes.push(Update::AppendStandard {
-                        file,
-                        original: File::open(backup)?,
-                        records,
-                    });
+                    changes.push(backup_ssm(file, &backup, records)?);
                 }
             }
         }
@@ -600,7 +620,7 @@ impl ReversibleEdit {
     pub(crate) fn restore_after(mut self, error: StorageError) -> StorageError {
         if let Err(recovery) = self.restore() {
             return StorageError::FormatMismatch(format!(
-                "table update failed: {error}; recovery failed: {recovery}; original files at {}",
+                "table update failed: {error}; recovery failed: {recovery}; rollback data at {}",
                 self.staging.keep().display()
             ));
         }
@@ -676,39 +696,68 @@ mod tests {
         assert_eq!(fs::read(manager).unwrap(), b"old manager file");
     }
 
+    const HEADER: usize = SSM_HEADER_SIZE as usize;
+    const RETAINED_END: usize = HEADER + 64;
+
+    fn staged_ssm_append(dir: &Path, memory_limit: usize) -> StagedEdit<'_> {
+        let mut tail = tempfile::spooled_tempfile(memory_limit);
+        tail.write_all(&[7; 96]).unwrap();
+        assert_eq!(tail.is_rolled(), memory_limit == 0);
+        tail.rewind().unwrap();
+        let mut edit = StagedEdit::new(dir).unwrap();
+        edit.extensions.push(Extension::StandardAppend {
+            path: dir.join("table.f0"),
+            records: StagedRecords {
+                retained_end: RETAINED_END as u64,
+                new_end: (RETAINED_END + 96) as u64,
+                header: vec![5; HEADER],
+                tail,
+            },
+        });
+        edit
+    }
+
     #[test]
-    fn rewrite_ssm_tail_keeps_published_buckets_and_restores_the_old_length() {
+    fn ssm_append_backs_up_and_restores_only_the_header_and_replaced_tail() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("target");
-        let original = dir.path().join("original");
-        let header = SSM_HEADER_SIZE as usize;
-        let retained_end = header + 64;
-        let bytes = [vec![1; header], vec![2; 64], vec![3; 32]].concat();
-        fs::write(&target, &bytes).unwrap();
-        fs::write(&original, &bytes).unwrap();
-        for memory_limit in [128, 0] {
-            let mut tail = tempfile::spooled_tempfile(memory_limit);
-            tail.write_all(&[7; 96]).unwrap();
-            assert_eq!(tail.is_rolled(), memory_limit == 0);
-            tail.rewind().unwrap();
-            let mut update = Update::AppendStandard {
-                file: File::options().write(true).open(&target).unwrap(),
-                original: File::open(&original).unwrap(),
-                records: StagedRecords {
-                    retained_end: retained_end as u64,
-                    new_end: (retained_end + 96) as u64,
-                    header: vec![5; header],
-                    tail,
-                },
-            };
-            update.apply().unwrap();
+        let target = dir.path().join("table.f0");
+        // Replace a trailing index, extend at EOF, or shorten the old tail.
+        for (memory_limit, old_tail) in [(128, 32), (0, 0), (0, 160)] {
+            let bytes = [vec![1; HEADER], vec![2; 64], vec![3; old_tail]].concat();
+            fs::write(&target, &bytes).unwrap();
+            let mut prepared = staged_ssm_append(dir.path(), memory_limit)
+                .prepare_publication(true)
+                .unwrap();
+            let backup = prepared.staging.path().join(format!(
+                "original-table.f0.header{HEADER}-tail{RETAINED_END}"
+            ));
+            assert_eq!(
+                fs::read(backup).unwrap(),
+                [vec![1; HEADER], vec![3; old_tail]].concat()
+            );
+            prepared.apply().unwrap();
             assert_eq!(
                 fs::read(&target).unwrap(),
-                [vec![5; header], vec![2; 64], vec![7; 96]].concat()
+                [vec![5; HEADER], vec![2; 64], vec![7; 96]].concat()
             );
-            update.undo().unwrap();
+            prepared.restore().unwrap();
             assert_eq!(fs::read(&target).unwrap(), bytes);
         }
+    }
+
+    #[test]
+    fn short_staged_ssm_tail_rolls_back_the_partial_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("table.f0");
+        let bytes = vec![1; RETAINED_END + 32];
+        fs::write(&target, &bytes).unwrap();
+        let mut edit = staged_ssm_append(dir.path(), 0);
+        let Extension::StandardAppend { records, .. } = &mut edit.extensions[0] else {
+            unreachable!()
+        };
+        records.tail.set_len(16).unwrap();
+        assert!(edit.publish().is_err());
+        assert_eq!(fs::read(&target).unwrap(), bytes);
     }
 
     #[test]

@@ -132,7 +132,7 @@ pub struct PreparedTableEdit<'lock> {
 }
 
 impl PreparedTableEdit<'_> {
-    /// Write the staged changes, retaining the original files for rollback.
+    /// Write the staged changes, retaining the replaced bytes for rollback.
     ///
     /// # Errors
     /// The table identity or one of the table writes failed. Call
@@ -152,17 +152,20 @@ impl PreparedTableEdit<'_> {
     ///
     /// # Errors
     /// On recovery failure, returns the path to the retained backups.
+    /// A StandardStMan append backup named `original-table.fN.header512-tailK`
+    /// contains the original 512-byte header followed by the bytes from
+    /// file offset K to the old end. The intervening buckets stay in place.
     pub fn restore(mut self) -> Result<(), TableError> {
         if !self.lock.matches_table_path(self.lock.path()) {
             return Err(TableError::Storage(format!(
-                "{} was replaced before rollback. Original files staged at {}",
+                "{} was replaced before rollback. Rollback data staged at {}",
                 self.lock.path().display(),
                 self.edit.preserve().display(),
             )));
         }
         if let Err(error) = self.edit.restore() {
             return Err(TableError::Storage(format!(
-                "{error}; original table files retained at {}",
+                "{error}; rollback data retained at {}",
                 self.edit.preserve().display()
             )));
         }
@@ -253,7 +256,7 @@ impl Table {
     ///
     /// The caller must open this table after acquiring its write lock. Use
     /// [`PreparedTableEdit::publish`] to apply the changes and keep the
-    /// prior files while other operations in the batch are published.
+    /// rollback data while other operations in the batch are published.
     ///
     /// # Errors
     /// The table or lock is invalid, the schema cannot admit the rows,
