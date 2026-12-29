@@ -331,6 +331,20 @@ def test_msmetadata_upgraded_queries_match_msv2_parity(tmp_path):
         assert md2.done() and md4.done()
 
 
+def test_ms_tool_msv4_flag_sum_spans_partitions(tmp_path):
+    reader = tools.ms()
+    assert reader.open(str(trial_store(tmp_path, "mssel_test_small.ps.zarr")))
+    try:
+        assert reader.selectinit(0)
+        counts = reader.getdata("flag_sum")["flag_sum"]
+    finally:
+        assert reader.done()
+    # CASA 6.7.6.14 on DD 1. XRADIO reverses the descending frequency axis.
+    expected = np.full((4, 64), 184, dtype=np.int64)
+    expected[0, 13] = 186
+    np.testing.assert_array_equal(counts, expected, strict=True)
+
+
 def test_ms_tool_msv4_selection_getdata_and_refusals(tmp_path):
     native, msv4 = _paired_paths(tmp_path)
     ms2 = tools.ms()
@@ -359,7 +373,7 @@ def test_ms_tool_msv4_selection_getdata_and_refusals(tmp_path):
         assert ms2.selectpolarization(["XX", "YY"])
 
         items = [
-            "data", "amplitude", "flag", "weight", "sigma",
+            "data", "amplitude", "flag", "flag_sum", "weight", "sigma",
             "uvw", "u", "v", "w", "uvdist", "time",
             "antenna1", "antenna2", "field_id", "scan_number", "data_desc_id",
             "axis_info",
@@ -372,6 +386,7 @@ def test_ms_tool_msv4_selection_getdata_and_refusals(tmp_path):
         assert rec4["weight"].shape == rec2["weight"].shape
         np.testing.assert_allclose(rec4["data"], rec2["data"], rtol=1e-5, atol=1e-6)
         np.testing.assert_array_equal(rec4["flag"], rec2["flag"])
+        np.testing.assert_array_equal(rec4["flag_sum"], rec2["flag"].sum(axis=-1), strict=True)
         np.testing.assert_allclose(rec4["weight"], rec2["weight"], rtol=1e-5, atol=1e-6)
         np.testing.assert_allclose(rec4["sigma"], rec2["sigma"], rtol=1e-5, atol=1e-6)
         np.testing.assert_allclose(
