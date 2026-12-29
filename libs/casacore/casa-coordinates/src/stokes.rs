@@ -270,25 +270,7 @@ impl Coordinate for StokesCoordinate {
                 got: world.len(),
             });
         }
-        let world = world[0];
-        let pos = self
-            .stokes
-            .iter()
-            .position(|stokes| {
-                // casacore::near uses a relative tolerance except at zero.
-                let code = f64::from(stokes.code());
-                if code == 0.0 {
-                    world.abs() <= (1.0 + 1.0e-13) * f64::MIN_POSITIVE
-                } else {
-                    world.is_finite() && (world - code).abs() <= 1.0e-13 * world.abs().max(code)
-                }
-            })
-            .ok_or_else(|| {
-                CoordinateError::ConversionFailed(format!(
-                    "Stokes value {world} is not contained in this StokesCoordinate"
-                ))
-            })?;
-        Ok(vec![pos as f64])
+        Ok(vec![self.pixel_at_world(world[0])?])
     }
 
     fn reference_value(&self) -> Vec<f64> {
@@ -326,6 +308,27 @@ impl StokesCoordinate {
             });
         }
         Ok(f64::from(self.stokes[index as usize].code()))
+    }
+
+    pub(crate) fn pixel_at_world(&self, world: f64) -> Result<f64, CoordinateError> {
+        let pos = self
+            .stokes
+            .iter()
+            .position(|stokes| {
+                // casacore::near uses a relative tolerance except at zero.
+                let code = f64::from(stokes.code());
+                if code == 0.0 {
+                    world.abs() <= (1.0 + 1.0e-13) * f64::MIN_POSITIVE
+                } else {
+                    world.is_finite() && (world - code).abs() <= 1.0e-13 * world.abs().max(code)
+                }
+            })
+            .ok_or_else(|| {
+                CoordinateError::ConversionFailed(format!(
+                    "Stokes value {world} is not contained in this StokesCoordinate"
+                ))
+            })?;
+        Ok(pos as f64)
     }
 
     pub(crate) fn to_record(&self) -> RecordValue {

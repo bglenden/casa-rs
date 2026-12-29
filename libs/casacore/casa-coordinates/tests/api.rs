@@ -43,3 +43,73 @@ fn inverse_spectral_columns_keep_axis_units_and_strided_sample_order() {
         .unwrap();
     assert_eq!(pixels, array![[1.25, 2.25, 4.25], [-1.0, 1.0, 2.5]]);
 }
+
+fn polarized_sky(pc: ndarray::Array2<f64>) -> CoordinateSystem {
+    use casa_coordinates::{
+        DirectionCoordinate, Projection, ProjectionType, StokesCoordinate, StokesType,
+    };
+    use casa_core::measures::direction::DirectionRef;
+
+    let mut system = CoordinateSystem::new();
+    system.add_coordinate(
+        DirectionCoordinate::new(
+            DirectionRef::J2000,
+            Projection::new(ProjectionType::TAN),
+            [0.0; 2],
+            [-0.01, 0.02],
+            [5.0, 8.0],
+        )
+        .with_pc_matrix(pc),
+    );
+    system.add_coordinate(StokesCoordinate::new(vec![
+        StokesType::V,
+        StokesType::I,
+        StokesType::Q,
+    ]));
+    system
+}
+
+#[test]
+fn inverse_sky_columns_keep_polarization_and_rotated_tangent_plane_together() {
+    use ndarray::{array, s};
+
+    let system = polarized_sky(array![[0.0, -1.0], [1.0, 0.0]]);
+    let samples = array![[0.1_f64, -0.25, 0.04], [0.2, 0.0, -0.05], [1.0, 4.0, 2.0]];
+    let world = samples.slice(s![.., ..;-1]);
+    let pixels = system.to_pixel_columns(world).unwrap();
+    assert_eq!(pixels.row(2), array![2.0, 0.0, 1.0]);
+    // At the equator the tangent plane is (tan(lon), tan(lat)/cos(lon)).
+    for (sky, pixel) in world.columns().into_iter().zip(pixels.columns()) {
+        let x = 5.0 + sky[1].tan() / sky[0].cos() / 0.02;
+        let y = 8.0 + sky[0].tan() / 0.01;
+        assert!((pixel[0] - x).abs() < 1e-12);
+        assert!((pixel[1] - y).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn singular_sky_columns_do_not_hide_a_later_projection_error() {
+    use casa_coordinates::CoordinateError;
+    use ndarray::array;
+
+    let system = polarized_sky(array![[1.0, 1.0], [1.0, 1.0]]);
+    let visible = array![[0.0, 0.1], [0.0, 0.2], [1.0, 4.0]];
+    assert!(matches!(
+        system.to_pixel_columns(visible.view()),
+        Err(CoordinateError::SingularTransform(_))
+    ));
+    let pixels = system.to_pixel_columns_or_nan(visible.view()).unwrap();
+    assert!(
+        pixels
+            .row(0)
+            .iter()
+            .chain(pixels.row(1))
+            .all(|p| p.is_nan())
+    );
+    assert_eq!(pixels.row(2), array![1.0, 0.0]);
+    let mixed = array![[0.0, std::f64::consts::PI], [0.0, 0.0], [1.0, 4.0]];
+    assert!(matches!(
+        system.to_pixel_columns_or_nan(mixed.view()),
+        Err(CoordinateError::ConversionFailed(_))
+    ));
+}

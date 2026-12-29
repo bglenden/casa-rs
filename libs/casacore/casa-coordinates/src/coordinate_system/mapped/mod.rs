@@ -222,6 +222,17 @@ impl Placement {
     }
 }
 
+fn project_axis(
+    world: ArrayView2<'_, f64>,
+    mut pixel: ArrayViewMut2<'_, f64>,
+    to_pixel: impl Fn(f64) -> Result<f64, CoordinateError>,
+) -> Result<(), CoordinateError> {
+    for (&value, output) in world.iter().zip(pixel.iter_mut()) {
+        *output = to_pixel(value)?;
+    }
+    Ok(())
+}
+
 pub(super) fn project_coordinate_columns(
     model: &CoordinateModel,
     world: ArrayView2<'_, f64>,
@@ -231,8 +242,20 @@ pub(super) fn project_coordinate_columns(
     let projected = match model {
         CoordinateModel::Linear(linear) => linear.to_pixel_columns(world, pixel.view_mut()),
         CoordinateModel::Spectral(spectral) => {
-            for (&value, output) in world.iter().zip(pixel.iter_mut()) {
-                *output = spectral.pixel_at_world(value)?;
+            return project_axis(world, pixel, |v| spectral.pixel_at_world(v));
+        }
+        CoordinateModel::Stokes(stokes) => {
+            return project_axis(world, pixel, |v| stokes.pixel_at_world(v));
+        }
+        CoordinateModel::Direction(direction) if world.nrows() == 2 => {
+            for i in 0..world.ncols() {
+                let point = [world[[0, i]], world[[1, i]]];
+                // A singular column must not mask a later projection error.
+                [pixel[[0, i]], pixel[[1, i]]] = match direction.world_to_pixel(point) {
+                    Ok(point) => point,
+                    Err(CoordinateError::SingularTransform(_)) if undefined => [f64::NAN; 2],
+                    Err(error) => return Err(error),
+                };
             }
             Ok(())
         }
