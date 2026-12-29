@@ -28,8 +28,8 @@
 //! m2:    { value: <radius_m>, unit: "m" }
 //! ```
 //!
-//! Note: C++ always serializes MPosition in spherical form (lon, lat, radius)
-//! regardless of reference type.
+//! WGS84 records use geodetic longitude, latitude and height. The reader
+//! also accepts a leading length or three Cartesian components.
 
 use std::cell::Cell;
 
@@ -42,7 +42,7 @@ use super::doppler::MDoppler;
 use super::epoch::{EpochRef, MEpoch, MjdHighPrec};
 use super::error::MeasureError;
 use super::frequency::{C_M_PER_S, MFrequency};
-use super::position::{MPosition, PositionRef};
+use super::position::{MPosition, PositionComponents, PositionRef, decode_position_length};
 use super::radial_velocity::MRadialVelocity;
 
 /// Creates a quantity-like sub-record `{ value: <v>, unit: <u> }`.
@@ -202,15 +202,9 @@ fn epoch_record_value(rec: &RecordValue) -> Result<MjdHighPrec, MeasureError> {
 /// spherical form (lon, lat, radius) for ITRF. For WGS84, we store the
 /// geodetic coordinates (lon, lat, height) as-is.
 pub fn position_to_record(pos: &MPosition) -> RecordValue {
-    let (v0, v1, v2, u0, u1, u2) = match pos.refer() {
-        PositionRef::ITRF => {
-            let (lon, lat, r) = pos.as_spherical();
-            (lon, lat, r, "rad", "rad", "m")
-        }
-        PositionRef::WGS84 => {
-            let vals = pos.values();
-            (vals[0], vals[1], vals[2], "rad", "rad", "m")
-        }
+    let [v0, v1, v2] = match pos.refer() {
+        PositionRef::ITRF => pos.as_spherical().into(),
+        PositionRef::WGS84 => pos.values(),
     };
 
     RecordValue::new(vec![
@@ -222,18 +216,26 @@ pub fn position_to_record(pos: &MPosition) -> RecordValue {
             "refer",
             Value::Scalar(ScalarValue::String(pos.refer().as_str().to_owned())),
         ),
-        RecordField::new("m0", Value::Record(quantity_record(v0, u0))),
-        RecordField::new("m1", Value::Record(quantity_record(v1, u1))),
-        RecordField::new("m2", Value::Record(quantity_record(v2, u2))),
+        RecordField::new("m0", Value::Record(quantity_record(v0, "rad"))),
+        RecordField::new("m1", Value::Record(quantity_record(v1, "rad"))),
+        RecordField::new("m2", Value::Record(quantity_record(v2, "m"))),
     ])
 }
 
 /// Deserializes an [`MPosition`] from a [`RecordValue`] in C++ `MeasureHolder` format.
 ///
-/// The record is expected to contain spherical coordinates (lon, lat, radius).
-/// The result is returned in ITRF (converted from spherical to Cartesian) if
-/// the refer is ITRF, or as WGS84 if refer is WGS84.
+/// Three lengths are Cartesian components. Two angles and a length, in
+/// either order, are spherical coordinates in the declared frame.
+/// Only absolute positions are supported. A relative measure needs its
+/// reference origin, which an [`MPosition`] alone cannot preserve.
 pub fn position_from_record(rec: &RecordValue) -> Result<MPosition, MeasureError> {
+    use PositionComponents::{Cartesian, Spherical};
+
+    if rec.get("offset").is_some() {
+        return Err(MeasureError::InvalidRecord {
+            reason: "position with a reference offset is unsupported (#3195)".into(),
+        });
+    }
     let type_str = extract_string(rec, "type")?;
     if type_str != "position" {
         return Err(MeasureError::InvalidRecord {
@@ -241,40 +243,41 @@ pub fn position_from_record(rec: &RecordValue) -> Result<MPosition, MeasureError
         });
     }
 
-    let refer_str = extract_string(rec, "refer")?;
-    let refer: PositionRef = refer_str.parse()?;
-
-    let m0 = extract_sub_record(rec, "m0")?;
-    let lon = angular_quantity(m0)?;
-    let m1 = extract_sub_record(rec, "m1")?;
-    let lat = angular_quantity(m1)?;
-    let m2 = extract_sub_record(rec, "m2")?;
-    let radius = scalar_quantity(m2)?
-        .get_value_in(&crate::quanta::Unit::new("m").expect("m"))
-        .map_err(|error| MeasureError::InvalidRecord {
-            reason: error.to_string(),
-        })?;
-
-    match refer {
-        PositionRef::ITRF => {
-            // Convert spherical (lon, lat, radius) back to Cartesian.
-            // The radius in the record is the geocentric radius, but C++
-            // MeasureHolder actually stores geodetic height for ITRF.
-            // For maximum compatibility, use gd2gc with height derived from radius.
-            // However, the C++ record format stores (lon, lat, radius) where
-            // radius is the geocentric distance. We reconstruct Cartesian directly.
-            let x = radius * lat.cos() * lon.cos();
-            let y = radius * lat.cos() * lon.sin();
-            let z = radius * lat.sin();
-            Ok(MPosition::new_itrf(x, y, z))
+    let refer = extract_string(rec, "refer")?.parse()?;
+    let component = |key| scalar_quantity(extract_sub_record(rec, key)?);
+    let values = [component("m0")?, component("m1")?, component("m2")?];
+    let components = PositionComponents::from_quantities(&values).ok_or_else(|| {
+        MeasureError::InvalidRecord {
+            reason: "expected three lengths, or a length before or after two angles".into(),
         }
-        PositionRef::WGS84 => {
-            // For WGS84, the record stores geodetic (lon, lat, height).
-            // But the m2 field is labeled "m" (radius in m). In practice
-            // C++ MVPosition stores the height for WGS84.
-            Ok(MPosition::new_wgs84(lon, lat, radius))
+    })?;
+    Ok(match (refer, components) {
+        (PositionRef::ITRF, Cartesian([x, y, z])) => MPosition::new_itrf(x, y, z),
+        (PositionRef::ITRF, Spherical([lon, lat, radius])) => {
+            let (sin_lat, cos_lat) = lat.sin_cos();
+            let (sin_lon, cos_lon) = lon.sin_cos();
+            MPosition::new_itrf(
+                radius * cos_lat * cos_lon,
+                radius * cos_lat * sin_lon,
+                radius * sin_lat,
+            )
         }
-    }
+        (PositionRef::WGS84, Spherical([lon, lat, height])) => {
+            // The native representation stores the signed height directly.
+            MPosition::new_wgs84(lon, lat, height)
+        }
+        (PositionRef::WGS84, Cartesian([x, y, z])) => {
+            // A WGS84 measure carries a vector directed along the ellipsoid
+            // normal. Its magnitude encodes height, not geocentric radius.
+            let (lon, lat, length) = MPosition::new_itrf(x, y, z).as_spherical();
+            if length == 0.0 {
+                // MCPosition maps a zero WGS84 vector to the north pole.
+                MPosition::new_wgs84(0.0, std::f64::consts::FRAC_PI_2, 0.0)
+            } else {
+                MPosition::new_wgs84(lon, lat, decode_position_length(length))
+            }
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -576,6 +579,33 @@ mod tests {
     }
 
     #[test]
+    fn position_record_distinguishes_lengths_and_angles() {
+        let mut rec = position_to_record(&MPosition::new_itrf(0.0, 0.0, 0.0));
+        let mut set = |values: [(f64, &str); 3]| {
+            for (key, (value, unit)) in ["m0", "m1", "m2"].into_iter().zip(values) {
+                rec.upsert(key, super::quantity_record(value, unit).into());
+            }
+            position_from_record(&rec)
+        };
+        let cartesian = set([(3.5, "km"), (-42., "m"), (120., "cm")]).unwrap();
+        assert_eq!(cartesian.values(), [3500., -42., 1.2]);
+        let spherical = set([(6.4, "Mm"), (90., "deg"), (0., "rad")]).unwrap();
+        assert!(spherical.values()[0].abs() < 1e-8);
+        assert_eq!(spherical.values()[1..], [6_400_000., 0.]);
+        assert!(set([(1., "m"), (2., "m"), (3., "deg")]).is_err());
+        assert!(set([(1., "rad"), (2., "m"), (3., "deg")]).is_err());
+    }
+
+    #[test]
+    fn position_record_requires_an_absolute_origin() {
+        let mut rec = position_to_record(&MPosition::new_itrf(6_371_000., 0., 0.));
+        let offset = position_to_record(&MPosition::new_itrf(0., 1000., 0.));
+        rec.upsert("offset", Value::Record(offset));
+        let error = position_from_record(&rec).unwrap_err();
+        assert!(error.to_string().contains("#3195"));
+    }
+
+    #[test]
     fn position_record_roundtrip() {
         let pos = MPosition::new_itrf(-1601185.4, -5041977.5, 3554875.9);
         let rec = position_to_record(&pos);
@@ -586,8 +616,8 @@ mod tests {
         let dec = decoded.values();
         for i in 0..3 {
             assert!(
-                (orig[i] - dec[i]).abs() < 1.0,
-                "coordinate {i}: {:.3} vs {:.3}",
+                (orig[i] - dec[i]).abs() < 1e-8,
+                "coordinate {i}: {:.9} vs {:.9}",
                 orig[i],
                 dec[i]
             );

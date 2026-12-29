@@ -513,8 +513,8 @@ fn position_record_roundtrip_itrf() {
     let dec = decoded.values();
     for i in 0..3 {
         assert!(
-            close(orig[i], dec[i], 1.0),
-            "ITRF coord {i}: {:.3} vs {:.3}",
+            close(orig[i], dec[i], 1e-8),
+            "ITRF coord {i}: {:.9} vs {:.9}",
             orig[i],
             dec[i]
         );
@@ -523,15 +523,12 @@ fn position_record_roundtrip_itrf() {
 
 #[test]
 fn position_record_roundtrip_wgs84() {
-    let pos = MPosition::new_wgs84(-107.6_f64.to_radians(), 34.1_f64.to_radians(), 2124.0);
-    let rec = position_to_record(&pos);
-    let decoded = position_from_record(&rec).unwrap();
-
-    assert_eq!(decoded.refer(), PositionRef::WGS84);
-    // WGS84 record stores (lon, lat, radius) not (lon, lat, height), so
-    // the decoded height will differ from input. Check lon/lat match.
-    assert!(close(decoded.values()[0], pos.values()[0], 1e-6));
-    assert!(close(decoded.values()[1], pos.values()[1], 1e-6));
+    for height in [-89.0, 0.0, 743.56899, 2124.0] {
+        let pos = MPosition::new_wgs84(-107.6_f64.to_radians(), 34.1_f64.to_radians(), height);
+        let decoded = position_from_record(&position_to_record(&pos)).unwrap();
+        assert_eq!(decoded.refer(), PositionRef::WGS84);
+        assert_eq!(decoded.values(), pos.values());
+    }
 }
 
 #[test]

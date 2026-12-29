@@ -8,7 +8,9 @@
 //! Corresponds to C++ `ObsInfo`.
 
 use casa_core::measures::epoch::{EpochRef, MEpoch};
-use casa_core::measures::position::MPosition;
+use casa_core::measures::position::{
+    MPosition, PositionRef, decode_position_length, encode_position_length,
+};
 use casa_core::measures::{
     epoch_from_record, epoch_to_record, position_from_record, position_to_record,
 };
@@ -126,7 +128,7 @@ impl ObsInfo {
         rec
     }
 
-    /// Deserializes observation info from a casacore-compatible record.
+    /// Deserializes observation info, restoring absolute telescope positions in ITRF.
     pub fn from_record(rec: &RecordValue) -> Result<Self, CoordinateError> {
         let telescope = match rec.get("telescope") {
             Some(Value::Scalar(ScalarValue::String(s))) => s.clone(),
@@ -148,41 +150,7 @@ impl ObsInfo {
             _ => None,
         };
         let telescope_position = match rec.get("telescopeposition") {
-            Some(Value::Record(pos_rec)) => {
-                if pos_rec.get("refer").is_some() {
-                    Some(position_from_record(pos_rec).map_err(|err| {
-                        CoordinateError::InvalidRecord(format!(
-                            "invalid telescopeposition measure: {err}"
-                        ))
-                    })?)
-                } else {
-                    let m0 = match pos_rec.get("m0") {
-                        Some(Value::Scalar(ScalarValue::Float64(v))) => *v,
-                        _ => {
-                            return Err(CoordinateError::InvalidRecord(
-                                "missing m0 in telescopeposition".into(),
-                            ));
-                        }
-                    };
-                    let m1 = match pos_rec.get("m1") {
-                        Some(Value::Scalar(ScalarValue::Float64(v))) => *v,
-                        _ => {
-                            return Err(CoordinateError::InvalidRecord(
-                                "missing m1 in telescopeposition".into(),
-                            ));
-                        }
-                    };
-                    let m2 = match pos_rec.get("m2") {
-                        Some(Value::Scalar(ScalarValue::Float64(v))) => *v,
-                        _ => {
-                            return Err(CoordinateError::InvalidRecord(
-                                "missing m2 in telescopeposition".into(),
-                            ));
-                        }
-                    };
-                    Some(MPosition::new_itrf(m0, m1, m2))
-                }
-            }
+            Some(Value::Record(position)) => Some(telescope_position_from_record(position)?),
             _ => None,
         };
         let (pointing_center_rad, pointing_center_initial) = match rec.get("pointingcenter") {
@@ -227,6 +195,36 @@ impl ObsInfo {
             pointing_center_initial,
         })
     }
+}
+
+// ObsInfo::setTelescopePosition stores an absolute, geocentric site.
+fn telescope_position_from_record(rec: &RecordValue) -> Result<MPosition, CoordinateError> {
+    if rec.get("refer").is_none() && rec.get("offset").is_none() {
+        // Legacy records contain bare ITRF coordinates in metres.
+        let component = |key| match rec.get(key) {
+            Some(Value::Scalar(ScalarValue::Float64(v))) => Ok(*v),
+            _ => Err(CoordinateError::InvalidRecord(format!(
+                "missing {key} in telescopeposition"
+            ))),
+        };
+        return Ok(MPosition::new_itrf(
+            component("m0")?,
+            component("m1")?,
+            component("m2")?,
+        ));
+    }
+    let position = position_from_record(rec).map_err(|err| {
+        CoordinateError::InvalidRecord(format!("invalid telescopeposition measure: {err}"))
+    })?;
+    if position.refer() == PositionRef::ITRF {
+        return Ok(position);
+    }
+    // MCPosition reads height through MVPosition's reserved length band.
+    // Keep that rounding out of standalone geodetic records.
+    let [lon, lat, height] = position.values();
+    let height = decode_position_length(encode_position_length(height));
+    let [x, y, z] = MPosition::new_wgs84(lon, lat, height).as_itrf();
+    Ok(MPosition::new_itrf(x, y, z))
 }
 
 #[cfg(test)]
@@ -286,6 +284,39 @@ mod tests {
         assert!(restored.telescope_position.is_some());
         let itrf = restored.telescope_position.unwrap().as_itrf();
         assert!((itrf[0] - 2225142.18).abs() < 1e-6);
+    }
+
+    #[test]
+    fn restores_geodetic_and_legacy_telescope_positions_in_itrf() {
+        let site = MPosition::new_wgs84(0.0, 0.0, 123.0);
+        let mut rec = ObsInfo::new("Test")
+            .with_telescope_position(site)
+            .to_record();
+        let restored = ObsInfo::from_record(&rec)
+            .unwrap()
+            .telescope_position
+            .unwrap();
+        assert_eq!(restored.refer(), PositionRef::ITRF);
+        assert_eq!(restored.values(), [6_378_260., 0., 0.]);
+
+        let mut relative = position_to_record(&MPosition::new_itrf(1.0, 2.0, 3.0));
+        relative.upsert("offset", Value::Record(position_to_record(&restored)));
+        rec.upsert("telescopeposition", Value::Record(relative));
+        assert!(ObsInfo::from_record(&rec).is_err());
+
+        let mut legacy = RecordValue::default();
+        legacy.upsert("m0", Value::Scalar(ScalarValue::Float64(-1.)));
+        legacy.upsert("m1", Value::Scalar(ScalarValue::Float64(2.)));
+        rec.upsert("telescopeposition", Value::Record(legacy.clone()));
+        assert!(ObsInfo::from_record(&rec).is_err());
+        legacy.upsert("m2", Value::Scalar(ScalarValue::Float64(3.)));
+        rec.upsert("telescopeposition", Value::Record(legacy));
+        let restored = ObsInfo::from_record(&rec)
+            .unwrap()
+            .telescope_position
+            .unwrap();
+        assert_eq!(restored.refer(), PositionRef::ITRF);
+        assert_eq!(restored.values(), [-1., 2., 3.]);
     }
 
     #[test]
