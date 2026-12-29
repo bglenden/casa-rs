@@ -219,23 +219,41 @@ impl Chunk {
             let axis = ndarray::Axis(data.ndim());
             data = data.insert_axis(axis);
         }
-        if data.shape() != self.size {
-            data = ArrayD::from_shape_fn(IxDyn(&self.size).f(), |mut index| {
-                for (i, &length) in index.slice_mut().iter_mut().zip(data.shape()) {
-                    *i %= length;
-                }
-                data[index]
-            });
-        }
         if self.stride.iter().all(|&step| step == 1) {
+            if data.shape() != self.size {
+                data = ArrayD::from_shape_fn(IxDyn(&self.size).f(), |mut index| {
+                    for (i, &length) in index.slice_mut().iter_mut().zip(data.shape()) {
+                        *i %= length;
+                    }
+                    data[index]
+                });
+            }
             with_storage!(storage, image => image.put_slice(&data, &self.start))?;
         } else {
             let mut pos = self.start.clone();
-            for (index, &value) in data.indexed_iter() {
-                for (axis, &i) in index.slice().iter().enumerate() {
-                    pos[axis] = self.start[axis] + i * self.stride[axis];
-                }
+            let mut remaining = self.size.clone();
+            let mut source = vec![0; data.ndim()];
+            'pixels: loop {
+                let value = data[source.as_slice()];
                 with_storage!(storage, image => image.put_at(value, &pos))?;
+
+                // Preserve indexed_iter's last-axis-fastest order on partial failure.
+                // Each output axis spans whole tiles, so a carry resets both cursors.
+                for axis in (0..pos.len()).rev() {
+                    remaining[axis] -= 1;
+                    if remaining[axis] != 0 {
+                        pos[axis] += self.stride[axis];
+                        source[axis] += 1;
+                        if source[axis] == data.shape()[axis] {
+                            source[axis] = 0;
+                        }
+                        continue 'pixels;
+                    }
+                    remaining[axis] = self.size[axis];
+                    pos[axis] = self.start[axis];
+                    source[axis] = 0;
+                }
+                break;
             }
         }
         Ok(())

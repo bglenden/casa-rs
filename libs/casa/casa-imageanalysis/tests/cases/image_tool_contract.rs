@@ -180,3 +180,29 @@ fn chunk_writes_and_cubic_slices_use_image_tool_semantics() {
     assert_eq!(slice.mask, [true; 3]);
     assert_eq!(slice.pixels, [6.25, 12.25, 20.25]);
 }
+
+#[test]
+fn strided_repetition_uses_logical_pixels_of_a_reversed_tile() {
+    let image = float_image("", ArrayD::from_elem(IxDyn(&[8, 8]), -9.0));
+    let tile = ndarray::array![[1.0, 99.0, 2.0], [3.0, 99.0, 4.0]];
+    let tile = tile.slice_move(ndarray::s![..;-1, ..;2]).into_dyn();
+    write_chunk_casa(
+        &image,
+        PixelChunk::Float(tile),
+        &[1, 1],
+        &[2, 2],
+        true,
+        true,
+        None,
+    )
+    .unwrap();
+    let chunk = read_chunk_casa(&image, &[], &[], &[], &[], false, false).unwrap();
+    let ChunkData::Floats { shape, values } = chunk else {
+        panic!("expected image pixels");
+    };
+    assert_eq!(shape, [8, 8]);
+    let gap = [-9.0; 8];
+    let a = [-9.0, 3.0, -9.0, 1.0, -9.0, 3.0, -9.0, 1.0];
+    let b = [-9.0, 4.0, -9.0, 2.0, -9.0, 4.0, -9.0, 2.0];
+    assert_eq!(values, [gap, a, gap, b, gap, a, gap, b].concat());
+}
