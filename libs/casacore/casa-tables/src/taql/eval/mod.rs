@@ -553,7 +553,7 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlEr
         Expr::Literal(lit) => Ok(eval_literal(lit)),
         Expr::PreparedConstant(value) => Ok((**value).clone()),
         Expr::ArrayLiteral(values) => arrays::literal(values, ctx),
-        Expr::ColumnRef(col_ref) => eval_column_ref(col_ref, ctx),
+        Expr::ColumnRef(col_ref) => column_value(col_ref, ctx).map(ExprValue::from),
         Expr::BoundRowLookup {
             original,
             index,
@@ -734,13 +734,7 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlEr
             // we return Null. Full subquery support needs the executor.
             Ok(ExprValue::Null)
         }
-        Expr::FunctionCall { name, args } => {
-            let evaluated_args: Vec<ExprValue> = args
-                .iter()
-                .map(|a| eval_expr(a, ctx))
-                .collect::<Result<_, _>>()?;
-            super::functions::call_function(name, &evaluated_args, ctx)
-        }
+        Expr::FunctionCall { name, args } => super::functions::eval_call(name, args, ctx),
         Expr::Aggregate { .. } => {
             // Aggregates are handled at the execution level, not per-row evaluation.
             Err(TaqlError::TypeError {
@@ -877,15 +871,15 @@ fn eval_literal(lit: &Literal) -> ExprValue {
     }
 }
 
-fn eval_column_ref(col_ref: &ColumnRef, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlError> {
-    // For now, ignore table qualifier — will be used in JOIN evaluation.
-    let val = ctx.row.get(&col_ref.column);
-    match val {
-        Some(v) => Ok(ExprValue::from(v)),
-        None => Err(TaqlError::ColumnNotFound {
-            name: col_ref.to_string(),
-        }),
-    }
+pub(super) fn column_value<'a>(
+    column: &ColumnRef,
+    ctx: &EvalContext<'a>,
+) -> Result<&'a Value, TaqlError> {
+    ctx.row
+        .get(&column.column)
+        .ok_or_else(|| TaqlError::ColumnNotFound {
+            name: column.to_string(),
+        })
 }
 
 pub(crate) fn eval_unary(op: UnaryOp, val: ExprValue) -> Result<ExprValue, TaqlError> {

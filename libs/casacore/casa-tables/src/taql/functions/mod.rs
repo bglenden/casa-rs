@@ -110,6 +110,30 @@ pub fn clear_udfs() {
     with_registry(|reg| reg.clear());
 }
 
+pub(super) fn eval_call(
+    name: &str,
+    args: &[super::ast::Expr],
+    ctx: &EvalContext<'_>,
+) -> Result<ExprValue, TaqlError> {
+    if let [super::ast::Expr::ColumnRef(column)] = args {
+        let value = super::eval::column_value(column, ctx)?;
+        if let casa_core::Value::Array(casa_core::ArrayValue::Bool(values)) = value {
+            let lower = name.to_lowercase();
+            if !with_registry(|registry| registry.contains_key(&lower))
+                && let Some(result) = masked_arrays::reduce_column(&lower, values)
+            {
+                return Ok(result);
+            }
+        }
+        return call_function(name, &[ExprValue::from(value)], ctx);
+    }
+    let values = args
+        .iter()
+        .map(|arg| super::eval::eval_expr(arg, ctx))
+        .collect::<Result<Vec<_>, _>>()?;
+    call_function(name, &values, ctx)
+}
+
 /// Call a built-in TaQL function by name.
 ///
 /// Function names are matched case-insensitively. The `ctx` parameter

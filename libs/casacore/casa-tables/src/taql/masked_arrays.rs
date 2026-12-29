@@ -81,6 +81,27 @@ pub(super) fn replace(
     ))
 }
 
+// A typed Boolean column needs neither per-element validation nor a temporary
+// ExprValue array. These reductions are independent of the storage order.
+pub(super) fn reduce_column(lower: &str, values: &ndarray::ArrayD<bool>) -> Option<ExprValue> {
+    let storage = values.as_slice_memory_order();
+    let contains = |flag| match storage {
+        Some(data) => data.contains(&flag),
+        None => values.iter().any(|&v| v == flag),
+    };
+    let count = |flag| match storage {
+        Some(data) => data.iter().filter(|&&v| v == flag).count(),
+        None => values.iter().filter(|&&v| v == flag).count(),
+    };
+    Some(match lower {
+        "any" => ExprValue::Bool(contains(true)),
+        "all" => ExprValue::Bool(!contains(false)),
+        "ntrue" => ExprValue::Int(count(true) as i64),
+        "nfalse" => ExprValue::Int(count(false) as i64),
+        _ => return None,
+    })
+}
+
 pub(super) fn reduce_bool(name: &str, value: &ExprValue) -> Result<ExprValue, TaqlError> {
     let (array, mask) = require_array(name, value)?;
     let mut values = array

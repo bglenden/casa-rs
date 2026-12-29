@@ -153,3 +153,50 @@ fn mask_reductions_admit_only_selected_boolean_cells() {
         }
     }
 }
+
+#[test]
+fn direct_flag_reductions_respect_empty_contiguous_and_strided_cells() {
+    let mut table = Table::with_schema(
+        TableSchema::new(vec![ColumnSchema::array_variable(
+            "FLAG",
+            PrimitiveType::Bool,
+            Some(2),
+        )])
+        .unwrap(),
+    );
+    let mixed = ndarray::array![[false, true, false], [true, false, false]];
+    // The skipped values in each strided cell would change its reduction.
+    let padded = ndarray::array![[true, false, true, false], [true, false, true, false]];
+    for flags in [
+        ndarray::Array2::from_elem((2, 0), false),
+        mixed.clone(),
+        mixed.reversed_axes(),
+        padded.clone().slice_move(ndarray::s![.., ..;2]),
+        padded.slice_move(ndarray::s![.., 1..;2]),
+    ] {
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "FLAG",
+                Value::Array(ArrayValue::Bool(flags.into_dyn())),
+            )]))
+            .unwrap();
+    }
+    for (row, strides) in [(1, [3, 1]), (2, [1, 3]), (3, [4, 2]), (4, [4, 2])] {
+        let Some(Value::Array(ArrayValue::Bool(flags))) =
+            table.row_accessor().row(row).unwrap().get("FLAG")
+        else {
+            panic!("missing FLAG");
+        };
+        assert_eq!(flags.strides(), strides);
+        assert_eq!(flags.as_slice_memory_order().is_some(), row < 3);
+    }
+    for (predicate, expected) in [
+        ("AnY(FLAG)", vec![1, 2, 3]),
+        ("ALL(FLAG)", vec![0, 3]),
+        ("ntrue(FLAG) = 2", vec![1, 2]),
+        ("nfalse(FLAG) = 4", vec![1, 2, 4]),
+    ] {
+        let rows = table.query(&format!("SELECT * WHERE {predicate}")).unwrap();
+        assert_eq!(rows.row_numbers(), expected, "{predicate}");
+    }
+}
