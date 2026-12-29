@@ -65,6 +65,53 @@ def test_query_taql_closed_and_bad_args(caplog: pytest.LogCaptureFixture) -> Non
         closed.calc(123)  # type: ignore[arg-type]
 
 
+def test_named_selectrows_preserves_projection_after_reopen(tmp_path: Path) -> None:
+    parent = tmp_path / "parent.tab"
+    saved = tmp_path / "selected.tab"
+    tb = _create_taql_table(parent)
+    projected = tb.query("si > 1", columns="m2, df")
+    child = projected.selectrows([2, 0, 2], name=str(saved))
+    assert child.colnames() == ["m2", "df"]
+    child.done()
+    projected.done()
+    tb.done()
+
+    reopened = tools.table()
+    assert reopened.open(str(saved), nomodify=False)
+    assert reopened.colnames() == ["m2", "df"]
+    assert reopened.rownumbers().tolist() == [3, 0, 3]
+    assert reopened.getcol("df").tolist() == [3.5, 2.5, 3.5]
+    np.testing.assert_array_equal(reopened.getcell("m2", 0), [[300, 301, 302], [310, 311, 312]])
+    with pytest.raises(RuntimeError, match="column si does not exist"):
+        reopened.putcell("si", 0, 99)
+    assert reopened.putcell("df", 0, 17.5)
+    reopened.done()
+
+    assert tb.open(str(parent))
+    assert tb.getcol("si").tolist() == [2, 1, 4, 2]
+    assert tb.getcol("df").tolist() == [2.5, 1.5, 4.5, 17.5]
+    tb.done()
+
+
+def test_query_inherits_named_selectrows_projection(tmp_path: Path) -> None:
+    tb = _create_taql_table(tmp_path / "parent.tab")
+    projected = tb.query("si > 1", columns="df, si")
+    saved = tmp_path / "selected.tab"
+    child = projected.selectrows([2, 0, 2], name=str(saved))
+    assert child.flush()
+    result = child.query("df > 3", name=str(tmp_path / "subset.tab"))
+    assert result.colnames() == ["df", "si"]
+    assert result.rownumbers().tolist() == [3, 3]
+    result.done()
+    memory = child.taql(f'SELECT FROM "{saved}" WHERE df > 3 GIVING selected AS MEMORY')
+    assert memory.colnames() == ["df", "si"]
+    assert memory.getcol("df").tolist() == [3.5, 3.5]
+    memory.done()
+    child.done()
+    projected.done()
+    tb.done()
+
+
 def test_query_filtering_sorting_and_projections(tmp_path: Path) -> None:
     p = tmp_path / "main.tab"
     tb = _create_taql_table(p)

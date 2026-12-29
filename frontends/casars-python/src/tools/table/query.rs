@@ -151,20 +151,21 @@ fn validate_giving_target(state: Option<&State>, open: &Open, target: &Path) -> 
     Ok(())
 }
 
-fn save_select_result(
+/// Save a named row selection with its visible columns in view order.
+/// An empty column list means the entire source schema.
+pub(super) fn save_select_result(
     source: &Table,
     row_indices: &[usize],
     columns: &[String],
     target: &Path,
 ) -> Result<(), Fail> {
+    let view = if columns.is_empty() {
+        source.select_rows(row_indices)?
+    } else {
+        source.select_rows_and_columns(row_indices, columns)?
+    };
     replace_with(target, |staging| {
-        if columns.is_empty() {
-            let view = source.select_rows(row_indices)?;
-            view.save(TableOptions::new(staging))?;
-        } else {
-            let view = source.select_rows_and_columns(row_indices, columns)?;
-            view.save(TableOptions::new(staging))?;
-        }
+        view.save(TableOptions::new(staging))?;
         Ok(())
     })
 }
@@ -216,9 +217,16 @@ fn open_from_select(
     parent_writable: bool,
     giving: Option<(&Path, bool)>,
 ) -> Result<Open, Fail> {
+    // Selecting all columns of a view still excludes hidden root columns.
+    let cols = if columns.is_empty() {
+        open.columns.clone()
+    } else {
+        Some(columns)
+    };
     if let Some((target, is_memory)) = giving {
+        let columns = cols.as_deref().unwrap_or_default();
         if is_memory {
-            let materialized = materialize_plain_subset(source, &row_indices, &columns)?;
+            let materialized = materialize_plain_subset(source, &row_indices, columns)?;
             return Ok(Open::from_detached_table(
                 materialized,
                 target.to_path_buf(),
@@ -226,18 +234,13 @@ fn open_from_select(
                 LockSettings::from_request(&LockRequest::default())?,
             ));
         }
-        save_select_result(source, &row_indices, &columns, target)?;
+        save_select_result(source, &row_indices, columns, target)?;
         return Open::attach(
             &target.display().to_string(),
             &LockRequest::default(),
             parent_writable,
         );
     }
-    let cols = if columns.is_empty() {
-        open.columns.clone()
-    } else {
-        Some(columns)
-    };
     Ok(open.view_columns(scratch_name(), row_indices, cols))
 }
 

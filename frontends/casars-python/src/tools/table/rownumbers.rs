@@ -3,14 +3,12 @@
 
 use std::path::{Path, PathBuf};
 
-use casa_tables::TableOptions;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use super::copy::{
-    check_target, refuse_nested, replace_with, same_directory, used_by_another_process,
-};
+use super::copy::{check_target, refuse_nested, same_directory, used_by_another_process};
 use super::create::scratch_name;
+use super::query::save_select_result;
 use super::registry;
 use super::state::{Fail, Open, State, no_table, no_table_specified};
 use super::{LOGGER, PyTableTool, integer, row_numbers, text};
@@ -32,21 +30,15 @@ impl State {
         self.synchronize()?;
         let open = self.open.as_ref().expect("checked above");
         let max_rows = open.nrows();
-        let mut selected = Vec::with_capacity(rownrs.len());
+        let mut root_rows = Vec::with_capacity(rownrs.len());
         for row in rownrs {
-            let Ok(index) = usize::try_from(row) else {
+            let Some(index) = usize::try_from(row).ok().filter(|&i| i < max_rows) else {
                 return Err(Fail::Runtime(
                     "rownumbers should be >= 1 and <= nrow".to_string(),
                 ));
             };
-            if index >= max_rows {
-                return Err(Fail::Runtime(
-                    "rownumbers should be >= 1 and <= nrow".to_string(),
-                ));
-            }
-            selected.push(index);
+            root_rows.push(open.translate_row(index));
         }
-        let root_rows = open.translate_rows(&selected);
         if name.is_empty() {
             return Ok(open.view(scratch_name(), root_rows));
         }
@@ -72,13 +64,12 @@ impl State {
                 target.display()
             )));
         }
-        let root = open.root();
-        let ref_table = root.table.select_rows(&root_rows)?;
-        replace_with(&target, |staging| {
-            ref_table.save(TableOptions::new(staging))?;
-            Ok(())
-        })?;
-        drop(root);
+        save_select_result(
+            &open.root().table,
+            &root_rows,
+            open.columns.as_deref().unwrap_or_default(),
+            &target,
+        )?;
         Ok(open.view(target, root_rows))
     }
 }
