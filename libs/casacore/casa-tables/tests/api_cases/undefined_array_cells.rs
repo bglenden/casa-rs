@@ -287,3 +287,60 @@ fn compressed_complex_rows_inherit_undefined_packed_cells() {
     };
     assert_eq!(data[[1, 2]], casa_core::Complex32::new(1.0, 2.0));
 }
+
+#[test]
+fn scaled_complex_rows_inherit_undefined_cells_and_round_each_component() {
+    use casa_core::{Complex32, Complex64};
+    use ndarray::ShapeBuilder;
+
+    let schema = TableSchema::new(vec![
+        ColumnSchema::array_variable("STORED", PrimitiveType::Int16, Some(3)),
+        ColumnSchema::array_variable("DATA", PrimitiveType::Complex32, Some(2)),
+    ])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    table
+        .bind_scaled_complex_column(
+            "DATA",
+            "STORED",
+            Complex64::new(0.1, 0.2),
+            Complex64::new(-1000.0, 1000.0),
+        )
+        .unwrap();
+    table.add_row(RecordValue::default()).unwrap();
+    let pairs =
+        ArrayD::from_shape_vec(IxDyn(&[2, 1, 2]).f(), vec![10000, -5000, 10001, -4999]).unwrap();
+    table
+        .add_row(RecordValue::new(vec![RecordField::new(
+            "STORED",
+            Value::Array(ArrayValue::Int16(pairs)),
+        )]))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scaled");
+    table
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    let column = reopened.column_accessor("DATA").unwrap();
+    // ScaledComplexData<Complex, Short> rounds the coefficients and product
+    // before the addition. The first pair cancels exactly in both components.
+    let expected = ArrayValue::Complex32(
+        ArrayD::from_shape_vec(
+            IxDyn(&[1, 2]),
+            vec![
+                Complex32::new(0.0, 0.0),
+                Complex32::new(0.10003662, 0.2000122),
+            ],
+        )
+        .unwrap(),
+    );
+    let selected = column.array_cells_owned_uncached(&[1, 0, 1]).unwrap();
+    assert_eq!(selected[0].as_ref(), Some(&expected));
+    assert_eq!(selected[1], None);
+    assert_eq!(selected[2].as_ref(), Some(&expected));
+    let rows = reopened.rows().unwrap();
+    assert!(rows[0].get("DATA").is_none());
+    assert!(reopened.undefined_cells().unwrap()[0].contains("DATA"));
+    assert_eq!(rows[1].get("DATA"), Some(&Value::Array(expected)));
+}
