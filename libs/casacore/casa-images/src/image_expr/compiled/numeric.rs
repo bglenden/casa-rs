@@ -306,16 +306,22 @@ impl<T: ImageExprValue> CompiledNumericExprNode<T> {
                 if cond_valid.is_none() && true_valid.is_none() && false_valid.is_none() {
                     return Ok(None);
                 }
+                // A scalar true view stands in for each absent mask without allocating a tile.
                 let mut out = ArrayD::from_elem(IxDyn(shape), true);
-                for (pos, dst) in out.indexed_iter_mut() {
-                    let cv = cond_valid.as_ref().is_none_or(|m| m[&pos]);
-                    let tv = if cond_vals[&pos] {
-                        true_valid.as_ref().is_none_or(|m| m[&pos])
-                    } else {
-                        false_valid.as_ref().is_none_or(|m| m[&pos])
-                    };
-                    *dst = cv && tv;
-                }
+                let valid = ndarray::aview0(&true);
+                let valid = valid
+                    .broadcast(IxDyn(shape))
+                    .expect("scalar mask broadcasts");
+                let [condition, yes, no] = [&cond_valid, &true_valid, &false_valid]
+                    .map(|mask| mask.as_ref().map_or_else(|| valid.view(), |m| m.view()));
+                Zip::from(&mut out)
+                    .and(&cond_vals)
+                    .and(condition)
+                    .and(yes)
+                    .and(no)
+                    .for_each(|dst, &choice, &valid, &t, &f| {
+                        *dst = valid && if choice { t } else { f }
+                    });
                 Ok(Some(out))
             }
             Self::Rebin {
