@@ -127,6 +127,33 @@ def test_geometry_matches_independent_casa(case, snapshot, monkeypatch):
         tool.done()
 
 
+@pytest.mark.parametrize("kind", ["position", "baseline", "uvw"])
+@pytest.mark.parametrize("size", [1, 4])
+def test_vector_constructor_keeps_rows_and_units(kind, size):
+    x = np.array([6.25, -3.5, 8.0, 1.5])[::-1][:size]
+    y = np.array([4.0, -5.0, 2.5, -7.0])[:size]
+    z = np.array([200.0, 350.0, -100.0, -25.0])[:size]
+    tool = measures()
+    try:
+        record = getattr(tool, kind)(
+            "ITRF",
+            {"unit": "km", "value": x},
+            {"unit": "m", "value": y},
+            {"unit": "cm", "value": z},
+        )
+    finally:
+        tool.done()
+
+    assert record["type"] == kind
+    assert record["refer"] == "ITRF"
+    assert [record[k]["unit"] for k in COMPONENTS] == ["rad", "rad", "m"]
+    expected = np.array([x * 1000, y, z / 100])
+    # A single row returns scalar components, even for array inputs.
+    if size == 1:
+        expected = expected[:, 0]
+    np.testing.assert_allclose(cartesian(record), expected, rtol=1e-12, atol=1e-11)
+
+
 def test_expand_position_pairs_keep_columns_aligned():
     # Include a repeated antenna and both orientations of a polar baseline.
     points = np.array([
