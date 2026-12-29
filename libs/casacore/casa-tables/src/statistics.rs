@@ -25,16 +25,35 @@ pub enum ColumnStatisticsError {
     Unsupported(String),
 }
 
-fn median(sorted: &[f64]) -> f64 {
-    let middle = sorted.len() / 2;
-    if sorted.len().is_multiple_of(2) {
-        (sorted[middle - 1] + sorted[middle]) / 2.0
+// Leave the upper middle sample at len / 2 and the lower ranks before it.
+fn partition_median(values: &mut [f64]) -> f64 {
+    let n = values.len();
+    let (lower, middle, _) = values.select_nth_unstable_by(n / 2, f64::total_cmp);
+    if n.is_multiple_of(2) {
+        let previous = lower.iter().copied().max_by(f64::total_cmp).unwrap();
+        (previous + *middle) / 2.0
     } else {
-        sorted[middle]
+        *middle
     }
 }
 
-fn record(values: &[f64]) -> Result<BTreeMap<&'static str, f64>, ColumnStatisticsError> {
+fn five_number_summary(values: &mut [f64]) -> [f64; 5] {
+    if let [only] = values {
+        return [*only; 5];
+    }
+    let n = values.len();
+    let median = partition_median(values);
+    let (lower, upper) = values.split_at_mut(n / 2);
+    // Casacore takes rank ceil(q * n) - 1. The upper half includes the
+    // middle sample, which can itself be the third quartile.
+    let (left, q1, _) = lower.select_nth_unstable_by(n.div_ceil(4) - 1, f64::total_cmp);
+    let (_, q3, right) = upper.select_nth_unstable_by(upper.len() - n / 4 - 1, f64::total_cmp);
+    let min = left.iter().copied().min_by(f64::total_cmp).unwrap_or(*q1);
+    let max = right.iter().copied().max_by(f64::total_cmp).unwrap_or(*q3);
+    [min, *q1, median, *q3, max]
+}
+
+fn record(values: &mut [f64]) -> Result<BTreeMap<&'static str, f64>, ColumnStatisticsError> {
     if values.is_empty() {
         return Err(ColumnStatisticsError::Invalid(
             "All selected rows are flagged.".into(),
@@ -73,7 +92,7 @@ fn record(values: &[f64]) -> Result<BTreeMap<&'static str, f64>, ColumnStatistic
     let (min_val, max_val, med_val, mad_val, quartile_val) = if has_nan {
         let mut min_finite = None;
         let mut max_finite = None;
-        for &value in values {
+        for &value in values.iter() {
             if !value.is_nan() {
                 min_finite = Some(min_finite.map_or(value, |cur: f64| cur.min(value)));
                 max_finite = Some(max_finite.map_or(value, |cur: f64| cur.max(value)));
@@ -87,20 +106,12 @@ fn record(values: &[f64]) -> Result<BTreeMap<&'static str, f64>, ColumnStatistic
             f64::NAN,
         )
     } else {
-        let mut sorted: Vec<f64> = values.to_vec();
-        sorted.sort_by(f64::total_cmp);
-        let med = median(&sorted);
-        let q1 = sorted[count.div_ceil(4) - 1];
-        let q3 = sorted[count - count / 4 - 1];
-        let mut deviations: Vec<f64> = sorted.iter().map(|v| (v - med).abs()).collect();
-        deviations.sort_by(f64::total_cmp);
-        (
-            sorted[0],
-            sorted[count - 1],
-            med,
-            median(&deviations),
-            q3 - q1,
-        )
+        // Only reorder samples after all order-sensitive sums are complete.
+        let [min, q1, median, q3, max] = five_number_summary(values);
+        for value in values.iter_mut() {
+            *value = (*value - median).abs();
+        }
+        (min, max, median, partition_median(values), q3 - q1)
     };
     Ok(BTreeMap::from([
         ("min", min_val),
@@ -338,13 +349,13 @@ pub fn column_statistics(
         vec![values.collect::<Result<Vec<_>, _>>()?]
     };
     let mut result = BTreeMap::new();
-    for (index, values) in groups.iter().enumerate() {
+    for (index, mut values) in groups.into_iter().enumerate() {
         let name = if indexed {
             format!("{column}_{index}")
         } else {
             column.to_string()
         };
-        result.insert(name, record(values)?);
+        result.insert(name, record(&mut values)?);
     }
     Ok(result)
 }
@@ -412,5 +423,51 @@ fn missing_cell(row_index: usize, column: &str) -> TableError {
     TableError::ColumnNotFound {
         row_index,
         column: column.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sorted_median(sorted: &[f64]) -> f64 {
+        let n = sorted.len();
+        (sorted[(n - 1) / 2] + sorted[n / 2]) / 2.0
+    }
+
+    #[test]
+    fn column_ranks_and_deviations_match_sorting_for_all_quartile_boundaries() {
+        // Include repeated values, signed zeros and samples on both sides of
+        // the median. Prefixes exercise both parities and every rank offset.
+        let samples: Vec<_> = (0..129)
+            .map(|i| match (i * 53) % 37 {
+                0 => -0.0,
+                1 => 0.0,
+                n => (n - 17) as f64,
+            })
+            .collect();
+        for n in 1..=samples.len() {
+            let mut sorted = samples[..n].to_vec();
+            sorted.sort_by(f64::total_cmp);
+            let median = sorted_median(&sorted);
+            let q1 = sorted[(n as f64 * 0.25).ceil() as usize - 1];
+            let q3 = sorted[(n as f64 * 0.75).ceil() as usize - 1];
+            let mut deviations: Vec<_> = sorted.iter().map(|v| (v - median).abs()).collect();
+            deviations.sort_by(f64::total_cmp);
+            let expected = [
+                sorted[0],
+                sorted[n - 1],
+                median,
+                q3 - q1,
+                sorted_median(&deviations),
+            ];
+            let stats = record(&mut samples[..n].to_vec()).unwrap();
+            let actual = ["min", "max", "median", "quartile", "medabsdevmed"].map(|key| stats[key]);
+            assert_eq!(
+                actual.map(f64::to_bits),
+                expected.map(f64::to_bits),
+                "n={n}"
+            );
+        }
     }
 }
