@@ -113,3 +113,50 @@ fn singular_sky_columns_do_not_hide_a_later_projection_error() {
         Err(CoordinateError::ConversionFailed(_))
     ));
 }
+
+#[test]
+fn direction_cosines_preserve_the_spectral_conversion_on_restore() {
+    use casa_coordinates::SpectralCoordinate;
+    use casa_core::measures::direction::{DirectionRef, MDirection};
+    use casa_core::measures::frequency::FrequencyRef;
+    use casa_core::measures::{EpochRef, MEpoch, MPosition, MeasFrame};
+    use casa_core::{RecordField, RecordValue, ScalarValue, Value};
+
+    let frame = MeasFrame::new()
+        .with_direction(MDirection::from_angles(
+            std::f64::consts::FRAC_PI_2,
+            0.0,
+            DirectionRef::J2000,
+        ))
+        .with_position(MPosition::new_itrf(6_370_000.0, 0.0, 0.0))
+        .with_epoch(MEpoch::from_mjd(50919.0, EpochRef::UTC));
+    let mut system = CoordinateSystem::new();
+    system.add_coordinate(
+        SpectralCoordinate::new(FrequencyRef::BARY, 1.415e9, 1000.0, 0.0, 1.420405751786e9)
+            .with_conversion(FrequencyRef::LSRK, frame),
+    );
+    let mut record = system.to_record();
+    let check = |record: &RecordValue| {
+        let restored = CoordinateSystem::from_record(record).unwrap();
+        // CASA 6.7.6.14 coordsys.toworld at pixel zero for either representation.
+        let hz = 1_415_081_738.649_56;
+        assert!((restored.to_world(&[0.0]).unwrap()[0] - hz).abs() < 1e-5);
+        assert!(restored.to_pixel(&[hz]).unwrap()[0].abs() < 1e-8);
+    };
+    check(&record);
+    let mut direction = &mut record;
+    for key in ["spectral0", "conversion", "direction"] {
+        let Some(Value::Record(child)) = direction.get_mut(key) else {
+            panic!("missing {key}")
+        };
+        direction = child;
+    }
+    for (key, component) in [("m0", 0.0), ("m1", 1.0), ("m2", 0.0)] {
+        let quantity = RecordValue::new(vec![
+            RecordField::new("unit", ScalarValue::String(String::new()).into()),
+            RecordField::new("value", ScalarValue::Float64(component).into()),
+        ]);
+        direction.upsert(key, quantity.into());
+    }
+    check(&record);
+}

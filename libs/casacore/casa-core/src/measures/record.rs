@@ -303,9 +303,9 @@ pub fn direction_to_record(dir: &MDirection) -> RecordValue {
     ])
 }
 
-/// Deserialize a direction, resolving units and recursively adding any offset
-/// in its parent frame. Frame-dependent offset conversions require a frame and
-/// return an error here rather than dropping the offset.
+/// Read two angles or three dimensionless direction cosines, then recursively
+/// add any offset in the parent frame. Frame-dependent offset conversions
+/// return an error here because no frame is available.
 pub fn direction_from_record(rec: &RecordValue) -> Result<MDirection, MeasureError> {
     let type_str = extract_string(rec, "type")?;
     if type_str != "direction" {
@@ -317,12 +317,7 @@ pub fn direction_from_record(rec: &RecordValue) -> Result<MDirection, MeasureErr
     let refer_str = extract_string(rec, "refer")?;
     let refer: DirectionRef = refer_str.parse()?;
 
-    let m0 = extract_sub_record(rec, "m0")?;
-    let lon = angular_quantity(m0)?;
-    let m1 = extract_sub_record(rec, "m1")?;
-    let lat = angular_quantity(m1)?;
-
-    let direction = MDirection::from_angles(lon, lat, refer);
+    let direction = direction_components(rec, refer)?;
     if let Some(offset) = rec.get("offset") {
         let Value::Record(offset) = offset else {
             return Err(MeasureError::InvalidRecord {
@@ -338,6 +333,44 @@ pub fn direction_from_record(rec: &RecordValue) -> Result<MDirection, MeasureErr
         ));
     }
     Ok(direction)
+}
+
+fn direction_components(
+    rec: &RecordValue,
+    refer: DirectionRef,
+) -> Result<MDirection, MeasureError> {
+    let x = scalar_quantity(extract_sub_record(rec, "m0")?)?;
+    let y = scalar_quantity(extract_sub_record(rec, "m1")?)?;
+    let z = match rec.get("m2") {
+        Some(Value::Record(component)) => Some(scalar_quantity(component)?),
+        _ => None,
+    };
+    if let Some(z) = &z
+        && [&x, &y, z]
+            .iter()
+            .all(|q| q.unit().val().dim.is_dimensionless())
+    {
+        // MVDirection::putValue uses raw components. Its adjust() sets z
+        // to one for a zero norm, including underflow of the squared norm.
+        let mut xyz = [x.value(), y.value(), z.value()];
+        if xyz.iter().all(|v| v * v == 0.0) {
+            xyz[2] = 1.0;
+        }
+        return Ok(MDirection::from_cosines(xyz, refer));
+    }
+
+    // A third angle is checked but does not affect longitude or latitude.
+    let rad = Unit::new("rad").expect("rad");
+    let angle = |q: &Quantity| {
+        q.get_value_in(&rad)
+            .map_err(|error| MeasureError::InvalidRecord {
+                reason: error.to_string(),
+            })
+    };
+    if let Some(z) = z {
+        angle(&z)?;
+    }
+    Ok(MDirection::from_angles(angle(&x)?, angle(&y)?, refer))
 }
 
 // ---------------------------------------------------------------------------
@@ -486,20 +519,12 @@ fn scalar_quantity(record: &RecordValue) -> Result<Quantity, MeasureError> {
     })
 }
 
-fn angular_quantity(record: &RecordValue) -> Result<f64, MeasureError> {
-    scalar_quantity(record)?
-        .get_value_in(&crate::quanta::Unit::new("rad").expect("rad"))
-        .map_err(|error| MeasureError::InvalidRecord {
-            reason: error.to_string(),
-        })
-}
-
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[test]
     fn direction_record_converts_literal_degrees_and_offsets() {
-        use super::*;
         let literal = |lon, lat| {
             RecordValue::new(vec![
                 RecordField::new(
@@ -521,7 +546,41 @@ mod tests {
         assert!((direction.longitude_rad() - 0.09357013859716576).abs() < 1e-14);
         assert!((direction.latitude_rad() - 0.19256478004309824).abs() < 1e-14);
     }
-    use super::*;
+
+    #[test]
+    fn direction_record_normalizes_raw_cosines_before_offsets() {
+        let mut record = RecordValue::new(vec![
+            RecordField::new("type", ScalarValue::String("direction".into()).into()),
+            RecordField::new("refer", ScalarValue::String("J2000".into()).into()),
+            RecordField::new("m0", quantity_record(3.0, "%").into()),
+            RecordField::new("m1", quantity_record(4.0, "").into()),
+            RecordField::new("m2", quantity_record(0.0, "").into()),
+        ]);
+        // MVDirection uses the unscaled numbers even with a percent unit.
+        let direction = direction_from_record(&record).unwrap();
+        assert_eq!(direction.cosines(), [0.6, 0.8, 0.0]);
+        record.upsert("m0", quantity_record(1e-200, "").into());
+        record.upsert("m1", quantity_record(0.0, "").into());
+        assert_eq!(direction_from_record(&record).unwrap().cosines()[2], 1.0);
+        record.upsert("m0", quantity_record(0.0, "").into());
+        assert_eq!(
+            direction_from_record(&record).unwrap().cosines(),
+            [0.0, 0.0, 1.0]
+        );
+        record.upsert("offset", direction_to_record(&direction).into());
+        let shifted = direction_from_record(&record).unwrap();
+        assert!((shifted.latitude_rad() - std::f64::consts::FRAC_PI_4).abs() < 1e-14);
+    }
+
+    #[test]
+    fn direction_record_validates_the_third_quantity() {
+        let direction = MDirection::from_angles(0.4, 0.2, DirectionRef::J2000);
+        let mut record = direction_to_record(&direction);
+        record.upsert("m2", quantity_record(1.0, "").into());
+        assert!(direction_from_record(&record).is_err());
+        record.upsert("m2", quantity_record(1.0, "deg").into());
+        assert!((direction_from_record(&record).unwrap().latitude_rad() - 0.2).abs() < 1e-14);
+    }
 
     #[test]
     fn epoch_record_roundtrip() {
