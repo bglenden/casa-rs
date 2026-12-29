@@ -9,7 +9,7 @@ use std::path::Path;
 use casa_coordinates::{CoordinateModel, CoordinateType};
 use casa_core::quanta::Quantity;
 use casa_core::{ArrayD, RecordValue};
-use ndarray::{Array2, Axis, Ix2, IxDyn, Zip};
+use ndarray::{Array2, Axis, Ix2, IxDyn, ShapeBuilder, Zip};
 
 use casa_images::bounded_read_cursor;
 use casa_images::resample::{Plane, RegridMethod};
@@ -170,7 +170,8 @@ impl<'a> ImageDeviation<'a> {
                 self.options.destination,
             )?,
         };
-        if self.grid.step == [1, 1] && self.window.is_single_pixel() {
+        let direct = self.grid.step == [1, 1];
+        if direct && self.window.is_single_pixel() {
             let cursor = bounded_read_cursor(section.dense_shape(section.shape))?;
             for tile in section.cursors(cursor) {
                 let tile = tile?;
@@ -216,10 +217,9 @@ impl<'a> ImageDeviation<'a> {
                 axes: self.axes,
                 plane: &tile.position,
             };
-            let selected = input.read(first, last.map(|index| index + 1))?;
-            let direct = self.grid.step == [1, 1];
+            let end = last.map(|index| index + 1);
             let (g_from, g_to) = if direct {
-                (first, last.map(|i| i + 1))
+                (first, end)
             } else {
                 let first = self
                     .grid
@@ -241,8 +241,34 @@ impl<'a> ImageDeviation<'a> {
                 let i = usize::from(axis == y);
                 (upper[i] - lower[i] - 1) * section.stride[axis] + 1
             });
-            let read_halo = !selected.covers(lower, upper)
-                && cache_shape[0].saturating_mul(cache_shape[1]) <= 128 * 1024;
+            let fits = cache_shape[0].saturating_mul(cache_shape[1]) <= 128 * 1024;
+            let selected = if direct && fits {
+                input.read(lower, upper)?
+            } else {
+                input.read(first, end)?
+            };
+            let count = grid_shape[0] * grid_shape[1];
+            let mut available = Vec::with_capacity(count);
+            if direct {
+                // Every output is a sample. stat_at checks the center mask even
+                // when a large window has to be read in blocks.
+                let mut values = Vec::with_capacity(count);
+                for gy in first[1]..end[1] {
+                    for gx in first[0]..end[0] {
+                        let value = self.stat_at(&input, &selected, [gx, gy], &mut sample)?;
+                        values.push(value.unwrap_or(0.));
+                        available.push(value.is_some());
+                    }
+                }
+                // Samples advance in x first. All non-direction axes are singleton.
+                let shape = IxDyn(&tile.shape).set_f(x < y);
+                let values =
+                    ArrayD::from_shape_vec(shape.clone(), values).expect("one value per pixel");
+                let valid = ArrayD::from_shape_vec(shape, available).expect("one flag per pixel");
+                write_tile(output, &tile.position, &values, Some(&valid))?;
+                continue;
+            }
+            let read_halo = fits && !selected.covers(lower, upper);
             let mut halo = None;
             let plane = tile
                 .position
@@ -251,8 +277,7 @@ impl<'a> ImageDeviation<'a> {
                 .enumerate()
                 .filter(|&(i, _)| !self.axes.contains(&i))
                 .fold(0, |identifier, (_, (&at, &size))| identifier * size + at);
-            let mut values = Vec::with_capacity(grid_shape[0] * grid_shape[1]);
-            let mut available = Vec::with_capacity(values.capacity());
+            let mut values = Vec::with_capacity(count);
             for gy in g_from[1]..g_to[1] {
                 for gx in g_from[0]..g_to[0] {
                     let key = (plane, gx, gy);
@@ -265,18 +290,15 @@ impl<'a> ImageDeviation<'a> {
                         let cache = halo.as_ref().unwrap_or(&selected);
                         let center = self.grid.point([gx, gy]);
                         let value = self.stat_at(&input, cache, center, &mut sample)?;
-                        if !direct {
-                            // Interpolation tiles overlap. Retain recent grid values
-                            // without allocating a plane of them for a dense grid.
-                            const GRID_CACHE_LIMIT: usize = 8192;
-                            if insertion_order.len() == GRID_CACHE_LIMIT
-                                && let Some(oldest) = insertion_order.pop_front()
-                            {
-                                sampled.remove(&oldest);
-                            }
-                            sampled.insert(key, value);
-                            insertion_order.push_back(key);
+                        // Retain recent samples for overlapping interpolation tiles.
+                        const GRID_CACHE_LIMIT: usize = 8192;
+                        if insertion_order.len() == GRID_CACHE_LIMIT
+                            && let Some(oldest) = insertion_order.pop_front()
+                        {
+                            sampled.remove(&oldest);
                         }
+                        sampled.insert(key, value);
+                        insertion_order.push_back(key);
                         value
                     };
                     values.push(f64::from(value.unwrap_or(0.)));
