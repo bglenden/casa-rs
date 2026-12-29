@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Lattice view restricted by a region.
 
-use ndarray::{ArrayD, Dimension, IxDyn};
+use ndarray::{ArrayD, Axis, Dimension, IxDyn, Slice};
 
 use crate::element::LatticeElement;
 use crate::error::LatticeError;
@@ -77,7 +77,10 @@ impl<'a, T: LatticeElement, L: Lattice<T>> Lattice<T> for SubLattice<'a, T, L> {
 /// A mutable view of a lattice restricted by a region.
 ///
 /// Like [`SubLattice`] but allows writes. Writes to pixels outside the
-/// region are silently ignored.
+/// region are silently ignored. [`LatticeMut::put_slice`] takes one start
+/// coordinate per view axis. A lower-rank input occupies a single position
+/// on each omitted trailing axis. Excess axes, mismatched start ranks and
+/// coordinate overflow are rejected before any pixels are written.
 pub struct SubLatticeMut<'a, T: LatticeElement, L: LatticeMut<T>> {
     parent: &'a mut L,
     region: SubRegion,
@@ -124,15 +127,67 @@ impl<'a, T: LatticeElement, L: LatticeMut<T>> LatticeMut<T> for SubLatticeMut<'a
     }
 
     fn put_slice(&mut self, data: &ArrayD<T>, start: &[usize]) -> Result<(), LatticeError> {
-        for (idx, val) in data.indexed_iter() {
-            let sub_pos: Vec<usize> = idx
-                .slice()
-                .iter()
-                .zip(start.iter())
-                .map(|(&i, &s)| i + s)
-                .collect();
-            if let Some(parent_pos) = self.region.parent_position(&sub_pos) {
-                self.parent.put_at(val.clone(), &parent_pos)?;
+        let ndim = self.ndim();
+        let origin = &self.region.origin;
+        for got in [start.len(), origin.len(), self.parent.ndim()] {
+            if got != ndim {
+                return Err(LatticeError::NdimMismatch {
+                    expected: ndim,
+                    got,
+                });
+            }
+        }
+        if data.ndim() > ndim {
+            return Err(LatticeError::NdimMismatch {
+                expected: ndim,
+                got: data.ndim(),
+            });
+        }
+        if data.is_empty() {
+            return Ok(());
+        }
+
+        // Check the last translated coordinate on every axis before writing any pixel.
+        // As in casacore ArrayLattice::doPutSlice, omitted trailing axes have length one.
+        let mut pos = IxDyn(start);
+        for (axis, coord) in pos.slice_mut().iter_mut().enumerate() {
+            let last = data.shape().get(axis).map_or(0, |n| n - 1);
+            *coord = coord
+                .checked_add(origin[axis])
+                .filter(|&first| first <= usize::MAX - last)
+                .ok_or_else(|| LatticeError::SliceOutOfBounds {
+                    start: start.to_vec(),
+                    slice_shape: data.shape().to_vec(),
+                    stride: vec![1; ndim],
+                    lattice_shape: self.shape().to_vec(),
+                })?;
+        }
+        // A complement or an ellipsoid can contain points beyond its finite box.
+        // Clip the input view before asking the mask, including on omitted axes.
+        let mut clipped = None;
+        for (axis, &first) in pos.slice().iter().enumerate() {
+            let available = self.shape()[axis]
+                .saturating_sub(start[axis])
+                .min(self.parent.shape()[axis].saturating_sub(first));
+            if available == 0 {
+                return Ok(());
+            }
+            if data.shape().get(axis).is_some_and(|&n| n > available) {
+                clipped
+                    .get_or_insert_with(|| data.view())
+                    .slice_axis_inplace(Axis(axis), Slice::from(..available));
+            }
+        }
+        let pixels = match &clipped {
+            Some(view) => view.indexed_iter(),
+            None => data.indexed_iter(),
+        };
+        for (idx, val) in pixels {
+            for (axis, &i) in idx.slice().iter().enumerate() {
+                pos[axis] = origin[axis] + start[axis] + i;
+            }
+            if self.region.mask.contains(pos.slice()) {
+                self.parent.put_at(val.clone(), pos.slice())?;
             }
         }
         Ok(())
@@ -262,7 +317,7 @@ impl Iterator for IterPositions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ArrayLattice, LCBox, LCEllipsoid};
+    use crate::{ArrayLattice, LCBox, LCComplement, LCEllipsoid};
     use ndarray::ArrayD;
 
     #[test]
@@ -296,6 +351,79 @@ mod tests {
             .unwrap();
         assert_eq!(lat.get_at(&[2, 3]).unwrap(), 23);
         assert_eq!(lat.get_at(&[2, 5]).unwrap(), 9);
+    }
+
+    #[test]
+    fn put_slice_places_a_plane_at_the_requested_channel() {
+        let mut lat = ArrayLattice::<i32>::zeros(vec![7, 8, 7]);
+        let region = LCBox::new(vec![1, 2, 1], vec![4, 5, 4], vec![7, 8, 7]);
+        let mut view = SubLatticeMut::new(&mut lat, Box::new(region));
+        let plane = ndarray::array![[1, 3, 5], [2, 4, 6]].into_dyn();
+        view.put_slice(&plane, &[1, 0, 2]).unwrap();
+
+        // casacore appends singleton axes to the input, leaving other channels alone.
+        let mut expected = ArrayD::zeros(IxDyn(&[7, 8, 7]));
+        for (i, value) in (1..=6).enumerate() {
+            expected[[2 + i % 2, 2 + i / 2, 3]] = value;
+        }
+        assert_eq!(lat.array(), &expected);
+    }
+
+    #[test]
+    fn put_slice_clips_both_axes_before_testing_the_mask() {
+        let shape = vec![4, 4];
+        let corner = LCBox::new(vec![0, 0], vec![1, 1], shape.clone());
+        let masks: [Box<dyn LCRegion>; 2] = [
+            Box::new(LCComplement::new(Box::new(corner))),
+            Box::new(LCEllipsoid::new(vec![3.5; 2], vec![2.1; 2], shape.clone())),
+        ];
+        for mask in masks {
+            let mut lat = ArrayLattice::<i32>::zeros(shape.clone());
+            let origin = mask.bounding_box_start();
+            let at = |x, y| [x - origin[0], y - origin[1]];
+            let mut view = SubLatticeMut::new(&mut lat, mask);
+            let line = ndarray::array![7, 8].into_dyn();
+            view.put_slice(&line, &at(3, 2)).unwrap();
+            view.put_slice(&line, &at(2, 4)).unwrap(); // omitted axis outside the view
+            let column = ndarray::array![[9, 10]].into_dyn();
+            view.put_slice(&column, &at(2, 3)).unwrap();
+
+            let mut expected = ArrayD::zeros(IxDyn(&shape));
+            expected[[3, 2]] = 7;
+            expected[[2, 3]] = 9;
+            assert_eq!(lat.array(), &expected);
+        }
+    }
+
+    #[test]
+    fn put_slice_rejects_extra_axes_and_bad_starts_before_writing() {
+        let mut lat = ArrayLattice::<i32>::zeros(vec![5, 5]);
+        let region = LCBox::new(vec![1, 1], vec![3, 3], vec![5, 5]);
+        let mut view = SubLatticeMut::new(&mut lat, Box::new(region));
+        let patch = ndarray::array![[1, 2], [3, 4]].into_dyn();
+        for start in [&[0][..], &[0, 0, 0]] {
+            assert!(matches!(
+                view.put_slice(&patch, start),
+                Err(LatticeError::NdimMismatch { expected: 2, got }) if got == start.len()
+            ));
+        }
+        for depth in [1, 2] {
+            let cube = ArrayD::from_elem(IxDyn(&[2, 2, depth]), 7);
+            assert!(matches!(
+                view.put_slice(&cube, &[0, 0]),
+                Err(LatticeError::NdimMismatch {
+                    expected: 2,
+                    got: 3
+                })
+            ));
+        }
+        for x in [usize::MAX, usize::MAX - 1] {
+            assert!(matches!(
+                view.put_slice(&patch, &[x, 0]),
+                Err(LatticeError::SliceOutOfBounds { .. })
+            ));
+        }
+        assert!(lat.array().iter().all(|&v| v == 0));
     }
 
     #[test]
