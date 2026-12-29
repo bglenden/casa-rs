@@ -32,7 +32,7 @@
 use casa_core::{
     Complex32, Complex64, PrimitiveType, RecordField, RecordValue, ScalarValue, Value,
 };
-use ndarray::{ArrayD, Axis, IxDyn};
+use ndarray::{ArrayD, Axis, Zip};
 
 use super::StorageError;
 use super::table_control::{ColumnDescContents, PlainColumnEntry};
@@ -100,9 +100,21 @@ impl VirtualColumnEngine for ScaledColumnEngine {
         bound_cols: &[(usize, &PlainColumnEntry)],
         rows: &mut [RecordValue],
     ) -> Result<(), StorageError> {
+        self.materialize_with_undefined(ctx, bound_cols, rows, &mut [])
+    }
+
+    fn materialize_with_undefined(
+        &self,
+        ctx: &VirtualContext,
+        bound_cols: &[(usize, &PlainColumnEntry)],
+        rows: &mut [RecordValue],
+        undefined: &mut [std::collections::HashSet<String>],
+    ) -> Result<(), StorageError> {
         match self.variant {
             ScaledVariant::Array => materialize_array(ctx, bound_cols, rows),
-            ScaledVariant::ComplexData => materialize_complex_data(ctx, bound_cols, rows),
+            ScaledVariant::ComplexData => {
+                materialize_complex_data(ctx, bound_cols, rows, undefined)
+            }
         }
     }
 }
@@ -222,6 +234,7 @@ fn materialize_complex_data(
     ctx: &VirtualContext,
     bound_cols: &[(usize, &PlainColumnEntry)],
     rows: &mut [RecordValue],
+    undefined: &mut [std::collections::HashSet<String>],
 ) -> Result<(), StorageError> {
     for &(desc_idx, _pc) in bound_cols {
         let col_desc = &ctx.col_descs[desc_idx];
@@ -272,6 +285,13 @@ fn materialize_complex_data(
             let stored_value = ctx.rows[row_idx].get(&stored_col_name);
             let virtual_value = match stored_value {
                 Some(v) => apply_complex_scale_offset(v, scale, offset, target_type)?,
+                None if undefined
+                    .get(row_idx)
+                    .is_some_and(|cells| cells.contains(&stored_col_name)) =>
+                {
+                    undefined[row_idx].insert(col_name.clone());
+                    continue;
+                }
                 None => {
                     return Err(StorageError::FormatMismatch(format!(
                         "ScaledComplexData: stored column '{stored_col_name}' \
@@ -306,53 +326,63 @@ fn apply_complex_scale_offset(
     offset: Complex64,
     target_type: PrimitiveType,
 ) -> Result<Value, StorageError> {
-    let stored_arr = match stored {
-        Value::Array(av) => array_to_f64(av)?,
-        _ => {
-            return Err(StorageError::FormatMismatch(
-                "ScaledComplexData: expected array value".to_string(),
-            ));
-        }
+    use casa_core::ArrayValue;
+    let Value::Array(array) = stored else {
+        return Err(StorageError::FormatMismatch(
+            "ScaledComplexData: expected array value".to_string(),
+        ));
     };
+    complex_shape(array.shape())?;
 
-    let virtual_shape = complex_shape(stored_arr.shape())?.to_vec();
-    let n_elements: usize = virtual_shape.iter().product();
-
-    // Split the stored [2, ...] array into real and imaginary views using
-    // index_axis.  This correctly handles both C-order and Fortran-order
-    // memory layouts — unlike flat iteration which depends on traversal order.
-    let re_view = stored_arr.index_axis(Axis(0), 0); // shape [d0, d1, ...]
-    let im_view = stored_arr.index_axis(Axis(0), 1); // shape [d0, d1, ...]
-
-    match target_type {
-        PrimitiveType::Complex32 => {
-            let mut complex_data = Vec::with_capacity(n_elements);
-            for (&re_stored, &im_stored) in re_view.iter().zip(im_view.iter()) {
-                let re = re_stored * scale.re + offset.re;
-                let im = im_stored * scale.im + offset.im;
-                complex_data.push(Complex32::new(re as f32, im as f32));
+    // ScaledComplexData::scaleOnGet uses the virtual component precision
+    // for the coefficients. A stored double promotes the expression even
+    // for Complex32. Rounding only after the addition changes cancellation.
+    macro_rules! scale_pairs {
+        ($array:expr, $component:ty) => {{
+            let pairs = Zip::from($array.index_axis(Axis(0), 0))
+                .and($array.index_axis(Axis(0), 1));
+            match target_type {
+                PrimitiveType::Complex32 => {
+                    let sr = scale.re as f32 as $component;
+                    let si = scale.im as f32 as $component;
+                    let zr = offset.re as f32 as $component;
+                    let zi = offset.im as f32 as $component;
+                    ArrayValue::Complex32(pairs.map_collect(|&r, &i| {
+                        let re = r as $component * sr;
+                        let im = i as $component * si;
+                        if zr == 0.0 && zi == 0.0 {
+                            Complex32::new(re as f32, im as f32)
+                        } else {
+                            Complex32::new((re + zr) as f32, (im + zi) as f32)
+                        }
+                    }))
+                }
+                PrimitiveType::Complex64 => ArrayValue::Complex64(pairs.map_collect(|&r, &i| {
+                    let value = Complex64::new(r as f64 * scale.re, i as f64 * scale.im);
+                    if offset == Complex64::new(0.0, 0.0) { value } else { value + offset }
+                })),
+                _ => return Err(StorageError::FormatMismatch(format!(
+                    "ScaledComplexData: unsupported virtual type {target_type:?}, expected Complex32/Complex64"
+                ))),
             }
-            let arr = ArrayD::from_shape_vec(IxDyn(&virtual_shape), complex_data).map_err(|e| {
-                StorageError::FormatMismatch(format!("ScaledComplexData reshape: {e}"))
-            })?;
-            Ok(Value::Array(casa_core::ArrayValue::Complex32(arr)))
-        }
-        PrimitiveType::Complex64 => {
-            let mut complex_data = Vec::with_capacity(n_elements);
-            for (&re_stored, &im_stored) in re_view.iter().zip(im_view.iter()) {
-                let re = re_stored * scale.re + offset.re;
-                let im = im_stored * scale.im + offset.im;
-                complex_data.push(Complex64::new(re, im));
-            }
-            let arr = ArrayD::from_shape_vec(IxDyn(&virtual_shape), complex_data).map_err(|e| {
-                StorageError::FormatMismatch(format!("ScaledComplexData reshape: {e}"))
-            })?;
-            Ok(Value::Array(casa_core::ArrayValue::Complex64(arr)))
-        }
-        _ => Err(StorageError::FormatMismatch(format!(
-            "ScaledComplexData: unsupported virtual type {target_type:?}, expected Complex32/Complex64"
-        ))),
+        }};
     }
+    Ok(Value::Array(match array {
+        ArrayValue::Int16(a) => scale_pairs!(a, f32),
+        ArrayValue::Int32(a) => scale_pairs!(a, f32),
+        ArrayValue::Int64(a) => scale_pairs!(a, f32),
+        ArrayValue::UInt8(a) => scale_pairs!(a, f32),
+        ArrayValue::UInt16(a) => scale_pairs!(a, f32),
+        ArrayValue::UInt32(a) => scale_pairs!(a, f32),
+        ArrayValue::Float32(a) => scale_pairs!(a, f32),
+        ArrayValue::Float64(a) => scale_pairs!(a, f64),
+        other => {
+            return Err(StorageError::FormatMismatch(format!(
+                "ScaledColumnEngine: unsupported stored array type: {:?}",
+                std::mem::discriminant(other)
+            )));
+        }
+    }))
 }
 
 // -- Shared helpers ----------------------------------------------------------
@@ -471,6 +501,7 @@ mod tests {
     use super::*;
     use crate::storage::data_type::CasacoreDataType;
     use casa_core::ArrayValue;
+    use ndarray::IxDyn;
     use std::path::Path;
 
     fn record(fields: impl IntoIterator<Item = (&'static str, Value)>) -> RecordValue {
