@@ -14,6 +14,40 @@ fn release_snapshot_path() -> PathBuf {
 }
 
 #[test]
+fn comet_samples_follow_the_bracketing_rows_in_both_time_orders() {
+    let directory = tempfile::tempdir().unwrap();
+    install_packaged_snapshot(&release_snapshot_path(), directory.path()).unwrap();
+    let path = directory
+        .path()
+        .join("ephemerides/JPL-Horizons/Mars_55437-56293dUTC.tab");
+    let mars = casa_measures::CometTable::open(&path).unwrap();
+
+    // CASA 6.7.6-14 cometdist and the same table's RadVel interpolated in
+    // AU/day and converted with CASA quanta. Revisit the first pair after
+    // sampling both an adjacent interval and the far end of the table.
+    for (mjd, distance_au, velocity_m_s) in [
+        (55_437.25, 2.137_365_517_278_017, 7_649.948_2),
+        (55_437.75, 2.139_569_031_266_568_3, 7_610.419_4),
+        (55_438.5, 2.142_842_687_248_101_5, 7_551.154_25),
+        (55_837.125, 1.799_155_607_196_605_7, -11_810.816_112_5),
+        (56_292.75, 2.224_377_403_662_131, 4_112.132_625),
+        (55_437.5, 2.138_458_733_162_527, 7_630.183_8),
+    ] {
+        let velocity = mars.radial_velocity_m_s(mjd).unwrap().unwrap();
+        let distance = mars.distance_au(mjd).unwrap().unwrap();
+        assert!(
+            (velocity - velocity_m_s).abs() < 1e-8,
+            "{mjd}: {velocity} m/s"
+        );
+        assert!(
+            (distance - distance_au).abs() < 1e-13,
+            "{mjd}: {distance} AU"
+        );
+    }
+    assert_eq!(mars.radial_velocity_m_s(56_293.).unwrap(), None);
+}
+
+#[test]
 fn a_nan_epoch_cannot_produce_an_earth_orientation_sample() {
     use std::sync::Arc;
 

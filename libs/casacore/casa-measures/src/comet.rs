@@ -294,7 +294,7 @@ fn keyword_double(value: Option<&Value>) -> Option<f64> {
 }
 
 fn scalar(table: &RuntimeTable, name: &str, row: usize) -> Result<f64, MeasuresDataError> {
-    match table.table.column_accessor(name)?.scalar_cell(row)? {
+    match table.table.row_accessor().scalar_cell(row, name)? {
         ScalarValue::Float64(value) => Ok(*value),
         _ => Err(MeasuresDataError::TableRead(format!(
             "comet column {name} row {row} must contain a double"
