@@ -473,6 +473,15 @@ pub(super) fn optional_array<S: ReadableStorageTraits + 'static>(
 /// varying grids are inspected up to a bounded number of chunks so opening
 /// never understates a chunk extending beyond the logical array extent.
 pub(crate) fn chunk_bytes<S>(array: &Array<S>) -> Result<usize, ObservationError> {
+    max_chunk_charge(array, |_, bytes| bytes)
+}
+
+/// Maximum charge across physical shapes. A smaller chunk can need more
+/// workspace than a larger one if its layout prevents streaming.
+pub(super) fn max_chunk_charge<S>(
+    array: &Array<S>,
+    charge: impl Fn(&[u64], usize) -> usize,
+) -> Result<usize, ObservationError> {
     let grid = array.chunk_grid();
     let metadata = serde_json::to_value(grid.metadata()).map_err(storage)?;
     let size = array.data_type().fixed_size().unwrap_or(0);
@@ -487,7 +496,7 @@ pub(crate) fn chunk_bytes<S>(array: &Array<S>) -> Result<usize, ObservationError
                 what: "an MSv4 chunk grid without known chunk shapes",
             },
         )?;
-        Ok(bytes(&shape))
+        Ok(charge(&shape, bytes(&shape)))
     };
     let mut indices = vec![0; array.shape().len()];
     if metadata.get("name").and_then(Value::as_str) == Some("regular") {
