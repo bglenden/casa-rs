@@ -559,14 +559,19 @@ fn deproject_sin(x: f64, y: f64, params: &[f64]) -> Result<(f64, f64), Coordinat
 // ---------------------------------------------------------------------------
 
 fn project_tan(phi: f64, theta: f64) -> Result<(f64, f64), CoordinateError> {
-    let cos_theta = theta.cos();
     let sin_theta = theta.sin();
     if sin_theta <= 0.0 {
         return Err(CoordinateError::ConversionFailed(
             "TAN project: theta <= 0 (behind tangent point)".into(),
         ));
     }
-    let r = cos_theta / sin_theta;
+    // WCSLIB's tans2x gives the native pole zero radius. Even the residual
+    // in cos(π/2) can move a saved region off a microarcsecond pixel.
+    let r = if theta == FRAC_PI_2 {
+        0.0
+    } else {
+        theta.cos() / sin_theta
+    };
     Ok((r * phi.sin(), -r * phi.cos()))
 }
 
@@ -1422,8 +1427,9 @@ mod tests {
     }
 
     #[test]
-    fn sin_at_pole() {
+    fn sin_and_tan_at_native_pole() {
         for proj in [
+            Projection::new(ProjectionType::TAN),
             Projection::new(ProjectionType::SIN),
             Projection::with_parameters(ProjectionType::SIN, vec![0.25, -0.15]),
         ] {
