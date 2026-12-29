@@ -357,7 +357,7 @@ pub(in crate::storage) fn read_ssm_scalar_column_rows(
 ///
 /// The data-manager column indices are retained because an SSM group can bind
 /// array columns between the requested scalar columns. Columns with different
-/// SSM indices remain supported; each index keeps only its current bucket.
+/// SSM indices remain supported; each index is visited separately.
 pub(in crate::storage) fn read_ssm_required_scalar_columns_rows(
     file_path: &Path,
     dm_blob: &[u8],
@@ -512,76 +512,59 @@ pub(in crate::storage) fn read_ssm_required_scalar_columns_rows_reusing(
         .collect();
     requests.sort_unstable_by_key(|&(row_index, _)| row_index);
 
-    // index_nr -> (bucket_nr, bucket start row, bytes)
-    let mut cached_buckets: HashMap<usize, (u32, u64, Vec<u8>)> = HashMap::new();
-    for (row_index, out_idx) in requests {
-        for (dm_col_idx, col_desc) in col_descs {
-            let Some(output) = outputs.get_mut(&col_desc.col_name) else {
-                continue;
-            };
-            let column_offset = *dm_info.column_offsets.get(*dm_col_idx).ok_or_else(|| {
-                StorageError::FormatMismatch(format!(
-                    "SSM scalar column '{}' missing column offset",
-                    col_desc.col_name
-                ))
-            })? as usize;
-            let index_nr = *dm_info.col_index_map.get(*dm_col_idx).ok_or_else(|| {
-                StorageError::FormatMismatch(format!(
-                    "SSM scalar column '{}' missing index mapping",
-                    col_desc.col_name
-                ))
-            })? as usize;
-            let index = indices.get(index_nr).ok_or_else(|| {
-                StorageError::FormatMismatch(format!(
-                    "SSM scalar column '{}' references missing index {index_nr}",
-                    col_desc.col_name
-                ))
-            })?;
-            let (bucket_nr, start_row, _end_row) =
+    // Added columns can have their own bucket boundaries. Visit the sorted
+    // requests once per index and scatter into the original output slots.
+    let mut columns = col_descs
+        .iter()
+        .zip(index_numbers)
+        .map(|(&(column, desc), index)| (index, column, desc))
+        .collect::<Vec<_>>();
+    columns.sort_unstable_by_key(|&(index, _, _)| index);
+    for group in columns.chunk_by(|a, b| a.0 == b.0) {
+        let (index_nr, _, desc) = group[0];
+        let index = indices.get(index_nr as usize).ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "SSM scalar column '{}' references missing index {index_nr}",
+                desc.col_name
+            ))
+        })?;
+        let mut remaining = requests.as_slice();
+        while let Some(&(row_index, _)) = remaining.first() {
+            let (bucket_nr, start_row, end_row) =
                 index.find_bucket(row_index as u64).ok_or_else(|| {
                     StorageError::FormatMismatch(format!(
                         "SSM index has no bucket for row {row_index}"
                     ))
                 })?;
-            if cached_buckets
-                .get(&index_nr)
-                .is_none_or(|(cached_nr, _, _)| *cached_nr != bucket_nr)
-            {
-                let bucket = read_bucket(&mut file, header, bucket_nr)?;
-                cached_buckets.insert(index_nr, (bucket_nr, start_row, bucket));
-            }
-            let (_, cached_start_row, bucket) = cached_buckets
-                .get(&index_nr)
-                .expect("SSM bucket inserted before selected scalar decode");
-            let row_in_bucket = row_index as u64 - *cached_start_row;
-            match output {
-                RequiredScalarColumnData::Bool(values) => {
-                    let byte_offset = column_offset + row_in_bucket as usize / 8;
-                    let bit_offset = row_in_bucket as usize % 8;
-                    values[out_idx] = ((bucket[byte_offset] >> bit_offset) & 1) != 0;
-                }
-                RequiredScalarColumnData::Int32(values) => {
-                    let offset = column_offset + row_in_bucket as usize * 4;
-                    values[out_idx] =
-                        read_i32_canonical(&bucket[offset..offset + 4], header.big_endian);
-                }
-                RequiredScalarColumnData::Float32(values) => {
-                    let offset = column_offset + row_in_bucket as usize * 4;
-                    values[out_idx] = if header.big_endian {
-                        read_f32_be(&bucket[offset..offset + 4])
-                    } else {
-                        read_f32_le(&bucket[offset..offset + 4])
-                    };
-                }
-                RequiredScalarColumnData::Float64(values) => {
-                    let offset = column_offset + row_in_bucket as usize * 8;
-                    values[out_idx] = if header.big_endian {
-                        read_f64_be(&bucket[offset..offset + 8])
-                    } else {
-                        read_f64_le(&bucket[offset..offset + 8])
-                    };
+            let count = remaining.partition_point(|&(row, _)| row as u64 <= end_row);
+            let (rows, rest) = remaining.split_at(count);
+            let bucket = read_bucket(&mut file, header, bucket_nr)?;
+            for &(_, column, desc) in group {
+                let column_offset = *dm_info.column_offsets.get(column).ok_or_else(|| {
+                    StorageError::FormatMismatch(format!(
+                        "SSM scalar column '{}' missing column offset",
+                        desc.col_name
+                    ))
+                })? as usize;
+                let output = outputs.get_mut(&desc.col_name).ok_or_else(|| {
+                    StorageError::FormatMismatch(format!(
+                        "SSM scalar column '{}' missing typed output",
+                        desc.col_name
+                    ))
+                })?;
+                for &(row, slot) in rows {
+                    copy_ssm_required_scalar_range(
+                        output,
+                        &bucket,
+                        column_offset,
+                        row - start_row as usize,
+                        slot,
+                        1,
+                        header.big_endian,
+                    );
                 }
             }
+            remaining = rest;
         }
     }
     Ok(())

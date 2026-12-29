@@ -297,3 +297,53 @@ fn required_incremental_columns_expand_runs_without_a_row_sized_scratch_vector()
         Values::Float32(rows.map(|i| gains[i]).to_vec())
     );
 }
+
+#[test]
+fn scattered_standard_scalars_need_only_one_data_bucket_at_a_time() {
+    use super::memory_harness::{alone, peak_temporary_heap};
+    use casa_tables::RequiredScalarColumnValues as Values;
+
+    if !alone() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("metadata");
+    save(
+        &path,
+        &COLUMNS.iter().collect::<Vec<_>>(),
+        ROWS,
+        DataManagerKind::StandardStMan,
+        EndianFormat::BigEndian,
+        true,
+    );
+    let table = Table::open(TableOptions::new(&path)).unwrap();
+    let rows = [4095, 9, 8, 999, 9, 5];
+    let mut columns = HashMap::new();
+    let peak = peak_temporary_heap(|| {
+        columns = table
+            .required_scalar_columns_owned_for_rows(
+                &["TIME", "FLAG_ROW", "ANTENNA1", "GAIN"],
+                &rows,
+            )
+            .unwrap();
+    });
+    // This writer uses 32 KiB buckets. Changing buckets must release the
+    // previous bytes before allocating the next one.
+    assert!(
+        peak < 2 * 32 * 1024,
+        "temporary heap {peak} holds two buckets"
+    );
+    assert_eq!(columns["ANTENNA1"], Values::Int32(vec![3, 2, 1, 3, 2, -2]));
+    assert_eq!(
+        columns["FLAG_ROW"],
+        Values::Bool(vec![false, true, false, true, true, false])
+    );
+    assert_eq!(
+        columns["TIME"],
+        Values::Float64(vec![4.0e9 + 81.0, 4.0e9, 4.0e9, 0.0, 4.0e9, 4.0e9])
+    );
+    assert_eq!(
+        columns["GAIN"],
+        Values::Float32(vec![-146.25, -0.25, -0.25, -35.5, -0.25, 0.0])
+    );
+}
