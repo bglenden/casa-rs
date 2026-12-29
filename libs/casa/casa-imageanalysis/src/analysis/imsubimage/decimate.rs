@@ -213,13 +213,16 @@ impl<'a> ImageDecimation<'a> {
         let mut valid_bins = vec![false; self.plan.shape[axis]];
         for cursor in output_section.cursors(cursor_shape) {
             let cursor = cursor?;
-            let origin = output_section.source_start(&cursor.position);
-            let mut packed_start = cursor.position.clone();
-            packed_start[axis] *= factor;
             let (values, validity) = match method {
-                DecimationMethod::Copy => reader.read(&origin, &cursor.shape, &out_step)?,
+                DecimationMethod::Copy => reader.read(
+                    &output_section.source_start(&cursor.position),
+                    &cursor.shape,
+                    &out_step,
+                )?,
                 DecimationMethod::Mean => {
                     let bin = cursor.position[axis];
+                    let mut packed_start = cursor.position.clone();
+                    packed_start[axis] *= factor;
                     let (values, validity) = mean_tile(
                         &reader,
                         &input,
@@ -229,8 +232,10 @@ impl<'a> ImageDecimation<'a> {
                         factor,
                         block_planes,
                     )?;
-                    valid_bins[bin] |= validity.iter().any(|&sample| sample);
-                    (values, Some(validity))
+                    valid_bins[bin] |= validity
+                        .as_ref()
+                        .is_none_or(|mask| mask.iter().any(|&sample| sample));
+                    (values, validity)
                 }
             };
             output.put_slice(&values, &cursor.position)?;
@@ -378,36 +383,39 @@ fn mean_tile<T: DecimationPixel>(
     axis: usize,
     factor: usize,
     block_planes: usize,
-) -> Result<(ArrayD<T>, ArrayD<bool>), ImageError> {
+) -> Result<(ArrayD<T>, Option<ArrayD<bool>>), ImageError> {
     let mut sums = ArrayD::<T::Sum>::default(IxDyn(shape));
-    let mut counts = ArrayD::<usize>::zeros(IxDyn(shape));
+    let mut counts = None;
     let mut block = shape.to_vec();
     for offset in (0..factor).step_by(block_planes) {
         block[axis] = block_planes.min(factor - offset);
         let origin = input.source_start(&packed_start);
         let (samples, validity) = reader.read(&origin, &block, input.stride)?;
         for (index, plane) in samples.axis_iter(Axis(axis)).enumerate() {
-            let output = Zip::from(sums.index_axis_mut(Axis(axis), 0))
-                .and(counts.index_axis_mut(Axis(axis), 0))
-                .and(plane);
+            let output = Zip::from(sums.index_axis_mut(Axis(axis), 0)).and(plane);
             if let Some(mask) = &validity {
-                output.and(mask.index_axis(Axis(axis), index)).for_each(
-                    |sum, count, &value, &valid| {
+                // Only complete bins reach this loop. Count exclusions from
+                // the full bin so unmasked blocks need no per-pixel counts.
+                let counts = counts.get_or_insert_with(|| ArrayD::from_elem(IxDyn(shape), factor));
+                output
+                    .and(counts.index_axis_mut(Axis(axis), 0))
+                    .and(mask.index_axis(Axis(axis), index))
+                    .for_each(|sum, &value, count, &valid| {
                         if valid {
                             *sum += value.widen();
-                            *count += 1;
+                        } else {
+                            *count -= 1;
                         }
-                    },
-                );
+                    });
             } else {
-                output.for_each(|sum, count, &value| {
-                    *sum += value.widen();
-                    *count += 1;
-                });
+                output.for_each(|sum, &value| *sum += value.widen());
             }
         }
         packed_start[axis] += block[axis];
     }
+    let Some(counts) = counts else {
+        return Ok((sums.mapv(|sum| T::narrow(sum / factor as f64)), None));
+    };
     let values = Zip::from(&sums).and(&counts).map_collect(|&value, &count| {
         if count == 0 {
             T::default()
@@ -415,5 +423,44 @@ fn mean_tile<T: DecimationPixel>(
             T::narrow(value / count as f64)
         }
     });
-    Ok((values, counts.mapv(|count| count != 0)))
+    Ok((values, Some(counts.mapv(|count| count != 0))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_coordinates::LinearCoordinate;
+    use casa_images::{TempImage, TempStoragePolicy};
+
+    #[test]
+    fn mean_counts_unmasked_blocks_on_both_sides_of_a_masked_block() {
+        let mut coordinates = CoordinateSystem::new();
+        coordinates.add_coordinate(LinearCoordinate::new(2, vec![], vec![]));
+        let mut image =
+            TempImage::<f32>::new(vec![6, 2], coordinates, TempStoragePolicy::Memory).unwrap();
+        let pixels = ArrayD::from_shape_fn(IxDyn(&[6, 2]), |i| (i[0] + 10 * i[1]) as f32);
+        image.put_slice(&pixels, &[0, 0]).unwrap();
+        let input = StridedSection {
+            start: &[0, 0],
+            shape: &[6, 2],
+            stride: &[1, 1],
+        };
+        let average = |boxes| {
+            let selection = SubimageSelection::resolve(&image, boxes, None, None, None).unwrap();
+            let reader = PixelSections {
+                image: &image,
+                selection: &selection,
+                mask: None,
+            };
+            mean_tile(&reader, &input, vec![0, 0], &[1, 2], 0, 6, 2).unwrap()
+        };
+        let (all, validity) = average(None);
+        assert_eq!(all, ndarray::array![[2.5, 12.5]].into_dyn());
+        assert!(validity.is_none());
+
+        // Only (2, 0) is missing from the three consecutive two-plane blocks.
+        let (partial, validity) = average(Some("0,0,1,1,3,0,5,1,2,1,2,1"));
+        assert_eq!(partial, ndarray::array![[13.0 / 5.0, 12.5]].into_dyn());
+        assert!(validity.is_none_or(|mask| mask.iter().all(|&valid| valid)));
+    }
 }
