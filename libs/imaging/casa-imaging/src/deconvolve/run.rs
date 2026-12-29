@@ -418,11 +418,8 @@ fn execute_minor_phase(
     let mut zero_iterations_stop = false;
     let mut final_residual_statistics = Some(statistics);
 
-    let can_iterate = inputs.request.imaging.niter > 0
-        && statistics.mask_sum > 0
-        && statistics.peak > inputs.global_threshold * (1.0 + 0.01);
-
-    if can_iterate {
+    let mut controller = Controller::new(inputs.controls);
+    if controller.clean_complete(&statistics).is_none() {
         let cycle_controls = CycleControls {
             iterations: inputs.request.imaging.niter,
             threshold: inputs.global_threshold,
@@ -453,7 +450,6 @@ fn execute_minor_phase(
         if minor.summary.iterations == 0 {
             zero_iterations_stop = true;
         } else {
-            let mut controller = Controller::new(inputs.controls);
             controller.record_minor_cycle(minor.summary.iterations, minor.summary.peak);
             let after_stats = ResidualStatistics {
                 peak: minor.summary.peak,
@@ -575,7 +571,10 @@ fn build_compiled_problem(
         ReconstructionControls::new(0, 1.0, 0.0)
     } else {
         let iterations = imaging.iterations();
-        let base = ReconstructionControls::new(iterations, imaging.gain, imaging.threshold)
+        // CASA stores the Jy threshold as Float before both the initial
+        // convergence check and the minor cycle's strict threshold test.
+        let threshold = f64::from(imaging.threshold as f32);
+        let base = ReconstructionControls::new(iterations, imaging.gain, threshold)
             .with_cycle_limits(iterations.max(1), None)
             .with_hogbom_iteration_accounting(if algorithm == ReconstructionAlgorithm::Hogbom {
                 imaging.hogbom_iteration_mode

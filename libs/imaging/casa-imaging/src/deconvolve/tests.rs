@@ -263,6 +263,37 @@ fn niter_zero_and_hogbom_produce_expected_products() {
     assert_eq!(saved["products"], json!(products));
 }
 
+#[test]
+fn hogbom_checks_the_casa_float_threshold_before_and_during_cleaning() {
+    // CASA 6.7.6.14 deconvolve, gain 1/2. The first two peaks are on
+    // opposite sides of the 1% guard after rounding the threshold to Float.
+    // Exactly 1% permits cleaning. An exact minor-cycle tie takes another step.
+    for (threshold, peak, steps) in [
+        ("2mJy", 0.002_02, 0),
+        ("120uJy", 0.000_121_2, 1),
+        ("25Jy", 25.25, 1),
+        ("10mJy", 0.02, 2),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("point");
+        write_gaussian_psf_and_residual(&prefix, 64, 64, 1, 1, &[(24, 36, peak)]);
+        let request = DeconvolveRequest::from_parameters(&params_with(json!({
+            "imagename": prefix, "niter": 3, "gain": 0.5,
+            "threshold": threshold, "restoration": false,
+        })))
+        .unwrap();
+        let outcome = execute_deconvolve(request, test_context()).unwrap();
+        assert_eq!(outcome.total_minor_iterations, steps, "{threshold}");
+        assert_eq!(outcome.zero_iterations_stop, steps == 0);
+        assert_eq!(prefix.with_extension("model").exists(), steps > 0);
+        let residual = PagedImage::<f32>::open(prefix.with_extension("residual")).unwrap();
+        assert_eq!(
+            residual.get().unwrap()[[24, 36, 0, 0]],
+            peak / (1 << steps) as f32
+        );
+    }
+}
+
 thread_local! {
     pub(super) static CANCEL_AFTER_STAGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
