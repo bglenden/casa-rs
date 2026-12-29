@@ -29,7 +29,7 @@ fn has(quantity: &Quantity, dimension: Dimension) -> bool {
 }
 
 fn record(quantity: &Quantity) -> CasaValue {
-    Quantum::scalar(quantity).to_value()
+    Quantum::scalar(quantity).into_value()
 }
 
 /// Define a user unit in casacore's process-wide unit registry.
@@ -111,7 +111,7 @@ pub(super) fn quantity_of(
             None => Quantum::scalar(&quantity(other)?),
         },
     };
-    Ok(quantum.to_value())
+    Ok(quantum.into_value())
 }
 
 /// A quantity record holding a 1-D array, else `None`.
@@ -146,18 +146,20 @@ pub(super) fn getunit(value: &Variant) -> ConvertResult<CasaValue> {
 /// in SI base units when that has none.
 pub(super) fn convert(value: &Variant, out_unit: &Variant) -> ConvertResult<CasaValue> {
     let holder = quantum_holder(value)?;
-    let target = quantity(out_unit)?.unit().clone();
-    let target = (!target.name().is_empty()).then_some(&target);
+    let output = quantity(out_unit)?;
+    let target = (!output.unit().name().is_empty()).then_some(output.unit());
     let quantum = match holder {
-        Some(quantum) if quantum.is_array() => quantum,
-        _ => Quantum::scalar(&quantity(value)?),
+        Some(quantum) => quantum,
+        None => Quantum::scalar(&quantity(value)?),
     };
-    Ok(quantum.convert(target)?.to_value())
+    Ok(quantum.convert(target)?.into_value())
 }
 
 /// `qa.canonical(v)` and `qa.canon(v)`: `v` in SI base units.
 pub(super) fn canonical(value: &Variant) -> ConvertResult<CasaValue> {
-    Ok(Quantum::scalar(&quantity(value)?).convert(None)?.to_value())
+    Ok(Quantum::scalar(&quantity(value)?)
+        .convert(None)?
+        .into_value())
 }
 
 /// `qa.add`, `qa.sub`, `qa.mul` and `qa.div`.

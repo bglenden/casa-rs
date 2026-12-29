@@ -62,12 +62,12 @@ impl Quantum {
 
     /// `QuantumHolder::toRecord`: `{'unit': unit, 'value': value}`, the
     /// value a float or a NumPy array.
-    pub(crate) fn to_value(&self) -> CasaValue {
-        let value = match &self.shape {
+    pub(crate) fn into_value(self) -> CasaValue {
+        let value = match self.shape {
             None => CasaValue::Float(self.values[0]),
             Some(shape) => CasaValue::Floats {
-                shape: shape.clone(),
-                values: self.values.clone(),
+                shape,
+                values: self.values,
             },
         };
         CasaValue::record([
@@ -78,17 +78,13 @@ impl Quantum {
 
     /// `Quantum::convert`: to `target`, or to SI base units for `None`. The
     /// new unit depends only on the units, so an empty array gets it too.
-    pub(crate) fn convert(&self, target: Option<&Unit>) -> ConvertResult<Self> {
+    pub(crate) fn convert(mut self, target: Option<&Unit>) -> ConvertResult<Self> {
         let (scaling, unit) = conversion(&self.unit, target)?;
-        Ok(Self {
-            values: self
-                .values
-                .iter()
-                .map(|&value| scaling.apply(value))
-                .collect(),
-            shape: self.shape.clone(),
-            unit,
-        })
+        for value in &mut self.values {
+            *value = scaling.apply(*value);
+        }
+        self.unit = unit;
+        Ok(self)
     }
 }
 
