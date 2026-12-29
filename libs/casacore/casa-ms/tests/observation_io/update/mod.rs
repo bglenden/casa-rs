@@ -219,6 +219,8 @@ fn a_model_pass_reads_one_group_and_writes_another() {
     let bound = session
         .write_bytes(&four, &[0])
         .expect("bound after seeding");
+    let half = per_times(session.observation(), request(0..4, 0), 4);
+    let half_bound = session.write_bytes(&half, &[0]).unwrap();
     drop(session);
     assert_eq!(
         read(&v4, "corrected", 0..8),
@@ -234,13 +236,10 @@ fn a_model_pass_reads_one_group_and_writes_another() {
         (6, 0),
         "six chunks of [5, 10, 4, 4] written whole from the held windows"
     );
-    // The session's bound holds the windows and a chunk decoded and
-    // encoded beside them.
-    assert_eq!(
-        bound,
-        report.held_bytes + 2 * 5 * 10 * 4 * 4 * size_of::<Complex32>(),
-        "the windows and a chunk replaced"
-    );
+    // Both requests need the same array, claims, directory workspace
+    // and physical chunk. Only the second channel chunk leaves the window.
+    assert_eq!(bound - half_bound, report.held_bytes / 2);
+    assert!(bound > report.held_bytes + 2 * 5 * 10 * 4 * 4 * size_of::<Complex32>());
     assert_eq!(
         report.held_bytes,
         5 * 10 * 8 * 4 * (8 + 1) + 2 * size_of::<usize>(),

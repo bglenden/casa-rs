@@ -153,9 +153,19 @@ where
             + self.chunk_count() * size_of::<usize>()
     }
 
-    /// Bytes one decoded chunk holds.
-    pub(super) fn chunk_bytes(&self) -> usize {
-        self.chunk.iter().product::<usize>() * size_of::<T>()
+    /// The binding owns an array metadata copy. Replacement holds a
+    /// decoded chunk beside the encoder's output capacity. Use the larger
+    /// of Zstd's compression bound and Blosc's 16-byte overhead for all codecs.
+    pub(super) fn workspace_bytes(&self) -> (usize, usize) {
+        let raw = self
+            .chunk
+            .iter()
+            .fold(size_of::<T>(), |n, &d| n.saturating_mul(d));
+        let encoded = zstd_safe::compress_bound(raw).max(raw.saturating_add(16));
+        (
+            super::opening::handle_bytes(&self.array),
+            raw.saturating_add(encoded),
+        )
     }
 
     /// Chunks in one row over the held channels.
@@ -294,6 +304,7 @@ where
         let Some(held) = self.held.take() else {
             return Ok(());
         };
+        let store = self.array.storage();
         let first_channel_chunk = self.channels.start / self.chunk[2];
         let channel_chunks = self.channels.len().div_ceil(self.chunk[2]);
         for (index, count) in held.counts.iter().enumerate() {
@@ -310,6 +321,7 @@ where
                 product as u64,
             ];
             self.write_chunk(&held, indices, *count, options)?;
+            store.sync_after_chunk().map_err(storage)?;
         }
         Ok(())
     }

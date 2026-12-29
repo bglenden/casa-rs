@@ -499,8 +499,9 @@ impl UpdateSession {
     /// it is given: what a pass that writes admits for it. On MSv2, the
     /// cells of the largest batch's rows, built or read and merged, and the
     /// mutation that writes them, or the seeding of a `MODEL_DATA` the
-    /// session creates. On MSv4 it covers one partition's windows and the
-    /// chunks they replace, or the workspace to seed the declared groups.
+    /// session creates. On MSv4 it covers all bindings and claims plus
+    /// the larger of group initialization and writing (one partition's
+    /// windows, one chunk replacement and pending directory syncs).
     ///
     /// # Errors
     ///

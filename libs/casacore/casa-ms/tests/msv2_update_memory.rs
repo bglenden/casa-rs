@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! An MSv2 updater holds at most what its session says it does
+//! An updater holds at most what its session says it does
 //! ([`UpdateSession::write_bytes`]), so a pass that writes back can admit
 //! it before it writes: creating and seeding `MODEL_DATA`, writing whole
 //! cells, and merging masked writes into cells read back, one target and
-//! two.
+//! two. With MSv4, exercise many more chunk directories than one window holds.
 //!
 //! This binary's global allocator counts the live heap; each law compares
 //! with the bound the most the heap rises, from just before the updater is
@@ -355,8 +355,65 @@ fn an_msv2_updater_holds_at_most_its_bound() {
             None,
         );
     }
+    #[cfg(feature = "msv4")]
+    check(
+        "MSv4 pending directories",
+        many_chunk_directories(root.path()),
+        None,
+    );
     check_packed_mutation_footprint(root.path(), &mut breaches);
     assert!(breaches.is_empty(), "{breaches:#?}");
+}
+
+/// Each visibility chunk has its own directory. Absent chunks also
+/// exercise directory creation and the synchronization of their ancestors.
+#[cfg(feature = "msv4")]
+fn many_chunk_directories(root: &Path) -> Rise {
+    use std::fs;
+    use std::sync::Arc;
+    use zarrs::array::Array;
+    use zarrs::filesystem::FilesystemStore;
+
+    let fixture = include_bytes!("fixtures/ms_trial/ms_trial.ps.zarr.tgz");
+    tar::Archive::new(flate2::read::GzDecoder::new(fixture.as_slice()))
+        .unpack(root)
+        .unwrap();
+    let path = root.join("ms_trial.ps.zarr");
+    let dataset = path.join("ms_trial_0");
+    // Drop the fixture's cached copies of the original grid.
+    for group in [&path, &dataset] {
+        let header = group.join("zarr.json");
+        let mut metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(&header).unwrap()).unwrap();
+        metadata
+            .as_object_mut()
+            .unwrap()
+            .remove("consolidated_metadata");
+        fs::write(header, metadata.to_string()).unwrap();
+    }
+    let variable = dataset.join("VISIBILITY");
+    fs::remove_dir_all(variable.join("c")).unwrap();
+    let header = variable.join("zarr.json");
+    let mut metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(&header).unwrap()).unwrap();
+    metadata["chunk_grid"]["configuration"]["chunk_shape"] = serde_json::json!([1, 1, 2, 4]);
+    fs::write(header, metadata.to_string()).unwrap();
+
+    let target = UpdateTarget::new("base", WritableRole::Visibilities);
+    let session = open_update(&path, &OpenOptions::default(), &[target]).unwrap();
+    let request = request(&session, 0..8, 12);
+    let mut patches = patches(&session, &request, false);
+    assert_eq!(patches.len(), 1);
+    let values = &mut patches[0].values;
+    for ((s, c, p), value) in values.indexed_iter_mut() {
+        *value = Complex32::new(s as f32, (4 * c + p) as f32);
+    }
+    let rise = measure(&session, &request, &[0], &patches);
+    let store = Arc::new(FilesystemStore::new(&path).unwrap());
+    let array = Array::open(store, "/ms_trial_0/VISIBILITY").unwrap();
+    let written: Vec<Complex32> = array.retrieve_array_subset(&array.subset_all()).unwrap();
+    assert_eq!(written, patches[0].values.as_slice().unwrap());
+    rise
 }
 
 /// Packed selected-row mutation with shared `Arc` `Complex32Grid` and

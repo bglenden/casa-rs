@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Rewrite every partition's `base` visibilities of a store with the values
 //! it holds, through an update session, and report the pass's time, the
-//! time its updaters' finishes took (an MSv4 updater synchronizes the
-//! directories it changed there) and the update reports: the cost of
+//! time its updaters' finishes took (including any remaining MSv4
+//! directory syncs) and the update reports: the cost of
 //! write-back's atomic chunk replacement and synchronization at scale.
 //!
 //! ```text
