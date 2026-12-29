@@ -99,7 +99,7 @@ impl MeasuresProvider for TestMeasuresProvider {
         Ok(tai_mjd - 32.0 / SECONDS_PER_DAY)
     }
 
-    fn igrf_coefficients(&self, _decimal_year: f64) -> Result<(Vec<f64>, usize), String> {
+    fn igrf_coefficients_at_mjd(&self, _tdb_mjd: f64) -> Result<(Vec<f64>, usize), String> {
         let mut coefficients = vec![0.0; 13 * 15];
         coefficients[0] = -29_440.0;
         coefficients[1] = -1_500.0;

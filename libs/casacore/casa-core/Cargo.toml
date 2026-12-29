@@ -22,7 +22,6 @@ workspace = true
 ndarray.workspace = true
 num-complex.workspace = true
 sofars.workspace = true
-time = "0.3"
 tracing.workspace = true
 
 [dev-dependencies]
