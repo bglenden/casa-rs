@@ -247,6 +247,9 @@ pub(super) fn project_coordinate_columns(
         CoordinateModel::Stokes(stokes) => {
             return project_axis(world, pixel, |v| stokes.pixel_at_world(v));
         }
+        CoordinateModel::Tabular(tabular) => {
+            return project_axis(world, pixel, |v| tabular.pixel_at_world(v));
+        }
         CoordinateModel::Direction(direction) if world.nrows() == 2 => {
             for i in 0..world.ncols() {
                 let point = [world[[0, i]], world[[1, i]]];
@@ -1105,6 +1108,20 @@ mod tests {
         assert!(matches!(
             system.to_world_columns(invalid.view()),
             Err(CoordinateError::AxisOutOfRange { .. })
+        ));
+    }
+
+    #[test]
+    fn tabular_inverse_columns_use_the_live_transform() {
+        let mut system = CoordinateSystem::new();
+        let axis = TabularCoordinate::new(vec![0., 2., 6.], vec![16., 12., -8.], "Time", "s");
+        system.add_coordinate(axis.with_linear_transform(-2.0).unwrap());
+        let world = array![[8., 16., 20., 24., 44., 64., 74.]];
+        let pixels = system.to_pixel_columns(world.view()).unwrap();
+        assert_eq!(pixels, array![[-2., 0., 1., 2., 4., 6., 7.]]);
+        assert!(matches!(
+            system.to_pixel_columns_or_nan(array![[24., f64::NAN]].view()),
+            Err(CoordinateError::ConversionFailed(_))
         ));
     }
 
