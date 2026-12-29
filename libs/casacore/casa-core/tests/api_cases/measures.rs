@@ -884,6 +884,51 @@ fn direction_j2000_jmean_needs_epoch() {
 }
 
 #[test]
+fn frame_rotation_resolves_ut1_offsets_and_razes_local_sidereal_time() {
+    let ut1 = |day| MEpoch::from_mjd(day, EpochRef::UT1);
+    let frame = MeasFrame::new()
+        .with_measures(test_measures())
+        .with_position(MPosition::new_itrf(0., 6_371_200., 0.))
+        .with_epoch(ut1(59032.));
+    let source = MDirection::from_angles(0., 0., DirectionRef::TOPO);
+    let hour_angle = |f: &MeasFrame| {
+        source
+            .convert_to(DirectionRef::HADEC, f)
+            .unwrap()
+            .as_angles()
+            .0
+    };
+    let original = hour_angle(&frame);
+    let frame = frame.with_epoch(ut1(59031.75).with_offset(ut1(0.25)));
+    assert_eq!(hour_angle(&frame), original);
+
+    let frame = frame.with_epoch(ut1(59032.25));
+    let change = sofars::vm::anpm(hour_angle(&frame) - original);
+    assert!(close(change, std::f64::consts::FRAC_PI_2, 0.005));
+    // A whole LAST day yields zero hour angle for this source with no polar
+    // motion, even though the site is at 90 degrees east.
+    let frame = frame.with_epoch(ut1(59032.25).with_razing(true));
+    assert!(hour_angle(&frame).abs() < 1e-14);
+}
+
+#[test]
+fn frame_precession_resolves_tt_offsets_before_razing() {
+    let tt = |day| MEpoch::from_mjd(day, EpochRef::TT);
+    let source = MDirection::from_angles(1.2, 0.4, DirectionRef::J2000);
+    let mean = |f: &MeasFrame| source.convert_to(DirectionRef::JMEAN, f).unwrap().cosines();
+    let frame = MeasFrame::new().with_epoch(tt(59032.));
+    let original = mean(&frame);
+    let frame = frame.with_epoch(tt(58849.).with_offset(tt(183.)));
+    assert_eq!(mean(&frame), original);
+
+    let shifted = tt(59031.75).with_offset(tt(0.5));
+    let frame = frame.with_epoch(shifted.clone());
+    assert!(angular_sep(&mean(&frame), &original) > 1e-7);
+    let frame = frame.with_epoch(shifted.with_razing(true));
+    assert_eq!(mean(&frame), original);
+}
+
+#[test]
 fn direction_jmean_jtrue_roundtrip() {
     let dir = MDirection::from_angles(1.0, 0.5, DirectionRef::J2000);
     let epoch = MEpoch::from_mjd(J2000_MJD, EpochRef::UTC);
