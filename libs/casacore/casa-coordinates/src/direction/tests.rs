@@ -189,6 +189,33 @@ fn roundtrip_within_a_pixel_of_the_reference() {
 }
 
 #[test]
+fn tan_origin_ignores_signed_zero() {
+    let tan = Projection::new(ProjectionType::TAN);
+    for x in [0.0, -0.0] {
+        for y in [0.0, -0.0] {
+            assert_eq!(tan.deproject(x, y).unwrap(), (0.0, FRAC_PI_2));
+        }
+    }
+    assert_eq!(tan.deproject(1e-20, 0.0).unwrap().0, FRAC_PI_2);
+}
+
+#[test]
+fn tan_origin_matches_casa_at_the_reference_pixel() {
+    let coord = DirectionCoordinate::new(
+        DirectionRef::J2000,
+        Projection::new(ProjectionType::TAN),
+        [1.0, 0.4],
+        [-1e-4, 1e-4],
+        [8.0, 8.0],
+    );
+    assert_eq!(coord.pixel_to_world([8.0, 8.0]).unwrap(), [1.0, 0.4]);
+    let south = coord.with_reference_value([1.0, -FRAC_PI_2]);
+    let [lon, lat] = south.pixel_to_world([8.0, 8.0]).unwrap();
+    assert!((lon - (1.0 + PI)).abs() < TOL);
+    assert_eq!(lat, -FRAC_PI_2);
+}
+
+#[test]
 fn roundtrip_tan() {
     let proj = Projection::new(ProjectionType::TAN);
     let crval = [1.0, 0.5];
