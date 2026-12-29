@@ -120,15 +120,16 @@ pub enum RecordExpressionType {
 /// are known to be scalar Booleans. Keep the general evaluator for nullable
 /// or dynamic expressions, broadcasts, and constants that can fail (including
 /// a bad subscript on a fixed-shape column).
-pub(super) fn can_short_circuit(expr: &Expr, table: &Table) -> Result<bool, TaqlError> {
+pub(super) fn can_short_circuit(mut expr: &Expr, table: &Table) -> Result<bool, TaqlError> {
     fn supported(expr: &Expr, schema: &crate::TableSchema) -> bool {
         use BinaryOp::*;
         match expr {
             Expr::Literal(Literal::Bool(_) | Literal::Int(_) | Literal::Float(_) | Literal::String(_))
             | Expr::RowNumber => true,
+            // Let check report unknown columns even on empty tables.
             Expr::ColumnRef(column) => schema
                 .column(&column.column)
-                .is_some_and(|c| matches!(c.column_type(), ColumnType::Scalar)),
+                .is_none_or(|c| matches!(c.column_type(), ColumnType::Scalar)),
             Expr::ArrayIndex { array, indices } => {
                 matches!(array.as_ref(), Expr::ColumnRef(column)
                     if matches!(schema.column(&column.column).map(|c| c.column_type()),
@@ -145,6 +146,13 @@ pub(super) fn can_short_circuit(expr: &Expr, table: &Table) -> Result<bool, Taql
         }
     }
 
+    while let Expr::Unary {
+        op: UnaryOp::Not,
+        operand,
+    } = expr
+    {
+        expr = operand;
+    }
     if matches!(
         expr,
         Expr::Binary {
@@ -164,24 +172,29 @@ fn check(expr: &Expr, table: &Table) -> Result<ExprType, TaqlError> {
     let expression_type = match expr {
         Literal(value) => scalar(literal_kind(value)),
         RowNumber => scalar(Kind::Int),
-        ColumnRef(column) => table
-            .schema()
-            .and_then(|schema| schema.column(&column.column))
-            .map(|column| {
-                let shape = match column.column_type() {
-                    ColumnType::Scalar => Shape::Scalar,
-                    ColumnType::Array(ArrayShapeContract::Fixed { shape }) => {
-                        Shape::Array(Some(shape.len()))
-                    }
-                    ColumnType::Array(ArrayShapeContract::Variable { ndim }) => Shape::Array(*ndim),
-                    ColumnType::Record => Shape::Unknown,
-                };
-                (
-                    column.data_type().map_or(Kind::Unknown, primitive_kind),
-                    shape,
-                )
-            })
-            .unwrap_or((Kind::Unknown, Shape::Unknown)),
+        ColumnRef(column) => {
+            let Some(schema) = table.schema() else {
+                return Ok((Kind::Unknown, Shape::Unknown));
+            };
+            let column =
+                schema
+                    .column(&column.column)
+                    .ok_or_else(|| TaqlError::ColumnNotFound {
+                        name: column.to_string(),
+                    })?;
+            let shape = match column.column_type() {
+                ColumnType::Scalar => Shape::Scalar,
+                ColumnType::Array(ArrayShapeContract::Fixed { shape }) => {
+                    Shape::Array(Some(shape.len()))
+                }
+                ColumnType::Array(ArrayShapeContract::Variable { ndim }) => Shape::Array(*ndim),
+                ColumnType::Record => Shape::Unknown,
+            };
+            (
+                column.data_type().map_or(Kind::Unknown, primitive_kind),
+                shape,
+            )
+        }
         Unary { op, operand } => {
             let (kind, shape) = check(operand, table)?;
             match op {

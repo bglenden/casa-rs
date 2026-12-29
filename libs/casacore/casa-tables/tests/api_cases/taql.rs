@@ -293,6 +293,15 @@ fn select_scalar_guards_only_read_reachable_samples() {
         rows("DD=1 && (FLAG[1] || FLAG[0])").unwrap().row_numbers(),
         &[1, 2]
     );
+    assert_eq!(
+        rows("NOT (DD=1 && FLAG[1])").unwrap().row_numbers(),
+        &[0, 2]
+    );
+    assert_eq!(
+        rows("DD>0 && !(DD!=1 || FLAG[1])").unwrap().row_numbers(),
+        &[2]
+    );
+    assert_eq!(rows("!(!(DD=1 && FLAG[1]))").unwrap().row_numbers(), &[1]);
     let result = table
         .query_result("USING STYLE GLISH SELECT !FLAG[2] AS clear WHERE DD=1 AND !FLAG[2]")
         .unwrap();
@@ -304,6 +313,8 @@ fn select_scalar_guards_only_read_reachable_samples() {
 
     for filter in [
         "FLAG[1] && DD=1",
+        "NOT (FLAG[1] && DD=1)",
+        "NOT (TRUE || FLAG)",
         "FLAG[1] || DD!=1",
         "DD=1 && FLAG[2]",
         "FALSE && FLAG[missing]",
@@ -319,6 +330,27 @@ fn select_scalar_guards_only_read_reachable_samples() {
     assert_eq!(
         rows("ntrue(TRUE || FLAG)=2").unwrap().row_numbers(),
         &[1, 2]
+    );
+}
+
+#[test]
+fn select_guard_validates_columns_on_empty_tables() {
+    let table = Table::with_schema(
+        TableSchema::new(vec![ColumnSchema::scalar("GOOD", PrimitiveType::Bool)]).unwrap(),
+    );
+    for guard in ["FALSE AND missing", "NOT (GOOD OR missing)"] {
+        let stmt = taql::parse(&format!("SELECT * WHERE {guard}")).unwrap();
+        assert!(matches!(
+            taql::execute_readonly_for_tool(&stmt, &table),
+            Err(taql::TaqlError::ColumnNotFound { name }) if name == "missing"
+        ));
+    }
+    assert_eq!(
+        table
+            .query("SELECT * WHERE !(GOOD OR TRUE)")
+            .unwrap()
+            .row_count(),
+        0
     );
 }
 

@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use casa_core::{RecordField, RecordValue, Value};
 
 use super::TaqlError;
-use super::ast::{BinaryOp, Expr, SelectStatement};
+use super::ast::{BinaryOp, Expr, SelectStatement, UnaryOp};
 use super::eval::{EvalContext, eval_expr};
 
 /// Find the first physical row satisfying a prepared selection's WHERE
@@ -24,6 +24,7 @@ pub fn first_matching_row(
     };
     super::mscal_lookup::bind(&mut predicate, table, sel.style)?;
     super::mscal_help::fold_filter(&mut predicate, table, sel.style)?;
+    let scalar_guard = super::type_check::can_short_circuit(&predicate, table)?;
     let mut columns = HashSet::new();
     let mut all_columns = false;
     collect_filter_columns(&mut predicate, &mut columns, &mut all_columns);
@@ -52,7 +53,7 @@ pub fn first_matching_row(
             style: sel.style,
             measures: table.measures_provider(),
         };
-        if matches_where(&predicate, &context)? {
+        if matches_where(&predicate, &context, scalar_guard)? {
             return Ok(Some(row_index));
         }
     }
@@ -112,18 +113,29 @@ fn read_expression_row(
     Ok(RecordValue::new(fields.into_iter().flatten().collect()))
 }
 
-pub(super) fn matches_where(expr: &Expr, context: &EvalContext<'_>) -> Result<bool, TaqlError> {
+pub(super) fn matches_where(
+    expr: &Expr,
+    context: &EvalContext<'_>,
+    scalar_guard: bool,
+) -> Result<bool, TaqlError> {
+    let matches = |child| matches_where(child, context, scalar_guard);
     match expr {
+        // First-row searches also accept dynamic predicates. Negating the
+        // WHERE truth value of a nullable operand would turn NULL into true.
+        Expr::Unary {
+            op: UnaryOp::Not,
+            operand,
+        } if scalar_guard => Ok(!matches(operand)?),
         Expr::Binary {
             left,
             op: BinaryOp::Or,
             right,
-        } => Ok(matches_where(left, context)? || matches_where(right, context)?),
+        } => Ok(matches(left)? || matches(right)?),
         Expr::Binary {
             left,
             op: BinaryOp::And,
             right,
-        } => Ok(matches_where(left, context)? && matches_where(right, context)?),
+        } => Ok(matches(left)? && matches(right)?),
         _ => eval_expr(expr, context)?.to_bool(),
     }
 }

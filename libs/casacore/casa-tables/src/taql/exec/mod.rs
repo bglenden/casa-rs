@@ -224,7 +224,7 @@ fn select_rows_impl(
                 measures: table.measures_provider(),
             };
             let selected = if scalar_guard {
-                super::selection_filter::matches_where(&where_clause, &ctx)?
+                super::selection_filter::matches_where(&where_clause, &ctx, scalar_guard)?
             } else {
                 eval_expr(&where_clause, &ctx)?.to_bool()?
             };
