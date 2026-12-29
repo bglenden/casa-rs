@@ -520,6 +520,13 @@ pub(crate) fn rebin_coordinates(
     if coords.n_pixel_axes() == 0 {
         return Ok(());
     }
+    if factors.iter().enumerate().any(|(axis, &factor)| {
+        factor > 1 && coords.pixel_axis_type(axis) == Some(CoordinateType::Stokes)
+    }) {
+        return Err(ImageError::CasaSelection(
+            "You cannot rebin a Stokes axis".into(),
+        ));
+    }
     let mut record = coords.to_record();
     *coords = rebin_coordinate_record(&mut record, factors)?;
     Ok(())
