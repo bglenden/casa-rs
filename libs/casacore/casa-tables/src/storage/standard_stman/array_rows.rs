@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Selected SSM array payloads and metadata share column and bucket registration.
+use std::borrow::Cow;
+
 use casa_core::RecordValue;
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 
@@ -408,9 +410,7 @@ pub(super) fn read<R: ReadCell>(
         let (mut file, bucket, first) =
             index::single_row_bucket(file, header, index_nr, *row as u64)?;
         let position = indirect_offset_position(header, column_offset, col_desc, *row, first)?;
-        let mut bytes = [0; 8];
-        read_bucket_range(&mut file, header, bucket, position, &mut bytes)?;
-        let offset = decode_offset(header, bytes);
+        let offset = read_indirect_offset(&mut file, header, bucket, position)?;
         let mut reader = open_indirect_array(file_path, header)?;
         let data_type =
             CasacoreDataType::from_primitive_type(col_desc.require_primitive_type()?, false);
@@ -569,6 +569,92 @@ fn open_indirect_array(
     DataFile::is_file(&array_path)
         .then(|| StManArrayFileReader::open(&array_path, header.big_endian))
         .transpose()
+}
+
+/// Source for a surviving indirect array column. The structural edit holds
+/// the manager stable until the replacement has been staged.
+pub(crate) struct IndirectRewriteReader<'a> {
+    file: DataFile,
+    layout: Cow<'a, SelectedScalarLayout>,
+    array_file: Option<StManArrayFileReader>,
+    desc: &'a ColumnDescContents,
+    data_type: CasacoreDataType,
+    column_offset: usize,
+    index_nr: usize,
+}
+
+impl<'a> IndirectRewriteReader<'a> {
+    pub(crate) fn open(
+        path: &Path,
+        dat: &'a crate::storage::table_control::TableDatContents,
+        manager: &crate::storage::table_control::DataManagerEntry,
+        desc: &'a ColumnDescContents,
+    ) -> Result<Option<Self>, StorageError> {
+        if !is_ssm_array_file_indirect(desc)
+            || desc.data_type == CasacoreDataType::TpString
+            || desc.is_record()
+        {
+            return Ok(None);
+        }
+        // Look up the original manager slot. Removing an earlier column can shift it.
+        let Some(slot) = dat
+            .column_set
+            .columns
+            .iter()
+            .filter(|c| c.dm_seq_nr == manager.seq_nr)
+            .position(|c| c.original_name == desc.col_name)
+        else {
+            return Ok(None);
+        };
+        let mut file = DataFile::open(path)?;
+        let layout = match dat
+            .standard
+            .get(manager.seq_nr)
+            .and_then(|r| r.for_file(&file))
+        {
+            Some(layout) => Cow::Borrowed(layout),
+            None => Cow::Owned(SelectedScalarLayout::read(&mut file, &manager.data)?),
+        };
+        let (column_offset, index_nr) = selected_binding(&layout.dm_info, desc, slot)?;
+        Ok(Some(Self {
+            file,
+            array_file: open_indirect_array(path, &layout.header)?,
+            data_type: CasacoreDataType::from_primitive_type(desc.require_primitive_type()?, false),
+            layout,
+            desc,
+            column_offset,
+            index_nr,
+        }))
+    }
+
+    pub(crate) fn read(&mut self, row: usize) -> Result<Option<Value>, StorageError> {
+        let header = &self.layout.header;
+        let index = selected_index(&self.layout.indices, self.index_nr, self.desc)?;
+        let (bucket, first, _) = index.find_bucket(row as u64).ok_or_else(|| {
+            StorageError::FormatMismatch(format!("SSM index has no bucket for row {row}"))
+        })?;
+        let position = indirect_offset_position(header, self.column_offset, self.desc, row, first)?;
+        let offset = read_indirect_offset(&mut self.file, header, bucket, position)?;
+        Ok(read_ssm_indirect_cell(
+            self.array_file.as_mut(),
+            offset,
+            self.data_type,
+            self.desc,
+            row,
+        )?
+        .map(Value::Array))
+    }
+}
+
+fn read_indirect_offset(
+    file: &mut DataFile,
+    header: &SsmHeader,
+    bucket: u32,
+    position: usize,
+) -> Result<i64, StorageError> {
+    let mut bytes = [0; 8];
+    read_bucket_range(file, header, bucket, position, &mut bytes)?;
+    Ok(decode_offset(header, bytes))
 }
 
 fn indirect_offset_position(

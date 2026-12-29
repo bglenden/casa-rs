@@ -23,7 +23,9 @@ use std::cell::RefCell;
 use super::*;
 use crate::storage::StorageError;
 use crate::storage::row_changes::StagedEdit;
-use crate::storage::standard_stman::{dm_name_from_blob, rewrite_ssm_columns};
+use crate::storage::standard_stman::{
+    IndirectRewriteReader, dm_name_from_blob, rewrite_ssm_columns,
+};
 use crate::storage::table_control::{ColumnDescContents, TableDatContents, TableDatResult};
 
 /// Prefix of the files of the storage manager with sequence number `seq_nr`:
@@ -470,7 +472,13 @@ fn rewrite_shared_group(
         "StandardStMan" => {
             let name = dm_name_from_blob(&manager.data)
                 .unwrap_or_else(|| columns[0].data_manager_group.clone());
-            let cache = RefCell::new((usize::MAX, 0, Vec::new()));
+            // A materialized or edited table can own values newer than the manager.
+            let retained = if table.inner.rows_are_loaded() || table.inner.generation() != 0 {
+                None
+            } else {
+                table.inner.retained_plain_table_dat()
+            };
+            let cache = RefCell::new((usize::MAX, 0, Vec::new(), None));
             rewrite_ssm_columns(
                 source,
                 staged,
@@ -478,14 +486,29 @@ fn rewrite_shared_group(
                 table.row_count(),
                 &name,
                 |column, row| {
-                    let mut slot = cache.borrow_mut();
-                    if slot.0 != column || row < slot.1 || row - slot.1 >= slot.2.len() {
-                        let values = structural_cells(table, &columns[column], row)
-                            .map_err(|error| StorageError::FormatMismatch(error.to_string()))?;
-                        *slot = (column, row, values);
+                    let (current, start, values, reader) = &mut *cache.borrow_mut();
+                    if *current != column {
+                        *current = column;
+                        *values = Vec::new();
+                        *reader = None;
+                        if let Some(dat) = retained {
+                            *reader = IndirectRewriteReader::open(
+                                source,
+                                dat,
+                                manager,
+                                &columns[column],
+                            )?;
+                        }
                     }
-                    let offset = row - slot.1;
-                    Ok(slot.2[offset].take())
+                    if let Some(reader) = reader {
+                        return reader.read(row);
+                    }
+                    if row < *start || row - *start >= values.len() {
+                        *values = structural_cells(table, &columns[column], row)
+                            .map_err(|error| StorageError::FormatMismatch(error.to_string()))?;
+                        *start = row;
+                    }
+                    Ok(values[row - *start].take())
                 },
             )
             .map_err(TableError::from)
