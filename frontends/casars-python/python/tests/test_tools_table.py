@@ -299,6 +299,50 @@ def table_files(root: Path) -> dict[str, bytes]:
     }
 
 
+def test_putcolkeywords_preserves_phase_reference(
+    fixtures: dict[str, Path], tmp_path: Path
+) -> None:
+    path = tmp_path / "phase.ms"
+    shutil.copytree(fixtures["ms"], path)
+    table = tools.table()
+    assert table.open(str(path / "FIELD"), nomodify=False)
+    # Use a fixed frame so a variable reference column cannot mask a change.
+    frame = {"Ref": "J2000", "type": "direction"}
+    assert table.putcolkeyword("PHASE_DIR", "MEASINFO", frame)
+    assert table.putcolkeywords("PHASE_DIR", {"MEASINFO.Ref": "B1950"})
+    assert table.close()
+
+    metadata = tools.msmetadata()
+    assert metadata.open(str(path))
+    assert metadata.phasecenter(0)["refer"] == "J2000"
+    assert metadata.done()
+
+    assert table.open(str(path / "FIELD"), nomodify=False)
+    keywords = table.getcolkeywords("PHASE_DIR")
+    assert keywords["MEASINFO"] == frame
+    assert keywords["MEASINFO.Ref"] == "B1950"
+    assert table.putcolkeyword("PHASE_DIR", "MEASINFO.Ref", "ICRS")
+    assert table.getcolkeyword("PHASE_DIR", "MEASINFO.Ref") == "ICRS"
+    assert table.getcolkeywords("PHASE_DIR")["MEASINFO.Ref"] == "B1950"
+    assert table.done()
+
+
+def test_putkeywords_uses_literal_field_names(tmp_path: Path) -> None:
+    path = str(tmp_path / "keywords.table")
+    table = tools.table()
+    assert table.create(path, {"id": {"valueType": "int"}})
+    assert table.putkeyword("meta", {"unit": "m"})
+    assert table.putkeywords({"meta.unit": "km"})
+    assert table.getkeyword("meta.unit") == "m"
+    assert table.putkeywords({"meta.unit": "cm", "other.id": 7})
+    with pytest.raises(RuntimeError, match=r"incorrect data type used for field meta[.]unit"):
+        table.putkeywords({"meta.unit": 1})
+    assert table.close()
+    assert table.open(path)
+    assert table.getkeywords() == {"meta": {"unit": "m"}, "meta.unit": "cm", "other.id": 7}
+    assert table.done()
+
+
 def test_writes_to_keywords_and_info_leave_the_storage_managers_alone(
     fixtures: dict[str, Path], tmp_path: Path
 ) -> None:

@@ -739,7 +739,7 @@ impl PyTableTool {
         })
     }
 
-    /// Define several table keywords; the ones already there stay.
+    /// Merge table keywords using each dictionary key as a literal field name.
     #[pyo3(signature = (value), text_signature = "($self, value)")]
     fn putkeywords(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let fields = record_fields(value)?;
@@ -774,7 +774,7 @@ impl PyTableTool {
         })
     }
 
-    /// Define several keywords of a column; the ones already there stay.
+    /// Merge column keywords using each dictionary key as a literal field name.
     #[pyo3(signature = (columnname, value), text_signature = "($self, columnname, value)")]
     fn putcolkeywords(
         &self,
