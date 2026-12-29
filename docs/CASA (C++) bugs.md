@@ -7929,6 +7929,19 @@ A replacement can remove a retired grid in its own MAIN directory after
 checking the current model records. The standalone
 `calibration_ft_oracle.py` fixture exercises the replacement sequence.
 
+## `msmetadata.datadescids` drops earlier IDs for repeated setups
+
+In `mssel_test_small.ms`, copy row 1 of `DATA_DESCRIPTION` to a new row 3.
+Both rows describe spectral window 1 and polarization 0. CASA 6.7.6.14
+returns only `[3]` for `msmetadata.datadescids(spw=1, pol=0)`. Selecting
+MAIN by that ID misses all 529 rows that still reference ID 1.
+
+casa-rs intentionally returns `[1, 3]`. Each matching row is a distinct
+data description ID, even if MAIN does not yet reference it. Returning
+all matches in row order agrees with `spwfordatadesc` and `polidfordatadesc`
+and preserves the full selection. See
+`test_msmetadata_datadescids_keeps_repeated_pairs_in_row_order`.
+
 ## TaQL derived geometry treats an ephemeris field offset as a direction
 
 CASA 6.7.6.14 `msmetadata.phasecenter(field, epoch)` follows the attached
