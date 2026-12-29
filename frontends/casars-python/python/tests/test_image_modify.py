@@ -131,6 +131,29 @@ def test_direction_disk_and_spectral_index(casa, shape, direction, spectral):
         assert np.count_nonzero(results[0]) == 0
 
 
+def test_repeated_tabular_pair_preserves_image_on_failed_extrapolation(casa):
+    cl = casa.componentlist()
+    assert cl.addcomponent(flux=4.0, dir="J2000 0deg 0deg", freq="LSRK 1GHz")
+    assert cl.setspectrum(
+        0, type="tabular", tabularfreqs=[1.1e9, 1.415e9, 1.415e9], tabularflux=[2.0, 5.0, 3.5]
+    )
+    record = cl.torecord()
+    cl.done()
+    for module in (casa, tools):
+        image = module.image()
+        # The last channel needs the repeated pair after two valid samples.
+        assert image.fromshape(shape=[7, 7, 1, 3])
+        assert image.setbrightnessunit("Jy/pixel")
+        original = np.ones((7, 7, 1, 3), dtype=np.float32)
+        assert image.putchunk(original)
+        history = image.history()
+        with pytest.raises(RuntimeError, match="data has repeated x values"):
+            image.modify(record, subtract=False)
+        np.testing.assert_array_equal(image.getchunk(), original)
+        assert image.history() == history
+        assert image.done()
+
+
 def test_point_beyond_sin_horizon_does_not_block_visible_component(casa, tmp_path):
     cl = casa.componentlist()
     assert cl.addcomponent(flux=100.0, dir="J2000 12h00m00s +00d00m00s")

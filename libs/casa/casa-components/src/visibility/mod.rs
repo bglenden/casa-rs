@@ -132,8 +132,8 @@ impl SpectralModel {
     /// # Errors
     ///
     /// [`ComponentError::Spectrum`] for a tabular spectrum casa-rs does not
-    /// evaluate (see the module documentation) or a reference frequency that
-    /// is not positive.
+    /// evaluate (see the module documentation), repeated frequencies in
+    /// the selected interpolation pair, or a nonpositive reference frequency.
     pub fn sample_stokes(
         &self,
         frequency_hz: f64,
@@ -235,7 +235,14 @@ fn tabular_stokes(
         })
         .clamp(1, frequencies.len() - 1);
     let (x1, x2) = (frequencies[upper - 1], frequencies[upper]);
-    let fraction = (frequency_hz - x1) / (x2 - x1);
+    // InterpolateArray1D::linear checks nearAbs only on the selected pair.
+    let spacing = x2 - x1;
+    if spacing.abs() <= NEAR_ABS {
+        return Err(refused(
+            "Interpolate1D::operator() data has repeated x values".into(),
+        ));
+    }
+    let fraction = (frequency_hz - x1) / spacing;
     let (y1, y2) = (table.stokes_flux()[upper - 1], table.stokes_flux()[upper]);
     Ok(std::array::from_fn(|stokes| {
         y1[stokes] + fraction * (y2[stokes] - y1[stokes])
