@@ -22,6 +22,63 @@ fn build_test_table_on_disk(dir: &std::path::Path, dm: DataManagerKind) -> Table
 }
 
 #[test]
+fn atomic_keyword_save_leaves_column_keywords_for_unlock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let opts = build_test_table_on_disk(tmp.path(), DataManagerKind::StandardStMan);
+    let mut table =
+        Table::open_with_lock(opts.clone(), LockOptions::new(LockMode::UserLocking)).unwrap();
+    assert!(table.lock(LockType::Write, 1).unwrap());
+    let tag = Value::Scalar(ScalarValue::Int32(44));
+    let field = RecordValue::new(vec![RecordField::new("TAG", tag.clone())]);
+    table.set_column_keywords("id", field.clone());
+    table.keywords_mut().upsert("RUN", tag.clone());
+    table.save_keywords_atomically(opts.path()).unwrap();
+
+    let saved = Table::open_metadata_only(opts.clone()).unwrap();
+    assert_eq!(saved.keywords().get("RUN"), Some(&tag));
+    assert_eq!(saved.column_keywords("id").and_then(|k| k.get("TAG")), None);
+    assert!(table.holds_unflushed_changes());
+    table.unlock().unwrap();
+
+    let reopened = Table::open(opts).unwrap();
+    assert_eq!(reopened.column_keywords("id"), Some(&field));
+    assert_eq!(reopened.keywords().get("RUN"), Some(&tag));
+}
+
+#[test]
+fn atomic_keyword_save_clears_only_the_keywords_it_published() {
+    let tmp = tempfile::tempdir().unwrap();
+    let opts = build_test_table_on_disk(tmp.path(), DataManagerKind::StandardStMan);
+    let mut table =
+        Table::open_with_lock(opts.clone(), LockOptions::new(LockMode::UserLocking)).unwrap();
+    assert!(table.lock(LockType::Write, 1).unwrap());
+    let tag = Value::Scalar(ScalarValue::Int32(77));
+    table.keywords_mut().upsert("RUN", tag.clone());
+    let control = opts.path().join("table.dat");
+    let hidden = opts.path().join("hidden-control");
+    std::fs::rename(&control, &hidden).unwrap();
+    let failed = table.save_cache_keywords_atomically(opts.path());
+    std::fs::rename(&hidden, &control).unwrap();
+    assert!(failed.is_err());
+    assert!(table.holds_unflushed_changes());
+    table.save_cache_keywords_atomically(opts.path()).unwrap();
+    assert!(!table.holds_unflushed_changes());
+
+    let mut info = table.info().clone();
+    info.sub_type = "calibration".into();
+    table.set_info(info);
+    table.save_cache_keywords_atomically(opts.path()).unwrap();
+    assert!(table.holds_unflushed_changes());
+    table.flush().unwrap();
+    assert!(!table.holds_unflushed_changes());
+    table.unlock().unwrap();
+
+    let reopened = Table::open(opts).unwrap();
+    assert_eq!(reopened.info().sub_type, "calibration");
+    assert_eq!(reopened.keywords().get("RUN"), Some(&tag));
+}
+
+#[test]
 fn open_with_permanent_lock_acquires_immediately() {
     let tmp = tempfile::TempDir::new().unwrap();
     let opts = build_test_table_on_disk(tmp.path(), DataManagerKind::StManAipsIO);

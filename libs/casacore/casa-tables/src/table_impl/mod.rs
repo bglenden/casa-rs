@@ -1034,7 +1034,7 @@ impl TableImpl {
     }
 
     pub(crate) fn keywords_mut(&mut self) -> &mut RecordValue {
-        self.note_metadata_change();
+        self.note_table_keywords_change();
         &mut self.keywords
     }
 

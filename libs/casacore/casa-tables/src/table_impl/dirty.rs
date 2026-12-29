@@ -8,7 +8,9 @@ use super::{RecordValue, TableError, TableImpl};
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct DirtyChanges {
-    pub(crate) metadata: bool,
+    // Atomic table-keyword publication leaves column keywords and TableInfo on disk unchanged.
+    table_keywords: bool,
+    other_metadata: bool,
     /// Row count/order or schema changed, or a raw mutable row slice escaped.
     pub(crate) whole: bool,
     /// First row of a tracked append, with earlier rows still in disk order.
@@ -18,8 +20,12 @@ pub(crate) struct DirtyChanges {
 }
 
 impl DirtyChanges {
+    pub(crate) fn has_metadata(&self) -> bool {
+        self.table_keywords || self.other_metadata
+    }
+
     fn is_empty(&self) -> bool {
-        !self.metadata
+        !self.has_metadata()
             && !self.whole
             && self.appended_from.is_none()
             && self.added_columns.is_empty()
@@ -81,8 +87,12 @@ impl TableImpl {
         }
     }
 
+    pub(super) fn note_table_keywords_change(&mut self) {
+        self.record_change(|dirty| dirty.table_keywords = true);
+    }
+
     pub(crate) fn note_metadata_change(&mut self) {
-        self.record_change(|dirty| dirty.metadata = true);
+        self.record_change(|dirty| dirty.other_metadata = true);
     }
 
     pub(crate) fn note_cell_change(&mut self, row: usize, name: &str) {
@@ -122,12 +132,20 @@ impl TableImpl {
         }
     }
 
-    pub(crate) fn note_metadata_saved(&self) {
+    pub(crate) fn note_table_keywords_saved(&self) {
         if let Some(dirty) = &self.dirty {
             dirty
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .metadata = false;
+                .table_keywords = false;
+        }
+    }
+
+    pub(crate) fn note_metadata_saved(&self) {
+        if let Some(dirty) = &self.dirty {
+            let mut dirty = dirty.lock().unwrap_or_else(PoisonError::into_inner);
+            dirty.table_keywords = false;
+            dirty.other_metadata = false;
         }
     }
 

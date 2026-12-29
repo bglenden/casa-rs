@@ -847,7 +847,7 @@ impl Table {
         let dirty = self.inner.dirty_changes();
         if self.is_named_memory_manager() {
             let metadata = dirty.as_ref().is_none_or(|dirty| {
-                dirty.metadata
+                dirty.has_metadata()
                     || dirty.whole
                     || dirty.appended_from.is_some()
                     || !dirty.added_columns.is_empty()
@@ -871,11 +871,12 @@ impl Table {
         if dirty.whole || !dirty.added_columns.is_empty() {
             return self.flush_full_layout(allow_rewrite, external.as_deref());
         }
-        if dirty.metadata || !dirty.cells.is_empty() || dirty.appended_from.is_some() {
+        let metadata = dirty.has_metadata();
+        if metadata || !dirty.cells.is_empty() || dirty.appended_from.is_some() {
             let root = super::reference_writes::reference_lock_path(path)?;
             self.check_flush_targets(path, &root, &dirty)?;
         }
-        if dirty.metadata && !self.virtual_columns.is_empty() {
+        if metadata && !self.virtual_columns.is_empty() {
             self.check_flush_virtual_keywords(path, external.as_deref())?;
         }
         if self.schema().is_some_and(|schema| {
@@ -898,7 +899,7 @@ impl Table {
             self.persist_buffered_append(path, first, external.as_deref_mut())?;
             dirty.cells.clear();
         }
-        if (dirty.metadata || !dirty.cells.is_empty())
+        if (metadata || !dirty.cells.is_empty())
             && let Some(lock) = external
         {
             lock.record_write();
@@ -915,7 +916,7 @@ impl Table {
             let columns: Vec<_> = columns.iter().map(String::as_str).collect();
             self.persist_selected_rows(&columns, &rows, allow_rewrite, true)?;
         }
-        if dirty.metadata {
+        if metadata {
             self.save_metadata_under_lock(TableOptions::new(path))?;
         }
         Ok(())
@@ -958,7 +959,7 @@ impl Table {
         use crate::storage::full_save::check_private_write_access as access;
         use crate::storage::{TABLE_CONTROL_FILE, TABLE_INFO_FILE};
         access(&root.join(TABLE_CONTROL_FILE))?;
-        if dirty.metadata && path.join(TABLE_INFO_FILE).exists() {
+        if dirty.has_metadata() && path.join(TABLE_INFO_FILE).exists() {
             access(&path.join(TABLE_INFO_FILE))?;
         }
         let mut affected = HashSet::new();
