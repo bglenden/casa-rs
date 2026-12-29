@@ -22,7 +22,7 @@ use pyo3::PyResult;
 
 use super::attachment::{msv4_error, unsupported_msv4};
 use super::runtime_error;
-use super::selection_record::{RecordSelector, integer_items, real_items};
+use super::selection_record::{RecordSelector, integer_items, integer_items_as, real_items};
 use crate::convert::value::CasaValue;
 
 #[derive(Default)]
@@ -36,7 +36,7 @@ pub(super) struct Msv4SelectionState {
     pub(super) wanted_pol: Option<Vec<String>>,
     pub(super) antenna1_ids: Option<BTreeSet<i32>>,
     pub(super) antenna2_ids: Option<BTreeSet<i32>>,
-    pub(super) ifr_ids: Option<BTreeSet<i32>>,
+    ifr_pairs: Option<BTreeSet<(i32, i32)>>,
     pub(super) exact_times: Option<Vec<f64>>,
     pub(super) exact_rows: Option<BTreeSet<usize>>,
     pub(super) time_range_s: Option<(f64, f64)>,
@@ -71,7 +71,7 @@ impl Msv4SelectionState {
             || self.datadescids.is_some()
             || self.antenna1_ids.is_some()
             || self.antenna2_ids.is_some()
-            || self.ifr_ids.is_some()
+            || self.ifr_pairs.is_some()
             || self.exact_times.is_some()
             || self.exact_rows.is_some()
             || self.time_range_s.is_some()
@@ -286,9 +286,12 @@ impl Msv4SelectionState {
                 Ok(self.exact_rows.as_ref().is_none_or(|rows| !rows.is_empty()))
             }
             RecordSelector::IfrNumber => {
-                let ids = integer_items(&field)?;
-                intersect_set(&mut self.ifr_ids, ids);
-                Ok(self.ifr_ids.as_ref().is_none_or(|ids| !ids.is_empty()))
+                let pairs = integer_items_as(&field, |value| {
+                    let number = value as i32;
+                    ifr_pair(number / 1000, number % 1000)
+                })?;
+                intersect_set(&mut self.ifr_pairs, pairs);
+                Ok(!self.ifr_pairs.as_ref().is_some_and(BTreeSet::is_empty))
             }
             RecordSelector::Times => {
                 let times = real_items(&field)?;
@@ -445,7 +448,7 @@ impl Msv4SelectionState {
             || self.scan_numbers.as_ref().is_some_and(BTreeSet::is_empty)
             || self.antenna1_ids.as_ref().is_some_and(BTreeSet::is_empty)
             || self.antenna2_ids.as_ref().is_some_and(BTreeSet::is_empty)
-            || self.ifr_ids.as_ref().is_some_and(BTreeSet::is_empty)
+            || self.ifr_pairs.as_ref().is_some_and(BTreeSet::is_empty)
             || self.exact_times.as_ref().is_some_and(Vec::is_empty)
             || self.exact_rows.as_ref().is_some_and(BTreeSet::is_empty)
             || self.time_range_s.is_some_and(|(lo, hi)| lo > hi)
@@ -491,11 +494,18 @@ impl Msv4SelectionState {
             ) else {
                 continue;
             };
-            let Some(bls) = intersect_partition_lists(
+            let Some(mut bls) = intersect_partition_lists(
                 clauses.iter().map(|c| c.baselines_by_partition.get(&pid)),
             ) else {
                 continue;
             };
+            if let Some(pairs) = &self.ifr_pairs {
+                bls.retain(|&idx| {
+                    let bl = partition.baselines[idx];
+                    !bl.is_auto()
+                        && pairs.contains(&ifr_pair(bl.antenna1.0 as i32, bl.antenna2.0 as i32))
+                });
+            }
             if chans.is_empty() || bls.is_empty() {
                 continue;
             }
@@ -582,10 +592,6 @@ impl Msv4SelectionState {
                         .antenna2_ids
                         .as_ref()
                         .is_some_and(|ids| !ids.contains(&a2))
-                    || self
-                        .ifr_ids
-                        .as_ref()
-                        .is_some_and(|ids| !ids.contains(&(a1 * 1000 + a2)))
                 {
                     continue;
                 }
@@ -616,6 +622,12 @@ impl Msv4SelectionState {
         }
         Ok(())
     }
+}
+
+// CASA interprets IFR_NUMBER as the cross-only selector A&B. Only the
+// selection key is symmetric; the stored order determines UVW and visibility.
+fn ifr_pair(a: i32, b: i32) -> (i32, i32) {
+    (a.min(b), a.max(b))
 }
 
 fn scan_matches(

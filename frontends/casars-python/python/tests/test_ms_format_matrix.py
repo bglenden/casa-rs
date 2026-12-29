@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from casars import tasks, tools
-from _ms_fixtures import FIXTURES, TRIAL, prepare_store, trial_store
+from _ms_fixtures import FIXTURES, TRIAL, opened, prepare_store, trial_store
 
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -343,6 +343,47 @@ def test_ms_tool_msv4_flag_sum_spans_partitions(tmp_path):
     expected = np.full((4, 64), 184, dtype=np.int64)
     expected[0, 13] = 186
     np.testing.assert_array_equal(counts, expected, strict=True)
+
+
+def test_ms_tool_msv4_ifr_number_selects_unordered_cross_pairs(tmp_path):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    with opened(source, writable=True) as table:
+        first = table.getcol("ANTENNA1")
+        second = table.getcol("ANTENNA2").copy()
+        auto = (first == 0) & (second == 1)
+        assert auto.sum() == 12
+        second[auto] = 0
+        uvw = table.getcol("UVW").copy()
+        uvw[:, auto] = 0
+        assert table.putcol("ANTENNA2", second)
+        assert table.putcol("UVW", uvw)
+        data = table.getcol("DATA")
+        flags = table.getcol("FLAG")
+
+    store = tmp_path / "pairs.ps.zarr"
+    result = tasks.msconvert(vis=source, outputvis=store, outformat="msv4", withpointing=False)
+    assert result.successful, result.describe()
+    reader = tools.ms()
+    for path in (source, store):
+        assert reader.open(str(path))
+        try:
+            # A&B excludes the real 0&0 rows. Both spellings of 1&2 select it once.
+            assert reader.select({"ifr_number": [0, 2000, 1002, 2001]})
+            rows = (first <= 1) & (second == 2)
+            assert reader.nrow(True) == rows.sum() == 24
+            record = reader.getdata(["antenna1", "antenna2", "uvw", "data", "flag"])
+            np.testing.assert_array_equal(record["antenna1"], first[rows])
+            np.testing.assert_array_equal(record["antenna2"], second[rows])
+            np.testing.assert_array_equal(record["uvw"], uvw[:, rows])
+            np.testing.assert_array_equal(record["data"], data[..., rows])
+            np.testing.assert_array_equal(record["flag"], flags[..., rows])
+
+            # Intersect the same baseline in the opposite order.
+            assert reader.select({"ifr_number": [2]})
+            assert reader.nrow(True) == 12
+            np.testing.assert_array_equal(reader.getdata("antenna1")["antenna1"], np.zeros(12))
+        finally:
+            assert reader.done()
 
 
 def test_ms_tool_msv4_selection_getdata_and_refusals(tmp_path):
