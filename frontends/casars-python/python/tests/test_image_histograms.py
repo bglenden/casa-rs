@@ -78,6 +78,23 @@ def test_inclusion_trimming_and_count_forms(casa, range_args, cumu, log):
     np.testing.assert_allclose(actual["counts"], compare, atol=1e-7)
 
 
+@pytest.mark.parametrize("bins", [4, 8])
+def test_explicit_interval_uses_the_same_masked_samples_for_each_slice(casa, bins):
+    # Four bins per slice fit in the source tile. Eight require deferred counting.
+    pixels = np.array([[-8., -12.], [-4., -3.], [0., 1.], [4., 2.], [8., 4.], [9., 5.]])
+    mask = np.ones(pixels.shape, dtype=bool)
+    mask[2, 0] = mask[4, 1] = False
+    args = dict(typecode="d", axes=0, nbins=bins, includepix=[8., -8.], cumu=True)
+    actual = _profile(tools, pixels, mask, **args)
+    _compare(actual, _profile(casa, pixels, mask, **args))
+    for column, samples in enumerate(([-8., -4., 4., 8.], [-3., 1., 2., 5.])):
+        counts, edges = np.histogram(samples, bins=bins, range=(-8., 8.))
+        np.testing.assert_array_equal(actual["counts"][:, column], np.cumsum(counts))
+        np.testing.assert_array_equal(actual["values"][:, column], (edges[1:] + edges[:-1]) / 2)
+        np.testing.assert_allclose(actual["mean"][column], np.mean(samples))
+        np.testing.assert_allclose(actual["sigma"][column], np.std(samples, ddof=1))
+
+
 @pytest.mark.parametrize("typecode", ["f", "d"])
 def test_constant_and_one_sample_bins(casa, typecode):
     pixels = np.broadcast_to(np.array([2., 300., 4.]), (5, 3)).copy()

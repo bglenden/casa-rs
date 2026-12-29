@@ -94,24 +94,45 @@ pub fn image_histogram<T: HistogramPixel>(
     let scan = HistogramScan {
         kept: &kept,
         section,
+        cursor: bounded_read_cursor(shape.clone())?,
         windows,
         include,
     };
-    scan.visit(|group, value| stats[group].add(value))?;
+    // An explicit range lets us count during the statistics pass. Defer
+    // larger outputs until we know every slice has data, so an empty
+    // selection cannot force more than a tile's worth of early counters.
+    let mut counts: Vec<u64> = Vec::new();
+    let fixed = include
+        .filter(|_| count <= scan.cursor.iter().product::<usize>())
+        .map(|bounds| BinRange::new(bounds, bins));
+    if let Some(range) = &fixed {
+        counts = allocate(count)?;
+        scan.visit(|group, value| {
+            stats[group].add(value);
+            counts[range.index(value, bins) * groups + group] += 1;
+        })?;
+    } else {
+        scan.visit(|group, value| stats[group].add(value))?;
+    }
     if stats.iter().any(|stats| stats.count == 0) {
         return Err(invalid(
             "Failed to compute statistics, if you set a range you have likely excluded all valid pixels",
         ));
     }
-    let limits: Vec<_> = stats
-        .iter()
-        .map(|stats| BinRange::new(include.unwrap_or([stats.minimum, stats.maximum]), bins))
-        .collect();
-    let mut counts: Vec<u64> = allocate(count)?;
-    scan.visit(|group, value| {
-        let bin = limits[group].index(value, bins);
-        counts[bin * groups + group] += 1;
-    })?;
+    let limits = if let Some(range) = fixed {
+        vec![range; groups]
+    } else {
+        let limits: Vec<_> = stats
+            .iter()
+            .map(|stats| BinRange::new(include.unwrap_or([stats.minimum, stats.maximum]), bins))
+            .collect();
+        counts = allocate(count)?;
+        scan.visit(|group, value| {
+            let bin = limits[group].index(value, bins);
+            counts[bin * groups + group] += 1;
+        })?;
+        limits
+    };
     let mut bin_shape = vec![bins];
     bin_shape.extend_from_slice(&output_shape);
     if output_shape.is_empty() {
@@ -159,6 +180,7 @@ pub fn image_histogram<T: HistogramPixel>(
 struct HistogramScan<'a, T: HistogramPixel> {
     kept: &'a [usize],
     section: StridedSection<'a>,
+    cursor: Vec<usize>,
     windows: PixelSections<'a, T>,
     include: Option<[f64; 2]>,
 }
@@ -166,8 +188,7 @@ struct HistogramScan<'a, T: HistogramPixel> {
 impl<T: HistogramPixel> HistogramScan<'_, T> {
     fn visit(&self, mut sample: impl FnMut(usize, f64)) -> Result<(), ImageError> {
         let shape = self.section.shape;
-        let cursor = bounded_read_cursor(shape.to_vec())?;
-        for block in self.section.cursors(cursor) {
+        for block in self.section.cursors(self.cursor.clone()) {
             let block = block?;
             let start = self.section.source_start(&block.position);
             if !self
@@ -266,6 +287,7 @@ impl HistogramStatistics {
     }
 }
 
+#[derive(Clone)]
 struct BinRange {
     minimum: f64,
     width: f64,
