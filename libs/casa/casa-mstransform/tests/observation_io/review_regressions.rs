@@ -203,6 +203,44 @@ fn concat_msv4_keeps_the_input_groups_role_bindings() {
     }
 }
 
+/// CASA 6.7.6.14 split on ms_trial.ms keeps the full window's reference
+/// but uses the lower endpoint centre for a selected or averaged band.
+#[test]
+fn msv4_split_reference_frequency_sets_the_wavelength_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let input = fixture(root.path(), "ms_trial.ps.zarr");
+    let options = MsTransformTaskOptions {
+        output_format: TransformOutputFormat::Msv4,
+        ..Default::default()
+    };
+    for (name, spw, width, expected_hz) in [
+        ("copy", "0:0~7", 1, 44_512_000_000.0),
+        ("crop", "0:1~6", 1, 44_128_000_000.0),
+        ("bin", "0:1~6", 2, 44_192_000_000.0),
+    ] {
+        let output = root.path().join(format!("{name}.ps.zarr"));
+        let mut request = base_transform_request(&input, &output);
+        request.spw = spw.into();
+        request.width = width;
+        mstransform_task(&request, &options).unwrap();
+        let obs = Msv4Observation::open(&output).unwrap();
+        let reference = obs.catalogue().windows[0]
+            .reference_frequency
+            .as_ref()
+            .unwrap();
+        assert_eq!(reference.hz(), expected_hz, "{name}");
+    }
+
+    // The original reference would admit only two of these twelve rows.
+    let mut selection = base_transform_request(
+        &root.path().join("bin.ps.zarr"),
+        &root.path().join("selected.ms"),
+    );
+    selection.selection.uvrange = Some("<145klambda".into());
+    let report = mstransform_task(&selection, &MsTransformTaskOptions::default()).unwrap();
+    assert_eq!(report.row_count, 12);
+}
+
 #[test]
 fn mstransform_observation_preserves_zero_weight_visibility_and_flagged_zero_weight() {
     let root = tempfile::tempdir().expect("root");
