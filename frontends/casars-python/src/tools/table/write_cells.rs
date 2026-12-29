@@ -438,7 +438,6 @@ impl State {
                 "TableProxy::putVarColumn: rowincr<=0",
             )?;
             let selected: Vec<usize> = selected
-                .into_iter()
                 .map(|row| row_map.map_or(row, |map| map[row]))
                 .collect();
             if fields.len() != selected.len() {

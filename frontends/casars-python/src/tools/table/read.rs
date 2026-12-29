@@ -77,11 +77,11 @@ pub(super) fn rows(
     incr: i64,
     refusal: &str,
 ) -> Result<Vec<usize>, Fail> {
-    rows_stepping(nrows, start, count, incr, refusal, "getColumn: rowincr<=0")
+    Ok(rows_stepping(nrows, start, count, incr, refusal, "getColumn: rowincr<=0")?.collect())
 }
 
-/// As [`rows`], with the refusal of a step below one that a method words in
-/// its own way (`TableProxy::getColumnShapeString: rowincr<=0`).
+/// Validate the selection eagerly, even when a fixed column's shape
+/// can be returned without visiting any of the selected rows.
 pub(super) fn rows_stepping(
     nrows: usize,
     start: i64,
@@ -89,7 +89,7 @@ pub(super) fn rows_stepping(
     incr: i64,
     refusal: &str,
     step_refusal: &str,
-) -> Result<Vec<usize>, Fail> {
+) -> Result<impl ExactSizeIterator<Item = usize>, Fail> {
     // casacore's `TableProxy::checkRowColumn`: the start is a row or the row
     // after the last when no rows are asked for (a count of `-1` asks for
     // all that follow, so for none here), and only then is the step checked.
@@ -105,7 +105,7 @@ pub(super) fn rows_stepping(
     let incr = usize::try_from(incr).unwrap_or(usize::MAX);
     let available = nrows.saturating_sub(start).div_ceil(incr);
     let count = usize::try_from(count).map_or(available, |count| count.min(available));
-    Ok((0..count).map(|index| start + index * incr).collect())
+    Ok((0..count).map(move |index| start + index * incr))
 }
 
 /// The keyword `key` of `record`.
@@ -132,8 +132,7 @@ fn keyword<'a>(record: &'a RecordValue, key: &KeywordRef) -> Option<&'a Value> {
 
 /// A shape as `getcolshapestring` writes it: `[4, 64]`.
 fn shape_text(shape: &[usize]) -> String {
-    let parts: Vec<String> = shape.iter().map(ToString::to_string).collect();
-    format!("[{}]", parts.join(", "))
+    format!("{shape:?}")
 }
 
 fn field_names(record: &RecordValue) -> CasaValue {
@@ -350,13 +349,12 @@ impl Open {
             "TableProxy::getColumnShapeString: no such row",
             "TableProxy::getColumnShapeString: rowincr<=0",
         )?;
-        // A column of one shape has one answer, whatever the rows asked for
-        // (once the rows asked for are known to exist).
         if let casa_tables::ArrayShapeContract::Fixed { shape } = contract {
             return Ok(texts([shape_text(shape)]));
         }
         let mut shapes = Vec::with_capacity(rows.len());
-        for row in self.translate_rows(&rows) {
+        for row in rows {
+            let row = self.translate_row(row);
             let shape = root
                 .table
                 .array_shape(row, column)?
