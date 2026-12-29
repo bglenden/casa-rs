@@ -11273,6 +11273,27 @@ defines `FLAG_ROW` to flag all data in the row. casa-rs excludes those
 samples from both the density grid and the sensitivity sums. Either flag
 encoding gives the same result as removing the rows.
 
+## Row-flagged weights can change a superuniform tclean image
+
+In CASA 6.7.6.14, run Stokes I `tclean` on one 100 GHz channel with
+`specmode='mfs'`, `gridder='standard'`, `weighting='superuniform'`,
+`npixels=3`, `imsize=[128, 96]`, `cell='2arcsec'`, `niter=0` and
+`restoration=False`. Place 12 cross-correlation rows at each of 15 UV
+cells whose 7 by 7 density boxes and conjugates do not overlap. Give
+XX and YY unit weights and real visibilities of 1 Jy, except at one cell
+where the signal is 4 Jy. Set `FLAG_ROW=True` on six rows at that cell,
+leave their `FLAG` arrays clear and raise their weights to 7.
+
+CASA gives `sumwt=28.25` and a central residual pixel of 1.026549.
+Changing only the rejected rows' data leaves both results unchanged.
+With the same weighting settings, `synthesisimager.getweightdensity()`
+shows a density of 48 at that cell. The six good rows contribute
+`6 / (6 + 6 × 7) = 1/8` per hand, giving `2 × (14 + 1/8) = 28.25`.
+Flagging every element of those six rows or removing them gives
+a density of 6, `sumwt=30` and a central pixel of 1.200001. casa-rs
+gives these values in all three cases because the MeasurementSet row
+flag excludes the entire row from both density estimation and gridding.
+
 ## Summarizing an empty MeasurementSet can abort CASA
 
 Open a valid zero-row MeasurementSet, for example a disk reference view
