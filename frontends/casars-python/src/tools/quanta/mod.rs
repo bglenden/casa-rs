@@ -93,7 +93,8 @@ impl PyQuanta {
         unitname: &str,
         keepshape: bool,
     ) -> PyResult<Py<PyAny>> {
-        call(py, || ops::quantity_of(&v, unitname, keepshape))
+        py.detach(|| ops::quantity_of(v, unitname, keepshape))?
+            .into_python(py)
     }
 
     /// The same as `quantity`.
@@ -108,7 +109,7 @@ impl PyQuanta {
         unitname: &str,
         keepshape: bool,
     ) -> PyResult<Py<PyAny>> {
-        call(py, || ops::quantity_of(&v, unitname, keepshape))
+        self.quantity(py, v, unitname, keepshape)
     }
 
     /// The value (or values) of a quantity, as an array.

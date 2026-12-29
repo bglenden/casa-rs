@@ -100,7 +100,7 @@ pub(crate) fn quantum_holder(value: &Variant) -> ConvertResult<Option<Quantum>> 
 }
 
 /// `QuantumHolder::fromRecord`: a value, or an array of values.
-fn record_quantum(record: &VariantRecord) -> ConvertResult<Quantum> {
+pub(crate) fn record_quantum(record: &VariantRecord) -> ConvertResult<Quantum> {
     let unit = |name| casacore_unit(name).map_err(ConvertError::runtime);
     if let Some(Variant::Text(name)) = record.get("unit") {
         match &record.scalar_kind {

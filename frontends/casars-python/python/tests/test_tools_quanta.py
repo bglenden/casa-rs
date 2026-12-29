@@ -284,6 +284,19 @@ def test_an_empty_array_converts_its_unit(unit: str, outunit: str, expected: str
     assert found["value"].shape == (0, 2)
 
 
+def test_quantity_and_unit_return_independent_arrays_in_fortran_order() -> None:
+    qa = quanta()
+    frequencies = np.arange(12.0).reshape(2, 6)[::-1, ::2]
+    flat = qa.quantity(frequencies, "GHz")
+    grid = qa.unit(frequencies, "GHz", keepshape=True)
+    assert flat["unit"] == grid["unit"] == "GHz"
+    np.testing.assert_array_equal(flat["value"], [6, 0, 8, 2, 10, 4])
+    flat["value"][0] = -1
+    np.testing.assert_array_equal(grid["value"], [[6, 8, 10], [0, 2, 4]])
+    grid["value"][1, 2] = -2
+    np.testing.assert_array_equal(frequencies, [[6, 8, 10], [0, 2, 4]])
+
+
 def test_convert_keeps_strided_inputs_and_results_independent() -> None:
     qa = quanta()
     hours = np.arange(24.0).reshape(4, 6)[::-1, ::2]
