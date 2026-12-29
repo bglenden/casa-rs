@@ -137,6 +137,37 @@ def test_native_smoothing_preserves_pixels_and_metadata(casa, tmp_path, method, 
                 log.done()
 
 
+@pytest.mark.parametrize("length", [7, 8])
+@pytest.mark.parametrize("complex_pixels", [False, True])
+def test_hanning_copy_shares_masked_neighbors_and_preserves_rounding(casa, length, complex_pixels):
+    pixels = np.array([
+        [2**28, 1, -(2**28), 3, 8, 4, 12, 60],
+        [4, 6, 100, 8, 12, 16, 20, 80],
+    ], dtype=np.float32)[:, :length].copy()
+    if complex_pixels:
+        pixels = pixels + 1j * pixels[::-1]
+    mask = np.ones(pixels.shape, dtype=bool)
+    mask[0, 3] = False
+    mask[1, 2] = False
+    clean = np.where(mask, pixels, 0)
+    # CASA combines the neighbors before adding the center. Left-to-right
+    # accumulation would lose the first center's half-unit contribution.
+    expected = (clean[:, :6:2] + clean[:, 2:7:2]) * 0.25 + clean[:, 1:6:2] * 0.5
+    for backend in (casa, tools):
+        source = backend.image()
+        try:
+            assert source.fromarray(pixels=pixels)
+            assert source.putregion(pixelmask=mask)
+            result = source.hanning(axis=1)
+            try:
+                np.testing.assert_array_equal(result.getchunk(), expected)
+                np.testing.assert_array_equal(result.getchunk(getmask=True), mask[:, 1:6:2])
+            finally:
+                result.done()
+        finally:
+            source.done()
+
+
 def test_strided_region_hanning_preserves_sample_positions(casa):
     data = np.arange(5*4*2*7, dtype=np.float32).reshape(5, 4, 2, 7)
     before = data[1:4, 1:4, :, ::2]
