@@ -4,7 +4,6 @@ use std::path::Path;
 
 use casa_coordinates::CoordinateType;
 use casa_core::{ArrayD, RecordValue};
-use ndarray::IxDyn;
 
 use casa_images::{ImageError, ImageInterface, MutableImageInterface};
 
@@ -163,7 +162,7 @@ impl<'a> ImagePbcor<'a> {
             shape: &self.section.shape,
             stride,
         };
-        let mut active_mask: Option<String> = None;
+        let mut has_mask = false;
         for tile in steps.cursors(source.nice_cursor_shape()) {
             let tile = tile?;
             let origin = steps.source_start(&tile.position);
@@ -172,8 +171,8 @@ impl<'a> ImagePbcor<'a> {
                 shape: &tile.shape,
                 stride,
             };
-            let (mut values, valid) = reader.read(section.start, section.shape, section.stride)?;
-            let mut valid = valid.unwrap_or_else(|| ArrayD::from_elem(IxDyn(&tile.shape), true));
+            let (mut values, mut valid) =
+                reader.read(section.start, section.shape, section.stride)?;
             let (beam, mask) = match self.beam {
                 ImagePbcorBeam::Array { pixels, .. } => {
                     (self.layout.read_array(pixels, &section), None)
@@ -188,17 +187,17 @@ impl<'a> ImagePbcor<'a> {
                 self.options.cutoff,
             )?;
             output.put_slice(&values, &tile.position)?;
+            let Some(valid) = valid else { continue };
             if valid.iter().all(|&value| value) {
                 continue;
             }
-            if active_mask.is_none() {
-                active_mask = Some(output.create_filled_pixel_mask(true)?);
+            if !has_mask {
+                // CASA exposes mask0 through maskhandler even on a temporary result.
+                output.create_filled_mask("mask0", true)?;
+                output.set_default_mask("mask0")?;
+                has_mask = true;
             }
-            output.put_mask_slice(
-                active_mask.as_deref().expect("active mask"),
-                &valid,
-                &tile.position,
-            )?;
+            output.put_mask_slice("mask0", &valid, &tile.position)?;
         }
         Ok(())
     }

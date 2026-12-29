@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use casa_coordinates::CoordinateType;
 use casa_core::{ArrayD, RecordValue, Value, cancellation::Cancellation};
 use casa_tables::{Table, TableOptions};
-use ndarray::{IxDyn, Zip};
+use ndarray::Zip;
 
 use super::axes::StridedSection;
 use super::image_output::Destination;
@@ -261,7 +261,6 @@ where
             ),
             Beam::Image(image) => layout.read_image(image, &section)?,
         };
-        let mut valid = valid.unwrap_or_else(|| ArrayD::from_elem(IxDyn(&cursor.shape), true));
         correction.apply_to_window(
             &mut pixels,
             &mut valid,
@@ -270,7 +269,7 @@ where
             cutoff,
         )?;
         output.put_slice(&pixels, &cursor.position)?;
-        validity.record(&cursor.position, Some(&valid));
+        validity.record(&cursor.position, valid.as_ref());
         #[cfg(feature = "selected-image-test-hooks")]
         crate::selected_image_test_hooks::observe(
             crate::selected_image_test_hooks::Checkpoint::PbcorTile,
@@ -348,19 +347,10 @@ impl Correction {
         }
     }
 
-    fn keeps(self, beam: f64, cutoff: f32) -> bool {
-        cutoff.is_nan()
-            || cutoff < 0.0
-            || match self {
-                Self::Divide => beam >= f64::from(cutoff),
-                Self::Multiply => beam <= f64::from(cutoff),
-            }
-    }
-
     pub(super) fn apply_to_window<T>(
         self,
         data: &mut ArrayD<T>,
-        validity: &mut ArrayD<bool>,
+        validity: &mut Option<ArrayD<bool>>,
         beam: &ArrayD<T>,
         beam_mask: Option<&ArrayD<bool>>,
         cutoff: f32,
@@ -375,14 +365,26 @@ impl Correction {
                 expected: data.shape().to_vec(),
                 got: beam.shape().to_vec(),
             })?;
-        Zip::from(data)
-            .and(&mut *validity)
-            .and(pixels)
-            .for_each(|pixel, good, &pb| {
-                *good &= self.keeps(pb.into(), cutoff);
-                *pixel = self.apply(*pixel, pb);
-            });
+        let all_valid = || ArrayD::from_elem(shape.clone(), true);
+        let pairs = Zip::from(data).and(pixels);
+        // Negative and NaN cutoffs leave validity unchanged. Keep all-valid
+        // tiles implicit unless the cutoff or a beam mask needs to update them.
+        if cutoff >= 0.0 {
+            let cutoff = f64::from(cutoff);
+            pairs
+                .and(validity.get_or_insert_with(all_valid))
+                .for_each(|pixel, &pb, good| {
+                    *good &= match self {
+                        Self::Divide => pb.into() >= cutoff,
+                        Self::Multiply => pb.into() <= cutoff,
+                    };
+                    *pixel = self.apply(*pixel, pb);
+                });
+        } else {
+            pairs.for_each(|pixel, &pb| *pixel = self.apply(*pixel, pb));
+        }
         if let Some(mask) = beam_mask {
+            let validity = validity.get_or_insert_with(all_valid);
             let mask = mask.broadcast(shape).expect("beam and mask share a shape");
             Zip::from(validity)
                 .and(mask)
