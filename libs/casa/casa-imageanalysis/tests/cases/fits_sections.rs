@@ -48,3 +48,57 @@ fn complex_product_reads_fits_masks_in_sections() {
     assert!(!mask[[0, 0]]);
     assert_eq!(mask.iter().filter(|&&valid| !valid).count(), 1);
 }
+
+#[test]
+fn imsubimage_masks_integer_blanks_before_fits_scaling() {
+    use casa_imageanalysis::{ImsubimageRequest, imsubimage};
+    use casa_images::PagedImage;
+    use fitsio::{
+        FitsFile,
+        images::{ImageDescription, ImageType},
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("scaled.fits");
+    let output = tmp.path().join("cutout.im");
+    let mut file = FitsFile::create(&input)
+        .with_custom_primary(&ImageDescription {
+            data_type: ImageType::Short,
+            dimensions: &[2, 3],
+        })
+        .open()
+        .unwrap();
+    let hdu = file.primary_hdu().unwrap();
+    hdu.write_image(&mut file, &[15_i16, -620, 2, -301, 6, -301])
+        .unwrap();
+    hdu.write_key(&mut file, "BLANK", -301).unwrap();
+    hdu.write_key(&mut file, "BSCALE", 0.5).unwrap();
+    hdu.write_key(&mut file, "BZERO", 9.).unwrap();
+    hdu.write_key(&mut file, "CTYPE1", "RA---SIN").unwrap();
+    hdu.write_key(&mut file, "CTYPE2", "DEC--SIN").unwrap();
+    for axis in [1, 2] {
+        hdu.write_key(&mut file, &format!("CRVAL{axis}"), 0.)
+            .unwrap();
+        hdu.write_key(&mut file, &format!("CDELT{axis}"), 0.01)
+            .unwrap();
+        hdu.write_key(&mut file, &format!("CRPIX{axis}"), 1.)
+            .unwrap();
+    }
+    drop(file);
+    imsubimage(&ImsubimageRequest {
+        imagename: input,
+        outfile: output.clone(),
+        box_pixels: Some("0,0,1,1".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let image = PagedImage::<f32>::open(output).unwrap();
+    let pixels = image.get().unwrap();
+    // -620 scales to a valid -301. The raw -301 denotes a missing pixel.
+    assert_eq!(pixels[[1, 0]], -301.);
+    assert!(pixels[[0, 1]].is_nan());
+    assert_eq!(
+        image.get_named_mask("mask0").unwrap(),
+        ndarray::array![[true, false], [true, true]].into_dyn()
+    );
+}

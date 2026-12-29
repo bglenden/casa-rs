@@ -38,7 +38,7 @@ pub struct FitsImage {
     /// `BUNIT` with casacore's FITS unit aliases, or empty.
     pub units: String,
     /// The pixels in Fortran order, as single precision: casacore's
-    /// `FITSImage` reads every `BITPIX` as `Float`.
+    /// `FITSImage` reads every `BITPIX` as `Float`. Integer `BLANK` pixels become NaN.
     pub pixels: ArrayD<f32>,
 }
 
@@ -89,13 +89,7 @@ pub fn fits_image_shape(path: impl AsRef<Path>) -> Result<Vec<usize>, ImageError
 /// image, or its header does not make a coordinate system.
 pub fn read_fits_image(fitsimage: impl AsRef<Path>) -> Result<FitsImage, ImageError> {
     let mut primary = PrimaryHdu::open(fitsimage.as_ref())?;
-    let data = primary
-        .hdu
-        .read_image::<Vec<f32>>(&mut primary.fits)
-        .map_err(|error| ImageError::Io(error.to_string()))?;
-    let pixels = ArrayD::from_shape_vec(IxDyn(&primary.shape).f(), data).map_err(|error| {
-        ImageError::InvalidMetadata(format!("invalid FITS image shape: {error}"))
-    })?;
+    let pixels = primary.read_image_pixels()?;
     let mut image_info = image_info_from_fits_header(&primary.header);
     if let Some((beams, _)) = beams::read_beams(&mut primary)? {
         image_info.beam_set = beams;
@@ -168,6 +162,39 @@ impl PrimaryHdu {
             header,
             coordinates,
         })
+    }
+
+    fn read_image_pixels(&mut self) -> Result<ArrayD<f32>, ImageError> {
+        // BLANK is a stored integer code. The equivalent type reported by
+        // fitsio may already be Float because of BSCALE or BZERO.
+        let integer_blanks = self.header.get("BLANK").is_some()
+            && self
+                .hdu
+                .read_key::<i32>(&mut self.fits, "BITPIX")
+                .map_err(|error| ImageError::Io(error.to_string()))?
+                > 0;
+        let mut pixels = ArrayD::<f32>::zeros(IxDyn(&self.shape).f());
+        let count = i64::try_from(pixels.len())
+            .map_err(|_| ImageError::InvalidMetadata("FITS image is too large".into()))?;
+        let (mut any_null, mut status) = (0, 0);
+        // CFITSIO substitutes before scaling. Zero disables substitution
+        // for float data so infinities remain distinct from NaNs.
+        // SAFETY: open() left the file on its primary image. The new
+        // Fortran-order array is contiguous and writable for count floats.
+        unsafe {
+            fitsio::sys::ffgpve(
+                self.fits.as_raw(),
+                1,
+                1,
+                count,
+                if integer_blanks { f32::NAN } else { 0.0 },
+                pixels.as_mut_ptr(),
+                &mut any_null,
+                &mut status,
+            );
+        }
+        fitsio::errors::check_status(status).map_err(|error| ImageError::Io(error.to_string()))?;
+        Ok(pixels)
     }
 
     /// Read a bounded, linear block and its FITS null flags.
