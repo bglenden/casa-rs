@@ -132,6 +132,13 @@ def test_msmetadata_classification_and_channel_velocity(native_dataset):
     assert table.putcell("BBC_NO", 0, 4)
     assert table.putcell("SDM_CORR_BIT", 0, "4x4")
     assert table.putcell("NAME", 0, "RB_09#BB_4#SQLD#SW-02")
+    # Descending irregular centers. Reversing the sum changes the last bit.
+    centers = np.array([1403000000.7, 1401000000.4, 1400500000.8, 1399980000.01])
+    resolution = np.array([2e6, 1e6, 6e5, 5e5])
+    effective = np.array([1.8e6, 9e5, 5e5, 4e5])
+    assert table.putcell("CHAN_FREQ", 0, centers)
+    assert table.putcell("RESOLUTION", 0, resolution)
+    assert table.putcell("EFFECTIVE_BW", 0, effective)
     assert table.done()
 
     for module in (casatools, tools):
@@ -160,12 +167,14 @@ def test_msmetadata_classification_and_channel_velocity(native_dataset):
                 metadata.subwindows(-1)
             with pytest.raises(RuntimeError):
                 metadata.spwsforbaseband(sqldmode="bad")
-            for query in (metadata.chaneffbws, metadata.chanres):
-                widths_hz = query(0)
+            mean_hz = np.cumsum(centers)[-1] / centers.size
+            assert metadata.meanfreq(0) == mean_hz
+            for query, widths_hz in ((metadata.chaneffbws, effective), (metadata.chanres, resolution)):
+                np.testing.assert_array_equal(query(0), widths_hz, strict=True)
                 for unit, scale in (("", 1e-3), ("m/s", 1)):
                     velocity = query(0, unit, asvel=True)
                     assert velocity.dtype == widths_hz.dtype == np.float64
-                    expected = 299_792_458 * scale * widths_hz / metadata.meanfreq(0)
+                    expected = 299_792_458 * scale * widths_hz / mean_hz
                     np.testing.assert_allclose(velocity, expected, rtol=1e-14, atol=0)
                 with pytest.raises(RuntimeError):
                     query(0, "Hz", asvel=True)
