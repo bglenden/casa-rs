@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use casa_core::ArrayValue;
 use casa_ms::MeasurementSet;
 use casa_tables::RequiredScalarColumnValues::{Bool, Float64, Int32};
 
@@ -211,31 +210,40 @@ fn accumulate<'a>(
         }
     }
     let main = ms.main_table();
-    let observed = crate::model_columns::observed_column(ms);
+    let data = main
+        .column_accessor(crate::model_columns::observed_column(ms))
+        .map_err(error_text)?;
+    let flags = main.column_accessor("FLAG").map_err(error_text)?;
     let mut solutions = Vec::new();
+    let mut rows = Vec::new();
     for ((_, antenna, _, _), mut group) in by_field {
         group.sort_by(|left, right| left.time.total_cmp(&right.time));
+        // Aim for 1 MiB of dual-receptor complex input, limiting metadata on narrow bands.
+        let width = channels[group[0].window].max(1) as usize;
+        let batch_rows = (65_536 / width).clamp(1, 1024);
         let mut accumulated = None;
-        for (index, sample) in group.iter().enumerate() {
-            if sample.flagged {
+        for (batch, chunk) in group.chunks(batch_rows).enumerate() {
+            let active = chunk.iter().enumerate().filter(|(_, row)| !row.flagged);
+            rows.clear();
+            rows.extend(active.clone().map(|(_, row)| row.row));
+            if rows.is_empty() {
                 continue;
             }
-            let power = spectrum::read_power(main, sample.row, observed)?;
-            let ArrayValue::Bool(flags) = main
-                .cell_accessor(sample.row, "FLAG")
-                .and_then(|cell| cell.array())
-                .map_err(error_text)?
-            else {
-                return Err("MeasurementSet FLAG is not Boolean.".into());
-            };
-            accumulated
-                .get_or_insert_with(|| SkySpectrum::new(sample.window, &power))
-                .add(&power, flags, sample.time, sample.exposure)?;
-            let closes_group = group.get(index + 1).is_none_or(|next| {
-                2. * (next.time - sample.time) / (sample.interval + next.interval) > 1.1
-            });
-            if closes_group && let Some(spectrum) = accumulated.take() {
-                solutions.push((antenna, spectrum));
+            let spectra = spectrum::read_spectra(&data, &flags, &rows)?;
+            for ((offset, sample), spectrum) in active.zip(spectra) {
+                let (power, mask) = spectrum?;
+                accumulated
+                    .get_or_insert_with(|| SkySpectrum::new(sample.window, &power))
+                    .add(&power, &mask, sample.time, sample.exposure)?;
+                // SingleDishSkyCal tests the next original row, even if it is
+                // flagged or outside this batch. A flagged row never flushes.
+                let index = batch * batch_rows + offset;
+                let closes_group = group.get(index + 1).is_none_or(|next| {
+                    2. * (next.time - sample.time) / (sample.interval + next.interval) > 1.1
+                });
+                if closes_group && let Some(spectrum) = accumulated.take() {
+                    solutions.push((antenna, spectrum));
+                }
             }
         }
     }

@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Accumulate and write exposure-weighted sky spectra.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
 use casa_ms::MeasurementSet;
-use casa_tables::Table;
+use casa_tables::TableColumn;
 use ndarray::{ArrayD, Axis, IxDyn, ShapeBuilder};
 
 use crate::constants::*;
@@ -366,22 +365,33 @@ pub(super) fn write_with_scans(
     Ok(written)
 }
 
-pub(super) fn read_power<'a>(
-    main: &'a Table,
-    row: usize,
-    column: &str,
-) -> Result<Cow<'a, ArrayD<f32>>, String> {
-    let value = main
-        .cell_accessor(row, column)
-        .and_then(|cell| cell.array())
-        .map_err(error_text)?;
-    match value {
-        ArrayValue::Float32(data) => Ok(Cow::Borrowed(data)),
-        ArrayValue::Complex32(data) => Ok(Cow::Owned(data.mapv(|value| value.re))),
-        _ => Err(format!(
-            "MeasurementSet {column} is not single-precision visibility data."
-        )),
-    }
+type SkyRow = (ArrayD<f32>, ArrayD<bool>);
+
+/// Read a bounded selection in caller order, converting complex data one row
+/// at a time without retaining complete spectra in the table cache.
+pub(super) fn read_spectra(
+    data: &TableColumn<'_>,
+    flags: &TableColumn<'_>,
+    rows: &[usize],
+) -> Result<impl Iterator<Item = Result<SkyRow, String>>, String> {
+    let powers = data.array_cells_owned_uncached(rows).map_err(error_text)?;
+    let masks = flags.array_cells_owned_uncached(rows).map_err(error_text)?;
+    Ok(powers.into_iter().zip(masks).map(move |(power, mask)| {
+        let power = match power {
+            Some(ArrayValue::Float32(data)) => data,
+            Some(ArrayValue::Complex32(data)) => data.mapv(|value| value.re),
+            _ => {
+                return Err(format!(
+                    "MeasurementSet {} is not single-precision visibility data.",
+                    data.name()
+                ));
+            }
+        };
+        let Some(ArrayValue::Bool(flags)) = mask else {
+            return Err("MeasurementSet FLAG is not Boolean.".into());
+        };
+        Ok((power, flags))
+    }))
 }
 
 fn error_text(error: impl std::fmt::Display) -> String {
