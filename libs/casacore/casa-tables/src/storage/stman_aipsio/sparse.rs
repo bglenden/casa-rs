@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use super::*;
+use crate::storage::data_file::DataFile;
 
 pub(crate) fn save_stman_file_rows_in_place(
     path: &Path,
@@ -139,54 +140,103 @@ pub(crate) fn read_stman_scalar_column_rows(
         ))
     })?;
 
-    let mut main_file = std::fs::File::open(path)?;
-    let mut requests: Vec<(usize, usize)> = selected_rows
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(out_idx, row_index)| (row_index, out_idx))
-        .collect();
-    requests.sort_unstable_by_key(|&(row_index, _)| row_index);
-
+    let mut file = DataFile::Separate(std::fs::File::open(path)?);
+    let read = |bytes: &mut [u8], offset| file.read_exact_at_or_seek(bytes, offset);
     let mut values = vec![None; selected_rows.len()];
+    let store = |index: usize, value: ScalarValue| {
+        if !column.omits_scalar(&value) {
+            values[index] = Some(value);
+        }
+    };
     match layout {
-        SparseColumnLayout::ScalarBoolPacked { extents } => {
-            for (row_index, out_idx) in requests {
-                let (slot, bit_offset) = locate_bit_extent_slot(extents, row_index)?;
-                main_file.seek(SeekFrom::Start(slot))?;
-                let mut byte = [0u8; 1];
-                main_file.read_exact(&mut byte)?;
-                let scalar = ScalarValue::Bool(((byte[0] >> bit_offset) & 1) != 0);
-                values[out_idx] = if column.omits_scalar(&scalar) {
-                    None
-                } else {
-                    Some(scalar)
-                };
-            }
-        }
-        SparseColumnLayout::ScalarFixed { data_type, extents } => {
-            let row_width = scalar_fixed_width_bytes(*data_type).ok_or_else(|| {
-                StorageError::FormatMismatch(format!(
-                    "unsupported direct StManAipsIO scalar type {data_type:?}"
-                ))
-            })?;
-            let mut raw = vec![0u8; row_width];
-            for (row_index, out_idx) in requests {
-                let slot = locate_extent_slot(extents, row_index)?;
-                main_file.seek(SeekFrom::Start(slot))?;
-                main_file.read_exact(&mut raw)?;
-                let scalar = decode_fixed_scalar_value(*data_type, &raw)?;
-                values[out_idx] = if column.omits_scalar(&scalar) {
-                    None
-                } else {
-                    Some(scalar)
-                };
-            }
-        }
+        SparseColumnLayout::ScalarBoolPacked { extents } => read_scalar_extents(
+            read,
+            selected_rows,
+            CasacoreDataType::TpBool,
+            extents
+                .iter()
+                .map(|e| (e.row_start, e.row_count, e.values_start)),
+            store,
+        )?,
+        SparseColumnLayout::ScalarFixed { data_type, extents } => read_scalar_extents(
+            read,
+            selected_rows,
+            *data_type,
+            extents
+                .iter()
+                .map(|e| (e.row_start, e.row_count, e.values_start)),
+            store,
+        )?,
         _ => return Ok(None),
     }
-
     Ok(Some(values))
+}
+
+// Each AipsIO extent starts a fresh packed byte for its first Bool. Read
+// adjacent requested slots together, never spanning a gap or extent header.
+fn read_scalar_extents(
+    mut read: impl FnMut(&mut [u8], u64) -> std::io::Result<()>,
+    rows: &[usize],
+    data_type: CasacoreDataType,
+    extents: impl Iterator<Item = (usize, usize, u64)>,
+    mut store: impl FnMut(usize, ScalarValue),
+) -> Result<(), StorageError> {
+    let width = scalar_fixed_width_bytes(data_type).ok_or_else(|| {
+        StorageError::FormatMismatch(format!(
+            "unsupported direct StManAipsIO scalar type {data_type:?}"
+        ))
+    })?;
+    let packed = data_type == CasacoreDataType::TpBool;
+    let rows_per_slot = if packed { 8 } else { 1 };
+    let mut order = Vec::new();
+    if !rows.is_sorted() {
+        order.extend(0..rows.len());
+        order.sort_unstable_by_key(|&i| rows[i]);
+    }
+    let output = |i: usize| order.get(i).copied().unwrap_or(i);
+    let mut next = 0;
+    let mut bytes = [0; 4096];
+    for (start, count, offset) in extents {
+        let local = |i| rows[output(i)] - start;
+        while next < rows.len() && local(next) < count {
+            let begin = next;
+            let first = local(next) / rows_per_slot;
+            let mut last = first;
+            next += 1;
+            while next < rows.len() && local(next) < count {
+                let slot = local(next) / rows_per_slot;
+                if slot > last + 1 || slot - first >= bytes.len() / width {
+                    break;
+                }
+                last = slot;
+                next += 1;
+            }
+            read(
+                &mut bytes[..(last - first + 1) * width],
+                offset + (first * width) as u64,
+            )?;
+            for i in begin..next {
+                let row = local(i);
+                let at = (row / rows_per_slot - first) * width;
+                let value = if packed {
+                    ScalarValue::Bool((bytes[at] >> (row % 8)) & 1 != 0)
+                } else {
+                    decode_fixed_scalar_value(data_type, &bytes[at..at + width])?
+                };
+                store(output(i), value);
+            }
+        }
+        if next == rows.len() {
+            break;
+        }
+    }
+    let Some(&row) = rows.get(output(next)) else {
+        return Ok(());
+    };
+    let kind = if packed { "bit extents" } else { "extents" };
+    Err(StorageError::FormatMismatch(format!(
+        "row {row} is outside sparse-patch {kind}"
+    )))
 }
 
 pub(crate) fn read_stman_scalar_column(
@@ -841,4 +891,77 @@ pub(super) fn encode_fixed_array_row(
         }
     }
     Ok(encoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+
+    fn record_reads<'a>(
+        data: &'a [u8],
+        reads: &'a mut Vec<(u64, usize)>,
+    ) -> impl FnMut(&mut [u8], u64) -> io::Result<()> + 'a {
+        move |bytes, offset| {
+            reads.push((offset, bytes.len()));
+            (&data[offset as usize..]).read_exact(bytes)
+        }
+    }
+
+    #[test]
+    fn packed_flags_restart_at_each_extent_and_skip_unused_bytes() {
+        let mut reads = Vec::new();
+        // Eleven flags, a gap for the next extent header, then 17 flags.
+        let data = [0x81, 0x04, 0xff, 0xff, 0x02, 0xff, 0x01];
+        let rows = [11, 10, 27, 8, 0, 7, 12, 11];
+        let mut flags = [false; 8];
+        read_scalar_extents(
+            record_reads(&data, &mut reads),
+            &rows,
+            CasacoreDataType::TpBool,
+            [(0, 11, 0), (11, 17, 4)].into_iter(),
+            |i, value| {
+                let ScalarValue::Bool(flag) = value else {
+                    panic!()
+                };
+                flags[i] = flag;
+            },
+        )
+        .unwrap();
+        assert_eq!(flags, [false, true, true, false, true, true, true, false]);
+        assert_eq!(reads, [(0, 2), (4, 1), (6, 1)]);
+    }
+
+    #[test]
+    fn selected_integers_share_bounded_reads_and_require_all_requested_bytes() {
+        let mut reads = Vec::new();
+        let data = (0..4097_i32).flat_map(i32::to_be_bytes).collect::<Vec<_>>();
+        let rows = (0..4096).chain([4095, 4096]).collect::<Vec<_>>();
+        let mut values = vec![None; rows.len()];
+        read_scalar_extents(
+            record_reads(&data, &mut reads),
+            &rows,
+            CasacoreDataType::TpInt,
+            [(0, 4098, 0)].into_iter(),
+            |i, value| values[i] = Some(value),
+        )
+        .unwrap();
+        for (&row, value) in rows.iter().zip(values) {
+            assert_eq!(value, Some(ScalarValue::Int32(row as i32)));
+        }
+        assert!(reads.len() < 16);
+        assert!(reads.iter().all(|&(_, len)| len <= 4096));
+        assert_eq!(reads.iter().map(|&(_, len)| len).sum::<usize>(), 4097 * 4);
+        let error = read_scalar_extents(
+            record_reads(&data, &mut reads),
+            &[4096, 4097],
+            CasacoreDataType::TpInt,
+            [(0, 4098, 0)].into_iter(),
+            |_, _| panic!("a short run must fail"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, StorageError::Io(err) if err.kind() == io::ErrorKind::UnexpectedEof)
+        );
+    }
 }

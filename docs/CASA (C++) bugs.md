@@ -4392,6 +4392,18 @@ two dimensions, such as `worldreplace0=[[1.0]]` for a one-axis Stokes
 coordinate. Casa-rs reports a record type error and retains the former
 coordinate system.
 
+## `tb.getcol` returns zeros for signed short values
+
+On Linux with CASA 6.7.6.14, create an `StManAipsIO` scalar column
+`I16` of type `short`. Write `[-257, 0, 17, 32767, -32768]` with
+`putcell`, close the table and reopen it. Individual `getcell` calls
+return the five stored values. `getcol("I16")` returns five zeros and
+`getcol("I16", 0, 3, 2)` returns three zeros with either table byte order.
+
+casa-rs preserves the stored values in both full and strided reads so a
+column selection agrees with individual cell reads. See
+`test_aipsio_signed_shorts_match_the_stored_cells`.
+
 ## `tb.getcol` refuses a column of `int64`
 
 - Status: CASA bug; casa-rs does not follow it (#1025, the `table` tool)
