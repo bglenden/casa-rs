@@ -18,8 +18,16 @@ pub(in crate::observation_io) fn count_acquired_rows(
         ReadKind::UnflaggedRows
     };
     let mut total = 0.0;
-    for index in 0..observation.catalogue().partitions.len() {
+    for (index, partition) in observation.catalogue().partitions.iter().enumerate() {
         if !observation.partition_has_samples(index) {
+            continue;
+        }
+        // A total-power partition cannot contribute a cross-correlation.
+        // Leave missing base groups to the usual request validation.
+        if !include_autocorrelations
+            && partition.baselines.iter().all(|pair| pair.is_auto())
+            && partition.data_group("base").is_some()
+        {
             continue;
         }
         // The caller has already charged the held observation.
@@ -56,8 +64,8 @@ fn count_batch(
     }
     let mut count = 0.0;
     for (sample, weight) in weights.outer_iter().enumerate() {
-        let baseline = batch.baselines[sample % batch.samples_per_time()];
-        if (!include_autocorrelations && baseline.antenna1 == baseline.antenna2)
+        if (!include_autocorrelations
+            && batch.baselines[sample % batch.samples_per_time()].is_auto())
             || !has_finite_weight(&weight)
         {
             continue;
