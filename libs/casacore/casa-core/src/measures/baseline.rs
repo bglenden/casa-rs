@@ -151,16 +151,31 @@ impl UvwFrame {
 /// vector `baseline_j2000_m` on the J2000 direction `phase_center`, with u
 /// east, v north and w toward the source.
 pub fn j2000_baseline_uvw(baseline_j2000_m: [f64; 3], phase_center: &MDirection) -> [f64; 3] {
+    baseline_uvw_projector(phase_center)(baseline_j2000_m)
+}
+
+/// Prepare casacore's `MVuvw` projection for baselines sharing a phase centre.
+/// Supply Cartesian vectors in metres in the same frame as `phase_center`.
+/// The result has u east, v north and w toward the source.
+///
+/// ```
+/// use casa_core::measures::{baseline::baseline_uvw_projector, direction::{DirectionRef, MDirection}};
+///
+/// let project = baseline_uvw_projector(&MDirection::from_angles(0., 0., DirectionRef::J2000));
+/// assert_eq!(project([2., 3., 5.]), [3., 5., 2.]);
+/// assert_eq!(project([-7., 0., 1.]), [0., 1., -7.]);
+/// ```
+pub fn baseline_uvw_projector(phase_center: &MDirection) -> impl Fn([f64; 3]) -> [f64; 3] + use<> {
     let (ra, dec) = phase_center.as_angles();
     let (sin_ra, cos_ra) = ra.sin_cos();
     let (sin_dec, cos_dec) = dec.sin_cos();
-    let [x, y, z] = baseline_j2000_m;
-
-    [
-        -(sin_ra * x - cos_ra * y),
-        -sin_dec * cos_ra * x - sin_dec * sin_ra * y + cos_dec * z,
-        cos_dec * cos_ra * x + cos_dec * sin_ra * y + sin_dec * z,
-    ]
+    move |[x, y, z]| {
+        [
+            -(sin_ra * x - cos_ra * y),
+            -sin_dec * cos_ra * x - sin_dec * sin_ra * y + cos_dec * z,
+            cos_dec * cos_ra * x + cos_dec * sin_ra * y + sin_dec * z,
+        ]
+    }
 }
 
 fn ephemeris_error(what: &str) -> MeasureError {
