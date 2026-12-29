@@ -189,6 +189,38 @@ fn roundtrip_within_a_pixel_of_the_reference() {
 }
 
 #[test]
+fn tan_origin_ignores_signed_zero() {
+    let tan = Projection::new(ProjectionType::TAN);
+    for x in [0.0, -0.0] {
+        for y in [0.0, -0.0] {
+            assert_eq!(tan.deproject(x, y).unwrap(), (0.0, FRAC_PI_2));
+        }
+    }
+    assert_eq!(tan.deproject(1e-20, 0.0).unwrap().0, FRAC_PI_2);
+}
+
+#[test]
+fn tan_origin_preserves_reference_vertices_and_pole_longitude() {
+    let cell = (1e-6_f64 / 3600.0).to_radians();
+    let coord = DirectionCoordinate::new(
+        DirectionRef::J2000,
+        Projection::new(ProjectionType::TAN),
+        [1.0, 0.4],
+        [-cell, cell],
+        [8.0, 8.0],
+    );
+    // A reflected latitude can move the centre vertex off a 1 µas grid.
+    for pole in [0.0_f64, 180.0, 360.0] {
+        let rotated = coord.clone().with_longpole(pole.to_radians());
+        assert_eq!(rotated.pixel_to_world([8.0, 8.0]).unwrap(), [1.0, 0.4]);
+    }
+    let south = coord.with_reference_value([1.0, -FRAC_PI_2]);
+    let [lon, lat] = south.pixel_to_world([8.0, 8.0]).unwrap();
+    assert!((lon - (1.0 + PI)).abs() < TOL);
+    assert_eq!(lat, -FRAC_PI_2);
+}
+
+#[test]
 fn roundtrip_tan() {
     let proj = Projection::new(ProjectionType::TAN);
     let crval = [1.0, 0.5];

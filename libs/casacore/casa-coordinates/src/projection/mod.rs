@@ -576,10 +576,11 @@ fn project_tan(phi: f64, theta: f64) -> Result<(f64, f64), CoordinateError> {
 }
 
 fn deproject_tan(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
-    let r = (x * x + y * y).sqrt();
-    let phi = x.atan2(-y);
-    let theta = (1.0_f64).atan2(r);
-    Ok((phi, theta))
+    // WCSLIB's tanx2s uses zero native longitude at the origin, even for signed zeros.
+    if x == 0.0 && y == 0.0 {
+        return Ok((0.0, FRAC_PI_2));
+    }
+    Ok((x.atan2(-y), 1.0_f64.atan2((x * x + y * y).sqrt())))
 }
 
 // ---------------------------------------------------------------------------
