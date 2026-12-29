@@ -162,6 +162,40 @@ def test_imagecalc_native_types_masks_history_and_casa_readback(product_sources,
             opened.done()
 
 
+@pytest.mark.parametrize("labels", [["I"], ["I", "Q", "U", "V"]])
+@pytest.mark.parametrize("outfile", ["", "failed.im"])
+def test_imagecalc_rebin_rejects_the_stokes_pixel_axis(tmp_path, monkeypatch, labels, outfile):
+    casa = pytest.importorskip("casatools")
+    assert casa.version_string().replace("-", ".") == "6.7.6.14"
+    monkeypatch.chdir(tmp_path)
+    cs = casa.coordsys().newcoordsys(stokes=",".join(labels), spectral=True)
+    record = cs.torecord()
+    cs.done()
+    # The Stokes coordinate owns pixel axis 0 and world axis 1.
+    record["worldmap0"], record["worldmap1"] = [1], [0]
+    data = np.arange(4 * len(labels), dtype=np.float32).reshape(len(labels), 4)
+    source = casa.image()
+    assert source.fromarray("input.im", data, csys=record)
+    assert source.done()
+
+    for backend in (casa, tools):
+        factory = backend.image()
+        with pytest.raises(RuntimeError, match="You cannot rebin a Stokes axis"):
+            factory.imagecalc(outfile, 'rebin("input.im", [2, 1])')
+        if outfile:
+            assert not Path(outfile).exists()
+        name = f"{backend.__name__}.im" if outfile else ""
+        result = factory.imagecalc(name, 'rebin("input.im", [1, 2])')
+        try:
+            np.testing.assert_array_equal(result.getchunk(), (data[:, ::2] + data[:, 1::2]) / 2)
+            coordinates = result.coordsys()
+            assert list(coordinates.stokes()) == labels
+            coordinates.done()
+        finally:
+            result.done()
+            factory.done()
+
+
 def test_imagecalc_lazy_reads_live_sections_and_rejects_pixel_writes(product_sources):
     casa, pixels, _ = product_sources
     for backend, name in [(casa, "reference.im"), (tools, "rust.im")]:
