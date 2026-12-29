@@ -29,7 +29,7 @@ impl UvwRotation {
 /// and shared across all baselines in that integration (`calcuvw(..., reuse=False)`).
 ///
 /// Uses `casa_core::measures::baseline::baseline_rotation(ITRF, target_ref)` and
-/// `j2000_baseline_uvw`, matching casacore's `MSUVWGenerator` / `FixVis::calc_uvw`
+/// `baseline_uvw_projector`, matching casacore's `MSUVWGenerator` / `FixVis::calc_uvw`
 /// with baseline vector `ant1_itrf - ant2_itrf`.
 #[derive(Debug, Clone)]
 pub struct IntegrationUvwProjection {
@@ -73,13 +73,13 @@ impl IntegrationUvwProjection {
             false,
         )?;
         let obs = observatory.as_itrf();
+        let project = casa_core::measures::baseline::baseline_uvw_projector(&target_direction);
         let antenna_uvws = antenna_positions
             .iter()
             .map(|pos| {
                 let p = pos.as_itrf();
                 let base = [obs[0] - p[0], obs[1] - p[1], obs[2] - p[2]];
-                let rotated = mat3_mul_vec3(rotation, base);
-                casa_core::measures::baseline::j2000_baseline_uvw(rotated, &target_direction)
+                project(mat3_mul_vec3(rotation, base))
             })
             .collect::<Vec<_>>()
             .into_boxed_slice();
