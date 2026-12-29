@@ -12,49 +12,73 @@ use std::path::Path;
 
 use casa_core::{ArrayValue, PrimitiveType, RecordValue, ScalarValue, Value};
 use casa_tables::add_directory;
-use ndarray::ArrayD;
 use num_complex::Complex64;
 
 use super::state::Fail;
 use crate::convert::value::CasaValue;
 
-/// `array`'s values in Fortran order, converted, with its shape.
-fn fortran<T: Copy, U>(array: &ArrayD<T>, convert: impl Fn(T) -> U) -> (Vec<usize>, Vec<U>) {
-    (
-        array.shape().to_vec(),
-        array.t().iter().map(|value| convert(*value)).collect(),
-    )
-}
-
 fn complex32(value: num_complex::Complex32) -> Complex64 {
     Complex64::new(f64::from(value.re), f64::from(value.im))
 }
 
-/// An array cell as casatools returns it.
+/// An array cell as casatools returns it, without a trailing row axis.
 pub(super) fn array(array: &ArrayValue) -> CasaValue {
-    let ints = |(shape, values)| CasaValue::Ints { shape, values };
-    let floats = |(shape, values)| CasaValue::Floats { shape, values };
-    let complexes = |(shape, values)| CasaValue::Complexes { shape, values };
-    match array {
-        ArrayValue::Bool(values) => {
-            let (shape, values) = fortran(values, |flag| flag);
-            CasaValue::Bools { shape, values }
-        }
-        ArrayValue::UInt8(values) => ints(fortran(values, i64::from)),
-        ArrayValue::UInt16(values) => ints(fortran(values, i64::from)),
-        ArrayValue::UInt32(values) => ints(fortran(values, i64::from)),
-        ArrayValue::Int16(values) => ints(fortran(values, i64::from)),
-        ArrayValue::Int32(values) => ints(fortran(values, i64::from)),
-        ArrayValue::Int64(values) => ints(fortran(values, |value| value)),
-        ArrayValue::Float32(values) => floats(fortran(values, f64::from)),
-        ArrayValue::Float64(values) => floats(fortran(values, |value| value)),
-        ArrayValue::Complex32(values) => complexes(fortran(values, complex32)),
-        ArrayValue::Complex64(values) => complexes(fortran(values, |value| value)),
-        ArrayValue::String(values) => CasaValue::TextArray {
-            shape: values.shape().to_vec(),
-            values: values.t().iter().cloned().collect(),
-        },
+    promoted(std::slice::from_ref(array), array.shape().to_vec())
+        .expect("a single cell always conforms")
+}
+
+fn nonconforming() -> Fail {
+    Fail::Runtime(
+        "Table DataManager error: Internal error: StManIndArray::get/put shapes not conforming"
+            .into(),
+    )
+}
+
+/// Stack uniform cells with rows last, so row `r` is `result[:, :, r]` for
+/// a two-dimensional cell. Check all shapes before sizing the output.
+pub(super) fn stack_rows(cells: &[ArrayValue]) -> Result<CasaValue, Fail> {
+    let first = cells.first().ok_or_else(nonconforming)?;
+    if cells[1..].iter().any(|cell| cell.shape() != first.shape()) {
+        return Err(nonconforming());
     }
+    let mut shape = first.shape().to_vec();
+    shape.push(cells.len());
+    promoted(cells, shape)
+}
+
+/// Convert straight into one buffer for the Python result. Each
+/// cell's transpose iterates in Fortran order even for non-contiguous cells.
+fn promoted(cells: &[ArrayValue], shape: Vec<usize>) -> Result<CasaValue, Fail> {
+    let len = cells[0]
+        .len()
+        .checked_mul(cells.len())
+        .ok_or_else(nonconforming)?;
+    macro_rules! convert {
+        ($source:ident, $output:ident $(, $promote:expr)?) => {{
+            let mut values = Vec::with_capacity(len);
+            for cell in cells {
+                let ArrayValue::$source(row) = cell else {
+                    return Err(nonconforming());
+                };
+                values.extend(row.t().iter().cloned()$(.map($promote))?);
+            }
+            CasaValue::$output { shape, values }
+        }};
+    }
+    Ok(match &cells[0] {
+        ArrayValue::Bool(_) => convert!(Bool, Bools),
+        ArrayValue::UInt8(_) => convert!(UInt8, Ints, i64::from),
+        ArrayValue::UInt16(_) => convert!(UInt16, Ints, i64::from),
+        ArrayValue::UInt32(_) => convert!(UInt32, Ints, i64::from),
+        ArrayValue::Int16(_) => convert!(Int16, Ints, i64::from),
+        ArrayValue::Int32(_) => convert!(Int32, Ints, i64::from),
+        ArrayValue::Int64(_) => convert!(Int64, Ints),
+        ArrayValue::Float32(_) => convert!(Float32, Floats, f64::from),
+        ArrayValue::Float64(_) => convert!(Float64, Floats),
+        ArrayValue::Complex32(_) => convert!(Complex32, Complexes, complex32),
+        ArrayValue::Complex64(_) => convert!(Complex64, Complexes),
+        ArrayValue::String(_) => convert!(String, TextArray),
+    })
 }
 
 /// A cell or keyword value; `owner` is the table directory a table keyword
@@ -180,52 +204,4 @@ fn string_of(cell: &ScalarValue) -> String {
         ScalarValue::String(text) => text.clone(),
         _ => String::new(),
     }
-}
-
-/// The array cells of a column stacked with the rows last, as `getcol`
-/// returns them: row `r` of cells of shape `[a, b]` is `result[:, :, r]`.
-/// Cells of different shapes are casacore's "shapes not conforming".
-pub(super) fn stack_rows(cells: &[CasaValue]) -> Result<CasaValue, Fail> {
-    fn shape_of(cell: &CasaValue) -> Option<&[usize]> {
-        match cell {
-            CasaValue::Ints { shape, .. }
-            | CasaValue::Bools { shape, .. }
-            | CasaValue::TextArray { shape, .. }
-            | CasaValue::Floats { shape, .. }
-            | CasaValue::Complexes { shape, .. } => Some(shape),
-            _ => None,
-        }
-    }
-    let Some(first) = cells.first().and_then(shape_of) else {
-        return Err(Fail::Runtime(
-            "Table DataManager error: Internal error: StManIndArray::get/put shapes not conforming"
-                .into(),
-        ));
-    };
-    if cells.iter().any(|cell| shape_of(cell) != Some(first)) {
-        return Err(Fail::Runtime(
-            "Table DataManager error: Internal error: StManIndArray::get/put shapes not conforming"
-                .into(),
-        ));
-    }
-    let mut shape = first.to_vec();
-    shape.push(cells.len());
-    macro_rules! stacked {
-        ($variant:ident) => {{
-            let mut values = Vec::new();
-            for cell in cells {
-                if let CasaValue::$variant { values: row, .. } = cell {
-                    values.extend(row.iter().cloned());
-                }
-            }
-            CasaValue::$variant { shape, values }
-        }};
-    }
-    Ok(match &cells[0] {
-        CasaValue::Ints { .. } => stacked!(Ints),
-        CasaValue::Bools { .. } => stacked!(Bools),
-        CasaValue::TextArray { .. } => stacked!(TextArray),
-        CasaValue::Complexes { .. } => stacked!(Complexes),
-        _ => stacked!(Floats),
-    })
 }

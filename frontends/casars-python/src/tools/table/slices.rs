@@ -161,7 +161,7 @@ fn cell_slice(
     row: usize,
     corners: &Corners,
     column_slice: bool,
-) -> Reply {
+) -> Result<ArrayValue, Fail> {
     let shape = table.array_shape(row, column)?.ok_or_else(|| {
         Fail::Runtime(format!(
             "Table DataManager error: Invalid operation: no array in row {row} of column {column}"
@@ -175,7 +175,7 @@ fn cell_slice(
     let Value::Array(array) = table.get_cell_slice(column, row, &slicer)? else {
         return runtime(format!("row {row} of column {column} is not an array"));
     };
-    Ok(values::array(&array))
+    Ok(array)
 }
 
 fn require_array_column(table: &Table, column: &str, what: &str) -> Result<(), Fail> {
@@ -214,7 +214,8 @@ impl Open {
                 ))
             })?;
         let row = self.translate_row(row);
-        cell_slice(&root.table, column, row, corners, false)
+        let slice = cell_slice(&root.table, column, row, corners, false)?;
+        Ok(values::array(&slice))
     }
 
     fn getcolslice(&self, column: &str, corners: &Corners, selection: (i64, i64, i64)) -> Reply {
@@ -242,10 +243,9 @@ impl Open {
                 .and_then(|schema| schema.data_type());
             return Ok(values::empty_column(data_type));
         }
-        let cells = self
-            .translate_rows(&selected)
+        let cells = selected
             .into_iter()
-            .map(|row| cell_slice(&root.table, column, row, corners, true))
+            .map(|row| cell_slice(&root.table, column, self.translate_row(row), corners, true))
             .collect::<Result<Vec<_>, Fail>>()?;
         values::stack_rows(&cells)
     }

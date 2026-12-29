@@ -80,7 +80,7 @@ fn read_iter_row(
                 .next()
                 .flatten()
             {
-                Some(array) => values::stack_rows(&[values::array(&array)])?,
+                Some(array) => values::stack_rows(&[array])?,
                 None => CasaValue::Bools {
                     shape: Vec::new(),
                     values: vec![false],
