@@ -66,8 +66,11 @@ pub(super) fn rows(
     samples
         .par_sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.3.cmp(&b.3)));
     let prefetched = prefetch_power_receptors(&power);
-    let groups: Vec<&[(f64, usize, usize, usize)]> =
+    let mut groups: Vec<&[(f64, usize, usize, usize)]> =
         samples.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1).collect();
+    // Keep time order within each SPW and source order within each group.
+    // Expanding the antenna axis then yields CASA's final table order.
+    groups.sort_by_key(|group| group[0].1);
     let output = build_power_rows(
         &groups,
         &power,

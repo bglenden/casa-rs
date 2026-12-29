@@ -1109,9 +1109,14 @@ fn write_prior_caltable(
         );
     }
     let specified_sky = crate::sd_solver::is_sky_subtype(subtype);
-    if request.caltype == GencalType::Eop || specified_sky {
-        // EOP appends in observation order. Sky prescriptions retain the
-        // order of identical antenna pairs produced by the generic setter.
+    // Keep EOP observation order and the sky setter's order for identical
+    // antenna pairs. Switched power already has CASA's SPW, time, antenna
+    // order unless an append interleaves new and existing solutions.
+    if request.caltype == GencalType::Eop
+        || specified_sky
+        || (request.caltype.is_switched_power()
+            && mode != crate::output::CalibrationOutputMode::Append)
+    {
         writer.preserve_row_order();
     }
 
