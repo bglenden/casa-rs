@@ -5,7 +5,10 @@ use casa_core::measures::MeasFrame;
 use casa_core::measures::doppler::{DopplerRef, MDoppler};
 use casa_core::quanta::{Dimension, Quantity, Unit, UnitDim, casacore};
 use casa_core::{RecordValue, Value};
-use numpy::{PyArrayDescrMethods, PyReadonlyArrayDyn, PyUntypedArray, PyUntypedArrayMethods};
+use numpy::{
+    PyArrayDescrMethods, PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArray,
+    PyUntypedArrayMethods,
+};
 use pyo3::exceptions::{PyRuntimeError, PySystemError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
@@ -13,7 +16,7 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 use crate::convert::holder::{C_MPS, DOPPLER_CODES, doppler_ref};
 use crate::convert::{Variant, double_vector_element, quantity, value::CasaValue};
 
-use super::frame_metadata::coordinate;
+use super::frame_metadata::{coordinate, sole_spectral_axis};
 use super::{CoordinateState, PyCoordsys};
 
 fn raised(message: impl ToString) -> PyErr {
@@ -32,6 +35,16 @@ pub(super) fn values(value: &Bound<'_, PyAny>, method: &str) -> PyResult<Vec<f64
     // Scalar text takes the binding's -1 sentinel. Vector text is parsed.
     if value.is_instance_of::<PyString>() || value.is_instance_of::<PyBytes>() {
         return Ok(vec![-1.0]);
+    }
+    // Snapshot before releasing the GIL. A native Fortran-contiguous array
+    // already has CASA's vector order, so it needs no NumPy cast or reshape.
+    if let Ok(array) = value.cast::<PyArrayDyn<f64>>()
+        && array.is_fortran_contiguous()
+        && array.dtype().is_native_byteorder() == Some(true)
+        && let Ok(array) = array.try_readonly()
+        && let Ok(slice) = array.as_slice()
+    {
+        return Ok(slice.to_vec());
     }
     if value.is_instance_of::<PyList>() || value.is_instance_of::<PyUntypedArray>() {
         let py = value.py();
@@ -118,36 +131,11 @@ pub(super) fn sampled_frequencies_from_velocities(
         velocity_scale: unit.val().factor / C_MPS,
         convention,
     };
+    let frame = MeasFrame::new();
     velocities
         .into_iter()
-        .map(|value| conversion.velocity_to_frequency(value))
+        .map(|value| conversion.velocity_to_frequency(value, &frame))
         .collect()
-}
-
-fn velocity_settings(
-    state: &CoordinateState,
-    field: &str,
-    spectral: &SpectralCoordinate,
-    vel_unit: &str,
-    doppler: &str,
-) -> PyResult<(f64, DopplerRef)> {
-    let speed = UnitDim::basis(Dimension::Length) / UnitDim::basis(Dimension::Time);
-    let unit = casacore::casacore_unit(vel_unit).map_err(raised)?;
-    let requested = doppler_ref(DOPPLER_CODES.resolve_or_default(doppler)).map_err(raised)?;
-    if unit.val().dim == speed {
-        return Ok((unit.val().factor / C_MPS, requested));
-    }
-    let record = match state.record.get(field) {
-        Some(Value::Record(record)) => Some(record),
-        _ => None,
-    };
-    let (stored, stored_convention) = stored_velocity_settings(record, spectral)?;
-    let convention = if vel_unit.is_empty() {
-        requested
-    } else {
-        stored_convention
-    };
-    Ok((stored.val().factor / C_MPS, convention))
 }
 
 pub(in crate::tools) fn stored_velocity_settings(
@@ -177,7 +165,7 @@ impl VelocityConversion {
                 "Exception: Rest frequency is 0 so cannot convert to velocity.",
             ));
         }
-        let velocity = self.frequency_to_velocity(frequency)?;
+        let velocity = self.frequency_to_velocity(frequency, &MeasFrame::new())?;
         if velocity.is_nan() {
             return Err(raised("velocity is NaN"));
         }
@@ -185,7 +173,7 @@ impl VelocityConversion {
     }
 
     pub(super) fn mixed_frequency(&self, velocity: f64) -> PyResult<f64> {
-        let frequency = self.velocity_to_frequency(velocity)?;
+        let frequency = self.velocity_to_frequency(velocity, &MeasFrame::new())?;
         if frequency <= 0.0 {
             return Err(raised("frequency <= 0"));
         }
@@ -194,14 +182,34 @@ impl VelocityConversion {
 
     fn new(
         state: &CoordinateState,
-        spectral: &SpectralCoordinate,
-        field: &str,
         freq_unit: &str,
         doppler: &str,
         vel_unit: &str,
     ) -> PyResult<Self> {
-        let axis_units = spectral.axis_units();
+        // Only stored preferences or ambiguous axes require record placement.
+        // Report unit errors in CASA order, after axis and frequency validation.
+        let unit = casacore::casacore_unit(vel_unit);
+        let speed = UnitDim::basis(Dimension::Length) / UnitDim::basis(Dimension::Time);
+        let explicit_speed = unit.as_ref().is_ok_and(|unit| unit.val().dim == speed);
+        let (spectral, record) = if explicit_speed && let Some(axis) = sole_spectral_axis(state) {
+            (axis, None)
+        } else {
+            let Some((CoordinateModel::Spectral(axis), placement)) =
+                coordinate(state, CoordinateType::Spectral)?
+            else {
+                return Err(raised(
+                    "There is no spectral coordinate in this CoordinateSystem",
+                ));
+            };
+            let record = match state.record.get(&placement.field) {
+                Some(Value::Record(record)) => Some(record),
+                _ => None,
+            };
+            (axis.as_ref(), record)
+        };
+        let axis_units;
         let freq_unit = if freq_unit.is_empty() {
+            axis_units = spectral.axis_units();
             &axis_units[0]
         } else {
             freq_unit
@@ -216,34 +224,44 @@ impl VelocityConversion {
         if frequency.val().dim != UnitDim::NODIM / UnitDim::basis(Dimension::Time) {
             return Err(frequency_error("Units are not compatible dimensionally"));
         }
-        let (velocity_scale, convention) =
-            velocity_settings(state, field, spectral, vel_unit, doppler)?;
+        let unit = unit.map_err(raised)?;
+        let requested = doppler_ref(DOPPLER_CODES.resolve_or_default(doppler)).map_err(raised)?;
+        let (unit, convention) = if explicit_speed {
+            (unit, requested)
+        } else {
+            let (stored, convention) = stored_velocity_settings(record, spectral)?;
+            let convention = if vel_unit.is_empty() {
+                requested
+            } else {
+                convention
+            };
+            (stored, convention)
+        };
         Ok(Self {
             rest_hz: spectral.rest_frequency_hz().map_err(raised)?,
             hz_per_unit: frequency.val().factor,
-            velocity_scale,
+            velocity_scale: unit.val().factor / C_MPS,
             convention,
         })
     }
 
-    fn frequency_to_velocity(&self, frequency: f64) -> PyResult<f64> {
+    fn frequency_to_velocity(&self, frequency: f64, frame: &MeasFrame) -> PyResult<f64> {
         if !frequency.is_finite() || self.rest_hz <= 0.0 {
             return Ok(f64::NAN);
         }
         let ratio = frequency.abs() * self.hz_per_unit / self.rest_hz;
         // CASA's VelocityMachine expresses physical shifts in beta before
         // converting to the requested convention.
-        let frame = MeasFrame::new();
         let velocity = MDoppler::new(ratio, DopplerRef::RATIO)
-            .convert_to(DopplerRef::BETA, &frame)
-            .and_then(|beta| beta.convert_to(self.convention, &frame))
+            .convert_to(DopplerRef::BETA, frame)
+            .and_then(|beta| beta.convert_to(self.convention, frame))
             .map_err(raised)?;
         Ok(velocity.value() / self.velocity_scale)
     }
 
-    fn velocity_to_frequency(&self, velocity: f64) -> PyResult<f64> {
+    fn velocity_to_frequency(&self, velocity: f64, frame: &MeasFrame) -> PyResult<f64> {
         let beta = MDoppler::new(velocity * self.velocity_scale, self.convention)
-            .convert_to(DopplerRef::BETA, &MeasFrame::new())
+            .convert_to(DopplerRef::BETA, frame)
             .map_err(raised)?;
         Ok(beta.shift_frequency_hz(self.rest_hz) / self.hz_per_unit)
     }
@@ -255,48 +273,29 @@ enum Output {
     Frequency,
 }
 
-impl Output {
-    fn convert(self, conversion: &VelocityConversion, value: f64) -> PyResult<f64> {
-        match self {
-            Self::Velocity => conversion.frequency_to_velocity(value),
-            Self::Frequency => conversion.velocity_to_frequency(value),
-        }
-    }
-}
-
 impl PyCoordsys {
     fn convert_doppler(
         &self,
         py: Python<'_>,
-        values: Vec<f64>,
+        mut values: Vec<f64>,
         frequnit: &str,
         doppler: &str,
         velunit: &str,
         output: Output,
     ) -> PyResult<Py<PyAny>> {
-        let result = py.detach(|| {
-            let state = self.state();
-            let Some((CoordinateModel::Spectral(spectral), placement)) =
-                coordinate(&state, CoordinateType::Spectral)?
-            else {
-                return Err(raised(
-                    "There is no spectral coordinate in this CoordinateSystem",
-                ));
-            };
-            let conversion = VelocityConversion::new(
-                &state,
-                spectral,
-                &placement.field,
-                frequnit,
-                doppler,
-                velunit,
-            )?;
-            values
-                .into_iter()
-                .map(|value| output.convert(&conversion, value))
-                .collect::<PyResult<Vec<_>>>()
+        py.detach(|| -> PyResult<()> {
+            let conversion = VelocityConversion::new(&self.state(), frequnit, doppler, velunit)?;
+            // Doppler conversion needs no per-channel observing context.
+            let frame = MeasFrame::new();
+            for value in &mut values {
+                *value = match output {
+                    Output::Velocity => conversion.frequency_to_velocity(*value, &frame)?,
+                    Output::Frequency => conversion.velocity_to_frequency(*value, &frame)?,
+                };
+            }
+            Ok(())
         })?;
-        CasaValue::floats(result).into_python(py)
+        CasaValue::floats(values).into_python(py)
     }
 }
 

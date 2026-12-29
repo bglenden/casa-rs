@@ -2,9 +2,7 @@
 
 import numpy as np
 import pytest
-
 from casars import tools
-
 
 LIGHT_KM_S = 299792.458
 
@@ -189,3 +187,22 @@ def test_doppler_conversions_after_native_image_round_trip(casa, tmp_path):
             np.testing.assert_allclose(cs.velocitytofrequency(velocities), frequencies)
             np.testing.assert_allclose(cs.frequencytofrequency(frequencies, velocity=0.6), frequencies / 2)
             assert image.done()
+
+
+def test_restored_spectral_vectors_keep_channel_order_and_independent_storage(casa):
+    samples = np.asfortranarray([[1.30, 1.45, 1.55], [1.39, 1.50, 1.65]])
+    samples.setflags(write=False)
+    channels = samples.ravel(order="F").copy()
+    for backend in (tools, casa):
+        cs = _spectral(backend)
+        assert cs.setspectral(frequencies={"value": channels, "unit": "GHz"})
+        assert cs.setrestfrequency("1.5GHz")
+        assert cs.fromrecord(cs.torecord())
+        result = cs.frequencytovelocity(samples, "GHz", "RADIO", "km/s")
+        np.testing.assert_allclose(result, LIGHT_KM_S * (1 - channels / 1.5), atol=1e-9)
+        restored = cs.velocitytofrequency(result, "GHz", "RADIO", "km/s")
+        np.testing.assert_allclose(restored, channels, rtol=1e-14)
+        result[0] = -1.0
+        assert restored[0] == pytest.approx(1.30)
+        np.testing.assert_array_equal(samples.ravel(order="F"), channels)
+        assert cs.done()

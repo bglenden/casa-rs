@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-
 from casars import tools
 from test_image_workflow import _assert_value
 
@@ -163,4 +162,6 @@ def test_restfrequency_uses_coordinate_creation_order_when_axes_are_reversed(cas
         assert cs.fromrecord(record)
         np.testing.assert_array_equal(cs.findcoordinate("spectral")["pixel"], [1])
         np.testing.assert_array_equal(cs.restfrequency()["value"], [1.5e9, 1.4e9])
+        np.testing.assert_allclose(cs.frequencytovelocity([1.25], "GHz"), [299792.458 / 6])
+        np.testing.assert_allclose(cs.velocitytofrequency([0.0], "GHz"), [1.5])
         assert cs.done()

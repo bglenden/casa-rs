@@ -55,16 +55,20 @@ pub(super) fn coordinate(
         .map(|(_, coordinate, placement)| (coordinate, placement)))
 }
 
-fn rest_frequency_axis(state: &CoordinateState) -> PyResult<&SpectralCoordinate> {
+pub(super) fn sole_spectral_axis(state: &CoordinateState) -> Option<&SpectralCoordinate> {
     let coordinates = &state.coordinates;
     let mut spectral =
         (0..coordinates.n_coordinates()).filter_map(|index| match coordinates.coordinate(index) {
             CoordinateModel::Spectral(axis) => Some(axis),
             _ => None,
         });
-    // A single live spectral coordinate is unambiguous. Only multiple axes
-    // need the record's creation order, which can differ from axis order.
-    if let (Some(axis), None) = (spectral.next(), spectral.next()) {
+    let axis = spectral.next()?;
+    spectral.next().is_none().then_some(axis)
+}
+
+fn rest_frequency_axis(state: &CoordinateState) -> PyResult<&SpectralCoordinate> {
+    // Multiple axes need the record's creation order, which can differ from axis order.
+    if let Some(axis) = sole_spectral_axis(state) {
         return Ok(axis);
     }
     let kind = CoordinateType::Spectral;
