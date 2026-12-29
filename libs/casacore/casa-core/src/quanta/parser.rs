@@ -7,7 +7,8 @@
 //! # Grammar
 //!
 //! ```text
-//! unit_expr = term { ('.' | '/') term }*
+//! unit_expr = [separator] term { separator term } [separator]
+//! separator = '.' | '/' ['.']
 //! term      = '(' unit_expr ')' [exponent]
 //!           | field [exponent]
 //! field     = known_unit                   # try full name
@@ -94,34 +95,35 @@ fn parse_complete(
     Ok(unit)
 }
 
-/// Parse a full expression: sequence of terms separated by `.` or `/`.
+/// Parse a sequence of terms separated by `.` or `/`.
 /// A leading `/` is treated as `1/…` (e.g. `/mol` → mol⁻¹).
 fn parse_expr(
     bytes: &[u8],
     pos: &mut usize,
     resolve: &impl Fn(&str) -> Option<UnitVal>,
 ) -> Result<UnitVal, UnitError> {
-    let mut result = if *pos < bytes.len() && bytes[*pos] == b'/' {
+    let mut result = if matches!(bytes.get(*pos), Some(b'.' | b'/')) {
         UnitVal::NODIM
     } else {
         parse_term(bytes, pos, resolve)?
     };
 
-    while *pos < bytes.len() {
-        match bytes[*pos] {
-            b'.' => {
-                *pos += 1;
-                let term = parse_term(bytes, pos, resolve)?;
-                result = result * term;
-            }
-            b'/' => {
-                *pos += 1;
-                let term = parse_term(bytes, pos, resolve)?;
-                result = result / term;
-            }
-            b')' => break,
-            _ => break,
+    while let Some(&op @ (b'.' | b'/')) = bytes.get(*pos) {
+        *pos += 1;
+        // Unit::check can leave a dot for a space after a slash or just
+        // inside parentheses. UnitVal::psign keeps the pending division.
+        if op == b'/' && bytes.get(*pos) == Some(&b'.') {
+            *pos += 1;
         }
+        if bytes.get(*pos) == Some(&b')') {
+            break;
+        }
+        let term = parse_term(bytes, pos, resolve)?;
+        result = if op == b'/' {
+            result / term
+        } else {
+            result * term
+        };
     }
     Ok(result)
 }
@@ -421,6 +423,17 @@ mod tests {
         assert_eq!(val.dim.get(Dimension::Mass), 1);
         assert_eq!(val.dim.get(Dimension::Time), -2);
         assert_eq!(val.dim.get(Dimension::Length), 0);
+    }
+
+    #[test]
+    fn separator_dots_preserve_division_and_group_powers() {
+        // W / (cm Hz)^2 = 10^4 kg/s.
+        let value = parse_unit("W/.(.cm.Hz.)2").unwrap();
+        assert_eq!(value.dim, (UnitVal::MASS / UnitVal::TIME).dim);
+        assert_close(value.factor, 1e4, 1e-14);
+        for invalid in ["W/.(.cm.Hz.", "W/.cm.Hz.)", "W/.(.cm.unknown.)2"] {
+            assert!(parse_unit(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]
