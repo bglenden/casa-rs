@@ -8003,6 +8003,35 @@ at flagged cells. In a selected gain-field comparison, CASA replaced
 one flagged payload with complex unity. The flags and valid values
 matched (#1525).
 
+## `applycal` can select the wrong gains when solution rows are out of time order
+
+CASA 6.7.6.14's public `applycal` shows a row-order dependence related
+to the accumulation case in #1525. The test uses five antennas, eight
+channels, XX/XY/YX/YY and twelve epochs ten seconds apart. At zero-based
+epoch `i`, give every antenna and receptor the same real, unflagged gain
+`g = 1 + i/4` in a G or T Jones table. At these exact solution times,
+each baseline should have `CORRECTED_DATA = DATA / g²` and, with
+`calwt=True`, `WEIGHT = g⁴ / SIGMA²`.
+
+Both implementations match those values with chronological rows.
+Reverse the solution epochs and use `interp=['nearest']`. CASA applies
+the last epoch's factor 0.0711111 at the first epoch instead of unity.
+All 3,840 corrected samples differ from the analytic result by more
+than 0.1%. In a separate test with alternating field IDs, grouping
+the epochs by field changes 1,600 samples at the same threshold.
+
+Both CASA and casa-rs `split` show the effect when averaging the CASA
+outputs over 60 seconds and pairs of channels. Reversing the solution
+epochs changes the averaged data by 0.720 normalized RMS relative to
+the chronological control. With antenna 0's final T solution flagged
+and `interp=['linearPD']`, 64 averaged flags change and the averaged
+timestamps shift by up to five seconds.
+
+casa-rs orders each selected time series chronologically before lookup.
+Its valid corrected data, flags and weights match the analytic controls.
+For each `split` reader, the averaged data, flags, weights and timestamps
+from the native outputs are identical across the two epoch orders.
+
 ## Selecting a field in simultaneous calibration rows modifies other fields
 
 The old CASA 6.7.6.14 accumulation method groups rows by spectral
