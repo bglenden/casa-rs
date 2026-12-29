@@ -1306,6 +1306,35 @@ lines, so
 and a CASA simulation of WSRT names every dish wrongly. casa-rs skips such
 lines entirely.
 
+## `measures.measure` applies the next TAI−UTC offset too soon
+
+On Linux, CASA 6.7.6.14 converts 2017-01-01 00:00:20 TAI to
+2016-12-31 23:59:43 UTC, one second early. This example prints the
+UTC seconds relative to 2017-01-01 midnight and the round-trip error
+in seconds. CASA prints `-17 -1`. With `casars.tools.measures` it prints
+`-16 0`.
+
+```python
+from casatools import measures
+
+me = measures()
+tai = 57754 + 20 / 86400
+epoch = {"type": "epoch", "refer": "TAI", "m0": {"value": tai, "unit": "d"}}
+utc = me.measure(epoch, "UTC")
+back = me.measure(utc, "TAI")
+print(round((utc["m0"]["value"] - 57754) * 86400),
+      round((back["m0"]["value"] - tai) * 86400))
+```
+
+TAI−UTC rose from 36 to 37 seconds at 00:00:37 TAI. At 00:00:20 TAI
+the offset was still 36 seconds, giving 23:59:44 UTC. ERFA 2.0.1
+confirms this with `taiutc` followed by `d2dtf`. casa-rs looks up the
+offset at the inferred UTC instant, preserving the round trip.
+
+The same error occurred before each of the 27 positive leap seconds
+from 1972 through 2016. These ordinary instants precede 23:59:60 UTC.
+How a scalar day encodes the inserted second has no bearing on them.
+
 ## The measures tool converts with a frame at MJD 0 and the geocentre
 
 - Status: CASA behaviour; casa-rs does not follow it (#841)
