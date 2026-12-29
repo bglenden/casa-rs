@@ -739,7 +739,6 @@ fn prepare_write(input: WritePreparation<'_, '_>) -> Result<PreparedWrite, MsTra
             spectra_source: spectra.source.clone(),
             spectra_output: spectra.output.clone(),
             fill_standard: spectra.fill_standard,
-            propagate_weights: spectra.propagate_weights,
             task_average,
             legacy_channel_averaging,
             splitting: split,

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Parallel packed-strip kernels for direct gather, unaveraged noise spectra,
-//! and Hanning smoothing matching the fallback row path bit-for-bit.
+//! Parallel packed-strip kernels for direct gather, noise spectra, channel
+//! averaging and Hanning smoothing matching the fallback row path bit-for-bit.
 
 use std::ops::{Add, AddAssign, Div, Mul};
 
 use rayon::prelude::*;
 
-use super::channel_average::{WeightKind, sigma_from_weight, weight_from_sigma};
+use super::channel_average::{sigma_from_weight, weight_from_sigma};
 
 pub(super) const PARALLEL_ROWS: usize = 64;
 /// Minimum rows before considering parallel Hanning dispatch (aligned with `PARALLEL_ROWS`).
@@ -46,7 +46,7 @@ pub(super) struct StripDims {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum HanningNoiseSource {
+pub(super) enum StripNoiseSource {
     CalibratedAndObserved,
     CalibratedOnly,
     ObservedOnly,
@@ -440,7 +440,7 @@ pub(super) struct HanningNoiseInputs<'a> {
     pub(super) bins: &'a [Vec<usize>],
     pub(super) corr_axes: Option<&'a [usize]>,
     pub(super) dims: StripDims,
-    pub(super) source: HanningNoiseSource,
+    pub(super) source: StripNoiseSource,
 }
 
 pub(super) struct HanningNoiseOutputs<'a> {
@@ -474,7 +474,7 @@ pub(super) fn hanning_filter_noise_strip(
     let scalar_uniform = inputs.weight_spec.is_none()
         && inputs.sigma_spec.is_none()
         && contiguous_unit
-        && !matches!(inputs.source, HanningNoiseSource::CalibratedAndObserved);
+        && !matches!(inputs.source, StripNoiseSource::CalibratedAndObserved);
     let run_row = |row: usize,
                    w_s: &mut [f32],
                    s_s: &mut [f32],
@@ -619,10 +619,10 @@ fn filter_row_scalar_uniform(
     for c in 0..out_corr {
         let in_c = inputs.corr_axes.map_or(c, |axes| axes[c]);
         let w = match inputs.source {
-            HanningNoiseSource::CalibratedOnly => sw_row[c],
-            HanningNoiseSource::ObservedOnly => weight_from_sigma(ss_row[c]),
-            HanningNoiseSource::Unit => 1.0,
-            HanningNoiseSource::CalibratedAndObserved => unreachable!("guarded by scalar_uniform"),
+            StripNoiseSource::CalibratedOnly => sw_row[c],
+            StripNoiseSource::ObservedOnly => weight_from_sigma(ss_row[c]),
+            StripNoiseSource::Unit => 1.0,
+            StripNoiseSource::CalibratedAndObserved => unreachable!("guarded by scalar_uniform"),
         };
         let edge_s = sigma_from_weight(w);
         let (w_nonpos, interior_w) = filter_triplet([w, w, w], [false, false, false]);
@@ -729,7 +729,7 @@ fn filter_row_pair(
     let si_in = inputs
         .sigma_spec
         .map(|buf| &buf[row * in_row_len..(row + 1) * in_row_len]);
-    let paired = matches!(inputs.source, HanningNoiseSource::CalibratedAndObserved);
+    let paired = matches!(inputs.source, StripNoiseSource::CalibratedAndObserved);
 
     let sample_pair = |chan_idx: usize, c: usize, in_c: usize| -> (f32, f32, bool) {
         let chan = if contiguous_unit {
@@ -742,16 +742,16 @@ fn filter_row_pair(
         let cal = || ws_in.map_or(sw_row[c], |buf| buf[off]);
         let obs = || weight_from_sigma(si_in.map_or(ss_row[c], |buf| buf[off]));
         let (w, o) = match inputs.source {
-            HanningNoiseSource::CalibratedAndObserved => (cal(), obs()),
-            HanningNoiseSource::CalibratedOnly => {
+            StripNoiseSource::CalibratedAndObserved => (cal(), obs()),
+            StripNoiseSource::CalibratedOnly => {
                 let v = cal();
                 (v, v)
             }
-            HanningNoiseSource::ObservedOnly => {
+            StripNoiseSource::ObservedOnly => {
                 let v = obs();
                 (v, v)
             }
-            HanningNoiseSource::Unit => (1.0, 1.0),
+            StripNoiseSource::Unit => (1.0, 1.0),
         };
         (w, o, flagged)
     };
@@ -844,48 +844,38 @@ fn filter_triplet(inputs: [f32; 3], masks: [bool; 3]) -> (bool, f32) {
 pub(super) fn average_task_vis<T>(
     input: &[T],
     output: &mut Vec<T>,
-    (flags, bins, corr_axes): (&[bool], &[Vec<usize>], Option<&[usize]>),
-    (bin_flagged, bin_weights): (&[bool], &[[f32; 3]]),
-    (weight_in, sigma_in): (&[f32], &[f32]),
+    flags: &[bool],
+    output_flags: &[bool],
+    bins: &[Vec<usize>],
+    corr_axes: Option<&[usize]>,
     dims: StripDims,
-    kind: WeightKind,
 ) where
-    T: Copy + Default + AddAssign + Mul<f32, Output = T> + Div<f32, Output = T> + Send + Sync,
+    T: Copy + Default + AddAssign + Div<f32, Output = T> + Send + Sync,
 {
     let out_chans = bins.len();
     let in_row_len = dims.span_len * dims.in_corr;
     let out_row_len = out_chans * dims.out_corr;
-    let bin_row_len = dims.out_corr * out_chans;
     output.resize(dims.n * out_row_len, T::default());
     let run_row = |(row, out_row): (usize, &mut [T])| {
         let in_row = &input[row * in_row_len..(row + 1) * in_row_len];
         let f_row = &flags[row * in_row_len..(row + 1) * in_row_len];
-        let bf_row = &bin_flagged[row * bin_row_len..(row + 1) * bin_row_len];
-        let bw_row = &bin_weights[row * bin_row_len..(row + 1) * bin_row_len];
+        let out_flags = &output_flags[row * out_row_len..(row + 1) * out_row_len];
         for c in 0..dims.out_corr {
             let in_c = corr_axes.map_or(c, |axes| axes[c]);
-            let scalar_w = match kind {
-                WeightKind::Observed => weight_from_sigma(sigma_in[row * dims.in_corr + in_c]),
-                WeightKind::Calibrated => weight_in[row * dims.in_corr + in_c],
-                WeightKind::Unit => 1.0,
-            };
             for (out_c, bin) in bins.iter().enumerate() {
-                let row_bin_offset = c * out_chans + out_c;
-                let flagged = bf_row[row_bin_offset];
-                let normalization = bw_row[row_bin_offset][kind as usize];
                 let out_idx = out_c * dims.out_corr + c;
-                if normalization > 0.0 {
-                    let mut sum = T::default();
-                    for &chan in bin {
-                        let in_idx = (chan - dims.span_start) * dims.in_corr + in_c;
-                        if f_row[in_idx] == flagged {
-                            sum += in_row[in_idx] * scalar_w;
-                        }
+                let flagged = out_flags[out_idx];
+                let mut sum = T::default();
+                let mut count = 0.0_f32;
+                for &chan in bin {
+                    let in_idx = (chan - dims.span_start) * dims.in_corr + in_c;
+                    if f_row[in_idx] == flagged {
+                        sum += in_row[in_idx];
+                        count += 1.0;
                     }
-                    out_row[out_idx] = sum / normalization;
-                } else {
-                    out_row[out_idx] = T::default();
                 }
+                // Each bin is nonempty. An all-flagged bin keeps its flagged samples.
+                out_row[out_idx] = sum / count;
             }
         }
     };
@@ -1023,25 +1013,25 @@ mod tests {
         let cases = [
             (
                 vec![OptionalMainColumn::Data],
-                HanningNoiseSource::ObservedOnly,
+                StripNoiseSource::ObservedOnly,
                 false,
                 None,
             ),
             (
                 vec![OptionalMainColumn::CorrectedData],
-                HanningNoiseSource::CalibratedOnly,
+                StripNoiseSource::CalibratedOnly,
                 true,
                 None,
             ),
             (
                 vec![OptionalMainColumn::Data, OptionalMainColumn::CorrectedData],
-                HanningNoiseSource::CalibratedAndObserved,
+                StripNoiseSource::CalibratedAndObserved,
                 true,
                 Some(&[0_usize, 3][..]),
             ),
             (
                 vec![OptionalMainColumn::ModelData],
-                HanningNoiseSource::Unit,
+                StripNoiseSource::Unit,
                 false,
                 Some(&[1_usize, 2][..]),
             ),

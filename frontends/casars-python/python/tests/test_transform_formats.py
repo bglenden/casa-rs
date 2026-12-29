@@ -125,6 +125,31 @@ def test_split_all_four_format_pairings(tmp_path, informat, outformat):
     np.testing.assert_array_equal(baseline["flag"][1, :, 0], [False, True])
 
 
+def test_mstransform_scalar_noise_does_not_mask_channel_averages(tmp_path):
+    source = _planted_input(tmp_path / "scalar")
+    with closing(table()) as tb:
+        assert tb.open(str(source), nomodify=False)
+        data, flags, sigma = (tb.getcell(name, 0) for name in ("DATA", "FLAG", "SIGMA"))
+        data[3, 1:5] = [2 + 2j, 4 + 8j, 6 + 4j, 8 + 12j]
+        flags[3, 1:5] = [False, False, True, False]
+        sigma[3] = 0
+        for name, values in (("DATA", data), ("FLAG", flags), ("SIGMA", sigma)):
+            assert tb.putcell(name, 0, values)
+
+    output = tmp_path / "averaged.ms"
+    tasks.mstransform(
+        vis=source, outputvis=output, datacolumn="data", correlation="XY,YY",
+        spw="0:1~4", chanaverage=True, chanbin=2,
+    )
+    result = read_columns(output, ("DATA", "FLAG", "WEIGHT", "SIGMA"))
+    # XY keeps both flagged samples in its second bin. YY has zero inverse
+    # variance but still averages the unflagged samples without spectra.
+    np.testing.assert_array_equal(result["DATA"][..., 0], [[7 + 9j, 456 + 67.5j], [3 + 5j, 8 + 12j]])
+    np.testing.assert_array_equal(result["FLAG"][..., 0], [[False, True], [False, False]])
+    np.testing.assert_array_equal(result["WEIGHT"][:, 0], [4, 0])
+    np.testing.assert_array_equal(result["SIGMA"][:, 0], [0.5, -1])
+
+
 @pytest.mark.parametrize(("spw", "reference_hz"), [("1:57~62", 84368429999.9), ("1:0~6", 86102804999.9)])
 def test_split_msv4_descending_band_reference(tmp_path, spw, reference_hz):
     source = trial_store(tmp_path, "mssel_test_small.ms", fixtures=FIXTURES)
