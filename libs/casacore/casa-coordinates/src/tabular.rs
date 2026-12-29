@@ -391,6 +391,26 @@ impl TabularCoordinate {
         }
     }
 
+    #[inline]
+    pub(crate) fn pixel_at_world(&self, world: f64) -> Result<f64, CoordinateError> {
+        if let Some((crval, cdelt, crpix)) = self.linear {
+            if cdelt.abs() < 1e-300 {
+                return Err(CoordinateError::ConversionFailed(
+                    "zero tabular increment".into(),
+                ));
+            }
+            Ok(crpix + (world - crval) / (cdelt * self.linear_transform))
+        } else {
+            inverse_sampled_axis(
+                &self.pixel_values,
+                &self.world_values,
+                self.reference_world(),
+                self.linear_transform,
+                world,
+            )
+        }
+    }
+
     /// Restore live reference parameters from an in-memory record containing
     /// unscaled lookup values. Public record restoration normalizes them.
     ///
@@ -649,22 +669,7 @@ impl Coordinate for TabularCoordinate {
                 got: world.len(),
             });
         }
-        let pixel = if let Some((crval, cdelt, crpix)) = self.linear {
-            if cdelt.abs() < 1e-300 {
-                return Err(CoordinateError::ConversionFailed(
-                    "zero tabular increment".into(),
-                ));
-            }
-            crpix + (world[0] - crval) / (cdelt * self.linear_transform)
-        } else {
-            inverse_sampled_axis(
-                &self.pixel_values,
-                &self.world_values,
-                self.reference_world(),
-                self.linear_transform,
-                world[0],
-            )?
-        };
+        let pixel = self.pixel_at_world(world[0])?;
         Ok(vec![pixel])
     }
 
