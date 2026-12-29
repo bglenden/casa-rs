@@ -63,15 +63,19 @@ pub fn set_brightness_unit(
     Ok(true)
 }
 
-/// Returns the `miscinfo` record (`ia.miscinfo()`), enforcing single precision.
-pub fn misc_info_casa(
+/// Reads the CASA misc-info record and its table-reference base path.
+/// The callback runs under the image lock and must not reenter the tool.
+pub fn with_misc_info_casa<R>(
     attached: &AttachedImage,
-) -> ImageToolResult<(RecordValue, Option<std::path::PathBuf>)> {
+    read: impl FnOnce(&RecordValue, &std::path::Path) -> R,
+) -> ImageToolResult<R> {
     let image = attached.lock();
     image.check_single_precision("miscinfo")?;
-    let record =
-        with_pixels!(&*image, storage => with_storage!(storage, image => image.misc_info()));
-    Ok((record, image.path().map(std::path::Path::to_path_buf)))
+    let path = image.path().unwrap_or(std::path::Path::new("."));
+    Ok(with_pixels!(&*image, storage => match storage {
+        Storage::Paged(paged) => read(paged.misc_info_ref().unwrap_or(&RecordValue::default()), path),
+        Storage::Temp { image, .. } => read(&image.misc_info(), path),
+    }))
 }
 
 /// Returns the `miscinfo` record (`ia.miscinfo()`).

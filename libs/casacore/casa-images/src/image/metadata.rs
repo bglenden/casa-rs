@@ -503,6 +503,11 @@ impl<T: ImagePixel> PagedImage<T> {
 
     /// Returns the misc-info record.
     pub fn misc_info(&self) -> RecordValue {
+        self.misc_info_ref().cloned().unwrap_or_default()
+    }
+
+    /// Borrows the stored misc-info record when the table has one.
+    pub fn misc_info_ref(&self) -> Option<&RecordValue> {
         Self::read_misc_info(&self.table)
     }
 

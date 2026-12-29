@@ -299,7 +299,7 @@ impl<T: ImagePixel> PagedImage<T> {
                 shape: layout.cube_shape().to_vec(),
                 coordinates,
                 units,
-                misc_info: Self::read_misc_info(&table),
+                misc_info: Self::read_misc_info(&table).cloned().unwrap_or_default(),
                 read_buffer_bytes: cached_bytes(&layout)?,
             });
         }
@@ -320,7 +320,7 @@ impl<T: ImagePixel> PagedImage<T> {
             shape,
             coordinates,
             units,
-            misc_info: Self::read_misc_info(&table),
+            misc_info: Self::read_misc_info(&table).cloned().unwrap_or_default(),
             read_buffer_bytes,
         })
     }
@@ -678,10 +678,10 @@ impl<T: ImagePixel> PagedImage<T> {
         Ok((coords, units))
     }
 
-    pub(super) fn read_misc_info(table: &Table) -> RecordValue {
+    pub(super) fn read_misc_info(table: &Table) -> Option<&RecordValue> {
         match table.keywords().get("miscinfo") {
-            Some(Value::Record(rec)) => rec.clone(),
-            _ => RecordValue::default(),
+            Some(Value::Record(rec)) => Some(rec),
+            _ => None,
         }
     }
 
