@@ -498,3 +498,33 @@ fn compiled_save_as_preserves_metadata_and_mask() {
     );
     assert_eq!(saved.name(), Some(path.as_path()));
 }
+
+#[test]
+fn compiled_strided_slice_keeps_the_final_pixel_and_its_mask() {
+    let mut image = make_temp_image(vec![4, 2], (0..8).map(|i| i as f32).collect());
+    image.make_mask("quality", true, true).unwrap();
+    let mut valid = ArrayD::from_elem(IxDyn(&[4, 2]), true);
+    valid[[3, 1]] = false;
+    image.put_mask("quality", &valid).unwrap();
+    let expr = ImageExprBuilder::from_image(&image)
+        .unwrap()
+        .compile()
+        .unwrap();
+    let (start, shape, stride) = (&[1, 1], &[2, 1], &[2, usize::MAX]);
+    assert_eq!(
+        expr.get_slice_with_stride(start, shape, stride).unwrap(),
+        ndarray::array![[3.0], [7.0]].into_dyn()
+    );
+    assert_eq!(
+        ImageInterface::get_mask_slice(&expr, start, shape, stride)
+            .unwrap()
+            .unwrap(),
+        ndarray::array![[true], [false]].into_dyn()
+    );
+    assert_eq!(
+        expr.get_slice_with_stride(&[4, 1], &[0, 1], stride)
+            .unwrap()
+            .shape(),
+        &[0, 1]
+    );
+}
