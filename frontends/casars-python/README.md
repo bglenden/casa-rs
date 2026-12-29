@@ -30,9 +30,17 @@ Tasks run in the Python process. Run `casars-update-measures` to download or
 refresh CASA measures data (unless `~/.casa/data` is already populated), and
 install the `plot` extra for Matplotlib rendering.
 
-- [Install the 1.2 RC1 wheel](https://github.com/bglenden/casa-rs/blob/v1.2.0-rc1/docs/install.md)
+- [Install the 1.2 RC2 wheel](https://github.com/bglenden/casa-rs/blob/v1.2.0-rc2/docs/install.md)
 - [CASA task and tool compatibility](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
 - [Python API](https://bglenden.github.io/casa-rs/python/api/)
+
+**Check older Boolean tables before editing.** Releases before 1.1.1 and
+1.2.0-rc1 can read or write incorrect values in fixed-shape Boolean arrays
+stored with the Direct option in `StManAipsIO`. Ordinary tiled and indirect
+MeasurementSet flags are unaffected. **Keep the originals, avoid in-place
+edits and recreate affected tables from the source data.** When two layouts
+fit the same bytes, 1.2.0-rc2 uses CASA's interpretation. The original flags
+cannot always be recovered automatically.
 
 ### Joint single-dish and interferometric imaging
 

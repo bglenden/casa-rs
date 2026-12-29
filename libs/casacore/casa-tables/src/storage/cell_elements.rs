@@ -13,6 +13,7 @@
 use casa_core::{ArrayValue, Complex32, Complex64, ScalarValue, Value};
 use ndarray::ArrayD;
 
+use super::canonical::write_bool_bits;
 use super::data_type::CasacoreDataType;
 
 /// One cell as the encoders take it.
@@ -172,6 +173,35 @@ pub(super) fn cell_bools(cell: Cell<'_>, nrelem: usize) -> Vec<bool> {
     let mut bools = vec![false; nrelem];
     for_each_element::<bool>(cell, nrelem, |index, &element| bools[index] = element);
     bools
+}
+
+/// Pack a cell directly into its bit range. A replacement can encounter
+/// existing set bits, including in the part an undefined cell leaves empty.
+pub(super) fn encode_bools(dst: &mut [u8], offset: usize, cell: Cell<'_>, nrelem: usize) {
+    let mut next = offset;
+    let mut put = |value: &bool| {
+        write_bool_bits(dst, next, std::slice::from_ref(value));
+        next += 1;
+    };
+    // FLAG matrices commonly have strided correlations. An Ix2 view keeps
+    // the iterator from advancing a dynamic-rank index for every bit.
+    if let Cell::Array(ArrayValue::Bool(array)) = cell
+        && let Ok(matrix) = array.view().into_dimensionality::<ndarray::Ix2>()
+    {
+        let storage = matrix.t();
+        if let Some(bits) = storage.as_slice()
+            && bits.len() == nrelem
+        {
+            write_bool_bits(dst, offset, bits);
+            return;
+        }
+        storage.iter().take(nrelem).for_each(&mut put);
+    } else {
+        for_each_element::<bool>(cell, nrelem, |_, value| put(value));
+    }
+    for bit in next..offset + nrelem {
+        write_bool_bits(dst, bit, &[false]);
+    }
 }
 
 /// Write the canonical bytes of the `nrelem` elements of type `T` of `cell`
