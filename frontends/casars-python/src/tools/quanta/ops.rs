@@ -89,28 +89,37 @@ fn non_conforming(quantity: &Quantity) -> ConvertError {
 /// unused). With `keepshape`, an array of two or more dimensions keeps its
 /// shape; otherwise its values are flattened in Fortran order, as in CASA.
 pub(super) fn quantity_of(
-    value: &Variant,
+    value: Variant,
     unit_name: &str,
     keep_shape: bool,
 ) -> ConvertResult<CasaValue> {
-    let unit = || casacore_unit(unit_name).map_err(ConvertError::runtime);
-    let quantum = match value {
-        Variant::Number(number) => Quantum::scalar(&Quantity::with_unit(*number, unit()?)),
-        Variant::Numbers(numbers) => Quantum::vector(numbers.clone(), unit()?),
-        Variant::Array { shape, values } => Quantum {
-            values: values.clone(),
-            shape: Some(if keep_shape {
-                shape.clone()
-            } else {
-                vec![values.len()]
-            }),
+    // Only unit resolution can need a retry. Move the captured array once.
+    let registry = casa_core::quanta::registry::global_registry();
+    let unit = || {
+        registry
+            .with_stable_units(|| casacore_unit(unit_name))
+            .map_err(ConvertError::runtime)
+    };
+    let mut quantum = match value {
+        Variant::Number(number) => return Ok(CasaValue::quantity(number, unit()?.name())),
+        Variant::Array { shape, values } if keep_shape => Quantum {
+            values,
+            shape: Some(shape),
             unit: unit()?,
         },
-        other => match quantum_holder(other)? {
-            Some(quantum) => quantum,
-            None => Quantum::scalar(&quantity(other)?),
-        },
+        Variant::Numbers(values) | Variant::Array { values, .. } => {
+            Quantum::vector(values, unit()?)
+        }
+        Variant::Record(ref record) => {
+            registry.with_stable_units(|| quantum::record_quantum(record))?
+        }
+        ref other => {
+            let scalar = registry.with_stable_units(|| quantity(other))?;
+            return Ok(CasaValue::quantity(scalar.value(), scalar.unit().name()));
+        }
     };
+    // NumPy keeps the vector capacity, including spare space from Python sequences.
+    quantum.values.shrink_to_fit();
     Ok(quantum.into_value())
 }
 
