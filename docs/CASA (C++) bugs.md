@@ -340,6 +340,45 @@ tolerances. This is evidence for the cause, not a replacement CASA reference.
 casa-rs reads each pixel's actual mask for both calculations, rather than
 reproducing a result that depends on the image's storage tile layout (#1060).
 
+## Standalone MEM doubles the model increment and loses the existing model on cubes
+
+On Linux x86-64 with CASA 6.7.6.14, create fresh 64 × 64 × 1 × N float
+images in direction, Stokes I, spectral order. Use one-arcsecond cells
+with direction increments (−1, +1) arcsec and reference pixel (32, 32)
+in zero-based coordinates. In each channel put a unit impulse there in
+`m.psf` and a coincident impulse in `m.residual`. For N = 1, 2, 3 and 4
+use the first N amplitudes from [4, 1, 2, 3] Jy/beam. Give the PSF a
+circular 4.70964 arcsec beam. Set `m.mask` to one on pixels 30 through
+34 inclusive along both direction axes and zero elsewhere. Start each
+run without `m.model` and call the task in the image directory.
+
+```python
+casatasks.deconvolve(imagename="m", deconvolver="mem", niter=1, gain=0.25,
+                     threshold=0.01, nsigma=0.0, fullsummary=True, restoration=False)
+```
+
+With one channel, CASA and casa-rs both save 0.06571767 Jy/pixel at
+the centre. With two through four channels, CASA saves 0.13143533 there
+in channel 0. Its entire model is twice the casa-rs model. Both tasks
+still leave 3.934282 Jy/beam at that pixel, and their residuals agree
+within 2.4e-7 Jy/beam across the cube.
+
+Repeat the two-channel case with a pre-existing `m.model` containing
+0.5 Jy/pixel at each channel centre and zero elsewhere. Both tasks
+report `startModelFlux` of 0.5 Jy per channel. CASA writes exactly the
+same model pixels as in the run without a model. casa-rs retains the
+0.5 Jy and adds the increment, giving 0.56571770 in channel 0. With a
+single channel both tasks retain the existing model.
+
+For a unit impulse PSF, the model increment must equal the decrease in
+residual at each masked pixel. In the two-channel run without a prior
+model, CASA's saved increment exceeds that decrease by 0.065718 at the
+first channel centre. casa-rs satisfies the identity within 3e-7 on
+these inputs. Its `run_mem_plane` returns the dense increment and final
+residual together. `ModelLifecycle::prepare_final_updates` adds the
+increment once to the existing model. This observation concerns
+standalone `deconvolve` with restoration disabled.
+
 ## MatrixCleaner counts the iteration that stops it
 
 - Status: CASA accounting quirk; casa-rs follows it for parity (IF-5, #654)
