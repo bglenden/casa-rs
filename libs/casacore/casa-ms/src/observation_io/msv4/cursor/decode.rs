@@ -15,7 +15,9 @@ use super::super::metadata::{invalid, storage};
 use super::super::read_store::ReadStore;
 #[cfg(unix)]
 use super::super::store::ReplacingStore;
-use super::stream_decode::{DecodeScratch, ScratchPool, try_stream_decode_chunk};
+use super::stream_decode::{
+    DecodeScratch, ScratchPool, classify_array_codec, try_stream_decode_chunk,
+};
 use super::{Extent, subset};
 
 /// Backing Zarr array handle decoded by a scheduled slab job.
@@ -437,7 +439,10 @@ fn decode_chunk_into_slice_zarrs<S: ReadableStorageTraits + ?Sized + 'static>(
 ) -> Result<(), ObservationError> {
     let rt0 = rel.start()[0];
     let rt_len = rel.shape()[0];
-    if rt0 == 0 && rt_len as usize == phys_shape[0] {
+    if (rt0 == 0 && rt_len as usize == phys_shape[0])
+        || classify_array_codec(array, element_bytes)
+            .needs_whole_fallback(phys_shape.iter().product::<usize>() * element_bytes)
+    {
         if let Some(bytes) = array
             .retrieve_chunk_if_exists_opt::<ArrayBytes<'static>>(chunk_indices, options)
             .map_err(storage)?

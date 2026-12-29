@@ -35,7 +35,7 @@ use zarrs::array::{Array, ArrayMetadata};
 use zarrs::storage::StoreKey;
 
 use super::decode::fill_nd_slice;
-use crate::observation_io::msv4::metadata::{chunk_bytes, storage};
+use crate::observation_io::msv4::metadata::{max_chunk_charge, storage};
 
 const BLOSC_HEADER_LEN: usize = 16;
 const BLOSC_VERSION_FORMAT: u8 = 2;
@@ -153,6 +153,19 @@ fn classify_blosc_config(config: Option<&zarrs::metadata::Configuration>) -> Fas
     })
 }
 
+impl FastCodec {
+    /// The partial decoder can keep a chunk and two copies of its time
+    /// slab. A shuffled Blosc chunk that fits one block already has space
+    /// for all three buffers. Otherwise use a single decoded chunk.
+    pub(super) fn needs_whole_fallback(self, raw: usize) -> bool {
+        match self {
+            Self::Blosc(meta) => !meta.byte_shuffled || raw > meta.blocksize_cap,
+            Self::Zstd => true,
+            _ => false,
+        }
+    }
+}
+
 /// Worst-case transient staging memory per decode lane for `array`.
 ///
 /// Counting law:
@@ -165,17 +178,38 @@ fn classify_blosc_config(config: Option<&zarrs::metadata::Configuration>) -> Fas
 ///   `BLOSC_MEMCPYED` (`chunk + 16`) for incompressible chunks.
 /// - `Zstd`: compressed chunk (`<= chunk + chunk/128 + 4 KiB` for incompressible frames) plus
 ///   `128 KiB` stream output buffer + `256 KiB` `DCtx` + `8 KiB`.
+/// - For split or padded inner axes, also charge a decoded physical chunk
+///   when the codec requires a whole-chunk fallback.
 /// - `Fallback`: conservative `2 * chunk + 8 KiB` covering `zarrs`'s compressed + full
 ///   decompressed chunk allocations.
 pub(super) fn chunk_staging_bytes<S>(array: &Array<S>) -> Result<usize, ObservationError> {
-    let raw = chunk_bytes(array)?;
-    if raw == 0 {
-        return Ok(0);
-    }
-    let Some(elem) = array.data_type().fixed_size() else {
-        return Ok(raw.saturating_mul(2).saturating_add(LANE_FIXED_OVERHEAD));
-    };
-    let staged = match classify_array_codec(array, elem) {
+    let codec = array
+        .data_type()
+        .fixed_size()
+        .map_or(FastCodec::Fallback, |elem| {
+            classify_array_codec(array, elem)
+        });
+    max_chunk_charge(array, |shape, raw| {
+        if raw == 0 {
+            return 0;
+        }
+        // Cube plans can stride channels. Other payloads need a contiguous
+        // time slab, so every non-time axis must span its logical extent.
+        let mixed = match (shape, array.shape()) {
+            ([_, b, _, p], [_, baselines, _, pols]) => b != baselines || p != pols,
+            _ => shape.get(1..) != array.shape().get(1..),
+        };
+        let staged = streaming_bytes(codec, raw);
+        if mixed && codec.needs_whole_fallback(raw) {
+            staged.saturating_add(raw)
+        } else {
+            staged
+        }
+    })
+}
+
+fn streaming_bytes(codec: FastCodec, raw: usize) -> usize {
+    match codec {
         FastCodec::Uncompressed => raw
             .min(UNCOMPRESSED_WINDOW_BYTES)
             .saturating_add(LANE_FIXED_OVERHEAD),
@@ -198,9 +232,7 @@ pub(super) fn chunk_staging_bytes<S>(array: &Array<S>) -> Result<usize, Observat
             .saturating_add(ZSTD_DCTX_BYTES)
             .saturating_add(LANE_FIXED_OVERHEAD + 4096),
         FastCodec::Fallback => raw.saturating_mul(2).saturating_add(LANE_FIXED_OVERHEAD),
-    };
-    // Never exceed the legacy 2x bound for tiny chunks with Zstd overhead unless Zstd DCtx needs it.
-    Ok(staged)
+    }
 }
 
 /// Reusable per-lane scratch buffers scoped to one batch decode (`run_decode_jobs`).
@@ -1245,6 +1277,9 @@ pub(super) fn try_stream_decode_chunk<S: ?Sized>(
         element_bytes,
     );
     if plan.is_none() && !matches!(codec, FastCodec::Uncompressed) {
+        // zarrs owns the fallback buffers. Release any previous streaming
+        // job's retained storage before starting this job on the same lane.
+        *scratch = DecodeScratch::new();
         return Ok(false);
     }
     let expected_nbytes = phys_shape.iter().product::<usize>() * element_bytes;
