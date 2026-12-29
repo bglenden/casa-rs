@@ -159,6 +159,32 @@ def test_spectral_conversion_uses_observation_context_and_survives_native_io(cas
         np.testing.assert_allclose(cs.toworld(pixel)["numeric"][axis], native, atol=1.e-6)
 
 
+def test_invalid_conversion_direction_rejects_record_and_persisted_image(casa, tmp_path):
+    record = casa.coordsys().newcoordsys(spectral=True).torecord()
+    spectral = record["spectral0"]
+    spectral["system"] = "BARY"
+    conversion = spectral["conversion"]
+    conversion["system"] = "LSRK"
+    path = str(tmp_path / "invalid-direction.im")
+    image = casa.image()
+    assert image.fromshape(path, [4], record)
+    image.done()
+
+    # Preserve the malformed direction in the stored keyword without normalizing it.
+    conversion["direction"]["m2"] = {"value": 2.0, "unit": "m"}
+    table = casa.table()
+    assert table.open(path, nomodify=False)
+    try:
+        assert table.putkeyword("coords", record)
+    finally:
+        table.done()
+    for api in (casa, tools):
+        with pytest.raises(RuntimeError):
+            api.coordsys().fromrecord(record)
+        with pytest.raises(RuntimeError):
+            api.image().open(path)
+
+
 def test_bad_frames_and_missing_spectral_context_have_the_casa_error_classes(casa):
     for api in (tools, casa):
         empty = api.coordsys()
