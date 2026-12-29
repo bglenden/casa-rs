@@ -69,7 +69,7 @@ pub(super) fn run(
                 threshold,
                 layout.is_float32,
             )?;
-            let out_plane = reshape_plane_to_image(&layout.shape, layout.dir_axes, plane)?;
+            let out_plane = reshape_plane_to_image(&layout.shape, layout.dir_axes, plane);
             write_chunk_casa(
                 &output,
                 PixelChunk::Double(out_plane),
@@ -380,15 +380,15 @@ fn fit_underdetermined(terms: usize, samples: &[(usize, f64)]) -> Option<LineMod
     })
 }
 
-pub(super) fn reshape_plane_to_image(
+pub(super) fn reshape_plane_to_image<T>(
     full_shape: &[usize],
     dir_axes: [usize; 2],
-    mut plane: ArrayD<f64>,
-) -> Result<ArrayD<f64>, String> {
+    mut plane: ArrayD<T>,
+) -> ArrayD<T> {
     for axis in 0..full_shape.len() {
         if axis != dir_axes[0] && axis != dir_axes[1] {
             plane = plane.insert_axis(ndarray::Axis(axis));
         }
     }
-    Ok(plane)
+    plane
 }

@@ -7,16 +7,17 @@ use std::path::Path;
 use casa_core::Complex64;
 use casa_fft::Fft2;
 use casa_imageanalysis::tool::AttachedImage;
-use casa_imageanalysis::tool::masks::mask_handler_casa;
-use casa_imageanalysis::tool::ops_edit::put_region;
-use casa_imageanalysis::tool::pixels::{PixelChunk, write_chunk_casa};
-use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+use casa_images::AnyPagedImage;
+use casa_tables::DEFAULT_TILED_ARRAY_CACHE_BYTES;
+use ndarray::{Array2, ArrayD, IxDyn, ShapeBuilder};
 
 use super::pressed_out::reshape_plane_to_image;
 use super::{
     FixScanReport, StagedImageOutput, Threshold, for_each_plane, inspect_image_layout,
     read_mask_plane, read_pixel_plane,
 };
+
+const MASK: &str = "basketweaving";
 
 pub(super) fn run(
     infiles: &[&Path],
@@ -49,27 +50,35 @@ pub(super) fn run(
         primary.shape[primary.dir_axes[0]],
         primary.shape[primary.dir_axes[1]],
     ];
+    let mut fft = Fft2::<f64>::with_threads([nx, ny], 1)
+        .map_err(|error| error.to_string())?
+        .with_estimated_plan();
     let weights = compute_fourier_weights(infiles.len(), nx, ny, direction, &mask_widths);
     let denom: Vec<f64> = (0..nx * ny)
         .map(|k| weights.iter().map(|w| w[k]).sum())
         .collect();
 
-    let mut fft = Fft2::<f64>::with_threads([nx, ny], 1)
-        .map_err(|error| error.to_string())?
-        .with_estimated_plan();
     let inputs: Vec<_> = infiles
         .iter()
         .map(|path| AttachedImage::open(path).map_err(|error| error.to_string()))
         .collect::<Result<_, _>>()?;
 
     let staged = StagedImageOutput::prepare(infiles[0], outfile, overwrite)?;
-    let output = AttachedImage::open(&staged.product).map_err(|error| error.to_string())?;
-    let mut or_mask = ArrayD::from_elem(IxDyn(&primary.shape).f(), false);
+    // The private staged image is written one plane at a time. Limit the
+    // tile cache to a working plane so a mask slice need not load the cube.
+    let cache_bytes = (nx * ny)
+        .saturating_mul(size_of::<f64>())
+        .min(DEFAULT_TILED_ARRAY_CACHE_BYTES);
+    let mut output = AnyPagedImage::open_with_cache(&staged.product, cache_bytes)
+        .map_err(|error| error.to_string())?;
 
-    let has_thresh = threshold.min.is_some() || threshold.max.is_some();
     let mut plane_fft = vec![Complex64::ZERO; nx * ny];
     let mut accum_fft = vec![Complex64::ZERO; nx * ny];
-    let mut masked_sum = vec![0.0_f64; nx * ny];
+    let mut masked_sum = if threshold.min.is_some() || threshold.max.is_some() {
+        vec![0.0; nx * ny]
+    } else {
+        Vec::new()
+    };
     let norm = (nx * ny) as f64;
 
     for_each_plane(
@@ -80,7 +89,7 @@ pub(super) fn run(
             accum_fft.fill(Complex64::ZERO);
             masked_sum.fill(0.0);
             let mut any_thresholded = false;
-            let mut plane_or_mask = vec![false; nx * ny];
+            let mut plane_or_mask = Array2::from_elem((nx, ny).f(), false);
 
             for (file_idx, (input, layout)) in inputs.iter().zip(&layouts).enumerate() {
                 let plane = read_pixel_plane(input, blc, trc, nx, ny)?;
@@ -94,8 +103,8 @@ pub(super) fn run(
                     for iy in 0..ny {
                         let valid = mask.as_ref().is_none_or(|m| m[[ix, iy]]);
                         let mut val = if valid { plane[[ix, iy]] } else { 0.0 };
-                        plane_or_mask[k] |= valid;
-                        if has_thresh && !threshold.accepts(val) {
+                        plane_or_mask[[ix, iy]] |= valid;
+                        if !masked_sum.is_empty() && !threshold.accepts(val) {
                             masked_sum[k] += val;
                             val = 0.0;
                             any_thresholded = true;
@@ -130,30 +139,31 @@ pub(super) fn run(
                         val += masked_sum[k] / nfile_f;
                     }
                     out_plane[[ix, iy]] = val;
-                    let mut full_idx: Vec<usize> = blc.iter().map(|&v| v as usize).collect();
-                    full_idx[primary.dir_axes[0]] = ix;
-                    full_idx[primary.dir_axes[1]] = iy;
-                    or_mask[full_idx.as_slice()] = plane_or_mask[k];
                     k += 1;
                 }
             }
 
-            let shaped = reshape_plane_to_image(&primary.shape, primary.dir_axes, out_plane)?;
-            write_chunk_casa(
-                &output,
-                PixelChunk::Double(shaped),
-                blc,
-                &[],
-                false,
-                false,
-                None,
-            )
-            .map_err(|error| error.to_string())?;
-            Ok(())
+            let pixels = reshape_plane_to_image(&primary.shape, primary.dir_axes, out_plane);
+            let mask =
+                reshape_plane_to_image(&primary.shape, primary.dir_axes, plane_or_mask.into_dyn());
+            let start: Vec<_> = blc.iter().map(|&i| i as usize).collect();
+            match &mut output {
+                AnyPagedImage::Float32(image) => image
+                    .put_slice(&pixels.mapv(|v| v as f32), &start)
+                    .and_then(|()| image.put_mask_slice(MASK, &mask, &start)),
+                AnyPagedImage::Float64(image) => image
+                    .put_slice(&pixels, &start)
+                    .and_then(|()| image.put_mask_slice(MASK, &mask, &start)),
+                _ => return Err("Expected a real paged output image.".into()),
+            }
+            .map_err(|error| error.to_string())
         },
     )?;
-
-    apply_basketweaving_mask(&output, &or_mask)?;
+    // Keep the first scan's copied mask0 available alongside the union.
+    output
+        .set_default_mask(MASK)
+        .map_err(|error| error.to_string())?;
+    output.save().map_err(|error| error.to_string())?;
     drop(output);
     drop(inputs);
 
@@ -199,8 +209,15 @@ fn compute_fourier_weights(
 ) -> Vec<Vec<f64>> {
     const EPS: f64 = 1.0e-5;
     let dtor = PI / 180.0;
-    let half_wx = (nx - 1) / 2;
-    let half_wy = (ny - 1) / 2;
+    // CASA rolls by floor((n - 1) / 2), so the Nyquist bin is positive
+    // on even axes. Evaluate these coordinates directly in FFT order.
+    let frequency = |i: usize, n: usize| {
+        if i <= n / 2 {
+            i as f64
+        } else {
+            i as f64 - n as f64
+        }
+    };
 
     (0..nfiles)
         .map(|i| {
@@ -218,16 +235,17 @@ fn compute_fourier_weights(
             let tand = ((dir - 90.0) * dtor).tan();
             let norm_tan = (1.0 + tand * tand).sqrt();
 
-            let mut unshifted = vec![1.0_f64; nx * ny];
+            let mut weights = vec![1.0_f64; nx * ny];
             for ix in 0..nx {
+                let x = frequency(ix, nx);
                 for iy in 0..ny {
+                    let y = frequency(iy, ny);
                     let dd = if horizontal {
-                        (ix as f64 - half_wx as f64).abs()
+                        x.abs()
                     } else if vertical {
-                        (iy as f64 - half_wy as f64).abs()
+                        y.abs()
                     } else {
-                        ((ix as f64 - half_wx as f64) * tand - (iy as f64 - half_wy as f64)).abs()
-                            / norm_tan
+                        (x * tand - y).abs() / norm_tan
                     };
                     let mut w = if dd < maskw {
                         let cosd = (0.5 * PI * dd / maskw).cos();
@@ -238,49 +256,11 @@ fn compute_fourier_weights(
                     if w == 0.0 {
                         w += EPS * 0.01;
                     }
-                    unshifted[ix * ny + iy] = w;
+                    weights[ix * ny + iy] = w;
                 }
             }
 
-            let mut shifted = vec![0.0_f64; nx * ny];
-            for ix in 0..nx {
-                let src_x = (ix + half_wx) % nx;
-                for iy in 0..ny {
-                    let src_y = (iy + half_wy) % ny;
-                    shifted[ix * ny + iy] = unshifted[src_x * ny + src_y];
-                }
-            }
-            shifted
+            weights
         })
         .collect()
-}
-
-fn apply_basketweaving_mask(output: &AttachedImage, or_mask: &ArrayD<bool>) -> Result<(), String> {
-    put_region(output, None, Some(or_mask), None, false, false, false, None)
-        .map_err(|error| error.to_string())?;
-    let existing =
-        mask_handler_casa(output, "get", &[], false).map_err(|error| error.to_string())?;
-    let active_name = mask_handler_casa(output, "default", &[], false)
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .next()
-        .filter(|name| !name.is_empty() && existing.iter().any(|candidate| candidate == name))
-        .or_else(|| existing.iter().find(|name| name.as_str() != "T").cloned())
-        .ok_or_else(|| "put_region did not create an active output mask".to_string())?;
-    if active_name != "basketweaving" {
-        if existing.iter().any(|name| name == "basketweaving") {
-            mask_handler_casa(output, "delete", &["basketweaving".into()], false)
-                .map_err(|error| error.to_string())?;
-        }
-        mask_handler_casa(
-            output,
-            "rename",
-            &[active_name, "basketweaving".into()],
-            false,
-        )
-        .map_err(|error| error.to_string())?;
-    }
-    mask_handler_casa(output, "set", &["basketweaving".into()], false)
-        .map_err(|error| error.to_string())?;
-    Ok(())
 }
