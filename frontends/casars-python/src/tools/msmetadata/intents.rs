@@ -49,18 +49,19 @@ impl StateIntents {
         Ok(Self { by_state })
     }
 
-    fn for_samples<'a>(&'a self, samples: impl Iterator<Item = &'a Sample>) -> Vec<String> {
-        samples
-            .flat_map(|sample| {
-                self.by_state
-                    .get(sample.state as usize)
-                    .into_iter()
-                    .flatten()
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .cloned()
-            .collect()
+    fn for_samples<'a>(mut self, samples: impl Iterator<Item = &'a Sample>) -> Vec<String> {
+        let mut intents = Vec::new();
+        for sample in samples {
+            // Consume each matching state's modes once. Different states can share an intent.
+            if let Some(modes) = self.by_state.get_mut(sample.state as usize)
+                && !modes.is_empty()
+            {
+                intents.extend(std::mem::take(modes));
+            }
+        }
+        intents.sort_unstable();
+        intents.dedup();
+        intents
     }
 
     fn selected_states(&self, text: &str, expand: bool) -> MsResult<Vec<bool>> {
