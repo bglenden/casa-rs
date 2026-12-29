@@ -475,6 +475,32 @@ impl<T: ImagePixel> PagedImage<T> {
         self.persistent_masks.borrow_mut().remove(name);
     }
 
+    pub(super) fn open_mask_writer(
+        &self,
+        name: &str,
+    ) -> Result<Option<PagedArray<bool>>, ImageError> {
+        let record = match self.table.keywords().get(MASKS_KEYWORD) {
+            Some(Value::Record(masks)) => masks.get(name),
+            _ => None,
+        };
+        let (Some(image_path), Some(Value::Record(record))) = (&self.path, record) else {
+            return Ok(None);
+        };
+        let relative_path = Self::persistent_mask_relative_path(record)?;
+        let path = casa_tables::add_directory(&relative_path, image_path);
+        let mask = PagedArray::<bool>::open_with_cache(path, self.cache_bytes())?;
+        if mask.shape() != self.shape() {
+            return Err(ImageError::ShapeMismatch {
+                expected: self.shape.clone(),
+                got: mask.shape().to_vec(),
+            });
+        }
+        // A writer has exclusive use of the image. Invalidate aliases before
+        // any dirty tile can reach disk, including on an early eviction.
+        self.persistent_masks.borrow_mut().clear();
+        Ok(Some(mask))
+    }
+
     /// Writes a rectangular slice into a named mask.
     ///
     /// If the mask does not exist yet, it is created with all pixels initialized

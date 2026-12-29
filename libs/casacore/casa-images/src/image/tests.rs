@@ -145,19 +145,29 @@ fn history_from_an_origin_is_appended_as_casacore_logs_it() {
     assert_ne!(published(), before);
 }
 
+type ReadTestMask = dyn Fn(&[usize]) -> Result<Option<ArrayD<bool>>, ImageError>;
+
 struct BareImage<T: ImagePixel> {
     data: ArrayD<T>,
+    read_mask: Box<ReadTestMask>,
 }
 
 impl<T: ImagePixel> BareImage<T> {
     fn new(data: ArrayD<T>) -> Self {
-        Self { data }
+        Self {
+            data,
+            read_mask: Box::new(|_| Ok(None)),
+        }
     }
 }
 
 impl<T: ImagePixel> Lattice<T> for BareImage<T> {
     fn shape(&self) -> &[usize] {
         self.data.shape()
+    }
+
+    fn advised_max_pixels(&self) -> usize {
+        2
     }
 
     fn get_at(&self, position: &[usize]) -> Result<T, LatticeError> {
@@ -221,6 +231,113 @@ impl<T: ImagePixel> ImageInterface<T> for BareImage<T> {
 
     fn name(&self) -> Option<&Path> {
         None
+    }
+
+    fn get_mask_slice(
+        &self,
+        start: &[usize],
+        _shape: &[usize],
+        _stride: &[usize],
+    ) -> Result<Option<ArrayD<bool>>, ImageError> {
+        (self.read_mask)(start)
+    }
+}
+
+#[test]
+fn transposed_mask_survives_dirty_tile_evictions_and_reversed_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = PagedImage::create_with_tile_shape(
+        vec![7, 5],
+        vec![3, 2],
+        make_coords(),
+        dir.path().join("input"),
+    )
+    .unwrap();
+    let pixels = ArrayD::from_shape_fn(IxDyn(&[7, 5]), |p| (10 * p[1] + p[0]) as f32);
+    let mask = ArrayD::from_shape_fn(IxDyn(&[7, 5]), |p| (p[0] + 3 * p[1]) % 5 != 0);
+    source.put_slice(&pixels, &[0, 0]).unwrap();
+    source.put_mask("science", &mask).unwrap();
+    source.set_default_mask("science").unwrap();
+    let path = dir.path().join("output");
+    // Six bytes admit just one decoded mask tile. Adjacent source cursors
+    // update overlapping destination tiles after reflection.
+    let mut out = PagedImage::create_with_tile_shape_and_cache(
+        vec![5, 7],
+        vec![2, 3],
+        make_coords(),
+        &path,
+        6,
+    )
+    .unwrap();
+    copy_transposed_image(&source, &mut out, &[1, 0], &[true, false]).unwrap();
+    out.save().unwrap();
+    drop(out);
+    let reopened = PagedImage::<f32>::open(&path).unwrap();
+    assert_eq!(
+        reopened.get().unwrap(),
+        ArrayD::from_shape_fn(IxDyn(&[5, 7]), |p| pixels[[6 - p[1], p[0]]])
+    );
+    assert_eq!(
+        reopened.get_mask().unwrap().unwrap(),
+        ArrayD::from_shape_fn(IxDyn(&[5, 7]), |p| mask[[6 - p[1], p[0]]])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn transpose_flushes_a_late_mask_before_activating_it() {
+    for (fail_flush, fail_read) in [(false, false), (true, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output");
+        let mut out = PagedImage::<f32>::create(vec![5], make_coords(), &path).unwrap();
+        let mask = path.join("mask0");
+        let src = BareImage {
+            data: ndarray::array![0., 1., 2., 3., 4.].into_dyn(),
+            read_mask: Box::new(move |start| match start {
+                [0] => Ok(None),
+                [2] => {
+                    assert!(!mask.exists());
+                    Ok(Some(ndarray::array![false, true].into_dyn()))
+                }
+                [4] => {
+                    // The same flat tile receives both slices. The first edit
+                    // must still be buffered while the last slice is read.
+                    let on_disk = PagedArray::<bool>::open(&mask).unwrap();
+                    assert!(on_disk.get_at(&[2]).unwrap());
+                    if fail_flush {
+                        std::fs::rename(mask.join("table.f0_TSM0"), mask.join("hidden")).unwrap();
+                    }
+                    if fail_read {
+                        return Err(ImageError::Interrupted);
+                    }
+                    Ok(Some(ndarray::array![false].into_dyn()))
+                }
+                _ => panic!("unexpected cursor {start:?}"),
+            }),
+        };
+        let result = copy_transposed_image(&src, &mut out, &[0], &[true]);
+        assert_eq!(
+            out.get().unwrap(),
+            ndarray::array![4., 3., 2., 1., 0.].into_dyn()
+        );
+        if fail_flush {
+            assert_eq!(out.default_mask_name(), None);
+            if fail_read {
+                assert!(matches!(result, Err(ImageError::Interrupted)));
+            } else {
+                assert!(matches!(result, Err(ImageError::Lattice(_))), "{result:?}");
+            }
+        } else {
+            result.unwrap();
+            out.save().unwrap();
+            drop(out);
+            let reopened = PagedImage::<f32>::open(&path).unwrap();
+            assert_eq!(reopened.default_mask_name().as_deref(), Some("mask0"));
+            assert_eq!(
+                reopened.get_mask().unwrap().unwrap(),
+                ndarray::array![false, true, false, true, true].into_dyn()
+            );
+        }
     }
 }
 
@@ -952,6 +1069,10 @@ fn paged_image_mask_slice_preserves_existing_storage_and_pixels() {
         MutableImageInterface::put_mask_slice(&mut image, name, &patch, &[2, 1]).unwrap();
     }
     assert!(!image.get_named_mask("same_backing").unwrap()[[2, 1]]);
+    image
+        .with_mask_slice_writer("aliased", |put| put(&patch, &[1, 1]))
+        .unwrap();
+    assert!(!image.get_named_mask("same_backing").unwrap()[[1, 1]]);
     image.save().unwrap();
     drop(image);
 
@@ -959,6 +1080,7 @@ fn paged_image_mask_slice_preserves_existing_storage_and_pixels() {
     expected[[2, 1]] = false;
     let image = PagedImage::<f32>::open(&path).unwrap();
     assert_eq!(image.get_mask().unwrap(), Some(expected.clone()));
+    expected[[1, 1]] = false;
     assert_eq!(image.get_named_mask("aliased").unwrap(), expected);
     assert!(!path.join("inline").exists());
     assert!(!path.join("aliased").exists());

@@ -80,8 +80,7 @@ mod projection_header;
 mod quantity_input;
 mod schema;
 mod summary_log;
-mod transpose;
-pub use transpose::copy_transposed_image;
+pub use casa_images::copy_transposed_image;
 mod world_header;
 
 pub(crate) mod immoments;
