@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use super::*;
+use crate::measures::PositionRef;
 
 #[derive(Debug, Clone)]
 pub(super) enum NamedDirectionKind {
@@ -274,7 +275,12 @@ pub(super) fn calc_rise_set(
         })?
         .convert_to(EpochRef::UTC, frame)?;
     let start = (epoch_utc.value().as_mjd() + 1.0e-6).floor();
-    let latitude = position.latitude_rad();
+    // DirectionEngine::calcRiseSet reads the latitude in the supplied
+    // position reference, so only an ITRF position uses geocentric latitude.
+    let latitude = match position.refer() {
+        PositionRef::ITRF => position.geocentric_latitude_rad(),
+        PositionRef::WGS84 => position.latitude_rad(),
+    };
 
     let mut rise = 0.0;
     let mut set = 0.0;
