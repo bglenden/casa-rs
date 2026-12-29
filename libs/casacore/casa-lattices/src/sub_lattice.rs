@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Lattice view restricted by a region.
 
-use ndarray::{ArrayD, Dimension, IxDyn};
+use ndarray::{ArrayD, Axis, Dimension, IxDyn, Slice};
 
 use crate::element::LatticeElement;
 use crate::error::LatticeError;
@@ -162,7 +162,27 @@ impl<'a, T: LatticeElement, L: LatticeMut<T>> LatticeMut<T> for SubLatticeMut<'a
                     lattice_shape: self.shape().to_vec(),
                 })?;
         }
-        for (idx, val) in data.indexed_iter() {
+        // A complement or an ellipsoid can contain points beyond its finite box.
+        // Clip the input view before asking the mask, including on omitted axes.
+        let mut clipped = None;
+        for (axis, &first) in pos.slice().iter().enumerate() {
+            let available = self.shape()[axis]
+                .saturating_sub(start[axis])
+                .min(self.parent.shape()[axis].saturating_sub(first));
+            if available == 0 {
+                return Ok(());
+            }
+            if data.shape().get(axis).is_some_and(|&n| n > available) {
+                clipped
+                    .get_or_insert_with(|| data.view())
+                    .slice_axis_inplace(Axis(axis), Slice::from(..available));
+            }
+        }
+        let pixels = match &clipped {
+            Some(view) => view.indexed_iter(),
+            None => data.indexed_iter(),
+        };
+        for (idx, val) in pixels {
             for (axis, &i) in idx.slice().iter().enumerate() {
                 pos[axis] = origin[axis] + start[axis] + i;
             }
@@ -297,7 +317,7 @@ impl Iterator for IterPositions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ArrayLattice, LCBox, LCEllipsoid};
+    use crate::{ArrayLattice, LCBox, LCComplement, LCEllipsoid};
     use ndarray::ArrayD;
 
     #[test]
@@ -347,6 +367,32 @@ mod tests {
             expected[[2 + i % 2, 2 + i / 2, 3]] = value;
         }
         assert_eq!(lat.array(), &expected);
+    }
+
+    #[test]
+    fn put_slice_clips_both_axes_before_testing_the_mask() {
+        let shape = vec![4, 4];
+        let corner = LCBox::new(vec![0, 0], vec![1, 1], shape.clone());
+        let masks: [Box<dyn LCRegion>; 2] = [
+            Box::new(LCComplement::new(Box::new(corner))),
+            Box::new(LCEllipsoid::new(vec![3.5; 2], vec![2.1; 2], shape.clone())),
+        ];
+        for mask in masks {
+            let mut lat = ArrayLattice::<i32>::zeros(shape.clone());
+            let origin = mask.bounding_box_start();
+            let at = |x, y| [x - origin[0], y - origin[1]];
+            let mut view = SubLatticeMut::new(&mut lat, mask);
+            let line = ndarray::array![7, 8].into_dyn();
+            view.put_slice(&line, &at(3, 2)).unwrap();
+            view.put_slice(&line, &at(2, 4)).unwrap(); // omitted axis outside the view
+            let column = ndarray::array![[9, 10]].into_dyn();
+            view.put_slice(&column, &at(2, 3)).unwrap();
+
+            let mut expected = ArrayD::zeros(IxDyn(&shape));
+            expected[[3, 2]] = 7;
+            expected[[2, 3]] = 9;
+            assert_eq!(lat.array(), &expected);
+        }
     }
 
     #[test]
