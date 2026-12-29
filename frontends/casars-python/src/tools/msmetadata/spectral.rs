@@ -167,8 +167,14 @@ fn convert_units(
 }
 
 fn mean_frequency(windows: &MsSpectralWindow<'_>, row: usize) -> MsResult<f64> {
-    let values = windows.chan_freq(row)?;
-    mean_channel_frequency(&values)
+    let channels = casa_ms::subtables::get_array(windows.table(), row, "CHAN_FREQ")?;
+    if let ArrayValue::Float64(values) = channels
+        && let Some(frequencies) = values.as_slice()
+    {
+        return mean_channel_frequency(frequencies);
+    }
+    // Keep the typed reader's logical iteration order and type errors.
+    mean_channel_frequency(&windows.chan_freq(row)?)
 }
 
 fn mean_channel_frequency(values: &[f64]) -> MsResult<f64> {
@@ -230,8 +236,9 @@ fn channel_resolution(
                 false,
             )?;
             convert_units(&mut values, source, "Hz", true)?;
+            let c_km_s = constants::c().value() / 1000.0;
             for value in &mut values {
-                *value = *value / frequency * (constants::c().value() / 1000.0);
+                *value = *value / frequency * c_km_s;
             }
             source = casacore::casacore_unit("km/s")
                 .map_err(|error| MsError::InvalidInput(error.to_string()))?;
