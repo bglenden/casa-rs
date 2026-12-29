@@ -425,9 +425,10 @@ fn has_computed_columns(columns: &[SelectColumn]) -> bool {
     })
 }
 
-/// A pure rename preserves the declared scalar type. Casacore evaluates the
-/// entire list as expressions if any source column is repeated or computed.
-fn project_renamed_scalars(
+/// A direct rename preserves element types and array shape contracts, even
+/// for empty results. Repeated or computed columns make the entire list an
+/// expression projection in casacore.
+fn project_renamed_columns(
     columns: &[SelectColumn],
     indices: &[usize],
     names: &[String],
@@ -450,7 +451,7 @@ fn project_renamed_scalars(
                 name: cr.column.clone(),
             });
         };
-        if !matches!(source.column_type(), crate::ColumnType::Scalar) {
+        if matches!(source.column_type(), crate::ColumnType::Record) {
             return Ok(None);
         }
         sources.push(source);
@@ -483,12 +484,17 @@ fn project_renamed_scalars(
             .map_err(|e| TaqlError::Table(e.to_string()))?;
         let mut fields = Vec::with_capacity(sources.len());
         for (i, source) in sources.iter().enumerate() {
-            let value = row
-                .get(source.name())
-                .ok_or_else(|| TaqlError::ColumnNotFound {
+            if let Some(value) = row.get(source.name()) {
+                fields.push(RecordField::new(&names[i], value.clone()));
+            } else if !matches!(
+                source.column_type(),
+                crate::ColumnType::Array(crate::ArrayShapeContract::Variable { .. })
+            ) {
+                // Omit undefined variable arrays instead of fabricating empty cells.
+                return Err(TaqlError::ColumnNotFound {
                     name: source.name().to_owned(),
-                })?;
-            fields.push(RecordField::new(&names[i], value.clone()));
+                });
+            }
         }
         output
             .add_row(RecordValue::new(fields))
@@ -513,7 +519,7 @@ fn materialize_select(
 
     let style = sel.style;
 
-    if let Some(output) = project_renamed_scalars(&sel.columns, row_indices, col_names, table)? {
+    if let Some(output) = project_renamed_columns(&sel.columns, row_indices, col_names, table)? {
         return Ok(TaqlResult::Materialized {
             table: Box::new(output),
         });

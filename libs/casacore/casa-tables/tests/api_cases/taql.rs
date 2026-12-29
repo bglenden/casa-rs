@@ -1233,6 +1233,113 @@ fn dispersion_excludes_flagged_outliers_but_checks_their_types() {
 }
 
 #[test]
+fn array_rename_preserves_descriptors_and_variable_cells() {
+    let schema = TableSchema::new(vec![
+        ColumnSchema::scalar("DD", PrimitiveType::Int32),
+        ColumnSchema::array_variable("WEIGHT", PrimitiveType::Float32, Some(1))
+            .with_comment("per channel"),
+    ])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    table.set_column_keywords(
+        "WEIGHT",
+        RecordValue::new(vec![RecordField::new(
+            "unit",
+            Value::Scalar(ScalarValue::String("Jy".into())),
+        )]),
+    );
+    let query = "SELECT WEIGHT AS W, DD AS ID";
+    let project = |source: &Table, query: &str| {
+        let casa_tables::QueryResult::Materialized(output) = source.query_result(query).unwrap()
+        else {
+            panic!("renames require a materialized result")
+        };
+        let schema = output.schema().unwrap();
+        let w = schema.column("W").unwrap();
+        assert_eq!(w.data_type(), Some(PrimitiveType::Float32));
+        assert_eq!(
+            w.column_type(),
+            source
+                .schema()
+                .unwrap()
+                .column("WEIGHT")
+                .unwrap()
+                .column_type()
+        );
+        assert_eq!(w.comment(), "per channel");
+        assert_eq!(
+            output.column_keywords("W"),
+            source.column_keywords("WEIGHT")
+        );
+        assert_eq!(
+            schema.column("ID").unwrap().data_type(),
+            Some(PrimitiveType::Int32)
+        );
+        output
+    };
+    assert_eq!(project(&table, query).row_count(), 0);
+    for (dd, weights) in [Some(vec![1.5, -2.]), None, Some(vec![]), Some(vec![3.])]
+        .into_iter()
+        .enumerate()
+    {
+        let mut fields = vec![RecordField::new(
+            "DD",
+            Value::Scalar(ScalarValue::Int32(dd as i32)),
+        )];
+        if let Some(values) = weights {
+            fields.push(RecordField::new(
+                "WEIGHT",
+                Value::Array(ArrayValue::from_f32_vec(values)),
+            ));
+        }
+        table.add_row(RecordValue::new(fields)).unwrap();
+    }
+    assert_eq!(
+        project(&table, &format!("{query} WHERE DD<0")).row_count(),
+        0
+    );
+    let out = project(&table, &format!("{query} ORDER BY DD DESC"));
+    assert_eq!(out.row_count(), 4);
+    for i in 0..4 {
+        let src = table.row_accessor().row(3 - i).unwrap();
+        let row = out.row_accessor().row(i).unwrap();
+        assert_eq!(row.get("ID"), src.get("DD"));
+        assert_eq!(row.get("W"), src.get("WEIGHT"));
+    }
+    assert!(out.is_cell_defined(1, "W").unwrap());
+    assert!(!out.is_cell_defined(2, "W").unwrap());
+}
+
+#[test]
+fn array_rename_keeps_whole_projection_rules() {
+    let mut table = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_fixed("X", PrimitiveType::Float32, vec![2]),
+            ColumnSchema::scalar("DD", PrimitiveType::Int32),
+        ])
+        .unwrap(),
+    );
+    table
+        .add_row(RecordValue::new(vec![
+            RecordField::new("X", Value::Array(ArrayValue::from_f32_vec(vec![2., 3.]))),
+            RecordField::new("DD", Value::Scalar(ScalarValue::Int32(4))),
+        ]))
+        .unwrap();
+    for (list, expected) in [
+        ("X AS Y", PrimitiveType::Float32),
+        ("X AS Y, X AS Z", PrimitiveType::Float64),
+        ("X AS Y, DD+1 AS Z", PrimitiveType::Float64),
+    ] {
+        let result = table.query_result(&format!("SELECT {list}")).unwrap();
+        let Some(Value::Array(array)) = result.row(0).unwrap().get("Y") else {
+            panic!("{list}")
+        };
+        assert_eq!(array.primitive_type(), expected, "{list}");
+    }
+    assert!(table.query_result("SELECT X AS DD, DD AS ID").is_err());
+}
+
+#[test]
 fn direct_complex_phase_preserves_precision_and_sample_order() {
     use num_complex::{Complex32, Complex64};
     let mut table = Table::with_schema(
