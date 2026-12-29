@@ -578,7 +578,8 @@ fn emit_linear(coord: &CoordinateModel, h: &mut FitsHeader, axes: &[usize]) {
 ///
 /// The `shape` slice gives the expected axis lengths (used for Stokes axis
 /// decoding). It must have the same number of entries as `NAXIS` in the
-/// header.
+/// header. Pixel and world vectors retain their respective FITS axis orders,
+/// even when the model groups nonadjacent celestial axes together.
 ///
 /// # Axis identification
 ///
@@ -597,18 +598,23 @@ pub fn from_fits_header(
     header: &FitsHeader,
     shape: &[usize],
 ) -> Result<CoordinateSystem, CoordinateError> {
-    if let Some((aligned, world_axes)) = align_fits_pc_rows(header, shape.len()) {
-        let (mut coordinates, model_pixels) = from_fits_header_with_axis_order(&aligned, shape)?;
+    let aligned = align_fits_pc_rows(header, shape.len());
+    let (source, world_axes) = aligned
+        .as_ref()
+        .map_or((header, None), |(h, axes)| (h, Some(axes)));
+    let (mut coordinates, model_pixels) = from_fits_header_with_axis_order(source, shape)?;
+    // Grouping the direction pair can reorder axes even without a PC row permutation.
+    if world_axes.is_some() || !model_pixels.is_sorted() {
         let mut pixel_order = vec![0; model_pixels.len()];
         let mut world_order = vec![0; model_pixels.len()];
         for (local, pixel_axis) in model_pixels.into_iter().enumerate() {
             pixel_order[pixel_axis] = local;
-            world_order[world_axes[pixel_axis]] = local;
+            let world_axis = world_axes.map_or(pixel_axis, |axes| axes[pixel_axis]);
+            world_order[world_axis] = local;
         }
         coordinates.transpose_axes(&world_order, &pixel_order)?;
-        return Ok(coordinates);
     }
-    from_fits_header_with_axis_order(header, shape).map(|(coordinates, _)| coordinates)
+    Ok(coordinates)
 }
 
 /// Decode a FITS header and report each model axis's original FITS pixel axis.
@@ -1007,7 +1013,11 @@ fn parse_spectral(
         .get_float(&format!("CDELT{axis}"))
         .or(frequency_axis.then_some(1.0))
         .ok_or_else(|| CoordinateError::InvalidRecord(format!("missing CDELT{axis}")))?;
-    let crpix = h.get_float(&format!("CRPIX{axis}")).unwrap_or(1.0) - 1.0;
+    // An omitted FREQ reference pixel is FITS pixel zero, i.e. -1 internally.
+    let crpix = h
+        .get_float(&format!("CRPIX{axis}"))
+        .unwrap_or(if frequency_axis { 0.0 } else { 1.0 })
+        - 1.0;
 
     let rest_freq = h
         .get_float("RESTFRQ")
