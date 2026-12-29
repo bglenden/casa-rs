@@ -319,8 +319,9 @@ fn run_direct_modes(
         None
     };
     let is_msv4 = casa_ms::observation_io::is_msv4_store(path);
-    let mut summary =
-        (request.mode == FlagDataMode::Summary).then(|| SummaryAccumulator::new(request, is_msv4));
+    let mut summary = (request.mode == FlagDataMode::Summary)
+        .then(|| SummaryAccumulator::new(request, is_msv4, cat))
+        .transpose()?;
 
     let clip_spec = if request.mode == FlagDataMode::Clip {
         Some(prepare_clip_spec(request))
@@ -467,6 +468,11 @@ fn run_direct_partition(
         .map(<[usize]>::to_vec)
         .unwrap_or_else(|| (0..entry.correlations.len()).collect());
 
+    let summary_planes = ctx
+        .summary
+        .as_ref()
+        .and_then(|summary| summary.planes(&entry.correlations, &corr_indices));
+
     let needs_model = matches!(request.mode, FlagDataMode::Clip)
         && matches!(
             request.data_column,
@@ -549,6 +555,7 @@ fn run_direct_partition(
                 ctx.spw_ids[&pid],
                 sel_chans,
                 &corr_indices,
+                summary_planes.as_deref().unwrap_or(&corr_indices),
                 selection,
             );
             continue;

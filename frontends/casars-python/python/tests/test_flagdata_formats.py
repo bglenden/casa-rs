@@ -74,6 +74,9 @@ def test_flagdata_summary_counts_stored_flags_in_both_formats(tmp_path):
         subset = dict(spw="0:1~2;5~6", spwchan=True, minabs=1)
         flagged = {"flagged": 1, "total": 480}
         assert tasks.flagdata(**args, **subset)["spw:channel"] == {"0:0": flagged}
+        yy = tasks.flagdata(**args, **subset, correlation="YY")
+        assert (yy["flagged"], yy["total"]) == (1, 480)
+        assert yy["spw:channel"] == {"0:0": {"flagged": 1, "total": 120}}
         fields = tasks.flagdata(**args, **subset, fieldcnt=True)
         field = "trial" if source == native else "trial_0"
         assert fields[field]["spw:channel"] == {
@@ -123,6 +126,24 @@ def test_flagdata_summary_intersects_field_scan_and_whole_window(
     # XRADIO stores this descending MSv2 window in increasing frequency order.
     extra_flags = [key for key, value in other["spw:channel"].items() if value["flagged"] == 94]
     assert extra_flags == [f"{window}:{50 if suffix == 'ms' else 13}"]
+
+    # CASA 6.7.6.14 on the same 368 rows, counting only parallel hands.
+    hands = tasks.flagdata(**args, scan="3", spw=window, correlation="XX,YY")
+    assert (hands["flagged"], hands["total"]) == (2946, 47104)
+    assert hands["correlation"] == {
+        "XX": {"flagged": 1474, "total": 23552},
+        "YY": {"flagged": 1472, "total": 23552},
+    }
+    assert hands["spw:correlation"] == {
+        f"{window}:{label}": counts for label, counts in hands["correlation"].items()
+    }
+    assert hands["spw:channel"][extra_flags[0]] == {"flagged": 48, "total": 736}
+    grouped = tasks.flagdata(**args, scan="3", spw=window, correlation="XX", fieldcnt=True)
+    field = "J1423-7829" if suffix == "ms" else "J1423-7829_1"
+    assert grouped[field]["correlation"] == {"XX": hands["correlation"]["XX"]}
+    assert tasks.flagdata(**args, scan="3", spw=window, correlation="ABS_XX") == other
+    with pytest.raises(KeyError, match="nreport"):
+        tasks.flagdata(**args, scan="3", spw=window, correlation="RR")
 
     with pytest.raises(RuntimeError, match="selected table has zero rows"):
         tasks.flagdata(**args, field="J1617-7717", scan="3")

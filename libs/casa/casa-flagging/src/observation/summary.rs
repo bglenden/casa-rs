@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Unified observation-boundary `flagdata(mode="summary")` implementation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use casa_core::Correlation;
 use casa_core::measures::MjdHighPrec;
 use casa_ms::observation_io::selection::ObservationSelection;
 use casa_observation::{Catalogue, PartitionId, VisibilityBatch};
 
+use crate::flagging::correlation::{stored_planes, summary_products};
 use crate::flagging::summary::{FlagCounts, FlagSummaryBreakdown};
-use crate::{FlagDataMode, FlagDataReport, FlagDataRequest, FlagSummaryOptions};
+use crate::{FlagDataMode, FlagDataReport, FlagDataRequest, FlagSummaryOptions, FlaggingError};
 
 // Keep selected channel counts dense while streaming. Format each report
 // key once, after the last batch and only for windows with selected rows.
@@ -42,18 +44,52 @@ impl Counts {
 pub(crate) struct SummaryAccumulator {
     overall: Counts,
     by_field: Option<BTreeMap<String, Counts>>,
-    request: FlagDataRequest,
+    options: FlagSummaryOptions,
+    autocorr: bool,
+    products: Option<BTreeSet<&'static str>>,
     is_msv4: bool,
 }
 
 impl SummaryAccumulator {
-    pub(crate) fn new(request: &FlagDataRequest, is_msv4: bool) -> Self {
-        Self {
+    pub(crate) fn new(
+        request: &FlagDataRequest,
+        is_msv4: bool,
+        cat: &Catalogue,
+    ) -> Result<Self, FlaggingError> {
+        let products = request.correlation.as_deref().and_then(|expression| {
+            let labels = cat
+                .partitions
+                .iter()
+                .flat_map(|entry| entry.correlations.iter().map(|c| c.label()));
+            summary_products(expression, labels)
+        });
+        // CASA admits a summary when any setup has every requested product,
+        // even if subsequent row or window selection excludes that setup.
+        if let Some(required) = &products
+            && (required.is_empty()
+                || !cat.partitions.iter().any(|entry| {
+                    required
+                        .iter()
+                        .all(|name| entry.correlations.iter().any(|c| c.label() == *name))
+                }))
+        {
+            return Err(FlaggingError::MissingCorrelationSummary);
+        }
+        Ok(Self {
             overall: Counts::new(request.summary_options),
             by_field: request.summary_options.fieldcnt.then(BTreeMap::new),
-            request: request.clone(),
+            options: request.summary_options,
+            autocorr: request.autocorr,
+            products,
             is_msv4,
-        }
+        })
+    }
+
+    pub(super) fn planes(&self, stored: &[Correlation], selected: &[usize]) -> Option<Vec<usize>> {
+        let required = self.products.as_ref()?;
+        let mut planes = stored_planes(stored.iter().map(|c| c.label()), required);
+        planes.retain(|p| selected.contains(p));
+        Some(planes)
     }
 
     #[expect(
@@ -67,11 +103,12 @@ impl SummaryAccumulator {
         pid: PartitionId,
         spw_id: i32,
         sel_chans: &[usize],
+        row_correlations: &[usize],
         corr_indices: &[usize],
         selection: &ObservationSelection,
     ) -> usize {
         let mut selected_rows = 0;
-        let opts = self.request.summary_options;
+        let opts = self.options;
         let kept_bls = selection.baseline_indices(pid);
         let in_b = batch.samples_per_time();
         let scans = batch.scan.expect("requested scan");
@@ -104,10 +141,10 @@ impl SummaryAccumulator {
             for &bl_idx in kept_bls {
                 let s = t * in_b + bl_idx;
                 let bl = batch.baselines[bl_idx];
-                if self.request.autocorr && bl.antenna1 != bl.antenna2 {
+                if self.autocorr && bl.antenna1 != bl.antenna2 {
                     continue;
                 }
-                let has_finite = corr_indices
+                let has_finite = row_correlations
                     .iter()
                     .any(|&p| sel_chans.iter().any(|&c| weights[[s, c, p]].is_finite()));
                 if !has_finite {
@@ -123,6 +160,10 @@ impl SummaryAccumulator {
                 }
 
                 selected_rows += 1;
+                // The agent filters products after deciding which rows were acquired.
+                if corr_indices.is_empty() {
+                    continue;
+                }
                 let a1 = &cat.antennas[bl.antenna1.0 as usize].name;
                 let a2 = &cat.antennas[bl.antenna2.0 as usize].name;
                 let mut field = self.by_field.as_mut().map(|fields| {
@@ -189,7 +230,7 @@ impl SummaryAccumulator {
     }
 
     pub(crate) fn finish(self, selected_rows: usize) -> FlagDataReport {
-        let opts = self.request.summary_options;
+        let opts = self.options;
         let mut overall = self.overall.finish();
         overall.filter_entries(opts);
         if let Some(by_field) = self.by_field {
