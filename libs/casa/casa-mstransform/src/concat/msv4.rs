@@ -163,6 +163,17 @@ pub(super) fn write_msv4(
                 &out_grid,
                 &storage,
             )?;
+            // A full time chunk must fit even with one integration per read.
+            // Either the remapped batch and packed columns cover it, or the
+            // writer reserves it for all groups on the first partial batch.
+            let required = writer.buffer_bytes();
+            if required > memory_bytes {
+                return Err(ObservationError::OverBudget {
+                    what: "one MSv4 concat output time chunk",
+                    required,
+                    budget: memory_bytes,
+                });
+            }
             if let Some(pointing) = pointings[spec.input_index]
                 .as_ref()
                 .and_then(|planned| planned.read_for(spec.input_partition))
