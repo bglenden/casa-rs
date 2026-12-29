@@ -284,6 +284,31 @@ fn a_boolean_array_keyword_is_bit_packed() {
     }
 }
 
+#[test]
+fn packed_record_array_count_must_match_its_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mask.rgn");
+    let mut record = RecordValue::default();
+    let mask = ArrayD::from_shape_fn(IxDyn(&[2, 3]), |i| i[0] == i[1]);
+    record.upsert("mask", Value::Array(ArrayValue::Bool(mask)));
+    write_table_record_file(&path, &record).unwrap();
+    assert_eq!(read_table_record_file(&path).unwrap(), record);
+
+    // Five, six and seven flags all fit in one byte. The object length
+    // alone cannot tell us whether the count agrees with the two axes.
+    let mut bytes = fs::read(&path).unwrap();
+    let count = bytes.len() - 5;
+    assert_eq!(bytes[count..count + 4], 6_u32.to_be_bytes());
+    for declared in [7_u32, 5] {
+        bytes[count..count + 4].copy_from_slice(&declared.to_be_bytes());
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            read_table_record_file(&path),
+            Err(StorageError::FormatMismatch(_))
+        ));
+    }
+}
+
 /// An array keyword is of variable shape in its `RecordDesc`
 /// (`IPosition(1, -1)`, as `RecordDesc::addField` without a shape makes
 /// it), whatever shape its data has: a fixed shape would make casacore
