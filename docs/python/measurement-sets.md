@@ -548,6 +548,11 @@ and field grids.
   MMS creation, `reindex=False`, `ddistart`, and `tileshape`. The
   [transform acceptance cases][transform-format-tests] record supported
   averaging, continuum subtraction, materialization and refusal behavior.
+- **Channel strides.** Without averaging, `spw="0:0~7^2"` selects channels
+  0, 2, 4 and 6. With MSv4 input or output, each keeps its original centre
+  and width. The MSv2-only path and CASA 6.7.6.14 use the full stride span
+  for the channel labels. To keep the sampled centres and widths across
+  both formats, list the channels explicitly as `spw="0:0;2;4;6"`.
 - **Spectral regridding.** With MSv4 input or output, changing TOPO, BARY
   or LSRK requires one selected partition, a fixed J2000 or ICRS field
   and a known observatory. The first selected acquisition anchors the

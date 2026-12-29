@@ -378,6 +378,49 @@ fn mstransform_observation_flushes_early_dropout_and_updates_window_metadata() {
 }
 
 #[test]
+fn msv4_channel_stride_keeps_the_sampled_frequencies_and_widths() {
+    let root = tempfile::tempdir().unwrap();
+    let input = fixture(root.path(), "ms_trial.ps.zarr");
+    let output = root.path().join("stride.ps.zarr");
+    let mut request = base_transform_request(&input, &output);
+    request.spw = "0:0~7^2".into();
+    let options = MsTransformTaskOptions {
+        output_format: TransformOutputFormat::Msv4,
+        ..Default::default()
+    };
+    mstransform_task(&request, &options).unwrap();
+
+    // The visibility samples are 256 MHz apart, each still 128 MHz wide.
+    let obs = Msv4Observation::open(&output).unwrap();
+    let id = casa_observation::PartitionId(0);
+    let band = obs.catalogue().partition(id);
+    assert_eq!(
+        band.frequencies_hz,
+        [
+            44_000_000_000.,
+            44_256_000_000.,
+            44_512_000_000.,
+            44_768_000_000.
+        ]
+    );
+    assert_eq!(band.channel_widths_hz, [128_000_000.; 4]);
+
+    let source = super::trial::acquisitions(&input, id, "base");
+    let selected = super::trial::acquisitions(&output, id, "base");
+    assert_eq!(selected.len(), 120);
+    let n = band.correlations.len();
+    for (key, row) in selected {
+        let original = &source[&key];
+        for (out, channel) in [0, 2, 4, 6].into_iter().enumerate() {
+            let from = channel * n..(channel + 1) * n;
+            let to = out * n..(out + 1) * n;
+            assert_eq!(row.values[to.clone()], original.values[from.clone()]);
+            assert_eq!(row.flags[to], original.flags[from]);
+        }
+    }
+}
+
+#[test]
 fn mstransform_observation_fitspw_none_leaves_visibilities_untouched() {
     let root = tempfile::tempdir().expect("root");
     let ms_path = fixture(root.path(), "ms_trial.ms");
