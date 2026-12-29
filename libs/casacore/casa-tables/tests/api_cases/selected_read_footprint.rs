@@ -355,3 +355,47 @@ fn checked_flags_do_not_expand_the_gap_between_selected_rows() {
         "{peak} temporary bytes exceed {workspace}"
     );
 }
+
+#[test]
+fn rename_releases_an_unedited_scalar_cache_before_loading_rows() {
+    if !alone() {
+        return;
+    }
+    use casa_core::ScalarValue;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scalars");
+    let schema = TableSchema::new(vec![ColumnSchema::scalar("ID", PrimitiveType::Int32)]).unwrap();
+    let mut table = Table::with_schema(schema);
+    for id in 0..4096 {
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "ID",
+                Value::Scalar(ScalarValue::Int32(id)),
+            )]))
+            .unwrap();
+    }
+    table
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+
+    let measure = |warm| {
+        let mut table = Table::open(TableOptions::new(&path)).unwrap();
+        if warm {
+            table.column_accessor("ID").unwrap().scalar_cell(0).unwrap();
+        }
+        let peak = peak_temporary_heap(|| table.rename_column("ID", "KEY").unwrap());
+        assert_eq!(
+            table
+                .column_accessor("KEY")
+                .unwrap()
+                .scalar_cell(4095)
+                .unwrap(),
+            &ScalarValue::Int32(4095)
+        );
+        peak
+    };
+    let cold = measure(false);
+    let warm = measure(true);
+    assert!(warm <= cold, "warm {warm} bytes, cold {cold} bytes");
+}

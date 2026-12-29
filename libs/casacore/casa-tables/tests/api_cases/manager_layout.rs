@@ -164,3 +164,63 @@ fn prepared_arrays_keep_their_positions_within_each_manager() {
         );
     }
 }
+
+#[test]
+fn rename_preserves_edits_to_cached_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed");
+    mixed_table(&path);
+    let mut table = Table::open(TableOptions::new(&path)).unwrap();
+    for name in ["antenna", "time"] {
+        table.column_accessor(name).unwrap().scalar_cell(0).unwrap();
+    }
+    {
+        let mut row = table
+            .row_accessor_mut()
+            .prepare(&["antenna", "time"])
+            .unwrap();
+        row.seek(1).unwrap();
+        row.set_value_at(0, Value::Scalar(ScalarValue::Int32(42)))
+            .unwrap();
+        row.set_value_at(1, Value::Scalar(ScalarValue::Float64(123.5)))
+            .unwrap();
+        row.flush().unwrap();
+    }
+
+    table.rename_column("antenna", "dish").unwrap();
+    let row = &table.rows().unwrap()[1];
+    assert_eq!(
+        row.get("dish"),
+        Some(&Value::Scalar(ScalarValue::Int32(42)))
+    );
+    assert_eq!(
+        row.get("time"),
+        Some(&Value::Scalar(ScalarValue::Float64(123.5)))
+    );
+}
+
+#[test]
+fn rename_can_retry_after_a_row_load_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed");
+    mixed_table(&path);
+    let mut table = Table::open(TableOptions::new(&path)).unwrap();
+    let backing = path.join("table.f0");
+    let away = dir.path().join("away");
+    std::fs::rename(&backing, &away).unwrap();
+    let result = table.rename_column("antenna", "dish");
+    std::fs::rename(&away, &backing).unwrap();
+    assert!(matches!(result, Err(casa_tables::TableError::Storage(_))));
+    assert!(table.schema().unwrap().contains_column("antenna"));
+    assert!(!table.schema().unwrap().contains_column("dish"));
+
+    table.rename_column("antenna", "dish").unwrap();
+    assert_eq!(
+        table
+            .column_accessor("dish")
+            .unwrap()
+            .scalar_cell(2)
+            .unwrap(),
+        &ScalarValue::Int32(2)
+    );
+}
