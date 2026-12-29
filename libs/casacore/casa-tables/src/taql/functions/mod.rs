@@ -125,6 +125,16 @@ pub(super) fn eval_call(
                 return Ok(result);
             }
         }
+        // Rank and element count only need this row's axes. An override
+        // still receives the full array through the ordinary call below.
+        if let casa_core::Value::Array(array) = value
+            && let Some(op) = ["ndim", "nelements"]
+                .into_iter()
+                .find(|op| name.eq_ignore_ascii_case(op))
+            && !with_registry(|registry| registry.contains_key(op))
+        {
+            return array::inspect(op, Some(array.shape())).map_err(TaqlError::Table);
+        }
         return call_function(name, &[ExprValue::from(value)], ctx);
     }
     if name.eq_ignore_ascii_case("any")
