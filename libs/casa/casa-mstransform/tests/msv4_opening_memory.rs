@@ -248,6 +248,81 @@ fn the_msv4_opening_holds_at_most_its_grant_and_its_count() {
     a_pointing_query_holds_at_most_its_charge(&stores[9].1);
     a_pointing_projection_charges_full_chunks_and_refuses_before_time_decode(&stores[4].1);
     a_source_chunk_larger_than_its_logical_array_stays_within_the_opening_grant(&stores[3].1);
+    narrow_raw_reads_fit_the_decode_grant_with_split_inner_axes(&stores[0].1);
+}
+
+/// A narrow read must not stage a full physical chunk when only part of
+/// each baseline or polarization axis is stored in it.
+fn narrow_raw_reads_fit_the_decode_grant_with_split_inner_axes(path: &Path) {
+    use casa_observation::{
+        AccessRequest, BatchBuffers, CorrelationRequest, FieldSelection, Grouping, ReadEvent,
+        Roles, TimeSelection, WeightRequest,
+    };
+    use num_complex::Complex32;
+    use serde_json::json;
+
+    let store = Arc::new(FilesystemStore::new(path).unwrap());
+    let name = "/ms_trial_0/VISIBILITY";
+    let original = Array::open(store.clone(), name).unwrap();
+    let all = original.subset_all();
+    let values: Vec<Complex32> = original.retrieve_array_subset(&all).unwrap();
+    let expected: Vec<Complex32> = original
+        .retrieve_array_subset(&ArraySubset::new_with_ranges(&[0..12, 0..10, 2..5, 0..4]))
+        .unwrap();
+
+    // Keep the 8 logical channels but pad the physical extent past one
+    // streaming window. Both inner axes also have partial last chunks.
+    let folder = path.join("ms_trial_0/VISIBILITY");
+    let metadata = folder.join("zarr.json");
+    let mut header: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&metadata).unwrap()).unwrap();
+    header["chunk_grid"]["configuration"]["chunk_shape"] = json!([5, 6, 2048, 3]);
+    let endian = if cfg!(target_endian = "little") {
+        "little"
+    } else {
+        "big"
+    };
+    header["codecs"] = json!([{"name": "bytes", "configuration": {"endian": endian}}]);
+    std::fs::remove_dir_all(folder.join("c")).unwrap();
+    std::fs::write(metadata, serde_json::to_vec(&header).unwrap()).unwrap();
+    Array::open(store, name)
+        .unwrap()
+        .store_array_subset(&all, &values[..])
+        .unwrap();
+
+    let observation = Msv4Observation::open(path).unwrap();
+    let request = AccessRequest {
+        partitions: vec![PartitionId(0)],
+        data_group: "base".into(),
+        channels: 2..5,
+        times: TimeSelection::All,
+        fields: FieldSelection::All,
+        weights: WeightRequest::Stored,
+        correlations: CorrelationRequest::ALL,
+        grouping: Grouping::None,
+        batch_bytes: usize::MAX,
+        roles: Roles {
+            flags: false,
+            weights: false,
+            uvw: false,
+            ..Roles::PAYLOAD
+        },
+    };
+    let estimate = observation.estimate(&request).unwrap();
+    let staging = observation.payload_decode_bytes(&request).unwrap();
+    assert_eq!(estimate.partitions[0].decode_lane_bytes, staging);
+    let mut reader = observation.bind_read(&request).unwrap();
+    let mut buffers = BatchBuffers::default();
+    let (event, peak, _) = measured(|| reader.next_with(&mut buffers, None).unwrap());
+    let Some(ReadEvent::Batch(batch)) = event else {
+        panic!("expected one batch")
+    };
+    assert_eq!(batch.group.values.unwrap().as_slice().unwrap(), expected);
+    let admitted = estimate.peak_buffer_bytes() + staging;
+    assert!(
+        peak <= admitted as u64,
+        "read peaked at {peak} bytes, admitted {admitted}"
+    );
 }
 
 /// A one-line SOURCE variable can store its value in a much larger Zstd
