@@ -41,6 +41,7 @@ impl SingleDishPolarizationAverage {
 struct Projection<'a> {
     hands: [usize; 2],
     flags: ndarray::ArrayView2<'a, bool>,
+    channels: &'a [usize],
     spectral_weight: Option<ndarray::ArrayView2<'a, f32>>,
     weight: [f32; 2],
     mode: SingleDishPolarizationAverage,
@@ -48,6 +49,20 @@ struct Projection<'a> {
 }
 
 impl Projection<'_> {
+    // The staged writer still addresses the original grid when it applies
+    // the channel bins. Only the selected positions need a hand reduction.
+    fn project<T: Default>(&self, sample: impl Fn(usize) -> T) -> Array2<T> {
+        let n = self.flags.ncols();
+        if self.channels.len() >= n {
+            return Array2::from_shape_fn((1, n), |(_, ch)| sample(ch));
+        }
+        let mut output = Array2::default((1, n));
+        for &ch in self.channels {
+            output[[0, ch]] = sample(ch);
+        }
+        output
+    }
+
     fn weight_for(&self, hand: usize, channel: usize) -> f32 {
         if self.mode == SingleDishPolarizationAverage::Stokes {
             1.
@@ -68,8 +83,7 @@ impl Projection<'_> {
         if input.shape() != self.flags.shape() {
             return Err(invalid("visibility"));
         }
-        let channels = self.flags.ncols();
-        let result = Array2::from_shape_fn((1, channels), |(_, channel)| {
+        let result = self.project(|channel| {
             let mut summed = T::default();
             let mut weight = 0.;
             for hand in 0..2 {
@@ -85,16 +99,11 @@ impl Projection<'_> {
         Ok(result.into_dyn())
     }
 
-    fn flags(&self) -> ArrayD<bool> {
-        Array2::from_shape_fn((1, self.flags.ncols()), |(_, channel)| {
+    fn flags(&self) -> Array2<bool> {
+        self.project(|channel| {
             self.flag_row
                 || (self.flags[[self.hands[0], channel]] && self.flags[[self.hands[1], channel]])
         })
-        .into_dyn()
-    }
-
-    fn projected_scalar_weight(&self) -> f32 {
-        self.mode.weight(self.weight[0], self.weight[1])
     }
 }
 
@@ -206,9 +215,17 @@ impl PolarizationProjection {
                 ),
                 _ => return Err(invalid("weight spectra")),
             };
+            let selected = &channels[&windows[description]].channels;
+            if let Some(&channel) = selected.iter().find(|&&ch| ch >= flags.ncols()) {
+                return Err(TableError::Schema(format!(
+                    "Selected channel {channel} is outside the {}-channel single-dish spectrum.",
+                    flags.ncols()
+                )));
+            }
             let projection = Projection {
                 hands,
                 flags,
+                channels: selected,
                 spectral_weight,
                 weight: hands.map(|i| weight[i]),
                 mode: self.mode,
@@ -228,26 +245,29 @@ impl PolarizationProjection {
             }
             let flags = projection.flags();
             let projected = projection.spectral_weight.map(|values| {
-                Array2::from_shape_fn((1, values.ncols()), |(_, channel)| {
+                projection.project(|ch| {
                     self.mode
-                        .weight(values[[hands[0], channel]], values[[hands[1], channel]])
+                        .weight(values[[hands[0], ch]], values[[hands[1], ch]])
                 })
-                .into_dyn()
             });
-            let mut weight = projection.projected_scalar_weight();
-            let mut sigma = sigma_from_weight(weight);
-            if let Some(projected) = &projected {
-                let selected = &channels[&windows[description]].channels;
-                (weight, sigma) = spectrum_statistics(projected, &flags, selected);
-                if let Some(column) = sigma_index {
-                    block.spectra[column][index] =
-                        Some(ArrayValue::Float32(projected.mapv(sigma_from_weight)));
-                }
-            } else if let Some(column) = sigma_index {
-                block.spectra[column][index] = None;
-            }
+            let deviations = projected
+                .as_ref()
+                .filter(|_| sigma_index.is_some())
+                .map(|weights| projection.project(|ch| sigma_from_weight(weights[[0, ch]])));
+            let (weight, sigma) = if let Some(weights) = &projected {
+                spectrum_statistics(weights, deviations.as_ref(), &flags, selected)
+            } else {
+                let [a, b] = projection.weight;
+                let weight = self.mode.weight(a, b);
+                (weight, sigma_from_weight(weight))
+            };
             if let Some(column) = weight_index {
-                block.spectra[column][index] = projected.map(ArrayValue::Float32);
+                block.spectra[column][index] =
+                    projected.map(|values| ArrayValue::Float32(values.into_dyn()));
+            }
+            if let Some(column) = sigma_index {
+                block.spectra[column][index] =
+                    deviations.map(|values| ArrayValue::Float32(values.into_dyn()));
             }
             block.weights[index] = Some(ArrayValue::Float32(
                 Array1::from_vec(vec![weight]).into_dyn(),
@@ -255,7 +275,7 @@ impl PolarizationProjection {
             block.sigmas[index] = Some(ArrayValue::Float32(
                 Array1::from_vec(vec![sigma]).into_dyn(),
             ));
-            block.flags[index] = Some(ArrayValue::Bool(flags));
+            block.flags[index] = Some(ArrayValue::Bool(flags.into_dyn()));
             if let Some(ArrayValue::Bool(values)) = &mut block.categories[index]
                 && !values.is_empty()
             {
@@ -359,8 +379,9 @@ fn sigma_from_weight(weight: f32) -> f32 {
 }
 
 fn spectrum_statistics(
-    weights: &ArrayD<f32>,
-    flags: &ArrayD<bool>,
+    weights: &Array2<f32>,
+    deviations: Option<&Array2<f32>>,
+    flags: &Array2<bool>,
     channels: &[usize],
 ) -> (f32, f32) {
     let all_flagged = channels.iter().all(|&channel| flags[[0, channel]]);
@@ -372,7 +393,7 @@ fn spectrum_statistics(
             let value = weights[[0, channel]];
             count += 1;
             weight += value;
-            sigma += sigma_from_weight(value);
+            sigma += deviations.map_or_else(|| sigma_from_weight(value), |s| s[[0, channel]]);
         }
     }
     if count == 0 {

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from _ms_fixtures import opened, unpack_reference
 from casars import tasks, tools
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -62,6 +63,46 @@ def test_sdtimeaverage_and_sdpolaverage_python_surfaces(tmp_path: Path) -> None:
         assert list(corr_type) == [1]
     finally:
         tb.done()
+
+
+def test_sdpolaverage_uses_selected_channels_for_hand_weights(tmp_path: Path) -> None:
+    vis = unpack_reference(tmp_path, "casa_sdspectra.tar.xz") / "smooth-input.ms"
+    with opened(vis, writable=True) as table:
+        data = table.getcol("CORRECTED_DATA")
+        data[0], data[1] = 10 + 2j, 30 + 6j
+        flags = np.zeros_like(data, dtype=bool)
+        flags[0, 6] = True
+        flags[:, 8] = True
+        weights = np.full(data.shape, 100., dtype=np.float32)
+        weights[0, [4, 6, 8, 10], :] = np.array([1, 1, 20, 4])[:, None]
+        weights[1, [4, 6, 8, 10], :] = np.array([3, 3, 60, 12])[:, None]
+        assert table.putcol("CORRECTED_DATA", data)
+        assert table.putcol("FLAG", flags)
+        assert table.putcol("WEIGHT_SPECTRUM", weights)
+
+    output = tmp_path / "hands.ms"
+    tasks.sdpolaverage(infile=str(vis), polaverage="geometric", datacolumn="corrected",
+                       spw="0:4~10^2", outfile=str(output))
+    with opened(output) as table:
+        # CASA uses unflagged hands for the data, both weights for each
+        # spectrum channel and only unflagged output channels for the mean.
+        np.testing.assert_array_equal(table.getcell("DATA", 0), [[25 + 5j, 30 + 6j, 0, 25 + 5j]])
+        np.testing.assert_array_equal(table.getcell("FLAG", 0), [[False, False, True, False]])
+        np.testing.assert_array_equal(table.getcell("WEIGHT_SPECTRUM", 0), [[4, 4, 80, 16]])
+        np.testing.assert_array_equal(table.getcell("WEIGHT", 0), [8])
+        np.testing.assert_allclose(table.getcell("SIGMA", 0), [1 / np.sqrt(8)])
+
+
+def test_sdpolaverage_rejects_short_spectrum_before_publication(tmp_path: Path) -> None:
+    vis = unpack_reference(tmp_path, "casa_sdspectra.tar.xz") / "smooth-input.ms"
+    with opened(vis, writable=True) as table:
+        for column in ("DATA", "FLAG", "WEIGHT_SPECTRUM", "SIGMA_SPECTRUM"):
+            assert table.putcell(column, 0, table.getcell(column, 0)[:, :23])
+
+    output = tmp_path / "short.ms"
+    with pytest.raises(RuntimeError, match="Selected channel 23 is outside"):
+        tasks.sdpolaverage(infile=str(vis), polaverage="stokes", outfile=str(output))
+    assert not output.exists()
 
 
 def test_sdfixscan_python_surface_basket_weaving_and_pressed_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
