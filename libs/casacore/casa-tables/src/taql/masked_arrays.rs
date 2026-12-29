@@ -5,17 +5,18 @@ use super::TaqlError;
 use super::eval::{ArrayValue, ExprValue};
 
 pub(super) fn create(value: &ExprValue, flag_value: &ExprValue) -> Result<ExprValue, TaqlError> {
-    let (array, old_mask) = require_array("marray", value)?;
+    // Casacore MArray(data, flags) takes the values of both operands.
+    // To keep existing flags, the caller must include them in the new mask.
+    let (array, _) = require_array("marray", value)?;
     let (flags, _) = require_array("marray", flag_value)?;
-    if array.shape != flags.shape {
+    if array.shape != flags.shape || array.data.len() != flags.data.len() {
         return Err(type_error("marray() data and mask shapes differ"));
     }
     let mask = flags
         .data
         .iter()
-        .enumerate()
-        .map(|(index, flag)| match flag {
-            ExprValue::Bool(flag) => Ok(*flag || old_mask.is_some_and(|mask| mask[index])),
+        .map(|flag| match flag {
+            ExprValue::Bool(flag) => Ok(*flag),
             _ => Err(type_error("marray() needs a Boolean mask")),
         })
         .collect::<Result<_, _>>()?;
