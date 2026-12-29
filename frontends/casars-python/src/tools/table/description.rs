@@ -7,7 +7,7 @@ use casa_core::{RecordValue, Value};
 use casa_tables::{StoredTableDescription, Table, TableOptions};
 use pyo3::prelude::*;
 
-use super::state::{Fail, State, no_table, no_table_specified};
+use super::state::{Fail, RootOpen, State, no_table, no_table_specified};
 use super::{PyTableTool, flag, values};
 use crate::convert::value::CasaValue;
 use crate::tools::LogLine;
@@ -40,20 +40,25 @@ fn hypercolumns(private: &RecordValue, owner: &Path) -> Result<CasaValue, Fail> 
     Ok(CasaValue::record(result))
 }
 
-fn reference_description(root_table_ref: &Table) -> Result<StoredTableDescription, Fail> {
-    let root = root_table_ref.simple_reference_root()?.ok_or_else(|| {
-        Fail::Unsupported(
-            "table.getdesc for this reference table is not yet implemented in casa-rs (#1028)"
-                .into(),
-        )
+/// Resolve only references whose manager bindings and private keywords
+/// can be taken from the physical table without translation.
+pub(super) fn reference_root(table: &Table, operation: &str) -> Result<Table, Fail> {
+    let path = table.simple_reference_root()?.ok_or_else(|| {
+        Fail::Unsupported(format!(
+            "table.{operation} for this reference table is not yet implemented in casa-rs (#1028)"
+        ))
     })?;
-    let root_table = Table::open(TableOptions::new(root))?;
-    root_table.stored_table_description()?.ok_or_else(|| {
-        Fail::Unsupported(
-            "table.getdesc for this reference root is not yet implemented in casa-rs (#1028)"
-                .into(),
-        )
-    })
+    Ok(Table::open(TableOptions::new(path))?)
+}
+
+impl RootOpen {
+    pub(super) fn memory_binding(&self, column: &str) -> (String, String) {
+        if self.memory_added_columns.contains(column) {
+            ("MemoryStMan".into(), "MSMTAB".into())
+        } else {
+            ("StandardStMan".into(), "StandardStMan".into())
+        }
+    }
 }
 
 impl State {
@@ -64,34 +69,39 @@ impl State {
             return Ok(CasaValue::empty_record());
         };
         let root = open.root();
-        let description = if root.table.is_reference_table()? {
-            reference_description(&root.table)?
+        // Resolve a saved reference once for both declarations and actual
+        // bindings. The next synchronized call resolves it afresh.
+        let reference = if root.table.is_reference_table()? {
+            Some(reference_root(&root.table, "getdesc")?)
         } else {
-            match root.table.stored_table_description()? {
-                Some(description) => description,
-                None if root.table.is_memory() => StoredTableDescription {
-                    declared_managers: root
-                        .table
-                        .schema()
-                        .into_iter()
-                        .flat_map(|schema| schema.columns())
-                        .map(|column| {
-                            let (kind, group) = if root.memory_added_columns.contains(column.name())
-                            {
-                                ("MemoryStMan", "MSMTAB")
-                            } else {
-                                ("StandardStMan", "StandardStMan")
-                            };
-                            (column.name().to_string(), kind.into(), group.into())
-                        })
-                        .collect(),
-                    private_keywords: RecordValue::default(),
-                },
-                None => {
-                    return Err(Fail::Unsupported(
-                        "table.getdesc for concatenated tables is not yet implemented in casa-rs (#1028)".into(),
-                    ));
-                }
+            None
+        };
+        let source = reference.as_ref().unwrap_or(&root.table);
+        let description = match source.stored_table_description()? {
+            Some(description) => description,
+            None if reference.is_some() => {
+                return Err(Fail::Unsupported(
+                    "table.getdesc for this reference root is not yet implemented in casa-rs (#1028)".into(),
+                ));
+            }
+            None if root.table.is_memory() => StoredTableDescription {
+                declared_managers: root
+                    .table
+                    .schema()
+                    .into_iter()
+                    .flat_map(|schema| schema.columns())
+                    .map(|column| {
+                        let (kind, group) = root.memory_binding(column.name());
+                        (column.name().to_string(), kind, group)
+                    })
+                    .collect(),
+                private_keywords: RecordValue::default(),
+            },
+            None => {
+                return Err(Fail::Unsupported(
+                    "table.getdesc for concatenated tables is not yet implemented in casa-rs (#1028)"
+                        .into(),
+                ));
             }
         };
         let mut fields = vec![
@@ -108,32 +118,22 @@ impl State {
                 values::record(&description.private_keywords, &root.name),
             ),
         ];
-        let visible_cols = open.columns.clone();
-        drop(root);
-        let managers: Vec<(String, String, String)> = match visible_cols {
+        let managers = match &open.columns {
             Some(order) => order
-                .into_iter()
+                .iter()
                 .filter_map(|col| {
                     description
                         .declared_managers
                         .iter()
-                        .find(|(name, _, _)| name == &col)
+                        .find(|(name, _, _)| name == col)
                         .cloned()
                 })
                 .collect(),
             None => description.declared_managers,
         };
-        for (name, declared_type, declared_group) in managers {
-            let mut column = self.getcoldesc(&name, log)?;
-            if !actual && let CasaValue::Record(ref mut parts) = column {
-                for (key, value) in parts {
-                    match key.as_str() {
-                        "dataManagerType" => *value = CasaValue::Text(declared_type.clone()),
-                        "dataManagerGroup" => *value = CasaValue::Text(declared_group.clone()),
-                        _ => (),
-                    }
-                }
-            }
+        for (name, kind, group) in managers {
+            let declared = (!actual).then_some((kind, group));
+            let column = open.column_description(&root, &name, reference.as_ref(), declared)?;
             fields.push((name, column));
         }
         Ok(CasaValue::record(fields))

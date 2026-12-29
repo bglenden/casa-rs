@@ -11,7 +11,8 @@
 use casa_core::{ArrayValue, PrimitiveType, RecordValue, ScalarValue, Value};
 use casa_tables::{ColumnSchema, ColumnType, Table, TableOptions};
 
-use super::state::{Fail, Open, State, no_table_specified};
+use super::description::reference_root;
+use super::state::{Fail, Open, RootOpen, State, no_table_specified};
 use super::values;
 use crate::convert::value::CasaValue;
 use crate::tools::LogLine;
@@ -685,74 +686,53 @@ impl State {
             return Ok(CasaValue::empty_record());
         };
         let root = open.root();
-        let schema = open.table_known(&root.table, column)?;
-        let manager = root
-            .table
-            .data_manager_info()
-            .iter()
-            .find(|manager| manager.columns.iter().any(|name| name == column));
-        let reference_manager = if manager.is_none() && root.table.is_reference_table()? {
-            let root_path = root.table.simple_reference_root()?.ok_or_else(|| {
-                Fail::Unsupported("table.getcoldesc for this reference table is not yet implemented in casa-rs (#1028)".into())
-            })?;
-            let root_table = Table::open(TableOptions::new(root_path))?;
-            let manager = root_table
-                .data_manager_info()
-                .iter()
-                .find(|manager| manager.columns.iter().any(|name| name == column))
-                .ok_or_else(|| {
-                    Fail::Runtime(format!("No manager found for reference column {column}"))
-                })?;
-            Some((manager.dm_type.clone(), manager.name.clone()))
-        } else {
-            None
+        open.column_description(&root, column, None, None)
+    }
+}
+
+impl Open {
+    pub(super) fn column_description(
+        &self,
+        root: &RootOpen,
+        column: &str,
+        reference: Option<&Table>,
+        declared: Option<(String, String)>,
+    ) -> Reply {
+        let schema = self.table_known(&root.table, column)?;
+        let manages_column = |manager: &&casa_tables::DataManagerInfo| {
+            manager.columns.iter().any(|name| name == column)
+        };
+        let mut manager = root.table.data_manager_info().iter().find(manages_column);
+        let parent;
+        if manager.is_none() && (reference.is_some() || root.table.is_reference_table()?) {
+            let source = if let Some(table) = reference {
+                table
+            } else {
+                parent = reference_root(&root.table, "getcoldesc")?;
+                &parent
+            };
+            manager = Some(
+                source
+                    .data_manager_info()
+                    .iter()
+                    .find(manages_column)
+                    .ok_or_else(|| {
+                        Fail::Runtime(format!("No manager found for reference column {column}"))
+                    })?,
+            );
+        }
+        let (kind, group) = match (declared, manager) {
+            (Some(binding), _) => binding,
+            (None, Some(manager)) => (manager.dm_type.clone(), manager.name.clone()),
+            (None, None) if root.table.is_memory() => root.memory_binding(column),
+            (None, None) => (String::new(), String::new()),
         };
         let options = schema.options();
-        let default_type = || {
-            if root.table.is_memory() {
-                if root.memory_added_columns.contains(column) {
-                    "MemoryStMan"
-                } else {
-                    "StandardStMan"
-                }
-                .to_string()
-            } else {
-                String::new()
-            }
-        };
-        let default_group = || {
-            if root.table.is_memory() {
-                if root.memory_added_columns.contains(column) {
-                    "MSMTAB"
-                } else {
-                    "StandardStMan"
-                }
-                .to_string()
-            } else {
-                String::new()
-            }
-        };
         let mut option = i64::from(options.direct) | i64::from(options.undefined) << 1;
         let mut fields = vec![
             ("comment", CasaValue::Text(schema.comment().to_string())),
-            (
-                "dataManagerGroup",
-                CasaValue::Text(
-                    manager
-                        .map(|manager| manager.name.clone())
-                        .or_else(|| reference_manager.as_ref().map(|(_, group)| group.clone()))
-                        .unwrap_or_else(default_group),
-                ),
-            ),
-            (
-                "dataManagerType",
-                CasaValue::Text(
-                    manager
-                        .map(|manager| manager.dm_type.clone())
-                        .or_else(|| reference_manager.as_ref().map(|(kind, _)| kind.clone()))
-                        .unwrap_or_else(default_type),
-                ),
-            ),
+            ("dataManagerGroup", CasaValue::Text(group)),
+            ("dataManagerType", CasaValue::Text(kind)),
             (
                 "keywords",
                 root.table
@@ -789,7 +769,9 @@ impl State {
         fields.push(("option", CasaValue::Int(option)));
         Ok(CasaValue::record(fields))
     }
+}
 
+impl State {
     /// `getdminfo()`: a record per storage manager (`*1`, `*2`, ... in the
     /// order the table lists them) with its columns, name, sequence number,
     /// type and `SPEC`. MemoryStMan and StManAipsIO have an empty `SPEC`;
