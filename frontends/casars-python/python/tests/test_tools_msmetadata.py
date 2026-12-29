@@ -4,9 +4,8 @@ import os
 
 import numpy as np
 import pytest
-
+from _ms_fixtures import FIXTURES, opened, trial_store
 from casars import tasks, tools
-from _ms_fixtures import opened
 from test_tools_simulator import configure, needs_measures
 from test_tools_simulator import measures as measures
 
@@ -103,6 +102,25 @@ def test_msmetadata_spectral_queries_and_data_description_dtypes(native_dataset)
             assert actual.dtype == expected.dtype
             assert actual.shape == expected.shape
         np.testing.assert_allclose(actual, expected, rtol=1e-13, atol=0)
+
+
+def test_msmetadata_datadescids_keeps_repeated_pairs_in_row_order(tmp_path):
+    vis = trial_store(tmp_path, "mssel_test_small.ms", fixtures=FIXTURES)
+    descriptions = vis / "DATA_DESCRIPTION"
+    with opened(descriptions, writable=True) as table:
+        # MAIN still uses ID 1. ID 3 describes the same setup but has no MAIN rows.
+        assert table.copyrows(str(descriptions), startrowin=1, startrowout=3, nrow=1)
+
+    metadata = tools.msmetadata()
+    try:
+        assert metadata.open(str(vis))
+        np.testing.assert_array_equal(
+            metadata.datadescids(spw=1, pol=0), np.array([1, 3], dtype=np.int64), strict=True
+        )
+        assert metadata.datadescids(pol=0).tolist() == [1, 2, 3]
+        assert metadata.datadescids().tolist() == [0, 1, 2, 3]
+    finally:
+        assert metadata.done()
 
 
 def test_msmetadata_water_vapor_windows(native_dataset):

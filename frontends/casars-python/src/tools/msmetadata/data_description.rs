@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::collections::BTreeMap;
-
 use casa_core::ArrayValue;
 use casa_ms::{MsDataDescription, MsError, MsResult};
 use numpy::IntoPyArray;
@@ -55,16 +53,15 @@ impl PyMsMetadata {
                 checked_id(pol, ms.polarization()?.row_count(), "Polarization ID")?;
             }
             let descriptions = ms.data_description()?;
-            let mut latest_rows = BTreeMap::new();
+            // MAIN can reference distinct rows with the same window and polarization.
+            let mut ids = Vec::new();
             for row in 0..descriptions.row_count() {
                 let window = i64::from(descriptions.spectral_window_id(row)?);
                 let polarization = i64::from(descriptions.polarization_id(row)?);
                 if (spw < 0 || spw == window) && (pol < 0 || pol == polarization) {
-                    latest_rows.insert((window, polarization), row as i64);
+                    ids.push(row as i64);
                 }
             }
-            let mut ids: Vec<_> = latest_rows.into_values().collect();
-            ids.sort_unstable();
             Ok(ids)
         })?;
         Ok(ids.into_pyarray(py).into_any().unbind())
