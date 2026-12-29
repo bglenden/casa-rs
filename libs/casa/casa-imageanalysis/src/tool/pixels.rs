@@ -53,7 +53,8 @@ pub fn and_mask(
 
 /// Validates CASA reduction/collapse axis indices against image `rank`.
 ///
-/// A single negative entry (e.g. `[-1]`) denotes collapsing all axes (`Ok(vec![])`).
+/// A single negative entry selects the caller’s default (an empty list).
+/// For `getchunk` and `getregion` this keeps every axis without averaging.
 pub fn collapse_axes(axes: &[i64], rank: usize) -> ImageToolResult<Vec<usize>> {
     if matches!(axes, [only] if *only < 0) {
         return Ok(Vec::new());
@@ -285,11 +286,16 @@ impl Chunk {
         } else {
             shape.clone()
         };
-        let collapse_index = |index: &[usize], output: &mut [usize]| {
-            output.copy_from_slice(index);
-            for &axis in axes {
-                output[axis] = 0;
+        // Pack the retained coordinates directly in CASA's first-axis-fastest
+        // order. Collapsed and singleton axes contribute no offset.
+        let output_index = |index: &[usize]| {
+            let mut offset = 0;
+            for (&n, &i) in shape.iter().zip(index).rev() {
+                if n > 1 {
+                    offset = offset * n + i;
+                }
             }
+            offset
         };
         if !axes.is_empty() && mask.as_ref().is_some_and(|mask| !mask.iter().any(|&v| v)) {
             return Err(ImageToolError::new("All selected pixels are masked."));
@@ -297,17 +303,15 @@ impl Chunk {
         if getmask {
             let values = match mask {
                 None => vec![true; shape.iter().product()],
-                Some(mask) if axes.is_empty() => fortran_values(mask),
+                Some(mask) if axes.is_empty() => mask.reversed_axes().iter().copied().collect(),
                 Some(mask) => {
-                    let mut valid = ArrayD::from_elem(IxDyn(&shape).f(), false);
-                    let mut output = vec![0; shape.len()];
+                    let mut valid = vec![false; shape.iter().product()];
                     for (index, &pixel_valid) in mask.indexed_iter() {
                         if pixel_valid {
-                            collapse_index(index.slice(), &mut output);
-                            valid[IxDyn(&output)] = true;
+                            valid[output_index(index.slice())] = true;
                         }
                     }
-                    fortran_values(valid)
+                    valid
                 }
             };
             return Ok(ChunkData::Bools {
@@ -323,29 +327,22 @@ impl Chunk {
             ));
         }
 
-        let mut sums = ArrayD::from_elem(IxDyn(&shape).f(), U::default());
-        let mut counts = ArrayD::from_elem(IxDyn(&shape).f(), 0_usize);
-        let mut out_index = vec![0; shape.len()];
+        let mut sums = vec![U::default(); shape.iter().product()];
+        let mut counts = vec![0_usize; sums.len()];
         for (index, &pixel) in pixels.indexed_iter() {
             if mask.as_ref().is_some_and(|mask| !mask[&index]) {
                 continue;
             }
-            collapse_index(index.slice(), &mut out_index);
-            counts[IxDyn(&out_index)] += 1;
-            sums[IxDyn(&out_index)] += widen(pixel);
+            let out = output_index(index.slice());
+            counts[out] += 1;
+            sums[out] += widen(pixel);
         }
-        let values = fortran_values(sums)
-            .into_iter()
-            .zip(fortran_values(counts))
-            .map(|(sum, n)| {
-                if n == 0 {
-                    U::default()
-                } else {
-                    round(sum / (n as f64))
-                }
-            })
-            .collect();
-        Ok(U::output(output_shape, values))
+        for (sum, n) in sums.iter_mut().zip(counts) {
+            if n != 0 {
+                *sum = round(*sum / n as f64);
+            }
+        }
+        Ok(U::output(output_shape, sums))
     }
 
     /// Reads this chunk from `image`, applying optional axis averaging and `expression` mask.
@@ -387,10 +384,6 @@ impl Chunk {
 
 fn widen_complex(value: Complex32) -> Complex64 {
     Complex64::new(f64::from(value.re), f64::from(value.im))
-}
-
-fn fortran_values<T: Copy>(data: ArrayD<T>) -> Vec<T> {
-    data.reversed_axes().iter().copied().collect()
 }
 
 trait Average: Copy + Default + std::ops::AddAssign + std::ops::Div<f64, Output = Self> {
