@@ -1271,3 +1271,50 @@ fn literal_column_subscripts_preserve_scalar_types() {
         );
     }
 }
+
+#[test]
+fn direct_array_sizes_do_not_materialize_cell_elements() {
+    use super::memory_harness::{alone, peak_temporary_heap};
+    use ndarray::{ArrayD, IxDyn};
+
+    if !alone() {
+        return;
+    }
+    let mut table = Table::with_schema(
+        TableSchema::new(vec![ColumnSchema::array_variable(
+            "X",
+            PrimitiveType::Float32,
+            None,
+        )])
+        .unwrap(),
+    );
+    for shape in [&[4, 16384][..], &[0, 3, 2], &[5]] {
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "X",
+                Value::Array(ArrayValue::Float32(ArrayD::zeros(IxDyn(shape)))),
+            )]))
+            .unwrap();
+    }
+
+    let peak = peak_temporary_heap(|| {
+        let result = table
+            .query_result("SELECT nDim(X) AS D, nElements(X) AS N")
+            .unwrap();
+        assert_eq!(result.row_count(), 3);
+        for (index, (rank, count)) in [(2, 65536), (3, 0), (1, 5)].into_iter().enumerate() {
+            let row = result.row(index).unwrap();
+            assert_eq!(row.get("D"), Some(&Value::Scalar(ScalarValue::Int64(rank))));
+            assert_eq!(
+                row.get("N"),
+                Some(&Value::Scalar(ScalarValue::Int64(count)))
+            );
+        }
+        let view = table
+            .query("SELECT * WHERE NDIM(X) > 1 AND NELEMENTS(X) = 0")
+            .unwrap();
+        assert_eq!(view.row_numbers(), [1]);
+    });
+    // Even a copy in the original element type would need one whole cell.
+    assert!(peak < 65536 * size_of::<f32>(), "{peak} temporary bytes");
+}
