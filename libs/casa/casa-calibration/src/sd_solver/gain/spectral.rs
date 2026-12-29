@@ -66,14 +66,15 @@ pub(super) fn write_axis(
             continue;
         };
         let frequency = read_channel(&table, row, "CHAN_FREQ", channel)?;
-        let width = read_channel(&table, row, "CHAN_WIDTH", channel)?;
-        let effective = read_channel(&table, row, "EFFECTIVE_BW", channel)?;
+        // VI2 supplies positive widths. FreqMetaData::calcFreqMeta
+        // uses that width for the solution's effective bandwidth too.
+        let width = read_channel(&table, row, "CHAN_WIDTH", channel)?.abs();
         // SolvableVisCal::setCTFrequencies uses its selected frequency as
         // RESOLUTION and sums this axis for TOTAL_BANDWIDTH.
         for (name, value) in [
             ("CHAN_FREQ", frequency),
             ("CHAN_WIDTH", width),
-            ("EFFECTIVE_BW", effective),
+            ("EFFECTIVE_BW", width),
             ("RESOLUTION", frequency),
         ] {
             put(

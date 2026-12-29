@@ -13,7 +13,7 @@ use std::path::Path;
 
 use casa_core::{ArrayValue, Complex32, RecordField, RecordValue, ScalarValue, Value};
 use casa_ms::{MeasurementSet, ResolvedMsSelection};
-use ndarray::{ArrayD, Axis, IxDyn};
+use ndarray::{ArrayD, Axis, IxDyn, Slice};
 
 use super::edges::{self, Integration};
 use crate::constants::*;
@@ -154,7 +154,10 @@ fn solve<'a>(
     for ((window, _, antenna), mut group) in groups {
         group.sort_by(|first, second| first.time.total_cmp(&second.time));
         let channel = channels[&window];
-        let frequency = spectral.chan_freq(window).map_err(error_text)?[channel];
+        let frequencies = spectral.chan_freq(window).map_err(error_text)?;
+        let frequency = *frequencies
+            .get(channel)
+            .ok_or("Missing gain channel frequency.")?;
         let radius = normalization::radius(
             controls.radius,
             &[frequency],
@@ -162,13 +165,29 @@ fn solve<'a>(
                 .dish_diameter(antenna as usize)
                 .map_err(error_text)?,
         )?;
+        let main = ms.main_table();
+        let data = main
+            .column_accessor(crate::model_columns::observed_column(ms))
+            .map_err(error_text)?;
+        let flags = main.column_accessor("FLAG").map_err(error_text)?;
+        // Priors need whole spectra. Target 1 MiB of two-hand complex data
+        // per batch and cap the row count for narrow windows.
+        let batch_rows = (65_536 / frequencies.len()).clamp(1, 1024);
         let mut samples = Vec::new();
-        for row in group {
-            let sample = read_sample(ms, row, priors, &correlations, channel, controls)?;
-            if let Some(intervals) = intervals.as_deref_mut() {
-                intervals.observe(row, sample.as_ref());
+        for batch in group.chunks(batch_rows) {
+            let rows = batch.iter().map(|row| row.row).collect::<Vec<_>>();
+            let powers = data.array_cells_owned_uncached(&rows).map_err(error_text)?;
+            let masks = flags
+                .array_cells_owned_uncached(&rows)
+                .map_err(error_text)?;
+            for ((&row, power), mask) in batch.iter().zip(powers).zip(masks) {
+                let sample =
+                    gain_sample(row, power, mask, priors, &correlations, channel, controls)?;
+                if let Some(intervals) = intervals.as_deref_mut() {
+                    intervals.observe(row, sample.as_ref());
+                }
+                samples.extend(sample);
             }
-            samples.extend(sample);
         }
         has_solving_data |= !samples.is_empty();
         if samples.len() < 100 {
@@ -239,25 +258,17 @@ impl GainIntervals {
     }
 }
 
-fn read_sample<'a>(
-    ms: &MeasurementSet,
+fn gain_sample<'a>(
     row: &'a Integration,
+    data: Option<ArrayValue>,
+    flags: Option<ArrayValue>,
     priors: Option<&SolvePriorApply>,
     correlations: &[Vec<i32>],
     channel: usize,
     controls: Controls,
 ) -> Result<Option<GainSample<'a>>, String> {
-    let main = ms.main_table();
-    let source = crate::model_columns::observed_column(ms);
-    let data = main
-        .cell_accessor(row.row, source)
-        .and_then(|cell| cell.array())
-        .map_err(error_text)?;
-    let mut flags = main
-        .cell_accessor(row.row, "FLAG")
-        .and_then(|cell| cell.array())
-        .map_err(error_text)?
-        .clone();
+    let data = data.ok_or("Missing single-dish visibility.")?;
+    let mut flags = flags.ok_or("Missing single-dish FLAG.")?;
     if row.flagged
         && let ArrayValue::Bool(flags) = &mut flags
     {
@@ -268,31 +279,31 @@ fn read_sample<'a>(
         .ok_or("Invalid DATA_DESC_ID")?;
     let (data, flags) = if let Some(priors) = priors {
         let applied = priors
-            .correct_single_dish(row.row, types, data, flags)
+            .correct_single_dish(row.row, types, &data, flags)
             .map_err(error_text)?
             .ok_or("Prior application omitted a selected gain integration.")?;
         (applied.corrected_data, applied.flags)
     } else {
-        (data.clone(), flags)
-    };
-    let data = match data {
-        ArrayValue::Float32(values) => values.mapv(|value| Complex32::new(value, 0.)),
-        ArrayValue::Complex32(values) => values,
-        _ => return Err("Invalid single-dish visibility shape.".into()),
+        (data, flags)
     };
     let ArrayValue::Bool(flags) = flags else {
         return Err("FLAG is not Boolean.".into());
     };
-    if data.ndim() != 2 || data.shape() != flags.shape() || channel >= data.shape()[1] {
+    if flags.ndim() != 2 || data.shape() != flags.shape() || channel >= flags.shape()[1] {
         return Err("Visibility data and flags do not cover the selected gain channel.".into());
     }
-    let (mut data, flags) = if data.shape()[1] == 1 {
-        (data, flags)
+    let mut data = match data {
+        ArrayValue::Float32(values) => values
+            .slice_axis(Axis(1), Slice::from(channel..=channel))
+            .mapv(|value| Complex32::new(value, 0.)),
+        ArrayValue::Complex32(values) if values.shape()[1] == 1 => values,
+        ArrayValue::Complex32(values) => values.select(Axis(1), &[channel]),
+        _ => return Err("Invalid single-dish visibility shape.".into()),
+    };
+    let flags = if flags.shape()[1] == 1 {
+        flags
     } else {
-        (
-            data.select(Axis(1), &[channel]),
-            flags.select(Axis(1), &[channel]),
-        )
+        flags.select(Axis(1), &[channel])
     };
     let usable = if controls.correlation_dependent_flags {
         flags.iter().any(|&flagged| !flagged)
