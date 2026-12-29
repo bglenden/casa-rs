@@ -253,10 +253,22 @@ fn select_rows_impl(
     }
 
     // 2. ORDER BY
-    if !sel.order_by.is_empty() {
-        sort_rows(&mut row_indices, &sel.order_by, table, style)?;
+    let projected = if sel.distinct || !sel.order_by.is_empty() {
+        array_projection_order(sel, table)?
+    } else {
+        None
+    };
+    let order_by = projected.as_deref().unwrap_or(&sel.order_by);
+    if !order_by.is_empty() {
+        sort_rows(
+            &mut row_indices,
+            order_by,
+            table,
+            style,
+            projected.is_some(),
+        )?;
         if sel.order_distinct {
-            let order_exprs: Vec<Expr> = sel.order_by.iter().map(|s| s.expr.clone()).collect();
+            let order_exprs: Vec<Expr> = order_by.iter().map(|s| s.expr.clone()).collect();
             deduplicate_by_exprs(&mut row_indices, &order_exprs, table, style)?;
         }
     }
@@ -425,19 +437,14 @@ fn has_computed_columns(columns: &[SelectColumn]) -> bool {
     })
 }
 
-/// A direct rename preserves element types and array shape contracts, even
-/// for empty results. Repeated or computed columns make the entire list an
-/// expression projection in casacore.
-fn project_renamed_columns(
-    columns: &[SelectColumn],
-    indices: &[usize],
-    names: &[String],
-    table: &crate::Table,
-) -> Result<Option<crate::Table>, TaqlError> {
+fn direct_sources<'a>(
+    columns: &'a [SelectColumn],
+    table: &'a crate::Table,
+    occupied: &mut HashSet<&'a str>,
+) -> Result<Option<Vec<&'a crate::ColumnSchema>>, TaqlError> {
     let Some(schema) = table.schema() else {
         return Ok(None);
     };
-    let mut occupied = HashSet::new();
     let mut sources = Vec::new();
     for column in columns {
         let Expr::ColumnRef(cr) = &column.expr else {
@@ -457,6 +464,80 @@ fn project_renamed_columns(
         sources.push(source);
     }
 
+    Ok(Some(sources))
+}
+
+/// TableParseProject::handleKeyCol tries the output names first for an
+/// unqualified ORDER BY reference. WHERE still reads the original row.
+fn array_projection_order(
+    sel: &SelectStatement,
+    table: &crate::Table,
+) -> Result<Option<Vec<OrderBySpec>>, TaqlError> {
+    fn bind(expr: &mut Expr, columns: &[SelectColumn]) -> Result<(), TaqlError> {
+        if let Expr::ColumnRef(cr) = expr
+            && cr.table.is_none()
+            && let Some(source) = columns
+                .iter()
+                .find(|c| c.alias.as_deref() == Some(&cr.column))
+        {
+            *expr = source.expr.clone();
+            return Ok(());
+        }
+        expr.try_for_each_child_mut(&mut |child| bind(child, columns))
+    }
+
+    if !sel.columns.iter().any(|column| column.alias.is_some()) {
+        return Ok(None);
+    }
+    let Some(sources) = direct_sources(&sel.columns, table, &mut HashSet::new())? else {
+        return Ok(None);
+    };
+    let Some(array) = sources
+        .iter()
+        .position(|c| matches!(c.column_type(), crate::ColumnType::Array(_)))
+    else {
+        return Ok(None);
+    };
+    // DISTINCT sorts the projected table on every output column.
+    if sel.distinct {
+        let name = sel.columns[array]
+            .alias
+            .as_deref()
+            .unwrap_or(sources[array].name());
+        return Err(TaqlError::Table(format!(
+            "Invalid table sort: Sort column {name} is not a scalar"
+        )));
+    }
+    let mut keys = sel.order_by.clone();
+    for key in &mut keys {
+        bind(&mut key.expr, &sel.columns)?;
+        super::calc::validate_calc_columns(&key.expr, table)?;
+        if super::type_check::known_array(&key.expr, table) {
+            return Err(array_sort_error());
+        }
+    }
+    Ok(Some(keys))
+}
+
+fn array_sort_error() -> TaqlError {
+    TaqlError::TypeError {
+        message: "ORDERBY column/expression must be a scalar".into(),
+    }
+}
+
+/// A direct rename preserves element types and array shape contracts, even
+/// for empty results. Repeated or computed columns make the entire list an
+/// expression projection in casacore.
+fn project_renamed_columns(
+    columns: &[SelectColumn],
+    indices: &[usize],
+    names: &[String],
+    table: &crate::Table,
+) -> Result<Option<crate::Table>, TaqlError> {
+    let mut occupied = HashSet::new();
+    let Some(sources) = direct_sources(columns, table, &mut occupied)? else {
+        return Ok(None);
+    };
     // The reference projects the original names first, then renames in order.
     let mut descriptors = Vec::with_capacity(sources.len());
     for (i, source) in sources.iter().enumerate() {
@@ -1071,6 +1152,7 @@ fn sort_rows(
     order_by: &[OrderBySpec],
     table: &crate::Table,
     style: ast::IndexStyle,
+    array_projection: bool,
 ) -> Result<(), TaqlError> {
     // Pre-evaluate all sort keys for all rows to avoid repeated evaluation.
     let mut sort_keys: Vec<Vec<ExprValue>> = Vec::with_capacity(row_indices.len());
@@ -1087,7 +1169,13 @@ fn sort_rows(
         };
         let keys: Vec<ExprValue> = order_by
             .iter()
-            .map(|spec| eval_expr(&spec.expr, &ctx))
+            .map(|spec| {
+                let value = eval_expr(&spec.expr, &ctx)?;
+                if array_projection && value.array_with_mask().is_some() {
+                    return Err(array_sort_error());
+                }
+                Ok(value)
+            })
             .collect::<Result<_, _>>()?;
         sort_keys.push(keys);
     }

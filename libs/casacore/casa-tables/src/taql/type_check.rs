@@ -399,3 +399,36 @@ fn function_type(name: &str, args: &[ExprType]) -> Result<ExprType, TaqlError> {
     };
     Ok(result)
 }
+
+/// Detect array keys before a sort even when WHERE selected no rows.
+/// Dynamic return types still need the per-row check.
+pub(super) fn known_array(expr: &Expr, table: &Table) -> bool {
+    // The record checker leaves these builtins dynamic. A sort key
+    // cannot use their array result, even if no rows survive WHERE.
+    if let Expr::FunctionCall { name, .. } = expr
+        && matches!(
+            name.to_ascii_lowercase().as_str(),
+            "shape"
+                | "array"
+                | "marray"
+                | "nullarray"
+                | "resize"
+                | "transpose"
+                | "areverse"
+                | "diagonal"
+                | "flatten"
+                | "arrayflatten"
+                | "arraydata"
+                | "getarrdata"
+                | "arraymask"
+                | "getarrmask"
+                | "negatemask"
+                | "replacemasked"
+                | "replaceunmasked"
+        )
+        && !functions::has_udf(name)
+    {
+        return true;
+    }
+    matches!(check(expr, table), Ok((_, Shape::Array(_))))
+}
