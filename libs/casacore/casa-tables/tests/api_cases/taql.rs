@@ -303,6 +303,25 @@ fn select_where_between() {
 }
 
 #[test]
+fn fmod_keeps_integer_offsets_beyond_double_precision() {
+    let table = catalog_table();
+    let odd = table
+        .query("SELECT * WHERE id < 6 AND FMOD(9007199254740992 + id, 2) = 1")
+        .unwrap();
+    assert_eq!(odd.row_numbers(), &[1, 3, 5]);
+
+    let result = table
+        .query_result("SELECT fmod(-9007199254740993 - id, 2) AS r WHERE id < 3")
+        .unwrap();
+    for (i, expected) in [-1, 0, -1].into_iter().enumerate() {
+        assert_eq!(
+            result.row(i).unwrap().get("r"),
+            Some(&Value::Scalar(ScalarValue::Int64(expected)))
+        );
+    }
+}
+
+#[test]
 fn sign_maps_both_zeros_and_nan_to_positive_zero() {
     let mut table = catalog_table();
     let tiny = f64::from_bits(1);

@@ -141,9 +141,22 @@ fn round_basic() {
 }
 
 #[test]
-fn fmod_basic() {
-    let v = call("fmod", vec![ExprValue::Float(7.0), ExprValue::Float(3.0)]);
-    assert_eq!(v, ExprValue::Float(1.0));
+fn fmod_uses_the_operand_types_and_the_dividend_sign() {
+    use ExprValue::{Bool, Float, Int};
+
+    let fmod = |a, b| call_err("fmod", &[a, b]);
+    assert!(matches!(fmod(Float(7.0), Float(-3.0)), Ok(Float(1.0))));
+    assert!(matches!(fmod(Int(-7), Float(2.5)), Ok(Float(-2.0))));
+    assert!(matches!(fmod(Float(-7.5), Int(3)), Ok(Float(-1.5))));
+    assert!(matches!(fmod(Int(i64::MIN), Int(-1)), Ok(Int(0))));
+    assert!(matches!(
+        fmod(Int(7), Int(0)),
+        Err(TaqlError::DivisionByZero)
+    ));
+    assert!(matches!(
+        fmod(Bool(true), Int(2)),
+        Err(TaqlError::TypeError { .. })
+    ));
 }
 
 // ── Min/Max ──
