@@ -284,6 +284,20 @@ def test_an_empty_array_converts_its_unit(unit: str, outunit: str, expected: str
     assert found["value"].shape == (0, 2)
 
 
+def test_convert_keeps_strided_inputs_and_results_independent() -> None:
+    qa = quanta()
+    hours = np.arange(24.0).reshape(4, 6)[::-1, ::2]
+    original = hours.copy()
+    source = q(hours, "h")
+    degrees = qa.convert(source, "deg")
+    seconds = qa.convert(source, "s")
+    assert degrees["unit"] == "deg"
+    np.testing.assert_allclose(degrees["value"], original * 15, rtol=1e-15)
+    degrees["value"][0, 0] = -1
+    np.testing.assert_array_equal(hours, original)
+    np.testing.assert_array_equal(seconds["value"], original * 3600)
+
+
 def test_values_and_units_are_read_back() -> None:
     qa = quanta()
     for value, expected in (("1.5km", [1.5]), (qa.quantity([1, 2], "m"), [1.0, 2.0]), (5, [5.0])):
