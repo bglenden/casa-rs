@@ -5,8 +5,7 @@
 use std::path::PathBuf;
 
 use casa_imaging_model::{CompileProblemError, ProblemInput, compile, compile_observation};
-use casa_imaging_operator::PlaneRange;
-use casa_imaging_operator::{CfKey, DensityUv, Placement};
+use casa_imaging_operator::{CfKey, DensityUv, Placement, PlaneRange, WeightingGeneration};
 use casa_imaging_runtime::pass::{
     BackendChoice, BoundedSource, NativeBlock, PassError, SampleContent, WorkerTeams,
 };
@@ -136,7 +135,7 @@ pub(crate) fn with_weights<T>(
         &mut dyn BoundedSource,
         &casa_imaging_runtime::pass::WorkerTeam,
         usize,
-        &casa_imaging_operator::WeightingGeneration,
+        &WeightingGeneration,
     ) -> Result<T, ApparentSensError>,
 ) -> Result<T, ApparentSensError> {
     charge_process_caches(&context.host, &context.policy)?;
@@ -219,7 +218,7 @@ fn measure(
     source: &mut dyn BoundedSource,
     team: &casa_imaging_runtime::pass::WorkerTeam,
     npol: usize,
-    weighting_gen: &casa_imaging_operator::WeightingGeneration,
+    weighting_gen: &WeightingGeneration,
     context: &RunContext,
 ) -> Result<ApparentSensOutcome, ApparentSensError> {
     source
@@ -230,6 +229,7 @@ fn measure(
     let mut sum_w_img = 0.0_f64;
     let mut sum_w_img2_over_nat = 0.0_f64;
     let mut accepted_samples = 0_u64;
+    let untapered_natural = matches!(weighting_gen, WeightingGeneration::Natural { taper: None });
 
     while source
         .fill_with(&mut block, Some(team))
@@ -259,20 +259,24 @@ fn measure(
                 if !w_unpol.is_finite() || w_unpol <= 0.0 {
                     continue;
                 }
-                let scale = freq_hz / SPEED_OF_LIGHT_M_PER_S;
-                let placement = Placement {
-                    u: uvw_m[0] * scale,
-                    v: uvw_m[1] * scale,
-                    w: 0.0,
-                    prediction_w_positive: false,
-                    phase: 0.0,
-                    plane: 0,
-                    spectral: 0.0,
-                    cf: CfKey::default(),
-                    gradient: [0.0, 0.0],
+                let w_img = if untapered_natural {
+                    w_unpol
+                } else {
+                    let scale = freq_hz / SPEED_OF_LIGHT_M_PER_S;
+                    let placement = Placement {
+                        u: uvw_m[0] * scale,
+                        v: uvw_m[1] * scale,
+                        w: 0.0,
+                        prediction_w_positive: false,
+                        phase: 0.0,
+                        plane: 0,
+                        spectral: 0.0,
+                        cf: CfKey::default(),
+                        gradient: [0.0, 0.0],
+                    };
+                    let density_uv = DensityUv::casa(uvw_m, freq_hz);
+                    weighting_gen.imaging_weight(&placement, density_uv, w_unpol)
                 };
-                let density_uv = DensityUv::casa(uvw_m, freq_hz);
-                let w_img = weighting_gen.imaging_weight(&placement, density_uv, w_unpol);
                 if !w_img.is_finite() || w_img <= 0.0 {
                     continue;
                 }

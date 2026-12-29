@@ -182,15 +182,23 @@ fn sensitivity_uses_the_flags_of_the_two_parallel_hands() {
     }
     table.save(TableOptions::new(&path)).unwrap();
 
-    let request = ApparentSensRequest::from_parameters(&params_with(json!({
+    let mut params = params_with(json!({
         "vis": path, "imsize": 64, "cell": "0.012arcsec",
-    })))
-    .unwrap();
+    }));
+    let request = ApparentSensRequest::from_parameters(&params).unwrap();
     let out = apparent_sensitivity(&request, &context(SINGLE_WORKER)).unwrap();
     assert_eq!(out.accepted_samples, 3 * rows as u64);
     let expected_weight = 6.0 * rows as f64;
     assert_eq!(out.sum_natural_weight, expected_weight);
     assert!((out.eff_sens - expected_weight.sqrt().recip()).abs() < 1e-12);
+
+    // A taper still needs the baseline geometry even under natural weighting.
+    params.insert("uvtaper".into(), json!(["0.05arcsec"]));
+    let request = ApparentSensRequest::from_parameters(&params).unwrap();
+    let tapered = apparent_sensitivity(&request, &context(SINGLE_WORKER)).unwrap();
+    assert_eq!(tapered.accepted_samples, out.accepted_samples);
+    assert!(tapered.sum_weight < out.sum_weight);
+    assert!(tapered.eff_sens > out.eff_sens);
 }
 
 #[test]
