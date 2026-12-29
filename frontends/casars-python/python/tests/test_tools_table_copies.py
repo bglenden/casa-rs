@@ -18,6 +18,7 @@ import sys
 import tarfile
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from casars import tools
@@ -420,6 +421,54 @@ def test_a_copy_that_fails_part_way_leaves_the_table_it_was_to_replace(
     assert table_files(target) == kept
     assert staging_leftovers(tmp_path) == []
     tool.done()
+
+
+def test_copyrows_preserves_visibility_and_flags_outside_projection(
+    fixtures: dict[str, Path], tmp_path: Path  # noqa: F811
+) -> None:
+    out = str(tmp_path / "dest.table")
+    table = tools.table()
+    columns = {
+        "TIME": {"valueType": "double"},
+        "DATA": {"valueType": "complex", "ndim": 2},
+        "FLAG": {"valueType": "boolean", "ndim": 2},
+    }
+    assert table.create(out, columns, nrow=1)
+    data = np.full((2, 3), 7 - 3j)
+    flags = np.array([[True, False, True], [False, True, False]])
+    assert table.putcell("DATA", 0, data)
+    assert table.putcell("FLAG", 0, flags)
+    assert table.close()
+
+    assert table.open(str(fixtures["ms"]))
+    time = table.getcell("TIME", 1)
+    view = table.query("ANTENNA1 >= 0", columns="TIME")
+    assert view.copyrows(out, startrowin=1, startrowout=0, nrow=1)
+    assert view.done()
+    assert table.close()
+
+    assert table.open(out)
+    assert table.getcell("TIME", 0) == time
+    np.testing.assert_array_equal(table.getcell("DATA", 0), data)
+    np.testing.assert_array_equal(table.getcell("FLAG", 0), flags)
+    assert table.done()
+
+
+def test_copyrows_skips_hidden_columns_before_type_checks(
+    fixtures: dict[str, Path], tmp_path: Path  # noqa: F811
+) -> None:
+    out = str(tmp_path / "dest.table")
+    table = tools.table()
+    assert table.create(out, {"DATA": {"valueType": "string"}})
+    assert table.close()
+    assert table.open(str(fixtures["ms"]))
+    view = table.query("ANTENNA1 >= 0", columns="TIME")
+    assert view.copyrows(out, nrow=1)
+    assert view.done()
+    assert table.close()
+    assert table.open(out)
+    assert table.nrows() == 0
+    assert table.done()
 
 
 def test_a_copyrows_refused_for_the_type_of_a_column_changes_nothing(
