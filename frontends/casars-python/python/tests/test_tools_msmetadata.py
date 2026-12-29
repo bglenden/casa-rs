@@ -501,8 +501,9 @@ def test_msmetadata_intents_keep_the_actual_state_time_relationship(native_datas
     assert table.open(str(native_dataset / "STATE"), nomodify=False)
     assert table.nrows() == 1
     assert table.addrows(2)
-    for row, mode in enumerate(("OBSERVE+TARGET#ON_SOURCE,CALIBRATE_WVR#ON_SOURCE",
-                                "CALIBRATE_PHASE#ON_SOURCE", "UNUSED")):
+    modes = ("OBSERVE+TARGET#ON_SOURCE,CALIBRATE_WVR#ON_SOURCE",
+             "CALIBRATE_WVR#ON_SOURCE,CALIBRATE_PHASE#ON_SOURCE", "UNUSED")
+    for row, mode in enumerate(modes):
         assert table.putcell("OBS_MODE", row, mode)
     assert table.done()
     assert table.open(str(native_dataset), nomodify=False)
