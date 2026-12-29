@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::path::Path;
-
-use casa_imageanalysis::tool::metadata::{misc_info_casa, set_history_casa, set_misc_info};
+use casa_imageanalysis::tool::metadata::{set_history_casa, set_misc_info, with_misc_info_casa};
 use numpy::PyUntypedArray;
 use pyo3::exceptions::{PyOverflowError, PyTypeError};
 use pyo3::prelude::*;
@@ -77,11 +75,7 @@ impl PyImageTool {
             let Some(attachment) = state.image.as_ref() else {
                 return Ok(CasaValue::empty_record());
             };
-            let (record, path) = misc_info_casa(attachment).map_err(raised)?;
-            Ok::<_, PyErr>(table::values::record(
-                &record,
-                path.as_deref().unwrap_or(Path::new(".")),
-            ))
+            with_misc_info_casa(attachment, table::values::record).map_err(raised)
         })?;
         value.into_python(py)
     }

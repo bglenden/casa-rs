@@ -2,9 +2,7 @@
 
 import numpy as np
 import pytest
-
 from casars import tools
-
 from test_image_workflow import _assert_value
 
 
@@ -76,3 +74,50 @@ def test_temporary_misc_info_and_history():
     assert ia.history(False)[-1] == "memory only"
     assert ia.done()
     assert ia.history(False) == []
+
+
+@pytest.mark.parametrize(
+    "control,attempted",
+    [
+        ("table.dat", {"refused": np.array([1.0, 2.5])}),
+        ("logtable/table.dat", {"refused": True}),
+        ("logtable/table.dat", {"source": {"id": 4}, "offset": -0.0}),
+    ],
+)
+def test_failed_misc_info_does_not_leak_to_shared_readers_or_later_saves(
+    tmp_path, control, attempted
+):
+    path = tmp_path / "metadata.im"
+    image, peer = tools.image(), tools.image()
+    assert image.fromshape(str(path), [2, 3])
+    original = {"source": {"id": 4}, "offset": 0.0}
+    assert image.setmiscinfo(original)
+    assert peer.open(str(path))
+    history = image.history(False)
+    target = path / control
+    hidden = target.with_suffix(".held")
+    target.rename(hidden)
+    try:
+        with pytest.raises(RuntimeError):
+            image.setmiscinfo(attempted)
+    finally:
+        hidden.rename(target)
+    _assert_value(image.miscinfo(), original)
+    _assert_value(peer.miscinfo(), original)
+    _assert_value(image.history(False), history)
+    assert peer.done()
+    assert image.setbrightnessunit("Jy/beam")
+    assert image.done()
+
+    assert image.open(str(path))
+    current = image.miscinfo()
+    _assert_value(current, original)
+    # An equal floating-point value can still be a different stored record.
+    assert not np.signbit(current["offset"])
+    assert image.brightnessunit() == "Jy/beam"
+    assert image.setmiscinfo({"retried": True})
+    assert image.done()
+    table = tools.table()
+    assert table.open(str(path))
+    _assert_value(table.getkeyword("miscinfo"), {"retried": True})
+    assert table.done()

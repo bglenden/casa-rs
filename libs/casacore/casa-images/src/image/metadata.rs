@@ -503,16 +503,28 @@ impl<T: ImagePixel> PagedImage<T> {
 
     /// Returns the misc-info record.
     pub fn misc_info(&self) -> RecordValue {
-        self.misc_info.clone()
+        self.misc_info_ref().cloned().unwrap_or_default()
+    }
+
+    /// Borrows the stored misc-info record when the table has one.
+    pub fn misc_info_ref(&self) -> Option<&RecordValue> {
+        Self::read_misc_info(&self.table)
     }
 
     /// Replaces the misc-info record.
     pub fn set_misc_info(&mut self, rec: RecordValue) -> Result<(), ImageError> {
         self.check_writable()?;
-        self.table
-            .keywords_mut()
-            .upsert("miscinfo", Value::Record(rec.clone()));
-        self.misc_info = rec;
+        self.replace_misc_info(rec);
         Ok(())
+    }
+
+    pub(super) fn replace_misc_info(&mut self, rec: RecordValue) -> Option<Value> {
+        let keywords = self.table.keywords_mut();
+        if let Some(slot) = keywords.get_mut("miscinfo") {
+            Some(std::mem::replace(slot, Value::Record(rec)))
+        } else {
+            keywords.upsert("miscinfo", Value::Record(rec));
+            None
+        }
     }
 }

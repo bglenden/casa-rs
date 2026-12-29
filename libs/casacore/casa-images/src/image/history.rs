@@ -164,6 +164,59 @@ impl<T: ImagePixel> PagedImage<T> {
         }
     }
 
+    /// Saves a replacement misc-info record and appends history only after
+    /// the image save succeeds. Call with the image write lock held.
+    ///
+    /// # Errors
+    /// On a failed save, restore the previous keyword so a later flush
+    /// cannot publish the refused record. Report any failure to restore it.
+    pub fn save_misc_info_with_history(
+        &mut self,
+        info: RecordValue,
+        location: &str,
+        messages: &[String],
+    ) -> Result<(), ImageError> {
+        self.check_writable()?;
+        #[cfg(unix)]
+        let can_reload =
+            self.has_lock(casa_tables::LockType::Write) && !self.table.holds_unflushed_changes();
+        #[cfg(not(unix))]
+        let can_reload = false;
+        let log = if messages.is_empty() {
+            None
+        } else {
+            self.ensure_logtable()?;
+            Some(Self::logtable_path(
+                self.path.as_ref().ok_or(ImageError::NotPersistent)?,
+            ))
+        };
+        let previous = self.replace_misc_info(info);
+        let publish = self.save().and_then(|()| match log {
+            Some(path) => Self::append_logtable_rows(&path, location, messages),
+            None => Ok(()),
+        });
+        if let Err(error) = publish {
+            // A failure can precede table.dat publication or follow it
+            // (table.info or history). A reload proves the old record survived
+            // only if it distinguishes the two values (e.g. +0 == -0).
+            if can_reload
+                && self.table.keywords().get("miscinfo") != previous.as_ref()
+                && self.table.resync().is_ok()
+                && self.table.keywords().get("miscinfo") == previous.as_ref()
+            {
+                return Err(error);
+            }
+            if let Err(restore) = self.restore_keyword("miscinfo", previous, &error) {
+                if can_reload {
+                    let _ = self.table.resync_or_discard();
+                }
+                return Err(restore);
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Saves image metadata with history while holding the native log write lock.
     /// With `info == None` the operation appends history only.
     ///
@@ -197,22 +250,31 @@ impl<T: ImagePixel> PagedImage<T> {
         });
         if let Err(error) = publish {
             if info.is_some() {
-                let keywords = self.table.keywords_mut();
-                if let Some(previous) = previous {
-                    keywords.upsert("imageinfo", previous);
-                } else {
-                    keywords.remove("imageinfo");
-                }
-                if let Err(restore) = self.save() {
-                    return Err(ImageError::Io(format!(
-                        "{error}; restoring the previous image metadata also failed: {restore}"
-                    )));
-                }
+                self.restore_keyword("imageinfo", previous, &error)?;
             }
             return Err(error);
         }
         lock.release()?;
         Ok(())
+    }
+
+    fn restore_keyword(
+        &mut self,
+        name: &str,
+        previous: Option<Value>,
+        error: &ImageError,
+    ) -> Result<(), ImageError> {
+        let keywords = self.table.keywords_mut();
+        if let Some(previous) = previous {
+            keywords.upsert(name, previous);
+        } else {
+            keywords.remove(name);
+        }
+        self.save().map_err(|restore| {
+            ImageError::Io(format!(
+                "{error}; restoring the previous image metadata also failed: {restore}"
+            ))
+        })
     }
 
     /// Append imported history with its original location and MJD time.

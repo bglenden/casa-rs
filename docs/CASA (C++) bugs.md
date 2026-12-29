@@ -8248,6 +8248,21 @@ casa-rs validates the supplied record before it saves any changes, so a
 rejected call preserves the restoring beam and history. See
 [#1625](https://github.com/bglenden/casa-rs/issues/1625).
 
+## A refused `image.setmiscinfo` can change what the caller reads
+
+On Linux with CASA 6.7.6.14, save `{"prior": 42}` in a native image,
+close it, reopen it and make its `table.dat` read-only. Calling
+`setmiscinfo({"attempt": 1})` returns `False`. The caller reads the
+attempted record while a second handle and the table retain the old
+record. History stays unchanged. A handle that already wrote the image
+can instead return `True` and persist the update.
+
+Casa-rs keeps its existing write checks. When a save fails, it reports
+the I/O error and restores the previous keyword. Handles share the
+native image, so leaving the attempted record in memory could expose it
+to another reader or publish it on a later, unrelated save. See
+`test_failed_misc_info_does_not_leak_to_shared_readers_or_later_saves`.
+
 ## Naming a removed coordinate axis can terminate CASA
 
 CASA 6.7.6.14 can terminate when `coordsys.setnames` is called with
