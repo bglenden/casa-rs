@@ -181,3 +181,77 @@ fn array_rename_rejects_array_sort_keys_even_on_empty_input() {
         );
     }
 }
+
+#[test]
+fn array_rename_does_not_treat_complex_sort_keys_as_equal() {
+    use num_complex::Complex32;
+    let mut table = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("DATA", PrimitiveType::Complex32, Some(2)),
+            ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, Some(2)),
+        ])
+        .unwrap(),
+    );
+    for (n, value) in [(2, 1.0), (1, -3.0)] {
+        let data = ndarray::Array2::from_elem((1, n), Complex32::new(0.0, value));
+        let flag = ndarray::Array2::from_elem((1, n), false);
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("DATA", Value::Array(ArrayValue::Complex32(data.into_dyn()))),
+                RecordField::new("FLAG", Value::Array(ArrayValue::Bool(flag.into_dyn()))),
+            ]))
+            .unwrap();
+    }
+    let select = "USING STYLE PYTHON SELECT DATA AS VIS ORDER BY";
+    for key in [
+        "VIS[0,0]",
+        "CONJ(VIS[0,0])",
+        "VIS[0,0]+1",
+        "MARRAY(VIS,FLAG)[0,0]",
+    ] {
+        let result = table.query_result(&format!("{select} {key} DESC LIMIT 1"));
+        assert!(
+            matches!(result, Err(TableError::Taql(ref message)) if message.contains("complex")),
+            "{key}"
+        );
+    }
+    let output = table
+        .query_result(&format!("{select} ABS(VIS[0,0]) DESC LIMIT 1"))
+        .unwrap();
+    assert_eq!(
+        output.row(0).unwrap().get("VIS"),
+        table.row_accessor().row(1).unwrap().get("DATA")
+    );
+}
+
+#[test]
+fn array_rename_requires_unambiguous_slices_for_sort_aliases() {
+    let mut table = Table::with_schema(
+        TableSchema::new(vec![ColumnSchema::array_variable(
+            "FLAG",
+            PrimitiveType::Bool,
+            Some(2),
+        )])
+        .unwrap(),
+    );
+    let flag = ndarray::Array2::from_elem((2, 2), false);
+    table
+        .add_row(RecordValue::new(vec![RecordField::new(
+            "FLAG",
+            Value::Array(ArrayValue::Bool(flag.into_dyn())),
+        )]))
+        .unwrap();
+    let select = "USING STYLE PYTHON SELECT FLAG AS BAD ORDER BY";
+    assert!(
+        table
+            .query_result(&format!("{select} NELEMENTS(BAD[0,:])"))
+            .is_err()
+    );
+    assert_eq!(
+        table
+            .query_result(&format!("{select} NELEMENTS(BAD[0,0:1])"))
+            .unwrap()
+            .row_count(),
+        1
+    );
+}

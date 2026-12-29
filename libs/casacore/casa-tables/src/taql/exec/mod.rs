@@ -19,6 +19,7 @@ use super::error::TaqlError;
 use super::eval::{EvalContext, ExprValue, eval_expr};
 
 mod mutate;
+mod projection_order;
 
 use mutate::*;
 
@@ -254,19 +255,18 @@ fn select_rows_impl(
 
     // 2. ORDER BY
     let projected = if sel.distinct || !sel.order_by.is_empty() {
-        array_projection_order(sel, table)?
+        projection_order::prepare(sel, table)?
     } else {
         None
     };
     let order_by = projected.as_deref().unwrap_or(&sel.order_by);
     if !order_by.is_empty() {
-        sort_rows(
-            &mut row_indices,
-            order_by,
-            table,
-            style,
-            projected.is_some(),
-        )?;
+        // Select the key checks once, outside the per-row evaluation loop.
+        if projected.is_some() {
+            sort_rows::<true>(&mut row_indices, order_by, table, style)?;
+        } else {
+            sort_rows::<false>(&mut row_indices, order_by, table, style)?;
+        }
         if sel.order_distinct {
             let order_exprs: Vec<Expr> = order_by.iter().map(|s| s.expr.clone()).collect();
             deduplicate_by_exprs(&mut row_indices, &order_exprs, table, style)?;
@@ -465,64 +465,6 @@ fn direct_sources<'a>(
     }
 
     Ok(Some(sources))
-}
-
-/// TableParseProject::handleKeyCol tries the output names first for an
-/// unqualified ORDER BY reference. WHERE still reads the original row.
-fn array_projection_order(
-    sel: &SelectStatement,
-    table: &crate::Table,
-) -> Result<Option<Vec<OrderBySpec>>, TaqlError> {
-    fn bind(expr: &mut Expr, columns: &[SelectColumn]) -> Result<(), TaqlError> {
-        if let Expr::ColumnRef(cr) = expr
-            && cr.table.is_none()
-            && let Some(source) = columns
-                .iter()
-                .find(|c| c.alias.as_deref() == Some(&cr.column))
-        {
-            *expr = source.expr.clone();
-            return Ok(());
-        }
-        expr.try_for_each_child_mut(&mut |child| bind(child, columns))
-    }
-
-    if !sel.columns.iter().any(|column| column.alias.is_some()) {
-        return Ok(None);
-    }
-    let Some(sources) = direct_sources(&sel.columns, table, &mut HashSet::new())? else {
-        return Ok(None);
-    };
-    let Some(array) = sources
-        .iter()
-        .position(|c| matches!(c.column_type(), crate::ColumnType::Array(_)))
-    else {
-        return Ok(None);
-    };
-    // DISTINCT sorts the projected table on every output column.
-    if sel.distinct {
-        let name = sel.columns[array]
-            .alias
-            .as_deref()
-            .unwrap_or(sources[array].name());
-        return Err(TaqlError::Table(format!(
-            "Invalid table sort: Sort column {name} is not a scalar"
-        )));
-    }
-    let mut keys = sel.order_by.clone();
-    for key in &mut keys {
-        bind(&mut key.expr, &sel.columns)?;
-        super::calc::validate_calc_columns(&key.expr, table)?;
-        if super::type_check::known_array(&key.expr, table) {
-            return Err(array_sort_error());
-        }
-    }
-    Ok(Some(keys))
-}
-
-fn array_sort_error() -> TaqlError {
-    TaqlError::TypeError {
-        message: "ORDERBY column/expression must be a scalar".into(),
-    }
 }
 
 /// A direct rename preserves element types and array shape contracts, even
@@ -1147,12 +1089,11 @@ fn expr_has_aggregate(expr: &Expr) -> bool {
 }
 
 /// Sort row indices by ORDER BY expressions.
-fn sort_rows(
+fn sort_rows<const ARRAY_PROJECTION: bool>(
     row_indices: &mut [usize],
     order_by: &[OrderBySpec],
     table: &crate::Table,
     style: ast::IndexStyle,
-    array_projection: bool,
 ) -> Result<(), TaqlError> {
     // Pre-evaluate all sort keys for all rows to avoid repeated evaluation.
     let mut sort_keys: Vec<Vec<ExprValue>> = Vec::with_capacity(row_indices.len());
@@ -1171,8 +1112,8 @@ fn sort_rows(
             .iter()
             .map(|spec| {
                 let value = eval_expr(&spec.expr, &ctx)?;
-                if array_projection && value.array_with_mask().is_some() {
-                    return Err(array_sort_error());
+                if ARRAY_PROJECTION {
+                    projection_order::validate(&value)?;
                 }
                 Ok(value)
             })
