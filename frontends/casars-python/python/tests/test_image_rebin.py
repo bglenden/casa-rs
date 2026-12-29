@@ -151,6 +151,30 @@ def test_rebin_sums_in_native_precision_and_axis_order(casa, mask):
         assert result.done() and source.done()
 
 
+def test_rebin_separated_axes_masked_bins_and_clipped_corner(casa):
+    values = np.full((5, 2, 1, 3), 4, dtype=np.float32)
+    values[:, 1] = 8
+    # With x fastest, the 1 is lost before cancellation. Summing channels first gives 0.25.
+    values[:2, 0, 0, :2] = [[1e8, -1e8], [1, 0]]
+    valid = np.ones(values.shape, dtype=bool)
+    valid[2:4, 0, 0, :2] = False
+    valid[4, 1, 0, 2] = False
+    expected = np.full((3, 2, 1, 2), 4, dtype=np.float32)
+    expected[:, 1] = 8
+    expected[:2, 0, 0, 0] = 0
+    expected[2, 1, 0, 1] = 0
+    mask = np.ones(expected.shape, dtype=bool)
+    mask[1, 0, 0, 0] = mask[2, 1, 0, 1] = False
+    for backend in (casa, tools):
+        source = backend.image()
+        assert source.fromarray(pixels=values)
+        assert source.putregion(pixelmask=valid)
+        result = source.rebin("", [2, 1, 1, 2])
+        np.testing.assert_array_equal(result.getchunk(), expected)
+        np.testing.assert_array_equal(result.getchunk(getmask=True), mask)
+        assert result.done() and source.done()
+
+
 def test_rebin_complex_mean_does_not_overflow_in_scalar_division(casa):
     values = np.full((2, 3), 4e37 + 3e37j, dtype=np.complex64)
     for backend in (tools, casa):
