@@ -531,6 +531,30 @@ fn source_name_parser_covers_supported_suffixes_and_empty_input() {
 }
 
 #[test]
+fn rise_set_uses_the_observatory_latitude_in_its_given_reference() {
+    // The same site is at 33.90 degrees in ITRF and 34.08 in WGS84.
+    // At -56 degrees, CASA 6.7.6-14 meas.riset finds a short crossing
+    // for the ITRF input and returns the never-visible pair for WGS84.
+    let site = MPosition::new_itrf(-1_601_185.0, -5_041_977.0, 3_554_875.0);
+    let geodetic = site
+        .convert_to(crate::measures::PositionRef::WGS84)
+        .unwrap();
+    let source = MDirection::from_angles(3.0, (-56.0_f64).to_radians(), DirectionRef::APP);
+    let events = |position| {
+        let frame = runtime_frame()
+            .with_epoch(MEpoch::from_mjd(59032.2, EpochRef::UTC))
+            .with_position(position);
+        source.rise_set_times(&frame).unwrap()
+    };
+    let crossing = events(site);
+    // The test provider sets UT1-UTC and polar motion to zero.
+    assert!((crossing.rise_mjd - 59032.98079566).abs() * 86400.0 < 1.0);
+    assert!((crossing.set_mjd - 59033.01101940).abs() * 86400.0 < 1.0);
+    let below = events(geodetic);
+    assert_eq!([below.rise_mjd, below.set_mjd], [59033.0, 59032.0]);
+}
+
+#[test]
 fn fixed_source_rise_set_returns_ordered_times() {
     let frame = wsrt_frame();
 
