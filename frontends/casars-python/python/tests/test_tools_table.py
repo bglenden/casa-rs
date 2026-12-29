@@ -1233,6 +1233,7 @@ def test_selectrows_persistent_errors_and_view_guardrails(
     assert view.rownumbers().tolist() == [2, 0, 2]
     assert view.getcol("id", rowincr=2).tolist() == [3, 3]
     assert list(view.getvarcol("vary")) == ["r1", "r2", "r3"]
+    assert view.getcolshapestring("vary") == ["[1]", "[2]", "[1]"]
     expected_spectrum_sum = float(sum(np.sum(tool.getcell("spectrum", r)) for r in (2, 0, 2)))
     assert view.statistics("spectrum")["spectrum"]["sum"] == pytest.approx(expected_spectrum_sum)
     assert view.putcell("id", 0, 777)
@@ -1245,6 +1246,10 @@ def test_selectrows_persistent_errors_and_view_guardrails(
     empty_view = tool.selectrows([])
     assert empty_view.nrows() == 0
     assert empty_view.rownumbers().tolist() == []
+    assert empty_view.getcolshapestring("vary") == []
+    assert empty_view.getcolshapestring("spectrum") == ["[2, 2]"]
+    with pytest.raises(RuntimeError, match="no such row"):
+        empty_view.getcolshapestring("spectrum", nrow=1)
     empty_view.done()
 
     with pytest.raises(RuntimeError, match="already exists"):
