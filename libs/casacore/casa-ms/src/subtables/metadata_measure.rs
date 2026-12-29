@@ -165,89 +165,99 @@ pub fn epoch_reference(
     Ok(name.parse()?)
 }
 
-pub(super) fn direction_with_reference(
-    table: &Table,
-    column: &str,
+/// Column metadata is shared by the polynomial terms in one direction cell.
+/// Resolve references and offsets separately for each requested element.
+pub(super) struct DirectionCell<'a> {
+    table: &'a Table,
+    column: &'a str,
     row: usize,
-    element: usize,
-    angles: [f64; 2],
-) -> MsResult<MetadataDirection> {
-    read_direction_reference(table, column, row, element, angles, &mut Vec::new())
+    values: &'a ndarray::ArrayD<f64>,
+    units: [f64; 2],
+    desc: Option<TableMeasDesc>,
 }
 
-fn read_direction_reference(
-    table: &Table,
-    column: &str,
-    row: usize,
-    element: usize,
-    angles: [f64; 2],
-    visited: &mut Vec<String>,
-) -> MsResult<MetadataDirection> {
-    let Some(desc) = TableMeasDesc::reconstruct(table, column) else {
-        return Ok(MetadataDirection::new(MDirection::from_angles(
-            angles[0],
-            angles[1],
-            DirectionRef::J2000,
-        )));
-    };
-    let name = reference_name(table, &desc, row, element, |code| {
-        DirectionRef::ALL
-            .iter()
-            .find(|kind| kind.casacore_code() == code)
-            .map(|kind| kind.as_str())
-    })?;
-    let direction = MDirection::from_angles(angles[0], angles[1], name.parse()?);
-    let offset = match desc.offset_desc() {
-        Some(MeasOffsetDesc::Fixed { offset }) => {
-            Some(MetadataDirection::from_offset_record(offset)?)
-        }
-        Some(MeasOffsetDesc::Variable { offset_column }) => {
-            if visited.contains(offset_column) || offset_column == column {
-                return Err(MsError::InvalidInput(
-                    "Cyclic direction offset columns".into(),
-                ));
+impl<'a> DirectionCell<'a> {
+    pub(super) fn new(
+        table: &'a Table,
+        column: &'a str,
+        row: usize,
+        values: &'a ArrayValue,
+    ) -> MsResult<Self> {
+        let ArrayValue::Float64(values) = values else {
+            return Err(MsError::InvalidInput(format!(
+                "{column} direction values must be double"
+            )));
+        };
+        Ok(Self {
+            table,
+            column,
+            row,
+            values,
+            units: super::metadata_field::direction_radians(table, column)?,
+            desc: TableMeasDesc::reconstruct(table, column),
+        })
+    }
+
+    pub(super) fn coefficient(&self, element: usize) -> MsResult<MetadataDirection> {
+        self.read(element, &mut Vec::new())
+    }
+
+    fn read(&self, element: usize, visited: &mut Vec<String>) -> MsResult<MetadataDirection> {
+        let angle = |axis| {
+            match self.values.shape() {
+                [2] if element == 0 => self.values.get(ndarray::IxDyn(&[axis])),
+                [2, _] => self.values.get(ndarray::IxDyn(&[axis, element])),
+                _ => None,
             }
-            visited.push(column.to_string());
-            let values = table.cell_accessor(row, offset_column)?.array()?;
-            let index = if values.shape().len() == 1 {
-                0
-            } else {
-                element
-            };
-            let angles = direction_components(table, offset_column, values, index)?;
-            let offset =
-                read_direction_reference(table, offset_column, row, index, angles, visited)?;
-            visited.pop();
-            Some(offset)
-        }
-        None => None,
-    };
-    Ok(MetadataDirection {
-        direction,
-        offset: offset.map(Box::new),
-    })
-}
-
-pub(super) fn direction_components(
-    table: &Table,
-    column: &str,
-    values: &ArrayValue,
-    index: usize,
-) -> MsResult<[f64; 2]> {
-    let ArrayValue::Float64(values) = values else {
-        return Err(MsError::InvalidInput(format!(
-            "{column} direction values must be double"
-        )));
-    };
-    let units = super::metadata_field::direction_radians(table, column)?;
-    let angle = |axis| {
-        match values.shape() {
-            [2] if index == 0 => values.get(ndarray::IxDyn(&[axis])),
-            [2, _] => values.get(ndarray::IxDyn(&[axis, index])),
-            _ => None,
-        }
-        .map(|value| value * units[axis])
-        .ok_or_else(|| MsError::InvalidInput(format!("{column} has an invalid direction shape")))
-    };
-    Ok([angle(0)?, angle(1)?])
+            .map(|value| value * self.units[axis])
+            .ok_or_else(|| {
+                MsError::InvalidInput(format!("{} has an invalid direction shape", self.column))
+            })
+        };
+        let angles = [angle(0)?, angle(1)?];
+        let Some(desc) = &self.desc else {
+            return Ok(MetadataDirection::new(MDirection::from_angles(
+                angles[0],
+                angles[1],
+                DirectionRef::J2000,
+            )));
+        };
+        let name = reference_name(self.table, desc, self.row, element, |code| {
+            DirectionRef::ALL
+                .iter()
+                .find(|kind| kind.casacore_code() == code)
+                .map(|kind| kind.as_str())
+        })?;
+        let direction = MDirection::from_angles(angles[0], angles[1], name.parse()?);
+        let offset = match desc.offset_desc() {
+            Some(MeasOffsetDesc::Fixed { offset }) => {
+                Some(MetadataDirection::from_offset_record(offset)?)
+            }
+            Some(MeasOffsetDesc::Variable { offset_column }) => {
+                if visited.contains(offset_column) || offset_column == self.column {
+                    return Err(MsError::InvalidInput(
+                        "Cyclic direction offset columns".into(),
+                    ));
+                }
+                visited.push(self.column.to_string());
+                let values = self.table.cell_accessor(self.row, offset_column)?.array()?;
+                // A shared direction can be stored as [2, 1]. Only legacy
+                // descriptors without RefOffvarPerArr rely on the cell shape.
+                let index = match desc.offset_per_element() {
+                    Some(false) => 0,
+                    None if values.shape() == [2] => 0,
+                    _ => element,
+                };
+                let offset = DirectionCell::new(self.table, offset_column, self.row, values)?
+                    .read(index, visited)?;
+                visited.pop();
+                Some(offset)
+            }
+            None => None,
+        };
+        Ok(MetadataDirection {
+            direction,
+            offset: offset.map(Box::new),
+        })
+    }
 }

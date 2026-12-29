@@ -500,6 +500,47 @@ fn rr_epoch_fixed_offset() {
 }
 
 #[test]
+fn variable_direction_offset_flag_survives_rewrite_and_reopen() {
+    use casa_tables::TableOptions;
+
+    let schema = TableSchema::new(vec![
+        ColumnSchema::array_variable("PHASE_DIR", PrimitiveType::Float64, Some(2)),
+        ColumnSchema::array_variable("OFF_DIR", PrimitiveType::Float64, Some(2)),
+    ])
+    .unwrap();
+    for flag in [None, Some(false), Some(true)] {
+        let mut table = Table::with_schema(schema.clone());
+        let mut info = RecordValue::default();
+        for (key, value) in [
+            ("type", "direction"),
+            ("Ref", "J2000"),
+            ("RefOffCol", "OFF_DIR"),
+        ] {
+            info.upsert(key, Value::Scalar(ScalarValue::String(value.into())));
+        }
+        if let Some(value) = flag {
+            info.upsert("RefOffvarPerArr", Value::Scalar(ScalarValue::Bool(value)));
+        }
+        let mut keywords = RecordValue::default();
+        keywords.upsert("MEASINFO", Value::Record(info.clone()));
+        table.set_column_keywords("PHASE_DIR", keywords);
+
+        let desc = TableMeasDesc::reconstruct(&table, "PHASE_DIR").unwrap();
+        let mut output = Table::with_schema(schema.clone());
+        TableMeasDesc::new_fixed("OFF_DIR", MeasureType::Direction, "B1950")
+            .write(&mut output)
+            .unwrap();
+        desc.write(&mut output).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("directions");
+        output.save(TableOptions::new(&path)).unwrap();
+        let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        let stored = reopened.column_keywords("PHASE_DIR").unwrap();
+        assert_eq!(stored.get("MEASINFO"), Some(&Value::Record(info)));
+    }
+}
+
+#[test]
 fn rr_quantum_units_coexist() {
     use casa_tables::table_quantum::TableQuantumDesc;
 

@@ -62,6 +62,7 @@ const TAB_REF_TYPES_KW: &str = "TabRefTypes";
 const TAB_REF_CODES_KW: &str = "TabRefCodes";
 const REF_OFF_MSR_KW: &str = "RefOffMsr";
 const REF_OFF_COL_KW: &str = "RefOffCol";
+const REF_OFF_PER_ELEMENT_KW: &str = "RefOffvarPerArr";
 
 // ─── MeasureType ────────────────────────────────────────────────────────────
 
@@ -195,6 +196,7 @@ pub struct TableMeasDesc {
     measure_type: MeasureType,
     ref_desc: MeasRefDesc,
     offset_desc: Option<MeasOffsetDesc>,
+    offset_per_element: Option<bool>,
 }
 
 impl TableMeasDesc {
@@ -207,6 +209,7 @@ impl TableMeasDesc {
                 refer: refer.to_owned(),
             },
             offset_desc: None,
+            offset_per_element: None,
         }
     }
 
@@ -236,6 +239,7 @@ impl TableMeasDesc {
                 tab_ref_codes,
             },
             offset_desc: None,
+            offset_per_element: None,
         })
     }
 
@@ -248,17 +252,20 @@ impl TableMeasDesc {
                 ref_column: ref_column.to_owned(),
             },
             offset_desc: None,
+            offset_per_element: None,
         }
     }
 
     /// Adds a fixed offset to this descriptor.
     pub fn with_fixed_offset(mut self, offset: RecordValue) -> Self {
+        self.offset_per_element = None;
         self.offset_desc = Some(MeasOffsetDesc::Fixed { offset });
         self
     }
 
     /// Adds a variable offset column to this descriptor.
     pub fn with_variable_offset(mut self, offset_column: &str) -> Self {
+        self.offset_per_element = None;
         self.offset_desc = Some(MeasOffsetDesc::Variable {
             offset_column: offset_column.to_owned(),
         });
@@ -351,7 +358,7 @@ impl TableMeasDesc {
             return None;
         };
 
-        // Check for offset
+        let mut offset_per_element = None;
         let offset_desc = if let Some(Value::Record(off_rec)) = measinfo.get(REF_OFF_MSR_KW) {
             Some(MeasOffsetDesc::Fixed {
                 offset: off_rec.clone(),
@@ -359,6 +366,11 @@ impl TableMeasDesc {
         } else if let Some(Value::Scalar(ScalarValue::String(off_col))) =
             measinfo.get(REF_OFF_COL_KW)
         {
+            if let Some(Value::Scalar(ScalarValue::Bool(value))) =
+                measinfo.get(REF_OFF_PER_ELEMENT_KW)
+            {
+                offset_per_element = Some(*value);
+            }
             Some(MeasOffsetDesc::Variable {
                 offset_column: off_col.clone(),
             })
@@ -371,6 +383,7 @@ impl TableMeasDesc {
             measure_type,
             ref_desc,
             offset_desc,
+            offset_per_element,
         })
     }
 
@@ -427,6 +440,12 @@ impl TableMeasDesc {
                         REF_OFF_COL_KW,
                         Value::Scalar(ScalarValue::String(offset_column.clone())),
                     );
+                    if let Some(per_element) = self.offset_per_element {
+                        measinfo.upsert(
+                            REF_OFF_PER_ELEMENT_KW,
+                            Value::Scalar(ScalarValue::Bool(per_element)),
+                        );
+                    }
                 }
             }
         }
@@ -462,6 +481,14 @@ impl TableMeasDesc {
     /// Returns the reference descriptor.
     pub fn ref_desc(&self) -> &MeasRefDesc {
         &self.ref_desc
+    }
+
+    /// Whether a variable offset applies to each array element separately.
+    ///
+    /// Casacore stores `RefOffvarPerArr=false` for one offset per row.
+    /// Returns `None` when the descriptor does not specify this flag.
+    pub fn offset_per_element(&self) -> Option<bool> {
+        self.offset_per_element
     }
 
     /// Returns the offset descriptor, if any.

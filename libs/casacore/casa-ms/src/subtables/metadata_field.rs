@@ -17,9 +17,7 @@ use crate::ephemeris::{PhaseCentreEphemerisError, find_ephemeris_in_field};
 use crate::{MeasurementSet, MsError, MsResult, SubTable, open_measures_runtime};
 
 use super::MsField;
-use super::metadata_measure::{
-    MetadataDirection, direction_components, direction_with_reference, field_epoch_reference,
-};
+use super::metadata_measure::{DirectionCell, MetadataDirection, field_epoch_reference};
 
 /// The FIELD direction to evaluate at an epoch.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -120,16 +118,13 @@ impl MsField<'_> {
         if order == 0 {
             return Ok(None);
         }
-        let column = "PHASE_DIR";
         let values = self.phase_dir(row)?;
-        let coefficient = |index| {
-            let angles = direction_components(self.table(), column, values, index)?;
-            direction_with_reference(self.table(), column, row, index, angles)
-        };
+        let origin = self.time(row)?;
+        let cell = DirectionCell::new(self.table(), "PHASE_DIR", row, values)?;
         FieldDirectionPolynomial::read(
-            self.time(row)?,
-            coefficient(0)?,
-            (1..=order).map(coefficient),
+            origin,
+            cell.coefficient(0)?,
+            (1..=order).map(|index| cell.coefficient(index)),
         )
         .map(Some)
     }
@@ -212,11 +207,8 @@ impl MsField<'_> {
                 ("REFERENCE_DIR", self.reference_dir(row)?)
             }
         };
-        let coefficient = |index| {
-            let angles = direction_components(self.table(), column, values, index)?;
-            direction_with_reference(self.table(), column, row, index, angles)
-        };
-        let direction = coefficient(0)?;
+        let cell = DirectionCell::new(self.table(), column, row, values)?;
+        let direction = cell.coefficient(0)?;
         if order == 0 && ephemeris.is_none() {
             return Ok(direction);
         }
@@ -225,8 +217,12 @@ impl MsField<'_> {
             if seconds < 1. || (seconds - origin).abs() <= 1e-13 {
                 return Ok(direction);
             }
-            return FieldDirectionPolynomial::read(origin, direction, (1..=order).map(coefficient))
-                .map(|polynomial| polynomial.at_seconds(seconds));
+            return FieldDirectionPolynomial::read(
+                origin,
+                direction,
+                (1..=order).map(|index| cell.coefficient(index)),
+            )
+            .map(|polynomial| polynomial.at_seconds(seconds));
         }
         let path = ephemeris.expect("a constant field without ephemeris already returned");
         let sample = ephemeris_direction(&path, seconds, origin, reference)?;

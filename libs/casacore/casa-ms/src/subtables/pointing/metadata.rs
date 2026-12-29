@@ -6,9 +6,7 @@ use casa_tables::{RequiredScalarColumnValues, Table};
 use crate::{MsError, MsResult};
 
 use super::super::metadata_field::signed_angles;
-use super::super::metadata_measure::{
-    MetadataDirection, direction_components, direction_with_reference,
-};
+use super::super::metadata_measure::{DirectionCell, MetadataDirection};
 use super::MsPointing;
 
 const FIRST_BATCH_ROWS: usize = 1 << 15;
@@ -304,8 +302,7 @@ impl MsPointing<'_> {
             .map(|(&row, values)| {
                 let values = values
                     .ok_or_else(|| MsError::InvalidInput("Missing POINTING direction".into()))?;
-                let angles = direction_components(table, "DIRECTION", &values, 0)?;
-                direction_with_reference(table, "DIRECTION", row, 0, angles)
+                DirectionCell::new(table, "DIRECTION", row, &values)?.coefficient(0)
             })
             .collect()
     }
