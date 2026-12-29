@@ -30,6 +30,63 @@ fn summary_collects_core_sections() {
 }
 
 #[test]
+fn summary_scales_both_antenna_and_unused_array_center() {
+    let mut ms = make_summary_fixture();
+    ms.subtable_mut(crate::SubtableId::Observation)
+        .unwrap()
+        .row_accessor_mut()
+        .set_cell(
+            0,
+            "TELESCOPE_NAME",
+            Value::Scalar(ScalarValue::String(String::new())),
+        )
+        .unwrap();
+    let mut antenna = ms.antenna_mut().unwrap();
+    antenna.put_position(1, [6378.001, 200.0, 3.0]).unwrap();
+    antenna
+        .add_antenna(
+            "CENTER",
+            "N:OUT",
+            "GROUND-BASED",
+            "ALT-AZ",
+            [6378.0, 0.0, 0.0],
+            [0.0; 3],
+            25.0,
+        )
+        .unwrap();
+    casa_tables::table_quantum::TableQuantumDesc::with_units("POSITION", &["km", "cm", "m"])
+        .write(ms.subtable_mut(crate::SubtableId::Antenna).unwrap())
+        .unwrap();
+
+    let summary = ListObsSummary::from_ms(&ms).unwrap();
+    assert_eq!(summary.antennas.len(), 2);
+    let row = &summary.antennas[1];
+    assert_eq!(row.position_m, [6_378_001.0, 2.0, 3.0]);
+    // At longitude and latitude zero, east, north and up follow Y, Z and X.
+    assert_eq!(row.offset_from_observatory_m, [2.0, 3.0, 1.0]);
+}
+
+#[test]
+fn summary_converts_wgs84_height_to_geocentric_position() {
+    let mut ms = make_summary_fixture();
+    ms.antenna_mut()
+        .unwrap()
+        .put_position(1, [100.0, 0.0, 0.0])
+        .unwrap();
+    TableMeasDesc::new_fixed(
+        "POSITION",
+        casa_measures::table_measures::MeasureType::Position,
+        "WGS84",
+    )
+    .write(ms.subtable_mut(crate::SubtableId::Antenna).unwrap())
+    .unwrap();
+
+    // 100 m above the WGS84 equator, on the prime meridian.
+    let summary = ListObsSummary::from_ms(&ms).unwrap();
+    assert_eq!(summary.antennas[1].position_m, [6_378_237.0, 0.0, 0.0]);
+}
+
+#[test]
 fn scan_summary_merges_state_ids_like_casa_listobs() {
     let mut ms = MeasurementSet::create_memory(
         MeasurementSetBuilder::new().with_optional_subtable(crate::SubtableId::Source),

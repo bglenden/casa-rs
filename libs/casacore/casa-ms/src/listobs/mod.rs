@@ -29,7 +29,7 @@ use crate::observation_io::summary::{
 #[cfg(test)]
 use crate::selection::parser::{parse_correlation_selector, selection_from_options};
 use crate::selection::{MsSelection, resolve_row_indices_with_system_budget};
-use crate::subtables::measured_columns::selected_antenna_positions;
+use crate::subtables::measured_columns::{antenna_position, selected_antenna_positions};
 use crate::subtables::{
     FieldDirectionColumn, MetadataDirection, SubTable, antenna_observatory_offsets, get_i32,
 };
@@ -809,15 +809,7 @@ fn build_antennas(
     } else {
         (0..antenna.row_count()).collect()
     };
-    let positions = if tool_view {
-        selected_antenna_positions(antenna.table(), &rows)?
-    } else {
-        antenna
-            .positions(&rows)?
-            .into_iter()
-            .map(|[x, y, z]| MPosition::new_itrf(x, y, z))
-            .collect()
-    };
+    let positions = selected_antenna_positions(antenna.table(), &rows)?;
     let mut summaries = Vec::with_capacity(rows.len());
     for (row, position) in rows.into_iter().zip(positions) {
         let position_m = position.as_itrf();
@@ -888,12 +880,7 @@ fn observatory_position(
         }
         let station = antenna.station(row)?;
         if station.ends_with(":OUT") {
-            let position = antenna.position(row)?;
-            return Ok(Some(MPosition::new_itrf(
-                position[0],
-                position[1],
-                position[2],
-            )));
+            return antenna_position(antenna.table(), row).map(Some);
         }
     }
     Ok(None)
