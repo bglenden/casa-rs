@@ -210,6 +210,7 @@ fn select_rows_impl(
         let mut where_clause = where_clause.clone();
         super::mscal_lookup::bind(&mut where_clause, table, style)?;
         super::mscal_help::fold_filter(&mut where_clause, table, style)?;
+        let scalar_guard = super::type_check::can_short_circuit(&where_clause, table)?;
         let mut indices = Vec::new();
         for i in 0..row_count {
             let row = table
@@ -222,8 +223,12 @@ fn select_rows_impl(
                 style,
                 measures: table.measures_provider(),
             };
-            let val = eval_expr(&where_clause, &ctx)?;
-            if val.to_bool()? {
+            let selected = if scalar_guard {
+                super::selection_filter::matches_where(&where_clause, &ctx)?
+            } else {
+                eval_expr(&where_clause, &ctx)?.to_bool()?
+            };
+            if selected {
                 indices.push(i);
             }
         }

@@ -112,7 +112,7 @@ fn read_expression_row(
     Ok(RecordValue::new(fields.into_iter().flatten().collect()))
 }
 
-fn matches_where(expr: &Expr, context: &EvalContext<'_>) -> Result<bool, TaqlError> {
+pub(super) fn matches_where(expr: &Expr, context: &EvalContext<'_>) -> Result<bool, TaqlError> {
     match expr {
         Expr::Binary {
             left,
