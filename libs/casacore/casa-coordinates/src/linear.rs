@@ -44,6 +44,18 @@ pub struct LinearCoordinate {
 }
 
 impl LinearCoordinate {
+    /// Yields world coordinates for one pixel vector of the checked length.
+    pub(crate) fn world_values(&self, pixel: &[f64]) -> impl Iterator<Item = f64> {
+        debug_assert_eq!(pixel.len(), self.n_axes());
+        (0..self.n_axes()).map(move |i| {
+            let mut rotated = 0.0;
+            for (j, (value, reference)) in pixel.iter().zip(&self.crpix).enumerate() {
+                rotated += self.pc[[i, j]] * (value - reference);
+            }
+            self.crval[i] + self.cdelt[i] * rotated
+        })
+    }
+
     pub(crate) fn to_pixel_columns(
         &self,
         world: ArrayView2<'_, f64>,
@@ -270,23 +282,7 @@ impl Coordinate for LinearCoordinate {
             });
         }
 
-        // delta_pixel = pixel - crpix
-        let delta: Vec<f64> = pixel.iter().zip(&self.crpix).map(|(p, r)| p - r).collect();
-
-        // Apply PC matrix: rotated = PC * delta
-        let mut rotated = vec![0.0; n];
-        for (i, rotated_i) in rotated.iter_mut().enumerate() {
-            for (j, delta_j) in delta.iter().enumerate() {
-                *rotated_i += self.pc[[i, j]] * delta_j;
-            }
-        }
-
-        // world = crval + cdelt * rotated
-        let world: Vec<f64> = (0..n)
-            .map(|i| self.crval[i] + self.cdelt[i] * rotated[i])
-            .collect();
-
-        Ok(world)
+        Ok(self.world_values(pixel).collect())
     }
 
     fn to_pixel(&self, world: &[f64]) -> Result<Vec<f64>, CoordinateError> {
