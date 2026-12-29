@@ -2853,6 +2853,24 @@ dominates, casa-rs divides the iteration's corrected axial coordinate by
 the sine of latitude instead. This recovers 1,000 m on the axis and
 agrees with SOFA to within a micrometre in the off-axis example.
 
+## An explicit WGS84 height can cross the signed-height encoding boundary
+
+Restore a `coordsys` record with a WGS84 `telescopeposition` of
+−107.617 deg longitude, 34.06 deg latitude and 743.568 m height.
+In CASA 6.7.6.14, `fromrecord` followed by `torecord` gives ITRF
+(−1598384.330314, −5033563.511361, 3546361.562995) m. It puts the
+site 10,743.568 m below the position computed from the WGS84 ellipsoid.
+The discrepancy occurs with the height first or last.
+
+Casacore's `MVPosition` uses vector lengths strictly between 743.568 m
+and 743.569 m to encode negative heights. Rounding the norm of a vector
+built at the lower boundary can move it inside this interval, where it
+decodes to about −10,000 m. For an explicit spherical height, casa-rs
+applies the band limits directly to the supplied scalar. The site above
+therefore retains its physical height of 743.568 m. A Cartesian WGS84
+vector still uses the length of the supplied vector. See
+`test_geodetic_height_and_latitude_become_geocentric`.
+
 ## Ten ITRF observatories' tabulated positions disagree with themselves
 
 - Status: measures data defect; casa-rs reads the table as casacore does

@@ -226,10 +226,16 @@ pub fn position_to_record(pos: &MPosition) -> RecordValue {
 ///
 /// Three lengths are Cartesian components. Two angles and a length, in
 /// either order, are spherical coordinates in the declared frame.
-/// Returns the three components without applying a reference offset.
+/// Only absolute positions are supported. A relative measure needs its
+/// reference origin, which an [`MPosition`] alone cannot preserve.
 pub fn position_from_record(rec: &RecordValue) -> Result<MPosition, MeasureError> {
     use PositionComponents::{Cartesian, Spherical};
 
+    if rec.get("offset").is_some() {
+        return Err(MeasureError::InvalidRecord {
+            reason: "position with a reference offset is unsupported (#3195)".into(),
+        });
+    }
     let type_str = extract_string(rec, "type")?;
     if type_str != "position" {
         return Err(MeasureError::InvalidRecord {
@@ -588,6 +594,15 @@ mod tests {
         assert_eq!(spherical.values()[1..], [6_400_000., 0.]);
         assert!(set([(1., "m"), (2., "m"), (3., "deg")]).is_err());
         assert!(set([(1., "rad"), (2., "m"), (3., "deg")]).is_err());
+    }
+
+    #[test]
+    fn position_record_requires_an_absolute_origin() {
+        let mut rec = position_to_record(&MPosition::new_itrf(6_371_000., 0., 0.));
+        let offset = position_to_record(&MPosition::new_itrf(0., 1000., 0.));
+        rec.upsert("offset", Value::Record(offset));
+        let error = position_from_record(&rec).unwrap_err();
+        assert!(error.to_string().contains("#3195"));
     }
 
     #[test]

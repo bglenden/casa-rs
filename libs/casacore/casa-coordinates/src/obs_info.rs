@@ -199,7 +199,7 @@ impl ObsInfo {
 
 // ObsInfo::setTelescopePosition stores an absolute, geocentric site.
 fn telescope_position_from_record(rec: &RecordValue) -> Result<MPosition, CoordinateError> {
-    if rec.get("refer").is_none() {
+    if rec.get("refer").is_none() && rec.get("offset").is_none() {
         // Legacy records contain bare ITRF coordinates in metres.
         let component = |key| match rec.get(key) {
             Some(Value::Scalar(ScalarValue::Float64(v))) => Ok(*v),
@@ -211,11 +211,6 @@ fn telescope_position_from_record(rec: &RecordValue) -> Result<MPosition, Coordi
             component("m0")?,
             component("m1")?,
             component("m2")?,
-        ));
-    }
-    if rec.get("offset").is_some() {
-        return Err(CoordinateError::InvalidRecord(
-            "telescopeposition with a reference offset is unsupported (#1626)".into(),
         ));
     }
     let position = position_from_record(rec).map_err(|err| {

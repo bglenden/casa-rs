@@ -46,11 +46,19 @@ def test_radius_before_the_angles_is_a_geocentric_distance():
     _restore(site, (0.0, -6371000 * math.sqrt(3) / 2, 3185500.0))
 
 
-@pytest.mark.parametrize("height, first", [(1800.0, False), (-89.0, True)])
-def test_geodetic_height_and_latitude_become_geocentric(height, first):
-    lon, lat = math.radians(120), math.radians(35)
-    angles = [(120.0, "deg"), (35.0, "deg")]
-    angles.insert(0 if first else 2, (height / 1000, "km"))
+@pytest.mark.parametrize("longitude, latitude, height, first", [
+    (120.0, 35.0, 1800.0, False),
+    (120.0, 35.0, -89.0, True),
+    # CASA 6.7.6.14 misreads this lower band boundary as -10000 m.
+    (-107.617, 34.06, 743.568, False),
+])
+def test_geodetic_height_and_latitude_become_geocentric(longitude, latitude, height, first):
+    lon, lat = math.radians(longitude), math.radians(latitude)
+    angles = [(longitude, "deg"), (latitude, "deg")]
+    if first:
+        angles.insert(0, (height / 1000, "km"))
+    else:
+        angles.append((height, "m"))
     # Ellipse normal at geodetic latitude, translated along that normal.
     a = 6378137.0
     b = a * (1 - 1 / 298.257223563)
@@ -84,3 +92,27 @@ def test_malformed_position_preserves_the_previous_site():
     with pytest.raises(RuntimeError):
         coordinate.fromrecord(record)
     assert coordinate.torecord()["telescopeposition"] == previous
+
+
+@pytest.mark.parametrize("field", ["telescopeposition", "conversion"])
+def test_relative_site_preserves_the_previous_coordinate_frame(field):
+    coordinate = tools.coordsys().newcoordsys(spectral=True)
+    record = coordinate.torecord()
+    site = _position("ITRF", (6371.0, "km"), (0.0, "m"), (0.0, "m"))
+    if field == "telescopeposition":
+        record[field] = site
+    else:
+        record["spectral0"][field].update(system="LSRD", position=site)
+    assert coordinate.fromrecord(record)
+    if field == "conversion":
+        assert coordinate.getconversiontype("spectral") == "LSRD"
+    previous = coordinate.torecord()
+    frequency = coordinate.toworld([1.0])["numeric"][0]
+
+    site["offset"] = _position("ITRF", (90.0, "deg"), (0.0, "deg"), (1.0, "km"))
+    with pytest.raises(RuntimeError, match="offset.*#3195"):
+        coordinate.fromrecord(record)
+    restored = coordinate.torecord()
+    assert restored["telescopeposition"] == previous["telescopeposition"]
+    assert restored["spectral0"]["conversion"] == previous["spectral0"]["conversion"]
+    assert coordinate.toworld([1.0])["numeric"][0] == frequency
