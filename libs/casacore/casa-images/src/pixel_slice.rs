@@ -82,7 +82,46 @@ fn positions(x: &[f64], y: &[f64], npts: usize) -> Result<Vec<[f32; 2]>, ImageEr
     Ok(output)
 }
 
-/// Read only the selected image plane and interpolate along its pixel polyline.
+// Keep the interpolation stencil around the actual Float samples. Include
+// both sides so a cut cannot create a false edge for cubic or Lanczos, or
+// remove the preceding linear neighbour at the last pixel.
+fn crop_plane(
+    start: &mut [usize],
+    count: &mut [usize],
+    positions: &[[f32; 2]],
+    method: RegridMethod,
+) -> [f64; 2] {
+    // On a densely sampled plane a bounds pass would visit at least as
+    // many points as the full read, which is already bounded by the output.
+    let area = count.iter().copied().fold(1, usize::saturating_mul);
+    if positions.len() >= area {
+        return [0.0; 2];
+    }
+    let radius = match method {
+        RegridMethod::Nearest | RegridMethod::Linear => 1,
+        RegridMethod::Cubic => 2,
+        RegridMethod::Lanczos => 3,
+    };
+    let mut origin = [0.0; 2];
+    // Match the plane's ascending, nondegenerate image axes, even when
+    // the caller supplied the two axes in the opposite order.
+    let axes = start.iter_mut().zip(count).filter(|(_, n)| **n != 1);
+    for (axis, (offset, length)) in axes.enumerate() {
+        let mut first = length.saturating_sub(1);
+        let mut last = 0;
+        for position in positions {
+            let index = position[axis] as usize;
+            first = first.min(index);
+            last = last.max(index);
+        }
+        *offset = first.saturating_sub(radius);
+        *length = last.saturating_add(radius + 1).min(*length) - *offset;
+        origin[axis] = *offset as f64;
+    }
+    origin
+}
+
+/// Read the selected plane's interpolation window and sample its pixel polyline.
 ///
 /// The interpolation stencils and mask semantics match `Interpolate2D`.
 /// Plane storage follows ascending image-axis order, as in casacore's
@@ -148,6 +187,7 @@ pub fn get_slice<T: RegridPixel>(
                 })?;
         }
     }
+    let origin = crop_plane(&mut start, &mut count, &positions, method);
     let step = vec![1; shape.len()];
     let data = image.get_slice(&start, &count, &step)?;
     let mask = image
@@ -179,7 +219,7 @@ pub fn get_slice<T: RegridPixel>(
     let mut samples = Vec::with_capacity(positions.len());
     let mut valid = Vec::with_capacity(positions.len());
     for &position in &positions {
-        let at = position.map(f64::from);
+        let at = std::array::from_fn(|axis| f64::from(position[axis]) - origin[axis]);
         let mut pixel = T::default();
         let mut good = true;
         for (component, plane) in planes.iter().enumerate() {
