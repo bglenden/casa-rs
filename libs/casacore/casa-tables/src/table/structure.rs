@@ -140,7 +140,7 @@ impl Table {
             .as_deref()
             .is_some_and(|source| super::locking::same_directory(source, path))
         {
-            self.inner.note_metadata_saved();
+            self.inner.note_table_keywords_saved();
         }
         Ok(())
     }
