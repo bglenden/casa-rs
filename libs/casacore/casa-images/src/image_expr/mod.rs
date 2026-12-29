@@ -1083,7 +1083,9 @@ fn work_balanced_cursor_shape(
     let mut cursor = vec![1usize; shape.len()];
     let mut product = 1usize;
     for (axis, &extent) in shape.iter().enumerate() {
-        let can_fit = target_pixels / product;
+        let can_fit = target_pixels.checked_div(product).ok_or_else(|| {
+            ImageError::Lattice("expression cursor contains a zero extent".into())
+        })?;
         if can_fit == 0 {
             break;
         }
