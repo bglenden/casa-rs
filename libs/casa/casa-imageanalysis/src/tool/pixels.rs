@@ -220,14 +220,11 @@ impl Chunk {
             data = data.insert_axis(axis);
         }
         if data.shape() != self.size {
-            data = ArrayD::from_shape_fn(IxDyn(&self.size).f(), |index| {
-                let source: Vec<_> = index
-                    .slice()
-                    .iter()
-                    .zip(data.shape())
-                    .map(|(&i, &n)| i % n)
-                    .collect();
-                data[IxDyn(&source)]
+            data = ArrayD::from_shape_fn(IxDyn(&self.size).f(), |mut index| {
+                for (i, &length) in index.slice_mut().iter_mut().zip(data.shape()) {
+                    *i %= length;
+                }
+                data[index]
             });
         }
         if self.stride.iter().all(|&step| step == 1) {
