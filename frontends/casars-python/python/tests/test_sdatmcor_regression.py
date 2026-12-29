@@ -72,3 +72,36 @@ def test_sdatmcor_changes_only_selected_spectra(tmp_path, atmosphere_reference, 
             np.testing.assert_array_equal(windows, [19, 23])
             for window in windows:
                 assert_window(actual, original, reference, default, case, int(window))
+
+
+def test_sdatmcor_reads_the_requested_observed_column(tmp_path, atmosphere_reference):
+    infile = tmp_path / "mixed.ms"
+    copytree(atmosphere_reference / "atmosphere-input.ms", infile)
+    imaginary = np.array([0.125, -0.25])
+    with opened(infile, writable=True) as table:
+        assert table.addcols({"FLOAT_DATA": {"valueType": "float", "ndim": 2}})
+        for row in range(table.nrows()):
+            data = table.getcell("DATA", row)
+            data.imag = imaginary[:, None]
+            assert table.putcell("DATA", row, data)
+            assert table.putcell("FLOAT_DATA", row, 0.5 * data.real)
+
+    complex_ms = tmp_path / "data.ms"
+    float_ms = tmp_path / "float.ms"
+    tasks.sdatmcor(str(infile), datacolumn="data", outfile=str(complex_ms))
+    tasks.sdatmcor(str(infile), datacolumn="float_data", outfile=str(float_ms))
+
+    # CASA substitutes FLOAT_DATA on a mixed input. Its DATA-only correction
+    # is real and depends only on the observing conditions and instrument.
+    with opened(complex_ms) as observed, opened(float_ms) as single, \
+            opened(atmosphere_reference / "atmosphere-input.ms") as original, \
+            np.load(atmosphere_reference / "default.npz") as reference:
+        for window in (19, 23):
+            with selected_window(observed, window) as rows:
+                data = rows.getcol("DATA")
+            expected = reference[f"{window}_DATA"].real
+            np.testing.assert_array_equal(data.imag, np.broadcast_to(imaginary[:, None, None], data.shape))
+            np.testing.assert_allclose(data.real, expected, rtol=1e-4, atol=8e-4)
+            with selected_window(original, window) as raw, selected_window(single, window) as rows:
+                expected_float = expected - 0.5 * raw.getcol("DATA").real
+                np.testing.assert_allclose(rows.getcol("FLOAT_DATA"), expected_float, rtol=1e-4, atol=8e-4)
