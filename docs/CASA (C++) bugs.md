@@ -10709,6 +10709,27 @@ start/end pairs and rejects an odd-length list. Casa-rs writes both
 endpoints for singleton ranges. The paired baseline oracle applies the
 resulting casa-rs table with CASA.
 
+## Single-dish baseline mask padding can include channel zero in a weight
+
+In CASA 6.7.6.14, use one 96-channel row in SPW 1. For channel
+indices `c` from 1 to 95, set real XX and YY in `DATA` to `4 + c/32` and
+`-3 - c/16`. Add 1 to both on odd channels and subtract 1 on even ones. Set
+channel zero to 132 and -131 respectively. Flag XX channels 8 and 19–23
+and YY channel 78. Run `sdbaseline('in.ms', spw='1:2~35;60~93',
+reindex=False, blfunc='poly', order=1, blformat='table', bloutput='fit.bl')`.
+
+XX has four fitted ranges. CASA pads YY's three ranges to
+`MASKLIST=[2,35,60,77,79,93,0,0]`. With `in.ms` open in `singledishms`,
+`apply_baseline_table('fit.bl', spw='*', outfile='out.ms',
+updateweight=True, sigmavalue='stddev')` counts the final pair as
+channel zero. The YY weight falls from the
+inverse residual variance of the 67 fitted samples, `1.00122720`, to
+`0.00419715`, as predicted by including that extra sample.
+
+Casa-rs repeats the last range for fixed-family fits. Changing only the
+padding to `[79,93]` in CASA's table restores the YY weight to `1.00122714`
+with the same CASA reader. The XX weight stays at `1.00012231`.
+
 ## Single-dish baseline weight updates can fail when removing two columns
 
 When both spectral noise columns exist, CASA 6.7.6.14 runs the baseline
