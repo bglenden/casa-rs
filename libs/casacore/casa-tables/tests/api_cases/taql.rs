@@ -417,6 +417,70 @@ fn select_limit_offset() {
 }
 
 #[test]
+fn select_signed_limits_follow_filtering_and_ordering() {
+    let table = catalog_table();
+    // The ordered result is [4, 3, 2, 1, 0]. Both negative operands
+    // refer to its full length, before applying either bound.
+    for (page, expected) in [
+        ("OFFSET -2", &[1, 0][..]),
+        ("LIMIT 0 OFFSET 2", &[2, 1, 0]),
+        ("LIMIT -2 OFFSET 1", &[3, 2, 1]),
+        ("LIMIT -1 OFFSET -2", &[1, 0]),
+        ("LIMIT -5", &[]),
+        ("LIMIT -6", &[]),
+        ("LIMIT 2 OFFSET -9", &[4, 3]),
+        ("LIMIT 0.5 OFFSET -2.5", &[2]),
+        ("LIMIT 0.6km", &[4]),
+        ("LIMIT (0./0.)", &[]),
+        ("LIMIT 9223372036854775807", &[]),
+    ] {
+        let query = format!("SELECT * WHERE id < 5 ORDER BY id DESC {page}");
+        assert_eq!(
+            table.query(&query).unwrap().row_numbers(),
+            expected,
+            "{page}"
+        );
+    }
+}
+
+#[test]
+fn select_limit_at_signed_end_boundary() {
+    let table = Table::from_rows(vec![RecordValue::default(); 1058]);
+    // This limit is 2^63 - 1024. The resolved offsets are 1023, 1024
+    // and 1046, respectively, so only the first end fits in Int64.
+    for (offset, count) in [(-35, 35), (-34, 0), (-12, 0)] {
+        let query =
+            format!("SELECT * ORDER BY ROWID() DESC LIMIT 9223372036854774784 OFFSET {offset}");
+        let view = table.query(&query).unwrap();
+        let expected: Vec<usize> = (0..count).rev().collect();
+        assert_eq!(view.row_numbers(), expected, "{offset}");
+    }
+}
+
+#[test]
+fn select_page_expressions_use_the_query_style_and_numeric_values() {
+    let table = catalog_table();
+    for (style, expected) in [("PYTHON", &[0, 1, 2][..]), ("GLISH", &[1, 2])] {
+        let query =
+            format!("USING STYLE {style} SELECT id + 1 AS n LIMIT [2,3][1] OFFSET ROWNUMBER()");
+        let page = table.query_result(&query).unwrap();
+        assert_eq!(page.row_count(), expected.len());
+        for (row, &id) in expected.iter().enumerate() {
+            assert_eq!(
+                page.row(row).unwrap().get("n"),
+                Some(&Value::Scalar(ScalarValue::Int64(id + 1)))
+            );
+        }
+    }
+    for bound in ["LIMIT FALSE", "OFFSET TRUE", "LIMIT id", "OFFSET '2'"] {
+        assert!(
+            table.query(&format!("SELECT * {bound}")).is_err(),
+            "{bound}"
+        );
+    }
+}
+
+#[test]
 fn select_distinct() {
     let table = catalog_table();
     let view = table.query("SELECT DISTINCT category").unwrap();
