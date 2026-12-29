@@ -162,3 +162,28 @@ def test_expand_position_pairs_keep_columns_aligned():
     np.testing.assert_array_equal(xyz["value"], expected.ravel())
     np.testing.assert_allclose(cartesian(record).T, expected, rtol=1e-14, atol=1e-14)
     assert record["m0"]["value"][2] == record["m1"]["value"][2] == 0
+
+
+def test_touvw_keeps_projected_baselines_and_rates_aligned():
+    # At RA = Dec = 0, (u, v, w) = (y, z, x) in J2000.
+    points = np.array([[3., 4., 5.], [-8., 7., -6.], [0., 0., 0.]])
+    source = {
+        "type": "baseline",
+        "refer": "J2000",
+        **{key: {"unit": "m", "value": points[:, i]} for i, key in enumerate(COMPONENTS)},
+    }
+    tool = measures()
+    try:
+        assert tool.doframe(tool.direction("J2000", "0deg", "0deg"))
+        record, xyz, dot = tool.touvw(source)
+    finally:
+        tool.done()
+
+    expected = np.array([[4., 5., 3.], [7., -6., -8.], [0., 0., 0.]])
+    assert record["type"] == "uvw"
+    assert record["refer"] == "J2000"
+    np.testing.assert_allclose(cartesian(record).T, expected, atol=1e-14, rtol=1e-14)
+    np.testing.assert_array_equal(xyz["value"], expected.ravel())
+    rate = 2 * np.pi / (86400 * 1.002737909350795)
+    speeds = np.array([[3., 0., -4.], [-8., 0., -7.], [0., 0., 0.]])
+    np.testing.assert_allclose(dot["value"], speeds.ravel() * rate, atol=0, rtol=1e-14)
