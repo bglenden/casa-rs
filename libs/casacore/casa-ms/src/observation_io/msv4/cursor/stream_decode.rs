@@ -573,6 +573,45 @@ fn read_raw_payload(
     }
 }
 
+/// A chunk split across baselines or polarizations may need several strides.
+/// Both offsets already point at the first selected cell. Peel off outer
+/// axes until each row is contiguous in both the chunk and the batch.
+fn read_raw_region(
+    file: &File,
+    (origin, src_shape): (usize, &[usize]),
+    (dst, dst_shape): (&mut [u8], &[usize]),
+    copy_shape: &[usize],
+    element_bytes: usize,
+    scratch: &mut DecodeScratch,
+) -> Result<(), ObservationError> {
+    debug_assert!(copy_shape.len() >= 2);
+    let src_stride = src_shape[1..].iter().product::<usize>() * element_bytes;
+    let dst_stride = dst_shape[1..].iter().product::<usize>() * element_bytes;
+    if copy_shape[2..] == src_shape[2..] && copy_shape[2..] == dst_shape[2..] {
+        let rows = ChunkExtractPlan::StridedRows {
+            first_row: 0,
+            row_count: copy_shape[0],
+            src_row_stride: src_stride,
+            in_row_off: 0,
+            in_row_len: copy_shape[1..].iter().product::<usize>() * element_bytes,
+            dst_base: 0,
+            dst_row_stride: dst_stride,
+        };
+        return read_raw_payload(file, origin as u64, &rows, dst, scratch);
+    }
+    for i in 0..copy_shape[0] {
+        read_raw_region(
+            file,
+            (origin + i * src_stride, &src_shape[1..]),
+            (&mut dst[i * dst_stride..], &dst_shape[1..]),
+            &copy_shape[1..],
+            element_bytes,
+            scratch,
+        )?;
+    }
+    Ok(())
+}
+
 struct BloscHeader {
     flags: u8,
     compversion: u8,
@@ -1197,16 +1236,17 @@ pub(super) fn try_stream_decode_chunk<S: ?Sized>(
     if matches!(codec, FastCodec::Fallback) {
         return Ok(false);
     }
-    let Some(plan) = ChunkExtractPlan::build(
+    let plan = ChunkExtractPlan::build(
         phys_shape,
         rel_start,
         copy_shape,
         dst_shape,
         dst_off,
         element_bytes,
-    ) else {
+    );
+    if plan.is_none() && !matches!(codec, FastCodec::Uncompressed) {
         return Ok(false);
-    };
+    }
     let expected_nbytes = phys_shape.iter().product::<usize>() * element_bytes;
     let key = array.chunk_key(chunk_indices);
     let Some((file, file_size)) = open_object(&key)? else {
@@ -1217,15 +1257,28 @@ pub(super) fn try_stream_decode_chunk<S: ?Sized>(
         );
         return Ok(true);
     };
-    match codec {
-        FastCodec::Uncompressed => {
+    match (codec, plan) {
+        (FastCodec::Uncompressed, plan) => {
             if file_size != expected_nbytes as u64 {
                 return Ok(false);
             }
-            read_raw_payload(&file, 0, &plan, destination, scratch)?;
+            if let Some(plan) = plan {
+                read_raw_payload(&file, 0, &plan, destination, scratch)?;
+            } else {
+                let src = flat_byte_offset(phys_shape, rel_start, element_bytes);
+                let dst = flat_byte_offset(dst_shape, dst_off, element_bytes);
+                read_raw_region(
+                    &file,
+                    (src, phys_shape),
+                    (&mut destination[dst..], dst_shape),
+                    copy_shape,
+                    element_bytes,
+                    scratch,
+                )?;
+            }
             Ok(true)
         }
-        FastCodec::Blosc(_) => decode_blosc_file(
+        (FastCodec::Blosc(_), Some(plan)) => decode_blosc_file(
             &file,
             file_size,
             expected_nbytes,
@@ -1233,7 +1286,7 @@ pub(super) fn try_stream_decode_chunk<S: ?Sized>(
             destination,
             scratch,
         ),
-        FastCodec::Zstd => decode_zstd_file(
+        (FastCodec::Zstd, Some(plan)) => decode_zstd_file(
             &file,
             file_size,
             expected_nbytes,
@@ -1241,7 +1294,7 @@ pub(super) fn try_stream_decode_chunk<S: ?Sized>(
             destination,
             scratch,
         ),
-        FastCodec::Fallback => Ok(false),
+        _ => Ok(false),
     }
 }
 
