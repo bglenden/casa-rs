@@ -268,6 +268,24 @@ def test_simple_reference_description_preserves_root_bindings(reference_tables: 
     parent.done()
 
 
+def test_live_projection_of_reopened_reference_keeps_column_metadata(reference_tables: Path) -> None:
+    """A narrower view uses its own columns and the saved reference's actual bindings."""
+    parent = tools.table()
+    assert parent.open(str(reference_tables / "ref.table"))
+    view = parent.query("id > 0", columns="spectrum, id")
+    parent.done()
+    for actual in (True, False):
+        description = view.getdesc(actual)
+        assert set(description) == {"_define_hypercolumn_", "_keywords_", "_private_keywords_", "id", "spectrum"}
+        spectrum = description["spectrum"]
+        assert (spectrum["dataManagerType"], spectrum["dataManagerGroup"]) == ("StManAipsIO", "")
+        assert spectrum["keywords"] == {"frame": "LSRK", "unit": "Jy"}
+        assert spectrum["shape"].tolist() == [2, 2]
+    with pytest.raises(RuntimeError, match="Table column label is unknown"):
+        view.getcoldesc("label")
+    view.done()
+
+
 def test_reference_description_distinguishes_declared_and_actual_managers(tmp_path: Path) -> None:
     """CASA bound StManAipsIO to a column declaring StandardStMan."""
     with tarfile.open(DATA / "reftable_declared.tgz", "r:gz") as archive:
