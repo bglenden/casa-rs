@@ -5,6 +5,35 @@ use super::*;
 use tempfile::TempDir;
 
 #[test]
+fn shape_scans_reuse_buffered_headers_in_both_directions() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("shapes.arr");
+    let mut writer = StManArrayFileWriter::create(&path, false, 0).unwrap();
+    let mut write = |len| {
+        let value = Value::Array(ArrayValue::from_f32_vec(vec![1.; len]));
+        writer
+            .write_array(&value, CasacoreDataType::TpFloat)
+            .unwrap()
+    };
+    let first = write(4);
+    let second = write(16384);
+    let last = write(2);
+    writer.finish().unwrap();
+    drop(writer);
+
+    let mut reader = StManArrayFileReader::open(&path, false).unwrap();
+    let buffered_end = reader.file.get_mut().stream_position().unwrap();
+    for (offset, len) in [(first, 4), (second, 16384), (first, 4)] {
+        assert_eq!(reader.read_shape_in_scan(offset).unwrap(), Some(vec![len]));
+        assert_eq!(
+            reader.file.get_mut().stream_position().unwrap(),
+            buffered_end
+        );
+    }
+    assert_eq!(reader.read_shape_in_scan(last).unwrap(), Some(vec![2]));
+}
+
+#[test]
 fn first_append_to_an_unpadded_empty_array_file_starts_at_offset_16() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("table.f0i");
