@@ -262,3 +262,18 @@ fn diagonal_preserves_planes_and_their_masks() {
     assert_eq!(array.data, [1, 4, 5, 8].map(ExprValue::Int));
     assert_eq!(mask.unwrap(), [true, false, false, true]);
 }
+
+#[test]
+fn avdev_rejects_mismatched_masks_from_external_functions() {
+    let data = ArrayValue {
+        shape: vec![2],
+        data: vec![ExprValue::Float(1.), ExprValue::Float(2.)],
+    };
+    for flags in [vec![false], vec![false; 3]] {
+        let input = ExprValue::MaskedArray(Box::new(data.clone()), flags);
+        assert!(matches!(
+            call_err("avdev", &[input]),
+            Err(TaqlError::TypeError { .. })
+        ));
+    }
+}
