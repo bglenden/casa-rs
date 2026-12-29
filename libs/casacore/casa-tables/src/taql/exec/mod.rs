@@ -19,6 +19,7 @@ use super::error::TaqlError;
 use super::eval::{EvalContext, ExprValue, eval_expr};
 
 mod mutate;
+mod projection_order;
 
 use mutate::*;
 
@@ -258,10 +259,21 @@ fn select_rows_impl(
     }
 
     // 2. ORDER BY
-    if !sel.order_by.is_empty() {
-        sort_rows(&mut row_indices, &sel.order_by, table, style)?;
+    let projected = if sel.distinct || !sel.order_by.is_empty() {
+        projection_order::prepare(sel, table)?
+    } else {
+        None
+    };
+    let order_by = projected.as_deref().unwrap_or(&sel.order_by);
+    if !order_by.is_empty() {
+        // Select the key checks once, outside the per-row evaluation loop.
+        if projected.is_some() {
+            sort_rows::<true>(&mut row_indices, order_by, table, style)?;
+        } else {
+            sort_rows::<false>(&mut row_indices, order_by, table, style)?;
+        }
         if sel.order_distinct {
-            let order_exprs: Vec<Expr> = sel.order_by.iter().map(|s| s.expr.clone()).collect();
+            let order_exprs: Vec<Expr> = order_by.iter().map(|s| s.expr.clone()).collect();
             deduplicate_by_exprs(&mut row_indices, &order_exprs, table, style)?;
         }
     }
@@ -430,18 +442,14 @@ fn has_computed_columns(columns: &[SelectColumn]) -> bool {
     })
 }
 
-/// A pure rename preserves the declared scalar type. Casacore evaluates the
-/// entire list as expressions if any source column is repeated or computed.
-fn project_renamed_scalars(
-    columns: &[SelectColumn],
-    indices: &[usize],
-    names: &[String],
-    table: &crate::Table,
-) -> Result<Option<crate::Table>, TaqlError> {
+fn direct_sources<'a>(
+    columns: &'a [SelectColumn],
+    table: &'a crate::Table,
+    occupied: &mut HashSet<&'a str>,
+) -> Result<Option<Vec<&'a crate::ColumnSchema>>, TaqlError> {
     let Some(schema) = table.schema() else {
         return Ok(None);
     };
-    let mut occupied = HashSet::new();
     let mut sources = Vec::new();
     for column in columns {
         let Expr::ColumnRef(cr) = &column.expr else {
@@ -455,12 +463,28 @@ fn project_renamed_scalars(
                 name: cr.column.clone(),
             });
         };
-        if !matches!(source.column_type(), crate::ColumnType::Scalar) {
+        if matches!(source.column_type(), crate::ColumnType::Record) {
             return Ok(None);
         }
         sources.push(source);
     }
 
+    Ok(Some(sources))
+}
+
+/// A direct rename preserves element types and array shape contracts, even
+/// for empty results. Repeated or computed columns make the entire list an
+/// expression projection in casacore.
+fn project_renamed_columns(
+    columns: &[SelectColumn],
+    indices: &[usize],
+    names: &[String],
+    table: &crate::Table,
+) -> Result<Option<crate::Table>, TaqlError> {
+    let mut occupied = HashSet::new();
+    let Some(sources) = direct_sources(columns, table, &mut occupied)? else {
+        return Ok(None);
+    };
     // The reference projects the original names first, then renames in order.
     let mut descriptors = Vec::with_capacity(sources.len());
     for (i, source) in sources.iter().enumerate() {
@@ -488,12 +512,17 @@ fn project_renamed_scalars(
             .map_err(|e| TaqlError::Table(e.to_string()))?;
         let mut fields = Vec::with_capacity(sources.len());
         for (i, source) in sources.iter().enumerate() {
-            let value = row
-                .get(source.name())
-                .ok_or_else(|| TaqlError::ColumnNotFound {
+            if let Some(value) = row.get(source.name()) {
+                fields.push(RecordField::new(&names[i], value.clone()));
+            } else if !matches!(
+                source.column_type(),
+                crate::ColumnType::Array(crate::ArrayShapeContract::Variable { .. })
+            ) {
+                // Omit undefined variable arrays instead of fabricating empty cells.
+                return Err(TaqlError::ColumnNotFound {
                     name: source.name().to_owned(),
-                })?;
-            fields.push(RecordField::new(&names[i], value.clone()));
+                });
+            }
         }
         output
             .add_row(RecordValue::new(fields))
@@ -518,7 +547,7 @@ fn materialize_select(
 
     let style = sel.style;
 
-    if let Some(output) = project_renamed_scalars(&sel.columns, row_indices, col_names, table)? {
+    if let Some(output) = project_renamed_columns(&sel.columns, row_indices, col_names, table)? {
         return Ok(TaqlResult::Materialized {
             table: Box::new(output),
         });
@@ -1065,7 +1094,7 @@ fn expr_has_aggregate(expr: &Expr) -> bool {
 }
 
 /// Sort row indices by ORDER BY expressions.
-fn sort_rows(
+fn sort_rows<const ARRAY_PROJECTION: bool>(
     row_indices: &mut [usize],
     order_by: &[OrderBySpec],
     table: &crate::Table,
@@ -1086,7 +1115,13 @@ fn sort_rows(
         };
         let keys: Vec<ExprValue> = order_by
             .iter()
-            .map(|spec| eval_expr(&spec.expr, &ctx))
+            .map(|spec| {
+                let value = eval_expr(&spec.expr, &ctx)?;
+                if ARRAY_PROJECTION {
+                    projection_order::validate(&value)?;
+                }
+                Ok(value)
+            })
             .collect::<Result<_, _>>()?;
         sort_keys.push(keys);
     }

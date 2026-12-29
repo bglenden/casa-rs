@@ -1340,6 +1340,9 @@ fn dispersion_excludes_flagged_outliers_but_checks_their_types() {
     }
 }
 
+#[path = "taql_array_renames.rs"]
+mod array_renames;
+
 #[test]
 fn direct_complex_phase_preserves_precision_and_sample_order() {
     use num_complex::{Complex32, Complex64};
