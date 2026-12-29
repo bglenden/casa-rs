@@ -199,6 +199,18 @@ impl MPosition {
         }
     }
 
+    /// Decode a Cartesian casacore WGS84 vector in metres. It points
+    /// along the ellipsoid normal and its length encodes signed height.
+    pub fn from_wgs84_vector([x, y, z]: [f64; 3]) -> Self {
+        let (lon, lat, length) = Self::new_itrf(x, y, z).as_spherical();
+        if length == 0.0 {
+            // MCPosition maps a zero WGS84 vector to the north pole.
+            Self::new_wgs84(0.0, std::f64::consts::FRAC_PI_2, 0.0)
+        } else {
+            Self::new_wgs84(lon, lat, decode_position_length(length))
+        }
+    }
+
     /// Resolve an observatory name through an explicit measures provider.
     pub fn from_observatory_name(
         name: &str,

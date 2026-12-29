@@ -93,10 +93,25 @@ pub fn antenna_position(table: &Table, index: usize) -> MsResult<MPosition> {
     PositionColumn::read(table)?.position(index)
 }
 
+/// Keep the stored WGS84 vector for CASA's angle and offset reports.
+pub(crate) enum AntennaPosition {
+    Measure(MPosition),
+    Wgs84Vector([f64; 3]),
+}
+
+impl AntennaPosition {
+    fn into_measure(self) -> MPosition {
+        match self {
+            Self::Measure(position) => position,
+            Self::Wgs84Vector(vector) => MPosition::from_wgs84_vector(vector),
+        }
+    }
+}
+
 pub(crate) fn selected_antenna_positions(
     table: &Table,
     rows: &[usize],
-) -> MsResult<Vec<MPosition>> {
+) -> MsResult<Vec<AntennaPosition>> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -137,9 +152,10 @@ impl<'a> PositionColumn<'a> {
 
     fn position(&self, index: usize) -> MsResult<MPosition> {
         self.position_from_cell(index, self.values.array_cell(index)?)
+            .map(AntennaPosition::into_measure)
     }
 
-    fn position_from_cell(&self, index: usize, value: &ArrayValue) -> MsResult<MPosition> {
+    fn position_from_cell(&self, index: usize, value: &ArrayValue) -> MsResult<AntennaPosition> {
         let ArrayValue::Float64(coords) = value else {
             return Err(invalid("ANTENNA POSITION requires a double array"));
         };
@@ -156,20 +172,24 @@ impl<'a> PositionColumn<'a> {
         match frame {
             PositionRef::ITRF => {
                 let [x, y, z] = scaled(&self.metric)?;
-                Ok(MPosition::new_itrf(x, y, z))
+                Ok(AntennaPosition::Measure(MPosition::new_itrf(x, y, z)))
             }
             PositionRef::WGS84 if self.metric.is_err() => {
                 let [height, lon, lat] = scaled(&self.spherical)?;
-                Ok(MPosition::new_wgs84(lon, lat, height))
+                Ok(AntennaPosition::Measure(MPosition::new_wgs84(
+                    lon, lat, height,
+                )))
             }
             PositionRef::WGS84 => {
                 let [x, y, z] = scaled(&self.metric)?;
-                let radial = x.hypot(y);
-                Ok(MPosition::new_wgs84(
-                    y.atan2(x),
-                    z.atan2(radial),
-                    radial.hypot(z),
-                ))
+                // MVPosition uses longitude zero on the polar axis, even
+                // when a signed zero would make atan2 return ±π.
+                let vector = if x == 0.0 && y == 0.0 {
+                    [0.0, 0.0, z]
+                } else {
+                    [x, y, z]
+                };
+                Ok(AntennaPosition::Wgs84Vector(vector))
             }
         }
     }

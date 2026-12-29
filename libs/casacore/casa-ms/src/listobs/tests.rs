@@ -67,12 +67,12 @@ fn summary_scales_both_antenna_and_unused_array_center() {
 }
 
 #[test]
-fn summary_converts_wgs84_height_to_geocentric_position() {
+fn summary_decodes_wgs84_vectors_but_keeps_task_offsets_in_the_stored_frame() {
     let mut ms = make_summary_fixture();
-    ms.antenna_mut()
-        .unwrap()
-        .put_position(1, [100.0, 0.0, 0.0])
-        .unwrap();
+    let mut antenna = ms.antenna_mut().unwrap();
+    antenna.put_position(0, [-0.0, 0.0, 0.0]).unwrap();
+    // MVPosition encodes a height of -100 m as a length of 743.569 - 100 / 1e7.
+    antenna.put_position(1, [743.56899, 0.0, 0.0]).unwrap();
     TableMeasDesc::new_fixed(
         "POSITION",
         casa_measures::table_measures::MeasureType::Position,
@@ -81,9 +81,22 @@ fn summary_converts_wgs84_height_to_geocentric_position() {
     .write(ms.subtable_mut(crate::SubtableId::Antenna).unwrap())
     .unwrap();
 
-    // 100 m above the WGS84 equator, on the prime meridian.
-    let summary = ListObsSummary::from_ms(&ms).unwrap();
-    assert_eq!(summary.antennas[1].position_m, [6_378_237.0, 0.0, 0.0]);
+    let plain = ListObsSummary::from_ms(&ms).unwrap();
+    let (task, _) = ListObsSummary::from_casa_task(&ms, &ListObsOptions::default()).unwrap();
+    for summary in [&plain, &task] {
+        // A zero vector maps to the north pole but displays zero angles.
+        let pole = &summary.antennas[0];
+        assert!(pole.position_m[0].abs() < 1e-8);
+        assert!((pole.position_m[2] - 6_356_752.314_245).abs() < 1e-6);
+        assert_eq!(pole.longitude_radians, 0.0);
+        assert_eq!(pole.latitude_radians, 0.0);
+        let equator = &summary.antennas[1];
+        assert!((equator.position_m[0] - 6_378_037.0).abs() < 1e-6);
+    }
+    let [east, north, up] = task.antennas[1].offset_from_observatory_m;
+    let [e0, n0, u0] = task.antennas[0].offset_from_observatory_m;
+    assert_eq!([east, north], [e0, n0]);
+    assert!((up - u0 - 743.56899).abs() < 1e-8);
 }
 
 #[test]

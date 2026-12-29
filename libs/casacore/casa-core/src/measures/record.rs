@@ -42,7 +42,7 @@ use super::doppler::MDoppler;
 use super::epoch::{EpochRef, MEpoch, MjdHighPrec};
 use super::error::MeasureError;
 use super::frequency::{C_M_PER_S, MFrequency};
-use super::position::{MPosition, PositionComponents, PositionRef, decode_position_length};
+use super::position::{MPosition, PositionComponents, PositionRef};
 use super::radial_velocity::MRadialVelocity;
 
 /// Creates a quantity-like sub-record `{ value: <v>, unit: <u> }`.
@@ -266,17 +266,7 @@ pub fn position_from_record(rec: &RecordValue) -> Result<MPosition, MeasureError
             // The native representation stores the signed height directly.
             MPosition::new_wgs84(lon, lat, height)
         }
-        (PositionRef::WGS84, Cartesian([x, y, z])) => {
-            // A WGS84 measure carries a vector directed along the ellipsoid
-            // normal. Its magnitude encodes height, not geocentric radius.
-            let (lon, lat, length) = MPosition::new_itrf(x, y, z).as_spherical();
-            if length == 0.0 {
-                // MCPosition maps a zero WGS84 vector to the north pole.
-                MPosition::new_wgs84(0.0, std::f64::consts::FRAC_PI_2, 0.0)
-            } else {
-                MPosition::new_wgs84(lon, lat, decode_position_length(length))
-            }
-        }
+        (PositionRef::WGS84, Cartesian(vector)) => MPosition::from_wgs84_vector(vector),
     })
 }
 
