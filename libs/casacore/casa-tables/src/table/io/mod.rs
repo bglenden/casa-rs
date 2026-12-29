@@ -827,7 +827,7 @@ impl Table {
             })
     }
 
-    fn column_data_manager(&self, column: &str) -> Option<&str> {
+    pub(super) fn column_data_manager(&self, column: &str) -> Option<&str> {
         self.dm_info
             .iter()
             .find(|manager| manager.columns.iter().any(|name| name == column))

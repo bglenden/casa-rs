@@ -30,6 +30,7 @@ use crate::table::{
 mod cached_columns;
 mod lazy_reads;
 
+pub(crate) type ScalarColumnView<'a> = std::borrow::Cow<'a, [Option<ScalarValue>]>;
 type ScalarColumnValueMap = HashMap<String, Vec<Option<ScalarValue>>>;
 type RequiredScalarColumnValueMap = HashMap<String, RequiredScalarColumnData>;
 
