@@ -6,6 +6,20 @@
 use casa_core::quanta::{MvAngle, MvTime, Unit, constants};
 use casa_test_support::quanta_interop::QuantaOracle;
 
+// Include both interpretations of the displayed name MS02.
+const PREFIXED_FIELDS: &[&str] = &[
+    "MS0/pc2",
+    "mM0",
+    "S02",
+    "MS02",
+    "MS0**2",
+    "MS^02",
+    "MS**0",
+    "Jy/marcsec_2",
+    "das",
+    "dam",
+];
+
 fn assert_close(a: f64, b: f64, tol: f64, label: &str) {
     let scale = a.abs().max(b.abs()).max(1e-30);
     let rel = (a - b).abs() / scale;
@@ -117,6 +131,7 @@ fn cross_validate_unit_factors() {
         .chain(si_extra.iter())
         .chain(customary.iter())
         .chain(compound.iter())
+        .chain(PREFIXED_FIELDS)
         .copied()
         .collect();
 
@@ -173,7 +188,7 @@ fn cross_validate_unit_dimensions() {
         "m/s", "km/s", "kg.m.s-2", "W/m2/Hz", "J/K/mol",
     ];
 
-    for unit in &units {
+    for unit in units.iter().chain(PREFIXED_FIELDS) {
         let rust = Unit::new(unit).unwrap_or_else(|e| panic!("Rust parse failed for {unit}: {e}"));
         let (_, cpp_dims) = QuantaOracle::parse_full(unit)
             .unwrap_or_else(|error| panic!("C++ parse_full failed for {unit}: {error}"));
