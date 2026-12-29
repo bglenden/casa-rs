@@ -9,7 +9,7 @@ use std::sync::Arc;
 use casa_core::measures::MeasuresProvider;
 use casa_core::*;
 use casa_tables::taql::{self, TaqlResult};
-use casa_tables::{ColumnSchema, Table, TableOptions, TableSchema};
+use casa_tables::{ColumnSchema, Table, TableError, TableOptions, TableSchema};
 
 #[derive(Debug)]
 struct FixedLeapSeconds;
@@ -68,6 +68,64 @@ fn catalog_table() -> Table {
 }
 
 // ── SELECT tests ──
+
+#[test]
+fn scalar_predicates_reduce_as_one_boolean() {
+    let table = catalog_table();
+    let result = table
+        .query_result(
+            "SELECT any(id = 0) AS a, all(id = 0) AS b, ntrue(id = 0) AS t, nfalse(id = 0) AS fcnt WHERE id < 2",
+        )
+        .unwrap();
+    assert_eq!(result.row_count(), 2);
+    for (index, expected) in [true, false].into_iter().enumerate() {
+        let row = result.row(index).unwrap();
+        for name in ["a", "b"] {
+            assert_eq!(
+                row.get(name),
+                Some(&Value::Scalar(ScalarValue::Bool(expected)))
+            );
+        }
+        for (name, count) in [("t", expected), ("fcnt", !expected)] {
+            assert_eq!(
+                row.get(name),
+                Some(&Value::Scalar(ScalarValue::Int64(i64::from(count))))
+            );
+        }
+    }
+}
+
+#[test]
+fn all_checks_only_unmasked_values_even_when_none_remain() {
+    let table = catalog_table();
+    // Both values are hidden in row 0. Only the true one is hidden in row 1.
+    let view = table
+        .query("SELECT * WHERE all(marray([true,false], [id < 2,id != 1]))")
+        .unwrap();
+    assert_eq!(
+        view.row_numbers(),
+        (0..50).filter(|&i| i != 1).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn visibility_reductions_reject_non_numeric_and_non_boolean_operands() {
+    let table = catalog_table();
+    for predicate in [
+        "any(isfinite(id = 0))",
+        "all(isfinite(name))",
+        "any(isfinite(marray([false,true],[true,true])))",
+        "ntrue(isnan([true,false])) > 0",
+        "nfalse(isinf(category)) > 0",
+        "all(marray([1,2], [true,true]))",
+    ] {
+        let query = format!("SELECT * WHERE {predicate}");
+        assert!(
+            matches!(table.query(&query), Err(TableError::Taql(msg)) if msg.contains("type error")),
+            "{query}"
+        );
+    }
+}
 
 #[test]
 fn select_star_returns_all_rows() {
@@ -937,4 +995,29 @@ fn transpose_preserves_empty_axes_with_or_without_a_mask() {
         };
         assert_eq!(shape.data, [ExprValue::Int(0), ExprValue::Int(2)]);
     }
+}
+
+#[test]
+fn any_checks_masked_classifier_inputs_after_a_match() {
+    use taql::eval::{ArrayValue as ExprArray, ExprValue};
+
+    taql::functions::register_udf("mixed_samples", |_, _| {
+        Ok(ExprValue::MaskedArray(
+            Box::new(ExprArray {
+                shape: vec![3],
+                data: vec![
+                    ExprValue::Float(1.0),
+                    ExprValue::String("invalid".into()),
+                    ExprValue::Bool(false),
+                ],
+            }),
+            vec![false, true, false],
+        ))
+    });
+    let table = catalog_table();
+    let result = table.query("SELECT * WHERE any(isfinite(mixed_samples()))");
+    taql::functions::unregister_udf("mixed_samples");
+    assert!(
+        matches!(result, Err(TableError::Taql(msg)) if msg.contains("numeric operand, got String"))
+    );
 }

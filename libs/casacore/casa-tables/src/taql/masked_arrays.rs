@@ -103,26 +103,30 @@ pub(super) fn reduce_column(lower: &str, values: &ndarray::ArrayD<bool>) -> Opti
 }
 
 pub(super) fn reduce_bool(name: &str, value: &ExprValue) -> Result<ExprValue, TaqlError> {
-    let (array, mask) = require_array(name, value)?;
-    let mut values = array
-        .data
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| !mask.is_some_and(|flag| flag[*index]))
-        .map(|(_, value)| value)
-        .peekable();
-    let is_true = |v: &ExprValue| matches!(v, ExprValue::Bool(true));
-    Ok(match name {
-        "any" => ExprValue::Bool(values.any(is_true)),
-        "all" => {
-            ExprValue::Bool((mask.is_none() || values.peek().is_some()) && values.all(is_true))
+    let (data, mask) = match value {
+        ExprValue::Bool(_) => (std::slice::from_ref(value), None),
+        _ => {
+            let (array, mask) = require_array(name, value)?;
+            (array.data.as_slice(), mask)
         }
-        "ntrue" => ExprValue::Int(values.filter(|value| is_true(value)).count() as i64),
-        _ => ExprValue::Int(
-            values
-                .filter(|value| matches!(value, ExprValue::Bool(false)))
-                .count() as i64,
-        ),
+    };
+    // The mask excludes values from the result, not from type checking.
+    let (mut trues, mut falses, mut has_null) = (0, 0, false);
+    for (index, value) in data.iter().enumerate() {
+        let included = !mask.is_some_and(|flags| flags[index]);
+        match value {
+            ExprValue::Bool(true) => trues += i64::from(included),
+            ExprValue::Bool(false) => falses += i64::from(included),
+            ExprValue::Null => has_null |= included,
+            _ => return Err(type_error(format!("{name}() requires Boolean elements"))),
+        }
+    }
+    Ok(match name {
+        "any" => ExprValue::Bool(trues != 0),
+        // Casacore allTrue is true when the mask excludes every element.
+        "all" => ExprValue::Bool(falses == 0 && !has_null),
+        "ntrue" => ExprValue::Int(trues),
+        _ => ExprValue::Int(falses),
     })
 }
 

@@ -200,3 +200,41 @@ fn direct_flag_reductions_respect_empty_contiguous_and_strided_cells() {
         assert_eq!(rows.row_numbers(), expected, "{predicate}");
     }
 }
+
+#[test]
+fn any_classifies_strided_values_with_their_logical_mask() {
+    let schema = TableSchema::new(vec![
+        ColumnSchema::array_variable("VIS", PrimitiveType::Float64, Some(2)),
+        ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, Some(2)),
+    ])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    // The only finite sample is at [1,0]. The skipped padding is also finite.
+    let padded = ndarray::array![[f64::NAN, 4., f64::INFINITY, 4.], [1., 4., f64::NAN, 4.]];
+    let vis = padded.slice_move(ndarray::s![.., ..;2]);
+    let mask = ndarray::array![[false, true], [false, false]].reversed_axes();
+    for (values, flags) in [
+        (vis.clone(), mask.clone()),
+        (vis, mask.mapv(|v| !v)),
+        (
+            ndarray::Array2::zeros((2, 0)),
+            ndarray::Array2::from_elem((2, 0), false),
+        ),
+    ] {
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("VIS", Value::Array(ArrayValue::Float64(values.into_dyn()))),
+                RecordField::new("FLAG", Value::Array(ArrayValue::Bool(flags.into_dyn()))),
+            ]))
+            .unwrap();
+    }
+    for (predicate, expected) in [
+        ("AnY(IsFinite(VIS))", vec![0, 1]),
+        ("any(isfinite(marray(VIS,FLAG)))", vec![1]),
+        ("any(isinf(marray(VIS,FLAG)))", vec![0]),
+        ("any(isnan(marray(VIS,FLAG)))", vec![0]),
+    ] {
+        let view = table.query(&format!("SELECT * WHERE {predicate}")).unwrap();
+        assert_eq!(view.row_numbers(), expected, "{predicate}");
+    }
+}
