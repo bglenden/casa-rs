@@ -4875,6 +4875,30 @@ row. All are in the evidence file; `casa-ms` reproduces them, and `tclean`
 refuses the parenthesized form and a window kept without channels, whose
 imaging in CASA is not established.
 
+## `tclean` ignores the channel stride in a continuum image
+
+In CASA 6.7.6.14, `ms.msseltoindex` reports `[0, 2, 13, 3]` for
+`spw='0:2~13^3'`. With `specmode='mfs'`, `tclean` images all 12 channels
+from 2 through 13, including any spectral lines the stride skips.
+
+Use one MSv2 spectral window with 16 contiguous 1 MHz LSRK channels
+and channel 0 centred at 100 GHz. Give 180 unflagged cross-correlation
+rows unit weights in XX and YY. Set both hands to 1 Jy at the phase centre,
+except for 1201 Jy in channel 3. Run Stokes I `tclean` with the selector
+above, `datacolumn='data'`, `gridder='standard'`, `weighting='natural'`,
+`imsize=[128, 96]`, `cell='2arcsec'`, `pblimit=-0.2`, `niter=0` and
+`restoration=False`.
+
+CASA gives the same PSF, residual and weight sum as `spw='0:2~13'`.
+The central residual is 101.000076 Jy/beam and `sumwt=4320`. The
+spectral axis has a reference frequency of 100.0075 GHz and a 12 MHz
+increment. The extra 1200 Jy in channel 3 contributes 100 Jy to the mean.
+
+With `spw='0:2;5;8;11'`, both CASA and casa-rs give 1.000001 Jy/beam,
+`sumwt=1440`, a reference frequency of 100.0065 GHz and a 10 MHz
+increment. casa-rs keeps these four channels for `0:2~13^3` so the
+excluded line cannot bias the continuum.
+
 ## A tuned cube selection compares `outframe` frequencies with LSRK ones
 
 - Status: CASA bug casa-rs does not follow (#980,
