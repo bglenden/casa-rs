@@ -146,25 +146,32 @@ impl<'a> ArrayGeometry<'a> {
         let epoch = MEpoch::from_mjd_seconds(time_s, EpochRef::UT1);
         // At the pointing direction, as `NewMSSimulator` computes a moved
         // pointing's UVW, though its DATA is phased on the field (#884).
-        let frame = UvwFrame::new(
-            self.feed_direction(scan, &epoch)?,
-            epoch.clone(),
-            &self.observatory,
-            self.measures.clone(),
-        )
-        .map_err(|error| SimulatorError::raised(format!("uvw at {time_s} s: {error}")))?;
-        let observatory = self.observatory.as_itrf();
-        let antenna_uvw = antennas
-            .iter()
-            .map(|antenna| {
-                let position = antenna.position_itrf_m;
-                frame.baseline_uvw([
-                    observatory[0] - position[0],
-                    observatory[1] - position[1],
-                    observatory[2] - position[2],
-                ])
-            })
-            .collect::<Vec<_>>();
+        let direction = self.feed_direction(scan, &epoch)?;
+        let antenna_uvw: &[[f64; 3]] = if count == 1 {
+            // A single dish only correlates with itself. Its projected
+            // position cancels, so no UVW frame is needed.
+            &[[0.0; 3]]
+        } else {
+            let frame = UvwFrame::new(
+                direction,
+                epoch.clone(),
+                &self.observatory,
+                self.measures.clone(),
+            )
+            .map_err(|error| SimulatorError::raised(format!("uvw at {time_s} s: {error}")))?;
+            let observatory = self.observatory.as_itrf();
+            &antennas
+                .iter()
+                .map(|antenna| {
+                    let position = antenna.position_itrf_m;
+                    frame.baseline_uvw([
+                        observatory[0] - position[0],
+                        observatory[1] - position[1],
+                        observatory[2] - position[2],
+                    ])
+                })
+                .collect::<Vec<_>>()
+        };
         let largest_diameter = antennas
             .iter()
             .map(|antenna| antenna.diameter_m)
