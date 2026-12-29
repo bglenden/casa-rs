@@ -137,6 +137,26 @@ def test_image_fft_all_products_and_native_readers(casa, tmp_path, dtype, precis
                     output.done()
 
 
+def test_image_fft_preserves_double_precision_before_transform(tmp_path):
+    # The central coefficient is the pixel sum. Rounding the first pixel to Float loses it.
+    residual = 2.0**-25
+    values = np.zeros((8, 8), dtype=np.float64)
+    values[4, 4] = 1.0 + residual
+    values[5, 4] = -1.0
+    source, output = tools.image(), tools.image()
+    path = str(tmp_path / "double-fft.im")
+    try:
+        assert source.fromarray(pixels=values, type="d")
+        np.testing.assert_array_equal(source.getchunk(), values)
+        assert source.fft(complex=path)
+        assert output.open(path)
+        assert output.pixeltype() == "dcomplex"
+        assert output.getchunk()[4, 4] == residual
+    finally:
+        output.done()
+        source.done()
+
+
 def test_image_fft_rotated_direction_matrix(casa, tmp_path):
     coord = casa.coordsys()
     assert coord.newcoordsys(direction=True)

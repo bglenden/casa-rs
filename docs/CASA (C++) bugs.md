@@ -10046,6 +10046,18 @@ the circle size. Casa-rs computes the documented circular statistic
 and clips the window at the image's edges, returning counts of 9 in
 the interior, 6 at an edge, and 4 in a corner for an unmasked image.
 
+## Image FFT can lose precision on real Double input
+
+In CASA 6.7.6.14, create an 8 × 8 Double image with `1 + 2^-25` at
+`[4, 4]`, `-1` at `[5, 4]` and zeros elsewhere. Both values survive a
+native image round trip. The central coefficient of `image.fft` is the
+sum of the pixels, yet the real and complex outputs both give zero.
+This agrees with rounding the input to Float before transforming it.
+With the same values stored as DComplex, CASA returns `2^-25`.
+
+Casa-rs promotes real Double pixels directly to DComplex for the
+transform and returns `2^-25` for both double-precision input types.
+
 ## Image FFT can use the wrong explicit axis or abort on a coupled coordinate
 
 CASA 6.7.6.14 indexes its array of requested FFT axes with the requested
