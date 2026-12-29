@@ -1195,7 +1195,10 @@ def test_msmetadata_exposure_weights_partial_flags_by_channel_width(native_datas
 
     assert table.open(str(native_dataset), nomodify=False)
     selected = np.flatnonzero(table.getcol("ANTENNA1") != table.getcol("ANTENNA2"))
-    exposure = table.getcol("EXPOSURE")
+    exposure = table.getcol("EXPOSURE").copy()
+    # Moving a partially flagged cell to another baseline must change the result.
+    exposure[selected[0]] /= 2
+    assert table.putcol("EXPOSURE", exposure)
     total_rows = table.nrows()
     flags = np.zeros_like(table.getcol("FLAG"), dtype=bool, order="F")
     flags[0, 1, selected[0]] = True
