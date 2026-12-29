@@ -146,6 +146,16 @@ impl FlagSummaryBreakdown {
         }
     }
 
+    pub(crate) fn set_channel_counts(&mut self, src: BTreeMap<i32, Vec<FlagCounts>>) {
+        if let Some(dst) = &mut self.spw_channel {
+            for (spw, chans) in src {
+                for (index, counts) in chans.into_iter().enumerate() {
+                    dst.insert(format!("{spw}:{index}"), counts);
+                }
+            }
+        }
+    }
+
     pub(crate) fn filter_entries(&mut self, options: FlagSummaryOptions) {
         if !options.has_bounds() {
             return;
@@ -977,12 +987,8 @@ impl SummaryAcc {
         self.observation.write_into(&mut out.observation);
         self.scan.write_into(&mut out.scan);
         self.spw.write_into(&mut out.spw);
-        if let (Some(dst), Some(src)) = (&mut out.spw_channel, self.spw_channel) {
-            for (spw, chans) in src {
-                for (index, counts) in chans.into_iter().enumerate() {
-                    dst.insert(format!("{spw}:{index}"), counts);
-                }
-            }
+        if let Some(channels) = self.spw_channel {
+            out.set_channel_counts(channels);
         }
         if let (Some(dst), Some(src)) = (&mut out.spw_correlation, self.spw_correlation) {
             for ((spw, ddid, plane), counts) in src {

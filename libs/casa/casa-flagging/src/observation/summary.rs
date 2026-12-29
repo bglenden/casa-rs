@@ -8,11 +8,40 @@ use casa_ms::observation_io::selection::ObservationSelection;
 use casa_observation::{Catalogue, PartitionId, VisibilityBatch};
 
 use crate::flagging::summary::{FlagCounts, FlagSummaryBreakdown};
-use crate::{FlagDataMode, FlagDataReport, FlagDataRequest};
+use crate::{FlagDataMode, FlagDataReport, FlagDataRequest, FlagSummaryOptions};
+
+// Keep selected channel counts dense while streaming. Format each report
+// key once, after the last batch and only for windows with selected rows.
+struct Counts {
+    report: FlagSummaryBreakdown,
+    channels: BTreeMap<i32, Vec<FlagCounts>>,
+}
+
+impl Counts {
+    fn new(opts: FlagSummaryOptions) -> Self {
+        Self {
+            report: FlagSummaryBreakdown::with_options(opts),
+            channels: BTreeMap::new(),
+        }
+    }
+
+    fn channels(&mut self, spw: i32, len: usize) -> &mut [FlagCounts] {
+        let counts = self.channels.entry(spw).or_default();
+        if counts.len() < len {
+            counts.resize(len, FlagCounts::default());
+        }
+        counts
+    }
+
+    fn finish(mut self) -> FlagSummaryBreakdown {
+        self.report.set_channel_counts(self.channels);
+        self.report
+    }
+}
 
 pub(crate) struct SummaryAccumulator {
-    overall: FlagSummaryBreakdown,
-    by_field: Option<BTreeMap<String, FlagSummaryBreakdown>>,
+    overall: Counts,
+    by_field: Option<BTreeMap<String, Counts>>,
     request: FlagDataRequest,
     is_msv4: bool,
 }
@@ -20,7 +49,7 @@ pub(crate) struct SummaryAccumulator {
 impl SummaryAccumulator {
     pub(crate) fn new(request: &FlagDataRequest, is_msv4: bool) -> Self {
         Self {
-            overall: FlagSummaryBreakdown::with_options(request.summary_options),
+            overall: Counts::new(request.summary_options),
             by_field: request.summary_options.fieldcnt.then(BTreeMap::new),
             request: request.clone(),
             is_msv4,
@@ -40,7 +69,8 @@ impl SummaryAccumulator {
         sel_chans: &[usize],
         corr_indices: &[usize],
         selection: &ObservationSelection,
-    ) {
+    ) -> usize {
+        let mut selected_rows = 0;
         let opts = self.request.summary_options;
         let kept_bls = selection.baseline_indices(pid);
         let in_b = batch.samples_per_time();
@@ -92,107 +122,59 @@ impl SummaryAccumulator {
                     }
                 }
 
-                let a1 = cat.antennas[bl.antenna1.0 as usize].name.clone();
-                let a2 = cat.antennas[bl.antenna2.0 as usize].name.clone();
-                let mut sample_flagged = 0u64;
-                let mut sample_total = 0u64;
-
+                selected_rows += 1;
+                let a1 = &cat.antennas[bl.antenna1.0 as usize].name;
+                let a2 = &cat.antennas[bl.antenna2.0 as usize].name;
+                let mut field = self.by_field.as_mut().map(|fields| {
+                    fields
+                        .entry(field_name.clone())
+                        .or_insert_with(|| Counts::new(opts))
+                });
+                let mut sample = FlagCounts::default();
                 for &p in corr_indices {
-                    let corr_name = corrs[p].label().to_string();
-                    let spw_corr_key = format!("{spw_id}:{corr_name}");
-                    let mut p_flagged = 0u64;
-                    let mut p_total = 0u64;
+                    let mut channels = opts.spwchan.then(|| {
+                        let len = sel_chans.len();
+                        (
+                            self.overall.channels(spw_id, len),
+                            field.as_deref_mut().map(|f| f.channels(spw_id, len)),
+                        )
+                    });
+                    let mut product = FlagCounts::default();
                     for (sel_idx, &c) in sel_chans.iter().enumerate() {
-                        let is_fl = u64::from(flags[[s, c, p]] || !weights[[s, c, p]].is_finite());
-                        p_flagged += is_fl;
-                        p_total += 1;
-                        if opts.spwchan {
-                            let ckey = format!("{spw_id}:{sel_idx}");
-                            let cnt = FlagCounts {
-                                flagged: is_fl,
-                                total: 1,
-                            };
-                            self.overall
-                                .spw_channel
-                                .as_mut()
-                                .unwrap()
-                                .entry(ckey.clone())
-                                .or_default()
-                                .add(cnt);
-                            if let Some(by_f) = &mut self.by_field {
-                                by_f.entry(field_name.clone())
-                                    .or_insert_with(|| FlagSummaryBreakdown::with_options(opts))
-                                    .spw_channel
-                                    .as_mut()
-                                    .unwrap()
-                                    .entry(ckey)
-                                    .or_default()
-                                    .add(cnt);
+                        let cell = FlagCounts {
+                            flagged: u64::from(flags[[s, c, p]] || !weights[[s, c, p]].is_finite()),
+                            total: 1,
+                        };
+                        product.add(cell);
+                        if let Some((overall, by_field)) = &mut channels {
+                            overall[sel_idx].add(cell);
+                            if let Some(local) = by_field {
+                                local[sel_idx].add(cell);
                             }
                         }
                     }
-                    let pc = FlagCounts {
-                        flagged: p_flagged,
-                        total: p_total,
-                    };
-                    self.overall
-                        .correlation
-                        .entry(corr_name.clone())
-                        .or_default()
-                        .add(pc);
-                    if opts.spwcorr {
-                        self.overall
-                            .spw_correlation
-                            .as_mut()
-                            .unwrap()
-                            .entry(spw_corr_key.clone())
+                    let corr = corrs[p].label();
+                    for dst in std::iter::once(&mut self.overall).chain(field.as_deref_mut()) {
+                        dst.report
+                            .correlation
+                            .entry(corr.to_string())
                             .or_default()
-                            .add(pc);
-                    }
-                    if let Some(by_f) = &mut self.by_field {
-                        let entry = by_f
-                            .entry(field_name.clone())
-                            .or_insert_with(|| FlagSummaryBreakdown::with_options(opts));
-                        entry.correlation.entry(corr_name).or_default().add(pc);
-                        if opts.spwcorr {
-                            entry
-                                .spw_correlation
-                                .as_mut()
-                                .unwrap()
-                                .entry(spw_corr_key)
+                            .add(product);
+                        if let Some(map) = &mut dst.report.spw_correlation {
+                            map.entry(format!("{spw_id}:{corr}"))
                                 .or_default()
-                                .add(pc);
+                                .add(product);
                         }
                     }
-                    sample_flagged += p_flagged;
-                    sample_total += p_total;
+                    sample.add(product);
                 }
 
-                let rc = FlagCounts {
-                    flagged: sample_flagged,
-                    total: sample_total,
-                };
-                record_row_axes(
-                    &mut self.overall,
-                    rc,
-                    &a1,
-                    &a2,
-                    &arr_key,
-                    &field_name,
-                    &obs_key,
-                    &scan_num,
-                    &spw_key,
-                    opts,
-                );
-                if let Some(by_f) = &mut self.by_field {
-                    let entry = by_f
-                        .entry(field_name.clone())
-                        .or_insert_with(|| FlagSummaryBreakdown::with_options(opts));
+                for dst in std::iter::once(&mut self.overall).chain(field) {
                     record_row_axes(
-                        entry,
-                        rc,
-                        &a1,
-                        &a2,
+                        &mut dst.report,
+                        sample,
+                        a1,
+                        a2,
                         &arr_key,
                         &field_name,
                         &obs_key,
@@ -203,17 +185,24 @@ impl SummaryAccumulator {
                 }
             }
         }
+        selected_rows
     }
 
-    pub(crate) fn finish(mut self, selected_rows: usize) -> FlagDataReport {
+    pub(crate) fn finish(self, selected_rows: usize) -> FlagDataReport {
         let opts = self.request.summary_options;
-        self.overall.filter_entries(opts);
-        if let Some(mut by_field) = self.by_field {
-            by_field.retain(|_, b| opts.includes(b.overall));
-            self.overall.by_field = Some(by_field);
+        let mut overall = self.overall.finish();
+        overall.filter_entries(opts);
+        if let Some(by_field) = self.by_field {
+            overall.by_field = Some(
+                by_field
+                    .into_iter()
+                    .filter(|(_, counts)| opts.includes(counts.report.overall))
+                    .map(|(name, counts)| (name, counts.finish()))
+                    .collect(),
+            );
         }
-        let flagged_samples = self.overall.overall.flagged as usize;
-        let total_samples = self.overall.overall.total as usize;
+        let flagged_samples = overall.overall.flagged as usize;
+        let total_samples = overall.overall.total as usize;
         FlagDataReport {
             mode: FlagDataMode::Summary,
             selected_rows,
@@ -225,7 +214,7 @@ impl SummaryAccumulator {
             timedev: None,
             freqdev: None,
             rflag_report: None,
-            summary: Some(self.overall),
+            summary: Some(overall),
         }
     }
 }
@@ -244,7 +233,7 @@ fn record_row_axes(
     obs_key: &str,
     scan_num: &str,
     spw_key: &str,
-    opts: crate::FlagSummaryOptions,
+    opts: FlagSummaryOptions,
 ) {
     dst.overall.add(counts);
     dst.antenna.entry(a1.to_string()).or_default().add(counts);

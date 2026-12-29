@@ -69,6 +69,17 @@ def test_flagdata_summary_counts_stored_flags_in_both_formats(tmp_path):
         assert second_scan["scan"] == {"2": {"flagged": 1, "total": 1920}}
         assert second_scan["spw:channel"]["0:0"] == {"flagged": 0, "total": 240}
         assert second_scan["spw:channel"]["0:1"] == {"flagged": 1, "total": 240}
+        # CASA numbers the selected channels densely, including disjoint ranges.
+        # Field bounds filter the whole field, leaving its unflagged bins intact.
+        subset = dict(spw="0:1~2;5~6", spwchan=True, minabs=1)
+        flagged = {"flagged": 1, "total": 480}
+        assert tasks.flagdata(**args, **subset)["spw:channel"] == {"0:0": flagged}
+        fields = tasks.flagdata(**args, **subset, fieldcnt=True)
+        field = "trial" if source == native else "trial_0"
+        assert fields[field]["spw:channel"] == {
+            f"0:{index}": {"flagged": int(index == 0), "total": 480}
+            for index in range(4)
+        }
         assert not source.with_name(source.name + ".flagversions").exists()
 
     selected_v2 = tasks.flagdata(vis=str(native), mode="summary", antenna="0")
