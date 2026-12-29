@@ -92,6 +92,7 @@ impl StManArrayFileReader {
                 StorageError::FormatMismatch("fixed array payload size overflow".into())
             })?
             .div_ceil(8);
+        self.seek_nearby_record(offset)?;
         if !self.read_shape_into(offset, shape)? || shape.as_slice() != expected {
             return Ok(false);
         }

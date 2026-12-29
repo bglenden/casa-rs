@@ -5,6 +5,45 @@ use super::*;
 use tempfile::TempDir;
 
 #[test]
+fn fixed_cells_keep_read_ahead_across_interleaved_records() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("gains.arr");
+    let mut writer = StManArrayFileWriter::create(&path, false, 0).unwrap();
+    let mut write = |values| {
+        writer
+            .write_array(
+                &Value::Array(ArrayValue::from_f32_vec(values)),
+                CasacoreDataType::TpFloat,
+            )
+            .unwrap()
+    };
+    let first = write(vec![1.5, -2.0]);
+    write(vec![3.0; 4]);
+    let next = write(vec![4.0, 0.5]);
+    // Extend the file beyond read-ahead so a refill moves the file position.
+    write(vec![0.0; 16384]);
+    writer.finish().unwrap();
+    drop(writer);
+
+    let mut reader = StManArrayFileReader::open(&path, false).unwrap();
+    let buffered_end = reader.file.get_mut().stream_position().unwrap();
+    let mut shape = Vec::new();
+    let mut values = Vec::<f32>::new();
+    for offset in [first, next, first] {
+        assert!(
+            reader
+                .append_fixed_shape(offset, &[2], &mut shape, &mut values)
+                .unwrap()
+        );
+        assert_eq!(
+            reader.file.get_mut().stream_position().unwrap(),
+            buffered_end
+        );
+    }
+    assert_eq!(values, [1.5, -2.0, 4.0, 0.5, 1.5, -2.0]);
+}
+
+#[test]
 fn shape_scans_reuse_buffered_headers_in_both_directions() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("shapes.arr");
