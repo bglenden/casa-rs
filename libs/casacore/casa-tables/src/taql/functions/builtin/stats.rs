@@ -72,23 +72,30 @@ pub(super) fn rms(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError
     if arr.data.is_empty() {
         return Ok(ExprValue::Null);
     }
-    let (mut squares, mut count) = (0.0, 0_usize);
-    for (index, value) in arr.data.iter().enumerate() {
-        // RMS requires real elements even at masked positions.
-        let x = match value {
-            ExprValue::Float(x) => *x,
-            ExprValue::Int(x) => *x as f64,
-            _ => {
-                return Err(TaqlError::TypeError {
-                    message: format!("{name}() requires real elements, got {}", value.type_name()),
-                });
+    // Check every element, including masked positions, before squaring.
+    let samples = arr.data.iter().map(|value| match value {
+        ExprValue::Float(x) => Ok(*x),
+        ExprValue::Int(x) => Ok(*x as f64),
+        _ => Err(TaqlError::TypeError {
+            message: format!("{name}() requires real elements, got {}", value.type_name()),
+        }),
+    });
+    let (squares, count) = if let Some(flags) = mask {
+        let (mut squares, mut count) = (0.0, 0_usize);
+        for (sample, &flag) in samples.zip(flags) {
+            let x = sample?;
+            if !flag {
+                squares += x * x;
+                count += 1;
             }
-        };
-        if !mask.is_some_and(|flags| flags[index]) {
-            squares += x * x;
-            count += 1;
         }
-    }
+        (squares, count)
+    } else {
+        let squares = samples
+            .map(|value| value.map(|x| x * x))
+            .sum::<Result<f64, _>>()?;
+        (squares, arr.data.len())
+    };
     // Casacore MArrayMath::rms returns zero for a fully masked cell.
     Ok(ExprValue::Float(if count == 0 {
         0.0
