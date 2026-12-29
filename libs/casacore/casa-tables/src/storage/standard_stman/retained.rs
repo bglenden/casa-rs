@@ -294,6 +294,62 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_shared_column_reads_each_indirect_source_once() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("input");
+        let schema = TableSchema::new(vec![
+            ColumnSchema::array_variable("a", PrimitiveType::Int32, None),
+            ColumnSchema::scalar("remove", PrimitiveType::Int32),
+            ColumnSchema::array_variable("b", PrimitiveType::Int32, None),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        let cell = |row: i32| ArrayValue::from_i32_vec(vec![row; 1 + row as usize % 7]);
+        for row in 0..257 {
+            let mut fields = vec![
+                RecordField::new("a", Value::Array(cell(row))),
+                RecordField::new("remove", Value::Scalar(ScalarValue::Int32(row))),
+            ];
+            if row % 3 != 0 {
+                fields.push(RecordField::new("b", Value::Array(cell(1000 + row))));
+            }
+            table.add_row(RecordValue::new(fields)).unwrap();
+        }
+        table
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+        let mut writer = Table::open(TableOptions::new(&path)).unwrap();
+        let before = INDEX_READS.get();
+        writer
+            .remove_columns_preserving_managers(&["remove"])
+            .unwrap();
+        // Two surviving columns and one reopen. A retained layout can skip a parse.
+        assert!(INDEX_READS.get() - before <= 3);
+        let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        assert!(!reopened.schema().unwrap().contains_column("remove"));
+        let cells = |name| {
+            reopened
+                .column_accessor(name)
+                .unwrap()
+                .array_cells_owned_uncached(&[256, 0, 1, 255])
+                .unwrap()
+        };
+        assert_eq!(
+            cells("a"),
+            vec![
+                Some(cell(256)),
+                Some(cell(0)),
+                Some(cell(1)),
+                Some(cell(255))
+            ]
+        );
+        assert_eq!(
+            cells("b"),
+            vec![Some(cell(1256)), None, Some(cell(1001)), None]
+        );
+    }
+
+    #[test]
     fn selected_indirect_array_reads_reuse_retained_layout() {
         let root = tempfile::tempdir().expect("test directory");
         let path = root.path().join("indirect");
