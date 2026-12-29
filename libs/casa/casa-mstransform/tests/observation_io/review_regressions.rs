@@ -142,6 +142,67 @@ fn concat_msv4_distinguishes_same_scan_number_with_different_intents() {
     );
 }
 
+/// The writer carries one flag, weight and UVW array per dataset. A
+/// second visibility group may only use that same set of variables.
+#[test]
+fn concat_msv4_keeps_the_input_groups_role_bindings() {
+    use std::fs;
+
+    for (group, role) in [
+        ("corrected", None),
+        ("corrected", Some("flag")),
+        ("model", Some("weight")),
+        ("corrected", Some("uvw")),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let source = fixture(root.path(), "ms_trial.ps.zarr");
+        let dataset = source.join("ms_trial_0");
+        let extra = fixture(&root.path().join("extra"), "ms_trial.ps.zarr").join("ms_trial_0");
+        let visibility = format!("VISIBILITY_{}", group.to_uppercase());
+        fs::rename(extra.join("VISIBILITY"), dataset.join(&visibility)).unwrap();
+        for path in [&source, &dataset] {
+            let header = path.join("zarr.json");
+            let mut doc: serde_json::Value =
+                serde_json::from_slice(&fs::read(&header).unwrap()).unwrap();
+            doc.as_object_mut().unwrap().remove("consolidated_metadata");
+            if path == &dataset {
+                let groups = &mut doc["attributes"]["data_groups"];
+                let mut added = groups["base"].clone();
+                added["correlated_data"] = visibility.clone().into();
+                if let Some(role) = role {
+                    let variable = role.to_uppercase();
+                    let separate = format!("{variable}_{}", group.to_uppercase());
+                    fs::rename(extra.join(variable), dataset.join(&separate)).unwrap();
+                    added[role] = separate.into();
+                }
+                groups[group] = added;
+            }
+            fs::write(header, doc.to_string()).unwrap();
+        }
+
+        let output = root.path().join("combined.ps.zarr");
+        let request = serde_json::from_value(serde_json::json!({
+            "vis": [source], "concatvis": output, "outformat": "msv4",
+            "freqtol": "", "dirtol": "", "respectname": false, "timesort": false,
+            "copypointing": false, "visweightscale": [], "forcesingleephemfield": "",
+        }))
+        .unwrap();
+        if let Some(role) = role {
+            let error = concat(&request).expect_err(role);
+            assert!(
+                matches!(error, casa_observation::ObservationError::Unsupported { what }
+                if what.contains("do not share")),
+                "{error}"
+            );
+            assert!(!output.exists());
+        } else {
+            concat(&request).expect("shared roles");
+            let out = Msv4Observation::open(&output).unwrap();
+            assert!(out.catalogue().partitions[0].data_group(group).is_some());
+        }
+    }
+}
+
 #[test]
 fn mstransform_observation_preserves_zero_weight_visibility_and_flagged_zero_weight() {
     let root = tempfile::tempdir().expect("root");

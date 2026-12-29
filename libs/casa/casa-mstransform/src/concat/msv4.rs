@@ -16,10 +16,10 @@ use casa_ms::observation_io::{
     OpenOptions, is_msv4_store,
 };
 use casa_observation::{
-    AntennaId, AntennaPointing, BatchBuffers, BatchHeader, Catalogue, CorrelationAxis,
-    DataGroupEntry, FieldId, MergeTolerance, Observation, ObservationError, ObservationId,
-    PartitionEntry, PartitionId, Roles, ScanEntry, ScanId, Shared, Sharing, TimeBaselineGrid,
-    VisibilityBatch, VisibilityUnits, WeightRule, merge,
+    AntennaId, AntennaPointing, BatchBuffers, BatchHeader, Catalogue, CorrelationAxis, FieldId,
+    MergeTolerance, Observation, ObservationError, ObservationId, PartitionEntry, PartitionId,
+    Roles, ScanEntry, ScanId, Shared, Sharing, TimeBaselineGrid, VisibilityBatch, VisibilityUnits,
+    WeightRule, merge,
 };
 use ndarray::ArrayView3;
 use num_complex::Complex32;
@@ -482,43 +482,28 @@ fn convert_partition_entry(
         .map(|s| ctx.map.states[s.0 as usize])
         .collect();
 
-    let first_group = entry
-        .data_groups
-        .first()
+    let (_, initial) = entry
+        .initialization_group()
         .ok_or_else(|| invalid("concat input partition has no data group"))?;
     let data_groups = ctx
         .groups
         .iter()
         .map(|group| {
-            let units = if let Some((_, existing)) = entry.data_group(group) {
-                existing.units.clone()
-            } else if group == "corrected" {
-                ctx.losses.push(
-                    Loss::Defaulted(
-                        "corrected data group of an input without it (base is written)".to_string(),
-                    )
-                    .to_string(),
-                );
-                first_group.units.clone()
-            } else {
-                ctx.losses.push(
-                    Loss::Defaulted(
-                        "model data group of an input without it (CASA initial model is written)"
-                            .to_string(),
-                    )
-                    .to_string(),
-                );
-                VisibilityUnits::Jansky
-            };
-            DataGroupEntry {
-                name: group.clone(),
-                visibilities: first_group.visibilities.clone(),
-                flags: first_group.flags.clone(),
-                weights: first_group.weights.clone(),
-                uvw: first_group.uvw.clone(),
-                units,
-                uvw_frame: first_group.uvw_frame,
+            // The dataset writer checks that all groups share flags, weights
+            // and UVW. Only a group we synthesize inherits those roles.
+            if let Some((_, existing)) = entry.data_group(group) {
+                return existing.clone();
             }
+            let mut generated = initial.clone();
+            generated.name.clone_from(group);
+            let reason = if group == "corrected" {
+                "corrected data group of an input without it (base is written)"
+            } else {
+                generated.units = VisibilityUnits::Jansky;
+                "model data group of an input without it (CASA initial model is written)"
+            };
+            ctx.losses.push(Loss::Defaulted(reason.into()).to_string());
+            generated
         })
         .collect();
 
