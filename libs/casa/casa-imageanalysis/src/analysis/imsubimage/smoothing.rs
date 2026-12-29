@@ -486,6 +486,29 @@ impl<'a> ImageSmoothing<'a> {
             .and(input.lanes(axis))
             .and(input_valid.lanes(axis))
             .for_each(|mut value_out, mut mask_out, value_in, mask_in| {
+                if matches!(
+                    (self.options.kernel, self.options.decimate),
+                    (SmoothingKernel::Hanning, Some(DecimationMethod::Copy))
+                ) {
+                    // Retained centers are 1, 3, … so adjacent windows share one
+                    // neighbor. Invalid samples contribute zero, but only the
+                    // center determines the output mask.
+                    let sample = |i: usize| {
+                        if mask_in[i] {
+                            value_in[i]
+                        } else {
+                            T::default()
+                        }
+                    };
+                    let mut left = sample(0);
+                    for (out, center) in self.samples.centers().enumerate() {
+                        let right = sample(center + 1);
+                        value_out[out] = hanning_interior(left, sample(center), right);
+                        mask_out[out] = mask_in[center];
+                        left = right;
+                    }
+                    return;
+                }
                 let line: Vec<_> = value_in
                     .iter()
                     .zip(mask_in.iter())
