@@ -92,8 +92,8 @@ fn descend<'a>(
     Ok(current)
 }
 
-/// Defines `name` in `record`: a new field takes the value's natural type,
-/// an existing one keeps its own.
+/// `TableProxy::putKeywordSet` takes field names literally, including dots.
+/// A new field takes the value's natural type and an existing one keeps its own.
 fn store(record: &mut RecordValue, name: &str, value: Incoming) -> Result<(), Fail> {
     match record.get_mut(name) {
         Some(old) => {
@@ -388,7 +388,6 @@ impl State {
         })
     }
 
-    /// `putkeywords(value)`: each field is defined as `putkeyword` does.
     pub(super) fn putkeywords(
         &mut self,
         fields: Vec<(String, Incoming)>,
@@ -396,7 +395,7 @@ impl State {
     ) -> Reply {
         self.write(Target::TableKeywords, log, move |table| {
             for (name, value) in fields {
-                put(table.keywords_mut(), &KeywordRef::Name(name), value, false)?;
+                store(table.keywords_mut(), &name, value)?;
             }
             Ok(())
         })
@@ -451,7 +450,7 @@ impl State {
         self.write(Target::ColumnKeywords, log, move |table| {
             edit_column(table, &column, |keywords| {
                 for (name, value) in fields {
-                    put(keywords, &KeywordRef::Name(name), value, false)?;
+                    store(keywords, &name, value)?;
                 }
                 Ok(())
             })
