@@ -105,7 +105,7 @@ pub(super) fn touvw(
     input: &RecordArg,
     lines: &mut Vec<LogLine>,
 ) -> PyResult<CasaValue> {
-    let source = match Measures::read(input) {
+    let mut source = match Measures::read(input) {
         Ok(source) if source.values[0].kind() == MeasureKind::Baseline => source,
         Ok(_) => {
             return Ok(failed_tuple(
@@ -116,7 +116,7 @@ pub(super) fn touvw(
         }
         Err(error) => return Ok(failed_tuple(lines, error.message(), 3)),
     };
-    let source = match source.resolve(state, "J2000")? {
+    source = match source.resolve(state, "J2000")? {
         Ok(source) => source,
         Err(error) => return Ok(failed_tuple(lines, error, 3)),
     };
@@ -144,24 +144,19 @@ pub(super) fn touvw(
     let rate = std::f64::consts::PI / 180.0 / 240.0 / 1.002_737_909_350_795;
     let mut xyz = Vec::with_capacity(3 * source.values.len());
     let mut dot = Vec::with_capacity(xyz.capacity());
-    let result = source
-        .map(|value| {
-            let vector =
-                casa_core::measures::baseline::j2000_baseline_uvw(cartesian(value)?, &direction);
-            xyz.extend(vector);
-            dot.extend([
-                (-sd * vector[1] + cd * vector[2]) * rate,
-                sd * vector[0] * rate,
-                -cd * vector[0] * rate,
-            ]);
-            Ok(Measure {
-                refer: "J2000",
-                value: MeasureValue::Uvw(vector),
-            })
-        })
-        .expect("baseline kind checked");
+    for measure in &mut source.values {
+        let baseline = cartesian(*measure).expect("baseline kind checked");
+        let vector = casa_core::measures::baseline::j2000_baseline_uvw(baseline, &direction);
+        xyz.extend(vector);
+        dot.extend([
+            (-sd * vector[1] + cd * vector[2]) * rate,
+            sd * vector[0] * rate,
+            -cd * vector[0] * rate,
+        ]);
+        measure.value = MeasureValue::Uvw(vector);
+    }
     Ok(CasaValue::Tuple(vec![
-        result.to_value(),
+        source.to_value(),
         quantity_vector(xyz, "m"),
         quantity_vector(dot, "m/s"),
     ]))
