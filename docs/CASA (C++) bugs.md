@@ -8389,6 +8389,27 @@ Regridding FLOAT_DATA likewise leaves those cells undefined in CASA. The
 native regrid uses the selected calibrated noise spectrum and the output
 flags for the scalar reductions (#1618).
 
+## A spectral stride can shift the frequency assigned to each visibility
+
+On `ms_trial.ms`, run CASA 6.7.6.14 `split` or `mstransform` with
+`datacolumn="data"`, no averaging and `spw="0:0~7^2"`. Repeat with
+`spw="0:0;2;4;6"`. Both outputs contain the exact input visibilities and
+flags from channels 0, 2, 4 and 6. The stride shifts every `CHAN_FREQ`
+up by 64 MHz and doubles the reported `CHAN_WIDTH` to 256 MHz. Its first
+centre is 44.064 GHz even though the visibility comes from 44 GHz. The
+explicit list keeps the sampled frequencies and 128 MHz widths.
+
+The shift follows the sign of the frequency increment. On the descending
+ALMA window in `mssel_test_small.ms`, `spw="1:5~60^2"` shifts the centres
+down by 15.625 MHz relative to the selected odd channels. The same samples
+listed explicitly retain their original centres. For this CASA comparison
+a copy of the fixture omitted links to absent ASDM subtables.
+
+With MSv4 input or output, casa-rs preserves the selected channels' centres
+and widths. The skipped channels contribute no data to those samples.
+The MSv2-only task path follows CASA's stride convention. See
+`msv4_channel_stride_keeps_the_sampled_frequencies_and_widths`.
+
 ## A terminal channel stride can leave an incomplete SPECTRAL_WINDOW
 
 CASA 6.7.6.14 accepts `mstransform(spw="0:0~8^2", hanning=True)` on a
