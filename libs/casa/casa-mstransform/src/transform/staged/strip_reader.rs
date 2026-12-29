@@ -426,14 +426,9 @@ pub(super) struct StripPlan<'a> {
 pub(super) fn strip_row_limit(
     span_len: usize,
     last_corr: Option<usize>,
-    read_weight_spec: bool,
-    read_sigma_spec: bool,
-    vis_bytes_per_sample: usize,
+    bytes_per_sample: usize,
     row_tile_hint: Option<usize>,
 ) -> usize {
-    let bytes_per_sample = 1
-        + 4 * (usize::from(read_weight_spec) + usize::from(read_sigma_spec))
-        + vis_bytes_per_sample;
     let row_bytes = span_len
         .saturating_mul(last_corr.unwrap_or(4).max(1))
         .saturating_mul(bytes_per_sample)

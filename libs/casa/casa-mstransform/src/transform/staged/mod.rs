@@ -710,7 +710,7 @@ fn prepare_write(input: WritePreparation<'_, '_>) -> Result<PreparedWrite, MsTra
             path: request.output_ms.display().to_string(),
             reason: error.to_string(),
         })?;
-    let fast_arrays = fast_arrays::FastArrayPath::try_new(
+    let mut fast_arrays = fast_arrays::FastArrayPath::try_new(
         &fast_arrays::FastArrayConfig {
             writes_rows,
             copies_per_row,
@@ -748,6 +748,9 @@ fn prepare_write(input: WritePreparation<'_, '_>) -> Result<PreparedWrite, MsTra
         visibility,
         &write_session,
     );
+    if let Some(path) = &mut fast_arrays {
+        path.skip_undefined_spectra(input.main_table(), spectra, metadata_work)?;
+    }
     let stage_started_at = Instant::now();
     let partitioned_rows;
     let scalar_input_rows = if copies_per_row == 1 {
