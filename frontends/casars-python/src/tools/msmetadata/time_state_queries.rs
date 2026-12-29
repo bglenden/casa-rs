@@ -200,12 +200,7 @@ impl PyMsMetadata {
             py,
             |_, index| {
                 let range = interval(time, tol)?;
-                let fields: BTreeSet<_> = index
-                    .samples()
-                    .filter(|sample| range.contains(&sample.time.0))
-                    .map(|sample| sample.field)
-                    .collect();
-                Ok(int_array(fields))
+                Ok(int_array(index.fields_at_times(&range)))
             },
             |source| {
                 let range = interval(time, tol).map_err(runtime_error)?;

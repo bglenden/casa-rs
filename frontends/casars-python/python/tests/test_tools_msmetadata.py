@@ -419,6 +419,36 @@ def test_msmetadata_safe_time_selection_boundaries(native_dataset):
         assert metadata.done()
 
 
+def test_msmetadata_fieldsfortimes_includes_ties_but_skips_gaps(native_dataset):
+    table = tools.table()
+    assert table.open(str(native_dataset / "FIELD"), nomodify=False)
+    assert table.addrows(1)
+    for name in table.colnames():
+        if table.iscelldefined(name, 0):
+            assert table.putcell(name, 1, table.getcell(name, 0))
+    assert table.putcell("NAME", 1, "other")
+    assert table.done()
+
+    assert table.open(str(native_dataset), nomodify=False)
+    first, middle, last = np.unique(table.getcol("TIME"))
+    assert table.getcell("TIME", 0) == table.getcell("TIME", 1) == first
+    assert table.putcell("FIELD_ID", 0, 1)
+    assert table.done()
+
+    metadata = tools.msmetadata()
+    assert metadata.open(str(native_dataset))
+    try:
+        both = np.array([0, 1], dtype=np.int64)
+        empty = np.array([], dtype=np.int64)
+        np.testing.assert_array_equal(metadata.fieldsfortimes(first), both, strict=True)
+        np.testing.assert_array_equal(metadata.fieldsfortimes(middle, middle - first), both, strict=True)
+        np.testing.assert_array_equal(metadata.fieldsfortimes(middle), np.array([0]), strict=True)
+        np.testing.assert_array_equal(metadata.fieldsfortimes((middle + last) / 2), empty, strict=True)
+        np.testing.assert_array_equal(metadata.fieldsfortimes(np.nextafter(first, middle)), empty, strict=True)
+    finally:
+        assert metadata.done()
+
+
 def test_msmetadata_window_name_and_numpy_time_selector_forms(native_dataset):
     casatools = pytest.importorskip("casatools")
     assert casatools.version_string().replace("-", ".") == "6.7.6.14"

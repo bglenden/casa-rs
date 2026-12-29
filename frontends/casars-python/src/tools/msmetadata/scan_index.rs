@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
+use std::ops::RangeInclusive;
 
 use casa_ms::observation_io::visit_msv2_scan_samples;
 use casa_ms::{MeasurementSet, MsError, MsResult};
@@ -139,6 +140,38 @@ impl ScanIndex {
 
     pub(super) fn samples(&self) -> impl Iterator<Item = &Sample> {
         self.scans.values().flat_map(|scan| scan.samples.iter())
+    }
+
+    pub(super) fn fields_at_times(&self, range: &RangeInclusive<f64>) -> BTreeSet<i32> {
+        let mut fields = BTreeSet::new();
+        if range.is_empty() {
+            return fields;
+        }
+        // Time leads Sample's ordering. Include every field, window and state
+        // tied at either endpoint, even for a single requested instant.
+        let bound = |time, id| Sample {
+            time: Time(time),
+            field: id,
+            spw: id,
+            state: id,
+        };
+        let lower = bound(*range.start(), i32::MIN);
+        let upper = bound(*range.end(), i32::MAX);
+        for scan in self.scans.values() {
+            let (Some(first), Some(last)) = (scan.samples.first(), scan.samples.last()) else {
+                continue;
+            };
+            if *last < lower || *first > upper {
+                continue;
+            }
+            if lower <= *first && *last <= upper {
+                fields.extend(&scan.fields);
+            } else {
+                // A scan can span gaps with no acquired samples.
+                fields.extend(scan.samples.range(lower..=upper).map(|sample| sample.field));
+            }
+        }
+        fields
     }
 
     pub(super) fn matching(
