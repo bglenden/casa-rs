@@ -2539,15 +2539,7 @@ def sky_model(tmp_path: Path) -> Path:
     return root / "simulator_model.image"
 
 
-@needs_measures
-@pytest.mark.parametrize(("outformat", "corrupt"), [
-    ("msv2", False), ("msv4", False), ("msv2", True), ("msv4", True),
-])
-def test_single_dish_sdgrid_creation_preserves_complex_autocorrelations(tmp_path, outformat, corrupt):
-    model = sky_model(tmp_path)
-    path = tmp_path / ("dish.ms" if outformat == "msv2" else "dish.ps.zarr")
-    sm = simulator(backend="cpu", workers=1)
-    assert sm.open(str(path), outformat=outformat)
+def configure_single_dish(sm: simulator) -> None:
     assert sm.setconfig(
         telescopename="VLA", x=X[:1], y=Y[:1], z=Z[:1], dishdiameter=[25.0],
         mount=["ALT-AZ"], antname=["A1"], padname=["P1"], coordsystem="global",
@@ -2559,6 +2551,44 @@ def test_single_dish_sdgrid_creation_preserves_complex_autocorrelations(tmp_path
     assert sm.setfeed(mode="perfect R L")
     assert sm.setfield(sourcename="F", sourcedirection=DIRECTION)
     assert sm.settimes(integrationtime="10s", usehourangle=False, referencetime=REFERENCE)
+
+
+@needs_measures
+def test_single_dish_tracks_elevation_and_scan_weights(tmp_path: Path) -> None:
+    path = tmp_path / "track.ms"
+    sm = simulator(backend="cpu", workers=1)
+    assert sm.open(str(path))
+    configure_single_dish(sm)
+    assert sm.setlimits(elevationlimit="8deg")
+    # Near transit, below the horizon half a day later, then back near transit.
+    for start, weight in [(0, 0.25), (43200, 4.0), (86400, 2.0)]:
+        assert sm.setauto(weight)
+        assert sm.observe("F", "L", starttime=f"{start}s", stoptime=f"{start + 20}s")
+    assert sm.close()
+
+    with closing(open_table(path)) as table:
+        assert table.nrows() == 6
+        np.testing.assert_array_equal(read_column(table, "UVW"), 0.0)
+        np.testing.assert_array_equal(read_column(table, "SIGMA"), 1.0)
+        weights = np.repeat([0.25, 4.0, 2.0], 2)
+        np.testing.assert_array_equal(read_column(table, "WEIGHT"),
+                                      np.broadcast_to(weights[:, None], (6, 2)))
+        flags = np.repeat([False, True, False], 2)
+        np.testing.assert_array_equal(read_column(table, "FLAG_ROW"), flags)
+        np.testing.assert_array_equal(read_column(table, "FLAG"),
+                                      np.broadcast_to(flags[:, None, None], (6, 2, 4)))
+
+
+@needs_measures
+@pytest.mark.parametrize(("outformat", "corrupt"), [
+    ("msv2", False), ("msv4", False), ("msv2", True), ("msv4", True),
+])
+def test_single_dish_sdgrid_creation_preserves_complex_autocorrelations(tmp_path, outformat, corrupt):
+    model = sky_model(tmp_path)
+    path = tmp_path / ("dish.ms" if outformat == "msv2" else "dish.ps.zarr")
+    sm = simulator(backend="cpu", workers=1)
+    assert sm.open(str(path), outformat=outformat)
+    configure_single_dish(sm)
     assert sm.setoptions(ftmachine="sd", gridfunction="BOX")
     assert sm.setauto(1.0)
     assert sm.observe("F", "L", starttime="0s", stoptime="20s")
