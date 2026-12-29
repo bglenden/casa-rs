@@ -241,7 +241,10 @@ struct MixedTransform {
     inputs: Vec<AxisSetting>,
     outputs: Vec<AxisSetting>,
     world_axes: Vec<bool>,
-    reference_pixel: Vec<f64>,
+    // The input layout is fixed for the batch. Each column overwrites every
+    // supplied axis, leaving the other slots at their reference values.
+    pixels: Vec<f64>,
+    world: Vec<f64>,
     reference_world: Vec<f64>,
     relative_world_reference: Vec<f64>,
 }
@@ -273,7 +276,6 @@ impl MixedTransform {
             .iter()
             .map(|axis| !matches!(axis.units, AxisUnits::Pixel))
             .collect();
-        let reference_pixel = coordinates.reference_pixel();
         let reference_world = coordinates.reference_value();
         let mut relative_world_reference = reference_world.clone();
         coordinates
@@ -283,30 +285,31 @@ impl MixedTransform {
             inputs,
             outputs,
             world_axes,
-            reference_pixel,
+            pixels: coordinates.reference_pixel(),
+            world: reference_world.clone(),
             reference_world,
             relative_world_reference,
         })
     }
 
-    fn apply(&self, coordinates: &CoordinateSystem, values: &[f64]) -> PyResult<Vec<f64>> {
-        let mut world = self.reference_world.clone();
-        let mut pixels = self.reference_pixel.clone();
-        let mut relative_world = self.relative_world_reference.clone();
-        let mut relative_pixels = vec![0.0; pixels.len()];
-        let mut has_relative_world = false;
-        let mut has_relative_pixel = false;
-        for (axis, (format, &value)) in self.inputs.iter().zip(values).enumerate() {
+    fn apply(&mut self, coordinates: &CoordinateSystem, values: &mut [f64]) -> PyResult<()> {
+        let mut relative_world = Vec::new();
+        let mut relative_pixels = Vec::new();
+        for (axis, (format, &value)) in self.inputs.iter().zip(values.iter()).enumerate() {
             match (&format.units, format.absolute) {
-                (AxisUnits::Pixel, true) => pixels[axis] = value,
+                (AxisUnits::Pixel, true) => self.pixels[axis] = value,
                 (AxisUnits::Pixel, false) => {
+                    if relative_pixels.is_empty() {
+                        relative_pixels = vec![0.0; values.len()];
+                    }
                     relative_pixels[axis] = value;
-                    has_relative_pixel = true;
                 }
-                (AxisUnits::World(scale), true) => world[axis] = value * scale,
+                (AxisUnits::World(scale), true) => self.world[axis] = value * scale,
                 (AxisUnits::World(scale), false) => {
+                    if relative_world.is_empty() {
+                        relative_world = self.relative_world_reference.clone();
+                    }
                     relative_world[axis] = value * scale;
-                    has_relative_world = true;
                 }
                 (AxisUnits::Velocity(conversion), absolute) => {
                     let value = if absolute {
@@ -314,14 +317,14 @@ impl MixedTransform {
                     } else {
                         value + conversion.mixed_velocity(self.reference_world[axis])?
                     };
-                    world[axis] = conversion.mixed_frequency(value)?;
+                    self.world[axis] = conversion.mixed_frequency(value)?;
                 }
             }
         }
-        if has_relative_pixel {
+        if !relative_pixels.is_empty() {
             OutputFrame::Absolute.apply(coordinates, &mut relative_pixels, false)?;
         }
-        if has_relative_world {
+        if !relative_world.is_empty() {
             coordinates
                 .convert_world_offsets(&mut relative_world, true)
                 .map_err(raised)?;
@@ -329,62 +332,59 @@ impl MixedTransform {
         for (axis, format) in self.inputs.iter().enumerate() {
             if !format.absolute {
                 match format.units {
-                    AxisUnits::Pixel => pixels[axis] = relative_pixels[axis],
-                    AxisUnits::World(_) => world[axis] = relative_world[axis],
+                    AxisUnits::Pixel => self.pixels[axis] = relative_pixels[axis],
+                    AxisUnits::World(_) => self.world[axis] = relative_world[axis],
                     AxisUnits::Velocity(_) => (),
                 }
             }
         }
         let pixel = coordinates
-            .pixels_from_mixed(&world, &pixels, &self.world_axes)
+            .pixels_from_mixed(&self.world, &self.pixels, &self.world_axes)
             .map_err(raised)?;
+        values.copy_from_slice(&pixel);
         if self
             .outputs
             .iter()
             .all(|axis| axis.absolute && matches!(axis.units, AxisUnits::Pixel))
         {
-            return Ok(pixel);
+            return Ok(());
         }
-        let mut relative_pixels = pixel.clone();
-        OutputFrame::Relative.apply(coordinates, &mut relative_pixels, false)?;
+        OutputFrame::Relative.apply(coordinates, values, false)?;
         if self
             .outputs
             .iter()
             .all(|axis| !axis.absolute && matches!(axis.units, AxisUnits::Pixel))
         {
-            return Ok(relative_pixels);
+            return Ok(());
         }
         let world = coordinates.to_world(&pixel).map_err(raised)?;
-        let mut relative_world = world.clone();
         if self
             .outputs
             .iter()
             .any(|axis| !axis.absolute && matches!(axis.units, AxisUnits::World(_)))
         {
+            relative_world.clone_from(&world);
             coordinates
                 .convert_world_offsets(&mut relative_world, false)
                 .map_err(raised)?;
         }
-        self.outputs
-            .iter()
-            .enumerate()
-            .map(|(axis, format)| {
-                Ok(match (&format.units, format.absolute) {
-                    (AxisUnits::Pixel, true) => pixel[axis],
-                    (AxisUnits::Pixel, false) => relative_pixels[axis],
-                    (AxisUnits::World(scale), true) => world[axis] / scale,
-                    (AxisUnits::World(scale), false) => relative_world[axis] / scale,
-                    (AxisUnits::Velocity(conversion), absolute) => {
-                        let velocity = conversion.mixed_velocity(world[axis])?;
-                        if absolute {
-                            velocity
-                        } else {
-                            velocity - conversion.mixed_velocity(self.reference_world[axis])?
-                        }
+        for (axis, format) in self.outputs.iter().enumerate() {
+            values[axis] = match (&format.units, format.absolute) {
+                (AxisUnits::Pixel, true) => pixel[axis],
+                (AxisUnits::Pixel, false) => continue,
+                (AxisUnits::World(scale), true) => world[axis] / scale,
+                (AxisUnits::World(scale), false) => relative_world[axis] / scale,
+                (AxisUnits::Velocity(conversion), absolute) => {
+                    let velocity = conversion.mixed_velocity(world[axis])?;
+                    if absolute {
+                        velocity
+                    } else {
+                        velocity - conversion.mixed_velocity(self.reference_world[axis])?
                     }
-                })
-            })
-            .collect()
+                }
+            };
+        }
+        Ok(())
     }
 }
 
@@ -460,7 +460,7 @@ impl PyCoordsys {
         unitsout: Option<&Bound<'_, PyAny>>,
         shape: MixShape,
     ) -> PyResult<Py<PyAny>> {
-        let values = double_values(coordin, "convert")?;
+        let mut values = double_values(coordin, "convert")?;
         let input = MixFormat::capture(
             unitsin,
             absin.values("absin", "convert")?,
@@ -474,13 +474,13 @@ impl PyCoordsys {
             "dopplerout",
         )?;
         let shape = shape.values("convert")?;
-        let result = py.detach(|| {
+        py.detach(|| {
             let mut state = self.state();
             install_range_from_shape(&mut state.coordinates, &shape);
-            let transform = MixedTransform::new(&state.coordinates, values.len(), input, output)?;
-            transform.apply(&state.coordinates, &values)
+            MixedTransform::new(&state.coordinates, values.len(), input, output)?
+                .apply(&state.coordinates, &mut values)
         })?;
-        CasaValue::floats(result).into_python(py)
+        CasaValue::floats(values).into_python(py)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -514,20 +514,16 @@ impl PyCoordsys {
         let result = py.detach(|| {
             let mut state = self.state();
             install_range_from_shape(&mut state.coordinates, &shape);
-            let values = values
+            let mut values = values
                 .ok_or_else(|| raised("Failed AlwaysAssert coordIn.shape().nelements()==2"))?;
-            let transform = MixedTransform::new(&state.coordinates, values.nrows(), input, output)?;
-            let mut result = Array2::<f64>::zeros(values.dim().f());
-            for (at, mut converted) in values.columns().into_iter().zip(result.columns_mut()) {
-                let at = at.as_slice().expect("contiguous coordinate column");
-                for (entry, value) in converted
-                    .iter_mut()
-                    .zip(transform.apply(&state.coordinates, at)?)
-                {
-                    *entry = value;
-                }
+            let mut transform =
+                MixedTransform::new(&state.coordinates, values.nrows(), input, output)?;
+            // matrix_argument owns a Fortran-order snapshot, independent of the caller.
+            for mut column in values.columns_mut() {
+                let point = column.as_slice_mut().expect("contiguous coordinate column");
+                transform.apply(&state.coordinates, point)?;
             }
-            Ok::<_, PyErr>(result)
+            Ok::<_, PyErr>(values)
         })?;
         Ok(result.into_pyarray(py).into_any().unbind())
     }

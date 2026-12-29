@@ -100,6 +100,35 @@ def test_affine_mixed_flags_and_unit_forms(casa):
         np.testing.assert_allclose(cs.convertmany(np.array([[True, False], [False, True]])), [[1, 0], [0, 1]], atol=1e-12)
 
 
+def test_convertmany_mixed_offsets_leave_input_untouched(casa):
+    source = np.asfortranarray([[0.25, 0.0, -1.0, 3.5], [1000.0, 3000.0, -4000.0, 2.5]])
+    for api in (tools, casa):
+        cs = linear(api)
+        for points in (source.copy(order="F"), source[:, ::-1]):
+            before = points.copy()
+            expected = np.vstack((before[0] * 200, before[1] / 4000))
+            points.flags.writeable = False
+            actual = cs.convertmany(
+                points, absin=[False, False], unitsin=["pix", "ms"],
+                absout=[False, False], unitsout=["cm", "pix"],
+            )
+            assert actual.flags.f_contiguous and not np.shares_memory(actual, points)
+            np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-10)
+            np.testing.assert_array_equal(points, before)
+        cs.done()
+
+
+def test_convertmany_late_error_keeps_valid_prefix_private(casa):
+    for api in (tools, casa):
+        cs = api.coordsys().newcoordsys(stokes="I Q U V")
+        pixels = np.array([[1.0, 2.0, 4.0]])
+        with pytest.raises(RuntimeError, match="out of range"):
+            cs.convertmany(pixels, unitsin="pix")
+        np.testing.assert_array_equal(pixels, [[1.0, 2.0, 4.0]])
+        np.testing.assert_array_equal(cs.convertmany(pixels[:, :2], unitsin="pix"), [[2.0, 3.0]])
+        cs.done()
+
+
 def test_mixed_sky_axes_and_shape_lifetime(casa):
     points = np.column_stack((POINT, [6.6, 8.25, 5.8], [3.1, 4.2, 13.5]))
     world = np.column_stack([sky_world(point) for point in points.T])
