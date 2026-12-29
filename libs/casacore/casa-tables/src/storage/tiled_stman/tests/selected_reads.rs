@@ -466,6 +466,67 @@ fn tiled_selected_channel_range_reads_only_intersecting_channel_tiles() {
 }
 
 #[test]
+fn selected_channels_stop_at_the_last_mapped_row_of_a_single_interval() {
+    let _guard = shared_table_cache_test_guard();
+    let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+        "DATA",
+        PrimitiveType::Float32,
+        Some(2),
+    )])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    let mut cells = crate::ColumnOverrides::for_row_count(3);
+    let cell = |row: f32| {
+        Some(Value::Array(ArrayValue::Float32(
+            ArrayD::from_shape_vec(IxDyn(&[1, 2]), vec![row, row + 10.0]).unwrap(),
+        )))
+    };
+    cells.insert_values("DATA", vec![cell(0.0), cell(1.0), None]);
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("trailing-undefined.table");
+    table
+        .prepare_write()
+        .save_with_column_overrides(
+            TableOptions::new(&path)
+                .with_data_manager(DataManagerKind::TiledShapeStMan)
+                .with_tile_shape(vec![1, 2, 4]),
+            &Default::default(),
+            &cells,
+        )
+        .unwrap();
+    let (variant, _) = read_tiled_header(&path.join("table.f0")).unwrap();
+    assert!(
+        matches!(variant, TiledVariant::Shape { nr_used_row_map: 1, ref row_map, .. } if row_map[0] == 1)
+    );
+
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    let data = reopened.column_accessor("DATA").unwrap();
+    let SelectedArray2DCells::Float32(values) = data
+        .array_cells_2d_channel_range_typed_uncached(&[1, 0, 1], 0, 2)
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected float cells");
+    };
+    assert_eq!(values.values(), &[1., 0., 1., 11., 10., 11.]);
+
+    let mut dst = vec![42.0];
+    let err = data
+        .fill_array_cells_2d_channel_range_typed_uncached(
+            &[1, 2, 0, 2],
+            1,
+            1,
+            SelectedArray2DCellsMut::RowChannelFloat32(&mut dst),
+        )
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("mapped 2 of 4 requested rows"),
+        "{err}"
+    );
+    assert_eq!(dst, [42.0]);
+}
+
+#[test]
 fn sparse_uniform_reads_reuse_tiles_and_dense_reads_stream() {
     let _guard = shared_table_cache_test_guard();
     reset_table_cache_budget_for_tests();
