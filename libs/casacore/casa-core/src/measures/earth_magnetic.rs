@@ -17,11 +17,9 @@
 use std::fmt;
 use std::str::FromStr;
 
-use time::Month;
-
 use super::direction::vector_rotation::convert_magnetic_direction;
 use super::direction::{DirectionRef, MDirection};
-use super::epoch::{EpochRef, MEpoch};
+use super::epoch::EpochRef;
 use super::error::MeasureError;
 use super::frame::MeasFrame;
 use super::position::MPosition;
@@ -349,21 +347,7 @@ impl MEarthMagnetic {
             let position = frame.position().ok_or(MeasureError::MissingFrameData {
                 what: "position (for IGRF)",
             })?;
-            let epoch = frame.epoch().ok_or(MeasureError::MissingFrameData {
-                what: "epoch (for IGRF)",
-            })?;
-            let tdb = epoch.convert_to(EpochRef::TDB, frame)?.value().as_mjd();
-            let provider = frame.measures().ok_or(MeasureError::MissingFrameData {
-                what: "IGRF measures provider",
-            })?;
-            let (coefficients, degree) =
-                provider.igrf_coefficients_at_mjd(tdb).map_err(|reason| {
-                    MeasureError::ModelError {
-                        model: "IGRF",
-                        reason,
-                    }
-                })?;
-            let xyz = earth_field_xyz_itrf(position.as_spherical(), &coefficients, degree);
+            let (xyz, _) = igrf_field_xyz(position, frame)?;
             return Self::from_xyz_nt(xyz[0], xyz[1], xyz[2], EarthMagneticRef::ITRF)
                 .convert_to(target, frame);
         }
@@ -448,10 +432,7 @@ pub fn calculate_igrf_at_shell_offset(
     frame: &MeasFrame,
 ) -> Result<IgrfSample, MeasureError> {
     let (calculation_pos, dir_itrf) = shell_intersection(offset_m, direction, frame)?;
-    let epoch = frame.epoch().ok_or(MeasureError::MissingFrameData {
-        what: "epoch (for IGRF)",
-    })?;
-    let (field_xyz_nt, longitude_rad) = igrf_field_xyz(&calculation_pos, epoch, frame)?;
+    let (field_xyz_nt, longitude_rad) = igrf_field_xyz(&calculation_pos, frame)?;
     let los_field_nt = dot(field_xyz_nt, dir_itrf.cosines());
 
     Ok(IgrfSample {
@@ -512,38 +493,26 @@ fn subpoint_position(observer: &MPosition, direction_itrf: [f64; 3], height_m: f
 
 fn igrf_field_xyz(
     position: &MPosition,
-    epoch: &MEpoch,
     frame: &MeasFrame,
 ) -> Result<([f64; 3], f64), MeasureError> {
-    let spherical = position.as_spherical();
-    let date = epoch_to_igrf_date(epoch, frame)?;
-    let decimal_year = decimal_day_of_year(date);
+    let epoch = frame.epoch().ok_or(MeasureError::MissingFrameData {
+        what: "epoch (for IGRF)",
+    })?;
+    // Both EarthMagneticMachine and MCEarthMagnetic pass EarthField
+    // the full TDB MJD for interpolation on the table's five-year grid.
+    let tdb = epoch.convert_to(EpochRef::TDB, frame)?.value().as_mjd();
     let provider = frame.measures().ok_or(MeasureError::MissingFrameData {
         what: "IGRF measures provider",
     })?;
     let (coeffs, nmax) =
         provider
-            .igrf_coefficients(decimal_year)
+            .igrf_coefficients_at_mjd(tdb)
             .map_err(|reason| MeasureError::ModelError {
                 model: "IGRF",
                 reason,
             })?;
+    let spherical = position.as_spherical();
     Ok((earth_field_xyz_itrf(spherical, &coeffs, nmax), spherical.0))
-}
-
-fn epoch_to_igrf_date(epoch: &MEpoch, frame: &MeasFrame) -> Result<time::Date, MeasureError> {
-    let tdb = epoch.convert_to(EpochRef::TDB, frame)?;
-    let (jd1, jd2) = tdb.value().as_jd_pair();
-    let (year, month, day, _) =
-        sofars::cal::jd2cal(jd1, jd2).map_err(|code| MeasureError::SofarsError { code })?;
-    let month = Month::try_from(month as u8).map_err(|err| MeasureError::ModelError {
-        model: "IGRF",
-        reason: err.to_string(),
-    })?;
-    time::Date::from_calendar_date(year, month, day as u8).map_err(|err| MeasureError::ModelError {
-        model: "IGRF",
-        reason: err.to_string(),
-    })
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -552,40 +521,6 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 fn norm(v: [f64; 3]) -> f64 {
     dot(v, v).sqrt()
-}
-
-#[cfg(test)]
-fn igrf12_coefficients_for_date(
-    date: time::Date,
-    provider: &dyn super::provider::MeasuresProvider,
-) -> Result<Vec<f64>, MeasureError> {
-    let decimal_year = decimal_day_of_year(date);
-    let (coeffs, _nmax) =
-        provider
-            .igrf_coefficients(decimal_year)
-            .map_err(|reason| MeasureError::ModelError {
-                model: "IGRF",
-                reason,
-            })?;
-    Ok(coeffs)
-}
-
-fn decimal_day_of_year(date: time::Date) -> f64 {
-    let day = date.day() as i32;
-    let month = date.month() as i32;
-    let year = date.year();
-
-    const DAYS: [i32; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
-    let leap_year = if (year % 4 == 0) && ((year % 100 != 0) || (year % 400 == 0)) {
-        1
-    } else {
-        0
-    };
-    let mut day_in_year = DAYS[(month - 1) as usize] + day;
-    if month > 2 {
-        day_in_year += leap_year;
-    }
-    f64::from(year) + (f64::from(day_in_year) / (365.0 + f64::from(leap_year)))
 }
 
 fn earth_field_xyz_itrf(spherical: (f64, f64, f64), gh: &[f64], nmax: usize) -> [f64; 3] {
@@ -597,10 +532,14 @@ fn earth_field_xyz_itrf(spherical: (f64, f64, f64), gh: &[f64], nmax: usize) -> 
     let ratio = 6_371_200.0 / radius_m;
 
     let npq = nmax * (nmax + 3) / 2;
-    let mut p = vec![0.0; 119];
-    let mut q = vec![0.0; 119];
-    let mut cl = vec![0.0; 2 * 119];
-    let mut sl = vec![0.0; 2 * 119];
+    // 119 Legendre terms cover degrees 1 through 14. Longitude
+    // factors only need one entry per nonzero order.
+    const MAX_DEGREE: usize = 14;
+    const TERMS: usize = MAX_DEGREE * (MAX_DEGREE + 3) / 2;
+    let mut p = [0.0; TERMS];
+    let mut q = [0.0; TERMS];
+    let mut cl = [0.0; MAX_DEGREE];
+    let mut sl = [0.0; MAX_DEGREE];
 
     cl[0] = clong;
     sl[0] = slong;
@@ -680,15 +619,11 @@ fn earth_field_xyz_itrf(spherical: (f64, f64, f64), gh: &[f64], nmax: usize) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        EarthMagneticRef, MEarthMagnetic, calculate_igrf, decimal_day_of_year,
-        igrf12_coefficients_for_date,
-    };
+    use super::{EarthMagneticRef, MEarthMagnetic, calculate_igrf};
     use crate::measures::direction::{DirectionRef, MDirection};
     use crate::measures::error::MeasureError;
     use crate::measures::provider::test_measures;
-    use crate::measures::{EpochRef, MEpoch, MPosition, MeasFrame};
-    use time::{Date, Month};
+    use crate::measures::{EpochRef, MEpoch, MPosition, MeasFrame, MeasuresProvider};
 
     fn test_frame() -> MeasFrame {
         MeasFrame::new()
@@ -839,29 +774,32 @@ mod tests {
     }
 
     #[test]
-    fn igrf_coefficients_and_date_helpers_cover_supported_ranges() {
-        let leap = Date::from_calendar_date(2016, Month::March, 1).unwrap();
-        let non_leap = Date::from_calendar_date(2015, Month::March, 1).unwrap();
-        assert!(decimal_day_of_year(leap) > decimal_day_of_year(non_leap));
-
-        let measures = test_measures();
-        let interpolated = igrf12_coefficients_for_date(
-            Date::from_calendar_date(2012, Month::June, 30).unwrap(),
-            measures.as_ref(),
-        )
-        .unwrap();
-        let extrapolated = igrf12_coefficients_for_date(
-            Date::from_calendar_date(2019, Month::June, 30).unwrap(),
-            measures.as_ref(),
-        )
-        .unwrap();
-        assert_eq!(interpolated.len(), extrapolated.len());
+    fn igrf_samples_use_the_fractional_tdb_epoch_and_propagate_model_errors() {
+        // An axial dipole at the equator and the IGRF reference radius
+        // has only a Z component, equal to its first Gauss coefficient.
+        #[derive(Debug)]
+        struct Dipole;
+        impl MeasuresProvider for Dipole {
+            fn igrf_coefficients_at_mjd(&self, tdb: f64) -> Result<(Vec<f64>, usize), String> {
+                if tdb < 60_000. {
+                    return Err("before model start".into());
+                }
+                Ok((vec![-30_000. + (tdb - 60_000.), 0., 0.], 1))
+            }
+        }
+        let sample = |tdb| {
+            let frame = MeasFrame::new()
+                .with_measures(std::sync::Arc::new(Dipole))
+                .with_epoch(MEpoch::from_mjd(tdb, EpochRef::TDB))
+                .with_position(MPosition::new_itrf(6_371_200., 0., 0.));
+            let direction = MDirection::from_cosines([0., 0., 1.], DirectionRef::ITRF);
+            calculate_igrf(0., &direction, &frame)
+        };
+        assert_eq!(sample(60_000.25).unwrap().los_field_nt, -29_999.75);
+        assert_eq!(sample(60_000.75).unwrap().los_field_nt, -29_999.25);
         assert!(matches!(
-            igrf12_coefficients_for_date(
-                Date::from_calendar_date(1890, Month::January, 1).unwrap(),
-                measures.as_ref(),
-            ),
-            Err(MeasureError::ModelError { .. })
+            sample(59_999.75),
+            Err(MeasureError::ModelError { model: "IGRF", reason }) if reason == "before model start"
         ));
     }
 }

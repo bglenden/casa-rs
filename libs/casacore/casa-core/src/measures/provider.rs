@@ -203,8 +203,8 @@ impl MeasuresProvider for TestMeasuresProvider {
         Ok(tai_mjd - 32.0 / 86_400.0)
     }
 
-    fn igrf_coefficients(&self, decimal_year: f64) -> Result<(Vec<f64>, usize), String> {
-        if !(1900.0..=2025.999).contains(&decimal_year) {
+    fn igrf_coefficients_at_mjd(&self, tdb_mjd: f64) -> Result<(Vec<f64>, usize), String> {
+        if !(15_020.0..61_041.0).contains(&tdb_mjd) {
             return Err("test IGRF date is outside 1900 through 2025".to_string());
         }
         let mut coefficients = vec![0.0; 13 * 15];

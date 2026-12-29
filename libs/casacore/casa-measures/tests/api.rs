@@ -41,6 +41,38 @@ fn a_nan_epoch_cannot_produce_an_earth_orientation_sample() {
 }
 
 #[test]
+fn packaged_igrf_extrapolates_the_last_rate_at_each_observation_time() {
+    use casa_core::measures::{
+        EpochRef, MEpoch, MPosition, MeasFrame,
+        direction::{DirectionRef, MDirection},
+        earth_magnetic::calculate_igrf,
+    };
+    use std::sync::Arc;
+
+    let directory = tempfile::tempdir().unwrap();
+    install_packaged_snapshot(&release_snapshot_path(), directory.path()).unwrap();
+    let runtime =
+        Arc::new(MeasuresRuntime::open(directory.path(), RuntimePolicy::default()).unwrap());
+    let vla = MPosition::from_observatory_name("VLA", runtime.as_ref())
+        .unwrap()
+        .unwrap();
+    let zenith = MDirection::from_angles(0., std::f64::consts::FRAC_PI_2, DirectionRef::AZEL);
+    // CASA 6.7.6-14 meas.igrflos at VLA, zero shell height. Both dates
+    // are beyond the packaged 2015 row and its first five years.
+    for (utc, expected) in [
+        (60_700., 22_652.097_612_713),
+        (60_700.5, 22_652.012_785_747),
+    ] {
+        let frame = MeasFrame::new()
+            .with_measures(runtime.clone())
+            .with_position(vla.clone())
+            .with_epoch(MEpoch::from_mjd(utc, EpochRef::UTC));
+        let actual = calculate_igrf(0., &zenith, &frame).unwrap().los_field_nt;
+        assert!((actual - expected).abs() < 1e-6, "{utc} UTC: {actual} nT");
+    }
+}
+
+#[test]
 fn packaged_runtime_reports_the_2017_leap_second() {
     let directory = tempfile::tempdir().unwrap();
     let archive = release_snapshot_path();
