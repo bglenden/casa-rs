@@ -8,7 +8,7 @@ use rayon::prelude::*;
 
 use super::fast_baseline;
 use super::fast_hanning::{
-    self, HanningNoiseInputs, HanningNoiseOutputs, HanningNoiseSource, PARALLEL_ROWS, StripDims,
+    self, HanningNoiseInputs, HanningNoiseOutputs, PARALLEL_ROWS, StripDims, StripNoiseSource,
     average_legacy_vis, average_task_vis,
 };
 use super::strip_reader::{
@@ -39,7 +39,6 @@ pub(super) struct FastArrayConfig<'a> {
     pub(super) spectra_source: Vec<&'static str>,
     pub(super) spectra_output: Vec<&'static str>,
     pub(super) fill_standard: bool,
-    pub(super) propagate_weights: bool,
     pub(super) task_average: bool,
     pub(super) legacy_channel_averaging: bool,
     pub(super) splitting: bool,
@@ -51,14 +50,8 @@ pub(super) struct FastArrayConfig<'a> {
 enum FastMode {
     Direct,
     Baseline,
-    Hanning(HanningNoiseSource),
-    TaskAverage {
-        main: OptionalMainColumn,
-        has_data: bool,
-        has_corrected: bool,
-        has_model: bool,
-        propagate_weights: bool,
-    },
+    Hanning(StripNoiseSource),
+    TaskAverage(StripNoiseSource),
     LegacyAverage,
 }
 
@@ -113,8 +106,6 @@ pub(super) struct FastArrayPath {
     pub(super) s_scalar_out: Vec<f32>,
     weight_spec_out: Vec<f32>,
     sigma_spec_out: Vec<f32>,
-    bin_flagged: Vec<bool>,
-    bin_weights: Vec<[f32; 3]>,
     legacy_totals: Vec<f64>,
 }
 
@@ -279,34 +270,21 @@ impl FastArrayPath {
             });
         }
 
-        let has = |source| copies.iter().any(|copy| copy.source == source);
         let mode = if config.packed_baseline {
             FastMode::Baseline
-        } else if config.hanning {
+        } else if config.hanning || config.task_average {
             use OptionalMainColumn::{CorrectedData, Data, ModelData};
-            let source = if has(Data) && has(CorrectedData) {
-                HanningNoiseSource::CalibratedAndObserved
-            } else if has(CorrectedData) {
-                HanningNoiseSource::CalibratedOnly
-            } else if has(Data) {
-                HanningNoiseSource::ObservedOnly
-            } else if has(ModelData) {
-                HanningNoiseSource::Unit
-            } else {
-                HanningNoiseSource::CalibratedOnly
+            let has = |source| copies.iter().any(|copy| copy.source == source);
+            let source = match (has(Data), has(CorrectedData)) {
+                (true, true) => StripNoiseSource::CalibratedAndObserved,
+                (true, false) => StripNoiseSource::ObservedOnly,
+                (false, false) if has(ModelData) => StripNoiseSource::Unit,
+                _ => StripNoiseSource::CalibratedOnly,
             };
-            FastMode::Hanning(source)
-        } else if config.task_average {
-            use OptionalMainColumn::{CorrectedData, Data, FloatData, LagData, ModelData};
-            let main = [Data, CorrectedData, ModelData, FloatData, LagData]
-                .into_iter()
-                .find(|&column| has(column))?;
-            FastMode::TaskAverage {
-                main,
-                has_data: has(Data),
-                has_corrected: has(CorrectedData),
-                has_model: has(ModelData),
-                propagate_weights: config.propagate_weights,
+            if config.hanning {
+                FastMode::Hanning(source)
+            } else {
+                FastMode::TaskAverage(source)
             }
         } else if config.legacy_channel_averaging {
             FastMode::LegacyAverage
@@ -345,8 +323,6 @@ impl FastArrayPath {
             s_scalar_out: Vec::new(),
             weight_spec_out: Vec::new(),
             sigma_spec_out: Vec::new(),
-            bin_flagged: Vec::new(),
-            bin_weights: Vec::new(),
             legacy_totals: Vec::new(),
         })
     }
@@ -683,17 +659,11 @@ impl FastArrayPath {
                     )?;
                 }
             }
-            FastMode::TaskAverage {
-                main,
-                has_data,
-                has_corrected,
-                has_model,
-                propagate_weights,
-            } => self.stage_task_average(
+            FastMode::TaskAverage(source) => self.stage_task_average(
                 plan.bins,
                 corr_axes,
-                &shape,
-                (main, has_data, has_corrected, has_model, propagate_weights),
+                shape.dims,
+                source,
                 write_session,
                 output_path,
             )?,
@@ -752,7 +722,7 @@ impl FastArrayPath {
         bins: &[Vec<usize>],
         corr_axes: Option<&[usize]>,
         shape: &StripShape,
-        source: HanningNoiseSource,
+        source: StripNoiseSource,
         write_session: &mut MeasurementSetWriteSession,
         output_path: &Path,
     ) -> Result<(), MsTransformError> {
@@ -892,103 +862,68 @@ impl FastArrayPath {
         &mut self,
         bins: &[Vec<usize>],
         corr_axes: Option<&[usize]>,
-        shape: &StripShape,
-        (main, has_data, has_corrected, has_model, propagate_weights): (
-            OptionalMainColumn,
-            bool,
-            bool,
-            bool,
-            bool,
-        ),
+        dims: StripDims,
+        source: StripNoiseSource,
         write_session: &mut MeasurementSetWriteSession,
         output_path: &Path,
     ) -> Result<(), MsTransformError> {
-        let dims = shape.dims;
         let out_chans = bins.len();
         let out_corr = dims.out_corr;
         let (n, in_corr) = (dims.n, dims.in_corr);
         self.flag_out.resize(n * out_chans * out_corr, false);
         self.weight_out.resize(n * out_corr, 0.0);
         self.sigma_out.resize(n * out_corr, 0.0);
-        self.bin_flagged.resize(n * out_corr * out_chans, false);
-        self.bin_weights.resize(n * out_corr * out_chans, [0.0; 3]);
 
-        let main_kind = if !propagate_weights {
-            WeightKind::Unit
-        } else {
-            visibility_weight_kind(main, has_data, has_corrected, false)
-        };
-        let (w_kind, var_kind) = if has_corrected {
-            (
-                WeightKind::Calibrated,
-                if has_data {
-                    WeightKind::Observed
-                } else {
-                    WeightKind::Calibrated
-                },
-            )
-        } else if has_data {
-            (WeightKind::Observed, WeightKind::Observed)
-        } else if has_model {
-            (WeightKind::Unit, WeightKind::Unit)
-        } else {
-            (WeightKind::Calibrated, WeightKind::Calibrated)
-        };
-
-        type TaskAvgRow<'a> = (
-            (
-                ((&'a mut [bool], &'a mut [f32]), &'a mut [f32]),
-                &'a mut [bool],
-            ),
-            &'a mut [[f32; 3]],
-        );
+        // The packed averaging path excludes spectra and time averaging. Scalar
+        // statistics affect output noise, while visibilities use unit weights.
+        type TaskAvgRow<'a> = ((&'a mut [bool], &'a mut [f32]), &'a mut [f32]);
         let in_row_len = dims.span_len * in_corr;
         let out_row_len = out_chans * out_corr;
-        let run_row =
-            |(row, ((((f_out, w_out), s_out), bf_out), bw_out)): (usize, TaskAvgRow<'_>)| {
-                let f_in = &self.front.flag_in[row * in_row_len..(row + 1) * in_row_len];
-                for c in 0..out_corr {
-                    let in_c = corr_axes.map_or(c, |axes| axes[c]);
-                    let obs_w = weight_from_sigma(self.front.sigma_in[row * in_corr + in_c]);
-                    let cal_w = self.front.weight_in[row * in_corr + in_c];
-                    let mut sums_w = [0.0_f32; 2];
-                    let mut counts_w = [0_usize; 2];
-                    let mut sums_s = [0.0_f32; 2];
-                    for (out_c, bin) in bins.iter().enumerate() {
-                        let row_bin_offset = c * out_chans + out_c;
-                        let flagged = bin
-                            .iter()
-                            .all(|&chan| f_in[(chan - dims.span_start) * in_corr + in_c]);
-                        let mut weights = [0.0_f32; 3];
-                        for &chan in bin {
-                            if f_in[(chan - dims.span_start) * in_corr + in_c] == flagged {
-                                weights[WeightKind::Observed as usize] += obs_w;
-                                weights[WeightKind::Calibrated as usize] += cal_w;
-                                weights[WeightKind::Unit as usize] += 1.0;
-                            }
+        let run_row = |(row, ((f_out, w_out), s_out)): (usize, TaskAvgRow<'_>)| {
+            let f_in = &self.front.flag_in[row * in_row_len..(row + 1) * in_row_len];
+            for c in 0..out_corr {
+                let in_c = corr_axes.map_or(c, |axes| axes[c]);
+                let index = row * in_corr + in_c;
+                let observed = weight_from_sigma(self.front.sigma_in[index]);
+                let calibrated = self.front.weight_in[index];
+                let (weight, sigma_weight) = match source {
+                    StripNoiseSource::CalibratedAndObserved => (calibrated, observed),
+                    StripNoiseSource::CalibratedOnly => (calibrated, calibrated),
+                    StripNoiseSource::ObservedOnly => (observed, observed),
+                    StripNoiseSource::Unit => (1.0, 1.0),
+                };
+                let mut sums_w = [0.0_f32; 2];
+                let mut counts_w = [0_usize; 2];
+                let mut sums_s = [0.0_f32; 2];
+                for (out_c, bin) in bins.iter().enumerate() {
+                    let flagged = bin
+                        .iter()
+                        .all(|&chan| f_in[(chan - dims.span_start) * in_corr + in_c]);
+                    let mut bin_weight = 0.0_f32;
+                    let mut bin_sigma_weight = 0.0_f32;
+                    for &chan in bin {
+                        if f_in[(chan - dims.span_start) * in_corr + in_c] == flagged {
+                            bin_weight += weight;
+                            bin_sigma_weight += sigma_weight;
                         }
-                        bf_out[row_bin_offset] = flagged;
-                        bw_out[row_bin_offset] = weights;
-                        let main_w = weights[main_kind as usize];
-                        f_out[out_c * out_corr + c] = flagged || main_w <= 0.0 || main_w.is_nan();
-                        let idx = usize::from(flagged);
-                        sums_w[idx] += weights[w_kind as usize];
-                        sums_s[idx] += sigma_from_weight(weights[var_kind as usize]);
-                        counts_w[idx] += 1;
                     }
-                    let mean_idx = usize::from(counts_w[0] == 0);
-                    let denom = counts_w[mean_idx].max(1) as f32;
-                    w_out[c] = sums_w[mean_idx] / denom;
-                    s_out[c] = sums_s[mean_idx] / denom;
+                    f_out[out_c * out_corr + c] = flagged;
+                    let idx = usize::from(flagged);
+                    sums_w[idx] += bin_weight;
+                    sums_s[idx] += sigma_from_weight(bin_sigma_weight);
+                    counts_w[idx] += 1;
                 }
-            };
+                let mean_idx = usize::from(counts_w[0] == 0);
+                let denom = counts_w[mean_idx].max(1) as f32;
+                w_out[c] = sums_w[mean_idx] / denom;
+                s_out[c] = sums_s[mean_idx] / denom;
+            }
+        };
         if n >= PARALLEL_ROWS {
             self.flag_out
                 .par_chunks_exact_mut(out_row_len)
                 .zip(self.weight_out.par_chunks_exact_mut(out_corr))
                 .zip(self.sigma_out.par_chunks_exact_mut(out_corr))
-                .zip(self.bin_flagged.par_chunks_exact_mut(out_corr * out_chans))
-                .zip(self.bin_weights.par_chunks_exact_mut(out_corr * out_chans))
                 .enumerate()
                 .for_each(run_row);
         } else {
@@ -996,8 +931,6 @@ impl FastArrayPath {
                 .chunks_exact_mut(out_row_len)
                 .zip(self.weight_out.chunks_exact_mut(out_corr))
                 .zip(self.sigma_out.chunks_exact_mut(out_corr))
-                .zip(self.bin_flagged.chunks_exact_mut(out_corr * out_chans))
-                .zip(self.bin_weights.chunks_exact_mut(out_corr * out_chans))
                 .enumerate()
                 .for_each(run_row);
         }
@@ -1005,21 +938,16 @@ impl FastArrayPath {
         let write_cols = self.write_cols.expect("task average writes rows");
         for (vis, vis_in) in self.vis_cols.iter_mut().zip(&self.front.vis_in) {
             let output_id = vis.output_id.expect("task average writes vis column");
-            let kind = if !propagate_weights {
-                WeightKind::Unit
-            } else {
-                visibility_weight_kind(vis.source, has_data, has_corrected, false)
-            };
             match (&mut vis.output, vis_in) {
                 (VisOutput::Complex(output), VisInput::Complex(input)) => {
                     average_task_vis(
                         input,
                         output,
-                        (&self.front.flag_in, bins, corr_axes),
-                        (&self.bin_flagged, &self.bin_weights),
-                        (&self.front.weight_in, &self.front.sigma_in),
+                        &self.front.flag_in,
+                        &self.flag_out,
+                        bins,
+                        corr_axes,
                         dims,
-                        kind,
                     );
                     write_session
                         .push_complex32_rows(output_id, &[out_corr, out_chans], n, output)
@@ -1029,11 +957,11 @@ impl FastArrayPath {
                     average_task_vis(
                         input,
                         output,
-                        (&self.front.flag_in, bins, corr_axes),
-                        (&self.bin_flagged, &self.bin_weights),
-                        (&self.front.weight_in, &self.front.sigma_in),
+                        &self.front.flag_in,
+                        &self.flag_out,
+                        bins,
+                        corr_axes,
                         dims,
-                        kind,
                     );
                     write_session
                         .push_f32_rows(output_id, &[out_corr, out_chans], n, output)
