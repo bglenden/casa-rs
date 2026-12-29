@@ -5,7 +5,9 @@
 use std::path::PathBuf;
 
 use casa_imaging_model::{CompileProblemError, ProblemInput, compile, compile_observation};
-use casa_imaging_operator::{CfKey, DensityUv, Placement, PlaneRange, WeightingGeneration};
+use casa_imaging_operator::{
+    CfKey, DensityUv, Placement, PlaneRange, RowWeights, WeightingGeneration,
+};
 use casa_imaging_runtime::pass::{
     BackendChoice, BoundedSource, NativeBlock, PassError, SampleContent, WorkerTeams,
 };
@@ -231,6 +233,16 @@ fn measure(
     let mut accepted_samples = 0_u64;
     let untapered_natural = matches!(weighting_gen, WeightingGeneration::Natural { taper: None });
 
+    let briggs_grid = match weighting_gen {
+        WeightingGeneration::Density {
+            grid,
+            robust: Some(_),
+            bandwidth: None,
+            taper: None,
+        } if npol == 4 && grid.shape().total_planes() == 1 => Some(grid),
+        _ => None,
+    };
+
     while source
         .fill_with(&mut block, Some(team))
         .map_err(PassError::Source)?
@@ -244,6 +256,14 @@ fn measure(
                 continue;
             }
             let uvw_m = row.context.original_uvw_m.unwrap_or(row.uvw_m);
+            // At fixed input weight and density plane, untapered Briggs depends
+            // only on the density. Still evaluate the CASA cell for every channel.
+            let row_grid = match row.weights {
+                RowWeights::Uniform(_) | RowWeights::PerPol(_) => briggs_grid,
+                _ => None,
+            };
+            let mut last_density = None;
+            let mut last_weight = 0.0;
             for (ch, &freq_hz) in row.frequencies_hz.iter().enumerate() {
                 // CASA tests the same parallel hands that supply the unpolarized weight.
                 // Cross-hand flags still participate in the separate density pass.
@@ -262,20 +282,32 @@ fn measure(
                 let w_img = if untapered_natural {
                     w_unpol
                 } else {
-                    let scale = freq_hz / SPEED_OF_LIGHT_M_PER_S;
-                    let placement = Placement {
-                        u: uvw_m[0] * scale,
-                        v: uvw_m[1] * scale,
-                        w: 0.0,
-                        prediction_w_positive: false,
-                        phase: 0.0,
-                        plane: 0,
-                        spectral: 0.0,
-                        cf: CfKey::default(),
-                        gradient: [0.0, 0.0],
-                    };
                     let density_uv = DensityUv::casa(uvw_m, freq_hz);
-                    weighting_gen.imaging_weight(&placement, density_uv, w_unpol)
+                    let weight = || {
+                        let scale = freq_hz / SPEED_OF_LIGHT_M_PER_S;
+                        let placement = Placement {
+                            u: uvw_m[0] * scale,
+                            v: uvw_m[1] * scale,
+                            w: 0.0,
+                            prediction_w_positive: false,
+                            phase: 0.0,
+                            plane: 0,
+                            spectral: 0.0,
+                            cf: CfKey::default(),
+                            gradient: [0.0, 0.0],
+                        };
+                        weighting_gen.imaging_weight(&placement, density_uv, w_unpol)
+                    };
+                    if let Some(grid) = row_grid {
+                        let density = grid.lookup(0, density_uv);
+                        if density != last_density {
+                            last_weight = weight();
+                            last_density = density;
+                        }
+                        last_weight
+                    } else {
+                        weight()
+                    }
                 };
                 if !w_img.is_finite() || w_img <= 0.0 {
                     continue;
