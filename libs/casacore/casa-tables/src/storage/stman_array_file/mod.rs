@@ -299,12 +299,9 @@ impl StManArrayFileReader {
         })
     }
 
-    /// During a shape scan, skip payloads or revisit shared records without
-    /// discarding read-ahead. Leave distant seeks to the usual header reader.
-    pub(super) fn read_shape_in_scan(
-        &mut self,
-        offset: i64,
-    ) -> Result<Option<Vec<usize>>, StorageError> {
+    /// A scan can skip interleaved columns or revisit a shared record.
+    /// Leave distant seeks and unknown positions to the header reader.
+    fn seek_nearby_record(&mut self, offset: i64) -> Result<(), StorageError> {
         if offset > 0
             && let Ok(position) = i64::try_from(self.pos)
             && position != offset
@@ -314,6 +311,14 @@ impl StManArrayFileReader {
             self.file.seek_relative(offset - position)?;
             self.pos = offset as u64;
         }
+        Ok(())
+    }
+
+    pub(super) fn read_shape_in_scan(
+        &mut self,
+        offset: i64,
+    ) -> Result<Option<Vec<usize>>, StorageError> {
+        self.seek_nearby_record(offset)?;
         self.read_shape_at(offset)
     }
 
