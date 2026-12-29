@@ -9,6 +9,8 @@ use super::*;
 use crate::table::{PackedBoolBits2D, SelectedArray2DShape};
 
 const MAX_PACKED_SPAN_BYTES: usize = 8 * 1024 * 1024;
+// Coalesce nearby rows without reading a whole FLAG tile across a sparse selection.
+const MAX_PACKED_GAP_BYTES: usize = 64 * 1024;
 
 struct PackedBoolReadPlan<'a> {
     header: Cow<'a, TiledStManHeader>,
@@ -263,7 +265,7 @@ fn read_cube_packed_bools(
     let last_chan_tile = (chan_end - 1) / t_chan;
     let (bucket_size, col_offsets) = compute_tile_layout(&header.col_data_types, &cube.tile_shape);
     let col_offset = col_offsets[target];
-    let file_seq_nr = cube.file_seq_nr as u32;
+    let (file, scratch) = session.packed_file(path, seq_nr, cube.file_seq_nr as u32)?;
     if !cube_rows.windows(2).all(|w| w[0].1 < w[1].1) {
         cube_rows.sort_unstable_by_key(|&(_, pos)| pos);
     }
@@ -297,19 +299,15 @@ fn read_cube_packed_bools(
                 let first_local = tile_rows[0].1 % t_row;
                 let out_start = tile_rows[0].0 * row_bytes;
                 let byte_len = tile_rows.len() * row_bytes;
-                session.read_exact_at(
-                    path,
-                    seq_nr,
-                    file_seq_nr,
-                    tile_base + (first_local * tile_row_stride) as u64,
+                file.read_exact_at_or_seek(
                     &mut output[out_start..out_start + byte_len],
+                    tile_base + (first_local * tile_row_stride) as u64,
                 )?;
                 continue;
             }
             copy_tile_rows_packed(
-                path,
-                seq_nr,
-                file_seq_nr,
+                file,
+                scratch,
                 tile_base,
                 t_row,
                 tile_row_stride,
@@ -319,7 +317,6 @@ fn read_cube_packed_bools(
                 row_bytes,
                 tile_rows,
                 output,
-                session,
             )?;
         }
         start = end;
@@ -329,9 +326,8 @@ fn read_cube_packed_bools(
 
 #[allow(clippy::too_many_arguments)]
 fn copy_tile_rows_packed(
-    path: &Path,
-    seq_nr: u32,
-    file_seq_nr: u32,
+    file: &mut DataFile,
+    scratch: &mut Vec<u8>,
     tile_base: u64,
     t_row: usize,
     src_row_stride: usize,
@@ -341,34 +337,38 @@ fn copy_tile_rows_packed(
     dst_row_bytes: usize,
     tile_rows: &[(usize, usize)],
     output: &mut [u8],
-    session: &mut TileReadSession,
 ) -> Result<(), StorageError> {
-    let max_span_rows = (MAX_PACKED_SPAN_BYTES / src_row_stride.max(1)).max(1);
+    // All positions are sorted and in one tile. Only the file offset needs
+    // a tile-local row number. Differences are the same in cube coordinates.
+    let max_span_rows = (MAX_PACKED_SPAN_BYTES / src_row_stride).max(1);
+    // A checksummed MultiFile verifies entire blocks per read. Splitting
+    // a block would repeat that work even for a one-byte channel window.
+    let max_step = match file {
+        DataFile::Packed(member) if member.has_checksums() => usize::MAX,
+        _ => 1 + MAX_PACKED_GAP_BYTES / src_row_stride,
+    };
     let mut i = 0usize;
     while i < tile_rows.len() {
-        let first_local = tile_rows[i].1 % t_row;
-        let mut last_local = first_local;
+        let first = tile_rows[i].1;
+        let mut last = first;
         let mut j = i + 1;
         while j < tile_rows.len() {
-            let next_local = tile_rows[j].1 % t_row;
-            if next_local - first_local >= max_span_rows {
+            let next = tile_rows[j].1;
+            if next - first >= max_span_rows || next - last > max_step {
                 break;
             }
-            last_local = next_local;
+            last = next;
             j += 1;
         }
-        let span_bytes = (last_local - first_local) * src_row_stride + chunk_bytes;
-        let offset = tile_base + (first_local * src_row_stride + src_chan_off) as u64;
-        let buf = session.read_exact_at_into_packed_scratch(
-            path,
-            seq_nr,
-            file_seq_nr,
-            offset,
-            span_bytes,
-        )?;
+        let span_bytes = (last - first) * src_row_stride + chunk_bytes;
+        let offset = tile_base + ((first % t_row) * src_row_stride + src_chan_off) as u64;
+        if scratch.len() < span_bytes {
+            scratch.resize(span_bytes, 0);
+        }
+        let buf = &mut scratch[..span_bytes];
+        file.read_exact_at_or_seek(buf, offset)?;
         for &(out_idx, pos) in &tile_rows[i..j] {
-            let rel_local = (pos % t_row) - first_local;
-            let src_off = rel_local * src_row_stride;
+            let src_off = (pos - first) * src_row_stride;
             let dst_off = out_idx * dst_row_bytes + dst_chan_off;
             output[dst_off..dst_off + chunk_bytes]
                 .copy_from_slice(&buf[src_off..src_off + chunk_bytes]);
@@ -711,6 +711,23 @@ mod read_regression_tests {
             .unwrap()
             .is_none()
         );
+    }
+
+    #[test]
+    fn sparse_packed_flag_windows_skip_large_gaps_in_each_row_tile() {
+        let (_dir, path) = make_flag_table([4, 1024], [4, 1024, 256], 512);
+        let rows = [511, 0, 255, 256, 1, 255, 510, 254];
+        for multifile in [false, true] {
+            if multifile {
+                Table::pack_staged_multifile(&path, 4096).unwrap();
+            }
+            let table = Table::open(TableOptions::new(&path)).unwrap();
+            let mut session = crate::TileReadSession::new();
+            assert_channel_range_matches(&table, &rows, 8, 128, &mut session);
+            // Each cluster spans at most two neighboring 512-byte rows, ending
+            // with just the requested 64-byte slice of the last row.
+            assert!(session.packed_scratch.len() <= 512 + 64);
+        }
     }
 
     #[test]

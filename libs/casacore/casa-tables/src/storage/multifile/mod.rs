@@ -321,6 +321,10 @@ pub(super) struct MultiFileEntry {
 }
 
 impl MultiFileEntry {
+    pub(super) fn has_checksums(&self) -> bool {
+        self.checksums.is_some()
+    }
+
     pub(super) fn len(&self) -> u64 {
         self.entry.byte_count
     }
