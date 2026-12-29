@@ -470,60 +470,60 @@
 <a href=#470 id=470 data-nosnippet>470</a>    history: bool,
 <a href=#471 id=471 data-nosnippet>471</a>    is_external_open: ExternalPathCheck&lt;<span class="lifetime">'_</span>&gt;,
 <a href=#472 id=472 data-nosnippet>472</a>) -&gt; ImageToolResult&lt;AttachedImage&gt; {
-<a href=#473 id=473 data-nosnippet>473</a>    <span class="kw">let </span>(shape, pixels, history_pixels, is_complex_input) = <span class="kw">if let </span><span class="prelude-val">Some</span>(payload) = array_arg {
-<a href=#474 id=474 data-nosnippet>474</a>        <span class="kw">if </span>!<span class="macro">matches!</span>(request.kind.to_ascii_lowercase().as_str(), <span class="string">"f" </span>| <span class="string">"d"</span>) {
-<a href=#475 id=475 data-nosnippet>475</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ImageToolError::new(<span class="macro">format!</span>(
-<a href=#476 id=476 data-nosnippet>476</a>                <span class="string">"Exception: Unsupported value for type: {:?}. Supported values are \"d\" and \"f\""</span>,
-<a href=#477 id=477 data-nosnippet>477</a>                request.kind
-<a href=#478 id=478 data-nosnippet>478</a>            )));
-<a href=#479 id=479 data-nosnippet>479</a>        }
-<a href=#480 id=480 data-nosnippet>480</a>        <span class="kw">let </span>shape = <span class="kw">match </span><span class="kw-2">&amp;</span>payload.pixels {
-<a href=#481 id=481 data-nosnippet>481</a>            PixelArrayInput::Float(a) =&gt; a.shape().to_vec(),
-<a href=#482 id=482 data-nosnippet>482</a>            PixelArrayInput::Double(a) =&gt; a.shape().to_vec(),
-<a href=#483 id=483 data-nosnippet>483</a>            PixelArrayInput::Complex(a) =&gt; a.shape().to_vec(),
-<a href=#484 id=484 data-nosnippet>484</a>            PixelArrayInput::DComplex(a) =&gt; a.shape().to_vec(),
-<a href=#485 id=485 data-nosnippet>485</a>        };
-<a href=#486 id=486 data-nosnippet>486</a>        <span class="kw">let </span>is_complex = <span class="macro">matches!</span>(
-<a href=#487 id=487 data-nosnippet>487</a>            <span class="kw-2">&amp;</span>payload.pixels,
-<a href=#488 id=488 data-nosnippet>488</a>            PixelArrayInput::Complex(<span class="kw">_</span>) | PixelArrayInput::DComplex(<span class="kw">_</span>)
-<a href=#489 id=489 data-nosnippet>489</a>        );
-<a href=#490 id=490 data-nosnippet>490</a>        (
-<a href=#491 id=491 data-nosnippet>491</a>            shape,
-<a href=#492 id=492 data-nosnippet>492</a>            <span class="prelude-val">Some</span>(payload.pixels),
-<a href=#493 id=493 data-nosnippet>493</a>            <span class="prelude-val">Some</span>(payload.history_pixels),
-<a href=#494 id=494 data-nosnippet>494</a>            is_complex,
-<a href=#495 id=495 data-nosnippet>495</a>        )
-<a href=#496 id=496 data-nosnippet>496</a>    } <span class="kw">else </span>{
-<a href=#497 id=497 data-nosnippet>497</a>        <span class="kw">let </span>shape_raw = shape_arg.unwrap_or(<span class="kw-2">&amp;</span>[<span class="number">0</span>]);
-<a href=#498 id=498 data-nosnippet>498</a>        <span class="kw">if </span>shape_raw.is_empty() {
-<a href=#499 id=499 data-nosnippet>499</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ImageToolError::new(
-<a href=#500 id=500 data-nosnippet>500</a>                <span class="string">"Exception: The shape must have more than zero elements."</span>,
-<a href=#501 id=501 data-nosnippet>501</a>            ));
-<a href=#502 id=502 data-nosnippet>502</a>        }
-<a href=#503 id=503 data-nosnippet>503</a>        <span class="kw">if </span>shape_raw.iter().any(|<span class="kw-2">&amp;</span>length| length &lt;= <span class="number">0</span>) {
-<a href=#504 id=504 data-nosnippet>504</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ImageToolError::new(
-<a href=#505 id=505 data-nosnippet>505</a>                <span class="string">"Exception: All elements of shape must be positive."</span>,
-<a href=#506 id=506 data-nosnippet>506</a>            ));
-<a href=#507 id=507 data-nosnippet>507</a>        }
-<a href=#508 id=508 data-nosnippet>508</a>        <span class="kw">let </span>shape: Vec&lt;usize&gt; = shape_raw.iter().map(|<span class="kw-2">&amp;</span>length| length <span class="kw">as </span>usize).collect();
-<a href=#509 id=509 data-nosnippet>509</a>        (shape, <span class="prelude-val">None</span>, <span class="prelude-val">None</span>, <span class="bool-val">false</span>)
-<a href=#510 id=510 data-nosnippet>510</a>    };
-<a href=#511 id=511 data-nosnippet>511</a>
-<a href=#512 id=512 data-nosnippet>512</a>    <span class="kw">let </span>record = <span class="kw">if </span>request.csys_record.fields().is_empty() {
-<a href=#513 id=513 data-nosnippet>513</a>        default_record_for_shape(<span class="kw-2">&amp;</span>shape, request.linear)<span class="question-mark">?
-<a href=#514 id=514 data-nosnippet>514</a>    </span>} <span class="kw">else if let </span>[field] = request.csys_record.fields()
-<a href=#515 id=515 data-nosnippet>515</a>        &amp;&amp; <span class="kw">let </span>Value::Record(record) = <span class="kw-2">&amp;</span>field.value
-<a href=#516 id=516 data-nosnippet>516</a>    {
-<a href=#517 id=517 data-nosnippet>517</a>        record.clone()
-<a href=#518 id=518 data-nosnippet>518</a>    } <span class="kw">else </span>{
-<a href=#519 id=519 data-nosnippet>519</a>        request.csys_record.clone()
-<a href=#520 id=520 data-nosnippet>520</a>    };
-<a href=#521 id=521 data-nosnippet>521</a>    <span class="kw">let </span>coordinates = CoordinateSystem::from_record(<span class="kw-2">&amp;</span>record)
-<a href=#522 id=522 data-nosnippet>522</a>        .map_err(|<span class="kw">_</span>| ImageToolError::new(<span class="string">"Exception: Invalid coordinate system record"</span>))<span class="question-mark">?</span>;
-<a href=#523 id=523 data-nosnippet>523</a>    <span class="kw">if </span>!request.csys_record.is_empty() {
-<a href=#524 id=524 data-nosnippet>524</a>        validate_restored_linear_coordinates(<span class="kw-2">&amp;</span>coordinates, <span class="kw-2">&amp;</span>record)<span class="question-mark">?</span>;
-<a href=#525 id=525 data-nosnippet>525</a>    }
-<a href=#526 id=526 data-nosnippet>526</a>    <span class="kw">let </span>kind_lower = request.kind.to_ascii_lowercase();
+<a href=#473 id=473 data-nosnippet>473</a>    <span class="kw">let </span>kind_lower = request.kind.to_ascii_lowercase();
+<a href=#474 id=474 data-nosnippet>474</a>    <span class="kw">let </span>(shape, pixels, history_pixels, is_complex_input) = <span class="kw">if let </span><span class="prelude-val">Some</span>(payload) = array_arg {
+<a href=#475 id=475 data-nosnippet>475</a>        <span class="kw">if </span>!<span class="macro">matches!</span>(kind_lower.as_str(), <span class="string">"f" </span>| <span class="string">"d"</span>) {
+<a href=#476 id=476 data-nosnippet>476</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ImageToolError::new(<span class="macro">format!</span>(
+<a href=#477 id=477 data-nosnippet>477</a>                <span class="string">"Exception: Unsupported value for type: {:?}. Supported values are \"d\" and \"f\""</span>,
+<a href=#478 id=478 data-nosnippet>478</a>                request.kind
+<a href=#479 id=479 data-nosnippet>479</a>            )));
+<a href=#480 id=480 data-nosnippet>480</a>        }
+<a href=#481 id=481 data-nosnippet>481</a>        <span class="kw">let </span>shape = <span class="kw">match </span><span class="kw-2">&amp;</span>payload.pixels {
+<a href=#482 id=482 data-nosnippet>482</a>            PixelArrayInput::Float(a) =&gt; a.shape().to_vec(),
+<a href=#483 id=483 data-nosnippet>483</a>            PixelArrayInput::Double(a) =&gt; a.shape().to_vec(),
+<a href=#484 id=484 data-nosnippet>484</a>            PixelArrayInput::Complex(a) =&gt; a.shape().to_vec(),
+<a href=#485 id=485 data-nosnippet>485</a>            PixelArrayInput::DComplex(a) =&gt; a.shape().to_vec(),
+<a href=#486 id=486 data-nosnippet>486</a>        };
+<a href=#487 id=487 data-nosnippet>487</a>        <span class="kw">let </span>is_complex = <span class="macro">matches!</span>(
+<a href=#488 id=488 data-nosnippet>488</a>            <span class="kw-2">&amp;</span>payload.pixels,
+<a href=#489 id=489 data-nosnippet>489</a>            PixelArrayInput::Complex(<span class="kw">_</span>) | PixelArrayInput::DComplex(<span class="kw">_</span>)
+<a href=#490 id=490 data-nosnippet>490</a>        );
+<a href=#491 id=491 data-nosnippet>491</a>        (
+<a href=#492 id=492 data-nosnippet>492</a>            shape,
+<a href=#493 id=493 data-nosnippet>493</a>            <span class="prelude-val">Some</span>(payload.pixels),
+<a href=#494 id=494 data-nosnippet>494</a>            <span class="prelude-val">Some</span>(payload.history_pixels),
+<a href=#495 id=495 data-nosnippet>495</a>            is_complex,
+<a href=#496 id=496 data-nosnippet>496</a>        )
+<a href=#497 id=497 data-nosnippet>497</a>    } <span class="kw">else </span>{
+<a href=#498 id=498 data-nosnippet>498</a>        <span class="kw">let </span>shape_raw = shape_arg.unwrap_or(<span class="kw-2">&amp;</span>[<span class="number">0</span>]);
+<a href=#499 id=499 data-nosnippet>499</a>        <span class="kw">if </span>shape_raw.is_empty() {
+<a href=#500 id=500 data-nosnippet>500</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ImageToolError::new(
+<a href=#501 id=501 data-nosnippet>501</a>                <span class="string">"Exception: The shape must have more than zero elements."</span>,
+<a href=#502 id=502 data-nosnippet>502</a>            ));
+<a href=#503 id=503 data-nosnippet>503</a>        }
+<a href=#504 id=504 data-nosnippet>504</a>        <span class="kw">if </span>shape_raw.iter().any(|<span class="kw-2">&amp;</span>length| length &lt;= <span class="number">0</span>) {
+<a href=#505 id=505 data-nosnippet>505</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ImageToolError::new(
+<a href=#506 id=506 data-nosnippet>506</a>                <span class="string">"Exception: All elements of shape must be positive."</span>,
+<a href=#507 id=507 data-nosnippet>507</a>            ));
+<a href=#508 id=508 data-nosnippet>508</a>        }
+<a href=#509 id=509 data-nosnippet>509</a>        <span class="kw">let </span>shape: Vec&lt;usize&gt; = shape_raw.iter().map(|<span class="kw-2">&amp;</span>length| length <span class="kw">as </span>usize).collect();
+<a href=#510 id=510 data-nosnippet>510</a>        (shape, <span class="prelude-val">None</span>, <span class="prelude-val">None</span>, <span class="bool-val">false</span>)
+<a href=#511 id=511 data-nosnippet>511</a>    };
+<a href=#512 id=512 data-nosnippet>512</a>
+<a href=#513 id=513 data-nosnippet>513</a>    <span class="kw">let </span>record = <span class="kw">if </span>request.csys_record.fields().is_empty() {
+<a href=#514 id=514 data-nosnippet>514</a>        default_record_for_shape(<span class="kw-2">&amp;</span>shape, request.linear)<span class="question-mark">?
+<a href=#515 id=515 data-nosnippet>515</a>    </span>} <span class="kw">else if let </span>[field] = request.csys_record.fields()
+<a href=#516 id=516 data-nosnippet>516</a>        &amp;&amp; <span class="kw">let </span>Value::Record(record) = <span class="kw-2">&amp;</span>field.value
+<a href=#517 id=517 data-nosnippet>517</a>    {
+<a href=#518 id=518 data-nosnippet>518</a>        record.clone()
+<a href=#519 id=519 data-nosnippet>519</a>    } <span class="kw">else </span>{
+<a href=#520 id=520 data-nosnippet>520</a>        request.csys_record.clone()
+<a href=#521 id=521 data-nosnippet>521</a>    };
+<a href=#522 id=522 data-nosnippet>522</a>    <span class="kw">let </span>coordinates = CoordinateSystem::from_record(<span class="kw-2">&amp;</span>record)
+<a href=#523 id=523 data-nosnippet>523</a>        .map_err(|<span class="kw">_</span>| ImageToolError::new(<span class="string">"Exception: Invalid coordinate system record"</span>))<span class="question-mark">?</span>;
+<a href=#524 id=524 data-nosnippet>524</a>    <span class="kw">if </span>!request.csys_record.is_empty() {
+<a href=#525 id=525 data-nosnippet>525</a>        validate_restored_linear_coordinates(<span class="kw-2">&amp;</span>coordinates, <span class="kw-2">&amp;</span>record)<span class="question-mark">?</span>;
+<a href=#526 id=526 data-nosnippet>526</a>    }
 <a href=#527 id=527 data-nosnippet>527</a>    <span class="kw">let </span>pixel_type = <span class="kw">match </span>(kind_lower.as_str(), is_complex_input) {
 <a href=#528 id=528 data-nosnippet>528</a>        (<span class="string">"f"</span>, <span class="bool-val">false</span>) =&gt; ImagePixelType::Float32,
 <a href=#529 id=529 data-nosnippet>529</a>        (<span class="string">"d"</span>, <span class="bool-val">false</span>) =&gt; ImagePixelType::Float64,
@@ -551,8 +551,8 @@
 <a href=#551 id=551 data-nosnippet>551</a>        |path, <span class="kw">_</span>| {
 <a href=#552 id=552 data-nosnippet>552</a>            <span class="kw">let </span><span class="kw-2">mut </span>image = <span class="kw">match </span>pixel_type {
 <a href=#553 id=553 data-nosnippet>553</a>                ImagePixelType::Float32 =&gt; {
-<a href=#554 id=554 data-nosnippet>554</a>                    <span class="kw">let </span>data = pixels.as_ref().map(|p| <span class="kw">match </span>p {
-<a href=#555 id=555 data-nosnippet>555</a>                        PixelArrayInput::Float(a) =&gt; a.clone(),
+<a href=#554 id=554 data-nosnippet>554</a>                    <span class="kw">let </span>data = pixels.map(|p| <span class="kw">match </span>p {
+<a href=#555 id=555 data-nosnippet>555</a>                        PixelArrayInput::Float(a) =&gt; a,
 <a href=#556 id=556 data-nosnippet>556</a>                        PixelArrayInput::Double(a) =&gt; a.mapv(|v| v <span class="kw">as </span>f32),
 <a href=#557 id=557 data-nosnippet>557</a>                        <span class="kw">_ </span>=&gt; <span class="macro">unreachable!</span>(<span class="string">"real pixels"</span>),
 <a href=#558 id=558 data-nosnippet>558</a>                    });
@@ -564,8 +564,8 @@
 <a href=#564 id=564 data-nosnippet>564</a>                    )<span class="question-mark">?</span>)
 <a href=#565 id=565 data-nosnippet>565</a>                }
 <a href=#566 id=566 data-nosnippet>566</a>                ImagePixelType::Float64 =&gt; {
-<a href=#567 id=567 data-nosnippet>567</a>                    <span class="kw">let </span>data = pixels.as_ref().map(|p| <span class="kw">match </span>p {
-<a href=#568 id=568 data-nosnippet>568</a>                        PixelArrayInput::Double(a) =&gt; a.clone(),
+<a href=#567 id=567 data-nosnippet>567</a>                    <span class="kw">let </span>data = pixels.map(|p| <span class="kw">match </span>p {
+<a href=#568 id=568 data-nosnippet>568</a>                        PixelArrayInput::Double(a) =&gt; a,
 <a href=#569 id=569 data-nosnippet>569</a>                        PixelArrayInput::Float(a) =&gt; a.mapv(f64::from),
 <a href=#570 id=570 data-nosnippet>570</a>                        <span class="kw">_ </span>=&gt; <span class="macro">unreachable!</span>(<span class="string">"real pixels"</span>),
 <a href=#571 id=571 data-nosnippet>571</a>                    });
@@ -577,8 +577,8 @@
 <a href=#577 id=577 data-nosnippet>577</a>                    )<span class="question-mark">?</span>)
 <a href=#578 id=578 data-nosnippet>578</a>                }
 <a href=#579 id=579 data-nosnippet>579</a>                ImagePixelType::Complex32 =&gt; {
-<a href=#580 id=580 data-nosnippet>580</a>                    <span class="kw">let </span>data = pixels.as_ref().map(|p| <span class="kw">match </span>p {
-<a href=#581 id=581 data-nosnippet>581</a>                        PixelArrayInput::Complex(a) =&gt; a.clone(),
+<a href=#580 id=580 data-nosnippet>580</a>                    <span class="kw">let </span>data = pixels.map(|p| <span class="kw">match </span>p {
+<a href=#581 id=581 data-nosnippet>581</a>                        PixelArrayInput::Complex(a) =&gt; a,
 <a href=#582 id=582 data-nosnippet>582</a>                        PixelArrayInput::DComplex(a) =&gt; {
 <a href=#583 id=583 data-nosnippet>583</a>                            a.mapv(|v| Complex32::new(v.re <span class="kw">as </span>f32, v.im <span class="kw">as </span>f32))
 <a href=#584 id=584 data-nosnippet>584</a>                        }
@@ -593,8 +593,8 @@
 <a href=#593 id=593 data-nosnippet>593</a>                    )<span class="question-mark">?</span>)
 <a href=#594 id=594 data-nosnippet>594</a>                }
 <a href=#595 id=595 data-nosnippet>595</a>                ImagePixelType::Complex64 =&gt; {
-<a href=#596 id=596 data-nosnippet>596</a>                    <span class="kw">let </span>data = pixels.as_ref().map(|p| <span class="kw">match </span>p {
-<a href=#597 id=597 data-nosnippet>597</a>                        PixelArrayInput::DComplex(a) =&gt; a.clone(),
+<a href=#596 id=596 data-nosnippet>596</a>                    <span class="kw">let </span>data = pixels.map(|p| <span class="kw">match </span>p {
+<a href=#597 id=597 data-nosnippet>597</a>                        PixelArrayInput::DComplex(a) =&gt; a,
 <a href=#598 id=598 data-nosnippet>598</a>                        PixelArrayInput::Complex(a) =&gt; {
 <a href=#599 id=599 data-nosnippet>599</a>                            a.mapv(|v| Complex64::new(v.re.into(), v.im.into()))
 <a href=#600 id=600 data-nosnippet>600</a>                        }

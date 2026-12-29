@@ -291,7 +291,7 @@
 <a href=#291 id=291 data-nosnippet>291</a>    <span class="doccomment">/// A measure record without its `type` and `refer`.
 <a href=#292 id=292 data-nosnippet>292</a>    </span><span class="attr">#[pyo3(signature = (v), text_signature = <span class="string">"($self, v)"</span>)]
 <a href=#293 id=293 data-nosnippet>293</a>    </span><span class="kw">fn </span>getvalue(<span class="kw-2">&amp;</span><span class="self">self</span>, py: Python&lt;<span class="lifetime">'_</span>&gt;, v: RecordArg) -&gt; PyResult&lt;Py&lt;PyAny&gt;&gt; {
-<a href=#294 id=294 data-nosnippet>294</a>        <span class="self">self</span>.call(py, |<span class="kw">_</span>, lines| <span class="prelude-val">Ok</span>(inspect::getvalue(<span class="kw-2">&amp;</span>v, lines)))
+<a href=#294 id=294 data-nosnippet>294</a>        <span class="self">self</span>.call(py, |<span class="kw">_</span>, lines| <span class="prelude-val">Ok</span>(inspect::getvalue(v, lines)))
 <a href=#295 id=295 data-nosnippet>295</a>    }
 <a href=#296 id=296 data-nosnippet>296</a>
 <a href=#297 id=297 data-nosnippet>297</a>    <span class="doccomment">/// Whether `v` is a measure record.

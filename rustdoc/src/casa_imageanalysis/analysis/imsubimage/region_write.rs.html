@@ -187,7 +187,7 @@
 <a href=#187 id=187 data-nosnippet>187</a>
 <a href=#188 id=188 data-nosnippet>188</a>    <span class="comment">// Write contiguous blocks when possible. Splitting strided axes keeps
 <a href=#189 id=189 data-nosnippet>189</a>    // memory bounded even when only a few samples span a large pixel window.
-<a href=#190 id=190 data-nosnippet>190</a>    </span><span class="kw">fn </span>write&lt;T: Copy&gt;(
+<a href=#190 id=190 data-nosnippet>190</a>    </span><span class="kw">fn </span>write&lt;T: Copy + Default&gt;(
 <a href=#191 id=191 data-nosnippet>191</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
 <a href=#192 id=192 data-nosnippet>192</a>        values: <span class="kw-2">&amp;</span>ArrayD&lt;T&gt;,
 <a href=#193 id=193 data-nosnippet>193</a>        <span class="kw-2">mut </span>put: <span class="kw">impl </span>FnMut(<span class="kw-2">&amp;</span>ArrayD&lt;T&gt;, <span class="kw-2">&amp;</span>[usize]) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt;,
@@ -205,35 +205,39 @@
 <a href=#205 id=205 data-nosnippet>205</a>            .zip(<span class="kw-2">&amp;</span>block_shape)
 <a href=#206 id=206 data-nosnippet>206</a>            .map(|(<span class="kw-2">&amp;</span>count, <span class="kw-2">&amp;</span>block)| count / block)
 <a href=#207 id=207 data-nosnippet>207</a>            .collect();
-<a href=#208 id=208 data-nosnippet>208</a>        <span class="kw">for </span>index <span class="kw">in </span>indices(IxDyn(<span class="kw-2">&amp;</span>grid)) {
-<a href=#209 id=209 data-nosnippet>209</a>            <span class="kw">let </span>origin: Vec&lt;<span class="kw">_</span>&gt; = index
-<a href=#210 id=210 data-nosnippet>210</a>                .slice()
-<a href=#211 id=211 data-nosnippet>211</a>                .iter()
-<a href=#212 id=212 data-nosnippet>212</a>                .enumerate()
-<a href=#213 id=213 data-nosnippet>213</a>                .map(|(axis, <span class="kw-2">&amp;</span>block)| {
-<a href=#214 id=214 data-nosnippet>214</a>                    <span class="self">self</span>.start[axis] + block * block_shape[axis] * <span class="self">self</span>.stride[axis]
-<a href=#215 id=215 data-nosnippet>215</a>                })
-<a href=#216 id=216 data-nosnippet>216</a>                .collect();
-<a href=#217 id=217 data-nosnippet>217</a>            <span class="kw">if </span>contiguous {
-<a href=#218 id=218 data-nosnippet>218</a>                put(values, <span class="kw-2">&amp;</span>origin)<span class="question-mark">?</span>;
-<a href=#219 id=219 data-nosnippet>219</a>            } <span class="kw">else </span>{
-<a href=#220 id=220 data-nosnippet>220</a>                <span class="kw">let </span>block = values.slice_each_axis(|axis| {
-<a href=#221 id=221 data-nosnippet>221</a>                    <span class="kw">let </span>dimension = axis.axis.index();
-<a href=#222 id=222 data-nosnippet>222</a>                    <span class="kw">let </span>start = index[dimension] * block_shape[dimension] % axis.len;
-<a href=#223 id=223 data-nosnippet>223</a>                    Slice::from(start..start + block_shape[dimension])
-<a href=#224 id=224 data-nosnippet>224</a>                });
-<a href=#225 id=225 data-nosnippet>225</a>                put(<span class="kw-2">&amp;</span>block.to_owned(), <span class="kw-2">&amp;</span>origin)<span class="question-mark">?</span>;
-<a href=#226 id=226 data-nosnippet>226</a>            }
-<a href=#227 id=227 data-nosnippet>227</a>        }
-<a href=#228 id=228 data-nosnippet>228</a>        <span class="prelude-val">Ok</span>(())
-<a href=#229 id=229 data-nosnippet>229</a>    }
-<a href=#230 id=230 data-nosnippet>230</a>}
-<a href=#231 id=231 data-nosnippet>231</a>
-<a href=#232 id=232 data-nosnippet>232</a><span class="kw">fn </span>pad&lt;T&gt;(<span class="kw-2">mut </span>data: ArrayD&lt;T&gt;, ndim: usize) -&gt; ArrayD&lt;T&gt; {
-<a href=#233 id=233 data-nosnippet>233</a>    <span class="kw">while </span>data.ndim() &lt; ndim {
-<a href=#234 id=234 data-nosnippet>234</a>        <span class="kw">let </span>axis = Axis(data.ndim());
-<a href=#235 id=235 data-nosnippet>235</a>        data = data.insert_axis(axis);
-<a href=#236 id=236 data-nosnippet>236</a>    }
-<a href=#237 id=237 data-nosnippet>237</a>    data
-<a href=#238 id=238 data-nosnippet>238</a>}
+<a href=#208 id=208 data-nosnippet>208</a>        <span class="kw">let </span><span class="kw-2">mut </span>origin = <span class="self">self</span>.start.clone();
+<a href=#209 id=209 data-nosnippet>209</a>        <span class="kw">let </span><span class="kw-2">mut </span>point = (!contiguous &amp;&amp; block_shape.iter().all(|<span class="kw-2">&amp;</span>len| len == <span class="number">1</span>))
+<a href=#210 id=210 data-nosnippet>210</a>            .then(|| ArrayD::default(IxDyn(<span class="kw-2">&amp;</span>block_shape)));
+<a href=#211 id=211 data-nosnippet>211</a>        <span class="kw">for </span><span class="kw-2">mut </span>index <span class="kw">in </span>indices(IxDyn(<span class="kw-2">&amp;</span>grid)) {
+<a href=#212 id=212 data-nosnippet>212</a>            <span class="kw">for </span>(axis, <span class="kw-2">&amp;</span>block) <span class="kw">in </span>index.slice().iter().enumerate() {
+<a href=#213 id=213 data-nosnippet>213</a>                origin[axis] = <span class="self">self</span>.start[axis] + block * block_shape[axis] * <span class="self">self</span>.stride[axis];
+<a href=#214 id=214 data-nosnippet>214</a>            }
+<a href=#215 id=215 data-nosnippet>215</a>            <span class="kw">if </span>contiguous {
+<a href=#216 id=216 data-nosnippet>216</a>                put(values, <span class="kw-2">&amp;</span>origin)<span class="question-mark">?</span>;
+<a href=#217 id=217 data-nosnippet>217</a>            } <span class="kw">else if let </span><span class="prelude-val">Some</span>(point) = <span class="kw-2">&amp;mut </span>point {
+<a href=#218 id=218 data-nosnippet>218</a>                <span class="kw">for </span>(i, <span class="kw-2">&amp;</span>len) <span class="kw">in </span>index.slice_mut().iter_mut().zip(values.shape()) {
+<a href=#219 id=219 data-nosnippet>219</a>                    <span class="kw-2">*</span>i %= len;
+<a href=#220 id=220 data-nosnippet>220</a>                }
+<a href=#221 id=221 data-nosnippet>221</a>                point.fill(values[index]);
+<a href=#222 id=222 data-nosnippet>222</a>                put(point, <span class="kw-2">&amp;</span>origin)<span class="question-mark">?</span>;
+<a href=#223 id=223 data-nosnippet>223</a>            } <span class="kw">else </span>{
+<a href=#224 id=224 data-nosnippet>224</a>                <span class="kw">let </span>block = values.slice_each_axis(|axis| {
+<a href=#225 id=225 data-nosnippet>225</a>                    <span class="kw">let </span>dimension = axis.axis.index();
+<a href=#226 id=226 data-nosnippet>226</a>                    <span class="kw">let </span>start = index[dimension] * block_shape[dimension] % axis.len;
+<a href=#227 id=227 data-nosnippet>227</a>                    Slice::from(start..start + block_shape[dimension])
+<a href=#228 id=228 data-nosnippet>228</a>                });
+<a href=#229 id=229 data-nosnippet>229</a>                put(<span class="kw-2">&amp;</span>block.to_owned(), <span class="kw-2">&amp;</span>origin)<span class="question-mark">?</span>;
+<a href=#230 id=230 data-nosnippet>230</a>            }
+<a href=#231 id=231 data-nosnippet>231</a>        }
+<a href=#232 id=232 data-nosnippet>232</a>        <span class="prelude-val">Ok</span>(())
+<a href=#233 id=233 data-nosnippet>233</a>    }
+<a href=#234 id=234 data-nosnippet>234</a>}
+<a href=#235 id=235 data-nosnippet>235</a>
+<a href=#236 id=236 data-nosnippet>236</a><span class="kw">fn </span>pad&lt;T&gt;(<span class="kw-2">mut </span>data: ArrayD&lt;T&gt;, ndim: usize) -&gt; ArrayD&lt;T&gt; {
+<a href=#237 id=237 data-nosnippet>237</a>    <span class="kw">while </span>data.ndim() &lt; ndim {
+<a href=#238 id=238 data-nosnippet>238</a>        <span class="kw">let </span>axis = Axis(data.ndim());
+<a href=#239 id=239 data-nosnippet>239</a>        data = data.insert_axis(axis);
+<a href=#240 id=240 data-nosnippet>240</a>    }
+<a href=#241 id=241 data-nosnippet>241</a>    data
+<a href=#242 id=242 data-nosnippet>242</a>}
 </code></pre></div></section></main></body></html>

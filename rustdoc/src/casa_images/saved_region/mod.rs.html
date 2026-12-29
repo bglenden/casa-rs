@@ -82,8 +82,8 @@
 <a href=#82 id=82 data-nosnippet>82</a>/// One polygon is saved as a casacore `WCPolygon`; several are saved as a
 <a href=#83 id=83 data-nosnippet>83</a>/// `WCUnion` of `WCPolygon`s, and the region is their union. Each vertex is
 <a href=#84 id=84 data-nosnippet>84</a>/// `[x, y]` in world coordinates on [`pixel_axes`](Self::pixel_axes),
-<a href=#85 id=85 data-nosnippet>85</a>/// expressed in [`units`](Self::units). Polygons are closed implicitly: the
-<a href=#86 id=86 data-nosnippet>86</a>/// last vertex joins the first.
+<a href=#85 id=85 data-nosnippet>85</a>/// expressed in [`units`](Self::units). The last vertex joins the first.
+<a href=#86 id=86 data-nosnippet>86</a>/// A saved polygon may also repeat its first vertex at the end.
 <a href=#87 id=87 data-nosnippet>87</a></span><span class="attr">#[derive(Debug, Clone, PartialEq)]
 <a href=#88 id=88 data-nosnippet>88</a></span><span class="kw">pub struct </span>PolygonRegion {
 <a href=#89 id=89 data-nosnippet>89</a>    <span class="doccomment">/// The two zero-based image pixel axes the polygons are drawn on.

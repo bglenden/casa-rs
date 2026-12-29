@@ -76,8 +76,8 @@
 <a href=#76 id=76 data-nosnippet>76</a>            <span class="kw">let </span>values = values_by_column
 <a href=#77 id=77 data-nosnippet>77</a>                .entry(column.to_string())
 <a href=#78 id=78 data-nosnippet>78</a>                .or_insert_with(|| <span class="macro">vec!</span>[<span class="prelude-val">None</span>; source.row_count_hint]);
-<a href=#79 id=79 data-nosnippet>79</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(overrides) = <span class="self">self</span>.pending_scalar_cells.by_column.get(column) {
-<a href=#80 id=80 data-nosnippet>80</a>                <span class="kw">for </span>(<span class="kw-2">&amp;</span>row_index, value) <span class="kw">in </span>overrides {
+<a href=#79 id=79 data-nosnippet>79</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(overrides) = <span class="self">self</span>.scalar_edits(column) {
+<a href=#80 id=80 data-nosnippet>80</a>                <span class="kw">for </span>(row_index, value) <span class="kw">in </span>overrides.iter() {
 <a href=#81 id=81 data-nosnippet>81</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(cell) = values.get_mut(row_index) {
 <a href=#82 id=82 data-nosnippet>82</a>                        <span class="kw-2">*</span>cell = <span class="prelude-val">Some</span>(value.clone());
 <a href=#83 id=83 data-nosnippet>83</a>                    }
@@ -180,8 +180,8 @@
 <a href=#180 id=180 data-nosnippet>180</a>                    source.row_count_hint
 <a href=#181 id=181 data-nosnippet>181</a>                )));
 <a href=#182 id=182 data-nosnippet>182</a>            }
-<a href=#183 id=183 data-nosnippet>183</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(overrides) = <span class="self">self</span>.pending_scalar_cells.by_column.get(column) {
-<a href=#184 id=184 data-nosnippet>184</a>                <span class="kw">for </span>(<span class="kw-2">&amp;</span>row_index, value) <span class="kw">in </span>overrides {
+<a href=#183 id=183 data-nosnippet>183</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(overrides) = <span class="self">self</span>.scalar_edits(column) {
+<a href=#184 id=184 data-nosnippet>184</a>                <span class="kw">for </span>(row_index, value) <span class="kw">in </span>overrides.iter() {
 <a href=#185 id=185 data-nosnippet>185</a>                    set_required_scalar_column_value(values, row_index, value, column)<span class="question-mark">?</span>;
 <a href=#186 id=186 data-nosnippet>186</a>                }
 <a href=#187 id=187 data-nosnippet>187</a>            }
@@ -240,9 +240,9 @@
 <a href=#240 id=240 data-nosnippet>240</a>
 <a href=#241 id=241 data-nosnippet>241</a>        <span class="kw">let </span><span class="kw-2">mut </span>values =
 <a href=#242 id=242 data-nosnippet>242</a>            <span class="self">Self</span>::load_scalar_column_rows_now(source, column, row_indices, preserve_ism_defaults)<span class="question-mark">?</span>;
-<a href=#243 id=243 data-nosnippet>243</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(overrides) = <span class="self">self</span>.pending_scalar_cells.by_column.get(column) {
+<a href=#243 id=243 data-nosnippet>243</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(overrides) = <span class="self">self</span>.scalar_edits(column) {
 <a href=#244 id=244 data-nosnippet>244</a>            <span class="kw">for </span>(out_idx, <span class="kw-2">&amp;</span>row_index) <span class="kw">in </span>row_indices.iter().enumerate() {
-<a href=#245 id=245 data-nosnippet>245</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>(value) = overrides.get(<span class="kw-2">&amp;</span>row_index)
+<a href=#245 id=245 data-nosnippet>245</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>(value) = overrides.get(row_index)
 <a href=#246 id=246 data-nosnippet>246</a>                    &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(cell) = values.get_mut(out_idx)
 <a href=#247 id=247 data-nosnippet>247</a>                {
 <a href=#248 id=248 data-nosnippet>248</a>                    <span class="kw-2">*</span>cell = <span class="prelude-val">Some</span>(value.clone());
@@ -302,9 +302,9 @@
 <a href=#302 id=302 data-nosnippet>302</a>                    <span class="string">"required selected scalar column {column} was not loaded"
 <a href=#303 id=303 data-nosnippet>303</a>                </span>))
 <a href=#304 id=304 data-nosnippet>304</a>            })<span class="question-mark">?</span>;
-<a href=#305 id=305 data-nosnippet>305</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(overrides) = <span class="self">self</span>.pending_scalar_cells.by_column.get(column) {
+<a href=#305 id=305 data-nosnippet>305</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(overrides) = <span class="self">self</span>.scalar_edits(column) {
 <a href=#306 id=306 data-nosnippet>306</a>                <span class="kw">for </span>(out_idx, <span class="kw-2">&amp;</span>row_index) <span class="kw">in </span>row_indices.iter().enumerate() {
-<a href=#307 id=307 data-nosnippet>307</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(value) = overrides.get(<span class="kw-2">&amp;</span>row_index) {
+<a href=#307 id=307 data-nosnippet>307</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(value) = overrides.get(row_index) {
 <a href=#308 id=308 data-nosnippet>308</a>                        set_required_scalar_column_value(values, out_idx, value, column)<span class="question-mark">?</span>;
 <a href=#309 id=309 data-nosnippet>309</a>                    }
 <a href=#310 id=310 data-nosnippet>310</a>                }

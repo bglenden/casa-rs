@@ -9,366 +9,366 @@
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span><span class="kw">crate</span>::table::{PackedBoolBits2D, SelectedArray2DShape};
 <a href=#10 id=10 data-nosnippet>10</a>
 <a href=#11 id=11 data-nosnippet>11</a><span class="kw">const </span>MAX_PACKED_SPAN_BYTES: usize = <span class="number">8 </span>* <span class="number">1024 </span>* <span class="number">1024</span>;
-<a href=#12 id=12 data-nosnippet>12</a>
-<a href=#13 id=13 data-nosnippet>13</a><span class="kw">struct </span>PackedBoolReadPlan&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#14 id=14 data-nosnippet>14</a>    header: Cow&lt;<span class="lifetime">'a</span>, TiledStManHeader&gt;,
-<a href=#15 id=15 data-nosnippet>15</a>    target: usize,
-<a href=#16 id=16 data-nosnippet>16</a>    axis0: usize,
-<a href=#17 id=17 data-nosnippet>17</a>    channels: usize,
-<a href=#18 id=18 data-nosnippet>18</a>    chan_start: usize,
-<a href=#19 id=19 data-nosnippet>19</a>    chan_count: usize,
-<a href=#20 id=20 data-nosnippet>20</a>    row_bytes: usize,
-<a href=#21 id=21 data-nosnippet>21</a>    total_bytes: usize,
-<a href=#22 id=22 data-nosnippet>22</a>    by_cube: BTreeMap&lt;usize, Vec&lt;(usize, usize)&gt;&gt;,
-<a href=#23 id=23 data-nosnippet>23</a>}
-<a href=#24 id=24 data-nosnippet>24</a>
-<a href=#25 id=25 data-nosnippet>25</a><span class="kw">impl </span>TiledReadMetadata {
-<a href=#26 id=26 data-nosnippet>26</a>    <span class="doccomment">/// Read uniformly shaped 2-D `TpBool` cells (or a byte-aligned channel
-<a href=#27 id=27 data-nosnippet>27</a>    /// slice of them) directly in casacore's LSB-first packed bit layout
-<a href=#28 id=28 data-nosnippet>28</a>    /// (`[axis0, channel]` per row, byte-aligned rows) without unpacking to
-<a href=#29 id=29 data-nosnippet>29</a>    /// `Vec&lt;bool&gt;`, reusing `session`'s cached [`DataFile`] handles and
-<a href=#30 id=30 data-nosnippet>30</a>    /// `packed_scratch` buffer. Returns `Ok(None)` for any unsupported layout.
-<a href=#31 id=31 data-nosnippet>31</a>    </span><span class="attr">#[allow(clippy::too_many_arguments)]
-<a href=#32 id=32 data-nosnippet>32</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>load_packed_bool_bits_2d_with_session(
-<a href=#33 id=33 data-nosnippet>33</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#34 id=34 data-nosnippet>34</a>        path: <span class="kw-2">&amp;</span>Path,
-<a href=#35 id=35 data-nosnippet>35</a>        seq_nr: u32,
-<a href=#36 id=36 data-nosnippet>36</a>        bound: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span>ColumnDescContents],
-<a href=#37 id=37 data-nosnippet>37</a>        table_desc: <span class="kw-2">&amp;</span>TableDescContents,
-<a href=#38 id=38 data-nosnippet>38</a>        bound_index: usize,
-<a href=#39 id=39 data-nosnippet>39</a>        rows: <span class="kw-2">&amp;</span>[usize],
-<a href=#40 id=40 data-nosnippet>40</a>        channel_range: <span class="prelude-ty">Option</span>&lt;(usize, usize)&gt;,
-<a href=#41 id=41 data-nosnippet>41</a>        session: <span class="kw-2">&amp;mut </span>TileReadSession,
-<a href=#42 id=42 data-nosnippet>42</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;PackedBoolBits2D&gt;, StorageError&gt; {
-<a href=#43 id=43 data-nosnippet>43</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(plan) = <span class="self">self</span>.plan_packed_bool_read(
-<a href=#44 id=44 data-nosnippet>44</a>            seq_nr,
-<a href=#45 id=45 data-nosnippet>45</a>            bound,
-<a href=#46 id=46 data-nosnippet>46</a>            table_desc,
-<a href=#47 id=47 data-nosnippet>47</a>            bound_index,
-<a href=#48 id=48 data-nosnippet>48</a>            rows,
-<a href=#49 id=49 data-nosnippet>49</a>            channel_range,
-<a href=#50 id=50 data-nosnippet>50</a>        )<span class="question-mark">?
-<a href=#51 id=51 data-nosnippet>51</a>        </span><span class="kw">else </span>{
-<a href=#52 id=52 data-nosnippet>52</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#53 id=53 data-nosnippet>53</a>        };
-<a href=#54 id=54 data-nosnippet>54</a>        <span class="kw">let </span><span class="kw-2">mut </span>output = <span class="macro">vec!</span>[<span class="number">0u8</span>; plan.total_bytes];
-<a href=#55 id=55 data-nosnippet>55</a>        <span class="kw">let </span>shape = [plan.axis0, plan.chan_count, rows.len()];
-<a href=#56 id=56 data-nosnippet>56</a>        <span class="kw">let </span>row_bytes = plan.row_bytes;
-<a href=#57 id=57 data-nosnippet>57</a>        execute_packed_bool_plan(path, seq_nr, plan, <span class="kw-2">&amp;mut </span>output, session)<span class="question-mark">?</span>;
-<a href=#58 id=58 data-nosnippet>58</a>        <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(PackedBoolBits2D::new(shape, row_bytes, output)))
-<a href=#59 id=59 data-nosnippet>59</a>    }
-<a href=#60 id=60 data-nosnippet>60</a>
-<a href=#61 id=61 data-nosnippet>61</a>    <span class="doccomment">/// Fill `destination` with uniformly shaped 2-D `TpBool` cells (or a
-<a href=#62 id=62 data-nosnippet>62</a>    /// byte-aligned channel slice of them) directly in casacore's LSB-first
-<a href=#63 id=63 data-nosnippet>63</a>    /// packed bit layout, reusing `session`'s cached [`DataFile`] handles and
-<a href=#64 id=64 data-nosnippet>64</a>    /// `packed_scratch` buffer. Returns `Ok(None)` for any unsupported layout
-<a href=#65 id=65 data-nosnippet>65</a>    /// or when `destination.len()` does not match the packed byte size.
-<a href=#66 id=66 data-nosnippet>66</a>    </span><span class="attr">#[allow(clippy::too_many_arguments)]
-<a href=#67 id=67 data-nosnippet>67</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>fill_packed_bool_bits_2d_with_session(
-<a href=#68 id=68 data-nosnippet>68</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#69 id=69 data-nosnippet>69</a>        path: <span class="kw-2">&amp;</span>Path,
-<a href=#70 id=70 data-nosnippet>70</a>        seq_nr: u32,
-<a href=#71 id=71 data-nosnippet>71</a>        bound: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span>ColumnDescContents],
-<a href=#72 id=72 data-nosnippet>72</a>        table_desc: <span class="kw-2">&amp;</span>TableDescContents,
-<a href=#73 id=73 data-nosnippet>73</a>        bound_index: usize,
-<a href=#74 id=74 data-nosnippet>74</a>        rows: <span class="kw-2">&amp;</span>[usize],
-<a href=#75 id=75 data-nosnippet>75</a>        channel_range: <span class="prelude-ty">Option</span>&lt;(usize, usize)&gt;,
-<a href=#76 id=76 data-nosnippet>76</a>        destination: <span class="kw-2">&amp;mut </span>[u8],
-<a href=#77 id=77 data-nosnippet>77</a>        session: <span class="kw-2">&amp;mut </span>TileReadSession,
-<a href=#78 id=78 data-nosnippet>78</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;SelectedArray2DShape&gt;, StorageError&gt; {
-<a href=#79 id=79 data-nosnippet>79</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(plan) = <span class="self">self</span>.plan_packed_bool_read(
-<a href=#80 id=80 data-nosnippet>80</a>            seq_nr,
-<a href=#81 id=81 data-nosnippet>81</a>            bound,
-<a href=#82 id=82 data-nosnippet>82</a>            table_desc,
-<a href=#83 id=83 data-nosnippet>83</a>            bound_index,
-<a href=#84 id=84 data-nosnippet>84</a>            rows,
-<a href=#85 id=85 data-nosnippet>85</a>            channel_range,
-<a href=#86 id=86 data-nosnippet>86</a>        )<span class="question-mark">?
-<a href=#87 id=87 data-nosnippet>87</a>        </span><span class="kw">else </span>{
-<a href=#88 id=88 data-nosnippet>88</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#89 id=89 data-nosnippet>89</a>        };
-<a href=#90 id=90 data-nosnippet>90</a>        <span class="kw">if </span>destination.len() != plan.total_bytes {
-<a href=#91 id=91 data-nosnippet>91</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#92 id=92 data-nosnippet>92</a>        }
-<a href=#93 id=93 data-nosnippet>93</a>        <span class="kw">let </span>shape = SelectedArray2DShape {
-<a href=#94 id=94 data-nosnippet>94</a>            row_count: rows.len(),
-<a href=#95 id=95 data-nosnippet>95</a>            axis0_count: plan.axis0,
-<a href=#96 id=96 data-nosnippet>96</a>            channel_count: plan.chan_count,
-<a href=#97 id=97 data-nosnippet>97</a>        };
-<a href=#98 id=98 data-nosnippet>98</a>        execute_packed_bool_plan(path, seq_nr, plan, destination, session)<span class="question-mark">?</span>;
-<a href=#99 id=99 data-nosnippet>99</a>        <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(shape))
-<a href=#100 id=100 data-nosnippet>100</a>    }
-<a href=#101 id=101 data-nosnippet>101</a>
-<a href=#102 id=102 data-nosnippet>102</a>    <span class="kw">fn </span>plan_packed_bool_read(
-<a href=#103 id=103 data-nosnippet>103</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#104 id=104 data-nosnippet>104</a>        seq_nr: u32,
-<a href=#105 id=105 data-nosnippet>105</a>        bound: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span>ColumnDescContents],
-<a href=#106 id=106 data-nosnippet>106</a>        table_desc: <span class="kw-2">&amp;</span>TableDescContents,
-<a href=#107 id=107 data-nosnippet>107</a>        bound_index: usize,
-<a href=#108 id=108 data-nosnippet>108</a>        rows: <span class="kw-2">&amp;</span>[usize],
-<a href=#109 id=109 data-nosnippet>109</a>        channel_range: <span class="prelude-ty">Option</span>&lt;(usize, usize)&gt;,
-<a href=#110 id=110 data-nosnippet>110</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;PackedBoolReadPlan&lt;<span class="lifetime">'_</span>&gt;&gt;, StorageError&gt; {
-<a href=#111 id=111 data-nosnippet>111</a>        <span class="kw">let </span>read = <span class="self">self</span>.header(seq_nr)<span class="question-mark">?</span>;
-<a href=#112 id=112 data-nosnippet>112</a>        <span class="kw">let </span>TiledVariant::Shape {
-<a href=#113 id=113 data-nosnippet>113</a>            nr_used_row_map,
-<a href=#114 id=114 data-nosnippet>114</a>            row_map,
-<a href=#115 id=115 data-nosnippet>115</a>            cube_map,
-<a href=#116 id=116 data-nosnippet>116</a>            pos_map,
-<a href=#117 id=117 data-nosnippet>117</a>            ..
-<a href=#118 id=118 data-nosnippet>118</a>        } = <span class="kw-2">&amp;</span>read.variant
-<a href=#119 id=119 data-nosnippet>119</a>        <span class="kw">else </span>{
-<a href=#120 id=120 data-nosnippet>120</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#121 id=121 data-nosnippet>121</a>        };
-<a href=#122 id=122 data-nosnippet>122</a>        <span class="kw">if </span><span class="kw-2">*</span>nr_used_row_map == <span class="number">0 </span>|| rows.is_empty() {
-<a href=#123 id=123 data-nosnippet>123</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#124 id=124 data-nosnippet>124</a>        }
-<a href=#125 id=125 data-nosnippet>125</a>        <span class="kw">let </span>tiles = tile_columns(
-<a href=#126 id=126 data-nosnippet>126</a>            <span class="kw-2">&amp;</span>read.variant,
-<a href=#127 id=127 data-nosnippet>127</a>            Cow::Borrowed(<span class="kw-2">&amp;</span>read.header),
-<a href=#128 id=128 data-nosnippet>128</a>            bound,
-<a href=#129 id=129 data-nosnippet>129</a>            table_desc,
-<a href=#130 id=130 data-nosnippet>130</a>            rows_reached(rows),
-<a href=#131 id=131 data-nosnippet>131</a>        )<span class="question-mark">?</span>;
-<a href=#132 id=132 data-nosnippet>132</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(TiledColumnRole::Data(target)) = tiles.roles.get(bound_index).copied() <span class="kw">else </span>{
-<a href=#133 id=133 data-nosnippet>133</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#134 id=134 data-nosnippet>134</a>        };
-<a href=#135 id=135 data-nosnippet>135</a>        <span class="kw">let </span>header = tiles.header;
-<a href=#136 id=136 data-nosnippet>136</a>        <span class="kw">if </span>header.col_data_types[target] != CasacoreDataType::TpBool {
-<a href=#137 id=137 data-nosnippet>137</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#138 id=138 data-nosnippet>138</a>        }
-<a href=#139 id=139 data-nosnippet>139</a>        <span class="kw">let </span>mapping = ShapeRowMapping {
-<a href=#140 id=140 data-nosnippet>140</a>            nr_used_row_map: <span class="kw-2">*</span>nr_used_row_map,
-<a href=#141 id=141 data-nosnippet>141</a>            row_map,
-<a href=#142 id=142 data-nosnippet>142</a>            cube_map,
-<a href=#143 id=143 data-nosnippet>143</a>            pos_map,
-<a href=#144 id=144 data-nosnippet>144</a>        };
-<a href=#145 id=145 data-nosnippet>145</a>        <span class="kw">let </span><span class="prelude-val">Some</span>([axis0, channels]) = uniform_shape_2d(<span class="kw-2">&amp;</span>header, <span class="kw-2">&amp;</span>mapping, rows)<span class="question-mark">? </span><span class="kw">else </span>{
-<a href=#146 id=146 data-nosnippet>146</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#147 id=147 data-nosnippet>147</a>        };
-<a href=#148 id=148 data-nosnippet>148</a>        <span class="kw">let </span>(chan_start, chan_count) = <span class="kw">match </span>channel_range {
-<a href=#149 id=149 data-nosnippet>149</a>            <span class="prelude-val">Some</span>((start, count)) =&gt; {
-<a href=#150 id=150 data-nosnippet>150</a>                <span class="kw">let </span><span class="prelude-val">Some</span>(end) = start.checked_add(count) <span class="kw">else </span>{
-<a href=#151 id=151 data-nosnippet>151</a>                    <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#152 id=152 data-nosnippet>152</a>                };
-<a href=#153 id=153 data-nosnippet>153</a>                <span class="kw">if </span>count == <span class="number">0 </span>|| end &gt; channels {
-<a href=#154 id=154 data-nosnippet>154</a>                    <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#155 id=155 data-nosnippet>155</a>                }
-<a href=#156 id=156 data-nosnippet>156</a>                (start, count)
-<a href=#157 id=157 data-nosnippet>157</a>            }
-<a href=#158 id=158 data-nosnippet>158</a>            <span class="prelude-val">None </span>=&gt; (<span class="number">0</span>, channels),
-<a href=#159 id=159 data-nosnippet>159</a>        };
-<a href=#160 id=160 data-nosnippet>160</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(start_bits) = axis0.checked_mul(chan_start) <span class="kw">else </span>{
-<a href=#161 id=161 data-nosnippet>161</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#162 id=162 data-nosnippet>162</a>        };
-<a href=#163 id=163 data-nosnippet>163</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(row_bits) = axis0.checked_mul(chan_count) <span class="kw">else </span>{
-<a href=#164 id=164 data-nosnippet>164</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#165 id=165 data-nosnippet>165</a>        };
-<a href=#166 id=166 data-nosnippet>166</a>        <span class="kw">if </span>row_bits == <span class="number">0 </span>|| !start_bits.is_multiple_of(<span class="number">8</span>) || !row_bits.is_multiple_of(<span class="number">8</span>) {
-<a href=#167 id=167 data-nosnippet>167</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#168 id=168 data-nosnippet>168</a>        }
-<a href=#169 id=169 data-nosnippet>169</a>        <span class="kw">let </span>row_bytes = row_bits / <span class="number">8</span>;
-<a href=#170 id=170 data-nosnippet>170</a>        <span class="kw">let </span><span class="kw-2">mut </span>by_cube: BTreeMap&lt;usize, Vec&lt;(usize, usize)&gt;&gt; = BTreeMap::new();
-<a href=#171 id=171 data-nosnippet>171</a>        <span class="kw">for </span>(out_idx, <span class="kw-2">&amp;</span>row) <span class="kw">in </span>rows.iter().enumerate() {
-<a href=#172 id=172 data-nosnippet>172</a>            <span class="kw">let </span><span class="prelude-val">Some</span>((cube_idx, pos_in_cube)) = shape_row_location(<span class="kw-2">&amp;</span>header, <span class="kw-2">&amp;</span>mapping, row)<span class="question-mark">? </span><span class="kw">else </span>{
-<a href=#173 id=173 data-nosnippet>173</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#174 id=174 data-nosnippet>174</a>            };
-<a href=#175 id=175 data-nosnippet>175</a>            by_cube
-<a href=#176 id=176 data-nosnippet>176</a>                .entry(cube_idx)
-<a href=#177 id=177 data-nosnippet>177</a>                .or_default()
-<a href=#178 id=178 data-nosnippet>178</a>                .push((out_idx, pos_in_cube));
-<a href=#179 id=179 data-nosnippet>179</a>        }
-<a href=#180 id=180 data-nosnippet>180</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>cube_idx <span class="kw">in </span>by_cube.keys() {
-<a href=#181 id=181 data-nosnippet>181</a>            <span class="kw">let </span>cube = <span class="kw-2">&amp;</span>header.cubes[cube_idx];
-<a href=#182 id=182 data-nosnippet>182</a>            <span class="kw">if </span>cube.file_seq_nr &lt; <span class="number">0
-<a href=#183 id=183 data-nosnippet>183</a>                </span>|| cube.file_offset &lt; <span class="number">0
-<a href=#184 id=184 data-nosnippet>184</a>                </span>|| cube.tile_shape.len() != <span class="number">3
-<a href=#185 id=185 data-nosnippet>185</a>                </span>|| cube.tile_shape.contains(<span class="kw-2">&amp;</span><span class="number">0</span>)
-<a href=#186 id=186 data-nosnippet>186</a>                || cube.tile_shape[<span class="number">0</span>] != axis0
-<a href=#187 id=187 data-nosnippet>187</a>                || !(cube.tile_shape[<span class="number">1</span>].saturating_mul(axis0)).is_multiple_of(<span class="number">8</span>)
-<a href=#188 id=188 data-nosnippet>188</a>            {
-<a href=#189 id=189 data-nosnippet>189</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#190 id=190 data-nosnippet>190</a>            }
-<a href=#191 id=191 data-nosnippet>191</a>        }
-<a href=#192 id=192 data-nosnippet>192</a>        <span class="kw">let </span>total_bytes = rows.len().checked_mul(row_bytes).ok_or_else(|| {
-<a href=#193 id=193 data-nosnippet>193</a>            StorageError::FormatMismatch(<span class="string">"packed bool output size overflowed"</span>.into())
-<a href=#194 id=194 data-nosnippet>194</a>        })<span class="question-mark">?</span>;
-<a href=#195 id=195 data-nosnippet>195</a>        <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(PackedBoolReadPlan {
-<a href=#196 id=196 data-nosnippet>196</a>            header,
-<a href=#197 id=197 data-nosnippet>197</a>            target,
-<a href=#198 id=198 data-nosnippet>198</a>            axis0,
-<a href=#199 id=199 data-nosnippet>199</a>            channels,
-<a href=#200 id=200 data-nosnippet>200</a>            chan_start,
-<a href=#201 id=201 data-nosnippet>201</a>            chan_count,
-<a href=#202 id=202 data-nosnippet>202</a>            row_bytes,
-<a href=#203 id=203 data-nosnippet>203</a>            total_bytes,
-<a href=#204 id=204 data-nosnippet>204</a>            by_cube,
-<a href=#205 id=205 data-nosnippet>205</a>        }))
-<a href=#206 id=206 data-nosnippet>206</a>    }
-<a href=#207 id=207 data-nosnippet>207</a>}
-<a href=#208 id=208 data-nosnippet>208</a>
-<a href=#209 id=209 data-nosnippet>209</a><span class="kw">fn </span>execute_packed_bool_plan(
-<a href=#210 id=210 data-nosnippet>210</a>    path: <span class="kw-2">&amp;</span>Path,
-<a href=#211 id=211 data-nosnippet>211</a>    seq_nr: u32,
-<a href=#212 id=212 data-nosnippet>212</a>    plan: PackedBoolReadPlan&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#213 id=213 data-nosnippet>213</a>    output: <span class="kw-2">&amp;mut </span>[u8],
-<a href=#214 id=214 data-nosnippet>214</a>    session: <span class="kw-2">&amp;mut </span>TileReadSession,
-<a href=#215 id=215 data-nosnippet>215</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
-<a href=#216 id=216 data-nosnippet>216</a>    <span class="kw">let </span>PackedBoolReadPlan {
-<a href=#217 id=217 data-nosnippet>217</a>        header,
-<a href=#218 id=218 data-nosnippet>218</a>        target,
-<a href=#219 id=219 data-nosnippet>219</a>        axis0,
-<a href=#220 id=220 data-nosnippet>220</a>        channels,
-<a href=#221 id=221 data-nosnippet>221</a>        chan_start,
-<a href=#222 id=222 data-nosnippet>222</a>        chan_count,
-<a href=#223 id=223 data-nosnippet>223</a>        row_bytes,
-<a href=#224 id=224 data-nosnippet>224</a>        by_cube,
-<a href=#225 id=225 data-nosnippet>225</a>        ..
-<a href=#226 id=226 data-nosnippet>226</a>    } = plan;
-<a href=#227 id=227 data-nosnippet>227</a>    <span class="kw">for </span>(cube_idx, <span class="kw-2">mut </span>cube_rows) <span class="kw">in </span>by_cube {
-<a href=#228 id=228 data-nosnippet>228</a>        read_cube_packed_bools(
-<a href=#229 id=229 data-nosnippet>229</a>            path,
-<a href=#230 id=230 data-nosnippet>230</a>            seq_nr,
-<a href=#231 id=231 data-nosnippet>231</a>            <span class="kw-2">&amp;</span>header,
-<a href=#232 id=232 data-nosnippet>232</a>            target,
-<a href=#233 id=233 data-nosnippet>233</a>            <span class="kw-2">&amp;</span>header.cubes[cube_idx],
-<a href=#234 id=234 data-nosnippet>234</a>            [axis0, channels],
-<a href=#235 id=235 data-nosnippet>235</a>            (chan_start, chan_count),
-<a href=#236 id=236 data-nosnippet>236</a>            row_bytes,
-<a href=#237 id=237 data-nosnippet>237</a>            <span class="kw-2">&amp;mut </span>cube_rows,
-<a href=#238 id=238 data-nosnippet>238</a>            output,
-<a href=#239 id=239 data-nosnippet>239</a>            session,
-<a href=#240 id=240 data-nosnippet>240</a>        )<span class="question-mark">?</span>;
-<a href=#241 id=241 data-nosnippet>241</a>    }
-<a href=#242 id=242 data-nosnippet>242</a>    <span class="prelude-val">Ok</span>(())
-<a href=#243 id=243 data-nosnippet>243</a>}
-<a href=#244 id=244 data-nosnippet>244</a>
-<a href=#245 id=245 data-nosnippet>245</a><span class="attr">#[allow(clippy::too_many_arguments)]
-<a href=#246 id=246 data-nosnippet>246</a></span><span class="kw">fn </span>read_cube_packed_bools(
-<a href=#247 id=247 data-nosnippet>247</a>    path: <span class="kw-2">&amp;</span>Path,
-<a href=#248 id=248 data-nosnippet>248</a>    seq_nr: u32,
-<a href=#249 id=249 data-nosnippet>249</a>    header: <span class="kw-2">&amp;</span>TiledStManHeader,
-<a href=#250 id=250 data-nosnippet>250</a>    target: usize,
-<a href=#251 id=251 data-nosnippet>251</a>    cube: <span class="kw-2">&amp;</span>TsmCubeInfo,
-<a href=#252 id=252 data-nosnippet>252</a>    [axis0, channels]: [usize; <span class="number">2</span>],
-<a href=#253 id=253 data-nosnippet>253</a>    (chan_start, chan_count): (usize, usize),
-<a href=#254 id=254 data-nosnippet>254</a>    row_bytes: usize,
-<a href=#255 id=255 data-nosnippet>255</a>    cube_rows: <span class="kw-2">&amp;mut </span>[(usize, usize)],
-<a href=#256 id=256 data-nosnippet>256</a>    output: <span class="kw-2">&amp;mut </span>[u8],
-<a href=#257 id=257 data-nosnippet>257</a>    session: <span class="kw-2">&amp;mut </span>TileReadSession,
-<a href=#258 id=258 data-nosnippet>258</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
-<a href=#259 id=259 data-nosnippet>259</a>    <span class="kw">let </span>[<span class="kw">_</span>, t_chan, t_row] = [cube.tile_shape[<span class="number">0</span>], cube.tile_shape[<span class="number">1</span>], cube.tile_shape[<span class="number">2</span>]];
-<a href=#260 id=260 data-nosnippet>260</a>    <span class="kw">let </span>chan_tiles = channels.div_ceil(t_chan);
-<a href=#261 id=261 data-nosnippet>261</a>    <span class="kw">let </span>chan_end = chan_start + chan_count;
-<a href=#262 id=262 data-nosnippet>262</a>    <span class="kw">let </span>first_chan_tile = chan_start / t_chan;
-<a href=#263 id=263 data-nosnippet>263</a>    <span class="kw">let </span>last_chan_tile = (chan_end - <span class="number">1</span>) / t_chan;
-<a href=#264 id=264 data-nosnippet>264</a>    <span class="kw">let </span>(bucket_size, col_offsets) = compute_tile_layout(<span class="kw-2">&amp;</span>header.col_data_types, <span class="kw-2">&amp;</span>cube.tile_shape);
-<a href=#265 id=265 data-nosnippet>265</a>    <span class="kw">let </span>col_offset = col_offsets[target];
-<a href=#266 id=266 data-nosnippet>266</a>    <span class="kw">let </span>file_seq_nr = cube.file_seq_nr <span class="kw">as </span>u32;
-<a href=#267 id=267 data-nosnippet>267</a>    <span class="kw">if </span>!cube_rows.windows(<span class="number">2</span>).all(|w| w[<span class="number">0</span>].<span class="number">1 </span>&lt; w[<span class="number">1</span>].<span class="number">1</span>) {
-<a href=#268 id=268 data-nosnippet>268</a>        cube_rows.sort_unstable_by_key(|<span class="kw-2">&amp;</span>(<span class="kw">_</span>, pos)| pos);
-<a href=#269 id=269 data-nosnippet>269</a>    }
-<a href=#270 id=270 data-nosnippet>270</a>    <span class="kw">let </span>tile_row_stride = (t_chan * axis0) / <span class="number">8</span>;
-<a href=#271 id=271 data-nosnippet>271</a>    <span class="kw">let </span><span class="kw-2">mut </span>start = <span class="number">0usize</span>;
-<a href=#272 id=272 data-nosnippet>272</a>    <span class="kw">while </span>start &lt; cube_rows.len() {
-<a href=#273 id=273 data-nosnippet>273</a>        <span class="kw">let </span>row_tile = cube_rows[start].<span class="number">1 </span>/ t_row;
-<a href=#274 id=274 data-nosnippet>274</a>        <span class="kw">let </span><span class="kw-2">mut </span>end = start + <span class="number">1</span>;
-<a href=#275 id=275 data-nosnippet>275</a>        <span class="kw">while </span>end &lt; cube_rows.len() &amp;&amp; cube_rows[end].<span class="number">1 </span>/ t_row == row_tile {
-<a href=#276 id=276 data-nosnippet>276</a>            end += <span class="number">1</span>;
-<a href=#277 id=277 data-nosnippet>277</a>        }
-<a href=#278 id=278 data-nosnippet>278</a>        <span class="kw">let </span>tile_rows = <span class="kw-2">&amp;</span>cube_rows[start..end];
-<a href=#279 id=279 data-nosnippet>279</a>        <span class="kw">for </span>chan_tile <span class="kw">in </span>first_chan_tile..=last_chan_tile {
-<a href=#280 id=280 data-nosnippet>280</a>            <span class="kw">let </span>tile_idx = row_tile * chan_tiles + chan_tile;
-<a href=#281 id=281 data-nosnippet>281</a>            <span class="kw">let </span>tile_base = cube.file_offset <span class="kw">as </span>u64 + (tile_idx * bucket_size + col_offset) <span class="kw">as </span>u64;
-<a href=#282 id=282 data-nosnippet>282</a>            <span class="kw">let </span>ch_lo = chan_tile * t_chan;
-<a href=#283 id=283 data-nosnippet>283</a>            <span class="kw">let </span>overlap_lo = ch_lo.max(chan_start);
-<a href=#284 id=284 data-nosnippet>284</a>            <span class="kw">let </span>overlap_hi = (ch_lo + t_chan).min(chan_end);
-<a href=#285 id=285 data-nosnippet>285</a>            <span class="kw">let </span>src_chan_off = ((overlap_lo - ch_lo) * axis0) / <span class="number">8</span>;
-<a href=#286 id=286 data-nosnippet>286</a>            <span class="kw">let </span>chunk_bytes = ((overlap_hi - overlap_lo) * axis0) / <span class="number">8</span>;
-<a href=#287 id=287 data-nosnippet>287</a>            <span class="kw">let </span>dst_chan_off = ((overlap_lo - chan_start) * axis0) / <span class="number">8</span>;
-<a href=#288 id=288 data-nosnippet>288</a>            <span class="kw">if </span>first_chan_tile == last_chan_tile
-<a href=#289 id=289 data-nosnippet>289</a>                &amp;&amp; tile_row_stride == row_bytes
-<a href=#290 id=290 data-nosnippet>290</a>                &amp;&amp; src_chan_off == <span class="number">0
-<a href=#291 id=291 data-nosnippet>291</a>                </span>&amp;&amp; dst_chan_off == <span class="number">0
-<a href=#292 id=292 data-nosnippet>292</a>                </span>&amp;&amp; chunk_bytes == row_bytes
-<a href=#293 id=293 data-nosnippet>293</a>                &amp;&amp; tile_rows
-<a href=#294 id=294 data-nosnippet>294</a>                    .windows(<span class="number">2</span>)
-<a href=#295 id=295 data-nosnippet>295</a>                    .all(|w| w[<span class="number">1</span>].<span class="number">0 </span>== w[<span class="number">0</span>].<span class="number">0 </span>+ <span class="number">1 </span>&amp;&amp; w[<span class="number">1</span>].<span class="number">1 </span>== w[<span class="number">0</span>].<span class="number">1 </span>+ <span class="number">1</span>)
-<a href=#296 id=296 data-nosnippet>296</a>            {
-<a href=#297 id=297 data-nosnippet>297</a>                <span class="kw">let </span>first_local = tile_rows[<span class="number">0</span>].<span class="number">1 </span>% t_row;
-<a href=#298 id=298 data-nosnippet>298</a>                <span class="kw">let </span>out_start = tile_rows[<span class="number">0</span>].<span class="number">0 </span>* row_bytes;
-<a href=#299 id=299 data-nosnippet>299</a>                <span class="kw">let </span>byte_len = tile_rows.len() * row_bytes;
-<a href=#300 id=300 data-nosnippet>300</a>                session.read_exact_at(
-<a href=#301 id=301 data-nosnippet>301</a>                    path,
-<a href=#302 id=302 data-nosnippet>302</a>                    seq_nr,
-<a href=#303 id=303 data-nosnippet>303</a>                    file_seq_nr,
+<a href=#12 id=12 data-nosnippet>12</a><span class="comment">// Coalesce nearby rows without reading a whole FLAG tile across a sparse selection.
+<a href=#13 id=13 data-nosnippet>13</a></span><span class="kw">const </span>MAX_PACKED_GAP_BYTES: usize = <span class="number">64 </span>* <span class="number">1024</span>;
+<a href=#14 id=14 data-nosnippet>14</a>
+<a href=#15 id=15 data-nosnippet>15</a><span class="kw">struct </span>PackedBoolReadPlan&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#16 id=16 data-nosnippet>16</a>    header: Cow&lt;<span class="lifetime">'a</span>, TiledStManHeader&gt;,
+<a href=#17 id=17 data-nosnippet>17</a>    target: usize,
+<a href=#18 id=18 data-nosnippet>18</a>    axis0: usize,
+<a href=#19 id=19 data-nosnippet>19</a>    channels: usize,
+<a href=#20 id=20 data-nosnippet>20</a>    chan_start: usize,
+<a href=#21 id=21 data-nosnippet>21</a>    chan_count: usize,
+<a href=#22 id=22 data-nosnippet>22</a>    row_bytes: usize,
+<a href=#23 id=23 data-nosnippet>23</a>    total_bytes: usize,
+<a href=#24 id=24 data-nosnippet>24</a>    by_cube: BTreeMap&lt;usize, Vec&lt;(usize, usize)&gt;&gt;,
+<a href=#25 id=25 data-nosnippet>25</a>}
+<a href=#26 id=26 data-nosnippet>26</a>
+<a href=#27 id=27 data-nosnippet>27</a><span class="kw">impl </span>TiledReadMetadata {
+<a href=#28 id=28 data-nosnippet>28</a>    <span class="doccomment">/// Read uniformly shaped 2-D `TpBool` cells (or a byte-aligned channel
+<a href=#29 id=29 data-nosnippet>29</a>    /// slice of them) directly in casacore's LSB-first packed bit layout
+<a href=#30 id=30 data-nosnippet>30</a>    /// (`[axis0, channel]` per row, byte-aligned rows) without unpacking to
+<a href=#31 id=31 data-nosnippet>31</a>    /// `Vec&lt;bool&gt;`, reusing `session`'s cached [`DataFile`] handles and
+<a href=#32 id=32 data-nosnippet>32</a>    /// `packed_scratch` buffer. Returns `Ok(None)` for any unsupported layout.
+<a href=#33 id=33 data-nosnippet>33</a>    </span><span class="attr">#[allow(clippy::too_many_arguments)]
+<a href=#34 id=34 data-nosnippet>34</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>load_packed_bool_bits_2d_with_session(
+<a href=#35 id=35 data-nosnippet>35</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#36 id=36 data-nosnippet>36</a>        path: <span class="kw-2">&amp;</span>Path,
+<a href=#37 id=37 data-nosnippet>37</a>        seq_nr: u32,
+<a href=#38 id=38 data-nosnippet>38</a>        bound: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span>ColumnDescContents],
+<a href=#39 id=39 data-nosnippet>39</a>        table_desc: <span class="kw-2">&amp;</span>TableDescContents,
+<a href=#40 id=40 data-nosnippet>40</a>        bound_index: usize,
+<a href=#41 id=41 data-nosnippet>41</a>        rows: <span class="kw-2">&amp;</span>[usize],
+<a href=#42 id=42 data-nosnippet>42</a>        channel_range: <span class="prelude-ty">Option</span>&lt;(usize, usize)&gt;,
+<a href=#43 id=43 data-nosnippet>43</a>        session: <span class="kw-2">&amp;mut </span>TileReadSession,
+<a href=#44 id=44 data-nosnippet>44</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;PackedBoolBits2D&gt;, StorageError&gt; {
+<a href=#45 id=45 data-nosnippet>45</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(plan) = <span class="self">self</span>.plan_packed_bool_read(
+<a href=#46 id=46 data-nosnippet>46</a>            seq_nr,
+<a href=#47 id=47 data-nosnippet>47</a>            bound,
+<a href=#48 id=48 data-nosnippet>48</a>            table_desc,
+<a href=#49 id=49 data-nosnippet>49</a>            bound_index,
+<a href=#50 id=50 data-nosnippet>50</a>            rows,
+<a href=#51 id=51 data-nosnippet>51</a>            channel_range,
+<a href=#52 id=52 data-nosnippet>52</a>        )<span class="question-mark">?
+<a href=#53 id=53 data-nosnippet>53</a>        </span><span class="kw">else </span>{
+<a href=#54 id=54 data-nosnippet>54</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#55 id=55 data-nosnippet>55</a>        };
+<a href=#56 id=56 data-nosnippet>56</a>        <span class="kw">let </span><span class="kw-2">mut </span>output = <span class="macro">vec!</span>[<span class="number">0u8</span>; plan.total_bytes];
+<a href=#57 id=57 data-nosnippet>57</a>        <span class="kw">let </span>shape = [plan.axis0, plan.chan_count, rows.len()];
+<a href=#58 id=58 data-nosnippet>58</a>        <span class="kw">let </span>row_bytes = plan.row_bytes;
+<a href=#59 id=59 data-nosnippet>59</a>        execute_packed_bool_plan(path, seq_nr, plan, <span class="kw-2">&amp;mut </span>output, session)<span class="question-mark">?</span>;
+<a href=#60 id=60 data-nosnippet>60</a>        <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(PackedBoolBits2D::new(shape, row_bytes, output)))
+<a href=#61 id=61 data-nosnippet>61</a>    }
+<a href=#62 id=62 data-nosnippet>62</a>
+<a href=#63 id=63 data-nosnippet>63</a>    <span class="doccomment">/// Fill `destination` with uniformly shaped 2-D `TpBool` cells (or a
+<a href=#64 id=64 data-nosnippet>64</a>    /// byte-aligned channel slice of them) directly in casacore's LSB-first
+<a href=#65 id=65 data-nosnippet>65</a>    /// packed bit layout, reusing `session`'s cached [`DataFile`] handles and
+<a href=#66 id=66 data-nosnippet>66</a>    /// `packed_scratch` buffer. Returns `Ok(None)` for any unsupported layout
+<a href=#67 id=67 data-nosnippet>67</a>    /// or when `destination.len()` does not match the packed byte size.
+<a href=#68 id=68 data-nosnippet>68</a>    </span><span class="attr">#[allow(clippy::too_many_arguments)]
+<a href=#69 id=69 data-nosnippet>69</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>fill_packed_bool_bits_2d_with_session(
+<a href=#70 id=70 data-nosnippet>70</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#71 id=71 data-nosnippet>71</a>        path: <span class="kw-2">&amp;</span>Path,
+<a href=#72 id=72 data-nosnippet>72</a>        seq_nr: u32,
+<a href=#73 id=73 data-nosnippet>73</a>        bound: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span>ColumnDescContents],
+<a href=#74 id=74 data-nosnippet>74</a>        table_desc: <span class="kw-2">&amp;</span>TableDescContents,
+<a href=#75 id=75 data-nosnippet>75</a>        bound_index: usize,
+<a href=#76 id=76 data-nosnippet>76</a>        rows: <span class="kw-2">&amp;</span>[usize],
+<a href=#77 id=77 data-nosnippet>77</a>        channel_range: <span class="prelude-ty">Option</span>&lt;(usize, usize)&gt;,
+<a href=#78 id=78 data-nosnippet>78</a>        destination: <span class="kw-2">&amp;mut </span>[u8],
+<a href=#79 id=79 data-nosnippet>79</a>        session: <span class="kw-2">&amp;mut </span>TileReadSession,
+<a href=#80 id=80 data-nosnippet>80</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;SelectedArray2DShape&gt;, StorageError&gt; {
+<a href=#81 id=81 data-nosnippet>81</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(plan) = <span class="self">self</span>.plan_packed_bool_read(
+<a href=#82 id=82 data-nosnippet>82</a>            seq_nr,
+<a href=#83 id=83 data-nosnippet>83</a>            bound,
+<a href=#84 id=84 data-nosnippet>84</a>            table_desc,
+<a href=#85 id=85 data-nosnippet>85</a>            bound_index,
+<a href=#86 id=86 data-nosnippet>86</a>            rows,
+<a href=#87 id=87 data-nosnippet>87</a>            channel_range,
+<a href=#88 id=88 data-nosnippet>88</a>        )<span class="question-mark">?
+<a href=#89 id=89 data-nosnippet>89</a>        </span><span class="kw">else </span>{
+<a href=#90 id=90 data-nosnippet>90</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#91 id=91 data-nosnippet>91</a>        };
+<a href=#92 id=92 data-nosnippet>92</a>        <span class="kw">if </span>destination.len() != plan.total_bytes {
+<a href=#93 id=93 data-nosnippet>93</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#94 id=94 data-nosnippet>94</a>        }
+<a href=#95 id=95 data-nosnippet>95</a>        <span class="kw">let </span>shape = SelectedArray2DShape {
+<a href=#96 id=96 data-nosnippet>96</a>            row_count: rows.len(),
+<a href=#97 id=97 data-nosnippet>97</a>            axis0_count: plan.axis0,
+<a href=#98 id=98 data-nosnippet>98</a>            channel_count: plan.chan_count,
+<a href=#99 id=99 data-nosnippet>99</a>        };
+<a href=#100 id=100 data-nosnippet>100</a>        execute_packed_bool_plan(path, seq_nr, plan, destination, session)<span class="question-mark">?</span>;
+<a href=#101 id=101 data-nosnippet>101</a>        <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(shape))
+<a href=#102 id=102 data-nosnippet>102</a>    }
+<a href=#103 id=103 data-nosnippet>103</a>
+<a href=#104 id=104 data-nosnippet>104</a>    <span class="kw">fn </span>plan_packed_bool_read(
+<a href=#105 id=105 data-nosnippet>105</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#106 id=106 data-nosnippet>106</a>        seq_nr: u32,
+<a href=#107 id=107 data-nosnippet>107</a>        bound: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span>ColumnDescContents],
+<a href=#108 id=108 data-nosnippet>108</a>        table_desc: <span class="kw-2">&amp;</span>TableDescContents,
+<a href=#109 id=109 data-nosnippet>109</a>        bound_index: usize,
+<a href=#110 id=110 data-nosnippet>110</a>        rows: <span class="kw-2">&amp;</span>[usize],
+<a href=#111 id=111 data-nosnippet>111</a>        channel_range: <span class="prelude-ty">Option</span>&lt;(usize, usize)&gt;,
+<a href=#112 id=112 data-nosnippet>112</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;PackedBoolReadPlan&lt;<span class="lifetime">'_</span>&gt;&gt;, StorageError&gt; {
+<a href=#113 id=113 data-nosnippet>113</a>        <span class="kw">let </span>read = <span class="self">self</span>.header(seq_nr)<span class="question-mark">?</span>;
+<a href=#114 id=114 data-nosnippet>114</a>        <span class="kw">let </span>TiledVariant::Shape {
+<a href=#115 id=115 data-nosnippet>115</a>            nr_used_row_map,
+<a href=#116 id=116 data-nosnippet>116</a>            row_map,
+<a href=#117 id=117 data-nosnippet>117</a>            cube_map,
+<a href=#118 id=118 data-nosnippet>118</a>            pos_map,
+<a href=#119 id=119 data-nosnippet>119</a>            ..
+<a href=#120 id=120 data-nosnippet>120</a>        } = <span class="kw-2">&amp;</span>read.variant
+<a href=#121 id=121 data-nosnippet>121</a>        <span class="kw">else </span>{
+<a href=#122 id=122 data-nosnippet>122</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#123 id=123 data-nosnippet>123</a>        };
+<a href=#124 id=124 data-nosnippet>124</a>        <span class="kw">if </span><span class="kw-2">*</span>nr_used_row_map == <span class="number">0 </span>|| rows.is_empty() {
+<a href=#125 id=125 data-nosnippet>125</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#126 id=126 data-nosnippet>126</a>        }
+<a href=#127 id=127 data-nosnippet>127</a>        <span class="kw">let </span>tiles = tile_columns(
+<a href=#128 id=128 data-nosnippet>128</a>            <span class="kw-2">&amp;</span>read.variant,
+<a href=#129 id=129 data-nosnippet>129</a>            Cow::Borrowed(<span class="kw-2">&amp;</span>read.header),
+<a href=#130 id=130 data-nosnippet>130</a>            bound,
+<a href=#131 id=131 data-nosnippet>131</a>            table_desc,
+<a href=#132 id=132 data-nosnippet>132</a>            rows_reached(rows),
+<a href=#133 id=133 data-nosnippet>133</a>        )<span class="question-mark">?</span>;
+<a href=#134 id=134 data-nosnippet>134</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(TiledColumnRole::Data(target)) = tiles.roles.get(bound_index).copied() <span class="kw">else </span>{
+<a href=#135 id=135 data-nosnippet>135</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#136 id=136 data-nosnippet>136</a>        };
+<a href=#137 id=137 data-nosnippet>137</a>        <span class="kw">let </span>header = tiles.header;
+<a href=#138 id=138 data-nosnippet>138</a>        <span class="kw">if </span>header.col_data_types[target] != CasacoreDataType::TpBool {
+<a href=#139 id=139 data-nosnippet>139</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#140 id=140 data-nosnippet>140</a>        }
+<a href=#141 id=141 data-nosnippet>141</a>        <span class="kw">let </span>mapping = ShapeRowMapping {
+<a href=#142 id=142 data-nosnippet>142</a>            nr_used_row_map: <span class="kw-2">*</span>nr_used_row_map,
+<a href=#143 id=143 data-nosnippet>143</a>            row_map,
+<a href=#144 id=144 data-nosnippet>144</a>            cube_map,
+<a href=#145 id=145 data-nosnippet>145</a>            pos_map,
+<a href=#146 id=146 data-nosnippet>146</a>        };
+<a href=#147 id=147 data-nosnippet>147</a>        <span class="kw">let </span><span class="prelude-val">Some</span>([axis0, channels]) = uniform_shape_2d(<span class="kw-2">&amp;</span>header, <span class="kw-2">&amp;</span>mapping, rows)<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#148 id=148 data-nosnippet>148</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#149 id=149 data-nosnippet>149</a>        };
+<a href=#150 id=150 data-nosnippet>150</a>        <span class="kw">let </span>(chan_start, chan_count) = <span class="kw">match </span>channel_range {
+<a href=#151 id=151 data-nosnippet>151</a>            <span class="prelude-val">Some</span>((start, count)) =&gt; {
+<a href=#152 id=152 data-nosnippet>152</a>                <span class="kw">let </span><span class="prelude-val">Some</span>(end) = start.checked_add(count) <span class="kw">else </span>{
+<a href=#153 id=153 data-nosnippet>153</a>                    <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#154 id=154 data-nosnippet>154</a>                };
+<a href=#155 id=155 data-nosnippet>155</a>                <span class="kw">if </span>count == <span class="number">0 </span>|| end &gt; channels {
+<a href=#156 id=156 data-nosnippet>156</a>                    <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#157 id=157 data-nosnippet>157</a>                }
+<a href=#158 id=158 data-nosnippet>158</a>                (start, count)
+<a href=#159 id=159 data-nosnippet>159</a>            }
+<a href=#160 id=160 data-nosnippet>160</a>            <span class="prelude-val">None </span>=&gt; (<span class="number">0</span>, channels),
+<a href=#161 id=161 data-nosnippet>161</a>        };
+<a href=#162 id=162 data-nosnippet>162</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(start_bits) = axis0.checked_mul(chan_start) <span class="kw">else </span>{
+<a href=#163 id=163 data-nosnippet>163</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#164 id=164 data-nosnippet>164</a>        };
+<a href=#165 id=165 data-nosnippet>165</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(row_bits) = axis0.checked_mul(chan_count) <span class="kw">else </span>{
+<a href=#166 id=166 data-nosnippet>166</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#167 id=167 data-nosnippet>167</a>        };
+<a href=#168 id=168 data-nosnippet>168</a>        <span class="kw">if </span>row_bits == <span class="number">0 </span>|| !start_bits.is_multiple_of(<span class="number">8</span>) || !row_bits.is_multiple_of(<span class="number">8</span>) {
+<a href=#169 id=169 data-nosnippet>169</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#170 id=170 data-nosnippet>170</a>        }
+<a href=#171 id=171 data-nosnippet>171</a>        <span class="kw">let </span>row_bytes = row_bits / <span class="number">8</span>;
+<a href=#172 id=172 data-nosnippet>172</a>        <span class="kw">let </span><span class="kw-2">mut </span>by_cube: BTreeMap&lt;usize, Vec&lt;(usize, usize)&gt;&gt; = BTreeMap::new();
+<a href=#173 id=173 data-nosnippet>173</a>        <span class="kw">for </span>(out_idx, <span class="kw-2">&amp;</span>row) <span class="kw">in </span>rows.iter().enumerate() {
+<a href=#174 id=174 data-nosnippet>174</a>            <span class="kw">let </span><span class="prelude-val">Some</span>((cube_idx, pos_in_cube)) = shape_row_location(<span class="kw-2">&amp;</span>header, <span class="kw-2">&amp;</span>mapping, row)<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#175 id=175 data-nosnippet>175</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#176 id=176 data-nosnippet>176</a>            };
+<a href=#177 id=177 data-nosnippet>177</a>            by_cube
+<a href=#178 id=178 data-nosnippet>178</a>                .entry(cube_idx)
+<a href=#179 id=179 data-nosnippet>179</a>                .or_default()
+<a href=#180 id=180 data-nosnippet>180</a>                .push((out_idx, pos_in_cube));
+<a href=#181 id=181 data-nosnippet>181</a>        }
+<a href=#182 id=182 data-nosnippet>182</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>cube_idx <span class="kw">in </span>by_cube.keys() {
+<a href=#183 id=183 data-nosnippet>183</a>            <span class="kw">let </span>cube = <span class="kw-2">&amp;</span>header.cubes[cube_idx];
+<a href=#184 id=184 data-nosnippet>184</a>            <span class="kw">if </span>cube.file_seq_nr &lt; <span class="number">0
+<a href=#185 id=185 data-nosnippet>185</a>                </span>|| cube.file_offset &lt; <span class="number">0
+<a href=#186 id=186 data-nosnippet>186</a>                </span>|| cube.tile_shape.len() != <span class="number">3
+<a href=#187 id=187 data-nosnippet>187</a>                </span>|| cube.tile_shape.contains(<span class="kw-2">&amp;</span><span class="number">0</span>)
+<a href=#188 id=188 data-nosnippet>188</a>                || cube.tile_shape[<span class="number">0</span>] != axis0
+<a href=#189 id=189 data-nosnippet>189</a>                || !(cube.tile_shape[<span class="number">1</span>].saturating_mul(axis0)).is_multiple_of(<span class="number">8</span>)
+<a href=#190 id=190 data-nosnippet>190</a>            {
+<a href=#191 id=191 data-nosnippet>191</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#192 id=192 data-nosnippet>192</a>            }
+<a href=#193 id=193 data-nosnippet>193</a>        }
+<a href=#194 id=194 data-nosnippet>194</a>        <span class="kw">let </span>total_bytes = rows.len().checked_mul(row_bytes).ok_or_else(|| {
+<a href=#195 id=195 data-nosnippet>195</a>            StorageError::FormatMismatch(<span class="string">"packed bool output size overflowed"</span>.into())
+<a href=#196 id=196 data-nosnippet>196</a>        })<span class="question-mark">?</span>;
+<a href=#197 id=197 data-nosnippet>197</a>        <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(PackedBoolReadPlan {
+<a href=#198 id=198 data-nosnippet>198</a>            header,
+<a href=#199 id=199 data-nosnippet>199</a>            target,
+<a href=#200 id=200 data-nosnippet>200</a>            axis0,
+<a href=#201 id=201 data-nosnippet>201</a>            channels,
+<a href=#202 id=202 data-nosnippet>202</a>            chan_start,
+<a href=#203 id=203 data-nosnippet>203</a>            chan_count,
+<a href=#204 id=204 data-nosnippet>204</a>            row_bytes,
+<a href=#205 id=205 data-nosnippet>205</a>            total_bytes,
+<a href=#206 id=206 data-nosnippet>206</a>            by_cube,
+<a href=#207 id=207 data-nosnippet>207</a>        }))
+<a href=#208 id=208 data-nosnippet>208</a>    }
+<a href=#209 id=209 data-nosnippet>209</a>}
+<a href=#210 id=210 data-nosnippet>210</a>
+<a href=#211 id=211 data-nosnippet>211</a><span class="kw">fn </span>execute_packed_bool_plan(
+<a href=#212 id=212 data-nosnippet>212</a>    path: <span class="kw-2">&amp;</span>Path,
+<a href=#213 id=213 data-nosnippet>213</a>    seq_nr: u32,
+<a href=#214 id=214 data-nosnippet>214</a>    plan: PackedBoolReadPlan&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#215 id=215 data-nosnippet>215</a>    output: <span class="kw-2">&amp;mut </span>[u8],
+<a href=#216 id=216 data-nosnippet>216</a>    session: <span class="kw-2">&amp;mut </span>TileReadSession,
+<a href=#217 id=217 data-nosnippet>217</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
+<a href=#218 id=218 data-nosnippet>218</a>    <span class="kw">let </span>PackedBoolReadPlan {
+<a href=#219 id=219 data-nosnippet>219</a>        header,
+<a href=#220 id=220 data-nosnippet>220</a>        target,
+<a href=#221 id=221 data-nosnippet>221</a>        axis0,
+<a href=#222 id=222 data-nosnippet>222</a>        channels,
+<a href=#223 id=223 data-nosnippet>223</a>        chan_start,
+<a href=#224 id=224 data-nosnippet>224</a>        chan_count,
+<a href=#225 id=225 data-nosnippet>225</a>        row_bytes,
+<a href=#226 id=226 data-nosnippet>226</a>        by_cube,
+<a href=#227 id=227 data-nosnippet>227</a>        ..
+<a href=#228 id=228 data-nosnippet>228</a>    } = plan;
+<a href=#229 id=229 data-nosnippet>229</a>    <span class="kw">for </span>(cube_idx, <span class="kw-2">mut </span>cube_rows) <span class="kw">in </span>by_cube {
+<a href=#230 id=230 data-nosnippet>230</a>        read_cube_packed_bools(
+<a href=#231 id=231 data-nosnippet>231</a>            path,
+<a href=#232 id=232 data-nosnippet>232</a>            seq_nr,
+<a href=#233 id=233 data-nosnippet>233</a>            <span class="kw-2">&amp;</span>header,
+<a href=#234 id=234 data-nosnippet>234</a>            target,
+<a href=#235 id=235 data-nosnippet>235</a>            <span class="kw-2">&amp;</span>header.cubes[cube_idx],
+<a href=#236 id=236 data-nosnippet>236</a>            [axis0, channels],
+<a href=#237 id=237 data-nosnippet>237</a>            (chan_start, chan_count),
+<a href=#238 id=238 data-nosnippet>238</a>            row_bytes,
+<a href=#239 id=239 data-nosnippet>239</a>            <span class="kw-2">&amp;mut </span>cube_rows,
+<a href=#240 id=240 data-nosnippet>240</a>            output,
+<a href=#241 id=241 data-nosnippet>241</a>            session,
+<a href=#242 id=242 data-nosnippet>242</a>        )<span class="question-mark">?</span>;
+<a href=#243 id=243 data-nosnippet>243</a>    }
+<a href=#244 id=244 data-nosnippet>244</a>    <span class="prelude-val">Ok</span>(())
+<a href=#245 id=245 data-nosnippet>245</a>}
+<a href=#246 id=246 data-nosnippet>246</a>
+<a href=#247 id=247 data-nosnippet>247</a><span class="attr">#[allow(clippy::too_many_arguments)]
+<a href=#248 id=248 data-nosnippet>248</a></span><span class="kw">fn </span>read_cube_packed_bools(
+<a href=#249 id=249 data-nosnippet>249</a>    path: <span class="kw-2">&amp;</span>Path,
+<a href=#250 id=250 data-nosnippet>250</a>    seq_nr: u32,
+<a href=#251 id=251 data-nosnippet>251</a>    header: <span class="kw-2">&amp;</span>TiledStManHeader,
+<a href=#252 id=252 data-nosnippet>252</a>    target: usize,
+<a href=#253 id=253 data-nosnippet>253</a>    cube: <span class="kw-2">&amp;</span>TsmCubeInfo,
+<a href=#254 id=254 data-nosnippet>254</a>    [axis0, channels]: [usize; <span class="number">2</span>],
+<a href=#255 id=255 data-nosnippet>255</a>    (chan_start, chan_count): (usize, usize),
+<a href=#256 id=256 data-nosnippet>256</a>    row_bytes: usize,
+<a href=#257 id=257 data-nosnippet>257</a>    cube_rows: <span class="kw-2">&amp;mut </span>[(usize, usize)],
+<a href=#258 id=258 data-nosnippet>258</a>    output: <span class="kw-2">&amp;mut </span>[u8],
+<a href=#259 id=259 data-nosnippet>259</a>    session: <span class="kw-2">&amp;mut </span>TileReadSession,
+<a href=#260 id=260 data-nosnippet>260</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
+<a href=#261 id=261 data-nosnippet>261</a>    <span class="kw">let </span>[<span class="kw">_</span>, t_chan, t_row] = [cube.tile_shape[<span class="number">0</span>], cube.tile_shape[<span class="number">1</span>], cube.tile_shape[<span class="number">2</span>]];
+<a href=#262 id=262 data-nosnippet>262</a>    <span class="kw">let </span>chan_tiles = channels.div_ceil(t_chan);
+<a href=#263 id=263 data-nosnippet>263</a>    <span class="kw">let </span>chan_end = chan_start + chan_count;
+<a href=#264 id=264 data-nosnippet>264</a>    <span class="kw">let </span>first_chan_tile = chan_start / t_chan;
+<a href=#265 id=265 data-nosnippet>265</a>    <span class="kw">let </span>last_chan_tile = (chan_end - <span class="number">1</span>) / t_chan;
+<a href=#266 id=266 data-nosnippet>266</a>    <span class="kw">let </span>(bucket_size, col_offsets) = compute_tile_layout(<span class="kw-2">&amp;</span>header.col_data_types, <span class="kw-2">&amp;</span>cube.tile_shape);
+<a href=#267 id=267 data-nosnippet>267</a>    <span class="kw">let </span>col_offset = col_offsets[target];
+<a href=#268 id=268 data-nosnippet>268</a>    <span class="kw">let </span>(file, scratch) = session.packed_file(path, seq_nr, cube.file_seq_nr <span class="kw">as </span>u32)<span class="question-mark">?</span>;
+<a href=#269 id=269 data-nosnippet>269</a>    <span class="kw">if </span>!cube_rows.windows(<span class="number">2</span>).all(|w| w[<span class="number">0</span>].<span class="number">1 </span>&lt; w[<span class="number">1</span>].<span class="number">1</span>) {
+<a href=#270 id=270 data-nosnippet>270</a>        cube_rows.sort_unstable_by_key(|<span class="kw-2">&amp;</span>(<span class="kw">_</span>, pos)| pos);
+<a href=#271 id=271 data-nosnippet>271</a>    }
+<a href=#272 id=272 data-nosnippet>272</a>    <span class="kw">let </span>tile_row_stride = (t_chan * axis0) / <span class="number">8</span>;
+<a href=#273 id=273 data-nosnippet>273</a>    <span class="kw">let </span><span class="kw-2">mut </span>start = <span class="number">0usize</span>;
+<a href=#274 id=274 data-nosnippet>274</a>    <span class="kw">while </span>start &lt; cube_rows.len() {
+<a href=#275 id=275 data-nosnippet>275</a>        <span class="kw">let </span>row_tile = cube_rows[start].<span class="number">1 </span>/ t_row;
+<a href=#276 id=276 data-nosnippet>276</a>        <span class="kw">let </span><span class="kw-2">mut </span>end = start + <span class="number">1</span>;
+<a href=#277 id=277 data-nosnippet>277</a>        <span class="kw">while </span>end &lt; cube_rows.len() &amp;&amp; cube_rows[end].<span class="number">1 </span>/ t_row == row_tile {
+<a href=#278 id=278 data-nosnippet>278</a>            end += <span class="number">1</span>;
+<a href=#279 id=279 data-nosnippet>279</a>        }
+<a href=#280 id=280 data-nosnippet>280</a>        <span class="kw">let </span>tile_rows = <span class="kw-2">&amp;</span>cube_rows[start..end];
+<a href=#281 id=281 data-nosnippet>281</a>        <span class="kw">for </span>chan_tile <span class="kw">in </span>first_chan_tile..=last_chan_tile {
+<a href=#282 id=282 data-nosnippet>282</a>            <span class="kw">let </span>tile_idx = row_tile * chan_tiles + chan_tile;
+<a href=#283 id=283 data-nosnippet>283</a>            <span class="kw">let </span>tile_base = cube.file_offset <span class="kw">as </span>u64 + (tile_idx * bucket_size + col_offset) <span class="kw">as </span>u64;
+<a href=#284 id=284 data-nosnippet>284</a>            <span class="kw">let </span>ch_lo = chan_tile * t_chan;
+<a href=#285 id=285 data-nosnippet>285</a>            <span class="kw">let </span>overlap_lo = ch_lo.max(chan_start);
+<a href=#286 id=286 data-nosnippet>286</a>            <span class="kw">let </span>overlap_hi = (ch_lo + t_chan).min(chan_end);
+<a href=#287 id=287 data-nosnippet>287</a>            <span class="kw">let </span>src_chan_off = ((overlap_lo - ch_lo) * axis0) / <span class="number">8</span>;
+<a href=#288 id=288 data-nosnippet>288</a>            <span class="kw">let </span>chunk_bytes = ((overlap_hi - overlap_lo) * axis0) / <span class="number">8</span>;
+<a href=#289 id=289 data-nosnippet>289</a>            <span class="kw">let </span>dst_chan_off = ((overlap_lo - chan_start) * axis0) / <span class="number">8</span>;
+<a href=#290 id=290 data-nosnippet>290</a>            <span class="kw">if </span>first_chan_tile == last_chan_tile
+<a href=#291 id=291 data-nosnippet>291</a>                &amp;&amp; tile_row_stride == row_bytes
+<a href=#292 id=292 data-nosnippet>292</a>                &amp;&amp; src_chan_off == <span class="number">0
+<a href=#293 id=293 data-nosnippet>293</a>                </span>&amp;&amp; dst_chan_off == <span class="number">0
+<a href=#294 id=294 data-nosnippet>294</a>                </span>&amp;&amp; chunk_bytes == row_bytes
+<a href=#295 id=295 data-nosnippet>295</a>                &amp;&amp; tile_rows
+<a href=#296 id=296 data-nosnippet>296</a>                    .windows(<span class="number">2</span>)
+<a href=#297 id=297 data-nosnippet>297</a>                    .all(|w| w[<span class="number">1</span>].<span class="number">0 </span>== w[<span class="number">0</span>].<span class="number">0 </span>+ <span class="number">1 </span>&amp;&amp; w[<span class="number">1</span>].<span class="number">1 </span>== w[<span class="number">0</span>].<span class="number">1 </span>+ <span class="number">1</span>)
+<a href=#298 id=298 data-nosnippet>298</a>            {
+<a href=#299 id=299 data-nosnippet>299</a>                <span class="kw">let </span>first_local = tile_rows[<span class="number">0</span>].<span class="number">1 </span>% t_row;
+<a href=#300 id=300 data-nosnippet>300</a>                <span class="kw">let </span>out_start = tile_rows[<span class="number">0</span>].<span class="number">0 </span>* row_bytes;
+<a href=#301 id=301 data-nosnippet>301</a>                <span class="kw">let </span>byte_len = tile_rows.len() * row_bytes;
+<a href=#302 id=302 data-nosnippet>302</a>                file.read_exact_at_or_seek(
+<a href=#303 id=303 data-nosnippet>303</a>                    <span class="kw-2">&amp;mut </span>output[out_start..out_start + byte_len],
 <a href=#304 id=304 data-nosnippet>304</a>                    tile_base + (first_local * tile_row_stride) <span class="kw">as </span>u64,
-<a href=#305 id=305 data-nosnippet>305</a>                    <span class="kw-2">&amp;mut </span>output[out_start..out_start + byte_len],
-<a href=#306 id=306 data-nosnippet>306</a>                )<span class="question-mark">?</span>;
-<a href=#307 id=307 data-nosnippet>307</a>                <span class="kw">continue</span>;
-<a href=#308 id=308 data-nosnippet>308</a>            }
-<a href=#309 id=309 data-nosnippet>309</a>            copy_tile_rows_packed(
-<a href=#310 id=310 data-nosnippet>310</a>                path,
-<a href=#311 id=311 data-nosnippet>311</a>                seq_nr,
-<a href=#312 id=312 data-nosnippet>312</a>                file_seq_nr,
-<a href=#313 id=313 data-nosnippet>313</a>                tile_base,
-<a href=#314 id=314 data-nosnippet>314</a>                t_row,
-<a href=#315 id=315 data-nosnippet>315</a>                tile_row_stride,
-<a href=#316 id=316 data-nosnippet>316</a>                src_chan_off,
-<a href=#317 id=317 data-nosnippet>317</a>                chunk_bytes,
-<a href=#318 id=318 data-nosnippet>318</a>                dst_chan_off,
-<a href=#319 id=319 data-nosnippet>319</a>                row_bytes,
-<a href=#320 id=320 data-nosnippet>320</a>                tile_rows,
-<a href=#321 id=321 data-nosnippet>321</a>                output,
-<a href=#322 id=322 data-nosnippet>322</a>                session,
-<a href=#323 id=323 data-nosnippet>323</a>            )<span class="question-mark">?</span>;
-<a href=#324 id=324 data-nosnippet>324</a>        }
-<a href=#325 id=325 data-nosnippet>325</a>        start = end;
-<a href=#326 id=326 data-nosnippet>326</a>    }
-<a href=#327 id=327 data-nosnippet>327</a>    <span class="prelude-val">Ok</span>(())
-<a href=#328 id=328 data-nosnippet>328</a>}
-<a href=#329 id=329 data-nosnippet>329</a>
-<a href=#330 id=330 data-nosnippet>330</a><span class="attr">#[allow(clippy::too_many_arguments)]
-<a href=#331 id=331 data-nosnippet>331</a></span><span class="kw">fn </span>copy_tile_rows_packed(
-<a href=#332 id=332 data-nosnippet>332</a>    path: <span class="kw-2">&amp;</span>Path,
-<a href=#333 id=333 data-nosnippet>333</a>    seq_nr: u32,
-<a href=#334 id=334 data-nosnippet>334</a>    file_seq_nr: u32,
-<a href=#335 id=335 data-nosnippet>335</a>    tile_base: u64,
-<a href=#336 id=336 data-nosnippet>336</a>    t_row: usize,
-<a href=#337 id=337 data-nosnippet>337</a>    src_row_stride: usize,
-<a href=#338 id=338 data-nosnippet>338</a>    src_chan_off: usize,
-<a href=#339 id=339 data-nosnippet>339</a>    chunk_bytes: usize,
-<a href=#340 id=340 data-nosnippet>340</a>    dst_chan_off: usize,
-<a href=#341 id=341 data-nosnippet>341</a>    dst_row_bytes: usize,
-<a href=#342 id=342 data-nosnippet>342</a>    tile_rows: <span class="kw-2">&amp;</span>[(usize, usize)],
-<a href=#343 id=343 data-nosnippet>343</a>    output: <span class="kw-2">&amp;mut </span>[u8],
-<a href=#344 id=344 data-nosnippet>344</a>    session: <span class="kw-2">&amp;mut </span>TileReadSession,
-<a href=#345 id=345 data-nosnippet>345</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
-<a href=#346 id=346 data-nosnippet>346</a>    <span class="kw">let </span>max_span_rows = (MAX_PACKED_SPAN_BYTES / src_row_stride.max(<span class="number">1</span>)).max(<span class="number">1</span>);
-<a href=#347 id=347 data-nosnippet>347</a>    <span class="kw">let </span><span class="kw-2">mut </span>i = <span class="number">0usize</span>;
-<a href=#348 id=348 data-nosnippet>348</a>    <span class="kw">while </span>i &lt; tile_rows.len() {
-<a href=#349 id=349 data-nosnippet>349</a>        <span class="kw">let </span>first_local = tile_rows[i].<span class="number">1 </span>% t_row;
-<a href=#350 id=350 data-nosnippet>350</a>        <span class="kw">let </span><span class="kw-2">mut </span>last_local = first_local;
-<a href=#351 id=351 data-nosnippet>351</a>        <span class="kw">let </span><span class="kw-2">mut </span>j = i + <span class="number">1</span>;
-<a href=#352 id=352 data-nosnippet>352</a>        <span class="kw">while </span>j &lt; tile_rows.len() {
-<a href=#353 id=353 data-nosnippet>353</a>            <span class="kw">let </span>next_local = tile_rows[j].<span class="number">1 </span>% t_row;
-<a href=#354 id=354 data-nosnippet>354</a>            <span class="kw">if </span>next_local - first_local &gt;= max_span_rows {
-<a href=#355 id=355 data-nosnippet>355</a>                <span class="kw">break</span>;
-<a href=#356 id=356 data-nosnippet>356</a>            }
-<a href=#357 id=357 data-nosnippet>357</a>            last_local = next_local;
-<a href=#358 id=358 data-nosnippet>358</a>            j += <span class="number">1</span>;
-<a href=#359 id=359 data-nosnippet>359</a>        }
-<a href=#360 id=360 data-nosnippet>360</a>        <span class="kw">let </span>span_bytes = (last_local - first_local) * src_row_stride + chunk_bytes;
-<a href=#361 id=361 data-nosnippet>361</a>        <span class="kw">let </span>offset = tile_base + (first_local * src_row_stride + src_chan_off) <span class="kw">as </span>u64;
-<a href=#362 id=362 data-nosnippet>362</a>        <span class="kw">let </span>buf = session.read_exact_at_into_packed_scratch(
-<a href=#363 id=363 data-nosnippet>363</a>            path,
-<a href=#364 id=364 data-nosnippet>364</a>            seq_nr,
-<a href=#365 id=365 data-nosnippet>365</a>            file_seq_nr,
-<a href=#366 id=366 data-nosnippet>366</a>            offset,
-<a href=#367 id=367 data-nosnippet>367</a>            span_bytes,
-<a href=#368 id=368 data-nosnippet>368</a>        )<span class="question-mark">?</span>;
-<a href=#369 id=369 data-nosnippet>369</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>(out_idx, pos) <span class="kw">in </span><span class="kw-2">&amp;</span>tile_rows[i..j] {
-<a href=#370 id=370 data-nosnippet>370</a>            <span class="kw">let </span>rel_local = (pos % t_row) - first_local;
-<a href=#371 id=371 data-nosnippet>371</a>            <span class="kw">let </span>src_off = rel_local * src_row_stride;
+<a href=#305 id=305 data-nosnippet>305</a>                )<span class="question-mark">?</span>;
+<a href=#306 id=306 data-nosnippet>306</a>                <span class="kw">continue</span>;
+<a href=#307 id=307 data-nosnippet>307</a>            }
+<a href=#308 id=308 data-nosnippet>308</a>            copy_tile_rows_packed(
+<a href=#309 id=309 data-nosnippet>309</a>                file,
+<a href=#310 id=310 data-nosnippet>310</a>                scratch,
+<a href=#311 id=311 data-nosnippet>311</a>                tile_base,
+<a href=#312 id=312 data-nosnippet>312</a>                t_row,
+<a href=#313 id=313 data-nosnippet>313</a>                tile_row_stride,
+<a href=#314 id=314 data-nosnippet>314</a>                src_chan_off,
+<a href=#315 id=315 data-nosnippet>315</a>                chunk_bytes,
+<a href=#316 id=316 data-nosnippet>316</a>                dst_chan_off,
+<a href=#317 id=317 data-nosnippet>317</a>                row_bytes,
+<a href=#318 id=318 data-nosnippet>318</a>                tile_rows,
+<a href=#319 id=319 data-nosnippet>319</a>                output,
+<a href=#320 id=320 data-nosnippet>320</a>            )<span class="question-mark">?</span>;
+<a href=#321 id=321 data-nosnippet>321</a>        }
+<a href=#322 id=322 data-nosnippet>322</a>        start = end;
+<a href=#323 id=323 data-nosnippet>323</a>    }
+<a href=#324 id=324 data-nosnippet>324</a>    <span class="prelude-val">Ok</span>(())
+<a href=#325 id=325 data-nosnippet>325</a>}
+<a href=#326 id=326 data-nosnippet>326</a>
+<a href=#327 id=327 data-nosnippet>327</a><span class="attr">#[allow(clippy::too_many_arguments)]
+<a href=#328 id=328 data-nosnippet>328</a></span><span class="kw">fn </span>copy_tile_rows_packed(
+<a href=#329 id=329 data-nosnippet>329</a>    file: <span class="kw-2">&amp;mut </span>DataFile,
+<a href=#330 id=330 data-nosnippet>330</a>    scratch: <span class="kw-2">&amp;mut </span>Vec&lt;u8&gt;,
+<a href=#331 id=331 data-nosnippet>331</a>    tile_base: u64,
+<a href=#332 id=332 data-nosnippet>332</a>    t_row: usize,
+<a href=#333 id=333 data-nosnippet>333</a>    src_row_stride: usize,
+<a href=#334 id=334 data-nosnippet>334</a>    src_chan_off: usize,
+<a href=#335 id=335 data-nosnippet>335</a>    chunk_bytes: usize,
+<a href=#336 id=336 data-nosnippet>336</a>    dst_chan_off: usize,
+<a href=#337 id=337 data-nosnippet>337</a>    dst_row_bytes: usize,
+<a href=#338 id=338 data-nosnippet>338</a>    tile_rows: <span class="kw-2">&amp;</span>[(usize, usize)],
+<a href=#339 id=339 data-nosnippet>339</a>    output: <span class="kw-2">&amp;mut </span>[u8],
+<a href=#340 id=340 data-nosnippet>340</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
+<a href=#341 id=341 data-nosnippet>341</a>    <span class="comment">// All positions are sorted and in one tile. Only the file offset needs
+<a href=#342 id=342 data-nosnippet>342</a>    // a tile-local row number. Differences are the same in cube coordinates.
+<a href=#343 id=343 data-nosnippet>343</a>    </span><span class="kw">let </span>max_span_rows = (MAX_PACKED_SPAN_BYTES / src_row_stride).max(<span class="number">1</span>);
+<a href=#344 id=344 data-nosnippet>344</a>    <span class="comment">// A checksummed MultiFile verifies entire blocks per read. Splitting
+<a href=#345 id=345 data-nosnippet>345</a>    // a block would repeat that work even for a one-byte channel window.
+<a href=#346 id=346 data-nosnippet>346</a>    </span><span class="kw">let </span>max_step = <span class="kw">match </span>file {
+<a href=#347 id=347 data-nosnippet>347</a>        DataFile::Packed(member) <span class="kw">if </span>member.has_checksums() =&gt; usize::MAX,
+<a href=#348 id=348 data-nosnippet>348</a>        <span class="kw">_ </span>=&gt; <span class="number">1 </span>+ MAX_PACKED_GAP_BYTES / src_row_stride,
+<a href=#349 id=349 data-nosnippet>349</a>    };
+<a href=#350 id=350 data-nosnippet>350</a>    <span class="kw">let </span><span class="kw-2">mut </span>i = <span class="number">0usize</span>;
+<a href=#351 id=351 data-nosnippet>351</a>    <span class="kw">while </span>i &lt; tile_rows.len() {
+<a href=#352 id=352 data-nosnippet>352</a>        <span class="kw">let </span>first = tile_rows[i].<span class="number">1</span>;
+<a href=#353 id=353 data-nosnippet>353</a>        <span class="kw">let </span><span class="kw-2">mut </span>last = first;
+<a href=#354 id=354 data-nosnippet>354</a>        <span class="kw">let </span><span class="kw-2">mut </span>j = i + <span class="number">1</span>;
+<a href=#355 id=355 data-nosnippet>355</a>        <span class="kw">while </span>j &lt; tile_rows.len() {
+<a href=#356 id=356 data-nosnippet>356</a>            <span class="kw">let </span>next = tile_rows[j].<span class="number">1</span>;
+<a href=#357 id=357 data-nosnippet>357</a>            <span class="kw">if </span>next - first &gt;= max_span_rows || next - last &gt; max_step {
+<a href=#358 id=358 data-nosnippet>358</a>                <span class="kw">break</span>;
+<a href=#359 id=359 data-nosnippet>359</a>            }
+<a href=#360 id=360 data-nosnippet>360</a>            last = next;
+<a href=#361 id=361 data-nosnippet>361</a>            j += <span class="number">1</span>;
+<a href=#362 id=362 data-nosnippet>362</a>        }
+<a href=#363 id=363 data-nosnippet>363</a>        <span class="kw">let </span>span_bytes = (last - first) * src_row_stride + chunk_bytes;
+<a href=#364 id=364 data-nosnippet>364</a>        <span class="kw">let </span>offset = tile_base + ((first % t_row) * src_row_stride + src_chan_off) <span class="kw">as </span>u64;
+<a href=#365 id=365 data-nosnippet>365</a>        <span class="kw">if </span>scratch.len() &lt; span_bytes {
+<a href=#366 id=366 data-nosnippet>366</a>            scratch.resize(span_bytes, <span class="number">0</span>);
+<a href=#367 id=367 data-nosnippet>367</a>        }
+<a href=#368 id=368 data-nosnippet>368</a>        <span class="kw">let </span>buf = <span class="kw-2">&amp;mut </span>scratch[..span_bytes];
+<a href=#369 id=369 data-nosnippet>369</a>        file.read_exact_at_or_seek(buf, offset)<span class="question-mark">?</span>;
+<a href=#370 id=370 data-nosnippet>370</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>(out_idx, pos) <span class="kw">in </span><span class="kw-2">&amp;</span>tile_rows[i..j] {
+<a href=#371 id=371 data-nosnippet>371</a>            <span class="kw">let </span>src_off = (pos - first) * src_row_stride;
 <a href=#372 id=372 data-nosnippet>372</a>            <span class="kw">let </span>dst_off = out_idx * dst_row_bytes + dst_chan_off;
 <a href=#373 id=373 data-nosnippet>373</a>            output[dst_off..dst_off + chunk_bytes]
 <a href=#374 id=374 data-nosnippet>374</a>                .copy_from_slice(<span class="kw-2">&amp;</span>buf[src_off..src_off + chunk_bytes]);
@@ -714,244 +714,261 @@
 <a href=#714 id=714 data-nosnippet>714</a>    }
 <a href=#715 id=715 data-nosnippet>715</a>
 <a href=#716 id=716 data-nosnippet>716</a>    <span class="attr">#[test]
-<a href=#717 id=717 data-nosnippet>717</a>    </span><span class="kw">fn </span>packed_bool_channel_range_aligned_padded_split_and_unaligned_fallback() {
-<a href=#718 id=718 data-nosnippet>718</a>        <span class="kw">let </span><span class="kw-2">mut </span>session = <span class="kw">crate</span>::TileReadSession::new();
-<a href=#719 id=719 data-nosnippet>719</a>        <span class="comment">// Padded channel tile (t_chan = 16 &gt; channels = 8) with 4 pols.
-<a href=#720 id=720 data-nosnippet>720</a>        </span>{
-<a href=#721 id=721 data-nosnippet>721</a>            <span class="kw">let </span>(_dir, path) = make_flag_table([<span class="number">4</span>, <span class="number">8</span>], [<span class="number">4</span>, <span class="number">16</span>, <span class="number">3</span>], <span class="number">6</span>);
-<a href=#722 id=722 data-nosnippet>722</a>            <span class="kw">let </span>table = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path)).unwrap();
-<a href=#723 id=723 data-nosnippet>723</a>            <span class="kw">let </span>acc = table.column_accessor(<span class="string">"FLAG"</span>).unwrap();
-<a href=#724 id=724 data-nosnippet>724</a>            <span class="kw">for </span>rows <span class="kw">in </span>[
-<a href=#725 id=725 data-nosnippet>725</a>                <span class="macro">vec!</span>[<span class="number">0</span>, <span class="number">1</span>, <span class="number">2</span>, <span class="number">3</span>, <span class="number">4</span>, <span class="number">5</span>],
-<a href=#726 id=726 data-nosnippet>726</a>                <span class="macro">vec!</span>[<span class="number">0</span>, <span class="number">1</span>, <span class="number">2</span>],
-<a href=#727 id=727 data-nosnippet>727</a>                <span class="macro">vec!</span>[<span class="number">4</span>, <span class="number">5</span>],
-<a href=#728 id=728 data-nosnippet>728</a>                <span class="macro">vec!</span>[<span class="number">5</span>, <span class="number">2</span>, <span class="number">0</span>, <span class="number">4</span>, <span class="number">1</span>, <span class="number">3</span>],
-<a href=#729 id=729 data-nosnippet>729</a>                <span class="macro">vec!</span>[<span class="number">0</span>, <span class="number">0</span>, <span class="number">2</span>, <span class="number">5</span>, <span class="number">5</span>],
-<a href=#730 id=730 data-nosnippet>730</a>            ] {
-<a href=#731 id=731 data-nosnippet>731</a>                <span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">0</span>, <span class="number">8</span>), (<span class="number">0</span>, <span class="number">2</span>), (<span class="number">2</span>, <span class="number">4</span>), (<span class="number">4</span>, <span class="number">4</span>), (<span class="number">6</span>, <span class="number">2</span>)] {
-<a href=#732 id=732 data-nosnippet>732</a>                    assert_channel_range_matches(<span class="kw-2">&amp;</span>table, <span class="kw-2">&amp;</span>rows, start, count, <span class="kw-2">&amp;mut </span>session);
-<a href=#733 id=733 data-nosnippet>733</a>                }
-<a href=#734 id=734 data-nosnippet>734</a>            }
-<a href=#735 id=735 data-nosnippet>735</a>            <span class="comment">// Unaligned start/count, empty, and out-of-range cleanly fall back (Ok(None)).
-<a href=#736 id=736 data-nosnippet>736</a>            </span><span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">1</span>, <span class="number">2</span>), (<span class="number">0</span>, <span class="number">1</span>), (<span class="number">2</span>, <span class="number">3</span>), (<span class="number">0</span>, <span class="number">0</span>), (<span class="number">6</span>, <span class="number">4</span>)] {
-<a href=#737 id=737 data-nosnippet>737</a>                <span class="macro">assert!</span>(
-<a href=#738 id=738 data-nosnippet>738</a>                    acc.read_packed_bool_bits_channel_range_uncached_with_session(
-<a href=#739 id=739 data-nosnippet>739</a>                        <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>],
-<a href=#740 id=740 data-nosnippet>740</a>                        start,
-<a href=#741 id=741 data-nosnippet>741</a>                        count,
-<a href=#742 id=742 data-nosnippet>742</a>                        <span class="kw-2">&amp;mut </span>session
-<a href=#743 id=743 data-nosnippet>743</a>                    )
-<a href=#744 id=744 data-nosnippet>744</a>                    .unwrap()
-<a href=#745 id=745 data-nosnippet>745</a>                    .is_none(),
-<a href=#746 id=746 data-nosnippet>746</a>                    <span class="string">"expected Ok(None) for ({start}, {count})"
-<a href=#747 id=747 data-nosnippet>747</a>                </span>);
-<a href=#748 id=748 data-nosnippet>748</a>            }
-<a href=#749 id=749 data-nosnippet>749</a>        }
-<a href=#750 id=750 data-nosnippet>750</a>        <span class="comment">// Split channel tiles (4-pol, t_chan = 6 across 20 channels -&gt; 4 tiles, padded end).
-<a href=#751 id=751 data-nosnippet>751</a>        </span>{
-<a href=#752 id=752 data-nosnippet>752</a>            <span class="kw">let </span>(_dir, path) = make_flag_table([<span class="number">4</span>, <span class="number">20</span>], [<span class="number">4</span>, <span class="number">6</span>, <span class="number">3</span>], <span class="number">9</span>);
-<a href=#753 id=753 data-nosnippet>753</a>            <span class="kw">let </span>table = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path)).unwrap();
-<a href=#754 id=754 data-nosnippet>754</a>            <span class="kw">let </span>acc = table.column_accessor(<span class="string">"FLAG"</span>).unwrap();
-<a href=#755 id=755 data-nosnippet>755</a>            <span class="kw">for </span>rows <span class="kw">in </span>[
-<a href=#756 id=756 data-nosnippet>756</a>                (<span class="number">0</span>..<span class="number">9</span>).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;(),
-<a href=#757 id=757 data-nosnippet>757</a>                <span class="macro">vec!</span>[<span class="number">0</span>, <span class="number">3</span>, <span class="number">6</span>, <span class="number">8</span>],
-<a href=#758 id=758 data-nosnippet>758</a>                <span class="macro">vec!</span>[<span class="number">8</span>, <span class="number">7</span>, <span class="number">2</span>, <span class="number">0</span>, <span class="number">2</span>],
-<a href=#759 id=759 data-nosnippet>759</a>            ] {
-<a href=#760 id=760 data-nosnippet>760</a>                <span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">0</span>, <span class="number">20</span>), (<span class="number">4</span>, <span class="number">10</span>), (<span class="number">2</span>, <span class="number">16</span>), (<span class="number">6</span>, <span class="number">6</span>), (<span class="number">12</span>, <span class="number">8</span>), (<span class="number">18</span>, <span class="number">2</span>)] {
-<a href=#761 id=761 data-nosnippet>761</a>                    assert_channel_range_matches(<span class="kw-2">&amp;</span>table, <span class="kw-2">&amp;</span>rows, start, count, <span class="kw-2">&amp;mut </span>session);
-<a href=#762 id=762 data-nosnippet>762</a>                }
-<a href=#763 id=763 data-nosnippet>763</a>            }
-<a href=#764 id=764 data-nosnippet>764</a>            <span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">1</span>, <span class="number">4</span>), (<span class="number">4</span>, <span class="number">3</span>)] {
-<a href=#765 id=765 data-nosnippet>765</a>                <span class="macro">assert!</span>(
-<a href=#766 id=766 data-nosnippet>766</a>                    acc.read_packed_bool_bits_channel_range_uncached_with_session(
-<a href=#767 id=767 data-nosnippet>767</a>                        <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>],
-<a href=#768 id=768 data-nosnippet>768</a>                        start,
-<a href=#769 id=769 data-nosnippet>769</a>                        count,
-<a href=#770 id=770 data-nosnippet>770</a>                        <span class="kw-2">&amp;mut </span>session
-<a href=#771 id=771 data-nosnippet>771</a>                    )
-<a href=#772 id=772 data-nosnippet>772</a>                    .unwrap()
-<a href=#773 id=773 data-nosnippet>773</a>                    .is_none()
-<a href=#774 id=774 data-nosnippet>774</a>                );
-<a href=#775 id=775 data-nosnippet>775</a>            }
-<a href=#776 id=776 data-nosnippet>776</a>        }
-<a href=#777 id=777 data-nosnippet>777</a>        <span class="comment">// 2-pol (4-channel byte alignment) and 1-pol (8-channel byte alignment).
-<a href=#778 id=778 data-nosnippet>778</a>        </span>{
-<a href=#779 id=779 data-nosnippet>779</a>            <span class="kw">let </span>(_dir, path) = make_flag_table([<span class="number">2</span>, <span class="number">16</span>], [<span class="number">2</span>, <span class="number">8</span>, <span class="number">3</span>], <span class="number">7</span>);
-<a href=#780 id=780 data-nosnippet>780</a>            <span class="kw">let </span>table = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path)).unwrap();
-<a href=#781 id=781 data-nosnippet>781</a>            <span class="kw">let </span>acc = table.column_accessor(<span class="string">"FLAG"</span>).unwrap();
-<a href=#782 id=782 data-nosnippet>782</a>            <span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">0</span>, <span class="number">16</span>), (<span class="number">4</span>, <span class="number">8</span>), (<span class="number">8</span>, <span class="number">4</span>), (<span class="number">12</span>, <span class="number">4</span>)] {
-<a href=#783 id=783 data-nosnippet>783</a>                assert_channel_range_matches(<span class="kw-2">&amp;</span>table, <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">2</span>, <span class="number">4</span>, <span class="number">6</span>], start, count, <span class="kw-2">&amp;mut </span>session);
-<a href=#784 id=784 data-nosnippet>784</a>            }
-<a href=#785 id=785 data-nosnippet>785</a>            <span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">2</span>, <span class="number">4</span>), (<span class="number">4</span>, <span class="number">2</span>)] {
-<a href=#786 id=786 data-nosnippet>786</a>                <span class="macro">assert!</span>(
-<a href=#787 id=787 data-nosnippet>787</a>                    acc.read_packed_bool_bits_channel_range_uncached_with_session(
-<a href=#788 id=788 data-nosnippet>788</a>                        <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>],
-<a href=#789 id=789 data-nosnippet>789</a>                        start,
-<a href=#790 id=790 data-nosnippet>790</a>                        count,
-<a href=#791 id=791 data-nosnippet>791</a>                        <span class="kw-2">&amp;mut </span>session
-<a href=#792 id=792 data-nosnippet>792</a>                    )
-<a href=#793 id=793 data-nosnippet>793</a>                    .unwrap()
-<a href=#794 id=794 data-nosnippet>794</a>                    .is_none()
-<a href=#795 id=795 data-nosnippet>795</a>                );
-<a href=#796 id=796 data-nosnippet>796</a>            }
-<a href=#797 id=797 data-nosnippet>797</a>        }
-<a href=#798 id=798 data-nosnippet>798</a>        {
-<a href=#799 id=799 data-nosnippet>799</a>            <span class="kw">let </span>(_dir, path) = make_flag_table([<span class="number">1</span>, <span class="number">24</span>], [<span class="number">1</span>, <span class="number">8</span>, <span class="number">3</span>], <span class="number">7</span>);
-<a href=#800 id=800 data-nosnippet>800</a>            <span class="kw">let </span>table = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path)).unwrap();
-<a href=#801 id=801 data-nosnippet>801</a>            <span class="kw">let </span>acc = table.column_accessor(<span class="string">"FLAG"</span>).unwrap();
-<a href=#802 id=802 data-nosnippet>802</a>            <span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">0</span>, <span class="number">24</span>), (<span class="number">8</span>, <span class="number">8</span>), (<span class="number">8</span>, <span class="number">16</span>)] {
-<a href=#803 id=803 data-nosnippet>803</a>                assert_channel_range_matches(<span class="kw-2">&amp;</span>table, <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>, <span class="number">5</span>, <span class="number">6</span>], start, count, <span class="kw-2">&amp;mut </span>session);
-<a href=#804 id=804 data-nosnippet>804</a>            }
-<a href=#805 id=805 data-nosnippet>805</a>            <span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">4</span>, <span class="number">8</span>), (<span class="number">8</span>, <span class="number">4</span>)] {
-<a href=#806 id=806 data-nosnippet>806</a>                <span class="macro">assert!</span>(
-<a href=#807 id=807 data-nosnippet>807</a>                    acc.read_packed_bool_bits_channel_range_uncached_with_session(
-<a href=#808 id=808 data-nosnippet>808</a>                        <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>],
-<a href=#809 id=809 data-nosnippet>809</a>                        start,
-<a href=#810 id=810 data-nosnippet>810</a>                        count,
-<a href=#811 id=811 data-nosnippet>811</a>                        <span class="kw-2">&amp;mut </span>session
-<a href=#812 id=812 data-nosnippet>812</a>                    )
-<a href=#813 id=813 data-nosnippet>813</a>                    .unwrap()
-<a href=#814 id=814 data-nosnippet>814</a>                    .is_none()
-<a href=#815 id=815 data-nosnippet>815</a>                );
-<a href=#816 id=816 data-nosnippet>816</a>            }
-<a href=#817 id=817 data-nosnippet>817</a>        }
-<a href=#818 id=818 data-nosnippet>818</a>    }
-<a href=#819 id=819 data-nosnippet>819</a>
-<a href=#820 id=820 data-nosnippet>820</a>    <span class="attr">#[test]
-<a href=#821 id=821 data-nosnippet>821</a>    </span><span class="kw">fn </span>packed_bool_multifile_and_session_reuse_match_unpacked() {
-<a href=#822 id=822 data-nosnippet>822</a>        <span class="kw">for </span>(shape, tile) <span class="kw">in </span>[([<span class="number">4</span>, <span class="number">16</span>], [<span class="number">4</span>, <span class="number">32</span>, <span class="number">3</span>]), ([<span class="number">4</span>, <span class="number">16</span>], [<span class="number">4</span>, <span class="number">4</span>, <span class="number">3</span>])] {
-<a href=#823 id=823 data-nosnippet>823</a>            <span class="kw">let </span>(_dir, path) = make_flag_table(shape, tile, <span class="number">10</span>);
-<a href=#824 id=824 data-nosnippet>824</a>            Table::pack_staged_multifile(<span class="kw-2">&amp;</span>path, <span class="number">4096</span>).unwrap();
-<a href=#825 id=825 data-nosnippet>825</a>            <span class="macro">assert!</span>(path.join(<span class="string">"table.mf"</span>).is_file());
-<a href=#826 id=826 data-nosnippet>826</a>            <span class="macro">assert!</span>(!path.join(<span class="string">"table.f0_TSM0"</span>).exists());
-<a href=#827 id=827 data-nosnippet>827</a>
-<a href=#828 id=828 data-nosnippet>828</a>            <span class="kw">let </span>table = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path)).unwrap();
-<a href=#829 id=829 data-nosnippet>829</a>            <span class="kw">let </span>acc = table.column_accessor(<span class="string">"FLAG"</span>).unwrap();
-<a href=#830 id=830 data-nosnippet>830</a>            <span class="kw">let </span><span class="kw-2">mut </span>session = <span class="kw">crate</span>::TileReadSession::new();
-<a href=#831 id=831 data-nosnippet>831</a>            <span class="comment">// Interleave streamed read + packed full read + packed channel-range read
-<a href=#832 id=832 data-nosnippet>832</a>            // on the SAME persistent TileReadSession to ensure file_position is preserved.
-<a href=#833 id=833 data-nosnippet>833</a>            </span><span class="kw">let </span><span class="kw-2">mut </span>streamed = Vec::new();
-<a href=#834 id=834 data-nosnippet>834</a>            acc.fill_array_cells_2d_channel_range_typed_uncached_with_session(
-<a href=#835 id=835 data-nosnippet>835</a>                <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>, <span class="number">2</span>, <span class="number">3</span>],
-<a href=#836 id=836 data-nosnippet>836</a>                <span class="number">0</span>,
-<a href=#837 id=837 data-nosnippet>837</a>                <span class="number">16</span>,
-<a href=#838 id=838 data-nosnippet>838</a>                <span class="kw">crate</span>::SelectedArray2DCellsMut::RowChannelBool(<span class="kw-2">&amp;mut </span>streamed),
-<a href=#839 id=839 data-nosnippet>839</a>                <span class="kw-2">&amp;mut </span>session,
-<a href=#840 id=840 data-nosnippet>840</a>            )
-<a href=#841 id=841 data-nosnippet>841</a>            .unwrap()
-<a href=#842 id=842 data-nosnippet>842</a>            .unwrap();
-<a href=#843 id=843 data-nosnippet>843</a>            <span class="kw">let </span>full = acc
-<a href=#844 id=844 data-nosnippet>844</a>                .read_packed_bool_bits_uncached_with_session(<span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>, <span class="number">2</span>, <span class="number">3</span>, <span class="number">5</span>, <span class="number">8</span>, <span class="number">9</span>], <span class="kw-2">&amp;mut </span>session)
-<a href=#845 id=845 data-nosnippet>845</a>                .unwrap()
-<a href=#846 id=846 data-nosnippet>846</a>                .expect(<span class="string">"MultiFile packed read must succeed"</span>);
-<a href=#847 id=847 data-nosnippet>847</a>            <span class="macro">assert_eq!</span>(session.files.len(), <span class="number">1</span>);
-<a href=#848 id=848 data-nosnippet>848</a>            <span class="kw">let </span><span class="kw-2">mut </span>row_buf = <span class="macro">vec!</span>[<span class="bool-val">false</span>; <span class="number">64</span>];
-<a href=#849 id=849 data-nosnippet>849</a>            <span class="kw">for </span>slot <span class="kw">in </span><span class="number">0</span>..<span class="number">4 </span>{
-<a href=#850 id=850 data-nosnippet>850</a>                full.unpack_row_into(slot, <span class="kw-2">&amp;mut </span>row_buf);
-<a href=#851 id=851 data-nosnippet>851</a>                <span class="macro">assert_eq!</span>(<span class="kw-2">&amp;</span>row_buf, <span class="kw-2">&amp;</span>streamed[slot * <span class="number">64</span>..(slot + <span class="number">1</span>) * <span class="number">64</span>]);
-<a href=#852 id=852 data-nosnippet>852</a>            }
-<a href=#853 id=853 data-nosnippet>853</a>            assert_channel_range_matches(<span class="kw-2">&amp;</span>table, <span class="kw-2">&amp;</span>[<span class="number">1</span>, <span class="number">4</span>, <span class="number">7</span>, <span class="number">9</span>], <span class="number">4</span>, <span class="number">8</span>, <span class="kw-2">&amp;mut </span>session);
-<a href=#854 id=854 data-nosnippet>854</a>            <span class="comment">// Streamed read again on the same session after packed reads.
-<a href=#855 id=855 data-nosnippet>855</a>            </span><span class="kw">let </span><span class="kw-2">mut </span>streamed2 = Vec::new();
-<a href=#856 id=856 data-nosnippet>856</a>            acc.fill_array_cells_2d_channel_range_typed_uncached_with_session(
-<a href=#857 id=857 data-nosnippet>857</a>                <span class="kw-2">&amp;</span>[<span class="number">4</span>, <span class="number">5</span>, <span class="number">6</span>, <span class="number">7</span>],
-<a href=#858 id=858 data-nosnippet>858</a>                <span class="number">0</span>,
-<a href=#859 id=859 data-nosnippet>859</a>                <span class="number">16</span>,
-<a href=#860 id=860 data-nosnippet>860</a>                <span class="kw">crate</span>::SelectedArray2DCellsMut::RowChannelBool(<span class="kw-2">&amp;mut </span>streamed2),
-<a href=#861 id=861 data-nosnippet>861</a>                <span class="kw-2">&amp;mut </span>session,
-<a href=#862 id=862 data-nosnippet>862</a>            )
-<a href=#863 id=863 data-nosnippet>863</a>            .unwrap()
-<a href=#864 id=864 data-nosnippet>864</a>            .unwrap();
-<a href=#865 id=865 data-nosnippet>865</a>            <span class="kw">let </span>full2 = acc
-<a href=#866 id=866 data-nosnippet>866</a>                .read_packed_bool_bits_uncached_with_session(<span class="kw-2">&amp;</span>[<span class="number">4</span>, <span class="number">5</span>, <span class="number">6</span>, <span class="number">7</span>], <span class="kw-2">&amp;mut </span>session)
-<a href=#867 id=867 data-nosnippet>867</a>                .unwrap()
-<a href=#868 id=868 data-nosnippet>868</a>                .unwrap();
-<a href=#869 id=869 data-nosnippet>869</a>            <span class="kw">for </span>slot <span class="kw">in </span><span class="number">0</span>..<span class="number">4 </span>{
-<a href=#870 id=870 data-nosnippet>870</a>                full2.unpack_row_into(slot, <span class="kw-2">&amp;mut </span>row_buf);
-<a href=#871 id=871 data-nosnippet>871</a>                <span class="macro">assert_eq!</span>(<span class="kw-2">&amp;</span>row_buf, <span class="kw-2">&amp;</span>streamed2[slot * <span class="number">64</span>..(slot + <span class="number">1</span>) * <span class="number">64</span>]);
-<a href=#872 id=872 data-nosnippet>872</a>            }
-<a href=#873 id=873 data-nosnippet>873</a>        }
-<a href=#874 id=874 data-nosnippet>874</a>    }
-<a href=#875 id=875 data-nosnippet>875</a>
-<a href=#876 id=876 data-nosnippet>876</a>    <span class="attr">#[test]
-<a href=#877 id=877 data-nosnippet>877</a>    </span><span class="kw">fn </span>packed_bool_bits_2d_helpers_cover_words_tails_and_ranges() {
-<a href=#878 id=878 data-nosnippet>878</a>        <span class="comment">// Test 4-pol x 36ch (144 bits = 18 bytes: 2 full u64 words + 2 tail bytes).
-<a href=#879 id=879 data-nosnippet>879</a>        </span><span class="kw">let </span>axis0 = <span class="number">4</span>;
-<a href=#880 id=880 data-nosnippet>880</a>        <span class="kw">let </span>nchan = <span class="number">36</span>;
-<a href=#881 id=881 data-nosnippet>881</a>        <span class="kw">let </span>row_bytes = (axis0 * nchan) / <span class="number">8</span>;
-<a href=#882 id=882 data-nosnippet>882</a>        <span class="comment">// Row 0: all flagged (0xFF)
-<a href=#883 id=883 data-nosnippet>883</a>        // Row 1: all clear (0x00)
-<a href=#884 id=884 data-nosnippet>884</a>        // Row 2: all flagged except one bit at ch=35, corr=3 (last bit)
-<a href=#885 id=885 data-nosnippet>885</a>        // Row 3: mixed pattern with single clear bit inside word 0, word 1, and tail
-<a href=#886 id=886 data-nosnippet>886</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>bytes = Vec::new();
-<a href=#887 id=887 data-nosnippet>887</a>        bytes.extend(<span class="macro">vec!</span>[<span class="number">0xFFu8</span>; row_bytes]);
-<a href=#888 id=888 data-nosnippet>888</a>        bytes.extend(<span class="macro">vec!</span>[<span class="number">0x00u8</span>; row_bytes]);
-<a href=#889 id=889 data-nosnippet>889</a>        <span class="kw">let </span><span class="kw-2">mut </span>r2 = <span class="macro">vec!</span>[<span class="number">0xFFu8</span>; row_bytes];
-<a href=#890 id=890 data-nosnippet>890</a>        r2[row_bytes - <span class="number">1</span>] &amp;= !(<span class="number">1u8 </span>&lt;&lt; <span class="number">7</span>);
-<a href=#891 id=891 data-nosnippet>891</a>        bytes.extend(<span class="kw-2">&amp;</span>r2);
-<a href=#892 id=892 data-nosnippet>892</a>        <span class="kw">let </span><span class="kw-2">mut </span>r3 = <span class="macro">vec!</span>[<span class="number">0xFFu8</span>; row_bytes];
-<a href=#893 id=893 data-nosnippet>893</a>        <span class="comment">// Clear ch=1, corr=2 -&gt; bit = 1*4 + 2 = 6 (byte 0, bit 6)
-<a href=#894 id=894 data-nosnippet>894</a>        </span>r3[<span class="number">0</span>] &amp;= !(<span class="number">1u8 </span>&lt;&lt; <span class="number">6</span>);
-<a href=#895 id=895 data-nosnippet>895</a>        <span class="comment">// Clear ch=17, corr=0 -&gt; bit = 17*4 = 68 (byte 8, bit 4)
-<a href=#896 id=896 data-nosnippet>896</a>        </span>r3[<span class="number">8</span>] &amp;= !(<span class="number">1u8 </span>&lt;&lt; <span class="number">4</span>);
-<a href=#897 id=897 data-nosnippet>897</a>        <span class="comment">// Clear ch=33, corr=1 -&gt; bit = 33*4 + 1 = 133 (byte 16, bit 5)
-<a href=#898 id=898 data-nosnippet>898</a>        </span>r3[<span class="number">16</span>] &amp;= !(<span class="number">1u8 </span>&lt;&lt; <span class="number">5</span>);
-<a href=#899 id=899 data-nosnippet>899</a>        bytes.extend(<span class="kw-2">&amp;</span>r3);
-<a href=#900 id=900 data-nosnippet>900</a>
-<a href=#901 id=901 data-nosnippet>901</a>        <span class="kw">let </span>packed = <span class="kw">crate</span>::PackedBoolBits2D::new([axis0, nchan, <span class="number">4</span>], row_bytes, bytes);
-<a href=#902 id=902 data-nosnippet>902</a>        <span class="macro">assert!</span>(!packed.any_clear_in_row(<span class="number">0</span>));
-<a href=#903 id=903 data-nosnippet>903</a>        <span class="macro">assert!</span>(packed.any_clear_in_row(<span class="number">1</span>));
-<a href=#904 id=904 data-nosnippet>904</a>        <span class="macro">assert!</span>(packed.any_clear_in_row(<span class="number">2</span>));
-<a href=#905 id=905 data-nosnippet>905</a>        <span class="macro">assert!</span>(!packed.any_clear_in_chan_range(<span class="number">2</span>, <span class="number">0</span>..<span class="number">35</span>));
-<a href=#906 id=906 data-nosnippet>906</a>        <span class="macro">assert!</span>(packed.any_clear_in_chan_range(<span class="number">2</span>, <span class="number">35</span>..<span class="number">36</span>));
-<a href=#907 id=907 data-nosnippet>907</a>        <span class="macro">assert!</span>(packed.any_clear_in_chan_range(<span class="number">2</span>, <span class="number">30</span>..<span class="number">40</span>)); <span class="comment">// clamps end
-<a href=#908 id=908 data-nosnippet>908</a>        </span><span class="macro">assert!</span>(!packed.any_clear_in_chan_range(<span class="number">2</span>, <span class="number">10</span>..<span class="number">10</span>)); <span class="comment">// empty range
-<a href=#909 id=909 data-nosnippet>909</a>        </span><span class="macro">assert!</span>(!packed.any_clear_in_chan_range(<span class="number">3</span>, <span class="number">0</span>..<span class="number">1</span>));
-<a href=#910 id=910 data-nosnippet>910</a>        <span class="macro">assert!</span>(packed.any_clear_in_chan_range(<span class="number">3</span>, <span class="number">1</span>..<span class="number">2</span>));
-<a href=#911 id=911 data-nosnippet>911</a>        <span class="macro">assert!</span>(!packed.any_clear_in_chan_range(<span class="number">3</span>, <span class="number">2</span>..<span class="number">17</span>));
-<a href=#912 id=912 data-nosnippet>912</a>        <span class="macro">assert!</span>(packed.any_clear_in_chan_range(<span class="number">3</span>, <span class="number">16</span>..<span class="number">18</span>));
-<a href=#913 id=913 data-nosnippet>913</a>        <span class="macro">assert!</span>(!packed.any_clear_in_chan_range(<span class="number">3</span>, <span class="number">18</span>..<span class="number">33</span>));
-<a href=#914 id=914 data-nosnippet>914</a>        <span class="macro">assert!</span>(packed.any_clear_in_chan_range(<span class="number">3</span>, <span class="number">33</span>..<span class="number">34</span>));
-<a href=#915 id=915 data-nosnippet>915</a>        <span class="macro">assert!</span>(!packed.any_clear_in_chan_range(<span class="number">3</span>, <span class="number">34</span>..<span class="number">36</span>));
-<a href=#916 id=916 data-nosnippet>916</a>
-<a href=#917 id=917 data-nosnippet>917</a>        <span class="comment">// Verify unpack_row_into + is_flagged + channel_any_flagged for all 4 rows.
-<a href=#918 id=918 data-nosnippet>918</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>dst = <span class="macro">vec!</span>[<span class="bool-val">false</span>; axis0 * nchan];
-<a href=#919 id=919 data-nosnippet>919</a>        <span class="kw">for </span>slot <span class="kw">in </span><span class="number">0</span>..<span class="number">4 </span>{
-<a href=#920 id=920 data-nosnippet>920</a>            packed.unpack_row_into(slot, <span class="kw-2">&amp;mut </span>dst);
-<a href=#921 id=921 data-nosnippet>921</a>            <span class="kw">let </span>ref_bools = unpack_row(packed.row(slot), axis0 * nchan);
-<a href=#922 id=922 data-nosnippet>922</a>            <span class="macro">assert_eq!</span>(dst, ref_bools);
-<a href=#923 id=923 data-nosnippet>923</a>            <span class="kw">for </span>ch <span class="kw">in </span><span class="number">0</span>..nchan {
-<a href=#924 id=924 data-nosnippet>924</a>                <span class="kw">let </span><span class="kw-2">mut </span>any = <span class="bool-val">false</span>;
-<a href=#925 id=925 data-nosnippet>925</a>                <span class="kw">for </span>c <span class="kw">in </span><span class="number">0</span>..axis0 {
-<a href=#926 id=926 data-nosnippet>926</a>                    <span class="kw">let </span>v = ref_bools[ch * axis0 + c];
-<a href=#927 id=927 data-nosnippet>927</a>                    any |= v;
-<a href=#928 id=928 data-nosnippet>928</a>                    <span class="macro">assert_eq!</span>(packed.is_flagged(slot, c, ch), v);
-<a href=#929 id=929 data-nosnippet>929</a>                }
-<a href=#930 id=930 data-nosnippet>930</a>                <span class="macro">assert_eq!</span>(packed.channel_any_flagged(slot, ch), any);
-<a href=#931 id=931 data-nosnippet>931</a>            }
-<a href=#932 id=932 data-nosnippet>932</a>        }
+<a href=#717 id=717 data-nosnippet>717</a>    </span><span class="kw">fn </span>sparse_packed_flag_windows_skip_large_gaps_in_each_row_tile() {
+<a href=#718 id=718 data-nosnippet>718</a>        <span class="kw">let </span>(_dir, path) = make_flag_table([<span class="number">4</span>, <span class="number">1024</span>], [<span class="number">4</span>, <span class="number">1024</span>, <span class="number">256</span>], <span class="number">512</span>);
+<a href=#719 id=719 data-nosnippet>719</a>        <span class="kw">let </span>rows = [<span class="number">511</span>, <span class="number">0</span>, <span class="number">255</span>, <span class="number">256</span>, <span class="number">1</span>, <span class="number">255</span>, <span class="number">510</span>, <span class="number">254</span>];
+<a href=#720 id=720 data-nosnippet>720</a>        <span class="kw">for </span>multifile <span class="kw">in </span>[<span class="bool-val">false</span>, <span class="bool-val">true</span>] {
+<a href=#721 id=721 data-nosnippet>721</a>            <span class="kw">if </span>multifile {
+<a href=#722 id=722 data-nosnippet>722</a>                Table::pack_staged_multifile(<span class="kw-2">&amp;</span>path, <span class="number">4096</span>).unwrap();
+<a href=#723 id=723 data-nosnippet>723</a>            }
+<a href=#724 id=724 data-nosnippet>724</a>            <span class="kw">let </span>table = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path)).unwrap();
+<a href=#725 id=725 data-nosnippet>725</a>            <span class="kw">let </span><span class="kw-2">mut </span>session = <span class="kw">crate</span>::TileReadSession::new();
+<a href=#726 id=726 data-nosnippet>726</a>            assert_channel_range_matches(<span class="kw-2">&amp;</span>table, <span class="kw-2">&amp;</span>rows, <span class="number">8</span>, <span class="number">128</span>, <span class="kw-2">&amp;mut </span>session);
+<a href=#727 id=727 data-nosnippet>727</a>            <span class="comment">// Each cluster spans at most two neighboring 512-byte rows, ending
+<a href=#728 id=728 data-nosnippet>728</a>            // with just the requested 64-byte slice of the last row.
+<a href=#729 id=729 data-nosnippet>729</a>            </span><span class="macro">assert!</span>(session.packed_scratch.len() &lt;= <span class="number">512 </span>+ <span class="number">64</span>);
+<a href=#730 id=730 data-nosnippet>730</a>        }
+<a href=#731 id=731 data-nosnippet>731</a>    }
+<a href=#732 id=732 data-nosnippet>732</a>
+<a href=#733 id=733 data-nosnippet>733</a>    <span class="attr">#[test]
+<a href=#734 id=734 data-nosnippet>734</a>    </span><span class="kw">fn </span>packed_bool_channel_range_aligned_padded_split_and_unaligned_fallback() {
+<a href=#735 id=735 data-nosnippet>735</a>        <span class="kw">let </span><span class="kw-2">mut </span>session = <span class="kw">crate</span>::TileReadSession::new();
+<a href=#736 id=736 data-nosnippet>736</a>        <span class="comment">// Padded channel tile (t_chan = 16 &gt; channels = 8) with 4 pols.
+<a href=#737 id=737 data-nosnippet>737</a>        </span>{
+<a href=#738 id=738 data-nosnippet>738</a>            <span class="kw">let </span>(_dir, path) = make_flag_table([<span class="number">4</span>, <span class="number">8</span>], [<span class="number">4</span>, <span class="number">16</span>, <span class="number">3</span>], <span class="number">6</span>);
+<a href=#739 id=739 data-nosnippet>739</a>            <span class="kw">let </span>table = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path)).unwrap();
+<a href=#740 id=740 data-nosnippet>740</a>            <span class="kw">let </span>acc = table.column_accessor(<span class="string">"FLAG"</span>).unwrap();
+<a href=#741 id=741 data-nosnippet>741</a>            <span class="kw">for </span>rows <span class="kw">in </span>[
+<a href=#742 id=742 data-nosnippet>742</a>                <span class="macro">vec!</span>[<span class="number">0</span>, <span class="number">1</span>, <span class="number">2</span>, <span class="number">3</span>, <span class="number">4</span>, <span class="number">5</span>],
+<a href=#743 id=743 data-nosnippet>743</a>                <span class="macro">vec!</span>[<span class="number">0</span>, <span class="number">1</span>, <span class="number">2</span>],
+<a href=#744 id=744 data-nosnippet>744</a>                <span class="macro">vec!</span>[<span class="number">4</span>, <span class="number">5</span>],
+<a href=#745 id=745 data-nosnippet>745</a>                <span class="macro">vec!</span>[<span class="number">5</span>, <span class="number">2</span>, <span class="number">0</span>, <span class="number">4</span>, <span class="number">1</span>, <span class="number">3</span>],
+<a href=#746 id=746 data-nosnippet>746</a>                <span class="macro">vec!</span>[<span class="number">0</span>, <span class="number">0</span>, <span class="number">2</span>, <span class="number">5</span>, <span class="number">5</span>],
+<a href=#747 id=747 data-nosnippet>747</a>            ] {
+<a href=#748 id=748 data-nosnippet>748</a>                <span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">0</span>, <span class="number">8</span>), (<span class="number">0</span>, <span class="number">2</span>), (<span class="number">2</span>, <span class="number">4</span>), (<span class="number">4</span>, <span class="number">4</span>), (<span class="number">6</span>, <span class="number">2</span>)] {
+<a href=#749 id=749 data-nosnippet>749</a>                    assert_channel_range_matches(<span class="kw-2">&amp;</span>table, <span class="kw-2">&amp;</span>rows, start, count, <span class="kw-2">&amp;mut </span>session);
+<a href=#750 id=750 data-nosnippet>750</a>                }
+<a href=#751 id=751 data-nosnippet>751</a>            }
+<a href=#752 id=752 data-nosnippet>752</a>            <span class="comment">// Unaligned start/count, empty, and out-of-range cleanly fall back (Ok(None)).
+<a href=#753 id=753 data-nosnippet>753</a>            </span><span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">1</span>, <span class="number">2</span>), (<span class="number">0</span>, <span class="number">1</span>), (<span class="number">2</span>, <span class="number">3</span>), (<span class="number">0</span>, <span class="number">0</span>), (<span class="number">6</span>, <span class="number">4</span>)] {
+<a href=#754 id=754 data-nosnippet>754</a>                <span class="macro">assert!</span>(
+<a href=#755 id=755 data-nosnippet>755</a>                    acc.read_packed_bool_bits_channel_range_uncached_with_session(
+<a href=#756 id=756 data-nosnippet>756</a>                        <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>],
+<a href=#757 id=757 data-nosnippet>757</a>                        start,
+<a href=#758 id=758 data-nosnippet>758</a>                        count,
+<a href=#759 id=759 data-nosnippet>759</a>                        <span class="kw-2">&amp;mut </span>session
+<a href=#760 id=760 data-nosnippet>760</a>                    )
+<a href=#761 id=761 data-nosnippet>761</a>                    .unwrap()
+<a href=#762 id=762 data-nosnippet>762</a>                    .is_none(),
+<a href=#763 id=763 data-nosnippet>763</a>                    <span class="string">"expected Ok(None) for ({start}, {count})"
+<a href=#764 id=764 data-nosnippet>764</a>                </span>);
+<a href=#765 id=765 data-nosnippet>765</a>            }
+<a href=#766 id=766 data-nosnippet>766</a>        }
+<a href=#767 id=767 data-nosnippet>767</a>        <span class="comment">// Split channel tiles (4-pol, t_chan = 6 across 20 channels -&gt; 4 tiles, padded end).
+<a href=#768 id=768 data-nosnippet>768</a>        </span>{
+<a href=#769 id=769 data-nosnippet>769</a>            <span class="kw">let </span>(_dir, path) = make_flag_table([<span class="number">4</span>, <span class="number">20</span>], [<span class="number">4</span>, <span class="number">6</span>, <span class="number">3</span>], <span class="number">9</span>);
+<a href=#770 id=770 data-nosnippet>770</a>            <span class="kw">let </span>table = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path)).unwrap();
+<a href=#771 id=771 data-nosnippet>771</a>            <span class="kw">let </span>acc = table.column_accessor(<span class="string">"FLAG"</span>).unwrap();
+<a href=#772 id=772 data-nosnippet>772</a>            <span class="kw">for </span>rows <span class="kw">in </span>[
+<a href=#773 id=773 data-nosnippet>773</a>                (<span class="number">0</span>..<span class="number">9</span>).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;(),
+<a href=#774 id=774 data-nosnippet>774</a>                <span class="macro">vec!</span>[<span class="number">0</span>, <span class="number">3</span>, <span class="number">6</span>, <span class="number">8</span>],
+<a href=#775 id=775 data-nosnippet>775</a>                <span class="macro">vec!</span>[<span class="number">8</span>, <span class="number">7</span>, <span class="number">2</span>, <span class="number">0</span>, <span class="number">2</span>],
+<a href=#776 id=776 data-nosnippet>776</a>            ] {
+<a href=#777 id=777 data-nosnippet>777</a>                <span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">0</span>, <span class="number">20</span>), (<span class="number">4</span>, <span class="number">10</span>), (<span class="number">2</span>, <span class="number">16</span>), (<span class="number">6</span>, <span class="number">6</span>), (<span class="number">12</span>, <span class="number">8</span>), (<span class="number">18</span>, <span class="number">2</span>)] {
+<a href=#778 id=778 data-nosnippet>778</a>                    assert_channel_range_matches(<span class="kw-2">&amp;</span>table, <span class="kw-2">&amp;</span>rows, start, count, <span class="kw-2">&amp;mut </span>session);
+<a href=#779 id=779 data-nosnippet>779</a>                }
+<a href=#780 id=780 data-nosnippet>780</a>            }
+<a href=#781 id=781 data-nosnippet>781</a>            <span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">1</span>, <span class="number">4</span>), (<span class="number">4</span>, <span class="number">3</span>)] {
+<a href=#782 id=782 data-nosnippet>782</a>                <span class="macro">assert!</span>(
+<a href=#783 id=783 data-nosnippet>783</a>                    acc.read_packed_bool_bits_channel_range_uncached_with_session(
+<a href=#784 id=784 data-nosnippet>784</a>                        <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>],
+<a href=#785 id=785 data-nosnippet>785</a>                        start,
+<a href=#786 id=786 data-nosnippet>786</a>                        count,
+<a href=#787 id=787 data-nosnippet>787</a>                        <span class="kw-2">&amp;mut </span>session
+<a href=#788 id=788 data-nosnippet>788</a>                    )
+<a href=#789 id=789 data-nosnippet>789</a>                    .unwrap()
+<a href=#790 id=790 data-nosnippet>790</a>                    .is_none()
+<a href=#791 id=791 data-nosnippet>791</a>                );
+<a href=#792 id=792 data-nosnippet>792</a>            }
+<a href=#793 id=793 data-nosnippet>793</a>        }
+<a href=#794 id=794 data-nosnippet>794</a>        <span class="comment">// 2-pol (4-channel byte alignment) and 1-pol (8-channel byte alignment).
+<a href=#795 id=795 data-nosnippet>795</a>        </span>{
+<a href=#796 id=796 data-nosnippet>796</a>            <span class="kw">let </span>(_dir, path) = make_flag_table([<span class="number">2</span>, <span class="number">16</span>], [<span class="number">2</span>, <span class="number">8</span>, <span class="number">3</span>], <span class="number">7</span>);
+<a href=#797 id=797 data-nosnippet>797</a>            <span class="kw">let </span>table = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path)).unwrap();
+<a href=#798 id=798 data-nosnippet>798</a>            <span class="kw">let </span>acc = table.column_accessor(<span class="string">"FLAG"</span>).unwrap();
+<a href=#799 id=799 data-nosnippet>799</a>            <span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">0</span>, <span class="number">16</span>), (<span class="number">4</span>, <span class="number">8</span>), (<span class="number">8</span>, <span class="number">4</span>), (<span class="number">12</span>, <span class="number">4</span>)] {
+<a href=#800 id=800 data-nosnippet>800</a>                assert_channel_range_matches(<span class="kw-2">&amp;</span>table, <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">2</span>, <span class="number">4</span>, <span class="number">6</span>], start, count, <span class="kw-2">&amp;mut </span>session);
+<a href=#801 id=801 data-nosnippet>801</a>            }
+<a href=#802 id=802 data-nosnippet>802</a>            <span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">2</span>, <span class="number">4</span>), (<span class="number">4</span>, <span class="number">2</span>)] {
+<a href=#803 id=803 data-nosnippet>803</a>                <span class="macro">assert!</span>(
+<a href=#804 id=804 data-nosnippet>804</a>                    acc.read_packed_bool_bits_channel_range_uncached_with_session(
+<a href=#805 id=805 data-nosnippet>805</a>                        <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>],
+<a href=#806 id=806 data-nosnippet>806</a>                        start,
+<a href=#807 id=807 data-nosnippet>807</a>                        count,
+<a href=#808 id=808 data-nosnippet>808</a>                        <span class="kw-2">&amp;mut </span>session
+<a href=#809 id=809 data-nosnippet>809</a>                    )
+<a href=#810 id=810 data-nosnippet>810</a>                    .unwrap()
+<a href=#811 id=811 data-nosnippet>811</a>                    .is_none()
+<a href=#812 id=812 data-nosnippet>812</a>                );
+<a href=#813 id=813 data-nosnippet>813</a>            }
+<a href=#814 id=814 data-nosnippet>814</a>        }
+<a href=#815 id=815 data-nosnippet>815</a>        {
+<a href=#816 id=816 data-nosnippet>816</a>            <span class="kw">let </span>(_dir, path) = make_flag_table([<span class="number">1</span>, <span class="number">24</span>], [<span class="number">1</span>, <span class="number">8</span>, <span class="number">3</span>], <span class="number">7</span>);
+<a href=#817 id=817 data-nosnippet>817</a>            <span class="kw">let </span>table = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path)).unwrap();
+<a href=#818 id=818 data-nosnippet>818</a>            <span class="kw">let </span>acc = table.column_accessor(<span class="string">"FLAG"</span>).unwrap();
+<a href=#819 id=819 data-nosnippet>819</a>            <span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">0</span>, <span class="number">24</span>), (<span class="number">8</span>, <span class="number">8</span>), (<span class="number">8</span>, <span class="number">16</span>)] {
+<a href=#820 id=820 data-nosnippet>820</a>                assert_channel_range_matches(<span class="kw-2">&amp;</span>table, <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>, <span class="number">5</span>, <span class="number">6</span>], start, count, <span class="kw-2">&amp;mut </span>session);
+<a href=#821 id=821 data-nosnippet>821</a>            }
+<a href=#822 id=822 data-nosnippet>822</a>            <span class="kw">for </span>(start, count) <span class="kw">in </span>[(<span class="number">4</span>, <span class="number">8</span>), (<span class="number">8</span>, <span class="number">4</span>)] {
+<a href=#823 id=823 data-nosnippet>823</a>                <span class="macro">assert!</span>(
+<a href=#824 id=824 data-nosnippet>824</a>                    acc.read_packed_bool_bits_channel_range_uncached_with_session(
+<a href=#825 id=825 data-nosnippet>825</a>                        <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>],
+<a href=#826 id=826 data-nosnippet>826</a>                        start,
+<a href=#827 id=827 data-nosnippet>827</a>                        count,
+<a href=#828 id=828 data-nosnippet>828</a>                        <span class="kw-2">&amp;mut </span>session
+<a href=#829 id=829 data-nosnippet>829</a>                    )
+<a href=#830 id=830 data-nosnippet>830</a>                    .unwrap()
+<a href=#831 id=831 data-nosnippet>831</a>                    .is_none()
+<a href=#832 id=832 data-nosnippet>832</a>                );
+<a href=#833 id=833 data-nosnippet>833</a>            }
+<a href=#834 id=834 data-nosnippet>834</a>        }
+<a href=#835 id=835 data-nosnippet>835</a>    }
+<a href=#836 id=836 data-nosnippet>836</a>
+<a href=#837 id=837 data-nosnippet>837</a>    <span class="attr">#[test]
+<a href=#838 id=838 data-nosnippet>838</a>    </span><span class="kw">fn </span>packed_bool_multifile_and_session_reuse_match_unpacked() {
+<a href=#839 id=839 data-nosnippet>839</a>        <span class="kw">for </span>(shape, tile) <span class="kw">in </span>[([<span class="number">4</span>, <span class="number">16</span>], [<span class="number">4</span>, <span class="number">32</span>, <span class="number">3</span>]), ([<span class="number">4</span>, <span class="number">16</span>], [<span class="number">4</span>, <span class="number">4</span>, <span class="number">3</span>])] {
+<a href=#840 id=840 data-nosnippet>840</a>            <span class="kw">let </span>(_dir, path) = make_flag_table(shape, tile, <span class="number">10</span>);
+<a href=#841 id=841 data-nosnippet>841</a>            Table::pack_staged_multifile(<span class="kw-2">&amp;</span>path, <span class="number">4096</span>).unwrap();
+<a href=#842 id=842 data-nosnippet>842</a>            <span class="macro">assert!</span>(path.join(<span class="string">"table.mf"</span>).is_file());
+<a href=#843 id=843 data-nosnippet>843</a>            <span class="macro">assert!</span>(!path.join(<span class="string">"table.f0_TSM0"</span>).exists());
+<a href=#844 id=844 data-nosnippet>844</a>
+<a href=#845 id=845 data-nosnippet>845</a>            <span class="kw">let </span>table = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path)).unwrap();
+<a href=#846 id=846 data-nosnippet>846</a>            <span class="kw">let </span>acc = table.column_accessor(<span class="string">"FLAG"</span>).unwrap();
+<a href=#847 id=847 data-nosnippet>847</a>            <span class="kw">let </span><span class="kw-2">mut </span>session = <span class="kw">crate</span>::TileReadSession::new();
+<a href=#848 id=848 data-nosnippet>848</a>            <span class="comment">// Interleave streamed read + packed full read + packed channel-range read
+<a href=#849 id=849 data-nosnippet>849</a>            // on the SAME persistent TileReadSession to ensure file_position is preserved.
+<a href=#850 id=850 data-nosnippet>850</a>            </span><span class="kw">let </span><span class="kw-2">mut </span>streamed = Vec::new();
+<a href=#851 id=851 data-nosnippet>851</a>            acc.fill_array_cells_2d_channel_range_typed_uncached_with_session(
+<a href=#852 id=852 data-nosnippet>852</a>                <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>, <span class="number">2</span>, <span class="number">3</span>],
+<a href=#853 id=853 data-nosnippet>853</a>                <span class="number">0</span>,
+<a href=#854 id=854 data-nosnippet>854</a>                <span class="number">16</span>,
+<a href=#855 id=855 data-nosnippet>855</a>                <span class="kw">crate</span>::SelectedArray2DCellsMut::RowChannelBool(<span class="kw-2">&amp;mut </span>streamed),
+<a href=#856 id=856 data-nosnippet>856</a>                <span class="kw-2">&amp;mut </span>session,
+<a href=#857 id=857 data-nosnippet>857</a>            )
+<a href=#858 id=858 data-nosnippet>858</a>            .unwrap()
+<a href=#859 id=859 data-nosnippet>859</a>            .unwrap();
+<a href=#860 id=860 data-nosnippet>860</a>            <span class="kw">let </span>full = acc
+<a href=#861 id=861 data-nosnippet>861</a>                .read_packed_bool_bits_uncached_with_session(<span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>, <span class="number">2</span>, <span class="number">3</span>, <span class="number">5</span>, <span class="number">8</span>, <span class="number">9</span>], <span class="kw-2">&amp;mut </span>session)
+<a href=#862 id=862 data-nosnippet>862</a>                .unwrap()
+<a href=#863 id=863 data-nosnippet>863</a>                .expect(<span class="string">"MultiFile packed read must succeed"</span>);
+<a href=#864 id=864 data-nosnippet>864</a>            <span class="macro">assert_eq!</span>(session.files.len(), <span class="number">1</span>);
+<a href=#865 id=865 data-nosnippet>865</a>            <span class="kw">let </span><span class="kw-2">mut </span>row_buf = <span class="macro">vec!</span>[<span class="bool-val">false</span>; <span class="number">64</span>];
+<a href=#866 id=866 data-nosnippet>866</a>            <span class="kw">for </span>slot <span class="kw">in </span><span class="number">0</span>..<span class="number">4 </span>{
+<a href=#867 id=867 data-nosnippet>867</a>                full.unpack_row_into(slot, <span class="kw-2">&amp;mut </span>row_buf);
+<a href=#868 id=868 data-nosnippet>868</a>                <span class="macro">assert_eq!</span>(<span class="kw-2">&amp;</span>row_buf, <span class="kw-2">&amp;</span>streamed[slot * <span class="number">64</span>..(slot + <span class="number">1</span>) * <span class="number">64</span>]);
+<a href=#869 id=869 data-nosnippet>869</a>            }
+<a href=#870 id=870 data-nosnippet>870</a>            assert_channel_range_matches(<span class="kw-2">&amp;</span>table, <span class="kw-2">&amp;</span>[<span class="number">1</span>, <span class="number">4</span>, <span class="number">7</span>, <span class="number">9</span>], <span class="number">4</span>, <span class="number">8</span>, <span class="kw-2">&amp;mut </span>session);
+<a href=#871 id=871 data-nosnippet>871</a>            <span class="comment">// Streamed read again on the same session after packed reads.
+<a href=#872 id=872 data-nosnippet>872</a>            </span><span class="kw">let </span><span class="kw-2">mut </span>streamed2 = Vec::new();
+<a href=#873 id=873 data-nosnippet>873</a>            acc.fill_array_cells_2d_channel_range_typed_uncached_with_session(
+<a href=#874 id=874 data-nosnippet>874</a>                <span class="kw-2">&amp;</span>[<span class="number">4</span>, <span class="number">5</span>, <span class="number">6</span>, <span class="number">7</span>],
+<a href=#875 id=875 data-nosnippet>875</a>                <span class="number">0</span>,
+<a href=#876 id=876 data-nosnippet>876</a>                <span class="number">16</span>,
+<a href=#877 id=877 data-nosnippet>877</a>                <span class="kw">crate</span>::SelectedArray2DCellsMut::RowChannelBool(<span class="kw-2">&amp;mut </span>streamed2),
+<a href=#878 id=878 data-nosnippet>878</a>                <span class="kw-2">&amp;mut </span>session,
+<a href=#879 id=879 data-nosnippet>879</a>            )
+<a href=#880 id=880 data-nosnippet>880</a>            .unwrap()
+<a href=#881 id=881 data-nosnippet>881</a>            .unwrap();
+<a href=#882 id=882 data-nosnippet>882</a>            <span class="kw">let </span>full2 = acc
+<a href=#883 id=883 data-nosnippet>883</a>                .read_packed_bool_bits_uncached_with_session(<span class="kw-2">&amp;</span>[<span class="number">4</span>, <span class="number">5</span>, <span class="number">6</span>, <span class="number">7</span>], <span class="kw-2">&amp;mut </span>session)
+<a href=#884 id=884 data-nosnippet>884</a>                .unwrap()
+<a href=#885 id=885 data-nosnippet>885</a>                .unwrap();
+<a href=#886 id=886 data-nosnippet>886</a>            <span class="kw">for </span>slot <span class="kw">in </span><span class="number">0</span>..<span class="number">4 </span>{
+<a href=#887 id=887 data-nosnippet>887</a>                full2.unpack_row_into(slot, <span class="kw-2">&amp;mut </span>row_buf);
+<a href=#888 id=888 data-nosnippet>888</a>                <span class="macro">assert_eq!</span>(<span class="kw-2">&amp;</span>row_buf, <span class="kw-2">&amp;</span>streamed2[slot * <span class="number">64</span>..(slot + <span class="number">1</span>) * <span class="number">64</span>]);
+<a href=#889 id=889 data-nosnippet>889</a>            }
+<a href=#890 id=890 data-nosnippet>890</a>        }
+<a href=#891 id=891 data-nosnippet>891</a>    }
+<a href=#892 id=892 data-nosnippet>892</a>
+<a href=#893 id=893 data-nosnippet>893</a>    <span class="attr">#[test]
+<a href=#894 id=894 data-nosnippet>894</a>    </span><span class="kw">fn </span>packed_bool_bits_2d_helpers_cover_words_tails_and_ranges() {
+<a href=#895 id=895 data-nosnippet>895</a>        <span class="comment">// Test 4-pol x 36ch (144 bits = 18 bytes: 2 full u64 words + 2 tail bytes).
+<a href=#896 id=896 data-nosnippet>896</a>        </span><span class="kw">let </span>axis0 = <span class="number">4</span>;
+<a href=#897 id=897 data-nosnippet>897</a>        <span class="kw">let </span>nchan = <span class="number">36</span>;
+<a href=#898 id=898 data-nosnippet>898</a>        <span class="kw">let </span>row_bytes = (axis0 * nchan) / <span class="number">8</span>;
+<a href=#899 id=899 data-nosnippet>899</a>        <span class="comment">// Row 0: all flagged (0xFF)
+<a href=#900 id=900 data-nosnippet>900</a>        // Row 1: all clear (0x00)
+<a href=#901 id=901 data-nosnippet>901</a>        // Row 2: all flagged except one bit at ch=35, corr=3 (last bit)
+<a href=#902 id=902 data-nosnippet>902</a>        // Row 3: mixed pattern with single clear bit inside word 0, word 1, and tail
+<a href=#903 id=903 data-nosnippet>903</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>bytes = Vec::new();
+<a href=#904 id=904 data-nosnippet>904</a>        bytes.extend(<span class="macro">vec!</span>[<span class="number">0xFFu8</span>; row_bytes]);
+<a href=#905 id=905 data-nosnippet>905</a>        bytes.extend(<span class="macro">vec!</span>[<span class="number">0x00u8</span>; row_bytes]);
+<a href=#906 id=906 data-nosnippet>906</a>        <span class="kw">let </span><span class="kw-2">mut </span>r2 = <span class="macro">vec!</span>[<span class="number">0xFFu8</span>; row_bytes];
+<a href=#907 id=907 data-nosnippet>907</a>        r2[row_bytes - <span class="number">1</span>] &amp;= !(<span class="number">1u8 </span>&lt;&lt; <span class="number">7</span>);
+<a href=#908 id=908 data-nosnippet>908</a>        bytes.extend(<span class="kw-2">&amp;</span>r2);
+<a href=#909 id=909 data-nosnippet>909</a>        <span class="kw">let </span><span class="kw-2">mut </span>r3 = <span class="macro">vec!</span>[<span class="number">0xFFu8</span>; row_bytes];
+<a href=#910 id=910 data-nosnippet>910</a>        <span class="comment">// Clear ch=1, corr=2 -&gt; bit = 1*4 + 2 = 6 (byte 0, bit 6)
+<a href=#911 id=911 data-nosnippet>911</a>        </span>r3[<span class="number">0</span>] &amp;= !(<span class="number">1u8 </span>&lt;&lt; <span class="number">6</span>);
+<a href=#912 id=912 data-nosnippet>912</a>        <span class="comment">// Clear ch=17, corr=0 -&gt; bit = 17*4 = 68 (byte 8, bit 4)
+<a href=#913 id=913 data-nosnippet>913</a>        </span>r3[<span class="number">8</span>] &amp;= !(<span class="number">1u8 </span>&lt;&lt; <span class="number">4</span>);
+<a href=#914 id=914 data-nosnippet>914</a>        <span class="comment">// Clear ch=33, corr=1 -&gt; bit = 33*4 + 1 = 133 (byte 16, bit 5)
+<a href=#915 id=915 data-nosnippet>915</a>        </span>r3[<span class="number">16</span>] &amp;= !(<span class="number">1u8 </span>&lt;&lt; <span class="number">5</span>);
+<a href=#916 id=916 data-nosnippet>916</a>        bytes.extend(<span class="kw-2">&amp;</span>r3);
+<a href=#917 id=917 data-nosnippet>917</a>
+<a href=#918 id=918 data-nosnippet>918</a>        <span class="kw">let </span>packed = <span class="kw">crate</span>::PackedBoolBits2D::new([axis0, nchan, <span class="number">4</span>], row_bytes, bytes);
+<a href=#919 id=919 data-nosnippet>919</a>        <span class="macro">assert!</span>(!packed.any_clear_in_row(<span class="number">0</span>));
+<a href=#920 id=920 data-nosnippet>920</a>        <span class="macro">assert!</span>(packed.any_clear_in_row(<span class="number">1</span>));
+<a href=#921 id=921 data-nosnippet>921</a>        <span class="macro">assert!</span>(packed.any_clear_in_row(<span class="number">2</span>));
+<a href=#922 id=922 data-nosnippet>922</a>        <span class="macro">assert!</span>(!packed.any_clear_in_chan_range(<span class="number">2</span>, <span class="number">0</span>..<span class="number">35</span>));
+<a href=#923 id=923 data-nosnippet>923</a>        <span class="macro">assert!</span>(packed.any_clear_in_chan_range(<span class="number">2</span>, <span class="number">35</span>..<span class="number">36</span>));
+<a href=#924 id=924 data-nosnippet>924</a>        <span class="macro">assert!</span>(packed.any_clear_in_chan_range(<span class="number">2</span>, <span class="number">30</span>..<span class="number">40</span>)); <span class="comment">// clamps end
+<a href=#925 id=925 data-nosnippet>925</a>        </span><span class="macro">assert!</span>(!packed.any_clear_in_chan_range(<span class="number">2</span>, <span class="number">10</span>..<span class="number">10</span>)); <span class="comment">// empty range
+<a href=#926 id=926 data-nosnippet>926</a>        </span><span class="macro">assert!</span>(!packed.any_clear_in_chan_range(<span class="number">3</span>, <span class="number">0</span>..<span class="number">1</span>));
+<a href=#927 id=927 data-nosnippet>927</a>        <span class="macro">assert!</span>(packed.any_clear_in_chan_range(<span class="number">3</span>, <span class="number">1</span>..<span class="number">2</span>));
+<a href=#928 id=928 data-nosnippet>928</a>        <span class="macro">assert!</span>(!packed.any_clear_in_chan_range(<span class="number">3</span>, <span class="number">2</span>..<span class="number">17</span>));
+<a href=#929 id=929 data-nosnippet>929</a>        <span class="macro">assert!</span>(packed.any_clear_in_chan_range(<span class="number">3</span>, <span class="number">16</span>..<span class="number">18</span>));
+<a href=#930 id=930 data-nosnippet>930</a>        <span class="macro">assert!</span>(!packed.any_clear_in_chan_range(<span class="number">3</span>, <span class="number">18</span>..<span class="number">33</span>));
+<a href=#931 id=931 data-nosnippet>931</a>        <span class="macro">assert!</span>(packed.any_clear_in_chan_range(<span class="number">3</span>, <span class="number">33</span>..<span class="number">34</span>));
+<a href=#932 id=932 data-nosnippet>932</a>        <span class="macro">assert!</span>(!packed.any_clear_in_chan_range(<span class="number">3</span>, <span class="number">34</span>..<span class="number">36</span>));
 <a href=#933 id=933 data-nosnippet>933</a>
-<a href=#934 id=934 data-nosnippet>934</a>        <span class="comment">// Also test axis0 = 1, 2, 3 channel_any_flagged and single-byte sub-range any_clear.
-<a href=#935 id=935 data-nosnippet>935</a>        </span><span class="kw">for </span>a0 <span class="kw">in </span>[<span class="number">1usize</span>, <span class="number">2</span>, <span class="number">3</span>] {
-<a href=#936 id=936 data-nosnippet>936</a>            <span class="kw">let </span>nc = <span class="number">8</span>;
-<a href=#937 id=937 data-nosnippet>937</a>            <span class="kw">let </span>rb = a0; <span class="comment">// a0 * 8 / 8 = a0 bytes
-<a href=#938 id=938 data-nosnippet>938</a>            </span><span class="kw">let </span><span class="kw-2">mut </span>b = <span class="macro">vec!</span>[<span class="number">0xFFu8</span>; rb];
-<a href=#939 id=939 data-nosnippet>939</a>            <span class="comment">// Clear channel 3, pol (a0 - 1)
-<a href=#940 id=940 data-nosnippet>940</a>            </span><span class="kw">let </span>clear_bit = <span class="number">3 </span>* a0 + (a0 - <span class="number">1</span>);
-<a href=#941 id=941 data-nosnippet>941</a>            b[clear_bit &gt;&gt; <span class="number">3</span>] &amp;= !(<span class="number">1u8 </span>&lt;&lt; (clear_bit &amp; <span class="number">7</span>));
-<a href=#942 id=942 data-nosnippet>942</a>            <span class="kw">let </span>p = <span class="kw">crate</span>::PackedBoolBits2D::new([a0, nc, <span class="number">1</span>], rb, b);
-<a href=#943 id=943 data-nosnippet>943</a>            <span class="macro">assert!</span>(!p.any_clear_in_chan_range(<span class="number">0</span>, <span class="number">0</span>..<span class="number">3</span>));
-<a href=#944 id=944 data-nosnippet>944</a>            <span class="macro">assert!</span>(p.any_clear_in_chan_range(<span class="number">0</span>, <span class="number">3</span>..<span class="number">4</span>));
-<a href=#945 id=945 data-nosnippet>945</a>            <span class="macro">assert!</span>(!p.any_clear_in_chan_range(<span class="number">0</span>, <span class="number">4</span>..<span class="number">8</span>));
-<a href=#946 id=946 data-nosnippet>946</a>            <span class="comment">// Single-channel row with all pols cleared at ch=5
-<a href=#947 id=947 data-nosnippet>947</a>            </span><span class="kw">let </span><span class="kw-2">mut </span>b2 = <span class="macro">vec!</span>[<span class="number">0u8</span>; rb];
-<a href=#948 id=948 data-nosnippet>948</a>            <span class="kw">let </span>set_bit = <span class="number">5 </span>* a0;
-<a href=#949 id=949 data-nosnippet>949</a>            b2[set_bit &gt;&gt; <span class="number">3</span>] |= <span class="number">1u8 </span>&lt;&lt; (set_bit &amp; <span class="number">7</span>);
-<a href=#950 id=950 data-nosnippet>950</a>            <span class="kw">let </span>p2 = <span class="kw">crate</span>::PackedBoolBits2D::new([a0, nc, <span class="number">1</span>], rb, b2);
-<a href=#951 id=951 data-nosnippet>951</a>            <span class="kw">for </span>ch <span class="kw">in </span><span class="number">0</span>..nc {
-<a href=#952 id=952 data-nosnippet>952</a>                <span class="macro">assert_eq!</span>(p2.channel_any_flagged(<span class="number">0</span>, ch), ch == <span class="number">5</span>);
-<a href=#953 id=953 data-nosnippet>953</a>            }
-<a href=#954 id=954 data-nosnippet>954</a>        }
-<a href=#955 id=955 data-nosnippet>955</a>    }
-<a href=#956 id=956 data-nosnippet>956</a>}
+<a href=#934 id=934 data-nosnippet>934</a>        <span class="comment">// Verify unpack_row_into + is_flagged + channel_any_flagged for all 4 rows.
+<a href=#935 id=935 data-nosnippet>935</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>dst = <span class="macro">vec!</span>[<span class="bool-val">false</span>; axis0 * nchan];
+<a href=#936 id=936 data-nosnippet>936</a>        <span class="kw">for </span>slot <span class="kw">in </span><span class="number">0</span>..<span class="number">4 </span>{
+<a href=#937 id=937 data-nosnippet>937</a>            packed.unpack_row_into(slot, <span class="kw-2">&amp;mut </span>dst);
+<a href=#938 id=938 data-nosnippet>938</a>            <span class="kw">let </span>ref_bools = unpack_row(packed.row(slot), axis0 * nchan);
+<a href=#939 id=939 data-nosnippet>939</a>            <span class="macro">assert_eq!</span>(dst, ref_bools);
+<a href=#940 id=940 data-nosnippet>940</a>            <span class="kw">for </span>ch <span class="kw">in </span><span class="number">0</span>..nchan {
+<a href=#941 id=941 data-nosnippet>941</a>                <span class="kw">let </span><span class="kw-2">mut </span>any = <span class="bool-val">false</span>;
+<a href=#942 id=942 data-nosnippet>942</a>                <span class="kw">for </span>c <span class="kw">in </span><span class="number">0</span>..axis0 {
+<a href=#943 id=943 data-nosnippet>943</a>                    <span class="kw">let </span>v = ref_bools[ch * axis0 + c];
+<a href=#944 id=944 data-nosnippet>944</a>                    any |= v;
+<a href=#945 id=945 data-nosnippet>945</a>                    <span class="macro">assert_eq!</span>(packed.is_flagged(slot, c, ch), v);
+<a href=#946 id=946 data-nosnippet>946</a>                }
+<a href=#947 id=947 data-nosnippet>947</a>                <span class="macro">assert_eq!</span>(packed.channel_any_flagged(slot, ch), any);
+<a href=#948 id=948 data-nosnippet>948</a>            }
+<a href=#949 id=949 data-nosnippet>949</a>        }
+<a href=#950 id=950 data-nosnippet>950</a>
+<a href=#951 id=951 data-nosnippet>951</a>        <span class="comment">// Also test axis0 = 1, 2, 3 channel_any_flagged and single-byte sub-range any_clear.
+<a href=#952 id=952 data-nosnippet>952</a>        </span><span class="kw">for </span>a0 <span class="kw">in </span>[<span class="number">1usize</span>, <span class="number">2</span>, <span class="number">3</span>] {
+<a href=#953 id=953 data-nosnippet>953</a>            <span class="kw">let </span>nc = <span class="number">8</span>;
+<a href=#954 id=954 data-nosnippet>954</a>            <span class="kw">let </span>rb = a0; <span class="comment">// a0 * 8 / 8 = a0 bytes
+<a href=#955 id=955 data-nosnippet>955</a>            </span><span class="kw">let </span><span class="kw-2">mut </span>b = <span class="macro">vec!</span>[<span class="number">0xFFu8</span>; rb];
+<a href=#956 id=956 data-nosnippet>956</a>            <span class="comment">// Clear channel 3, pol (a0 - 1)
+<a href=#957 id=957 data-nosnippet>957</a>            </span><span class="kw">let </span>clear_bit = <span class="number">3 </span>* a0 + (a0 - <span class="number">1</span>);
+<a href=#958 id=958 data-nosnippet>958</a>            b[clear_bit &gt;&gt; <span class="number">3</span>] &amp;= !(<span class="number">1u8 </span>&lt;&lt; (clear_bit &amp; <span class="number">7</span>));
+<a href=#959 id=959 data-nosnippet>959</a>            <span class="kw">let </span>p = <span class="kw">crate</span>::PackedBoolBits2D::new([a0, nc, <span class="number">1</span>], rb, b);
+<a href=#960 id=960 data-nosnippet>960</a>            <span class="macro">assert!</span>(!p.any_clear_in_chan_range(<span class="number">0</span>, <span class="number">0</span>..<span class="number">3</span>));
+<a href=#961 id=961 data-nosnippet>961</a>            <span class="macro">assert!</span>(p.any_clear_in_chan_range(<span class="number">0</span>, <span class="number">3</span>..<span class="number">4</span>));
+<a href=#962 id=962 data-nosnippet>962</a>            <span class="macro">assert!</span>(!p.any_clear_in_chan_range(<span class="number">0</span>, <span class="number">4</span>..<span class="number">8</span>));
+<a href=#963 id=963 data-nosnippet>963</a>            <span class="comment">// Single-channel row with all pols cleared at ch=5
+<a href=#964 id=964 data-nosnippet>964</a>            </span><span class="kw">let </span><span class="kw-2">mut </span>b2 = <span class="macro">vec!</span>[<span class="number">0u8</span>; rb];
+<a href=#965 id=965 data-nosnippet>965</a>            <span class="kw">let </span>set_bit = <span class="number">5 </span>* a0;
+<a href=#966 id=966 data-nosnippet>966</a>            b2[set_bit &gt;&gt; <span class="number">3</span>] |= <span class="number">1u8 </span>&lt;&lt; (set_bit &amp; <span class="number">7</span>);
+<a href=#967 id=967 data-nosnippet>967</a>            <span class="kw">let </span>p2 = <span class="kw">crate</span>::PackedBoolBits2D::new([a0, nc, <span class="number">1</span>], rb, b2);
+<a href=#968 id=968 data-nosnippet>968</a>            <span class="kw">for </span>ch <span class="kw">in </span><span class="number">0</span>..nc {
+<a href=#969 id=969 data-nosnippet>969</a>                <span class="macro">assert_eq!</span>(p2.channel_any_flagged(<span class="number">0</span>, ch), ch == <span class="number">5</span>);
+<a href=#970 id=970 data-nosnippet>970</a>            }
+<a href=#971 id=971 data-nosnippet>971</a>        }
+<a href=#972 id=972 data-nosnippet>972</a>    }
+<a href=#973 id=973 data-nosnippet>973</a>}
 </code></pre></div></section></main></body></html>

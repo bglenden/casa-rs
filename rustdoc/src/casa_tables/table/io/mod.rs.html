@@ -827,7 +827,7 @@
 <a href=#827 id=827 data-nosnippet>827</a>            })
 <a href=#828 id=828 data-nosnippet>828</a>    }
 <a href=#829 id=829 data-nosnippet>829</a>
-<a href=#830 id=830 data-nosnippet>830</a>    <span class="kw">fn </span>column_data_manager(<span class="kw-2">&amp;</span><span class="self">self</span>, column: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt; {
+<a href=#830 id=830 data-nosnippet>830</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>column_data_manager(<span class="kw-2">&amp;</span><span class="self">self</span>, column: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt; {
 <a href=#831 id=831 data-nosnippet>831</a>        <span class="self">self</span>.dm_info
 <a href=#832 id=832 data-nosnippet>832</a>            .iter()
 <a href=#833 id=833 data-nosnippet>833</a>            .find(|manager| manager.columns.iter().any(|name| name == column))
@@ -1380,7 +1380,7 @@
 <a href=#1380 id=1380 data-nosnippet>1380</a>        };
 <a href=#1381 id=1381 data-nosnippet>1381</a>        <span class="kw">let </span><span class="kw-2">mut </span>values = Vec::with_capacity(row_indices.len());
 <a href=#1382 id=1382 data-nosnippet>1382</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>row_index <span class="kw">in </span>row_indices {
-<a href=#1383 id=1383 data-nosnippet>1383</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(value) = pending_values.get(<span class="kw-2">&amp;</span>row_index) {
+<a href=#1383 id=1383 data-nosnippet>1383</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(value) = pending_values(row_index) {
 <a href=#1384 id=1384 data-nosnippet>1384</a>                values.push((row_index, <span class="prelude-val">Some</span>(value.clone())));
 <a href=#1385 id=1385 data-nosnippet>1385</a>            }
 <a href=#1386 id=1386 data-nosnippet>1386</a>        }

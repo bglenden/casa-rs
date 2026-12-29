@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["PositionRef"],"struct":["MPosition"]};
+window.SIDEBAR_ITEMS = {"enum":["PositionComponents","PositionRef"],"fn":["decode_position_length","encode_position_length"],"struct":["MPosition"]};

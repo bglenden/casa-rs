@@ -2210,6 +2210,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#an-explicit-wgs84-height-can-cross-the-signed-height-encoding-boundary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An explicit WGS84 height can cross the signed-height encoding boundary
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#ten-itrf-observatories-tabulated-positions-disagree-with-themselves" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5149,6 +5160,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#applycal-can-select-the-wrong-gains-when-solution-rows-are-out-of-time-order" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        applycal can select the wrong gains when solution rows are out of time order
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#selecting-a-field-in-simultaneous-calibration-rows-modifies-other-fields" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5391,6 +5413,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#a-refused-imagesetmiscinfo-can-change-what-the-caller-reads" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A refused image.setmiscinfo can change what the caller reads
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#naming-a-removed-coordinate-axis-can-terminate-casa" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5461,6 +5494,17 @@
     <span class="md-ellipsis">
       
         Channel averaging can leave the weights of FLOAT_DATA or LAG_DATA undefined
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#a-spectral-stride-can-shift-the-frequency-assigned-to-each-visibility" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A spectral stride can shift the frequency assigned to each visibility
       
     </span>
   </a>
@@ -5786,6 +5830,17 @@
     <span class="md-ellipsis">
       
         A renamed component-image mask can retain its previous table path
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#iaputchunk-can-abort-while-repeating-a-partial-tile" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ia.putchunk can abort while repeating a partial tile
       
     </span>
   </a>
@@ -6866,6 +6921,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#image-fft-can-lose-precision-on-real-double-input" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Image FFT can lose precision on real Double input
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#image-fft-can-use-the-wrong-explicit-axis-or-abort-on-a-coupled-coordinate" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7921,6 +7987,17 @@
     <span class="md-ellipsis">
       
         MeasurementSet row counts and effective exposure can ignore FLAG_ROW
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#apparent-sensitivity-can-include-row-flagged-data-in-the-weight-density" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Apparent sensitivity can include row-flagged data in the weight density
       
     </span>
   </a>
@@ -12776,6 +12853,21 @@ latitude, which tends to zero at both poles. When the axial component
 dominates, casa-rs divides the iteration's corrected axial coordinate by
 the sine of latitude instead. This recovers 1,000 m on the axis and
 agrees with SOFA to within a micrometre in the off-axis example.</p>
+<h2 id="an-explicit-wgs84-height-can-cross-the-signed-height-encoding-boundary">An explicit WGS84 height can cross the signed-height encoding boundary<a class="headerlink" href="#an-explicit-wgs84-height-can-cross-the-signed-height-encoding-boundary" title="Permanent link">&para;</a></h2>
+<p>Restore a <code>coordsys</code> record with a WGS84 <code>telescopeposition</code> of
+−107.617 deg longitude, 34.06 deg latitude and 743.568 m height.
+In CASA 6.7.6.14, <code>fromrecord</code> followed by <code>torecord</code> gives ITRF
+(−1598384.330314, −5033563.511361, 3546361.562995) m. It puts the
+site 10,743.568 m below the position computed from the WGS84 ellipsoid.
+The discrepancy occurs with the height first or last.</p>
+<p>Casacore's <code>MVPosition</code> uses vector lengths strictly between 743.568 m
+and 743.569 m to encode negative heights. Rounding the norm of a vector
+built at the lower boundary can move it inside this interval, where it
+decodes to about −10,000 m. For an explicit spherical height, casa-rs
+applies the band limits directly to the supplied scalar. The site above
+therefore retains its physical height of 743.568 m. A Cartesian WGS84
+vector still uses the length of the supplied vector. See
+<code>test_geodetic_height_and_latitude_become_geocentric</code>.</p>
 <h2 id="ten-itrf-observatories-tabulated-positions-disagree-with-themselves">Ten ITRF observatories' tabulated positions disagree with themselves<a class="headerlink" href="#ten-itrf-observatories-tabulated-positions-disagree-with-themselves" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Status: measures data defect; casa-rs reads the table as casacore does
@@ -16639,6 +16731,15 @@ feed selector error and leaves the input and output paths untouched (#1614).</p>
 visibility and flag arrays in YY, XX order while POLARIZATION labels them
 XX, YY. <code>getCorrMaps</code> sorts the metadata indices, and the visibility
 iterator gets its slices from the parser's original order.</p>
+<p>CASA 6.7.6.14 <code>hanningsmooth(datacolumn="data", correlation="YY,XX")</code>
+also swaps the parallel hands under unchanged XX, YY labels. A 120-row,
+32-channel test used constant XX = 10 + 2i and YY = 6 − 2i. CASA's
+<code>ms.selectpolarization(["Q"])</code> followed by <code>getdata(["data", "flag"])</code>
+reads −2 − 2i in all 3,600 unflagged samples. The expected (XX − YY) / 2
+is 2 + 2i. The wrong sign persists in all 320 unflagged samples after
+<code>split(datacolumn="data", width=2, timebin="60s")</code>. CASA with <code>"XX,YY"</code>
+and the native task with either order give the expected sign before and
+after averaging.</p>
 <p>Selecting XX, XY and YY can leave CORR_TYPE and CORR_PRODUCT undefined in
 an otherwise readable output. <code>fillPolTable</code> returns early for a partial
 selection of more than two products, and the caller continues writing.</p>
@@ -17383,6 +17484,30 @@ time-ordered CASA control. It preserves the prior numerical payload
 at flagged cells. In a selected gain-field comparison, CASA replaced
 one flagged payload with complex unity. The flags and valid values
 matched (#1525).</p>
+<h2 id="applycal-can-select-the-wrong-gains-when-solution-rows-are-out-of-time-order"><code>applycal</code> can select the wrong gains when solution rows are out of time order<a class="headerlink" href="#applycal-can-select-the-wrong-gains-when-solution-rows-are-out-of-time-order" title="Permanent link">&para;</a></h2>
+<p>CASA 6.7.6.14's public <code>applycal</code> shows a row-order dependence related
+to the accumulation case in #1525. The test uses five antennas, eight
+channels, XX/XY/YX/YY and twelve epochs ten seconds apart. At zero-based
+epoch <code>i</code>, give every antenna and receptor the same real, unflagged gain
+<code>g = 1 + i/4</code> in a G or T Jones table. At these exact solution times,
+each baseline should have <code>CORRECTED_DATA = DATA / g²</code> and, with
+<code>calwt=True</code>, <code>WEIGHT = g⁴ / SIGMA²</code>.</p>
+<p>Both implementations match those values with chronological rows.
+Reverse the solution epochs and use <code>interp=['nearest']</code>. CASA applies
+the last epoch's factor 0.0711111 at the first epoch instead of unity.
+All 3,840 corrected samples differ from the analytic result by more
+than 0.1%. In a separate test with alternating field IDs, grouping
+the epochs by field changes 1,600 samples at the same threshold.</p>
+<p>Both CASA and casa-rs <code>split</code> show the effect when averaging the CASA
+outputs over 60 seconds and pairs of channels. Reversing the solution
+epochs changes the averaged data by 0.720 normalized RMS relative to
+the chronological control. With antenna 0's final T solution flagged
+and <code>interp=['linearPD']</code>, 64 averaged flags change and the averaged
+timestamps shift by up to five seconds.</p>
+<p>casa-rs orders each selected time series chronologically before lookup.
+Its valid corrected data, flags and weights match the analytic controls.
+For each <code>split</code> reader, the averaged data, flags, weights and timestamps
+from the native outputs are identical across the two epoch orders.</p>
 <h2 id="selecting-a-field-in-simultaneous-calibration-rows-modifies-other-fields">Selecting a field in simultaneous calibration rows modifies other fields<a class="headerlink" href="#selecting-a-field-in-simultaneous-calibration-rows-modifies-other-fields" title="Permanent link">&para;</a></h2>
 <p>The old CASA 6.7.6.14 accumulation method groups rows by spectral
 window and time. It uses the first row's FIELD_ID to decide whether
@@ -17574,6 +17699,18 @@ the beam, even when history is disabled.</p>
 <p>casa-rs validates the supplied record before it saves any changes, so a
 rejected call preserves the restoring beam and history. See
 <a href="https://github.com/bglenden/casa-rs/issues/1625">#1625</a>.</p>
+<h2 id="a-refused-imagesetmiscinfo-can-change-what-the-caller-reads">A refused <code>image.setmiscinfo</code> can change what the caller reads<a class="headerlink" href="#a-refused-imagesetmiscinfo-can-change-what-the-caller-reads" title="Permanent link">&para;</a></h2>
+<p>On Linux with CASA 6.7.6.14, save <code>{"prior": 42}</code> in a native image,
+close it, reopen it and make its <code>table.dat</code> read-only. Calling
+<code>setmiscinfo({"attempt": 1})</code> returns <code>False</code>. The caller reads the
+attempted record while a second handle and the table retain the old
+record. History stays unchanged. A handle that already wrote the image
+can instead return <code>True</code> and persist the update.</p>
+<p>Casa-rs keeps its existing write checks. When a save fails, it reports
+the I/O error and restores the previous keyword. Handles share the
+native image, so leaving the attempted record in memory could expose it
+to another reader or publish it on a later, unrelated save. See
+<code>test_failed_misc_info_does_not_leak_to_shared_readers_or_later_saves</code>.</p>
 <h2 id="naming-a-removed-coordinate-axis-can-terminate-casa">Naming a removed coordinate axis can terminate CASA<a class="headerlink" href="#naming-a-removed-coordinate-axis-can-terminate-casa" title="Permanent link">&para;</a></h2>
 <p>CASA 6.7.6.14 can terminate when <code>coordsys.setnames</code> is called with
 <code>type="linear"</code> and two names for a linear coordinate whose world and
@@ -17642,6 +17779,23 @@ and preserves LAG_DATA on its independent axis (#1618).</p>
 <p>Regridding FLOAT_DATA likewise leaves those cells undefined in CASA. The
 native regrid uses the selected calibrated noise spectrum and the output
 flags for the scalar reductions (#1618).</p>
+<h2 id="a-spectral-stride-can-shift-the-frequency-assigned-to-each-visibility">A spectral stride can shift the frequency assigned to each visibility<a class="headerlink" href="#a-spectral-stride-can-shift-the-frequency-assigned-to-each-visibility" title="Permanent link">&para;</a></h2>
+<p>On <code>ms_trial.ms</code>, run CASA 6.7.6.14 <code>split</code> or <code>mstransform</code> with
+<code>datacolumn="data"</code>, no averaging and <code>spw="0:0~7^2"</code>. Repeat with
+<code>spw="0:0;2;4;6"</code>. Both outputs contain the exact input visibilities and
+flags from channels 0, 2, 4 and 6. The stride shifts every <code>CHAN_FREQ</code>
+up by 64 MHz and doubles the reported <code>CHAN_WIDTH</code> to 256 MHz. Its first
+centre is 44.064 GHz even though the visibility comes from 44 GHz. The
+explicit list keeps the sampled frequencies and 128 MHz widths.</p>
+<p>The shift follows the sign of the frequency increment. On the descending
+ALMA window in <code>mssel_test_small.ms</code>, <code>spw="1:5~60^2"</code> shifts the centres
+down by 15.625 MHz relative to the selected odd channels. The same samples
+listed explicitly retain their original centres. For this CASA comparison
+a copy of the fixture omitted links to absent ASDM subtables.</p>
+<p>With MSv4 input or output, casa-rs preserves the selected channels' centres
+and widths. The skipped channels contribute no data to those samples.
+The MSv2-only task path follows CASA's stride convention. See
+<code>msv4_channel_stride_keeps_the_sampled_frequencies_and_widths</code>.</p>
 <h2 id="a-terminal-channel-stride-can-leave-an-incomplete-spectral_window">A terminal channel stride can leave an incomplete SPECTRAL_WINDOW<a class="headerlink" href="#a-terminal-channel-stride-can-leave-an-incomplete-spectral_window" title="Permanent link">&para;</a></h2>
 <p>CASA 6.7.6.14 accepts <code>mstransform(spw="0:0~8^2", hanning=True)</code> on a
 nine-channel MS, but its SPW writer attempts to use channel nine when
@@ -17955,6 +18109,15 @@ directory. Reopening the image reads the renamed table. Casa-rs
 in the same attachment reads the mask from its new path when the
 rename succeeds.
 See <a href="https://github.com/bglenden/casa-rs/issues/1691">#1691</a>.</p>
+<h2 id="iaputchunk-can-abort-while-repeating-a-partial-tile"><code>ia.putchunk</code> can abort while repeating a partial tile<a class="headerlink" href="#iaputchunk-can-abort-while-repeating-a-partial-tile" title="Permanent link">&para;</a></h2>
+<p>On Linux with CASA 6.7.6.14, create a temporary Float image with
+<code>ia.fromshape(shape=[4, 6, 1, 3])</code> and call <code>ia.putchunk</code> with a
+<code>[3, 2]</code> Float array and <code>replicate=True</code>. The second tile on axis zero
+would span pixels 3 through 5. A <code>casacore::ArrayError</code> aborts Python
+because the last valid pixel is 3.</p>
+<p>casa-rs checks for a whole number of tiles on each sampled axis before
+writing. It reports an error and leaves the pixels intact. See
+<code>test_putchunk_rejects_partial_tiles_before_writing</code>.</p>
 <h2 id="an-attached-virtual-concatenation-can-write-to-a-retargeted-input-symlink">An attached virtual concatenation can write to a retargeted input symlink<a class="headerlink" href="#an-attached-virtual-concatenation-can-write-to-a-retargeted-input-symlink" title="Permanent link">&para;</a></h2>
 <p>Create a <code>nomove</code> concatenation using a symlink as one input, then retarget
 that symlink to a second image of the same shape while the tool is still
@@ -18945,6 +19108,15 @@ is no footprint mask. The diagnostic assumes it exists when reporting
 the circle size. Casa-rs computes the documented circular statistic
 and clips the window at the image's edges, returning counts of 9 in
 the interior, 6 at an edge, and 4 in a corner for an unmasked image.</p>
+<h2 id="image-fft-can-lose-precision-on-real-double-input">Image FFT can lose precision on real Double input<a class="headerlink" href="#image-fft-can-lose-precision-on-real-double-input" title="Permanent link">&para;</a></h2>
+<p>In CASA 6.7.6.14, create an 8 × 8 Double image with <code>1 + 2^-25</code> at
+<code>[4, 4]</code>, <code>-1</code> at <code>[5, 4]</code> and zeros elsewhere. Both values survive a
+native image round trip. The central coefficient of <code>image.fft</code> is the
+sum of the pixels, yet the real and complex outputs both give zero.
+This agrees with rounding the input to Float before transforming it.
+With the same values stored as DComplex, CASA returns <code>2^-25</code>.</p>
+<p>Casa-rs promotes real Double pixels directly to DComplex for the
+transform and returns <code>2^-25</code> for both double-precision input types.</p>
 <h2 id="image-fft-can-use-the-wrong-explicit-axis-or-abort-on-a-coupled-coordinate">Image FFT can use the wrong explicit axis or abort on a coupled coordinate<a class="headerlink" href="#image-fft-can-use-the-wrong-explicit-axis-or-abort-on-a-coupled-coordinate" title="Permanent link">&para;</a></h2>
 <p>CASA 6.7.6.14 indexes its array of requested FFT axes with the requested
 axis value itself. On a 7 × 8 linear image, <code>image.fft(axes=[1], complex=...)</code>
@@ -19843,6 +20015,23 @@ entire <code>FLAG</code> cell instead excludes both. casa-rs treats the row flag
 marking all samples in the row bad, as the MeasurementSet defines it.
 This leaves total row counts and the effective-exposure bandwidth
 denominator unchanged (#1029).</p>
+<h2 id="apparent-sensitivity-can-include-row-flagged-data-in-the-weight-density">Apparent sensitivity can include row-flagged data in the weight density<a class="headerlink" href="#apparent-sensitivity-can-include-row-flagged-data-in-the-weight-density" title="Permanent link">&para;</a></h2>
+<p>In CASA 6.7.6.14, run <code>apparentsens</code> on a 100 m square of four VLA
+antennas with six 10 s integrations, 16 channels from 1.1 to 1.85 GHz,
+and RR and LL weights of 2 and 6. Flag every other cross-correlation row
+starting with the second. For Stokes I, 128 pixels, 20 arcsec cells and
+Briggs weighting at robust 0.5, setting only <code>FLAG_ROW</code> gives
+0.02193917 Jy/beam. Flagging every element of those rows' <code>FLAG</code> cells
+or removing those rows gives 0.02122666 Jy/beam.</p>
+<p>With only the row flags set, <code>getweightdensity</code> returns the unflagged
+grid, with total weight 4608 instead of 2304. Multiplying only those
+rejected rows' weights by 32 raises the result to 0.02459658 Jy/beam.
+Tapered Briggs, uniform and superuniform also retain that dependence.
+Natural weighting gives 0.02083333 Jy/beam with either flag encoding.</p>
+<p><a href="https://casacore.github.io/casacore/classcasacore_1_1MSMainEnums.html">MeasurementSet MAIN</a>
+defines <code>FLAG_ROW</code> to flag all data in the row. casa-rs excludes those
+samples from both the density grid and the sensitivity sums. Either flag
+encoding gives the same result as removing the rows.</p>
 <h2 id="summarizing-an-empty-measurementset-can-abort-casa">Summarizing an empty MeasurementSet can abort CASA<a class="headerlink" href="#summarizing-an-empty-measurementset-can-abort-casa" title="Permanent link">&para;</a></h2>
 <p>Open a valid zero-row MeasurementSet, for example a disk reference view
 made with CASA's <code>table.selectrows</code> and an empty integer array.

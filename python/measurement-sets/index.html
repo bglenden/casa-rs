@@ -2242,6 +2242,11 @@ and field grids.</p>
   MMS creation, <code>reindex=False</code>, <code>ddistart</code>, and <code>tileshape</code>. The
   <a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_transform_formats.py">transform acceptance cases</a> record supported
   averaging, continuum subtraction, materialization and refusal behavior.</li>
+<li><strong>Channel strides.</strong> Without averaging, <code>spw="0:0~7^2"</code> selects channels
+  0, 2, 4 and 6. With MSv4 input or output, each keeps its original centre
+  and width. The MSv2-only path and CASA 6.7.6.14 use the full stride span
+  for the channel labels. To keep the sampled centres and widths across
+  both formats, list the channels explicitly as <code>spw="0:0;2;4;6"</code>.</li>
 <li><strong>Spectral regridding.</strong> With MSv4 input or output, changing TOPO, BARY
   or LSRK requires one selected partition, a fixed J2000 or ICRS field
   and a known observatory. The first selected acquisition anchors the
