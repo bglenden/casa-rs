@@ -300,6 +300,17 @@ def test_quantity_and_unit_return_independent_arrays_in_fortran_order() -> None:
     np.testing.assert_array_equal(frequencies, [[6, 8, 10], [0, 2, 4]])
 
 
+def test_convert_roundtrips_casa_separator_dots() -> None:
+    qa = quanta()
+    # CASA preserves the dots it writes for spaces in the destination label.
+    beam = qa.convert(q(2.0, "mJy/beam"), "Jy/ beam")
+    assert beam == q(0.002, "Jy/.beam")
+    assert qa.convert(beam, "mJy/beam") == q(2.0, "mJy/beam")
+    flux = qa.convert(q(1.0, "Jy"), q(1.0, "W/( m2 Hz )"))
+    assert flux == q(1e-26, "W/(.m2.Hz.)")
+    assert qa.convert(flux, "Jy")["value"] == pytest.approx(1.0, rel=1e-14)
+
+
 def test_convert_keeps_strided_inputs_and_results_independent() -> None:
     qa = quanta()
     hours = np.arange(24.0).reshape(4, 6)[::-1, ::2]
