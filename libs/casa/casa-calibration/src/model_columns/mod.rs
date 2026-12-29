@@ -712,13 +712,21 @@ fn reset_with_write_session(
         .iter()
         .filter_map(|(&spw, selection)| Some((spw, calibration_channel_span(selection)?)))
         .collect::<BTreeMap<_, _>>();
+    let rows = &selected.selected_rows;
+    if mode == ScratchWriteMode::Replace
+        && observed == DATA.name()
+        && rows.len() <= batch_rows
+        && tiled_replace::try_patch_channel_span(ms, rows, columns, &ranges, &polarizations, lock)?
+    {
+        return Ok(());
+    }
     MeasurementSetWriteSession::mutate_selected_rows(
         ms,
         plan,
         Some(lock),
         invalid,
         |session, ms| {
-            for rows in selected.selected_rows.chunks(batch_rows) {
+            for rows in rows.chunks(batch_rows) {
                 let batch =
                     reset_batch(ms, observed, rows, &destinations, &ranges, &polarizations)?;
                 session.write_mutation_batch(ms, batch).map_err(invalid)?;

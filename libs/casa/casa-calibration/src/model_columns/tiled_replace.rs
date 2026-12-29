@@ -3,6 +3,9 @@
 
 use super::*;
 
+const SHAPE_CHUNK: usize = 65_536;
+const MAX_CHUNK_BYTES: usize = 64 * 1024 * 1024;
+
 pub(super) fn can_patch_tiled_replace(
     ms: &MeasurementSet,
     columns: &[VisibilityDataColumn],
@@ -112,6 +115,112 @@ fn fill_model_packed(
     Ok(None)
 }
 
+/// Patch one common channel span while the existing write plan admits all
+/// selected rows in one batch. Other layouts use the ordinary mutation path.
+pub(super) fn try_patch_channel_span(
+    ms: &mut MeasurementSet,
+    rows: &[ResolvedMsSelectionRow],
+    columns: &[VisibilityDataColumn],
+    ranges: &BTreeMap<i32, Range<usize>>,
+    polarizations: &BTreeMap<i32, Vec<Complex32>>,
+    lock: &mut TableWriteLock,
+) -> MsResult<bool> {
+    let Some((&spw, range)) = ranges.first_key_value() else {
+        return Ok(false);
+    };
+    if ranges.len() != 1
+        || range.is_empty()
+        || rows.is_empty()
+        || rows.len() > SHAPE_CHUNK
+        || rows.iter().any(|row| row.spectral_window_id != spw)
+        || !columns.contains(&CORRECTED)
+        || !can_patch_tiled_replace(ms, columns, DATA.name())
+        || !rows.windows(2).all(|w| w[0].row_index < w[1].row_index)
+    {
+        return Ok(false);
+    }
+    let indices: Vec<_> = rows.iter().map(|r| r.row_index).collect();
+    let accessor = ms.main_table().column_accessor(DATA.name())?;
+    let shapes = accessor.array_shapes_uncached(&indices)?;
+    let Some(&[corr, chan]) = shapes.first().and_then(|s| s.as_deref()) else {
+        return Ok(false);
+    };
+    if corr == 0 || range.end > chan || !shapes.iter().all(|s| s.as_deref() == Some(&[corr, chan]))
+    {
+        return Ok(false);
+    }
+    let samples = rows.len().saturating_mul(range.len()).saturating_mul(corr);
+    if samples > MAX_CHUNK_BYTES / std::mem::size_of::<Complex32>() {
+        return Ok(false);
+    }
+    // Check every destination before touching the first scratch column.
+    for column in columns {
+        if ms
+            .main_table()
+            .column_accessor(column.name())?
+            .array_shapes_uncached(&indices)?
+            != shapes
+        {
+            return Ok(false);
+        }
+    }
+    let mut observed = vec![Complex32::default(); samples];
+    let shape = [corr, range.len()];
+    if !fill_channel_range(
+        &accessor,
+        &indices,
+        range.start,
+        shape,
+        &mut observed,
+        &mut casa_tables::TileReadSession::new(),
+    ) {
+        return Ok(false);
+    }
+    let mut model = Vec::new();
+    if columns.contains(&MODEL) {
+        let order: Vec<_> = (0..rows.len()).collect();
+        if let Some(constant) = fill_model_packed(
+            rows,
+            &order,
+            shape,
+            polarizations,
+            &mut Vec::new(),
+            &mut model,
+        )? {
+            model.resize(samples, constant);
+        }
+    }
+    let present: Vec<_> = indices.into_iter().enumerate().collect();
+    let products: Vec<_> = (0..corr).collect();
+    for column in columns {
+        let values = if *column == CORRECTED {
+            &observed
+        } else {
+            &model
+        };
+        let patch = casa_tables::TiledComplex32WindowPatch {
+            present: &present,
+            first_channel: range.start,
+            cell_channels: chan,
+            cell_correlations: corr,
+            products: &products,
+            values: ndarray::ArrayView3::from_shape((rows.len(), range.len(), corr), values)
+                .map_err(invalid)?,
+            written: None,
+        };
+        if !ms
+            .main_table_mut()
+            .prepare_patch()?
+            .using_write_lock(Some(lock))
+            .patch_tiled_complex32_window(column.name(), &patch)?
+        {
+            return Ok(false);
+        }
+        lock.record_write();
+    }
+    Ok(true)
+}
+
 pub(super) fn try_patch_replace_holding(
     ms: &mut MeasurementSet,
     rows: &[ResolvedMsSelectionRow],
@@ -119,8 +228,6 @@ pub(super) fn try_patch_replace_holding(
     observed: &str,
     lock: &mut TableWriteLock,
 ) -> MsResult<bool> {
-    const SHAPE_CHUNK: usize = 65_536;
-    const MAX_CHUNK_BYTES: usize = 64 * 1024 * 1024;
     if !can_patch_tiled_replace(ms, columns, observed) {
         return Ok(false);
     }
@@ -294,27 +401,35 @@ fn read_packed_complex32_into(
     let total = rows.len() * shape[0] * shape[1];
     out.resize(total, Complex32::default());
     let accessor = table.column_accessor(column)?;
-    match accessor.fill_array_cells_2d_channel_range_slice_uncached_with_session(
-        rows,
-        0,
-        shape[1],
-        casa_tables::RowChannelSliceMut::Complex32(out),
-        session,
-    ) {
-        Ok(Some(got))
-            if got.row_count == rows.len()
-                && got.axis0_count == shape[0]
-                && got.channel_count == shape[1] =>
-        {
-            return Ok(true);
-        }
-        Ok(_) | Err(_) => {}
+    if fill_channel_range(&accessor, rows, 0, shape, out, session) {
+        return Ok(true);
     }
     let Some(packed) = data_accessor_packed_complex32(&accessor, rows, shape)? else {
         return Ok(false);
     };
     *out = packed;
     Ok(true)
+}
+
+fn fill_channel_range(
+    accessor: &casa_tables::TableColumn<'_>,
+    rows: &[usize],
+    first_channel: usize,
+    [correlations, channels]: [usize; 2],
+    out: &mut [Complex32],
+    session: &mut casa_tables::TileReadSession,
+) -> bool {
+    let read = accessor.fill_array_cells_2d_channel_range_slice_uncached_with_session(
+        rows,
+        first_channel,
+        channels,
+        casa_tables::RowChannelSliceMut::Complex32(out),
+        session,
+    );
+    matches!(read, Ok(Some(got))
+        if got.row_count == rows.len()
+            && got.axis0_count == correlations
+            && got.channel_count == channels)
 }
 
 #[cfg(test)]

@@ -17,6 +17,7 @@ import numpy as np
 from applycal_oracle import copy_ms
 from applycal_mms_oracle import referenced_tables
 from bandpass_oracle import source_data
+from record_casa_returns import make_cal_ms
 
 
 SCRATCH = ('CORRECTED_DATA', 'MODEL_DATA')
@@ -152,6 +153,31 @@ def storage_layout(path):
         return {str(manager['NAME']): manager for manager in tool.getdminfo().values()}
     finally:
         tool.close()
+
+
+def tiled_channel_span(root, native):
+    # The simulator's 100-channel tiles split the legacy inclusive envelope.
+    for name, api in [('casa', casa), ('native', native)]:
+        path = root/f'tiled-span-{name}.ms'
+        make_cal_ms(str(path), channels=108, scan_seconds=20, stokes='XX YY')
+        tool = table()
+        tool.open(str(path), nomodify=False)
+        try:
+            pol, channel, row = np.indices(tool.getcol('DATA').shape)
+            data = (channel + 1j * (2 * row + pol)).astype(np.complex64)
+            tool.putcol('DATA', data)
+            tool.putcol('CORRECTED_DATA', data + 13)
+            tool.putcol('MODEL_DATA', data - 7j)
+            selected = (tool.getcol('FIELD_ID') == 0) & (channel >= 97) & (channel <= 103)
+        finally:
+            tool.close()
+        before, _ = state(path)
+        assert api.clearcal(str(path), field='0', spw='0:97~98;102~103') is None
+        after, _ = state(path)
+        before['CORRECTED_DATA'][selected] = data[selected]
+        before['MODEL_DATA'][selected] = 1
+        np.testing.assert_equal(after, before)
+    return {'selected_values': int(selected.sum())}
 
 
 def deletion_layouts(root, source, native):
@@ -328,6 +354,7 @@ def main():
         ('mms-invalid-field', 'delmod', scratch, dict(field='MISSING', scr=True)),
     ]:
         results[name] = compare_mms(root, source, native, name, task, fixture, arguments)
+    results['tiled-channel-span'] = tiled_channel_span(root, native)
     results.update(deletion_layouts(root, source, native))
     results.update(retained_lock_and_concurrent_cleanup(root, source))
     (root/'results.json').write_text(json.dumps(results, indent=2)+'\n')
