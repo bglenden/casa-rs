@@ -36,16 +36,16 @@ pub(crate) struct Corners {
 
 impl Corners {
     /// The slicer over an array of `shape` and the shape the slice has.
-    /// `getcolslice` accepts `trc=-1` separately on each axis (`end_ok`).
-    fn over(&self, shape: &[usize], end_ok: bool) -> Result<(Slicer, Vec<usize>), Fail> {
+    /// Only column reads default either corner independently on each axis.
+    fn over(&self, shape: &[usize], column_read: bool) -> Result<(Slicer, Vec<usize>), Fail> {
         let rank = shape.len();
         // The default `incr=[1]` steps every axis by one (CASA aborts on it
         // for an array of more than one axis).
-        let mut incr = self.incr.clone();
-        if incr.len() == 1 && rank > 1 {
-            incr = vec![incr[0]; rank];
-        }
-        if self.blc.len() != rank || self.trc.len() != rank || incr.len() != rank {
+        let repeat_step = self.incr.len() == 1 && rank > 1;
+        if self.blc.len() != rank
+            || self.trc.len() != rank
+            || (!repeat_step && self.incr.len() != rank)
+        {
             return runtime(format!(
                 "blc, trc and incr need {rank} elements each, one per axis of the array"
             ));
@@ -56,13 +56,15 @@ impl Corners {
         let mut result = Vec::with_capacity(rank);
         for axis in 0..rank {
             let dim = shape[axis];
-            let (blc, trc, incr) = (self.blc[axis], self.trc[axis], incr[axis]);
+            let (blc, trc) = (self.blc[axis], self.trc[axis]);
+            let incr = self.incr[if repeat_step { 0 } else { axis }];
+            let blc = if blc == -1 && column_read { 0 } else { blc };
             if blc < 0 {
                 return runtime(
                     "Exception: All elements of blc must be greater than or equal to 0.".into(),
                 );
             }
-            let trc = if trc == -1 && end_ok {
+            let trc = if trc == -1 && column_read {
                 i64::try_from(dim).unwrap_or(i64::MAX) - 1
             } else if trc < 0 {
                 return runtime(

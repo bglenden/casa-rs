@@ -1,12 +1,11 @@
-"""The two getcellslice cases from CASA's test_tool_table.py at cee5117dce.
+"""Array slices, including two getcellslice cases from CASA at cee5117dce.
 
 A fixed-shape table supplies the same 3-by-4 array shape as the CASA image.
-The other 11 upstream cases are in test_tools_table_row_iter.py.
+The other 11 test_tool_table.py cases are in test_tools_table_row_iter.py.
 """
 
 import numpy as np
 import pytest
-
 from casars import tools
 
 
@@ -31,6 +30,24 @@ def test_getcellslice_whole_and_partial_cells(array_cell):
     np.testing.assert_array_equal(tb.getcellslice("map", 0, [1, 1], -1), pixels[1:, 1:])
     np.testing.assert_array_equal(tb.getcellslice("map", 0, -1, [1, 1]), pixels[:2, :2])
     np.testing.assert_array_equal(tb.getcellslice("map", 0, -1, -1, [2, 2]), pixels[::2, ::2])
+
+
+def test_getcolslice_defaults_each_corner_axis_independently(array_cell):
+    tb, pixels = array_cell
+    np.testing.assert_array_equal(
+        tb.getcolslice("map", [-1, 1], [1, -1], [1, 2]), pixels[:2, 1::2, None]
+    )
+    np.testing.assert_array_equal(
+        tb.getcolslice("map", [1, -1], [-1, 2], [1, 1]), pixels[1:, :3, None]
+    )
+
+
+def test_getcolslice_repeats_a_single_increment_on_every_axis(array_cell):
+    # This shorthand is specific to casa-rs. CASA requires a step per axis.
+    tb, pixels = array_cell
+    np.testing.assert_array_equal(
+        tb.getcolslice("map", [0, 0], [2, 3], [2]), pixels[::2, ::2, None]
+    )
 
 
 @pytest.mark.parametrize(
