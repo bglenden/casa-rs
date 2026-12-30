@@ -830,9 +830,8 @@ fn position_value(values: &[Quantity]) -> Result<MeasureValue, HolderError> {
     Ok(MeasureValue::Position(vector))
 }
 
-/// `MVFrequency::putValue`: none is 0 Hz; one value is a frequency, a
-/// period, an angular rate, a wavelength, a wavenumber, an energy or a
-/// momentum (`MVFrequency::makeF`).
+/// `MVFrequency::putValue` defaults to 0 Hz with no quantities.
+/// A single quantity follows the unit conventions of [`frequency_hz`].
 fn frequency_value(values: &[Quantity]) -> Result<MeasureValue, HolderError> {
     match values {
         [] => Ok(MeasureValue::Frequency(0.0)),
