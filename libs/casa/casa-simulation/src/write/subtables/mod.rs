@@ -102,21 +102,24 @@ fn default_value(definition: &ColumnDef) -> Option<Value> {
 /// A row of a subtable: `values` for the columns given, and CASA's defaults
 /// for `table`'s other required columns. Optional columns appear only when
 /// given.
-fn row(table: SubtableId, values: Vec<(&str, Value)>) -> RecordValue {
-    let given = |name: &str| values.iter().find(|(given, _)| *given == name);
-    let mut fields = Vec::new();
+fn row(table: SubtableId, mut values: Vec<(&str, Value)>) -> RecordValue {
+    let mut fields = Vec::with_capacity(values.len());
+    // Each column is supplied once. Schema order determines the result,
+    // so consume values without cloning their arrays or strings.
+    let mut take = |name: &str| {
+        values
+            .iter()
+            .position(|(given, _)| *given == name)
+            .map(|index| values.swap_remove(index).1)
+    };
     for definition in schema::required_columns(table) {
-        let value = match given(definition.name) {
-            Some((_, value)) => Some(value.clone()),
-            None => default_value(definition),
-        };
-        if let Some(value) = value {
+        if let Some(value) = take(definition.name).or_else(|| default_value(definition)) {
             fields.push(RecordField::new(definition.name, value));
         }
     }
     for definition in schema::optional_columns(table) {
-        if let Some((_, value)) = given(definition.name) {
-            fields.push(RecordField::new(definition.name, value.clone()));
+        if let Some(value) = take(definition.name) {
+            fields.push(RecordField::new(definition.name, value));
         }
     }
     RecordValue::new(fields)

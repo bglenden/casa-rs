@@ -592,3 +592,37 @@ fn close_writes_the_planned_rows() {
         "FLAG_CATEGORY is left undefined, as CASA leaves it"
     );
 }
+
+#[test]
+fn source_lines_follow_the_windows_defined_at_setfield() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("sources.ms");
+    let mut session = Simulator::open(&path, options());
+    session.set_config(&vla_config(2)).unwrap();
+    session
+        .set_field("before", &direction(150.0, 34.0), "", 0.0)
+        .unwrap();
+    session.set_spectral_window(&window("LBand")).unwrap();
+    session
+        .set_field("after", &direction(160.0, 20.0), "B", 0.0)
+        .unwrap();
+    session.close().unwrap();
+
+    let ms = MeasurementSet::open(&path).unwrap();
+    let source = ms.source().unwrap();
+    for column in ["REST_FREQUENCY", "SYSVEL", "TRANSITION"] {
+        assert!(!source.table().is_cell_defined(0, column).unwrap());
+    }
+    assert_eq!(source.i32(0, "SPECTRAL_WINDOW_ID").unwrap(), -1);
+    assert_eq!(source.i32(1, "SPECTRAL_WINDOW_ID").unwrap(), 0);
+    for (column, expected) in [("REST_FREQUENCY", 1.4e9), ("SYSVEL", 0.0)] {
+        let casa_core::ArrayValue::Float64(values) = source.array(1, column).unwrap() else {
+            panic!("expected doubles in {column}");
+        };
+        assert_eq!(values.as_slice().unwrap(), &[expected], "{column}");
+    }
+    let casa_core::ArrayValue::String(lines) = source.array(1, "TRANSITION").unwrap() else {
+        panic!("expected strings in TRANSITION");
+    };
+    assert_eq!(lines.as_slice().unwrap(), &["X"]);
+}
