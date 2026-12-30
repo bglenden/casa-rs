@@ -103,11 +103,36 @@ impl<T: LatticeElement> PagedArray<T> {
         after_bool_tile: impl FnMut() -> bool,
     ) -> Result<ArrayD<T>, LatticeError> {
         let ndim = self.shape.len();
-        if start.len() != ndim || shape.len() != ndim || stride.len() != ndim {
-            return Err(LatticeError::NdimMismatch {
-                expected: ndim,
-                got: start.len(),
-            });
+        for got in [start.len(), shape.len(), stride.len()] {
+            if got != ndim {
+                return Err(LatticeError::NdimMismatch {
+                    expected: ndim,
+                    got,
+                });
+            }
+        }
+        for axis in 0..ndim {
+            if stride[axis] == 0 {
+                return Err(LatticeError::InvalidTraversal(
+                    "slice stride must be positive".into(),
+                ));
+            }
+            let end = shape[axis]
+                .saturating_sub(1)
+                .checked_mul(stride[axis])
+                .and_then(|span| start[axis].checked_add(span))
+                .and_then(|last| last.checked_add(usize::from(shape[axis] > 0)));
+            if end.is_none_or(|end| end > self.shape[axis]) {
+                return Err(LatticeError::SliceOutOfBounds {
+                    start: start.to_vec(),
+                    slice_shape: shape.to_vec(),
+                    stride: stride.to_vec(),
+                    lattice_shape: self.shape.clone(),
+                });
+            }
+        }
+        if shape.contains(&0) {
+            return Ok(ArrayD::from_elem(IxDyn(shape), T::default()));
         }
 
         let is_unit_stride = stride.iter().all(|&s| s == 1);
@@ -117,26 +142,11 @@ impl<T: LatticeElement> PagedArray<T> {
                 if is_unit_stride {
                     return Self::tiled_get_slice(tio, start, shape, after_bool_tile);
                 }
-                let bounding_shape = shape
+                let bounding_shape: Vec<usize> = shape
                     .iter()
                     .zip(stride.iter())
-                    .map(|(&count, &step)| {
-                        if step == 0 {
-                            return Err(LatticeError::InvalidTraversal(
-                                "slice stride must be positive".into(),
-                            ));
-                        }
-                        count
-                            .saturating_sub(1)
-                            .checked_mul(step)
-                            .and_then(|extent| extent.checked_add(usize::from(count > 0)))
-                            .ok_or_else(|| {
-                                LatticeError::InvalidTraversal(
-                                    "strided slice extent overflow".into(),
-                                )
-                            })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                    .map(|(&count, &step)| (count - 1) * step + 1)
+                    .collect();
                 let bounding = Self::tiled_get_slice(tio, start, &bounding_shape, after_bool_tile)?;
                 let slice_info: Vec<ndarray::SliceInfoElem> = bounding_shape
                     .iter()
@@ -144,7 +154,7 @@ impl<T: LatticeElement> PagedArray<T> {
                     .map(|(&extent, &step)| ndarray::SliceInfoElem::Slice {
                         start: 0,
                         end: Some(extent as isize),
-                        step: step as isize,
+                        step: step.min(extent.max(1)) as isize,
                     })
                     .collect();
                 return Ok(bounding.slice(slice_info.as_slice()).to_owned());
@@ -156,12 +166,13 @@ impl<T: LatticeElement> PagedArray<T> {
                 .iter()
                 .zip(shape.iter())
                 .zip(stride.iter())
-                .map(|((&s, &n), &st)| {
-                    let end = if n == 0 { s } else { s + (n - 1) * st + 1 };
+                .enumerate()
+                .map(|(axis, ((&s, &n), &st))| {
+                    let end = s + (n - 1) * st + 1;
                     ndarray::SliceInfoElem::Slice {
                         start: s as isize,
                         end: Some(end as isize),
-                        step: st as isize,
+                        step: st.min(self.shape[axis].max(1)) as isize,
                     }
                 })
                 .collect();
@@ -203,24 +214,11 @@ impl<T: LatticeElement> PagedArray<T> {
         self.tile_shape.iter().product()
     }
 
-    fn refresh_tiled_io(&mut self) -> Result<(), LatticeError> {
+    fn refresh_tiled_io(&self) -> Result<(), LatticeError> {
         if self.path.is_none() || !Self::supports_tiled_io() {
             return Ok(());
         }
-
-        if let Some(ref mut tio) = *self.tiled_io.get_mut() {
-            tio.flush().map_err(tiled_io_err)?;
-        } else if self.table.get_mut().is_some() {
-            self.flush()?;
-        }
-        let path = self.path.as_ref().expect("persistent path");
-        let tiled_io = Self::open_tiled_io(path, self.max_cache_bytes.get())?;
-        *self.tiled_io.get_mut() = Some(tiled_io);
-        Ok(())
-    }
-
-    fn refresh_tiled_io_shared(&self) -> Result<(), LatticeError> {
-        if self.path.is_none() || !Self::supports_tiled_io() {
+        if self.explicitly_temp_closed.get() && self.tiled_io.borrow().is_none() {
             return Ok(());
         }
 
@@ -237,7 +235,61 @@ impl<T: LatticeElement> PagedArray<T> {
 
     fn set_cache_bytes_shared(&self, max_cache_bytes: usize) -> Result<(), LatticeError> {
         self.max_cache_bytes.set(max_cache_bytes);
-        self.refresh_tiled_io_shared()
+        self.refresh_tiled_io()
+    }
+
+    fn apply_traversal_cache_hint(
+        &self,
+        hint: &TraversalCacheHint,
+    ) -> Result<Option<usize>, LatticeError> {
+        if self.path.is_none() || !Self::supports_tiled_io() {
+            return Ok(None);
+        }
+        let previous_cache_bytes = self.max_cache_bytes.get();
+        let elem_size = Self::element_size_bytes().max(1);
+        let recommended_tiles =
+            recommended_tile_cache_size(&self.shape, &self.tile_shape, hint, None).max(1);
+        let recommended_bytes = recommended_tiles
+            .saturating_mul(self.tile_pixels())
+            .saturating_mul(elem_size);
+        if previous_cache_bytes == recommended_bytes {
+            return Ok(None);
+        }
+        self.set_cache_bytes_shared(recommended_bytes)?;
+        Ok(Some(previous_cache_bytes))
+    }
+
+    pub(crate) fn with_cache_hint_guard<S, R>(
+        target: &mut S,
+        mut get_pa: impl FnMut(&mut S) -> Option<&mut Self>,
+        hint: &TraversalCacheHint,
+        f: impl FnOnce(&mut S) -> Result<R, LatticeError>,
+    ) -> Result<R, LatticeError> {
+        let previous = match get_pa(target) {
+            Some(pa) => pa.apply_traversal_cache_hint(hint)?,
+            None => None,
+        };
+        let Some(previous_cache_bytes) = previous else {
+            return f(target);
+        };
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(target))) {
+            Ok(result) => {
+                let restore = get_pa(target)
+                    .map(|pa| pa.set_cache_bytes_shared(previous_cache_bytes))
+                    .unwrap_or(Ok(()));
+                match (result, restore) {
+                    (Err(err), _) => Err(err),
+                    (Ok(_), Err(err)) => Err(err),
+                    (Ok(value), Ok(())) => Ok(value),
+                }
+            }
+            Err(payload) => {
+                if let Some(pa) = get_pa(target) {
+                    let _ = pa.set_cache_bytes_shared(previous_cache_bytes);
+                }
+                std::panic::resume_unwind(payload);
+            }
+        }
     }
 
     fn cast_tiled_array<U: 'static>(data: ArrayD<U>) -> Result<ArrayD<T>, LatticeError> {
@@ -254,88 +306,47 @@ impl<T: LatticeElement> PagedArray<T> {
         shape: &[usize],
         after_tile: impl FnMut() -> bool,
     ) -> Result<ArrayD<T>, LatticeError> {
-        match T::PRIMITIVE_TYPE {
-            PrimitiveType::Bool => Self::cast_tiled_array(
+        if T::PRIMITIVE_TYPE == PrimitiveType::Bool {
+            return Self::cast_tiled_array(
                 tio.get_slice_with_tile_check::<bool>(start, shape, after_tile)
                     .map_err(tiled_io_err)?,
-            ),
-            PrimitiveType::UInt8 => {
-                Self::cast_tiled_array(tio.get_slice::<u8>(start, shape).map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Int16 => {
-                Self::cast_tiled_array(tio.get_slice::<i16>(start, shape).map_err(tiled_io_err)?)
-            }
-            PrimitiveType::UInt16 => {
-                Self::cast_tiled_array(tio.get_slice::<u16>(start, shape).map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Int32 => {
-                Self::cast_tiled_array(tio.get_slice::<i32>(start, shape).map_err(tiled_io_err)?)
-            }
-            PrimitiveType::UInt32 => {
-                Self::cast_tiled_array(tio.get_slice::<u32>(start, shape).map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Int64 => {
-                Self::cast_tiled_array(tio.get_slice::<i64>(start, shape).map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Float32 => {
-                Self::cast_tiled_array(tio.get_slice::<f32>(start, shape).map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Float64 => {
-                Self::cast_tiled_array(tio.get_slice::<f64>(start, shape).map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Complex32 => Self::cast_tiled_array(
-                tio.get_slice::<Complex32>(start, shape)
-                    .map_err(tiled_io_err)?,
-            ),
-            PrimitiveType::Complex64 => Self::cast_tiled_array(
-                tio.get_slice::<Complex64>(start, shape)
-                    .map_err(tiled_io_err)?,
-            ),
-            _ => Err(LatticeError::Table(
-                "tiled I/O is not supported for this PagedArray element type".to_string(),
-            )),
+            );
         }
+        macro_rules! get_slice_arms {
+            ($($variant:ident => $ty:ty),+ $(,)?) => {
+                match T::PRIMITIVE_TYPE {
+                    $(PrimitiveType::$variant => {
+                        Self::cast_tiled_array(tio.get_slice::<$ty>(start, shape).map_err(tiled_io_err)?)
+                    })+
+                    _ => Err(LatticeError::Table(
+                        "tiled I/O is not supported for this PagedArray element type".to_string(),
+                    )),
+                }
+            };
+        }
+        get_slice_arms!(
+            UInt8 => u8, Int16 => i16, UInt16 => u16, Int32 => i32, UInt32 => u32,
+            Int64 => i64, Float32 => f32, Float64 => f64, Complex32 => Complex32, Complex64 => Complex64,
+        )
     }
 
     fn tiled_get_all(tio: &mut TiledArrayStorage) -> Result<ArrayD<T>, LatticeError> {
-        match T::PRIMITIVE_TYPE {
-            PrimitiveType::Bool => {
-                Self::cast_tiled_array(tio.get_all::<bool>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::UInt8 => {
-                Self::cast_tiled_array(tio.get_all::<u8>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Int16 => {
-                Self::cast_tiled_array(tio.get_all::<i16>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::UInt16 => {
-                Self::cast_tiled_array(tio.get_all::<u16>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Int32 => {
-                Self::cast_tiled_array(tio.get_all::<i32>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::UInt32 => {
-                Self::cast_tiled_array(tio.get_all::<u32>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Int64 => {
-                Self::cast_tiled_array(tio.get_all::<i64>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Float32 => {
-                Self::cast_tiled_array(tio.get_all::<f32>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Float64 => {
-                Self::cast_tiled_array(tio.get_all::<f64>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Complex32 => {
-                Self::cast_tiled_array(tio.get_all::<Complex32>().map_err(tiled_io_err)?)
-            }
-            PrimitiveType::Complex64 => {
-                Self::cast_tiled_array(tio.get_all::<Complex64>().map_err(tiled_io_err)?)
-            }
-            _ => Err(LatticeError::Table(
-                "tiled I/O is not supported for this PagedArray element type".to_string(),
-            )),
+        macro_rules! get_all_arms {
+            ($($variant:ident => $ty:ty),+ $(,)?) => {
+                match T::PRIMITIVE_TYPE {
+                    $(PrimitiveType::$variant => {
+                        Self::cast_tiled_array(tio.get_all::<$ty>().map_err(tiled_io_err)?)
+                    })+
+                    _ => Err(LatticeError::Table(
+                        "tiled I/O is not supported for this PagedArray element type".to_string(),
+                    )),
+                }
+            };
         }
+        get_all_arms!(
+            Bool => bool, UInt8 => u8, Int16 => i16, UInt16 => u16, Int32 => i32, UInt32 => u32,
+            Int64 => i64, Float32 => f32, Float64 => f64, Complex32 => Complex32, Complex64 => Complex64,
+        )
     }
 
     fn tiled_put_slice(
@@ -343,22 +354,20 @@ impl<T: LatticeElement> PagedArray<T> {
         data: &ArrayD<T>,
         start: &[usize],
     ) -> Result<(), LatticeError> {
-        match T::PRIMITIVE_TYPE {
-            PrimitiveType::Bool => Self::tiled_put_slice_typed::<bool>(tio, data, start),
-            PrimitiveType::UInt8 => Self::tiled_put_slice_typed::<u8>(tio, data, start),
-            PrimitiveType::Int16 => Self::tiled_put_slice_typed::<i16>(tio, data, start),
-            PrimitiveType::UInt16 => Self::tiled_put_slice_typed::<u16>(tio, data, start),
-            PrimitiveType::Int32 => Self::tiled_put_slice_typed::<i32>(tio, data, start),
-            PrimitiveType::UInt32 => Self::tiled_put_slice_typed::<u32>(tio, data, start),
-            PrimitiveType::Int64 => Self::tiled_put_slice_typed::<i64>(tio, data, start),
-            PrimitiveType::Float32 => Self::tiled_put_slice_typed::<f32>(tio, data, start),
-            PrimitiveType::Float64 => Self::tiled_put_slice_typed::<f64>(tio, data, start),
-            PrimitiveType::Complex32 => Self::tiled_put_slice_typed::<Complex32>(tio, data, start),
-            PrimitiveType::Complex64 => Self::tiled_put_slice_typed::<Complex64>(tio, data, start),
-            _ => Err(LatticeError::Table(
-                "tiled I/O is not supported for this PagedArray element type".to_string(),
-            )),
+        macro_rules! put_slice_arms {
+            ($($variant:ident => $ty:ty),+ $(,)?) => {
+                match T::PRIMITIVE_TYPE {
+                    $(PrimitiveType::$variant => Self::tiled_put_slice_typed::<$ty>(tio, data, start),)+
+                    _ => Err(LatticeError::Table(
+                        "tiled I/O is not supported for this PagedArray element type".to_string(),
+                    )),
+                }
+            };
         }
+        put_slice_arms!(
+            Bool => bool, UInt8 => u8, Int16 => i16, UInt16 => u16, Int32 => i32, UInt32 => u32,
+            Int64 => i64, Float32 => f32, Float64 => f64, Complex32 => Complex32, Complex64 => Complex64,
+        )
     }
 
     fn tiled_put_slice_typed<U: 'static + Clone + TilePixel>(
@@ -371,21 +380,26 @@ impl<T: LatticeElement> PagedArray<T> {
             .ok_or_else(|| {
                 LatticeError::Table("internal PagedArray tiled type mismatch".to_string())
             })?;
-        if let Some(slice) = typed.as_slice() {
-            tio.put_slice_c_order::<U>(slice, start, typed.shape())
+        let mut view = typed.view();
+        while view.ndim() < start.len() {
+            let axis = view.ndim();
+            view = view.insert_axis(ndarray::Axis(axis));
+        }
+        if let Some(slice) = view.to_slice() {
+            tio.put_slice_c_order::<U>(slice, start, view.shape())
                 .map_err(tiled_io_err)?;
             return Ok(());
         }
-        if let Some(slice) = typed.view().reversed_axes().to_slice() {
-            tio.put_slice_fortran::<U>(slice, start, typed.shape())
+        if let Some(slice) = view.view().reversed_axes().to_slice() {
+            tio.put_slice_fortran::<U>(slice, start, view.shape())
                 .map_err(tiled_io_err)?;
             return Ok(());
         }
-        let contiguous = typed.as_standard_layout();
+        let contiguous = view.as_standard_layout();
         tio.put_slice_c_order::<U>(
             contiguous.as_slice().expect("contiguous C-order data"),
             start,
-            typed.shape(),
+            view.shape(),
         )
         .map_err(tiled_io_err)
     }
@@ -946,24 +960,14 @@ impl<T: LatticeElement> Lattice<T> for PagedArray<T> {
         &'a self,
         hint: &TraversalCacheHint,
     ) -> Result<Option<Box<dyn TraversalCacheScope + 'a>>, LatticeError> {
-        if self.path.is_none() || !Self::supports_tiled_io() {
-            return Ok(None);
-        }
-        let previous_cache_bytes = self.max_cache_bytes.get();
-        let elem_size = Self::element_size_bytes().max(1);
-        let recommended_tiles =
-            recommended_tile_cache_size(&self.shape, &self.tile_shape, hint, None).max(1);
-        let recommended_bytes = recommended_tiles
-            .saturating_mul(self.tile_pixels())
-            .saturating_mul(elem_size);
-        if previous_cache_bytes == recommended_bytes {
-            return Ok(None);
-        }
-        self.set_cache_bytes_shared(recommended_bytes)?;
-        Ok(Some(Box::new(PagedArrayTraversalCacheScope {
-            array: self,
-            previous_cache_bytes,
-        })))
+        Ok(self
+            .apply_traversal_cache_hint(hint)?
+            .map(|previous_cache_bytes| {
+                Box::new(PagedArrayTraversalCacheScope {
+                    array: self,
+                    previous_cache_bytes,
+                }) as Box<dyn TraversalCacheScope + 'a>
+            }))
     }
 }
 
@@ -973,28 +977,7 @@ impl<T: LatticeElement> LatticeMut<T> for PagedArray<T> {
         hint: &TraversalCacheHint,
         f: impl FnOnce(&mut Self) -> Result<R, LatticeError>,
     ) -> Result<R, LatticeError> {
-        if self.path.is_none() || !Self::supports_tiled_io() {
-            return f(self);
-        }
-        let previous_cache_bytes = self.max_cache_bytes.get();
-        let elem_size = Self::element_size_bytes().max(1);
-        let recommended_tiles =
-            recommended_tile_cache_size(&self.shape, &self.tile_shape, hint, None).max(1);
-        let recommended_bytes = recommended_tiles
-            .saturating_mul(self.tile_pixels())
-            .saturating_mul(elem_size);
-        if previous_cache_bytes == recommended_bytes {
-            return f(self);
-        }
-
-        self.set_cache_bytes_shared(recommended_bytes)?;
-        let result = f(self);
-        let restore = self.set_cache_bytes_shared(previous_cache_bytes);
-        match (result, restore) {
-            (Err(err), _) => Err(err),
-            (Ok(_), Err(err)) => Err(err),
-            (Ok(value), Ok(())) => Ok(value),
-        }
+        Self::with_cache_hint_guard(self, |this| Some(this), hint, f)
     }
 
     fn put_at(&mut self, value: T, position: &[usize]) -> Result<(), LatticeError> {
@@ -1010,20 +993,31 @@ impl<T: LatticeElement> LatticeMut<T> for PagedArray<T> {
                 got: start.len(),
             });
         }
-        if start
-            .iter()
-            .zip(data.shape())
-            .zip(&self.shape)
-            .any(|((&s, &n), &dim)| s.checked_add(n).is_none_or(|end| end > dim))
-        {
-            return Err(LatticeError::ShapeMismatch {
-                expected: self.shape.clone(),
-                got: start
-                    .iter()
-                    .zip(data.shape())
-                    .map(|(&s, &n)| s.saturating_add(n))
-                    .collect(),
+        if data.ndim() > ndim {
+            return Err(LatticeError::NdimMismatch {
+                expected: ndim,
+                got: data.ndim(),
             });
+        }
+        for axis in 0..ndim {
+            let extent = data.shape().get(axis).copied().unwrap_or(1);
+            if start[axis]
+                .checked_add(extent)
+                .is_none_or(|end| end > self.shape[axis])
+            {
+                return Err(LatticeError::ShapeMismatch {
+                    expected: self.shape.clone(),
+                    got: (0..ndim)
+                        .map(|a| {
+                            let n = data.shape().get(a).copied().unwrap_or(1);
+                            start[a].saturating_add(n)
+                        })
+                        .collect(),
+                });
+            }
+        }
+        if data.is_empty() {
+            return Ok(());
         }
 
         if self.path.is_some() {
@@ -1035,25 +1029,22 @@ impl<T: LatticeElement> LatticeMut<T> for PagedArray<T> {
         }
 
         let mut current = self.with_array(Clone::clone)?;
-
-        let slice_info: Vec<ndarray::SliceInfoElem> = start
-            .iter()
-            .zip(data.shape().iter())
-            .map(|(&s, &n)| ndarray::SliceInfoElem::Slice {
-                start: s as isize,
-                end: Some((s + n) as isize),
-                step: 1,
-            })
-            .collect();
-
-        let mut view = current.slice_mut(slice_info.as_slice());
-        view.assign(data);
+        let mut target = current.view_mut();
+        for (axis, &origin) in start.iter().enumerate().rev() {
+            let extent = data.shape().get(axis).copied().unwrap_or(1);
+            if axis >= data.ndim() {
+                target = target.index_axis_move(ndarray::Axis(axis), origin);
+            } else if extent != self.shape[axis] {
+                target.slice_axis_inplace(ndarray::Axis(axis), (origin..origin + extent).into());
+            }
+        }
+        target.assign(data);
 
         self.write_full_array(&current)
     }
 
     fn set(&mut self, value: T) -> Result<(), LatticeError> {
-        if self.tiled_io.borrow().is_some() {
+        if self.path.is_some() && Self::supports_tiled_io() {
             let cursors = crate::TraversalCursorIter::new(
                 self.shape.clone(),
                 self.tile_shape.clone(),
