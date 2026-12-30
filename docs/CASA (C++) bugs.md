@@ -7208,6 +7208,33 @@ exact masks and a maximum normalized RMS of 8.309e-6.
 See [#944](https://github.com/bglenden/casa-rs/issues/944) and
 [#1414](https://github.com/bglenden/casa-rs/pull/1414).
 
+## Opposite baseline coordinates give full disk flux in ft and uvmodelfit
+
+CASA 6.7.6.14 treats nonzero `u = -v` as zero spacing for disk
+components. For a 2.5 Jy circular disk of diameter 3 arcsec at the
+phase centre, use 44 GHz and `(u, v) = (b, -b)` metres. At
+`b = 404.0166004823677` the first Fourier null should give zero.
+At `b = 492.42579500141625` the signed visibility should be
+−0.29194 Jy. The `imager.ft` scratch model gives +2.5 Jy at both.
+Reversing the baseline gives the same error. Using `(b, b)` at the
+same lengths gives the expected response.
+
+This also biases a flux-only fit. Use the same disk with 120 equally
+weighted cross-correlation rows alternating `(b, -b)` and `(-b, b)`,
+`b = 84.43479092297196` metres, and eight channels starting at 44 GHz
+spaced by 128 MHz. Set the parallel hands to the analytic disk
+visibilities. With all parameters but flux fixed, an initial flux of
+2 Jy and five iterations, CASA's legacy `calibrater.modelfit` returns
+2.301 Jy. The other diagonal recovers 2.5 Jy.
+
+The scalar and vector visibility methods in `DiskShape` and
+`LimbDarkenedDiskShape` test `near(u + v, 0)` before rotating the
+baseline. Opposite coordinates cancel even when the disk is resolved.
+casa-rs checks the two projected coordinates separately and otherwise
+uses the existing disk transform. For a circular uniform disk this is
+`2 J₁(r)/r`, with `r = π × diameter_rad × frequency_Hz × hypot(u,v) / c`.
+The zero-spacing limit is one. The corrected fit recovers 2.5 Jy.
+
 ## Simulator component-list copies lose the limb-darkening exponent
 
 CASA 6.7.6.14 accepts a limb-darkened disk through a component record/table.

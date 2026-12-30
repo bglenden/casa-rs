@@ -145,7 +145,7 @@ fn a_gaussian_is_the_textbook_transform_of_its_axes() {
 }
 
 #[test]
-fn a_disk_is_two_j1_over_r_and_one_where_u_plus_v_is_zero() {
+fn a_disk_resolves_opposite_baseline_coordinates() {
     let diameter = 3.0 * ARCSEC;
     let disk = ComponentShape::new(
         direction(),
@@ -162,9 +162,17 @@ fn a_disk_is_two_j1_over_r_and_one_where_u_plus_v_is_zero() {
         2.0 * libm::j1(r) / r,
         "circular disk",
     );
-    // CASA tests u + v, not u and v, against zero.
+    // At 230 GHz this baseline lies just past the first null. Evaluating
+    // the power series for 2 J₁(r)/r gives the same negative lobe in both directions.
+    for u in [80.0, -80.0] {
+        close(
+            disk.visibility_scale([u, -u, 0.0], GHZ_230).expect("vis"),
+            -0.026_742_881_569_505_844,
+            "negative disk lobe",
+        );
+    }
     assert_eq!(
-        disk.visibility_scale([80.0, -80.0, 0.0], GHZ_230)
+        disk.visibility_scale([0.0, -0.0, 7.0], GHZ_230)
             .expect("vis"),
         1.0
     );
@@ -192,13 +200,14 @@ fn limb_darkening_reaches_the_uniform_disk_and_projected_sphere() {
                 3. * (radius.sin() - radius * radius.cos()) / radius.powi(3)
             };
             let u = radius * 299_792_458. / (std::f64::consts::PI * diameter * GHZ_230);
-            close(
-                limb.visibility([u, 0., 0.], GHZ_230, Polarisation::Stokes)
-                    .unwrap()[0]
-                    .re,
-                expected,
-                "limb analytic limit",
-            );
+            let diagonal = u * std::f64::consts::FRAC_1_SQRT_2;
+            for uvw in [[u, 0., 0.], [diagonal, -diagonal, 0.]] {
+                close(
+                    limb.visibility(uvw, GHZ_230, Polarisation::Stokes).unwrap()[0].re,
+                    expected,
+                    "limb analytic limit",
+                );
+            }
         }
     }
 }
