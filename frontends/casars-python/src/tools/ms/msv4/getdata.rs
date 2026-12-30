@@ -636,7 +636,7 @@ impl<'a> DataCollector<'a> {
         }
         if self.names.contains("time_centroid") {
             let tc = batch.timing.centroid.map_or(row.mjd_seconds, |c| {
-                c.get(sample).value().as_mjd() * 86_400.0
+                c.seconds_since(sample, MjdHighPrec::new(0.0, 0.0))
             });
             self.time_centroid.push(tc);
         }
