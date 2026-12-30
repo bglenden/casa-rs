@@ -589,10 +589,12 @@ fn select_page_expressions_use_the_query_style_and_numeric_values() {
 }
 
 #[test]
-fn select_distinct() {
+fn select_distinct_keeps_first_ordered_rows_before_pagination() {
     let table = catalog_table();
     let view = table.query("SELECT DISTINCT category").unwrap();
-    assert_eq!(view.row_count(), 5);
+    assert_eq!(view.row_numbers(), &[0, 1, 2, 3, 4]);
+    let page = "SELECT DISTINCT category ORDER BY flux DESC LIMIT 3 OFFSET 3";
+    assert_eq!(table.query(page).unwrap().row_numbers(), &[46, 45]);
 }
 
 #[test]

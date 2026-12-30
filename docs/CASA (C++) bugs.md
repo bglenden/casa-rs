@@ -75,6 +75,48 @@ gives the three expected counts of 2, 3 and 1 in both implementations.
 The numeric key preserves the distinctions already present in the
 projected dates.
 
+## A Python-style TaQL slice ending at zero can select every channel
+
+On the 1,058-row `mssel_test_small.ms` fixture, CASA 6.7.6.14 and
+casacore C++ select 370 rows with this query.
+
+```sql
+USING STYLE PYTHON SELECT * FROM "mssel_test_small.ms"
+WHERE ANY(FLAG[0:0,0:1])
+```
+
+Casacore converts the exclusive stop `0` to an inclusive `-1`, then
+resolves `-1` to the last channel. This gives the same rows as
+`FLAG[0:,0:1]`.
+
+casa-rs keeps Python's exclusive stop so that requesting zero channels
+cannot silently select the full band. The slice is empty and the query
+selects no rows. With `FLAG[0:1,0:1]`, all three implementations select
+368 rows. Ordinary one-based TaQL still includes the stop, so `1:1`
+selects the first element.
+
+## TaQL SELECT DISTINCT can change which values appear on a page (#3090)
+
+Create a catalog with integer IDs 0 through 49, flux `0.1 + 0.5 * id`,
+and categories `star`, `galaxy`, `pulsar`, `quasar`, `nebula` repeating
+in that order.
+
+```sql
+SELECT DISTINCT upper(category) AS KIND FROM catalog
+ORDER BY flux DESC LIMIT 3 OFFSET 1
+```
+
+On Linux, CASA 6.7.6.14 and casacore 3.7.1 return `STAR, PULSAR, QUASAR`.
+With `WHERE id >= 17` before `ORDER BY`, they return `PULSAR, GALAXY, STAR`.
+Casacore's `TableParseQuery::doDistinct` sorts the projected columns to
+remove duplicates, then restores the input order of the surviving rows.
+The sort can keep a later occurrence of a value.
+
+casa-rs keeps the first occurrence of each projected value in the ordered
+input before applying the offset and limit. Both queries therefore return
+`QUASAR, PULSAR, GALAXY`. Adding lower-flux duplicates leaves this page
+unchanged. This decision concerns `SELECT DISTINCT` only.
+
 ## Large spectral-window strides can select every channel (#21)
 
 CASA 6.7.6.14 on Linux with `ms_trial.ms` returns `[0, 2, 7, 1]` from
