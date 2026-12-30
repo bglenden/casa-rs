@@ -7222,6 +7222,28 @@ velocities retain zero rotational speed. This exception does not change image
 or ephemeris models. The controls are `test_manual_point_observer` and
 `setjy_default_applies_only_to_frequency_until_a_position_is_supplied`.
 
+## Polarized setjy virtual models can retain the wrong frequency frame
+
+CASA 6.7.6.14 can store the first channel's frequency with the frame of
+`reffreq`. For a manual point source with `fluxdensity=[2.4, 0.12, -0.20, 0.03]`,
+`spix=-0.74`, `scalebychan=True` and `usescratch=False`, a 1.4 GHz TOPO
+first channel and `reffreq='1.41GHz'` produce a virtual spectral index
+anchored at 1.4 GHz labelled LSRK. Regridding to LSRK and using
+`reffreq='TOPO 1.41GHz'` labels the 1.400138151795137 GHz LSRK channel TOPO.
+
+`Imager::sjy_makeComponentList` samples the polarized flux at the first
+channel. `FluxStandard::makeComponentList` passes only the numeric
+`MVFrequency` to `ComponentList::setRefFrequency`, which retains the
+spectrum's previous frame. A reader interpreting that label would assign
+the flux to a different physical frequency.
+
+casa-rs keeps the measured channel's value and frame together.
+`verify_polarized_frames` in `tools/casa-compat/setjy_manual_oracle.py`
+checks both labels in each direction and both same-frame controls.
+The returned fluxes, scratch visibilities and virtual model subtraction
+retain their usual comparisons. This metadata difference is independent
+of the unconfigured observer correction above.
+
 ## GridFT's visibility phase uses a single-precision pi constant
 
 - Status: CASA defect; casa-rs retains double-precision phase arithmetic (#1295).
