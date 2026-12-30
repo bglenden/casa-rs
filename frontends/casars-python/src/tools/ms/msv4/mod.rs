@@ -391,7 +391,11 @@ impl Msv4SelectionState {
             else {
                 return Ok(false);
             };
-            parsed.push(stokes.name().to_owned());
+            // CASA selects each stored correlation once, in first-requested order.
+            let name = stokes.name();
+            if !parsed.iter().any(|known| known == name) {
+                parsed.push(name.to_owned());
+            }
         }
         let dds = data_descriptions(&catalogue);
         for partition in &catalogue.partitions {
