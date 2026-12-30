@@ -1586,6 +1586,28 @@ uses a fresh simulator for each integration. casa-rs refreshes when the
 requested angle threshold is crossed; the independent refreshed signal
 differs from a frozen beam by 0.56%.
 
+## VLA beam squint depends on the component coordinate frame
+
+In CASA 6.7.6.14, predict a single unpolarized 1 Jy point at J2000
+`(2.6198, 0.5917)` radians with the phase centre and pointing both at J2000
+`(2.618, 0.593)`. Use the default VLA beam, 25 m antennas, an equatorial
+mount to hold the feed angle at zero, one 1.4 GHz channel and circular
+feeds. Run `sm.setvp(dovp=True, dosquint=True, parangleinc="360deg")`
+and `sm.predict(complist=..., incremental=False)` on fresh copies of the
+same MS with autocorrelations enabled.
+
+The zero-baseline RR and LL amplitudes are 0.858152 and 0.920432 Jy.
+Expressing only the component direction in GALACTIC with `me.measure`
+changes them to 0.889754 and 0.886818 Jy. Converting it back to J2000
+restores both values. With squint disabled both hands give 0.890286 Jy
+in either frame.
+
+The separation stays at 0.001979912 rad, but the position angle east of
+local north changes from 131.012° to 42.294°. Applying the same numerical
+squint offsets in each frame's axes reproduces both pairs. The physical
+beam should stay fixed when the same point is relabeled. For these fixed
+frames casa-rs evaluates the squint in J2000 and retains the first pair.
+
 ## EVLA component dosquint is a no-op
 
 CASA 6.7.6.14 accepts `sm.setvp(dosquint=True)` for EVLA, but logs
