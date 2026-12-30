@@ -27,7 +27,11 @@ for cubes. Small diagnostic cases help localize a cost.
 
 ## Compare equivalent work
 
-Prebuild release binaries with matched compiler settings. Set
+For native A/B comparisons, prebuild casa-rs release binaries with matched
+compiler settings. For CASA reference timing, use only the official prebuilt
+pinned CASA release, not a local source build; follow the
+[reference binary policy](../../../TESTING.md#casa-reference-binaries-for-performance-measurements).
+Local CASA builds can supply diagnostic comparisons, not reference timings. Set
 `IMAGER_BENCH_PREBUILT=1` to keep Cargo checks outside timed runs.
 Record revisions, diagnostic patches, the linked FFTW library and its
 SIMD codelets. Check the actual backend, precision, workers and memory
