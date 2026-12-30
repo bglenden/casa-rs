@@ -2341,6 +2341,22 @@ affected: with four windows its table has solutions for all four, and every
 window is corrupted. casa-rs simulates a leakage for every window. The CASA
 comparison, `corrupt-leakage`, observes two windows.
 
+## Simulator corruption can reorder correlations even with zero leakage
+
+In CASA 6.7.6.14, use a three-antenna MS with cross-correlations only
+and `CORR_TYPE=[XX, YY, XY, YX]`. Set `DATA` in each channel to
+`[1+2j, 3+4j, 5+6j, 7+8j]` in that order. Call `sm.openfromms`,
+`sm.setleakage(table='d.cal', amplitude=[0, 0], offset=[0, 0])`,
+`sm.corrupt()` and `sm.close()`. All D Jones coefficients are zero
+and unflagged, yet CASA writes `[1+2j, 7+8j, 3+4j, 5+6j]` to both
+`DATA` and `CORRECTED_DATA`. The polarization labels stay unchanged,
+so the original YX value now appears as YY.
+
+The same permutation occurs for `[RR, LL, RL, LR]`. CASA preserves
+the input with `[XX, XY, YX, YY]` and `[RR, RL, LR, LL]`. Casa-rs
+resolves the receptor pairs from the declared correlations and preserves
+the input order in all four cases. Zero leakage must leave `DATA` unchanged.
+
 ## `setleakage` draws one leakage per window for the whole run
 
 - Status: CASA behaviour casa-rs follows (#841 Phase 3)
