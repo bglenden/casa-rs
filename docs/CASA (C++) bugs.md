@@ -14340,6 +14340,34 @@ restored images then agree in brightness unit, pixel mask and values
 (normalized RMS error below 0.0000005). This is separate from the
 upstream TP feather exception in the same guide.
 
+## `tclean` drops the last plane of a reversed LSRK cube at a half-channel offset
+
+In CASA 6.7.6.14 use one ascending LSRK spectral window with 16 channels
+spaced 1 MHz apart starting at 100 GHz. Set unflagged XX and YY
+`CORRECTED_DATA` to 1 Jy at the phase centre and both weights to one.
+At 100 GHz put 15 cross-baseline rows at each combination of
+`u × 128 × Δx ∈ {7, 13, 21, 27}` and `v × 96 × Δy ∈ {−15, −4, 9}`,
+with u and v in wavelengths, signed pixel increments in radians and
+w zero. Run `tclean` with `datacolumn='corrected'`, Stokes I,
+`gridder='standard'`, `specmode='cube'`, `outframe='LSRK'`,
+`start='100008500000Hz'`, `width='-1MHz'`, `nchan=6`,
+`interpolation='linear'`, `weighting='uniform'`, `perchanweightdensity=True`,
+`imsize=[128,96]`, `cell='2arcsec'`, `pblimit=-0.2`, `niter=0` and
+`restoration=False`.
+
+In this LSRK setup CASA gives sums of weights `[12, 12, 12, 12, 12, 0]`
+to rounding and zeros the entire PSF and residual at 100.0035 GHz. Changing only
+`nchan` to 7 restores that plane and moves the loss to 100.0025 GHz.
+A descending input with `start='100003500000Hz'` and `width='1MHz'`
+also loses the final plane. Briggs weighting at robustness 0.5 does too.
+Matching the axis directions, shifting the start by 1 kHz either way,
+or disabling per-channel density preserves all six uniform planes.
+
+Both neighbours of every requested frequency contain the same 1 Jy
+signal. Each occupied cell contributes 30 unit samples divided by its
+density of 30. `casa-rs` keeps the expected uniform weight sum of 12
+and dirty centre of 1 Jy/beam in every plane, including the last.
+
 ## Per-channel Briggs cube PSF counts samples rejected from the residual (#2769)
 
 CASA 6.7.6.14, `synthesis/TransformMachines2/FTMachine.cc`,
