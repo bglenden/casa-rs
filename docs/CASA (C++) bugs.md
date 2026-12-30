@@ -6266,6 +6266,30 @@ requested epoch. Setting an epoch enables the queries on the retained
 table again. The oracle runs each missing-epoch probe in its own process
 with core files disabled (#1252).
 
+## Position angles can collapse to zero near a celestial pole
+
+In CASA 6.7.6.14, use two J2000 direction records with
+`me.posangle` and `me.separation`. Set their `m0` longitudes to 0 and π/2
+radians. Set both `m1` latitudes to δ = π/2 − π/(180 × 3,600,000)
+radians, one milliarcsecond from the north pole. Pass the records with
+scalar quantities in radians directly. A preliminary call to
+`me.direction` rounds these latitudes to the pole.
+
+The separation is about 1.414 milliarcseconds, yet the position angle is
+0°. The east and north components of the second direction in the first
+direction's tangent plane are cos δ and sin δ cos δ. The bearing east of
+north is therefore `atan2(1, sin δ)`, about 45°. Negating both latitudes
+also gives 0° in CASA where the bearing is about 135°. Moving both
+directions three milliarcseconds from either pole recovers those bearings.
+
+The C++ `MVDirection::positionAngle` result reproduces this loss. Both
+vertical direction cosines round to 1 at the northern test positions or
+−1 at the southern ones. Reconstructing the transverse components as
+`sqrt(abs(1 - z*z))` then gives zero even though the horizontal vector
+components still distinguish the directions. The Rust `MDirection` core
+retains the expected bearings. The separate Python measures tool follows
+CASA's vertical-component calculation.
+
 ## Direction shifts can use the wrong longitude quadrant
 
 CASA 6.7.6.14 derives the longitude increment for `me.shift` from an
@@ -9073,6 +9097,23 @@ member paths across parent directories.
 
 See [#1749](https://github.com/bglenden/casa-rs/issues/1749).
 
+## A strided image-expression read can shift the INDEXIN mask
+
+On CASA 6.7.6.14, create a Float image `a.im` of shape `[7, 5, 1, 9]` with
+all pixels valid. Open `ia.imagecalc(pixels='"a.im"[indexin(0,[0,2,4,6])]')`
+and read its mask with `getchunk(getmask=True)`. The first axis alternates
+true and false starting with true. Selecting every second pixel of that
+result gives four true values. A direct mask read with `blc=[0,0,0,0]`,
+`trc=[6,4,0,8]` and `inc=[2,2,1,2]` instead gives true, false, true, false.
+The equivalent selector `indexin(0,[0:6:2])` gives the same discrepancy.
+
+The INDEXIN branch of casacore's `LELFunctionBool::eval` uses the section
+start and length and advances the selected index by one regardless of the
+read increment. The existing casa-rs `MaskExpression::eval_section_for_shape`
+contract uses the sampled lattice positions. Both forms select positions
+0, 2, 4 and 6 in this example. This keeps a section consistent with the
+corresponding pixels of the full mask.
+
 ## `calcmask` can crash on decisive Boolean validity
 
 In CASA 6.7.6.14, create `source.im` as a float image with values
@@ -9979,6 +10020,23 @@ CASA 6.7.6.14 applies the direction conversion in `coordsys.setconversiontype`
 before it validates the requested spectral frame. With `direction="GALACTIC"`
 and `spectral="invalid"`, the call raises after changing the direction
 conversion. casa-rs preserves both conversion layers when the call fails.
+
+## Sampled spectral frequencies can depend on NumPy byte order and stride
+
+On a little-endian host, CASA 6.7.6.14 accepts
+`cs.setspectral(frequencies={"value": column, "unit": "MHz"})` with a
+big-endian Float32 FITS table column containing `[1400, 1401, 1402]`.
+It stores the middle channel at about `3.00160934e-33 Hz`. This matches
+reading the same bytes as native-endian floats. The error persists after
+saving and reopening an image. casa-rs stores `1401000000 Hz`.
+
+A packed NumPy record with a native Float64 frequency followed by a
+Float32 weight gives the frequency column a 12-byte stride. With
+`[1400, 1400.052, 1400.104]` MHz and weights of `0.5`, both CASA and
+casa-rs store the middle channel near `7062.5 Hz`, consistent with an
+8-byte stride. The expected value is `1400052000 Hz`. Using
+`np.ascontiguousarray(column, dtype=np.float64)` as the frequency values
+preserves the expected frequencies in both cases.
 
 ## Rebuilding a sampled spectral axis can relabel its rest frequency
 

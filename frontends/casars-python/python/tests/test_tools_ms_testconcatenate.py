@@ -334,6 +334,48 @@ def test_ordinary_donor_field_gets_the_missing_ephemeris_id(native_dataset, tmp_
         assert tab.done()
 
 
+@pytest.mark.parametrize(
+    ("target_units", "target_offset", "donor_units", "donor_offset", "rows"),
+    [
+        (["deg", "deg"], [3, 4], ["deg", "arcmin"], [180, 240], 4),
+        (["arcmin", "deg"], [0.05, 0], ["arcsec", "arcmin"], [3, 0], 4),
+        (["arcmin", "deg"], [np.nextafter(0.05, 0), 0], ["arcsec", "arcmin"], [3, 0], 8),
+    ],
+    ids=["component-units", "equal-offsets", "one-ulp-difference"],
+)
+def test_feed_beam_offsets_match_exactly_in_degrees(
+    native_dataset, tmp_path, concat_api, target_units, target_offset, donor_units, donor_offset, rows,
+):
+    attached, donor = copy_inputs(native_dataset, tmp_path)
+    for path, units, offset in (
+        (attached, target_units, target_offset),
+        (donor, donor_units, donor_offset),
+    ):
+        table = pinned_casa().table()
+        assert table.open(str(path / "FEED"), nomodify=False)
+        assert table.putcolkeyword("BEAM_OFFSET", "QuantumUnits", units)
+        for row in range(table.nrows()):
+            assert table.putcell("BEAM_OFFSET", row, np.array([[0, 0], offset], dtype=float))
+        assert table.done()
+
+    tool = concat_api.ms()
+    assert tool.open(str(attached), nomodify=False)
+    assert tool.testconcatenate(str(donor))
+    assert tool.done()
+    for api in (tools, pinned_casa()):
+        table = api.table()
+        assert table.open(str(attached / "FEED"))
+        assert table.nrows() == rows
+        assert list(table.getcolkeyword("BEAM_OFFSET", "QuantumUnits")) == target_units
+        np.testing.assert_array_equal(table.getcell("BEAM_OFFSET", 0)[1], target_offset)
+        assert table.done()
+        assert table.open(str(donor / "FEED"))
+        assert table.nrows() == 4
+        assert list(table.getcolkeyword("BEAM_OFFSET", "QuantumUnits")) == donor_units
+        np.testing.assert_array_equal(table.getcell("BEAM_OFFSET", 0)[1], donor_offset)
+        assert table.done()
+
+
 def install_partial_feeds(api, attached, donor):
     table = api.table()
     for path, extra_id in ((attached, 0), (donor, 19)):

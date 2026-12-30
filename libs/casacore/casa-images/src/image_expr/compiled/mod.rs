@@ -23,9 +23,10 @@ use ndarray::{IxDyn, Zip};
 use crate::error::ImageError;
 use crate::image::{ImageInterface, ImagePixel, PagedImage};
 use crate::image_expr_lel::{
-    WelfordAccum, broadcast_array, broadcast_lattice_array, can_broadcast_to, choose_rhs_meta,
-    combine_slice_masks, eval_indexin, eval_pa, eval_spectral_index, fractile_in_place,
-    rebin_child_slice, rebin_mask_slice, rebin_reduce_slice, slice_for_broadcast_child,
+    IndexSelection, WelfordAccum, broadcast_array, broadcast_lattice_array, can_broadcast_to,
+    choose_rhs_meta, combine_slice_masks, eval_indexin, eval_pa, eval_spectral_index,
+    fractile_in_place, rebin_child_slice, rebin_mask_slice, rebin_reduce_slice,
+    slice_for_broadcast_child,
 };
 use crate::image_expr_ops::{apply_binary, apply_unary};
 use crate::image_info::ImageInfo;
@@ -439,7 +440,7 @@ enum CompiledMaskExprNode<T: ImageExprValue> {
     },
     IndexIn {
         axis: i64,
-        indices: Vec<i64>,
+        indices: IndexSelection,
     },
 }
 

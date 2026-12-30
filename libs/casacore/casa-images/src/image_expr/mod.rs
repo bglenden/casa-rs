@@ -43,10 +43,7 @@
 //! | 2-arg functions | 8 | 8 | — | pow, fmod, atan2, min, max, length, fractile, replace¹ |
 //! | 3-arg functions | 2 | 2 | — | iif, fractilerange (3-arg) |
 //! | Type-changing | 4 | — | 4 | real, imag, arg, complex² |
-//! | Deferred | 1 | — | — | `indexin` (requires array literal syntax) |
-//!
-//! **Parser-accessible: 56/57.** Type-changing functions (4) are typed API only.
-//! INDEXIN is deferred.
+//! | Axis selection | 1 | 1 | 1 | `indexin` (zero-based indices and inclusive ranges) |
 //!
 //! ¹ `mask()` and `replace()` propagate source pixel masks through the
 //!   built-in unary/binary numeric DAG so expressions like `mask(a + 1)` and
@@ -70,8 +67,9 @@ use ndarray::Zip;
 use crate::error::ImageError;
 use crate::image::{ImageInterface, ImagePixel, PagedImage};
 use crate::image_expr_lel::{
-    broadcast_shapes, can_broadcast_to, choose_rhs_meta, combine_optional_masks, rebin_coordinates,
-    rebin_mask_slice, rebin_shape, replace_stokes_with_pangle, spectral_frequencies_hz,
+    IndexSelection, broadcast_shapes, can_broadcast_to, choose_rhs_meta, combine_optional_masks,
+    rebin_coordinates, rebin_mask_slice, rebin_shape, replace_stokes_with_pangle,
+    spectral_frequencies_hz,
 };
 use crate::image_info::ImageInfo;
 
@@ -958,7 +956,7 @@ enum MaskExprNode<'a, T: ImageExprValue> {
     /// Axis coordinate index membership test: `indexin(axis, [i0, ...])`.
     IndexIn {
         axis: i64,
-        indices: Vec<i64>,
+        indices: IndexSelection,
     },
 }
 
@@ -1312,6 +1310,16 @@ impl<'a, T: ImageExprValue + PartialOrd> MaskExprBuilder<'a, T> {
     ///
     /// Evaluates to `true` where the 0-based coordinate on `axis` appears in `indices`.
     pub fn index_in(axis: i64, indices: Vec<i64>) -> Self {
+        Self::index_selection(
+            axis,
+            IndexSelection {
+                points: indices,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub(crate) fn index_selection(axis: i64, indices: IndexSelection) -> Self {
         Self {
             node: MaskExprNode::IndexIn { axis, indices },
             shape: vec![],

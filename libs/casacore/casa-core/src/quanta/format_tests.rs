@@ -91,6 +91,19 @@ fn times_format_as_casa_formats_them() {
         (date, &["boost"], 0, "01-Jan-2020 12:30:15"),
         (date, &["ymd", "clean"], 0, "2020/01/01/12:30:15"),
         (date, &["ymd", "day"], 0, "Wed-2020/01/01/12:30:15"),
+        (
+            date,
+            &["day", "mjd", "use_space"],
+            9,
+            "Wed 58849/12:30:15.500",
+        ),
+        // MVAngle rounds the clock independently of the MVTime date.
+        (
+            "2020/02/29/23:59:59.99999",
+            &["day", "dmy"],
+            9,
+            "Sat-29-Feb-2020/24:00:00.000",
+        ),
         (date, &["ymd", "use_space"], 0, "2020/01/01 12:30:15"),
         ("58849.5d", &["ymd"], 0, "2020/01/01/12:00:00"),
         ("12h30m", &[], 0, "12:30:00"),

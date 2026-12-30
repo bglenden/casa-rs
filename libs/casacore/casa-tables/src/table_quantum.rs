@@ -378,7 +378,6 @@ impl<'a> ScalarQuantColumnMut<'a> {
 ///   `String` column.
 pub struct ArrayQuantColumn<'a> {
     table: &'a Table,
-    column_name: String,
     desc: TableQuantumDesc,
     fixed_units: Vec<Unit>,
     convert_unit: Option<Unit>,
@@ -399,7 +398,6 @@ impl<'a> ArrayQuantColumn<'a> {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             table,
-            column_name: column.to_owned(),
             desc,
             fixed_units,
             convert_unit: None,
@@ -428,96 +426,102 @@ impl<'a> ArrayQuantColumn<'a> {
 
     /// Reads all quantities at `row`, returned as a `Vec<Quantity>`.
     ///
-    /// The array is flattened to a vector of quantities in row-major order.
+    /// The result is row-major. Fixed units cycle in casacore's
+    /// first-axis-fastest order, regardless of the array's memory layout.
     pub fn get(&self, row: usize) -> Result<Vec<Quantity>, TableError> {
-        let arr = self.table.cell_accessor(row, &self.column_name)?.array()?;
-        let values = array_to_f64_vec(arr, row, &self.column_name)?;
-
-        if self.desc.is_unit_variable() {
-            self.get_variable(row, &values)
-        } else {
-            self.get_fixed(&values)
+        let column = self.desc.column_name();
+        let arr = self.table.row_accessor().array_cell(row, column)?;
+        match arr {
+            ArrayValue::Float64(a) => self.read(row, a.shape(), a.iter().copied()),
+            ArrayValue::Float32(a) => self.read(row, a.shape(), a.iter().map(|&v| f64::from(v))),
+            ArrayValue::Int32(a) => self.read(row, a.shape(), a.iter().map(|&v| f64::from(v))),
+            ArrayValue::Int64(a) => self.read(row, a.shape(), a.iter().map(|&v| v as f64)),
+            _ => Err(TableError::Storage(format!(
+                "column '{column}' at row {row}: expected numeric array"
+            ))),
         }
     }
 
-    fn get_fixed(&self, values: &[f64]) -> Result<Vec<Quantity>, TableError> {
-        let units = if !self.fixed_units.is_empty() {
-            &self.fixed_units
-        } else {
-            return Ok(values.iter().map(|&v| Quantity::dimensionless(v)).collect());
-        };
-        let unit_count = units.len();
-
+    fn read(
+        &self,
+        row: usize,
+        shape: &[usize],
+        values: impl ExactSizeIterator<Item = f64>,
+    ) -> Result<Vec<Quantity>, TableError> {
         let mut result = Vec::with_capacity(values.len());
-        for (i, &v) in values.iter().enumerate() {
-            let q = Quantity::with_unit(v, units[i % unit_count].clone());
-            if let Some(ref target) = self.convert_unit {
-                let converted = q
-                    .get_value_in(target)
-                    .map_err(|e| TableError::Storage(format!("unit conversion failed: {e}")))?;
-                result.push(Quantity::with_unit(converted, target.clone()));
+        let mut push = |value, unit| -> Result<(), TableError> {
+            let q = Quantity::with_unit(value, unit);
+            result.push(if let Some(target) = &self.convert_unit {
+                q.convert(target)
+                    .map_err(|e| TableError::Storage(format!("unit conversion failed: {e}")))?
             } else {
-                result.push(q);
+                q
+            });
+            Ok(())
+        };
+        if let Some(units_col) = self.desc.unit_column_name() {
+            let parse = |name: &str| {
+                Unit::new(name).map_err(|e| {
+                    TableError::Storage(format!("invalid unit '{name}' at row {row}: {e}"))
+                })
+            };
+            match self.table.cell_accessor(row, units_col)?.value()? {
+                Some(Value::Array(ArrayValue::String(units))) => {
+                    if units.len() != values.len() {
+                        return Err(TableError::Storage(format!(
+                            "unit array length {} != value array length {} at row {row}",
+                            units.len(),
+                            values.len()
+                        )));
+                    }
+                    for (value, name) in values.zip(units) {
+                        push(value, parse(name)?)?;
+                    }
+                }
+                Some(Value::Scalar(ScalarValue::String(name))) => {
+                    let unit = parse(name)?;
+                    for value in values {
+                        push(value, unit.clone())?;
+                    }
+                }
+                _ => {
+                    return Err(TableError::Storage(format!(
+                        "units column '{units_col}' has no String value at row {row}"
+                    )));
+                }
+            }
+        } else {
+            match self.fixed_units.as_slice() {
+                [] => result.extend(values.map(Quantity::dimensionless)),
+                [unit] => {
+                    for value in values {
+                        push(value, unit.clone())?;
+                    }
+                }
+                units => {
+                    for (index, value) in values.enumerate() {
+                        let offset = casacore_offset(index, shape);
+                        push(value, units[offset % units.len()].clone())?;
+                    }
+                }
             }
         }
         Ok(result)
     }
+}
 
-    fn get_variable(&self, row: usize, values: &[f64]) -> Result<Vec<Quantity>, TableError> {
-        let units_col = self.desc.unit_column_name().unwrap();
-
-        // Try array units column first (per-element), then scalar (per-row).
-        let cell = self.table.cell_accessor(row, units_col)?.value()?;
-        match cell {
-            Some(Value::Array(ArrayValue::String(arr))) => {
-                let unit_strs: Vec<&str> = arr.iter().map(|s| s.as_str()).collect();
-                if unit_strs.len() != values.len() {
-                    return Err(TableError::Storage(format!(
-                        "unit array length {} != value array length {} at row {row}",
-                        unit_strs.len(),
-                        values.len()
-                    )));
-                }
-                let mut result = Vec::with_capacity(values.len());
-                for (&v, unit_str) in values.iter().zip(unit_strs) {
-                    let unit = Unit::new(unit_str).map_err(|e| {
-                        TableError::Storage(format!("invalid unit '{unit_str}' at row {row}: {e}"))
-                    })?;
-                    let q = Quantity::with_unit(v, unit);
-                    if let Some(ref target) = self.convert_unit {
-                        let converted = q.get_value_in(target).map_err(|e| {
-                            TableError::Storage(format!("unit conversion failed: {e}"))
-                        })?;
-                        result.push(Quantity::with_unit(converted, target.clone()));
-                    } else {
-                        result.push(q);
-                    }
-                }
-                Ok(result)
-            }
-            Some(Value::Scalar(ScalarValue::String(unit_str))) => {
-                let unit = Unit::new(unit_str).map_err(|e| {
-                    TableError::Storage(format!("invalid unit '{unit_str}' at row {row}: {e}"))
-                })?;
-                let mut result = Vec::with_capacity(values.len());
-                for &v in values {
-                    let q = Quantity::with_unit(v, unit.clone());
-                    if let Some(ref target) = self.convert_unit {
-                        let converted = q.get_value_in(target).map_err(|e| {
-                            TableError::Storage(format!("unit conversion failed: {e}"))
-                        })?;
-                        result.push(Quantity::with_unit(converted, target.clone()));
-                    } else {
-                        result.push(q);
-                    }
-                }
-                Ok(result)
-            }
-            _ => Err(TableError::Storage(format!(
-                "units column '{units_col}' has no String value at row {row}"
-            ))),
-        }
+/// Expand a row-major index from the last axis and accumulate the
+/// first-axis-fastest offset used by ArrayQuantColumn::getData.
+fn casacore_offset(mut index: usize, shape: &[usize]) -> usize {
+    let Some((&first, rest)) = shape.split_first() else {
+        return 0;
+    };
+    let mut offset = 0;
+    for &length in rest.iter().rev() {
+        offset = offset * length + index % length;
+        index /= length;
     }
+    offset * first + index
 }
 
 // ─── ArrayQuantColumnMut (write) ───────────────────────────────────────────
@@ -643,18 +647,6 @@ fn scalar_to_f64(sv: &ScalarValue, row: usize, column: &str) -> Result<f64, Tabl
         ScalarValue::Int64(v) => Ok(*v as f64),
         _ => Err(TableError::Storage(format!(
             "column '{column}' at row {row}: expected numeric scalar"
-        ))),
-    }
-}
-
-fn array_to_f64_vec(av: &ArrayValue, row: usize, column: &str) -> Result<Vec<f64>, TableError> {
-    match av {
-        ArrayValue::Float64(arr) => Ok(arr.iter().copied().collect()),
-        ArrayValue::Float32(arr) => Ok(arr.iter().map(|&v| v as f64).collect()),
-        ArrayValue::Int32(arr) => Ok(arr.iter().map(|&v| v as f64).collect()),
-        ArrayValue::Int64(arr) => Ok(arr.iter().map(|&v| v as f64).collect()),
-        _ => Err(TableError::Storage(format!(
-            "column '{column}' at row {row}: expected numeric array"
         ))),
     }
 }

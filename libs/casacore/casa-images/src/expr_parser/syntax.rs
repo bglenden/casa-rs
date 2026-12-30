@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use super::*;
+use crate::image_expr_lel::IndexSelection;
 
 #[derive(Clone, Copy)]
 pub(super) struct ScalarLiteral {
@@ -541,9 +542,14 @@ where
 
         // Expect comma and second argument
         self.expect(&Token::Comma)?;
+        let index_in = name.eq_ignore_ascii_case("indexin");
         let previous_indices = self.integer_array_argument;
-        self.integer_array_argument =
-            name.eq_ignore_ascii_case("indexin") || name.eq_ignore_ascii_case("rebin");
+        self.integer_array_argument = index_in || name.eq_ignore_ascii_case("rebin");
+        if index_in {
+            let result = self.parse_index_in(arg1, pos);
+            self.integer_array_argument = previous_indices;
+            return result;
+        }
         let arg2 = self.parse_expression();
         self.integer_array_argument = previous_indices;
         let arg2 = arg2?;
@@ -941,34 +947,6 @@ where
                     })
                     .map(|r| ExprNode::numeric(r, false))
             }
-            "indexin" => {
-                let axis = match arg1 {
-                    ExprNode::Scalar(v) if (v.value - v.value.round()).abs() < 1e-9 => {
-                        v.value.round() as i64
-                    }
-                    _ => {
-                        return Err(ExprParseError {
-                            message: "indexin() first argument must be an integer axis".into(),
-                            position: pos,
-                        });
-                    }
-                };
-                let indices = match arg2 {
-                    ExprNode::IntArray(vals) => vals,
-                    ExprNode::Scalar(v) if (v.value - v.value.round()).abs() < 1e-9 => {
-                        vec![v.value.round() as i64]
-                    }
-                    _ => {
-                        return Err(ExprParseError {
-                            message:
-                                "indexin() second argument must be an integer or integer array"
-                                    .into(),
-                            position: pos,
-                        });
-                    }
-                };
-                Ok(ExprNode::Mask(MaskExprBuilder::index_in(axis, indices)))
-            }
             "rebin" => {
                 let single = arg1.single_precision();
                 let expr = arg1.into_numeric(pos)?;
@@ -1092,7 +1070,40 @@ where
         Ok(ExprNode::numeric(expr, single))
     }
 
+    // Above the consecutive-integer limit a rounded float can select a different
+    // pixel. Recover the integer from the source, including a separated sign.
+    fn integer_value(
+        &self,
+        position: usize,
+        literal: ScalarLiteral,
+    ) -> Result<i64, ExprParseError> {
+        const SINGLE_LIMIT: f64 = (1_u64 << f32::MANTISSA_DIGITS) as f64;
+        const DOUBLE_LIMIT: f64 = (1_u64 << f64::MANTISSA_DIGITS) as f64;
+        let limit = if literal.single_precision {
+            SINGLE_LIMIT
+        } else {
+            DOUBLE_LIMIT
+        };
+        if literal.value.abs() < limit {
+            return Ok(literal.value.round() as i64);
+        }
+        let text = self.lexer.src[position..self.current_pos].trim_end();
+        let digits = text.strip_prefix(['+', '-']).unwrap_or(text).trim_start();
+        // Keep the ordinary scalar expression rules for non-integer spellings.
+        if literal.value.abs() < DOUBLE_LIMIT && !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(literal.value.round() as i64);
+        }
+        let magnitude = digits.parse::<u64>().ok().map(i128::from);
+        magnitude
+            .and_then(|n| i64::try_from(if text.starts_with('-') { -n } else { n }).ok())
+            .ok_or_else(|| ExprParseError {
+                message: "expected an exact integer literal in the i64 range".into(),
+                position,
+            })
+    }
+
     fn parse_array_element(&mut self) -> Result<i64, ExprParseError> {
+        let position = self.current_pos;
         let neg = if self.current == Token::Minus {
             self.advance()?;
             true
@@ -1105,8 +1116,10 @@ where
         match self.current {
             Token::Number(value) if (value - value.round()).abs() < 1e-9 => {
                 self.advance()?;
-                let n = value.round() as i64;
-                Ok(if neg { -n } else { n })
+                self.integer_value(
+                    position,
+                    ScalarLiteral::double(if neg { -value } else { value }),
+                )
             }
             _ => Err(ExprParseError {
                 message: format!(
@@ -1118,13 +1131,59 @@ where
         }
     }
 
-    fn parse_array_literal(&mut self) -> Result<ExprNode<'a, T>, ExprParseError> {
+    fn parse_index_in(
+        &mut self,
+        axis: ExprNode<'a, T>,
+        pos: usize,
+    ) -> Result<ExprNode<'a, T>, ExprParseError> {
+        let indices = if self.current == Token::LBracket {
+            self.parse_integer_list(true)?
+        } else {
+            let position = self.current_pos;
+            let points = match self.parse_expression()? {
+                ExprNode::IntArray(values) => values,
+                ExprNode::Scalar(v) if (v.value - v.value.round()).abs() < 1e-9 => {
+                    vec![self.integer_value(position, v)?]
+                }
+                _ => {
+                    return Err(ExprParseError {
+                        message: "indexin() second argument must be an integer or integer array"
+                            .into(),
+                        position: pos,
+                    });
+                }
+            };
+            IndexSelection {
+                points,
+                ..Default::default()
+            }
+        };
+        self.expect(&Token::RParen)?;
+        let axis = match axis {
+            ExprNode::Scalar(v) if (v.value - v.value.round()).abs() < 1e-9 => {
+                v.value.round() as i64
+            }
+            _ => {
+                return Err(ExprParseError {
+                    message: "indexin() first argument must be an integer axis".into(),
+                    position: pos,
+                });
+            }
+        };
+        Ok(ExprNode::Mask(MaskExprBuilder::index_selection(
+            axis, indices,
+        )))
+    }
+
+    fn parse_integer_list(&mut self, index_set: bool) -> Result<IndexSelection, ExprParseError> {
         self.expect(&Token::LBracket)?;
-        let mut values = Vec::new();
+        let mut values = IndexSelection::default();
         if self.current == Token::RBracket {
             self.advance()?;
-            return Ok(ExprNode::IntArray(values));
+            return Ok(values);
         }
+        let list_start = self.current_pos;
+        let mut stepped = false;
         loop {
             let start = self.parse_array_element()?;
             if self.current == Token::Colon {
@@ -1136,9 +1195,30 @@ where
                         position: self.current_pos,
                     });
                 }
-                values.extend(start..=end);
+                if index_set {
+                    let step = if self.current == Token::Colon {
+                        stepped = true;
+                        self.advance()?;
+                        let position = self.current_pos;
+                        let increment = self.parse_array_element()?;
+                        if increment <= 0 {
+                            return Err(ExprParseError {
+                                message: "indexin() requires a positive integer step".into(),
+                                position,
+                            });
+                        }
+                        increment as u64
+                    } else {
+                        1
+                    };
+                    if end >= 0 {
+                        values.ranges.push((start.max(0) as u64, end as u64, step));
+                    }
+                } else {
+                    values.points.extend(start..=end);
+                }
             } else {
-                values.push(start);
+                values.points.push(start);
             }
             if self.current == Token::Comma {
                 self.advance()?;
@@ -1146,8 +1226,22 @@ where
             }
             break;
         }
+        // CASA requires unsigned decimal integers throughout a stepped list.
+        // Keep signed and integral floating-point extensions for legacy lists.
+        if stepped
+            && let Some(offset) = self.lexer.src[list_start..self.current_pos]
+                .bytes()
+                .position(|c| {
+                    !(c.is_ascii_digit() || c.is_ascii_whitespace() || matches!(c, b',' | b':'))
+                })
+        {
+            return Err(ExprParseError {
+                message: "stepped indexin() lists require unsigned decimal integers".into(),
+                position: list_start + offset,
+            });
+        }
         self.expect(&Token::RBracket)?;
-        Ok(ExprNode::IntArray(values))
+        Ok(values)
     }
 
     fn parse_typed_array_literal(&mut self) -> Result<ExprNode<'a, T>, ExprParseError> {
@@ -1237,7 +1331,7 @@ where
             Token::LBracket if self.casa_scalar_literals && !self.integer_array_argument => {
                 self.parse_typed_array_literal()
             }
-            Token::LBracket => self.parse_array_literal(),
+            Token::LBracket => Ok(ExprNode::IntArray(self.parse_integer_list(false)?.points)),
             Token::Number(value) => {
                 let text = &self.lexer.src[self.current_pos..self.lexer.pos];
                 let literal = if self.casa_scalar_literals {
