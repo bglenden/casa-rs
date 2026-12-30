@@ -9,7 +9,7 @@
 //! as a separate statement, and its machine rotates even between two equal
 //! directions, which leaves a rounding residue CASA's gridders depend on.
 
-use super::direction::MDirection;
+use super::direction::{DirectionRef, MDirection};
 use super::{MeasFrame, MeasureError};
 
 /// casacore `UVWMachine` for an explicit output direction, both directions
@@ -30,13 +30,20 @@ pub struct UvwMachine {
     phase_rotation: [f64; 3],
 }
 
+// Only construction converts the phase centre. A frame refresh uses the
+// original phase vector even when the basis directions have moved.
+enum Phase<'a> {
+    ConvertedInput(&'a MDirection),
+    Retain([f64; 3]),
+}
+
 impl UvwMachine {
     /// The machine from UVW phased on `input` to UVW phased on `output`,
     /// both J2000 (the reference-frame conversion of casacore's machine is
     /// then the identity, and is not formed).
     #[must_use]
     pub fn new(output: &MDirection, input: &MDirection) -> Self {
-        Self::from_frame_rotation(output, input, input, IDENTITY)
+        Self::from_frame_rotation(output, input, Phase::ConvertedInput(input), IDENTITY)
     }
 
     /// Build casacore's explicit-output machine with reference conversion.
@@ -54,21 +61,12 @@ impl UvwMachine {
         input: &MDirection,
         frame: &MeasFrame,
     ) -> Result<Self, MeasureError> {
-        if input.refer() == output.refer() {
-            return Ok(Self::new(output, input));
-        }
         let converted_input = input.convert_to(output.refer(), frame)?;
-        let mut axes = IDENTITY;
-        for (axis, value) in IDENTITY.into_iter().enumerate() {
-            axes[axis] = MDirection::from_cosines(value, input.refer())
-                .convert_to(output.refer(), frame)?
-                .cosines();
-        }
         Ok(Self::from_frame_rotation(
             output,
             input,
-            &converted_input,
-            transpose(axes),
+            Phase::ConvertedInput(&converted_input),
+            frame_rotation(input.refer(), output.refer(), frame)?,
         ))
     }
 
@@ -86,16 +84,15 @@ impl UvwMachine {
         input: &MDirection,
         frame: &MeasFrame,
     ) -> Result<(), MeasureError> {
-        let refreshed = Self::with_frame(output, input, frame)?;
-        self.rotation = refreshed.rotation;
-        self.input_plane_projection = refreshed.input_plane_projection;
+        let axes = frame_rotation(input.refer(), output.refer(), frame)?;
+        *self = Self::from_frame_rotation(output, input, Phase::Retain(self.phase_rotation), axes);
         Ok(())
     }
 
     fn from_frame_rotation(
         output: &MDirection,
         input: &MDirection,
-        converted_input: &MDirection,
+        phase: Phase<'_>,
         frame_rotation: [[f64; 3]; 3],
     ) -> Self {
         let [input_ra, input_dec] = angles(input);
@@ -123,15 +120,17 @@ impl UvwMachine {
         input_plane_projection[1][1] = projection[0][0] / denominator;
         input_plane_projection[0][1] = projection[1][0] / denominator;
         input_plane_projection[1][0] = projection[0][1] / denominator;
-        let [output_cosines, input_cosines] = [output.cosines(), converted_input.cosines()];
-        let phase_rotation = matrix_vector(
-            rot3,
-            [
-                output_cosines[0] - input_cosines[0],
-                output_cosines[1] - input_cosines[1],
-                output_cosines[2] - input_cosines[2],
-            ],
-        );
+        let phase_rotation = match phase {
+            Phase::Retain(vector) => vector,
+            Phase::ConvertedInput(direction) => {
+                let out = output.cosines();
+                let input = direction.cosines();
+                matrix_vector(
+                    rot3,
+                    [out[0] - input[0], out[1] - input[1], out[2] - input[2]],
+                )
+            }
+        };
         Self {
             rotation,
             input_plane_projection,
@@ -173,6 +172,23 @@ impl UvwMachine {
 
 const IDENTITY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
+fn frame_rotation(
+    input: DirectionRef,
+    output: DirectionRef,
+    frame: &MeasFrame,
+) -> Result<[[f64; 3]; 3], MeasureError> {
+    if input == output {
+        return Ok(IDENTITY);
+    }
+    let mut axes = IDENTITY;
+    for axis in &mut axes {
+        *axis = MDirection::from_cosines(*axis, input)
+            .convert_to(output, frame)?
+            .cosines();
+    }
+    Ok(transpose(axes))
+}
+
 /// A direction's longitude and latitude as casacore's `MVDirection` forms
 /// them from its cosines.
 fn angles(direction: &MDirection) -> [f64; 2] {
@@ -205,8 +221,9 @@ impl Axis {
 }
 
 /// casacore `RotMatrix(Euler(...))`: the product of the axis rotations, in
-/// order, a zero rotation skipped.
-fn euler(operations: &[(f64, Axis)]) -> [[f64; 3]; 3] {
+/// order, a zero rotation skipped. Keep the two- and three-step sequences
+/// fixed at compile time so the optimizer can unroll the matrix products.
+fn euler<const N: usize>(operations: &[(f64, Axis); N]) -> [[f64; 3]; 3] {
     let mut matrix = IDENTITY;
     for &(angle, axis) in operations {
         if angle * axis.number() == 0.0 {
@@ -303,5 +320,39 @@ mod tests {
         let (rotated, _) = UvwMachine::new(&other, &centre).convert(uvw);
         let length = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
         assert!((length(rotated) - length(uvw)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn refresh_changes_the_basis_but_keeps_the_initial_phase_vector() {
+        use crate::measures::{EpochRef, MEpoch, MeasFrame};
+
+        let input = MDirection::from_angles(1.4, 0.35, DirectionRef::J2000);
+        let output = MDirection::from_angles(1.37, 0.36, DirectionRef::JMEAN);
+        let frame = |day| MeasFrame::new().with_epoch(MEpoch::from_mjd(day, EpochRef::TT));
+        let mut machine = UvwMachine::with_frame(&output, &input, &frame(59_000.)).unwrap();
+        let initial = machine;
+        assert!(
+            machine
+                .recalculate_with_frame(&output, &input, &MeasFrame::new())
+                .is_err()
+        );
+        assert_eq!(machine, initial);
+
+        machine
+            .recalculate_with_frame(&output, &input, &frame(62_000.))
+            .unwrap();
+        assert_eq!(machine.phase_rotation(), initial.phase_rotation());
+        // CASA 6.7.6.14, explicit output, project=true, resetEpoch then
+        // reCalculate. A new machine at the later epoch gives 26.79655 m.
+        let (uvw, phase) = machine.convert_projected([706.12, -394.8, 2650.]);
+        let expected = [
+            612.970_201_525_869_5,
+            -369.376_960_425_559_45,
+            2_676.796_553_716_077,
+        ];
+        for (got, want) in uvw.into_iter().zip(expected) {
+            assert!((got - want).abs() < 1e-9, "{got} against {want}");
+        }
+        assert!((phase - 25.446_560_678_109_03).abs() < 1e-9);
     }
 }
