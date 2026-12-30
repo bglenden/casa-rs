@@ -498,6 +498,24 @@ def test_frequency_vector_uses_current_frame_and_both_offsets() -> None:
 
 
 @needs_measures_data
+def test_saturn_undefined_light_time_at_conjunction(caplog: pytest.LogCaptureFixture) -> None:
+    me = measures()
+    saturn = me.direction("SATURN")
+
+    def jnat(tdb: float) -> dict[str, Any]:
+        assert me.doframe(epoch("TDB", tdb))
+        return me.measure(saturn, "JNAT")
+
+    # The emission time for the first CASA control lies in the prior DE200 block.
+    close(jnat(64144.03125), direction("JNAT", 1.9917371086412565, 0.3769698771193266), abs_=1e-12)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert jnat(64160.375) == {}
+    assert "light-time logarithm is undefined" in caplog.text
+    assert "MJD NaN" not in caplog.text
+    close(jnat(64160.45), direction("JNAT", 2.030896586024317, 0.37114817312911175), abs_=1e-12)
+
+
+@needs_measures_data
 def test_conversions_without_their_frame_fail_with_casas_message(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

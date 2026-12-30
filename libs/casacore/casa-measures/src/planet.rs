@@ -195,9 +195,15 @@ impl PlanetaryTable {
             let delay = if body_index == 10 {
                 distance
             } else {
-                distance
-                    + 2. * self.sun_mass
-                        * ((elongation_sum + distance) / (elongation_sum - distance)).ln()
+                // At conjunction the Sun is sampled at two different times.
+                // Reject an undefined delay before using it as an emission time.
+                let denominator = elongation_sum - distance;
+                if denominator <= 0. {
+                    return Err(invalid(
+                        "DE200 light-time logarithm is undefined (nonpositive denominator)",
+                    ));
+                }
+                distance + 2. * self.sun_mass * ((elongation_sum + distance) / denominator).ln()
             } / self.light_speed;
             if (delay - light_time).abs() <= 1e-9 * delay {
                 let mut direction = delta.map(|coordinate| coordinate / distance);
