@@ -155,6 +155,35 @@ fn mask_reductions_admit_only_selected_boolean_cells() {
 }
 
 #[test]
+fn zero_stop_in_flag_slices_respects_the_query_style() {
+    let row = |flags| {
+        RecordValue::new(vec![RecordField::new(
+            "FLAG",
+            Value::Array(ArrayValue::Bool(flags)),
+        )])
+    };
+    let table = Table::from_rows(vec![
+        row(ndarray::array![[true, false]].into_dyn()),
+        row(ndarray::array![[false, true]].into_dyn()),
+    ]);
+    for (style, slice, expected) in [
+        ("USING STYLE PYTHON", "0:0,0:1", &[][..]),
+        ("USING STYLE PYTHON", "0:1,0:1", &[0]),
+        ("USING STYLE PYTHON", "0:,0:1", &[0, 1]),
+        ("USING STYLE BASE0,ENDEXCL", "0:1,0:0", &[]),
+        ("USING STYLE BASE0,ENDINCL", "0:0,0:0", &[0]),
+        ("", "1:1,1:1", &[0]),
+    ] {
+        let query = format!("{style} SELECT * WHERE ANY(FLAG[{slice}])");
+        assert_eq!(
+            table.query(&query).unwrap().row_numbers(),
+            expected,
+            "{query}"
+        );
+    }
+}
+
+#[test]
 fn direct_flag_reductions_respect_empty_contiguous_and_strided_cells() {
     let mut table = Table::with_schema(
         TableSchema::new(vec![ColumnSchema::array_variable(
