@@ -1070,7 +1070,40 @@ where
         Ok(ExprNode::numeric(expr, single))
     }
 
+    // Above the consecutive-integer limit a rounded float can select a different
+    // pixel. Recover the integer from the source, including a separated sign.
+    fn integer_value(
+        &self,
+        position: usize,
+        literal: ScalarLiteral,
+    ) -> Result<i64, ExprParseError> {
+        const SINGLE_LIMIT: f64 = (1_u64 << f32::MANTISSA_DIGITS) as f64;
+        const DOUBLE_LIMIT: f64 = (1_u64 << f64::MANTISSA_DIGITS) as f64;
+        let limit = if literal.single_precision {
+            SINGLE_LIMIT
+        } else {
+            DOUBLE_LIMIT
+        };
+        if literal.value.abs() < limit {
+            return Ok(literal.value.round() as i64);
+        }
+        let text = self.lexer.src[position..self.current_pos].trim_end();
+        let digits = text.strip_prefix(['+', '-']).unwrap_or(text).trim_start();
+        // Keep the ordinary scalar expression rules for non-integer spellings.
+        if literal.value.abs() < DOUBLE_LIMIT && !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(literal.value.round() as i64);
+        }
+        let magnitude = digits.parse::<u64>().ok().map(i128::from);
+        magnitude
+            .and_then(|n| i64::try_from(if text.starts_with('-') { -n } else { n }).ok())
+            .ok_or_else(|| ExprParseError {
+                message: "expected an exact integer literal in the i64 range".into(),
+                position,
+            })
+    }
+
     fn parse_array_element(&mut self) -> Result<i64, ExprParseError> {
+        let position = self.current_pos;
         let neg = if self.current == Token::Minus {
             self.advance()?;
             true
@@ -1083,8 +1116,10 @@ where
         match self.current {
             Token::Number(value) if (value - value.round()).abs() < 1e-9 => {
                 self.advance()?;
-                let n = value.round() as i64;
-                Ok(if neg { -n } else { n })
+                self.integer_value(
+                    position,
+                    ScalarLiteral::double(if neg { -value } else { value }),
+                )
             }
             _ => Err(ExprParseError {
                 message: format!(
@@ -1104,10 +1139,11 @@ where
         let indices = if self.current == Token::LBracket {
             self.parse_integer_list(true)?
         } else {
+            let position = self.current_pos;
             let points = match self.parse_expression()? {
                 ExprNode::IntArray(values) => values,
                 ExprNode::Scalar(v) if (v.value - v.value.round()).abs() < 1e-9 => {
-                    vec![v.value.round() as i64]
+                    vec![self.integer_value(position, v)?]
                 }
                 _ => {
                     return Err(ExprParseError {
@@ -1146,8 +1182,9 @@ where
             self.advance()?;
             return Ok(values);
         }
+        let list_start = self.current_pos;
+        let mut stepped = false;
         loop {
-            let position = self.current_pos;
             let start = self.parse_array_element()?;
             if self.current == Token::Colon {
                 self.advance()?;
@@ -1160,15 +1197,13 @@ where
                 }
                 if index_set {
                     let step = if self.current == Token::Colon {
+                        stepped = true;
                         self.advance()?;
+                        let position = self.current_pos;
                         let increment = self.parse_array_element()?;
-                        if increment <= 0
-                            || !self.lexer.src[position..self.current_pos]
-                                .bytes()
-                                .all(|c| c.is_ascii_digit() || c.is_ascii_whitespace() || c == b':')
-                        {
+                        if increment <= 0 {
                             return Err(ExprParseError {
-                                message: "indexin() requires nonnegative integer bounds and a positive integer step".into(),
+                                message: "indexin() requires a positive integer step".into(),
                                 position,
                             });
                         }
@@ -1190,6 +1225,20 @@ where
                 continue;
             }
             break;
+        }
+        // CASA requires unsigned decimal integers throughout a stepped list.
+        // Keep signed and integral floating-point extensions for legacy lists.
+        if stepped
+            && let Some(offset) = self.lexer.src[list_start..self.current_pos]
+                .bytes()
+                .position(|c| {
+                    !(c.is_ascii_digit() || c.is_ascii_whitespace() || matches!(c, b',' | b':'))
+                })
+        {
+            return Err(ExprParseError {
+                message: "stepped indexin() lists require unsigned decimal integers".into(),
+                position: list_start + offset,
+            });
         }
         self.expect(&Token::RBracket)?;
         Ok(values)

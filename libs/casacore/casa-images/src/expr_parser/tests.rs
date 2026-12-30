@@ -229,6 +229,79 @@ fn indexin_steps_are_specific_to_index_lists_and_must_be_positive_integers() {
 }
 
 #[test]
+fn indexin_checks_the_whole_list_when_any_range_has_a_step() {
+    let image = make_test_image(vec![13], 1.0);
+    let resolver = make_resolver(&[("a", &image)]);
+    for other in ["-1:12", "-1", "+2", "2.0", "2:4.0", "1e1", "2D0:4"] {
+        for list in [format!("1:8:2,{other}"), format!("{other},1:8:1")] {
+            let expr = format!("iif(indexin(0,[{list}]),'a',0.0)");
+            assert!(parse_image_expr(&expr, &resolver).is_err(), "{expr}");
+        }
+    }
+    // Keep the existing Rust literal extensions for lists without a step.
+    let mask = parse_mask_expr("indexin(0, [-1:1, +2, 4.0, 5e0])", &resolver).unwrap();
+    assert_eq!(
+        mask.eval_for_shape(&[6]).unwrap(),
+        ndarray::arr1(&[true, true, true, false, true, true]).into_dyn()
+    );
+}
+
+#[test]
+fn indexin_rejects_overflow_and_descending_integer_bounds() {
+    let resolver = make_resolver(&[]);
+    for list in [
+        "9007199254740993:9007199254740992:1",
+        "9223372036854775808",
+        "0:9223372036854775808:2",
+        "0:1:9223372036854775808",
+    ] {
+        let expr = format!("indexin(0, [{list}])");
+        assert!(parse_mask_expr(&expr, &resolver).is_err(), "{expr}");
+    }
+}
+
+#[test]
+fn indexin_image_tool_preserves_integer_points_and_legacy_exponents() {
+    for (text, index) in [("16777217", 16777217), ("1e8", 100000000)] {
+        let mask = parse_image_tool_mask(
+            &format!("indexin(0, {text})"),
+            &HashMapResolver(HashMap::new()),
+            &HashMapResolver(HashMap::new()),
+            &|_| false,
+        )
+        .unwrap();
+        assert_eq!(
+            mask.eval_window_for_shape(&[index - 1], &[2], &[index + 1])
+                .unwrap(),
+            ndarray::arr1(&[false, true]).into_dyn()
+        );
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn indexin_preserves_integer_coordinates_beyond_float_precision() {
+    let resolver = make_resolver(&[]);
+    let start = 1_usize << 53;
+    for (indices, hits) in [
+        ("[9007199254740993:9007199254740999:2]", vec![1, 3, 5, 7]),
+        (
+            "[9007199254740993,9007199254740995:9007199254740996]",
+            vec![1, 3, 4],
+        ),
+        ("[0:9223372036854775807:9007199254740993]", vec![1]),
+        ("9007199254740993", vec![1]),
+    ] {
+        let mask = parse_mask_expr(&format!("indexin(0,{indices})"), &resolver).unwrap();
+        let section = mask
+            .eval_window_for_shape(&[start], &[10], &[start + 10])
+            .unwrap();
+        let expected = ndarray::Array1::from_shape_fn(10, |i| hits.contains(&i));
+        assert_eq!(section, expected.into_dyn(), "{indices}");
+    }
+}
+
+#[test]
 fn postfix_condition_rejects_different_coordinate_axes_on_the_same_shape() {
     use casa_coordinates::{DirectionCoordinate, LinearCoordinate, Projection, ProjectionType};
     use casa_core::measures::direction::DirectionRef;

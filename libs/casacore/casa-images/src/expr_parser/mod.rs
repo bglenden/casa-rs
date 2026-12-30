@@ -18,7 +18,8 @@
 //! - **2-arg functions**: `pow`, `fmod`, `atan2`, `min`, `max`, `length`,
 //!   `fractile1d`/`fractile`, `fractilerange1d`/`fractilerange`, `replace`
 //! - **Axis selection**: `indexin(axis, [i, start:end, start:end:step])` uses zero-based
-//!   indices, inclusive ends and positive steps.
+//!   indices, inclusive ends and positive steps. Lists with steps require unsigned
+//!   decimal integers throughout.
 //! - **3-arg functions**: `iif` (conditional), `fractilerange1d` (3-arg variant)
 //! - **0-arg constants**: `pi()`, `e()`
 //!
