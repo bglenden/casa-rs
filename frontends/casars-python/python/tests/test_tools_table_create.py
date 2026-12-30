@@ -368,6 +368,25 @@ def test_column_addition_changes_only_the_selected_manager(tmp_path: Path) -> No
     tool.done()
 
 
+def test_aipsio_signed_shorts_match_the_stored_cells(tmp_path: Path) -> None:
+    path = str(tmp_path / "short.table")
+    tool = tools.table()
+    values = [-257, 0, 17, 32767, -32768]
+    assert tool.create(path, DESCRIPTION, nrow=len(values))
+    assert tool.addcols(
+        {"I16": {"valueType": "short"}},
+        {"TYPE": "StManAipsIO", "NAME": "secondary"},
+    )
+    for row, value in enumerate(values):
+        assert tool.putcell("I16", row, value)
+    assert tool.close()
+    assert tool.open(path)
+    # CASA 6.7.6.14 returns the stored shorts through getcell but zeros through getcol.
+    np.testing.assert_array_equal(tool.getcol("I16", 0, 3, 2), [-257, 17, -32768])
+    np.testing.assert_array_equal(tool.getcol("I16"), values)
+    tool.done()
+
+
 def test_remove_rows_from_standard_and_aipsio(tmp_path: Path) -> None:
     path = tmp_path / "mixed.table"
     tool = tools.table()
