@@ -1,6 +1,6 @@
 # Install
 
-The [release workflow](https://github.com/bglenden/casa-rs/blob/main/.github/workflows/python-release.yml)
+The [release workflow](https://github.com/bglenden/casa-rs/blob/v1.2.0/.github/workflows/python-release.yml)
 publishes Python wheels on [GitHub releases](https://github.com/bglenden/casa-rs/releases)
 for CPython 3.10–3.12 on macOS 11 or newer on Apple silicon and on
 Linux x86_64 with glibc 2.17 or newer. Use a native interpreter with
@@ -23,20 +23,20 @@ Tasks that perform astronomical conversions also need a measures data tree; see
 ## Install a Python wheel
 
 These commands install the
-[1.2 RC3](https://github.com/bglenden/casa-rs/releases/tag/v1.2.0-rc3)
+[1.2.0](https://github.com/bglenden/casa-rs/releases/tag/v1.2.0)
 wheel in a new environment. Pip selects the wheel for your platform.
 
 ```bash
-python3.12 -m venv ~/venvs/casars-1.2-rc3
-source ~/venvs/casars-1.2-rc3/bin/activate
+python3.12 -m venv ~/venvs/casars-1.2.0
+source ~/venvs/casars-1.2.0/bin/activate
 python -m pip install --prefer-binary --only-binary=casa-rs-python \
-  --find-links https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.2.0-rc3 \
-  'casa-rs-python==1.2.0rc3'
+  --find-links https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.2.0 \
+  'casa-rs-python==1.2.0'
 python -c 'import casars; print(casars.__version__, casars.__file__)'
 ```
 
-Check that the version is `1.2.0rc3` and the path is inside the new environment.
-For plotting, use `'casa-rs-python[plot]==1.2.0rc3'` in the same install command.
+Check that the version is `1.2.0` and the path is inside the new environment.
+For plotting, use `'casa-rs-python[plot]==1.2.0'` in the same install command.
 Set up [measures data](#measures-data-and-antenna-configurations) before
 running tasks that need astronomical conversions.
 
@@ -74,16 +74,16 @@ Best if you are writing your own Rust programs against the `casa-*` crates
 `casa-imaging`).
 
 The crates are not published on crates.io yet. Use Git dependencies pinned to
-a tag or commit, or `path` dependencies against a local checkout. For 1.2 RC3,
+a tag or commit, or `path` dependencies against a local checkout. For 1.2.0,
 you can pin to its tag in `Cargo.toml`.
 
 ```toml
 [dependencies]
-casa-tables = { git = "https://github.com/bglenden/casa-rs", tag = "v1.2.0-rc3" }
+casa-tables = { git = "https://github.com/bglenden/casa-rs", tag = "v1.2.0" }
 ```
 
 Use [Rust](https://rustup.rs/) at least as recent as the workspace
-[`rust-version`](https://github.com/bglenden/casa-rs/blob/main/Cargo.toml).
+[`rust-version`](https://github.com/bglenden/casa-rs/blob/v1.2.0/Cargo.toml).
 Pure-Rust crates such as `casa-tables` need no extra system libraries. Crates
 that read FITS files (`casa-images`, `casa-ms`) need a C/C++ toolchain and
 CMake, and crates that use `casa-fft` (imaging, calibration, simulation, image
@@ -101,7 +101,7 @@ editable Python installation, build on a platform without prebuilt wheels, or
 build the internal zero-Python CLI executables.
 
 Install [Rust](https://rustup.rs/) at least as recent as the workspace
-[`rust-version`](https://github.com/bglenden/casa-rs/blob/main/Cargo.toml),
+[`rust-version`](https://github.com/bglenden/casa-rs/blob/v1.2.0/Cargo.toml),
 a C/C++ toolchain, CMake, `pkg-config`, and the single- and double-precision
 FFTW development libraries with thread support. On macOS,
 `xcode-select --install` supplies the toolchain and
@@ -119,7 +119,7 @@ python -m pip install -e 'frontends/casars-python[plot]'
 ```
 
 Maintainers use the
-[release workflow](https://github.com/bglenden/casa-rs/blob/main/.github/workflows/python-release.yml)
+[release workflow](https://github.com/bglenden/casa-rs/blob/v1.2.0/.github/workflows/python-release.yml)
 and its SIMD FFTW recipe for packaged wheels and comparable performance runs.
 
 ### Zero-Python CLI executables (custom build)
