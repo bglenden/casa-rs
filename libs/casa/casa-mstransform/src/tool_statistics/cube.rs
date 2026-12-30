@@ -37,7 +37,8 @@ impl SampleAxes {
         let channel_selection =
             selection.and_then(|selection| selection.channel_selections.get(&window));
         let channels = match channel_selection {
-            Some(selection) => selection.indices(channel_count)?,
+            // The statistics iterator counts a channel once per requested segment.
+            Some(selection) => selection.indices_with_overlaps(channel_count)?,
             None => (0..channel_count).collect(),
         };
         let correlation_types = ms

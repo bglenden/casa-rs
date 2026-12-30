@@ -8,7 +8,10 @@ use casa_core::{RecordField, RecordValue, Value};
 use casa_tables::{Table, TableOptions, TablePartNames};
 
 use crate::{PreparedTransformInputView, TransformInputView};
-use casa_ms::selection::{ResolvedMsSelection, resolve_casa_selection_with_system_budget};
+use casa_ms::selection::{
+    ResolvedMsSelection, resolve_casa_selection_with_channel_segments,
+    resolve_casa_selection_with_system_budget,
+};
 use casa_ms::{MeasurementSet, MsError, MsResult, MsSelection};
 
 mod cube;
@@ -78,7 +81,7 @@ fn run_tool_statistics(
     allow_packed: bool,
 ) -> MsResult<RecordValue> {
     let selection = if options.selection.has_text_selection() {
-        Some(resolve_casa_selection_with_system_budget(
+        Some(resolve_casa_selection_with_channel_segments(
             ms,
             &options.selection,
         )?)
@@ -808,7 +811,7 @@ mod tests {
             ("FLAG", "", "ddid", false),
             ("FLAG", "", "ddid", true),
         ] {
-            let opts = ToolStatisticsOptions {
+            let mut opts = ToolStatisticsOptions {
                 column: column.into(),
                 complex_value: complex_value.into(),
                 use_flags,
@@ -822,12 +825,15 @@ mod tests {
                 quantiles: true,
                 legacy: false,
             };
-            let packed = run_tool_statistics(&ms, &opts, &NoModel, true).unwrap();
-            let non_packed = run_tool_statistics(&ms, &opts, &NoModel, false).unwrap();
-            assert_eq!(
-                packed, non_packed,
-                "packed vs non-packed mismatch on {column}:{complex_value} ({reporting_axes}, use_flags={use_flags})"
-            );
+            for spw in [None, Some("0:1~3;1~2"), Some("0:0~3;1~2")] {
+                opts.selection.spw = spw.map(str::to_owned);
+                let packed = run_tool_statistics(&ms, &opts, &NoModel, true).unwrap();
+                let non_packed = run_tool_statistics(&ms, &opts, &NoModel, false).unwrap();
+                assert_eq!(
+                    packed, non_packed,
+                    "packed vs non-packed mismatch on {column}:{complex_value} ({reporting_axes}, use_flags={use_flags}, spw={spw:?})"
+                );
+            }
         }
     }
 }
