@@ -320,6 +320,21 @@ pub(super) fn planning_bytes(
     observation: &dyn Observation,
     budget: usize,
 ) -> Result<usize, ObservationError> {
+    planning_bytes_for(source, observation, None, budget)
+}
+
+/// As [`planning_bytes`], optionally capping MSv2 `POINTING` scan scratch to
+/// `pointing_rows` from an already-open handle.
+///
+/// # Errors
+///
+/// Any error estimating a partition's reads.
+pub fn planning_bytes_for(
+    source: &Path,
+    observation: &dyn Observation,
+    pointing_rows: Option<usize>,
+    budget: usize,
+) -> Result<usize, ObservationError> {
     let catalogue = observation.catalogue();
     let (mut grid, mut antennas) = (0, 0);
     for id in catalogue.partition_ids() {
@@ -334,7 +349,7 @@ pub(super) fn planning_bytes(
     let reading = if source.join("zarr.json").is_file() {
         budget
     } else {
-        pointing_scan::scan_bytes(antennas)
+        pointing_scan::scan_bytes(antennas, pointing_rows)
     };
     Ok(antennas * size_of::<AntennaId>() + grid.max(reading))
 }
@@ -354,16 +369,28 @@ pub fn omitted(source: &Path) -> Result<(PointingPlan, Vec<Loss>), ObservationEr
             .filter_map(Result::ok)
             .any(|dataset| dataset.path().join("pointing_xds/zarr.json").is_file())
     } else {
-        crate::MeasurementSet::open_retained_read(source)
-            .map_err(storage)?
-            .subtable(SubtableId::Pointing)
-            .is_some_and(|table| table.row_count() > 0)
+        let ms = crate::MeasurementSet::open_retained_read(source).map_err(storage)?;
+        return Ok(omitted_msv2(&ms));
     };
     Ok(if held {
         lost_whole("POINTING", "not converted")
     } else {
         (PointingPlan::default(), Vec::new())
     })
+}
+
+/// As [`omitted`], reusing an already-open MSv2 handle.
+#[cfg(feature = "msv4")]
+#[must_use]
+pub fn omitted_msv2(ms: &crate::MeasurementSet) -> (PointingPlan, Vec<Loss>) {
+    if ms
+        .subtable(SubtableId::Pointing)
+        .is_some_and(|table| table.row_count() > 0)
+    {
+        lost_whole("POINTING", "not converted")
+    } else {
+        (PointingPlan::default(), Vec::new())
+    }
 }
 
 /// What converting `observation` (at `source`) into `destination` carries
@@ -381,11 +408,33 @@ pub fn plan(
     destination: Store,
     budget: usize,
 ) -> Result<(PointingPlan, Vec<Loss>), ObservationError> {
+    plan_on(source, observation, None, destination, budget)
+}
+
+/// As [`plan`], reusing an already-open MSv2 handle when provided.
+///
+/// # Errors
+///
+/// As [`plan`].
+pub fn plan_on(
+    source: &Path,
+    observation: &dyn Observation,
+    open_msv2: Option<&crate::MeasurementSet>,
+    destination: Store,
+    budget: usize,
+) -> Result<(PointingPlan, Vec<Loss>), ObservationError> {
     let partitions = partitions(observation)?;
     if source.join("zarr.json").is_file() {
         return msv4(observation, &partitions, destination, budget);
     }
-    let ms = crate::MeasurementSet::open_retained_read(source).map_err(storage)?;
+    let reopened = if open_msv2.is_none() {
+        Some(crate::MeasurementSet::open_retained_read(source).map_err(storage)?)
+    } else {
+        None
+    };
+    let ms = open_msv2
+        .or(reopened.as_ref())
+        .expect("reopened when no open handle was provided");
     let Some(table) = ms.subtable(SubtableId::Pointing) else {
         return Ok((PointingPlan::default(), Vec::new()));
     };

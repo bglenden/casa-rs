@@ -71,7 +71,9 @@ pub use super::msv2::creation_metadata::{
 pub use averaged::AveragedIntervals;
 #[cfg(feature = "msv4")]
 pub(super) use memory::subtables_bytes;
-pub use memory::{MemoryCharges, default_memory_bytes};
+pub use memory::{
+    Ledger, MemoryCharges, catalogue_bytes, default_memory_bytes, grid_bytes, merge_bound,
+};
 pub use msv2_ancillary::{Msv2InputMapping, write_msv2_ancillary};
 pub use msv2_append::Msv2EncodedAppend;
 pub use msv2_asdm::{

@@ -26,7 +26,7 @@ use casa_ms::observation_io::creation::{
     CreationInput, CreationOptions, CreationPlan, Destination, HistoryRow, Loss, LossKind,
     PaddingRows, default_memory_bytes,
 };
-use casa_ms::observation_io::{OpenOptions, is_msv4_store, open};
+use casa_ms::observation_io::{OpenOptions, is_msv4_store};
 
 const SECONDS_PER_DAY: f64 = 86_400.0;
 
@@ -140,8 +140,6 @@ fn run(
             "forcesingleephemfield requires physical MSv2 inputs and output (#2782)",
         ));
     }
-    let mut ranges = std::collections::BTreeMap::new();
-    let inputs = ordered_inputs(request, memory_bytes, physical.then_some(&mut ranges))?;
     let tolerance = MergeTolerance {
         frequency_hz: tolerance(&request.freqtol, "freqtol", "Hz", 1.0)?,
         direction_rad: tolerance(
@@ -152,13 +150,16 @@ fn run(
         )?,
         ..MergeTolerance::default()
     };
+    if target_format == ConcatFormat::Msv4 {
+        let (output, inputs) = validate_paths(request)?;
+        return write_msv4_dispatch(request, inputs, output, tolerance, memory_bytes);
+    }
+    let mut ranges = std::collections::BTreeMap::new();
+    let inputs = ordered_inputs(request, memory_bytes, physical.then_some(&mut ranges))?;
     if physical && physical::required(request, &inputs, &ranges)? {
         return physical::write(request, &inputs, tolerance);
     }
-    match target_format {
-        ConcatFormat::Msv2 => write_msv2(request, inputs, tolerance, memory_bytes, physical),
-        ConcatFormat::Msv4 => write_msv4_dispatch(request, inputs, tolerance, memory_bytes),
-    }
+    write_msv2(request, inputs, tolerance, memory_bytes, physical)
 }
 
 fn write_msv2(
@@ -229,16 +230,18 @@ fn write_msv2(
 fn write_msv4_dispatch(
     request: &ConcatRequest,
     inputs: Vec<CreationInput>,
+    existing_output: Option<PathBuf>,
     tolerance: MergeTolerance,
     memory_bytes: usize,
 ) -> Result<ConcatReport, ObservationError> {
-    msv4::write_msv4(request, inputs, tolerance, memory_bytes)
+    msv4::write_msv4(request, inputs, existing_output, tolerance, memory_bytes)
 }
 
 #[cfg(not(all(unix, feature = "msv4")))]
 fn write_msv4_dispatch(
     _request: &ConcatRequest,
     _inputs: Vec<CreationInput>,
+    _existing_output: Option<PathBuf>,
     _tolerance: MergeTolerance,
     _memory_bytes: usize,
 ) -> Result<ConcatReport, ObservationError> {
@@ -298,11 +301,9 @@ fn validate(request: &ConcatRequest) -> Result<(), ObservationError> {
     Ok(())
 }
 
-fn ordered_inputs(
+fn validate_paths(
     request: &ConcatRequest,
-    budget: usize,
-    mut ranges: Option<&mut std::collections::BTreeMap<PathBuf, casa_ms::MeasurementSetTimeRange>>,
-) -> Result<Vec<CreationInput>, ObservationError> {
+) -> Result<(Option<PathBuf>, Vec<CreationInput>), ObservationError> {
     let output = if request.concatvis.exists() {
         Some(std::fs::canonicalize(&request.concatvis).map_err(|e| invalid(e.to_string()))?)
     } else {
@@ -322,34 +323,41 @@ fn ordered_inputs(
                 .file_name()
                 .ok_or_else(|| invalid("concatvis must name a MeasurementSet"))?,
         );
-    let mut timed = Vec::with_capacity(request.vis.len());
+    let mut inputs: Vec<CreationInput> = Vec::with_capacity(request.vis.len());
     for (index, path) in request.vis.iter().enumerate() {
         let path =
             std::fs::canonicalize(path).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
-        if timed
-            .iter()
-            .any(|(_, input): &(f64, CreationInput)| input.path == path)
-        {
+        if inputs.iter().any(|input| input.path == path) {
             return Err(invalid("vis repeats a MeasurementSet"));
         }
         if path != dest && (dest.starts_with(&path) || path.starts_with(&dest)) {
             return Err(invalid("concatvis and vis cannot be nested"));
         }
+        inputs.push(CreationInput {
+            path,
+            weight_scale: request.visweightscale.get(index).copied().unwrap_or(1.0),
+        });
+    }
+    Ok((output, inputs))
+}
+
+fn ordered_inputs(
+    request: &ConcatRequest,
+    budget: usize,
+    mut ranges: Option<&mut std::collections::BTreeMap<PathBuf, casa_ms::MeasurementSetTimeRange>>,
+) -> Result<Vec<CreationInput>, ObservationError> {
+    let (output, inputs) = validate_paths(request)?;
+    let mut timed = Vec::with_capacity(inputs.len());
+    for input in inputs {
         let time = if let Some(ranges) = ranges.as_deref_mut() {
-            let range = physical::time_range(&path)?;
+            let range = physical::time_range(&input.path)?;
             let time = range.min_seconds;
-            ranges.insert(path.clone(), range);
+            ranges.insert(input.path.clone(), range);
             time
         } else {
-            earliest(&path, budget)?
+            earliest(&input.path, budget)?
         };
-        timed.push((
-            time,
-            CreationInput {
-                path,
-                weight_scale: request.visweightscale.get(index).copied().unwrap_or(1.0),
-            },
-        ));
+        timed.push((time, input));
     }
     timed.sort_by(|a, b| a.0.total_cmp(&b.0));
     if let Some(output) = output {
@@ -370,7 +378,72 @@ fn ordered_inputs(
 }
 
 fn earliest(path: &Path, budget: usize) -> Result<f64, ObservationError> {
-    let observation = open(path, &OpenOptions::default())?;
+    let mut ledger = casa_ms::observation_io::creation::Ledger::new(budget);
+    let (observation, kept): (Box<dyn casa_observation::Observation>, usize) =
+        if is_msv4_store(path) {
+            #[cfg(all(unix, feature = "msv4"))]
+            {
+                let mut granted = 0;
+                let obs = casa_ms::observation_io::Msv4Observation::open_granted(
+                    path,
+                    &OpenOptions::default(),
+                    &mut |total| {
+                        if total > granted {
+                            ledger.admit("concat input ordering", total - granted)?;
+                            granted = total;
+                        }
+                        Ok(())
+                    },
+                )?;
+                let kept = obs.held_bytes();
+                ledger.trim("concat input ordering", granted, kept)?;
+                (Box::new(obs), kept)
+            }
+            #[cfg(not(all(unix, feature = "msv4")))]
+            {
+                return Err(ObservationError::Unsupported {
+                    what: "an MSv4 store without casa-mstransform's msv4 feature on Unix",
+                });
+            }
+        } else {
+            #[cfg(unix)]
+            {
+                let mut granted = 0;
+                let obs = casa_ms::observation_io::Msv2Observation::open_granted(
+                    path,
+                    &OpenOptions::default(),
+                    &mut |total| {
+                        if total > granted {
+                            ledger.admit("concat input ordering", total - granted)?;
+                            granted = total;
+                        }
+                        Ok(())
+                    },
+                )?;
+                let kept = obs.retained_bytes();
+                ledger.trim("concat input ordering", granted, kept)?;
+                (Box::new(obs), kept)
+            }
+            #[cfg(not(unix))]
+            {
+                let obs = casa_ms::observation_io::Msv2Observation::open_with(
+                    path,
+                    &OpenOptions::default(),
+                )?;
+                let kept = obs.retained_bytes();
+                ledger.admit("concat input ordering", kept)?;
+                (Box::new(obs), kept)
+            }
+        };
+    let result = earliest_of(observation.as_ref(), &mut ledger);
+    ledger.release(kept);
+    result
+}
+
+pub(super) fn earliest_of(
+    observation: &dyn casa_observation::Observation,
+    ledger: &mut casa_ms::observation_io::creation::Ledger,
+) -> Result<f64, ObservationError> {
     let catalogue = observation.catalogue();
     let mut earliest: Option<f64> = None;
     for id in catalogue.partition_ids() {
@@ -378,19 +451,25 @@ fn earliest(path: &Path, budget: usize) -> Result<f64, ObservationError> {
         let Some(group) = entry.data_groups.first() else {
             continue;
         };
-        let grid = observation.grid(id, &group.name)?;
-        let required = grid
-            .times_s
-            .len()
-            .saturating_mul(entry.baselines.len())
-            .saturating_mul(size_of::<f32>());
-        if required > budget {
-            return Err(ObservationError::OverBudget {
-                what: "concat input ordering",
-                required,
-                budget,
-            });
-        }
+        let weights_only = casa_observation::Roles {
+            values: false,
+            flags: false,
+            uvw: false,
+            ..casa_observation::Roles::PAYLOAD
+        };
+        let sizing = casa_ms::observation_io::creation::lockstep::Sizing::of(
+            observation,
+            id,
+            std::slice::from_ref(&group.name),
+            weights_only,
+        )?;
+        let required = casa_ms::observation_io::creation::grid_bytes(
+            sizing.times(),
+            sizing.samples_per_time(),
+        );
+        let grid = ledger.during("concat input ordering grid", required, |_| {
+            observation.grid(id, &group.name)
+        })?;
         let Some(offset_s) = grid.times_s.first().copied() else {
             continue;
         };

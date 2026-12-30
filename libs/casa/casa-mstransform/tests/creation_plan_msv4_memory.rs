@@ -7,6 +7,8 @@
 //! a peak beyond the heap live before it with the charge.
 #![cfg(feature = "msv4")]
 
+#[path = "creation_plan_msv4_memory_cases/concat_msv4.rs"]
+mod concat_msv4;
 #[path = "../../../casacore/casa-ms/tests/common/creation_plan.rs"]
 mod creation_plan;
 #[path = "../../../../dev/casa-test-support/fixtures/counting_heap.rs"]
