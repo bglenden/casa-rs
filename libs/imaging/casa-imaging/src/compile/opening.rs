@@ -62,7 +62,7 @@ pub(crate) fn open_observation(
     partition_scheme: PartitionScheme,
     limits: (&HostResources, &ResourcePolicy),
 ) -> Result<Admitted<OpenedStore>, PrepareError> {
-    open_expected_observation(path, partition_scheme, limits, None)
+    open_expected_observation(path, partition_scheme, limits, None, false)
 }
 
 pub(super) fn open_expected_observation(
@@ -70,6 +70,7 @@ pub(super) fn open_expected_observation(
     partition_scheme: PartitionScheme,
     (host, policy): (&HostResources, &ResourcePolicy),
     expected: Option<&std::fs::File>,
+    defer_weights: bool,
 ) -> Result<Admitted<OpenedStore>, PrepareError> {
     if expected.is_some() || path.join("zarr.json").is_file() {
         let Admitted { value, reservation } = admitted_opening(
@@ -97,7 +98,12 @@ pub(super) fn open_expected_observation(
     let Admitted { value, reservation } = admitted_opening(
         (0, "the MSv2 opening"),
         |grant| {
-            Msv2Observation::open_granted(
+            let open = if defer_weights {
+                Msv2Observation::open_for_selection
+            } else {
+                Msv2Observation::open_granted
+            };
+            open(
                 path,
                 &OpenOptions {
                     partition_scheme,
@@ -126,7 +132,7 @@ pub(super) fn open_expected_observation(
 /// refuses the opening (`what`), as an admission. The charge is then
 /// trimmed to what the opened store holds (`held`), or raised to it
 /// (`held_phase`).
-fn admitted_opening<T>(
+pub(super) fn admitted_opening<T>(
     (initial, what): (u64, &'static str),
     open: impl FnOnce(
         &mut dyn FnMut(usize) -> Result<(), ObservationError>,
