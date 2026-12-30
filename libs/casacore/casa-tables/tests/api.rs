@@ -48,6 +48,8 @@ mod taql_mask_probes;
 mod taql_median;
 #[path = "api_cases/taql_simulation_arithmetic.rs"]
 mod taql_simulation_arithmetic;
+#[path = "api_cases/taql_source_rows.rs"]
+mod taql_source_rows;
 #[path = "api_cases/tiled_endian_reads.rs"]
 mod tiled_endian_reads;
 #[path = "api_cases/tiled_shape_save.rs"]

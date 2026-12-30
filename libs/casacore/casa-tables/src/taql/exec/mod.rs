@@ -246,9 +246,10 @@ fn select_rows_impl(
     if project_groups && !sel.group_by.is_empty() {
         let groups = group_rows(&row_indices, &sel.group_by, table, style)?;
         row_indices.clear();
-        for group in groups {
+        for (ordinal, group) in groups.into_iter().enumerate() {
             if let Some(having) = &sel.having
-                && !eval_aggregate_expr(having, group.iter().copied(), table, style)?.to_bool()?
+                && !eval_aggregate_expr(having, group.iter().copied(), ordinal, table, style)?
+                    .to_bool()?
             {
                 continue;
             }
@@ -796,26 +797,26 @@ fn materialize_groups<I>(
     groups: impl IntoIterator<Item = I>,
 ) -> Result<TaqlResult, TaqlError>
 where
-    I: ExactSizeIterator<Item = usize> + Clone,
+    I: ExactSizeIterator<Item = usize> + DoubleEndedIterator + Clone,
 {
     let style = sel.style;
     let col_names = extract_column_names(&sel.columns, table)?;
 
     let mut record_rows: Vec<RecordValue> = Vec::new();
-    for group in groups {
+    for (ordinal, group) in groups.into_iter().enumerate() {
         if group.len() == 0 {
             continue;
         }
         // Compute aggregate values for this group
         let mut col_values: Vec<ExprValue> = Vec::new();
         for col in &sel.columns {
-            let val = eval_aggregate_column(&col.expr, group.clone(), table, style)?;
+            let val = eval_aggregate_column(&col.expr, group.clone(), ordinal, table, style)?;
             col_values.push(val);
         }
 
         // HAVING filter
         if let Some(ref having) = sel.having {
-            let having_val = eval_aggregate_expr(having, group, table, style)?;
+            let having_val = eval_aggregate_expr(having, group, ordinal, table, style)?;
             if !having_val.to_bool()? {
                 continue;
             }
@@ -965,7 +966,8 @@ impl std::hash::Hash for ExprValueKey {
 /// Evaluate an aggregate column expression for a group of rows.
 fn eval_aggregate_column(
     expr: &Expr,
-    mut group: impl ExactSizeIterator<Item = usize>,
+    mut group: impl ExactSizeIterator<Item = usize> + DoubleEndedIterator,
+    ordinal: usize,
     table: &crate::Table,
     style: ast::IndexStyle,
 ) -> Result<ExprValue, TaqlError> {
@@ -1007,8 +1009,8 @@ fn eval_aggregate_column(
             Ok(acc.finish())
         }
         _ => {
-            // Preserve the existing representative for scalar expressions.
-            let Some(row_idx) = group.next() else {
+            // Non-aggregate expressions read the final selected source row.
+            let Some(row_idx) = group.next_back() else {
                 return Ok(ExprValue::Null);
             };
             let row = table
@@ -1021,22 +1023,66 @@ fn eval_aggregate_column(
                 style,
                 measures: table.measures_provider(),
             };
-            eval_expr(expr, &ctx)
+            eval_group_scalar(expr, &ctx, ordinal)
         }
     }
+}
+
+/// ROWID() and registered functions see the source row. Only the built-in
+/// ROWNUMBER()/ROWNR() use the group position before HAVING, even when
+/// both identifiers occur inside the same scalar expression.
+fn eval_group_scalar(
+    expr: &Expr,
+    ctx: &EvalContext<'_>,
+    ordinal: usize,
+) -> Result<ExprValue, TaqlError> {
+    // Ordinary arithmetic and calls on source columns need no expression
+    // copy per group. Unclassified nodes go through the full operand walk.
+    fn source_only(expr: &Expr) -> bool {
+        match expr {
+            Expr::ColumnRef(_) | Expr::Literal(_) | Expr::RowNumber => true,
+            Expr::Unary { operand, .. } => source_only(operand),
+            Expr::Binary { left, right, .. } => source_only(left) && source_only(right),
+            Expr::FunctionCall { args, .. } => !args.is_empty() && args.iter().all(source_only),
+            _ => false,
+        }
+    }
+    if ctx.row_index == ordinal || source_only(expr) {
+        return eval_expr(expr, ctx);
+    }
+
+    fn bind(expr: &mut Expr, number: i64) -> Result<(), TaqlError> {
+        if let Expr::FunctionCall { name, args } = expr
+            && args.is_empty()
+            && (name.eq_ignore_ascii_case("rownumber") || name.eq_ignore_ascii_case("rownr"))
+            && !super::functions::has_udf(name)
+        {
+            *expr = Expr::Literal(Literal::Int(number));
+            return Ok(());
+        }
+        expr.try_for_each_child_mut(&mut |child| bind(child, number))
+    }
+
+    let mut bound = expr.clone();
+    bind(
+        &mut bound,
+        (ordinal + usize::from(ctx.style.is_one_based())) as i64,
+    )?;
+    eval_expr(&bound, ctx)
 }
 
 /// Evaluate an aggregate expression (used for HAVING).
 fn eval_aggregate_expr(
     expr: &Expr,
-    group: impl ExactSizeIterator<Item = usize> + Clone,
+    group: impl ExactSizeIterator<Item = usize> + DoubleEndedIterator + Clone,
+    ordinal: usize,
     table: &crate::Table,
     style: ast::IndexStyle,
 ) -> Result<ExprValue, TaqlError> {
     match expr {
         Expr::Binary { left, op, right } => {
-            let lval = eval_aggregate_expr(left, group.clone(), table, style)?;
-            let rval = eval_aggregate_expr(right, group, table, style)?;
+            let lval = eval_aggregate_expr(left, group.clone(), ordinal, table, style)?;
+            let rval = eval_aggregate_expr(right, group, ordinal, table, style)?;
             super::eval::eval_expr(
                 &Expr::Binary {
                     left: Box::new(Expr::Literal(expr_value_to_literal(&lval))),
@@ -1051,7 +1097,7 @@ fn eval_aggregate_expr(
                 },
             )
         }
-        _ => eval_aggregate_column(expr, group, table, style),
+        _ => eval_aggregate_column(expr, group, ordinal, table, style),
     }
 }
 
