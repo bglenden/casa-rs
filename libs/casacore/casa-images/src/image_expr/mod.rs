@@ -93,6 +93,7 @@ type BinaryExprFn<T> = Arc<dyn Fn(T, T) -> T + Send + Sync>;
 /// [`Complex64`](casa_core::Complex64).
 pub trait ImageExprValue:
     ImagePixel
+    + compiled::SumPixel
     + std::ops::Add<Output = Self>
     + std::ops::Sub<Output = Self>
     + std::ops::Mul<Output = Self>
@@ -175,6 +176,18 @@ pub trait ImageExprValue:
 
 macro_rules! impl_real_expr_value {
     ($real:ty) => {
+        impl compiled::SumPixel for $real {
+            type Sum = f64;
+
+            fn add_to_sum(self, sum: &mut f64) {
+                *sum += f64::from(self);
+            }
+
+            fn from_sum(sum: f64) -> Self {
+                sum as Self
+            }
+        }
+
         impl ImageExprValue for $real {
             fn expr_exp(self) -> Self {
                 self.exp()
@@ -283,6 +296,19 @@ impl_real_expr_value!(f64);
 
 macro_rules! impl_complex_expr_value {
     ($complex:ty, $real:ident) => {
+        impl compiled::SumPixel for $complex {
+            type Sum = casa_core::Complex64;
+
+            fn add_to_sum(self, sum: &mut Self::Sum) {
+                sum.re += f64::from(self.re);
+                sum.im += f64::from(self.im);
+            }
+
+            fn from_sum(sum: Self::Sum) -> Self {
+                Self::new(sum.re as $real, sum.im as $real)
+            }
+        }
+
         impl ImageExprValue for $complex {
             fn expr_exp(self) -> Self {
                 self.exp()

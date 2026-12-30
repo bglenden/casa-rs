@@ -913,35 +913,8 @@ pub(super) fn reduce_numeric_child<T: ImageExprValue>(
     }
 
     match op {
-        ReductionOp::Sum => {
-            let mut sum = T::default();
-            for_each_compiled_numeric_and_mask_chunk(
-                child,
-                child_shape,
-                arena,
-                cancellation,
-                |chunk, mask| {
-                    match mask {
-                        Some(m) => {
-                            for (&value, &valid) in chunk.iter().zip(m.iter()) {
-                                if valid {
-                                    sum = sum + value;
-                                }
-                            }
-                        }
-                        None => {
-                            for &value in chunk {
-                                sum = sum + value;
-                            }
-                        }
-                    }
-                    Ok(())
-                },
-            )?;
-            Ok(sum)
-        }
-        ReductionOp::Mean => {
-            let mut sum = T::default();
+        ReductionOp::Sum | ReductionOp::Mean => {
+            let mut sum = T::Sum::default();
             let mut count = 0usize;
             for_each_compiled_numeric_and_mask_chunk(
                 child,
@@ -953,7 +926,7 @@ pub(super) fn reduce_numeric_child<T: ImageExprValue>(
                         Some(m) => {
                             for (&value, &valid) in chunk.iter().zip(m.iter()) {
                                 if valid {
-                                    sum = sum + value;
+                                    value.add_to_sum(&mut sum);
                                     count += 1;
                                 }
                             }
@@ -961,17 +934,19 @@ pub(super) fn reduce_numeric_child<T: ImageExprValue>(
                         None => {
                             count += chunk.len();
                             for &value in chunk {
-                                sum = sum + value;
+                                value.add_to_sum(&mut sum);
                             }
                         }
                     }
                     Ok(())
                 },
             )?;
-            Ok(if count == 0 {
+            Ok(if matches!(op, ReductionOp::Sum) {
+                T::from_sum(sum)
+            } else if count == 0 {
                 empty_value.unwrap_or_default()
             } else {
-                sum * T::from_f64_lossy(1.0 / count as f64)
+                T::from_sum(sum / count as f64)
             })
         }
         ReductionOp::Min | ReductionOp::Max => {
