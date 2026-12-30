@@ -601,6 +601,11 @@ impl VpManager {
 
     /// Save the current VP list and defaults table to `tablename` in CASA's casacore table format.
     pub fn saveastable(&self, tablename: &Path) -> Result<bool, VoltagePatternError> {
+        // CASA stores the zero-based VP list index in the Int antenna column.
+        // Check the last index before replacing an existing table.
+        if self.vplist.len().saturating_sub(1) > i32::MAX as usize {
+            return Err(VoltagePatternError::read("VP list index exceeds Int range"));
+        }
         if tablename.exists() {
             std::fs::remove_dir_all(tablename).map_err(VoltagePatternError::read)?;
         }
@@ -611,13 +616,13 @@ impl VpManager {
         ])
         .map_err(VoltagePatternError::read)?;
         let mut root = Table::with_schema(root_schema);
-        for rec in &self.vplist {
+        for (index, rec) in self.vplist.iter().enumerate() {
             let tel = match rec.get("telescope") {
                 Some(Value::Scalar(ScalarValue::String(s))) => s.clone(),
                 _ => String::new(),
             };
             root.add_row(RecordValue::new(vec![
-                RecordField::new("antenna", ScalarValue::Int32(0).into()),
+                RecordField::new("antenna", ScalarValue::Int32(index as i32).into()),
                 RecordField::new("pbdescription", Value::Record(rec.clone())),
                 RecordField::new("telescope", ScalarValue::String(tel).into()),
             ]))
@@ -645,10 +650,8 @@ impl VpManager {
         }
 
         let defaults_dir = tablename.join("VPLIST_DEFAULTS");
-        root.keywords_mut().upsert(
-            "VPLIST_DEFAULTS",
-            Value::TableRef("VPLIST_DEFAULTS".to_string()),
-        );
+        root.keywords_mut()
+            .upsert("VPLIST_DEFAULTS", Value::table_ref("././VPLIST_DEFAULTS"));
         root.save(TableOptions::new(tablename))
             .map_err(VoltagePatternError::read)?;
         def_table
@@ -1030,6 +1033,49 @@ fn f64_array_value(vals: &[f64]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_vp_indices_follow_list_order_across_telescopes() {
+        let mut vp = VpManager::new();
+        let mut beams = Vec::new();
+        for (telescope, dish) in [("ALMA", "11m"), ("VLA", "25m"), ("ALMA", "12m")] {
+            let opts = VpRadialOptions {
+                telescope: telescope.into(),
+                ..VpRadialOptions::default()
+            };
+            beams.push(vp.setpbairy(&opts, dish, "0.75m").unwrap());
+        }
+        vp.setuserdefault(0, "ALMA", "DV").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let saved = tmp.path().join("saved.tab");
+        vp.saveastable(&saved).unwrap();
+        let moved = tmp.path().join("moved.tab");
+        std::fs::rename(saved, &moved).unwrap();
+
+        let root = Table::open(TableOptions::new(&moved)).unwrap();
+        assert_eq!(root.row_count(), beams.len());
+        for (row, expected) in [0, 1, 2].into_iter().enumerate() {
+            assert_eq!(
+                root.row_accessor().scalar_cell(row, "antenna").unwrap(),
+                &ScalarValue::Int32(expected)
+            );
+        }
+        // A bare name would resolve against CASA's working directory.
+        assert_eq!(
+            root.keywords().get("VPLIST_DEFAULTS"),
+            Some(&Value::table_ref("././VPLIST_DEFAULTS"))
+        );
+        let mut loaded = VpManager::new();
+        loaded.loadfromtable(&moved).unwrap();
+        assert_eq!(
+            loaded.getvp("ALMA", "DV", "", "", "").unwrap().as_ref(),
+            Some(&beams[0])
+        );
+        assert_eq!(
+            loaded.getvp("ALMA", "", "", "", "").unwrap().as_ref(),
+            Some(&beams[2])
+        );
+    }
 
     #[test]
     fn vpmanager_canned_airy_save_load_and_antresp_workflow() {
