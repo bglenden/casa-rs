@@ -246,11 +246,19 @@ pub(crate) fn choose_rhs_meta(
         || (lhs_shape.len() == rhs_shape.len() && lhs_shape != out_shape && rhs_shape == out_shape)
 }
 
+/// Keep INDEXIN ranges compact even when a mask is evaluated over a small window.
+#[derive(Clone, Default)]
+pub(crate) struct IndexSelection {
+    pub(crate) points: Vec<i64>,
+    /// Inclusive first and last pixel and positive increment.
+    pub(crate) ranges: Vec<(u64, u64, u64)>,
+}
+
 /// Evaluates casacore LEL `indexin(axis, indices)` over a target `(start, shape, stride)`
 /// slice with 0-based `axis` and 0-based `indices`.
 pub(crate) fn eval_indexin(
     axis: i64,
-    indices: &[i64],
+    indices: &IndexSelection,
     start: &[usize],
     shape: &[usize],
     stride: &[usize],
@@ -262,12 +270,38 @@ pub(crate) fn eval_indexin(
         ));
     }
     let ax = axis as usize;
-    let axis_hits: Vec<bool> = (0..shape[ax])
-        .map(|k| {
-            let coord = (start[ax] + k * stride[ax]) as i64;
-            indices.contains(&coord)
-        })
-        .collect();
+    let mut axis_hits = vec![false; shape[ax]];
+    for &index in &indices.points {
+        if let Ok(pixel) = usize::try_from(index)
+            && let Some(offset) = pixel.checked_sub(start[ax])
+            && offset.is_multiple_of(stride[ax])
+            && let Some(hit) = axis_hits.get_mut(offset / stride[ax])
+        {
+            *hit = true;
+        }
+    }
+    let origin = start[ax] as u64;
+    let spacing = stride[ax] as u64;
+    for &(first, last, step) in &indices.ranges {
+        let Some(distance) = last.checked_sub(origin) else {
+            continue;
+        };
+        // Clip in section coordinates, but keep the step anchored at the original first pixel.
+        let lo = first.saturating_sub(origin).div_ceil(spacing);
+        let hi = (distance / spacing + 1).min(shape[ax] as u64);
+        if lo >= hi {
+            continue;
+        }
+        if step == 1 {
+            axis_hits[lo as usize..hi as usize].fill(true);
+        } else {
+            for k in lo..hi {
+                if (origin + k * spacing - first).is_multiple_of(step) {
+                    axis_hits[k as usize] = true;
+                }
+            }
+        }
+    }
     if ndim == 1 {
         return ArrayD::from_shape_vec(IxDyn(shape), axis_hits)
             .map_err(|e| LatticeError::InvalidTraversal(e.to_string()));

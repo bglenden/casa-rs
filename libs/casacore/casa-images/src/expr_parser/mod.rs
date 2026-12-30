@@ -17,12 +17,14 @@
 //! - **1-arg metadata**: `ndim`, `nelem`/`nelements` (→ scalar), `mask`, `value`
 //! - **2-arg functions**: `pow`, `fmod`, `atan2`, `min`, `max`, `length`,
 //!   `fractile1d`/`fractile`, `fractilerange1d`/`fractilerange`, `replace`
+//! - **Axis selection**: `indexin(axis, [i, start:end, start:end:step])` uses zero-based
+//!   indices, inclusive ends and positive steps.
 //! - **3-arg functions**: `iif` (conditional), `fractilerange1d` (3-arg variant)
 //! - **0-arg constants**: `pi()`, `e()`
 //!
 //! Type-changing functions (`real`, `imag`, `arg`, `complex`) are available
 //! only via the typed API on [`ImageExprBuilder`], not through the parser (the parser
-//! is monomorphic in T). `indexin` is deferred (requires array literal syntax).
+//! is monomorphic in T).
 //! - **Numeric literals**: integers, floats (e.g. `1.5e-3`)
 //! - **Image references**: quoted paths (`'path'`, `"path"`) or unquoted
 //!   identifiers resolved via the [`ImageResolver`] trait.
@@ -69,8 +71,7 @@
 //!
 //! - `$n` temporary lattice references
 //! - Region references (`::region`)
-//! - Array literals `[...]`
-//! - `indexin` / `indexnotin`
+//! - `indexnotin`
 //! - Reduction functions (single-arg `min`, `max`, `mean`, `median`, etc.)
 //! - Type conversion functions (`float`, `double`, `complex`, etc.)
 //! - `iif(cond, true, false)` conditional

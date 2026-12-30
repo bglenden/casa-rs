@@ -185,6 +185,50 @@ fn postfix_condition_combines_both_input_masks_and_boolean_values() {
 }
 
 #[test]
+fn indexin_combines_stepped_ranges_and_points_in_lattice_coordinates() {
+    let resolver = make_resolver(&[]);
+    let mask = parse_mask_expr("indexin(1, [1:11:3, 2, 7, 10:13:4])", &resolver).unwrap();
+    let section = mask
+        .eval_section_for_shape(&[0, 2], &[2, 6], &[1, 2], &[2, 14])
+        .unwrap();
+    // The requested columns are 2, 4, 6, 8, 10 and 12.
+    assert_eq!(
+        section,
+        ndarray::arr2(&[
+            [true, true, false, false, true, false],
+            [true, true, false, false, true, false],
+        ])
+        .into_dyn()
+    );
+}
+
+#[test]
+fn indexin_limits_ranges_to_the_requested_window() {
+    let mask = parse_image_tool_mask(
+        "indexin(0, [0:99999, 100001:200000:3])",
+        &HashMapResolver(HashMap::new()),
+        &HashMapResolver(HashMap::new()),
+        &|_| false,
+    )
+    .unwrap();
+    assert_eq!(
+        mask.eval_window_for_shape(&[99999], &[6], &[200001])
+            .unwrap(),
+        ndarray::arr1(&[true, false, true, false, false, true]).into_dyn()
+    );
+}
+
+#[test]
+fn indexin_steps_are_specific_to_index_lists_and_must_be_positive_integers() {
+    let image = make_test_image(vec![4, 4], 1.0);
+    let resolver = make_resolver(&[("a", &image)]);
+    assert!(parse_image_expr("rebin('a', [1:3:2])", &resolver).is_err());
+    for range in ["1:3:0", "1:3:-1", "1:3:1.5", "1:3:1.0", "3:1:2"] {
+        assert!(parse_mask_expr(&format!("indexin(0, [{range}])"), &resolver).is_err());
+    }
+}
+
+#[test]
 fn postfix_condition_rejects_different_coordinate_axes_on_the_same_shape() {
     use casa_coordinates::{DirectionCoordinate, LinearCoordinate, Projection, ProjectionType};
     use casa_core::measures::direction::DirectionRef;

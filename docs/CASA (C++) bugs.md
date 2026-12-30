@@ -9019,6 +9019,23 @@ member paths across parent directories.
 
 See [#1749](https://github.com/bglenden/casa-rs/issues/1749).
 
+## A strided image-expression read can shift the INDEXIN mask
+
+On CASA 6.7.6.14, create a Float image `a.im` of shape `[7, 5, 1, 9]` with
+all pixels valid. Open `ia.imagecalc(pixels='"a.im"[indexin(0,[0,2,4,6])]')`
+and read its mask with `getchunk(getmask=True)`. The first axis alternates
+true and false starting with true. Selecting every second pixel of that
+result gives four true values. A direct mask read with `blc=[0,0,0,0]`,
+`trc=[6,4,0,8]` and `inc=[2,2,1,2]` instead gives true, false, true, false.
+The equivalent selector `indexin(0,[0:6:2])` gives the same discrepancy.
+
+The INDEXIN branch of casacore's `LELFunctionBool::eval` uses the section
+start and length and advances the selected index by one regardless of the
+read increment. The existing casa-rs `MaskExpression::eval_section_for_shape`
+contract uses the sampled lattice positions. Both forms select positions
+0, 2, 4 and 6 in this example. This keeps a section consistent with the
+corresponding pixels of the full mask.
+
 ## `calcmask` can crash on decisive Boolean validity
 
 In CASA 6.7.6.14, create `source.im` as a float image with values
