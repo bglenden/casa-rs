@@ -19,123 +19,95 @@ const SERIES_FACTOR_MS: f64 = AU_M * 1.0e-8 / DAY_S;
 /// series at the given TDB epoch and return the J2000 Cartesian velocity in
 /// metres per second.
 pub(crate) fn earth_barycentric_velocity_ms(tdb_mjd: f64) -> [f64; 3] {
+    evaluate::<false>(tdb_mjd).0
+}
+
+/// Evaluate the velocity (m/s) and its TDB derivative (m/s per day) together
+/// at an ordered frequency converter's interpolation anchor.
+pub(crate) fn earth_barycentric_velocity_and_derivative(tdb_mjd: f64) -> ([f64; 3], [f64; 3]) {
+    evaluate::<true>(tdb_mjd)
+}
+
+// Share each harmonic's phase, sine, cosine and amplitudes at an anchor.
+// Velocity-only conversions have no use for the derivative.
+fn evaluate<const WITH_DERIVATIVE: bool>(tdb_mjd: f64) -> ([f64; 3], [f64; 3]) {
     let t = (tdb_mjd - MJD_J2000) / JD_CENTURY_DAYS;
     let mut fa = [0.0; 13];
     for (i, [base, rate]) in ABER_FUND.iter().copied().enumerate() {
         fa[i] = base + rate * t;
     }
 
+    let rates = ABER_FUND.map(|[_, rate]| rate);
     let mut velocity_ms = [0.0; 3];
+    let mut derivative_ms_per_century = [0.0; 3];
 
     for (row, args) in MUL_ABER_ARG.iter().enumerate() {
-        let phase = args
-            .iter()
-            .zip(fa.iter())
-            .take(6)
-            .map(|(arg, fund)| f64::from(*arg) * *fund)
-            .sum::<f64>();
+        let phase = harmonic_phase(args, &fa[..6]);
         let (sin_phase, cos_phase) = phase.sin_cos();
         let coeff = mul_aber_coefficients(row, t);
         velocity_ms[0] += coeff[0] * sin_phase + coeff[1] * cos_phase;
         velocity_ms[1] += coeff[2] * sin_phase + coeff[3] * cos_phase;
         velocity_ms[2] += coeff[4] * sin_phase + coeff[5] * cos_phase;
+        if WITH_DERIVATIVE {
+            let phase_derivative = harmonic_phase(args, &rates[..6]);
+            let coeff_derivative = mul_aber_coefficient_derivatives(row, t);
+            derivative_ms_per_century[0] += coeff_derivative[0] * sin_phase
+                + coeff_derivative[1] * cos_phase
+                + (coeff[0] * cos_phase - coeff[1] * sin_phase) * phase_derivative;
+            derivative_ms_per_century[1] += coeff_derivative[2] * sin_phase
+                + coeff_derivative[3] * cos_phase
+                + (coeff[2] * cos_phase - coeff[3] * sin_phase) * phase_derivative;
+            derivative_ms_per_century[2] += coeff_derivative[4] * sin_phase
+                + coeff_derivative[5] * cos_phase
+                + (coeff[4] * cos_phase - coeff[5] * sin_phase) * phase_derivative;
+        }
     }
 
     for (args, coeff) in MUL_ABER_SUN_ARG.iter().zip(MUL_SUN_ABER.iter()) {
-        let phase = args
-            .iter()
-            .zip(fa[1..8].iter())
-            .map(|(arg, fund)| f64::from(*arg) * *fund)
-            .sum::<f64>();
+        let phase = harmonic_phase(args, &fa[1..8]);
         let (sin_phase, cos_phase) = phase.sin_cos();
         let coeff = scale_six(coeff);
         velocity_ms[0] += coeff[0] * sin_phase + coeff[1] * cos_phase;
         velocity_ms[1] += coeff[2] * sin_phase + coeff[3] * cos_phase;
         velocity_ms[2] += coeff[4] * sin_phase + coeff[5] * cos_phase;
+        if WITH_DERIVATIVE {
+            let phase_derivative = harmonic_phase(args, &rates[1..8]);
+            derivative_ms_per_century[0] +=
+                (coeff[0] * cos_phase - coeff[1] * sin_phase) * phase_derivative;
+            derivative_ms_per_century[1] +=
+                (coeff[2] * cos_phase - coeff[3] * sin_phase) * phase_derivative;
+            derivative_ms_per_century[2] +=
+                (coeff[4] * cos_phase - coeff[5] * sin_phase) * phase_derivative;
+        }
     }
 
     for (args, coeff) in MUL_ABER_EARTH_ARG.iter().zip(MUL_EARTH_ABER.iter()) {
-        let phase = args
-            .iter()
-            .zip(fa[8..13].iter())
-            .map(|(arg, fund)| f64::from(*arg) * *fund)
-            .sum::<f64>();
+        let phase = harmonic_phase(args, &fa[8..13]);
         let (sin_phase, cos_phase) = phase.sin_cos();
         let coeff = scale_three(coeff);
         velocity_ms[0] += coeff[0] * sin_phase;
         velocity_ms[1] += coeff[1] * cos_phase;
         velocity_ms[2] += coeff[2] * cos_phase;
+        if WITH_DERIVATIVE {
+            let phase_derivative = harmonic_phase(args, &rates[8..13]);
+            derivative_ms_per_century[0] += coeff[0] * cos_phase * phase_derivative;
+            derivative_ms_per_century[1] += -coeff[1] * sin_phase * phase_derivative;
+            derivative_ms_per_century[2] += -coeff[2] * sin_phase * phase_derivative;
+        }
     }
 
-    velocity_ms
+    (
+        velocity_ms,
+        derivative_ms_per_century.map(|value| value / JD_CENTURY_DAYS),
+    )
 }
 
-/// Evaluate the time derivative paired with casacore's standard aberration
-/// series, in metres per second per day.
-pub(crate) fn earth_barycentric_velocity_derivative_ms_per_day(tdb_mjd: f64) -> [f64; 3] {
-    let t = (tdb_mjd - MJD_J2000) / JD_CENTURY_DAYS;
-    let mut fa = [0.0; 13];
-    let mut dfa = [0.0; 13];
-    for (i, [base, rate]) in ABER_FUND.iter().copied().enumerate() {
-        fa[i] = base + rate * t;
-        dfa[i] = rate;
-    }
-
-    let mut derivative_ms_per_century = [0.0; 3];
-
-    for (row, args) in MUL_ABER_ARG.iter().enumerate() {
-        let mut phase = 0.0;
-        let mut phase_derivative = 0.0;
-        for ((arg, fund), derivative) in args.iter().zip(fa.iter()).zip(dfa.iter()).take(6) {
-            phase += f64::from(*arg) * *fund;
-            phase_derivative += f64::from(*arg) * *derivative;
-        }
-        let (sin_phase, cos_phase) = phase.sin_cos();
-        let coeff = mul_aber_coefficients(row, t);
-        let coeff_derivative = mul_aber_coefficient_derivatives(row, t);
-        derivative_ms_per_century[0] += coeff_derivative[0] * sin_phase
-            + coeff_derivative[1] * cos_phase
-            + (coeff[0] * cos_phase - coeff[1] * sin_phase) * phase_derivative;
-        derivative_ms_per_century[1] += coeff_derivative[2] * sin_phase
-            + coeff_derivative[3] * cos_phase
-            + (coeff[2] * cos_phase - coeff[3] * sin_phase) * phase_derivative;
-        derivative_ms_per_century[2] += coeff_derivative[4] * sin_phase
-            + coeff_derivative[5] * cos_phase
-            + (coeff[4] * cos_phase - coeff[5] * sin_phase) * phase_derivative;
-    }
-
-    for (args, coeff) in MUL_ABER_SUN_ARG.iter().zip(MUL_SUN_ABER.iter()) {
-        let mut phase = 0.0;
-        let mut phase_derivative = 0.0;
-        for ((arg, fund), derivative) in args.iter().zip(fa[1..8].iter()).zip(dfa[1..8].iter()) {
-            phase += f64::from(*arg) * *fund;
-            phase_derivative += f64::from(*arg) * *derivative;
-        }
-        let (sin_phase, cos_phase) = phase.sin_cos();
-        let coeff = scale_six(coeff);
-        derivative_ms_per_century[0] +=
-            (coeff[0] * cos_phase - coeff[1] * sin_phase) * phase_derivative;
-        derivative_ms_per_century[1] +=
-            (coeff[2] * cos_phase - coeff[3] * sin_phase) * phase_derivative;
-        derivative_ms_per_century[2] +=
-            (coeff[4] * cos_phase - coeff[5] * sin_phase) * phase_derivative;
-    }
-
-    for (args, coeff) in MUL_ABER_EARTH_ARG.iter().zip(MUL_EARTH_ABER.iter()) {
-        let mut phase = 0.0;
-        let mut phase_derivative = 0.0;
-        for ((arg, fund), derivative) in args.iter().zip(fa[8..13].iter()).zip(dfa[8..13].iter()) {
-            phase += f64::from(*arg) * *fund;
-            phase_derivative += f64::from(*arg) * *derivative;
-        }
-        let (sin_phase, cos_phase) = phase.sin_cos();
-        let coeff = scale_three(coeff);
-        derivative_ms_per_century[0] += coeff[0] * cos_phase * phase_derivative;
-        derivative_ms_per_century[1] += -coeff[1] * sin_phase * phase_derivative;
-        derivative_ms_per_century[2] += -coeff[2] * sin_phase * phase_derivative;
-    }
-
-    derivative_ms_per_century.map(|value| value / JD_CENTURY_DAYS)
+fn harmonic_phase(args: &[i32], angles: &[f64]) -> f64 {
+    debug_assert_eq!(args.len(), angles.len());
+    args.iter()
+        .zip(angles)
+        .map(|(arg, angle)| f64::from(*arg) * *angle)
+        .sum()
 }
 
 fn mul_aber_coefficients(row: usize, t: f64) -> [f64; 6] {
@@ -361,30 +333,31 @@ mod tests {
 
     #[test]
     fn analytic_velocity_derivative_matches_centered_difference() {
-        let epoch_mjd = 58_574.453_934_895_835;
-        let step_days = 1.0e-5;
-        let before = earth_barycentric_velocity_ms(epoch_mjd - step_days);
-        let after = earth_barycentric_velocity_ms(epoch_mjd + step_days);
-        let numeric: [f64; 3] =
-            std::array::from_fn(|axis| (after[axis] - before[axis]) / (2.0 * step_days));
-        let analytic = earth_barycentric_velocity_derivative_ms_per_day(epoch_mjd);
-
-        for axis in 0..3 {
-            let error = (analytic[axis] - numeric[axis]).abs();
-            assert!(
-                error < 1.0e-3,
-                "axis {axis}: analytic={} numeric={} error={error}",
-                analytic[axis],
-                numeric[axis]
+        let step_days = 1.0 / 1024.0;
+        for epoch_mjd in [15_019.5, MJD_J2000, 58_574.453_934_895_835, 88_069.5] {
+            let (velocity, analytic) = earth_barycentric_velocity_and_derivative(epoch_mjd);
+            assert_eq!(
+                velocity.map(f64::to_bits),
+                earth_barycentric_velocity_ms(epoch_mjd).map(f64::to_bits)
             );
+            let before = earth_barycentric_velocity_ms(epoch_mjd - step_days);
+            let after = earth_barycentric_velocity_ms(epoch_mjd + step_days);
+            for axis in 0..3 {
+                let numeric = (after[axis] - before[axis]) / (2.0 * step_days);
+                let error = (analytic[axis] - numeric).abs();
+                assert!(
+                    error < 1.0e-5,
+                    "MJD {epoch_mjd} axis {axis}: analytic={} numeric={numeric} error={error}",
+                    analytic[axis]
+                );
+            }
         }
     }
 
     #[test]
     fn vlass_epoch_value_and_derivative_match_casacore_standard() {
         let epoch_mjd = 5_060_832_454.125 / DAY_S;
-        let velocity = earth_barycentric_velocity_ms(epoch_mjd);
-        let derivative = earth_barycentric_velocity_derivative_ms_per_day(epoch_mjd);
+        let (velocity, derivative) = earth_barycentric_velocity_and_derivative(epoch_mjd);
         let expected_velocity = [
             5_261.670_144_560_937,
             -26_924.829_152_160_273,
