@@ -208,6 +208,28 @@ fn azel_azelsw_roundtrip() {
 }
 
 #[test]
+fn b1950_vla_galactic_routes_distinguish_catalogue_and_finite_directions() {
+    use DirectionRef::*;
+    let frame = wsrt_frame();
+    let source = MDirection::from_angles(1.0, 0.23, B1950Vla);
+    let j2000 = source.convert_to(J2000, &frame).unwrap();
+    let b1950 = source.convert_to(B1950, &frame).unwrap();
+    for target in [GALACTIC, SUPERGAL] {
+        let sky = source.convert_to(target, &frame).unwrap();
+        let finite = source.convert_with_parallax(target, &frame, 4.0e8).unwrap();
+        assert_eq!(
+            sky.cosines(),
+            j2000.convert_to(target, &frame).unwrap().cosines()
+        );
+        assert_eq!(
+            finite.cosines(),
+            b1950.convert_to(target, &frame).unwrap().cosines()
+        );
+        assert_ne!(sky.cosines(), finite.cosines());
+    }
+}
+
+#[test]
 fn b1950_j2000_roundtrip() {
     let d = MDirection::from_angles(1.0, 0.5, DirectionRef::J2000);
     let frame = MeasFrame::new();

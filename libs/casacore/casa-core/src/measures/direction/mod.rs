@@ -87,10 +87,8 @@
 //! HADEC ↔ AZELGEO, HADEC ↔ ITRF
 //!
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::str::FromStr;
-use std::sync::LazyLock;
 
 use crate::quanta::MvAngle;
 use crate::quanta::{Quantity, Unit};
@@ -631,7 +629,7 @@ impl MDirection {
             return Ok(converted);
         }
         let path = if distance_m == 0.0 {
-            find_path(self.refer, target)?
+            sky_route(self.refer, target)
         } else {
             vector_rotation::route(self.refer, target)
         };
