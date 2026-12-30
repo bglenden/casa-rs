@@ -112,6 +112,36 @@ def test_deconvolve_niter_zero_and_hogbom(tmp_path: Path) -> None:
     assert plane["peakRes"][0] < 2.0
 
 
+def test_deconvolve_keeps_residual_validity_without_pb(tmp_path: Path) -> None:
+    prefix = tmp_path / "masked"
+    _write_gaussian_images(prefix)
+    assert not prefix.with_suffix(".pb").exists()
+    ia = image()
+    try:
+        ia.open(f"{prefix}.residual")
+        raw = ia.getchunk()
+        valid = np.ones_like(raw, dtype=bool)
+        valid[15:18, 15:18] = False
+        ia.putregion(pixelmask=valid)
+        ia.close()
+
+        tasks.deconvolve(
+            imagename=str(prefix), deconvolver="hogbom", niter=0, restoration=True
+        )
+
+        ia.open(f"{prefix}.image")
+        assert ia.maskhandler("default") == ["mask0"]
+        np.testing.assert_array_equal(ia.getchunk(getmask=True), valid)
+        np.testing.assert_array_equal(ia.getchunk(), raw)
+        ia.close()
+
+        # The masked peak is still inside the independent CLEAN mask.
+        ia.open(f"{prefix}.mask")
+        assert ia.getchunk()[16, 16, 0, 0] == 1
+    finally:
+        ia.done()
+
+
 def test_deconvolve_multiscale_cube_and_mtmfs(tmp_path: Path) -> None:
     cube = tmp_path / "cube"
     _write_gaussian_images(cube, nchan=2)

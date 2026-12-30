@@ -5519,6 +5519,30 @@ agrees within 5e-5. `test_mosaic_cube.test_cube_awproject_*` make that second
 call, so they differ from casa-rs on the channels the reload scales. Evidence:
 `resources/casa-compat/evidence/tclean-aw-cube-20261103.json`.
 
+## A fresh restored image loses residual validity without a primary beam (#2960)
+
+In CASA 6.7.6.14, simulate four 25 m VLA dishes on a 100 m square.
+Track a 1 Jy point source at the phase center (J2000 0h, +30°) for
+one hour from transit in 10 s integrations. Use RR and LL with 16
+channels spaced 50 MHz apart starting at 1.1 GHz. Run `tclean` with
+64 × 64 pixels, 50 arcsec cells, natural weighting, Högbom, `niter=3`,
+`gain=0.2` and `pblimit=0.4`. Copy the PSF, residual, model and CLEAN
+mask to two fresh prefixes and the saved `.pb` to just one. Run
+`deconvolve` on both with `niter=0` and restoration enabled.
+
+With `.pb`, CASA copies the residual's default `mask0` to `.image`.
+Without `.pb`, CASA counts all 4,096 pixels as valid instead of 1,229.
+The stored pixels are bitwise identical across the two runs, but the
+RMS falls from 0.113807 to 0.071315 Jy/beam. Keeping the previous
+`.image` with that same mask also preserves the 1,229 valid pixels
+in CASA even without `.pb`.
+
+For a fresh single-term restoration, casa-rs keeps the residual's
+`mask0` and measures 0.113807 Jy/beam in both runs. Omitting an
+optional file should not admit the 2,867 samples already excluded
+by the primary-beam cutoff. The CLEAN `.mask` independently controls
+where components may be fitted.
+
 ## A one-channel AW cube's restart writes its images with no default mask
 
 - Status: a CASA inconsistency casa-rs does not follow (#719)
