@@ -10,7 +10,7 @@ from time import perf_counter
 
 from casars.tasks import setjy as rust_setjy
 from casars.tools import ms as rust_ms
-from casatasks import setjy as casa_setjy
+from casatasks import mstransform, setjy as casa_setjy, split
 from casatools import ms as casa_ms, table
 import numpy as np
 
@@ -40,7 +40,7 @@ def read_component(dataset):
     return record, record['container']['component0']
 
 
-def compare_components(actual_ms, expected_ms, *, rtol=1e-12):
+def compare_components(actual_ms, expected_ms, *, rtol=1e-12, polarized_reference=None):
     actual, actual_component = read_component(actual_ms)
     expected, expected_component = read_component(expected_ms)
     for key in ('type', 'version', 'indexcombination', 'channelselection'):
@@ -52,10 +52,23 @@ def compare_components(actual_ms, expected_ms, *, rtol=1e-12):
     actual_spectrum = actual_component['spectrum']
     expected_spectrum = expected_component['spectrum']
     assert actual_spectrum['type'] == expected_spectrum['type']
-    assert actual_spectrum['frequency']['refer'] == expected_spectrum['frequency']['refer']
+    if polarized_reference is None:
+        assert actual_spectrum['frequency']['refer'] == expected_spectrum['frequency']['refer']
+        return
+
+    # CASA 6.7.6.14 replaces the value but retains the input frame for this polarized law.
+    assert actual_spectrum['type'] == 'Spectral Index'
+    window = expected_ms / 'SPECTRAL_WINDOW'
+    channel_frame = {5: 'TOPO', 1: 'LSRK'}[data(window, 'MEAS_FREQ_REF')[0]]
+    first = data(window, 'CHAN_FREQ')[0, 0] * 1e-9
+    for spectrum, frame in ((actual_spectrum, channel_frame), (expected_spectrum, polarized_reference)):
+        assert spectrum['frequency'] == {
+            'type': 'frequency', 'refer': frame, 'm0': {'unit': 'GHz', 'value': first},
+        }
 
 
-def verify_case(seed, root, name, options, *, standard='manual', return_rtol=1e-12):
+def verify_case(seed, root, name, options, *, standard='manual', return_rtol=1e-12,
+                polarized_reference=None):
     reference_model = None
     for scratch in (True, False):
         datasets = []
@@ -77,13 +90,29 @@ def verify_case(seed, root, name, options, *, standard='manual', return_rtol=1e-
             reference_model = data(expected, 'MODEL_DATA')
             compare(name + ' scratch visibility', data(actual, 'MODEL_DATA'), reference_model)
             continue
-        compare_components(actual, expected, rtol=return_rtol)
+        compare_components(actual, expected, rtol=return_rtol, polarized_reference=polarized_reference)
         for engine, tool in (('casa', casa_ms), ('rust', rust_ms)):
             for target in datasets:
                 read_copy = root / (target.stem + '-read-' + engine + '.ms')
                 shutil.copytree(target, read_copy)
                 compare(f'{read_copy.stem} model subtraction', consume(tool, read_copy), reference_model)
                 shutil.rmtree(read_copy)
+
+
+def verify_polarized_frames(root):
+    source = root / 'polarized.ms'
+    topo = root / 'polarized-topo.ms'
+    lsrk = root / 'polarized-lsrk.ms'
+    make_cal_ms(str(source), channels=16, stokes='RR RL LR LL', telescope='VLA', frequency='1.4GHz')
+    split(vis=str(source), outputvis=str(topo), field='0', datacolumn='data')
+    mstransform(vis=str(topo), outputvis=str(lsrk), regridms=True, mode='channel',
+                outframe='LSRK', datacolumn='data')
+    for seed, code in ((topo, 5), (lsrk, 1)):
+        np.testing.assert_array_equal(data(seed / 'SPECTRAL_WINDOW', 'MEAS_FREQ_REF'), [code])
+        for reference, frame in (('1.41GHz', 'LSRK'), ('TOPO 1.41GHz', 'TOPO')):
+            verify_case(seed, root, f'{seed.stem}-to-{frame.lower()}', {
+                'fluxdensity': [2.4, .12, -.20, .03], 'spix': -.74, 'reffreq': reference,
+            }, polarized_reference=frame)
 
 
 def add_second_window(dataset):
@@ -167,6 +196,7 @@ def main():
         'fluxdensity': [2.4], 'spix': [-.74, .13], 'reffreq': '1.4GHz', 'scalebychan': False,
     })
     verify_replacement(template, args.root)
+    verify_polarized_frames(args.root)
 
 
 if __name__ == '__main__':

@@ -108,3 +108,30 @@ def test_manual_point_observer(tmp_path, window_frame, reference, default, alma,
         check(im.setjy(standard="Perley-Butler 2010", **options), zero)
         assert im.setoptions()
         check(im.setjy(standard="Perley-Butler 2010", **options), default)
+
+
+@pytest.mark.parametrize(
+    ("window_frame", "reference", "frame"),
+    [(5, "40GHz", "TOPO"), (1, "TOPO 40GHz", "LSRK")],
+)
+def test_polarized_virtual_spectrum_uses_channel_frame(tmp_path, window_frame, reference, frame):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    with opened(source / "SPECTRAL_WINDOW", writable=True) as window:
+        assert window.putcell("MEAS_FREQ_REF", 0, window_frame)
+    tasks.setjy(
+        vis=source,
+        field="0",
+        standard="manual",
+        fluxdensity=[2.4, 0.12, -0.20, 0.03],
+        spix=-0.74,
+        reffreq=reference,
+        usescratch=False,
+    )
+    with opened(source) as ms:
+        model = ms.getkeyword(ms.getkeyword("definedmodel_field_0"))
+    component = model["cl_0"]["container"]["component0"]
+    assert component["spectrum"]["frequency"] == {
+        "type": "frequency",
+        "refer": frame,
+        "m0": {"unit": "GHz", "value": 44.0},
+    }
