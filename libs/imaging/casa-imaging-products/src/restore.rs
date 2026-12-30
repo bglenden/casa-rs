@@ -202,22 +202,32 @@ impl RestorationFft {
             (cached.beam, cached.cell_size_rad) != (smoothing_beam, cell_size_rad)
         }) {
             self.smoothing = None;
-            let mut kernel = sampled_beam(
-                self.shape,
-                &smoothing_beam,
-                cell_size_rad,
-                self.reference_pixel,
-            );
-            let volume = f64::from(kernel.sum());
-            if !(volume.is_finite() && volume > 0.0) {
-                return Err(ProductsError::GeneratedNonfinite);
-            }
-            kernel.mapv_inplace(|value| (f64::from(value) / volume) as f32);
-            let response = forward_real(
-                kernel.as_slice().expect("Gaussian kernel is contiguous"),
-                self.shape,
-                &mut self.fft,
-            );
+            let response =
+                if smoothing_beam.minor_fwhm_rad() <= cell_size_rad[0].hypot(cell_size_rad[1]) {
+                    thin_beam_response(
+                        self.shape,
+                        smoothing_beam,
+                        cell_size_rad,
+                        self.reference_pixel,
+                    )?
+                } else {
+                    let mut kernel = sampled_beam(
+                        self.shape,
+                        &smoothing_beam,
+                        cell_size_rad,
+                        self.reference_pixel,
+                    );
+                    let volume = f64::from(kernel.sum());
+                    if !(volume.is_finite() && volume > 0.0) {
+                        return Err(ProductsError::GeneratedNonfinite);
+                    }
+                    kernel.mapv_inplace(|value| (f64::from(value) / volume) as f32);
+                    forward_real(
+                        kernel.as_slice().expect("Gaussian kernel is contiguous"),
+                        self.shape,
+                        &mut self.fft,
+                    )
+                };
             self.smoothing = Some(BeamSpectrum {
                 beam: smoothing_beam,
                 cell_size_rad,
@@ -232,6 +242,63 @@ impl RestorationFft {
             &mut self.fft,
         ))
     }
+}
+
+// A line Gaussian cannot be sampled by dividing pixel offsets by its
+// zero width. Evaluate its unit-volume Fourier transform directly on
+// the same periodic grid. The zero-width direction has unit gain.
+fn thin_beam_response(
+    [width, height]: [usize; 2],
+    beam: RestoringBeam,
+    cell: [f64; 2],
+    reference: [f64; 2],
+) -> Result<Vec<Complex64>, ProductsError> {
+    use std::f64::consts::TAU;
+
+    if !cell.iter().all(|v| v.is_finite() && *v > 0.0) || !reference.iter().all(|v| v.is_finite()) {
+        return Err(ProductsError::GeneratedNonfinite);
+    }
+    let (sin, cos) = beam.position_angle_rad().sin_cos();
+    let major = TAU * FWHM_TO_SIGMA * beam.major_fwhm_rad();
+    let minor = TAU * FWHM_TO_SIGMA * beam.minor_fwhm_rad();
+    // forward_real reads the kernel starting at the ceil-half pixel.
+    let dx = reference[0] - width.div_ceil(2) as f64;
+    let dy = reference[1] - height.div_ceil(2) as f64;
+    let transfer = |x: f64, y: f64| {
+        let (u, v) = (x / cell[0], y / cell[1]);
+        let a = major * (v * cos - u * sin);
+        let b = minor * (u * cos + v * sin);
+        let gain = (-0.5 * (a * a + b * b)).exp();
+        Complex64::from_polar(gain, -TAU * (x * dx + y * dy))
+    };
+    let mut response = Vec::with_capacity(width * (height / 2 + 1));
+    for i in 0..width {
+        let x = if i <= width / 2 {
+            i as f64
+        } else {
+            -((width - i) as f64)
+        } / width as f64;
+        for j in 0..=height / 2 {
+            let y = j as f64 / height as f64;
+            // Both signs of each Nyquist frequency share a bin. Average
+            // them so rotated or displaced beams stay Hermitian.
+            let row = |x| {
+                let z = transfer(x, y);
+                if 2 * j == height {
+                    (z + transfer(x, -y)) * 0.5
+                } else {
+                    z
+                }
+            };
+            let z = row(x);
+            response.push(if 2 * i == width {
+                (z + row(-x)) * 0.5
+            } else {
+                z
+            });
+        }
+    }
+    Ok(response)
 }
 
 /// Result of rescaling one normalized residual plane to a selected beam.
@@ -267,7 +334,7 @@ impl ResidualBeamScaling {
         self.area_ratio
     }
 
-    /// Return whether CASA's pixel-width gate applied smoothing and scaling.
+    /// Return whether smoothing and beam-area scaling were applied.
     #[must_use]
     pub const fn applied(&self) -> bool {
         self.applied
@@ -297,7 +364,6 @@ enum ResidualScalingPlan {
 
 fn plan_residual_beam_scaling(
     residual: &[f32],
-    cell_size_rad: [f64; 2],
     fitted: RestoringBeam,
     selected: RestoringBeam,
 ) -> ResidualScalingPlan {
@@ -324,8 +390,14 @@ fn plan_residual_beam_scaling(
     let Some(smoothing_beam) = smoothing_beam else {
         return unscaled(None, true);
     };
-    if smoothing_beam.minor_fwhm_rad() <= cell_size_rad[0].hypot(cell_size_rad[1]) {
-        return unscaled(Some(smoothing_beam), true);
+    if smoothing_beam.minor_fwhm_rad() == 0.0 {
+        // The deconvolver can clamp a negative eigenvalue to zero. A
+        // true line kernel accounts for the whole covariance trace.
+        let trace = |b: RestoringBeam| b.major_fwhm_rad().powi(2) + b.minor_fwhm_rad().powi(2);
+        let tolerance = 64.0 * f64::EPSILON * trace(selected).max(trace(fitted));
+        if trace(selected) - trace(fitted) < trace(smoothing_beam) - tolerance {
+            return unscaled(None, false);
+        }
     }
     ResidualScalingPlan::Convolve {
         smoothing_beam,
@@ -359,7 +431,7 @@ pub(crate) fn rescale_residual_to_beam_with_fft<'a>(
     selected: RestoringBeam,
     get_fft: impl FnOnce() -> Result<&'a mut RestorationFft, ProductsError>,
 ) -> Result<ResidualBeamScaling, ProductsError> {
-    match plan_residual_beam_scaling(residual, cell_size_rad, fitted, selected) {
+    match plan_residual_beam_scaling(residual, fitted, selected) {
         ResidualScalingPlan::Early(scaling) => Ok(scaling),
         ResidualScalingPlan::Convolve {
             smoothing_beam,
@@ -375,10 +447,10 @@ pub(crate) fn rescale_residual_to_beam_with_fft<'a>(
 
 /// Rescale a normalized residual plane from its fitted beam to a selected beam.
 ///
-/// This follows CASA `SIImageStore::rescaleResolution`: deconvolve the fitted
-/// beam from the selected beam, skip effectively identical or sub-pixel
-/// smoothing, otherwise convolve with unit volume and multiply by the
-/// selected/fitted beam-area ratio. When the fitted beam does not deconvolve
+/// Deconvolve the fitted beam from the selected beam. For distinct,
+/// feasible beams, convolve with unit volume and multiply by the selected
+/// to fitted area ratio. This includes narrow and rank-one kernels that
+/// CASA skips (#3377). When the fitted beam does not deconvolve
 /// from the selected one (`GaussianDeconvolver::deconvolve` throws "Source
 /// may be only (slightly) resolved in one direction", which
 /// `rescaleResolution` catches), CASA warns "Cannot convolve to new beam"
@@ -396,7 +468,7 @@ pub fn rescale_residual_to_beam(
     fitted: RestoringBeam,
     selected: RestoringBeam,
 ) -> Result<ResidualBeamScaling, ProductsError> {
-    match plan_residual_beam_scaling(residual, cell_size_rad, fitted, selected) {
+    match plan_residual_beam_scaling(residual, fitted, selected) {
         ResidualScalingPlan::Early(scaling) => Ok(scaling),
         ResidualScalingPlan::Convolve {
             smoothing_beam,
@@ -794,6 +866,43 @@ mod tests {
     }
 
     #[test]
+    fn thin_smoothing_preserves_the_signed_point_profile_and_flux() {
+        let shape = [64, 64];
+        let cell = [1.0e-6; 2];
+        for pa in [
+            0.0,
+            std::f64::consts::FRAC_PI_6,
+            std::f64::consts::FRAC_PI_2,
+        ] {
+            let source = RestoringBeam::new(12e-6, 3e-6, pa).unwrap();
+            let residual = gaussian_beam_image(shape, &source, cell) * -0.75;
+            for major in [12e-6, 12.012e-6, 12.08e-6] {
+                let target = RestoringBeam::new(major, 9e-6, pa).unwrap();
+                let scaled = rescale_residual_to_beam(
+                    residual.as_slice().unwrap(),
+                    shape,
+                    cell,
+                    source,
+                    target,
+                )
+                .unwrap();
+                assert!(scaled.applied());
+                let expected = gaussian_beam_image(shape, &target, cell) * -0.75;
+                for (actual, expected) in scaled.values().iter().zip(expected.iter()) {
+                    assert!(
+                        (actual - expected).abs() < 1e-5,
+                        "{pa} {major}: {actual} vs {expected}"
+                    );
+                }
+                let flux =
+                    scaled.values().iter().map(|&v| f64::from(v)).sum::<f64>() * cell[0] * cell[1]
+                        / target.area_sr();
+                assert!((flux + 0.75).abs() < 1e-6, "{flux}");
+            }
+        }
+    }
+
+    #[test]
     fn common_beam_scaling_uses_unit_volume_and_the_beam_area_ratio() {
         let source = RestoringBeam::new(4.0e-6, 3.0e-6, 0.0).expect("source beam");
         let target = RestoringBeam::new(8.0e-6, 6.0e-6, 0.0).expect("target beam");
@@ -822,6 +931,8 @@ mod tests {
         let fitted = RestoringBeam::new(8.0e-6, 6.0e-6, 0.0).expect("fitted beam");
         for selected in [
             RestoringBeam::new(4.0e-6, 3.0e-6, 0.0).expect("a smaller beam"),
+            // A small but real negative eigenvalue clamped by the deconvolver.
+            RestoringBeam::new(9.0e-6, 5.999e-6, 0.0).unwrap(),
             // Wider on one axis, narrower on the other.
             RestoringBeam::new(12.0e-6, 3.0e-6, 0.0).expect("a crossed beam"),
         ] {

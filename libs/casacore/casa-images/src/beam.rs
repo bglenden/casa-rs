@@ -671,9 +671,9 @@ impl ImageBeamSet {
         Some(beams[beams.len() / 2])
     }
 
-    /// Returns CASA's minimum-area common enclosing beam for this beam set.
+    /// Returns a common beam enclosing every non-null beam in the set.
     ///
-    /// This ports the `CasaImageBeamSet::getCommonBeam()` algorithm used by
+    /// Uses the shared-axis solution or the general search used by
     /// CASA image analysis and synthesis restoration when
     /// `restoringbeam='common'`.
     pub fn common_beam(&self) -> Result<GaussianBeam, ImageError> {

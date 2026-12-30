@@ -5400,6 +5400,30 @@ with CASA's message. Evidence: CASA's refusal of `[refim_point.ms,
 refim_point.ms]` on the oracle host, 2026-11-03, and the T1 law
 `vis_list::a_measurement_set_named_twice_is_refused`.
 
+## A common restoring beam can exclude a third plane (#3377)
+
+CASA 6.7.6.14 `CasaImageBeamSet::getCommonBeam` can return the envelope
+of a perpendicular pair before checking all remaining planes. Both
+`ia.commonbeam()` and `deconvolve(restoringbeam='common', niter=0)`
+reproduce the error on a 64 × 64 Stokes I cube with 1 arcsec pixels.
+Save centred unit Gaussian PSFs and their beams A = 8 × 6 arcsec at
+0°, B = 12 × 3 at 0°, C = 9 × 4 at 90°. CASA gives 9 × 8 at 90° for
+ABC, BAC and BCA, but 12 × 9 at 0° for ACB, CAB and CBA. The first
+target minus B has squared FWHM eigenvalues −80 and +72 arcsec².
+A negative eigenvalue makes convolution to that target impossible.
+
+For beams sharing two axes, casa-rs takes the largest width along
+each axis. This gives 12 × 9 at 0° for all six orders. For general
+orientations it retains the bounded CASA search and returns an error
+if it cannot verify that every original plane fits the result.
+
+CASA also skips thin smoothing kernels (#3377). Put a −0.75 Jy/beam
+Gaussian residual with beam B and a −0.28125 Jy point model at pixel
+(28, 37). The expected flux is −1.03125 Jy. Dividing the plane sum by
+the reported beam area gives −0.65625 Jy for CASA's 9 × 8 beam.
+Even the correct 12 × 9 beam gives −0.53125 Jy when the smoothing
+kernel's zero minor width leaves the residual unchanged.
+
 ## A common beam's circular case is the reciprocal of its axis
 
 - Status: CASA bug casa-rs corrects (#980)
@@ -5536,6 +5560,29 @@ CASA's fresh call within 5.7e-7 NRMS on every product; on one window, where
 agrees within 5e-5. `test_mosaic_cube.test_cube_awproject_*` make that second
 call, so they differ from casa-rs on the channels the reload scales. Evidence:
 `resources/casa-compat/evidence/tclean-aw-cube-20261103.json`.
+
+## A thin smoothing kernel leaves CLEAN residuals in the wrong beam (#3377)
+
+In CASA 6.7.6.14, save a 64 × 64 Stokes I image with 1 arcsec cells.
+Use a centered unit-peak Gaussian PSF with a matching 12 × 3 arcsec
+beam at PA 0°. Put a copy of that Gaussian with peak −0.75 Jy/beam at
+pixel (28, 37) in the residual and a −0.28125 Jy point there in the
+model. Run Högbom `deconvolve` with `niter=0`, restoration enabled and
+`restoringbeam=['12arcsec', '9arcsec', '0deg']`. This explicit target
+isolates smoothing from common-beam selection.
+
+The peak is −1.03125 Jy/beam, but dividing the image sum by the
+published beam area in pixels gives −0.53125 Jy. CASA leaves the
+residual at 12 × 3, so it contributes only −0.75 × 3/9 Jy.
+`SIImageStore::rescaleResolution` also skips smoothing when the
+required minor width is positive but below the pixel diagonal.
+
+The shared 12 arcsec axis needs no broadening. The perpendicular
+axis needs a Gaussian of width √(9² − 3²) arcsec. For these thin
+kernels casa-rs applies the unit-volume Gaussian response in Fourier
+space and converts the residual to the new Jy/beam scale. The restored
+profile is 12 × 9 and integrates to −1.03125 Jy. Multiplying the
+unsmoothed residual by the area ratio alone would distort the peak.
 
 ## A fresh restored image loses residual validity without a primary beam (#2960)
 

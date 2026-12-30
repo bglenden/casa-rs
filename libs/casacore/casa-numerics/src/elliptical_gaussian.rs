@@ -45,6 +45,8 @@ pub enum EllipticalGaussianError {
     InvalidGaussian,
     /// The requested target cannot be produced by convolving the source.
     TargetSmallerThanSource,
+    /// The bounded common-beam search could not verify an enclosure.
+    NoEnclosure,
 }
 
 impl fmt::Display for EllipticalGaussianError {
@@ -54,6 +56,7 @@ impl fmt::Display for EllipticalGaussianError {
             Self::InvalidGaussian => {
                 "elliptical Gaussian requires finite positive major >= minor axes"
             }
+            Self::NoEnclosure => "could not establish a common beam enclosing every plane",
             Self::TargetSmallerThanSource => "target Gaussian is smaller than the source Gaussian",
         })
     }
@@ -77,18 +80,20 @@ pub fn normalize_position_angle(angle: f64) -> f64 {
     wrapped
 }
 
-/// Compute CASA's minimum-area common enclosing Gaussian.
+/// Compute a common enclosing Gaussian, exact for a shared pair of axes.
 ///
 /// This is the numerical core of `CasaImageBeamSet::getCommonBeam()`.
 /// `radians_per_axis_unit` converts each FWHM axis to radians; the returned
-/// axes use the caller's unit. CASA constructs each enclosing ellipse in
+/// axes use the caller's unit. For general orientations CASA works in
 /// arcseconds and tests it in radians.
 ///
 /// # Errors
 ///
 /// Returns [`EllipticalGaussianError::EmptySet`] for no beams and
 /// [`EllipticalGaussianError::InvalidGaussian`] for invalid beam parameters
-/// or a non-finite or non-positive axis-unit conversion.
+/// or a non-finite or non-positive axis-unit conversion. Returns
+/// [`EllipticalGaussianError::NoEnclosure`] if the search stalls, exceeds
+/// its bounds or fails the final covariance check.
 pub fn common_enclosing_gaussian(
     gaussians: &[EllipticalGaussian],
     radians_per_axis_unit: f64,
@@ -105,19 +110,95 @@ pub fn common_enclosing_gaussian(
     if gaussians.iter().all(|gaussian| *gaussian == gaussians[0]) {
         return Ok(gaussians[0]);
     }
-    let mut radians = gaussians.to_vec();
-    if radians_per_axis_unit != 1.0 {
-        for beam in &mut radians {
-            beam.major *= radians_per_axis_unit;
-            beam.minor *= radians_per_axis_unit;
+    let common = match shared_axes(gaussians) {
+        Some(beam) => beam,
+        None => {
+            let mut converted;
+            let radians = if radians_per_axis_unit == 1.0 {
+                gaussians
+            } else {
+                converted = gaussians.to_vec();
+                for beam in &mut converted {
+                    beam.major *= radians_per_axis_unit;
+                    beam.minor *= radians_per_axis_unit;
+                    if !valid(*beam) {
+                        return Err(EllipticalGaussianError::NoEnclosure);
+                    }
+                }
+                &converted
+            };
+            let mut beam = common_enclosing_iterative(radians)?;
+            if radians_per_axis_unit != 1.0 {
+                beam.major /= radians_per_axis_unit;
+                beam.minor /= radians_per_axis_unit;
+            }
+            beam
         }
+    };
+    // Verify every original against the published beam, including the
+    // original maximum replaced during the general search.
+    if valid(common) && covers_covariances(common, gaussians) {
+        Ok(common)
+    } else {
+        Err(EllipticalGaussianError::NoEnclosure)
     }
-    let mut common = common_enclosing_iterative(&mut radians)?;
-    if radians_per_axis_unit != 1.0 {
-        common.major /= radians_per_axis_unit;
-        common.minor /= radians_per_axis_unit;
+}
+
+// On shared axes each width maximum is necessary and the two together
+// suffice. CASA's perpendicular pair shortcut can miss a third plane (#3377).
+fn shared_axes(beams: &[EllipticalGaussian]) -> Option<EllipticalGaussian> {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    // Only allow rounding in converting and wrapping position angles.
+    const ROUNDING: f64 = 16.0 * f64::EPSILON;
+    let mut reference = None;
+    let (mut along, mut across) = (0.0_f64, 0.0_f64);
+    for beam in beams {
+        let (mut a, mut b) = (beam.major, beam.minor);
+        if a != b {
+            let pa = normalize_position_angle(beam.position_angle);
+            let angle = (pa - *reference.get_or_insert(pa)).abs();
+            if (angle - FRAC_PI_2).abs() <= ROUNDING {
+                std::mem::swap(&mut a, &mut b);
+            } else if angle > ROUNDING && PI - angle > ROUNDING {
+                return None;
+            }
+        }
+        along = along.max(a);
+        across = across.max(b);
     }
-    Ok(common)
+    let pa = reference.unwrap_or(0.0);
+    Some(if along == across {
+        EllipticalGaussian::new(along, across, 0.0)
+    } else if along > across {
+        EllipticalGaussian::new(along, across, pa)
+    } else {
+        EllipticalGaussian::new(across, along, normalize_position_angle(pa + FRAC_PI_2))
+    })
+}
+
+// In the target frame, divide FWHMs by the target major axis. The two
+// ordered eigenvalue margins must be nonnegative. Their product minus
+// the rotation term is det(target - source + rounding * I).
+fn covers_covariances(target: EllipticalGaussian, sources: &[EllipticalGaussian]) -> bool {
+    const ROUNDING: f64 = 64.0 * f64::EPSILON;
+    let r = (target.minor / target.major).powi(2);
+    let pa = normalize_position_angle(target.position_angle);
+    // Adjacent identical planes have the same covariance certificate.
+    sources.chunk_by(|a, b| a == b).all(|run| {
+        let source = run[0];
+        if source.major <= target.minor || source == target {
+            return true;
+        }
+        let a = (source.major / target.major).powi(2);
+        let b = (source.minor / target.major).powi(2);
+        let x = 1.0 - a + ROUNDING;
+        let y = r - b + ROUNDING;
+        if x < 0.0 || y < 0.0 {
+            return false;
+        }
+        let angle = normalize_position_angle(source.position_angle) - pa;
+        x * y >= (1.0 - r) * (a - b) * angle.sin().powi(2)
+    })
 }
 
 /// Compute the Gaussian that convolves `source` into `target`.
@@ -156,8 +237,11 @@ pub fn deconvolving_gaussian(
     if lambda_major <= 1.0e-24 && lambda_minor <= 1.0e-24 {
         return Ok(None);
     }
+    // Only a circular difference has no preferred axis. Measure roundoff
+    // relative to its covariance so changing angular units preserves the PA.
+    let tolerance = 8.0 * f64::EPSILON * lambda_major;
     let x_axis_angle =
-        if delta[0][1].abs() <= 1.0e-18 && (delta[0][0] - delta[1][1]).abs() <= 1.0e-18 {
+        if delta[0][1].abs() <= tolerance && (delta[0][0] - delta[1][1]).abs() <= tolerance {
             0.0
         } else {
             0.5 * (2.0 * delta[0][1]).atan2(delta[0][0] - delta[1][1])
@@ -191,27 +275,32 @@ fn largest_area(gaussians: &[EllipticalGaussian]) -> Option<(usize, &EllipticalG
 }
 
 fn common_enclosing_iterative(
-    gaussians: &mut [EllipticalGaussian],
+    gaussians: &[EllipticalGaussian],
 ) -> Result<EllipticalGaussian, EllipticalGaussianError> {
-    loop {
-        let (max_index, &max_gaussian) =
-            largest_area(gaussians).ok_or(EllipticalGaussianError::EmptySet)?;
-
-        // CASA skips every beam equal to the largest (`*iBeam != maxBeam`),
-        // not only the largest itself: a duplicate (Stokes planes share a
-        // beam) can fail the enclosure test by rounding, and enclosing a
-        // beam with itself gives no ellipse.
+    // Each replacement must strictly increase the maximum area, so the
+    // same slot stays largest. Keep its replacement in a scalar.
+    let (max_index, &largest) = largest_area(gaussians).ok_or(EllipticalGaussianError::EmptySet)?;
+    let mut max_gaussian = largest;
+    // CASA skips copies of the maximum. After an update both operands
+    // have passed the exact pair test against this particular maximum.
+    let mut checked_pair = [max_gaussian; 2];
+    for remaining in (0..gaussians.len()).rev() {
+        let encloses = enclosure_test(max_gaussian);
         let problem = gaussians
             .iter()
             .copied()
             .enumerate()
-            .filter(|(index, gaussian)| *index != max_index && *gaussian != max_gaussian)
-            .map(|(_, gaussian)| gaussian)
-            .rfind(|gaussian| !encloses(max_gaussian, *gaussian));
+            .rfind(|&(index, beam)| {
+                index != max_index && !checked_pair.contains(&beam) && !encloses(beam)
+            })
+            .map(|(_, beam)| beam);
         let Some(problem) = problem else {
             return Ok(max_gaussian);
         };
 
+        if remaining == 0 {
+            break;
+        }
         let relative_angle = normalize_position_angle(problem.position_angle)
             - normalize_position_angle(max_gaussian.position_angle);
         if (normalize_angle_pi(relative_angle).abs() - std::f64::consts::FRAC_PI_2).abs() <= 1.0e-12
@@ -263,13 +352,12 @@ fn common_enclosing_iterative(
             1.0 / y_scale,
         );
         let position_angle = common_angle + normalize_position_angle(max_gaussian.position_angle);
-        // A degenerate construction would never enclose the pair: refuse it
-        // rather than grow it for ever.
+        // Growth cannot repair a degenerate construction.
         if !(major.is_finite() && minor.is_finite() && position_angle.is_finite())
             || major <= 0.0
             || minor <= 0.0
         {
-            return Err(EllipticalGaussianError::InvalidGaussian);
+            return Err(EllipticalGaussianError::NoEnclosure);
         }
         let gaussian = |major, minor| {
             EllipticalGaussian::new(
@@ -279,14 +367,30 @@ fn common_enclosing_iterative(
             )
         };
         let mut enclosing = gaussian(major, minor);
-        while !(encloses(enclosing, max_gaussian) && encloses(enclosing, problem)) {
+        // The analytical pair needs at most rounding correction. Limit
+        // CASA's 0.1% expansion to avoid unbounded growth on a failed solve.
+        let mut growth_left = 8;
+        loop {
+            let covers = enclosure_test(enclosing);
+            if covers(max_gaussian) && covers(problem) {
+                break;
+            }
+            if growth_left == 0 || !valid(enclosing) {
+                return Err(EllipticalGaussianError::NoEnclosure);
+            }
+            growth_left -= 1;
             major *= 1.001;
             minor *= 1.001;
             enclosing = gaussian(major, minor);
         }
 
-        gaussians[max_index] = enclosing;
+        if !valid(enclosing) || enclosing.area() <= max_gaussian.area() {
+            break;
+        }
+        checked_pair = [max_gaussian, problem];
+        max_gaussian = enclosing;
     }
+    Err(EllipticalGaussianError::NoEnclosure)
 }
 
 fn from_x_axis(major: f64, minor: f64, x_axis_angle: f64) -> EllipticalGaussian {
@@ -305,27 +409,34 @@ fn normalize_angle_pi(angle: f64) -> f64 {
     wrapped
 }
 
-fn encloses(enclosing: EllipticalGaussian, other: EllipticalGaussian) -> bool {
+// Keep CASA's subtraction order at near-tangent boundaries. Only the
+// target terms are invariant over the search for a failing plane.
+fn enclosure_test(enclosing: EllipticalGaussian) -> impl Fn(EllipticalGaussian) -> bool {
     let theta_source = normalize_position_angle(enclosing.position_angle);
-    let theta_beam = normalize_position_angle(other.position_angle);
-    let alpha = (enclosing.major * theta_source.cos()).powi(2)
-        + (enclosing.minor * theta_source.sin()).powi(2)
-        - (other.major * theta_beam.cos()).powi(2)
-        - (other.minor * theta_beam.sin()).powi(2);
-    let beta = (enclosing.major * theta_source.sin()).powi(2)
-        + (enclosing.minor * theta_source.cos()).powi(2)
-        - (other.major * theta_beam.sin()).powi(2)
-        - (other.minor * theta_beam.cos()).powi(2);
-    let gamma = 2.0
-        * (((enclosing.minor * enclosing.minor) - (enclosing.major * enclosing.major))
-            * theta_source.sin()
-            * theta_source.cos()
-            - ((other.minor * other.minor) - (other.major * other.major))
-                * theta_beam.sin()
-                * theta_beam.cos());
-    let sum = alpha + beta;
-    let difference = ((alpha - beta).powi(2) + gamma.powi(2)).sqrt();
-    alpha >= 0.0 && beta >= 0.0 && sum >= difference
+    let xx = (enclosing.major * theta_source.cos()).powi(2)
+        + (enclosing.minor * theta_source.sin()).powi(2);
+    let yy = (enclosing.major * theta_source.sin()).powi(2)
+        + (enclosing.minor * theta_source.cos()).powi(2);
+    let xy = (enclosing.minor * enclosing.minor - enclosing.major * enclosing.major)
+        * theta_source.sin()
+        * theta_source.cos();
+    move |other| {
+        let theta_beam = normalize_position_angle(other.position_angle);
+        let alpha = xx
+            - (other.major * theta_beam.cos()).powi(2)
+            - (other.minor * theta_beam.sin()).powi(2);
+        let beta = yy
+            - (other.major * theta_beam.sin()).powi(2)
+            - (other.minor * theta_beam.cos()).powi(2);
+        let gamma = 2.0
+            * (xy
+                - (other.minor * other.minor - other.major * other.major)
+                    * theta_beam.sin()
+                    * theta_beam.cos());
+        let sum = alpha + beta;
+        let difference = ((alpha - beta).powi(2) + gamma.powi(2)).sqrt();
+        alpha >= 0.0 && beta >= 0.0 && sum >= difference
+    }
 }
 
 /// Return the symmetric FWHM-squared covariance form in image x/y axes.
@@ -415,6 +526,80 @@ fn transform_ellipse_by_scaling(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_general_search_cannot_return_a_partial_envelope() {
+        // The oblique fourth beam fits inside A. The perpendicular pair A,C
+        // gives 9 by 8, which excludes the long axis of B.
+        let beams = [
+            EllipticalGaussian::new(8.0, 6.0, 0.0),
+            EllipticalGaussian::new(12.0, 3.0, 0.0),
+            EllipticalGaussian::new(9.0, 4.0, std::f64::consts::FRAC_PI_2),
+            EllipticalGaussian::new(4.0, 2.0, 0.37),
+        ];
+        assert_eq!(
+            common_enclosing_gaussian(&beams, std::f64::consts::PI / 648000.0),
+            Err(EllipticalGaussianError::NoEnclosure)
+        );
+    }
+
+    #[test]
+    fn resolving_position_angles_does_not_snap_nearby_beams_to_shared_axes() {
+        let a = EllipticalGaussian::new(12.0, 3.0, 0.0);
+        for angle in [1.0e-10, std::f64::consts::FRAC_PI_2 + 1.0e-10] {
+            let b = EllipticalGaussian::new(9.0, 8.0, angle);
+            assert_eq!(shared_axes(&[a, b]), None);
+        }
+    }
+
+    /// The widths of the three beams along the two common axes are
+    /// (8,6), (12,3), (4,9). Each width maximum is necessary, and together
+    /// they enclose every input. Check the actual covariance after rotation.
+    #[test]
+    fn shared_axes_enclose_all_planes_in_any_channel_order() {
+        let arcsec = std::f64::consts::PI / 648_000.0;
+        for rotation in [0.0_f64, 20.0, 89.5, -72.0] {
+            for unit in [arcsec, 1.0] {
+                let scale = arcsec / unit;
+                let beam = |a: f64, b: f64, offset: f64| {
+                    EllipticalGaussian::new(a * scale, b * scale, (rotation + offset).to_radians())
+                };
+                let a = beam(8.0, 6.0, 0.0);
+                let b = beam(12.0, 3.0, 0.0);
+                let c = beam(9.0, 4.0, 90.0);
+                for planes in [
+                    [a, b, c],
+                    [a, c, b],
+                    [b, a, c],
+                    [b, c, a],
+                    [c, a, b],
+                    [c, b, a],
+                ] {
+                    let result = common_enclosing_gaussian(&planes, unit).unwrap();
+                    assert_eq!((result.major, result.minor), (12.0 * scale, 9.0 * scale));
+                    assert!((result.position_angle - rotation.to_radians()).sin().abs() < 1.0e-14);
+                    let target = gaussian_covariance(result);
+                    for plane in planes {
+                        let input = gaussian_covariance(plane);
+                        let xx = target[0][0] - input[0][0];
+                        let yy = target[1][1] - input[1][1];
+                        let xy = target[0][1] - input[0][1];
+                        let minimum = (xx + yy - (xx - yy).hypot(2.0 * xy)) / 2.0;
+                        assert!(
+                            minimum >= -1.0e-10 * scale * scale,
+                            "{result:?} excludes {plane:?}"
+                        );
+                    }
+                }
+                let duplicate = common_enclosing_gaussian(&[a, a, b, c, c], unit).unwrap();
+                assert_eq!(duplicate, beam(12.0, 9.0, 0.0));
+                let aligned = common_enclosing_gaussian(&[b, beam(9.0, 8.0, 0.0)], unit).unwrap();
+                assert_eq!(aligned, beam(12.0, 8.0, 0.0));
+                let circle = common_enclosing_gaussian(&[b, beam(12.0, 3.0, 90.0)], unit).unwrap();
+                assert_eq!(circle, EllipticalGaussian::new(b.major, b.major, 0.0));
+            }
+        }
+    }
 
     /// Casacore's `minMax` keeps the first maximum, even when the equal-area
     /// beams differ in shape and can produce different enclosing ellipses.
@@ -806,7 +991,7 @@ mod tests {
         );
         for beam in set(1.0) {
             assert!(
-                beam == radians || encloses(radians, beam),
+                beam == radians || enclosure_test(radians)(beam),
                 "{radians:?} encloses {beam:?}"
             );
         }
@@ -821,5 +1006,27 @@ mod tests {
             .expect("nonzero smoothing beam");
         assert!((smoothing.major.hypot(source.major) - target.major).abs() < 1.0e-15);
         assert!((smoothing.minor.hypot(source.minor) - target.minor).abs() < 1.0e-15);
+    }
+
+    #[test]
+    fn thin_smoothing_preserves_covariance_at_microarcsecond_scales() {
+        let arcsec = std::f64::consts::PI / 648_000.0;
+        for cell in [arcsec, 1.0e-5 * arcsec] {
+            for degrees in [0.0_f64, 37.0, 90.0] {
+                let pa = degrees.to_radians();
+                let source = EllipticalGaussian::new(12.0 * cell, 3.0 * cell, pa);
+                for minor in [3.0, 3.00001] {
+                    let target = EllipticalGaussian::new(15.0 * cell, minor * cell, pa);
+                    let smoothing = deconvolving_gaussian(target, source).unwrap().unwrap();
+                    let [s, k, t] = [source, smoothing, target].map(gaussian_covariance);
+                    for i in 0..2 {
+                        for j in 0..2 {
+                            let error = s[i][j] + k[i][j] - t[i][j];
+                            assert!(error.abs() <= 1.0e-12 * cell * cell);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
