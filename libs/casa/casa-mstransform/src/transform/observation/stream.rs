@@ -351,7 +351,6 @@ fn stream_direct_batches(
                 writer,
                 out_cat,
                 plan.out_pid,
-                &plan.out_groups,
                 TransformedTimeChunk {
                     times_s,
                     field_per_time,
@@ -698,7 +697,6 @@ fn flush_ready_slots(
         writer,
         out_cat,
         plan.out_pid,
-        &plan.out_groups,
         TransformedTimeChunk {
             times_s,
             field_per_time,
