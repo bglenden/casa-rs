@@ -59,6 +59,7 @@ fn build_multitile_ms_with_flag_binding(
     root: &std::path::Path,
     flag_binding: Option<ColumnBinding>,
     padded_chan_tile: Option<usize>,
+    spectral: impl Fn(usize) -> bool,
 ) -> std::path::PathBuf {
     let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/ms_trial/ms_trial.ms.tgz");
@@ -161,7 +162,9 @@ fn build_multitile_ms_with_flag_binding(
             let ws_val = Value::Array(ArrayValue::Float32(
                 ArrayD::from_shape_vec(IxDyn(&[corr, chan]), ws).unwrap(),
             ));
-            row.upsert("WEIGHT_SPECTRUM", ws_val);
+            if spectral(t_idx) {
+                row.upsert("WEIGHT_SPECTRUM", ws_val);
+            }
             main.add_row(row).expect("add row");
             seq += 1;
         }
@@ -189,7 +192,7 @@ fn build_multitile_ms_with_flag_binding(
 }
 
 fn build_multitile_ms(root: &std::path::Path) -> std::path::PathBuf {
-    build_multitile_ms_with_flag_binding(root, None, None)
+    build_multitile_ms_with_flag_binding(root, None, None, |_| true)
 }
 
 type BatchSnapshot = (
@@ -381,7 +384,8 @@ fn packed_flags_cursor_matches_byte_path_across_modes_slices_and_padded_tiles() 
         ),
     ] {
         let root = tempfile::tempdir().expect("tempdir");
-        let path = build_multitile_ms_with_flag_binding(root.path(), flag_binding, padded_tile);
+        let path =
+            build_multitile_ms_with_flag_binding(root.path(), flag_binding, padded_tile, |_| true);
         let obs = Msv2Observation::open(&path).expect("open");
         let entry = &obs.catalogue().partitions[0];
         let nchan = entry.frequencies_hz.len();
@@ -481,5 +485,124 @@ fn spreading_in_place_is_placing() {
         let mut spread_in_place = source.clone();
         spread(&mut spread_in_place, present, samples, 2, -1);
         assert_eq!(spread_in_place, placed, "{present:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn selected_weight_layout_is_admitted_once_for_sparse_serial_and_parallel_batches() {
+    use casa_observation::PartitionId;
+
+    for layout in ["scalar", "spectral", "alternating"] {
+        let root = tempfile::tempdir().expect("root");
+        let path = build_multitile_ms_with_flag_binding(root.path(), None, None, |time| {
+            layout == "spectral" || (layout == "alternating" && time % 2 == 1)
+        });
+        let mut obs =
+            Msv2Observation::open_for_selection(&path, &Default::default(), &mut |_| Ok(()))
+                .expect("survey");
+        let id = PartitionId(0);
+        let times = obs.grid(id, "base").expect("grid").times_s;
+        let mut request = AccessRequest {
+            partitions: vec![id],
+            data_group: "base".to_string(),
+            roles: Roles::ALL,
+            weights: WeightRequest::Stored,
+            channels: 2..6,
+            times: TimeSelection::All,
+            fields: FieldSelection::All,
+            correlations: CorrelationRequest {
+                deliver: Deliver::These(vec![obs.catalogue().partition(id).correlations[0]]),
+                flags_from: FlagsFrom::Delivered,
+            },
+            grouping: Grouping::None,
+            batch_bytes: usize::MAX,
+        };
+        assert!(
+            obs.estimate(&request).is_err(),
+            "survey must finish before weights"
+        );
+        let plan = |ms: &Msv2Observation| {
+            let mut selection = ms.weight_selection(id, false).expect("column");
+            for &time in &times[1..] {
+                selection.include_time(ms, time).expect("time");
+            }
+            vec![selection]
+        };
+        let mut need = 0;
+        let denied = obs.bind_selected_weights(plan(&obs), &mut |bytes| {
+            need = bytes;
+            Err(ObservationError::OverBudget {
+                what: "shape scratch",
+                required: bytes,
+                budget: bytes - 1,
+            })
+        });
+        assert!(matches!(denied, Err(ObservationError::OverBudget { .. })));
+        let before = obs.retained_bytes();
+        let held = obs
+            .bind_selected_weights(plan(&obs), &mut |bytes| {
+                assert!(bytes <= need);
+                Ok(())
+            })
+            .expect("admitted shapes");
+        assert!(held <= obs.weight_selection_bytes(id, false));
+        assert!(obs.retained_bytes() <= before + held);
+        let estimate = obs.estimate(&request).expect("layout");
+        let cost = &estimate.partitions[0];
+        assert_eq!(
+            cost.weights.as_ref().unwrap().per_channel,
+            layout != "scalar"
+        );
+        assert_eq!(cost.io_staging_bytes, cost.decode_lane_bytes);
+        let one = cost.held_bytes_per_time();
+        request.batch_bytes = one - 1;
+        assert!(matches!(
+            obs.bind_read(&request),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+        for admitted in [1, 9] {
+            request.batch_bytes = admitted * one;
+            let (serial, stats) = drain(&obs, &request, None);
+            let (parallel, other) = drain(&obs, &request, Some(&ScopedExecutor(3)));
+            assert_eq!(serial, parallel);
+            assert_eq!(stats.decode_units, cost.decode_units);
+            assert_eq!(stats.decode_units, other.decode_units);
+            assert_eq!(stats.batches, times.len().div_ceil(admitted));
+            if admitted == 1 {
+                assert!(
+                    serial[0]
+                        .6
+                        .iter()
+                        .all(|bits| f32::from_bits(*bits).is_nan())
+                );
+                assert!(serial[0].5.iter().all(|&flag| flag));
+            }
+        }
+
+        // A new, full selection must replace the excluded first time,
+        // including on the fast path which retains no selection at all.
+        let mut full = obs.weight_selection(id, false).unwrap();
+        for &time in &times {
+            full.include_time(&obs, time).unwrap();
+        }
+        let held = obs
+            .bind_selected_weights(vec![full], &mut |_| Ok(()))
+            .unwrap();
+        if layout != "alternating" {
+            assert_eq!(held, 0);
+        }
+        request.batch_bytes = usize::MAX;
+        let (all, io) = drain(&obs, &request, Some(&ScopedExecutor(3)));
+        assert!(
+            all[0].6[..4]
+                .iter()
+                .all(|bits| f32::from_bits(*bits).is_finite())
+        );
+        if layout == "alternating" {
+            // Each payload column is read once, plus one scalar
+            // weight read for the complete alternating batch.
+            assert_eq!(io.read_calls, 6);
+        }
     }
 }

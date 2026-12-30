@@ -2,6 +2,18 @@
 
 All notable high-level changes to `casa-rs` are summarized in this file.
 
+## [1.2.0-rc3] — since [1.2.0-rc2](https://github.com/bglenden/casa-rs/tree/v1.2.0-rc2)
+
+- Bound MSv2 imaging weights from the selected integrations (#3384) after
+  surveying selected `MAIN` rows and before admitting payload reads. Preserves
+  the physical row grid for writeback, refuses interior missing
+  `WEIGHT_SPECTRUM` cells in mixed selections, and bounds mixed-batch reads by
+  reading each weight column once and broadcasting only scalar rows. Addresses
+  #3365.
+- Retains the 1.2.0-rc2 Direct Boolean `StManAipsIO` layout fix and legacy
+  table warning below, plus the #2876 `clearcal` Multi-MS lock reservation
+  handoff. The 27-guide performance figures remain from RC1 qualification.
+
 ## [1.2.0-rc2] — since [1.2.0-rc1](https://github.com/bglenden/casa-rs/tree/v1.2.0-rc1)
 
 - Fixed reads, writes and selected updates of fixed-shape Direct Boolean

@@ -2,7 +2,7 @@
 
 <!-- Truth class: current descriptive -->
 
-Last updated: 2026-12-29 · [Changelog](CHANGELOG.md)
+Last updated: 2026-12-30 · [Changelog](CHANGELOG.md)
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
@@ -50,7 +50,7 @@ its [release](https://github.com/bglenden/casa-rs/releases).
 stored with the Direct option in `StManAipsIO`. Ordinary tiled and indirect
 MeasurementSet flags are unaffected. **Keep the originals, avoid in-place
 edits and recreate affected tables from the source data.** When two layouts
-fit the same bytes, 1.2.0-rc2 uses CASA's interpretation. The original flags
+fit the same bytes, 1.2.0-rc2 and later use CASA's interpretation. The original flags
 cannot always be recovered automatically.
 See [affected cell sizes and an example](libs/casacore/casa-tables/README.md#direct-boolean-arrays-in-older-tables).
 

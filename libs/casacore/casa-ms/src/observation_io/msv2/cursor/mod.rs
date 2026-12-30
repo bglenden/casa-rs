@@ -21,6 +21,7 @@ use super::index::{Grid, NO_ROW};
 use super::{Msv2Observation, invalid, table_error};
 use crate::observation_io::grouping::GroupIndex;
 
+mod mixed_weights;
 mod packed_flags;
 #[cfg(test)]
 mod tests;
@@ -173,10 +174,19 @@ impl<'o> Msv2Cursor<'o> {
             ..
         } = self;
         let cells = grid.cells(times.clone());
+        let selection = observation.partitions[self.partition.0 as usize]
+            .selected_weights
+            .as_deref()
+            .filter(|_| {
+                estimate
+                    .weights
+                    .as_ref()
+                    .is_some_and(|w| w.rule == WeightRule::Stored)
+            });
         scratch.rows.clear();
         scratch.present.clear();
         for (sample, &row) in cells.iter().enumerate() {
-            if row != NO_ROW {
+            if row != NO_ROW && selection.is_none_or(|s| s.present(times.start, sample)) {
                 scratch.rows.push(row as usize);
                 scratch.present.push(sample);
             }
@@ -201,6 +211,7 @@ impl<'o> Msv2Cursor<'o> {
             channels: &channels,
             roles,
             weights: estimate.weights.as_ref(),
+            mixed: selection.filter(|s| s.mixed).map(|s| (s, times.start)),
             stored: entry.correlations.len(),
             resolved,
             samples,
@@ -208,7 +219,28 @@ impl<'o> Msv2Cursor<'o> {
         };
         let lanes = executor.map_or(1, ReadExecutor::concurrency).max(1);
         let used_parallel = lanes > 1 && payload.can_parallelize(scratch.rows.len());
-        if used_parallel {
+        if scratch.rows.is_empty() {
+            // A completely excluded time range is padding. Do not ask
+            // typed readers to infer array shapes from an empty row set.
+            let keep = resolved.correlations.indices();
+            let stored = payload.stored;
+            payload.finalize_roles(
+                RoleBuffers {
+                    present: &[],
+                    row_flags: &[],
+                    values: &[],
+                    flags: &[],
+                    packed_flags: None,
+                    weights: &mut [],
+                },
+                arrays,
+                counters,
+                (keep, keep.map_or(stored, <[usize]>::len), stored, true),
+            );
+            scratch.centroid.clear();
+            scratch.interval.clear();
+            scratch.exposure.clear();
+        } else if used_parallel {
             payload.fill_parallel(
                 scratch,
                 arrays,
@@ -422,6 +454,8 @@ struct Payload<'a> {
     roles: Roles,
     /// What the weights role reads, when it is read.
     weights: Option<&'a WeightSource>,
+    /// A mixed partition and the grid time at which this batch begins.
+    mixed: Option<(&'a super::Msv2WeightSelection, usize)>,
     /// Correlation products the store holds.
     stored: usize,
     resolved: &'a ResolvedRequest,
@@ -596,7 +630,14 @@ impl Payload<'_> {
             } else {
                 &mut arrays.weights
             };
-            if source.per_channel {
+            if let Some(layout) = self.mixed {
+                let mut split =
+                    mixed_weights::Split::new(layout, rows, present, self.stored, channels);
+                for job in split.jobs(target, counters) {
+                    run_job(main, self.channels.start, channels, job, session)?;
+                }
+                split.expand(target, counters)?;
+            } else if source.per_channel {
                 cube(
                     &source.variable,
                     SelectedArray2DCellsMut::RowChannelFloat32(target),
@@ -711,9 +752,14 @@ impl Payload<'_> {
                 }
             }
         }
+        let mut mixed = self.mixed.map(|layout| {
+            mixed_weights::Split::new(layout, rows, &scratch.present, stored, channels)
+        });
         if let Some(source) = self.weights.filter(|_| roles.weights) {
             counters.read_calls += 1;
-            if source.per_channel {
+            if let Some(split) = &mut mixed {
+                jobs.extend(split.jobs(weights_target, counters));
+            } else if source.per_channel {
                 let ranges = slab_ranges(
                     present_rows,
                     self.tile_rows,
@@ -801,6 +847,9 @@ impl Payload<'_> {
                 .map(|slot| slot.into_inner().expect("session slot lock poisoned")),
         );
         result?;
+        if let Some(split) = mixed {
+            split.expand(weights_target, counters)?;
+        }
 
         let mut used_packed_flags = roles.flags.then_some(packed_row_bytes).flatten();
         if used_packed_flags.is_some() && packed_fallback.load(Ordering::Relaxed) {
