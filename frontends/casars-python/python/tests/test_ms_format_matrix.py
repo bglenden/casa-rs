@@ -386,6 +386,25 @@ def test_ms_tool_msv4_ifr_number_selects_unordered_cross_pairs(tmp_path):
             assert reader.done()
 
 
+def test_ms_tool_stored_polarization_keeps_first_occurrence(tmp_path):
+    for store in _paired_paths(tmp_path):
+        reader = tools.ms()
+        assert reader.open(str(store))
+        try:
+            assert reader.selectinit(0)
+            items = ["axis_info", "data", "flag", "weight", "sigma", "time"]
+            full = reader.getdata(items)
+            assert full["axis_info"]["corr_axis"].tolist() == ["XX", "XY", "YX", "YY"]
+            assert reader.selectpolarization(["yy", "XY", "YY", "XX", "XY"])
+            selected = reader.getdata(items)
+            assert selected["axis_info"]["corr_axis"].tolist() == ["YY", "XY", "XX"]
+            for name in ("data", "flag", "weight", "sigma"):
+                np.testing.assert_array_equal(selected[name], full[name][[3, 1, 0]], strict=True)
+            np.testing.assert_array_equal(selected["time"], full["time"], strict=True)
+        finally:
+            assert reader.done()
+
+
 def test_ms_tool_msv4_selection_getdata_and_refusals(tmp_path):
     native, msv4 = _paired_paths(tmp_path)
     ms2 = tools.ms()
