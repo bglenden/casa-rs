@@ -133,6 +133,43 @@ fn a_gain_multiplies_each_correlation_by_its_receptors_gains() {
     }
 }
 
+#[test]
+fn a_bandpass_takes_the_selected_channels_in_stored_product_order() {
+    let mut chunks = Chunks::default();
+    chunks.push_for_scan(0, 10., 0, 1);
+    let z = Complex32::new;
+    let skipped = [z(0., 0.); 2];
+    let term = applied_frequency(
+        JonesKind::Gain,
+        2,
+        chunks,
+        vec![
+            skipped,
+            [z(1., 1.), z(2., 0.)],
+            [z(0., -1.), z(-1., 1.)],
+            skipped,
+            [z(3., 1.), z(0., -1.)],
+            [z(1., 0.), z(2., 0.)],
+        ],
+        vec![0, 6],
+    );
+    let products = [[1, 0], [0, 1], [1, 1], [0, 0]];
+    let mut cell = [z(1., 0.); 8];
+    term.apply_channels(
+        (0, 10., 1),
+        (0, 1),
+        (&products, &BatchScales::default()),
+        1,
+        &mut cell,
+    );
+    // YX, XY, YY, XX of the two retained channels, conjugating antenna 1.
+    assert_eq!(&cell[..4], &[z(6., -2.), z(-1., 1.), z(0., 2.), z(4., 2.)]);
+    assert_eq!(
+        &cell[4..],
+        &[z(-1., 1.), z(0., -2.), z(-2., 2.), z(0., -1.)]
+    );
+}
+
 /// Leakage is CASA's linearised `D`: the cross hands gain `d_px·YY +
 /// conj(d_qy)·XX` and `d_py·XX + conj(d_qx)·YY`, the parallel hands are
 /// left as they are (measured on CASA 6.7.6 to 5·10⁻⁸).
