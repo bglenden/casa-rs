@@ -160,7 +160,7 @@ impl TiledReadMetadata {
                 TiledColumnRole::Id => Err(StorageError::FormatMismatch(
                     "hypercube shape request is not an array".to_string(),
                 )),
-                TiledColumnRole::Coord { .. } => {
+                TiledColumnRole::Coord { axis } => {
                     if !col_desc.is_array {
                         return Err(StorageError::FormatMismatch(
                             "hypercube shape request is not an array".to_string(),
@@ -172,7 +172,7 @@ impl TiledReadMetadata {
                     let Some(cube) = header.cubes.get(cube_index) else {
                         return Ok(None);
                     };
-                    Ok(coord_columns::validate_coord_array(cube, col_desc)?
+                    Ok(coord_columns::validate_coord_array(cube, col_desc, axis)?
                         .map(|array| array.shape().to_vec()))
                 }
                 TiledColumnRole::Data(_) => {

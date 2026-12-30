@@ -406,19 +406,57 @@ pub(crate) fn tiled_tile_shape(
 pub(crate) fn tiled_bucket_bytes(table_path: &Path, dm_seq_nr: u32) -> Result<usize, StorageError> {
     let header_path = table_path.join(format!("table.f{dm_seq_nr}"));
     let (variant, header) = read_tiled_header(&header_path)?;
+    let data_types = tiled_bucket_data_types(table_path, dm_seq_nr, &variant, &header)?;
     let default_tile_shape: Vec<usize> = variant
         .default_tile_shape()
         .iter()
         .map(|&extent| usize::try_from(extent).unwrap_or(0))
         .collect();
-    Ok(header
+    let mut max_bytes = 0usize;
+    for tile_shape in header
         .cubes
         .iter()
         .map(|cube| cube.tile_shape.as_slice())
         .chain(std::iter::once(default_tile_shape.as_slice()))
-        .map(|tile_shape| compute_tile_layout(&header.col_data_types, tile_shape).0)
-        .max()
-        .unwrap_or(0))
+        .filter(|tile_shape| !tile_shape.is_empty())
+    {
+        let bucket = checked_tile_layout(&data_types, tile_shape)?.0;
+        max_bytes = max_bytes.max(bucket);
+    }
+    Ok(max_bytes)
+}
+
+fn tiled_bucket_data_types(
+    table_path: &Path,
+    dm_seq_nr: u32,
+    variant: &TiledVariant,
+    header: &TiledStManHeader,
+) -> Result<Vec<CasacoreDataType>, StorageError> {
+    let control_path = table_path.join(super::super::TABLE_CONTROL_FILE);
+    let Ok(super::super::table_control::TableDatResult::Plain(table_dat)) =
+        super::super::table_control::read_table_dat_dispatch(&control_path)
+    else {
+        return Ok(header.col_data_types.clone());
+    };
+    let bound_cols: Vec<&ColumnDescContents> = table_dat
+        .column_set
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, pc)| pc.dm_seq_nr == dm_seq_nr)
+        .filter_map(|(index, _)| table_dat.table_desc.columns.get(index))
+        .collect();
+    if bound_cols.is_empty() {
+        return Ok(header.col_data_types.clone());
+    }
+    let tiles = tile_columns(
+        variant,
+        Cow::Borrowed(header),
+        &bound_cols,
+        &table_dat.table_desc,
+        0,
+    )?;
+    Ok(tiles.header.col_data_types.clone())
 }
 
 /// Parse the `TiledStMan` base class AipsIO object.
@@ -463,6 +501,29 @@ pub(crate) fn name_from_file(path: &Path) -> Option<String> {
     io.get_string().ok()
 }
 
+fn bounded_object_count(
+    io: &AipsIo,
+    count: u64,
+    min_item_bytes: u64,
+    label: &str,
+) -> Result<usize, StorageError> {
+    let min_bytes = count.checked_mul(min_item_bytes).ok_or_else(|| {
+        StorageError::FormatMismatch(format!("tiled header {label} count {count} overflows"))
+    })?;
+    if let Some(remaining) = io.remaining_object_bytes()?
+        && min_bytes > u64::from(remaining)
+    {
+        return Err(StorageError::FormatMismatch(format!(
+            "tiled header {label} count {count} exceeds remaining object bytes ({remaining})"
+        )));
+    }
+    usize::try_from(count).map_err(|_| {
+        StorageError::FormatMismatch(format!(
+            "tiled header {label} count {count} overflows usize"
+        ))
+    })
+}
+
 /// [`read_tiled_stman_base`], also returning the `TiledStMan` object
 /// version, which `TiledDataStMan` version 1 needs to size `nrrowLast`.
 pub(super) fn read_tiled_stman_base_versioned(
@@ -481,11 +542,12 @@ pub(super) fn read_tiled_stman_base_versioned(
     let nrrow = if version >= 3 {
         io.get_u64()?
     } else {
-        io.get_u32()? as u64
+        u64::from(io.get_u32()?)
     };
 
-    let ncol = io.get_u32()?;
-    let mut col_data_types = Vec::with_capacity(ncol as usize);
+    let ncol_raw = io.get_u32()?;
+    let ncol = bounded_object_count(io, u64::from(ncol_raw), 4, "column")?;
+    let mut col_data_types = Vec::with_capacity(ncol);
     for _ in 0..ncol {
         let dt_i32 = io.get_i32()?;
         let dt = CasacoreDataType::from_i32(dt_i32).ok_or_else(|| {
@@ -499,17 +561,18 @@ pub(super) fn read_tiled_stman_base_versioned(
     let max_cache_size = if version >= 3 {
         io.get_u64()?
     } else {
-        io.get_u32()? as u64
+        u64::from(io.get_u32()?)
     };
 
     let nrdim = io.get_u32()?;
 
-    // Read TSM file entries.
-    let nr_files = if version >= 3 {
-        io.get_u64()? as usize
+    // Read TSM file entries (at least 1 byte `exists` flag per entry).
+    let nr_files_raw = if version >= 3 {
+        io.get_u64()?
     } else {
-        io.get_u32()? as usize
+        u64::from(io.get_u32()?)
     };
+    let nr_files = bounded_object_count(io, nr_files_raw, 1, "file")?;
 
     let mut files = Vec::with_capacity(nr_files);
     for _ in 0..nr_files {
@@ -521,12 +584,13 @@ pub(super) fn read_tiled_stman_base_versioned(
         }
     }
 
-    // Read TSM cube entries.
-    let nr_cubes = if version >= 3 {
-        io.get_u64()? as usize
+    // Read TSM cube entries (each inline TSMCube encodes at least 16 bytes).
+    let nr_cubes_raw = if version >= 3 {
+        io.get_u64()?
     } else {
-        io.get_u32()? as usize
+        u64::from(io.get_u32()?)
     };
+    let nr_cubes = bounded_object_count(io, nr_cubes_raw, 16, "cube")?;
 
     let mut cubes = Vec::with_capacity(nr_cubes);
     for _ in 0..nr_cubes {
@@ -556,9 +620,15 @@ pub(super) fn read_tsm_file_info(io: &mut AipsIo) -> Result<TsmFileInfo, Storage
     let version = io.get_u32()?;
     let seq_nr = io.get_u32()?;
     let length = if version >= 2 {
-        io.get_i64()?
+        let len = io.get_i64()?;
+        if len < 0 {
+            return Err(StorageError::FormatMismatch(format!(
+                "negative TSMFile length: {len}"
+            )));
+        }
+        len
     } else {
-        io.get_u32()? as i64
+        i64::from(io.get_u32()?)
     };
     Ok(TsmFileInfo { seq_nr, length })
 }
@@ -573,16 +643,39 @@ pub(super) fn read_tsm_cube_info(io: &mut AipsIo) -> Result<TsmCubeInfo, Storage
     let tile_shape_i32 = read_iposition(io)?;
     let file_seq_nr = io.get_i32()?;
     let file_offset = if version >= 2 {
-        io.get_i64()?
+        let offset = io.get_i64()?;
+        if offset < 0 {
+            return Err(StorageError::FormatMismatch(format!(
+                "negative TSMCube file offset: {offset}"
+            )));
+        }
+        offset
     } else {
-        io.get_u32()? as i64
+        i64::from(io.get_u32()?)
     };
+
+    let cube_shape = cube_shape_i32
+        .iter()
+        .map(|&v| {
+            usize::try_from(v).map_err(|_| {
+                StorageError::FormatMismatch(format!("negative TSMCube cube_shape extent: {v}"))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let tile_shape = tile_shape_i32
+        .iter()
+        .map(|&v| {
+            usize::try_from(v).map_err(|_| {
+                StorageError::FormatMismatch(format!("negative TSMCube tile_shape extent: {v}"))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
     Ok(TsmCubeInfo {
         values,
         extensible,
-        cube_shape: cube_shape_i32.iter().map(|&v| v as usize).collect(),
-        tile_shape: tile_shape_i32.iter().map(|&v| v as usize).collect(),
+        cube_shape,
+        tile_shape,
         file_seq_nr,
         file_offset,
     })
@@ -591,8 +684,9 @@ pub(super) fn read_tsm_cube_info(io: &mut AipsIo) -> Result<TsmCubeInfo, Storage
 /// Read a `Block<uInt>` AipsIO object (used by TiledShapeStMan row maps).
 pub(super) fn read_block_u32(io: &mut AipsIo) -> Result<Vec<u32>, StorageError> {
     let _version = io.getstart("Block")?;
-    let count = io.get_u32()?;
-    let mut values = vec![0u32; count as usize];
+    let count_raw = io.get_u32()?;
+    let count = bounded_object_count(io, u64::from(count_raw), 4, "Block<u32>")?;
+    let mut values = vec![0u32; count];
     for v in &mut values {
         *v = io.get_u32()?;
     }
@@ -645,13 +739,19 @@ pub(super) fn write_tiled_header_contents(
             cube_map,
             pos_map,
         } => {
+            let used = *nr_used_row_map as usize;
+            if used > row_map.len() || used > cube_map.len() || used > pos_map.len() {
+                return Err(StorageError::FormatMismatch(
+                    "TiledShapeStMan nr_used_row_map exceeds map length".into(),
+                ));
+            }
             io.putstart("TiledShapeStMan", 1)?;
             write_tiled_stman_base(io, header)?;
             write_iposition(io, default_tile_shape)?;
             io.put_u32(*nr_used_row_map)?;
-            write_block_u32(io, row_map)?;
-            write_block_u32(io, cube_map)?;
-            write_block_u32(io, pos_map)?;
+            write_block_u32(io, &row_map[..used])?;
+            write_block_u32(io, &cube_map[..used])?;
+            write_block_u32(io, &pos_map[..used])?;
             io.putend()?;
         }
         TiledVariant::Cell { default_tile_shape } => {
@@ -685,8 +785,19 @@ pub(super) fn write_tiled_stman_base(
     io: &mut AipsIo,
     header: &TiledStManHeader,
 ) -> Result<(), StorageError> {
-    // Choose version: v1 for big-endian with small tables, v2 for little-endian.
-    let version = if header.big_endian { 1u32 } else { 2 };
+    // Match C++ `TiledStMan::headerFilePut`: emit v3 whenever any 64-bit count
+    // exceeds `u32::MAX`; otherwise v1 for big-endian or v2 for little-endian.
+    let use_v3 = header.nrrow > u64::from(u32::MAX)
+        || header.max_cache_size > u64::from(u32::MAX)
+        || header.files.len() > u32::MAX as usize
+        || header.cubes.len() > u32::MAX as usize;
+    let version = if use_v3 {
+        3u32
+    } else if header.big_endian {
+        1u32
+    } else {
+        2u32
+    };
 
     io.putstart("TiledStMan", version)?;
 
@@ -695,19 +806,34 @@ pub(super) fn write_tiled_stman_base(
     }
 
     io.put_u32(header.seq_nr)?;
-    io.put_u32(header.nrrow as u32)?;
+    if use_v3 {
+        io.put_u64(header.nrrow)?;
+    } else {
+        io.put_u32(header.nrrow as u32)?;
+    }
 
-    io.put_u32(header.col_data_types.len() as u32)?;
+    let ncol = u32::try_from(header.col_data_types.len()).map_err(|_| {
+        StorageError::FormatMismatch("TiledStMan column count exceeds u32::MAX".into())
+    })?;
+    io.put_u32(ncol)?;
     for &dt in &header.col_data_types {
         io.put_i32(dt as i32)?;
     }
 
     io.put_string(&header.hypercolumn_name)?;
-    io.put_u32(header.max_cache_size as u32)?;
+    if use_v3 {
+        io.put_u64(header.max_cache_size)?;
+    } else {
+        io.put_u32(header.max_cache_size as u32)?;
+    }
     io.put_u32(header.nrdim)?;
 
     // TSM files.
-    io.put_u32(header.files.len() as u32)?;
+    if use_v3 {
+        io.put_u64(header.files.len() as u64)?;
+    } else {
+        io.put_u32(header.files.len() as u32)?;
+    }
     for file in &header.files {
         match file {
             Some(f) => {
@@ -721,7 +847,11 @@ pub(super) fn write_tiled_stman_base(
     }
 
     // TSM cubes.
-    io.put_u32(header.cubes.len() as u32)?;
+    if use_v3 {
+        io.put_u64(header.cubes.len() as u64)?;
+    } else {
+        io.put_u32(header.cubes.len() as u32)?;
+    }
     for cube in &header.cubes {
         write_tsm_cube_info(io, cube)?;
     }
@@ -732,7 +862,17 @@ pub(super) fn write_tiled_stman_base(
 
 /// Write inline TSMFile serialization.
 pub(super) fn write_tsm_file_info(io: &mut AipsIo, file: &TsmFileInfo) -> Result<(), StorageError> {
-    let version: u32 = if file.length > i32::MAX as i64 { 2 } else { 1 };
+    if file.length < 0 {
+        return Err(StorageError::FormatMismatch(format!(
+            "negative TSMFile length: {}",
+            file.length
+        )));
+    }
+    let version: u32 = if file.length > i64::from(i32::MAX) {
+        2
+    } else {
+        1
+    };
     io.put_u32(version)?;
     io.put_u32(file.seq_nr)?;
     if version >= 2 {
@@ -745,18 +885,44 @@ pub(super) fn write_tsm_file_info(io: &mut AipsIo, file: &TsmFileInfo) -> Result
 
 /// Write inline TSMCube serialization.
 pub(super) fn write_tsm_cube_info(io: &mut AipsIo, cube: &TsmCubeInfo) -> Result<(), StorageError> {
-    let version: u32 = if cube.file_offset > i32::MAX as i64 {
+    if cube.file_offset < 0 {
+        return Err(StorageError::FormatMismatch(format!(
+            "negative TSMCube file offset: {}",
+            cube.file_offset
+        )));
+    }
+    let version: u32 = if cube.file_offset > i64::from(i32::MAX) {
         2
     } else {
         1
     };
+    let nrdim = u32::try_from(cube.cube_shape.len()).map_err(|_| {
+        StorageError::FormatMismatch("TSMCube dimensionality exceeds u32::MAX".into())
+    })?;
+    let shape_i32: Vec<i32> = cube
+        .cube_shape
+        .iter()
+        .map(|&v| {
+            i32::try_from(v).map_err(|_| {
+                StorageError::FormatMismatch(format!("TSMCube cube_shape extent exceeds i32: {v}"))
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    let tile_i32: Vec<i32> = cube
+        .tile_shape
+        .iter()
+        .map(|&v| {
+            i32::try_from(v).map_err(|_| {
+                StorageError::FormatMismatch(format!("TSMCube tile_shape extent exceeds i32: {v}"))
+            })
+        })
+        .collect::<Result<_, _>>()?;
+
     io.put_u32(version)?;
     write_record(io, &cube.values)?;
     io.put_bool(cube.extensible)?;
-    io.put_u32(cube.cube_shape.len() as u32)?;
-    let shape_i32: Vec<i32> = cube.cube_shape.iter().map(|&v| v as i32).collect();
+    io.put_u32(nrdim)?;
     write_iposition(io, &shape_i32)?;
-    let tile_i32: Vec<i32> = cube.tile_shape.iter().map(|&v| v as i32).collect();
     write_iposition(io, &tile_i32)?;
     io.put_i32(cube.file_seq_nr)?;
     if version >= 2 {
@@ -769,8 +935,10 @@ pub(super) fn write_tsm_cube_info(io: &mut AipsIo, cube: &TsmCubeInfo) -> Result
 
 /// Write a `Block<uInt>` AipsIO object.
 pub(super) fn write_block_u32(io: &mut AipsIo, values: &[u32]) -> Result<(), StorageError> {
+    let count = u32::try_from(values.len())
+        .map_err(|_| StorageError::FormatMismatch("Block<u32> length exceeds u32::MAX".into()))?;
     io.putstart("Block", 1)?;
-    io.put_u32(values.len() as u32)?;
+    io.put_u32(count)?;
     for &v in values {
         io.put_u32(v)?;
     }
@@ -781,8 +949,9 @@ pub(super) fn write_block_u32(io: &mut AipsIo, values: &[u32]) -> Result<(), Sto
 /// Read a `Block<Int64>` AipsIO object (used by TiledDataStMan row maps).
 pub(super) fn read_block_u64(io: &mut AipsIo) -> Result<Vec<u64>, StorageError> {
     let _version = io.getstart("Block")?;
-    let count = io.get_u32()?;
-    let mut values = vec![0u64; count as usize];
+    let count_raw = io.get_u32()?;
+    let count = bounded_object_count(io, u64::from(count_raw), 8, "Block<u64>")?;
+    let mut values = vec![0u64; count];
     for v in &mut values {
         *v = io.get_u64()?;
     }
@@ -792,8 +961,10 @@ pub(super) fn read_block_u64(io: &mut AipsIo) -> Result<Vec<u64>, StorageError> 
 
 /// Write a `Block<Int64>` AipsIO object.
 pub(super) fn write_block_u64(io: &mut AipsIo, values: &[u64]) -> Result<(), StorageError> {
+    let count = u32::try_from(values.len())
+        .map_err(|_| StorageError::FormatMismatch("Block<u64> length exceeds u32::MAX".into()))?;
     io.putstart("Block", 1)?;
-    io.put_u32(values.len() as u32)?;
+    io.put_u32(count)?;
     for &v in values {
         io.put_u64(v)?;
     }

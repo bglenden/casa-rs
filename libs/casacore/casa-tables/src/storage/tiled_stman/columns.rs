@@ -144,7 +144,7 @@ pub(crate) fn collect_tiled_scalar_columns(
                 }
                 columns.insert(col_desc.col_name.clone(), values);
             }
-            TiledColumnRole::Coord { .. } => {
+            TiledColumnRole::Coord { axis } => {
                 let mut values = vec![None; nrrow];
                 for (row_idx, slot) in values.iter_mut().enumerate() {
                     let Some((cube_idx, pos_in_cube)) =
@@ -155,7 +155,8 @@ pub(crate) fn collect_tiled_scalar_columns(
                     let Some(cube) = header.cubes.get(cube_idx) else {
                         continue;
                     };
-                    *slot = coord_columns::hypercube_coord_scalar(cube, col_desc, pos_in_cube)?;
+                    *slot =
+                        coord_columns::hypercube_coord_scalar(cube, col_desc, axis, pos_in_cube)?;
                 }
                 columns.insert(col_desc.col_name.clone(), values);
             }
@@ -218,7 +219,7 @@ pub(crate) fn load_tiled_column_rows_with_session(
     let col_desc = &table_desc.columns[target_desc_idx];
     let target_col_idx = match tiles.roles[bound_idx] {
         TiledColumnRole::Data(tile) => tile,
-        TiledColumnRole::Coord { .. } => {
+        TiledColumnRole::Coord { axis } => {
             if !col_desc.is_array {
                 return Err(StorageError::FormatMismatch(format!(
                     "coordinate column '{}' is not an array column",
@@ -229,6 +230,7 @@ pub(crate) fn load_tiled_column_rows_with_session(
                 variant,
                 &tiles.header,
                 col_desc,
+                axis,
                 selected_rows,
             );
         }
@@ -398,9 +400,10 @@ pub(super) fn load_tiled_column_stman(
                     row.push(RecordField::new(col_desc.col_name.clone(), value));
                 }
             }
-            TiledColumnRole::Coord { .. } => {
+            TiledColumnRole::Coord { axis } => {
                 if col_desc.is_array {
-                    if let Some(array) = coord_columns::hypercube_coord_array(cube, col_desc)? {
+                    if let Some(array) = coord_columns::hypercube_coord_array(cube, col_desc, axis)?
+                    {
                         for row in rows.iter_mut().take(limit) {
                             row.push(RecordField::new(
                                 col_desc.col_name.clone(),
@@ -408,7 +411,9 @@ pub(super) fn load_tiled_column_stman(
                             ));
                         }
                     }
-                } else if let Some(array) = coord_columns::validate_coord_array(cube, col_desc)? {
+                } else if let Some(array) =
+                    coord_columns::validate_coord_array(cube, col_desc, axis)?
+                {
                     for (row_idx, row) in rows.iter_mut().enumerate().take(limit) {
                         let scalar =
                             coord_columns::coord_scalar_at(array, &col_desc.col_name, row_idx)?;
@@ -686,10 +691,11 @@ pub(super) fn load_tiled_shape_stman(
                             }
                         }
                     }
-                    TiledColumnRole::Coord { .. } => {
+                    TiledColumnRole::Coord { axis } => {
                         if let Some(value) = coord_columns::hypercube_coord_cell(
                             &header.cubes[cube_idx],
                             col_desc,
+                            axis,
                             pos_in_cube,
                         )? {
                             row.upsert(col_desc.col_name.clone(), value);
@@ -971,10 +977,11 @@ pub(super) fn load_tiled_data_stman(
                         coord_columns::hypercube_id_cell(&header.cubes[cube_idx], col_desc)?;
                     row.push(RecordField::new(col_desc.col_name.clone(), value));
                 }
-                TiledColumnRole::Coord { .. } => {
+                TiledColumnRole::Coord { axis } => {
                     if let Some(value) = coord_columns::hypercube_coord_cell(
                         &header.cubes[cube_idx],
                         col_desc,
+                        axis,
                         pos_in_cube,
                     )? {
                         row.push(RecordField::new(col_desc.col_name.clone(), value));
@@ -1143,8 +1150,10 @@ pub(super) fn load_tiled_cell_stman(
                     let value = decode_array_value(&raw, cell_shape, dt, header.big_endian)?;
                     rows[row_idx].push(RecordField::new(col_desc.col_name.clone(), value));
                 }
-                TiledColumnRole::Coord { .. } => {
-                    if let Some(value) = coord_columns::hypercube_coord_cell(cube, col_desc, 0)? {
+                TiledColumnRole::Coord { axis } => {
+                    if let Some(value) =
+                        coord_columns::hypercube_coord_cell(cube, col_desc, axis, 0)?
+                    {
                         rows[row_idx].push(RecordField::new(col_desc.col_name.clone(), value));
                     }
                 }

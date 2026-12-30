@@ -6,7 +6,7 @@ use casa_core::{ArrayValue, PrimitiveType, RecordValue, Value};
 use crate::storage::table_control::ColumnDescContents;
 
 use super::{
-    StorageError, TiledVariant, TsmCubeInfo, compute_tile_layout, read_tiled_header, tsm_data_path,
+    StorageError, TiledVariant, TsmCubeInfo, checked_tile_layout, read_tiled_header, tsm_data_path,
     write_tiled_header,
 };
 
@@ -33,7 +33,7 @@ pub(in crate::storage) fn stage_append(
             variant.manager_name()
         ))
     };
-    if header.nrrow != old_rows {
+    if header.nrrow != old_rows || new_rows < old_rows {
         return Err(invalid());
     }
     let extension = match &variant {
@@ -41,14 +41,27 @@ pub(in crate::storage) fn stage_append(
         TiledVariant::Data { .. } => None,
         TiledVariant::Cell { .. } if !fixed_shape => {
             let new_rows = usize::try_from(new_rows).map_err(|_| invalid())?;
-            header.cubes.resize_with(new_rows, || TsmCubeInfo {
-                values: Default::default(),
-                extensible: false,
-                cube_shape: Vec::new(),
-                tile_shape: Vec::new(),
-                file_seq_nr: -1,
-                file_offset: 0,
-            });
+            if new_rows > header.cubes.len() {
+                // C++ `TiledCellStMan::addRow64` binds every new row's TSMCube to
+                // `fileSet_p[0]`; `TSMCube::setShape` dereferences `filePtr_p`
+                // directly, so `-1` causes a NULL dereference on later writes.
+                let file_seq_nr = header
+                    .files
+                    .iter()
+                    .flatten()
+                    .next()
+                    .map(|file| i32::try_from(file.seq_nr).map_err(|_| invalid()))
+                    .transpose()?
+                    .ok_or_else(invalid)?;
+                header.cubes.resize_with(new_rows, || TsmCubeInfo {
+                    values: Default::default(),
+                    extensible: false,
+                    cube_shape: Vec::new(),
+                    tile_shape: Vec::new(),
+                    file_seq_nr,
+                    file_offset: 0,
+                });
+            }
             None
         }
         TiledVariant::Column { .. } => {
@@ -57,6 +70,7 @@ pub(in crate::storage) fn stage_append(
             };
             if !cube.extensible
                 || cube.file_seq_nr < 0
+                || cube.file_offset < 0
                 || cube.cube_shape.len() != cube.tile_shape.len()
                 || cube.tile_shape.contains(&0)
             {
@@ -76,10 +90,13 @@ pub(in crate::storage) fn stage_append(
                 return Err(invalid());
             }
             *last = usize::try_from(new_rows).map_err(|_| invalid())?;
-            if let Some(coordinate) = row_coordinate(private_keywords, &header.hypercolumn_name) {
+            if new_rows > old_rows
+                && let Some(coordinate) =
+                    row_coordinate(private_keywords, &header.hypercolumn_name, header.nrdim)
+            {
                 let column = columns
                     .iter()
-                    .find(|column| column.col_name == coordinate)
+                    .find(|column| column.col_name == coordinate && !column.is_array)
                     .ok_or_else(invalid)?;
                 let values = extend_coordinate(
                     cube.values.get(coordinate),
@@ -99,6 +116,9 @@ pub(in crate::storage) fn stage_append(
                     .flatten()
                     .find(|file| file.seq_nr == file_id)
                     .ok_or_else(invalid)?;
+                if file.length < 0 {
+                    return Err(invalid());
+                }
                 // The header lists every bound column, including coordinates.
                 // Only the data columns occupy bytes inside each tile.
                 let bound: Vec<&str> = columns
@@ -114,7 +134,7 @@ pub(in crate::storage) fn stage_append(
                 .into_iter()
                 .map(|index| header.col_data_types[index])
                 .collect();
-                let tile_bytes = compute_tile_layout(&types, &cube.tile_shape).0 as u64;
+                let tile_bytes = checked_tile_layout(&types, &cube.tile_shape)?.0 as u64;
                 // Extending a cube inside an existing tile file may not
                 // overwrite another cube's allocation.
                 let old_end = old_tiles
@@ -139,14 +159,15 @@ pub(in crate::storage) fn stage_append(
     Ok(extension)
 }
 
-fn row_coordinate<'a>(keywords: &'a RecordValue, group: &str) -> Option<&'a str> {
+fn row_coordinate<'a>(keywords: &'a RecordValue, group: &str, nrdim: u32) -> Option<&'a str> {
+    let nrdim = usize::try_from(nrdim).ok().filter(|&n| n > 0)?;
     let Value::Record(hypercolumn) = keywords.get(format!("Hypercolumn_{group}").as_str())? else {
         return None;
     };
     match hypercolumn.get("coord")? {
-        Value::Array(ArrayValue::String(columns)) => columns
+        Value::Array(ArrayValue::String(columns)) if columns.len() == nrdim => columns
             .iter()
-            .last()
+            .nth(nrdim - 1)
             .map(String::as_str)
             .filter(|name| !name.is_empty()),
         _ => None,
@@ -182,6 +203,7 @@ fn extend_coordinate(
     Ok(Value::Array(match kind {
         PrimitiveType::Bool => extend!(Bool),
         PrimitiveType::Int32 => extend!(Int32),
+        PrimitiveType::Int64 => extend!(Int64),
         PrimitiveType::UInt32 => extend!(UInt32),
         PrimitiveType::Float32 => extend!(Float32),
         PrimitiveType::Float64 => extend!(Float64),

@@ -51,6 +51,14 @@ impl ShapeAppend {
         };
         let target_dat = descriptor(target)?;
         let donor_dat = descriptor(donor)?;
+        if target_dat.uses_multifile() || donor_dat.uses_multifile() {
+            return Ok(Self {
+                target: target.into(),
+                first_row: target_dat.nrrow,
+                row_count: donor_dat.nrrow,
+                managers: BTreeMap::new(),
+            });
+        }
         let payload_names = fs::read_dir(target)?
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<std::io::Result<BTreeSet<_>>>()?;

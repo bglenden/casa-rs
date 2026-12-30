@@ -8,7 +8,7 @@ use ndarray::{ArrayD, IxDyn};
 
 use super::super::StorageError;
 use super::super::table_control::{ColumnDescContents, TableDatContents};
-use super::{TiledVariant, compute_tile_layout, read_tiled_header, tile_columns};
+use super::{TiledVariant, checked_tile_layout, read_tiled_header, tile_columns};
 
 fn i32_vec_value(values: &[impl Copy + TryInto<i32>]) -> Result<Value, StorageError> {
     let mut converted = Vec::with_capacity(values.len());
@@ -63,7 +63,7 @@ pub(crate) fn tiled_spec(
         .filter(|cube| !cube.cube_shape.is_empty())
         .enumerate()
     {
-        let bucket_size = compute_tile_layout(&header.col_data_types, &cube.tile_shape).0;
+        let bucket_size = checked_tile_layout(&header.col_data_types, &cube.tile_shape)?.0;
         let bucket_size = i32::try_from(bucket_size)
             .map_err(|_| StorageError::FormatMismatch("tiled bucket size exceeds i32".into()))?;
         let cell_ndim = match first_data_col {
@@ -85,8 +85,9 @@ pub(crate) fn tiled_spec(
         ));
     }
 
-    let max_cache_size = i32::try_from(header.max_cache_size)
-        .map_err(|_| StorageError::FormatMismatch("tiled cache size exceeds i32".into()))?;
+    let maximum_cache_size = i64::try_from(header.max_cache_size)
+        .map_err(|_| StorageError::FormatMismatch("tiled cache size exceeds i64".into()))?;
+    let max_cache_size = i32::try_from(header.max_cache_size).unwrap_or(i32::MAX);
     let seq_nr = i32::try_from(dm_seq_nr)
         .map_err(|_| StorageError::FormatMismatch("tiled manager seq_nr exceeds i32".into()))?;
     let mut fields = vec![
@@ -109,7 +110,7 @@ pub(crate) fn tiled_spec(
     }
     fields.push(RecordField::new(
         "MAXIMUMCACHESIZE",
-        Value::Scalar(ScalarValue::Int32(max_cache_size)),
+        Value::Scalar(ScalarValue::Int64(maximum_cache_size)),
     ));
     fields.push(RecordField::new(
         "MaxCacheSize",
