@@ -104,6 +104,24 @@ def test_msmetadata_catalogue_reads_both_formats_without_visibility(tmp_path):
     assert stored_entries(store) == persisted
 
 
+def test_msmetadata_msv4_antennaids_use_stored_names_and_last_matching_station(tmp_path):
+    store = uncompressed_trial_msv4(tmp_path)
+    second = store / "ms_trial_1"
+    shutil.copytree(store / "ms_trial_0", second)
+    write_labels(second / "antenna_xds/station_name", [*STATIONS[:-1], "W41"])
+
+    metadata = tools.msmetadata()
+    assert metadata.open(str(store))
+    # The two W40_W40 entries share a name but occupy distinct stations.
+    assert metadata.antennastations([4, 5]) == ["W40", "W41"]
+    np.testing.assert_array_equal(metadata.antennaids("W40_W40"), [5])
+    np.testing.assert_array_equal(metadata.antennaids(["W40_W40", "W*"]), [5, 0, 1, 2, 3])
+    np.testing.assert_array_equal(metadata.antennaids("W40_W40", mindiameter="26m"), [])
+    with pytest.raises(RuntimeError, match="Unknown antenna W40"):
+        metadata.antennaids("W40")
+    assert metadata.done()
+
+
 @pytest.mark.parametrize("suffix", ["ms", "ps.zarr"])
 def test_msmetadata_spectral_axes_follow_the_stored_window_order(tmp_path, suffix):
     native = suffix == "ms"

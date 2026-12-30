@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use casa_core::measures::PositionRef;
@@ -73,6 +74,16 @@ impl AntennaSelection {
         }
         Ok(Self::Indices(antenna_indices(Some(value))?))
     }
+
+    fn id_selectors(&self) -> Result<Option<&[String]>, &'static str> {
+        match self {
+            Self::Name(name) if name.is_empty() => Ok(None),
+            Self::Name(name) => Ok(Some(std::slice::from_ref(name))),
+            Self::Names(names) => Ok(Some(names)),
+            Self::Indices(Indices::Empty | Indices::BooleanVector) => Ok(None),
+            Self::Indices(_) => Err("Antenna names must be a string or string array"),
+        }
+    }
 }
 
 fn antenna_indices(value: Option<&Bound<'_, PyAny>>) -> PyResult<Indices> {
@@ -105,55 +116,61 @@ fn diameter_limit(value: Option<&Bound<'_, PyAny>>, default: &str) -> PyResult<f
     Ok(unit.factor * value.value())
 }
 
-struct AntennaNames {
-    ordered: Vec<String>,
-    ids: BTreeMap<String, Vec<usize>>,
+fn unknown_antenna(name: &str) -> MsError {
+    MsError::InvalidInput(format!("Unknown antenna {name}"))
 }
 
-impl AntennaNames {
+struct AntennaNames<S> {
+    ordered: Vec<S>,
+    ids: BTreeMap<S, Vec<usize>>,
+}
+
+impl AntennaNames<String> {
     fn read(antenna: &MsAntenna<'_>) -> MsResult<Self> {
         let ordered = (0..antenna.row_count())
             .map(|row| antenna.name(row))
             .collect::<MsResult<Vec<_>>>()?;
-        let mut ids = BTreeMap::<String, Vec<usize>>::new();
+        Ok(Self::from_names(ordered))
+    }
+}
+
+// MSv2 supplies owned strings. MSv4 already holds the names for the query.
+impl<S: Borrow<str> + Ord + Clone> AntennaNames<S> {
+    fn from_names(ordered: Vec<S>) -> Self {
+        let mut ids = BTreeMap::<S, Vec<usize>>::new();
         for (row, name) in ordered.iter().enumerate() {
             ids.entry(name.clone()).or_default().push(row);
         }
-        Ok(Self { ordered, ids })
+        Self { ordered, ids }
     }
 
     fn exact(&self, name: &str) -> MsResult<&[usize]> {
         self.ids
             .get(name)
             .map(Vec::as_slice)
-            .ok_or_else(|| MsError::InvalidInput(format!("Unknown antenna {name}")))
+            .ok_or_else(|| unknown_antenna(name))
     }
 
     fn select(
         &self,
-        selectors: Vec<String>,
+        selectors: &[String],
         observed: Option<&BTreeSet<usize>>,
     ) -> MsResult<Vec<usize>> {
         let mut visited = BTreeSet::new();
         let mut found = Vec::new();
-        for selector in &selectors {
+        for selector in selectors {
             if let Some(pattern) = wildcard_pattern(selector)? {
-                for name in self.ordered.iter().filter(|name| pattern.is_match(name)) {
-                    self.append(name, &mut visited, &mut found, observed)?;
+                for name in &self.ordered {
+                    let name = name.borrow();
+                    if pattern.is_match(name) {
+                        self.append(name, &mut visited, &mut found, observed)?;
+                    }
                 }
             } else {
                 self.append(selector, &mut visited, &mut found, observed)?;
             }
         }
         Ok(found)
-    }
-
-    fn from_names(ordered: Vec<String>) -> Self {
-        let mut ids = BTreeMap::<String, Vec<usize>>::new();
-        for (row, name) in ordered.iter().enumerate() {
-            ids.entry(name.clone()).or_default().push(row);
-        }
-        Self { ordered, ids }
     }
 
     fn append<'a>(
@@ -234,18 +251,10 @@ fn selected_antenna_ids(
     selection: AntennaSelection,
     observed: Option<&BTreeSet<usize>>,
 ) -> MsResult<Vec<usize>> {
-    let names = match selection {
-        AntennaSelection::Name(name) if name.is_empty() => None,
-        AntennaSelection::Name(name) => Some(vec![name]),
-        AntennaSelection::Names(names) => Some(names),
-        AntennaSelection::Indices(Indices::Empty | Indices::BooleanVector) => None,
-        AntennaSelection::Indices(_) => {
-            return Err(MsError::InvalidInput(
-                "Antenna names must be a string or string array".into(),
-            ));
-        }
-    };
-    match names {
+    match selection
+        .id_selectors()
+        .map_err(|msg| MsError::InvalidInput(msg.into()))?
+    {
         Some(names) => AntennaNames::read(antenna)?.select(names, observed),
         None => Ok(observed.map_or_else(
             || (0..antenna.row_count()).collect(),
@@ -315,7 +324,7 @@ fn station_rows(
         AntennaSelection::Names(selectors) => {
             let names = AntennaNames::read(antenna)?;
             if let Some(observed) = observed {
-                names.select(selectors, Some(observed))
+                names.select(&selectors, Some(observed))
             } else {
                 selectors
                     .iter()
@@ -410,38 +419,28 @@ impl PyMsMetadata {
                 |ms, selection| select(ms, selection, None),
                 |source, selection| {
                     let antennas = &source.catalogue().map_err(super::msv4_error)?.antennas;
-                    let names = match selection {
-                        AntennaSelection::Name(name) if name.is_empty() => None,
-                        AntennaSelection::Name(name) => Some(vec![name]),
-                        AntennaSelection::Names(names) => Some(names),
-                        AntennaSelection::Indices(Indices::Empty | Indices::BooleanVector) => None,
-                        AntennaSelection::Indices(_) => {
-                            return Err(super::runtime_error(
-                                "Antenna names must be a string or string array",
-                            ));
+                    let rows = match selection.id_selectors().map_err(super::runtime_error)? {
+                        // With no observation filter CASA takes the last row of a
+                        // repeated name. A single exact lookup needs no index.
+                        Some([name]) if !name.contains('*') => {
+                            let row = antennas
+                                .iter()
+                                .rposition(|entry| entry.name == *name)
+                                .ok_or_else(|| super::runtime_error(unknown_antenna(name)))?;
+                            vec![row]
                         }
-                    };
-                    let rows = match names {
-                        Some(selectors) => {
-                            let index = AntennaNames::from_names(
-                                antennas.iter().map(|entry| entry.name.clone()).collect(),
-                            );
-                            index
-                                .select(selectors, None)
-                                .map_err(super::runtime_error)?
-                        }
+                        Some(selectors) => AntennaNames::from_names(
+                            antennas.iter().map(|entry| entry.name.as_str()).collect(),
+                        )
+                        .select(selectors, None)
+                        .map_err(super::runtime_error)?,
                         None => (0..antennas.len()).collect(),
                     };
-                    let ids = rows
-                        .into_iter()
-                        .filter(|&row| {
-                            let qty = &antennas[row].dish_diameter;
-                            let diameter = qty.unit().val().factor * qty.value();
-                            diameter >= min && diameter <= max
-                        })
-                        .map(|row| row as i32)
-                        .collect::<Vec<_>>();
-                    Ok(int_array(ids))
+                    Ok(int_array(rows.into_iter().filter_map(|row| {
+                        let qty = &antennas[row].dish_diameter;
+                        let diameter = qty.unit().val().factor * qty.value();
+                        (diameter >= min && diameter <= max).then_some(row as i32)
+                    })))
                 },
             )
         } else {
