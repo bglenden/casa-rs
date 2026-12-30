@@ -3080,6 +3080,24 @@ therefore retains its physical height of 743.568 m. A Cartesian WGS84
 vector still uses the length of the supplied vector. See
 `test_geodetic_height_and_latitude_become_geocentric`.
 
+## An ITRF vector sum can be serialized as a negative radius (#3195)
+
+In CASA 6.7.6.14, set a direction coordinate record's `telescopeposition`
+to a Cartesian ITRF position (1000, 0, 0) m with an ITRF `offset` of
+(−256.43101, 0, 0) m. After `coordsys.fromrecord` and `torecord`, the
+returned spherical `m2` is approximately −100 m. The sum is
+(743.56899, 0, 0) m, whose geocentric radius is 743.56899 m.
+
+The vector's length falls inside the negative-height encoding band
+described above. Applying that height decoder to an ITRF radius changes
+the serialized quantity. A cancelling pair of vectors also gives zero
+initially but 0.000001 m after a second restoration in CASA.
+
+For an absolute telescope site, casa-rs adds ITRF vectors and writes
+their Euclidean norm, including zero. It refuses relative WGS84 sites
+until the geodetic height and origin can be preserved reliably. See
+`test_itrf_origin_preserves_geocentric_radius`.
+
 ## Ten ITRF observatories' tabulated positions disagree with themselves
 
 - Status: measures data defect; casa-rs reads the table as casacore does

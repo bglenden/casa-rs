@@ -302,7 +302,11 @@ mod tests {
         let mut relative = position_to_record(&MPosition::new_itrf(1.0, 2.0, 3.0));
         relative.upsert("offset", Value::Record(position_to_record(&restored)));
         rec.upsert("telescopeposition", Value::Record(relative));
-        assert!(ObsInfo::from_record(&rec).is_err());
+        let absolute = ObsInfo::from_record(&rec).unwrap();
+        let actual = absolute.telescope_position.unwrap().values();
+        for (value, expected) in actual.into_iter().zip([6_378_261., 2., 3.]) {
+            assert!((value - expected).abs() < 1e-8);
+        }
 
         let mut legacy = RecordValue::default();
         legacy.upsert("m0", Value::Scalar(ScalarValue::Float64(-1.)));
