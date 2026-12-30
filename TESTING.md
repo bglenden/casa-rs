@@ -663,6 +663,35 @@ CPU and cycles beside wall time, and the same work on both sides (cap
 `--nmajor` when builds stop after different pass counts). Parallel speed
 does not excuse a serial cost: a row whose bar is at W4 also reports W1.
 
+## CASA reference binaries for performance measurements
+
+Use the official prebuilt binary distribution of the pinned CASA release
+for all authoritative CASA performance measurements, including tutorial
+timings, focused task/tool benchmarks, representative imaging workloads and
+release comparisons. Install the supported official standalone package or
+matching official prebuilt modular wheels for the host. For release-to-release
+comparisons, match the distribution form where possible. Do not rebuild CASA
+from source for these timings: a local build may not have the release's
+compiler optimizations, dependencies or architecture-specific dispatch.
+
+Record the release and component versions, distribution form, artifact
+identity/checksum, actual interpreter/executable and imported module paths,
+and the host and relevant runtime configuration. Before timing, verify the
+installed modules are from the intended official release, with no local
+library or source-tree override. If an official binary is unavailable
+for the host, report the measurement as unavailable instead of substituting
+a source build or a different CASA version. Reuse frozen timing evidence only
+when its official-binary provenance and other comparison conditions are
+established. Preserve historical measurements with their original provenance;
+do not present unknown or diagnostic timings as release-binary comparisons.
+
+Keep version-matched upstream source revisions and reproducible local build
+instructions for scientific comparisons, debugging, source instrumentation
+and profiling. A locally built, patched, debug or instrumented CASA is useful
+for diagnosing a discrepancy, but its timings must be labeled diagnostic
+and kept out of the authoritative comparative baseline. CASA remains an
+independent test oracle, not a native runtime dependency.
+
 ## Long performance runs
 
 A performance run projected over 30 minutes uses a checked-in workload

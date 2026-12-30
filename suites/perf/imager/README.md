@@ -8,6 +8,10 @@ suites/perf/imager/run_workload.py --dry-run wave1-standard-mfs-dirty-smoke
 
 For a real run, set `CASA_RS_CASA_PYTHON` and the workload's
 `dataset.root_env` to the installed CASA Python and staged data root.
+For authoritative CASA timings, the interpreter must load the official
+prebuilt pinned release, with provenance recorded per the
+[reference binary policy](../../../TESTING.md#casa-reference-binaries-for-performance-measurements).
+Locally compiled CASA builds are for diagnostics, not baseline timings.
 Use `--artifact-root` or `CASA_RS_IMPERF_ARTIFACT_ROOT` to put bulk products
 and scratch on a filesystem with room for the workload. Small receipts can
 go to `--output-dir`. Keep accepted evidence outside disposable scratch.
