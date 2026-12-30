@@ -240,7 +240,7 @@ impl PyMeasures {
                 Err(error) => return Ok(failed(lines, error)),
             };
             let frame = MeasFrame::new();
-            let result = values.map(|v| {
+            let convert = |v: Measure| -> Result<Measure, String> {
                 // CASA's direct helpers use getValue(); input reference offsets
                 // are not materialized here as they are in me.measure().
                 let beta = match v.value {
@@ -259,8 +259,15 @@ impl PyMeasures {
                     refer: target,
                     value: MeasureValue::Doppler(dop.value()),
                 })
-            });
-            Ok(converted(result, lines))
+            };
+            // Serialize a scalar directly, without collecting a one-element Measures.
+            if !values.vector {
+                return Ok(match convert(values.values[0]) {
+                    Ok(value) => value.to_value(),
+                    Err(error) => failed(lines, error),
+                });
+            }
+            Ok(converted(values.map(convert), lines))
         })
     }
     /// Convert a Doppler measure to a frequency using the supplied rest frequency.

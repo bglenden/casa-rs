@@ -134,3 +134,23 @@ def test_vector_doppler_resolves_origin_once_without_mutating_input():
         assert not np.shares_memory(velocities, shifted['m0']['value'])
     finally:
         tool.done()
+
+
+def test_todoppler_singleton_uses_raw_velocity_and_returns_scalar():
+    tool = measures()
+    try:
+        # Direct conversion uses the velocity itself, even with a reference origin.
+        velocity = {
+            'type': 'radialvelocity', 'refer': 'BARY',
+            'm0': {'value': np.array([-120.]), 'unit': 'km/s'},
+            'offset': {'type': 'radialvelocity', 'refer': 'BARY',
+                       'm0': {'value': 50., 'unit': 'km/s'}},
+        }
+        beta = -120. / 299792.458
+        expected = 299792458. * np.expm1(np.arctanh(beta))
+        result = tool.todoppler('OPTICAL', velocity)
+        assert isinstance(result['m0']['value'], float)
+        compare(result, {'type': 'doppler', 'refer': 'OPTICAL',
+                         'm0': {'value': expected, 'unit': 'm/s'}})
+    finally:
+        tool.done()
