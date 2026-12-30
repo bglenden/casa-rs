@@ -618,4 +618,454 @@ mod tests {
                 < 1.0e-9
         );
     }
+
+    fn exact_taylor_dft(
+        geom: &GridGeometry,
+        dft_vis: &[DftSample],
+        data_terms: usize,
+        psf_terms: usize,
+    ) -> (Vec<Vec<f64>>, Vec<Vec<f64>>, Vec<f64>) {
+        let [n, _] = geom.image().shape;
+        let [dx, dy] = geom.image().increment_rad;
+        let sumwt_terms = data_terms.max(psf_terms);
+        let mut dft_data = vec![vec![0.0_f64; n * n]; data_terms];
+        let mut dft_psf = vec![vec![0.0_f64; n * n]; psf_terms];
+        let mut sumwt = vec![0.0_f64; sumwt_terms];
+        for &(u, v, w, spec, wt, v_img, _phase_rot) in dft_vis {
+            let mut power = 1.0_f64;
+            for sw in &mut sumwt {
+                *sw += wt * power;
+                power *= spec;
+            }
+            let wv = v_img * wt;
+            for y in 0..n {
+                let m_c = (y as f64 - (n / 2) as f64) * dy;
+                for x in 0..n {
+                    let l_c = (x as f64 - (n / 2) as f64) * dx;
+                    let nm1 = (1.0 - l_c * l_c - m_c * m_c).sqrt() - 1.0;
+                    let ph = -TAU * (u * l_c + v * m_c + w * nm1);
+                    let e = Complex64::from_polar(1.0, ph);
+                    let dv = (wv * e).re;
+                    let pv = (wt * e).re;
+                    let cell = y * n + x;
+                    let mut dp = 1.0_f64;
+                    for plane in &mut dft_data {
+                        plane[cell] += dv * dp;
+                        dp *= spec;
+                    }
+                    let mut pp = 1.0_f64;
+                    for plane in &mut dft_psf {
+                        plane[cell] += pv * pp;
+                        pp *= spec;
+                    }
+                }
+            }
+        }
+        (dft_data, dft_psf, sumwt)
+    }
+
+    fn build_taylor_fixture(
+        n: usize,
+        nterms: u32,
+        n_vis: usize,
+        seed_init: u64,
+    ) -> (
+        GridGeometry,
+        WStackPlan,
+        WStackSampleStore,
+        Vec<DftSample>,
+        Vec<u32>,
+        ModelImages,
+    ) {
+        let geom = test_geometry(n, 6.75);
+        let pol = PolarizationRouting::compile(
+            &[Correlation::XX, Correlation::YY],
+            &[PolarizationCoordinate::StokesI],
+        )
+        .expect("pol");
+        let basis = Basis::Taylor {
+            terms: nterms,
+            reference_hz: 320.0e6,
+        };
+        let [dx, dy] = geom.image().increment_rad;
+        let du = 1.0 / (geom.grid_shape()[0] as f64 * dx.abs());
+
+        let coords = [(n / 2, n / 2), (n * 3 / 4, n / 3), (n / 8, n * 7 / 8)];
+        let mut model_imgs = vec![Array2::<f32>::zeros((n, n)); nterms as usize];
+        let mut seed = seed_init;
+        let mut src_coeffs = Vec::with_capacity(coords.len());
+        for &(ix, iy) in &coords {
+            let coeffs: Vec<f64> = (0..nterms)
+                .map(|t| {
+                    let sign = if t % 2 == 0 { 1.0 } else { -1.0 };
+                    sign * (0.4 + 0.8 * lcg(&mut seed)) / (1.0 + 0.5 * f64::from(t))
+                })
+                .collect();
+            for (t, &c) in coeffs.iter().enumerate() {
+                model_imgs[t][[iy, ix]] = c as f32;
+            }
+            src_coeffs.push((ix, iy, coeffs));
+        }
+
+        let mut buf = SampleBuffer::with_capacity(2, n_vis);
+        let mut dft_vis = Vec::with_capacity(n_vis);
+        let mut w_max = 0.0_f64;
+        for i in 0..n_vis {
+            let u = (lcg(&mut seed) - 0.5) * 18.0 * du;
+            let v = (lcg(&mut seed) - 0.5) * 18.0 * du;
+            let w = (lcg(&mut seed) - 0.5) * 5000.0;
+            w_max = w_max.max(w.abs());
+            // Asymmetric around 0 so odd-order sumwt moments are strictly non-zero.
+            let spec = (lcg(&mut seed) - 0.35) * 1.0;
+            let wxx = if i % 11 == 0 {
+                0.0
+            } else {
+                0.5 + lcg(&mut seed)
+            };
+            let wyy = if i % 13 == 0 {
+                0.0
+            } else {
+                0.5 + lcg(&mut seed)
+            };
+            let mut v_img = Complex64::default();
+            for (ix, iy, coeffs) in &src_coeffs {
+                let l = (*ix as f64 - (n / 2) as f64) * dx;
+                let m = (*iy as f64 - (n / 2) as f64) * dy;
+                let nm1 = (1.0 - l * l - m * m).sqrt() - 1.0;
+                let ph = TAU * (u * l + v * m + w * nm1);
+                let mut amp = 0.0_f64;
+                let mut p = 1.0_f64;
+                for &c in coeffs {
+                    amp += c * p;
+                    p *= spec;
+                }
+                v_img += Complex64::from_polar(amp, ph);
+            }
+            dft_vis.push((u, v, w, spec, wxx + wyy, v_img, 0.0));
+            buf.push(
+                Placement {
+                    plane: 0,
+                    u,
+                    v,
+                    w,
+                    prediction_w_positive: w > 0.0,
+                    phase: 0.0,
+                    cf: CfKey::default(),
+                    spectral: spec as f32,
+                    gradient: [0.0; 2],
+                },
+                &[
+                    Complex32::new((wxx * v_img.re) as f32, (wxx * v_img.im) as f32),
+                    Complex32::new((wyy * v_img.re) as f32, (wyy * v_img.im) as f32),
+                ],
+                &[wxx as f32, wyy as f32],
+            );
+        }
+
+        let plan = WStackPlan::new(
+            geom.clone(),
+            basis,
+            pol,
+            w_max,
+            None,
+            WStackConfig::default(),
+        );
+        let mut builder = WStackSampleStore::builder(plan.clone());
+        let mut orig_map = Vec::new();
+        let accepted = builder
+            .push_block_with_options(&buf.block(), true, Some(&mut orig_map))
+            .expect("push");
+        assert_eq!(accepted, n_vis);
+        let store = builder.finish(&SerialRunner).expect("finish");
+        let model = ModelImages {
+            first_plane: 0,
+            planes: vec![ModelPlane { images: model_imgs }],
+        };
+        (geom, plan, store, dft_vis, orig_map, model)
+    }
+
+    fn assert_taylor_moments_match_dft(
+        normal: &crate::operator::NormalImages,
+        dft_data: &[Vec<f64>],
+        dft_psf: &[Vec<f64>],
+        dft_sumwt: &[f64],
+        modes: ModeSet,
+        label: &str,
+    ) {
+        let exp_data = if modes.data { dft_data.len() } else { 0 };
+        let exp_psf = if modes.psf { dft_psf.len() } else { 0 };
+        assert_eq!(normal.data_terms, exp_data, "{label} data_terms");
+        assert_eq!(normal.psf_terms, exp_psf, "{label} psf_terms");
+        assert_eq!(normal.planes[0].data.len(), exp_data, "{label} data len");
+        assert_eq!(normal.planes[0].psf.len(), exp_psf, "{label} psf len");
+
+        for (t, expected) in dft_data.iter().enumerate().take(exp_data) {
+            let got = normal.data(0, t, 0).as_slice().expect("data slice");
+            assert!(
+                got.iter().all(|v| v.is_finite()),
+                "{label} data tt{t} non-finite"
+            );
+            let sw_ref = dft_sumwt[t];
+            let sw_err = (normal.data_sumwt(0, t, 0) - sw_ref).abs() / sw_ref.abs().max(1.0e-12);
+            assert!(sw_err < 1.0e-5, "{label} data sumwt tt{t} rel={sw_err:.3e}");
+            let nrms = slice_nrms(got, expected);
+            assert!(nrms < 4.0e-4, "{label} data tt{t} nrms={nrms:.3e}");
+        }
+        for (t, expected) in dft_psf.iter().enumerate().take(exp_psf) {
+            let got = normal.psf(0, t, 0).as_slice().expect("psf slice");
+            assert!(
+                got.iter().all(|v| v.is_finite()),
+                "{label} psf tt{t} non-finite"
+            );
+            let sw_ref = dft_sumwt[t];
+            let sw_err = (normal.psf_sumwt(0, t, 0) - sw_ref).abs() / sw_ref.abs().max(1.0e-12);
+            assert!(sw_err < 1.0e-5, "{label} psf sumwt tt{t} rel={sw_err:.3e}");
+            let nrms = slice_nrms(got, expected);
+            assert!(nrms < 4.0e-4, "{label} psf tt{t} nrms={nrms:.3e}");
+        }
+    }
+
+    #[test]
+    fn taylor_orders_1_to_5_and_9_match_exact_dft_across_modes_and_precisions() {
+        let modes_list = [
+            ("data_psf", ModeSet::DATA_PSF),
+            ("data", ModeSet::DATA),
+            ("psf", ModeSet::PSF),
+        ];
+        // Covers <= 8 ceiling (1..=3), combined overflow (4: 4+7=11),
+        // PSF-only overflow (5: 9>8, 5+9=14), and data-only truncation (9: 9>8, 9+17=26).
+        for (idx, nterms) in [1_u32, 2, 3, 4, 5, 9].into_iter().enumerate() {
+            let n = if nterms == 9 { 32 } else { 40 };
+            let n_vis = 220;
+            let data_terms = nterms as usize;
+            let psf_terms = 2 * data_terms - 1;
+            let (geom, plan, store, dft_vis, _orig_map, _model) =
+                build_taylor_fixture(n, nterms, n_vis, 1000 + idx as u64);
+            let (dft_data, dft_psf, dft_sumwt) =
+                exact_taylor_dft(&geom, &dft_vis, data_terms, psf_terms);
+            for (t, &sw) in dft_sumwt.iter().enumerate() {
+                assert!(
+                    sw.abs() > 1.0e-4,
+                    "nterms={nterms} sumwt[{t}]={sw} too small"
+                );
+            }
+            for prec in [GridPrecision::F32, GridPrecision::F64] {
+                let cpu = CpuWStacker::new(plan.clone(), prec);
+                for (mode_name, modes) in modes_list {
+                    let normal = cpu
+                        .grid_data_psf(&store, modes, &SerialRunner)
+                        .expect("grid");
+                    let label = format!("nterms={nterms} {mode_name} {prec:?}");
+                    assert_taylor_moments_match_dft(
+                        &normal, &dft_data, &dft_psf, &dft_sumwt, modes, &label,
+                    );
+                }
+                let empty = cpu
+                    .grid_data_psf(
+                        &store,
+                        ModeSet {
+                            data: false,
+                            psf: false,
+                            weight: false,
+                        },
+                        &SerialRunner,
+                    )
+                    .expect("none mode");
+                assert_eq!(empty.data_terms, 0);
+                assert_eq!(empty.psf_terms, 0);
+                assert!(empty.planes[0].data.is_empty());
+                assert!(empty.planes[0].psf.is_empty());
+                assert!(empty.planes[0].sumwt.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn taylor_4term_residual_and_adjoint_law_hold_in_f32_and_f64() {
+        let (_geom, plan, store, dft_vis, orig_map, model) = build_taylor_fixture(48, 4, 300, 4242);
+        let m_slices: Vec<&[f32]> = model.planes[0]
+            .images
+            .iter()
+            .map(|img| img.as_slice().expect("model slice"))
+            .collect();
+        for prec in [GridPrecision::F64, GridPrecision::F32] {
+            let cpu = CpuWStacker::new(plan.clone(), prec);
+            let dirty = cpu
+                .grid_data_psf(&store, ModeSet::DATA_PSF, &SerialRunner)
+                .expect("dirty");
+            let (res, preds_opt) = cpu
+                .predict_and_grid_residual(
+                    &store,
+                    &model,
+                    ModelPrescale::Unit,
+                    ModeSet::DATA_PSF,
+                    true,
+                    &SerialRunner,
+                )
+                .expect("residual");
+            let preds = preds_opt.expect("preds");
+
+            let mut lhs = 0.0_f64;
+            for (i, &(_u, _v, w, _spec, wt, v_img, _)) in dft_vis.iter().enumerate() {
+                if wt == 0.0 {
+                    continue;
+                }
+                let pr = preds[orig_map[i] as usize];
+                let p64 = Complex64::new(f64::from(pr.re), f64::from(pr.im));
+                let ph = plan.shift_phasor(w.abs());
+                let p_img = if w < 0.0 { (p64 * ph).conj() } else { p64 * ph };
+                lhs += (p_img.conj() * (v_img * wt)).re;
+            }
+            let rhs: f64 = m_slices
+                .iter()
+                .enumerate()
+                .map(|(t, ms)| {
+                    let ds = dirty.data(0, t, 0).as_slice().expect("dirty slice");
+                    ms.iter()
+                        .zip(ds)
+                        .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                        .sum::<f64>()
+                })
+                .sum();
+            let dot_rel = (rhs - lhs).abs() / lhs.abs().max(1.0);
+            assert!(dot_rel < 1.0e-5, "prec={prec:?} dot_rel={dot_rel:.3e}");
+
+            for t in 0..4 {
+                let d = dirty.data(0, t, 0).as_slice().expect("d");
+                let r = res.data(0, t, 0).as_slice().expect("r");
+                let d_norm = d.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>().sqrt();
+                let r_norm = r.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>().sqrt();
+                assert!(
+                    r_norm / d_norm < 4.0e-4,
+                    "prec={prec:?} tt{t} residual/dirty={:.3e}",
+                    r_norm / d_norm
+                );
+            }
+            for t in 0..7 {
+                let p_dirty = dirty.psf(0, t, 0).as_slice().expect("pd");
+                let p_res = res.psf(0, t, 0).as_slice().expect("pr");
+                assert_eq!(
+                    p_dirty, p_res,
+                    "prec={prec:?} psf tt{t} changed on residual"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn taylor_4term_iquv_reuses_term_buffer_across_gpols() {
+        let n = 32;
+        let geom = test_geometry(n, 6.0);
+        let pol = PolarizationRouting::compile(
+            &[
+                Correlation::RR,
+                Correlation::RL,
+                Correlation::LR,
+                Correlation::LL,
+            ],
+            &[
+                PolarizationCoordinate::StokesI,
+                PolarizationCoordinate::StokesQ,
+                PolarizationCoordinate::StokesU,
+                PolarizationCoordinate::StokesV,
+            ],
+        )
+        .expect("iquv pol");
+        let basis = Basis::Taylor {
+            terms: 4,
+            reference_hz: 320.0e6,
+        };
+        let [dx, dy] = geom.image().increment_rad;
+        let du = 1.0 / (geom.grid_shape()[0] as f64 * dx.abs());
+        let src = [
+            (16, 16, [1.0, 0.3, -0.2, 0.15]),
+            (24, 10, [-0.5, 0.25, 0.3, -0.1]),
+            (6, 26, [0.4, -0.2, 0.1, 0.2]),
+            (12, 20, [-0.3, 0.15, -0.25, 0.1]),
+        ];
+        let mut imgs = vec![Array2::<f32>::zeros((n, n)); 16];
+        for (t, &(ix, iy, stokes)) in src.iter().enumerate() {
+            for p in 0..4 {
+                imgs[t * 4 + p][[iy, ix]] = stokes[p] as f32;
+            }
+        }
+        let mut seed = 777_u64;
+        let n_vis = 240;
+        let mut buf = SampleBuffer::with_capacity(4, n_vis);
+        let mut w_max = 0.0_f64;
+        for _ in 0..n_vis {
+            let u = (lcg(&mut seed) - 0.5) * 14.0 * du;
+            let v = (lcg(&mut seed) - 0.5) * 14.0 * du;
+            let w = (lcg(&mut seed) - 0.5) * 3500.0;
+            w_max = w_max.max(w.abs());
+            let spec = (lcg(&mut seed) - 0.35) * 1.0;
+            let wt = 0.5 + lcg(&mut seed);
+            let mut v_corrs = [Complex64::default(); 4];
+            // Source `t` contributes solely to Taylor term `t` (`spec^t`).
+            let mut p = 1.0_f64;
+            for &(ix, iy, [si, sq, su, sv]) in &src {
+                let l = (ix as f64 - (n / 2) as f64) * dx;
+                let m = (iy as f64 - (n / 2) as f64) * dy;
+                let nm1 = (1.0 - l * l - m * m).sqrt() - 1.0;
+                let e = Complex64::from_polar(p, TAU * (u * l + v * m + w * nm1));
+                v_corrs[0] += Complex64::new(si + sv, 0.0) * e;
+                v_corrs[1] += Complex64::new(sq, su) * e;
+                v_corrs[2] += Complex64::new(sq, -su) * e;
+                v_corrs[3] += Complex64::new(si - sv, 0.0) * e;
+                p *= spec;
+            }
+            buf.push(
+                Placement {
+                    plane: 0,
+                    u,
+                    v,
+                    w,
+                    prediction_w_positive: w > 0.0,
+                    phase: 0.0,
+                    cf: CfKey::default(),
+                    spectral: spec as f32,
+                    gradient: [0.0; 2],
+                },
+                &v_corrs.map(|c| Complex32::new((wt * c.re) as f32, (wt * c.im) as f32)),
+                &[wt as f32; 4],
+            );
+        }
+        let plan = WStackPlan::new(geom, basis, pol, w_max, None, WStackConfig::default());
+        let mut builder = WStackSampleStore::builder(plan.clone());
+        builder.push_block(&buf.block(), None).expect("push");
+        let store = builder.finish(&SerialRunner).expect("finish");
+        let model = ModelImages {
+            first_plane: 0,
+            planes: vec![ModelPlane { images: imgs }],
+        };
+        let cpu = CpuWStacker::new(plan, GridPrecision::F64);
+        let dirty = cpu
+            .grid_data_psf(&store, ModeSet::DATA_PSF, &SerialRunner)
+            .expect("iquv dirty");
+        let (res, _) = cpu
+            .predict_and_grid_residual(
+                &store,
+                &model,
+                ModelPrescale::Unit,
+                ModeSet::DATA_PSF,
+                false,
+                &SerialRunner,
+            )
+            .expect("iquv residual");
+        assert_eq!(dirty.data_terms, 4);
+        assert_eq!(dirty.psf_terms, 7);
+        for t in 0..4 {
+            for p in 0..4 {
+                let d = dirty.data(0, t, p).as_slice().expect("d");
+                let r = res.data(0, t, p).as_slice().expect("r");
+                let d_norm = d.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>().sqrt();
+                let r_norm = r.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>().sqrt();
+                assert!(
+                    r_norm / d_norm < 4.0e-4,
+                    "iquv tt{t} stokes{p}: residual/dirty={:.3e}",
+                    r_norm / d_norm
+                );
+            }
+        }
+    }
 }

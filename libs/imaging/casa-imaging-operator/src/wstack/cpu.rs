@@ -304,6 +304,7 @@ impl CpuWStacker {
             let fft_threads = runner.parallelism().max(1);
             let mut fft = PlaneFft::<T>::with_threads([grid_nx, grid_ny], false, fft_threads)?;
             let mut layer_grids = vec![Complex::<T>::default(); total_terms * gpols * grid_cells];
+            let mut term_vals = vec![Complex64::default(); total_terms];
 
             for k in 0..self.plan.n_w() {
                 let bucket_range = store.layer_bucket_range(k);
@@ -341,7 +342,6 @@ impl CpuWStacker {
                                 continue;
                             }
                             let wt = f64::from(wt_f32);
-                            let mut term_vals = [Complex64::default(); 8];
                             if modes.data {
                                 let raw_vis =
                                     Complex64::new(f64::from(vis_f32.re), f64::from(vis_f32.im));
@@ -355,7 +355,7 @@ impl CpuWStacker {
                                     None => raw_vis,
                                 } * kw;
                                 let mut power = 1.0;
-                                for slot in term_vals.iter_mut().take(data_terms) {
+                                for slot in &mut term_vals[..data_terms] {
                                     *slot = base_data * power;
                                     power *= spec;
                                 }
@@ -364,7 +364,7 @@ impl CpuWStacker {
                                 // `V = 1` shifted into `n - n_mid` frame: `W * conj(shift_phasor) * kw`.
                                 let base_psf = shift_conj * (wt * kw);
                                 let mut power = 1.0;
-                                for slot in &mut term_vals[data_terms..data_terms + psf_terms] {
+                                for slot in &mut term_vals[data_terms..total_terms] {
                                     *slot = base_psf * power;
                                     power *= spec;
                                 }
@@ -375,9 +375,7 @@ impl CpuWStacker {
                                 for (tx, &wx) in ku.iter().take(uv_width).enumerate() {
                                     let w2 = wx * wy;
                                     let cell = row_base + tx;
-                                    for (t_slot, &tv) in
-                                        term_vals.iter().take(total_terms).enumerate()
-                                    {
+                                    for (t_slot, &tv) in term_vals.iter().enumerate() {
                                         let slot = &mut layer_grids
                                             [(t_slot * gpols + gpol) * grid_cells + cell];
                                         let add = tv * w2;
