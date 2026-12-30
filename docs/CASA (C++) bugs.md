@@ -1359,6 +1359,23 @@ The same error occurred before each of the 27 positive leap seconds
 from 1972 through 2016. These ordinary instants precede 23:59:60 UTC.
 How a scalar day encodes the inserted second has no bearing on them.
 
+### The inserted second has no scalar UTC label (#3073)
+
+At TAI MJD `57754 + s / 86400`, CASA 6.7.6.14 returns UTC seconds
+relative to midnight of −1.5, −1, −0.5 and 0 for `s` of 35.5, 36,
+36.5 and 37. In [`MCEpoch::TAI_UTC`](https://github.com/casacore/casacore/blob/v3.7.1/measures/Measures/MCEpoch.cc#L257-L264)
+the offset lookup receives the TAI date. The new offset therefore
+applies throughout this interval, including the inserted second.
+
+[IERS Bulletin C 52](https://hpiers.obspm.fr/iers/bul/bulc/bulletinc.52)
+and ERFA civil time put the middle two instants at 23:59:60 and
+23:59:60.5 UTC on 2016-12-31. On an 86,400-second scalar day these
+would alias ordinary times on the next day. The approved casa-rs
+policy rejects the entire inserted second. The runtime reports a
+positive leap second and `me.measure` warns and returns `{}`. The
+surrounding inputs above still give −0.5 and 0 seconds and round-trip
+to their original TAI instants.
+
 ## The measures tool converts with a frame at MJD 0 and the geocentre
 
 - Status: CASA behaviour; casa-rs does not follow it (#841)

@@ -42,6 +42,7 @@ mod source;
 pub mod snapshot;
 mod spectral_line;
 pub mod table_measures;
+mod tai_utc;
 
 #[cfg(feature = "update")]
 pub mod update;
@@ -458,32 +459,6 @@ impl TaiUtcTable {
             .capacity()
             .checked_mul(size_of::<TaiUtcEntry>())
     }
-
-    fn tai_minus_utc_seconds(&self, utc_mjd: f64) -> Result<f64, MeasuresDataError> {
-        let entry = self
-            .entries
-            .iter()
-            .rev()
-            .find(|entry| utc_mjd >= entry.mjd)
-            .or_else(|| self.entries.first())
-            .ok_or_else(|| {
-                MeasuresDataError::MissingData("TAI_UTC table contains no rows".to_string())
-            })?;
-        Ok(entry.d_utc + (utc_mjd - entry.offset) * entry.multiplier)
-    }
-
-    fn utc_mjd_from_tai_mjd(&self, tai_mjd: f64) -> Result<f64, MeasuresDataError> {
-        let mut utc_mjd = tai_mjd;
-        for _ in 0..8 {
-            let offset_days = self.tai_minus_utc_seconds(utc_mjd)? / 86_400.0;
-            let next = tai_mjd - offset_days;
-            if (next - utc_mjd).abs() < 1e-14 {
-                return Ok(next);
-            }
-            utc_mjd = next;
-        }
-        Ok(utc_mjd)
-    }
 }
 
 /// Validation policy applied when opening an explicit runtime root.
@@ -739,7 +714,8 @@ impl MeasuresRuntime {
 
     /// Convert a TAI Modified Julian Date to UTC using the runtime's leap-second data.
     ///
-    /// Returns an error if the table is unreadable or the epoch cannot be converted.
+    /// Returns an error for an unreadable table or an instant within an
+    /// inserted positive leap second, which has no scalar UTC MJD here.
     pub fn utc_from_tai_mjd(&self, tai_mjd: f64) -> Result<f64, MeasuresDataError> {
         self.tai_utc()?.utc_mjd_from_tai_mjd(tai_mjd)
     }

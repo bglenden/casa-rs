@@ -396,6 +396,24 @@ def test_direction_cosines_are_normalized_in_the_source_frame() -> None:
 
 
 @needs_measures_data
+def test_scalar_utc_cannot_distinguish_an_inserted_second(caplog: pytest.LogCaptureFixture) -> None:
+    me = measures()
+
+    def utc(seconds: float) -> dict[str, Any]:
+        return me.measure(epoch("TAI", 57754 + seconds / 86400), "UTC")
+
+    # IERS Bulletin C 52. CASA uses the new offset even before midnight.
+    previous = utc(35.5)
+    assert (previous["m0"]["value"] - 57754) * 86400 == pytest.approx(-0.5, abs=1e-6)
+    assert me.measure(previous, "TAI") == epoch("TAI", 57754 + 35.5 / 86400)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert utc(36) == {}
+        assert utc(36.5) == {}
+    assert "positive leap second" in caplog.text
+    assert utc(37) == epoch("UTC", 57754)
+
+
+@needs_measures_data
 def test_conversions_without_earth_orientation_match_casa() -> None:
     me = measures()
     assert me.measure(ALMA, "WGS84") == ALMA

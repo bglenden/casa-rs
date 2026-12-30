@@ -129,6 +129,49 @@ fn packaged_runtime_reports_the_2017_leap_second() {
 }
 
 #[test]
+fn scalar_utc_refuses_only_the_inserted_second_at_a_positive_leap() {
+    use std::sync::Arc;
+
+    use casa_core::measures::{EpochRef, MEpoch, MeasFrame, MeasureError};
+
+    let directory = tempfile::tempdir().unwrap();
+    install_packaged_snapshot(&release_snapshot_path(), directory.path()).unwrap();
+    let runtime = MeasuresRuntime::open(directory.path(), RuntimePolicy::default()).unwrap();
+    let frame = MeasFrame::new().with_measures(Arc::new(runtime));
+
+    // First and most recent positive leaps in the snapshot. Probe both
+    // neighbours on the same scalar MJD grid used by the runtime provider.
+    for (day, old_offset) in [(41_499.0_f64, 10.0), (57_754.0, 36.0)] {
+        let start = day + old_offset / 86_400.0;
+        let end = day + (old_offset + 1.0) / 86_400.0;
+        let utc = |tai| MEpoch::from_mjd(tai, EpochRef::TAI).convert_to(EpochRef::UTC, &frame);
+        for tai in [start, start.next_up(), (start + end) / 2.0, end.next_down()] {
+            assert!(matches!(
+                utc(tai),
+                Err(MeasureError::ModelError { model: "TAI_UTC", reason })
+                    if reason.contains("positive leap second")
+            ));
+        }
+        for (tai, expected) in [
+            (start.next_down(), day.next_down()),
+            (end, day),
+            (end.next_up(), day.next_up()),
+        ] {
+            let result = utc(tai).unwrap();
+            assert_eq!(result.value().as_mjd(), expected);
+            assert_eq!(
+                result
+                    .convert_to(EpochRef::TAI, &frame)
+                    .unwrap()
+                    .value()
+                    .as_mjd(),
+                tai
+            );
+        }
+    }
+}
+
+#[test]
 fn a_missing_day_in_both_prediction_tables_is_rejected() {
     use casa_measures::MeasuresDataError;
     use casa_tables::{Table, TableOptions};
