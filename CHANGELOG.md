@@ -2,6 +2,40 @@
 
 All notable high-level changes to `casa-rs` are summarized in this file.
 
+## [1.2.0] — since [1.1.0](https://github.com/bglenden/casa-rs/releases/tag/v1.1.0)
+
+Final `1.2.0` is promoted from
+[1.2.0-rc3](https://github.com/bglenden/casa-rs/tree/v1.2.0-rc3) with no code,
+dependency, or packaging changes; all six wheels and the source distribution
+are rebuilt with the final version. [Install 1.2.0](docs/install.md) in a
+separate environment to keep your previous version available.
+
+- **27/27 CASA Guides & M100 single-dish unblocked.** All 27 executable CASA
+  Guides pass with zero failures and zero deferred guides, including
+  `alma_m100_band3_singledish` (#2841, #2861). The 27-guide performance figures
+  below remain from RC1 qualification (`5.54×` aggregate / `3.33×` median
+  faster than `1.1`, `11.33×` aggregate / `9.05×` median faster than CASA
+  6.7.6-14 on Apple M2 across the 26 paired guides; see
+  [docs/tutorial-parity/1.2.md](docs/tutorial-parity/1.2.md)).
+- **W-stacking, Metal, and AVX2 performance.** Improved `wgridder` widefield
+  engine with fused streaming `savemodel`, zero-atomic `bin_tile` full-Stokes
+  Metal kernels, `x86_64` AVX2+FMA gridding/degridding, parallelized flagging,
+  calibration, and PlotMS aggregation, and reduced MS I/O copies.
+- **Selected MSv2 imaging weight binding (#3384, #3407).** Bound imaging
+  weights from the selected integrations after surveying selected `MAIN` rows
+  and before admitting payload reads, preserving the physical row grid for
+  writeback and refusing interior missing `WEIGHT_SPECTRUM` cells in mixed
+  selections. Addresses #3365.
+- **Direct Boolean `StManAipsIO` layout fix & legacy table warning.** Retains
+  the `1.2.0-rc2` byte-aligned row layout fix. Releases before `1.1.1` and
+  `1.2.0-rc1` can misread or miswrite fixed-shape Direct Boolean arrays; keep
+  originals, avoid in-place edits, and recreate affected tables from source.
+  When two layouts fit the same bytes, `1.2.0-rc2` and later use CASA's
+  interpretation. See
+  [direct boolean arrays in older tables](libs/casacore/casa-tables/README.md#direct-boolean-arrays-in-older-tables).
+- **Multi-MS `clearcal` lock handoff (#2876).** Retains the Python `clearcal`
+  Multi-MS lock reservation handoff included since `1.2.0-rc2`.
+
 ## [1.2.0-rc3] — since [1.2.0-rc2](https://github.com/bglenden/casa-rs/tree/v1.2.0-rc2)
 
 - Bound MSv2 imaging weights from the selected integrations (#3384) after

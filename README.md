@@ -40,10 +40,10 @@ might be of interest if:
 ## CASA coverage
 
 The [complete CASA task and tool tables](docs/casa-coverage.md) describe
-the 1.2 release candidate. Check the status of individual methods and
-parameters before porting a script. An available entry point can still
-have unreviewed modes. For a published wheel, use the documentation for
-its [release](https://github.com/bglenden/casa-rs/releases).
+the [1.2.0 release](https://github.com/bglenden/casa-rs/releases/tag/v1.2.0).
+Check the status of individual methods and parameters before porting a
+script. An available entry point can still have unreviewed modes. For a
+published wheel, use the documentation for its [release](https://github.com/bglenden/casa-rs/releases).
 
 **Check older Boolean tables before editing.** Releases before 1.1.1 and
 1.2.0-rc1 can read or write incorrect values in fixed-shape Boolean arrays
