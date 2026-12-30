@@ -181,3 +181,41 @@ fn mapped_world_columns_keep_hidden_pixels_and_public_axis_order() {
     assert_eq!(world, array![[13., 9., 10.], [1., 2., 1.], [2., 10., 8.]]);
     assert!(world.view().reversed_axes().is_standard_layout());
 }
+
+#[test]
+fn mixed_inputs_follow_local_axes_after_independent_permutations() {
+    use casa_coordinates::CoordinateError;
+    use ndarray::array;
+
+    let mut system = CoordinateSystem::new();
+    system.add_coordinate(
+        LinearCoordinate::new(2, Vec::new(), Vec::new())
+            .with_pc_matrix(array![[2., 1.], [-1., 3.]]),
+    );
+    system.add_coordinate(LinearCoordinate::new(1, Vec::new(), Vec::new()));
+    let world = [7., 0., 14.];
+    let pixel = [0., 5., 0.];
+    // Invert (7, 0) at the reference, then retain the supplied second pixel.
+    let axes = [true, false, true];
+    assert_eq!(
+        system.pixels_from_mixed(&world, &pixel, &axes).unwrap(),
+        [3., 5., 14.]
+    );
+    system.transpose_axes(&[0, 1, 2], &[2, 1, 0]).unwrap();
+    assert_eq!(
+        system.pixels_from_mixed(&world, &pixel, &axes).unwrap(),
+        [14., 5., 3.]
+    );
+    for (flags, reason) in [
+        ([true, false, false], "duplicate pixel/world axes"),
+        (
+            [false, false, true],
+            "each axis must be either pixel or world",
+        ),
+    ] {
+        assert!(matches!(
+            system.pixels_from_mixed(&world, &pixel, &flags),
+            Err(CoordinateError::ConversionFailed(message)) if message.ends_with(reason)
+        ));
+    }
+}

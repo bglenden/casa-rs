@@ -124,39 +124,31 @@ impl CoordinateSystem {
                             .map_or(hidden_world_is_world, |axis| world_axes[axis])
                     })
                     .collect::<Vec<_>>();
-                let local_pixel_axes = placement
-                    .pixel
-                    .indices
-                    .iter()
-                    .zip(&local_world_axes)
-                    .map(|(&index, &known_world)| {
-                        usize::try_from(index).map_or(!known_world, |axis| !world_axes[axis])
-                    })
-                    .collect::<Vec<_>>();
                 let hidden = placement.coordinate_world_replacements(model)?;
+                // Only independently mapped axes can supply both inputs or
+                // neither. A hidden pixel always complements its world flag.
+                for (&index, &known_world) in placement.pixel.indices.iter().zip(&local_world_axes)
+                {
+                    if let Ok(axis) = usize::try_from(index)
+                        && world_axes[axis] != known_world
+                    {
+                        return Err(axis_conflict(model, known_world));
+                    }
+                }
                 let local_world = placement.world.gather(world, &hidden);
                 let local_pixel = placement.pixel.gather(pixel, &placement.pixel.replacements);
-                let converted = local_pixels(
-                    model,
-                    &local_world,
-                    &local_pixel,
-                    &local_world_axes,
-                    &local_pixel_axes,
-                )?;
+                let converted = local_pixels(model, &local_world, &local_pixel, &local_world_axes)?;
                 placement.pixel.scatter(&converted, &mut result);
             }
         } else {
             let mut start = 0;
             for model in &self.coordinates {
                 let end = start + model.n_pixel_axes();
-                let local = &world_axes[start..end];
-                let pixels = local.iter().map(|known| !known).collect::<Vec<_>>();
                 let values = local_pixels(
                     model,
                     &world[start..end],
                     &pixel[start..end],
-                    local,
-                    &pixels,
+                    &world_axes[start..end],
                 )?;
                 result[start..end].copy_from_slice(&values);
                 start = end;
@@ -166,36 +158,35 @@ impl CoordinateSystem {
     }
 }
 
-fn local_pixels(
-    model: &CoordinateModel,
-    world: &[f64],
-    pixel: &[f64],
-    world_axes: &[bool],
-    pixel_axes: &[bool],
-) -> Result<Vec<f64>, CoordinateError> {
+fn axis_conflict(model: &CoordinateModel, duplicate: bool) -> CoordinateError {
     let direction = matches!(model, CoordinateModel::Direction(_));
     let origin = if direction {
         "DirectionCoordinate::toMix"
     } else {
         "Coordinate::toMix"
     };
-    for (&world, &pixel) in world_axes.iter().zip(pixel_axes) {
-        if world && pixel {
-            return Err(CoordinateError::ConversionFailed(format!(
-                "{origin} - duplicate pixel/world axes"
-            )));
-        }
-        if !world && !pixel {
-            let noun = if direction { "coordinate" } else { "axis" };
-            return Err(CoordinateError::ConversionFailed(format!(
-                "{origin} - each {noun} must be either pixel or world"
-            )));
-        }
-    }
+    let reason = if duplicate {
+        "duplicate pixel/world axes"
+    } else if direction {
+        "each coordinate must be either pixel or world"
+    } else {
+        "each axis must be either pixel or world"
+    };
+    CoordinateError::ConversionFailed(format!("{origin} - {reason}"))
+}
+
+fn local_pixels(
+    model: &CoordinateModel,
+    world: &[f64],
+    pixel: &[f64],
+    world_axes: &[bool],
+) -> Result<Vec<f64>, CoordinateError> {
     if world_axes.iter().all(|known| *known) {
         return model.to_pixel(world);
     }
-    if pixel_axes.iter().all(|known| *known) {
+    // A nested system can have different local pixel and world ranks.
+    let paired = world_axes.iter().zip(pixel);
+    if paired.clone().all(|(&known_world, _)| !known_world) {
         model.to_world(pixel)?;
         return Ok(pixel.to_vec());
     }
@@ -217,10 +208,10 @@ fn local_pixels(
     }
     let mut converted = model.to_pixel(&reference_world)?;
     let mut reference_pixel = model.reference_pixel();
-    for (index, &known) in pixel_axes.iter().enumerate() {
-        if known {
-            converted[index] = pixel[index];
-            reference_pixel[index] = pixel[index];
+    for (index, (&known_world, &value)) in paired.enumerate() {
+        if !known_world {
+            converted[index] = value;
+            reference_pixel[index] = value;
         }
     }
     model.to_world(&reference_pixel)?;
