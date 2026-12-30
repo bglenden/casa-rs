@@ -9778,6 +9778,24 @@ Perturbing the two cache frequencies independently confirms that both
 engines use the last range's kernel at index zero in either range order.
 [`imager_legacy_aw_oracle.py`](https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/imager_legacy_aw_oracle.py)
 
+## `image.insert` can skip a source that covers the entire target
+
+In CASA 6.7.6.14 on Linux, create two float images with the default
+direction coordinates. Give the 11 × 9 source the value `9*x + y + 1`
+at zero-based pixel `[x, y]` and a default mask for values above 50.
+Fill the 3 × 3 target with −1 and give it an all-false default mask.
+With the target open, `ia.insert(source)` returns `True`. After reopening,
+all nine values remain −1 and all nine mask bits remain false.
+
+The reference pixels are `[5, 4]` and `[1, 1]`. Each target pixel has
+the same sky position as source pixel `[x + 4, y + 3]`. Inserting that
+section with `region=rg.box([4, 3], [6, 5])` and `locate=[0, 0]` writes
+all nine pixels, sets the center to 50 and marks four pixels valid.
+
+Casa-rs reproduces both results. Its overlap check skips the copy when
+neither endpoint of the source lies inside the target on any axis. This
+also skips a source that extends beyond both edges on every axis.
+
 ## `image.insert` aborts for a source that misses along one axis
 
 CASA 6.7.6.14 terminates with SIGABRT and `Slicer error:end<start` for a
