@@ -596,6 +596,17 @@ pub fn rebin_coordinate_record(
                 continue;
             }
         }
+        if coord.field.starts_with("direction")
+            && let [x, y] = coord.pixel_axes.as_slice()
+        {
+            let step = |axis: Option<usize>| {
+                axis.and_then(|i| factors.get(i))
+                    .copied()
+                    .unwrap_or(1)
+                    .max(1) as f64
+            };
+            rebin_direction_matrix(coord_record, [step(*x), step(*y)]);
+        }
         let coord_record = coord_record.clone();
         for (local_axis, opt_pixel_axis) in coord.pixel_axes.iter().enumerate() {
             let Some(axis) = *opt_pixel_axis else {
@@ -617,6 +628,36 @@ pub fn rebin_coordinate_record(
         }
     }
     CoordinateSystem::from_live_record(record).map_err(ImageError::from)
+}
+
+// Binning scales pixel columns, whereas CDELT scales world rows. Compensate
+// for the increment change below and keep each PC row normalized. Casacore
+// cannot normalize a row with zero diagonal when reopening a quarter turn.
+fn rebin_direction_matrix(record: &mut RecordValue, steps: [f64; 2]) {
+    if steps[0] == steps[1] {
+        return;
+    }
+    let Some(Value::Array(ArrayValue::Float64(pc))) = record.get_mut("pc") else {
+        return;
+    };
+    if pc.shape() != [2, 2] || (pc[[0, 1]] == 0.0 && pc[[1, 0]] == 0.0) {
+        return;
+    }
+    // The stored matrix is indexed by pixel axis first, then world axis.
+    let mut scales = [1.0; 2];
+    for world in 0..2 {
+        let other = 1 - world;
+        pc[[other, world]] *= steps[other] / steps[world];
+        let scale = pc[[0, world]].hypot(pc[[1, world]]);
+        pc[[0, world]] /= scale;
+        pc[[1, world]] /= scale;
+        scales[world] = scale;
+    }
+    if let Some(Value::Array(ArrayValue::Float64(cdelt))) = record.get_mut("cdelt") {
+        for (increment, scale) in cdelt.iter_mut().zip(scales) {
+            *increment *= scale;
+        }
+    }
 }
 
 fn rebin_sampled_axis(table: &mut RecordValue, factor: usize) -> Result<bool, ImageError> {

@@ -99,6 +99,36 @@ def test_rebin_preserves_native_pixels_mask_and_metadata(casa, tmp_path, complex
             assert product.done()
 
 
+@pytest.mark.parametrize("matrix,factors", [
+    ([[0., -1.], [1., 0.]], [2, 1]),
+    ([[.8, -.6], [.6, .8]], [2, 3]),
+])
+def test_rebin_rotated_sky_keeps_bin_centers(casa, tmp_path, matrix, factors):
+    sky = casa.coordsys().newcoordsys(direction=True)
+    source = tools.image()
+    path = str(tmp_path / "rotated.im")
+    try:
+        assert sky.setlineartransform("direction", np.array(matrix))
+        assert sky.setreferencepixel([3.25, 5.5])
+        assert source.fromshape(shape=[8, 12], csys=sky.torecord())
+        assert source.rebin(path, factors).done()
+        for reader in (tools, casa):
+            product = reader.image()
+            try:
+                assert product.open(path)
+                for pixel in ([0, 0], [1, 0], [0, 1]):
+                    center = (np.array(pixel) + .5) * factors - .5
+                    np.testing.assert_allclose(
+                        product.toworld(pixel)["numeric"], sky.toworld(center)["numeric"],
+                        rtol=0, atol=1e-9,
+                    )
+            finally:
+                product.done()
+    finally:
+        source.done()
+        sky.done()
+
+
 def test_rebin_explicit_strided_region_controls_pixels_and_wcs(casa):
     values = np.arange(8 * 6, dtype=np.float32).reshape(8, 6)
     selection = casa.regionmanager().box([1, 0], [7, 4], [2, 2])
