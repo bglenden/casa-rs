@@ -203,8 +203,8 @@
 <a href=#203 id=203 data-nosnippet>203</a>        <span class="prelude-val">Ok</span>(tai_mjd - <span class="number">32.0 </span>/ <span class="number">86_400.0</span>)
 <a href=#204 id=204 data-nosnippet>204</a>    }
 <a href=#205 id=205 data-nosnippet>205</a>
-<a href=#206 id=206 data-nosnippet>206</a>    <span class="kw">fn </span>igrf_coefficients(<span class="kw-2">&amp;</span><span class="self">self</span>, decimal_year: f64) -&gt; <span class="prelude-ty">Result</span>&lt;(Vec&lt;f64&gt;, usize), String&gt; {
-<a href=#207 id=207 data-nosnippet>207</a>        <span class="kw">if </span>!(<span class="number">1900.0</span>..=<span class="number">2025.999</span>).contains(<span class="kw-2">&amp;</span>decimal_year) {
+<a href=#206 id=206 data-nosnippet>206</a>    <span class="kw">fn </span>igrf_coefficients_at_mjd(<span class="kw-2">&amp;</span><span class="self">self</span>, tdb_mjd: f64) -&gt; <span class="prelude-ty">Result</span>&lt;(Vec&lt;f64&gt;, usize), String&gt; {
+<a href=#207 id=207 data-nosnippet>207</a>        <span class="kw">if </span>!(<span class="number">15_020.0</span>..<span class="number">61_041.0</span>).contains(<span class="kw-2">&amp;</span>tdb_mjd) {
 <a href=#208 id=208 data-nosnippet>208</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="string">"test IGRF date is outside 1900 through 2025"</span>.to_string());
 <a href=#209 id=209 data-nosnippet>209</a>        }
 <a href=#210 id=210 data-nosnippet>210</a>        <span class="kw">let </span><span class="kw-2">mut </span>coefficients = <span class="macro">vec!</span>[<span class="number">0.0</span>; <span class="number">13 </span>* <span class="number">15</span>];

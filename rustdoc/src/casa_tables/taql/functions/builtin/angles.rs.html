@@ -81,7 +81,7 @@
 <a href=#81 id=81 data-nosnippet>81</a>}
 <a href=#82 id=82 data-nosnippet>82</a>
 <a href=#83 id=83 data-nosnippet>83</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>normangle(name: <span class="kw-2">&amp;</span>str, args: <span class="kw-2">&amp;</span>[ExprValue]) -&gt; <span class="prelude-ty">Result</span>&lt;ExprValue, TaqlError&gt; {
-<a href=#84 id=84 data-nosnippet>84</a>    <span class="comment">// Normalise angle to [-pi, pi)
+<a href=#84 id=84 data-nosnippet>84</a>    <span class="comment">// Like casacore, keep the sign of an exact half-turn after reduction.
 <a href=#85 id=85 data-nosnippet>85</a>    </span>check_arity(name, args, <span class="number">1</span>)<span class="question-mark">?</span>;
 <a href=#86 id=86 data-nosnippet>86</a>    <span class="kw">if </span>args[<span class="number">0</span>].is_null() {
 <a href=#87 id=87 data-nosnippet>87</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(ExprValue::Null);
@@ -89,7 +89,7 @@
 <a href=#89 id=89 data-nosnippet>89</a>    <span class="kw">let </span>rad = args[<span class="number">0</span>].to_float()<span class="question-mark">?</span>;
 <a href=#90 id=90 data-nosnippet>90</a>    <span class="kw">let </span>pi = std::f64::consts::PI;
 <a href=#91 id=91 data-nosnippet>91</a>    <span class="kw">let </span><span class="kw-2">mut </span>norm = rad % (<span class="number">2.0 </span>* pi);
-<a href=#92 id=92 data-nosnippet>92</a>    <span class="kw">if </span>norm &gt;= pi {
+<a href=#92 id=92 data-nosnippet>92</a>    <span class="kw">if </span>norm &gt; pi {
 <a href=#93 id=93 data-nosnippet>93</a>        norm -= <span class="number">2.0 </span>* pi;
 <a href=#94 id=94 data-nosnippet>94</a>    } <span class="kw">else if </span>norm &lt; -pi {
 <a href=#95 id=95 data-nosnippet>95</a>        norm += <span class="number">2.0 </span>* pi;

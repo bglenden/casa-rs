@@ -69,7 +69,7 @@
 <a href=#69 id=69 data-nosnippet>69</a>                threshold,
 <a href=#70 id=70 data-nosnippet>70</a>                layout.is_float32,
 <a href=#71 id=71 data-nosnippet>71</a>            )<span class="question-mark">?</span>;
-<a href=#72 id=72 data-nosnippet>72</a>            <span class="kw">let </span>out_plane = reshape_plane_to_image(<span class="kw-2">&amp;</span>layout.shape, layout.dir_axes, plane)<span class="question-mark">?</span>;
+<a href=#72 id=72 data-nosnippet>72</a>            <span class="kw">let </span>out_plane = reshape_plane_to_image(<span class="kw-2">&amp;</span>layout.shape, layout.dir_axes, plane);
 <a href=#73 id=73 data-nosnippet>73</a>            write_chunk_casa(
 <a href=#74 id=74 data-nosnippet>74</a>                <span class="kw-2">&amp;</span>output,
 <a href=#75 id=75 data-nosnippet>75</a>                PixelChunk::Double(out_plane),
@@ -380,16 +380,16 @@
 <a href=#380 id=380 data-nosnippet>380</a>    })
 <a href=#381 id=381 data-nosnippet>381</a>}
 <a href=#382 id=382 data-nosnippet>382</a>
-<a href=#383 id=383 data-nosnippet>383</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>reshape_plane_to_image(
+<a href=#383 id=383 data-nosnippet>383</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>reshape_plane_to_image&lt;T&gt;(
 <a href=#384 id=384 data-nosnippet>384</a>    full_shape: <span class="kw-2">&amp;</span>[usize],
 <a href=#385 id=385 data-nosnippet>385</a>    dir_axes: [usize; <span class="number">2</span>],
-<a href=#386 id=386 data-nosnippet>386</a>    <span class="kw-2">mut </span>plane: ArrayD&lt;f64&gt;,
-<a href=#387 id=387 data-nosnippet>387</a>) -&gt; <span class="prelude-ty">Result</span>&lt;ArrayD&lt;f64&gt;, String&gt; {
+<a href=#386 id=386 data-nosnippet>386</a>    <span class="kw-2">mut </span>plane: ArrayD&lt;T&gt;,
+<a href=#387 id=387 data-nosnippet>387</a>) -&gt; ArrayD&lt;T&gt; {
 <a href=#388 id=388 data-nosnippet>388</a>    <span class="kw">for </span>axis <span class="kw">in </span><span class="number">0</span>..full_shape.len() {
 <a href=#389 id=389 data-nosnippet>389</a>        <span class="kw">if </span>axis != dir_axes[<span class="number">0</span>] &amp;&amp; axis != dir_axes[<span class="number">1</span>] {
 <a href=#390 id=390 data-nosnippet>390</a>            plane = plane.insert_axis(ndarray::Axis(axis));
 <a href=#391 id=391 data-nosnippet>391</a>        }
 <a href=#392 id=392 data-nosnippet>392</a>    }
-<a href=#393 id=393 data-nosnippet>393</a>    <span class="prelude-val">Ok</span>(plane)
+<a href=#393 id=393 data-nosnippet>393</a>    plane
 <a href=#394 id=394 data-nosnippet>394</a>}
 </code></pre></div></section></main></body></html>

@@ -2,14 +2,14 @@
 (<a href="struct.Msv4ProcessingSetWriter.html#method.dataset" title="method casa_ms::observation_io::Msv4ProcessingSetWriter::dataset"><code>Msv4ProcessingSetWriter::dataset</code></a>).</p>
 </div></details><h2 id="implementations" class="section-header">Implementations<a href="#implementations" class="anchor">§</a></h2><div id="implementations-list"><details class="toggle implementors-toggle" open><summary><section id="impl-Msv4Writer" class="impl"><a class="src rightside" href="../../src/casa_ms/observation_io/msv4/write/payload.rs.html#65-434">Source</a><a href="#impl-Msv4Writer" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.Msv4Writer.html" title="struct casa_ms::observation_io::Msv4Writer">Msv4Writer</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.write_batch" class="method"><a class="src rightside" href="../../src/casa_ms/observation_io/msv4/write/payload.rs.html#72-74">Source</a><h4 class="code-header">pub fn <a href="#method.write_batch" class="fn">write_batch</a>(
     &amp;mut self,
-    batch: &amp;VisibilityBatch&lt;'_&gt;,
+    batch: &amp;<a class="struct" href="../../casa_observation/batch/struct.VisibilityBatch.html" title="struct casa_observation::batch::VisibilityBatch">VisibilityBatch</a>&lt;'_&gt;,
 ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.101.0/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ObservationError.html" title="enum casa_ms::observation_io::ObservationError">ObservationError</a>&gt;</h4></section></summary><div class="docblock"><p>Write <code>batch</code> to a dataset of one data group: <a href="struct.Msv4Writer.html#method.write_groups" title="method casa_ms::observation_io::Msv4Writer::write_groups"><code>Self::write_groups</code></a>
 with that batch alone.</p>
 <h5 id="errors"><a class="doc-anchor" href="#errors">§</a>Errors</h5>
 <p>As <a href="struct.Msv4Writer.html#method.write_groups" title="method casa_ms::observation_io::Msv4Writer::write_groups"><code>Self::write_groups</code></a>.</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="method.write_groups" class="method"><a class="src rightside" href="../../src/casa_ms/observation_io/msv4/write/payload.rs.html#105-113">Source</a><h4 class="code-header">pub fn <a href="#method.write_groups" class="fn">write_groups</a>(
     &amp;mut self,
-    batches: &amp;[VisibilityBatch&lt;'_&gt;],
+    batches: &amp;[<a class="struct" href="../../casa_observation/batch/struct.VisibilityBatch.html" title="struct casa_observation::batch::VisibilityBatch">VisibilityBatch</a>&lt;'_&gt;],
 ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.101.0/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ObservationError.html" title="enum casa_ms::observation_io::ObservationError">ObservationError</a>&gt;</h4></section></summary><div class="docblock"><p>Write one batch per declared data group, in declaration order, all
 of the same times: whole times of the declared grid, every channel
 and every product. The first group’s batch carries every role; a
@@ -37,7 +37,7 @@ window: nothing of the batches is then written or held. A storage
 error leaves the dataset incomplete; drop the writer.</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="method.write_groups_reusing" class="method"><a class="src rightside" href="../../src/casa_ms/observation_io/msv4/write/payload.rs.html#121-193">Source</a><h4 class="code-header">pub fn <a href="#method.write_groups_reusing" class="fn">write_groups_reusing</a>(
     &amp;mut self,
-    batches: &amp;[VisibilityBatch&lt;'_&gt;],
+    batches: &amp;[<a class="struct" href="../../casa_observation/batch/struct.VisibilityBatch.html" title="struct casa_observation::batch::VisibilityBatch">VisibilityBatch</a>&lt;'_&gt;],
     scratch: &amp;mut <a class="struct" href="struct.Msv4WriteScratch.html" title="struct casa_ms::observation_io::Msv4WriteScratch">Msv4WriteScratch</a>,
 ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.101.0/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ObservationError.html" title="enum casa_ms::observation_io::ObservationError">ObservationError</a>&gt;</h4></section></summary><div class="docblock"><p>Write the checked batches with caller-owned packing buffers. A
 producer writing several datasets in turn can pass the same
@@ -59,10 +59,10 @@ the dataset stays incomplete and its processing set cannot be
 published.</p>
 </div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-Msv4Writer-1" class="impl"><a class="src rightside" href="../../src/casa_ms/observation_io/msv4/write/mod.rs.html#494-933">Source</a><a href="#impl-Msv4Writer-1" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.Msv4Writer.html" title="struct casa_ms::observation_io::Msv4Writer">Msv4Writer</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.write_pointing" class="method"><a class="src rightside" href="../../src/casa_ms/observation_io/msv4/write/mod.rs.html#872-887">Source</a><h4 class="code-header">pub fn <a href="#method.write_pointing" class="fn">write_pointing</a>(
     &amp;self,
-    catalogue: &amp;Catalogue,
-    series: &amp;PointingSeries,
+    catalogue: &amp;<a class="struct" href="../../casa_observation/catalogue/struct.Catalogue.html" title="struct casa_observation::catalogue::Catalogue">Catalogue</a>,
+    series: &amp;<a class="struct" href="../../casa_observation/pointing/struct.PointingSeries.html" title="struct casa_observation::pointing::PointingSeries">PointingSeries</a>,
 ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.101.0/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.unit.html">()</a>, <a class="enum" href="enum.ObservationError.html" title="enum casa_ms::observation_io::ObservationError">ObservationError</a>&gt;</h4></section></summary><div class="docblock"><p>Write the dataset’s <code>pointing_xds</code>: <code>series</code>, the partition’s
-pointing ([<code>casa_observation::Observation::pointing</code>], times in the
+pointing (<a href="../../casa_observation/cursor/trait.Observation.html#tymethod.pointing" title="method casa_observation::cursor::Observation::pointing"><code>casa_observation::Observation::pointing</code></a>, times in the
 partition’s time system), for the antennas the dataset’s baselines
 name. Nothing is written when none has a sample.</p>
 <h5 id="errors-4"><a class="doc-anchor" href="#errors-4">§</a>Errors</h5>

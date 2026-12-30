@@ -1265,198 +1265,202 @@
 <a href=#1265 id=1265 data-nosnippet>1265</a>    }
 <a href=#1266 id=1266 data-nosnippet>1266</a>}
 <a href=#1267 id=1267 data-nosnippet>1267</a>
-<a href=#1268 id=1268 data-nosnippet>1268</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>divide_visibility(sample: Complex32, model: Complex32) -&gt; Complex32 {
-<a href=#1269 id=1269 data-nosnippet>1269</a>    <span class="kw">let </span>[real, imaginary, model_real, model_imaginary] =
-<a href=#1270 id=1270 data-nosnippet>1270</a>        [sample.re, sample.im, model.re, model.im].map(f64::from);
-<a href=#1271 id=1271 data-nosnippet>1271</a>    <span class="comment">// Every finite Float32 product, including two subnormal values, fits
-<a href=#1272 id=1272 data-nosnippet>1272</a>    // in Float64. Widened arithmetic avoids a spurious zero or infinite norm.
-<a href=#1273 id=1273 data-nosnippet>1273</a>    </span><span class="kw">let </span>norm = model_real * model_real + model_imaginary * model_imaginary;
-<a href=#1274 id=1274 data-nosnippet>1274</a>    <span class="kw">let </span>observed_dot = real * model_real + imaginary * model_imaginary;
-<a href=#1275 id=1275 data-nosnippet>1275</a>    <span class="kw">let </span>observed_cross = imaginary * model_real - real * model_imaginary;
-<a href=#1276 id=1276 data-nosnippet>1276</a>    <span class="kw">let </span>quotient = (observed_dot / norm, observed_cross / norm);
-<a href=#1277 id=1277 data-nosnippet>1277</a>    <span class="kw">let </span>signed_unit_for_infinity = |value: f64| {
-<a href=#1278 id=1278 data-nosnippet>1278</a>        <span class="kw">let </span>magnitude: f64 = <span class="kw">if </span>value.is_infinite() { <span class="number">1.0 </span>} <span class="kw">else </span>{ <span class="number">0.0 </span>};
-<a href=#1279 id=1279 data-nosnippet>1279</a>        magnitude.copysign(value)
-<a href=#1280 id=1280 data-nosnippet>1280</a>    };
-<a href=#1281 id=1281 data-nosnippet>1281</a>    <span class="kw">let </span>(result_real, result_imaginary) = <span class="kw">if </span>!quotient.<span class="number">0</span>.is_nan() || !quotient.<span class="number">1</span>.is_nan() {
-<a href=#1282 id=1282 data-nosnippet>1282</a>        quotient
-<a href=#1283 id=1283 data-nosnippet>1283</a>    } <span class="kw">else if </span>norm == <span class="number">0.0 </span>{
-<a href=#1284 id=1284 data-nosnippet>1284</a>        <span class="kw">let </span>infinite = f64::INFINITY.copysign(model_real);
-<a href=#1285 id=1285 data-nosnippet>1285</a>        (infinite * real, infinite * imaginary)
-<a href=#1286 id=1286 data-nosnippet>1286</a>    } <span class="kw">else if </span>(real.is_infinite() || imaginary.is_infinite())
-<a href=#1287 id=1287 data-nosnippet>1287</a>        &amp;&amp; model_real.is_finite()
-<a href=#1288 id=1288 data-nosnippet>1288</a>        &amp;&amp; model_imaginary.is_finite()
-<a href=#1289 id=1289 data-nosnippet>1289</a>    {
-<a href=#1290 id=1290 data-nosnippet>1290</a>        <span class="kw">let </span>real = signed_unit_for_infinity(real);
-<a href=#1291 id=1291 data-nosnippet>1291</a>        <span class="kw">let </span>imaginary = signed_unit_for_infinity(imaginary);
-<a href=#1292 id=1292 data-nosnippet>1292</a>        (
-<a href=#1293 id=1293 data-nosnippet>1293</a>            f64::INFINITY * (real * model_real + imaginary * model_imaginary),
-<a href=#1294 id=1294 data-nosnippet>1294</a>            f64::INFINITY * (imaginary * model_real - real * model_imaginary),
-<a href=#1295 id=1295 data-nosnippet>1295</a>        )
-<a href=#1296 id=1296 data-nosnippet>1296</a>    } <span class="kw">else if </span>(model_real.is_infinite() || model_imaginary.is_infinite())
-<a href=#1297 id=1297 data-nosnippet>1297</a>        &amp;&amp; real.is_finite()
-<a href=#1298 id=1298 data-nosnippet>1298</a>        &amp;&amp; imaginary.is_finite()
-<a href=#1299 id=1299 data-nosnippet>1299</a>    {
-<a href=#1300 id=1300 data-nosnippet>1300</a>        <span class="kw">let </span>model_real = signed_unit_for_infinity(model_real);
-<a href=#1301 id=1301 data-nosnippet>1301</a>        <span class="kw">let </span>model_imaginary = signed_unit_for_infinity(model_imaginary);
-<a href=#1302 id=1302 data-nosnippet>1302</a>        (
-<a href=#1303 id=1303 data-nosnippet>1303</a>            <span class="number">0.0 </span>* (real * model_real + imaginary * model_imaginary),
-<a href=#1304 id=1304 data-nosnippet>1304</a>            <span class="number">0.0 </span>* (imaginary * model_real - real * model_imaginary),
-<a href=#1305 id=1305 data-nosnippet>1305</a>        )
-<a href=#1306 id=1306 data-nosnippet>1306</a>    } <span class="kw">else </span>{
-<a href=#1307 id=1307 data-nosnippet>1307</a>        quotient
-<a href=#1308 id=1308 data-nosnippet>1308</a>    };
-<a href=#1309 id=1309 data-nosnippet>1309</a>    Complex32::new(result_real <span class="kw">as </span>f32, result_imaginary <span class="kw">as </span>f32)
-<a href=#1310 id=1310 data-nosnippet>1310</a>}
-<a href=#1311 id=1311 data-nosnippet>1311</a>
-<a href=#1312 id=1312 data-nosnippet>1312</a><span class="kw">fn </span>read_vector_cells(
-<a href=#1313 id=1313 data-nosnippet>1313</a>    main: <span class="kw-2">&amp;</span>Table,
-<a href=#1314 id=1314 data-nosnippet>1314</a>    name: <span class="kw-2">&amp;</span>str,
-<a href=#1315 id=1315 data-nosnippet>1315</a>    rows: <span class="kw-2">&amp;</span>[usize],
-<a href=#1316 id=1316 data-nosnippet>1316</a>    plain: bool,
-<a href=#1317 id=1317 data-nosnippet>1317</a>) -&gt; MsResult&lt;ArrayValue&gt; {
-<a href=#1318 id=1318 data-nosnippet>1318</a>    <span class="kw">let </span>column = main.column_accessor(name)<span class="question-mark">?</span>;
-<a href=#1319 id=1319 data-nosnippet>1319</a>    <span class="kw">if </span>rows.is_empty() {
-<a href=#1320 id=1320 data-nosnippet>1320</a>        <span class="kw">return </span>empty_array(main, name);
-<a href=#1321 id=1321 data-nosnippet>1321</a>    }
-<a href=#1322 id=1322 data-nosnippet>1322</a>    <span class="kw">let </span>has_virtual_columns = main.schema().is_some_and(|schema| {
-<a href=#1323 id=1323 data-nosnippet>1323</a>        schema
-<a href=#1324 id=1324 data-nosnippet>1324</a>            .columns()
-<a href=#1325 id=1325 data-nosnippet>1325</a>            .iter()
-<a href=#1326 id=1326 data-nosnippet>1326</a>            .any(|desc| main.is_virtual_column(desc.name()))
-<a href=#1327 id=1327 data-nosnippet>1327</a>    });
-<a href=#1328 id=1328 data-nosnippet>1328</a>    <span class="kw">let </span>float_in_incremental_storage = name != <span class="string">"UVW"
-<a href=#1329 id=1329 data-nosnippet>1329</a>        </span>&amp;&amp; main.data_manager_info().iter().any(|manager| {
-<a href=#1330 id=1330 data-nosnippet>1330</a>            manager.dm_type == <span class="string">"IncrementalStMan"
-<a href=#1331 id=1331 data-nosnippet>1331</a>                </span>&amp;&amp; manager.columns.iter().any(|column| column == name)
-<a href=#1332 id=1332 data-nosnippet>1332</a>        });
-<a href=#1333 id=1333 data-nosnippet>1333</a>    <span class="kw">if </span>!plain || has_virtual_columns || float_in_incremental_storage {
-<a href=#1334 id=1334 data-nosnippet>1334</a>        <span class="kw">return </span>pack_cells(column, rows);
-<a href=#1335 id=1335 data-nosnippet>1335</a>    }
-<a href=#1336 id=1336 data-nosnippet>1336</a>    <span class="kw">let </span>packed = column.array_cells_1d_typed_uncached(rows)<span class="question-mark">?</span>;
-<a href=#1337 id=1337 data-nosnippet>1337</a>    <span class="kw">let </span>shape = [packed.axis0_count(), packed.row_count()];
-<a href=#1338 id=1338 data-nosnippet>1338</a>    <span class="kw">match </span>packed {
-<a href=#1339 id=1339 data-nosnippet>1339</a>        SelectedArray1DCells::Float32(values) =&gt; {
-<a href=#1340 id=1340 data-nosnippet>1340</a>            <span class="prelude-val">Ok</span>(ArrayValue::Float32(shaped(<span class="kw-2">&amp;</span>shape, values.into_values())<span class="question-mark">?</span>))
-<a href=#1341 id=1341 data-nosnippet>1341</a>        }
-<a href=#1342 id=1342 data-nosnippet>1342</a>        SelectedArray1DCells::Float64(values) =&gt; {
-<a href=#1343 id=1343 data-nosnippet>1343</a>            <span class="prelude-val">Ok</span>(ArrayValue::Float64(shaped(<span class="kw-2">&amp;</span>shape, values.into_values())<span class="question-mark">?</span>))
-<a href=#1344 id=1344 data-nosnippet>1344</a>        }
-<a href=#1345 id=1345 data-nosnippet>1345</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(input(<span class="macro">format!</span>(<span class="string">"invalid floating-point array column {name}"</span>))),
-<a href=#1346 id=1346 data-nosnippet>1346</a>    }
-<a href=#1347 id=1347 data-nosnippet>1347</a>}
-<a href=#1348 id=1348 data-nosnippet>1348</a>
-<a href=#1349 id=1349 data-nosnippet>1349</a><span class="kw">fn </span>read_matrix_cells(
-<a href=#1350 id=1350 data-nosnippet>1350</a>    main: <span class="kw-2">&amp;</span>Table,
-<a href=#1351 id=1351 data-nosnippet>1351</a>    name: <span class="kw-2">&amp;</span>str,
-<a href=#1352 id=1352 data-nosnippet>1352</a>    rows: <span class="kw-2">&amp;</span>[usize],
-<a href=#1353 id=1353 data-nosnippet>1353</a>    widen_complex: bool,
-<a href=#1354 id=1354 data-nosnippet>1354</a>) -&gt; MsResult&lt;ArrayValue&gt; {
-<a href=#1355 id=1355 data-nosnippet>1355</a>    <span class="kw">let </span>column = main.column_accessor(name)<span class="question-mark">?</span>;
-<a href=#1356 id=1356 data-nosnippet>1356</a>    <span class="kw">if </span>rows.is_empty() {
-<a href=#1357 id=1357 data-nosnippet>1357</a>        <span class="kw">return </span>empty_array(main, name);
-<a href=#1358 id=1358 data-nosnippet>1358</a>    }
-<a href=#1359 id=1359 data-nosnippet>1359</a>    <span class="kw">let </span>block = <span class="kw">if </span>widen_complex {
-<a href=#1360 id=1360 data-nosnippet>1360</a>        column.packed_2d_cells_uncached_with_complex_promotion(rows)<span class="question-mark">?
-<a href=#1361 id=1361 data-nosnippet>1361</a>    </span>} <span class="kw">else </span>{
-<a href=#1362 id=1362 data-nosnippet>1362</a>        column.packed_2d_cells_uncached(rows)<span class="question-mark">?
-<a href=#1363 id=1363 data-nosnippet>1363</a>    </span>};
-<a href=#1364 id=1364 data-nosnippet>1364</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(block) = block {
-<a href=#1365 id=1365 data-nosnippet>1365</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(block);
-<a href=#1366 id=1366 data-nosnippet>1366</a>    }
-<a href=#1367 id=1367 data-nosnippet>1367</a>    pack_cells(column, rows)
-<a href=#1368 id=1368 data-nosnippet>1368</a>}
-<a href=#1369 id=1369 data-nosnippet>1369</a>
-<a href=#1370 id=1370 data-nosnippet>1370</a><span class="kw">fn </span>empty_array(main: <span class="kw-2">&amp;</span>Table, name: <span class="kw-2">&amp;</span>str) -&gt; MsResult&lt;ArrayValue&gt; {
-<a href=#1371 id=1371 data-nosnippet>1371</a>    <span class="kw">use </span>casa_core::PrimitiveType;
-<a href=#1372 id=1372 data-nosnippet>1372</a>    <span class="kw">let </span>data_type = main
-<a href=#1373 id=1373 data-nosnippet>1373</a>        .schema()
-<a href=#1374 id=1374 data-nosnippet>1374</a>        .and_then(|schema| schema.column(name))
-<a href=#1375 id=1375 data-nosnippet>1375</a>        .and_then(|column| column.data_type());
-<a href=#1376 id=1376 data-nosnippet>1376</a>    <span class="kw">match </span>data_type {
-<a href=#1377 id=1377 data-nosnippet>1377</a>        <span class="prelude-val">Some</span>(PrimitiveType::Bool) =&gt; <span class="prelude-val">Ok</span>(ArrayValue::Bool(vector(Vec::new()))),
-<a href=#1378 id=1378 data-nosnippet>1378</a>        <span class="prelude-val">Some</span>(PrimitiveType::Float32) =&gt; <span class="prelude-val">Ok</span>(ArrayValue::Float32(vector(Vec::new()))),
-<a href=#1379 id=1379 data-nosnippet>1379</a>        <span class="prelude-val">Some</span>(PrimitiveType::Float64) =&gt; <span class="prelude-val">Ok</span>(ArrayValue::Float64(vector(Vec::new()))),
-<a href=#1380 id=1380 data-nosnippet>1380</a>        <span class="prelude-val">Some</span>(PrimitiveType::Complex32) =&gt; <span class="prelude-val">Ok</span>(ArrayValue::Complex32(vector(Vec::new()))),
-<a href=#1381 id=1381 data-nosnippet>1381</a>        <span class="prelude-val">Some</span>(PrimitiveType::Complex64) =&gt; <span class="prelude-val">Ok</span>(ArrayValue::Complex64(vector(Vec::new()))),
-<a href=#1382 id=1382 data-nosnippet>1382</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(input(<span class="macro">format!</span>(<span class="string">"unsupported array column type in {name}"</span>))),
-<a href=#1383 id=1383 data-nosnippet>1383</a>    }
-<a href=#1384 id=1384 data-nosnippet>1384</a>}
-<a href=#1385 id=1385 data-nosnippet>1385</a>
-<a href=#1386 id=1386 data-nosnippet>1386</a><span class="kw">fn </span>typed_scalar_column(
-<a href=#1387 id=1387 data-nosnippet>1387</a>    column: <span class="kw-2">&amp;</span>str,
-<a href=#1388 id=1388 data-nosnippet>1388</a>    values: Vec&lt;<span class="prelude-ty">Option</span>&lt;ScalarValue&gt;&gt;,
-<a href=#1389 id=1389 data-nosnippet>1389</a>) -&gt; MsResult&lt;RequiredScalarColumnValues&gt; {
-<a href=#1390 id=1390 data-nosnippet>1390</a>    <span class="macro">macro_rules!</span> typed {
-<a href=#1391 id=1391 data-nosnippet>1391</a>        (<span class="macro-nonterminal">$variant</span>:ident) =&gt; {
-<a href=#1392 id=1392 data-nosnippet>1392</a>            values
-<a href=#1393 id=1393 data-nosnippet>1393</a>                .into_iter()
-<a href=#1394 id=1394 data-nosnippet>1394</a>                .map(|value| <span class="kw">match </span>value {
-<a href=#1395 id=1395 data-nosnippet>1395</a>                    <span class="prelude-val">Some</span>(ScalarValue::<span class="macro-nonterminal">$variant</span>(value)) =&gt; <span class="prelude-val">Ok</span>(value),
-<a href=#1396 id=1396 data-nosnippet>1396</a>                    <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(input(<span class="macro">format!</span>(<span class="string">"undefined or wrongly typed {column} cell"</span>))),
-<a href=#1397 id=1397 data-nosnippet>1397</a>                })
-<a href=#1398 id=1398 data-nosnippet>1398</a>                .collect::&lt;MsResult&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;&gt;()
-<a href=#1399 id=1399 data-nosnippet>1399</a>                .map(RequiredScalarColumnValues::<span class="macro-nonterminal">$variant</span>)
-<a href=#1400 id=1400 data-nosnippet>1400</a>        };
-<a href=#1401 id=1401 data-nosnippet>1401</a>    }
-<a href=#1402 id=1402 data-nosnippet>1402</a>    <span class="kw">match </span>column {
-<a href=#1403 id=1403 data-nosnippet>1403</a>        <span class="string">"TIME" </span>=&gt; <span class="macro">typed!</span>(Float64),
-<a href=#1404 id=1404 data-nosnippet>1404</a>        <span class="string">"FLAG_ROW" </span>=&gt; <span class="macro">typed!</span>(Bool),
-<a href=#1405 id=1405 data-nosnippet>1405</a>        <span class="kw">_ </span>=&gt; <span class="macro">typed!</span>(Int32),
-<a href=#1406 id=1406 data-nosnippet>1406</a>    }
-<a href=#1407 id=1407 data-nosnippet>1407</a>}
-<a href=#1408 id=1408 data-nosnippet>1408</a>
-<a href=#1409 id=1409 data-nosnippet>1409</a><span class="kw">fn </span>pack_cells(column: TableColumn&lt;<span class="lifetime">'_</span>&gt;, rows: <span class="kw-2">&amp;</span>[usize]) -&gt; MsResult&lt;ArrayValue&gt; {
-<a href=#1410 id=1410 data-nosnippet>1410</a>    <span class="kw">let </span>name = column.name();
-<a href=#1411 id=1411 data-nosnippet>1411</a>    <span class="kw">let </span>cells = column
-<a href=#1412 id=1412 data-nosnippet>1412</a>        .array_cells_owned_uncached(rows)<span class="question-mark">?
-<a href=#1413 id=1413 data-nosnippet>1413</a>        </span>.into_iter()
-<a href=#1414 id=1414 data-nosnippet>1414</a>        .collect::&lt;<span class="prelude-ty">Option</span>&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;&gt;()
-<a href=#1415 id=1415 data-nosnippet>1415</a>        .ok_or_else(|| input(<span class="macro">format!</span>(<span class="string">"undefined array cell in {name}"</span>)))<span class="question-mark">?</span>;
-<a href=#1416 id=1416 data-nosnippet>1416</a>    <span class="kw">let </span>first = cells
-<a href=#1417 id=1417 data-nosnippet>1417</a>        .first()
-<a href=#1418 id=1418 data-nosnippet>1418</a>        .ok_or_else(|| input(<span class="macro">format!</span>(<span class="string">"no array cells in {name}"</span>)))<span class="question-mark">?</span>;
-<a href=#1419 id=1419 data-nosnippet>1419</a>    <span class="kw">let </span>cell_shape = first.shape();
-<a href=#1420 id=1420 data-nosnippet>1420</a>    <span class="kw">if </span>cells.iter().any(|cell| cell.shape() != cell_shape) {
-<a href=#1421 id=1421 data-nosnippet>1421</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(input(<span class="macro">format!</span>(
-<a href=#1422 id=1422 data-nosnippet>1422</a>            <span class="string">"array column {name} has variable cell shapes"
-<a href=#1423 id=1423 data-nosnippet>1423</a>        </span>)));
-<a href=#1424 id=1424 data-nosnippet>1424</a>    }
-<a href=#1425 id=1425 data-nosnippet>1425</a>    <span class="kw">let </span><span class="kw-2">mut </span>shape = cell_shape.to_vec();
-<a href=#1426 id=1426 data-nosnippet>1426</a>    shape.push(cells.len());
-<a href=#1427 id=1427 data-nosnippet>1427</a>    <span class="macro">macro_rules!</span> stack {
-<a href=#1428 id=1428 data-nosnippet>1428</a>        (<span class="macro-nonterminal">$variant</span>:ident) =&gt; {{
-<a href=#1429 id=1429 data-nosnippet>1429</a>            <span class="kw">let </span><span class="kw-2">mut </span>values = Vec::with_capacity(shape.iter().product());
-<a href=#1430 id=1430 data-nosnippet>1430</a>            <span class="kw">for </span>cell <span class="kw">in </span>cells {
-<a href=#1431 id=1431 data-nosnippet>1431</a>                <span class="kw">let </span>ArrayValue::<span class="macro-nonterminal">$variant</span>(cell) = cell <span class="kw">else </span>{
-<a href=#1432 id=1432 data-nosnippet>1432</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(input(<span class="macro">format!</span>(
-<a href=#1433 id=1433 data-nosnippet>1433</a>                        <span class="string">"array column {name} has inconsistent element types"
-<a href=#1434 id=1434 data-nosnippet>1434</a>                    </span>)));
-<a href=#1435 id=1435 data-nosnippet>1435</a>                };
-<a href=#1436 id=1436 data-nosnippet>1436</a>                values.extend(cell.reversed_axes());
-<a href=#1437 id=1437 data-nosnippet>1437</a>            }
-<a href=#1438 id=1438 data-nosnippet>1438</a>            <span class="prelude-val">Ok</span>(ArrayValue::<span class="macro-nonterminal">$variant</span>(shaped(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
-<a href=#1439 id=1439 data-nosnippet>1439</a>        }};
-<a href=#1440 id=1440 data-nosnippet>1440</a>    }
-<a href=#1441 id=1441 data-nosnippet>1441</a>    <span class="kw">match </span>first {
-<a href=#1442 id=1442 data-nosnippet>1442</a>        ArrayValue::Bool(<span class="kw">_</span>) =&gt; <span class="macro">stack!</span>(Bool),
-<a href=#1443 id=1443 data-nosnippet>1443</a>        ArrayValue::Float32(<span class="kw">_</span>) =&gt; <span class="macro">stack!</span>(Float32),
-<a href=#1444 id=1444 data-nosnippet>1444</a>        ArrayValue::Float64(<span class="kw">_</span>) =&gt; <span class="macro">stack!</span>(Float64),
-<a href=#1445 id=1445 data-nosnippet>1445</a>        ArrayValue::Complex32(<span class="kw">_</span>) =&gt; <span class="macro">stack!</span>(Complex32),
-<a href=#1446 id=1446 data-nosnippet>1446</a>        ArrayValue::Complex64(<span class="kw">_</span>) =&gt; <span class="macro">stack!</span>(Complex64),
-<a href=#1447 id=1447 data-nosnippet>1447</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(input(<span class="macro">format!</span>(<span class="string">"unexpected array element type in {name}"</span>))),
-<a href=#1448 id=1448 data-nosnippet>1448</a>    }
-<a href=#1449 id=1449 data-nosnippet>1449</a>}
-<a href=#1450 id=1450 data-nosnippet>1450</a>
-<a href=#1451 id=1451 data-nosnippet>1451</a><span class="kw">fn </span>vector&lt;T&gt;(values: Vec&lt;T&gt;) -&gt; ArrayD&lt;T&gt; {
-<a href=#1452 id=1452 data-nosnippet>1452</a>    ndarray::Array1::from_vec(values).into_dyn()
+<a href=#1268 id=1268 data-nosnippet>1268</a><span class="doccomment">/// Divide a corrected visibility by its model with CASA's complex arithmetic.
+<a href=#1269 id=1269 data-nosnippet>1269</a>///
+<a href=#1270 id=1270 data-nosnippet>1270</a>/// Zero model components can yield NaN or signed infinity. The caller handles
+<a href=#1271 id=1271 data-nosnippet>1271</a>/// flag masking for channel averages separately.
+<a href=#1272 id=1272 data-nosnippet>1272</a></span><span class="kw">pub fn </span>divide_visibility(sample: Complex32, model: Complex32) -&gt; Complex32 {
+<a href=#1273 id=1273 data-nosnippet>1273</a>    <span class="kw">let </span>[real, imaginary, model_real, model_imaginary] =
+<a href=#1274 id=1274 data-nosnippet>1274</a>        [sample.re, sample.im, model.re, model.im].map(f64::from);
+<a href=#1275 id=1275 data-nosnippet>1275</a>    <span class="comment">// Every finite Float32 product, including two subnormal values, fits
+<a href=#1276 id=1276 data-nosnippet>1276</a>    // in Float64. Widened arithmetic avoids a spurious zero or infinite norm.
+<a href=#1277 id=1277 data-nosnippet>1277</a>    </span><span class="kw">let </span>norm = model_real * model_real + model_imaginary * model_imaginary;
+<a href=#1278 id=1278 data-nosnippet>1278</a>    <span class="kw">let </span>observed_dot = real * model_real + imaginary * model_imaginary;
+<a href=#1279 id=1279 data-nosnippet>1279</a>    <span class="kw">let </span>observed_cross = imaginary * model_real - real * model_imaginary;
+<a href=#1280 id=1280 data-nosnippet>1280</a>    <span class="kw">let </span>quotient = (observed_dot / norm, observed_cross / norm);
+<a href=#1281 id=1281 data-nosnippet>1281</a>    <span class="kw">let </span>signed_unit_for_infinity = |value: f64| {
+<a href=#1282 id=1282 data-nosnippet>1282</a>        <span class="kw">let </span>magnitude: f64 = <span class="kw">if </span>value.is_infinite() { <span class="number">1.0 </span>} <span class="kw">else </span>{ <span class="number">0.0 </span>};
+<a href=#1283 id=1283 data-nosnippet>1283</a>        magnitude.copysign(value)
+<a href=#1284 id=1284 data-nosnippet>1284</a>    };
+<a href=#1285 id=1285 data-nosnippet>1285</a>    <span class="kw">let </span>(result_real, result_imaginary) = <span class="kw">if </span>!quotient.<span class="number">0</span>.is_nan() || !quotient.<span class="number">1</span>.is_nan() {
+<a href=#1286 id=1286 data-nosnippet>1286</a>        quotient
+<a href=#1287 id=1287 data-nosnippet>1287</a>    } <span class="kw">else if </span>norm == <span class="number">0.0 </span>{
+<a href=#1288 id=1288 data-nosnippet>1288</a>        <span class="kw">let </span>infinite = f64::INFINITY.copysign(model_real);
+<a href=#1289 id=1289 data-nosnippet>1289</a>        (infinite * real, infinite * imaginary)
+<a href=#1290 id=1290 data-nosnippet>1290</a>    } <span class="kw">else if </span>(real.is_infinite() || imaginary.is_infinite())
+<a href=#1291 id=1291 data-nosnippet>1291</a>        &amp;&amp; model_real.is_finite()
+<a href=#1292 id=1292 data-nosnippet>1292</a>        &amp;&amp; model_imaginary.is_finite()
+<a href=#1293 id=1293 data-nosnippet>1293</a>    {
+<a href=#1294 id=1294 data-nosnippet>1294</a>        <span class="kw">let </span>real = signed_unit_for_infinity(real);
+<a href=#1295 id=1295 data-nosnippet>1295</a>        <span class="kw">let </span>imaginary = signed_unit_for_infinity(imaginary);
+<a href=#1296 id=1296 data-nosnippet>1296</a>        (
+<a href=#1297 id=1297 data-nosnippet>1297</a>            f64::INFINITY * (real * model_real + imaginary * model_imaginary),
+<a href=#1298 id=1298 data-nosnippet>1298</a>            f64::INFINITY * (imaginary * model_real - real * model_imaginary),
+<a href=#1299 id=1299 data-nosnippet>1299</a>        )
+<a href=#1300 id=1300 data-nosnippet>1300</a>    } <span class="kw">else if </span>(model_real.is_infinite() || model_imaginary.is_infinite())
+<a href=#1301 id=1301 data-nosnippet>1301</a>        &amp;&amp; real.is_finite()
+<a href=#1302 id=1302 data-nosnippet>1302</a>        &amp;&amp; imaginary.is_finite()
+<a href=#1303 id=1303 data-nosnippet>1303</a>    {
+<a href=#1304 id=1304 data-nosnippet>1304</a>        <span class="kw">let </span>model_real = signed_unit_for_infinity(model_real);
+<a href=#1305 id=1305 data-nosnippet>1305</a>        <span class="kw">let </span>model_imaginary = signed_unit_for_infinity(model_imaginary);
+<a href=#1306 id=1306 data-nosnippet>1306</a>        (
+<a href=#1307 id=1307 data-nosnippet>1307</a>            <span class="number">0.0 </span>* (real * model_real + imaginary * model_imaginary),
+<a href=#1308 id=1308 data-nosnippet>1308</a>            <span class="number">0.0 </span>* (imaginary * model_real - real * model_imaginary),
+<a href=#1309 id=1309 data-nosnippet>1309</a>        )
+<a href=#1310 id=1310 data-nosnippet>1310</a>    } <span class="kw">else </span>{
+<a href=#1311 id=1311 data-nosnippet>1311</a>        quotient
+<a href=#1312 id=1312 data-nosnippet>1312</a>    };
+<a href=#1313 id=1313 data-nosnippet>1313</a>    Complex32::new(result_real <span class="kw">as </span>f32, result_imaginary <span class="kw">as </span>f32)
+<a href=#1314 id=1314 data-nosnippet>1314</a>}
+<a href=#1315 id=1315 data-nosnippet>1315</a>
+<a href=#1316 id=1316 data-nosnippet>1316</a><span class="kw">fn </span>read_vector_cells(
+<a href=#1317 id=1317 data-nosnippet>1317</a>    main: <span class="kw-2">&amp;</span>Table,
+<a href=#1318 id=1318 data-nosnippet>1318</a>    name: <span class="kw-2">&amp;</span>str,
+<a href=#1319 id=1319 data-nosnippet>1319</a>    rows: <span class="kw-2">&amp;</span>[usize],
+<a href=#1320 id=1320 data-nosnippet>1320</a>    plain: bool,
+<a href=#1321 id=1321 data-nosnippet>1321</a>) -&gt; MsResult&lt;ArrayValue&gt; {
+<a href=#1322 id=1322 data-nosnippet>1322</a>    <span class="kw">let </span>column = main.column_accessor(name)<span class="question-mark">?</span>;
+<a href=#1323 id=1323 data-nosnippet>1323</a>    <span class="kw">if </span>rows.is_empty() {
+<a href=#1324 id=1324 data-nosnippet>1324</a>        <span class="kw">return </span>empty_array(main, name);
+<a href=#1325 id=1325 data-nosnippet>1325</a>    }
+<a href=#1326 id=1326 data-nosnippet>1326</a>    <span class="kw">let </span>has_virtual_columns = main.schema().is_some_and(|schema| {
+<a href=#1327 id=1327 data-nosnippet>1327</a>        schema
+<a href=#1328 id=1328 data-nosnippet>1328</a>            .columns()
+<a href=#1329 id=1329 data-nosnippet>1329</a>            .iter()
+<a href=#1330 id=1330 data-nosnippet>1330</a>            .any(|desc| main.is_virtual_column(desc.name()))
+<a href=#1331 id=1331 data-nosnippet>1331</a>    });
+<a href=#1332 id=1332 data-nosnippet>1332</a>    <span class="kw">let </span>float_in_incremental_storage = name != <span class="string">"UVW"
+<a href=#1333 id=1333 data-nosnippet>1333</a>        </span>&amp;&amp; main.data_manager_info().iter().any(|manager| {
+<a href=#1334 id=1334 data-nosnippet>1334</a>            manager.dm_type == <span class="string">"IncrementalStMan"
+<a href=#1335 id=1335 data-nosnippet>1335</a>                </span>&amp;&amp; manager.columns.iter().any(|column| column == name)
+<a href=#1336 id=1336 data-nosnippet>1336</a>        });
+<a href=#1337 id=1337 data-nosnippet>1337</a>    <span class="kw">if </span>!plain || has_virtual_columns || float_in_incremental_storage {
+<a href=#1338 id=1338 data-nosnippet>1338</a>        <span class="kw">return </span>pack_cells(column, rows);
+<a href=#1339 id=1339 data-nosnippet>1339</a>    }
+<a href=#1340 id=1340 data-nosnippet>1340</a>    <span class="kw">let </span>packed = column.array_cells_1d_typed_uncached(rows)<span class="question-mark">?</span>;
+<a href=#1341 id=1341 data-nosnippet>1341</a>    <span class="kw">let </span>shape = [packed.axis0_count(), packed.row_count()];
+<a href=#1342 id=1342 data-nosnippet>1342</a>    <span class="kw">match </span>packed {
+<a href=#1343 id=1343 data-nosnippet>1343</a>        SelectedArray1DCells::Float32(values) =&gt; {
+<a href=#1344 id=1344 data-nosnippet>1344</a>            <span class="prelude-val">Ok</span>(ArrayValue::Float32(shaped(<span class="kw-2">&amp;</span>shape, values.into_values())<span class="question-mark">?</span>))
+<a href=#1345 id=1345 data-nosnippet>1345</a>        }
+<a href=#1346 id=1346 data-nosnippet>1346</a>        SelectedArray1DCells::Float64(values) =&gt; {
+<a href=#1347 id=1347 data-nosnippet>1347</a>            <span class="prelude-val">Ok</span>(ArrayValue::Float64(shaped(<span class="kw-2">&amp;</span>shape, values.into_values())<span class="question-mark">?</span>))
+<a href=#1348 id=1348 data-nosnippet>1348</a>        }
+<a href=#1349 id=1349 data-nosnippet>1349</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(input(<span class="macro">format!</span>(<span class="string">"invalid floating-point array column {name}"</span>))),
+<a href=#1350 id=1350 data-nosnippet>1350</a>    }
+<a href=#1351 id=1351 data-nosnippet>1351</a>}
+<a href=#1352 id=1352 data-nosnippet>1352</a>
+<a href=#1353 id=1353 data-nosnippet>1353</a><span class="kw">fn </span>read_matrix_cells(
+<a href=#1354 id=1354 data-nosnippet>1354</a>    main: <span class="kw-2">&amp;</span>Table,
+<a href=#1355 id=1355 data-nosnippet>1355</a>    name: <span class="kw-2">&amp;</span>str,
+<a href=#1356 id=1356 data-nosnippet>1356</a>    rows: <span class="kw-2">&amp;</span>[usize],
+<a href=#1357 id=1357 data-nosnippet>1357</a>    widen_complex: bool,
+<a href=#1358 id=1358 data-nosnippet>1358</a>) -&gt; MsResult&lt;ArrayValue&gt; {
+<a href=#1359 id=1359 data-nosnippet>1359</a>    <span class="kw">let </span>column = main.column_accessor(name)<span class="question-mark">?</span>;
+<a href=#1360 id=1360 data-nosnippet>1360</a>    <span class="kw">if </span>rows.is_empty() {
+<a href=#1361 id=1361 data-nosnippet>1361</a>        <span class="kw">return </span>empty_array(main, name);
+<a href=#1362 id=1362 data-nosnippet>1362</a>    }
+<a href=#1363 id=1363 data-nosnippet>1363</a>    <span class="kw">let </span>block = <span class="kw">if </span>widen_complex {
+<a href=#1364 id=1364 data-nosnippet>1364</a>        column.packed_2d_cells_uncached_with_complex_promotion(rows)<span class="question-mark">?
+<a href=#1365 id=1365 data-nosnippet>1365</a>    </span>} <span class="kw">else </span>{
+<a href=#1366 id=1366 data-nosnippet>1366</a>        column.packed_2d_cells_uncached(rows)<span class="question-mark">?
+<a href=#1367 id=1367 data-nosnippet>1367</a>    </span>};
+<a href=#1368 id=1368 data-nosnippet>1368</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(block) = block {
+<a href=#1369 id=1369 data-nosnippet>1369</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(block);
+<a href=#1370 id=1370 data-nosnippet>1370</a>    }
+<a href=#1371 id=1371 data-nosnippet>1371</a>    pack_cells(column, rows)
+<a href=#1372 id=1372 data-nosnippet>1372</a>}
+<a href=#1373 id=1373 data-nosnippet>1373</a>
+<a href=#1374 id=1374 data-nosnippet>1374</a><span class="kw">fn </span>empty_array(main: <span class="kw-2">&amp;</span>Table, name: <span class="kw-2">&amp;</span>str) -&gt; MsResult&lt;ArrayValue&gt; {
+<a href=#1375 id=1375 data-nosnippet>1375</a>    <span class="kw">use </span>casa_core::PrimitiveType;
+<a href=#1376 id=1376 data-nosnippet>1376</a>    <span class="kw">let </span>data_type = main
+<a href=#1377 id=1377 data-nosnippet>1377</a>        .schema()
+<a href=#1378 id=1378 data-nosnippet>1378</a>        .and_then(|schema| schema.column(name))
+<a href=#1379 id=1379 data-nosnippet>1379</a>        .and_then(|column| column.data_type());
+<a href=#1380 id=1380 data-nosnippet>1380</a>    <span class="kw">match </span>data_type {
+<a href=#1381 id=1381 data-nosnippet>1381</a>        <span class="prelude-val">Some</span>(PrimitiveType::Bool) =&gt; <span class="prelude-val">Ok</span>(ArrayValue::Bool(vector(Vec::new()))),
+<a href=#1382 id=1382 data-nosnippet>1382</a>        <span class="prelude-val">Some</span>(PrimitiveType::Float32) =&gt; <span class="prelude-val">Ok</span>(ArrayValue::Float32(vector(Vec::new()))),
+<a href=#1383 id=1383 data-nosnippet>1383</a>        <span class="prelude-val">Some</span>(PrimitiveType::Float64) =&gt; <span class="prelude-val">Ok</span>(ArrayValue::Float64(vector(Vec::new()))),
+<a href=#1384 id=1384 data-nosnippet>1384</a>        <span class="prelude-val">Some</span>(PrimitiveType::Complex32) =&gt; <span class="prelude-val">Ok</span>(ArrayValue::Complex32(vector(Vec::new()))),
+<a href=#1385 id=1385 data-nosnippet>1385</a>        <span class="prelude-val">Some</span>(PrimitiveType::Complex64) =&gt; <span class="prelude-val">Ok</span>(ArrayValue::Complex64(vector(Vec::new()))),
+<a href=#1386 id=1386 data-nosnippet>1386</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(input(<span class="macro">format!</span>(<span class="string">"unsupported array column type in {name}"</span>))),
+<a href=#1387 id=1387 data-nosnippet>1387</a>    }
+<a href=#1388 id=1388 data-nosnippet>1388</a>}
+<a href=#1389 id=1389 data-nosnippet>1389</a>
+<a href=#1390 id=1390 data-nosnippet>1390</a><span class="kw">fn </span>typed_scalar_column(
+<a href=#1391 id=1391 data-nosnippet>1391</a>    column: <span class="kw-2">&amp;</span>str,
+<a href=#1392 id=1392 data-nosnippet>1392</a>    values: Vec&lt;<span class="prelude-ty">Option</span>&lt;ScalarValue&gt;&gt;,
+<a href=#1393 id=1393 data-nosnippet>1393</a>) -&gt; MsResult&lt;RequiredScalarColumnValues&gt; {
+<a href=#1394 id=1394 data-nosnippet>1394</a>    <span class="macro">macro_rules!</span> typed {
+<a href=#1395 id=1395 data-nosnippet>1395</a>        (<span class="macro-nonterminal">$variant</span>:ident) =&gt; {
+<a href=#1396 id=1396 data-nosnippet>1396</a>            values
+<a href=#1397 id=1397 data-nosnippet>1397</a>                .into_iter()
+<a href=#1398 id=1398 data-nosnippet>1398</a>                .map(|value| <span class="kw">match </span>value {
+<a href=#1399 id=1399 data-nosnippet>1399</a>                    <span class="prelude-val">Some</span>(ScalarValue::<span class="macro-nonterminal">$variant</span>(value)) =&gt; <span class="prelude-val">Ok</span>(value),
+<a href=#1400 id=1400 data-nosnippet>1400</a>                    <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(input(<span class="macro">format!</span>(<span class="string">"undefined or wrongly typed {column} cell"</span>))),
+<a href=#1401 id=1401 data-nosnippet>1401</a>                })
+<a href=#1402 id=1402 data-nosnippet>1402</a>                .collect::&lt;MsResult&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;&gt;()
+<a href=#1403 id=1403 data-nosnippet>1403</a>                .map(RequiredScalarColumnValues::<span class="macro-nonterminal">$variant</span>)
+<a href=#1404 id=1404 data-nosnippet>1404</a>        };
+<a href=#1405 id=1405 data-nosnippet>1405</a>    }
+<a href=#1406 id=1406 data-nosnippet>1406</a>    <span class="kw">match </span>column {
+<a href=#1407 id=1407 data-nosnippet>1407</a>        <span class="string">"TIME" </span>=&gt; <span class="macro">typed!</span>(Float64),
+<a href=#1408 id=1408 data-nosnippet>1408</a>        <span class="string">"FLAG_ROW" </span>=&gt; <span class="macro">typed!</span>(Bool),
+<a href=#1409 id=1409 data-nosnippet>1409</a>        <span class="kw">_ </span>=&gt; <span class="macro">typed!</span>(Int32),
+<a href=#1410 id=1410 data-nosnippet>1410</a>    }
+<a href=#1411 id=1411 data-nosnippet>1411</a>}
+<a href=#1412 id=1412 data-nosnippet>1412</a>
+<a href=#1413 id=1413 data-nosnippet>1413</a><span class="kw">fn </span>pack_cells(column: TableColumn&lt;<span class="lifetime">'_</span>&gt;, rows: <span class="kw-2">&amp;</span>[usize]) -&gt; MsResult&lt;ArrayValue&gt; {
+<a href=#1414 id=1414 data-nosnippet>1414</a>    <span class="kw">let </span>name = column.name();
+<a href=#1415 id=1415 data-nosnippet>1415</a>    <span class="kw">let </span>cells = column
+<a href=#1416 id=1416 data-nosnippet>1416</a>        .array_cells_owned_uncached(rows)<span class="question-mark">?
+<a href=#1417 id=1417 data-nosnippet>1417</a>        </span>.into_iter()
+<a href=#1418 id=1418 data-nosnippet>1418</a>        .collect::&lt;<span class="prelude-ty">Option</span>&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;&gt;()
+<a href=#1419 id=1419 data-nosnippet>1419</a>        .ok_or_else(|| input(<span class="macro">format!</span>(<span class="string">"undefined array cell in {name}"</span>)))<span class="question-mark">?</span>;
+<a href=#1420 id=1420 data-nosnippet>1420</a>    <span class="kw">let </span>first = cells
+<a href=#1421 id=1421 data-nosnippet>1421</a>        .first()
+<a href=#1422 id=1422 data-nosnippet>1422</a>        .ok_or_else(|| input(<span class="macro">format!</span>(<span class="string">"no array cells in {name}"</span>)))<span class="question-mark">?</span>;
+<a href=#1423 id=1423 data-nosnippet>1423</a>    <span class="kw">let </span>cell_shape = first.shape();
+<a href=#1424 id=1424 data-nosnippet>1424</a>    <span class="kw">if </span>cells.iter().any(|cell| cell.shape() != cell_shape) {
+<a href=#1425 id=1425 data-nosnippet>1425</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(input(<span class="macro">format!</span>(
+<a href=#1426 id=1426 data-nosnippet>1426</a>            <span class="string">"array column {name} has variable cell shapes"
+<a href=#1427 id=1427 data-nosnippet>1427</a>        </span>)));
+<a href=#1428 id=1428 data-nosnippet>1428</a>    }
+<a href=#1429 id=1429 data-nosnippet>1429</a>    <span class="kw">let </span><span class="kw-2">mut </span>shape = cell_shape.to_vec();
+<a href=#1430 id=1430 data-nosnippet>1430</a>    shape.push(cells.len());
+<a href=#1431 id=1431 data-nosnippet>1431</a>    <span class="macro">macro_rules!</span> stack {
+<a href=#1432 id=1432 data-nosnippet>1432</a>        (<span class="macro-nonterminal">$variant</span>:ident) =&gt; {{
+<a href=#1433 id=1433 data-nosnippet>1433</a>            <span class="kw">let </span><span class="kw-2">mut </span>values = Vec::with_capacity(shape.iter().product());
+<a href=#1434 id=1434 data-nosnippet>1434</a>            <span class="kw">for </span>cell <span class="kw">in </span>cells {
+<a href=#1435 id=1435 data-nosnippet>1435</a>                <span class="kw">let </span>ArrayValue::<span class="macro-nonterminal">$variant</span>(cell) = cell <span class="kw">else </span>{
+<a href=#1436 id=1436 data-nosnippet>1436</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(input(<span class="macro">format!</span>(
+<a href=#1437 id=1437 data-nosnippet>1437</a>                        <span class="string">"array column {name} has inconsistent element types"
+<a href=#1438 id=1438 data-nosnippet>1438</a>                    </span>)));
+<a href=#1439 id=1439 data-nosnippet>1439</a>                };
+<a href=#1440 id=1440 data-nosnippet>1440</a>                values.extend(cell.reversed_axes());
+<a href=#1441 id=1441 data-nosnippet>1441</a>            }
+<a href=#1442 id=1442 data-nosnippet>1442</a>            <span class="prelude-val">Ok</span>(ArrayValue::<span class="macro-nonterminal">$variant</span>(shaped(<span class="kw-2">&amp;</span>shape, values)<span class="question-mark">?</span>))
+<a href=#1443 id=1443 data-nosnippet>1443</a>        }};
+<a href=#1444 id=1444 data-nosnippet>1444</a>    }
+<a href=#1445 id=1445 data-nosnippet>1445</a>    <span class="kw">match </span>first {
+<a href=#1446 id=1446 data-nosnippet>1446</a>        ArrayValue::Bool(<span class="kw">_</span>) =&gt; <span class="macro">stack!</span>(Bool),
+<a href=#1447 id=1447 data-nosnippet>1447</a>        ArrayValue::Float32(<span class="kw">_</span>) =&gt; <span class="macro">stack!</span>(Float32),
+<a href=#1448 id=1448 data-nosnippet>1448</a>        ArrayValue::Float64(<span class="kw">_</span>) =&gt; <span class="macro">stack!</span>(Float64),
+<a href=#1449 id=1449 data-nosnippet>1449</a>        ArrayValue::Complex32(<span class="kw">_</span>) =&gt; <span class="macro">stack!</span>(Complex32),
+<a href=#1450 id=1450 data-nosnippet>1450</a>        ArrayValue::Complex64(<span class="kw">_</span>) =&gt; <span class="macro">stack!</span>(Complex64),
+<a href=#1451 id=1451 data-nosnippet>1451</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(input(<span class="macro">format!</span>(<span class="string">"unexpected array element type in {name}"</span>))),
+<a href=#1452 id=1452 data-nosnippet>1452</a>    }
 <a href=#1453 id=1453 data-nosnippet>1453</a>}
 <a href=#1454 id=1454 data-nosnippet>1454</a>
-<a href=#1455 id=1455 data-nosnippet>1455</a><span class="kw">fn </span>shaped&lt;T&gt;(shape: <span class="kw-2">&amp;</span>[usize], values: Vec&lt;T&gt;) -&gt; MsResult&lt;ArrayD&lt;T&gt;&gt; {
-<a href=#1456 id=1456 data-nosnippet>1456</a>    ArrayD::from_shape_vec(IxDyn(shape).f(), values).map_err(|error| input(error.to_string()))
+<a href=#1455 id=1455 data-nosnippet>1455</a><span class="kw">fn </span>vector&lt;T&gt;(values: Vec&lt;T&gt;) -&gt; ArrayD&lt;T&gt; {
+<a href=#1456 id=1456 data-nosnippet>1456</a>    ndarray::Array1::from_vec(values).into_dyn()
 <a href=#1457 id=1457 data-nosnippet>1457</a>}
 <a href=#1458 id=1458 data-nosnippet>1458</a>
-<a href=#1459 id=1459 data-nosnippet>1459</a><span class="kw">fn </span>input(message: <span class="kw">impl </span>Into&lt;String&gt;) -&gt; MsError {
-<a href=#1460 id=1460 data-nosnippet>1460</a>    MsError::InvalidInput(message.into())
+<a href=#1459 id=1459 data-nosnippet>1459</a><span class="kw">fn </span>shaped&lt;T&gt;(shape: <span class="kw-2">&amp;</span>[usize], values: Vec&lt;T&gt;) -&gt; MsResult&lt;ArrayD&lt;T&gt;&gt; {
+<a href=#1460 id=1460 data-nosnippet>1460</a>    ArrayD::from_shape_vec(IxDyn(shape).f(), values).map_err(|error| input(error.to_string()))
 <a href=#1461 id=1461 data-nosnippet>1461</a>}
+<a href=#1462 id=1462 data-nosnippet>1462</a>
+<a href=#1463 id=1463 data-nosnippet>1463</a><span class="kw">fn </span>input(message: <span class="kw">impl </span>Into&lt;String&gt;) -&gt; MsError {
+<a href=#1464 id=1464 data-nosnippet>1464</a>    MsError::InvalidInput(message.into())
+<a href=#1465 id=1465 data-nosnippet>1465</a>}
 </code></pre></div></section></main></body></html>

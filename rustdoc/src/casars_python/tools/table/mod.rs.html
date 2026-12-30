@@ -739,7 +739,7 @@
 <a href=#739 id=739 data-nosnippet>739</a>        })
 <a href=#740 id=740 data-nosnippet>740</a>    }
 <a href=#741 id=741 data-nosnippet>741</a>
-<a href=#742 id=742 data-nosnippet>742</a>    <span class="doccomment">/// Define several table keywords; the ones already there stay.
+<a href=#742 id=742 data-nosnippet>742</a>    <span class="doccomment">/// Merge table keywords using each dictionary key as a literal field name.
 <a href=#743 id=743 data-nosnippet>743</a>    </span><span class="attr">#[pyo3(signature = (value), text_signature = <span class="string">"($self, value)"</span>)]
 <a href=#744 id=744 data-nosnippet>744</a>    </span><span class="kw">fn </span>putkeywords(<span class="kw-2">&amp;</span><span class="self">self</span>, py: Python&lt;<span class="lifetime">'_</span>&gt;, value: <span class="kw-2">&amp;</span>Bound&lt;<span class="lifetime">'_</span>, PyAny&gt;) -&gt; PyResult&lt;Py&lt;PyAny&gt;&gt; {
 <a href=#745 id=745 data-nosnippet>745</a>        <span class="kw">let </span>fields = record_fields(value)<span class="question-mark">?</span>;
@@ -774,7 +774,7 @@
 <a href=#774 id=774 data-nosnippet>774</a>        })
 <a href=#775 id=775 data-nosnippet>775</a>    }
 <a href=#776 id=776 data-nosnippet>776</a>
-<a href=#777 id=777 data-nosnippet>777</a>    <span class="doccomment">/// Define several keywords of a column; the ones already there stay.
+<a href=#777 id=777 data-nosnippet>777</a>    <span class="doccomment">/// Merge column keywords using each dictionary key as a literal field name.
 <a href=#778 id=778 data-nosnippet>778</a>    </span><span class="attr">#[pyo3(signature = (columnname, value), text_signature = <span class="string">"($self, columnname, value)"</span>)]
 <a href=#779 id=779 data-nosnippet>779</a>    </span><span class="kw">fn </span>putcolkeywords(
 <a href=#780 id=780 data-nosnippet>780</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,

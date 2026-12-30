@@ -165,90 +165,109 @@
 <a href=#165 id=165 data-nosnippet>165</a>    <span class="prelude-val">Ok</span>(name.parse()<span class="question-mark">?</span>)
 <a href=#166 id=166 data-nosnippet>166</a>}
 <a href=#167 id=167 data-nosnippet>167</a>
-<a href=#168 id=168 data-nosnippet>168</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>direction_with_reference(
-<a href=#169 id=169 data-nosnippet>169</a>    table: <span class="kw-2">&amp;</span>Table,
-<a href=#170 id=170 data-nosnippet>170</a>    column: <span class="kw-2">&amp;</span>str,
-<a href=#171 id=171 data-nosnippet>171</a>    row: usize,
-<a href=#172 id=172 data-nosnippet>172</a>    element: usize,
-<a href=#173 id=173 data-nosnippet>173</a>    angles: [f64; <span class="number">2</span>],
-<a href=#174 id=174 data-nosnippet>174</a>) -&gt; MsResult&lt;MetadataDirection&gt; {
-<a href=#175 id=175 data-nosnippet>175</a>    read_direction_reference(table, column, row, element, angles, <span class="kw-2">&amp;mut </span>Vec::new())
-<a href=#176 id=176 data-nosnippet>176</a>}
-<a href=#177 id=177 data-nosnippet>177</a>
-<a href=#178 id=178 data-nosnippet>178</a><span class="kw">fn </span>read_direction_reference(
-<a href=#179 id=179 data-nosnippet>179</a>    table: <span class="kw-2">&amp;</span>Table,
-<a href=#180 id=180 data-nosnippet>180</a>    column: <span class="kw-2">&amp;</span>str,
-<a href=#181 id=181 data-nosnippet>181</a>    row: usize,
-<a href=#182 id=182 data-nosnippet>182</a>    element: usize,
-<a href=#183 id=183 data-nosnippet>183</a>    angles: [f64; <span class="number">2</span>],
-<a href=#184 id=184 data-nosnippet>184</a>    visited: <span class="kw-2">&amp;mut </span>Vec&lt;String&gt;,
-<a href=#185 id=185 data-nosnippet>185</a>) -&gt; MsResult&lt;MetadataDirection&gt; {
-<a href=#186 id=186 data-nosnippet>186</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(desc) = TableMeasDesc::reconstruct(table, column) <span class="kw">else </span>{
-<a href=#187 id=187 data-nosnippet>187</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(MetadataDirection::new(MDirection::from_angles(
-<a href=#188 id=188 data-nosnippet>188</a>            angles[<span class="number">0</span>],
-<a href=#189 id=189 data-nosnippet>189</a>            angles[<span class="number">1</span>],
-<a href=#190 id=190 data-nosnippet>190</a>            DirectionRef::J2000,
-<a href=#191 id=191 data-nosnippet>191</a>        )));
-<a href=#192 id=192 data-nosnippet>192</a>    };
-<a href=#193 id=193 data-nosnippet>193</a>    <span class="kw">let </span>name = reference_name(table, <span class="kw-2">&amp;</span>desc, row, element, |code| {
-<a href=#194 id=194 data-nosnippet>194</a>        DirectionRef::ALL
-<a href=#195 id=195 data-nosnippet>195</a>            .iter()
-<a href=#196 id=196 data-nosnippet>196</a>            .find(|kind| kind.casacore_code() == code)
-<a href=#197 id=197 data-nosnippet>197</a>            .map(|kind| kind.as_str())
-<a href=#198 id=198 data-nosnippet>198</a>    })<span class="question-mark">?</span>;
-<a href=#199 id=199 data-nosnippet>199</a>    <span class="kw">let </span>direction = MDirection::from_angles(angles[<span class="number">0</span>], angles[<span class="number">1</span>], name.parse()<span class="question-mark">?</span>);
-<a href=#200 id=200 data-nosnippet>200</a>    <span class="kw">let </span>offset = <span class="kw">match </span>desc.offset_desc() {
-<a href=#201 id=201 data-nosnippet>201</a>        <span class="prelude-val">Some</span>(MeasOffsetDesc::Fixed { offset }) =&gt; {
-<a href=#202 id=202 data-nosnippet>202</a>            <span class="prelude-val">Some</span>(MetadataDirection::from_offset_record(offset)<span class="question-mark">?</span>)
-<a href=#203 id=203 data-nosnippet>203</a>        }
-<a href=#204 id=204 data-nosnippet>204</a>        <span class="prelude-val">Some</span>(MeasOffsetDesc::Variable { offset_column }) =&gt; {
-<a href=#205 id=205 data-nosnippet>205</a>            <span class="kw">if </span>visited.contains(offset_column) || offset_column == column {
-<a href=#206 id=206 data-nosnippet>206</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(MsError::InvalidInput(
-<a href=#207 id=207 data-nosnippet>207</a>                    <span class="string">"Cyclic direction offset columns"</span>.into(),
-<a href=#208 id=208 data-nosnippet>208</a>                ));
-<a href=#209 id=209 data-nosnippet>209</a>            }
-<a href=#210 id=210 data-nosnippet>210</a>            visited.push(column.to_string());
-<a href=#211 id=211 data-nosnippet>211</a>            <span class="kw">let </span>values = table.cell_accessor(row, offset_column)<span class="question-mark">?</span>.array()<span class="question-mark">?</span>;
-<a href=#212 id=212 data-nosnippet>212</a>            <span class="kw">let </span>index = <span class="kw">if </span>values.shape().len() == <span class="number">1 </span>{
-<a href=#213 id=213 data-nosnippet>213</a>                <span class="number">0
-<a href=#214 id=214 data-nosnippet>214</a>            </span>} <span class="kw">else </span>{
-<a href=#215 id=215 data-nosnippet>215</a>                element
-<a href=#216 id=216 data-nosnippet>216</a>            };
-<a href=#217 id=217 data-nosnippet>217</a>            <span class="kw">let </span>angles = direction_components(table, offset_column, values, index)<span class="question-mark">?</span>;
-<a href=#218 id=218 data-nosnippet>218</a>            <span class="kw">let </span>offset =
-<a href=#219 id=219 data-nosnippet>219</a>                read_direction_reference(table, offset_column, row, index, angles, visited)<span class="question-mark">?</span>;
-<a href=#220 id=220 data-nosnippet>220</a>            visited.pop();
-<a href=#221 id=221 data-nosnippet>221</a>            <span class="prelude-val">Some</span>(offset)
-<a href=#222 id=222 data-nosnippet>222</a>        }
-<a href=#223 id=223 data-nosnippet>223</a>        <span class="prelude-val">None </span>=&gt; <span class="prelude-val">None</span>,
-<a href=#224 id=224 data-nosnippet>224</a>    };
-<a href=#225 id=225 data-nosnippet>225</a>    <span class="prelude-val">Ok</span>(MetadataDirection {
-<a href=#226 id=226 data-nosnippet>226</a>        direction,
-<a href=#227 id=227 data-nosnippet>227</a>        offset: offset.map(Box::new),
-<a href=#228 id=228 data-nosnippet>228</a>    })
-<a href=#229 id=229 data-nosnippet>229</a>}
-<a href=#230 id=230 data-nosnippet>230</a>
-<a href=#231 id=231 data-nosnippet>231</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>direction_components(
-<a href=#232 id=232 data-nosnippet>232</a>    table: <span class="kw-2">&amp;</span>Table,
-<a href=#233 id=233 data-nosnippet>233</a>    column: <span class="kw-2">&amp;</span>str,
-<a href=#234 id=234 data-nosnippet>234</a>    values: <span class="kw-2">&amp;</span>ArrayValue,
-<a href=#235 id=235 data-nosnippet>235</a>    index: usize,
-<a href=#236 id=236 data-nosnippet>236</a>) -&gt; MsResult&lt;[f64; <span class="number">2</span>]&gt; {
-<a href=#237 id=237 data-nosnippet>237</a>    <span class="kw">let </span>ArrayValue::Float64(values) = values <span class="kw">else </span>{
-<a href=#238 id=238 data-nosnippet>238</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(MsError::InvalidInput(<span class="macro">format!</span>(
-<a href=#239 id=239 data-nosnippet>239</a>            <span class="string">"{column} direction values must be double"
-<a href=#240 id=240 data-nosnippet>240</a>        </span>)));
-<a href=#241 id=241 data-nosnippet>241</a>    };
-<a href=#242 id=242 data-nosnippet>242</a>    <span class="kw">let </span>units = <span class="kw">super</span>::metadata_field::direction_radians(table, column)<span class="question-mark">?</span>;
-<a href=#243 id=243 data-nosnippet>243</a>    <span class="kw">let </span>angle = |axis| {
-<a href=#244 id=244 data-nosnippet>244</a>        <span class="kw">match </span>values.shape() {
-<a href=#245 id=245 data-nosnippet>245</a>            [<span class="number">2</span>] <span class="kw">if </span>index == <span class="number">0 </span>=&gt; values.get(ndarray::IxDyn(<span class="kw-2">&amp;</span>[axis])),
-<a href=#246 id=246 data-nosnippet>246</a>            [<span class="number">2</span>, <span class="kw">_</span>] =&gt; values.get(ndarray::IxDyn(<span class="kw-2">&amp;</span>[axis, index])),
-<a href=#247 id=247 data-nosnippet>247</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
-<a href=#248 id=248 data-nosnippet>248</a>        }
-<a href=#249 id=249 data-nosnippet>249</a>        .map(|value| value * units[axis])
-<a href=#250 id=250 data-nosnippet>250</a>        .ok_or_else(|| MsError::InvalidInput(<span class="macro">format!</span>(<span class="string">"{column} has an invalid direction shape"</span>)))
-<a href=#251 id=251 data-nosnippet>251</a>    };
-<a href=#252 id=252 data-nosnippet>252</a>    <span class="prelude-val">Ok</span>([angle(<span class="number">0</span>)<span class="question-mark">?</span>, angle(<span class="number">1</span>)<span class="question-mark">?</span>])
-<a href=#253 id=253 data-nosnippet>253</a>}
+<a href=#168 id=168 data-nosnippet>168</a><span class="doccomment">/// Column metadata is shared by the polynomial terms in one direction cell.
+<a href=#169 id=169 data-nosnippet>169</a>/// Resolve references and offsets separately for each requested element.
+<a href=#170 id=170 data-nosnippet>170</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">struct </span>DirectionCell&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#171 id=171 data-nosnippet>171</a>    table: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>Table,
+<a href=#172 id=172 data-nosnippet>172</a>    column: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str,
+<a href=#173 id=173 data-nosnippet>173</a>    row: usize,
+<a href=#174 id=174 data-nosnippet>174</a>    values: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>ndarray::ArrayD&lt;f64&gt;,
+<a href=#175 id=175 data-nosnippet>175</a>    units: [f64; <span class="number">2</span>],
+<a href=#176 id=176 data-nosnippet>176</a>    desc: <span class="prelude-ty">Option</span>&lt;TableMeasDesc&gt;,
+<a href=#177 id=177 data-nosnippet>177</a>}
+<a href=#178 id=178 data-nosnippet>178</a>
+<a href=#179 id=179 data-nosnippet>179</a><span class="kw">impl</span>&lt;<span class="lifetime">'a</span>&gt; DirectionCell&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#180 id=180 data-nosnippet>180</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>new(
+<a href=#181 id=181 data-nosnippet>181</a>        table: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>Table,
+<a href=#182 id=182 data-nosnippet>182</a>        column: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str,
+<a href=#183 id=183 data-nosnippet>183</a>        row: usize,
+<a href=#184 id=184 data-nosnippet>184</a>        values: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>ArrayValue,
+<a href=#185 id=185 data-nosnippet>185</a>    ) -&gt; MsResult&lt;<span class="self">Self</span>&gt; {
+<a href=#186 id=186 data-nosnippet>186</a>        <span class="kw">let </span>ArrayValue::Float64(values) = values <span class="kw">else </span>{
+<a href=#187 id=187 data-nosnippet>187</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(MsError::InvalidInput(<span class="macro">format!</span>(
+<a href=#188 id=188 data-nosnippet>188</a>                <span class="string">"{column} direction values must be double"
+<a href=#189 id=189 data-nosnippet>189</a>            </span>)));
+<a href=#190 id=190 data-nosnippet>190</a>        };
+<a href=#191 id=191 data-nosnippet>191</a>        <span class="prelude-val">Ok</span>(<span class="self">Self </span>{
+<a href=#192 id=192 data-nosnippet>192</a>            table,
+<a href=#193 id=193 data-nosnippet>193</a>            column,
+<a href=#194 id=194 data-nosnippet>194</a>            row,
+<a href=#195 id=195 data-nosnippet>195</a>            values,
+<a href=#196 id=196 data-nosnippet>196</a>            units: <span class="kw">super</span>::metadata_field::direction_radians(table, column)<span class="question-mark">?</span>,
+<a href=#197 id=197 data-nosnippet>197</a>            desc: TableMeasDesc::reconstruct(table, column),
+<a href=#198 id=198 data-nosnippet>198</a>        })
+<a href=#199 id=199 data-nosnippet>199</a>    }
+<a href=#200 id=200 data-nosnippet>200</a>
+<a href=#201 id=201 data-nosnippet>201</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>coefficient(<span class="kw-2">&amp;</span><span class="self">self</span>, element: usize) -&gt; MsResult&lt;MetadataDirection&gt; {
+<a href=#202 id=202 data-nosnippet>202</a>        <span class="self">self</span>.read(element, <span class="kw-2">&amp;mut </span>Vec::new())
+<a href=#203 id=203 data-nosnippet>203</a>    }
+<a href=#204 id=204 data-nosnippet>204</a>
+<a href=#205 id=205 data-nosnippet>205</a>    <span class="kw">fn </span>stored_angle(<span class="kw-2">&amp;</span><span class="self">self</span>, element: usize, axis: usize) -&gt; MsResult&lt;f64&gt; {
+<a href=#206 id=206 data-nosnippet>206</a>        <span class="kw">match </span><span class="self">self</span>.values.shape() {
+<a href=#207 id=207 data-nosnippet>207</a>            [<span class="number">2</span>] <span class="kw">if </span>element == <span class="number">0 </span>=&gt; <span class="self">self</span>.values.get(ndarray::IxDyn(<span class="kw-2">&amp;</span>[axis])),
+<a href=#208 id=208 data-nosnippet>208</a>            [<span class="number">2</span>, <span class="kw">_</span>] =&gt; <span class="self">self</span>.values.get(ndarray::IxDyn(<span class="kw-2">&amp;</span>[axis, element])),
+<a href=#209 id=209 data-nosnippet>209</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#210 id=210 data-nosnippet>210</a>        }
+<a href=#211 id=211 data-nosnippet>211</a>        .copied()
+<a href=#212 id=212 data-nosnippet>212</a>        .ok_or_else(|| {
+<a href=#213 id=213 data-nosnippet>213</a>            MsError::InvalidInput(<span class="macro">format!</span>(<span class="string">"{} has an invalid direction shape"</span>, <span class="self">self</span>.column))
+<a href=#214 id=214 data-nosnippet>214</a>        })
+<a href=#215 id=215 data-nosnippet>215</a>    }
+<a href=#216 id=216 data-nosnippet>216</a>
+<a href=#217 id=217 data-nosnippet>217</a>    <span class="doccomment">/// Constant longitude and radians per unit, before direction-cosine conversion.
+<a href=#218 id=218 data-nosnippet>218</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>stored_longitude(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; MsResult&lt;(f64, f64)&gt; {
+<a href=#219 id=219 data-nosnippet>219</a>        <span class="prelude-val">Ok</span>((<span class="self">self</span>.stored_angle(<span class="number">0</span>, <span class="number">0</span>)<span class="question-mark">?</span>, <span class="self">self</span>.units[<span class="number">0</span>]))
+<a href=#220 id=220 data-nosnippet>220</a>    }
+<a href=#221 id=221 data-nosnippet>221</a>
+<a href=#222 id=222 data-nosnippet>222</a>    <span class="kw">fn </span>read(<span class="kw-2">&amp;</span><span class="self">self</span>, element: usize, visited: <span class="kw-2">&amp;mut </span>Vec&lt;String&gt;) -&gt; MsResult&lt;MetadataDirection&gt; {
+<a href=#223 id=223 data-nosnippet>223</a>        <span class="kw">let </span>angles = [
+<a href=#224 id=224 data-nosnippet>224</a>            <span class="self">self</span>.stored_angle(element, <span class="number">0</span>)<span class="question-mark">? </span>* <span class="self">self</span>.units[<span class="number">0</span>],
+<a href=#225 id=225 data-nosnippet>225</a>            <span class="self">self</span>.stored_angle(element, <span class="number">1</span>)<span class="question-mark">? </span>* <span class="self">self</span>.units[<span class="number">1</span>],
+<a href=#226 id=226 data-nosnippet>226</a>        ];
+<a href=#227 id=227 data-nosnippet>227</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(desc) = <span class="kw-2">&amp;</span><span class="self">self</span>.desc <span class="kw">else </span>{
+<a href=#228 id=228 data-nosnippet>228</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(MetadataDirection::new(MDirection::from_angles(
+<a href=#229 id=229 data-nosnippet>229</a>                angles[<span class="number">0</span>],
+<a href=#230 id=230 data-nosnippet>230</a>                angles[<span class="number">1</span>],
+<a href=#231 id=231 data-nosnippet>231</a>                DirectionRef::J2000,
+<a href=#232 id=232 data-nosnippet>232</a>            )));
+<a href=#233 id=233 data-nosnippet>233</a>        };
+<a href=#234 id=234 data-nosnippet>234</a>        <span class="kw">let </span>name = reference_name(<span class="self">self</span>.table, desc, <span class="self">self</span>.row, element, |code| {
+<a href=#235 id=235 data-nosnippet>235</a>            DirectionRef::ALL
+<a href=#236 id=236 data-nosnippet>236</a>                .iter()
+<a href=#237 id=237 data-nosnippet>237</a>                .find(|kind| kind.casacore_code() == code)
+<a href=#238 id=238 data-nosnippet>238</a>                .map(|kind| kind.as_str())
+<a href=#239 id=239 data-nosnippet>239</a>        })<span class="question-mark">?</span>;
+<a href=#240 id=240 data-nosnippet>240</a>        <span class="kw">let </span>direction = MDirection::from_angles(angles[<span class="number">0</span>], angles[<span class="number">1</span>], name.parse()<span class="question-mark">?</span>);
+<a href=#241 id=241 data-nosnippet>241</a>        <span class="kw">let </span>offset = <span class="kw">match </span>desc.offset_desc() {
+<a href=#242 id=242 data-nosnippet>242</a>            <span class="prelude-val">Some</span>(MeasOffsetDesc::Fixed { offset }) =&gt; {
+<a href=#243 id=243 data-nosnippet>243</a>                <span class="prelude-val">Some</span>(MetadataDirection::from_offset_record(offset)<span class="question-mark">?</span>)
+<a href=#244 id=244 data-nosnippet>244</a>            }
+<a href=#245 id=245 data-nosnippet>245</a>            <span class="prelude-val">Some</span>(MeasOffsetDesc::Variable { offset_column }) =&gt; {
+<a href=#246 id=246 data-nosnippet>246</a>                <span class="kw">if </span>visited.contains(offset_column) || offset_column == <span class="self">self</span>.column {
+<a href=#247 id=247 data-nosnippet>247</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(MsError::InvalidInput(
+<a href=#248 id=248 data-nosnippet>248</a>                        <span class="string">"Cyclic direction offset columns"</span>.into(),
+<a href=#249 id=249 data-nosnippet>249</a>                    ));
+<a href=#250 id=250 data-nosnippet>250</a>                }
+<a href=#251 id=251 data-nosnippet>251</a>                visited.push(<span class="self">self</span>.column.to_string());
+<a href=#252 id=252 data-nosnippet>252</a>                <span class="kw">let </span>values = <span class="self">self</span>.table.cell_accessor(<span class="self">self</span>.row, offset_column)<span class="question-mark">?</span>.array()<span class="question-mark">?</span>;
+<a href=#253 id=253 data-nosnippet>253</a>                <span class="comment">// A shared direction can be stored as [2, 1]. Only legacy
+<a href=#254 id=254 data-nosnippet>254</a>                // descriptors without RefOffvarPerArr rely on the cell shape.
+<a href=#255 id=255 data-nosnippet>255</a>                </span><span class="kw">let </span>index = <span class="kw">match </span>desc.offset_per_element() {
+<a href=#256 id=256 data-nosnippet>256</a>                    <span class="prelude-val">Some</span>(<span class="bool-val">false</span>) =&gt; <span class="number">0</span>,
+<a href=#257 id=257 data-nosnippet>257</a>                    <span class="prelude-val">None </span><span class="kw">if </span>values.shape() == [<span class="number">2</span>] =&gt; <span class="number">0</span>,
+<a href=#258 id=258 data-nosnippet>258</a>                    <span class="kw">_ </span>=&gt; element,
+<a href=#259 id=259 data-nosnippet>259</a>                };
+<a href=#260 id=260 data-nosnippet>260</a>                <span class="kw">let </span>offset = DirectionCell::new(<span class="self">self</span>.table, offset_column, <span class="self">self</span>.row, values)<span class="question-mark">?
+<a href=#261 id=261 data-nosnippet>261</a>                    </span>.read(index, visited)<span class="question-mark">?</span>;
+<a href=#262 id=262 data-nosnippet>262</a>                visited.pop();
+<a href=#263 id=263 data-nosnippet>263</a>                <span class="prelude-val">Some</span>(offset)
+<a href=#264 id=264 data-nosnippet>264</a>            }
+<a href=#265 id=265 data-nosnippet>265</a>            <span class="prelude-val">None </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#266 id=266 data-nosnippet>266</a>        };
+<a href=#267 id=267 data-nosnippet>267</a>        <span class="prelude-val">Ok</span>(MetadataDirection {
+<a href=#268 id=268 data-nosnippet>268</a>            direction,
+<a href=#269 id=269 data-nosnippet>269</a>            offset: offset.map(Box::new),
+<a href=#270 id=270 data-nosnippet>270</a>        })
+<a href=#271 id=271 data-nosnippet>271</a>    }
+<a href=#272 id=272 data-nosnippet>272</a>}
 </code></pre></div></section></main></body></html>

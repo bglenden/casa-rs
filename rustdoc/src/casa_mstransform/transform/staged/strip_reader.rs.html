@@ -426,77 +426,72 @@
 <a href=#426 id=426 data-nosnippet>426</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>strip_row_limit(
 <a href=#427 id=427 data-nosnippet>427</a>    span_len: usize,
 <a href=#428 id=428 data-nosnippet>428</a>    last_corr: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#429 id=429 data-nosnippet>429</a>    read_weight_spec: bool,
-<a href=#430 id=430 data-nosnippet>430</a>    read_sigma_spec: bool,
-<a href=#431 id=431 data-nosnippet>431</a>    vis_bytes_per_sample: usize,
-<a href=#432 id=432 data-nosnippet>432</a>    row_tile_hint: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#433 id=433 data-nosnippet>433</a>) -&gt; usize {
-<a href=#434 id=434 data-nosnippet>434</a>    <span class="kw">let </span>bytes_per_sample = <span class="number">1
-<a href=#435 id=435 data-nosnippet>435</a>        </span>+ <span class="number">4 </span>* (usize::from(read_weight_spec) + usize::from(read_sigma_spec))
-<a href=#436 id=436 data-nosnippet>436</a>        + vis_bytes_per_sample;
-<a href=#437 id=437 data-nosnippet>437</a>    <span class="kw">let </span>row_bytes = span_len
-<a href=#438 id=438 data-nosnippet>438</a>        .saturating_mul(last_corr.unwrap_or(<span class="number">4</span>).max(<span class="number">1</span>))
-<a href=#439 id=439 data-nosnippet>439</a>        .saturating_mul(bytes_per_sample)
-<a href=#440 id=440 data-nosnippet>440</a>        .max(<span class="number">1</span>);
-<a href=#441 id=441 data-nosnippet>441</a>    <span class="kw">let </span>raw = (STRIP_TARGET_BYTES / row_bytes).clamp(MIN_STRIP_ROWS, MAX_STRIP_ROWS);
-<a href=#442 id=442 data-nosnippet>442</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(tile) = row_tile_hint.filter(|<span class="kw-2">&amp;</span>t| t &lt;= raw) {
-<a href=#443 id=443 data-nosnippet>443</a>        <span class="kw">let </span>aligned = (raw / tile) * tile;
-<a href=#444 id=444 data-nosnippet>444</a>        <span class="kw">if </span>aligned &gt;= MIN_STRIP_ROWS {
-<a href=#445 id=445 data-nosnippet>445</a>            <span class="kw">return </span>aligned;
-<a href=#446 id=446 data-nosnippet>446</a>        }
-<a href=#447 id=447 data-nosnippet>447</a>    }
-<a href=#448 id=448 data-nosnippet>448</a>    raw
-<a href=#449 id=449 data-nosnippet>449</a>}
-<a href=#450 id=450 data-nosnippet>450</a>
-<a href=#451 id=451 data-nosnippet>451</a><span class="attr">#[allow(clippy::too_many_arguments)]
-<a href=#452 id=452 data-nosnippet>452</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>plan_next_strip&lt;<span class="lifetime">'a</span>&gt;(
-<a href=#453 id=453 data-nosnippet>453</a>    offset: usize,
-<a href=#454 id=454 data-nosnippet>454</a>    descriptions: <span class="kw-2">&amp;</span>[i32],
-<a href=#455 id=455 data-nosnippet>455</a>    ddid_to_spw: <span class="kw-2">&amp;</span>BTreeMap&lt;i32, i32&gt;,
-<a href=#456 id=456 data-nosnippet>456</a>    channel_bins: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>ChannelBinsMap,
-<a href=#457 id=457 data-nosnippet>457</a>    correlations: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="lifetime">'a </span>CorrelationSelection&gt;,
-<a href=#458 id=458 data-nosnippet>458</a>    single_channel_only: bool,
-<a href=#459 id=459 data-nosnippet>459</a>    strip_limit_fn: <span class="kw">impl </span>FnOnce(usize) -&gt; usize,
-<a href=#460 id=460 data-nosnippet>460</a>) -&gt; <span class="prelude-ty">Option</span>&lt;StripPlan&lt;<span class="lifetime">'a</span>&gt;&gt; {
-<a href=#461 id=461 data-nosnippet>461</a>    <span class="kw">if </span>offset &gt;= descriptions.len() {
-<a href=#462 id=462 data-nosnippet>462</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#463 id=463 data-nosnippet>463</a>    }
-<a href=#464 id=464 data-nosnippet>464</a>    <span class="kw">let </span>ddid = descriptions[offset];
-<a href=#465 id=465 data-nosnippet>465</a>    <span class="kw">let </span><span class="kw-2">&amp;</span>spw_id = ddid_to_spw.get(<span class="kw-2">&amp;</span>ddid)<span class="question-mark">?</span>;
-<a href=#466 id=466 data-nosnippet>466</a>    <span class="kw">let </span>bins = channel_bins.get(<span class="kw-2">&amp;</span>spw_id)<span class="question-mark">?</span>;
-<a href=#467 id=467 data-nosnippet>467</a>    <span class="kw">if </span>bins.is_empty() || bins.iter().any(Vec::is_empty) {
-<a href=#468 id=468 data-nosnippet>468</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#469 id=469 data-nosnippet>469</a>    }
-<a href=#470 id=470 data-nosnippet>470</a>    <span class="kw">let </span>single_channel = bins_are_single_channel(bins);
-<a href=#471 id=471 data-nosnippet>471</a>    <span class="kw">if </span>single_channel_only &amp;&amp; !single_channel {
-<a href=#472 id=472 data-nosnippet>472</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#473 id=473 data-nosnippet>473</a>    }
-<a href=#474 id=474 data-nosnippet>474</a>    <span class="kw">let </span>span_start = bins.iter().flatten().copied().min()<span class="question-mark">?</span>;
-<a href=#475 id=475 data-nosnippet>475</a>    <span class="kw">let </span>span_end_inc = bins.iter().flatten().copied().max()<span class="question-mark">?</span>;
-<a href=#476 id=476 data-nosnippet>476</a>    <span class="kw">let </span>span_len = span_end_inc - span_start + <span class="number">1</span>;
-<a href=#477 id=477 data-nosnippet>477</a>    <span class="kw">let </span>strip_limit = strip_limit_fn(span_len);
-<a href=#478 id=478 data-nosnippet>478</a>    <span class="kw">let </span>max_end = (offset + strip_limit).min(descriptions.len());
-<a href=#479 id=479 data-nosnippet>479</a>    <span class="kw">let </span><span class="kw-2">mut </span>end = offset + <span class="number">1</span>;
-<a href=#480 id=480 data-nosnippet>480</a>    <span class="kw">while </span>end &lt; max_end &amp;&amp; descriptions[end] == ddid {
-<a href=#481 id=481 data-nosnippet>481</a>        end += <span class="number">1</span>;
-<a href=#482 id=482 data-nosnippet>482</a>    }
-<a href=#483 id=483 data-nosnippet>483</a>    <span class="kw">let </span>contiguous_unit = single_channel
-<a href=#484 id=484 data-nosnippet>484</a>        &amp;&amp; span_len == bins.len()
-<a href=#485 id=485 data-nosnippet>485</a>        &amp;&amp; bins
-<a href=#486 id=486 data-nosnippet>486</a>            .iter()
-<a href=#487 id=487 data-nosnippet>487</a>            .enumerate()
-<a href=#488 id=488 data-nosnippet>488</a>            .all(|(i, bin)| bin[<span class="number">0</span>] == span_start + i);
-<a href=#489 id=489 data-nosnippet>489</a>    <span class="kw">let </span>raw_axes = correlations.and_then(|sel| sel.axes(ddid));
-<a href=#490 id=490 data-nosnippet>490</a>    <span class="prelude-val">Some</span>(StripPlan {
-<a href=#491 id=491 data-nosnippet>491</a>        start: offset,
-<a href=#492 id=492 data-nosnippet>492</a>        end,
-<a href=#493 id=493 data-nosnippet>493</a>        spw_id,
-<a href=#494 id=494 data-nosnippet>494</a>        bins,
-<a href=#495 id=495 data-nosnippet>495</a>        span_start,
-<a href=#496 id=496 data-nosnippet>496</a>        span_len,
-<a href=#497 id=497 data-nosnippet>497</a>        single_channel,
-<a href=#498 id=498 data-nosnippet>498</a>        contiguous_unit,
-<a href=#499 id=499 data-nosnippet>499</a>        raw_axes,
-<a href=#500 id=500 data-nosnippet>500</a>    })
-<a href=#501 id=501 data-nosnippet>501</a>}
+<a href=#429 id=429 data-nosnippet>429</a>    bytes_per_sample: usize,
+<a href=#430 id=430 data-nosnippet>430</a>    row_tile_hint: <span class="prelude-ty">Option</span>&lt;usize&gt;,
+<a href=#431 id=431 data-nosnippet>431</a>) -&gt; usize {
+<a href=#432 id=432 data-nosnippet>432</a>    <span class="kw">let </span>row_bytes = span_len
+<a href=#433 id=433 data-nosnippet>433</a>        .saturating_mul(last_corr.unwrap_or(<span class="number">4</span>).max(<span class="number">1</span>))
+<a href=#434 id=434 data-nosnippet>434</a>        .saturating_mul(bytes_per_sample)
+<a href=#435 id=435 data-nosnippet>435</a>        .max(<span class="number">1</span>);
+<a href=#436 id=436 data-nosnippet>436</a>    <span class="kw">let </span>raw = (STRIP_TARGET_BYTES / row_bytes).clamp(MIN_STRIP_ROWS, MAX_STRIP_ROWS);
+<a href=#437 id=437 data-nosnippet>437</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(tile) = row_tile_hint.filter(|<span class="kw-2">&amp;</span>t| t &lt;= raw) {
+<a href=#438 id=438 data-nosnippet>438</a>        <span class="kw">let </span>aligned = (raw / tile) * tile;
+<a href=#439 id=439 data-nosnippet>439</a>        <span class="kw">if </span>aligned &gt;= MIN_STRIP_ROWS {
+<a href=#440 id=440 data-nosnippet>440</a>            <span class="kw">return </span>aligned;
+<a href=#441 id=441 data-nosnippet>441</a>        }
+<a href=#442 id=442 data-nosnippet>442</a>    }
+<a href=#443 id=443 data-nosnippet>443</a>    raw
+<a href=#444 id=444 data-nosnippet>444</a>}
+<a href=#445 id=445 data-nosnippet>445</a>
+<a href=#446 id=446 data-nosnippet>446</a><span class="attr">#[allow(clippy::too_many_arguments)]
+<a href=#447 id=447 data-nosnippet>447</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>plan_next_strip&lt;<span class="lifetime">'a</span>&gt;(
+<a href=#448 id=448 data-nosnippet>448</a>    offset: usize,
+<a href=#449 id=449 data-nosnippet>449</a>    descriptions: <span class="kw-2">&amp;</span>[i32],
+<a href=#450 id=450 data-nosnippet>450</a>    ddid_to_spw: <span class="kw-2">&amp;</span>BTreeMap&lt;i32, i32&gt;,
+<a href=#451 id=451 data-nosnippet>451</a>    channel_bins: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>ChannelBinsMap,
+<a href=#452 id=452 data-nosnippet>452</a>    correlations: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="lifetime">'a </span>CorrelationSelection&gt;,
+<a href=#453 id=453 data-nosnippet>453</a>    single_channel_only: bool,
+<a href=#454 id=454 data-nosnippet>454</a>    strip_limit_fn: <span class="kw">impl </span>FnOnce(usize) -&gt; usize,
+<a href=#455 id=455 data-nosnippet>455</a>) -&gt; <span class="prelude-ty">Option</span>&lt;StripPlan&lt;<span class="lifetime">'a</span>&gt;&gt; {
+<a href=#456 id=456 data-nosnippet>456</a>    <span class="kw">if </span>offset &gt;= descriptions.len() {
+<a href=#457 id=457 data-nosnippet>457</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#458 id=458 data-nosnippet>458</a>    }
+<a href=#459 id=459 data-nosnippet>459</a>    <span class="kw">let </span>ddid = descriptions[offset];
+<a href=#460 id=460 data-nosnippet>460</a>    <span class="kw">let </span><span class="kw-2">&amp;</span>spw_id = ddid_to_spw.get(<span class="kw-2">&amp;</span>ddid)<span class="question-mark">?</span>;
+<a href=#461 id=461 data-nosnippet>461</a>    <span class="kw">let </span>bins = channel_bins.get(<span class="kw-2">&amp;</span>spw_id)<span class="question-mark">?</span>;
+<a href=#462 id=462 data-nosnippet>462</a>    <span class="kw">if </span>bins.is_empty() || bins.iter().any(Vec::is_empty) {
+<a href=#463 id=463 data-nosnippet>463</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#464 id=464 data-nosnippet>464</a>    }
+<a href=#465 id=465 data-nosnippet>465</a>    <span class="kw">let </span>single_channel = bins_are_single_channel(bins);
+<a href=#466 id=466 data-nosnippet>466</a>    <span class="kw">if </span>single_channel_only &amp;&amp; !single_channel {
+<a href=#467 id=467 data-nosnippet>467</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#468 id=468 data-nosnippet>468</a>    }
+<a href=#469 id=469 data-nosnippet>469</a>    <span class="kw">let </span>span_start = bins.iter().flatten().copied().min()<span class="question-mark">?</span>;
+<a href=#470 id=470 data-nosnippet>470</a>    <span class="kw">let </span>span_end_inc = bins.iter().flatten().copied().max()<span class="question-mark">?</span>;
+<a href=#471 id=471 data-nosnippet>471</a>    <span class="kw">let </span>span_len = span_end_inc - span_start + <span class="number">1</span>;
+<a href=#472 id=472 data-nosnippet>472</a>    <span class="kw">let </span>strip_limit = strip_limit_fn(span_len);
+<a href=#473 id=473 data-nosnippet>473</a>    <span class="kw">let </span>max_end = (offset + strip_limit).min(descriptions.len());
+<a href=#474 id=474 data-nosnippet>474</a>    <span class="kw">let </span><span class="kw-2">mut </span>end = offset + <span class="number">1</span>;
+<a href=#475 id=475 data-nosnippet>475</a>    <span class="kw">while </span>end &lt; max_end &amp;&amp; descriptions[end] == ddid {
+<a href=#476 id=476 data-nosnippet>476</a>        end += <span class="number">1</span>;
+<a href=#477 id=477 data-nosnippet>477</a>    }
+<a href=#478 id=478 data-nosnippet>478</a>    <span class="kw">let </span>contiguous_unit = single_channel
+<a href=#479 id=479 data-nosnippet>479</a>        &amp;&amp; span_len == bins.len()
+<a href=#480 id=480 data-nosnippet>480</a>        &amp;&amp; bins
+<a href=#481 id=481 data-nosnippet>481</a>            .iter()
+<a href=#482 id=482 data-nosnippet>482</a>            .enumerate()
+<a href=#483 id=483 data-nosnippet>483</a>            .all(|(i, bin)| bin[<span class="number">0</span>] == span_start + i);
+<a href=#484 id=484 data-nosnippet>484</a>    <span class="kw">let </span>raw_axes = correlations.and_then(|sel| sel.axes(ddid));
+<a href=#485 id=485 data-nosnippet>485</a>    <span class="prelude-val">Some</span>(StripPlan {
+<a href=#486 id=486 data-nosnippet>486</a>        start: offset,
+<a href=#487 id=487 data-nosnippet>487</a>        end,
+<a href=#488 id=488 data-nosnippet>488</a>        spw_id,
+<a href=#489 id=489 data-nosnippet>489</a>        bins,
+<a href=#490 id=490 data-nosnippet>490</a>        span_start,
+<a href=#491 id=491 data-nosnippet>491</a>        span_len,
+<a href=#492 id=492 data-nosnippet>492</a>        single_channel,
+<a href=#493 id=493 data-nosnippet>493</a>        contiguous_unit,
+<a href=#494 id=494 data-nosnippet>494</a>        raw_axes,
+<a href=#495 id=495 data-nosnippet>495</a>    })
+<a href=#496 id=496 data-nosnippet>496</a>}
 </code></pre></div></section></main></body></html>

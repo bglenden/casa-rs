@@ -29,7 +29,7 @@
 <a href=#29 id=29 data-nosnippet>29</a>/// and shared across all baselines in that integration (`calcuvw(..., reuse=False)`).
 <a href=#30 id=30 data-nosnippet>30</a>///
 <a href=#31 id=31 data-nosnippet>31</a>/// Uses `casa_core::measures::baseline::baseline_rotation(ITRF, target_ref)` and
-<a href=#32 id=32 data-nosnippet>32</a>/// `j2000_baseline_uvw`, matching casacore's `MSUVWGenerator` / `FixVis::calc_uvw`
+<a href=#32 id=32 data-nosnippet>32</a>/// `baseline_uvw_projector`, matching casacore's `MSUVWGenerator` / `FixVis::calc_uvw`
 <a href=#33 id=33 data-nosnippet>33</a>/// with baseline vector `ant1_itrf - ant2_itrf`.
 <a href=#34 id=34 data-nosnippet>34</a></span><span class="attr">#[derive(Debug, Clone)]
 <a href=#35 id=35 data-nosnippet>35</a></span><span class="kw">pub struct </span>IntegrationUvwProjection {
@@ -73,13 +73,13 @@
 <a href=#73 id=73 data-nosnippet>73</a>            <span class="bool-val">false</span>,
 <a href=#74 id=74 data-nosnippet>74</a>        )<span class="question-mark">?</span>;
 <a href=#75 id=75 data-nosnippet>75</a>        <span class="kw">let </span>obs = observatory.as_itrf();
-<a href=#76 id=76 data-nosnippet>76</a>        <span class="kw">let </span>antenna_uvws = antenna_positions
-<a href=#77 id=77 data-nosnippet>77</a>            .iter()
-<a href=#78 id=78 data-nosnippet>78</a>            .map(|pos| {
-<a href=#79 id=79 data-nosnippet>79</a>                <span class="kw">let </span>p = pos.as_itrf();
-<a href=#80 id=80 data-nosnippet>80</a>                <span class="kw">let </span>base = [obs[<span class="number">0</span>] - p[<span class="number">0</span>], obs[<span class="number">1</span>] - p[<span class="number">1</span>], obs[<span class="number">2</span>] - p[<span class="number">2</span>]];
-<a href=#81 id=81 data-nosnippet>81</a>                <span class="kw">let </span>rotated = mat3_mul_vec3(rotation, base);
-<a href=#82 id=82 data-nosnippet>82</a>                casa_core::measures::baseline::j2000_baseline_uvw(rotated, <span class="kw-2">&amp;</span>target_direction)
+<a href=#76 id=76 data-nosnippet>76</a>        <span class="kw">let </span>project = casa_core::measures::baseline::baseline_uvw_projector(<span class="kw-2">&amp;</span>target_direction);
+<a href=#77 id=77 data-nosnippet>77</a>        <span class="kw">let </span>antenna_uvws = antenna_positions
+<a href=#78 id=78 data-nosnippet>78</a>            .iter()
+<a href=#79 id=79 data-nosnippet>79</a>            .map(|pos| {
+<a href=#80 id=80 data-nosnippet>80</a>                <span class="kw">let </span>p = pos.as_itrf();
+<a href=#81 id=81 data-nosnippet>81</a>                <span class="kw">let </span>base = [obs[<span class="number">0</span>] - p[<span class="number">0</span>], obs[<span class="number">1</span>] - p[<span class="number">1</span>], obs[<span class="number">2</span>] - p[<span class="number">2</span>]];
+<a href=#82 id=82 data-nosnippet>82</a>                project(mat3_mul_vec3(rotation, base))
 <a href=#83 id=83 data-nosnippet>83</a>            })
 <a href=#84 id=84 data-nosnippet>84</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;()
 <a href=#85 id=85 data-nosnippet>85</a>            .into_boxed_slice();

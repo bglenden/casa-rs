@@ -8,8 +8,8 @@
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span>casa_ms::observation_io::{OpenOptions, PlainSummaryError, open, summarize_plain};
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>casa_ms::{ListObsOptions, MeasurementSetSummaryOutputFormat, MsSelection};
 <a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span>casa_plot_data::msexplore::{
-<a href=#11 id=11 data-nosnippet>11</a>    MsAxis, MsExploreSpec, MsExportFormat, build_observation_msexplore_output,
-<a href=#12 id=12 data-nosnippet>12</a>    build_observation_msexplore_payload, export_msexplore_plot, reference_midnight,
+<a href=#11 id=11 data-nosnippet>11</a>    MsAxis, MsExploreSpec, MsExportFormat, build_observation_msexplore_payload,
+<a href=#12 id=12 data-nosnippet>12</a>    build_observation_plotms_output, export_msexplore_plot, reference_midnight,
 <a href=#13 id=13 data-nosnippet>13</a>};
 <a href=#14 id=14 data-nosnippet>14</a>
 <a href=#15 id=15 data-nosnippet>15</a><span class="kw">use </span><span class="kw">super</span>::<span class="kw">super</span>::plotms_figure::{<span class="self">self</span>, AxisPresentation};
@@ -231,76 +231,73 @@
 <a href=#231 id=231 data-nosnippet>231</a>        <span class="kw">let </span>obs = open(<span class="kw-2">&amp;</span>options.ms_path, <span class="kw-2">&amp;</span>OpenOptions::default()).map_err(|error| {
 <a href=#232 id=232 data-nosnippet>232</a>            TaskFailure::execution(<span class="macro">format!</span>(<span class="string">"open MSv4 {}: {error}"</span>, options.ms_path.display()))
 <a href=#233 id=233 data-nosnippet>233</a>        })<span class="question-mark">?</span>;
-<a href=#234 id=234 data-nosnippet>234</a>        <span class="kw">let </span>include_flagged = plotms_options::raw_symbol_visibility(task).flagged;
-<a href=#235 id=235 data-nosnippet>235</a>        <span class="kw">let </span>built = build_observation_msexplore_output(
-<a href=#236 id=236 data-nosnippet>236</a>            obs.as_ref(),
-<a href=#237 id=237 data-nosnippet>237</a>            <span class="kw-2">&amp;</span>spec,
-<a href=#238 id=238 data-nosnippet>238</a>            <span class="bool-val">true</span>,
-<a href=#239 id=239 data-nosnippet>239</a>            <span class="prelude-val">None</span>,
-<a href=#240 id=240 data-nosnippet>240</a>            include_flagged,
-<a href=#241 id=241 data-nosnippet>241</a>            text_file.is_some(),
-<a href=#242 id=242 data-nosnippet>242</a>        )
-<a href=#243 id=243 data-nosnippet>243</a>        .map_err(|error| TaskFailure::validation(error).at(<span class="string">"vis"</span>))<span class="question-mark">?</span>;
-<a href=#244 id=244 data-nosnippet>244</a>        <span class="kw">let </span>plot = <span class="kw-2">&amp;</span>spec.plots[<span class="number">0</span>];
-<a href=#245 id=245 data-nosnippet>245</a>        <span class="kw">let </span>clock_reference = <span class="kw">if </span>(show || figure_file.is_some())
-<a href=#246 id=246 data-nosnippet>246</a>            &amp;&amp; (plot.x_axis == MsAxis::Time || plot.y_axes.contains(<span class="kw-2">&amp;</span>MsAxis::Time))
-<a href=#247 id=247 data-nosnippet>247</a>        {
-<a href=#248 id=248 data-nosnippet>248</a>            reference_midnight(built.min_time_mjd_s.into_iter())
-<a href=#249 id=249 data-nosnippet>249</a>        } <span class="kw">else </span>{
-<a href=#250 id=250 data-nosnippet>250</a>            <span class="prelude-val">None
-<a href=#251 id=251 data-nosnippet>251</a>        </span>};
-<a href=#252 id=252 data-nosnippet>252</a>        <span class="kw">if </span>show || figure_file.is_some() {
-<a href=#253 id=253 data-nosnippet>253</a>            <span class="kw">let </span>arrays = array_payload.ok_or_else(|| {
-<a href=#254 id=254 data-nosnippet>254</a>                TaskFailure::validation(<span class="string">"use casars.tasks.plotms for rendered figures"</span>)
-<a href=#255 id=255 data-nosnippet>255</a>            })<span class="question-mark">?</span>;
-<a href=#256 id=256 data-nosnippet>256</a>            <span class="kw">let </span>frame = plotms_figure::reporting_frame_catalogue(obs.catalogue(), plot);
-<a href=#257 id=257 data-nosnippet>257</a>            plots = plotms_figure::prepare(
-<a href=#258 id=258 data-nosnippet>258</a>                task,
-<a href=#259 id=259 data-nosnippet>259</a>                <span class="kw-2">&amp;</span>built.payload,
-<a href=#260 id=260 data-nosnippet>260</a>                arrays,
-<a href=#261 id=261 data-nosnippet>261</a>                figure_file,
-<a href=#262 id=262 data-nosnippet>262</a>                show,
-<a href=#263 id=263 data-nosnippet>263</a>                <span class="kw-2">&amp;</span>[],
-<a href=#264 id=264 data-nosnippet>264</a>                AxisPresentation {
-<a href=#265 id=265 data-nosnippet>265</a>                    spectra: <span class="kw-2">&amp;</span>[],
-<a href=#266 id=266 data-nosnippet>266</a>                    columns: options.figure_axis_columns(
-<a href=#267 id=267 data-nosnippet>267</a>                        options.plotms_axis_columns(),
-<a href=#268 id=268 data-nosnippet>268</a>                        <span class="bool-val">false</span>,
-<a href=#269 id=269 data-nosnippet>269</a>                        <span class="prelude-val">None</span>,
-<a href=#270 id=270 data-nosnippet>270</a>                    ),
-<a href=#271 id=271 data-nosnippet>271</a>                    spec: plot,
-<a href=#272 id=272 data-nosnippet>272</a>                    clock_reference,
-<a href=#273 id=273 data-nosnippet>273</a>                    frequency_frame: frame,
-<a href=#274 id=274 data-nosnippet>274</a>                },
-<a href=#275 id=275 data-nosnippet>275</a>            )<span class="question-mark">?</span>;
-<a href=#276 id=276 data-nosnippet>276</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(layout) = static_grid {
-<a href=#277 id=277 data-nosnippet>277</a>                plots[<span class="number">0</span>].document.layout = <span class="prelude-val">Some</span>(layout);
-<a href=#278 id=278 data-nosnippet>278</a>            }
-<a href=#279 id=279 data-nosnippet>279</a>        }
-<a href=#280 id=280 data-nosnippet>280</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(path) = text_file {
-<a href=#281 id=281 data-nosnippet>281</a>            plotms_text::write_export(
-<a href=#282 id=282 data-nosnippet>282</a>                task,
-<a href=#283 id=283 data-nosnippet>283</a>                MetadataSource::Observation(<span class="kw-2">&amp;</span>built.rows),
-<a href=#284 id=284 data-nosnippet>284</a>                <span class="kw-2">&amp;</span>built.payload,
-<a href=#285 id=285 data-nosnippet>285</a>                path,
-<a href=#286 id=286 data-nosnippet>286</a>                <span class="kw-2">&amp;</span>[],
-<a href=#287 id=287 data-nosnippet>287</a>                <span class="kw-2">&amp;</span>[],
-<a href=#288 id=288 data-nosnippet>288</a>                ExportAxes {
-<a href=#289 id=289 data-nosnippet>289</a>                    ordinates: <span class="kw-2">&amp;</span>spec.plots[<span class="number">0</span>].y_axes,
-<a href=#290 id=290 data-nosnippet>290</a>                    channel_major: <span class="bool-val">true</span>,
-<a href=#291 id=291 data-nosnippet>291</a>                },
-<a href=#292 id=292 data-nosnippet>292</a>            )<span class="question-mark">?</span>;
-<a href=#293 id=293 data-nosnippet>293</a>        }
-<a href=#294 id=294 data-nosnippet>294</a>    } <span class="kw">else </span>{
-<a href=#295 id=295 data-nosnippet>295</a>        <span class="kw">let </span>_spec = build_explore_spec(<span class="kw-2">&amp;</span>options, <span class="bool-val">false</span>, <span class="bool-val">true</span>).map_err(TaskFailure::validation)<span class="question-mark">?</span>;
-<a href=#296 id=296 data-nosnippet>296</a>        <span class="kw">let </span>_obs = open(<span class="kw-2">&amp;</span>options.ms_path, <span class="kw-2">&amp;</span>OpenOptions::default()).map_err(|error| {
-<a href=#297 id=297 data-nosnippet>297</a>            TaskFailure::execution(<span class="macro">format!</span>(<span class="string">"open MSv4 {}: {error}"</span>, options.ms_path.display()))
-<a href=#298 id=298 data-nosnippet>298</a>        })<span class="question-mark">?</span>;
-<a href=#299 id=299 data-nosnippet>299</a>    }
-<a href=#300 id=300 data-nosnippet>300</a>    <span class="kw">let _ </span>= MSV4_PROFILE;
-<a href=#301 id=301 data-nosnippet>301</a>    TaskSuccess::new(
-<a href=#302 id=302 data-nosnippet>302</a>        CasaValue::None,
-<a href=#303 id=303 data-nosnippet>303</a>        <span class="kw-2">&amp;</span><span class="macro">serde_json::json!</span>({<span class="string">"text_file"</span>: text_file, <span class="string">"plots"</span>: plots}),
-<a href=#304 id=304 data-nosnippet>304</a>    )
-<a href=#305 id=305 data-nosnippet>305</a>}
+<a href=#234 id=234 data-nosnippet>234</a>        <span class="kw">let </span>built = build_observation_plotms_output(
+<a href=#235 id=235 data-nosnippet>235</a>            obs.as_ref(),
+<a href=#236 id=236 data-nosnippet>236</a>            <span class="kw-2">&amp;</span>spec,
+<a href=#237 id=237 data-nosnippet>237</a>            plotms_options::raw_symbol_visibility(task),
+<a href=#238 id=238 data-nosnippet>238</a>            text_file.is_some(),
+<a href=#239 id=239 data-nosnippet>239</a>        )
+<a href=#240 id=240 data-nosnippet>240</a>        .map_err(|error| TaskFailure::validation(error).at(<span class="string">"vis"</span>))<span class="question-mark">?</span>;
+<a href=#241 id=241 data-nosnippet>241</a>        <span class="kw">let </span>plot = <span class="kw-2">&amp;</span>spec.plots[<span class="number">0</span>];
+<a href=#242 id=242 data-nosnippet>242</a>        <span class="kw">let </span>clock_reference = <span class="kw">if </span>(show || figure_file.is_some())
+<a href=#243 id=243 data-nosnippet>243</a>            &amp;&amp; (plot.x_axis == MsAxis::Time || plot.y_axes.contains(<span class="kw-2">&amp;</span>MsAxis::Time))
+<a href=#244 id=244 data-nosnippet>244</a>        {
+<a href=#245 id=245 data-nosnippet>245</a>            reference_midnight(built.min_time_mjd_s.into_iter())
+<a href=#246 id=246 data-nosnippet>246</a>        } <span class="kw">else </span>{
+<a href=#247 id=247 data-nosnippet>247</a>            <span class="prelude-val">None
+<a href=#248 id=248 data-nosnippet>248</a>        </span>};
+<a href=#249 id=249 data-nosnippet>249</a>        <span class="kw">if </span>show || figure_file.is_some() {
+<a href=#250 id=250 data-nosnippet>250</a>            <span class="kw">let </span>arrays = array_payload.ok_or_else(|| {
+<a href=#251 id=251 data-nosnippet>251</a>                TaskFailure::validation(<span class="string">"use casars.tasks.plotms for rendered figures"</span>)
+<a href=#252 id=252 data-nosnippet>252</a>            })<span class="question-mark">?</span>;
+<a href=#253 id=253 data-nosnippet>253</a>            <span class="kw">let </span>frame = plotms_figure::reporting_frame_catalogue(obs.catalogue(), plot);
+<a href=#254 id=254 data-nosnippet>254</a>            plots = plotms_figure::prepare(
+<a href=#255 id=255 data-nosnippet>255</a>                task,
+<a href=#256 id=256 data-nosnippet>256</a>                <span class="kw-2">&amp;</span>built.payload,
+<a href=#257 id=257 data-nosnippet>257</a>                arrays,
+<a href=#258 id=258 data-nosnippet>258</a>                figure_file,
+<a href=#259 id=259 data-nosnippet>259</a>                show,
+<a href=#260 id=260 data-nosnippet>260</a>                <span class="kw-2">&amp;</span>[],
+<a href=#261 id=261 data-nosnippet>261</a>                AxisPresentation {
+<a href=#262 id=262 data-nosnippet>262</a>                    spectra: <span class="kw-2">&amp;</span>[],
+<a href=#263 id=263 data-nosnippet>263</a>                    columns: options.figure_axis_columns(
+<a href=#264 id=264 data-nosnippet>264</a>                        options.plotms_axis_columns(),
+<a href=#265 id=265 data-nosnippet>265</a>                        <span class="bool-val">false</span>,
+<a href=#266 id=266 data-nosnippet>266</a>                        <span class="prelude-val">None</span>,
+<a href=#267 id=267 data-nosnippet>267</a>                    ),
+<a href=#268 id=268 data-nosnippet>268</a>                    spec: plot,
+<a href=#269 id=269 data-nosnippet>269</a>                    clock_reference,
+<a href=#270 id=270 data-nosnippet>270</a>                    frequency_frame: frame,
+<a href=#271 id=271 data-nosnippet>271</a>                },
+<a href=#272 id=272 data-nosnippet>272</a>            )<span class="question-mark">?</span>;
+<a href=#273 id=273 data-nosnippet>273</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(layout) = static_grid {
+<a href=#274 id=274 data-nosnippet>274</a>                plots[<span class="number">0</span>].document.layout = <span class="prelude-val">Some</span>(layout);
+<a href=#275 id=275 data-nosnippet>275</a>            }
+<a href=#276 id=276 data-nosnippet>276</a>        }
+<a href=#277 id=277 data-nosnippet>277</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(path) = text_file {
+<a href=#278 id=278 data-nosnippet>278</a>            plotms_text::write_export(
+<a href=#279 id=279 data-nosnippet>279</a>                task,
+<a href=#280 id=280 data-nosnippet>280</a>                MetadataSource::Observation(<span class="kw-2">&amp;</span>built.rows),
+<a href=#281 id=281 data-nosnippet>281</a>                <span class="kw-2">&amp;</span>built.payload,
+<a href=#282 id=282 data-nosnippet>282</a>                path,
+<a href=#283 id=283 data-nosnippet>283</a>                <span class="kw-2">&amp;</span>[],
+<a href=#284 id=284 data-nosnippet>284</a>                <span class="kw-2">&amp;</span>[],
+<a href=#285 id=285 data-nosnippet>285</a>                ExportAxes {
+<a href=#286 id=286 data-nosnippet>286</a>                    ordinates: <span class="kw-2">&amp;</span>spec.plots[<span class="number">0</span>].y_axes,
+<a href=#287 id=287 data-nosnippet>287</a>                    channel_major: <span class="bool-val">true</span>,
+<a href=#288 id=288 data-nosnippet>288</a>                },
+<a href=#289 id=289 data-nosnippet>289</a>            )<span class="question-mark">?</span>;
+<a href=#290 id=290 data-nosnippet>290</a>        }
+<a href=#291 id=291 data-nosnippet>291</a>    } <span class="kw">else </span>{
+<a href=#292 id=292 data-nosnippet>292</a>        <span class="kw">let </span>_spec = build_explore_spec(<span class="kw-2">&amp;</span>options, <span class="bool-val">false</span>, <span class="bool-val">true</span>).map_err(TaskFailure::validation)<span class="question-mark">?</span>;
+<a href=#293 id=293 data-nosnippet>293</a>        <span class="kw">let </span>_obs = open(<span class="kw-2">&amp;</span>options.ms_path, <span class="kw-2">&amp;</span>OpenOptions::default()).map_err(|error| {
+<a href=#294 id=294 data-nosnippet>294</a>            TaskFailure::execution(<span class="macro">format!</span>(<span class="string">"open MSv4 {}: {error}"</span>, options.ms_path.display()))
+<a href=#295 id=295 data-nosnippet>295</a>        })<span class="question-mark">?</span>;
+<a href=#296 id=296 data-nosnippet>296</a>    }
+<a href=#297 id=297 data-nosnippet>297</a>    <span class="kw">let _ </span>= MSV4_PROFILE;
+<a href=#298 id=298 data-nosnippet>298</a>    TaskSuccess::new(
+<a href=#299 id=299 data-nosnippet>299</a>        CasaValue::None,
+<a href=#300 id=300 data-nosnippet>300</a>        <span class="kw-2">&amp;</span><span class="macro">serde_json::json!</span>({<span class="string">"text_file"</span>: text_file, <span class="string">"plots"</span>: plots}),
+<a href=#301 id=301 data-nosnippet>301</a>    )
+<a href=#302 id=302 data-nosnippet>302</a>}
 </code></pre></div></section></main></body></html>

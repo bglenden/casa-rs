@@ -885,7 +885,7 @@
 <a href=#885 id=885 data-nosnippet>885</a>    path: <span class="kw-2">&amp;</span>Path,
 <a href=#886 id=886 data-nosnippet>886</a>    use_mask: bool,
 <a href=#887 id=887 data-nosnippet>887</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(ImageExpression&lt;T&gt;, Vec&lt;casa_images::ImageHistoryEntry&gt;), ImageError&gt; {
-<a href=#888 id=888 data-nosnippet>888</a>    <span class="kw">let </span>fits = FitsToolImport::open(path, <span class="number">0</span>, -<span class="number">1</span>)<span class="question-mark">?</span>;
+<a href=#888 id=888 data-nosnippet>888</a>    <span class="kw">let </span>fits = FitsToolImport::open_for_expression(path)<span class="question-mark">?</span>;
 <a href=#889 id=889 data-nosnippet>889</a>    <span class="kw">if </span>fits.hdu_index() &gt; <span class="number">1 </span>|| fits.is_tile_compressed() {
 <a href=#890 id=890 data-nosnippet>890</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(ImageError::CasaSelection(<span class="macro">format!</span>(
 <a href=#891 id=891 data-nosnippet>891</a>            <span class="string">"No data in the zeroth or first extension of {}"</span>,

@@ -42,7 +42,7 @@
 <a href=#42 id=42 data-nosnippet>42</a><span class="kw">use </span><span class="kw">super</span>::epoch::{EpochRef, MEpoch, MjdHighPrec};
 <a href=#43 id=43 data-nosnippet>43</a><span class="kw">use </span><span class="kw">super</span>::error::MeasureError;
 <a href=#44 id=44 data-nosnippet>44</a><span class="kw">use </span><span class="kw">super</span>::frequency::{C_M_PER_S, MFrequency};
-<a href=#45 id=45 data-nosnippet>45</a><span class="kw">use </span><span class="kw">super</span>::position::{MPosition, PositionComponents, PositionRef, decode_position_length};
+<a href=#45 id=45 data-nosnippet>45</a><span class="kw">use </span><span class="kw">super</span>::position::{MPosition, PositionComponents, PositionRef};
 <a href=#46 id=46 data-nosnippet>46</a><span class="kw">use </span><span class="kw">super</span>::radial_velocity::MRadialVelocity;
 <a href=#47 id=47 data-nosnippet>47</a>
 <a href=#48 id=48 data-nosnippet>48</a><span class="doccomment">/// Creates a quantity-like sub-record `{ value: &lt;v&gt;, unit: &lt;u&gt; }`.
@@ -226,429 +226,527 @@
 <a href=#226 id=226 data-nosnippet>226</a>///
 <a href=#227 id=227 data-nosnippet>227</a>/// Three lengths are Cartesian components. Two angles and a length, in
 <a href=#228 id=228 data-nosnippet>228</a>/// either order, are spherical coordinates in the declared frame.
-<a href=#229 id=229 data-nosnippet>229</a>/// Only absolute positions are supported. A relative measure needs its
-<a href=#230 id=230 data-nosnippet>230</a>/// reference origin, which an [`MPosition`] alone cannot preserve.
-<a href=#231 id=231 data-nosnippet>231</a></span><span class="kw">pub fn </span>position_from_record(rec: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;MPosition, MeasureError&gt; {
-<a href=#232 id=232 data-nosnippet>232</a>    <span class="kw">use </span>PositionComponents::{Cartesian, Spherical};
-<a href=#233 id=233 data-nosnippet>233</a>
-<a href=#234 id=234 data-nosnippet>234</a>    <span class="kw">if </span>rec.get(<span class="string">"offset"</span>).is_some() {
-<a href=#235 id=235 data-nosnippet>235</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
-<a href=#236 id=236 data-nosnippet>236</a>            reason: <span class="string">"position with a reference offset is unsupported (#3195)"</span>.into(),
-<a href=#237 id=237 data-nosnippet>237</a>        });
+<a href=#229 id=229 data-nosnippet>229</a>/// Resolves nested ITRF origins to an absolute site. A relative WGS84
+<a href=#230 id=230 data-nosnippet>230</a>/// position still requires signed-height handling (#3195). Keep the input
+<a href=#231 id=231 data-nosnippet>231</a>/// record for serialization when the distinction matters.
+<a href=#232 id=232 data-nosnippet>232</a></span><span class="kw">pub fn </span>position_from_record(rec: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;MPosition, MeasureError&gt; {
+<a href=#233 id=233 data-nosnippet>233</a>    <span class="kw">use </span>PositionComponents::{Cartesian, Spherical};
+<a href=#234 id=234 data-nosnippet>234</a>
+<a href=#235 id=235 data-nosnippet>235</a>    <span class="kw">if </span>rec.get(<span class="string">"offset"</span>).is_some() {
+<a href=#236 id=236 data-nosnippet>236</a>        <span class="kw">let </span>[x, y, z] = itrf_site_vector(rec)<span class="question-mark">?</span>;
+<a href=#237 id=237 data-nosnippet>237</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(MPosition::new_itrf(x, y, z));
 <a href=#238 id=238 data-nosnippet>238</a>    }
-<a href=#239 id=239 data-nosnippet>239</a>    <span class="kw">let </span>type_str = extract_string(rec, <span class="string">"type"</span>)<span class="question-mark">?</span>;
-<a href=#240 id=240 data-nosnippet>240</a>    <span class="kw">if </span>type_str != <span class="string">"position" </span>{
-<a href=#241 id=241 data-nosnippet>241</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
-<a href=#242 id=242 data-nosnippet>242</a>            reason: <span class="macro">format!</span>(<span class="string">"expected type 'position', got '{type_str}'"</span>),
-<a href=#243 id=243 data-nosnippet>243</a>        });
-<a href=#244 id=244 data-nosnippet>244</a>    }
-<a href=#245 id=245 data-nosnippet>245</a>
-<a href=#246 id=246 data-nosnippet>246</a>    <span class="kw">let </span>refer = extract_string(rec, <span class="string">"refer"</span>)<span class="question-mark">?</span>.parse()<span class="question-mark">?</span>;
-<a href=#247 id=247 data-nosnippet>247</a>    <span class="kw">let </span>component = |key| scalar_quantity(extract_sub_record(rec, key)<span class="question-mark">?</span>);
-<a href=#248 id=248 data-nosnippet>248</a>    <span class="kw">let </span>values = [component(<span class="string">"m0"</span>)<span class="question-mark">?</span>, component(<span class="string">"m1"</span>)<span class="question-mark">?</span>, component(<span class="string">"m2"</span>)<span class="question-mark">?</span>];
-<a href=#249 id=249 data-nosnippet>249</a>    <span class="kw">let </span>components = PositionComponents::from_quantities(<span class="kw-2">&amp;</span>values).ok_or_else(|| {
-<a href=#250 id=250 data-nosnippet>250</a>        MeasureError::InvalidRecord {
-<a href=#251 id=251 data-nosnippet>251</a>            reason: <span class="string">"expected three lengths, or a length before or after two angles"</span>.into(),
-<a href=#252 id=252 data-nosnippet>252</a>        }
-<a href=#253 id=253 data-nosnippet>253</a>    })<span class="question-mark">?</span>;
-<a href=#254 id=254 data-nosnippet>254</a>    <span class="prelude-val">Ok</span>(<span class="kw">match </span>(refer, components) {
-<a href=#255 id=255 data-nosnippet>255</a>        (PositionRef::ITRF, Cartesian([x, y, z])) =&gt; MPosition::new_itrf(x, y, z),
-<a href=#256 id=256 data-nosnippet>256</a>        (PositionRef::ITRF, Spherical([lon, lat, radius])) =&gt; {
-<a href=#257 id=257 data-nosnippet>257</a>            <span class="kw">let </span>(sin_lat, cos_lat) = lat.sin_cos();
-<a href=#258 id=258 data-nosnippet>258</a>            <span class="kw">let </span>(sin_lon, cos_lon) = lon.sin_cos();
-<a href=#259 id=259 data-nosnippet>259</a>            MPosition::new_itrf(
-<a href=#260 id=260 data-nosnippet>260</a>                radius * cos_lat * cos_lon,
-<a href=#261 id=261 data-nosnippet>261</a>                radius * cos_lat * sin_lon,
-<a href=#262 id=262 data-nosnippet>262</a>                radius * sin_lat,
-<a href=#263 id=263 data-nosnippet>263</a>            )
-<a href=#264 id=264 data-nosnippet>264</a>        }
-<a href=#265 id=265 data-nosnippet>265</a>        (PositionRef::WGS84, Spherical([lon, lat, height])) =&gt; {
-<a href=#266 id=266 data-nosnippet>266</a>            <span class="comment">// The native representation stores the signed height directly.
-<a href=#267 id=267 data-nosnippet>267</a>            </span>MPosition::new_wgs84(lon, lat, height)
-<a href=#268 id=268 data-nosnippet>268</a>        }
-<a href=#269 id=269 data-nosnippet>269</a>        (PositionRef::WGS84, Cartesian([x, y, z])) =&gt; {
-<a href=#270 id=270 data-nosnippet>270</a>            <span class="comment">// A WGS84 measure carries a vector directed along the ellipsoid
-<a href=#271 id=271 data-nosnippet>271</a>            // normal. Its magnitude encodes height, not geocentric radius.
-<a href=#272 id=272 data-nosnippet>272</a>            </span><span class="kw">let </span>(lon, lat, length) = MPosition::new_itrf(x, y, z).as_spherical();
-<a href=#273 id=273 data-nosnippet>273</a>            <span class="kw">if </span>length == <span class="number">0.0 </span>{
-<a href=#274 id=274 data-nosnippet>274</a>                <span class="comment">// MCPosition maps a zero WGS84 vector to the north pole.
-<a href=#275 id=275 data-nosnippet>275</a>                </span>MPosition::new_wgs84(<span class="number">0.0</span>, std::f64::consts::FRAC_PI_2, <span class="number">0.0</span>)
-<a href=#276 id=276 data-nosnippet>276</a>            } <span class="kw">else </span>{
-<a href=#277 id=277 data-nosnippet>277</a>                MPosition::new_wgs84(lon, lat, decode_position_length(length))
-<a href=#278 id=278 data-nosnippet>278</a>            }
-<a href=#279 id=279 data-nosnippet>279</a>        }
-<a href=#280 id=280 data-nosnippet>280</a>    })
-<a href=#281 id=281 data-nosnippet>281</a>}
-<a href=#282 id=282 data-nosnippet>282</a>
-<a href=#283 id=283 data-nosnippet>283</a><span class="comment">// ---------------------------------------------------------------------------
-<a href=#284 id=284 data-nosnippet>284</a>// MDirection
-<a href=#285 id=285 data-nosnippet>285</a>// ---------------------------------------------------------------------------
-<a href=#286 id=286 data-nosnippet>286</a>
-<a href=#287 id=287 data-nosnippet>287</a></span><span class="doccomment">/// Serializes an [`MDirection`] to a [`RecordValue`] compatible with C++ `MeasureHolder`.
-<a href=#288 id=288 data-nosnippet>288</a>///
-<a href=#289 id=289 data-nosnippet>289</a>/// Format: `{ type: "direction", refer: "J2000", m0: { value: lon_rad, unit: "rad" }, m1: { value: lat_rad, unit: "rad" } }`
-<a href=#290 id=290 data-nosnippet>290</a></span><span class="kw">pub fn </span>direction_to_record(dir: <span class="kw-2">&amp;</span>MDirection) -&gt; RecordValue {
-<a href=#291 id=291 data-nosnippet>291</a>    <span class="kw">let </span>(lon, lat) = dir.as_angles();
-<a href=#292 id=292 data-nosnippet>292</a>    RecordValue::new(<span class="macro">vec!</span>[
-<a href=#293 id=293 data-nosnippet>293</a>        RecordField::new(
-<a href=#294 id=294 data-nosnippet>294</a>            <span class="string">"type"</span>,
-<a href=#295 id=295 data-nosnippet>295</a>            Value::Scalar(ScalarValue::String(<span class="string">"direction"</span>.to_owned())),
-<a href=#296 id=296 data-nosnippet>296</a>        ),
-<a href=#297 id=297 data-nosnippet>297</a>        RecordField::new(
-<a href=#298 id=298 data-nosnippet>298</a>            <span class="string">"refer"</span>,
-<a href=#299 id=299 data-nosnippet>299</a>            Value::Scalar(ScalarValue::String(dir.refer().as_str().to_owned())),
-<a href=#300 id=300 data-nosnippet>300</a>        ),
-<a href=#301 id=301 data-nosnippet>301</a>        RecordField::new(<span class="string">"m0"</span>, Value::Record(quantity_record(lon, <span class="string">"rad"</span>))),
-<a href=#302 id=302 data-nosnippet>302</a>        RecordField::new(<span class="string">"m1"</span>, Value::Record(quantity_record(lat, <span class="string">"rad"</span>))),
-<a href=#303 id=303 data-nosnippet>303</a>    ])
-<a href=#304 id=304 data-nosnippet>304</a>}
-<a href=#305 id=305 data-nosnippet>305</a>
-<a href=#306 id=306 data-nosnippet>306</a><span class="doccomment">/// Deserialize a direction, resolving units and recursively adding any offset
-<a href=#307 id=307 data-nosnippet>307</a>/// in its parent frame. Frame-dependent offset conversions require a frame and
-<a href=#308 id=308 data-nosnippet>308</a>/// return an error here rather than dropping the offset.
-<a href=#309 id=309 data-nosnippet>309</a></span><span class="kw">pub fn </span>direction_from_record(rec: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;MDirection, MeasureError&gt; {
-<a href=#310 id=310 data-nosnippet>310</a>    <span class="kw">let </span>type_str = extract_string(rec, <span class="string">"type"</span>)<span class="question-mark">?</span>;
-<a href=#311 id=311 data-nosnippet>311</a>    <span class="kw">if </span>type_str != <span class="string">"direction" </span>{
-<a href=#312 id=312 data-nosnippet>312</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
-<a href=#313 id=313 data-nosnippet>313</a>            reason: <span class="macro">format!</span>(<span class="string">"expected type 'direction', got '{type_str}'"</span>),
-<a href=#314 id=314 data-nosnippet>314</a>        });
-<a href=#315 id=315 data-nosnippet>315</a>    }
-<a href=#316 id=316 data-nosnippet>316</a>
-<a href=#317 id=317 data-nosnippet>317</a>    <span class="kw">let </span>refer_str = extract_string(rec, <span class="string">"refer"</span>)<span class="question-mark">?</span>;
-<a href=#318 id=318 data-nosnippet>318</a>    <span class="kw">let </span>refer: DirectionRef = refer_str.parse()<span class="question-mark">?</span>;
+<a href=#239 id=239 data-nosnippet>239</a>    <span class="kw">let </span>(refer, components) = position_components(rec)<span class="question-mark">?</span>;
+<a href=#240 id=240 data-nosnippet>240</a>    <span class="prelude-val">Ok</span>(<span class="kw">match </span>(refer, components) {
+<a href=#241 id=241 data-nosnippet>241</a>        (PositionRef::ITRF, Cartesian([x, y, z])) =&gt; MPosition::new_itrf(x, y, z),
+<a href=#242 id=242 data-nosnippet>242</a>        (PositionRef::ITRF, Spherical([lon, lat, radius])) =&gt; {
+<a href=#243 id=243 data-nosnippet>243</a>            <span class="kw">let </span>(sin_lat, cos_lat) = lat.sin_cos();
+<a href=#244 id=244 data-nosnippet>244</a>            <span class="kw">let </span>(sin_lon, cos_lon) = lon.sin_cos();
+<a href=#245 id=245 data-nosnippet>245</a>            MPosition::new_itrf(
+<a href=#246 id=246 data-nosnippet>246</a>                radius * cos_lat * cos_lon,
+<a href=#247 id=247 data-nosnippet>247</a>                radius * cos_lat * sin_lon,
+<a href=#248 id=248 data-nosnippet>248</a>                radius * sin_lat,
+<a href=#249 id=249 data-nosnippet>249</a>            )
+<a href=#250 id=250 data-nosnippet>250</a>        }
+<a href=#251 id=251 data-nosnippet>251</a>        (PositionRef::WGS84, Spherical([lon, lat, height])) =&gt; {
+<a href=#252 id=252 data-nosnippet>252</a>            <span class="comment">// The native representation stores the signed height directly.
+<a href=#253 id=253 data-nosnippet>253</a>            </span>MPosition::new_wgs84(lon, lat, height)
+<a href=#254 id=254 data-nosnippet>254</a>        }
+<a href=#255 id=255 data-nosnippet>255</a>        (PositionRef::WGS84, Cartesian(vector)) =&gt; MPosition::from_wgs84_vector(vector),
+<a href=#256 id=256 data-nosnippet>256</a>    })
+<a href=#257 id=257 data-nosnippet>257</a>}
+<a href=#258 id=258 data-nosnippet>258</a>
+<a href=#259 id=259 data-nosnippet>259</a><span class="comment">// Keep the common absolute path free of a separate tuple return and call.
+<a href=#260 id=260 data-nosnippet>260</a></span><span class="attr">#[inline(always)]
+<a href=#261 id=261 data-nosnippet>261</a></span><span class="kw">fn </span>position_components(
+<a href=#262 id=262 data-nosnippet>262</a>    rec: <span class="kw-2">&amp;</span>RecordValue,
+<a href=#263 id=263 data-nosnippet>263</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(PositionRef, PositionComponents), MeasureError&gt; {
+<a href=#264 id=264 data-nosnippet>264</a>    <span class="kw">let </span>type_str = extract_string(rec, <span class="string">"type"</span>)<span class="question-mark">?</span>;
+<a href=#265 id=265 data-nosnippet>265</a>    <span class="kw">if </span>type_str != <span class="string">"position" </span>{
+<a href=#266 id=266 data-nosnippet>266</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
+<a href=#267 id=267 data-nosnippet>267</a>            reason: <span class="macro">format!</span>(<span class="string">"expected type 'position', got '{type_str}'"</span>),
+<a href=#268 id=268 data-nosnippet>268</a>        });
+<a href=#269 id=269 data-nosnippet>269</a>    }
+<a href=#270 id=270 data-nosnippet>270</a>
+<a href=#271 id=271 data-nosnippet>271</a>    <span class="kw">let </span>refer = extract_string(rec, <span class="string">"refer"</span>)<span class="question-mark">?</span>.parse()<span class="question-mark">?</span>;
+<a href=#272 id=272 data-nosnippet>272</a>    <span class="kw">let </span>component = |key| scalar_quantity(extract_sub_record(rec, key)<span class="question-mark">?</span>);
+<a href=#273 id=273 data-nosnippet>273</a>    <span class="kw">let </span>values = [component(<span class="string">"m0"</span>)<span class="question-mark">?</span>, component(<span class="string">"m1"</span>)<span class="question-mark">?</span>, component(<span class="string">"m2"</span>)<span class="question-mark">?</span>];
+<a href=#274 id=274 data-nosnippet>274</a>    <span class="kw">let </span>components = PositionComponents::from_quantities(<span class="kw-2">&amp;</span>values).ok_or_else(|| {
+<a href=#275 id=275 data-nosnippet>275</a>        MeasureError::InvalidRecord {
+<a href=#276 id=276 data-nosnippet>276</a>            reason: <span class="string">"expected three lengths, or a length before or after two angles"</span>.into(),
+<a href=#277 id=277 data-nosnippet>277</a>        }
+<a href=#278 id=278 data-nosnippet>278</a>    })<span class="question-mark">?</span>;
+<a href=#279 id=279 data-nosnippet>279</a>    <span class="prelude-val">Ok</span>((refer, components))
+<a href=#280 id=280 data-nosnippet>280</a>}
+<a href=#281 id=281 data-nosnippet>281</a>
+<a href=#282 id=282 data-nosnippet>282</a><span class="comment">// MeasConvert resolves the origin before adding the parent's MVPosition.
+<a href=#283 id=283 data-nosnippet>283</a>// Keep the raw Cartesian lengths throughout the addition.
+<a href=#284 id=284 data-nosnippet>284</a></span><span class="kw">fn </span>itrf_site_vector(rec: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;[f64; <span class="number">3</span>], MeasureError&gt; {
+<a href=#285 id=285 data-nosnippet>285</a>    <span class="kw">let </span>(refer, components) = position_components(rec)<span class="question-mark">?</span>;
+<a href=#286 id=286 data-nosnippet>286</a>    <span class="kw">if </span>refer != PositionRef::ITRF {
+<a href=#287 id=287 data-nosnippet>287</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
+<a href=#288 id=288 data-nosnippet>288</a>            reason: <span class="string">"WGS84 position in a reference offset is unsupported (#3195)"</span>.into(),
+<a href=#289 id=289 data-nosnippet>289</a>        });
+<a href=#290 id=290 data-nosnippet>290</a>    }
+<a href=#291 id=291 data-nosnippet>291</a>    <span class="kw">let </span>vector = <span class="kw">match </span>components {
+<a href=#292 id=292 data-nosnippet>292</a>        PositionComponents::Cartesian(xyz) =&gt; xyz,
+<a href=#293 id=293 data-nosnippet>293</a>        PositionComponents::Spherical([lon, lat, length]) =&gt; {
+<a href=#294 id=294 data-nosnippet>294</a>            <span class="kw">let </span>scale = <span class="kw">super</span>::position::encode_position_length(length);
+<a href=#295 id=295 data-nosnippet>295</a>            <span class="kw">let </span>(sin_lat, cos_lat) = lat.sin_cos();
+<a href=#296 id=296 data-nosnippet>296</a>            <span class="kw">let </span>(sin_lon, cos_lon) = lon.sin_cos();
+<a href=#297 id=297 data-nosnippet>297</a>            [
+<a href=#298 id=298 data-nosnippet>298</a>                cos_lon * cos_lat * scale,
+<a href=#299 id=299 data-nosnippet>299</a>                sin_lon * cos_lat * scale,
+<a href=#300 id=300 data-nosnippet>300</a>                sin_lat * scale,
+<a href=#301 id=301 data-nosnippet>301</a>            ]
+<a href=#302 id=302 data-nosnippet>302</a>        }
+<a href=#303 id=303 data-nosnippet>303</a>    };
+<a href=#304 id=304 data-nosnippet>304</a>    <span class="kw">match </span>rec.get(<span class="string">"offset"</span>) {
+<a href=#305 id=305 data-nosnippet>305</a>        <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(vector),
+<a href=#306 id=306 data-nosnippet>306</a>        <span class="prelude-val">Some</span>(Value::Record(origin)) =&gt; {
+<a href=#307 id=307 data-nosnippet>307</a>            <span class="kw">let </span>offset = itrf_site_vector(origin)<span class="question-mark">?</span>;
+<a href=#308 id=308 data-nosnippet>308</a>            <span class="prelude-val">Ok</span>(std::array::from_fn(|i| vector[i] + offset[i]))
+<a href=#309 id=309 data-nosnippet>309</a>        }
+<a href=#310 id=310 data-nosnippet>310</a>        <span class="prelude-val">Some</span>(<span class="kw">_</span>) =&gt; <span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
+<a href=#311 id=311 data-nosnippet>311</a>            reason: <span class="string">"position offset must be a record"</span>.into(),
+<a href=#312 id=312 data-nosnippet>312</a>        }),
+<a href=#313 id=313 data-nosnippet>313</a>    }
+<a href=#314 id=314 data-nosnippet>314</a>}
+<a href=#315 id=315 data-nosnippet>315</a>
+<a href=#316 id=316 data-nosnippet>316</a><span class="comment">// ---------------------------------------------------------------------------
+<a href=#317 id=317 data-nosnippet>317</a>// MDirection
+<a href=#318 id=318 data-nosnippet>318</a>// ---------------------------------------------------------------------------
 <a href=#319 id=319 data-nosnippet>319</a>
-<a href=#320 id=320 data-nosnippet>320</a>    <span class="kw">let </span>m0 = extract_sub_record(rec, <span class="string">"m0"</span>)<span class="question-mark">?</span>;
-<a href=#321 id=321 data-nosnippet>321</a>    <span class="kw">let </span>lon = angular_quantity(m0)<span class="question-mark">?</span>;
-<a href=#322 id=322 data-nosnippet>322</a>    <span class="kw">let </span>m1 = extract_sub_record(rec, <span class="string">"m1"</span>)<span class="question-mark">?</span>;
-<a href=#323 id=323 data-nosnippet>323</a>    <span class="kw">let </span>lat = angular_quantity(m1)<span class="question-mark">?</span>;
-<a href=#324 id=324 data-nosnippet>324</a>
-<a href=#325 id=325 data-nosnippet>325</a>    <span class="kw">let </span>direction = MDirection::from_angles(lon, lat, refer);
-<a href=#326 id=326 data-nosnippet>326</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(offset) = rec.get(<span class="string">"offset"</span>) {
-<a href=#327 id=327 data-nosnippet>327</a>        <span class="kw">let </span>Value::Record(offset) = offset <span class="kw">else </span>{
-<a href=#328 id=328 data-nosnippet>328</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
-<a href=#329 id=329 data-nosnippet>329</a>                reason: <span class="string">"direction offset must be a record"</span>.into(),
-<a href=#330 id=330 data-nosnippet>330</a>            });
-<a href=#331 id=331 data-nosnippet>331</a>        };
-<a href=#332 id=332 data-nosnippet>332</a>        <span class="kw">let </span>offset = direction_from_record(offset)<span class="question-mark">?</span>.convert_to(refer, <span class="kw-2">&amp;</span><span class="kw">super</span>::MeasFrame::new())<span class="question-mark">?</span>;
-<a href=#333 id=333 data-nosnippet>333</a>        <span class="kw">let </span>a = direction.cosines();
-<a href=#334 id=334 data-nosnippet>334</a>        <span class="kw">let </span>b = offset.cosines();
-<a href=#335 id=335 data-nosnippet>335</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(MDirection::from_cosines(
-<a href=#336 id=336 data-nosnippet>336</a>            std::array::from_fn(|i| a[i] + b[i]),
-<a href=#337 id=337 data-nosnippet>337</a>            refer,
-<a href=#338 id=338 data-nosnippet>338</a>        ));
-<a href=#339 id=339 data-nosnippet>339</a>    }
-<a href=#340 id=340 data-nosnippet>340</a>    <span class="prelude-val">Ok</span>(direction)
-<a href=#341 id=341 data-nosnippet>341</a>}
-<a href=#342 id=342 data-nosnippet>342</a>
-<a href=#343 id=343 data-nosnippet>343</a><span class="comment">// ---------------------------------------------------------------------------
-<a href=#344 id=344 data-nosnippet>344</a>// Scalar spectral measures
-<a href=#345 id=345 data-nosnippet>345</a>// ---------------------------------------------------------------------------
-<a href=#346 id=346 data-nosnippet>346</a>
-<a href=#347 id=347 data-nosnippet>347</a></span><span class="kw">fn </span>spectral_record(kind: <span class="kw-2">&amp;</span>str, refer: <span class="kw-2">&amp;</span>str, value: f64, unit: <span class="kw-2">&amp;</span>str) -&gt; RecordValue {
-<a href=#348 id=348 data-nosnippet>348</a>    RecordValue::new(<span class="macro">vec!</span>[
-<a href=#349 id=349 data-nosnippet>349</a>        RecordField::new(<span class="string">"type"</span>, ScalarValue::String(kind.to_owned()).into()),
-<a href=#350 id=350 data-nosnippet>350</a>        RecordField::new(<span class="string">"refer"</span>, ScalarValue::String(refer.to_owned()).into()),
-<a href=#351 id=351 data-nosnippet>351</a>        RecordField::new(<span class="string">"m0"</span>, quantity_record(value, unit).into()),
-<a href=#352 id=352 data-nosnippet>352</a>    ])
-<a href=#353 id=353 data-nosnippet>353</a>}
-<a href=#354 id=354 data-nosnippet>354</a>
-<a href=#355 id=355 data-nosnippet>355</a><span class="kw">fn </span>spectral_m0&lt;<span class="lifetime">'a</span>, R: std::str::FromStr&lt;<span class="prelude-val">Err </span>= MeasureError&gt;&gt;(
-<a href=#356 id=356 data-nosnippet>356</a>    rec: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>RecordValue,
-<a href=#357 id=357 data-nosnippet>357</a>    kind: <span class="kw-2">&amp;</span>str,
-<a href=#358 id=358 data-nosnippet>358</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(R, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>RecordValue), MeasureError&gt; {
-<a href=#359 id=359 data-nosnippet>359</a>    <span class="kw">let </span>actual = extract_string(rec, <span class="string">"type"</span>)<span class="question-mark">?</span>;
-<a href=#360 id=360 data-nosnippet>360</a>    <span class="kw">if </span>!actual.eq_ignore_ascii_case(kind) {
-<a href=#361 id=361 data-nosnippet>361</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
-<a href=#362 id=362 data-nosnippet>362</a>            reason: <span class="macro">format!</span>(<span class="string">"expected type '{kind}', got '{actual}'"</span>),
-<a href=#363 id=363 data-nosnippet>363</a>        });
-<a href=#364 id=364 data-nosnippet>364</a>    }
-<a href=#365 id=365 data-nosnippet>365</a>    <span class="kw">let </span>refer = extract_string(rec, <span class="string">"refer"</span>)<span class="question-mark">?</span>.parse()<span class="question-mark">?</span>;
-<a href=#366 id=366 data-nosnippet>366</a>    <span class="kw">let </span>m0 = extract_sub_record(rec, <span class="string">"m0"</span>)<span class="question-mark">?</span>;
-<a href=#367 id=367 data-nosnippet>367</a>    <span class="comment">// MeasureHolder reads consecutive quantity records. These measures take one.
-<a href=#368 id=368 data-nosnippet>368</a>    </span><span class="kw">if </span><span class="macro">matches!</span>(rec.get(<span class="string">"m1"</span>), <span class="prelude-val">Some</span>(Value::Record(<span class="kw">_</span>))) {
-<a href=#369 id=369 data-nosnippet>369</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
-<a href=#370 id=370 data-nosnippet>370</a>            reason: <span class="macro">format!</span>(<span class="string">"{kind} takes only one quantity"</span>),
-<a href=#371 id=371 data-nosnippet>371</a>        });
-<a href=#372 id=372 data-nosnippet>372</a>    }
-<a href=#373 id=373 data-nosnippet>373</a>    <span class="prelude-val">Ok</span>((refer, m0))
-<a href=#374 id=374 data-nosnippet>374</a>}
-<a href=#375 id=375 data-nosnippet>375</a>
-<a href=#376 id=376 data-nosnippet>376</a><span class="doccomment">/// Serializes an [`MFrequency`] in Hz in C++ `MeasureHolder` format.
-<a href=#377 id=377 data-nosnippet>377</a></span><span class="kw">pub fn </span>frequency_to_record(freq: <span class="kw-2">&amp;</span>MFrequency) -&gt; RecordValue {
-<a href=#378 id=378 data-nosnippet>378</a>    spectral_record(<span class="string">"frequency"</span>, freq.refer().as_str(), freq.hz(), <span class="string">"Hz"</span>)
-<a href=#379 id=379 data-nosnippet>379</a>}
-<a href=#380 id=380 data-nosnippet>380</a>
-<a href=#381 id=381 data-nosnippet>381</a><span class="doccomment">/// Deserialize a frequency-like quantity and recursively add any offset in
-<a href=#382 id=382 data-nosnippet>382</a>/// its parent frame. Conversions requiring an unavailable frame return an error.
-<a href=#383 id=383 data-nosnippet>383</a></span><span class="kw">pub fn </span>frequency_from_record(rec: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;MFrequency, MeasureError&gt; {
-<a href=#384 id=384 data-nosnippet>384</a>    <span class="kw">let </span>(refer, m0) = spectral_m0(rec, <span class="string">"frequency"</span>)<span class="question-mark">?</span>;
-<a href=#385 id=385 data-nosnippet>385</a>    <span class="kw">let </span>quantity = scalar_quantity(m0)<span class="question-mark">?</span>;
-<a href=#386 id=386 data-nosnippet>386</a>    <span class="kw">let </span><span class="kw-2">mut </span>hz = <span class="kw">crate</span>::quanta::casacore::frequency_hz(<span class="kw-2">&amp;</span>quantity).ok_or_else(|| {
-<a href=#387 id=387 data-nosnippet>387</a>        MeasureError::InvalidRecord {
-<a href=#388 id=388 data-nosnippet>388</a>            reason: <span class="string">"frequency quantity has incompatible units"</span>.into(),
-<a href=#389 id=389 data-nosnippet>389</a>        }
-<a href=#390 id=390 data-nosnippet>390</a>    })<span class="question-mark">?</span>;
-<a href=#391 id=391 data-nosnippet>391</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(offset) = rec.get(<span class="string">"offset"</span>) {
-<a href=#392 id=392 data-nosnippet>392</a>        <span class="kw">let </span>Value::Record(offset) = offset <span class="kw">else </span>{
-<a href=#393 id=393 data-nosnippet>393</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
-<a href=#394 id=394 data-nosnippet>394</a>                reason: <span class="string">"frequency offset must be a record"</span>.into(),
-<a href=#395 id=395 data-nosnippet>395</a>            });
-<a href=#396 id=396 data-nosnippet>396</a>        };
-<a href=#397 id=397 data-nosnippet>397</a>        hz += frequency_from_record(offset)<span class="question-mark">?
-<a href=#398 id=398 data-nosnippet>398</a>            </span>.convert_to(refer, <span class="kw-2">&amp;</span><span class="kw">super</span>::MeasFrame::new())<span class="question-mark">?
-<a href=#399 id=399 data-nosnippet>399</a>            </span>.hz();
-<a href=#400 id=400 data-nosnippet>400</a>    }
-<a href=#401 id=401 data-nosnippet>401</a>    <span class="prelude-val">Ok</span>(MFrequency::new(hz, refer))
-<a href=#402 id=402 data-nosnippet>402</a>}
-<a href=#403 id=403 data-nosnippet>403</a>
-<a href=#404 id=404 data-nosnippet>404</a><span class="comment">// Repeated velocity records otherwise lock the unit cache for every scalar.
-<a href=#405 id=405 data-nosnippet>405</a>// Keep two fixed-size entries per thread. User and FITS definitions can
-<a href=#406 id=406 data-nosnippet>406</a>// change the meaning of a unit, so match the registry state before reuse.
-<a href=#407 id=407 data-nosnippet>407</a></span><span class="kw">fn </span>velocity_unit(name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;UnitVal, MeasureError&gt; {
-<a href=#408 id=408 data-nosnippet>408</a>    <span class="macro">thread_local!</span> {
-<a href=#409 id=409 data-nosnippet>409</a>        <span class="kw">static </span>MS: Cell&lt;<span class="prelude-ty">Option</span>&lt;(UnitState, UnitVal)&gt;&gt; = <span class="kw">const </span>{ Cell::new(<span class="prelude-val">None</span>) };
-<a href=#410 id=410 data-nosnippet>410</a>        <span class="kw">static </span>KMS: Cell&lt;<span class="prelude-ty">Option</span>&lt;(UnitState, UnitVal)&gt;&gt; = <span class="kw">const </span>{ Cell::new(<span class="prelude-val">None</span>) };
-<a href=#411 id=411 data-nosnippet>411</a>    }
-<a href=#412 id=412 data-nosnippet>412</a>    <span class="kw">let </span>parse = || {
-<a href=#413 id=413 data-nosnippet>413</a>        Unit::new(name)
-<a href=#414 id=414 data-nosnippet>414</a>            .map(|unit| <span class="kw-2">*</span>unit.val())
-<a href=#415 id=415 data-nosnippet>415</a>            .map_err(|error| MeasureError::InvalidRecord {
-<a href=#416 id=416 data-nosnippet>416</a>                reason: error.to_string(),
-<a href=#417 id=417 data-nosnippet>417</a>            })
-<a href=#418 id=418 data-nosnippet>418</a>    };
-<a href=#419 id=419 data-nosnippet>419</a>    <span class="kw">let </span>slot = <span class="kw">match </span>name {
-<a href=#420 id=420 data-nosnippet>420</a>        <span class="string">"m/s" </span>=&gt; <span class="kw-2">&amp;</span>MS,
-<a href=#421 id=421 data-nosnippet>421</a>        <span class="string">"km/s" </span>=&gt; <span class="kw-2">&amp;</span>KMS,
-<a href=#422 id=422 data-nosnippet>422</a>        <span class="kw">_ </span>=&gt; <span class="kw">return </span>parse(),
-<a href=#423 id=423 data-nosnippet>423</a>    };
-<a href=#424 id=424 data-nosnippet>424</a>    <span class="kw">let </span>state = global_registry().unit_state();
-<a href=#425 id=425 data-nosnippet>425</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>((previous, unit)) = slot.get()
-<a href=#426 id=426 data-nosnippet>426</a>        &amp;&amp; previous == state
-<a href=#427 id=427 data-nosnippet>427</a>    {
-<a href=#428 id=428 data-nosnippet>428</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(unit);
-<a href=#429 id=429 data-nosnippet>429</a>    }
-<a href=#430 id=430 data-nosnippet>430</a>    <span class="kw">let </span>unit = parse()<span class="question-mark">?</span>;
-<a href=#431 id=431 data-nosnippet>431</a>    slot.set(<span class="prelude-val">Some</span>((state, unit)));
-<a href=#432 id=432 data-nosnippet>432</a>    <span class="prelude-val">Ok</span>(unit)
-<a href=#433 id=433 data-nosnippet>433</a>}
-<a href=#434 id=434 data-nosnippet>434</a>
-<a href=#435 id=435 data-nosnippet>435</a><span class="kw">fn </span>velocity_value(m0: <span class="kw-2">&amp;</span>RecordValue, doppler: bool) -&gt; <span class="prelude-ty">Result</span>&lt;f64, MeasureError&gt; {
-<a href=#436 id=436 data-nosnippet>436</a>    <span class="kw">let </span>value = extract_quantity_value(m0)<span class="question-mark">?</span>;
-<a href=#437 id=437 data-nosnippet>437</a>    <span class="kw">let </span>name = extract_string(m0, <span class="string">"unit"</span>)<span class="question-mark">?</span>;
-<a href=#438 id=438 data-nosnippet>438</a>    <span class="kw">if </span>doppler &amp;&amp; name.is_empty() {
-<a href=#439 id=439 data-nosnippet>439</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(value);
-<a href=#440 id=440 data-nosnippet>440</a>    }
-<a href=#441 id=441 data-nosnippet>441</a>    <span class="kw">let </span>unit = velocity_unit(name)<span class="question-mark">?</span>;
-<a href=#442 id=442 data-nosnippet>442</a>    <span class="kw">if </span>doppler &amp;&amp; unit.dim.is_dimensionless() {
-<a href=#443 id=443 data-nosnippet>443</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(value * unit.factor);
-<a href=#444 id=444 data-nosnippet>444</a>    }
-<a href=#445 id=445 data-nosnippet>445</a>    <span class="kw">if </span>!unit.conformant(<span class="kw-2">&amp;</span>(UnitVal::LENGTH / UnitVal::TIME)) {
-<a href=#446 id=446 data-nosnippet>446</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
-<a href=#447 id=447 data-nosnippet>447</a>            reason: <span class="macro">format!</span>(<span class="string">"expected velocity, got unit '{name}'"</span>),
-<a href=#448 id=448 data-nosnippet>448</a>        });
-<a href=#449 id=449 data-nosnippet>449</a>    }
-<a href=#450 id=450 data-nosnippet>450</a>    <span class="kw">let </span>scale = unit.factor;
-<a href=#451 id=451 data-nosnippet>451</a>    <span class="prelude-val">Ok</span>(value * <span class="kw">if </span>doppler { scale / C_M_PER_S } <span class="kw">else </span>{ scale })
-<a href=#452 id=452 data-nosnippet>452</a>}
-<a href=#453 id=453 data-nosnippet>453</a>
-<a href=#454 id=454 data-nosnippet>454</a><span class="doccomment">/// Serializes an [`MDoppler`] as a dimensionless value in its own convention.
-<a href=#455 id=455 data-nosnippet>455</a></span><span class="kw">pub fn </span>doppler_to_record(doppler: <span class="kw-2">&amp;</span>MDoppler) -&gt; RecordValue {
-<a href=#456 id=456 data-nosnippet>456</a>    spectral_record(<span class="string">"doppler"</span>, doppler.refer().as_str(), doppler.value(), <span class="string">""</span>)
-<a href=#457 id=457 data-nosnippet>457</a>}
-<a href=#458 id=458 data-nosnippet>458</a>
-<a href=#459 id=459 data-nosnippet>459</a><span class="doccomment">/// Reads a dimensionless Doppler value or a velocity in the given convention.
-<a href=#460 id=460 data-nosnippet>460</a>/// C++ `MVDoppler::makeD` scales velocity units by the speed of light.
-<a href=#461 id=461 data-nosnippet>461</a>/// Returns the `m0` value without applying a reference offset.
-<a href=#462 id=462 data-nosnippet>462</a></span><span class="kw">pub fn </span>doppler_from_record(rec: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;MDoppler, MeasureError&gt; {
-<a href=#463 id=463 data-nosnippet>463</a>    <span class="kw">let </span>(refer, m0) = spectral_m0(rec, <span class="string">"doppler"</span>)<span class="question-mark">?</span>;
-<a href=#464 id=464 data-nosnippet>464</a>    <span class="prelude-val">Ok</span>(MDoppler::new(velocity_value(m0, <span class="bool-val">true</span>)<span class="question-mark">?</span>, refer))
-<a href=#465 id=465 data-nosnippet>465</a>}
-<a href=#466 id=466 data-nosnippet>466</a>
-<a href=#467 id=467 data-nosnippet>467</a><span class="doccomment">/// Serializes an [`MRadialVelocity`] in m/s in C++ `MeasureHolder` format.
-<a href=#468 id=468 data-nosnippet>468</a></span><span class="kw">pub fn </span>radial_velocity_to_record(rv: <span class="kw-2">&amp;</span>MRadialVelocity) -&gt; RecordValue {
-<a href=#469 id=469 data-nosnippet>469</a>    spectral_record(<span class="string">"radialvelocity"</span>, rv.refer().as_str(), rv.ms(), <span class="string">"m/s"</span>)
-<a href=#470 id=470 data-nosnippet>470</a>}
-<a href=#471 id=471 data-nosnippet>471</a>
-<a href=#472 id=472 data-nosnippet>472</a><span class="doccomment">/// Reads a radial velocity in any velocity unit and converts it to m/s.
-<a href=#473 id=473 data-nosnippet>473</a>/// Returns the `m0` value without applying a reference offset.
-<a href=#474 id=474 data-nosnippet>474</a></span><span class="kw">pub fn </span>radial_velocity_from_record(rec: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;MRadialVelocity, MeasureError&gt; {
-<a href=#475 id=475 data-nosnippet>475</a>    <span class="kw">let </span>(refer, m0) = spectral_m0(rec, <span class="string">"radialvelocity"</span>)<span class="question-mark">?</span>;
-<a href=#476 id=476 data-nosnippet>476</a>    <span class="prelude-val">Ok</span>(MRadialVelocity::new(velocity_value(m0, <span class="bool-val">false</span>)<span class="question-mark">?</span>, refer))
-<a href=#477 id=477 data-nosnippet>477</a>}
-<a href=#478 id=478 data-nosnippet>478</a>
-<a href=#479 id=479 data-nosnippet>479</a><span class="kw">fn </span>scalar_quantity(record: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;Quantity, MeasureError&gt; {
-<a href=#480 id=480 data-nosnippet>480</a>    Quantity::new(
-<a href=#481 id=481 data-nosnippet>481</a>        extract_quantity_value(record)<span class="question-mark">?</span>,
-<a href=#482 id=482 data-nosnippet>482</a>        extract_string(record, <span class="string">"unit"</span>)<span class="question-mark">?</span>,
-<a href=#483 id=483 data-nosnippet>483</a>    )
-<a href=#484 id=484 data-nosnippet>484</a>    .map_err(|error| MeasureError::InvalidRecord {
-<a href=#485 id=485 data-nosnippet>485</a>        reason: error.to_string(),
-<a href=#486 id=486 data-nosnippet>486</a>    })
-<a href=#487 id=487 data-nosnippet>487</a>}
-<a href=#488 id=488 data-nosnippet>488</a>
-<a href=#489 id=489 data-nosnippet>489</a><span class="kw">fn </span>angular_quantity(record: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;f64, MeasureError&gt; {
-<a href=#490 id=490 data-nosnippet>490</a>    scalar_quantity(record)<span class="question-mark">?
-<a href=#491 id=491 data-nosnippet>491</a>        </span>.get_value_in(<span class="kw-2">&amp;</span><span class="kw">crate</span>::quanta::Unit::new(<span class="string">"rad"</span>).expect(<span class="string">"rad"</span>))
-<a href=#492 id=492 data-nosnippet>492</a>        .map_err(|error| MeasureError::InvalidRecord {
-<a href=#493 id=493 data-nosnippet>493</a>            reason: error.to_string(),
-<a href=#494 id=494 data-nosnippet>494</a>        })
-<a href=#495 id=495 data-nosnippet>495</a>}
-<a href=#496 id=496 data-nosnippet>496</a>
-<a href=#497 id=497 data-nosnippet>497</a><span class="attr">#[cfg(test)]
-<a href=#498 id=498 data-nosnippet>498</a></span><span class="kw">mod </span>tests {
-<a href=#499 id=499 data-nosnippet>499</a>
-<a href=#500 id=500 data-nosnippet>500</a>    <span class="attr">#[test]
-<a href=#501 id=501 data-nosnippet>501</a>    </span><span class="kw">fn </span>direction_record_converts_literal_degrees_and_offsets() {
-<a href=#502 id=502 data-nosnippet>502</a>        <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#503 id=503 data-nosnippet>503</a>        <span class="kw">let </span>literal = |lon, lat| {
-<a href=#504 id=504 data-nosnippet>504</a>            RecordValue::new(<span class="macro">vec!</span>[
-<a href=#505 id=505 data-nosnippet>505</a>                RecordField::new(
-<a href=#506 id=506 data-nosnippet>506</a>                    <span class="string">"type"</span>,
-<a href=#507 id=507 data-nosnippet>507</a>                    Value::Scalar(ScalarValue::String(<span class="string">"direction"</span>.into())),
-<a href=#508 id=508 data-nosnippet>508</a>                ),
-<a href=#509 id=509 data-nosnippet>509</a>                RecordField::new(<span class="string">"refer"</span>, Value::Scalar(ScalarValue::String(<span class="string">"J2000"</span>.into()))),
-<a href=#510 id=510 data-nosnippet>510</a>                RecordField::new(<span class="string">"m0"</span>, Value::Record(quantity_record(lon, <span class="string">"deg"</span>))),
-<a href=#511 id=511 data-nosnippet>511</a>                RecordField::new(<span class="string">"m1"</span>, Value::Record(quantity_record(lat, <span class="string">"deg"</span>))),
-<a href=#512 id=512 data-nosnippet>512</a>            ])
-<a href=#513 id=513 data-nosnippet>513</a>        };
-<a href=#514 id=514 data-nosnippet>514</a>        <span class="kw">let </span><span class="kw-2">mut </span>record = literal(<span class="number">10.0</span>, <span class="number">20.0</span>);
-<a href=#515 id=515 data-nosnippet>515</a>        <span class="kw">let </span>direction = direction_from_record(<span class="kw-2">&amp;</span>record).unwrap();
-<a href=#516 id=516 data-nosnippet>516</a>        <span class="macro">assert!</span>((direction.longitude_rad() - <span class="number">10_f64</span>.to_radians()).abs() &lt; <span class="number">1e-14</span>);
-<a href=#517 id=517 data-nosnippet>517</a>        <span class="macro">assert!</span>((direction.latitude_rad() - <span class="number">20_f64</span>.to_radians()).abs() &lt; <span class="number">1e-14</span>);
-<a href=#518 id=518 data-nosnippet>518</a>        record.push(RecordField::new(<span class="string">"offset"</span>, Value::Record(literal(<span class="number">1.0</span>, <span class="number">2.0</span>))));
-<a href=#519 id=519 data-nosnippet>519</a>        <span class="kw">let </span>direction = direction_from_record(<span class="kw-2">&amp;</span>record).unwrap();
-<a href=#520 id=520 data-nosnippet>520</a>        <span class="comment">// CASA 6.7.6.14: normalize the sum of the two unit vectors.
-<a href=#521 id=521 data-nosnippet>521</a>        </span><span class="macro">assert!</span>((direction.longitude_rad() - <span class="number">0.09357013859716576</span>).abs() &lt; <span class="number">1e-14</span>);
-<a href=#522 id=522 data-nosnippet>522</a>        <span class="macro">assert!</span>((direction.latitude_rad() - <span class="number">0.19256478004309824</span>).abs() &lt; <span class="number">1e-14</span>);
-<a href=#523 id=523 data-nosnippet>523</a>    }
-<a href=#524 id=524 data-nosnippet>524</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#525 id=525 data-nosnippet>525</a>
-<a href=#526 id=526 data-nosnippet>526</a>    <span class="attr">#[test]
-<a href=#527 id=527 data-nosnippet>527</a>    </span><span class="kw">fn </span>epoch_record_roundtrip() {
-<a href=#528 id=528 data-nosnippet>528</a>        <span class="kw">let </span>epoch = MEpoch::from_mjd(<span class="number">51544.5</span>, EpochRef::UTC);
-<a href=#529 id=529 data-nosnippet>529</a>        <span class="kw">let </span>rec = epoch_to_record(<span class="kw-2">&amp;</span>epoch);
-<a href=#530 id=530 data-nosnippet>530</a>        <span class="kw">let </span>decoded = epoch_from_record(<span class="kw-2">&amp;</span>rec).unwrap();
-<a href=#531 id=531 data-nosnippet>531</a>
-<a href=#532 id=532 data-nosnippet>532</a>        <span class="macro">assert_eq!</span>(decoded.refer(), EpochRef::UTC);
-<a href=#533 id=533 data-nosnippet>533</a>        <span class="macro">assert!</span>((decoded.value().as_mjd() - <span class="number">51544.5</span>).abs() &lt; <span class="number">1e-12</span>);
-<a href=#534 id=534 data-nosnippet>534</a>    }
-<a href=#535 id=535 data-nosnippet>535</a>
-<a href=#536 id=536 data-nosnippet>536</a>    <span class="attr">#[test]
-<a href=#537 id=537 data-nosnippet>537</a>    </span><span class="kw">fn </span>epoch_record_field_names() {
-<a href=#538 id=538 data-nosnippet>538</a>        <span class="kw">let </span>epoch = MEpoch::from_mjd(<span class="number">51544.5</span>, EpochRef::TAI);
-<a href=#539 id=539 data-nosnippet>539</a>        <span class="kw">let </span>rec = epoch_to_record(<span class="kw-2">&amp;</span>epoch);
-<a href=#540 id=540 data-nosnippet>540</a>
-<a href=#541 id=541 data-nosnippet>541</a>        <span class="macro">assert_eq!</span>(
-<a href=#542 id=542 data-nosnippet>542</a>            rec.get(<span class="string">"type"</span>),
-<a href=#543 id=543 data-nosnippet>543</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>Value::Scalar(ScalarValue::String(<span class="string">"epoch"</span>.to_owned())))
-<a href=#544 id=544 data-nosnippet>544</a>        );
-<a href=#545 id=545 data-nosnippet>545</a>        <span class="macro">assert_eq!</span>(
-<a href=#546 id=546 data-nosnippet>546</a>            rec.get(<span class="string">"refer"</span>),
-<a href=#547 id=547 data-nosnippet>547</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>Value::Scalar(ScalarValue::String(<span class="string">"TAI"</span>.to_owned())))
-<a href=#548 id=548 data-nosnippet>548</a>        );
-<a href=#549 id=549 data-nosnippet>549</a>        <span class="macro">assert!</span>(rec.get(<span class="string">"m0"</span>).is_some());
-<a href=#550 id=550 data-nosnippet>550</a>    }
-<a href=#551 id=551 data-nosnippet>551</a>
-<a href=#552 id=552 data-nosnippet>552</a>    <span class="attr">#[test]
-<a href=#553 id=553 data-nosnippet>553</a>    </span><span class="kw">fn </span>epoch_record_keeps_the_reference_and_offset() {
-<a href=#554 id=554 data-nosnippet>554</a>        <span class="kw">let </span>offset = MEpoch::from_mjd(<span class="number">60_000.25</span>, EpochRef::TT);
-<a href=#555 id=555 data-nosnippet>555</a>        <span class="kw">let </span>epoch = MEpoch::from_mjd(<span class="number">0.125</span>, EpochRef::TT).with_offset(offset);
-<a href=#556 id=556 data-nosnippet>556</a>        <span class="kw">let </span>record = epoch_to_record(<span class="kw-2">&amp;</span>epoch);
-<a href=#557 id=557 data-nosnippet>557</a>        <span class="kw">let </span>restored = epoch_from_record(<span class="kw-2">&amp;</span>record).unwrap();
-<a href=#558 id=558 data-nosnippet>558</a>        <span class="kw">let </span>absolute = restored
-<a href=#559 id=559 data-nosnippet>559</a>            .convert_to(EpochRef::TT, <span class="kw-2">&amp;</span><span class="kw">crate</span>::measures::MeasFrame::new())
-<a href=#560 id=560 data-nosnippet>560</a>            .unwrap();
-<a href=#561 id=561 data-nosnippet>561</a>        <span class="macro">assert_eq!</span>(absolute.value(), MjdHighPrec::new(<span class="number">60_000.0</span>, <span class="number">0.375</span>));
-<a href=#562 id=562 data-nosnippet>562</a>        <span class="macro">assert_eq!</span>(
-<a href=#563 id=563 data-nosnippet>563</a>            record.get(<span class="string">"refer"</span>),
-<a href=#564 id=564 data-nosnippet>564</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>Value::Scalar(ScalarValue::String(<span class="string">"TDT"</span>.into())))
-<a href=#565 id=565 data-nosnippet>565</a>        );
-<a href=#566 id=566 data-nosnippet>566</a>        <span class="kw">let </span>razed = epoch_to_record(<span class="kw-2">&amp;</span>epoch.with_razing(<span class="bool-val">true</span>));
-<a href=#567 id=567 data-nosnippet>567</a>        <span class="kw">let </span>restored = epoch_from_record(<span class="kw-2">&amp;</span>razed).unwrap();
-<a href=#568 id=568 data-nosnippet>568</a>        <span class="macro">assert!</span>(restored.is_razing());
-<a href=#569 id=569 data-nosnippet>569</a>        <span class="macro">assert!</span>(restored.offset().is_some());
-<a href=#570 id=570 data-nosnippet>570</a>    }
-<a href=#571 id=571 data-nosnippet>571</a>
-<a href=#572 id=572 data-nosnippet>572</a>    <span class="attr">#[test]
-<a href=#573 id=573 data-nosnippet>573</a>    </span><span class="kw">fn </span>position_record_normalizes_height_units() {
-<a href=#574 id=574 data-nosnippet>574</a>        <span class="kw">let </span><span class="kw-2">mut </span>rec = position_to_record(<span class="kw-2">&amp;</span>MPosition::new_wgs84(<span class="number">0.1</span>, <span class="number">0.3</span>, <span class="number">0.</span>));
-<a href=#575 id=575 data-nosnippet>575</a>        rec.upsert(<span class="string">"m2"</span>, <span class="kw">super</span>::quantity_record(<span class="number">2.</span>, <span class="string">"km"</span>).into());
-<a href=#576 id=576 data-nosnippet>576</a>        <span class="macro">assert_eq!</span>(position_from_record(<span class="kw-2">&amp;</span>rec).unwrap().values()[<span class="number">2</span>], <span class="number">2000.</span>);
-<a href=#577 id=577 data-nosnippet>577</a>        rec.upsert(<span class="string">"m2"</span>, <span class="kw">super</span>::quantity_record(<span class="number">2.</span>, <span class="string">"s"</span>).into());
-<a href=#578 id=578 data-nosnippet>578</a>        <span class="macro">assert!</span>(position_from_record(<span class="kw-2">&amp;</span>rec).is_err());
-<a href=#579 id=579 data-nosnippet>579</a>    }
-<a href=#580 id=580 data-nosnippet>580</a>
-<a href=#581 id=581 data-nosnippet>581</a>    <span class="attr">#[test]
-<a href=#582 id=582 data-nosnippet>582</a>    </span><span class="kw">fn </span>position_record_distinguishes_lengths_and_angles() {
-<a href=#583 id=583 data-nosnippet>583</a>        <span class="kw">let </span><span class="kw-2">mut </span>rec = position_to_record(<span class="kw-2">&amp;</span>MPosition::new_itrf(<span class="number">0.0</span>, <span class="number">0.0</span>, <span class="number">0.0</span>));
-<a href=#584 id=584 data-nosnippet>584</a>        <span class="kw">let </span><span class="kw-2">mut </span>set = |values: [(f64, <span class="kw-2">&amp;</span>str); <span class="number">3</span>]| {
-<a href=#585 id=585 data-nosnippet>585</a>            <span class="kw">for </span>(key, (value, unit)) <span class="kw">in </span>[<span class="string">"m0"</span>, <span class="string">"m1"</span>, <span class="string">"m2"</span>].into_iter().zip(values) {
-<a href=#586 id=586 data-nosnippet>586</a>                rec.upsert(key, <span class="kw">super</span>::quantity_record(value, unit).into());
-<a href=#587 id=587 data-nosnippet>587</a>            }
-<a href=#588 id=588 data-nosnippet>588</a>            position_from_record(<span class="kw-2">&amp;</span>rec)
-<a href=#589 id=589 data-nosnippet>589</a>        };
-<a href=#590 id=590 data-nosnippet>590</a>        <span class="kw">let </span>cartesian = set([(<span class="number">3.5</span>, <span class="string">"km"</span>), (-<span class="number">42.</span>, <span class="string">"m"</span>), (<span class="number">120.</span>, <span class="string">"cm"</span>)]).unwrap();
-<a href=#591 id=591 data-nosnippet>591</a>        <span class="macro">assert_eq!</span>(cartesian.values(), [<span class="number">3500.</span>, -<span class="number">42.</span>, <span class="number">1.2</span>]);
-<a href=#592 id=592 data-nosnippet>592</a>        <span class="kw">let </span>spherical = set([(<span class="number">6.4</span>, <span class="string">"Mm"</span>), (<span class="number">90.</span>, <span class="string">"deg"</span>), (<span class="number">0.</span>, <span class="string">"rad"</span>)]).unwrap();
-<a href=#593 id=593 data-nosnippet>593</a>        <span class="macro">assert!</span>(spherical.values()[<span class="number">0</span>].abs() &lt; <span class="number">1e-8</span>);
-<a href=#594 id=594 data-nosnippet>594</a>        <span class="macro">assert_eq!</span>(spherical.values()[<span class="number">1</span>..], [<span class="number">6_400_000.</span>, <span class="number">0.</span>]);
-<a href=#595 id=595 data-nosnippet>595</a>        <span class="macro">assert!</span>(set([(<span class="number">1.</span>, <span class="string">"m"</span>), (<span class="number">2.</span>, <span class="string">"m"</span>), (<span class="number">3.</span>, <span class="string">"deg"</span>)]).is_err());
-<a href=#596 id=596 data-nosnippet>596</a>        <span class="macro">assert!</span>(set([(<span class="number">1.</span>, <span class="string">"rad"</span>), (<span class="number">2.</span>, <span class="string">"m"</span>), (<span class="number">3.</span>, <span class="string">"deg"</span>)]).is_err());
-<a href=#597 id=597 data-nosnippet>597</a>    }
-<a href=#598 id=598 data-nosnippet>598</a>
-<a href=#599 id=599 data-nosnippet>599</a>    <span class="attr">#[test]
-<a href=#600 id=600 data-nosnippet>600</a>    </span><span class="kw">fn </span>position_record_requires_an_absolute_origin() {
-<a href=#601 id=601 data-nosnippet>601</a>        <span class="kw">let </span><span class="kw-2">mut </span>rec = position_to_record(<span class="kw-2">&amp;</span>MPosition::new_itrf(<span class="number">6_371_000.</span>, <span class="number">0.</span>, <span class="number">0.</span>));
-<a href=#602 id=602 data-nosnippet>602</a>        <span class="kw">let </span>offset = position_to_record(<span class="kw-2">&amp;</span>MPosition::new_itrf(<span class="number">0.</span>, <span class="number">1000.</span>, <span class="number">0.</span>));
-<a href=#603 id=603 data-nosnippet>603</a>        rec.upsert(<span class="string">"offset"</span>, Value::Record(offset));
-<a href=#604 id=604 data-nosnippet>604</a>        <span class="kw">let </span>error = position_from_record(<span class="kw-2">&amp;</span>rec).unwrap_err();
-<a href=#605 id=605 data-nosnippet>605</a>        <span class="macro">assert!</span>(error.to_string().contains(<span class="string">"#3195"</span>));
+<a href=#320 id=320 data-nosnippet>320</a></span><span class="doccomment">/// Serializes an [`MDirection`] to a [`RecordValue`] compatible with C++ `MeasureHolder`.
+<a href=#321 id=321 data-nosnippet>321</a>///
+<a href=#322 id=322 data-nosnippet>322</a>/// Format: `{ type: "direction", refer: "J2000", m0: { value: lon_rad, unit: "rad" }, m1: { value: lat_rad, unit: "rad" } }`
+<a href=#323 id=323 data-nosnippet>323</a></span><span class="kw">pub fn </span>direction_to_record(dir: <span class="kw-2">&amp;</span>MDirection) -&gt; RecordValue {
+<a href=#324 id=324 data-nosnippet>324</a>    <span class="kw">let </span>(lon, lat) = dir.as_angles();
+<a href=#325 id=325 data-nosnippet>325</a>    RecordValue::new(<span class="macro">vec!</span>[
+<a href=#326 id=326 data-nosnippet>326</a>        RecordField::new(
+<a href=#327 id=327 data-nosnippet>327</a>            <span class="string">"type"</span>,
+<a href=#328 id=328 data-nosnippet>328</a>            Value::Scalar(ScalarValue::String(<span class="string">"direction"</span>.to_owned())),
+<a href=#329 id=329 data-nosnippet>329</a>        ),
+<a href=#330 id=330 data-nosnippet>330</a>        RecordField::new(
+<a href=#331 id=331 data-nosnippet>331</a>            <span class="string">"refer"</span>,
+<a href=#332 id=332 data-nosnippet>332</a>            Value::Scalar(ScalarValue::String(dir.refer().as_str().to_owned())),
+<a href=#333 id=333 data-nosnippet>333</a>        ),
+<a href=#334 id=334 data-nosnippet>334</a>        RecordField::new(<span class="string">"m0"</span>, Value::Record(quantity_record(lon, <span class="string">"rad"</span>))),
+<a href=#335 id=335 data-nosnippet>335</a>        RecordField::new(<span class="string">"m1"</span>, Value::Record(quantity_record(lat, <span class="string">"rad"</span>))),
+<a href=#336 id=336 data-nosnippet>336</a>    ])
+<a href=#337 id=337 data-nosnippet>337</a>}
+<a href=#338 id=338 data-nosnippet>338</a>
+<a href=#339 id=339 data-nosnippet>339</a><span class="doccomment">/// Read two angles or three dimensionless direction cosines, then recursively
+<a href=#340 id=340 data-nosnippet>340</a>/// add any offset in the parent frame. Frame-dependent offset conversions
+<a href=#341 id=341 data-nosnippet>341</a>/// return an error here because no frame is available.
+<a href=#342 id=342 data-nosnippet>342</a></span><span class="kw">pub fn </span>direction_from_record(rec: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;MDirection, MeasureError&gt; {
+<a href=#343 id=343 data-nosnippet>343</a>    <span class="kw">let </span>type_str = extract_string(rec, <span class="string">"type"</span>)<span class="question-mark">?</span>;
+<a href=#344 id=344 data-nosnippet>344</a>    <span class="kw">if </span>type_str != <span class="string">"direction" </span>{
+<a href=#345 id=345 data-nosnippet>345</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
+<a href=#346 id=346 data-nosnippet>346</a>            reason: <span class="macro">format!</span>(<span class="string">"expected type 'direction', got '{type_str}'"</span>),
+<a href=#347 id=347 data-nosnippet>347</a>        });
+<a href=#348 id=348 data-nosnippet>348</a>    }
+<a href=#349 id=349 data-nosnippet>349</a>
+<a href=#350 id=350 data-nosnippet>350</a>    <span class="kw">let </span>refer_str = extract_string(rec, <span class="string">"refer"</span>)<span class="question-mark">?</span>;
+<a href=#351 id=351 data-nosnippet>351</a>    <span class="kw">let </span>refer: DirectionRef = refer_str.parse()<span class="question-mark">?</span>;
+<a href=#352 id=352 data-nosnippet>352</a>
+<a href=#353 id=353 data-nosnippet>353</a>    <span class="kw">let </span>direction = direction_components(rec, refer)<span class="question-mark">?</span>;
+<a href=#354 id=354 data-nosnippet>354</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(offset) = rec.get(<span class="string">"offset"</span>) {
+<a href=#355 id=355 data-nosnippet>355</a>        <span class="kw">let </span>Value::Record(offset) = offset <span class="kw">else </span>{
+<a href=#356 id=356 data-nosnippet>356</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
+<a href=#357 id=357 data-nosnippet>357</a>                reason: <span class="string">"direction offset must be a record"</span>.into(),
+<a href=#358 id=358 data-nosnippet>358</a>            });
+<a href=#359 id=359 data-nosnippet>359</a>        };
+<a href=#360 id=360 data-nosnippet>360</a>        <span class="kw">let </span>offset = direction_from_record(offset)<span class="question-mark">?</span>.convert_to(refer, <span class="kw-2">&amp;</span><span class="kw">super</span>::MeasFrame::new())<span class="question-mark">?</span>;
+<a href=#361 id=361 data-nosnippet>361</a>        <span class="kw">let </span>a = direction.cosines();
+<a href=#362 id=362 data-nosnippet>362</a>        <span class="kw">let </span>b = offset.cosines();
+<a href=#363 id=363 data-nosnippet>363</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(MDirection::from_cosines(
+<a href=#364 id=364 data-nosnippet>364</a>            std::array::from_fn(|i| a[i] + b[i]),
+<a href=#365 id=365 data-nosnippet>365</a>            refer,
+<a href=#366 id=366 data-nosnippet>366</a>        ));
+<a href=#367 id=367 data-nosnippet>367</a>    }
+<a href=#368 id=368 data-nosnippet>368</a>    <span class="prelude-val">Ok</span>(direction)
+<a href=#369 id=369 data-nosnippet>369</a>}
+<a href=#370 id=370 data-nosnippet>370</a>
+<a href=#371 id=371 data-nosnippet>371</a><span class="kw">fn </span>direction_components(
+<a href=#372 id=372 data-nosnippet>372</a>    rec: <span class="kw-2">&amp;</span>RecordValue,
+<a href=#373 id=373 data-nosnippet>373</a>    refer: DirectionRef,
+<a href=#374 id=374 data-nosnippet>374</a>) -&gt; <span class="prelude-ty">Result</span>&lt;MDirection, MeasureError&gt; {
+<a href=#375 id=375 data-nosnippet>375</a>    <span class="kw">let </span>x = scalar_quantity(extract_sub_record(rec, <span class="string">"m0"</span>)<span class="question-mark">?</span>)<span class="question-mark">?</span>;
+<a href=#376 id=376 data-nosnippet>376</a>    <span class="kw">let </span>y = scalar_quantity(extract_sub_record(rec, <span class="string">"m1"</span>)<span class="question-mark">?</span>)<span class="question-mark">?</span>;
+<a href=#377 id=377 data-nosnippet>377</a>    <span class="kw">let </span>z = <span class="kw">match </span>rec.get(<span class="string">"m2"</span>) {
+<a href=#378 id=378 data-nosnippet>378</a>        <span class="prelude-val">Some</span>(Value::Record(component)) =&gt; <span class="prelude-val">Some</span>(scalar_quantity(component)<span class="question-mark">?</span>),
+<a href=#379 id=379 data-nosnippet>379</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#380 id=380 data-nosnippet>380</a>    };
+<a href=#381 id=381 data-nosnippet>381</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(z) = <span class="kw-2">&amp;</span>z
+<a href=#382 id=382 data-nosnippet>382</a>        &amp;&amp; [<span class="kw-2">&amp;</span>x, <span class="kw-2">&amp;</span>y, z]
+<a href=#383 id=383 data-nosnippet>383</a>            .iter()
+<a href=#384 id=384 data-nosnippet>384</a>            .all(|q| q.unit().val().dim.is_dimensionless())
+<a href=#385 id=385 data-nosnippet>385</a>    {
+<a href=#386 id=386 data-nosnippet>386</a>        <span class="comment">// MVDirection::putValue uses raw components. Its adjust() sets z
+<a href=#387 id=387 data-nosnippet>387</a>        // to one for a zero norm, including underflow of the squared norm.
+<a href=#388 id=388 data-nosnippet>388</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>xyz = [x.value(), y.value(), z.value()];
+<a href=#389 id=389 data-nosnippet>389</a>        <span class="kw">if </span>xyz.iter().all(|v| v * v == <span class="number">0.0</span>) {
+<a href=#390 id=390 data-nosnippet>390</a>            xyz[<span class="number">2</span>] = <span class="number">1.0</span>;
+<a href=#391 id=391 data-nosnippet>391</a>        }
+<a href=#392 id=392 data-nosnippet>392</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(MDirection::from_cosines(xyz, refer));
+<a href=#393 id=393 data-nosnippet>393</a>    }
+<a href=#394 id=394 data-nosnippet>394</a>
+<a href=#395 id=395 data-nosnippet>395</a>    <span class="comment">// A third angle is checked but does not affect longitude or latitude.
+<a href=#396 id=396 data-nosnippet>396</a>    </span><span class="kw">let </span>rad = Unit::new(<span class="string">"rad"</span>).expect(<span class="string">"rad"</span>);
+<a href=#397 id=397 data-nosnippet>397</a>    <span class="kw">let </span>angle = |q: <span class="kw-2">&amp;</span>Quantity| {
+<a href=#398 id=398 data-nosnippet>398</a>        q.get_value_in(<span class="kw-2">&amp;</span>rad)
+<a href=#399 id=399 data-nosnippet>399</a>            .map_err(|error| MeasureError::InvalidRecord {
+<a href=#400 id=400 data-nosnippet>400</a>                reason: error.to_string(),
+<a href=#401 id=401 data-nosnippet>401</a>            })
+<a href=#402 id=402 data-nosnippet>402</a>    };
+<a href=#403 id=403 data-nosnippet>403</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(z) = z {
+<a href=#404 id=404 data-nosnippet>404</a>        angle(<span class="kw-2">&amp;</span>z)<span class="question-mark">?</span>;
+<a href=#405 id=405 data-nosnippet>405</a>    }
+<a href=#406 id=406 data-nosnippet>406</a>    <span class="prelude-val">Ok</span>(MDirection::from_angles(angle(<span class="kw-2">&amp;</span>x)<span class="question-mark">?</span>, angle(<span class="kw-2">&amp;</span>y)<span class="question-mark">?</span>, refer))
+<a href=#407 id=407 data-nosnippet>407</a>}
+<a href=#408 id=408 data-nosnippet>408</a>
+<a href=#409 id=409 data-nosnippet>409</a><span class="comment">// ---------------------------------------------------------------------------
+<a href=#410 id=410 data-nosnippet>410</a>// Scalar spectral measures
+<a href=#411 id=411 data-nosnippet>411</a>// ---------------------------------------------------------------------------
+<a href=#412 id=412 data-nosnippet>412</a>
+<a href=#413 id=413 data-nosnippet>413</a></span><span class="kw">fn </span>spectral_record(kind: <span class="kw-2">&amp;</span>str, refer: <span class="kw-2">&amp;</span>str, value: f64, unit: <span class="kw-2">&amp;</span>str) -&gt; RecordValue {
+<a href=#414 id=414 data-nosnippet>414</a>    RecordValue::new(<span class="macro">vec!</span>[
+<a href=#415 id=415 data-nosnippet>415</a>        RecordField::new(<span class="string">"type"</span>, ScalarValue::String(kind.to_owned()).into()),
+<a href=#416 id=416 data-nosnippet>416</a>        RecordField::new(<span class="string">"refer"</span>, ScalarValue::String(refer.to_owned()).into()),
+<a href=#417 id=417 data-nosnippet>417</a>        RecordField::new(<span class="string">"m0"</span>, quantity_record(value, unit).into()),
+<a href=#418 id=418 data-nosnippet>418</a>    ])
+<a href=#419 id=419 data-nosnippet>419</a>}
+<a href=#420 id=420 data-nosnippet>420</a>
+<a href=#421 id=421 data-nosnippet>421</a><span class="kw">fn </span>spectral_m0&lt;<span class="lifetime">'a</span>, R: std::str::FromStr&lt;<span class="prelude-val">Err </span>= MeasureError&gt;&gt;(
+<a href=#422 id=422 data-nosnippet>422</a>    rec: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>RecordValue,
+<a href=#423 id=423 data-nosnippet>423</a>    kind: <span class="kw-2">&amp;</span>str,
+<a href=#424 id=424 data-nosnippet>424</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(R, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>RecordValue), MeasureError&gt; {
+<a href=#425 id=425 data-nosnippet>425</a>    <span class="kw">let </span>actual = extract_string(rec, <span class="string">"type"</span>)<span class="question-mark">?</span>;
+<a href=#426 id=426 data-nosnippet>426</a>    <span class="kw">if </span>!actual.eq_ignore_ascii_case(kind) {
+<a href=#427 id=427 data-nosnippet>427</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
+<a href=#428 id=428 data-nosnippet>428</a>            reason: <span class="macro">format!</span>(<span class="string">"expected type '{kind}', got '{actual}'"</span>),
+<a href=#429 id=429 data-nosnippet>429</a>        });
+<a href=#430 id=430 data-nosnippet>430</a>    }
+<a href=#431 id=431 data-nosnippet>431</a>    <span class="kw">let </span>refer = extract_string(rec, <span class="string">"refer"</span>)<span class="question-mark">?</span>.parse()<span class="question-mark">?</span>;
+<a href=#432 id=432 data-nosnippet>432</a>    <span class="kw">let </span>m0 = extract_sub_record(rec, <span class="string">"m0"</span>)<span class="question-mark">?</span>;
+<a href=#433 id=433 data-nosnippet>433</a>    <span class="comment">// MeasureHolder reads consecutive quantity records. These measures take one.
+<a href=#434 id=434 data-nosnippet>434</a>    </span><span class="kw">if </span><span class="macro">matches!</span>(rec.get(<span class="string">"m1"</span>), <span class="prelude-val">Some</span>(Value::Record(<span class="kw">_</span>))) {
+<a href=#435 id=435 data-nosnippet>435</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
+<a href=#436 id=436 data-nosnippet>436</a>            reason: <span class="macro">format!</span>(<span class="string">"{kind} takes only one quantity"</span>),
+<a href=#437 id=437 data-nosnippet>437</a>        });
+<a href=#438 id=438 data-nosnippet>438</a>    }
+<a href=#439 id=439 data-nosnippet>439</a>    <span class="prelude-val">Ok</span>((refer, m0))
+<a href=#440 id=440 data-nosnippet>440</a>}
+<a href=#441 id=441 data-nosnippet>441</a>
+<a href=#442 id=442 data-nosnippet>442</a><span class="doccomment">/// Serializes an [`MFrequency`] in Hz in C++ `MeasureHolder` format.
+<a href=#443 id=443 data-nosnippet>443</a></span><span class="kw">pub fn </span>frequency_to_record(freq: <span class="kw-2">&amp;</span>MFrequency) -&gt; RecordValue {
+<a href=#444 id=444 data-nosnippet>444</a>    spectral_record(<span class="string">"frequency"</span>, freq.refer().as_str(), freq.hz(), <span class="string">"Hz"</span>)
+<a href=#445 id=445 data-nosnippet>445</a>}
+<a href=#446 id=446 data-nosnippet>446</a>
+<a href=#447 id=447 data-nosnippet>447</a><span class="doccomment">/// Deserialize a frequency-like quantity and recursively add any offset in
+<a href=#448 id=448 data-nosnippet>448</a>/// its parent frame. Conversions requiring an unavailable frame return an error.
+<a href=#449 id=449 data-nosnippet>449</a></span><span class="kw">pub fn </span>frequency_from_record(rec: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;MFrequency, MeasureError&gt; {
+<a href=#450 id=450 data-nosnippet>450</a>    <span class="kw">let </span>(refer, m0) = spectral_m0(rec, <span class="string">"frequency"</span>)<span class="question-mark">?</span>;
+<a href=#451 id=451 data-nosnippet>451</a>    <span class="kw">let </span>quantity = scalar_quantity(m0)<span class="question-mark">?</span>;
+<a href=#452 id=452 data-nosnippet>452</a>    <span class="kw">let </span><span class="kw-2">mut </span>hz = <span class="kw">crate</span>::quanta::casacore::frequency_hz(<span class="kw-2">&amp;</span>quantity).ok_or_else(|| {
+<a href=#453 id=453 data-nosnippet>453</a>        MeasureError::InvalidRecord {
+<a href=#454 id=454 data-nosnippet>454</a>            reason: <span class="string">"frequency quantity has incompatible units"</span>.into(),
+<a href=#455 id=455 data-nosnippet>455</a>        }
+<a href=#456 id=456 data-nosnippet>456</a>    })<span class="question-mark">?</span>;
+<a href=#457 id=457 data-nosnippet>457</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(offset) = rec.get(<span class="string">"offset"</span>) {
+<a href=#458 id=458 data-nosnippet>458</a>        <span class="kw">let </span>Value::Record(offset) = offset <span class="kw">else </span>{
+<a href=#459 id=459 data-nosnippet>459</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
+<a href=#460 id=460 data-nosnippet>460</a>                reason: <span class="string">"frequency offset must be a record"</span>.into(),
+<a href=#461 id=461 data-nosnippet>461</a>            });
+<a href=#462 id=462 data-nosnippet>462</a>        };
+<a href=#463 id=463 data-nosnippet>463</a>        hz += frequency_from_record(offset)<span class="question-mark">?
+<a href=#464 id=464 data-nosnippet>464</a>            </span>.convert_to(refer, <span class="kw-2">&amp;</span><span class="kw">super</span>::MeasFrame::new())<span class="question-mark">?
+<a href=#465 id=465 data-nosnippet>465</a>            </span>.hz();
+<a href=#466 id=466 data-nosnippet>466</a>    }
+<a href=#467 id=467 data-nosnippet>467</a>    <span class="prelude-val">Ok</span>(MFrequency::new(hz, refer))
+<a href=#468 id=468 data-nosnippet>468</a>}
+<a href=#469 id=469 data-nosnippet>469</a>
+<a href=#470 id=470 data-nosnippet>470</a><span class="comment">// Repeated velocity records otherwise lock the unit cache for every scalar.
+<a href=#471 id=471 data-nosnippet>471</a>// Keep two fixed-size entries per thread. User and FITS definitions can
+<a href=#472 id=472 data-nosnippet>472</a>// change the meaning of a unit, so match the registry state before reuse.
+<a href=#473 id=473 data-nosnippet>473</a></span><span class="kw">fn </span>velocity_unit(name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;UnitVal, MeasureError&gt; {
+<a href=#474 id=474 data-nosnippet>474</a>    <span class="macro">thread_local!</span> {
+<a href=#475 id=475 data-nosnippet>475</a>        <span class="kw">static </span>MS: Cell&lt;<span class="prelude-ty">Option</span>&lt;(UnitState, UnitVal)&gt;&gt; = <span class="kw">const </span>{ Cell::new(<span class="prelude-val">None</span>) };
+<a href=#476 id=476 data-nosnippet>476</a>        <span class="kw">static </span>KMS: Cell&lt;<span class="prelude-ty">Option</span>&lt;(UnitState, UnitVal)&gt;&gt; = <span class="kw">const </span>{ Cell::new(<span class="prelude-val">None</span>) };
+<a href=#477 id=477 data-nosnippet>477</a>    }
+<a href=#478 id=478 data-nosnippet>478</a>    <span class="kw">let </span>parse = || {
+<a href=#479 id=479 data-nosnippet>479</a>        Unit::new(name)
+<a href=#480 id=480 data-nosnippet>480</a>            .map(|unit| <span class="kw-2">*</span>unit.val())
+<a href=#481 id=481 data-nosnippet>481</a>            .map_err(|error| MeasureError::InvalidRecord {
+<a href=#482 id=482 data-nosnippet>482</a>                reason: error.to_string(),
+<a href=#483 id=483 data-nosnippet>483</a>            })
+<a href=#484 id=484 data-nosnippet>484</a>    };
+<a href=#485 id=485 data-nosnippet>485</a>    <span class="kw">let </span>slot = <span class="kw">match </span>name {
+<a href=#486 id=486 data-nosnippet>486</a>        <span class="string">"m/s" </span>=&gt; <span class="kw-2">&amp;</span>MS,
+<a href=#487 id=487 data-nosnippet>487</a>        <span class="string">"km/s" </span>=&gt; <span class="kw-2">&amp;</span>KMS,
+<a href=#488 id=488 data-nosnippet>488</a>        <span class="kw">_ </span>=&gt; <span class="kw">return </span>parse(),
+<a href=#489 id=489 data-nosnippet>489</a>    };
+<a href=#490 id=490 data-nosnippet>490</a>    <span class="kw">let </span>state = global_registry().unit_state();
+<a href=#491 id=491 data-nosnippet>491</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>((previous, unit)) = slot.get()
+<a href=#492 id=492 data-nosnippet>492</a>        &amp;&amp; previous == state
+<a href=#493 id=493 data-nosnippet>493</a>    {
+<a href=#494 id=494 data-nosnippet>494</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(unit);
+<a href=#495 id=495 data-nosnippet>495</a>    }
+<a href=#496 id=496 data-nosnippet>496</a>    <span class="kw">let </span>unit = parse()<span class="question-mark">?</span>;
+<a href=#497 id=497 data-nosnippet>497</a>    slot.set(<span class="prelude-val">Some</span>((state, unit)));
+<a href=#498 id=498 data-nosnippet>498</a>    <span class="prelude-val">Ok</span>(unit)
+<a href=#499 id=499 data-nosnippet>499</a>}
+<a href=#500 id=500 data-nosnippet>500</a>
+<a href=#501 id=501 data-nosnippet>501</a><span class="kw">fn </span>velocity_value(m0: <span class="kw-2">&amp;</span>RecordValue, doppler: bool) -&gt; <span class="prelude-ty">Result</span>&lt;f64, MeasureError&gt; {
+<a href=#502 id=502 data-nosnippet>502</a>    <span class="kw">let </span>value = extract_quantity_value(m0)<span class="question-mark">?</span>;
+<a href=#503 id=503 data-nosnippet>503</a>    <span class="kw">let </span>name = extract_string(m0, <span class="string">"unit"</span>)<span class="question-mark">?</span>;
+<a href=#504 id=504 data-nosnippet>504</a>    <span class="kw">if </span>doppler &amp;&amp; name.is_empty() {
+<a href=#505 id=505 data-nosnippet>505</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(value);
+<a href=#506 id=506 data-nosnippet>506</a>    }
+<a href=#507 id=507 data-nosnippet>507</a>    <span class="kw">let </span>unit = velocity_unit(name)<span class="question-mark">?</span>;
+<a href=#508 id=508 data-nosnippet>508</a>    <span class="kw">if </span>doppler &amp;&amp; unit.dim.is_dimensionless() {
+<a href=#509 id=509 data-nosnippet>509</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(value * unit.factor);
+<a href=#510 id=510 data-nosnippet>510</a>    }
+<a href=#511 id=511 data-nosnippet>511</a>    <span class="kw">if </span>!unit.conformant(<span class="kw-2">&amp;</span>(UnitVal::LENGTH / UnitVal::TIME)) {
+<a href=#512 id=512 data-nosnippet>512</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(MeasureError::InvalidRecord {
+<a href=#513 id=513 data-nosnippet>513</a>            reason: <span class="macro">format!</span>(<span class="string">"expected velocity, got unit '{name}'"</span>),
+<a href=#514 id=514 data-nosnippet>514</a>        });
+<a href=#515 id=515 data-nosnippet>515</a>    }
+<a href=#516 id=516 data-nosnippet>516</a>    <span class="kw">let </span>scale = unit.factor;
+<a href=#517 id=517 data-nosnippet>517</a>    <span class="prelude-val">Ok</span>(value * <span class="kw">if </span>doppler { scale / C_M_PER_S } <span class="kw">else </span>{ scale })
+<a href=#518 id=518 data-nosnippet>518</a>}
+<a href=#519 id=519 data-nosnippet>519</a>
+<a href=#520 id=520 data-nosnippet>520</a><span class="doccomment">/// Serializes an [`MDoppler`] as a dimensionless value in its own convention.
+<a href=#521 id=521 data-nosnippet>521</a></span><span class="kw">pub fn </span>doppler_to_record(doppler: <span class="kw-2">&amp;</span>MDoppler) -&gt; RecordValue {
+<a href=#522 id=522 data-nosnippet>522</a>    spectral_record(<span class="string">"doppler"</span>, doppler.refer().as_str(), doppler.value(), <span class="string">""</span>)
+<a href=#523 id=523 data-nosnippet>523</a>}
+<a href=#524 id=524 data-nosnippet>524</a>
+<a href=#525 id=525 data-nosnippet>525</a><span class="doccomment">/// Reads a dimensionless Doppler value or a velocity in the given convention.
+<a href=#526 id=526 data-nosnippet>526</a>/// C++ `MVDoppler::makeD` scales velocity units by the speed of light.
+<a href=#527 id=527 data-nosnippet>527</a>/// Returns the `m0` value without applying a reference offset.
+<a href=#528 id=528 data-nosnippet>528</a></span><span class="kw">pub fn </span>doppler_from_record(rec: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;MDoppler, MeasureError&gt; {
+<a href=#529 id=529 data-nosnippet>529</a>    <span class="kw">let </span>(refer, m0) = spectral_m0(rec, <span class="string">"doppler"</span>)<span class="question-mark">?</span>;
+<a href=#530 id=530 data-nosnippet>530</a>    <span class="prelude-val">Ok</span>(MDoppler::new(velocity_value(m0, <span class="bool-val">true</span>)<span class="question-mark">?</span>, refer))
+<a href=#531 id=531 data-nosnippet>531</a>}
+<a href=#532 id=532 data-nosnippet>532</a>
+<a href=#533 id=533 data-nosnippet>533</a><span class="doccomment">/// Serializes an [`MRadialVelocity`] in m/s in C++ `MeasureHolder` format.
+<a href=#534 id=534 data-nosnippet>534</a></span><span class="kw">pub fn </span>radial_velocity_to_record(rv: <span class="kw-2">&amp;</span>MRadialVelocity) -&gt; RecordValue {
+<a href=#535 id=535 data-nosnippet>535</a>    spectral_record(<span class="string">"radialvelocity"</span>, rv.refer().as_str(), rv.ms(), <span class="string">"m/s"</span>)
+<a href=#536 id=536 data-nosnippet>536</a>}
+<a href=#537 id=537 data-nosnippet>537</a>
+<a href=#538 id=538 data-nosnippet>538</a><span class="doccomment">/// Reads a radial velocity in any velocity unit and converts it to m/s.
+<a href=#539 id=539 data-nosnippet>539</a>/// Returns the `m0` value without applying a reference offset.
+<a href=#540 id=540 data-nosnippet>540</a></span><span class="kw">pub fn </span>radial_velocity_from_record(rec: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;MRadialVelocity, MeasureError&gt; {
+<a href=#541 id=541 data-nosnippet>541</a>    <span class="kw">let </span>(refer, m0) = spectral_m0(rec, <span class="string">"radialvelocity"</span>)<span class="question-mark">?</span>;
+<a href=#542 id=542 data-nosnippet>542</a>    <span class="prelude-val">Ok</span>(MRadialVelocity::new(velocity_value(m0, <span class="bool-val">false</span>)<span class="question-mark">?</span>, refer))
+<a href=#543 id=543 data-nosnippet>543</a>}
+<a href=#544 id=544 data-nosnippet>544</a>
+<a href=#545 id=545 data-nosnippet>545</a><span class="kw">fn </span>scalar_quantity(record: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;Quantity, MeasureError&gt; {
+<a href=#546 id=546 data-nosnippet>546</a>    Quantity::new(
+<a href=#547 id=547 data-nosnippet>547</a>        extract_quantity_value(record)<span class="question-mark">?</span>,
+<a href=#548 id=548 data-nosnippet>548</a>        extract_string(record, <span class="string">"unit"</span>)<span class="question-mark">?</span>,
+<a href=#549 id=549 data-nosnippet>549</a>    )
+<a href=#550 id=550 data-nosnippet>550</a>    .map_err(|error| MeasureError::InvalidRecord {
+<a href=#551 id=551 data-nosnippet>551</a>        reason: error.to_string(),
+<a href=#552 id=552 data-nosnippet>552</a>    })
+<a href=#553 id=553 data-nosnippet>553</a>}
+<a href=#554 id=554 data-nosnippet>554</a>
+<a href=#555 id=555 data-nosnippet>555</a><span class="attr">#[cfg(test)]
+<a href=#556 id=556 data-nosnippet>556</a></span><span class="kw">mod </span>tests {
+<a href=#557 id=557 data-nosnippet>557</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#558 id=558 data-nosnippet>558</a>
+<a href=#559 id=559 data-nosnippet>559</a>    <span class="attr">#[test]
+<a href=#560 id=560 data-nosnippet>560</a>    </span><span class="kw">fn </span>direction_record_converts_literal_degrees_and_offsets() {
+<a href=#561 id=561 data-nosnippet>561</a>        <span class="kw">let </span>literal = |lon, lat| {
+<a href=#562 id=562 data-nosnippet>562</a>            RecordValue::new(<span class="macro">vec!</span>[
+<a href=#563 id=563 data-nosnippet>563</a>                RecordField::new(
+<a href=#564 id=564 data-nosnippet>564</a>                    <span class="string">"type"</span>,
+<a href=#565 id=565 data-nosnippet>565</a>                    Value::Scalar(ScalarValue::String(<span class="string">"direction"</span>.into())),
+<a href=#566 id=566 data-nosnippet>566</a>                ),
+<a href=#567 id=567 data-nosnippet>567</a>                RecordField::new(<span class="string">"refer"</span>, Value::Scalar(ScalarValue::String(<span class="string">"J2000"</span>.into()))),
+<a href=#568 id=568 data-nosnippet>568</a>                RecordField::new(<span class="string">"m0"</span>, Value::Record(quantity_record(lon, <span class="string">"deg"</span>))),
+<a href=#569 id=569 data-nosnippet>569</a>                RecordField::new(<span class="string">"m1"</span>, Value::Record(quantity_record(lat, <span class="string">"deg"</span>))),
+<a href=#570 id=570 data-nosnippet>570</a>            ])
+<a href=#571 id=571 data-nosnippet>571</a>        };
+<a href=#572 id=572 data-nosnippet>572</a>        <span class="kw">let </span><span class="kw-2">mut </span>record = literal(<span class="number">10.0</span>, <span class="number">20.0</span>);
+<a href=#573 id=573 data-nosnippet>573</a>        <span class="kw">let </span>direction = direction_from_record(<span class="kw-2">&amp;</span>record).unwrap();
+<a href=#574 id=574 data-nosnippet>574</a>        <span class="macro">assert!</span>((direction.longitude_rad() - <span class="number">10_f64</span>.to_radians()).abs() &lt; <span class="number">1e-14</span>);
+<a href=#575 id=575 data-nosnippet>575</a>        <span class="macro">assert!</span>((direction.latitude_rad() - <span class="number">20_f64</span>.to_radians()).abs() &lt; <span class="number">1e-14</span>);
+<a href=#576 id=576 data-nosnippet>576</a>        record.push(RecordField::new(<span class="string">"offset"</span>, Value::Record(literal(<span class="number">1.0</span>, <span class="number">2.0</span>))));
+<a href=#577 id=577 data-nosnippet>577</a>        <span class="kw">let </span>direction = direction_from_record(<span class="kw-2">&amp;</span>record).unwrap();
+<a href=#578 id=578 data-nosnippet>578</a>        <span class="comment">// CASA 6.7.6.14: normalize the sum of the two unit vectors.
+<a href=#579 id=579 data-nosnippet>579</a>        </span><span class="macro">assert!</span>((direction.longitude_rad() - <span class="number">0.09357013859716576</span>).abs() &lt; <span class="number">1e-14</span>);
+<a href=#580 id=580 data-nosnippet>580</a>        <span class="macro">assert!</span>((direction.latitude_rad() - <span class="number">0.19256478004309824</span>).abs() &lt; <span class="number">1e-14</span>);
+<a href=#581 id=581 data-nosnippet>581</a>    }
+<a href=#582 id=582 data-nosnippet>582</a>
+<a href=#583 id=583 data-nosnippet>583</a>    <span class="attr">#[test]
+<a href=#584 id=584 data-nosnippet>584</a>    </span><span class="kw">fn </span>direction_record_normalizes_raw_cosines_before_offsets() {
+<a href=#585 id=585 data-nosnippet>585</a>        <span class="kw">let </span><span class="kw-2">mut </span>record = RecordValue::new(<span class="macro">vec!</span>[
+<a href=#586 id=586 data-nosnippet>586</a>            RecordField::new(<span class="string">"type"</span>, ScalarValue::String(<span class="string">"direction"</span>.into()).into()),
+<a href=#587 id=587 data-nosnippet>587</a>            RecordField::new(<span class="string">"refer"</span>, ScalarValue::String(<span class="string">"J2000"</span>.into()).into()),
+<a href=#588 id=588 data-nosnippet>588</a>            RecordField::new(<span class="string">"m0"</span>, quantity_record(<span class="number">3.0</span>, <span class="string">"%"</span>).into()),
+<a href=#589 id=589 data-nosnippet>589</a>            RecordField::new(<span class="string">"m1"</span>, quantity_record(<span class="number">4.0</span>, <span class="string">""</span>).into()),
+<a href=#590 id=590 data-nosnippet>590</a>            RecordField::new(<span class="string">"m2"</span>, quantity_record(<span class="number">0.0</span>, <span class="string">""</span>).into()),
+<a href=#591 id=591 data-nosnippet>591</a>        ]);
+<a href=#592 id=592 data-nosnippet>592</a>        <span class="comment">// MVDirection uses the unscaled numbers even with a percent unit.
+<a href=#593 id=593 data-nosnippet>593</a>        </span><span class="kw">let </span>direction = direction_from_record(<span class="kw-2">&amp;</span>record).unwrap();
+<a href=#594 id=594 data-nosnippet>594</a>        <span class="macro">assert_eq!</span>(direction.cosines(), [<span class="number">0.6</span>, <span class="number">0.8</span>, <span class="number">0.0</span>]);
+<a href=#595 id=595 data-nosnippet>595</a>        record.upsert(<span class="string">"m0"</span>, quantity_record(<span class="number">1e-200</span>, <span class="string">""</span>).into());
+<a href=#596 id=596 data-nosnippet>596</a>        record.upsert(<span class="string">"m1"</span>, quantity_record(<span class="number">0.0</span>, <span class="string">""</span>).into());
+<a href=#597 id=597 data-nosnippet>597</a>        <span class="macro">assert_eq!</span>(direction_from_record(<span class="kw-2">&amp;</span>record).unwrap().cosines()[<span class="number">2</span>], <span class="number">1.0</span>);
+<a href=#598 id=598 data-nosnippet>598</a>        record.upsert(<span class="string">"m0"</span>, quantity_record(<span class="number">0.0</span>, <span class="string">""</span>).into());
+<a href=#599 id=599 data-nosnippet>599</a>        <span class="macro">assert_eq!</span>(
+<a href=#600 id=600 data-nosnippet>600</a>            direction_from_record(<span class="kw-2">&amp;</span>record).unwrap().cosines(),
+<a href=#601 id=601 data-nosnippet>601</a>            [<span class="number">0.0</span>, <span class="number">0.0</span>, <span class="number">1.0</span>]
+<a href=#602 id=602 data-nosnippet>602</a>        );
+<a href=#603 id=603 data-nosnippet>603</a>        record.upsert(<span class="string">"offset"</span>, direction_to_record(<span class="kw-2">&amp;</span>direction).into());
+<a href=#604 id=604 data-nosnippet>604</a>        <span class="kw">let </span>shifted = direction_from_record(<span class="kw-2">&amp;</span>record).unwrap();
+<a href=#605 id=605 data-nosnippet>605</a>        <span class="macro">assert!</span>((shifted.latitude_rad() - std::f64::consts::FRAC_PI_4).abs() &lt; <span class="number">1e-14</span>);
 <a href=#606 id=606 data-nosnippet>606</a>    }
 <a href=#607 id=607 data-nosnippet>607</a>
 <a href=#608 id=608 data-nosnippet>608</a>    <span class="attr">#[test]
-<a href=#609 id=609 data-nosnippet>609</a>    </span><span class="kw">fn </span>position_record_roundtrip() {
-<a href=#610 id=610 data-nosnippet>610</a>        <span class="kw">let </span>pos = MPosition::new_itrf(-<span class="number">1601185.4</span>, -<span class="number">5041977.5</span>, <span class="number">3554875.9</span>);
-<a href=#611 id=611 data-nosnippet>611</a>        <span class="kw">let </span>rec = position_to_record(<span class="kw-2">&amp;</span>pos);
-<a href=#612 id=612 data-nosnippet>612</a>        <span class="kw">let </span>decoded = position_from_record(<span class="kw-2">&amp;</span>rec).unwrap();
-<a href=#613 id=613 data-nosnippet>613</a>
-<a href=#614 id=614 data-nosnippet>614</a>        <span class="macro">assert_eq!</span>(decoded.refer(), PositionRef::ITRF);
-<a href=#615 id=615 data-nosnippet>615</a>        <span class="kw">let </span>orig = pos.values();
-<a href=#616 id=616 data-nosnippet>616</a>        <span class="kw">let </span>dec = decoded.values();
-<a href=#617 id=617 data-nosnippet>617</a>        <span class="kw">for </span>i <span class="kw">in </span><span class="number">0</span>..<span class="number">3 </span>{
-<a href=#618 id=618 data-nosnippet>618</a>            <span class="macro">assert!</span>(
-<a href=#619 id=619 data-nosnippet>619</a>                (orig[i] - dec[i]).abs() &lt; <span class="number">1e-8</span>,
-<a href=#620 id=620 data-nosnippet>620</a>                <span class="string">"coordinate {i}: {:.9} vs {:.9}"</span>,
-<a href=#621 id=621 data-nosnippet>621</a>                orig[i],
-<a href=#622 id=622 data-nosnippet>622</a>                dec[i]
-<a href=#623 id=623 data-nosnippet>623</a>            );
-<a href=#624 id=624 data-nosnippet>624</a>        }
-<a href=#625 id=625 data-nosnippet>625</a>    }
-<a href=#626 id=626 data-nosnippet>626</a>
-<a href=#627 id=627 data-nosnippet>627</a>    <span class="attr">#[test]
-<a href=#628 id=628 data-nosnippet>628</a>    </span><span class="kw">fn </span>position_record_field_names() {
-<a href=#629 id=629 data-nosnippet>629</a>        <span class="kw">let </span>pos = MPosition::new_itrf(<span class="number">1.0</span>, <span class="number">2.0</span>, <span class="number">3.0</span>);
-<a href=#630 id=630 data-nosnippet>630</a>        <span class="kw">let </span>rec = position_to_record(<span class="kw-2">&amp;</span>pos);
-<a href=#631 id=631 data-nosnippet>631</a>
-<a href=#632 id=632 data-nosnippet>632</a>        <span class="macro">assert_eq!</span>(
-<a href=#633 id=633 data-nosnippet>633</a>            rec.get(<span class="string">"type"</span>),
-<a href=#634 id=634 data-nosnippet>634</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>Value::Scalar(ScalarValue::String(<span class="string">"position"</span>.to_owned())))
-<a href=#635 id=635 data-nosnippet>635</a>        );
-<a href=#636 id=636 data-nosnippet>636</a>        <span class="macro">assert_eq!</span>(
-<a href=#637 id=637 data-nosnippet>637</a>            rec.get(<span class="string">"refer"</span>),
-<a href=#638 id=638 data-nosnippet>638</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>Value::Scalar(ScalarValue::String(<span class="string">"ITRF"</span>.to_owned())))
-<a href=#639 id=639 data-nosnippet>639</a>        );
-<a href=#640 id=640 data-nosnippet>640</a>        <span class="macro">assert!</span>(rec.get(<span class="string">"m0"</span>).is_some());
-<a href=#641 id=641 data-nosnippet>641</a>        <span class="macro">assert!</span>(rec.get(<span class="string">"m1"</span>).is_some());
-<a href=#642 id=642 data-nosnippet>642</a>        <span class="macro">assert!</span>(rec.get(<span class="string">"m2"</span>).is_some());
-<a href=#643 id=643 data-nosnippet>643</a>    }
-<a href=#644 id=644 data-nosnippet>644</a>
-<a href=#645 id=645 data-nosnippet>645</a>    <span class="attr">#[test]
-<a href=#646 id=646 data-nosnippet>646</a>    </span><span class="kw">fn </span>invalid_record_type() {
-<a href=#647 id=647 data-nosnippet>647</a>        <span class="kw">let </span>rec = RecordValue::new(<span class="macro">vec!</span>[RecordField::new(
-<a href=#648 id=648 data-nosnippet>648</a>            <span class="string">"type"</span>,
-<a href=#649 id=649 data-nosnippet>649</a>            Value::Scalar(ScalarValue::String(<span class="string">"direction"</span>.to_owned())),
-<a href=#650 id=650 data-nosnippet>650</a>        )]);
-<a href=#651 id=651 data-nosnippet>651</a>        <span class="macro">assert!</span>(epoch_from_record(<span class="kw-2">&amp;</span>rec).is_err());
-<a href=#652 id=652 data-nosnippet>652</a>    }
-<a href=#653 id=653 data-nosnippet>653</a>}
+<a href=#609 id=609 data-nosnippet>609</a>    </span><span class="kw">fn </span>direction_record_validates_the_third_quantity() {
+<a href=#610 id=610 data-nosnippet>610</a>        <span class="kw">let </span>direction = MDirection::from_angles(<span class="number">0.4</span>, <span class="number">0.2</span>, DirectionRef::J2000);
+<a href=#611 id=611 data-nosnippet>611</a>        <span class="kw">let </span><span class="kw-2">mut </span>record = direction_to_record(<span class="kw-2">&amp;</span>direction);
+<a href=#612 id=612 data-nosnippet>612</a>        record.upsert(<span class="string">"m2"</span>, quantity_record(<span class="number">1.0</span>, <span class="string">""</span>).into());
+<a href=#613 id=613 data-nosnippet>613</a>        <span class="macro">assert!</span>(direction_from_record(<span class="kw-2">&amp;</span>record).is_err());
+<a href=#614 id=614 data-nosnippet>614</a>        record.upsert(<span class="string">"m2"</span>, quantity_record(<span class="number">1.0</span>, <span class="string">"deg"</span>).into());
+<a href=#615 id=615 data-nosnippet>615</a>        <span class="macro">assert!</span>((direction_from_record(<span class="kw-2">&amp;</span>record).unwrap().latitude_rad() - <span class="number">0.2</span>).abs() &lt; <span class="number">1e-14</span>);
+<a href=#616 id=616 data-nosnippet>616</a>    }
+<a href=#617 id=617 data-nosnippet>617</a>
+<a href=#618 id=618 data-nosnippet>618</a>    <span class="attr">#[test]
+<a href=#619 id=619 data-nosnippet>619</a>    </span><span class="kw">fn </span>epoch_record_roundtrip() {
+<a href=#620 id=620 data-nosnippet>620</a>        <span class="kw">let </span>epoch = MEpoch::from_mjd(<span class="number">51544.5</span>, EpochRef::UTC);
+<a href=#621 id=621 data-nosnippet>621</a>        <span class="kw">let </span>rec = epoch_to_record(<span class="kw-2">&amp;</span>epoch);
+<a href=#622 id=622 data-nosnippet>622</a>        <span class="kw">let </span>decoded = epoch_from_record(<span class="kw-2">&amp;</span>rec).unwrap();
+<a href=#623 id=623 data-nosnippet>623</a>
+<a href=#624 id=624 data-nosnippet>624</a>        <span class="macro">assert_eq!</span>(decoded.refer(), EpochRef::UTC);
+<a href=#625 id=625 data-nosnippet>625</a>        <span class="macro">assert!</span>((decoded.value().as_mjd() - <span class="number">51544.5</span>).abs() &lt; <span class="number">1e-12</span>);
+<a href=#626 id=626 data-nosnippet>626</a>    }
+<a href=#627 id=627 data-nosnippet>627</a>
+<a href=#628 id=628 data-nosnippet>628</a>    <span class="attr">#[test]
+<a href=#629 id=629 data-nosnippet>629</a>    </span><span class="kw">fn </span>epoch_record_field_names() {
+<a href=#630 id=630 data-nosnippet>630</a>        <span class="kw">let </span>epoch = MEpoch::from_mjd(<span class="number">51544.5</span>, EpochRef::TAI);
+<a href=#631 id=631 data-nosnippet>631</a>        <span class="kw">let </span>rec = epoch_to_record(<span class="kw-2">&amp;</span>epoch);
+<a href=#632 id=632 data-nosnippet>632</a>
+<a href=#633 id=633 data-nosnippet>633</a>        <span class="macro">assert_eq!</span>(
+<a href=#634 id=634 data-nosnippet>634</a>            rec.get(<span class="string">"type"</span>),
+<a href=#635 id=635 data-nosnippet>635</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>Value::Scalar(ScalarValue::String(<span class="string">"epoch"</span>.to_owned())))
+<a href=#636 id=636 data-nosnippet>636</a>        );
+<a href=#637 id=637 data-nosnippet>637</a>        <span class="macro">assert_eq!</span>(
+<a href=#638 id=638 data-nosnippet>638</a>            rec.get(<span class="string">"refer"</span>),
+<a href=#639 id=639 data-nosnippet>639</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>Value::Scalar(ScalarValue::String(<span class="string">"TAI"</span>.to_owned())))
+<a href=#640 id=640 data-nosnippet>640</a>        );
+<a href=#641 id=641 data-nosnippet>641</a>        <span class="macro">assert!</span>(rec.get(<span class="string">"m0"</span>).is_some());
+<a href=#642 id=642 data-nosnippet>642</a>    }
+<a href=#643 id=643 data-nosnippet>643</a>
+<a href=#644 id=644 data-nosnippet>644</a>    <span class="attr">#[test]
+<a href=#645 id=645 data-nosnippet>645</a>    </span><span class="kw">fn </span>epoch_record_keeps_the_reference_and_offset() {
+<a href=#646 id=646 data-nosnippet>646</a>        <span class="kw">let </span>offset = MEpoch::from_mjd(<span class="number">60_000.25</span>, EpochRef::TT);
+<a href=#647 id=647 data-nosnippet>647</a>        <span class="kw">let </span>epoch = MEpoch::from_mjd(<span class="number">0.125</span>, EpochRef::TT).with_offset(offset);
+<a href=#648 id=648 data-nosnippet>648</a>        <span class="kw">let </span>record = epoch_to_record(<span class="kw-2">&amp;</span>epoch);
+<a href=#649 id=649 data-nosnippet>649</a>        <span class="kw">let </span>restored = epoch_from_record(<span class="kw-2">&amp;</span>record).unwrap();
+<a href=#650 id=650 data-nosnippet>650</a>        <span class="kw">let </span>absolute = restored
+<a href=#651 id=651 data-nosnippet>651</a>            .convert_to(EpochRef::TT, <span class="kw-2">&amp;</span><span class="kw">crate</span>::measures::MeasFrame::new())
+<a href=#652 id=652 data-nosnippet>652</a>            .unwrap();
+<a href=#653 id=653 data-nosnippet>653</a>        <span class="macro">assert_eq!</span>(absolute.value(), MjdHighPrec::new(<span class="number">60_000.0</span>, <span class="number">0.375</span>));
+<a href=#654 id=654 data-nosnippet>654</a>        <span class="macro">assert_eq!</span>(
+<a href=#655 id=655 data-nosnippet>655</a>            record.get(<span class="string">"refer"</span>),
+<a href=#656 id=656 data-nosnippet>656</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>Value::Scalar(ScalarValue::String(<span class="string">"TDT"</span>.into())))
+<a href=#657 id=657 data-nosnippet>657</a>        );
+<a href=#658 id=658 data-nosnippet>658</a>        <span class="kw">let </span>razed = epoch_to_record(<span class="kw-2">&amp;</span>epoch.with_razing(<span class="bool-val">true</span>));
+<a href=#659 id=659 data-nosnippet>659</a>        <span class="kw">let </span>restored = epoch_from_record(<span class="kw-2">&amp;</span>razed).unwrap();
+<a href=#660 id=660 data-nosnippet>660</a>        <span class="macro">assert!</span>(restored.is_razing());
+<a href=#661 id=661 data-nosnippet>661</a>        <span class="macro">assert!</span>(restored.offset().is_some());
+<a href=#662 id=662 data-nosnippet>662</a>    }
+<a href=#663 id=663 data-nosnippet>663</a>
+<a href=#664 id=664 data-nosnippet>664</a>    <span class="attr">#[test]
+<a href=#665 id=665 data-nosnippet>665</a>    </span><span class="kw">fn </span>position_record_normalizes_height_units() {
+<a href=#666 id=666 data-nosnippet>666</a>        <span class="kw">let </span><span class="kw-2">mut </span>rec = position_to_record(<span class="kw-2">&amp;</span>MPosition::new_wgs84(<span class="number">0.1</span>, <span class="number">0.3</span>, <span class="number">0.</span>));
+<a href=#667 id=667 data-nosnippet>667</a>        rec.upsert(<span class="string">"m2"</span>, <span class="kw">super</span>::quantity_record(<span class="number">2.</span>, <span class="string">"km"</span>).into());
+<a href=#668 id=668 data-nosnippet>668</a>        <span class="macro">assert_eq!</span>(position_from_record(<span class="kw-2">&amp;</span>rec).unwrap().values()[<span class="number">2</span>], <span class="number">2000.</span>);
+<a href=#669 id=669 data-nosnippet>669</a>        rec.upsert(<span class="string">"m2"</span>, <span class="kw">super</span>::quantity_record(<span class="number">2.</span>, <span class="string">"s"</span>).into());
+<a href=#670 id=670 data-nosnippet>670</a>        <span class="macro">assert!</span>(position_from_record(<span class="kw-2">&amp;</span>rec).is_err());
+<a href=#671 id=671 data-nosnippet>671</a>    }
+<a href=#672 id=672 data-nosnippet>672</a>
+<a href=#673 id=673 data-nosnippet>673</a>    <span class="attr">#[test]
+<a href=#674 id=674 data-nosnippet>674</a>    </span><span class="kw">fn </span>position_record_distinguishes_lengths_and_angles() {
+<a href=#675 id=675 data-nosnippet>675</a>        <span class="kw">let </span><span class="kw-2">mut </span>rec = position_to_record(<span class="kw-2">&amp;</span>MPosition::new_itrf(<span class="number">0.0</span>, <span class="number">0.0</span>, <span class="number">0.0</span>));
+<a href=#676 id=676 data-nosnippet>676</a>        <span class="kw">let </span><span class="kw-2">mut </span>set = |values: [(f64, <span class="kw-2">&amp;</span>str); <span class="number">3</span>]| {
+<a href=#677 id=677 data-nosnippet>677</a>            <span class="kw">for </span>(key, (value, unit)) <span class="kw">in </span>[<span class="string">"m0"</span>, <span class="string">"m1"</span>, <span class="string">"m2"</span>].into_iter().zip(values) {
+<a href=#678 id=678 data-nosnippet>678</a>                rec.upsert(key, <span class="kw">super</span>::quantity_record(value, unit).into());
+<a href=#679 id=679 data-nosnippet>679</a>            }
+<a href=#680 id=680 data-nosnippet>680</a>            position_from_record(<span class="kw-2">&amp;</span>rec)
+<a href=#681 id=681 data-nosnippet>681</a>        };
+<a href=#682 id=682 data-nosnippet>682</a>        <span class="kw">let </span>cartesian = set([(<span class="number">3.5</span>, <span class="string">"km"</span>), (-<span class="number">42.</span>, <span class="string">"m"</span>), (<span class="number">120.</span>, <span class="string">"cm"</span>)]).unwrap();
+<a href=#683 id=683 data-nosnippet>683</a>        <span class="macro">assert_eq!</span>(cartesian.values(), [<span class="number">3500.</span>, -<span class="number">42.</span>, <span class="number">1.2</span>]);
+<a href=#684 id=684 data-nosnippet>684</a>        <span class="kw">let </span>spherical = set([(<span class="number">6.4</span>, <span class="string">"Mm"</span>), (<span class="number">90.</span>, <span class="string">"deg"</span>), (<span class="number">0.</span>, <span class="string">"rad"</span>)]).unwrap();
+<a href=#685 id=685 data-nosnippet>685</a>        <span class="macro">assert!</span>(spherical.values()[<span class="number">0</span>].abs() &lt; <span class="number">1e-8</span>);
+<a href=#686 id=686 data-nosnippet>686</a>        <span class="macro">assert_eq!</span>(spherical.values()[<span class="number">1</span>..], [<span class="number">6_400_000.</span>, <span class="number">0.</span>]);
+<a href=#687 id=687 data-nosnippet>687</a>        <span class="macro">assert!</span>(set([(<span class="number">1.</span>, <span class="string">"m"</span>), (<span class="number">2.</span>, <span class="string">"m"</span>), (<span class="number">3.</span>, <span class="string">"deg"</span>)]).is_err());
+<a href=#688 id=688 data-nosnippet>688</a>        <span class="macro">assert!</span>(set([(<span class="number">1.</span>, <span class="string">"rad"</span>), (<span class="number">2.</span>, <span class="string">"m"</span>), (<span class="number">3.</span>, <span class="string">"deg"</span>)]).is_err());
+<a href=#689 id=689 data-nosnippet>689</a>    }
+<a href=#690 id=690 data-nosnippet>690</a>
+<a href=#691 id=691 data-nosnippet>691</a>    <span class="attr">#[test]
+<a href=#692 id=692 data-nosnippet>692</a>    </span><span class="kw">fn </span>position_record_adds_an_itrf_origin_as_a_vector() {
+<a href=#693 id=693 data-nosnippet>693</a>        <span class="kw">let </span><span class="kw-2">mut </span>rec = position_to_record(<span class="kw-2">&amp;</span>MPosition::new_itrf(<span class="number">6_371_000.</span>, <span class="number">0.</span>, <span class="number">0.</span>));
+<a href=#694 id=694 data-nosnippet>694</a>        <span class="kw">let </span>offset = position_to_record(<span class="kw-2">&amp;</span>MPosition::new_itrf(<span class="number">0.</span>, <span class="number">1000.</span>, <span class="number">0.</span>));
+<a href=#695 id=695 data-nosnippet>695</a>        rec.upsert(<span class="string">"offset"</span>, Value::Record(offset));
+<a href=#696 id=696 data-nosnippet>696</a>        <span class="macro">assert_eq!</span>(
+<a href=#697 id=697 data-nosnippet>697</a>            position_from_record(<span class="kw-2">&amp;</span>rec).unwrap().values(),
+<a href=#698 id=698 data-nosnippet>698</a>            [<span class="number">6_371_000.</span>, <span class="number">1000.</span>, <span class="number">0.</span>]
+<a href=#699 id=699 data-nosnippet>699</a>        );
+<a href=#700 id=700 data-nosnippet>700</a>        <span class="kw">let </span>geodetic = position_to_record(<span class="kw-2">&amp;</span>MPosition::new_wgs84(<span class="number">0.</span>, <span class="number">0.</span>, -<span class="number">89.</span>));
+<a href=#701 id=701 data-nosnippet>701</a>        rec.upsert(<span class="string">"offset"</span>, Value::Record(geodetic));
+<a href=#702 id=702 data-nosnippet>702</a>        <span class="kw">let </span>error = position_from_record(<span class="kw-2">&amp;</span>rec).unwrap_err();
+<a href=#703 id=703 data-nosnippet>703</a>        <span class="macro">assert!</span>(error.to_string().contains(<span class="string">"#3195"</span>));
+<a href=#704 id=704 data-nosnippet>704</a>    }
+<a href=#705 id=705 data-nosnippet>705</a>
+<a href=#706 id=706 data-nosnippet>706</a>    <span class="attr">#[test]
+<a href=#707 id=707 data-nosnippet>707</a>    </span><span class="kw">fn </span>position_record_roundtrip() {
+<a href=#708 id=708 data-nosnippet>708</a>        <span class="kw">let </span>pos = MPosition::new_itrf(-<span class="number">1601185.4</span>, -<span class="number">5041977.5</span>, <span class="number">3554875.9</span>);
+<a href=#709 id=709 data-nosnippet>709</a>        <span class="kw">let </span>rec = position_to_record(<span class="kw-2">&amp;</span>pos);
+<a href=#710 id=710 data-nosnippet>710</a>        <span class="kw">let </span>decoded = position_from_record(<span class="kw-2">&amp;</span>rec).unwrap();
+<a href=#711 id=711 data-nosnippet>711</a>
+<a href=#712 id=712 data-nosnippet>712</a>        <span class="macro">assert_eq!</span>(decoded.refer(), PositionRef::ITRF);
+<a href=#713 id=713 data-nosnippet>713</a>        <span class="kw">let </span>orig = pos.values();
+<a href=#714 id=714 data-nosnippet>714</a>        <span class="kw">let </span>dec = decoded.values();
+<a href=#715 id=715 data-nosnippet>715</a>        <span class="kw">for </span>i <span class="kw">in </span><span class="number">0</span>..<span class="number">3 </span>{
+<a href=#716 id=716 data-nosnippet>716</a>            <span class="macro">assert!</span>(
+<a href=#717 id=717 data-nosnippet>717</a>                (orig[i] - dec[i]).abs() &lt; <span class="number">1e-8</span>,
+<a href=#718 id=718 data-nosnippet>718</a>                <span class="string">"coordinate {i}: {:.9} vs {:.9}"</span>,
+<a href=#719 id=719 data-nosnippet>719</a>                orig[i],
+<a href=#720 id=720 data-nosnippet>720</a>                dec[i]
+<a href=#721 id=721 data-nosnippet>721</a>            );
+<a href=#722 id=722 data-nosnippet>722</a>        }
+<a href=#723 id=723 data-nosnippet>723</a>    }
+<a href=#724 id=724 data-nosnippet>724</a>
+<a href=#725 id=725 data-nosnippet>725</a>    <span class="attr">#[test]
+<a href=#726 id=726 data-nosnippet>726</a>    </span><span class="kw">fn </span>position_record_field_names() {
+<a href=#727 id=727 data-nosnippet>727</a>        <span class="kw">let </span>pos = MPosition::new_itrf(<span class="number">1.0</span>, <span class="number">2.0</span>, <span class="number">3.0</span>);
+<a href=#728 id=728 data-nosnippet>728</a>        <span class="kw">let </span>rec = position_to_record(<span class="kw-2">&amp;</span>pos);
+<a href=#729 id=729 data-nosnippet>729</a>
+<a href=#730 id=730 data-nosnippet>730</a>        <span class="macro">assert_eq!</span>(
+<a href=#731 id=731 data-nosnippet>731</a>            rec.get(<span class="string">"type"</span>),
+<a href=#732 id=732 data-nosnippet>732</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>Value::Scalar(ScalarValue::String(<span class="string">"position"</span>.to_owned())))
+<a href=#733 id=733 data-nosnippet>733</a>        );
+<a href=#734 id=734 data-nosnippet>734</a>        <span class="macro">assert_eq!</span>(
+<a href=#735 id=735 data-nosnippet>735</a>            rec.get(<span class="string">"refer"</span>),
+<a href=#736 id=736 data-nosnippet>736</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>Value::Scalar(ScalarValue::String(<span class="string">"ITRF"</span>.to_owned())))
+<a href=#737 id=737 data-nosnippet>737</a>        );
+<a href=#738 id=738 data-nosnippet>738</a>        <span class="macro">assert!</span>(rec.get(<span class="string">"m0"</span>).is_some());
+<a href=#739 id=739 data-nosnippet>739</a>        <span class="macro">assert!</span>(rec.get(<span class="string">"m1"</span>).is_some());
+<a href=#740 id=740 data-nosnippet>740</a>        <span class="macro">assert!</span>(rec.get(<span class="string">"m2"</span>).is_some());
+<a href=#741 id=741 data-nosnippet>741</a>    }
+<a href=#742 id=742 data-nosnippet>742</a>
+<a href=#743 id=743 data-nosnippet>743</a>    <span class="attr">#[test]
+<a href=#744 id=744 data-nosnippet>744</a>    </span><span class="kw">fn </span>invalid_record_type() {
+<a href=#745 id=745 data-nosnippet>745</a>        <span class="kw">let </span>rec = RecordValue::new(<span class="macro">vec!</span>[RecordField::new(
+<a href=#746 id=746 data-nosnippet>746</a>            <span class="string">"type"</span>,
+<a href=#747 id=747 data-nosnippet>747</a>            Value::Scalar(ScalarValue::String(<span class="string">"direction"</span>.to_owned())),
+<a href=#748 id=748 data-nosnippet>748</a>        )]);
+<a href=#749 id=749 data-nosnippet>749</a>        <span class="macro">assert!</span>(epoch_from_record(<span class="kw-2">&amp;</span>rec).is_err());
+<a href=#750 id=750 data-nosnippet>750</a>    }
+<a href=#751 id=751 data-nosnippet>751</a>}
 </code></pre></div></section></main></body></html>

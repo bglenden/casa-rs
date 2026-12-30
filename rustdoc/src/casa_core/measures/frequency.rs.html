@@ -27,7 +27,7 @@
 <a href=#27 id=27 data-nosnippet>27</a><span class="kw">use </span>std::str::FromStr;
 <a href=#28 id=28 data-nosnippet>28</a>
 <a href=#29 id=29 data-nosnippet>29</a><span class="kw">use </span><span class="kw">super</span>::casacore_aberration::{
-<a href=#30 id=30 data-nosnippet>30</a>    earth_barycentric_velocity_derivative_ms_per_day, earth_barycentric_velocity_ms,
+<a href=#30 id=30 data-nosnippet>30</a>    earth_barycentric_velocity_and_derivative, earth_barycentric_velocity_ms,
 <a href=#31 id=31 data-nosnippet>31</a>};
 <a href=#32 id=32 data-nosnippet>32</a><span class="kw">use </span><span class="kw">super</span>::direction::DirectionRef;
 <a href=#33 id=33 data-nosnippet>33</a><span class="kw">use </span><span class="kw">super</span>::epoch::EpochRef;
@@ -300,8 +300,8 @@
 <a href=#300 id=300 data-nosnippet>300</a>            .is_none_or(|anchor| (tdb_mjd - anchor).abs() &gt; <span class="self">Self</span>::INTERVAL_DAYS);
 <a href=#301 id=301 data-nosnippet>301</a>        <span class="kw">if </span>refresh {
 <a href=#302 id=302 data-nosnippet>302</a>            <span class="self">self</span>.anchor_tdb_mjd = <span class="prelude-val">Some</span>(tdb_mjd);
-<a href=#303 id=303 data-nosnippet>303</a>            <span class="self">self</span>.velocity_ms = earth_barycentric_velocity_ms(tdb_mjd);
-<a href=#304 id=304 data-nosnippet>304</a>            <span class="self">self</span>.derivative_ms_per_day = earth_barycentric_velocity_derivative_ms_per_day(tdb_mjd);
+<a href=#303 id=303 data-nosnippet>303</a>            (<span class="self">self</span>.velocity_ms, <span class="self">self</span>.derivative_ms_per_day) =
+<a href=#304 id=304 data-nosnippet>304</a>                earth_barycentric_velocity_and_derivative(tdb_mjd);
 <a href=#305 id=305 data-nosnippet>305</a>        }
 <a href=#306 id=306 data-nosnippet>306</a>        <span class="kw">let </span>delta_days = tdb_mjd - <span class="self">self</span>.anchor_tdb_mjd.expect(<span class="string">"anchor set above"</span>);
 <a href=#307 id=307 data-nosnippet>307</a>        std::array::from_fn(|axis| {
@@ -1119,8 +1119,8 @@
 <a href=#1119 id=1119 data-nosnippet>1119</a>        converter.convert_hz(frequency_hz, <span class="kw-2">&amp;</span>anchor_frame).unwrap();
 <a href=#1120 id=1120 data-nosnippet>1120</a>        <span class="kw">let </span>interpolated = converter.convert_hz(frequency_hz, <span class="kw-2">&amp;</span>next_frame).unwrap();
 <a href=#1121 id=1121 data-nosnippet>1121</a>
-<a href=#1122 id=1122 data-nosnippet>1122</a>        <span class="kw">let </span><span class="kw-2">mut </span>expected_velocity = earth_barycentric_velocity_ms(anchor_mjd);
-<a href=#1123 id=1123 data-nosnippet>1123</a>        <span class="kw">let </span>derivative = earth_barycentric_velocity_derivative_ms_per_day(anchor_mjd);
+<a href=#1122 id=1122 data-nosnippet>1122</a>        <span class="kw">let </span>(<span class="kw-2">mut </span>expected_velocity, derivative) =
+<a href=#1123 id=1123 data-nosnippet>1123</a>            earth_barycentric_velocity_and_derivative(anchor_mjd);
 <a href=#1124 id=1124 data-nosnippet>1124</a>        <span class="kw">for </span>axis <span class="kw">in </span><span class="number">0</span>..<span class="number">3 </span>{
 <a href=#1125 id=1125 data-nosnippet>1125</a>            expected_velocity[axis] += (next_mjd - anchor_mjd) * derivative[axis];
 <a href=#1126 id=1126 data-nosnippet>1126</a>        }

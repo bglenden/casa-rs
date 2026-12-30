@@ -99,7 +99,7 @@
 <a href=#99 id=99 data-nosnippet>99</a>        <span class="prelude-val">Ok</span>(tai_mjd - <span class="number">32.0 </span>/ SECONDS_PER_DAY)
 <a href=#100 id=100 data-nosnippet>100</a>    }
 <a href=#101 id=101 data-nosnippet>101</a>
-<a href=#102 id=102 data-nosnippet>102</a>    <span class="kw">fn </span>igrf_coefficients(<span class="kw-2">&amp;</span><span class="self">self</span>, _decimal_year: f64) -&gt; <span class="prelude-ty">Result</span>&lt;(Vec&lt;f64&gt;, usize), String&gt; {
+<a href=#102 id=102 data-nosnippet>102</a>    <span class="kw">fn </span>igrf_coefficients_at_mjd(<span class="kw-2">&amp;</span><span class="self">self</span>, _tdb_mjd: f64) -&gt; <span class="prelude-ty">Result</span>&lt;(Vec&lt;f64&gt;, usize), String&gt; {
 <a href=#103 id=103 data-nosnippet>103</a>        <span class="kw">let </span><span class="kw-2">mut </span>coefficients = <span class="macro">vec!</span>[<span class="number">0.0</span>; <span class="number">13 </span>* <span class="number">15</span>];
 <a href=#104 id=104 data-nosnippet>104</a>        coefficients[<span class="number">0</span>] = -<span class="number">29_440.0</span>;
 <a href=#105 id=105 data-nosnippet>105</a>        coefficients[<span class="number">1</span>] = -<span class="number">1_500.0</span>;

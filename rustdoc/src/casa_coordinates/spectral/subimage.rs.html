@@ -173,33 +173,39 @@
 <a href=#173 id=173 data-nosnippet>173</a>                    .ok_or_else(|| {
 <a href=#174 id=174 data-nosnippet>174</a>                        CoordinateError::InvalidRecord(<span class="string">"spectral image section overflows"</span>.into())
 <a href=#175 id=175 data-nosnippet>175</a>                    })<span class="question-mark">?</span>;
-<a href=#176 id=176 data-nosnippet>176</a>                interpolate(pixel_values, world_values, source <span class="kw">as </span>f64).map(|world| world * factor)
-<a href=#177 id=177 data-nosnippet>177</a>            })
-<a href=#178 id=178 data-nosnippet>178</a>            .collect::&lt;<span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="kw">_</span>&gt;, <span class="kw">_</span>&gt;&gt;()<span class="question-mark">?</span>;
-<a href=#179 id=179 data-nosnippet>179</a>        <span class="kw">let </span>increment = (values[count - <span class="number">1</span>] - values[<span class="number">0</span>]) / (count - <span class="number">1</span>).max(<span class="number">1</span>) <span class="kw">as </span>f64;
-<a href=#180 id=180 data-nosnippet>180</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(Value::Record(table)) = record.get_mut(<span class="string">"tabular"</span>) <span class="kw">else </span>{
-<a href=#181 id=181 data-nosnippet>181</a>            <span class="macro">unreachable!</span>()
-<a href=#182 id=182 data-nosnippet>182</a>        };
-<a href=#183 id=183 data-nosnippet>183</a>        table.upsert(
-<a href=#184 id=184 data-nosnippet>184</a>            <span class="string">"crval"</span>,
-<a href=#185 id=185 data-nosnippet>185</a>            Value::Array(ArrayValue::from_f64_vec(<span class="macro">vec!</span>[values[<span class="number">0</span>]])),
-<a href=#186 id=186 data-nosnippet>186</a>        );
-<a href=#187 id=187 data-nosnippet>187</a>        table.upsert(
-<a href=#188 id=188 data-nosnippet>188</a>            <span class="string">"cdelt"</span>,
-<a href=#189 id=189 data-nosnippet>189</a>            Value::Array(ArrayValue::from_f64_vec(<span class="macro">vec!</span>[increment])),
-<a href=#190 id=190 data-nosnippet>190</a>        );
-<a href=#191 id=191 data-nosnippet>191</a>        table.upsert(<span class="string">"crpix"</span>, Value::Array(ArrayValue::from_f64_vec(<span class="macro">vec!</span>[<span class="number">0.0</span>])));
-<a href=#192 id=192 data-nosnippet>192</a>        table.upsert(
-<a href=#193 id=193 data-nosnippet>193</a>            <span class="string">"pixelvalues"</span>,
-<a href=#194 id=194 data-nosnippet>194</a>            Value::Array(ArrayValue::from_f64_vec(
-<a href=#195 id=195 data-nosnippet>195</a>                (<span class="number">0</span>..count).map(|i| i <span class="kw">as </span>f64).collect(),
-<a href=#196 id=196 data-nosnippet>196</a>            )),
-<a href=#197 id=197 data-nosnippet>197</a>        );
+<a href=#176 id=176 data-nosnippet>176</a>                <span class="comment">// Restoring the record numbers the samples from channel zero.
+<a href=#177 id=177 data-nosnippet>177</a>                // Only channels beyond the table need extrapolation.
+<a href=#178 id=178 data-nosnippet>178</a>                </span><span class="kw">let </span>world = <span class="kw">match </span>world_values.get(source) {
+<a href=#179 id=179 data-nosnippet>179</a>                    <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>value) =&gt; value,
+<a href=#180 id=180 data-nosnippet>180</a>                    <span class="prelude-val">None </span>=&gt; interpolate(pixel_values, world_values, source <span class="kw">as </span>f64)<span class="question-mark">?</span>,
+<a href=#181 id=181 data-nosnippet>181</a>                };
+<a href=#182 id=182 data-nosnippet>182</a>                <span class="prelude-val">Ok</span>(world * factor)
+<a href=#183 id=183 data-nosnippet>183</a>            })
+<a href=#184 id=184 data-nosnippet>184</a>            .collect::&lt;<span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="kw">_</span>&gt;, <span class="kw">_</span>&gt;&gt;()<span class="question-mark">?</span>;
+<a href=#185 id=185 data-nosnippet>185</a>        <span class="kw">let </span>increment = (values[count - <span class="number">1</span>] - values[<span class="number">0</span>]) / (count - <span class="number">1</span>).max(<span class="number">1</span>) <span class="kw">as </span>f64;
+<a href=#186 id=186 data-nosnippet>186</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(Value::Record(table)) = record.get_mut(<span class="string">"tabular"</span>) <span class="kw">else </span>{
+<a href=#187 id=187 data-nosnippet>187</a>            <span class="macro">unreachable!</span>()
+<a href=#188 id=188 data-nosnippet>188</a>        };
+<a href=#189 id=189 data-nosnippet>189</a>        table.upsert(
+<a href=#190 id=190 data-nosnippet>190</a>            <span class="string">"crval"</span>,
+<a href=#191 id=191 data-nosnippet>191</a>            Value::Array(ArrayValue::from_f64_vec(<span class="macro">vec!</span>[values[<span class="number">0</span>]])),
+<a href=#192 id=192 data-nosnippet>192</a>        );
+<a href=#193 id=193 data-nosnippet>193</a>        table.upsert(
+<a href=#194 id=194 data-nosnippet>194</a>            <span class="string">"cdelt"</span>,
+<a href=#195 id=195 data-nosnippet>195</a>            Value::Array(ArrayValue::from_f64_vec(<span class="macro">vec!</span>[increment])),
+<a href=#196 id=196 data-nosnippet>196</a>        );
+<a href=#197 id=197 data-nosnippet>197</a>        table.upsert(<span class="string">"crpix"</span>, Value::Array(ArrayValue::from_f64_vec(<span class="macro">vec!</span>[<span class="number">0.0</span>])));
 <a href=#198 id=198 data-nosnippet>198</a>        table.upsert(
-<a href=#199 id=199 data-nosnippet>199</a>            <span class="string">"worldvalues"</span>,
-<a href=#200 id=200 data-nosnippet>200</a>            Value::Array(ArrayValue::from_f64_vec(values)),
-<a href=#201 id=201 data-nosnippet>201</a>        );
-<a href=#202 id=202 data-nosnippet>202</a>        <span class="prelude-val">Ok</span>(<span class="bool-val">true</span>)
-<a href=#203 id=203 data-nosnippet>203</a>    }
-<a href=#204 id=204 data-nosnippet>204</a>}
+<a href=#199 id=199 data-nosnippet>199</a>            <span class="string">"pixelvalues"</span>,
+<a href=#200 id=200 data-nosnippet>200</a>            Value::Array(ArrayValue::from_f64_vec(
+<a href=#201 id=201 data-nosnippet>201</a>                (<span class="number">0</span>..count).map(|i| i <span class="kw">as </span>f64).collect(),
+<a href=#202 id=202 data-nosnippet>202</a>            )),
+<a href=#203 id=203 data-nosnippet>203</a>        );
+<a href=#204 id=204 data-nosnippet>204</a>        table.upsert(
+<a href=#205 id=205 data-nosnippet>205</a>            <span class="string">"worldvalues"</span>,
+<a href=#206 id=206 data-nosnippet>206</a>            Value::Array(ArrayValue::from_f64_vec(values)),
+<a href=#207 id=207 data-nosnippet>207</a>        );
+<a href=#208 id=208 data-nosnippet>208</a>        <span class="prelude-val">Ok</span>(<span class="bool-val">true</span>)
+<a href=#209 id=209 data-nosnippet>209</a>    }
+<a href=#210 id=210 data-nosnippet>210</a>}
 </code></pre></div></section></main></body></html>

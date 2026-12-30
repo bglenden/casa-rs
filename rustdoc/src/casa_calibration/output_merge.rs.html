@@ -55,7 +55,7 @@
 <a href=#55 id=55 data-nosnippet>55</a>        .map_err(|e| invalid(path, e.to_string()))<span class="question-mark">?</span>;
 <a href=#56 id=56 data-nosnippet>56</a>    <span class="kw">for </span>source <span class="kw">in </span>order {
 <a href=#57 id=57 data-nosnippet>57</a>        table
-<a href=#58 id=58 data-nosnippet>58</a>            .add_row(rows[source].clone())
+<a href=#58 id=58 data-nosnippet>58</a>            .add_row(std::mem::take(<span class="kw-2">&amp;mut </span>rows[source]))
 <a href=#59 id=59 data-nosnippet>59</a>            .map_err(|e| invalid(path, e.to_string()))<span class="question-mark">?</span>;
 <a href=#60 id=60 data-nosnippet>60</a>    }
 <a href=#61 id=61 data-nosnippet>61</a>    table

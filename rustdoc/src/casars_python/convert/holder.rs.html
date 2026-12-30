@@ -830,71 +830,70 @@
 <a href=#830 id=830 data-nosnippet>830</a>    <span class="prelude-val">Ok</span>(MeasureValue::Position(vector))
 <a href=#831 id=831 data-nosnippet>831</a>}
 <a href=#832 id=832 data-nosnippet>832</a>
-<a href=#833 id=833 data-nosnippet>833</a><span class="doccomment">/// `MVFrequency::putValue`: none is 0 Hz; one value is a frequency, a
-<a href=#834 id=834 data-nosnippet>834</a>/// period, an angular rate, a wavelength, a wavenumber, an energy or a
-<a href=#835 id=835 data-nosnippet>835</a>/// momentum (`MVFrequency::makeF`).
-<a href=#836 id=836 data-nosnippet>836</a></span><span class="kw">fn </span>frequency_value(values: <span class="kw-2">&amp;</span>[Quantity]) -&gt; <span class="prelude-ty">Result</span>&lt;MeasureValue, HolderError&gt; {
-<a href=#837 id=837 data-nosnippet>837</a>    <span class="kw">match </span>values {
-<a href=#838 id=838 data-nosnippet>838</a>        [] =&gt; <span class="prelude-val">Ok</span>(MeasureValue::Frequency(<span class="number">0.0</span>)),
-<a href=#839 id=839 data-nosnippet>839</a>        [value] =&gt; frequency_hz(value)
-<a href=#840 id=840 data-nosnippet>840</a>            .map(MeasureValue::Frequency)
-<a href=#841 id=841 data-nosnippet>841</a>            .ok_or_else(illegal_quantity),
-<a href=#842 id=842 data-nosnippet>842</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(illegal_quantity()),
-<a href=#843 id=843 data-nosnippet>843</a>    }
-<a href=#844 id=844 data-nosnippet>844</a>}
-<a href=#845 id=845 data-nosnippet>845</a>
-<a href=#846 id=846 data-nosnippet>846</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">use </span>casa_core::quanta::casacore::frequency_hz;
-<a href=#847 id=847 data-nosnippet>847</a>
-<a href=#848 id=848 data-nosnippet>848</a><span class="kw">fn </span>norm(xyz: [f64; <span class="number">3</span>]) -&gt; f64 {
-<a href=#849 id=849 data-nosnippet>849</a>    (xyz[<span class="number">0</span>] * xyz[<span class="number">0</span>] + xyz[<span class="number">1</span>] * xyz[<span class="number">1</span>] + xyz[<span class="number">2</span>] * xyz[<span class="number">2</span>]).sqrt()
-<a href=#850 id=850 data-nosnippet>850</a>}
-<a href=#851 id=851 data-nosnippet>851</a>
-<a href=#852 id=852 data-nosnippet>852</a><span class="doccomment">/// The cosines of a direction (`MVDirection(lon, lat)`).
-<a href=#853 id=853 data-nosnippet>853</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>direction_cosines(longitude: f64, latitude: f64) -&gt; [f64; <span class="number">3</span>] {
-<a href=#854 id=854 data-nosnippet>854</a>    <span class="kw">let </span>cos_latitude = latitude.cos();
-<a href=#855 id=855 data-nosnippet>855</a>    [
-<a href=#856 id=856 data-nosnippet>856</a>        longitude.cos() * cos_latitude,
-<a href=#857 id=857 data-nosnippet>857</a>        longitude.sin() * cos_latitude,
-<a href=#858 id=858 data-nosnippet>858</a>        latitude.sin(),
-<a href=#859 id=859 data-nosnippet>859</a>    ]
-<a href=#860 id=860 data-nosnippet>860</a>}
-<a href=#861 id=861 data-nosnippet>861</a>
-<a href=#862 id=862 data-nosnippet>862</a><span class="doccomment">/// `MVDirection::get`: longitude in (−π, π] (0 at a pole) and latitude.
-<a href=#863 id=863 data-nosnippet>863</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>direction_angles(cosines: [f64; <span class="number">3</span>]) -&gt; (f64, f64) {
-<a href=#864 id=864 data-nosnippet>864</a>    <span class="kw">let </span>longitude = <span class="kw">if </span>cosines[<span class="number">0</span>] != <span class="number">0.0 </span>|| cosines[<span class="number">1</span>] != <span class="number">0.0 </span>{
-<a href=#865 id=865 data-nosnippet>865</a>        cosines[<span class="number">1</span>].atan2(cosines[<span class="number">0</span>])
-<a href=#866 id=866 data-nosnippet>866</a>    } <span class="kw">else </span>{
-<a href=#867 id=867 data-nosnippet>867</a>        <span class="number">0.0
-<a href=#868 id=868 data-nosnippet>868</a>    </span>};
-<a href=#869 id=869 data-nosnippet>869</a>    (longitude, cosines[<span class="number">2</span>].asin())
-<a href=#870 id=870 data-nosnippet>870</a>}
-<a href=#871 id=871 data-nosnippet>871</a>
-<a href=#872 id=872 data-nosnippet>872</a><span class="doccomment">/// `MVPosition(length, lon, lat)`: the vector, its length encoding a WGS84
-<a href=#873 id=873 data-nosnippet>873</a>/// height as casacore encodes it.
-<a href=#874 id=874 data-nosnippet>874</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>position_vector(longitude: f64, latitude: f64, length_m: f64) -&gt; [f64; <span class="number">3</span>] {
-<a href=#875 id=875 data-nosnippet>875</a>    <span class="kw">let </span>scale = encode_position_length(length_m);
-<a href=#876 id=876 data-nosnippet>876</a>    direction_cosines(longitude, latitude).map(|value| value * scale)
-<a href=#877 id=877 data-nosnippet>877</a>}
-<a href=#878 id=878 data-nosnippet>878</a>
-<a href=#879 id=879 data-nosnippet>879</a><span class="doccomment">/// `MVPosition::get`: longitude, latitude and the (decoded) length.
-<a href=#880 id=880 data-nosnippet>880</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>position_spherical(xyz: [f64; <span class="number">3</span>]) -&gt; (f64, f64, f64) {
-<a href=#881 id=881 data-nosnippet>881</a>    <span class="kw">let </span>(longitude, latitude, length) = spatial_spherical(xyz);
-<a href=#882 id=882 data-nosnippet>882</a>    (longitude, latitude, decode_position_length(length))
-<a href=#883 id=883 data-nosnippet>883</a>}
-<a href=#884 id=884 data-nosnippet>884</a>
-<a href=#885 id=885 data-nosnippet>885</a><span class="doccomment">/// Raw vector angles and magnitude without position height decoding.
-<a href=#886 id=886 data-nosnippet>886</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>spatial_spherical(xyz: [f64; <span class="number">3</span>]) -&gt; (f64, f64, f64) {
-<a href=#887 id=887 data-nosnippet>887</a>    <span class="kw">let </span>length = norm(xyz);
-<a href=#888 id=888 data-nosnippet>888</a>    <span class="kw">let </span>longitude = <span class="kw">if </span>xyz[<span class="number">0</span>] != <span class="number">0.0 </span>|| xyz[<span class="number">1</span>] != <span class="number">0.0 </span>{
-<a href=#889 id=889 data-nosnippet>889</a>        xyz[<span class="number">1</span>].atan2(xyz[<span class="number">0</span>])
-<a href=#890 id=890 data-nosnippet>890</a>    } <span class="kw">else </span>{
-<a href=#891 id=891 data-nosnippet>891</a>        <span class="number">0.0
-<a href=#892 id=892 data-nosnippet>892</a>    </span>};
-<a href=#893 id=893 data-nosnippet>893</a>    <span class="kw">let </span>latitude = (xyz[<span class="number">2</span>] / <span class="kw">if </span>length == <span class="number">0.0 </span>{ <span class="number">1.0 </span>} <span class="kw">else </span>{ length }).asin();
-<a href=#894 id=894 data-nosnippet>894</a>    (longitude, latitude, length)
-<a href=#895 id=895 data-nosnippet>895</a>}
-<a href=#896 id=896 data-nosnippet>896</a>
-<a href=#897 id=897 data-nosnippet>897</a><span class="attr">#[cfg(test)]
-<a href=#898 id=898 data-nosnippet>898</a>#[path = <span class="string">"holder_tests.rs"</span>]
-<a href=#899 id=899 data-nosnippet>899</a></span><span class="kw">mod </span>tests;
+<a href=#833 id=833 data-nosnippet>833</a><span class="doccomment">/// `MVFrequency::putValue` defaults to 0 Hz with no quantities.
+<a href=#834 id=834 data-nosnippet>834</a>/// A single quantity follows the unit conventions of [`frequency_hz`].
+<a href=#835 id=835 data-nosnippet>835</a></span><span class="kw">fn </span>frequency_value(values: <span class="kw-2">&amp;</span>[Quantity]) -&gt; <span class="prelude-ty">Result</span>&lt;MeasureValue, HolderError&gt; {
+<a href=#836 id=836 data-nosnippet>836</a>    <span class="kw">match </span>values {
+<a href=#837 id=837 data-nosnippet>837</a>        [] =&gt; <span class="prelude-val">Ok</span>(MeasureValue::Frequency(<span class="number">0.0</span>)),
+<a href=#838 id=838 data-nosnippet>838</a>        [value] =&gt; frequency_hz(value)
+<a href=#839 id=839 data-nosnippet>839</a>            .map(MeasureValue::Frequency)
+<a href=#840 id=840 data-nosnippet>840</a>            .ok_or_else(illegal_quantity),
+<a href=#841 id=841 data-nosnippet>841</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(illegal_quantity()),
+<a href=#842 id=842 data-nosnippet>842</a>    }
+<a href=#843 id=843 data-nosnippet>843</a>}
+<a href=#844 id=844 data-nosnippet>844</a>
+<a href=#845 id=845 data-nosnippet>845</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">use </span>casa_core::quanta::casacore::frequency_hz;
+<a href=#846 id=846 data-nosnippet>846</a>
+<a href=#847 id=847 data-nosnippet>847</a><span class="kw">fn </span>norm(xyz: [f64; <span class="number">3</span>]) -&gt; f64 {
+<a href=#848 id=848 data-nosnippet>848</a>    (xyz[<span class="number">0</span>] * xyz[<span class="number">0</span>] + xyz[<span class="number">1</span>] * xyz[<span class="number">1</span>] + xyz[<span class="number">2</span>] * xyz[<span class="number">2</span>]).sqrt()
+<a href=#849 id=849 data-nosnippet>849</a>}
+<a href=#850 id=850 data-nosnippet>850</a>
+<a href=#851 id=851 data-nosnippet>851</a><span class="doccomment">/// The cosines of a direction (`MVDirection(lon, lat)`).
+<a href=#852 id=852 data-nosnippet>852</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>direction_cosines(longitude: f64, latitude: f64) -&gt; [f64; <span class="number">3</span>] {
+<a href=#853 id=853 data-nosnippet>853</a>    <span class="kw">let </span>cos_latitude = latitude.cos();
+<a href=#854 id=854 data-nosnippet>854</a>    [
+<a href=#855 id=855 data-nosnippet>855</a>        longitude.cos() * cos_latitude,
+<a href=#856 id=856 data-nosnippet>856</a>        longitude.sin() * cos_latitude,
+<a href=#857 id=857 data-nosnippet>857</a>        latitude.sin(),
+<a href=#858 id=858 data-nosnippet>858</a>    ]
+<a href=#859 id=859 data-nosnippet>859</a>}
+<a href=#860 id=860 data-nosnippet>860</a>
+<a href=#861 id=861 data-nosnippet>861</a><span class="doccomment">/// `MVDirection::get`: longitude in (−π, π] (0 at a pole) and latitude.
+<a href=#862 id=862 data-nosnippet>862</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>direction_angles(cosines: [f64; <span class="number">3</span>]) -&gt; (f64, f64) {
+<a href=#863 id=863 data-nosnippet>863</a>    <span class="kw">let </span>longitude = <span class="kw">if </span>cosines[<span class="number">0</span>] != <span class="number">0.0 </span>|| cosines[<span class="number">1</span>] != <span class="number">0.0 </span>{
+<a href=#864 id=864 data-nosnippet>864</a>        cosines[<span class="number">1</span>].atan2(cosines[<span class="number">0</span>])
+<a href=#865 id=865 data-nosnippet>865</a>    } <span class="kw">else </span>{
+<a href=#866 id=866 data-nosnippet>866</a>        <span class="number">0.0
+<a href=#867 id=867 data-nosnippet>867</a>    </span>};
+<a href=#868 id=868 data-nosnippet>868</a>    (longitude, cosines[<span class="number">2</span>].asin())
+<a href=#869 id=869 data-nosnippet>869</a>}
+<a href=#870 id=870 data-nosnippet>870</a>
+<a href=#871 id=871 data-nosnippet>871</a><span class="doccomment">/// `MVPosition(length, lon, lat)`: the vector, its length encoding a WGS84
+<a href=#872 id=872 data-nosnippet>872</a>/// height as casacore encodes it.
+<a href=#873 id=873 data-nosnippet>873</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>position_vector(longitude: f64, latitude: f64, length_m: f64) -&gt; [f64; <span class="number">3</span>] {
+<a href=#874 id=874 data-nosnippet>874</a>    <span class="kw">let </span>scale = encode_position_length(length_m);
+<a href=#875 id=875 data-nosnippet>875</a>    direction_cosines(longitude, latitude).map(|value| value * scale)
+<a href=#876 id=876 data-nosnippet>876</a>}
+<a href=#877 id=877 data-nosnippet>877</a>
+<a href=#878 id=878 data-nosnippet>878</a><span class="doccomment">/// `MVPosition::get`: longitude, latitude and the (decoded) length.
+<a href=#879 id=879 data-nosnippet>879</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>position_spherical(xyz: [f64; <span class="number">3</span>]) -&gt; (f64, f64, f64) {
+<a href=#880 id=880 data-nosnippet>880</a>    <span class="kw">let </span>(longitude, latitude, length) = spatial_spherical(xyz);
+<a href=#881 id=881 data-nosnippet>881</a>    (longitude, latitude, decode_position_length(length))
+<a href=#882 id=882 data-nosnippet>882</a>}
+<a href=#883 id=883 data-nosnippet>883</a>
+<a href=#884 id=884 data-nosnippet>884</a><span class="doccomment">/// Raw vector angles and magnitude without position height decoding.
+<a href=#885 id=885 data-nosnippet>885</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>spatial_spherical(xyz: [f64; <span class="number">3</span>]) -&gt; (f64, f64, f64) {
+<a href=#886 id=886 data-nosnippet>886</a>    <span class="kw">let </span>length = norm(xyz);
+<a href=#887 id=887 data-nosnippet>887</a>    <span class="kw">let </span>longitude = <span class="kw">if </span>xyz[<span class="number">0</span>] != <span class="number">0.0 </span>|| xyz[<span class="number">1</span>] != <span class="number">0.0 </span>{
+<a href=#888 id=888 data-nosnippet>888</a>        xyz[<span class="number">1</span>].atan2(xyz[<span class="number">0</span>])
+<a href=#889 id=889 data-nosnippet>889</a>    } <span class="kw">else </span>{
+<a href=#890 id=890 data-nosnippet>890</a>        <span class="number">0.0
+<a href=#891 id=891 data-nosnippet>891</a>    </span>};
+<a href=#892 id=892 data-nosnippet>892</a>    <span class="kw">let </span>latitude = (xyz[<span class="number">2</span>] / <span class="kw">if </span>length == <span class="number">0.0 </span>{ <span class="number">1.0 </span>} <span class="kw">else </span>{ length }).asin();
+<a href=#893 id=893 data-nosnippet>893</a>    (longitude, latitude, length)
+<a href=#894 id=894 data-nosnippet>894</a>}
+<a href=#895 id=895 data-nosnippet>895</a>
+<a href=#896 id=896 data-nosnippet>896</a><span class="attr">#[cfg(test)]
+<a href=#897 id=897 data-nosnippet>897</a>#[path = <span class="string">"holder_tests.rs"</span>]
+<a href=#898 id=898 data-nosnippet>898</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

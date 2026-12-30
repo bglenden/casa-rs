@@ -4,10 +4,10 @@
 <a href=#4 id=4 data-nosnippet>4</a></span><span class="kw">use </span>casa_core::{
 <a href=#5 id=5 data-nosnippet>5</a>    RecordValue, ScalarValue, Value,
 <a href=#6 id=6 data-nosnippet>6</a>    measures::MPosition,
-<a href=#7 id=7 data-nosnippet>7</a>    quanta::{Quantity, Unit},
+<a href=#7 id=7 data-nosnippet>7</a>    quanta::{Quantity, Unit, UnitError, casacore::get_conformant_value},
 <a href=#8 id=8 data-nosnippet>8</a>};
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>casa_tables::{
-<a href=#10 id=10 data-nosnippet>10</a>    Table,
+<a href=#10 id=10 data-nosnippet>10</a>    Table, TableError,
 <a href=#11 id=11 data-nosnippet>11</a>    table_quantum::{ArrayQuantColumn, ScalarQuantColumn, TableQuantumDesc},
 <a href=#12 id=12 data-nosnippet>12</a>};
 <a href=#13 id=13 data-nosnippet>13</a>
@@ -185,131 +185,148 @@
 <a href=#185 id=185 data-nosnippet>185</a>    }
 <a href=#186 id=186 data-nosnippet>186</a>}
 <a href=#187 id=187 data-nosnippet>187</a>
-<a href=#188 id=188 data-nosnippet>188</a><span class="kw">fn </span>read_feeds(table: <span class="kw-2">&amp;</span>Table) -&gt; MsResult&lt;Vec&lt;Feed&gt;&gt; {
-<a href=#189 id=189 data-nosnippet>189</a>    <span class="kw">if </span>table.row_count() == <span class="number">0 </span>{
-<a href=#190 id=190 data-nosnippet>190</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
-<a href=#191 id=191 data-nosnippet>191</a>    }
-<a href=#192 id=192 data-nosnippet>192</a>    <span class="kw">let </span>time = ScalarQuantColumn::with_unit(table, <span class="string">"TIME"</span>, <span class="string">"s"</span>)<span class="question-mark">?</span>;
-<a href=#193 id=193 data-nosnippet>193</a>    <span class="kw">let </span>interval = ScalarQuantColumn::with_unit(table, <span class="string">"INTERVAL"</span>, <span class="string">"s"</span>)<span class="question-mark">?</span>;
-<a href=#194 id=194 data-nosnippet>194</a>    <span class="kw">let </span>position = ArrayQuantColumn::with_unit(table, <span class="string">"POSITION"</span>, <span class="string">"m"</span>)<span class="question-mark">?</span>;
-<a href=#195 id=195 data-nosnippet>195</a>    <span class="kw">let </span>beam = ArrayQuantColumn::with_unit(table, <span class="string">"BEAM_OFFSET"</span>, <span class="string">"deg"</span>)<span class="question-mark">?</span>;
-<a href=#196 id=196 data-nosnippet>196</a>    <span class="kw">let </span>angle = ArrayQuantColumn::with_unit(table, <span class="string">"RECEPTOR_ANGLE"</span>, <span class="string">"deg"</span>)<span class="question-mark">?</span>;
-<a href=#197 id=197 data-nosnippet>197</a>    <span class="kw">let </span>focus = table
-<a href=#198 id=198 data-nosnippet>198</a>        .schema()
-<a href=#199 id=199 data-nosnippet>199</a>        .filter(|schema| schema.contains_column(<span class="string">"FOCUS_LENGTH"</span>))
-<a href=#200 id=200 data-nosnippet>200</a>        .map(|<span class="kw">_</span>| ScalarQuantColumn::with_unit(table, <span class="string">"FOCUS_LENGTH"</span>, <span class="string">"m"</span>))
-<a href=#201 id=201 data-nosnippet>201</a>        .transpose()<span class="question-mark">?</span>;
-<a href=#202 id=202 data-nosnippet>202</a>    <span class="kw">let </span>records = table.rows()<span class="question-mark">?</span>;
-<a href=#203 id=203 data-nosnippet>203</a>    <span class="kw">let </span>array = |column: <span class="kw-2">&amp;</span>ArrayQuantColumn&lt;<span class="lifetime">'_</span>&gt;, row| -&gt; MsResult&lt;Vec&lt;f64&gt;&gt; {
-<a href=#204 id=204 data-nosnippet>204</a>        <span class="prelude-val">Ok</span>(column.get(row)<span class="question-mark">?</span>.iter().map(Quantity::value).collect())
-<a href=#205 id=205 data-nosnippet>205</a>    };
-<a href=#206 id=206 data-nosnippet>206</a>    (<span class="number">0</span>..table.row_count())
-<a href=#207 id=207 data-nosnippet>207</a>        .map(|row| {
-<a href=#208 id=208 data-nosnippet>208</a>            <span class="prelude-val">Ok</span>(Feed {
-<a href=#209 id=209 data-nosnippet>209</a>                record: records[row].clone(),
-<a href=#210 id=210 data-nosnippet>210</a>                antenna: get_i32(table, row, <span class="string">"ANTENNA_ID"</span>)<span class="question-mark">?</span>,
-<a href=#211 id=211 data-nosnippet>211</a>                window: get_i32(table, row, <span class="string">"SPECTRAL_WINDOW_ID"</span>)<span class="question-mark">?</span>,
-<a href=#212 id=212 data-nosnippet>212</a>                id: get_i32(table, row, <span class="string">"FEED_ID"</span>)<span class="question-mark">?</span>,
-<a href=#213 id=213 data-nosnippet>213</a>                receptors: get_i32(table, row, <span class="string">"NUM_RECEPTORS"</span>)<span class="question-mark">?</span>,
-<a href=#214 id=214 data-nosnippet>214</a>                time_s: time.get(row)<span class="question-mark">?</span>.value(),
-<a href=#215 id=215 data-nosnippet>215</a>                interval_s: interval.get(row)<span class="question-mark">?</span>.value(),
-<a href=#216 id=216 data-nosnippet>216</a>                position_m: array(<span class="kw-2">&amp;</span>position, row)<span class="question-mark">?</span>,
-<a href=#217 id=217 data-nosnippet>217</a>                beam_deg: array(<span class="kw-2">&amp;</span>beam, row)<span class="question-mark">?</span>,
-<a href=#218 id=218 data-nosnippet>218</a>                angle_deg: array(<span class="kw-2">&amp;</span>angle, row)<span class="question-mark">?</span>,
-<a href=#219 id=219 data-nosnippet>219</a>                focus_m: focus
-<a href=#220 id=220 data-nosnippet>220</a>                    .as_ref()
-<a href=#221 id=221 data-nosnippet>221</a>                    .map(|column| column.get(row).map(|value| value.value()))
-<a href=#222 id=222 data-nosnippet>222</a>                    .transpose()<span class="question-mark">?</span>,
-<a href=#223 id=223 data-nosnippet>223</a>            })
-<a href=#224 id=224 data-nosnippet>224</a>        })
-<a href=#225 id=225 data-nosnippet>225</a>        .collect()
-<a href=#226 id=226 data-nosnippet>226</a>}
-<a href=#227 id=227 data-nosnippet>227</a>
-<a href=#228 id=228 data-nosnippet>228</a><span class="kw">fn </span>merge_feeds(
-<a href=#229 id=229 data-nosnippet>229</a>    result: <span class="kw-2">&amp;mut </span>AntennaRows,
-<a href=#230 id=230 data-nosnippet>230</a>    known: <span class="kw-2">&amp;mut </span>Vec&lt;Feed&gt;,
-<a href=#231 id=231 data-nosnippet>231</a>    incoming: <span class="kw-2">&amp;</span>[Feed],
-<a href=#232 id=232 data-nosnippet>232</a>    target: <span class="kw-2">&amp;</span>Table,
-<a href=#233 id=233 data-nosnippet>233</a>    incoming_id: usize,
-<a href=#234 id=234 data-nosnippet>234</a>    target_id: usize,
-<a href=#235 id=235 data-nosnippet>235</a>    known_antenna: bool,
-<a href=#236 id=236 data-nosnippet>236</a>) -&gt; MsResult&lt;()&gt; {
-<a href=#237 id=237 data-nosnippet>237</a>    <span class="kw">let </span>old_id = row_id(incoming_id)<span class="question-mark">?</span>;
-<a href=#238 id=238 data-nosnippet>238</a>    <span class="kw">let </span>new_id = row_id(target_id)<span class="question-mark">?</span>;
-<a href=#239 id=239 data-nosnippet>239</a>    <span class="kw">let </span>incoming = incoming
-<a href=#240 id=240 data-nosnippet>240</a>        .iter()
-<a href=#241 id=241 data-nosnippet>241</a>        .enumerate()
-<a href=#242 id=242 data-nosnippet>242</a>        .filter(|(<span class="kw">_</span>, row)| row.antenna == old_id)
-<a href=#243 id=243 data-nosnippet>243</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#244 id=244 data-nosnippet>244</a>    <span class="kw">let </span><span class="kw-2">mut </span>matched_target = Vec::new();
-<a href=#245 id=245 data-nosnippet>245</a>    <span class="kw">let </span><span class="kw-2">mut </span>matched_donor = Vec::new();
-<a href=#246 id=246 data-nosnippet>246</a>    <span class="kw">if </span>known_antenna &amp;&amp; known.iter().filter(|row| row.antenna == new_id).count() == incoming.len() {
-<a href=#247 id=247 data-nosnippet>247</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>(donor_index, feed) <span class="kw">in </span><span class="kw-2">&amp;</span>incoming {
-<a href=#248 id=248 data-nosnippet>248</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(index) = known
-<a href=#249 id=249 data-nosnippet>249</a>                .iter()
-<a href=#250 id=250 data-nosnippet>250</a>                .enumerate()
-<a href=#251 id=251 data-nosnippet>251</a>                .rfind(|(index, row)| {
-<a href=#252 id=252 data-nosnippet>252</a>                    row.antenna == new_id &amp;&amp; !matched_target.contains(index) &amp;&amp; row.matches(feed)
-<a href=#253 id=253 data-nosnippet>253</a>                })
-<a href=#254 id=254 data-nosnippet>254</a>                .map(|(index, <span class="kw">_</span>)| index)
-<a href=#255 id=255 data-nosnippet>255</a>            {
-<a href=#256 id=256 data-nosnippet>256</a>                matched_target.push(index);
-<a href=#257 id=257 data-nosnippet>257</a>                matched_donor.push(donor_index);
-<a href=#258 id=258 data-nosnippet>258</a>                <span class="kw">if </span>known[index].include_interval(feed, target)<span class="question-mark">? </span>{
-<a href=#259 id=259 data-nosnippet>259</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(added) = index.checked_sub(target.row_count()) {
-<a href=#260 id=260 data-nosnippet>260</a>                        result.feeds[added] = known[index].record.clone();
-<a href=#261 id=261 data-nosnippet>261</a>                    } <span class="kw">else if let </span><span class="prelude-val">Some</span>((<span class="kw">_</span>, row)) = result
-<a href=#262 id=262 data-nosnippet>262</a>                        .feed_updates
-<a href=#263 id=263 data-nosnippet>263</a>                        .iter_mut()
-<a href=#264 id=264 data-nosnippet>264</a>                        .find(|(row, <span class="kw">_</span>)| <span class="kw-2">*</span>row == index)
-<a href=#265 id=265 data-nosnippet>265</a>                    {
-<a href=#266 id=266 data-nosnippet>266</a>                        <span class="kw-2">*</span>row = known[index].record.clone();
-<a href=#267 id=267 data-nosnippet>267</a>                    } <span class="kw">else </span>{
-<a href=#268 id=268 data-nosnippet>268</a>                        result
-<a href=#269 id=269 data-nosnippet>269</a>                            .feed_updates
-<a href=#270 id=270 data-nosnippet>270</a>                            .push((index, known[index].record.clone()));
-<a href=#271 id=271 data-nosnippet>271</a>                    }
-<a href=#272 id=272 data-nosnippet>272</a>                }
-<a href=#273 id=273 data-nosnippet>273</a>            }
-<a href=#274 id=274 data-nosnippet>274</a>        }
-<a href=#275 id=275 data-nosnippet>275</a>    }
-<a href=#276 id=276 data-nosnippet>276</a>    <span class="kw">if </span>matched_donor.len() &lt; incoming.len() {
-<a href=#277 id=277 data-nosnippet>277</a>        <span class="kw">for </span>(index, feed) <span class="kw">in </span>incoming {
-<a href=#278 id=278 data-nosnippet>278</a>            <span class="kw">if </span>matched_donor.contains(<span class="kw-2">&amp;</span>index) {
-<a href=#279 id=279 data-nosnippet>279</a>                <span class="kw">continue</span>;
-<a href=#280 id=280 data-nosnippet>280</a>            }
-<a href=#281 id=281 data-nosnippet>281</a>            <span class="kw">let </span><span class="kw-2">mut </span>feed = feed.clone();
-<a href=#282 id=282 data-nosnippet>282</a>            feed.antenna = new_id;
-<a href=#283 id=283 data-nosnippet>283</a>            feed.record
-<a href=#284 id=284 data-nosnippet>284</a>                .upsert(<span class="string">"ANTENNA_ID"</span>, Value::Scalar(ScalarValue::Int32(new_id)));
-<a href=#285 id=285 data-nosnippet>285</a>            feed.record.upsert(
-<a href=#286 id=286 data-nosnippet>286</a>                <span class="string">"SPECTRAL_WINDOW_ID"</span>,
-<a href=#287 id=287 data-nosnippet>287</a>                Value::Scalar(ScalarValue::Int32(feed.window)),
-<a href=#288 id=288 data-nosnippet>288</a>            );
-<a href=#289 id=289 data-nosnippet>289</a>            result.feeds.push(feed.record.clone());
-<a href=#290 id=290 data-nosnippet>290</a>            known.push(feed);
+<a href=#188 id=188 data-nosnippet>188</a><span class="comment">// MSFeedColumns compares beam offsets exactly after Quantum::getValue(deg).
+<a href=#189 id=189 data-nosnippet>189</a>// ArrayQuantColumn's on-read conversion can round one bit differently.
+<a href=#190 id=190 data-nosnippet>190</a></span><span class="kw">fn </span>beam_offset_deg(offset: <span class="kw-2">&amp;</span>Quantity, degrees: <span class="kw-2">&amp;</span>Unit) -&gt; <span class="prelude-ty">Result</span>&lt;f64, TableError&gt; {
+<a href=#191 id=191 data-nosnippet>191</a>    get_conformant_value(offset, degrees).map_err(|<span class="kw">_</span>| {
+<a href=#192 id=192 data-nosnippet>192</a>        <span class="kw">let </span>error = UnitError::NonConformant {
+<a href=#193 id=193 data-nosnippet>193</a>            lhs: offset.unit().name().to_owned(),
+<a href=#194 id=194 data-nosnippet>194</a>            rhs: degrees.name().to_owned(),
+<a href=#195 id=195 data-nosnippet>195</a>        };
+<a href=#196 id=196 data-nosnippet>196</a>        TableError::Storage(<span class="macro">format!</span>(<span class="string">"unit conversion failed: {error}"</span>))
+<a href=#197 id=197 data-nosnippet>197</a>    })
+<a href=#198 id=198 data-nosnippet>198</a>}
+<a href=#199 id=199 data-nosnippet>199</a>
+<a href=#200 id=200 data-nosnippet>200</a><span class="kw">fn </span>read_feeds(table: <span class="kw-2">&amp;</span>Table) -&gt; MsResult&lt;Vec&lt;Feed&gt;&gt; {
+<a href=#201 id=201 data-nosnippet>201</a>    <span class="kw">if </span>table.row_count() == <span class="number">0 </span>{
+<a href=#202 id=202 data-nosnippet>202</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
+<a href=#203 id=203 data-nosnippet>203</a>    }
+<a href=#204 id=204 data-nosnippet>204</a>    <span class="kw">let </span>time = ScalarQuantColumn::with_unit(table, <span class="string">"TIME"</span>, <span class="string">"s"</span>)<span class="question-mark">?</span>;
+<a href=#205 id=205 data-nosnippet>205</a>    <span class="kw">let </span>interval = ScalarQuantColumn::with_unit(table, <span class="string">"INTERVAL"</span>, <span class="string">"s"</span>)<span class="question-mark">?</span>;
+<a href=#206 id=206 data-nosnippet>206</a>    <span class="kw">let </span>position = ArrayQuantColumn::with_unit(table, <span class="string">"POSITION"</span>, <span class="string">"m"</span>)<span class="question-mark">?</span>;
+<a href=#207 id=207 data-nosnippet>207</a>    <span class="kw">let </span>beam = ArrayQuantColumn::new(table, <span class="string">"BEAM_OFFSET"</span>)<span class="question-mark">?</span>;
+<a href=#208 id=208 data-nosnippet>208</a>    <span class="kw">let </span>degrees = Unit::new(<span class="string">"deg"</span>).expect(<span class="string">"built-in degrees"</span>);
+<a href=#209 id=209 data-nosnippet>209</a>    <span class="kw">let </span>angle = ArrayQuantColumn::with_unit(table, <span class="string">"RECEPTOR_ANGLE"</span>, <span class="string">"deg"</span>)<span class="question-mark">?</span>;
+<a href=#210 id=210 data-nosnippet>210</a>    <span class="kw">let </span>focus = table
+<a href=#211 id=211 data-nosnippet>211</a>        .schema()
+<a href=#212 id=212 data-nosnippet>212</a>        .filter(|schema| schema.contains_column(<span class="string">"FOCUS_LENGTH"</span>))
+<a href=#213 id=213 data-nosnippet>213</a>        .map(|<span class="kw">_</span>| ScalarQuantColumn::with_unit(table, <span class="string">"FOCUS_LENGTH"</span>, <span class="string">"m"</span>))
+<a href=#214 id=214 data-nosnippet>214</a>        .transpose()<span class="question-mark">?</span>;
+<a href=#215 id=215 data-nosnippet>215</a>    <span class="kw">let </span>records = table.rows()<span class="question-mark">?</span>;
+<a href=#216 id=216 data-nosnippet>216</a>    <span class="kw">let </span>array = |column: <span class="kw-2">&amp;</span>ArrayQuantColumn&lt;<span class="lifetime">'_</span>&gt;, row| -&gt; MsResult&lt;Vec&lt;f64&gt;&gt; {
+<a href=#217 id=217 data-nosnippet>217</a>        <span class="prelude-val">Ok</span>(column.get(row)<span class="question-mark">?</span>.iter().map(Quantity::value).collect())
+<a href=#218 id=218 data-nosnippet>218</a>    };
+<a href=#219 id=219 data-nosnippet>219</a>    (<span class="number">0</span>..table.row_count())
+<a href=#220 id=220 data-nosnippet>220</a>        .map(|row| {
+<a href=#221 id=221 data-nosnippet>221</a>            <span class="prelude-val">Ok</span>(Feed {
+<a href=#222 id=222 data-nosnippet>222</a>                record: records[row].clone(),
+<a href=#223 id=223 data-nosnippet>223</a>                antenna: get_i32(table, row, <span class="string">"ANTENNA_ID"</span>)<span class="question-mark">?</span>,
+<a href=#224 id=224 data-nosnippet>224</a>                window: get_i32(table, row, <span class="string">"SPECTRAL_WINDOW_ID"</span>)<span class="question-mark">?</span>,
+<a href=#225 id=225 data-nosnippet>225</a>                id: get_i32(table, row, <span class="string">"FEED_ID"</span>)<span class="question-mark">?</span>,
+<a href=#226 id=226 data-nosnippet>226</a>                receptors: get_i32(table, row, <span class="string">"NUM_RECEPTORS"</span>)<span class="question-mark">?</span>,
+<a href=#227 id=227 data-nosnippet>227</a>                time_s: time.get(row)<span class="question-mark">?</span>.value(),
+<a href=#228 id=228 data-nosnippet>228</a>                interval_s: interval.get(row)<span class="question-mark">?</span>.value(),
+<a href=#229 id=229 data-nosnippet>229</a>                position_m: array(<span class="kw-2">&amp;</span>position, row)<span class="question-mark">?</span>,
+<a href=#230 id=230 data-nosnippet>230</a>                beam_deg: beam
+<a href=#231 id=231 data-nosnippet>231</a>                    .get(row)<span class="question-mark">?
+<a href=#232 id=232 data-nosnippet>232</a>                    </span>.iter()
+<a href=#233 id=233 data-nosnippet>233</a>                    .map(|offset| beam_offset_deg(offset, <span class="kw-2">&amp;</span>degrees))
+<a href=#234 id=234 data-nosnippet>234</a>                    .collect::&lt;<span class="prelude-ty">Result</span>&lt;<span class="kw">_</span>, <span class="kw">_</span>&gt;&gt;()<span class="question-mark">?</span>,
+<a href=#235 id=235 data-nosnippet>235</a>                angle_deg: array(<span class="kw-2">&amp;</span>angle, row)<span class="question-mark">?</span>,
+<a href=#236 id=236 data-nosnippet>236</a>                focus_m: focus
+<a href=#237 id=237 data-nosnippet>237</a>                    .as_ref()
+<a href=#238 id=238 data-nosnippet>238</a>                    .map(|column| column.get(row).map(|value| value.value()))
+<a href=#239 id=239 data-nosnippet>239</a>                    .transpose()<span class="question-mark">?</span>,
+<a href=#240 id=240 data-nosnippet>240</a>            })
+<a href=#241 id=241 data-nosnippet>241</a>        })
+<a href=#242 id=242 data-nosnippet>242</a>        .collect()
+<a href=#243 id=243 data-nosnippet>243</a>}
+<a href=#244 id=244 data-nosnippet>244</a>
+<a href=#245 id=245 data-nosnippet>245</a><span class="kw">fn </span>merge_feeds(
+<a href=#246 id=246 data-nosnippet>246</a>    result: <span class="kw-2">&amp;mut </span>AntennaRows,
+<a href=#247 id=247 data-nosnippet>247</a>    known: <span class="kw-2">&amp;mut </span>Vec&lt;Feed&gt;,
+<a href=#248 id=248 data-nosnippet>248</a>    incoming: <span class="kw-2">&amp;</span>[Feed],
+<a href=#249 id=249 data-nosnippet>249</a>    target: <span class="kw-2">&amp;</span>Table,
+<a href=#250 id=250 data-nosnippet>250</a>    incoming_id: usize,
+<a href=#251 id=251 data-nosnippet>251</a>    target_id: usize,
+<a href=#252 id=252 data-nosnippet>252</a>    known_antenna: bool,
+<a href=#253 id=253 data-nosnippet>253</a>) -&gt; MsResult&lt;()&gt; {
+<a href=#254 id=254 data-nosnippet>254</a>    <span class="kw">let </span>old_id = row_id(incoming_id)<span class="question-mark">?</span>;
+<a href=#255 id=255 data-nosnippet>255</a>    <span class="kw">let </span>new_id = row_id(target_id)<span class="question-mark">?</span>;
+<a href=#256 id=256 data-nosnippet>256</a>    <span class="kw">let </span>incoming = incoming
+<a href=#257 id=257 data-nosnippet>257</a>        .iter()
+<a href=#258 id=258 data-nosnippet>258</a>        .enumerate()
+<a href=#259 id=259 data-nosnippet>259</a>        .filter(|(<span class="kw">_</span>, row)| row.antenna == old_id)
+<a href=#260 id=260 data-nosnippet>260</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#261 id=261 data-nosnippet>261</a>    <span class="kw">let </span><span class="kw-2">mut </span>matched_target = Vec::new();
+<a href=#262 id=262 data-nosnippet>262</a>    <span class="kw">let </span><span class="kw-2">mut </span>matched_donor = Vec::new();
+<a href=#263 id=263 data-nosnippet>263</a>    <span class="kw">if </span>known_antenna &amp;&amp; known.iter().filter(|row| row.antenna == new_id).count() == incoming.len() {
+<a href=#264 id=264 data-nosnippet>264</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>(donor_index, feed) <span class="kw">in </span><span class="kw-2">&amp;</span>incoming {
+<a href=#265 id=265 data-nosnippet>265</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(index) = known
+<a href=#266 id=266 data-nosnippet>266</a>                .iter()
+<a href=#267 id=267 data-nosnippet>267</a>                .enumerate()
+<a href=#268 id=268 data-nosnippet>268</a>                .rfind(|(index, row)| {
+<a href=#269 id=269 data-nosnippet>269</a>                    row.antenna == new_id &amp;&amp; !matched_target.contains(index) &amp;&amp; row.matches(feed)
+<a href=#270 id=270 data-nosnippet>270</a>                })
+<a href=#271 id=271 data-nosnippet>271</a>                .map(|(index, <span class="kw">_</span>)| index)
+<a href=#272 id=272 data-nosnippet>272</a>            {
+<a href=#273 id=273 data-nosnippet>273</a>                matched_target.push(index);
+<a href=#274 id=274 data-nosnippet>274</a>                matched_donor.push(donor_index);
+<a href=#275 id=275 data-nosnippet>275</a>                <span class="kw">if </span>known[index].include_interval(feed, target)<span class="question-mark">? </span>{
+<a href=#276 id=276 data-nosnippet>276</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(added) = index.checked_sub(target.row_count()) {
+<a href=#277 id=277 data-nosnippet>277</a>                        result.feeds[added] = known[index].record.clone();
+<a href=#278 id=278 data-nosnippet>278</a>                    } <span class="kw">else if let </span><span class="prelude-val">Some</span>((<span class="kw">_</span>, row)) = result
+<a href=#279 id=279 data-nosnippet>279</a>                        .feed_updates
+<a href=#280 id=280 data-nosnippet>280</a>                        .iter_mut()
+<a href=#281 id=281 data-nosnippet>281</a>                        .find(|(row, <span class="kw">_</span>)| <span class="kw-2">*</span>row == index)
+<a href=#282 id=282 data-nosnippet>282</a>                    {
+<a href=#283 id=283 data-nosnippet>283</a>                        <span class="kw-2">*</span>row = known[index].record.clone();
+<a href=#284 id=284 data-nosnippet>284</a>                    } <span class="kw">else </span>{
+<a href=#285 id=285 data-nosnippet>285</a>                        result
+<a href=#286 id=286 data-nosnippet>286</a>                            .feed_updates
+<a href=#287 id=287 data-nosnippet>287</a>                            .push((index, known[index].record.clone()));
+<a href=#288 id=288 data-nosnippet>288</a>                    }
+<a href=#289 id=289 data-nosnippet>289</a>                }
+<a href=#290 id=290 data-nosnippet>290</a>            }
 <a href=#291 id=291 data-nosnippet>291</a>        }
 <a href=#292 id=292 data-nosnippet>292</a>    }
-<a href=#293 id=293 data-nosnippet>293</a>    <span class="prelude-val">Ok</span>(())
-<a href=#294 id=294 data-nosnippet>294</a>}
-<a href=#295 id=295 data-nosnippet>295</a>
-<a href=#296 id=296 data-nosnippet>296</a><span class="kw">fn </span>seconds_in_column(table: <span class="kw-2">&amp;</span>Table, column: <span class="kw-2">&amp;</span>str, value: f64) -&gt; MsResult&lt;f64&gt; {
-<a href=#297 id=297 data-nosnippet>297</a>    <span class="kw">let </span>unit = TableQuantumDesc::reconstruct(table, column)
-<a href=#298 id=298 data-nosnippet>298</a>        .and_then(|quantity| quantity.units().first().cloned())
-<a href=#299 id=299 data-nosnippet>299</a>        .unwrap_or_else(|| <span class="string">"s"</span>.into());
-<a href=#300 id=300 data-nosnippet>300</a>    <span class="kw">let </span>error = |error: casa_core::quanta::UnitError| MsError::InvalidInput(error.to_string());
-<a href=#301 id=301 data-nosnippet>301</a>    <span class="kw">let </span>quantity = Quantity::new(value, <span class="string">"s"</span>).map_err(error)<span class="question-mark">?</span>;
-<a href=#302 id=302 data-nosnippet>302</a>    quantity
-<a href=#303 id=303 data-nosnippet>303</a>        .get_value_in(<span class="kw-2">&amp;</span>Unit::new(<span class="kw-2">&amp;</span>unit).map_err(error)<span class="question-mark">?</span>)
-<a href=#304 id=304 data-nosnippet>304</a>        .map_err(error)
-<a href=#305 id=305 data-nosnippet>305</a>}
-<a href=#306 id=306 data-nosnippet>306</a>
-<a href=#307 id=307 data-nosnippet>307</a><span class="kw">fn </span>number(value: f64) -&gt; Value {
-<a href=#308 id=308 data-nosnippet>308</a>    Value::Scalar(ScalarValue::Float64(value))
-<a href=#309 id=309 data-nosnippet>309</a>}
-<a href=#310 id=310 data-nosnippet>310</a>
-<a href=#311 id=311 data-nosnippet>311</a><span class="kw">fn </span>row_id(index: usize) -&gt; MsResult&lt;i32&gt; {
-<a href=#312 id=312 data-nosnippet>312</a>    i32::try_from(index)
-<a href=#313 id=313 data-nosnippet>313</a>        .map_err(|<span class="kw">_</span>| MsError::InvalidInput(<span class="string">"antenna or window ID exceeds int32"</span>.into()))
-<a href=#314 id=314 data-nosnippet>314</a>}
+<a href=#293 id=293 data-nosnippet>293</a>    <span class="kw">if </span>matched_donor.len() &lt; incoming.len() {
+<a href=#294 id=294 data-nosnippet>294</a>        <span class="kw">for </span>(index, feed) <span class="kw">in </span>incoming {
+<a href=#295 id=295 data-nosnippet>295</a>            <span class="kw">if </span>matched_donor.contains(<span class="kw-2">&amp;</span>index) {
+<a href=#296 id=296 data-nosnippet>296</a>                <span class="kw">continue</span>;
+<a href=#297 id=297 data-nosnippet>297</a>            }
+<a href=#298 id=298 data-nosnippet>298</a>            <span class="kw">let </span><span class="kw-2">mut </span>feed = feed.clone();
+<a href=#299 id=299 data-nosnippet>299</a>            feed.antenna = new_id;
+<a href=#300 id=300 data-nosnippet>300</a>            feed.record
+<a href=#301 id=301 data-nosnippet>301</a>                .upsert(<span class="string">"ANTENNA_ID"</span>, Value::Scalar(ScalarValue::Int32(new_id)));
+<a href=#302 id=302 data-nosnippet>302</a>            feed.record.upsert(
+<a href=#303 id=303 data-nosnippet>303</a>                <span class="string">"SPECTRAL_WINDOW_ID"</span>,
+<a href=#304 id=304 data-nosnippet>304</a>                Value::Scalar(ScalarValue::Int32(feed.window)),
+<a href=#305 id=305 data-nosnippet>305</a>            );
+<a href=#306 id=306 data-nosnippet>306</a>            result.feeds.push(feed.record.clone());
+<a href=#307 id=307 data-nosnippet>307</a>            known.push(feed);
+<a href=#308 id=308 data-nosnippet>308</a>        }
+<a href=#309 id=309 data-nosnippet>309</a>    }
+<a href=#310 id=310 data-nosnippet>310</a>    <span class="prelude-val">Ok</span>(())
+<a href=#311 id=311 data-nosnippet>311</a>}
+<a href=#312 id=312 data-nosnippet>312</a>
+<a href=#313 id=313 data-nosnippet>313</a><span class="kw">fn </span>seconds_in_column(table: <span class="kw-2">&amp;</span>Table, column: <span class="kw-2">&amp;</span>str, value: f64) -&gt; MsResult&lt;f64&gt; {
+<a href=#314 id=314 data-nosnippet>314</a>    <span class="kw">let </span>unit = TableQuantumDesc::reconstruct(table, column)
+<a href=#315 id=315 data-nosnippet>315</a>        .and_then(|quantity| quantity.units().first().cloned())
+<a href=#316 id=316 data-nosnippet>316</a>        .unwrap_or_else(|| <span class="string">"s"</span>.into());
+<a href=#317 id=317 data-nosnippet>317</a>    <span class="kw">let </span>error = |error: casa_core::quanta::UnitError| MsError::InvalidInput(error.to_string());
+<a href=#318 id=318 data-nosnippet>318</a>    <span class="kw">let </span>quantity = Quantity::new(value, <span class="string">"s"</span>).map_err(error)<span class="question-mark">?</span>;
+<a href=#319 id=319 data-nosnippet>319</a>    quantity
+<a href=#320 id=320 data-nosnippet>320</a>        .get_value_in(<span class="kw-2">&amp;</span>Unit::new(<span class="kw-2">&amp;</span>unit).map_err(error)<span class="question-mark">?</span>)
+<a href=#321 id=321 data-nosnippet>321</a>        .map_err(error)
+<a href=#322 id=322 data-nosnippet>322</a>}
+<a href=#323 id=323 data-nosnippet>323</a>
+<a href=#324 id=324 data-nosnippet>324</a><span class="kw">fn </span>number(value: f64) -&gt; Value {
+<a href=#325 id=325 data-nosnippet>325</a>    Value::Scalar(ScalarValue::Float64(value))
+<a href=#326 id=326 data-nosnippet>326</a>}
+<a href=#327 id=327 data-nosnippet>327</a>
+<a href=#328 id=328 data-nosnippet>328</a><span class="kw">fn </span>row_id(index: usize) -&gt; MsResult&lt;i32&gt; {
+<a href=#329 id=329 data-nosnippet>329</a>    i32::try_from(index)
+<a href=#330 id=330 data-nosnippet>330</a>        .map_err(|<span class="kw">_</span>| MsError::InvalidInput(<span class="string">"antenna or window ID exceeds int32"</span>.into()))
+<a href=#331 id=331 data-nosnippet>331</a>}
 </code></pre></div></section></main></body></html>

@@ -1975,6 +1975,18 @@ base, corrected, and model groups. Optional absent visibility groups return
 empty arrays. Use MSv2 for writes, TaQL, Stokes conversions in
 <code>selectpolarization</code>, and the <code>ifraxis</code> and <code>average</code> data layouts. Reopen
 the tool if a path is exchanged for a different processing set.</p>
+<p><code>ms.getdata</code> on MSv2 returns the stored row <code>WEIGHT</code> and <code>SIGMA</code> for
+unaveraged channels. MSv4 stores channel weights. Flagging before or after
+channel averaging can produce identical MSv4 data, flags and weights from
+different MSv2 row statistics. Keep the original MSv2 for exact values.</p>
+<p>For raw reads and <code>selectchannel</code> with <code>width=1</code>, MSv4 estimates <code>weight</code>
+as the mean of all finite positive channel weights in the stored window
+for each row and correlation. It estimates <code>sigma</code> separately as the mean
+of <code>1 / sqrt(w)</code> over those same weights. Neither flags nor channel selection
+changes the estimates. Missing, nonfinite and nonpositive values contribute
+to neither mean. Both estimates are zero if no weight qualifies. A row
+with only nonfinite weights remains padding. With <code>width&gt;1</code>, the tool
+continues to reduce the selected bins, preferring unflagged bins.</p>
 <h2 id="export-antenna-declination">Export antenna declination<a class="headerlink" href="#export-antenna-declination" title="Permanent link">&para;</a></h2>
 <div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars</span><span class="w"> </span><span class="kn">import</span> <span class="n">tasks</span>
 
@@ -2242,6 +2254,15 @@ and field grids.</p>
   MMS creation, <code>reindex=False</code>, <code>ddistart</code>, and <code>tileshape</code>. The
   <a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_transform_formats.py">transform acceptance cases</a> record supported
   averaging, continuum subtraction, materialization and refusal behavior.</li>
+<li><strong>Averaging across frequency gaps.</strong> For complete bins of consecutive,
+  equal-width channels, <code>split(width=...)</code> and
+  <code>mstransform(chanaverage=True, chanbin=...)</code> with MSv4 input or output
+  use the arithmetic mean of the channel centres and sum the signed widths.
+  Gaps add no bandwidth. Exporting these bins to MSv2 with <code>split(width=1)</code>
+  keeps these labels. Averaging entirely in MSv2 follows CASA 6.7.6.14 and
+  uses the midpoint and span of the outer edges, including gaps. Both paths
+  use the lower of the first and last bins' edge midpoints as the reference
+  frequency, even on a descending axis.</li>
 <li><strong>Channel strides.</strong> Without averaging, <code>spw="0:0~7^2"</code> selects channels
   0, 2, 4 and 6. With MSv4 input or output, each keeps its original centre
   and width. The MSv2-only path and CASA 6.7.6.14 use the full stride span
