@@ -297,6 +297,37 @@ def test_ms_getdata_ratio_preserves_infinite_components(native_dataset):
         assert tool.done()
 
 
+def test_ms_getdata_msv4_centroid_uses_the_stored_seconds(tmp_path):
+    from _ms_fixtures import uncompressed_trial_msv4, write_raw_coordinate, zarr_metadata
+
+    path = uncompressed_trial_msv4(tmp_path)
+    dataset = path / "ms_trial_0"
+    times = 1_388_514_490.1 + 10 * np.arange(12)
+    write_raw_coordinate(dataset / "time", zarr_metadata(dataset / "time"), times.astype("<f8").tobytes())
+    centroids = np.repeat(times, 10)
+    centroids[1::10] += 0.25
+    for name, values in [
+        ("TIME_CENTROID", centroids),
+        ("EFFECTIVE_INTEGRATION_TIME", np.full(120, 8.0)),
+    ]:
+        node = dataset / name
+        layout = zarr_metadata(node)
+        assert layout["shape"] == layout["chunk_grid"]["configuration"]["chunk_shape"] == [12, 10]
+        assert [c["name"] for c in layout["codecs"]] == ["bytes"]
+        (node / "c/0/0").write_bytes(values.astype("<f8").tobytes())
+
+    ms = tools.ms()
+    assert ms.open(str(path))
+    try:
+        result = ms.getdata(["time", "time_centroid", "exposure"])
+        origin = 40587 * 86400
+        np.testing.assert_array_equal(result["time"], origin + np.repeat(times, 10))
+        np.testing.assert_array_equal(result["exposure"], np.full(120, 8.0))
+        np.testing.assert_array_equal(result["time_centroid"], origin + centroids)
+    finally:
+        ms.done()
+
+
 def test_ms_getdata_ratio_zero_model_across_formats(tmp_path):
     source = trial_store(tmp_path, "ms_trial.ms")
     tasks.clearcal(vis=source, addmodel=True)
