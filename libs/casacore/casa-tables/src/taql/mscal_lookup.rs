@@ -184,7 +184,7 @@ fn bind_column(
     };
     let mut missing = (allow_missing && schema.column_type() == &ColumnType::Scalar)
         .then(|| missing_value(schema));
-    if let Some(unit) = column_unit(table, name)? {
+    if let Some(unit) = super::column_unit(table, name)? {
         for value in values.iter_mut().chain(missing.iter_mut()) {
             apply_unit(value, &unit);
         }
@@ -195,34 +195,6 @@ fn bind_column(
         values: values.into(),
         missing,
     })
-}
-
-fn column_unit(table: &Table, name: &str) -> Result<Option<Unit>, TaqlError> {
-    use casa_core::{ArrayValue, ScalarValue};
-
-    let Some(keywords) = table.column_keywords(name) else {
-        return Ok(None);
-    };
-    // TableExprNodeColumn uses the first fixed unit or the legacy UNIT keyword.
-    let unit = match keywords.get("QuantumUnits") {
-        Some(Value::Array(ArrayValue::String(units))) => units.iter().next(),
-        Some(_) => {
-            return Err(TaqlError::TypeError {
-                message: format!("QuantumUnits of metadata column {name:?} must be a string array"),
-            });
-        }
-        None => match keywords.get("UNIT") {
-            Some(Value::Scalar(ScalarValue::String(unit))) => Some(unit),
-            _ => None,
-        },
-    };
-    unit.filter(|unit| !unit.is_empty())
-        .map(|unit| {
-            Unit::new(unit).map_err(|err| TaqlError::TypeError {
-                message: err.to_string(),
-            })
-        })
-        .transpose()
 }
 
 fn apply_unit(value: &mut ExprValue, unit: &Unit) {

@@ -40,8 +40,16 @@ pub(super) fn execute_update_with_rows(
         matching_rows.truncate(limit);
     }
 
-    // Evaluate all RHS expressions before applying (correct UPDATE semantics)
-    let mut updates: Vec<Vec<(String, Value)>> = Vec::with_capacity(matching_rows.len());
+    // TableParseQuery::doUpdate skips unit checks on an empty selection.
+    let mut literals = Vec::with_capacity(upd.assignments.len());
+    if !matching_rows.is_empty() {
+        for assignment in &upd.assignments {
+            literals.push(update_quantity_literal(assignment, table)?);
+        }
+    }
+
+    // Stage values before mutation. The statement already owns the column names.
+    let mut updates = Vec::with_capacity(matching_rows.len());
     for &row_idx in &matching_rows {
         let row = table
             .row_accessor()
@@ -54,10 +62,12 @@ pub(super) fn execute_update_with_rows(
             measures: table.measures_provider(),
         };
         let mut row_updates = Vec::with_capacity(upd.assignments.len());
-        for assignment in &upd.assignments {
-            let val = eval_expr(&assignment.value, &ctx)?;
-            let value = expr_value_to_table_value(&val, table, &assignment.column)?;
-            row_updates.push((assignment.column.clone(), value));
+        for (assignment, literal) in upd.assignments.iter().zip(&literals) {
+            let val = match literal {
+                Some(number) => ExprValue::Float(*number),
+                None => eval_expr(&assignment.value, &ctx)?,
+            };
+            row_updates.push(expr_value_to_table_value(&val, table, &assignment.column)?);
         }
         updates.push(row_updates);
     }
@@ -65,9 +75,9 @@ pub(super) fn execute_update_with_rows(
     // Apply updates
     let count = matching_rows.len();
     for (&row_idx, row_updates) in matching_rows.iter().zip(updates) {
-        for (column, value) in row_updates {
+        for (assignment, value) in upd.assignments.iter().zip(row_updates) {
             table
-                .cell_accessor_mut(row_idx, &column)
+                .cell_accessor_mut(row_idx, &assignment.column)
                 .and_then(|mut cell| cell.set(value))
                 .map_err(|e| TaqlError::Table(e.to_string()))?;
         }
@@ -79,6 +89,61 @@ pub(super) fn execute_update_with_rows(
         },
         affected_rows: matching_rows,
     })
+}
+
+// Convert signed literals once, before narrowing to the column type. A computed
+// expression may depend on source column units that are absent from its row.
+fn update_quantity_literal(
+    assignment: &Assignment,
+    table: &crate::Table,
+) -> Result<Option<f64>, TaqlError> {
+    use casa_core::PrimitiveType::{Float32, Float64};
+    use casa_core::quanta::{Dimension, Quantity, UnitDim, casacore};
+
+    let mut expr = &assignment.value;
+    let mut negative = false;
+    while let Expr::Unary {
+        op: UnaryOp::Negate,
+        operand,
+    } = expr
+    {
+        negative = !negative;
+        expr = operand;
+    }
+    let Expr::Literal(Literal::Quantity { value, unit }) = expr else {
+        return Ok(None);
+    };
+    let Some(column) = table.schema().and_then(|s| s.column(&assignment.column)) else {
+        return Ok(None);
+    };
+    if !matches!(column.column_type(), crate::ColumnType::Scalar)
+        || !matches!(column.data_type(), Some(Float32 | Float64))
+    {
+        return Ok(None);
+    }
+    let number = if negative { -*value } else { *value };
+    let Some(target) = crate::taql::column_unit(table, &assignment.column)? else {
+        return Ok(Some(number));
+    };
+    if unit.is_empty() || unit == target.name() {
+        return Ok(Some(number));
+    }
+
+    // Like TableExprNodeUnit::set, convert one and multiply by the resulting
+    // factor. Directly converting the value can round differently.
+    let one = Quantity::new(1., unit).map_err(|err| TaqlError::TypeError {
+        message: err.to_string(),
+    })?;
+    // TableExprNodeUnit accepts angle/time, but not frequency/wavelength.
+    let angle = UnitDim::basis(Dimension::Angle);
+    let time = UnitDim::basis(Dimension::Time);
+    let pair = (one.unit().val().dim, target.val().dim);
+    if !one.unit().conformant(&target) && pair != (angle, time) && pair != (time, angle) {
+        return Err(TaqlError::TypeError {
+            message: format!("Units {} and {} do not conform", target.name(), unit),
+        });
+    }
+    Ok(Some(number * casacore::get_value(&one, &target)))
 }
 
 /// Execute an INSERT statement, returning inserted row indices.

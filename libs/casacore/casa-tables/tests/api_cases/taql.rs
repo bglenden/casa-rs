@@ -680,6 +680,9 @@ fn update_multiple_rows() {
     }
 }
 
+#[path = "taql_update_units.rs"]
+mod update_units;
+
 // ── INSERT tests ──
 
 #[test]
