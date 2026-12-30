@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use super::{
     DirectShapeCubePayload, StreamedPrimitiveTilePlan, StreamedTiledShapeCubeLayout,
-    StreamedTiledShapeValueType, StreamingTiledShapeWriter, compute_tile_layout, copy_cube_to_tile,
+    StreamedTiledShapeValueType, StreamingTiledShapeWriter, checked_tile_layout, copy_cube_to_tile,
     linear_to_nd,
 };
 use crate::storage::StorageError;
@@ -66,11 +66,12 @@ impl ShapeBandWriter {
     }
 
     fn swap(&mut self, job: ShapeBandJob) -> Result<Vec<u8>, StorageError> {
-        let sent = self
-            .filled
-            .as_ref()
-            .expect("shape bands are swapped only before finishing")
-            .send(job);
+        let Some(filled) = self.filled.as_ref() else {
+            return Err(StorageError::FormatMismatch(
+                "shape band writer already finished or failed".into(),
+            ));
+        };
+        let sent = filled.send(job);
         match sent.ok().and_then(|()| self.returned.recv().ok()) {
             Some(band) => Ok(band),
             None => Err(self.join().err().unwrap_or_else(|| {
@@ -87,10 +88,11 @@ impl ShapeBandWriter {
 
     fn join(&mut self) -> Result<(File, f64), StorageError> {
         self.filled = None;
-        let thread = self
-            .thread
-            .take()
-            .expect("the shape band writer is joined once");
+        let Some(thread) = self.thread.take() else {
+            return Err(StorageError::FormatMismatch(
+                "the shape band writer was already joined".into(),
+            ));
+        };
         thread
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -99,8 +101,14 @@ impl ShapeBandWriter {
 
 impl Drop for ShapeBandWriter {
     fn drop(&mut self) {
-        if self.thread.is_some() {
-            let _ = self.join();
+        self.filled = None;
+        if let Some(thread) = self.thread.take() {
+            let result = thread.join();
+            if let Err(panic) = result
+                && !std::thread::panicking()
+            {
+                std::panic::resume_unwind(panic);
+            }
         }
     }
 }
@@ -253,8 +261,13 @@ impl Geometry {
             .map(|(&cube, &tile)| cube.div_ceil(tile))
             .collect();
         product(&tiles_per_dim, "tile count")?;
+        product(&layout.tile_shape, "tile elements")?;
         let (bucket_size, _) =
-            compute_tile_layout(&[value_type.casacore_type()], &layout.tile_shape);
+            checked_tile_layout(&[value_type.casacore_type()], &layout.tile_shape)?;
+        let non_row_tile_count = product(&tiles_per_dim[..cell_rank], "band tile count")?;
+        non_row_tile_count
+            .checked_mul(bucket_size)
+            .ok_or_else(|| overflow("band byte size"))?;
         Ok(Self {
             working_set,
             tiles_per_dim,
@@ -338,7 +351,15 @@ impl StreamingTiledShapeWriter {
         for layout in layouts {
             let geometry = Geometry::of(layout, value_type)?;
             working_set = working_set.max(geometry.working_set);
-            bands = bands.saturating_add(geometry.non_row_tile_count() * geometry.bucket_size);
+            let band_bytes = geometry
+                .non_row_tile_count()
+                .checked_mul(geometry.bucket_size)
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch(
+                        "streamed TiledShape band byte size overflows usize".into(),
+                    )
+                })?;
+            bands = bands.saturating_add(band_bytes);
             rows = rows.saturating_add(layout.row_count);
         }
         let working = working_set.bytes().ok_or_else(|| {
@@ -402,7 +423,11 @@ impl DirectShapeCubeWriter {
             .read(true)
             .write(true)
             .open(&temp_data_path)?;
-        file.set_len(file_bytes as u64)?;
+        if let Err(err) = file.set_len(file_bytes as u64) {
+            drop(file);
+            let _ = std::fs::remove_file(&temp_data_path);
+            return Err(err.into());
+        }
         let rows_per_tile = *layout.tile_shape.last().expect("validated tile row axis");
         let cube = Self {
             temp_data_path,
@@ -450,7 +475,11 @@ impl DirectShapeCubeWriter {
         if self.band.is_empty() || !self.is_multi_band() || self.band_writer.is_some() {
             return Ok(false);
         }
-        let file = self.file.take().expect("cube file open before overlap");
+        let Some(file) = self.file.take() else {
+            return Err(StorageError::FormatMismatch(
+                "cube file unavailable for double-buffered band writer".into(),
+            ));
+        };
         let spare = vec![0; self.band.len()];
         self.band_writer = Some(ShapeBandWriter::start(file, spare)?);
         Ok(true)
@@ -499,7 +528,9 @@ impl DirectShapeCubeWriter {
                 let byte_count = (bit_in_byte + self.tile_cell_nelem).div_ceil(8);
                 if self.band.is_empty() {
                     let mut packed = vec![0u8; byte_count];
-                    let file = self.file.as_mut().expect("in-place cube file open");
+                    let file = self.file.as_mut().ok_or_else(|| {
+                        StorageError::FormatMismatch("in-place cube file already closed".into())
+                    })?;
                     file.seek(SeekFrom::Start((bucket_start + byte_offset) as u64))?;
                     file.read_exact(&mut packed)?;
                     write_bool_bits_from_bytes(&mut packed, bit_in_byte, tile_row);
@@ -516,7 +547,9 @@ impl DirectShapeCubeWriter {
             } else {
                 let row_offset = row_in_tile * tile_row_bytes;
                 if self.band.is_empty() {
-                    let file = self.file.as_mut().expect("in-place cube file open");
+                    let file = self.file.as_mut().ok_or_else(|| {
+                        StorageError::FormatMismatch("in-place cube file already closed".into())
+                    })?;
                     file.seek(SeekFrom::Start((bucket_start + row_offset) as u64))?;
                     file.write_all(tile_row)?;
                 } else {
@@ -635,7 +668,9 @@ impl DirectShapeCubeWriter {
             let (file, _async_write_seconds) = writer.finish()?;
             Ok(file)
         } else {
-            Ok(self.file.take().expect("cube file open at finish"))
+            self.file.take().ok_or_else(|| {
+                StorageError::FormatMismatch("cube file already closed before finish".into())
+            })
         }
     }
 
@@ -658,7 +693,9 @@ impl DirectShapeCubeWriter {
             })?;
             return Ok(());
         }
-        let file = self.file.as_mut().expect("single-buffered cube file open");
+        let file = self.file.as_mut().ok_or_else(|| {
+            StorageError::FormatMismatch("single-buffered cube file already closed".into())
+        })?;
         file.seek(SeekFrom::Start((row_tile_index * self.band.len()) as u64))?;
         file.write_all(&self.band)?;
         if clear {

@@ -12,7 +12,18 @@ pub(super) fn hypercube_id_cell(
     col_desc: &ColumnDescContents,
 ) -> Result<Value, StorageError> {
     match cube.values.get(&col_desc.col_name) {
-        Some(value @ Value::Scalar(_)) => Ok(value.clone()),
+        Some(value @ Value::Scalar(scalar)) => {
+            if let Some(expected) = col_desc.primitive_type
+                && scalar.primitive_type() != expected
+            {
+                return Err(StorageError::FormatMismatch(format!(
+                    "TiledDataStMan id column '{}' has scalar type {:?}; expected {expected:?}",
+                    col_desc.col_name,
+                    scalar.primitive_type()
+                )));
+            }
+            Ok(value.clone())
+        }
         Some(_) => Err(StorageError::FormatMismatch(format!(
             "TiledDataStMan id column '{}' is not a scalar",
             col_desc.col_name
@@ -28,6 +39,7 @@ pub(super) fn hypercube_id_cell(
 pub(super) fn validate_coord_array<'a>(
     cube: &'a TsmCubeInfo,
     col_desc: &ColumnDescContents,
+    axis: usize,
 ) -> Result<Option<&'a ArrayValue>, StorageError> {
     let Some(value) = cube.values.get(&col_desc.col_name) else {
         return Ok(None);
@@ -54,6 +66,15 @@ pub(super) fn validate_coord_array<'a>(
             array.primitive_type()
         )));
     }
+    if let Some(&expected_len) = cube.cube_shape.get(axis)
+        && array.len() != expected_len
+    {
+        return Err(StorageError::FormatMismatch(format!(
+            "coordinate column '{}' has length {}; expected {expected_len} for cube axis {axis}",
+            col_desc.col_name,
+            array.len()
+        )));
+    }
     Ok(Some(array))
 }
 
@@ -61,8 +82,9 @@ pub(super) fn validate_coord_array<'a>(
 pub(super) fn hypercube_coord_array(
     cube: &TsmCubeInfo,
     col_desc: &ColumnDescContents,
+    axis: usize,
 ) -> Result<Option<ArrayValue>, StorageError> {
-    Ok(validate_coord_array(cube, col_desc)?.cloned())
+    Ok(validate_coord_array(cube, col_desc, axis)?.cloned())
 }
 
 /// Extracts element `pos` from a 1-D coordinate `ArrayValue` as a `ScalarValue`.
@@ -104,9 +126,10 @@ pub(super) fn coord_scalar_at(
 pub(super) fn hypercube_coord_scalar(
     cube: &TsmCubeInfo,
     col_desc: &ColumnDescContents,
+    axis: usize,
     pos_in_cube: usize,
 ) -> Result<Option<ScalarValue>, StorageError> {
-    let Some(array) = validate_coord_array(cube, col_desc)? else {
+    let Some(array) = validate_coord_array(cube, col_desc, axis)? else {
         return Ok(None);
     };
     coord_scalar_at(array, &col_desc.col_name, pos_in_cube).map(Some)
@@ -117,12 +140,13 @@ pub(super) fn hypercube_coord_scalar(
 pub(super) fn hypercube_coord_cell(
     cube: &TsmCubeInfo,
     col_desc: &ColumnDescContents,
+    axis: usize,
     pos_in_cube: usize,
 ) -> Result<Option<Value>, StorageError> {
     if col_desc.is_array {
-        hypercube_coord_array(cube, col_desc).map(|opt| opt.map(Value::Array))
+        hypercube_coord_array(cube, col_desc, axis).map(|opt| opt.map(Value::Array))
     } else {
-        hypercube_coord_scalar(cube, col_desc, pos_in_cube).map(|opt| opt.map(Value::Scalar))
+        hypercube_coord_scalar(cube, col_desc, axis, pos_in_cube).map(|opt| opt.map(Value::Scalar))
     }
 }
 
@@ -131,6 +155,7 @@ pub(super) fn load_tiled_coord_column_rows(
     variant: &TiledVariant,
     header: &TiledStManHeader,
     col_desc: &ColumnDescContents,
+    axis: usize,
     selected_rows: &[usize],
 ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
     let mut outputs = Vec::with_capacity(selected_rows.len());
@@ -143,7 +168,7 @@ pub(super) fn load_tiled_coord_column_rows(
             outputs.push(None);
             continue;
         };
-        outputs.push(hypercube_coord_array(cube, col_desc)?);
+        outputs.push(hypercube_coord_array(cube, col_desc, axis)?);
     }
     Ok(outputs)
 }

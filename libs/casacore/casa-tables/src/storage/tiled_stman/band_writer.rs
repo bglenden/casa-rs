@@ -71,11 +71,12 @@ impl BandWriter {
     /// Hand `band`, filled, over to be written, and take back a written band
     /// to fill: waits while the thread is still writing the band before.
     pub(super) fn swap(&mut self, band: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, StorageError> {
-        let sent = self
-            .filled
-            .as_ref()
-            .expect("bands are swapped only before the writer finishes")
-            .send(band);
+        let Some(filled) = self.filled.as_ref() else {
+            return Err(StorageError::FormatMismatch(
+                "band writer already finished or failed".into(),
+            ));
+        };
+        let sent = filled.send(band);
         match sent.ok().and_then(|()| self.written.recv().ok()) {
             Some(band) => Ok(band),
             // The thread stopped: it failed, and says why when joined.
@@ -93,7 +94,11 @@ impl BandWriter {
 
     fn join(&mut self) -> Result<(BufWriter<CountingFile>, BandStats), StorageError> {
         self.filled = None;
-        let thread = self.thread.take().expect("the band writer is joined once");
+        let Some(thread) = self.thread.take() else {
+            return Err(StorageError::FormatMismatch(
+                "the band writer was already joined".into(),
+            ));
+        };
         thread
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -104,8 +109,14 @@ impl Drop for BandWriter {
     fn drop(&mut self) {
         // A writer dropped unfinished (an error elsewhere) still stops its
         // thread before the file it writes is cleaned up.
-        if self.thread.is_some() {
-            let _ = self.join();
+        self.filled = None;
+        if let Some(thread) = self.thread.take() {
+            let result = thread.join();
+            if let Err(panic) = result
+                && !std::thread::panicking()
+            {
+                std::panic::resume_unwind(panic);
+            }
         }
     }
 }
@@ -124,7 +135,7 @@ fn write_bands(
         // them straight to the file in order, past the buffered writer. A
         // band of one tile goes through it, which joins small buckets.
         let direct = band.len() > 1;
-        if direct {
+        if direct && !writer.buffer().is_empty() {
             writer.flush()?;
         }
         for tile in &band {

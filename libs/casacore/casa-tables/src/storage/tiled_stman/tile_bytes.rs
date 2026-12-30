@@ -43,6 +43,40 @@ pub(super) fn compute_tile_layout(
     (offset, offsets)
 }
 
+/// Checked version of [`compute_tile_layout`].
+///
+/// Returns `(0, vec![0; col_data_types.len()])` when `tile_shape` is empty,
+/// and returns [`StorageError::FormatMismatch`] if pixel counts or byte
+/// offsets overflow `usize`.
+pub(super) fn checked_tile_layout(
+    col_data_types: &[CasacoreDataType],
+    tile_shape: &[usize],
+) -> Result<(usize, Vec<usize>), StorageError> {
+    if tile_shape.is_empty() {
+        return Ok((0, vec![0usize; col_data_types.len()]));
+    }
+    let nrpixels = checked_storage_product(tile_shape, "tile elements")?;
+    let mut offsets = Vec::with_capacity(col_data_types.len());
+    let mut offset = 0usize;
+    for &dt in col_data_types {
+        offsets.push(offset);
+        let col_bytes = match dt {
+            CasacoreDataType::TpBool => nrpixels.div_ceil(8),
+            _ => nrpixels.checked_mul(tile_element_size(dt)).ok_or_else(|| {
+                StorageError::FormatMismatch(
+                    "tile byte size overflow while planning tiled storage".into(),
+                )
+            })?,
+        };
+        offset = offset.checked_add(col_bytes).ok_or_else(|| {
+            StorageError::FormatMismatch(
+                "tile bucket size overflow while planning tiled storage".into(),
+            )
+        })?;
+    }
+    Ok((offset, offsets))
+}
+
 const BOOL_UNPACK_LUT: [[u8; 8]; 256] = {
     let mut table = [[0u8; 8]; 256];
     let mut byte = 0usize;

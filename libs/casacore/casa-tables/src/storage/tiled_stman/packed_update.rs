@@ -8,10 +8,11 @@ use super::*;
 pub(crate) struct PackedArrayUpdate {
     file: File,
     offset: u64,
+    expected_rows: usize,
     cell_shape: [usize; 2],
     tile_shape: [usize; 3],
     data_type: CasacoreDataType,
-    swap_bytes: usize,
+    needs_swap: bool,
 }
 
 pub(crate) fn prepare_packed_array_update(
@@ -21,6 +22,9 @@ pub(crate) fn prepare_packed_array_update(
     cell_shape: [usize; 2],
     data_type: CasacoreDataType,
 ) -> Result<Option<PackedArrayUpdate>, StorageError> {
+    if rows.is_empty() || cell_shape.contains(&0) || tile_element_size(data_type) == 0 {
+        return Ok(None);
+    }
     let header_path = path.join(format!("table.f{seq_nr}"));
     let (variant, header) = read_tiled_header(&header_path)?;
     let TiledVariant::Shape {
@@ -68,10 +72,8 @@ pub(crate) fn prepare_packed_array_update(
     {
         return Ok(None);
     }
-    for (index, row) in rows.clone().enumerate() {
-        if shape_row_location(&header, &mapping, row)? != Some((cube_index, first + index)) {
-            return Ok(None);
-        }
+    if !rows_contiguous_in_cube(&mapping, rows.clone(), cube_index, first) {
+        return Ok(None);
     }
 
     let tile_rows = tile_shape[2];
@@ -85,7 +87,7 @@ pub(crate) fn prepare_packed_array_update(
         "unpacked tile band bytes",
     )?;
     let tiles_per_band = [cell_shape[0] / tile_shape[0], cell_shape[1] / tile_shape[1]];
-    let tile_bytes = checked_tile_storage_bytes(data_type, &tile_shape)?;
+    let tile_bytes = checked_tile_layout(&[data_type], &tile_shape)?.0;
     let band_bytes = checked_storage_product(
         &[tile_bytes, tiles_per_band[0], tiles_per_band[1]],
         "packed tile band bytes",
@@ -114,17 +116,47 @@ pub(crate) fn prepare_packed_array_update(
     Ok(Some(PackedArrayUpdate {
         file,
         offset,
+        expected_rows: rows.len(),
         cell_shape,
         tile_shape,
         data_type,
-        swap_bytes: if header.big_endian != cfg!(target_endian = "big")
-            && data_type != CasacoreDataType::TpBool
-        {
-            size_of::<f32>()
-        } else {
-            1
-        },
+        needs_swap: header.big_endian != cfg!(target_endian = "big")
+            && data_type != CasacoreDataType::TpBool,
     }))
+}
+
+fn rows_contiguous_in_cube(
+    mapping: &ShapeRowMapping<'_>,
+    rows: Range<usize>,
+    cube_index: usize,
+    first: usize,
+) -> bool {
+    let interval_count = mapping.nr_used_row_map as usize;
+    let mut interval =
+        mapping.row_map[..interval_count].partition_point(|&row| row < rows.start as u32);
+    let mut cur_row = rows.start;
+    let mut cur_pos = first;
+    while cur_row < rows.end {
+        if interval >= interval_count || mapping.cube_map[interval] as usize != cube_index {
+            return false;
+        }
+        let end_row = mapping.row_map[interval] as usize;
+        if end_row < cur_row {
+            return false;
+        }
+        let row_delta = end_row - cur_row;
+        let Some(start_pos) = (mapping.pos_map[interval] as usize).checked_sub(row_delta) else {
+            return false;
+        };
+        if start_pos != cur_pos {
+            return false;
+        }
+        let seg_end = (end_row + 1).min(rows.end);
+        cur_pos += seg_end - cur_row;
+        cur_row = seg_end;
+        interval += 1;
+    }
+    true
 }
 
 fn validate_cube_allocation(
@@ -167,7 +199,10 @@ fn cube_extent(
     check_tile_rank(cube)?;
     let invalid = || StorageError::FormatMismatch("invalid tiled cube allocation".into());
     let start = u64::try_from(cube.file_offset).map_err(|_| invalid())?;
-    let mut bytes = checked_tile_storage_bytes(data_type, &cube.tile_shape)? as u64;
+    if cube.cube_shape.is_empty() {
+        return Ok(start..start);
+    }
+    let mut bytes = checked_tile_layout(&[data_type], &cube.tile_shape)?.0 as u64;
     for (&n, &tile) in cube.cube_shape.iter().zip(&cube.tile_shape) {
         if tile == 0 {
             return Err(invalid());
@@ -179,23 +214,29 @@ fn cube_extent(
     Ok(start..start.checked_add(bytes).ok_or_else(invalid)?)
 }
 
-fn checked_tile_storage_bytes(
-    data_type: CasacoreDataType,
-    shape: &[usize],
-) -> Result<usize, StorageError> {
-    let pixels = checked_storage_product(shape, "packed tile elements")?;
-    if data_type == CasacoreDataType::TpBool {
-        Ok(pixels.div_ceil(8))
-    } else {
-        checked_storage_product(&[pixels, tile_element_size(data_type)], "packed tile bytes")
-    }
-}
-
 impl PackedArrayUpdate {
     pub(crate) fn write<T: TilePixel>(mut self, values: &[T]) -> Result<(), StorageError> {
+        let actual_type = CasacoreDataType::from_primitive_type(T::STORAGE_TYPE, false);
+        if actual_type != self.data_type {
+            return Err(StorageError::FormatMismatch(format!(
+                "packed tile update type mismatch: prepared {:?}, got {:?}",
+                self.data_type, actual_type
+            )));
+        }
         let [width, channels] = self.cell_shape;
+        let expected_values = checked_storage_product(
+            &[width, channels, self.expected_rows],
+            "packed tile update value count",
+        )?;
+        if values.len() != expected_values {
+            return Err(StorageError::FormatMismatch(format!(
+                "packed tile update value count mismatch: expected {expected_values}, got {}",
+                values.len()
+            )));
+        }
         let [tile_width, tile_channels, tile_rows] = self.tile_shape;
         let elem_bytes = T::ELEM_SIZE;
+        let swap_bytes = if self.needs_swap { T::SWAP_SIZE } else { 1 };
         let row_bytes = width * channels * elem_bytes;
         let tile_row_bytes = tile_width * tile_channels * elem_bytes;
         let mut tile = vec![0; tile_rows * tile_row_bytes];
@@ -241,8 +282,8 @@ impl PackedArrayUpdate {
                         write_bool_bits_from_bytes(&mut packed, 0, new_bytes);
                         self.file.write_all(&packed)?;
                     } else {
-                        if self.swap_bytes > 1 {
-                            swap_bytes_inplace(new_bytes, self.swap_bytes);
+                        if swap_bytes > 1 {
+                            swap_bytes_inplace(new_bytes, swap_bytes);
                         }
                         self.file.write_all(&tile)?;
                     }

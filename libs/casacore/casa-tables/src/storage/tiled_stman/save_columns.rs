@@ -1239,7 +1239,7 @@ pub(super) fn save_tiled_cell_stman(
                 extensible: false,
                 cube_shape: vec![],
                 tile_shape: vec![],
-                file_seq_nr: -1,
+                file_seq_nr: 0,
                 file_offset: 0,
             });
             continue;
