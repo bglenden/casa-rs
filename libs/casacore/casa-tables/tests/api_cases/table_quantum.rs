@@ -478,6 +478,43 @@ fn array_fixed_empty() {
 // ─── Persistence: save → reopen ─────────────────────────────────────────────
 
 #[test]
+fn array_quantum_units_follow_casacore_order_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("beam");
+    let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
+        "BEAM_OFFSET",
+        PrimitiveType::Float64,
+        vec![2, 3],
+    )])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    TableQuantumDesc::with_units("BEAM_OFFSET", &["deg", "arcsec"])
+        .write(&mut table)
+        .unwrap();
+    let data = ndarray::array![[1., 2., 3.], [360., 720., 1080.]];
+    table
+        .add_row(RecordValue::new(vec![RecordField::new(
+            "BEAM_OFFSET",
+            Value::Array(ArrayValue::Float64(data.into_dyn())),
+        )]))
+        .unwrap();
+    table.save(casa_tables::TableOptions::new(&path)).unwrap();
+
+    // CASA 6.7.6.14 assigns units along the first axis. The public Rust
+    // vector lists the three values of each component consecutively.
+    let reopened = Table::open(casa_tables::TableOptions::new(&path)).unwrap();
+    for source in [&table, &reopened] {
+        let col = ArrayQuantColumn::with_unit(source, "BEAM_OFFSET", "deg").unwrap();
+        let values = col.get(0).unwrap();
+        assert_eq!(values.len(), 6);
+        for (q, expected) in values.iter().zip([1., 2., 3., 0.1, 0.2, 0.3]) {
+            assert_eq!(q.unit().name(), "deg");
+            assert!((q.value() - expected).abs() < 1e-14);
+        }
+    }
+}
+
+#[test]
 fn scalar_quantum_survives_save_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("quantum_test");

@@ -4,10 +4,10 @@
 use casa_core::{
     RecordValue, ScalarValue, Value,
     measures::MPosition,
-    quanta::{Quantity, Unit},
+    quanta::{Quantity, Unit, UnitError, casacore::get_conformant_value},
 };
 use casa_tables::{
-    Table,
+    Table, TableError,
     table_quantum::{ArrayQuantColumn, ScalarQuantColumn, TableQuantumDesc},
 };
 
@@ -185,6 +185,18 @@ impl Feed {
     }
 }
 
+// MSFeedColumns compares beam offsets exactly after Quantum::getValue(deg).
+// ArrayQuantColumn's on-read conversion can round one bit differently.
+fn beam_offset_deg(offset: &Quantity, degrees: &Unit) -> Result<f64, TableError> {
+    get_conformant_value(offset, degrees).map_err(|_| {
+        let error = UnitError::NonConformant {
+            lhs: offset.unit().name().to_owned(),
+            rhs: degrees.name().to_owned(),
+        };
+        TableError::Storage(format!("unit conversion failed: {error}"))
+    })
+}
+
 fn read_feeds(table: &Table) -> MsResult<Vec<Feed>> {
     if table.row_count() == 0 {
         return Ok(Vec::new());
@@ -192,7 +204,8 @@ fn read_feeds(table: &Table) -> MsResult<Vec<Feed>> {
     let time = ScalarQuantColumn::with_unit(table, "TIME", "s")?;
     let interval = ScalarQuantColumn::with_unit(table, "INTERVAL", "s")?;
     let position = ArrayQuantColumn::with_unit(table, "POSITION", "m")?;
-    let beam = ArrayQuantColumn::with_unit(table, "BEAM_OFFSET", "deg")?;
+    let beam = ArrayQuantColumn::new(table, "BEAM_OFFSET")?;
+    let degrees = Unit::new("deg").expect("built-in degrees");
     let angle = ArrayQuantColumn::with_unit(table, "RECEPTOR_ANGLE", "deg")?;
     let focus = table
         .schema()
@@ -214,7 +227,11 @@ fn read_feeds(table: &Table) -> MsResult<Vec<Feed>> {
                 time_s: time.get(row)?.value(),
                 interval_s: interval.get(row)?.value(),
                 position_m: array(&position, row)?,
-                beam_deg: array(&beam, row)?,
+                beam_deg: beam
+                    .get(row)?
+                    .iter()
+                    .map(|offset| beam_offset_deg(offset, &degrees))
+                    .collect::<Result<_, _>>()?,
                 angle_deg: array(&angle, row)?,
                 focus_m: focus
                     .as_ref()
