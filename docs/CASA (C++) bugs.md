@@ -7,6 +7,26 @@ Use the heading index for individual records and the
 [generated compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
 for the current support envelope.
 
+## LEL rounds the lower middle rank up on large images (#3204)
+
+For a 4096 × 4097 float image with equal numbers of zeros and eights,
+CASA 6.7.6.14 returns 8 for both `median` and `fractile(image, 0.5)`.
+The [lattice selector](https://github.com/casacore/casacore/blob/5db71fff5483bb45f86bed2ed0a82de40f9f4d87/lattices/LatticeMath/LatticeFractile.tcc#L343-L383)
+rounds the last index 16,781,311 to 16,781,312 in single precision.
+Halving selects index 8,390,656, the upper middle. Masking one zero and
+one eight preserves the split but changes the CASA result to 0.
+
+casa-rs uses the documented lower rank `(nvalid - 1) // 2` in integer
+arithmetic. Both images give 0, so a mask selecting pixels at or above
+the median includes all valid pixels. Explicit `fractilerange` endpoints
+select samples too. The ranges from 0 to 0.5 and from 0.5 to 1 give
+0 and 8 respectively, where CASA gives 8 and 0 on the unmasked image.
+
+Standalone half fractiles still average the middle pair for even valid
+counts through 100 on lattices of at most 4096² total pixels, matching
+the pinned CASA boundary. See the [reproduction](https://github.com/bglenden/casa-rs/issues/3204)
+and `half_fractiles_switch_on_full_lattice_size_and_keep_the_exact_rank`.
+
 ## TaQL partial sums crash on empty arrays (#9, #1041)
 
 On Linux, CASA 6.7.6.14's `table.calc` terminates with SIGSEGV for

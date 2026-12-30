@@ -464,6 +464,44 @@ fn complex_sum_and_mean_keep_both_components() {
 }
 
 #[test]
+fn half_fractiles_use_valid_counts_and_select_range_endpoints() {
+    for (valid, expected) in [
+        (0, [0.0; 4]),
+        (100, [49.5, 49.5, 49.0, 50.0]),
+        (101, [50.0; 4]),
+        (102, [50.0, 50.0, 50.0, 51.0]),
+    ] {
+        let mut image = make_temp_image(vec![104], (0..104).rev().map(|i| i as f32).collect());
+        let mask = (0..104).rev().map(|i| i < valid).collect();
+        image
+            .set_anonymous_mask(ArrayD::from_shape_vec(IxDyn(&[104]), mask).unwrap())
+            .unwrap();
+        let input = ImageExprBuilder::from_image(&image).unwrap();
+        let actual = [
+            input.clone().median_reduce(),
+            input.clone().fractile(0.5),
+            input.clone().fractile_range(0.0, 0.5),
+            input.fractile_range(0.5, 1.0),
+        ]
+        .map(|builder| builder.compile().unwrap().get_at(&[]).unwrap());
+        assert_eq!(actual, expected, "{valid} valid pixels");
+    }
+}
+
+#[test]
+fn half_fractiles_switch_on_full_lattice_size_and_keep_the_exact_rank() {
+    let half = |values: &mut [f32], size| fractile_in_place(values, 0.5, Some(size));
+    assert_eq!(half(&mut [8.0, 0.0], 4096 * 4096), Some(4.0));
+    assert_eq!(half(&mut [8.0, 0.0], 4096 * 4096 + 1), Some(0.0));
+
+    // CASA rounds the last index up to 16,781,312 in single precision (#3204).
+    let size = 4096 * 4097;
+    let mut values = vec![8.0; size];
+    values[..size / 2].fill(0.0);
+    assert_eq!(half(&mut values, size), Some(0.0));
+}
+
+#[test]
 fn compiled_custom_ops_and_reductions_work() {
     let image = make_temp_image(vec![2, 2], vec![10.0, 20.0, 30.0, 40.0]);
     let mapped = ImageExprBuilder::map(&image, |value| value + 1.0)
@@ -520,9 +558,7 @@ fn compiled_custom_ops_and_reductions_work() {
     assert_eq!(mean.get_at(&[]).unwrap(), 25.0);
     assert_eq!(min.get_at(&[]).unwrap(), 10.0);
     assert_eq!(max.get_at(&[]).unwrap(), 40.0);
-    // CASA 6.7.6.14 (casacore LatticeFractile) averages the two middle
-    // elements for even-N median and fractile(..., 0.5): (20 + 30) / 2 = 25.0.
-    // The pre-branch test expected 20.0 from floor-index selection.
+    // For four valid pixels CASA averages the middle pair in standalone calls.
     assert_eq!(median.get_at(&[]).unwrap(), 25.0);
     assert_eq!(fractile.get_at(&[]).unwrap(), 25.0);
     assert_eq!(fractile_range.get_at(&[]).unwrap(), 20.0);

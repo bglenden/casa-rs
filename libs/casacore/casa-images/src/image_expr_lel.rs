@@ -5,7 +5,7 @@
 use casa_coordinates::{
     CoordinateModel, CoordinateSystem, CoordinateType, StokesCoordinate, StokesType,
 };
-use casa_core::{ArrayD, ArrayValue, RecordValue, ScalarValue, Value};
+use casa_core::{ArrayD, ArrayValue, PrimitiveType, RecordValue, ScalarValue, Value};
 use casa_lattices::LatticeError;
 use ndarray::{Axis, Dimension, IxDyn, ShapeBuilder, Zip};
 
@@ -918,27 +918,47 @@ impl WelfordAccum {
     }
 }
 
-/// Computes the fractile element using linear-time partial selection,
-/// matching casacore `LatticeFractile` (even-`N` median/`0.5` averages the two
-/// middle elements; total IEEE ordering handles unmasked NaNs safely).
-pub(crate) fn fractile_in_place<T: ImageExprValue>(values: &mut [T], fraction: f64) -> Option<T> {
-    if values.is_empty() {
-        return None;
-    }
+/// Standalone fractiles use the full, unmasked lattice size to decide
+/// whether a small even median can be averaged. Range endpoints (None)
+/// always select individual samples.
+pub(crate) fn fractile_in_place<T: ImageExprValue>(
+    values: &mut [T],
+    fraction: f64,
+    single_lattice_size: Option<usize>,
+) -> Option<T> {
     let n = values.len();
+    let last = n.checked_sub(1)?;
     let cmp = |lhs: &T, rhs: &T| lhs.to_f64_lossy().total_cmp(&rhs.to_f64_lossy());
-    if (fraction - 0.5).abs() <= f64::EPSILON && n.is_multiple_of(2) {
+    let average = n <= 100
+        && (fraction - 0.5).abs() <= f64::EPSILON
+        && single_lattice_size.is_some_and(|size| size <= 4096 * 4096);
+    // Selecting the upper middle avoids extra partitioning on two-level images.
+    // Keep direct rank selection for complex samples that can tie in magnitude.
+    let real_half = fraction == 0.5
+        && matches!(
+            T::PRIMITIVE_TYPE,
+            PrimitiveType::Float32 | PrimitiveType::Float64
+        );
+    if n.is_multiple_of(2) && (average || real_half) {
         let mid_hi = n / 2;
         let (left, hi, _) = values.select_nth_unstable_by(mid_hi, cmp);
         let lo = left
             .iter()
             .max_by(|a, b| cmp(a, b))
             .expect("even length >= 2");
+        if !average {
+            return Some(*lo);
+        }
         return Some(T::from_f64_lossy(
             0.5 * (lo.to_f64_lossy() + hi.to_f64_lossy()),
         ));
     }
-    let index = ((fraction * n.saturating_sub(1) as f64).floor() as usize).min(n - 1);
+    // Keep the lower middle exact even when the last index cannot fit in a Float.
+    let index = if fraction == 0.5 {
+        last / 2
+    } else {
+        ((fraction * last as f64).floor() as usize).min(last)
+    };
     let (_, kth, _) = values.select_nth_unstable_by(index, cmp);
     Some(*kth)
 }

@@ -517,10 +517,11 @@ impl<T: ImageExprValue> CompiledNumericExprNode<T> {
                 child_shape,
                 fraction,
             } => {
-                let mut values =
+                let (mut values, size) =
                     collect_numeric_child(child, child_shape, arena, ctx.cancellation.as_ref())?;
                 ctx.check()?;
-                let value = fractile_in_place(&mut values, *fraction).unwrap_or_default();
+                let value =
+                    fractile_in_place(&mut values, *fraction, Some(size)).unwrap_or_default();
                 Ok(ArrayD::from_elem(IxDyn(shape), value))
             }
             Self::FractileRange {
@@ -529,13 +530,13 @@ impl<T: ImageExprValue> CompiledNumericExprNode<T> {
                 fraction1,
                 fraction2,
             } => {
-                let mut values =
+                let (mut values, _) =
                     collect_numeric_child(child, child_shape, arena, ctx.cancellation.as_ref())?;
                 ctx.check()?;
                 let mut clone_vals = values.clone();
-                let v1 = fractile_in_place(&mut clone_vals, *fraction1).unwrap_or_default();
+                let v1 = fractile_in_place(&mut clone_vals, *fraction1, None).unwrap_or_default();
                 ctx.check()?;
-                let v2 = fractile_in_place(&mut values, *fraction2).unwrap_or_default();
+                let v2 = fractile_in_place(&mut values, *fraction2, None).unwrap_or_default();
                 Ok(ArrayD::from_elem(IxDyn(shape), v2 - v1))
             }
             Self::Conditional {

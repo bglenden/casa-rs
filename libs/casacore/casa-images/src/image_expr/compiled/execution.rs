@@ -1069,9 +1069,10 @@ pub(super) fn reduce_numeric_child<T: ImageExprValue>(
             Ok(T::from_f64_lossy(abs_sum / acc.count as f64))
         }
         ReductionOp::Median => {
-            let mut values = collect_numeric_child(child, child_shape, arena, cancellation)?;
+            let (mut values, size) =
+                collect_numeric_child(child, child_shape, arena, cancellation)?;
             check_cancellation(cancellation)?;
-            Ok(fractile_in_place(&mut values, 0.5)
+            Ok(fractile_in_place(&mut values, 0.5, Some(size))
                 .or(empty_value)
                 .unwrap_or_default())
         }
@@ -1083,7 +1084,7 @@ pub(super) fn collect_numeric_child<T: ImageExprValue>(
     child_shape: &[usize],
     arena: &CompiledImageArena<T>,
     cancellation: Option<&Cancellation>,
-) -> Result<Vec<T>, LatticeError> {
+) -> Result<(Vec<T>, usize), LatticeError> {
     let capacity = child_shape
         .iter()
         .try_fold(1usize, |product, &extent| product.checked_mul(extent))
@@ -1108,7 +1109,7 @@ pub(super) fn collect_numeric_child<T: ImageExprValue>(
             Ok(())
         },
     )?;
-    Ok(values)
+    Ok((values, capacity))
 }
 
 pub(super) fn for_each_compiled_mask_chunk<T: ImageExprValue>(
