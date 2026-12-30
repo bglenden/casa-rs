@@ -6,12 +6,10 @@
 
 use std::collections::BTreeMap;
 use std::sync::{
-    Arc, Mutex,
+    Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::thread;
-
-use crossbeam_channel::TrySendError;
 
 use crate::element::LatticeElement;
 use crate::error::LatticeError;
@@ -29,10 +27,15 @@ pub enum ExecutionPolicy {
     /// Force a plain serial traversal.
     Serial,
     /// Use one worker and a bounded producer/consumer queue.
-    Pipelined { prefetch_depth: usize },
+    Pipelined {
+        /// Number of chunks buffered between producer and consumer.
+        prefetch_depth: usize,
+    },
     /// Use exactly the requested worker count and queue depth.
     Parallel {
+        /// Number of worker threads (at least 2).
         workers: usize,
+        /// Number of chunks buffered between stages (at least 1).
         prefetch_depth: usize,
     },
 }
@@ -40,7 +43,9 @@ pub enum ExecutionPolicy {
 /// Whether the source can benefit from producer/consumer overlap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SourceResidency {
+    /// Source pixels are already resident in process memory.
     Resident,
+    /// Source pixels live on disk / paged storage.
     Persistent,
 }
 
@@ -51,8 +56,11 @@ pub enum SourceResidency {
 /// with other consumers on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecutionResources {
+    /// Byte budget reserved for worker state and queued prefetch buffers.
     pub memory_budget_bytes: usize,
+    /// Upper bound on worker threads for this operation.
     pub worker_limit: usize,
+    /// Upper bound on queue depth for this operation.
     pub prefetch_cap: usize,
 }
 
@@ -79,46 +87,69 @@ impl Default for ExecutionResources {
 /// Exact workload and resource facts consumed by [`plan_execution`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecutionInputs {
+    /// Total number of traversal chunks to process.
     pub task_count: usize,
+    /// Estimated byte size of one chunk buffer.
     pub chunk_bytes: usize,
+    /// Estimated byte size of per-worker state.
     pub per_worker_state_bytes: usize,
+    /// Assigned memory budget in bytes.
     pub memory_budget_bytes: usize,
+    /// Number of host workers available to the caller.
     pub available_workers: usize,
+    /// Caller-imposed maximum worker count.
     pub requested_worker_limit: usize,
+    /// Whether the underlying source is resident or persistent.
     pub source_residency: SourceResidency,
+    /// Whether the execution path supports bounded prefetch queues.
     pub prefetch_capability: bool,
+    /// Caller-configured cap on prefetch queue depth.
     pub configured_prefetch_cap: usize,
 }
 
 /// Resolved execution mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionMode {
+    /// Single-threaded traversal with no queue overlap.
     Serial,
+    /// Single consumer overlapping with a producer through a bounded queue.
     Pipelined,
+    /// Multiple workers consuming through bounded queues.
     Parallel,
 }
 
 /// Deterministic byte-aware execution plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecutionPlan {
+    /// Selected execution mode.
     pub mode: ExecutionMode,
+    /// Resolved number of workers.
     pub workers: usize,
+    /// Resolved queue depth in chunks.
     pub prefetch_depth: usize,
+    /// Charged worker-state bytes (`workers * per_worker_state_bytes.max(1)`).
     pub worker_state_bytes: usize,
+    /// Charged prefetch-queue bytes (`prefetch_depth * chunk_bytes.max(1)`).
     pub prefetch_bytes: usize,
+    /// Total planned resident bytes (`worker_state_bytes + prefetch_bytes`).
     pub planned_resident_bytes: usize,
 }
 
 /// Invalid workload, policy, or resource inputs.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ExecutionPlanError {
+    /// Arithmetic overflow while calculating byte charges.
     #[error("execution planning overflow while computing {0}")]
     Overflow(&'static str),
+    /// Requested policy violates workload or resource constraints.
     #[error("invalid execution policy: {0}")]
     InvalidPolicy(String),
+    /// Assigned memory budget cannot cover the resolved plan.
     #[error("execution needs {required_bytes} bytes but only {budget_bytes} bytes were assigned")]
     InsufficientMemory {
+        /// Minimum bytes needed for the plan.
         required_bytes: usize,
+        /// Byte budget assigned by the caller.
         budget_bytes: usize,
     },
 }
@@ -208,6 +239,11 @@ pub fn plan_execution(
             workers,
             prefetch_depth,
         } => {
+            if !inputs.prefetch_capability {
+                return Err(ExecutionPlanError::InvalidPolicy(
+                    "parallel execution requires prefetch support".to_string(),
+                ));
+            }
             if workers < 2 {
                 return Err(ExecutionPlanError::InvalidPolicy(
                     "parallel execution requires at least two workers".to_string(),
@@ -237,34 +273,51 @@ pub fn plan_execution(
             finish(ExecutionMode::Parallel, workers, prefetch_depth)
         }
         ExecutionPolicy::Auto => {
-            let memory_workers = inputs.memory_budget_bytes / state_charge;
-            let workers = worker_cap.min(memory_workers);
-            if workers == 0 {
+            let max_workers = worker_cap.min(inputs.memory_budget_bytes / state_charge);
+            if max_workers == 0 {
                 return Err(ExecutionPlanError::InsufficientMemory {
                     required_bytes: state_charge,
                     budget_bytes: inputs.memory_budget_bytes,
                 });
             }
-            let worker_state_bytes = workers
-                .checked_mul(state_charge)
-                .ok_or(ExecutionPlanError::Overflow("worker state bytes"))?;
-            let remaining_budget = inputs.memory_budget_bytes - worker_state_bytes;
-            let remaining_tasks = inputs.task_count.saturating_sub(workers);
-            let prefetch_depth = if inputs.prefetch_capability {
-                inputs
-                    .configured_prefetch_cap
-                    .min(remaining_tasks)
-                    .min(remaining_budget / chunk_charge)
-            } else {
-                0
-            };
-            if workers >= 2 {
-                finish(ExecutionMode::Parallel, workers, prefetch_depth)
-            } else if inputs.source_residency == SourceResidency::Persistent && prefetch_depth > 0 {
-                finish(ExecutionMode::Pipelined, 1, prefetch_depth)
-            } else {
-                finish(ExecutionMode::Serial, 1, 0)
+            if inputs.prefetch_capability && inputs.configured_prefetch_cap > 0 {
+                if let Some(budget_for_workers) =
+                    inputs.memory_budget_bytes.checked_sub(chunk_charge)
+                {
+                    let parallel_workers = max_workers.min(budget_for_workers / state_charge);
+                    if parallel_workers >= 2 {
+                        let worker_state_bytes = parallel_workers
+                            .checked_mul(state_charge)
+                            .ok_or(ExecutionPlanError::Overflow("worker state bytes"))?;
+                        let remaining_budget = inputs.memory_budget_bytes - worker_state_bytes;
+                        let target_prefetch =
+                            inputs.task_count.saturating_sub(parallel_workers).max(1);
+                        let prefetch_depth = inputs
+                            .configured_prefetch_cap
+                            .min(target_prefetch)
+                            .min(remaining_budget / chunk_charge);
+                        if prefetch_depth > 0 {
+                            return finish(
+                                ExecutionMode::Parallel,
+                                parallel_workers,
+                                prefetch_depth,
+                            );
+                        }
+                    }
+                }
+                if inputs.source_residency == SourceResidency::Persistent {
+                    let remaining_budget = inputs.memory_budget_bytes - state_charge;
+                    let remaining_tasks = inputs.task_count.saturating_sub(1);
+                    let prefetch_depth = inputs
+                        .configured_prefetch_cap
+                        .min(remaining_tasks)
+                        .min(remaining_budget / chunk_charge);
+                    if prefetch_depth > 0 {
+                        return finish(ExecutionMode::Pipelined, 1, prefetch_depth);
+                    }
+                }
             }
+            finish(ExecutionMode::Serial, 1, 0)
         }
     }
 }
@@ -291,14 +344,6 @@ pub struct PipelinedReadChunkConfig {
 pub struct ParallelReadChunkConfig {
     pub workers: usize,
     pub prefetch_depth: usize,
-}
-
-/// Internal producer/consumer strategy for cursor-driven map/write workloads.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CursorMapWriteExecutionStrategy {
-    Serial,
-    Pipelined(CursorMapWriteConfig),
 }
 
 /// Configuration for the internal cursor map/write pipeline.
@@ -335,6 +380,64 @@ impl<T> From<TraversalChunk<T>> for ChunkTask<T> {
     }
 }
 
+struct CancelState {
+    cancelled: AtomicBool,
+    first_error: Mutex<Option<LatticeError>>,
+    signal_tx: Mutex<Option<crossbeam_channel::Sender<()>>>,
+    signal_rx: crossbeam_channel::Receiver<()>,
+}
+
+impl CancelState {
+    fn new() -> Self {
+        let (signal_tx, signal_rx) = crossbeam_channel::bounded::<()>(0);
+        Self {
+            cancelled: AtomicBool::new(false),
+            first_error: Mutex::new(None),
+            signal_tx: Mutex::new(Some(signal_tx)),
+            signal_rx,
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn fail(&self, err: LatticeError) {
+        {
+            let mut guard = self.first_error.lock().expect("lock not poisoned");
+            if guard.is_none() {
+                *guard = Some(err);
+            }
+        }
+        self.cancelled.store(true, Ordering::Release);
+        drop(self.signal_tx.lock().expect("lock not poisoned").take());
+    }
+
+    fn take_error(&self) -> Option<LatticeError> {
+        self.first_error.lock().expect("lock not poisoned").take()
+    }
+}
+
+fn send_cancellable<T>(tx: &crossbeam_channel::Sender<T>, item: T, cancel: &CancelState) -> bool {
+    if cancel.is_cancelled() {
+        return false;
+    }
+    crossbeam_channel::select! {
+        send(tx, item) -> res => res.is_ok(),
+        recv(cancel.signal_rx) -> _ => false,
+    }
+}
+
+fn recv_cancellable<T>(rx: &crossbeam_channel::Receiver<T>, cancel: &CancelState) -> Option<T> {
+    if cancel.is_cancelled() {
+        return None;
+    }
+    crossbeam_channel::select! {
+        recv(rx) -> res => res.ok(),
+        recv(cancel.signal_rx) -> _ => None,
+    }
+}
+
 #[cfg(test)]
 /// Fold over owned read-only chunks in traversal order.
 pub(crate) fn try_fold_read_chunks<T: LatticeElement, Acc>(
@@ -347,127 +450,6 @@ pub(crate) fn try_fold_read_chunks<T: LatticeElement, Acc>(
         f(&mut acc, chunk?.into())?;
     }
     Ok(acc)
-}
-
-/// Fold over traversal cursors in traversal order.
-#[doc(hidden)]
-pub fn try_fold_traversal_cursors<Acc>(
-    full_shape: &[usize],
-    cursor_shape: &[usize],
-    spec: TraversalSpec,
-    mut acc: Acc,
-    mut f: impl FnMut(&mut Acc, TraversalCursor) -> Result<(), LatticeError>,
-) -> Result<Acc, LatticeError> {
-    for cursor in TraversalCursorIter::new(full_shape.to_vec(), cursor_shape.to_vec(), spec) {
-        f(&mut acc, cursor?)?;
-    }
-    Ok(acc)
-}
-
-/// Visit traversal cursors in traversal order.
-#[doc(hidden)]
-pub fn try_for_each_traversal_cursor(
-    full_shape: &[usize],
-    cursor_shape: &[usize],
-    spec: TraversalSpec,
-    mut f: impl FnMut(TraversalCursor) -> Result<(), LatticeError>,
-) -> Result<(), LatticeError> {
-    try_fold_traversal_cursors(full_shape, cursor_shape, spec, (), |(), cursor| f(cursor))
-}
-
-/// Produce values from traversal cursors and consume them serially or via a
-/// bounded producer/consumer pipeline.
-#[doc(hidden)]
-pub fn try_map_traversal_cursors_with_strategy<Out, Produce, Consume>(
-    full_shape: &[usize],
-    cursor_shape: &[usize],
-    spec: TraversalSpec,
-    strategy: CursorMapWriteExecutionStrategy,
-    mut produce: Produce,
-    mut consume: Consume,
-) -> Result<(), LatticeError>
-where
-    Out: Send,
-    Produce: FnMut(TraversalCursor) -> Result<Out, LatticeError>,
-    Consume: FnMut(Out) -> Result<(), LatticeError> + Send,
-{
-    match strategy {
-        CursorMapWriteExecutionStrategy::Serial => {
-            try_for_each_traversal_cursor(full_shape, cursor_shape, spec, |cursor| {
-                let item = produce(cursor)?;
-                consume(item)
-            })
-        }
-        CursorMapWriteExecutionStrategy::Pipelined(config) => {
-            let prefetch_depth = config.prefetch_depth.max(1);
-            let (task_tx, task_rx) = crossbeam_channel::bounded::<Out>(prefetch_depth);
-            let cancelled = Arc::new(AtomicBool::new(false));
-            let first_error = Arc::new(Mutex::new(None));
-
-            thread::scope(|scope| {
-                let cancelled_consumer = Arc::clone(&cancelled);
-                let first_error_consumer = Arc::clone(&first_error);
-                let consumer = scope.spawn(move || {
-                    while let Ok(item) = task_rx.recv() {
-                        if cancelled_consumer.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        if let Err(err) = consume(item) {
-                            store_first_error(first_error_consumer.as_ref(), err);
-                            cancelled_consumer.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                    }
-                });
-
-                let mut send_failed = false;
-                for cursor in TraversalCursorIter::new(
-                    full_shape.to_vec(),
-                    cursor_shape.to_vec(),
-                    spec.clone(),
-                ) {
-                    if cancelled.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let mut item = match cursor.and_then(&mut produce) {
-                        Ok(item) => item,
-                        Err(err) => {
-                            store_first_error(first_error.as_ref(), err);
-                            cancelled.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                    };
-                    loop {
-                        if cancelled.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        match task_tx.try_send(item) {
-                            Ok(()) => break,
-                            Err(TrySendError::Full(returned)) => {
-                                item = returned;
-                                thread::yield_now();
-                            }
-                            Err(TrySendError::Disconnected(_)) => {
-                                send_failed = true;
-                                break;
-                            }
-                        }
-                    }
-                    if send_failed {
-                        break;
-                    }
-                }
-                drop(task_tx);
-                consumer.join().expect("cursor map/write worker panicked");
-
-                if let Some(err) = first_error.lock().expect("lock not poisoned").take() {
-                    Err(err)
-                } else {
-                    Ok(())
-                }
-            })
-        }
-    }
 }
 
 /// Produce values from traversal cursors and consume them in traversal order
@@ -498,199 +480,182 @@ where
             }
             Ok(())
         }
-        OrderedCursorMapWriteExecutionStrategy::Pipelined(config) => {
-            let prefetch_depth = config.prefetch_depth.max(1);
-            let (task_tx, task_rx) = crossbeam_channel::bounded::<(usize, Out)>(prefetch_depth);
-            let cancelled = Arc::new(AtomicBool::new(false));
-            let first_error = Arc::new(Mutex::new(None));
+        OrderedCursorMapWriteExecutionStrategy::Pipelined(config) => run_ordered_pipelined(
+            full_shape,
+            cursor_shape,
+            spec,
+            config,
+            init_state,
+            map_cursor,
+            consume,
+        ),
+        OrderedCursorMapWriteExecutionStrategy::Parallel(config) => run_ordered_parallel(
+            full_shape,
+            cursor_shape,
+            spec,
+            config,
+            init_state,
+            map_cursor,
+            consume,
+        ),
+    }
+}
 
-            thread::scope(|scope| {
-                let cancelled_consumer = Arc::clone(&cancelled);
-                let first_error_consumer = Arc::clone(&first_error);
-                let consumer = scope.spawn(move || {
-                    consume_in_index_order(
-                        task_rx,
-                        consume,
-                        &cancelled_consumer,
-                        &first_error_consumer,
-                    );
-                });
+fn run_ordered_pipelined<Out, State, Init, Map, Consume>(
+    full_shape: &[usize],
+    cursor_shape: &[usize],
+    spec: TraversalSpec,
+    config: CursorMapWriteConfig,
+    init_state: Init,
+    map_cursor: Map,
+    mut consume: Consume,
+) -> Result<(), LatticeError>
+where
+    Out: Send,
+    Init: Fn() -> State + Sync + Send,
+    Map: Fn(&mut State, TraversalCursor) -> Result<Out, LatticeError> + Sync + Send,
+    Consume: FnMut(Out) -> Result<(), LatticeError> + Send,
+{
+    let prefetch_depth = config.prefetch_depth.max(1);
+    let (task_tx, task_rx) = crossbeam_channel::bounded::<Out>(prefetch_depth);
+    let cancel = CancelState::new();
 
+    thread::scope(|scope| {
+        let cancel_ref = &cancel;
+        let consumer = scope.spawn(move || {
+            while let Some(item) = recv_cancellable(&task_rx, cancel_ref) {
+                if let Err(err) = consume(item) {
+                    cancel_ref.fail(err);
+                    break;
+                }
+            }
+        });
+
+        let mut state = init_state();
+        for cursor in TraversalCursorIter::new(full_shape.to_vec(), cursor_shape.to_vec(), spec) {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let item = match cursor.and_then(|cursor| map_cursor(&mut state, cursor)) {
+                Ok(item) => item,
+                Err(err) => {
+                    cancel.fail(err);
+                    break;
+                }
+            };
+            if !send_cancellable(&task_tx, item, &cancel) {
+                break;
+            }
+        }
+        drop(task_tx);
+        consumer
+            .join()
+            .expect("ordered cursor map/write worker panicked");
+
+        if let Some(err) = cancel.take_error() {
+            Err(err)
+        } else {
+            Ok(())
+        }
+    })
+}
+
+fn run_ordered_parallel<Out, State, Init, Map, Consume>(
+    full_shape: &[usize],
+    cursor_shape: &[usize],
+    spec: TraversalSpec,
+    config: ParallelReadChunkConfig,
+    init_state: Init,
+    map_cursor: Map,
+    consume: Consume,
+) -> Result<(), LatticeError>
+where
+    Out: Send,
+    Init: Fn() -> State + Sync + Send,
+    Map: Fn(&mut State, TraversalCursor) -> Result<Out, LatticeError> + Sync + Send,
+    Consume: FnMut(Out) -> Result<(), LatticeError> + Send,
+{
+    let workers = config.workers.max(1);
+    let prefetch_depth = config.prefetch_depth.max(1);
+    // Bound the total in-flight index window (dispatched - consumed) so the
+    // writer's out-of-order BTreeMap cannot grow unboundedly when an early
+    // chunk stalls, while still guaranteeing chunk `next_index` is always
+    // dispatched so the pipeline cannot deadlock.
+    let max_in_flight = prefetch_depth.saturating_add(workers);
+    let (permit_tx, permit_rx) = crossbeam_channel::bounded::<()>(max_in_flight);
+    for _ in 0..max_in_flight {
+        permit_tx.try_send(()).expect("permit channel has capacity");
+    }
+    let (cursor_tx, cursor_rx) =
+        crossbeam_channel::bounded::<(usize, TraversalCursor)>(prefetch_depth);
+    let (result_tx, result_rx) = crossbeam_channel::bounded::<(usize, Out)>(prefetch_depth);
+    let cancel = CancelState::new();
+
+    thread::scope(|scope| {
+        let cancel_ref = &cancel;
+        let writer = scope.spawn(move || {
+            consume_in_index_order(result_rx, permit_tx, consume, cancel_ref);
+        });
+
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let rx = cursor_rx.clone();
+            let tx = result_tx.clone();
+            let init_state = &init_state;
+            let map_cursor = &map_cursor;
+            handles.push(scope.spawn(move || {
                 let mut state = init_state();
-                let mut send_failed = false;
-                for (index, cursor) in TraversalCursorIter::new(
-                    full_shape.to_vec(),
-                    cursor_shape.to_vec(),
-                    spec.clone(),
-                )
-                .enumerate()
-                {
-                    if cancelled.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let mut item = match cursor.and_then(|cursor| map_cursor(&mut state, cursor)) {
+                while let Some((index, cursor)) = recv_cancellable(&rx, cancel_ref) {
+                    let item = match map_cursor(&mut state, cursor) {
                         Ok(item) => item,
                         Err(err) => {
-                            store_first_error(first_error.as_ref(), err);
-                            cancelled.store(true, Ordering::Relaxed);
+                            cancel_ref.fail(err);
                             break;
                         }
                     };
-                    loop {
-                        if cancelled.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        match task_tx.try_send((index, item)) {
-                            Ok(()) => break,
-                            Err(TrySendError::Full((returned_index, returned_item))) => {
-                                debug_assert_eq!(returned_index, index);
-                                item = returned_item;
-                                thread::yield_now();
-                            }
-                            Err(TrySendError::Disconnected(_)) => {
-                                send_failed = true;
-                                break;
-                            }
-                        }
-                    }
-                    if send_failed {
+                    if !send_cancellable(&tx, (index, item), cancel_ref) {
                         break;
                     }
                 }
-                drop(task_tx);
-                consumer
-                    .join()
-                    .expect("ordered cursor map/write worker panicked");
-
-                if let Some(err) = first_error.lock().expect("lock not poisoned").take() {
-                    Err(err)
-                } else {
-                    Ok(())
-                }
-            })
+            }));
         }
-        OrderedCursorMapWriteExecutionStrategy::Parallel(config) => {
-            let workers = config.workers.max(1);
-            let prefetch_depth = config.prefetch_depth.max(workers);
-            let (cursor_tx, cursor_rx) =
-                crossbeam_channel::bounded::<(usize, TraversalCursor)>(prefetch_depth);
-            let (result_tx, result_rx) = crossbeam_channel::bounded::<(usize, Out)>(prefetch_depth);
-            let cancelled = Arc::new(AtomicBool::new(false));
-            let first_error = Arc::new(Mutex::new(None));
+        drop(cursor_rx);
+        drop(result_tx);
 
-            thread::scope(|scope| {
-                let cancelled_writer = Arc::clone(&cancelled);
-                let first_error_writer = Arc::clone(&first_error);
-                let writer = scope.spawn(move || {
-                    consume_in_index_order(
-                        result_rx,
-                        consume,
-                        &cancelled_writer,
-                        &first_error_writer,
-                    );
-                });
-
-                let mut handles = Vec::with_capacity(workers);
-                for _ in 0..workers {
-                    let rx = cursor_rx.clone();
-                    let tx = result_tx.clone();
-                    let cancelled = Arc::clone(&cancelled);
-                    let first_error = Arc::clone(&first_error);
-                    let init_state = &init_state;
-                    let map_cursor = &map_cursor;
-                    handles.push(scope.spawn(move || {
-                        let mut state = init_state();
-                        while let Ok((index, cursor)) = rx.recv() {
-                            if cancelled.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            let item = match map_cursor(&mut state, cursor) {
-                                Ok(item) => item,
-                                Err(err) => {
-                                    store_first_error(first_error.as_ref(), err);
-                                    cancelled.store(true, Ordering::Relaxed);
-                                    break;
-                                }
-                            };
-                            let mut item = item;
-                            loop {
-                                if cancelled.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                                match tx.try_send((index, item)) {
-                                    Ok(()) => break,
-                                    Err(TrySendError::Full((returned_index, returned_item))) => {
-                                        debug_assert_eq!(returned_index, index);
-                                        item = returned_item;
-                                        thread::yield_now();
-                                    }
-                                    Err(TrySendError::Disconnected(_)) => return,
-                                }
-                            }
-                        }
-                    }));
+        for (index, cursor) in
+            TraversalCursorIter::new(full_shape.to_vec(), cursor_shape.to_vec(), spec).enumerate()
+        {
+            if recv_cancellable(&permit_rx, &cancel).is_none() {
+                break;
+            }
+            let task = match cursor {
+                Ok(cursor) => (index, cursor),
+                Err(err) => {
+                    cancel.fail(err);
+                    break;
                 }
-                drop(cursor_rx);
-                drop(result_tx);
-
-                let mut send_failed = false;
-                for (index, cursor) in TraversalCursorIter::new(
-                    full_shape.to_vec(),
-                    cursor_shape.to_vec(),
-                    spec.clone(),
-                )
-                .enumerate()
-                {
-                    if cancelled.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let mut task = match cursor {
-                        Ok(cursor) => (index, cursor),
-                        Err(err) => {
-                            store_first_error(first_error.as_ref(), err);
-                            cancelled.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                    };
-                    loop {
-                        if cancelled.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        match cursor_tx.try_send(task) {
-                            Ok(()) => break,
-                            Err(TrySendError::Full(returned)) => {
-                                task = returned;
-                                thread::yield_now();
-                            }
-                            Err(TrySendError::Disconnected(_)) => {
-                                send_failed = true;
-                                break;
-                            }
-                        }
-                    }
-                    if send_failed {
-                        break;
-                    }
-                }
-                drop(cursor_tx);
-
-                for handle in handles {
-                    handle
-                        .join()
-                        .expect("ordered cursor map/write worker panicked");
-                }
-                writer
-                    .join()
-                    .expect("ordered cursor map/write writer panicked");
-
-                if let Some(err) = first_error.lock().expect("lock not poisoned").take() {
-                    Err(err)
-                } else {
-                    Ok(())
-                }
-            })
+            };
+            if !send_cancellable(&cursor_tx, task, &cancel) {
+                break;
+            }
         }
-    }
+        drop(cursor_tx);
+
+        for handle in handles {
+            handle
+                .join()
+                .expect("ordered cursor map/write worker panicked");
+        }
+        writer
+            .join()
+            .expect("ordered cursor map/write writer panicked");
+
+        if let Some(err) = cancel.take_error() {
+            Err(err)
+        } else {
+            Ok(())
+        }
+    })
 }
 
 #[cfg(test)]
@@ -701,28 +666,6 @@ pub(crate) fn try_for_each_read_chunk<T: LatticeElement>(
     mut f: impl FnMut(ChunkTask<T>) -> Result<(), LatticeError>,
 ) -> Result<(), LatticeError> {
     try_fold_read_chunks(lattice, spec, (), |(), chunk| f(chunk))
-}
-
-/// Visit owned read-only chunks using either serial or producer/worker execution.
-#[doc(hidden)]
-pub fn try_for_each_read_chunk_with_strategy<T, Process>(
-    lattice: &dyn Lattice<T>,
-    spec: TraversalSpec,
-    strategy: ReadChunkExecutionStrategy,
-    process_chunk: Process,
-) -> Result<(), LatticeError>
-where
-    T: LatticeElement,
-    Process: Fn(ChunkTask<T>) -> Result<(), LatticeError> + Sync,
-{
-    try_reduce_read_chunks(
-        lattice,
-        spec,
-        strategy,
-        || (),
-        |(), chunk| process_chunk(chunk),
-        |(), ()| Ok(()),
-    )
 }
 
 /// Reduce over owned read-only chunks using either serial or producer/worker execution.
@@ -751,195 +694,180 @@ where
             Ok(partial)
         }
         ReadChunkExecutionStrategy::Pipelined(config) => {
-            let prefetch_depth = config.prefetch_depth.max(1);
-            let (task_tx, task_rx) = crossbeam_channel::bounded::<ChunkTask<T>>(prefetch_depth);
-            let cancelled = Arc::new(AtomicBool::new(false));
-            let first_error = Arc::new(Mutex::new(None));
-
-            thread::scope(|scope| {
-                let cancelled_worker = Arc::clone(&cancelled);
-                let first_error_worker = Arc::clone(&first_error);
-                let worker = scope.spawn(move || {
-                    let mut partial = make_partial();
-                    while let Ok(chunk) = task_rx.recv() {
-                        if cancelled_worker.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        if let Err(err) = process_chunk(&mut partial, chunk) {
-                            store_first_error(first_error_worker.as_ref(), err);
-                            cancelled_worker.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                    }
-                    partial
-                });
-
-                let mut send_failed = false;
-                for chunk in TraversalIter::new(lattice, spec) {
-                    if cancelled.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let mut task: ChunkTask<T> = match chunk {
-                        Ok(chunk) => chunk.into(),
-                        Err(err) => {
-                            store_first_error(first_error.as_ref(), err);
-                            cancelled.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                    };
-                    loop {
-                        if cancelled.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        match task_tx.try_send(task) {
-                            Ok(()) => break,
-                            Err(TrySendError::Full(returned)) => {
-                                task = returned;
-                                thread::yield_now();
-                            }
-                            Err(TrySendError::Disconnected(_)) => {
-                                send_failed = true;
-                                break;
-                            }
-                        }
-                    }
-                    if send_failed {
-                        break;
-                    }
-                }
-                drop(task_tx);
-
-                let partial = worker.join().expect("read-chunk worker panicked");
-                if let Some(err) = first_error.lock().expect("lock not poisoned").take() {
-                    Err(err)
-                } else {
-                    Ok(partial)
-                }
-            })
+            run_reduce_pipelined(lattice, spec, config, make_partial, process_chunk)
         }
-        ReadChunkExecutionStrategy::Parallel(config) => {
-            let workers = config.workers.max(1);
-            let prefetch_depth = config.prefetch_depth.max(workers);
-            let (task_tx, task_rx) = crossbeam_channel::bounded::<ChunkTask<T>>(prefetch_depth);
-            let cancelled = Arc::new(AtomicBool::new(false));
-            let first_error = Arc::new(Mutex::new(None));
-
-            thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(workers);
-                for _ in 0..workers {
-                    let rx = task_rx.clone();
-                    let cancelled = Arc::clone(&cancelled);
-                    let first_error = Arc::clone(&first_error);
-                    let make_partial = &make_partial;
-                    let process_chunk = &process_chunk;
-                    handles.push(scope.spawn(move || {
-                        let mut partial = make_partial();
-                        while let Ok(chunk) = rx.recv() {
-                            if cancelled.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            if let Err(err) = process_chunk(&mut partial, chunk) {
-                                store_first_error(first_error.as_ref(), err);
-                                cancelled.store(true, Ordering::Relaxed);
-                                break;
-                            }
-                        }
-                        partial
-                    }));
-                }
-                drop(task_rx);
-
-                let mut send_failed = false;
-                for chunk in TraversalIter::new(lattice, spec) {
-                    if cancelled.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let mut task: ChunkTask<T> = match chunk {
-                        Ok(chunk) => chunk.into(),
-                        Err(err) => {
-                            store_first_error(first_error.as_ref(), err);
-                            cancelled.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                    };
-                    loop {
-                        if cancelled.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        match task_tx.try_send(task) {
-                            Ok(()) => break,
-                            Err(TrySendError::Full(returned)) => {
-                                task = returned;
-                                thread::yield_now();
-                            }
-                            Err(TrySendError::Disconnected(_)) => {
-                                send_failed = true;
-                                break;
-                            }
-                        }
-                    }
-                    if send_failed {
-                        break;
-                    }
-                }
-                drop(task_tx);
-
-                let mut reduced = make_partial();
-                for handle in handles {
-                    let partial = handle.join().expect("read-chunk worker panicked");
-                    merge_partials(&mut reduced, partial)?;
-                }
-
-                if let Some(err) = first_error.lock().expect("lock not poisoned").take() {
-                    Err(err)
-                } else {
-                    Ok(reduced)
-                }
-            })
-        }
+        ReadChunkExecutionStrategy::Parallel(config) => run_reduce_parallel(
+            lattice,
+            spec,
+            config,
+            make_partial,
+            process_chunk,
+            merge_partials,
+        ),
     }
 }
 
+fn run_reduce_pipelined<T, Part, Init, Process>(
+    lattice: &dyn Lattice<T>,
+    spec: TraversalSpec,
+    config: PipelinedReadChunkConfig,
+    make_partial: Init,
+    process_chunk: Process,
+) -> Result<Part, LatticeError>
+where
+    T: LatticeElement,
+    Part: Send,
+    Init: Fn() -> Part + Sync + Send,
+    Process: Fn(&mut Part, ChunkTask<T>) -> Result<(), LatticeError> + Sync + Send,
+{
+    let prefetch_depth = config.prefetch_depth.max(1);
+    let (task_tx, task_rx) = crossbeam_channel::bounded::<ChunkTask<T>>(prefetch_depth);
+    let cancel = CancelState::new();
+
+    thread::scope(|scope| {
+        let cancel_ref = &cancel;
+        let worker = scope.spawn(move || {
+            let mut partial = make_partial();
+            while let Some(chunk) = recv_cancellable(&task_rx, cancel_ref) {
+                if let Err(err) = process_chunk(&mut partial, chunk) {
+                    cancel_ref.fail(err);
+                    break;
+                }
+            }
+            partial
+        });
+
+        for chunk in TraversalIter::new(lattice, spec) {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let task: ChunkTask<T> = match chunk {
+                Ok(chunk) => chunk.into(),
+                Err(err) => {
+                    cancel.fail(err);
+                    break;
+                }
+            };
+            if !send_cancellable(&task_tx, task, &cancel) {
+                break;
+            }
+        }
+        drop(task_tx);
+
+        let partial = worker.join().expect("read-chunk worker panicked");
+        if let Some(err) = cancel.take_error() {
+            Err(err)
+        } else {
+            Ok(partial)
+        }
+    })
+}
+
+fn run_reduce_parallel<T, Part, Init, Process, Merge>(
+    lattice: &dyn Lattice<T>,
+    spec: TraversalSpec,
+    config: ParallelReadChunkConfig,
+    make_partial: Init,
+    process_chunk: Process,
+    merge_partials: Merge,
+) -> Result<Part, LatticeError>
+where
+    T: LatticeElement,
+    Part: Send,
+    Init: Fn() -> Part + Sync + Send,
+    Process: Fn(&mut Part, ChunkTask<T>) -> Result<(), LatticeError> + Sync + Send,
+    Merge: Fn(&mut Part, Part) -> Result<(), LatticeError> + Sync,
+{
+    let workers = config.workers.max(1);
+    let prefetch_depth = config.prefetch_depth.max(1);
+    let (task_tx, task_rx) = crossbeam_channel::bounded::<ChunkTask<T>>(prefetch_depth);
+    let cancel = CancelState::new();
+
+    thread::scope(|scope| {
+        let cancel_ref = &cancel;
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let rx = task_rx.clone();
+            let make_partial = &make_partial;
+            let process_chunk = &process_chunk;
+            handles.push(scope.spawn(move || {
+                let mut partial = make_partial();
+                while let Some(chunk) = recv_cancellable(&rx, cancel_ref) {
+                    if let Err(err) = process_chunk(&mut partial, chunk) {
+                        cancel_ref.fail(err);
+                        break;
+                    }
+                }
+                partial
+            }));
+        }
+        drop(task_rx);
+
+        for chunk in TraversalIter::new(lattice, spec) {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let task: ChunkTask<T> = match chunk {
+                Ok(chunk) => chunk.into(),
+                Err(err) => {
+                    cancel.fail(err);
+                    break;
+                }
+            };
+            if !send_cancellable(&task_tx, task, &cancel) {
+                break;
+            }
+        }
+        drop(task_tx);
+
+        let mut partials = Vec::with_capacity(handles.len());
+        for handle in handles {
+            partials.push(handle.join().expect("read-chunk worker panicked"));
+        }
+        if let Some(err) = cancel.take_error() {
+            return Err(err);
+        }
+
+        let mut iter = partials.into_iter();
+        let mut reduced = iter.next().unwrap_or_else(&make_partial);
+        for partial in iter {
+            merge_partials(&mut reduced, partial)?;
+        }
+        Ok(reduced)
+    })
+}
+
 /// Feed `(index, item)` pairs from `rx` to `consume` in index order, holding
-/// items that arrive early until their predecessors are consumed.
-///
-/// Stops when the channel closes or `cancelled` is set; the first consume
-/// error is recorded in `first_error` and cancels the traversal.
+/// items that arrive early until their predecessors are consumed, and
+/// releasing one permit on `permit_tx` after each consumed item.
 fn consume_in_index_order<Out, Consume>(
     rx: crossbeam_channel::Receiver<(usize, Out)>,
+    permit_tx: crossbeam_channel::Sender<()>,
     mut consume: Consume,
-    cancelled: &AtomicBool,
-    first_error: &Mutex<Option<LatticeError>>,
+    cancel: &CancelState,
 ) where
     Consume: FnMut(Out) -> Result<(), LatticeError>,
 {
     let mut next_index = 0usize;
     let mut pending = BTreeMap::new();
-    while let Ok((index, item)) = rx.recv() {
-        if cancelled.load(Ordering::Relaxed) {
-            break;
-        }
+    while let Some((index, item)) = recv_cancellable(&rx, cancel) {
         pending.insert(index, item);
         while let Some(item) = pending.remove(&next_index) {
             if let Err(err) = consume(item) {
-                store_first_error(first_error, err);
-                cancelled.store(true, Ordering::Relaxed);
+                cancel.fail(err);
                 return;
             }
+            let _ = permit_tx.try_send(());
             next_index += 1;
         }
     }
 }
 
-fn store_first_error(slot: &Mutex<Option<LatticeError>>, err: LatticeError) {
-    let mut guard = slot.lock().expect("lock not poisoned");
-    if guard.is_none() {
-        *guard = Some(err);
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Condvar, Mutex, atomic::AtomicUsize};
+    use std::time::{Duration, Instant};
+
     use super::*;
     use crate::ArrayLattice;
     use ndarray::{ArrayD, IxDyn};
@@ -979,6 +907,7 @@ mod tests {
     fn reduce_read_chunks_parallel_matches_serial() {
         let data = ArrayD::from_shape_fn(IxDyn(&[16, 8]), |idx| (idx[0] * 8 + idx[1]) as f64);
         let lat = ArrayLattice::new(data.clone());
+        let make_calls = Arc::new(AtomicUsize::new(0));
         let serial = try_reduce_read_chunks(
             &lat,
             crate::TraversalSpec::chunks(vec![4, 2]),
@@ -994,6 +923,7 @@ mod tests {
             },
         )
         .unwrap();
+        let mc = Arc::clone(&make_calls);
         let parallel = try_reduce_read_chunks(
             &lat,
             crate::TraversalSpec::chunks(vec![4, 2]),
@@ -1001,7 +931,10 @@ mod tests {
                 workers: 3,
                 prefetch_depth: 4,
             }),
-            || 0.0f64,
+            move || {
+                mc.fetch_add(1, Ordering::SeqCst);
+                0.0f64
+            },
             |sum, chunk| {
                 *sum += chunk.data.sum();
                 Ok(())
@@ -1014,6 +947,7 @@ mod tests {
         .unwrap();
         assert_eq!(serial, data.sum());
         assert_eq!(parallel, data.sum());
+        assert_eq!(make_calls.load(Ordering::SeqCst), 3);
     }
 
     #[test]
@@ -1039,133 +973,33 @@ mod tests {
     }
 
     #[test]
-    fn reduce_read_chunks_parallel_propagates_errors() {
+    fn reduce_read_chunks_parallel_preserves_first_error_and_skips_merge() {
         let lat = ArrayLattice::<f64>::zeros(vec![8, 8]);
+        let merge_calls = Arc::new(AtomicUsize::new(0));
+        let mg = Arc::clone(&merge_calls);
         let err = try_reduce_read_chunks(
             &lat,
             crate::TraversalSpec::chunks(vec![2, 2]),
             ReadChunkExecutionStrategy::Parallel(ParallelReadChunkConfig {
-                workers: 2,
+                workers: 3,
                 prefetch_depth: 2,
             }),
             || 0usize,
-            |_count, _chunk| {
-                Err(LatticeError::InvalidTraversal(
-                    "synthetic worker failure".into(),
-                ))
-            },
-            |_count, _partial| Ok(()),
-        )
-        .unwrap_err();
-        assert!(matches!(err, LatticeError::InvalidTraversal(_)));
-    }
-
-    #[test]
-    fn for_each_read_chunk_with_strategy_parallel_visits_all_chunks() {
-        let lat = ArrayLattice::new(ArrayD::from_shape_fn(IxDyn(&[8, 6]), |idx| {
-            (idx[0] * 6 + idx[1]) as f64
-        }));
-        let seen = std::sync::Mutex::new(Vec::new());
-        try_for_each_read_chunk_with_strategy(
-            &lat,
-            crate::TraversalSpec::chunks(vec![2, 3]),
-            ReadChunkExecutionStrategy::Parallel(ParallelReadChunkConfig {
-                workers: 3,
-                prefetch_depth: 4,
-            }),
-            |chunk| {
-                seen.lock()
-                    .expect("lock not poisoned")
-                    .push(chunk.cursor.position);
-                Ok(())
-            },
-        )
-        .unwrap();
-        let seen = seen.into_inner().expect("lock not poisoned");
-        assert_eq!(seen.len(), 8);
-        assert!(seen.contains(&vec![0, 0]));
-        assert!(seen.contains(&vec![6, 3]));
-    }
-
-    #[test]
-    fn map_traversal_cursors_with_strategy_pipelined_preserves_ordered_coverage() {
-        let seen = std::sync::Mutex::new(Vec::new());
-        try_map_traversal_cursors_with_strategy(
-            &[5, 4],
-            &[2, 3],
-            crate::TraversalSpec::chunks(vec![2, 3]),
-            CursorMapWriteExecutionStrategy::Pipelined(CursorMapWriteConfig { prefetch_depth: 2 }),
-            Ok,
-            |cursor| {
-                seen.lock()
-                    .expect("lock not poisoned")
-                    .push((cursor.position, cursor.shape));
-                Ok(())
-            },
-        )
-        .unwrap();
-        let seen = seen.into_inner().expect("lock not poisoned");
-        assert_eq!(seen.len(), 6);
-        assert_eq!(seen[0], (vec![0, 0], vec![2, 3]));
-        assert_eq!(seen[5], (vec![4, 3], vec![1, 1]));
-    }
-
-    #[test]
-    fn fold_traversal_cursors_preserves_shape_coverage() {
-        let seen = try_fold_traversal_cursors(
-            &[5, 4],
-            &[2, 3],
-            crate::TraversalSpec::chunks(vec![2, 3]),
-            Vec::new(),
-            |seen, cursor| {
-                seen.push((cursor.position, cursor.shape));
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(seen.len(), 6);
-        assert_eq!(seen[0], (vec![0, 0], vec![2, 3]));
-        assert_eq!(seen[5], (vec![4, 3], vec![1, 1]));
-    }
-
-    #[test]
-    fn map_traversal_cursors_serial_propagates_consume_error() {
-        let err = try_map_traversal_cursors_with_strategy(
-            &[4, 4],
-            &[2, 2],
-            crate::TraversalSpec::chunks(vec![2, 2]),
-            CursorMapWriteExecutionStrategy::Serial,
-            Ok,
-            |_cursor| {
-                Err(LatticeError::InvalidTraversal(
-                    "synthetic consume failure".into(),
-                ))
-            },
-        )
-        .unwrap_err();
-        assert!(matches!(err, LatticeError::InvalidTraversal(_)));
-    }
-
-    #[test]
-    fn map_traversal_cursors_pipelined_propagates_produce_error() {
-        let err = try_map_traversal_cursors_with_strategy(
-            &[4, 4],
-            &[2, 2],
-            crate::TraversalSpec::chunks(vec![2, 2]),
-            CursorMapWriteExecutionStrategy::Pipelined(CursorMapWriteConfig { prefetch_depth: 2 }),
-            |cursor| {
-                if cursor.position == vec![2, 2] {
-                    Err(LatticeError::InvalidTraversal(
-                        "synthetic produce failure".into(),
-                    ))
+            |_count, chunk| {
+                if chunk.cursor.position == vec![0, 0] {
+                    Err(LatticeError::Table("root cause worker failure".into()))
                 } else {
-                    Ok(cursor)
+                    Ok(())
                 }
             },
-            |_cursor| Ok(()),
+            move |_count, _partial| {
+                mg.fetch_add(1, Ordering::SeqCst);
+                Err(LatticeError::Interrupted)
+            },
         )
         .unwrap_err();
-        assert!(matches!(err, LatticeError::InvalidTraversal(_)));
+        assert!(matches!(err, LatticeError::Table(msg) if msg.contains("root cause")));
+        assert_eq!(merge_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -1235,6 +1069,83 @@ mod tests {
         .unwrap();
         let seen = seen.into_inner().expect("lock not poisoned");
         assert_eq!(seen, expected);
+    }
+
+    #[test]
+    fn ordered_map_traversal_cursors_parallel_bounds_in_flight_window_when_chunk_stalls() {
+        struct TrackedOut {
+            pos: usize,
+            live: Arc<AtomicUsize>,
+        }
+        impl Drop for TrackedOut {
+            fn drop(&mut self) {
+                self.live.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+
+        let live = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let release_zero = Arc::new((Mutex::new(false), Condvar::new()));
+        let seen = Mutex::new(Vec::new());
+
+        let live_map = Arc::clone(&live);
+        let peak_map = Arc::clone(&peak);
+        let rel_map = Arc::clone(&release_zero);
+        let rel_bg = Arc::clone(&release_zero);
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            let (lock, cvar) = &*rel_bg;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        });
+
+        try_map_traversal_cursors_ordered_with_strategy(
+            &[40],
+            &[1],
+            crate::TraversalSpec::chunks(vec![1]),
+            OrderedCursorMapWriteExecutionStrategy::Parallel(ParallelReadChunkConfig {
+                workers: 2,
+                prefetch_depth: 2,
+            }),
+            || (),
+            |_state, cursor| {
+                if cursor.position[0] == 0 {
+                    let (lock, cvar) = &*rel_map;
+                    let mut released = lock.lock().unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while !*released {
+                        let now = Instant::now();
+                        if now >= deadline {
+                            break;
+                        }
+                        let (guard, _) = cvar.wait_timeout(released, deadline - now).unwrap();
+                        released = guard;
+                    }
+                }
+                let cur = live_map.fetch_add(1, Ordering::SeqCst) + 1;
+                peak_map.fetch_max(cur, Ordering::SeqCst);
+                Ok(TrackedOut {
+                    pos: cursor.position[0],
+                    live: Arc::clone(&live_map),
+                })
+            },
+            |item| {
+                seen.lock().unwrap().push(item.pos);
+                Ok(())
+            },
+        )
+        .unwrap();
+        releaser.join().unwrap();
+
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(seen, (0..40).collect::<Vec<_>>());
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+        // Window is strictly capped at prefetch_depth + workers = 4.
+        assert!(
+            peak.load(Ordering::SeqCst) <= 4,
+            "peak live items {} exceeded max_in_flight 4",
+            peak.load(Ordering::SeqCst)
+        );
     }
 
     #[test]
@@ -1330,6 +1241,40 @@ mod tests {
         let plan = plan_execution(ExecutionPolicy::Auto, inputs).unwrap();
         assert_eq!(plan.mode, ExecutionMode::Pipelined);
         assert_eq!(plan.workers, 1);
+    }
+
+    #[test]
+    fn execution_planner_auto_never_emits_zero_prefetch_parallel_and_respects_capability() {
+        let tight = ExecutionInputs {
+            task_count: 8,
+            chunk_bytes: 10_000_000,
+            per_worker_state_bytes: 1_000,
+            memory_budget_bytes: 2_000,
+            available_workers: 4,
+            requested_worker_limit: 4,
+            source_residency: SourceResidency::Persistent,
+            prefetch_capability: true,
+            configured_prefetch_cap: 8,
+        };
+        let plan = plan_execution(ExecutionPolicy::Auto, tight).unwrap();
+        assert_eq!(plan.mode, ExecutionMode::Serial);
+        assert_eq!(plan.workers, 1);
+        assert_eq!(plan.prefetch_depth, 0);
+
+        let mut no_prefetch = planner_inputs();
+        no_prefetch.prefetch_capability = false;
+        let plan = plan_execution(ExecutionPolicy::Auto, no_prefetch).unwrap();
+        assert_eq!(plan.mode, ExecutionMode::Serial);
+        assert!(matches!(
+            plan_execution(
+                ExecutionPolicy::Parallel {
+                    workers: 2,
+                    prefetch_depth: 1,
+                },
+                no_prefetch,
+            ),
+            Err(ExecutionPlanError::InvalidPolicy(_))
+        ));
     }
 
     #[test]

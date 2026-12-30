@@ -80,12 +80,19 @@ impl TempStoragePolicy {
                 LatticeError::TileLayout("temporary lattice element count overflows usize".into())
             })
         })?;
-        let element_bytes = T::PRIMITIVE_TYPE.fixed_width_bytes().ok_or_else(|| {
-            LatticeError::TileLayout(format!(
-                "temporary storage has no fixed byte width for {:?}",
-                T::PRIMITIVE_TYPE
-            ))
-        })?;
+        let element_bytes = match self {
+            Self::Memory => T::PRIMITIVE_TYPE
+                .fixed_width_bytes()
+                .unwrap_or(std::mem::size_of::<T>()),
+            Self::Paged { .. } | Self::Auto { .. } => {
+                T::PRIMITIVE_TYPE.fixed_width_bytes().ok_or_else(|| {
+                    LatticeError::TileLayout(format!(
+                        "temporary storage has no fixed byte width for {:?}",
+                        T::PRIMITIVE_TYPE
+                    ))
+                })?
+            }
+        };
         let shape_bytes = elements.checked_mul(element_bytes).ok_or_else(|| {
             LatticeError::TileLayout("temporary lattice byte size overflows usize".into())
         })?;
@@ -118,8 +125,8 @@ struct ScratchLease {
 /// the storage choice explicit; its automatic mode compares checked storage
 /// bytes with a caller-supplied memory budget.
 ///
-/// `TempLattice` is always writable. It is persistent only when backed by
-/// a scratch `PagedArray`, and it is paged only in that case.
+/// `TempLattice` is always writable and never persistent; any scratch table is
+/// removed on drop. It is paged only when backed by a scratch `PagedArray`.
 ///
 /// # Examples
 ///
@@ -177,7 +184,9 @@ impl<T: LatticeElement> TempLattice<T> {
                 storage: TempLatticeStorage::Memory(ArrayLattice::zeros(shape)),
             })
         } else {
-            let element_bytes = std::mem::size_of::<T>();
+            let element_bytes = T::PRIMITIVE_TYPE
+                .fixed_width_bytes()
+                .expect("paged TempStoragePolicy verified fixed element width");
             let tiled_shape = TiledShape::new(shape, element_bytes)?;
             let cache_bytes = cache_tiles.map_or(DEFAULT_TILED_ARRAY_CACHE_BYTES, |tiles| {
                 tiled_shape
@@ -313,10 +322,7 @@ impl<T: LatticeElement> Lattice<T> for TempLattice<T> {
     }
 
     fn is_persistent(&self) -> bool {
-        match &self.storage {
-            TempLatticeStorage::Memory(l) => l.is_persistent(),
-            TempLatticeStorage::Paged { array, .. } => array.is_persistent(),
-        }
+        false
     }
 
     fn is_paged(&self) -> bool {
@@ -379,35 +385,7 @@ impl<T: LatticeElement> LatticeMut<T> for TempLattice<T> {
     where
         Self: Sized,
     {
-        if self.is_in_memory() {
-            return f(self);
-        }
-        let previous_cache_pixels = self.maximum_cache_size_pixels();
-        let recommended_pixels = match self.paged_array() {
-            Some(array) => {
-                let recommended_tiles = crate::traversal::recommended_tile_cache_size(
-                    array.shape(),
-                    &array.nice_cursor_shape(),
-                    hint,
-                    None,
-                )
-                .max(1);
-                recommended_tiles
-                    .saturating_mul(array.nice_cursor_shape().iter().product::<usize>())
-            }
-            None => return f(self),
-        };
-        if previous_cache_pixels == recommended_pixels {
-            return f(self);
-        }
-        self.set_maximum_cache_size_pixels(recommended_pixels)?;
-        let result = f(self);
-        let restore = self.set_maximum_cache_size_pixels(previous_cache_pixels);
-        match (result, restore) {
-            (Err(err), _) => Err(err),
-            (Ok(_), Err(err)) => Err(err),
-            (Ok(value), Ok(())) => Ok(value),
-        }
+        PagedArray::with_cache_hint_guard(self, Self::paged_array_mut, hint, f)
     }
 
     fn put_at(&mut self, value: T, position: &[usize]) -> Result<(), LatticeError> {
@@ -446,12 +424,15 @@ impl<T: LatticeElement> std::fmt::Debug for TempLattice<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TraversalSpec;
+    use ndarray::{Array, IxDyn, ShapeBuilder};
 
     #[test]
     fn small_uses_memory() {
         let lat = TempLattice::<f64>::new(vec![4, 4], TempStoragePolicy::Memory).unwrap();
         assert!(lat.is_in_memory());
         assert!(!lat.is_paged());
+        assert!(!lat.is_persistent());
     }
 
     #[test]
@@ -466,6 +447,7 @@ mod tests {
         .unwrap();
         assert!(!lat.is_in_memory());
         assert!(lat.is_paged());
+        assert!(!lat.is_persistent());
     }
 
     #[test]
@@ -628,5 +610,93 @@ mod tests {
         lat.reopen().unwrap();
         assert_eq!(lat.maximum_cache_size_pixels(), 2 * 16 * 16 * 16);
         assert!(TempLattice::<f32>::new_with_cache_tiles(shape, policy, 0).is_err());
+    }
+
+    #[test]
+    fn memory_and_paged_agree_on_lower_rank_put_zero_slices_and_layouts() {
+        let shape = vec![9, 7, 5];
+        let mut mem = TempLattice::<f32>::new(shape.clone(), TempStoragePolicy::Memory).unwrap();
+        let mut dsk = TempLattice::<f32>::new(
+            shape.clone(),
+            TempStoragePolicy::Paged {
+                scratch: ScratchSpace::SystemTemp,
+            },
+        )
+        .unwrap();
+
+        // Lower-rank (2D into 3D) write with Fortran layout.
+        let plane = Array::from_shape_fn((4, 3).f(), |(x, y)| (10 * x + y + 1) as f32).into_dyn();
+        mem.put_slice(&plane, &[2, 1, 3]).unwrap();
+        dsk.put_slice(&plane, &[2, 1, 3]).unwrap();
+        assert_eq!(mem.get().unwrap(), dsk.get().unwrap());
+
+        // Zero-length slice reads and writes agree.
+        assert_eq!(
+            mem.get_slice(&[1, 1, 0], &[0, 3, 2], &[1, 1, 1]).unwrap(),
+            dsk.get_slice(&[1, 1, 0], &[0, 3, 2], &[1, 1, 1]).unwrap()
+        );
+        let empty = ArrayD::<f32>::zeros(IxDyn(&[0, 3, 2]));
+        mem.put_slice(&empty, &[1, 1, 0]).unwrap();
+        dsk.put_slice(&empty, &[1, 1, 0]).unwrap();
+
+        // Excessive rank is rejected by both.
+        let extra = ArrayD::<f32>::zeros(IxDyn(&[1, 1, 1, 1]));
+        assert!(matches!(
+            mem.put_slice(&extra, &[0, 0, 0]),
+            Err(LatticeError::NdimMismatch {
+                expected: 3,
+                got: 4
+            })
+        ));
+        assert!(matches!(
+            dsk.put_slice(&extra, &[0, 0, 0]),
+            Err(LatticeError::NdimMismatch {
+                expected: 3,
+                got: 4
+            })
+        ));
+    }
+
+    #[test]
+    fn memory_policy_supports_string_and_temp_close_cache_resize_keeps_fds_closed() {
+        let mut strings =
+            TempLattice::<String>::new(vec![2, 3], TempStoragePolicy::Memory).unwrap();
+        strings.put_at("casa".into(), &[1, 2]).unwrap();
+        assert_eq!(strings.get_at(&[1, 2]).unwrap(), "casa");
+        assert!(
+            TempLattice::<String>::new(
+                vec![2, 3],
+                TempStoragePolicy::Paged {
+                    scratch: ScratchSpace::SystemTemp,
+                },
+            )
+            .is_err()
+        );
+
+        let mut paged = TempLattice::<f64>::new(
+            vec![8, 8],
+            TempStoragePolicy::Paged {
+                scratch: ScratchSpace::SystemTemp,
+            },
+        )
+        .unwrap();
+        paged.temp_close().unwrap();
+        assert!(paged.is_temp_closed());
+        assert_eq!(paged.paged_array().unwrap().owned_file_handles(), 0);
+        paged.set_maximum_cache_size_pixels(32).unwrap();
+        assert!(paged.is_temp_closed());
+        assert_eq!(paged.paged_array().unwrap().owned_file_handles(), 0);
+        paged.reopen().unwrap();
+        assert_eq!(paged.maximum_cache_size_pixels(), 32);
+
+        // Cache hint guard restores budget even when callback panics.
+        let before = paged.maximum_cache_size_pixels();
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = paged.for_each_chunk_mut(TraversalSpec::lines(0), |_data, _cursor| {
+                panic!("synthetic callback panic");
+            });
+        }));
+        assert!(panic_res.is_err());
+        assert_eq!(paged.maximum_cache_size_pixels(), before);
     }
 }

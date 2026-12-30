@@ -1,11 +1,23 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Exact order statistics for the casacore statistics framework.
 
+use std::cmp::Ordering;
+
 use casa_core::cancellation::Cancellation;
 
 use super::progress::{BATCH_SIZE, StatisticsInterrupted, batches, check};
 #[cfg(feature = "statistics-test-hooks")]
 use crate::statistics_test_hooks::{Checkpoint, observe};
+
+/// Strict total order over `f64` placing all `NaN` values (including `-NaN`) after `+∞`.
+pub(crate) fn nan_last_cmp(a: &f64, b: &f64) -> Ordering {
+    match (a.is_nan(), b.is_nan()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => a.total_cmp(b),
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct OrderStatsSummary {
@@ -78,11 +90,11 @@ pub(crate) fn quartiles_and_median(
     }
 
     let middle = len / 2;
-    let (lower, upper_middle, upper) = values.select_nth_unstable_by(middle, f64::total_cmp);
+    let (lower, upper_middle, upper) = values.select_nth_unstable_by(middle, nan_last_cmp);
     let median = center_from_partition(lower, *upper_middle, len, cancellation)?;
     check(cancellation)?;
     let q1 = *lower
-        .select_nth_unstable_by(len.div_ceil(4) - 1, f64::total_cmp)
+        .select_nth_unstable_by(len.div_ceil(4) - 1, nan_last_cmp)
         .1;
     let q3_rank = len - len / 4 - 1;
     let q3 = if q3_rank == middle {
@@ -90,7 +102,7 @@ pub(crate) fn quartiles_and_median(
     } else {
         check(cancellation)?;
         *upper
-            .select_nth_unstable_by(q3_rank - middle - 1, f64::total_cmp)
+            .select_nth_unstable_by(q3_rank - middle - 1, nan_last_cmp)
             .1
     };
     Ok([q1, median, q3])
@@ -105,7 +117,7 @@ pub(crate) fn selection_median(
     if len == 0 {
         return Ok(f64::NAN);
     }
-    let (lower, upper_middle, _) = values.select_nth_unstable_by(len / 2, f64::total_cmp);
+    let (lower, upper_middle, _) = values.select_nth_unstable_by(len / 2, nan_last_cmp);
     center_from_partition(lower, *upper_middle, len, cancellation)
 }
 
@@ -118,8 +130,8 @@ fn center_from_partition(
     if len.is_multiple_of(2) {
         let mut lower_middle = lower[0];
         for batch in batches(lower, cancellation) {
-            let candidate = batch?.iter().copied().max_by(f64::total_cmp).unwrap();
-            if candidate.total_cmp(&lower_middle).is_gt() {
+            let candidate = batch?.iter().copied().max_by(nan_last_cmp).unwrap();
+            if nan_last_cmp(&candidate, &lower_middle).is_gt() {
                 lower_middle = candidate;
             }
         }

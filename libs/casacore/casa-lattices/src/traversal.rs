@@ -4,12 +4,6 @@
 //! This module provides a convenience-first traversal API that covers the
 //! sensible C++ `LatticeIterator`/`LatticeNavigator` use cases without
 //! requiring callers to assemble navigator objects manually.
-//!
-//! Deferred: Phase 5 backlog item 12.1 tracks first-class masked traversal with
-//! aligned value/mask cursors and consistent read/write behavior.
-//!
-//! Deferred: Phase 5 backlog item 12.2 tracks richer mutable traversal
-//! producer/worker helpers on top of the existing cache-hint plumbing.
 
 use ndarray::ArrayD;
 
@@ -121,8 +115,7 @@ impl TraversalSpec {
 
     /// Restrict traversal to a subsection with an explicit stride.
     ///
-    /// Non-unit strides are rejected in v1, but this entrypoint makes that
-    /// limitation explicit and testable.
+    /// Non-unit strides are currently rejected with [`LatticeError::InvalidTraversal`].
     pub fn section_with_stride(
         mut self,
         start: Vec<usize>,
@@ -244,8 +237,12 @@ impl TraversalPlan {
                 .shape
                 .iter()
                 .zip(requested_cursor.iter())
-                .map(|(&size, &cursor)| size.div_ceil(cursor.max(1)))
-                .product()
+                .try_fold(1usize, |acc, (&size, &cursor)| {
+                    acc.checked_mul(size.div_ceil(cursor.max(1)))
+                })
+                .ok_or_else(|| {
+                    LatticeError::InvalidTraversal("traversal step count overflows usize".into())
+                })?
         };
 
         Ok(Self {
@@ -307,6 +304,7 @@ pub struct TraversalCursorIter {
     plan: Option<TraversalPlan>,
     init_error: Option<LatticeError>,
     relative_position: Vec<usize>,
+    remaining_steps: usize,
     started: bool,
     done: bool,
 }
@@ -321,11 +319,13 @@ impl TraversalCursorIter {
         match TraversalPlan::new(&lattice_shape, &nice_cursor_shape, spec) {
             Ok(plan) => {
                 let ndim = plan.shape.len();
+                let remaining_steps = plan.total_steps;
                 Self {
                     done: plan.is_empty,
                     plan: Some(plan),
                     init_error: None,
                     relative_position: vec![0; ndim],
+                    remaining_steps,
                     started: false,
                 }
             }
@@ -333,6 +333,7 @@ impl TraversalCursorIter {
                 plan: None,
                 init_error: Some(err),
                 relative_position: Vec::new(),
+                remaining_steps: 0,
                 started: false,
                 done: false,
             },
@@ -341,8 +342,10 @@ impl TraversalCursorIter {
 
     fn advance(relative_position: &mut [usize], plan: &TraversalPlan) -> bool {
         for &axis in &plan.axis_path {
-            relative_position[axis] += plan.requested_cursor[axis];
-            if relative_position[axis] < plan.shape[axis] {
+            if let Some(next) = relative_position[axis].checked_add(plan.requested_cursor[axis])
+                && next < plan.shape[axis]
+            {
+                relative_position[axis] = next;
                 return true;
             }
             relative_position[axis] = 0;
@@ -351,9 +354,12 @@ impl TraversalCursorIter {
     }
 
     /// Returns the validated cache hint for this traversal, if initialization
-    /// succeeded.
+    /// succeeded and the traversal is non-empty.
     pub fn cache_hint(&self) -> Option<TraversalCacheHint> {
-        self.plan.as_ref().map(TraversalPlan::cache_hint)
+        self.plan
+            .as_ref()
+            .filter(|plan| !plan.is_empty)
+            .map(TraversalPlan::cache_hint)
     }
 }
 
@@ -363,6 +369,7 @@ impl Iterator for TraversalCursorIter {
     fn next(&mut self) -> Option<Self::Item> {
         if let Some(err) = self.init_error.take() {
             self.done = true;
+            self.remaining_steps = 0;
             return Some(Err(err));
         }
         if self.done {
@@ -372,23 +379,26 @@ impl Iterator for TraversalCursorIter {
         let plan = self.plan.as_ref().expect("cursor iterator plan exists");
         if !self.started {
             self.started = true;
+            self.remaining_steps = self.remaining_steps.saturating_sub(1);
             return Some(Ok(plan.make_cursor(&self.relative_position)));
         }
         if !Self::advance(&mut self.relative_position, plan) {
             self.done = true;
+            self.remaining_steps = 0;
             return None;
         }
+        self.remaining_steps = self.remaining_steps.saturating_sub(1);
         Some(Ok(plan.make_cursor(&self.relative_position)))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let upper = self
-            .plan
-            .as_ref()
-            .map(|plan| plan.total_steps)
-            .or_else(|| self.init_error.as_ref().map(|_| 1))
-            .unwrap_or(0);
-        (0, Some(upper))
+        if self.init_error.is_some() {
+            return (1, Some(1));
+        }
+        if self.done {
+            return (0, Some(0));
+        }
+        (self.remaining_steps, Some(self.remaining_steps))
     }
 }
 
@@ -396,7 +406,9 @@ impl Iterator for TraversalCursorIter {
 pub struct TraversalIter<'a, T: LatticeElement, L: Lattice<T> + ?Sized> {
     lattice: &'a L,
     cursors: TraversalCursorIter,
+    unit_stride: Vec<usize>,
     init_error: Option<LatticeError>,
+    done: bool,
     _cache_scope: Option<Box<dyn TraversalCacheScope + 'a>>,
     _phantom: std::marker::PhantomData<T>,
 }
@@ -404,6 +416,7 @@ pub struct TraversalIter<'a, T: LatticeElement, L: Lattice<T> + ?Sized> {
 impl<'a, T: LatticeElement, L: Lattice<T> + ?Sized> TraversalIter<'a, T, L> {
     /// Creates a new traversal iterator for `lattice`.
     pub fn new(lattice: &'a L, spec: TraversalSpec) -> Self {
+        let unit_stride = vec![1; lattice.ndim()];
         let cursors =
             TraversalCursorIter::new(lattice.shape().to_vec(), lattice.nice_cursor_shape(), spec);
         let (init_error, cache_scope) = match cursors.cache_hint() {
@@ -416,7 +429,9 @@ impl<'a, T: LatticeElement, L: Lattice<T> + ?Sized> TraversalIter<'a, T, L> {
         Self {
             lattice,
             cursors,
+            unit_stride,
             init_error,
+            done: false,
             _cache_scope: cache_scope,
             _phantom: std::marker::PhantomData,
         }
@@ -428,18 +443,27 @@ impl<'a, T: LatticeElement, L: Lattice<T> + ?Sized> Iterator for TraversalIter<'
 
     fn next(&mut self) -> Option<Self::Item> {
         if let Some(err) = self.init_error.take() {
+            self.done = true;
             return Some(Err(err));
+        }
+        if self.done {
+            return None;
         }
         let cursor = self.cursors.next()?;
         Some(cursor.and_then(|cursor| {
-            let stride = vec![1; cursor.position.len()];
             self.lattice
-                .get_slice(&cursor.position, &cursor.shape, &stride)
+                .get_slice(&cursor.position, &cursor.shape, &self.unit_stride)
                 .map(|data| TraversalChunk { data, cursor })
         }))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.done {
+            return (0, Some(0));
+        }
+        if self.init_error.is_some() {
+            return (1, Some(1));
+        }
         self.cursors.size_hint()
     }
 }
@@ -447,7 +471,8 @@ impl<'a, T: LatticeElement, L: Lattice<T> + ?Sized> Iterator for TraversalIter<'
 /// Returns a recommended tile-cache size, in tiles, for the given traversal.
 ///
 /// This is a simplified generalization of the C++ iterator cache-sizing logic:
-/// the cache should at least hold the tiles intersecting one traversal cursor.
+/// the cache should at least hold the physical tiles intersecting one
+/// traversal cursor, accounting for unaligned section origins or cursor steps.
 #[doc(hidden)]
 pub fn recommended_tile_cache_size(
     cube_shape: &[usize],
@@ -455,60 +480,76 @@ pub fn recommended_tile_cache_size(
     hint: &TraversalCacheHint,
     max_cache_tiles: Option<usize>,
 ) -> usize {
-    if cube_shape.len() != tile_shape.len()
-        || cube_shape.len() != hint.section_shape.len()
-        || cube_shape.len() != hint.requested_cursor.len()
+    let ndim = cube_shape.len();
+    if ndim == 0
+        || tile_shape.len() != ndim
+        || hint.section_start.len() != ndim
+        || hint.section_shape.len() != ndim
+        || hint.requested_cursor.len() != ndim
+        || tile_shape.contains(&0)
     {
         return 1;
     }
-    if cube_shape.is_empty() || tile_shape.contains(&0) {
-        return 1;
-    }
 
-    match &hint.mode {
-        TraversalCacheMode::Chunks(cursor) => {
-            recommended_tile_cache_size_for_cursor(cube_shape, tile_shape, cursor, max_cache_tiles)
-        }
-        TraversalCacheMode::Tiles => 1,
-        TraversalCacheMode::Lines { axis } => {
-            let mut cursor = vec![1; cube_shape.len()];
-            cursor[*axis] = hint.section_shape[*axis];
-            recommended_tile_cache_size_for_cursor(cube_shape, tile_shape, &cursor, max_cache_tiles)
-        }
-        TraversalCacheMode::Planes { axes } => {
-            let mut cursor = vec![1; cube_shape.len()];
-            for &axis in axes {
-                if axis < cursor.len() {
-                    cursor[axis] = hint.section_shape[axis];
-                }
-            }
-            recommended_tile_cache_size_for_cursor(cube_shape, tile_shape, &cursor, max_cache_tiles)
-        }
-    }
-}
-
-fn recommended_tile_cache_size_for_cursor(
-    cube_shape: &[usize],
-    tile_shape: &[usize],
-    requested_cursor: &[usize],
-    max_cache_tiles: Option<usize>,
-) -> usize {
     let intersecting_tiles = cube_shape
         .iter()
-        .zip(tile_shape.iter())
-        .zip(requested_cursor.iter())
-        .map(|((&cube, &tile), &cursor)| {
-            if cube == 0 || tile == 0 {
-                1
-            } else {
-                cursor.min(cube).div_ceil(tile)
-            }
+        .enumerate()
+        .map(|(axis, &cube)| {
+            let tile = tile_shape[axis];
+            let sec_start = hint.section_start[axis];
+            let sec_shape = hint.section_shape[axis];
+            let cursor = hint.requested_cursor[axis];
+            max_tiles_spanned_on_axis(cube, tile, sec_start, sec_shape, cursor)
         })
-        .product::<usize>()
+        .fold(1usize, usize::saturating_mul)
         .max(1);
+
     max_cache_tiles
         .map(|limit| intersecting_tiles.min(limit.max(1)))
         .unwrap_or(intersecting_tiles)
+}
+
+fn max_tiles_spanned_on_axis(
+    cube: usize,
+    tile: usize,
+    section_start: usize,
+    section_shape: usize,
+    requested_cursor: usize,
+) -> usize {
+    if cube == 0 || tile == 0 || section_shape == 0 || requested_cursor == 0 {
+        return 1;
+    }
+    let effective_section = section_shape.min(cube.saturating_sub(section_start));
+    if effective_section == 0 {
+        return 1;
+    }
+    let cursor = requested_cursor.min(effective_section);
+    if cursor == 1 {
+        return 1;
+    }
+    let first_tile = section_start / tile;
+    let last_tile = section_start.saturating_add(effective_section - 1) / tile;
+    let section_tiles = last_tile - first_tile + 1;
+
+    if cursor >= effective_section {
+        return section_tiles;
+    }
+    let worst_case = if cursor.is_multiple_of(tile) {
+        let base = cursor / tile;
+        if section_start.is_multiple_of(tile) {
+            base
+        } else {
+            base.saturating_add(1)
+        }
+    } else {
+        // A cursor starting at the worst offset (tile - 1) within a tile spans
+        // at most ceil((tile - 1 + cursor) / tile) = (cursor + tile - 2) / tile + 1 tiles.
+        cursor
+            .saturating_add(tile.saturating_sub(2))
+            .div_euclid(tile)
+            .saturating_add(1)
+    };
+    worst_case.min(section_tiles).max(1)
 }
 
 fn validate_axis(axis: usize, ndim: usize, label: &str) -> Result<(), LatticeError> {
@@ -558,11 +599,17 @@ fn validate_section(
     section: &TraversalSection,
 ) -> Result<(), LatticeError> {
     let ndim = lattice_shape.len();
-    if section.start.len() != ndim || section.shape.len() != ndim || section.stride.len() != ndim {
-        return Err(LatticeError::NdimMismatch {
-            expected: ndim,
-            got: section.start.len(),
-        });
+    for got in [
+        section.start.len(),
+        section.shape.len(),
+        section.stride.len(),
+    ] {
+        if got != ndim {
+            return Err(LatticeError::NdimMismatch {
+                expected: ndim,
+                got,
+            });
+        }
     }
     if section.stride.iter().any(|&stride| stride != 1) {
         return Err(LatticeError::InvalidTraversal(
@@ -573,7 +620,7 @@ fn validate_section(
         let start = section.start[axis];
         let shape = section.shape[axis];
         let limit = lattice_shape[axis];
-        if start > limit || start.saturating_add(shape) > limit {
+        if start > limit || start.checked_add(shape).is_none_or(|end| end > limit) {
             return Err(LatticeError::SliceOutOfBounds {
                 start: section.start.clone(),
                 slice_shape: section.shape.clone(),
@@ -725,5 +772,117 @@ mod tests {
             recommended_tile_cache_size(&[64, 64, 16], &[8, 4, 2], &hint, None),
             16
         );
+    }
+
+    #[test]
+    fn tile_cache_hint_accounts_for_unaligned_sections_and_bad_line_axis() {
+        let unaligned_tiles = TraversalCacheHint {
+            mode: TraversalCacheMode::Tiles,
+            section_start: vec![4, 4],
+            section_shape: vec![24, 24],
+            requested_cursor: vec![8, 8],
+            axis_path: vec![0, 1],
+        };
+        assert_eq!(
+            recommended_tile_cache_size(&[32, 32], &[8, 8], &unaligned_tiles, None),
+            4
+        );
+
+        let unaligned_line = TraversalCacheHint {
+            mode: TraversalCacheMode::Lines { axis: 99 },
+            section_start: vec![0, 2],
+            section_shape: vec![16, 8],
+            requested_cursor: vec![1, 8],
+            axis_path: vec![0, 1],
+        };
+        // Uses validated requested_cursor without panicking on mode.axis == 99;
+        // [2..10] spans 3 tiles of width 4 (tiles 0, 1, 2).
+        assert_eq!(
+            recommended_tile_cache_size(&[16, 16], &[4, 4], &unaligned_line, None),
+            3
+        );
+    }
+
+    #[test]
+    fn cursor_iter_handles_overflow_size_hint_and_section_ndim() {
+        let mut overflow =
+            TraversalCursorIter::new(vec![1000; 7], vec![1; 7], TraversalSpec::tiles());
+        assert_eq!(overflow.size_hint(), (1, Some(1)));
+        assert!(matches!(
+            overflow.next(),
+            Some(Err(LatticeError::InvalidTraversal(_)))
+        ));
+        assert_eq!(overflow.size_hint(), (0, Some(0)));
+        assert!(overflow.next().is_none());
+
+        let mut advance_edge = TraversalCursorIter::new(
+            vec![usize::MAX],
+            vec![usize::MAX - 1],
+            TraversalSpec::chunks(vec![usize::MAX - 1]),
+        );
+        assert_eq!(advance_edge.size_hint(), (2, Some(2)));
+        let c0 = advance_edge.next().unwrap().unwrap();
+        assert_eq!(c0.position, vec![0]);
+        assert_eq!(c0.shape, vec![usize::MAX - 1]);
+        assert_eq!(advance_edge.size_hint(), (1, Some(1)));
+        let c1 = advance_edge.next().unwrap().unwrap();
+        assert_eq!(c1.position, vec![usize::MAX - 1]);
+        assert_eq!(c1.shape, vec![1]);
+        assert_eq!(advance_edge.size_hint(), (0, Some(0)));
+        assert!(advance_edge.next().is_none());
+
+        let bad_shape = TraversalCursorIter::new(
+            vec![4, 4],
+            vec![2, 2],
+            TraversalSpec::tiles().section(vec![0, 0], vec![2, 2, 2]),
+        )
+        .next()
+        .unwrap()
+        .unwrap_err();
+        assert!(matches!(
+            bad_shape,
+            LatticeError::NdimMismatch {
+                expected: 2,
+                got: 3
+            }
+        ));
+    }
+
+    #[test]
+    fn traversal_iter_stops_after_cache_scope_init_error() {
+        struct FailingCacheLattice(ArrayLattice<f64>);
+
+        impl Lattice<f64> for FailingCacheLattice {
+            fn shape(&self) -> &[usize] {
+                self.0.shape()
+            }
+
+            fn get_at(&self, position: &[usize]) -> Result<f64, LatticeError> {
+                self.0.get_at(position)
+            }
+
+            fn get_slice(
+                &self,
+                start: &[usize],
+                shape: &[usize],
+                stride: &[usize],
+            ) -> Result<ArrayD<f64>, LatticeError> {
+                self.0.get_slice(start, shape, stride)
+            }
+
+            fn enter_traversal_cache_scope<'a>(
+                &'a self,
+                _hint: &TraversalCacheHint,
+            ) -> Result<Option<Box<dyn TraversalCacheScope + 'a>>, LatticeError> {
+                Err(LatticeError::Table("synthetic cache scope failure".into()))
+            }
+        }
+
+        let lat = FailingCacheLattice(ArrayLattice::<f64>::zeros(vec![4, 4]));
+        let mut iter = lat.traverse(TraversalSpec::chunks(vec![2, 2]));
+        assert_eq!(iter.size_hint(), (1, Some(1)));
+        assert!(matches!(iter.next(), Some(Err(LatticeError::Table(_)))));
+        assert_eq!(iter.size_hint(), (0, Some(0)));
+        assert!(iter.next().is_none());
     }
 }

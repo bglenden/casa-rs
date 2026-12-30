@@ -7,11 +7,12 @@ use crate::LatticeError;
 
 /// A lattice shape paired with its persisted physical tile shape.
 ///
-/// Automatic layouts use the shared byte-aware storage planner. Axis zero is
-/// storage-major, matching casacore. For ordinary spectral cubes this fills
-/// the spatial axes before spectral axes, producing plane-oriented tiles whose
-/// non-plane extents are one. Existing files retain their recorded tile shape.
-#[derive(Debug, Clone)]
+/// Automatic layouts use the shared byte-aware storage planner (`TileLayoutPlanner`).
+/// Axis zero is storage-major, matching casacore: the planner fills lower-index
+/// axes first up to the target tile I/O budget (and may round the next axis up
+/// via `div_ceil` when a small residual remains). Existing files retain their
+/// recorded tile shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TiledShape {
     shape: Vec<usize>,
     tile_shape: Vec<usize>,
@@ -40,6 +41,10 @@ impl TiledShape {
     }
 
     /// Creates a shape with a strictly validated explicit physical tile.
+    ///
+    /// Validates rank, positive extents, and element-count overflow; byte-width
+    /// overflow for a specific element type is checked when bound to typed
+    /// tiled storage (e.g. [`PagedArray::storage_layout`](crate::PagedArray::storage_layout)).
     pub fn with_tile_shape(
         shape: Vec<usize>,
         tile_shape: Vec<usize>,

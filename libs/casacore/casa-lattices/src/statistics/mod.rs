@@ -70,9 +70,9 @@ mod order;
 pub(crate) mod progress;
 
 use cache::{BasicStatsCache, OrderStatsCache};
-use order::absolute_deviations;
 pub(crate) use order::{
-    OrderStatsSummary, framework_order_summary, quartiles_and_median, selection_median,
+    OrderStatsSummary, framework_order_summary, nan_last_cmp, quartiles_and_median,
+    selection_median,
 };
 use progress::{batches, check};
 
@@ -1244,78 +1244,51 @@ fn compute_order_summary(
     values: &mut [f64],
     cancellation: Option<&Cancellation>,
 ) -> Result<OrderStatsSummary, LatticeError> {
-    let mut has_nan = false;
-    for batch in batches(values, cancellation) {
-        if batch?.iter().any(|value| value.is_nan()) {
-            has_nan = true;
-            break;
-        }
-    }
-    if has_nan {
-        return legacy_order_summary(values, cancellation);
-    }
     Ok(framework_order_summary(values, cancellation)?)
 }
 
-fn legacy_order_summary(
-    values: &mut [f64],
-    cancellation: Option<&Cancellation>,
-) -> Result<OrderStatsSummary, LatticeError> {
-    check(cancellation)?;
-    let median = casacore_median(values);
-    check(cancellation)?;
-    let q1 = casacore_fractile(values, 0.25);
-    check(cancellation)?;
-    let q3 = casacore_fractile(values, 0.75);
-    absolute_deviations(values, median, cancellation)?;
-    check(cancellation)?;
-    values.sort_by(nan_safe_cmp);
-    Ok(OrderStatsSummary {
-        median,
-        q1,
-        q3,
-        quartile: q3 - q1,
-        mad: median_from_sorted(values),
-    })
-}
-
-/// Median matching C++ `casacore::median(arr, takeEvenMean=true)`.
-pub(crate) fn casacore_median(values: &[f64]) -> f64 {
-    let mut sorted = values.to_vec();
-    sorted.sort_by(nan_safe_cmp);
-    median_from_sorted(&sorted)
-}
-
-fn median_from_sorted(sorted: &[f64]) -> f64 {
-    let n = sorted.len();
+/// Median matching C++ `casacore::median(arr, takeEvenMean=true)`, returning
+/// `f64::NAN` for an empty slice and sorting `NaN`s last via `nan_last_cmp`.
+pub(crate) fn casacore_median_in_place(values: &mut [f64]) -> f64 {
+    let n = values.len();
+    if n == 0 {
+        return f64::NAN;
+    }
     let n2 = (n - 1) / 2;
+    let (_, lower, upper) = values.select_nth_unstable_by(n2, nan_last_cmp);
     if n.is_multiple_of(2) {
-        (sorted[n2] + sorted[n2 + 1]) / 2.0
+        let upper_middle = *upper
+            .iter()
+            .min_by(|a, b| nan_last_cmp(a, b))
+            .expect("even non-empty slice has upper partition");
+        (*lower + upper_middle) / 2.0
     } else {
-        sorted[n2]
+        *lower
     }
 }
 
-/// Fractile (percentile) matching C++ `casacore::fractile(arr, fraction)`.
-pub(crate) fn casacore_fractile(values: &[f64], frac: f64) -> f64 {
-    let mut sorted = values.to_vec();
-    sorted.sort_by(nan_safe_cmp);
-    let n = sorted.len();
-    let n2 = ((n - 1) as f64 * frac + 0.01) as usize;
-    sorted[n2.min(n - 1)]
+/// Fractile (percentile) matching C++ `casacore::fractile(arr, fraction)`,
+/// returning `f64::NAN` for an empty slice or `fraction` outside `[0.0, 1.0]`.
+pub(crate) fn casacore_fractile_in_place(values: &mut [f64], frac: f64) -> f64 {
+    let n = values.len();
+    if n == 0 || !(0.0..=1.0).contains(&frac) {
+        return f64::NAN;
+    }
+    let n2 = (((n - 1) as f64 * frac + 0.01) as usize).min(n - 1);
+    *values.select_nth_unstable_by(n2, nan_last_cmp).1
 }
 
-/// Median absolute deviation from the median, matching C++ `casacore::madfm`.
-pub(crate) fn casacore_madfm(values: &[f64]) -> f64 {
-    let med = casacore_median(values);
-    let mut devs: Vec<f64> = values.iter().map(|value| (value - med).abs()).collect();
-    devs.sort_by(nan_safe_cmp);
-    median_from_sorted(&devs)
-}
-
-/// NaN-safe comparator for f64 sorting (NaNs sort to the end).
-fn nan_safe_cmp(a: &f64, b: &f64) -> Ordering {
-    a.partial_cmp(b).unwrap_or(Ordering::Equal)
+/// Median absolute deviation from the median, matching C++ `casacore::madfm`,
+/// returning `f64::NAN` for an empty slice.
+pub(crate) fn casacore_madfm_in_place(values: &mut [f64]) -> f64 {
+    if values.is_empty() {
+        return f64::NAN;
+    }
+    let med = casacore_median_in_place(values);
+    for value in values.iter_mut() {
+        *value = (*value - med).abs();
+    }
+    casacore_median_in_place(values)
 }
 
 #[cfg(test)]
