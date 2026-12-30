@@ -51,7 +51,7 @@ fn field_names_patterns_and_mixed_lists_image_the_same_rows_as_ids() {
 }
 
 #[test]
-fn field_partitions_keep_the_original_spectral_weight_probe() {
+fn field_partitions_follow_selected_spectral_weight_order() {
     let mut setup = Setup::vla_q_band(2);
     setup.fields = vec![PHASE_CENTER_RAD; 2];
     let point = Component {
@@ -120,10 +120,39 @@ fn field_partitions_keep_the_original_spectral_weight_probe() {
     }
     ms.save().unwrap();
     drop(ms);
-    observation.image("mixed", controls);
+
+    let error = observation
+        .try_image("mixed", controls)
+        .err()
+        .expect("mixed selection with missing WEIGHT_SPECTRUM cells is refused");
+    assert!(
+        error.contains("typed selected read for WEIGHT_SPECTRUM mapped 0 of")
+            && error.contains("requested rows"),
+        "{error}"
+    );
+    for suffix in [".psf", ".sumwt", ".residual"] {
+        assert!(
+            !observation.scratch(&format!("mixed{suffix}")).exists(),
+            "refused mixed run left stale mixed{suffix}"
+        );
+    }
+
+    observation.image(
+        "field-0",
+        json!({"field": "0", "datacolumn": "corrected", "niter": 0}),
+    );
+    observation.image(
+        "field-1",
+        json!({"field": "1", "datacolumn": "corrected", "niter": 0}),
+    );
 
     let sumwt = |name: &str| Product::open(&observation.scratch(name)).pixels[[0, 0]];
-    let reference = sumwt("scalar.sumwt");
-    assert!(reference > 0.0);
-    assert_eq!(sumwt("mixed.sumwt"), reference);
+    let scalar = sumwt("scalar.sumwt");
+    let field_0 = sumwt("field-0.sumwt");
+    let field_1 = sumwt("field-1.sumwt");
+    assert_eq!(scalar, 210_600.0);
+    assert_eq!(field_0, 5_370_300.0);
+    assert_eq!(field_1, 105_300.0);
+    assert_eq!(scalar, 2.0 * field_1);
+    assert_eq!(field_0, 51.0 * field_1);
 }
