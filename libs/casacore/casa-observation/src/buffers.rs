@@ -115,7 +115,7 @@ pub struct BatchHeader {
     pub exposure: Sharing<f64>,
 }
 
-/// A batch being filled: the arrays, cleared and reserved, and the header
+/// A batch being filled: the arrays and the header
 /// they must match. Dropping it without [`Self::finish`] leaves the buffers
 /// empty.
 #[derive(Debug)]
@@ -320,13 +320,9 @@ impl BatchBuffers {
         limit: usize,
     ) -> Result<BatchFill<'_>, ObservationError> {
         self.clear();
-        let entry = context(&header, catalogue)?;
-        let lengths = Lengths::of(
-            &header,
-            entry.baselines.len(),
-            header.correlations.products(entry).len(),
-        )?;
         let envelope = self.envelope.map_or(limit, |envelope| envelope.min(limit));
+        let fill = self.checked_fill(header, catalogue)?;
+        let lengths = fill.lengths;
         if lengths.bytes() > envelope {
             return Err(ObservationError::InvalidRequest {
                 reason: format!(
@@ -335,10 +331,44 @@ impl BatchBuffers {
                 ),
             });
         }
-        if lengths.retained(&self.arrays) > envelope {
-            self.arrays = BatchArrays::default();
+        let arrays = &mut fill.buffers.arrays;
+        if lengths.retained(arrays) > envelope {
+            *arrays = BatchArrays::default();
         }
-        lengths.reserve(&mut self.arrays);
+        lengths.reserve(arrays);
+        Ok(fill)
+    }
+
+    /// Take ownership of an already materialized batch without reserving or
+    /// copying a second payload. The new buffers have no byte envelope.
+    ///
+    /// # Errors
+    /// The header and arrays must pass the same catalogue and shape checks as
+    /// [`Self::begin`] and [`BatchFill::finish`].
+    pub fn from_arrays(
+        header: BatchHeader,
+        catalogue: &Arc<Catalogue>,
+        arrays: BatchArrays,
+    ) -> Result<Self, ObservationError> {
+        let mut buffers = Self {
+            arrays,
+            ..Self::default()
+        };
+        buffers.checked_fill(header, catalogue)?.finish()?;
+        Ok(buffers)
+    }
+
+    fn checked_fill(
+        &mut self,
+        header: BatchHeader,
+        catalogue: &Arc<Catalogue>,
+    ) -> Result<BatchFill<'_>, ObservationError> {
+        let entry = context(&header, catalogue)?;
+        let lengths = Lengths::of(
+            &header,
+            entry.baselines.len(),
+            header.correlations.products(entry).len(),
+        )?;
         Ok(BatchFill {
             buffers: self,
             header,
@@ -902,6 +932,27 @@ pub(crate) mod tests {
         let mut fill = buffers.begin(header, &catalogue())?;
         *fill.arrays() = arrays;
         fill.finish()
+    }
+
+    #[test]
+    fn owned_arrays_keep_storage_and_require_a_matching_header() {
+        let mut source = BatchBuffers::default();
+        fill(&mut source, |_, _| {}).expect("fill");
+        let header = source.header.take().unwrap();
+        let arrays = source.arrays;
+        let weights = arrays.weights.as_ptr();
+        let owned = BatchBuffers::from_arrays(header.clone(), &catalogue(), arrays).unwrap();
+        assert_eq!(
+            owned.batch().unwrap().group.weights.unwrap().as_ptr(),
+            weights
+        );
+
+        let mut arrays = owned.arrays;
+        arrays.flags.pop();
+        assert!(matches!(
+            BatchBuffers::from_arrays(header, &catalogue(), arrays),
+            Err(ObservationError::Shape { array: "flags", .. })
+        ));
     }
 
     #[test]

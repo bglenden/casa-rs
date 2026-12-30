@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use casa_observation::{
-    BatchBuffers, BatchHeader, Catalogue, CorrelationAxis, FieldId, ObservationError, PartitionId,
-    Roles, ScanId, Sharing, VisibilityBatch, WeightRule,
+    BatchArrays, BatchBuffers, BatchHeader, Catalogue, CorrelationAxis, FieldId, ObservationError,
+    PartitionId, Roles, ScanId, Sharing, VisibilityBatch, WeightRule,
 };
 use ndarray::Array3;
 use num_complex::Complex32;
@@ -110,11 +110,17 @@ pub(super) struct TransformedTimeChunk {
     pub(super) exposure_s: Vec<f64>,
 }
 
+// Both the direct and averaged producers allocate complete row-major
+// cubes. The checked batch constructor also verifies each storage length.
+fn storage<T, D: ndarray::Dimension>(array: ndarray::Array<T, D>) -> Vec<T> {
+    assert!(array.is_standard_layout());
+    array.into_raw_vec_and_offset().0
+}
+
 pub(super) fn write_chunk(
     writer: &mut Msv4Writer,
     out_catalogue: &Arc<Catalogue>,
     out_pid: PartitionId,
-    out_groups: &[String],
     chunk: TransformedTimeChunk,
     collapse_scalar_weights: bool,
 ) -> Result<usize, MsTransformError> {
@@ -123,23 +129,45 @@ pub(super) fn write_chunk(
     if times == 0 || samples == 0 {
         return Ok(0);
     }
-    let mut buffers = Vec::with_capacity(out_groups.len());
-    for (dg_idx, _name) in out_groups.iter().enumerate() {
-        let mut buf = BatchBuffers::default();
-        let roles = if dg_idx == 0 {
-            Roles::ALL
-        } else {
-            Roles {
-                values: true,
+    let weights = if collapse_scalar_weights {
+        let mut weights = Vec::with_capacity(samples * chunk.weights.dim().2);
+        append_scalar_weights(&chunk.flags, &chunk.weights, &mut weights);
+        drop(chunk.weights);
+        weights
+    } else {
+        storage(chunk.weights)
+    };
+    let mut primary = BatchArrays {
+        flags: storage(chunk.flags),
+        weights,
+        uvw: storage(chunk.uvw),
+        time_offsets_s: chunk.times_s,
+        field: chunk.field_per_time,
+        scan: chunk.scan_per_time,
+        centroid_offsets_s: chunk.centroid_offsets_s,
+        interval_s: chunk.interval_s,
+        exposure_s: chunk.exposure_s,
+        ..BatchArrays::default()
+    };
+    let mut buffers: Vec<BatchBuffers> = Vec::with_capacity(chunk.values_by_group.len());
+    for (dg_idx, values) in chunk.values_by_group.into_iter().enumerate() {
+        let (mut arrays, roles) = if let Some(first) = buffers.first() {
+            let arrays = BatchArrays {
+                time_offsets_s: first.arrays().time_offsets_s.clone(),
+                field: first.arrays().field.clone(),
+                ..BatchArrays::default()
+            };
+            let roles = Roles {
                 flags: false,
                 weights: false,
                 uvw: false,
-                time_centroid: false,
-                interval: false,
-                exposure: false,
-                scan: false,
-            }
+                ..Roles::PAYLOAD
+            };
+            (arrays, roles)
+        } else {
+            (std::mem::take(&mut primary), Roles::ALL)
         };
+        arrays.values = storage(values);
         let header = BatchHeader {
             partition: out_pid,
             data_group: dg_idx,
@@ -153,34 +181,8 @@ pub(super) fn write_chunk(
             interval: Sharing::PerSample,
             exposure: Sharing::PerSample,
         };
-        let mut fill = buf.begin(header, out_catalogue).map_err(map_obs_err)?;
-        let arrays = fill.arrays();
-        arrays.values.clear();
-        arrays
-            .values
-            .extend(chunk.values_by_group[dg_idx].iter().copied());
-        arrays.time_offsets_s.clone_from(&chunk.times_s);
-        arrays.field.clone_from(&chunk.field_per_time);
-        if dg_idx == 0 {
-            arrays.flags.clear();
-            arrays.flags.extend(chunk.flags.iter().copied());
-            arrays.weights.clear();
-            if collapse_scalar_weights {
-                append_scalar_weights(&chunk.flags, &chunk.weights, &mut arrays.weights);
-            } else {
-                arrays.weights.extend(chunk.weights.iter().copied());
-            }
-            arrays.uvw.clear();
-            arrays.uvw.extend(chunk.uvw.iter().copied());
-            arrays
-                .centroid_offsets_s
-                .clone_from(&chunk.centroid_offsets_s);
-            arrays.interval_s.clone_from(&chunk.interval_s);
-            arrays.exposure_s.clone_from(&chunk.exposure_s);
-            arrays.scan.clone_from(&chunk.scan_per_time);
-        }
-        fill.finish().map_err(map_obs_err)?;
-        buffers.push(buf);
+        buffers
+            .push(BatchBuffers::from_arrays(header, out_catalogue, arrays).map_err(map_obs_err)?);
     }
     let refs: Vec<VisibilityBatch<'_>> = buffers
         .iter()
