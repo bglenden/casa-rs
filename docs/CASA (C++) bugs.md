@@ -11021,6 +11021,24 @@ sky spectrum cannot provide a finite correction and flags the channel
 in modes that write flags. The paired sky-application oracle checks the
 zero reference alongside usable channels.
 
+## Position-switch sky calibration can include a flagged OFF row
+
+In CASA 6.7.6.14, `sdcal(calmode="ps")` uses an OFF integration with
+`FLAG_ROW=True` when its individual `FLAG` cells are clear. Calling the
+C++ calibrater directly with `setsolve(type="sdsky_ps")` produces the same
+result for both `DATA` and `FLOAT_DATA`. In a two-receptor, three-channel scan,
+OFF powers of 32 and 2 with exposures of 1 and 4 seconds give a sky estimate
+of 8 even when the first row is flagged. Applying that
+reference with nearest interpolation to an ON power of 6 gives
+`(6 - 8) / 8 = -0.25` in all six cells. All six remain unflagged.
+
+Setting every cell flag on the first OFF row instead gives a reference of
+2 and a corrected value of `(6 - 2) / 2 = 2` in CASA. Casa-rs treats either
+mask as excluding those samples for both MSv2 and MSv4. The usable row
+supplies the reference time and four-second interval. If every row in a
+group is masked, the solution remains flagged and retains the mean time
+and summed exposure of the entire group.
+
 ## Raster sky calibration can skip the last strip
 
 CASA 6.7.6.14's raster gap detector tests the next element of an

@@ -41,6 +41,7 @@ struct SdRowSpec {
     exposure: f64,
     float_data: Vec<f32>,
     flags: Vec<bool>,
+    flag_row: bool,
     sigma: Vec<f32>,
     sigma_spectrum: Option<Vec<f32>>,
 }
@@ -108,9 +109,10 @@ fn create_float_data_ms(
                             ArrayD::from_shape_vec(IxDyn(&shape).f(), spec.flags.clone()).unwrap(),
                         )),
                     ),
-                    "FLAG_ROW" => {
-                        RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false)))
-                    }
+                    "FLAG_ROW" => RecordField::new(
+                        "FLAG_ROW",
+                        Value::Scalar(ScalarValue::Bool(spec.flag_row)),
+                    ),
                     "FLOAT_DATA" => RecordField::new(
                         "FLOAT_DATA",
                         Value::Array(ArrayValue::Float32(
@@ -504,6 +506,7 @@ fn streamed_initial_corrected_from_mixed_shape_float_data_ms() {
             exposure: 2.0,
             float_data,
             flags: vec![false; elems],
+            flag_row: false,
             sigma: vec![1.0; spw.n_corr],
             sigma_spectrum: None,
         });
@@ -613,7 +616,7 @@ fn batched_position_switch_mixed_shape_float_data_and_flags_parity() {
         let elems = spw.n_corr * spw.n_chan;
         let float_data = (0..elems).map(|k| base + k as f32 * 0.5).collect();
         let flags = match flag_mode {
-            0 => vec![false; elems],
+            0 | 3 => vec![false; elems],
             1 => (0..elems).map(|k| k % 3 == 0).collect(),
             _ => vec![true; elems],
         };
@@ -627,6 +630,7 @@ fn batched_position_switch_mixed_shape_float_data_and_flags_parity() {
             exposure,
             float_data,
             flags,
+            flag_row: flag_mode == 3,
             sigma: vec![1.0; spw.n_corr],
             sigma_spectrum: None,
         }
@@ -640,6 +644,9 @@ fn batched_position_switch_mixed_shape_float_data_and_flags_parity() {
     rows.push(make_row(0, 0, 0, 1, 108.0, 5.0, 50.0, 2)); // fully flagged OFF (excluded from UnflaggedCells timestamp!)
     rows.push(make_row(1, 0, 0, 1, 104.0, 1.0, 28.0, 0));
     rows.push(make_row(2, 0, 0, 1, 105.0, 2.0, 42.0, 1));
+    // Row flags alone must exclude the outliers for packed and unpacked cells.
+    rows.push(make_row(0, 0, 0, 1, 109.0, 3.0, 10_000.0, 3));
+    rows.push(make_row(1, 0, 0, 1, 109.0, 3.0, 10_000.0, 3));
     rows.push(make_row(0, 0, 0, 0, 110.0, 2.0, 15.0, 0)); // ON row
 
     let tiled_path =
@@ -676,10 +683,19 @@ fn batched_position_switch_mixed_shape_float_data_and_flags_parity() {
     assert_eq!(n_tiled, 3);
     assert_eq!(n_std, 3);
 
+    assert_position_switch_solutions(&tiled_out, &std_out, &spws, &rows);
+}
+
+fn assert_position_switch_solutions(
+    tiled_out: &Path,
+    std_out: &Path,
+    spws: &[SdSpwSpec],
+    rows: &[SdRowSpec],
+) {
     // Compute exact independent reference per SPW and compare both tiled and StandardStMan outputs.
-    let mut expected = BTreeMap::<usize, (Vec<f32>, Vec<bool>, f64, f64)>::new();
-    for spec in &rows {
-        if spec.ant1 != spec.ant2 || spec.state_id != 1 || spec.ddid == 3 {
+    let mut expected = BTreeMap::<usize, (Vec<f32>, Vec<f32>, f64, f64, usize)>::new();
+    for spec in rows {
+        if spec.ant1 != spec.ant2 || spec.state_id != 1 || spec.ddid == 3 || spec.flag_row {
             continue;
         }
         let spw_id = spec.ddid as usize;
@@ -687,22 +703,24 @@ fn batched_position_switch_mixed_shape_float_data_and_flags_parity() {
         let elems = spw.n_corr * spw.n_chan;
         let entry = expected
             .entry(spw_id)
-            .or_insert_with(|| (vec![0.0; elems], vec![false; elems], 0.0, 0.0));
+            .or_insert_with(|| (vec![0.0; elems], vec![0.0; elems], 0.0, 0.0, 0));
         let mut usable = false;
         let w = spec.exposure as f32;
         for k in 0..elems {
             if !spec.flags[k] {
                 entry.0[k] += w * spec.float_data[k];
+                entry.1[k] += w;
                 usable = true;
             }
         }
         if usable {
             entry.2 += spec.time;
             entry.3 += spec.exposure;
+            entry.4 += 1;
         }
     }
-    let t_tiled = Table::open(TableOptions::new(&tiled_out)).unwrap();
-    let t_std = Table::open(TableOptions::new(&std_out)).unwrap();
+    let t_tiled = Table::open(TableOptions::new(tiled_out)).unwrap();
+    let t_std = Table::open(TableOptions::new(std_out)).unwrap();
     assert_eq!(t_tiled.row_count(), 3);
     assert_eq!(t_std.row_count(), 3);
     for row_idx in 0..3 {
@@ -755,13 +773,35 @@ fn batched_position_switch_mixed_shape_float_data_and_flags_parity() {
             panic!("FLAG must be Bool");
         };
         assert_eq!(fl_tiled, fl_std);
-        // Verify single-pol SPW 2 promoted receptor 1 to 0.0 / flagged=true.
-        if let ScalarValue::Int32(2) = t_tiled
+        let &ScalarValue::Int32(id) = t_tiled
             .cell_accessor(row_idx, "SPECTRAL_WINDOW_ID")
             .unwrap()
             .scalar()
             .unwrap()
-        {
+        else {
+            panic!("SPECTRAL_WINDOW_ID must be Int32");
+        };
+        let spw = &spws[id as usize];
+        let (signal, weights, time, interval, count) = &expected[&(id as usize)];
+        for (col, value) in [("TIME", time / *count as f64), ("INTERVAL", *interval)] {
+            assert_eq!(
+                t_tiled
+                    .cell_accessor(row_idx, col)
+                    .unwrap()
+                    .scalar()
+                    .unwrap(),
+                &ScalarValue::Float64(value)
+            );
+        }
+        for k in 0..weights.len() {
+            let index = [k % spw.n_corr, k / spw.n_corr];
+            assert_eq!(fl_tiled[index], weights[k] == 0.);
+            if weights[k] != 0. {
+                assert_eq!(fp_tiled[index], signal[k] / weights[k]);
+            }
+        }
+        // The promoted second receptor has no samples.
+        if id == 2 {
             for ch in 0..16 {
                 assert_eq!(fp_tiled[[1, ch]], 0.0);
                 assert!(fl_tiled[[1, ch]]);
@@ -811,6 +851,7 @@ fn end_to_end_single_dish_apply_float_data_ps_and_tsys_parity() {
             exposure: if is_off { 4.0 } else { 1.0 },
             float_data,
             flags,
+            flag_row: false,
             sigma: vec![0.5, 0.25],
             sigma_spectrum: Some((0..elems).map(|k| 0.5 + (k % 4) as f32 * 0.1).collect()),
         });
@@ -1052,6 +1093,7 @@ fn end_to_end_mixed_shape_single_dish_apply_float_data_parity() {
             exposure: if is_off { 4.0 } else { 1.0 },
             float_data,
             flags: vec![false; elems],
+            flag_row: false,
             sigma: vec![0.5; spw.n_corr],
             sigma_spectrum: None,
         });

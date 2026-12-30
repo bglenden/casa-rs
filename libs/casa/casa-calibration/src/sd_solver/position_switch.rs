@@ -7,6 +7,7 @@ use std::path::Path;
 use casa_core::{Complex32, PrimitiveType};
 use casa_ms::MeasurementSet;
 use casa_tables::{RequiredScalarColumnValues, RowChannelSliceMut, TableColumn, TileReadSession};
+use num_complex::ComplexFloat;
 
 use super::spectrum::{self, ReferenceTimestamp, SkySpectrum};
 use crate::constants::*;
@@ -33,7 +34,9 @@ struct ReferenceGroup {
 struct OffRow {
     row: usize,
     group: ReferenceGroup,
-    spw: usize,
+    spw: i32,
+    // Keep masked rows in their group for the all-flagged timing fallback.
+    flagged: bool,
     time: f64,
     exposure: f64,
 }
@@ -62,10 +65,9 @@ impl ReadScratch {
     }
 }
 
-enum FlagReadMode {
-    Packed,
-    Bool,
-    Fallback,
+enum BatchFlags<'a> {
+    Packed(&'a mut [u8]),
+    Bool(&'a mut [bool]),
 }
 
 /// Solve and write position-switch sky spectra (`SDSKY_PS`) from OFF integrations.
@@ -108,6 +110,7 @@ fn solve(
                 "STATE_ID",
                 COL_TIME,
                 "EXPOSURE",
+                "FLAG_ROW",
             ],
             rows,
         )
@@ -145,6 +148,9 @@ fn solve(
     ) = (&columns[COL_TIME], &columns["EXPOSURE"])
     else {
         return Err("MeasurementSet TIME or EXPOSURE is not Float64.".into());
+    };
+    let RequiredScalarColumnValues::Bool(row_flags) = &columns["FLAG_ROW"] else {
+        return Err("MeasurementSet FLAG_ROW is not Boolean.".into());
     };
     let (state_table, observations, descriptions, spectral) = (
         ms.state().map_err(error_text)?,
@@ -188,8 +194,10 @@ fn solve(
         }
         let spw = *windows
             .get(description[index] as usize)
-            .ok_or("Invalid DATA_DESC_ID in reference data.")? as usize;
-        let water_vapour = *wvr.get(spw).ok_or("Invalid reference spectral window.")?;
+            .ok_or("Invalid DATA_DESC_ID in reference data.")?;
+        let water_vapour = *wvr
+            .get(spw as usize)
+            .ok_or("Invalid reference spectral window.")?;
         if water_vapour && alma.get(observation[index] as usize) == Some(&true) {
             continue;
         }
@@ -211,6 +219,7 @@ fn solve(
                 state: state[index],
             },
             spw,
+            flagged: row_flags[index],
             time,
             exposure,
         });
@@ -348,7 +357,7 @@ fn accumulate_uniform_off_batch(
         .row_indices
         .extend(slots.iter().map(|&slot| window[slot].row));
     let row_indices = scratch.row_indices.as_slice();
-    let (data_ok, flag_mode) = {
+    let (data_ok, flags) = {
         let (data_session, float_buf, complex_buf) = (
             &mut scratch.data_session,
             &mut scratch.float_buf,
@@ -373,7 +382,7 @@ fn accumulate_uniform_off_batch(
                 )
             },
             || {
-                fill_flag_slice(
+                let mut flags = fill_flag_slice(
                     flag_col,
                     row_indices,
                     shape,
@@ -381,41 +390,66 @@ fn accumulate_uniform_off_batch(
                     packed_flag_buf,
                     flag_buf,
                     flag_session,
-                )
+                )?;
+                // Fold FLAG_ROW once while preparing the mask. Retain the integration
+                // so a completely masked group still has its original time span.
+                for (i, &slot) in slots.iter().enumerate() {
+                    if window[slot].flagged {
+                        let start = i * cell_elems;
+                        let end = start + cell_elems;
+                        match &mut flags {
+                            BatchFlags::Packed(bits) => bits[start / 8..end / 8].fill(u8::MAX),
+                            BatchFlags::Bool(mask) => mask[start..end].fill(true),
+                        }
+                    }
+                }
+                Some(flags)
             },
         )
     };
-    if data_ok {
-        match flag_mode {
-            FlagReadMode::Packed => {
-                let row_bytes = cell_elems / 8;
-                for (i, &slot) in slots.iter().enumerate() {
-                    let entry = &window[slot];
-                    let data = &scratch.float_buf[i * cell_elems..(i + 1) * cell_elems];
-                    let flags = &scratch.packed_flag_buf[i * row_bytes..(i + 1) * row_bytes];
-                    solutions
-                        .entry(entry.group)
-                        .or_insert_with(|| SkySpectrum::from_shape(entry.spw, shape))
-                        .add_packed_flags_slice(shape, data, flags, entry.time, entry.exposure)?;
-                }
-                return Ok(());
+    let (true, Some(flags)) = (data_ok, flags) else {
+        return accumulate_fallback_off_batch(data_col, flag_col, window, slots, solutions);
+    };
+    // Consume the original batch directly, without a second copy of every DATA real part.
+    if data_type == Some(PrimitiveType::Complex32) {
+        accumulate_slices(window, slots, shape, &scratch.complex_buf, flags, solutions)
+    } else {
+        accumulate_slices(window, slots, shape, &scratch.float_buf, flags, solutions)
+    }
+}
+
+fn accumulate_slices(
+    window: &[OffRow],
+    slots: &[usize],
+    shape: [usize; 2],
+    powers: &[impl ComplexFloat<Real = f32>],
+    flags: BatchFlags<'_>,
+    solutions: &mut BTreeMap<ReferenceGroup, SkySpectrum>,
+) -> Result<(), String> {
+    let cell_elems = shape[0] * shape[1];
+    let rows = slots
+        .iter()
+        .map(|&slot| &window[slot])
+        .zip(powers.chunks_exact(cell_elems));
+    match flags {
+        BatchFlags::Packed(bits) => {
+            for ((entry, data), mask) in rows.zip(bits.chunks_exact(cell_elems / 8)) {
+                solutions
+                    .entry(entry.group)
+                    .or_insert_with(|| SkySpectrum::from_shape(entry.spw as usize, shape))
+                    .add_packed_flags_slice(shape, data, mask, entry.time, entry.exposure)?;
             }
-            FlagReadMode::Bool => {
-                for (i, &slot) in slots.iter().enumerate() {
-                    let entry = &window[slot];
-                    let data = &scratch.float_buf[i * cell_elems..(i + 1) * cell_elems];
-                    let flags = &scratch.flag_buf[i * cell_elems..(i + 1) * cell_elems];
-                    solutions
-                        .entry(entry.group)
-                        .or_insert_with(|| SkySpectrum::from_shape(entry.spw, shape))
-                        .add_slice(shape, data, flags, entry.time, entry.exposure)?;
-                }
-                return Ok(());
+        }
+        BatchFlags::Bool(flags) => {
+            for ((entry, data), mask) in rows.zip(flags.chunks_exact(cell_elems)) {
+                solutions
+                    .entry(entry.group)
+                    .or_insert_with(|| SkySpectrum::from_shape(entry.spw as usize, shape))
+                    .add_slice(shape, data, mask, entry.time, entry.exposure)?;
             }
-            FlagReadMode::Fallback => {}
         }
     }
-    accumulate_fallback_off_batch(data_col, flag_col, window, slots, solutions)
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -449,7 +483,7 @@ fn fill_power_slice(
         }
         Some(PrimitiveType::Complex32) => {
             complex_buf.resize(total_elems, Complex32::default());
-            if matches!(
+            matches!(
                 data_col.fill_array_cells_2d_channel_range_slice_uncached_with_session(
                     row_indices,
                     0,
@@ -461,28 +495,21 @@ fn fill_power_slice(
                     if got.row_count == row_indices.len()
                         && got.axis0_count == correlations
                         && got.channel_count == channels
-            ) {
-                float_buf.clear();
-                float_buf.reserve(total_elems);
-                float_buf.extend(complex_buf.iter().map(|value| value.re));
-                true
-            } else {
-                false
-            }
+            )
         }
         _ => false,
     }
 }
 
-fn fill_flag_slice(
+fn fill_flag_slice<'a>(
     flag_col: &TableColumn<'_>,
     row_indices: &[usize],
     shape: [usize; 2],
     total_elems: usize,
-    packed_flag_buf: &mut Vec<u8>,
-    flag_buf: &mut Vec<bool>,
+    packed_flag_buf: &'a mut Vec<u8>,
+    flag_buf: &'a mut Vec<bool>,
     session: &mut TileReadSession,
-) -> FlagReadMode {
+) -> Option<BatchFlags<'a>> {
     let [correlations, channels] = shape;
     if (correlations * channels).is_multiple_of(8) {
         let total_bytes = total_elems / 8;
@@ -500,7 +527,7 @@ fn fill_flag_slice(
                     && got.axis0_count == correlations
                     && got.channel_count == channels
         ) {
-            return FlagReadMode::Packed;
+            return Some(BatchFlags::Packed(packed_flag_buf));
         }
     }
     flag_buf.resize(total_elems, false);
@@ -517,9 +544,9 @@ fn fill_flag_slice(
                 && got.axis0_count == correlations
                 && got.channel_count == channels
     ) {
-        FlagReadMode::Bool
+        Some(BatchFlags::Bool(flag_buf))
     } else {
-        FlagReadMode::Fallback
+        None
     }
 }
 
@@ -534,10 +561,13 @@ fn accumulate_fallback_off_batch(
     let spectra = spectrum::read_spectra(data_col, flag_col, &row_indices)?;
     for (&slot, spectrum) in slots.iter().zip(spectra) {
         let entry = &window[slot];
-        let (power, flags) = spectrum?;
+        let (power, mut flags) = spectrum?;
+        if entry.flagged {
+            flags.fill(true);
+        }
         solutions
             .entry(entry.group)
-            .or_insert_with(|| SkySpectrum::new(entry.spw, &power))
+            .or_insert_with(|| SkySpectrum::new(entry.spw as usize, &power))
             .add(&power, &flags, entry.time, entry.exposure)?;
     }
     Ok(())
