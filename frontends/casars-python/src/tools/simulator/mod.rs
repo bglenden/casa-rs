@@ -843,8 +843,10 @@ impl PySimulator {
     /// per row and channel with `pwv`, `pground`, `relhum`, `altitude`,
     /// `waterheight` and `tground`.
     ///
-    /// With `table='noise.cal'`, `close` writes `noise.A.cal` for
-    /// `OTF=False` and `noise.T.cal` for either Tsys mode.
+    /// For MSv2, `table='noise.cal'` makes `close` write `noise.A.cal`
+    /// for `OTF=False` and `noise.T.cal` for either Tsys mode.
+    /// For MSv4, leave `table=''`. Requesting either output table makes
+    /// `close` fail while looking for the MSv2 file `table.dat`.
     #[allow(unused_variables, non_snake_case, clippy::too_many_arguments)]
     #[pyo3(
         signature = (
