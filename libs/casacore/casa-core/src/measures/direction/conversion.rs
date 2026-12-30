@@ -31,7 +31,7 @@ pub(super) const ROUTING_EDGES: &[(DirectionRef, DirectionRef)] = &[
     (DirectionRef::BMEAN, DirectionRef::BTRUE),
 ];
 
-/// Maps a DirectionRef to a unique index for BFS.
+/// Maps a DirectionRef to its index in the shared route table.
 pub(super) fn dir_ref_index(r: DirectionRef) -> usize {
     match r {
         DirectionRef::J2000 => 0,
@@ -60,99 +60,15 @@ pub(super) fn dir_ref_index(r: DirectionRef) -> usize {
     }
 }
 
-/// Pre-computed paths for ordinary sky directions.
-pub(super) type DirPathMap = HashMap<(DirectionRef, DirectionRef), Option<Vec<DirectionRef>>>;
-
-pub(super) static DIR_PATH_CACHE: LazyLock<DirPathMap> = LazyLock::new(|| {
-    use DirectionRef::{APP, B1950};
-
-    let mut cache = HashMap::new();
-    for &src in &DirectionRef::ALL {
-        for &tgt in &DirectionRef::ALL {
-            if src != tgt {
-                // Use the weighted casacore route when it selects the FK4
-                // apparent-place hop. This preserves the established path
-                // for pairs that do not cross that boundary.
-                let weighted = vector_rotation::route(src, tgt);
-                let uses_fk4_apparent = std::iter::once(&src)
-                    .chain(weighted)
-                    .zip(weighted)
-                    .any(|(&from, &to)| matches!((from, to), (B1950, APP) | (APP, B1950)));
-                let path = if uses_fk4_apparent {
-                    Some(weighted.to_vec())
-                } else {
-                    bfs_find_dir_path(src, tgt)
-                };
-                cache.insert((src, tgt), path);
-            }
-        }
-    }
-    cache
-});
-
-/// Returns the cached route for an ordinary direction.
-pub(super) fn find_path(
-    source: DirectionRef,
-    target: DirectionRef,
-) -> Result<&'static [DirectionRef], MeasureError> {
-    DIR_PATH_CACHE
-        .get(&(source, target))
-        .expect("all pairs pre-computed")
-        .as_deref()
-        .ok_or_else(|| MeasureError::NotYetImplemented {
-            route: format!("{source} → {target} (no route found)"),
-        })
-}
-
-/// BFS implementation used to populate the path cache.
-pub(super) fn bfs_find_dir_path(
-    source: DirectionRef,
-    target: DirectionRef,
-) -> Option<Vec<DirectionRef>> {
-    let mut visited = [false; NUM_DIR_REFS];
-    let mut parent: [Option<DirectionRef>; NUM_DIR_REFS] = [None; NUM_DIR_REFS];
-    let mut queue = VecDeque::new();
-
-    let src_idx = dir_ref_index(source);
-    visited[src_idx] = true;
-    queue.push_back(source);
-
-    let mut found = false;
-
-    while let Some(current) = queue.pop_front() {
-        if current == target {
-            found = true;
-            break;
-        }
-
-        for &(a, b) in ROUTING_EDGES {
-            let neighbor = if a == current {
-                b
-            } else if b == current {
-                a
-            } else {
-                continue;
-            };
-            let idx = dir_ref_index(neighbor);
-            if !visited[idx] {
-                visited[idx] = true;
-                parent[idx] = Some(current);
-                queue.push_back(neighbor);
-            }
-        }
-    }
-
-    if found {
-        let mut path = Vec::new();
-        let mut cur = target;
-        while cur != source {
-            path.push(cur);
-            cur = parent[dir_ref_index(cur)].expect("BFS parent must be set");
-        }
-        path.reverse();
-        Some(path)
-    } else {
-        None
+/// Ordinary directions share the weighted routes except for two ties.
+/// For these catalogue conversions MCDirection goes through J2000, while
+/// the vector and finite-distance routes go through B1950.
+pub(super) fn sky_route(source: DirectionRef, target: DirectionRef) -> &'static [DirectionRef] {
+    use DirectionRef::*;
+    match (source, target) {
+        (B1950Vla, GALACTIC) => &[J2000, GALACTIC],
+        (B1950Vla, SUPERGAL) => &[J2000, GALACTIC, SUPERGAL],
+        _ => vector_rotation::route(source, target),
     }
 }
 

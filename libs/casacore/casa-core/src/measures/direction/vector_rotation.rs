@@ -4,7 +4,7 @@
 //! same frame direction, as in casacore's MCBaseline and MCuvw.
 
 use super::{
-    ConvCtx, DirectionRef, MDirection, MeasFrame, MeasureError, apply_hop,
+    ConvCtx, DirectionRef, MDirection, MeasFrame, MeasureError, NUM_DIR_REFS, apply_hop,
     apply_relativistic_aberration, apply_solar_deflection, b1950_epoch_centuries,
     casacore_aberration_beta, casacore_frames, dir_ref_index, get_polar_motion_rad,
     nutation_matrix, polar_motion_euler, precession_matrix, tdb_mjd,
@@ -107,44 +107,35 @@ pub(in crate::measures) fn convert_magnetic_direction(
 // APP/B1950 conversion is part of the baseline graph even when a caller
 // starts in a terrestrial frame. Direct conversions retain their own edge.
 pub(super) fn route(from: DirectionRef, to: DirectionRef) -> &'static [DirectionRef] {
-    use super::NUM_DIR_REFS;
     type Routes = [[Vec<DirectionRef>; NUM_DIR_REFS]; NUM_DIR_REFS];
     static ROUTES: LazyLock<Routes> = LazyLock::new(|| {
         let mut references = DirectionRef::ALL;
         references.sort_unstable_by_key(|&reference| dir_ref_index(reference));
-        std::array::from_fn(|i| {
-            std::array::from_fn(|j| shortest_route(references[i], references[j]))
-        })
+        references.map(|from| routes_from(from, &references))
     });
     &ROUTES[dir_ref_index(from)][dir_ref_index(to)]
 }
 
-fn shortest_route(from: DirectionRef, to: DirectionRef) -> Vec<DirectionRef> {
-    use super::{NUM_DIR_REFS, ROUTING_EDGES};
+fn routes_from(
+    from: DirectionRef,
+    references: &[DirectionRef; NUM_DIR_REFS],
+) -> [Vec<DirectionRef>; NUM_DIR_REFS] {
+    use super::ROUTING_EDGES;
     use DirectionRef::*;
     let edges = ROUTING_EDGES.iter().copied().chain([(B1950, APP)]);
-    let adjacent = |a, b| {
-        edges
-            .clone()
-            .any(|(x, y)| (a, b) == (x, y) || (a, b) == (y, x))
-    };
-    if adjacent(from, to) {
-        return vec![to];
-    }
     let mut costs = [usize::MAX; NUM_DIR_REFS];
     let mut previous = [None; NUM_DIR_REFS];
     let mut seen = [false; NUM_DIR_REFS];
     costs[dir_ref_index(from)] = 0;
-    loop {
+    // One predecessor tree serves every destination. Break ties in
+    // DirectionRef::ALL order, which differs from the table index order.
+    for _ in DirectionRef::ALL {
         let next = DirectionRef::ALL
             .iter()
             .copied()
             .filter(|&r| !seen[dir_ref_index(r)])
             .min_by_key(|&r| costs[dir_ref_index(r)])
             .expect("baseline references are connected");
-        if next == to {
-            break;
-        }
         let index = dir_ref_index(next);
         seen[index] = true;
         for (a, b) in edges.clone() {
@@ -174,14 +165,22 @@ fn shortest_route(from: DirectionRef, to: DirectionRef) -> Vec<DirectionRef> {
             }
         }
     }
-    let mut path = Vec::new();
-    let mut current = to;
-    while current != from {
-        path.push(current);
-        current = previous[dir_ref_index(current)].expect("baseline route has a predecessor");
-    }
-    path.reverse();
-    path
+    references.map(|to| {
+        if edges
+            .clone()
+            .any(|(x, y)| (from, to) == (x, y) || (from, to) == (y, x))
+        {
+            return vec![to];
+        }
+        let mut path = Vec::new();
+        let mut current = to;
+        while current != from {
+            path.push(current);
+            current = previous[dir_ref_index(current)].expect("baseline route has a predecessor");
+        }
+        path.reverse();
+        path
+    })
 }
 
 fn phase_center(frame: &MeasFrame, target: DirectionRef) -> Result<MDirection, MeasureError> {
