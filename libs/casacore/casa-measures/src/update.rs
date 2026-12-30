@@ -250,6 +250,10 @@ fn build_http_agent(body_timeout: Duration) -> ureq::Agent {
         .timeout_send_request(Some(CONNECT_TIMEOUT))
         .timeout_recv_response(Some(RESPONSE_TIMEOUT))
         .timeout_recv_body(Some(body_timeout))
+        // Bootstrap issues only a few sequential downloads. Disabling idle
+        // reuse avoids `io: Peer disconnected` against HTTP/1.0 or closing mirrors.
+        .max_idle_connections(0)
+        .max_idle_connections_per_host(0)
         .build();
     config.into()
 }

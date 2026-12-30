@@ -74,6 +74,16 @@ def _baseline(path: Path):
     return {name: values[name][..., ordered] for name in ("time", "data", "flag", "weight")}
 
 
+def _msv4_channel_weights(path: Path, work: Path, channels: int) -> np.ndarray:
+    work.mkdir(exist_ok=True)
+    values = []
+    for channel in range(channels):
+        exported = work / f"ch_{channel}.ms"
+        tasks.split(vis=str(path), outputvis=str(exported), spw=f"0:{channel}", datacolumn="data", outformat="msv2")
+        values.append(_baseline(exported)["weight"][0, 0])
+    return np.asarray(values, dtype=np.float64)
+
+
 @pytest.mark.parametrize("informat", ("msv2", "msv4"))
 @pytest.mark.parametrize("outformat", ("msv2", "msv4"))
 def test_split_absolute_seconds_select_one_integration(tmp_path, informat, outformat):
@@ -241,7 +251,16 @@ def test_mstransform_all_four_format_pairings(tmp_path, informat, outformat):
     expected = np.convolve(channel_and_time_means, kernel, mode="valid")
     np.testing.assert_allclose(baseline["data"][0, 1:-1, 0], expected, rtol=0, atol=2e-7)
     np.testing.assert_array_equal(baseline["flag"][0, :, 0], [True, False, False, True])
-    np.testing.assert_allclose(baseline["weight"][0, 0], 16. / np.sum(kernel ** 2), rtol=2e-7)
+    interior = 16. / np.sum(kernel ** 2)
+    if outformat == "msv4":
+        # Under #3358, raw ms.getdata returns the full-window mean of channel weights.
+        expected_weights = np.array([16., interior, interior, 16.])
+        np.testing.assert_allclose(
+            _msv4_channel_weights(out, tmp_path / "mt_chan_weights", 4), expected_weights, rtol=2e-7
+        )
+        np.testing.assert_allclose(baseline["weight"][0, 0], expected_weights.mean(), rtol=2e-7)
+    else:
+        np.testing.assert_allclose(baseline["weight"][0, 0], interior, rtol=2e-7)
 
 
 def test_hanningsmooth_preserves_selected_msv2_antenna_ids(tmp_path):
@@ -328,13 +347,13 @@ def test_hanningsmooth_rejects_invalid_window_range_before_writing(tmp_path, sel
     assert not output.exists()
 
 
-@pytest.mark.parametrize(("column", "input_format", "expected"), [
-    ("data", "msv2", 8. / 3.),
-    ("data", "msv4", 24.),
-    ("model", "msv2", 8. / 3.),
-    ("model", "msv4", 8. / 3.),
+@pytest.mark.parametrize(("column", "input_format", "edge", "center"), [
+    ("data", "msv2", 1., 8. / 3.),
+    ("data", "msv4", 9., 24.),
+    ("model", "msv2", 1., 8. / 3.),
+    ("model", "msv4", 1., 8. / 3.),
 ])
-def test_hanningsmooth_obeys_visibility_column_noise_rules(tmp_path, column, input_format, expected):
+def test_hanningsmooth_obeys_visibility_column_noise_rules(tmp_path, column, input_format, edge, center):
     v2 = _planted_input(tmp_path / "hanning_noise_input")
     if column == "model":
         tasks.clearcal(vis=v2, addmodel=True)
@@ -351,7 +370,13 @@ def test_hanningsmooth_obeys_visibility_column_noise_rules(tmp_path, column, inp
     # The only unflagged output is the center of the three selected channels.
     # Its inverse variance is the source weight divided by 1/16 + 1/4 + 1/16.
     np.testing.assert_array_equal(baseline["flag"][0, :, 0], [True, False, True])
-    assert baseline["weight"][0, 0] == pytest.approx(expected)
+    expected_weights = np.array([edge, center, edge])
+    np.testing.assert_allclose(
+        _msv4_channel_weights(output, tmp_path / "hanning_noise_chan_weights", 3),
+        expected_weights,
+        rtol=2e-6,
+    )
+    assert baseline["weight"][0, 0] == pytest.approx(expected_weights.mean())
 
 
 def test_hanningsmooth_zero_weight_does_not_flag_a_finite_visibility(tmp_path):
@@ -375,7 +400,13 @@ def test_hanningsmooth_zero_weight_does_not_flag_a_finite_visibility(tmp_path):
     np.testing.assert_array_equal(baseline["data"][0, :, 0], [4j, 4.5 - 0.5j, 10 - 10j])
     np.testing.assert_array_equal(baseline["flag"][0, :, 0], [True, False, True])
     # Only the two nonzero weights enter the squared-kernel variance sum.
-    assert baseline["weight"][0, 0] == pytest.approx(8.)
+    expected_weights = np.array([1., 8., 1.])
+    np.testing.assert_allclose(
+        _msv4_channel_weights(output, tmp_path / "hanning_zero_chan_weights", 3),
+        expected_weights,
+        rtol=2e-6,
+    )
+    assert baseline["weight"][0, 0] == pytest.approx(expected_weights.mean())
 
 
 def test_hanningsmooth_all_preserves_distinct_visibilities_with_shared_roles(tmp_path):
@@ -712,8 +743,18 @@ def test_transform_accepts_xradio_input(tmp_path, outformat, suffix):
     expected = np.convolve(np.average(samples, axis=0, weights=weights), kernel, mode="valid")
     np.testing.assert_allclose(averaged["data"][0, 1:-1, 0], expected, rtol=2e-7)
     np.testing.assert_array_equal(averaged["flag"][0, :, 0], [True, False, False, True])
-    np.testing.assert_allclose(averaged["weight"][0, 0], 2. * weights.sum() / (kernel @ kernel),
-                               rtol=2e-7)
+    edge = 2. * weights.sum()
+    interior = edge / (kernel @ kernel)
+    if outformat == "msv4":
+        expected_weights = np.array([edge, interior, interior, edge])
+        np.testing.assert_allclose(
+            _msv4_channel_weights(transform, tmp_path / "xradio_chan_weights", 4),
+            expected_weights,
+            rtol=2e-7,
+        )
+        np.testing.assert_allclose(averaged["weight"][0, 0], expected_weights.mean(), rtol=2e-7)
+    else:
+        np.testing.assert_allclose(averaged["weight"][0, 0], interior, rtol=2e-7)
 
     concat = tmp_path / f"concat{suffix}"
     appended = _to_msv4(_planted_input(tmp_path / "appended", time_shift=3600., offset=3 - 7j))

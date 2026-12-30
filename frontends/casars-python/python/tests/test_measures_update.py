@@ -68,6 +68,8 @@ def _mock_measures_mirror() -> Iterator[tuple[str, str, str, str]]:
     )
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             return
 
@@ -75,11 +77,15 @@ def _mock_measures_mirror() -> Iterator[tuple[str, str, str, str]]:
             if self.path == "/short-rundata/":
                 self.send_response(302)
                 self.send_header("Location", "/download/data/")
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
                 self.end_headers()
                 return
             if self.path == "/short-measures/":
                 self.send_response(302)
                 self.send_header("Location", "/download/iers/")
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
                 self.end_headers()
                 return
             if self.path == "/download/data/":
@@ -87,6 +93,7 @@ def _mock_measures_mirror() -> Iterator[tuple[str, str, str, str]]:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(body)
                 return
@@ -94,6 +101,7 @@ def _mock_measures_mirror() -> Iterator[tuple[str, str, str, str]]:
                 self.send_response(200)
                 self.send_header("Content-Type", "application/gzip")
                 self.send_header("Content-Length", str(len(rundata_bytes)))
+                self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(rundata_bytes)
                 return
@@ -102,6 +110,7 @@ def _mock_measures_mirror() -> Iterator[tuple[str, str, str, str]]:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(body)
                 return
@@ -109,10 +118,13 @@ def _mock_measures_mirror() -> Iterator[tuple[str, str, str, str]]:
                 self.send_response(200)
                 self.send_header("Content-Type", "application/gzip")
                 self.send_header("Content-Length", str(len(measures_bytes)))
+                self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(measures_bytes)
                 return
             self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
             self.end_headers()
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
