@@ -6266,6 +6266,30 @@ requested epoch. Setting an epoch enables the queries on the retained
 table again. The oracle runs each missing-epoch probe in its own process
 with core files disabled (#1252).
 
+## Position angles can collapse to zero near a celestial pole
+
+In CASA 6.7.6.14, use two J2000 direction records with
+`me.posangle` and `me.separation`. Set their `m0` longitudes to 0 and π/2
+radians. Set both `m1` latitudes to δ = π/2 − π/(180 × 3,600,000)
+radians, one milliarcsecond from the north pole. Pass the records with
+scalar quantities in radians directly. A preliminary call to
+`me.direction` rounds these latitudes to the pole.
+
+The separation is about 1.414 milliarcseconds, yet the position angle is
+0°. The east and north components of the second direction in the first
+direction's tangent plane are cos δ and sin δ cos δ. The bearing east of
+north is therefore `atan2(1, sin δ)`, about 45°. Negating both latitudes
+also gives 0° in CASA where the bearing is about 135°. Moving both
+directions three milliarcseconds from either pole recovers those bearings.
+
+The C++ `MVDirection::positionAngle` result reproduces this loss. Both
+vertical direction cosines round to 1 at the northern test positions or
+−1 at the southern ones. Reconstructing the transverse components as
+`sqrt(abs(1 - z*z))` then gives zero even though the horizontal vector
+components still distinguish the directions. The Rust `MDirection` core
+retains the expected bearings. The separate Python measures tool follows
+CASA's vertical-component calculation.
+
 ## Direction shifts can use the wrong longitude quadrant
 
 CASA 6.7.6.14 derives the longitude increment for `me.shift` from an
