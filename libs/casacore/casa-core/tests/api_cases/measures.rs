@@ -327,6 +327,22 @@ fn gmst1_to_lmst_with_position() {
 }
 
 #[test]
+fn tt_to_local_mean_sidereal_time_and_back() {
+    // At J2000 UT1, TT leads by 32 s (TAI−UTC) plus 32.184 s minus dUT1.
+    // East longitude carries the sidereal epoch into the next day.
+    let frame = MeasFrame::new()
+        .with_measures(test_measures())
+        .with_dut1(0.25)
+        .with_position(MPosition::new_itrf(0.0, 6_378_137.0, 0.0));
+    let tt = MEpoch::from_mjd(J2000_MJD + (64.184 - 0.25) / SECONDS_PER_DAY, EpochRef::TT);
+    let local = tt.convert_to(EpochRef::LMST, &frame).unwrap();
+    let expected = MjdHighPrec::new(58_258.0, (24_110.548_41 - 21_600.0) / SECONDS_PER_DAY);
+    assert!((local.value() - expected).abs() * SECONDS_PER_DAY < 2e-6);
+    let back = local.convert_to(EpochRef::TT, &frame).unwrap();
+    assert!((back.value() - tt.value()).abs() * SECONDS_PER_DAY < 2e-6);
+}
+
+#[test]
 fn ut1_to_gast() {
     let vla = MPosition::new_itrf(-1601185.4, -5041977.5, 3554875.9);
     let ut1 = MEpoch::from_mjd(J2000_MJD, EpochRef::UT1);
