@@ -40,6 +40,33 @@ def product_sources(tmp_path, monkeypatch):
     return casa, pixels, real_beam
 
 
+@pytest.mark.parametrize(("rows", "middle"), [(50, 4.0), (51, 0.0)])
+def test_half_fractiles_and_median_mask(tmp_path, monkeypatch, rows, middle):
+    casa = pytest.importorskip("casatools")
+    assert casa.version_string().replace("-", ".") == "6.7.6.14"
+    monkeypatch.chdir(tmp_path)
+    pixels = np.tile(np.array([0, 8], dtype=np.float32), (rows, 1))
+    for backend in (casa, tools):
+        name = f"{backend.__name__}.im"
+        image = backend.image()
+        assert image.fromarray(name, pixels)
+        source = f'"{name}"'
+        for reduction, expected in (
+            (f"median({source})", middle),
+            (f"fractile({source},0.5)", middle),
+            (f"fractilerange({source},0.,0.5)", 0.0),
+            (f"fractilerange({source},0.5,1.)", 8.0),
+        ):
+            result = image.imagecalc(pixels=f"{source} - {reduction}")
+            try:
+                np.testing.assert_array_equal(result.getchunk(), pixels - expected)
+            finally:
+                assert result.done()
+        assert image.calcmask(f"{source} >= median({source})", name="selected")
+        np.testing.assert_array_equal(image.getchunk(getmask=True), pixels >= middle)
+        assert image.done()
+
+
 @pytest.mark.skipif(os.name != "posix", reason="casacore file locks require POSIX")
 @pytest.mark.parametrize("named_mask", [False, True])
 def test_imagecalc_lazy_releases_and_reacquires_native_input_lock(product_sources, named_mask):
