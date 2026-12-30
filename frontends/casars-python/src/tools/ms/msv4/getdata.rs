@@ -7,7 +7,7 @@ use std::path::Path;
 use casa_core::measures::MjdHighPrec;
 use casa_core::{ArrayValue, Correlation, RecordField, RecordValue, Value};
 use casa_ms::observation_io::Msv4SummarySource;
-use casa_mstransform::tool_visibility::VisibilityChannels;
+use casa_mstransform::tool_visibility::{VisibilityChannels, divide_visibility};
 use casa_observation::{
     AccessRequest, BatchBuffers, CorrelationRequest, FieldSelection, Grouping, Observation,
     PartitionEntry, PartitionId, ReadEvent, Roles, TimeSelection, VisibilityBatch, WeightRequest,
@@ -33,13 +33,43 @@ const PREFIXES: [&str; 6] = [
 ];
 const PRODUCT_SUFFIXES: [&str; 5] = ["data", "amplitude", "phase", "real", "imaginary"];
 
-#[derive(Default)]
 struct ProductBuffers {
-    data: Vec<Complex32>,
-    amplitude: Vec<f32>,
-    phase: Vec<f32>,
-    real: Vec<f32>,
-    imaginary: Vec<f32>,
+    data: Option<Vec<Complex32>>,
+    amplitude: Option<Vec<f32>>,
+    phase: Option<Vec<f32>>,
+    real: Option<Vec<f32>>,
+    imaginary: Option<Vec<f32>>,
+}
+
+impl ProductBuffers {
+    fn new(prefix: &str, names: &BTreeSet<String>) -> Self {
+        let requested = |suffix: &str| names.contains(&format!("{prefix}{suffix}"));
+        Self {
+            data: requested("data").then(Vec::new),
+            amplitude: requested("amplitude").then(Vec::new),
+            phase: requested("phase").then(Vec::new),
+            real: requested("real").then(Vec::new),
+            imaginary: requested("imaginary").then(Vec::new),
+        }
+    }
+
+    fn push(&mut self, value: Complex32) {
+        if let Some(data) = &mut self.data {
+            data.push(value);
+        }
+        if let Some(amplitude) = &mut self.amplitude {
+            amplitude.push(value.norm());
+        }
+        if let Some(phase) = &mut self.phase {
+            phase.push(value.arg());
+        }
+        if let Some(real) = &mut self.real {
+            real.push(value.re);
+        }
+        if let Some(imaginary) = &mut self.imaginary {
+            imaginary.push(value.im);
+        }
+    }
 }
 
 type GroupSampleKey = (u64, u32, u32);
@@ -455,7 +485,7 @@ impl<'a> DataCollector<'a> {
             {
                 products
                     .entry(prefix)
-                    .or_insert_with(ProductBuffers::default);
+                    .or_insert_with(|| ProductBuffers::new(prefix, names));
             }
         }
         Self {
@@ -679,8 +709,8 @@ impl<'a> DataCollector<'a> {
                 p.ranges().nth(chan_idx).expect("checked channel bin")
             });
             for (pol_out, &pol_in) in pol_indices.iter().enumerate() {
-                let (base_val, flagged, bin_w) =
-                    bin_channel_pol(batch, sample, &span, pol_in, None);
+                let bin = |cells| bin_channel_pol(batch, sample, &span, pol_in, cells);
+                let (base_val, flagged, bin_w) = bin(ChannelCells::Observed);
                 all_flagged &= flagged;
                 if flagged {
                     if let Some(counts) = &mut self.flag_sum {
@@ -698,13 +728,17 @@ impl<'a> DataCollector<'a> {
                     self.flag.push(flagged);
                 }
                 if need_vis {
-                    let corr_val = corr_cells
-                        .map(|cells| bin_channel_pol(batch, sample, &span, pol_in, Some(cells)).0);
-                    let model_val = model_cells
-                        .map(|cells| bin_channel_pol(batch, sample, &span, pol_in, Some(cells)).0);
+                    let corr_val = corr_cells.map(|cells| bin(ChannelCells::Corrected(cells)).0);
+                    let model_val = model_cells.map(|cells| bin(ChannelCells::Model(cells)).0);
                     for (&prefix, buf) in &mut self.products {
-                        let val = combine_prefix(prefix, base_val, corr_val, model_val);
-                        push_product_components(self.names, prefix, buf, val);
+                        let val = combine_prefix(
+                            prefix,
+                            base_val,
+                            corr_val,
+                            model_val,
+                            flagged && span.len() > 1,
+                        );
+                        buf.push(val);
                     }
                 }
             }
@@ -866,46 +900,17 @@ fn combine_prefix(
     base: Complex32,
     corrected: Option<Complex32>,
     model: Option<Complex32>,
+    flagged_bin: bool,
 ) -> Complex32 {
     match prefix {
         "" => base,
         "corrected_" => corrected.unwrap_or_default(),
         "model_" => model.unwrap_or_default(),
-        "ratio_" => {
-            let num = corrected.unwrap_or_default();
-            let den = model.unwrap_or_default();
-            if den.norm_sqr() > 0.0 {
-                num / den
-            } else {
-                Complex32::default()
-            }
-        }
+        "ratio_" if flagged_bin => Complex32::default(),
+        "ratio_" => divide_visibility(corrected.unwrap_or_default(), model.unwrap_or_default()),
         "residual_" => corrected.unwrap_or_default() - model.unwrap_or_default(),
         "obs_residual_" => base - model.unwrap_or_default(),
         _ => Complex32::default(),
-    }
-}
-
-fn push_product_components(
-    names: &BTreeSet<String>,
-    prefix: &str,
-    buf: &mut ProductBuffers,
-    val: Complex32,
-) {
-    if names.contains(&format!("{prefix}data")) {
-        buf.data.push(val);
-    }
-    if names.contains(&format!("{prefix}amplitude")) {
-        buf.amplitude.push(val.norm());
-    }
-    if names.contains(&format!("{prefix}phase")) {
-        buf.phase.push(val.arg());
-    }
-    if names.contains(&format!("{prefix}real")) {
-        buf.real.push(val.re);
-    }
-    if names.contains(&format!("{prefix}imaginary")) {
-        buf.imaginary.push(val.im);
     }
 }
 
@@ -917,11 +922,10 @@ fn emit_product_fields(
 ) -> PyResult<()> {
     for prefix in PREFIXES {
         if let Some(buf) = products.remove(prefix) {
-            let key = format!("{prefix}data");
-            if names.contains(&key) {
+            if let Some(data) = buf.data {
                 fields.push(RecordField::new(
-                    key,
-                    Value::Array(ArrayValue::Complex32(shaped_f(shape3, buf.data)?)),
+                    format!("{prefix}data"),
+                    Value::Array(ArrayValue::Complex32(shaped_f(shape3, data)?)),
                 ));
             }
             for (suffix, arr) in [
@@ -930,11 +934,10 @@ fn emit_product_fields(
                 ("real", buf.real),
                 ("imaginary", buf.imaginary),
             ] {
-                let key = format!("{prefix}{suffix}");
-                if names.contains(&key) {
+                if let Some(values) = arr {
                     fields.push(RecordField::new(
-                        key,
-                        Value::Array(ArrayValue::Float32(shaped_f(shape3, arr)?)),
+                        format!("{prefix}{suffix}"),
+                        Value::Array(ArrayValue::Float32(shaped_f(shape3, values)?)),
                     ));
                 }
             }
@@ -955,13 +958,26 @@ fn emit_product_fields(
     Ok(())
 }
 
+enum ChannelCells<'a> {
+    Observed,
+    Corrected((usize, &'a [Complex32])),
+    Model((usize, &'a [Complex32])),
+}
+
 fn bin_channel_pol(
     batch: &VisibilityBatch<'_>,
     sample: usize,
     span: &std::ops::Range<usize>,
     pol: usize,
-    alt_cells: Option<(usize, &[Complex32])>,
+    cells: ChannelCells<'_>,
 ) -> (Complex32, bool, f32) {
+    // As in MSv2 select_channels, the model is a prediction. Average it over
+    // unflagged channels without applying the measured noise weights.
+    let (alt_cells, weights) = match cells {
+        ChannelCells::Observed => (None, batch.group.weights),
+        ChannelCells::Corrected(cells) => (Some(cells), batch.group.weights),
+        ChannelCells::Model(cells) => (Some(cells), None),
+    };
     let cell_val = |chan: usize| match alt_cells {
         Some((ncorr, slice)) => slice.get(chan * ncorr + pol).copied().unwrap_or_default(),
         None => batch
@@ -976,10 +992,7 @@ fn bin_channel_pol(
             .flags
             .is_some_and(|flags| flags[[sample, chan, pol]]);
         let val = cell_val(chan);
-        let weight = batch
-            .group
-            .weights
-            .map_or(1.0, |weights| weights[[sample, chan, pol]]);
+        let weight = weights.map_or(1.0, |weights| weights[[sample, chan, pol]]);
         let w = if weight.is_finite() { weight } else { 0.0 };
         return (val, flagged, w);
     }
@@ -993,10 +1006,7 @@ fn bin_channel_pol(
             .flags
             .is_some_and(|flags| flags[[sample, chan, pol]]);
         let val = cell_val(chan);
-        let weight = batch
-            .group
-            .weights
-            .map_or(1.0, |weights| weights[[sample, chan, pol]]);
+        let weight = weights.map_or(1.0, |weights| weights[[sample, chan, pol]]);
         let clean_w = if weight.is_finite() && weight >= 0.0 {
             weight
         } else {

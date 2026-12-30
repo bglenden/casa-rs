@@ -1265,7 +1265,11 @@ fn insert_array_aliases(
     }
 }
 
-pub(crate) fn divide_visibility(sample: Complex32, model: Complex32) -> Complex32 {
+/// Divide a corrected visibility by its model with CASA's complex arithmetic.
+///
+/// Zero model components can yield NaN or signed infinity. The caller handles
+/// flag masking for channel averages separately.
+pub fn divide_visibility(sample: Complex32, model: Complex32) -> Complex32 {
     let [real, imaginary, model_real, model_imaginary] =
         [sample.re, sample.im, model.re, model.im].map(f64::from);
     // Every finite Float32 product, including two subnormal values, fits
