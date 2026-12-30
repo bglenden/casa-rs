@@ -43,7 +43,8 @@ impl MadLineFinder {
         min_width: i64,
         edges: &[i64],
     ) -> Result<Self, String> {
-        if !threshold.is_finite() || threshold <= 0.0 {
+        let threshold_f32 = threshold as f32;
+        if !threshold.is_finite() || !threshold_f32.is_finite() || threshold_f32 <= 0.0 {
             return Err("threshold must be positive.".into());
         }
         if average_limit < 0 {
@@ -76,9 +77,12 @@ impl MadLineFinder {
 
     /// Mask configured `[left, right]` edge channels and return inclusive channel ranges of detected lines.
     ///
+    /// Matching CASA's `MADLineFinder`, configured edge channels are masked in `included`
+    /// before checking the minimum valid-channel count or running the binning levels.
+    ///
     /// # Errors
-    /// Fails on mismatched lengths, invalid widths or edges, fewer than
-    /// `2 + left + right` usable channels after masking, or a binning failure.
+    /// Fails on mismatched lengths, non-positive or non-finite `threshold`, invalid widths
+    /// or edges, fewer than `2 + left + right` usable channels after masking, or a binning failure.
     pub fn find_lines(
         &self,
         spectrum: &[f32],
@@ -87,6 +91,9 @@ impl MadLineFinder {
         let channels = spectrum.len();
         if included.len() != channels {
             return Err("Spectrum and line-finder mask lengths disagree.".into());
+        }
+        if !self.threshold.is_finite() || self.threshold <= 0.0 {
+            return Err("threshold must be positive.".into());
         }
         let min_width = usize::try_from(self.min_width)
             .ok()
@@ -168,11 +175,11 @@ impl MadLineFinder {
             let mad = masked_median(&deviation, &search, 0.8);
             let threshold =
                 (f64::from(self.threshold) * (factor as f64).sqrt() * f64::from(mad)) as f32;
-            if threshold >= best_threshold {
-                break;
-            }
             if !threshold.is_finite() {
                 return Err(BIN_STATISTICS_FAILED.into());
+            }
+            if threshold >= best_threshold {
+                break;
             }
             let narrowest = (min_width / factor).max(1);
             let mut detected = detect_ranges(&deviation, valid, threshold, narrowest);
@@ -412,5 +419,23 @@ mod tests {
         assert!(!mask[0] && !mask[1] && !mask[62] && !mask[63]);
         assert!((28..35).all(|i| !mask[i]));
         assert!(mask[10] && mask[50]);
+    }
+
+    #[test]
+    fn rejects_nonpositive_nan_and_f32_overflowing_thresholds() {
+        assert_eq!(
+            MadLineFinder::new(1e39, 4, 4, &[]).unwrap_err(),
+            "threshold must be positive."
+        );
+        let spec: Vec<f32> = (0..64).map(|i| ((i % 3) as f32 - 1.0) * 0.1).collect();
+        for bad in [-5.0, 0.0, f64::NAN, 1e39] {
+            let finder = MadLineFinder::from_params(bad, 4, 4, &[]);
+            let mut mask = vec![true; 64];
+            assert_eq!(
+                finder.find_lines(&spec, &mut mask).unwrap_err(),
+                "threshold must be positive."
+            );
+            assert!(mask.iter().all(|&m| m));
+        }
     }
 }

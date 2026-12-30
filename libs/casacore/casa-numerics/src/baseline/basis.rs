@@ -132,17 +132,27 @@ pub fn subtract_polynomial(family: PolynomialFamily, spectrum: &mut [f32], coeff
 
 /// Compute quantile-based piecewise cubic spline segment boundaries from an inclusion mask,
 /// matching libsakura's quantile placement.
+///
+/// Returns `[0, mask.len()]` if `pieces <= 1` or no channels are included; clamps quantile
+/// indices when fewer than `pieces` channels are included so the call never panics.
 #[must_use]
 pub fn quantile_spline_boundaries(mask: &[bool], pieces: usize) -> Vec<usize> {
+    if pieces <= 1 {
+        return vec![0, mask.len()];
+    }
     let valid: Vec<usize> = mask
         .iter()
         .enumerate()
         .filter_map(|(channel, &included)| included.then_some(channel))
         .collect();
+    if valid.is_empty() {
+        return vec![0, mask.len()];
+    }
+    let last_valid = valid.len() - 1;
     std::iter::once(0)
         .chain((1..pieces).map(|piece| {
             let index = (valid.len() as u128 * piece as u128).div_ceil(pieces as u128);
-            valid[index as usize]
+            valid[(index as usize).min(last_valid)]
         }))
         .chain(std::iter::once(mask.len()))
         .collect()
@@ -155,7 +165,7 @@ pub fn uniform_spline_boundaries(channels: usize, pieces: usize) -> Vec<usize> {
         return vec![0, channels];
     }
     (0..=pieces)
-        .map(|piece| (channels * piece) / pieces)
+        .map(|piece| ((channels as u128 * piece as u128) / pieces as u128) as usize)
         .collect()
 }
 
@@ -181,8 +191,13 @@ pub fn truncated_power_basis_matrix(channels: usize, knots: &[f64], scale: f64) 
 
 /// Convert truncated-power spline coefficients into per-piece local channel polynomials
 /// `[c0, c1, c2, c3]` per piece.
+///
+/// Returns an empty vector if `solution.len() < 4` or `scale` is non-finite or zero.
 #[must_use]
 pub fn spline_piece_coefficients(solution: &[f64], knots: &[f64], scale: f64) -> Vec<f64> {
+    if solution.len() < 4 || !scale.is_finite() || scale == 0.0 {
+        return Vec::new();
+    }
     let mut terms = [solution[0], solution[1], solution[2], solution[3]];
     let mut coefficients = Vec::with_capacity((knots.len() + 1) * terms.len());
     let units = [1.0, scale, scale * scale, scale.powi(3)];
@@ -396,12 +411,13 @@ impl FftThreshold {
         let not_positive = if let Some(top) = text.strip_prefix("top") {
             top.trim().parse::<i64>().map_err(|_| FORMAT)? <= 0
         } else {
-            text.strip_suffix("sigma")
+            let value = text
+                .strip_suffix("sigma")
                 .unwrap_or(text)
                 .trim()
                 .parse::<f64>()
-                .map_err(|_| FORMAT)?
-                <= 0.0
+                .map_err(|_| FORMAT)?;
+            !value.is_finite() || value <= 0.0
         };
         if not_positive {
             Err(POSITIVE.into())
@@ -561,11 +577,14 @@ pub fn validate_sinusoid_waves(
 /// At an edge, repeat the nearest unmasked sample.
 ///
 /// # Errors
-/// Returns an error if every channel is masked.
+/// Returns an error if `spectrum` and `included` lengths disagree or every channel is masked.
 pub fn interpolate_masked_spectrum(
     spectrum: &[f32],
     included: &[bool],
 ) -> Result<Vec<f32>, String> {
+    if spectrum.len() != included.len() {
+        return Err("Spectrum and mask lengths disagree.".into());
+    }
     let mut values = spectrum.to_vec();
     let mut previous = None;
     let mut from = 0;
@@ -595,23 +614,33 @@ pub fn select_fft_peaks_from_amplitudes(
     channels: usize,
     threshold: FftThreshold,
 ) -> Vec<usize> {
+    if amplitudes.is_empty() {
+        return Vec::new();
+    }
+    let max_wave = maximum.min(amplitudes.len() - 1);
     match threshold {
         FftThreshold::Sigma(sigma) => {
-            let count = amplitudes.len() as f32;
-            let sum: f32 = amplitudes.iter().sum();
-            let squared: f32 = amplitudes.iter().map(|&a| a * a).sum();
-            let mean = sum / count;
-            let cutoff = mean + sigma * (squared / count - mean * mean).sqrt();
-            amplitudes
+            let count = amplitudes.len() as f64;
+            let mean = amplitudes.iter().map(|&a| f64::from(a)).sum::<f64>() / count;
+            let variance = amplitudes
                 .iter()
-                .take(maximum + 1)
+                .map(|&a| {
+                    let delta = f64::from(a) - mean;
+                    delta * delta
+                })
+                .sum::<f64>()
+                / count;
+            let cutoff = (mean + f64::from(sigma) * variance.max(0.0).sqrt()) as f32;
+            amplitudes[..=max_wave]
+                .iter()
                 .enumerate()
                 .filter_map(|(wave, &amp)| (cutoff <= amp).then_some(wave))
                 .collect()
         }
         FftThreshold::Top(count) => {
-            let mut indexes: Vec<usize> =
-                (0..=maximum).filter(|&idx| amplitudes[idx] > 0.0).collect();
+            let mut indexes: Vec<usize> = (0..=max_wave)
+                .filter(|&idx| amplitudes[idx] > 0.0)
+                .collect();
             indexes.sort_by(|&l, &r| amplitudes[r].total_cmp(&amplitudes[l]));
             indexes.truncate(count);
             indexes.extend(std::iter::repeat_n(
@@ -633,11 +662,18 @@ pub fn sinusoid_terms(waves: &[usize]) -> usize {
     2 * waves.len() - usize::from(waves.first() == Some(&0))
 }
 
+fn exact_sinusoid_columns(waves: &[usize]) -> usize {
+    waves
+        .iter()
+        .map(|&wave| if wave == 0 { 1 } else { 2 })
+        .sum()
+}
+
 /// Evaluate one sinusoidal basis row for `channel` in `0..channels`.
 #[must_use]
 pub fn sinusoid_basis_row(channel: usize, channels: usize, waves: &[usize]) -> Vec<f64> {
     let norm = TAU / channels.saturating_sub(1).max(1) as f64;
-    let mut result = Vec::with_capacity(sinusoid_terms(waves));
+    let mut result = Vec::with_capacity(exact_sinusoid_columns(waves));
     for &wave in waves {
         if wave == 0 {
             result.push(1.0);
@@ -649,10 +685,10 @@ pub fn sinusoid_basis_row(channel: usize, channels: usize, waves: &[usize]) -> V
     result
 }
 
-/// Build the flat row-major (`channels x sinusoid_terms(waves)`) sinusoidal basis matrix.
+/// Build the flat row-major sinusoidal basis matrix for `waves` over `channels`.
 #[must_use]
 pub fn sinusoid_basis_matrix(channels: usize, waves: &[usize]) -> Vec<f64> {
-    let terms = sinusoid_terms(waves);
+    let terms = exact_sinusoid_columns(waves);
     let mut matrix = vec![0.0; channels * terms];
     let norm = TAU / channels.saturating_sub(1).max(1) as f64;
     for channel in 0..channels {
@@ -676,19 +712,31 @@ pub fn sinusoid_basis_matrix(channels: usize, waves: &[usize]) -> Vec<f64> {
 /// Evaluate and subtract a fitted sinusoidal baseline from `spectrum` in-place.
 ///
 /// # Errors
-/// Returns an error if `waves` is empty or `coefficients.len()` disagrees with `sinusoid_terms(waves)`.
+/// Returns an error if `waves` is empty or `coefficients.len()` disagrees with the basis columns for `waves`.
 pub fn subtract_sinusoid(
     spectrum: &mut [f32],
     coefficients: &[f64],
     waves: &[usize],
 ) -> Result<(), String> {
-    if waves.is_empty() || coefficients.len() != sinusoid_terms(waves) {
+    if waves.is_empty() || coefficients.len() != exact_sinusoid_columns(waves) {
         return Err("Invalid sinusoidal baseline coefficients.".into());
     }
     let channels = spectrum.len();
+    let norm = TAU / channels.saturating_sub(1).max(1) as f64;
     for (channel, sample) in spectrum.iter_mut().enumerate() {
-        let terms = sinusoid_basis_row(channel, channels, waves);
-        let fitted: f64 = terms.iter().zip(coefficients).map(|(b, c)| b * c).sum();
+        let mut fitted = 0.0_f64;
+        let mut col = 0;
+        let angle_base = channel as f64 * norm;
+        for &wave in waves {
+            if wave == 0 {
+                fitted += coefficients[col];
+                col += 1;
+            } else {
+                let (sine, cosine) = (angle_base * wave as f64).sin_cos();
+                fitted += sine * coefficients[col] + cosine * coefficients[col + 1];
+                col += 2;
+            }
+        }
         *sample -= fitted as f32;
     }
     Ok(())
@@ -709,6 +757,9 @@ impl ChebyshevQr {
     /// Allocate a Givens-QR workspace for `size` Chebyshev terms on `[lower, upper]`.
     #[must_use]
     pub fn new(size: usize, lower: usize, upper: usize) -> Option<Self> {
+        if size == 0 {
+            return None;
+        }
         let count = size.checked_mul(size)?;
         Some(Self {
             size,
@@ -750,17 +801,27 @@ impl ChebyshevQr {
     }
 
     /// Back-substitute to obtain Chebyshev coefficients over `[lower, upper]`.
+    ///
+    /// Returns `None` if the upper-triangular factor is singular or numerically
+    /// rank-deficient relative to its largest diagonal entry.
     #[must_use]
     pub fn solve(mut self) -> Option<Vec<f64>> {
+        let max_diag = (0..self.size)
+            .map(|i| self.matrix[i * self.size + i].abs())
+            .fold(0.0_f64, f64::max);
+        if !max_diag.is_finite() || max_diag == 0.0 {
+            return None;
+        }
+        let rank_tol = max_diag * (self.size as f64) * 64.0 * f64::EPSILON;
         for row in (0..self.size).rev() {
             let pivot = row * self.size + row;
             let diagonal = self.matrix[pivot];
-            if diagonal == 0.0 || !diagonal.is_finite() {
+            if !diagonal.is_finite() || diagonal.abs() <= rank_tol {
                 return None;
             }
             let tail: f64 = self.rhs[row + 1..]
                 .iter()
-                .zip(&self.matrix[pivot + 1..])
+                .zip(&self.matrix[pivot + 1..(row + 1) * self.size])
                 .map(|(&coefficient, &matrix)| coefficient * matrix)
                 .sum();
             self.rhs[row] = (self.rhs[row] - tail) / diagonal;
@@ -807,5 +868,67 @@ mod tests {
         let threshold = FftThreshold::from_tool("top4x").unwrap();
         let peaks = select_fft_peaks_from_amplitudes(&[0., 3., 0., 4., 8.], 3, 8, threshold);
         assert_eq!(peaks, [3, 1, 0, 0]);
+    }
+
+    #[test]
+    fn fft_sigma_handles_constant_spectrum_and_guards_top_and_validation() {
+        let peaks =
+            select_fft_peaks_from_amplitudes(&[0.1_f32; 7], 6, 14, FftThreshold::Sigma(0.0));
+        assert_eq!(peaks, [0, 1, 2, 3, 4, 5, 6]);
+
+        let clamped_top =
+            select_fft_peaks_from_amplitudes(&[1.0_f32, 2.0], 5, 4, FftThreshold::Top(1));
+        assert_eq!(clamped_top, [1]);
+        assert!(select_fft_peaks_from_amplitudes(&[], 5, 4, FftThreshold::Top(1)).is_empty());
+
+        assert!(FftThreshold::validate("NaN").is_err());
+        assert!(FftThreshold::validate("inf").is_err());
+        assert!(FftThreshold::validate("nansigma").is_err());
+        assert!(interpolate_masked_spectrum(&[1.0, 2.0], &[true, true, true]).is_err());
+    }
+
+    #[test]
+    fn chebyshev_qr_rejects_zero_size_and_rank_deficient_duplicate_channels() {
+        assert!(ChebyshevQr::new(0, 0, 2).is_none());
+
+        let mut qr = ChebyshevQr::new(3, 0, 2).unwrap();
+        qr.add(0, 1.0);
+        qr.add(2, 2.0);
+        qr.add(2, 3.0);
+        assert!(qr.solve().is_none());
+
+        let mut qr4 = ChebyshevQr::new(4, 0, 2).unwrap();
+        qr4.add(0, 1.0);
+        qr4.add(1, 2.0);
+        qr4.add(2, 3.0);
+        qr4.add(2, 4.0);
+        assert!(qr4.solve().is_none());
+
+        let mut ok = ChebyshevQr::new(3, 0, 4).unwrap();
+        for ch in 0..=4 {
+            let x = chebyshev_conditioned_x(ch, 0, 4);
+            ok.add(ch, 1.5 - 2.0 * x + 0.5 * (2.0 * x * x - 1.0));
+        }
+        let coeffs = ok.solve().unwrap();
+        assert!((coeffs[0] - 1.5).abs() < 1e-12);
+        assert!((coeffs[1] + 2.0).abs() < 1e-12);
+        assert!((coeffs[2] - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn quantile_boundaries_and_sinusoid_helpers_handle_edge_cases_safely() {
+        assert_eq!(quantile_spline_boundaries(&[true, false], 2), [0, 0, 2]);
+        assert_eq!(quantile_spline_boundaries(&[false; 4], 3), [0, 4]);
+        assert!(spline_piece_coefficients(&[1.0, 2.0], &[], 1.0).is_empty());
+        assert!(spline_piece_coefficients(&[1.0; 4], &[], 0.0).is_empty());
+
+        let unsorted = [1usize, 0];
+        let row = sinusoid_basis_row(0, 8, &unsorted);
+        let mat = sinusoid_basis_matrix(8, &unsorted);
+        assert_eq!(row.len(), 3);
+        assert_eq!(mat.len(), 8 * 3);
+        let mut spec = vec![5.0_f32; 8];
+        subtract_sinusoid(&mut spec, &[0.0, 0.0, 2.0], &unsorted).unwrap();
+        assert!(spec.iter().all(|&v| (v - 3.0).abs() < 1e-6));
     }
 }

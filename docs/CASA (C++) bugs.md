@@ -15192,3 +15192,24 @@ Three distinct CASA 6.7.6.14 defects appear in low-level `synthesisimager` AW CF
    Although `SynthesisImagerVi2::fillCFCache` guards `if (cfList.nelements() > 0)`, CASA's SWIG `stringvec` wrapper turns an empty Python list `[]` into `[""]`, causing `CFCache::fillCFListFromDisk` to raise `RuntimeError: Table <cfcpath>/ does not exist`. `casa-rs` treats an empty list `[]` as a clean no-op while still rejecting an explicit empty filename `[""]` (`RuntimeError`).
 3. **`reloadcfcache()` silently accepts unfilled `[2, 2, 1, 1]` blank dry-grid stubs:**
    Calling `reloadcfcache()` on an unfilled dry-grid cache returns `False` without checking that `Xsupport`/`Ysupport` fit the cell image shape or that cell pixels are valid. `casa-rs` strictly validates every paired `CFS_`/`WTCFS_` header, support-within-shape bound, optional `uvgrid.im` geometry, PA coverage, and pixel finiteness in `reloadcfcache()`, rejecting incomplete, blank, corrupt, or incompatible caches before imaging.
+
+## Single-dish FFT sigma peak selection takes `sqrt` of negative `float` variance (#3394)
+
+- Status: CASA C++ bug corrected in `casa-rs` (`casa_numerics::baseline::basis::select_fft_peaks_from_amplitudes`)
+- Affected code: `casatools/src/code/singledish/SingleDish/SingleDishMS.cc:1126–1137` (`SingleDishMS::select_wavenumbers_via_fft`)
+
+For `fftthresh` in `"sigma"` mode, CASA accumulates `mean` and `mean2` in single precision and computes `float(sqrt(mean2 - mean * mean))` without clamping negative roundoff. On constant or near-constant FFT amplitude spectra such as `[0.1_f32; 7]`, `mean2 - mean * mean = -9.313e-10_f32`, so `sqrt` produces `NaN` and `thres <= fourier_spec[i]` selects zero waves even at `0.0sigma`. `casa-rs` computes the mean and centered variance in `f64` and clamps the variance to `>= 0.0` before taking `sqrt`.
+
+## `casacore::LSQFit::solveItLoop` evaluates LM predicted reduction at the trial point (#3394)
+
+- Status: upstream casacore defect documented; `casa-rs` preserves opt-in parity via `LmConfig::require_predicted_reduction` for `SpectralFit` / `MomentCalcBase` callers
+- Affected code: `casatools/casacore/scimath/Fitting/LSQFit.cc:374–383` (`LSQFit::solveItLoop`)
+
+When checking whether a Levenberg-Marquardt trial step has positive predicted reduction `d0 = 0.5 * sum_i delta_i * (lambda * delta_i * diag_i + g_i)`, `LSQFit::solveItLoop` reads `norm_p->diag(i)` and `known_p[i]` after `buildMatrix` has already overwritten them with the new trial point instead of reading the saved current-point system `nar_p->norm_p` / `nar_p->known_p`. When a Gauss-Newton step slightly overshoots a minimum while strictly reducing chi-square (for example `atan(p) = 0` from `p0 = 1.1` stepping to `-0.7407`, reducing cost from `0.6939` to `0.4064`), `delta_i * known_p[i] < 0` makes `d0 <= 0` and rejects the improving step. `casa-rs` leaves `require_predicted_reduction` off by default and documents its post-step casacore parity semantics for `SpectralFit` and `MomentCalcBase`.
+
+## `DenoisingLib` residual reweighting drops exact-fit and all-tied samples (#3394)
+
+- Status: CASA C++ bug corrected in `casa-rs` (`casa_numerics::continuum::fit_polynomial_row`)
+- Affected code: `casatools/src/code/mstransform/TVI/DenoisingLib.cc:548–570` (`IterativelyReweightedLeastSquares::updateWeights`)
+
+In `DenoisingLib`, `updateWeights` stores each active sample's absolute residual into `weights(idx)` and then normalizes only entries with `weights(idx) > 0` via `(maxResidual - weights(idx)) / maxResidual`. Any active sample that lands on the fitted polynomial (`residual == 0`) is left with weight `0.0` (dropped from subsequent passes instead of receiving weight `1.0`). Furthermore, when all active samples tie at `maxResidual` (for example symmetric observations `[(0, 101, 1), (1, 99, 1)]`), every weight becomes `0.0`, wiping a `100` continuum estimate to `0.0` on pass 2. `casa-rs` tracks active channels separately so zero-residual active samples receive weight `1.0`, and stops early returning the prior pass's coefficients whenever no active samples survive a tie at `maxResidual`.

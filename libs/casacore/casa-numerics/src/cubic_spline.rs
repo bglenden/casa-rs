@@ -58,7 +58,7 @@ impl SplineReal for f32 {
         six: 6.0,
         from_usize: |v| v as Self,
         ceil: Self::ceil,
-        to_usize: |v| (v.is_finite() && v >= 0.0 && v <= usize::MAX as Self).then_some(v as usize),
+        to_usize: |v| (v.is_finite() && v >= 0.0 && v < usize::MAX as Self).then_some(v as usize),
         max: Self::max,
         min: Self::min,
     };
@@ -93,7 +93,7 @@ impl SplineReal for f64 {
         six: 6.0,
         from_usize: |v| v as Self,
         ceil: Self::ceil,
-        to_usize: |v| (v.is_finite() && v >= 0.0 && v <= usize::MAX as Self).then_some(v as usize),
+        to_usize: |v| (v.is_finite() && v >= 0.0 && v < usize::MAX as Self).then_some(v as usize),
         max: Self::max,
         min: Self::min,
     };
@@ -120,9 +120,11 @@ impl SplineReal for f64 {
     }
 }
 
-/// Solve a tridiagonal linear system `lower[i] * x[i-1] + diag[i] * x[i] + upper[i] * x[i+1] = rhs[i]`.
+/// Solve a tridiagonal linear system `lower[i] * x[i-1] + diag[i] * x[i] + upper[i] * x[i+1] = rhs[i]`
+/// via `O(n)` partial-pivoted Gaussian elimination (`dgtsv`-style).
 ///
-/// Returns `None` for empty/mismatched slices or a zero/non-finite pivot.
+/// `lower[0]` and `upper[n - 1]` are unused. Returns `None` for empty/mismatched
+/// slices, non-finite inputs, or a singular pivot.
 #[must_use]
 pub fn solve_tridiagonal(
     lower: &[f64],
@@ -134,26 +136,50 @@ pub fn solve_tridiagonal(
     if n == 0 || lower.len() != n || upper.len() != n || rhs.len() != n {
         return None;
     }
-    let mut c = vec![0.0; n];
-    let mut d = vec![0.0; n];
-    let pivot0 = diag[0];
-    if !pivot0.is_finite() || pivot0 == 0.0 {
+    let mut d = diag.to_vec();
+    let mut du = upper.to_vec();
+    let mut du2 = vec![0.0; n];
+    let mut x = rhs.to_vec();
+    du[n - 1] = 0.0;
+    if d.iter().chain(&x).any(|v| !v.is_finite())
+        || lower[1..].iter().any(|v| !v.is_finite())
+        || du[..n - 1].iter().any(|v| !v.is_finite())
+    {
         return None;
     }
-    c[0] = upper[0] / pivot0;
-    d[0] = rhs[0] / pivot0;
-    for i in 1..n {
-        let denom = diag[i] - lower[i] * c[i - 1];
-        if !denom.is_finite() || denom == 0.0 {
-            return None;
+    for i in 0..n - 1 {
+        let sub = lower[i + 1];
+        if d[i].abs() >= sub.abs() {
+            if d[i] == 0.0 {
+                return None;
+            }
+            let factor = sub / d[i];
+            d[i + 1] -= factor * du[i];
+            x[i + 1] -= factor * x[i];
+        } else {
+            let factor = d[i] / sub;
+            d[i] = sub;
+            let next_d = d[i + 1];
+            let next_du = du[i + 1];
+            let cur_du = du[i];
+            du[i] = next_d;
+            du2[i] = next_du;
+            d[i + 1] = cur_du - factor * next_d;
+            du[i + 1] = -factor * next_du;
+            let cur_x = x[i];
+            x[i] = x[i + 1];
+            x[i + 1] = cur_x - factor * x[i];
         }
-        c[i] = if i + 1 < n { upper[i] / denom } else { 0.0 };
-        d[i] = (rhs[i] - lower[i] * d[i - 1]) / denom;
     }
-    let mut x = vec![0.0; n];
-    x[n - 1] = d[n - 1];
-    for i in (0..n - 1).rev() {
-        x[i] = d[i] - c[i] * x[i + 1];
+    if !d[n - 1].is_finite() || d[n - 1] == 0.0 {
+        return None;
+    }
+    x[n - 1] /= d[n - 1];
+    if n >= 2 {
+        x[n - 2] = (x[n - 2] - du[n - 2] * x[n - 1]) / d[n - 2];
+    }
+    for i in (0..n.saturating_sub(2)).rev() {
+        x[i] = (x[i] - du[i] * x[i + 1] - du2[i] * x[i + 2]) / d[i];
     }
     x.iter().all(|v| v.is_finite()).then_some(x)
 }
@@ -203,6 +229,9 @@ where
 }
 
 /// Evaluate a unit-spaced 1D cubic spline at fractional index `x` over `0..derivatives.len()`.
+///
+/// # Panics
+/// Panics if `derivatives` is empty.
 pub fn evaluate_unit_cubic_spline<R, V>(
     ops: SplineRealOps<R>,
     x: R,
@@ -213,7 +242,11 @@ where
     R: Copy + PartialOrd + Add<Output = R> + Sub<Output = R> + Mul<Output = R> + Div<Output = R>,
     V: Copy + Add<Output = V> + Sub<Output = V> + Mul<R, Output = V> + Div<R, Output = V>,
 {
-    let last = derivatives.len().saturating_sub(1);
+    assert!(
+        !derivatives.is_empty(),
+        "evaluate_unit_cubic_spline requires at least one knot derivative"
+    );
+    let last = derivatives.len() - 1;
     if last == 0 {
         let (y, good) = at(0);
         return (y, good && x >= ops.zero && x <= ops.zero);
@@ -286,8 +319,9 @@ impl CubicSpline {
                 let d0 = (y[1] - y[0]) / h0;
                 let d1 = (y[2] - y[1]) / h1;
                 let d2 = 2.0 * (d1 - d0) / (h0 + h1);
-                vec![d2; 3]
+                d2.is_finite().then(|| vec![d2; 3])?
             }
+            (_, SplineBoundary::NotAKnot) => return Self::not_a_knot_reduced(x, y),
             _ => {
                 let mut lower = vec![0.0; n];
                 let mut diag = vec![0.0; n];
@@ -318,47 +352,23 @@ impl CubicSpline {
                         rhs[n - 1] = 6.0 * (dy1 - (y[n - 1] - y[n - 2]) / hn);
                         solve_tridiagonal(&lower, &diag, &upper, &rhs)?
                     }
-                    SplineBoundary::NotAKnot => {
-                        // Eliminate y2[2] and y2[n-3] couplings using interior rows 1 and n-2
-                        // so the system stays strictly tridiagonal.
-                        let h0 = x[1] - x[0];
-                        let h1 = x[2] - x[1];
-                        // Row 0 original: h1*m0 - (h0+h1)*m1 + h0*m2 = 0
-                        // Row 1:          h0*m0 + 2*(h0+h1)*m1 + h1*m2 = rhs[1]
-                        // Eliminate m2: (h1*h1 - h0*h0)*m0 - ((h0+h1)*h1 + 2*h0*(h0+h1))*m1 = -h0*rhs[1]
-                        diag[0] = h1 * h1 - h0 * h0;
-                        upper[0] = -((h0 + h1) * (h1 + 2.0 * h0));
-                        rhs[0] = -h0 * rhs[1];
-
-                        let hm = x[n - 2] - x[n - 3];
-                        let hn = x[n - 1] - x[n - 2];
-                        // Row n-1 original: hn*m_{n-3} - (hm+hn)*m_{n-2} + hm*m_{n-1} = 0
-                        // Row n-2:          hm*m_{n-3} + 2*(hm+hn)*m_{n-2} + hn*m_{n-1} = rhs[n-2]
-                        // Eliminate m_{n-3}: -((hm+hn)*hm + 2*hn*(hm+hn))*m_{n-2} + (hm*hm - hn*hn)*m_{n-1} = -hn*rhs[n-2]
-                        lower[n - 1] = -((hm + hn) * (hm + 2.0 * hn));
-                        diag[n - 1] = hm * hm - hn * hn;
-                        rhs[n - 1] = -hn * rhs[n - 2];
-
-                        if diag[0] == 0.0 || diag[n - 1] == 0.0 {
-                            // Degenerate uniform spacing on first/last pair: solve by direct substitution.
-                            return Self::not_a_knot_dense(&x, &y);
-                        }
-                        solve_tridiagonal(&lower, &diag, &upper, &rhs)?
-                    }
+                    SplineBoundary::NotAKnot => unreachable!("handled above"),
                 }
             }
         };
-        Some(Self { x, y, y2 })
+        y2.iter()
+            .all(|v| v.is_finite())
+            .then_some(Self { x, y, y2 })
     }
 
-    fn not_a_knot_dense(x: &[f64], y: &[f64]) -> Option<Self> {
+    /// Solve the `(n - 2) x (n - 2)` strictly diagonally dominant interior tridiagonal
+    /// system obtained by eliminating `m_0` and `m_{n-1}` via the not-a-knot conditions.
+    fn not_a_knot_reduced(x: Vec<f64>, y: Vec<f64>) -> Option<Self> {
         let n = x.len();
         let h0 = x[1] - x[0];
         let h1 = x[2] - x[1];
         let hm = x[n - 2] - x[n - 3];
         let hn = x[n - 1] - x[n - 2];
-        // Dense fallback only when uniform outer knots caused diag[0] == 0.
-        // Substitute m0 = ((h0 + h1) * m1 - h0 * m2) / h1 into row 1 and symmetrically at right.
         let mut lower = vec![0.0; n - 2];
         let mut diag = vec![0.0; n - 2];
         let mut upper = vec![0.0; n - 2];
@@ -372,10 +382,10 @@ impl CubicSpline {
             upper[k] = hr;
             rhs[k] = 6.0 * ((y[i + 1] - y[i]) / hr - (y[i] - y[i - 1]) / hl);
         }
-        // Apply m0 = ((h0 + h1) / h1) * m1 - (h0 / h1) * m2 to k = 0:
+        // Substitute m_0 = m_1 + (h0 / h1) * (m_1 - m_2) into interior row k = 0.
         diag[0] += h0 * (h0 + h1) / h1;
         upper[0] -= h0 * h0 / h1;
-        // Apply m_{n-1} = ((hm + hn) / hm) * m_{n-2} - (hn / hm) * m_{n-3} to k = n - 3:
+        // Substitute m_{n-1} = m_{n-2} + (hn / hm) * (m_{n-2} - m_{n-3}) into k = n - 3.
         let last = n - 3;
         diag[last] += hn * (hm + hn) / hm;
         lower[last] -= hn * hn / hm;
@@ -383,16 +393,14 @@ impl CubicSpline {
         upper[last] = 0.0;
         let interior = solve_tridiagonal(&lower, &diag, &upper, &rhs)?;
         let mut y2 = Vec::with_capacity(n);
-        let m0 = ((h0 + h1) * interior[0] - h0 * interior[1]) / h1;
-        let mn = ((hm + hn) * interior[last] - hn * interior[last - 1]) / hm;
+        let m0 = interior[0] + (h0 / h1) * (interior[0] - interior[1]);
+        let mn = interior[last] + (hn / hm) * (interior[last] - interior[last - 1]);
         y2.push(m0);
         y2.extend(interior);
         y2.push(mn);
-        Some(Self {
-            x: x.to_vec(),
-            y: y.to_vec(),
-            y2,
-        })
+        y2.iter()
+            .all(|v| v.is_finite())
+            .then_some(Self { x, y, y2 })
     }
 
     /// Evaluate the spline at `x_val` (extrapolating the boundary cubic outside `[x_0, x_{n-1}]`).
@@ -442,13 +450,33 @@ mod tests {
     }
 
     #[test]
-    fn not_a_knot_spline_reproduces_exact_cubic() {
-        let x = vec![0.0, 1.0, 2.5, 4.0, 6.0];
+    fn not_a_knot_spline_reproduces_exact_cubic_on_uniform_and_near_uniform_knots() {
         let cubic = |t: f64| 1.5 - 2.0 * t + 0.5 * t * t - 0.25 * t * t * t;
-        let y: Vec<f64> = x.iter().copied().map(cubic).collect();
-        let spline = CubicSpline::new(x, y, SplineBoundary::NotAKnot).unwrap();
-        for probe in [0.3, 1.7, 3.2, 5.4] {
-            assert!((spline.evaluate(probe) - cubic(probe)).abs() < 1e-12);
+        let d2_exact = |t: f64| 1.0 - 1.5 * t;
+        let grids = [
+            vec![0.0, 1.0, 2.5, 4.0, 6.0],
+            vec![0.0, 1.0, 2.0, 3.0, 4.0],
+            vec![0.1, 0.2, 0.3, 0.4, 0.5],
+            vec![0.1, 0.2, 0.3, 0.4],
+            vec![0.0, 1.0, 2.0 + 1e-13, 3.0, 4.0],
+        ];
+        for x in grids {
+            let y: Vec<f64> = x.iter().copied().map(cubic).collect();
+            let spline = CubicSpline::new(x.clone(), y, SplineBoundary::NotAKnot).unwrap();
+            for (&xi, &m) in x.iter().zip(spline.second_derivatives()) {
+                assert!(
+                    (m - d2_exact(xi)).abs() < 1e-12,
+                    "x={x:?}: y2({xi})={m} != {}",
+                    d2_exact(xi)
+                );
+            }
+            for pair in x.windows(2) {
+                let probe = 0.5 * (pair[0] + pair[1]);
+                assert!(
+                    (spline.evaluate(probe) - cubic(probe)).abs() < 1e-14,
+                    "x={x:?} probe={probe}"
+                );
+            }
         }
     }
 
@@ -463,5 +491,52 @@ mod tests {
         for probe in [0.2, 1.5, 2.9] {
             assert!((spline.evaluate(probe) - cubic(probe)).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn three_point_not_a_knot_rejects_overflowing_second_derivative() {
+        assert!(
+            CubicSpline::new(
+                vec![0.0, 1e-308, 2e-308],
+                vec![0.0, 1.0, 0.0],
+                SplineBoundary::NotAKnot,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn tridiagonal_solver_handles_pivoted_and_near_zero_diagonal_systems() {
+        let perm = solve_tridiagonal(&[0.0, 1.0], &[0.0, 0.0], &[1.0, 0.0], &[1.0, 2.0]).unwrap();
+        assert!((perm[0] - 2.0).abs() < 1e-14, "{perm:?}");
+        assert!((perm[1] - 1.0).abs() < 1e-14, "{perm:?}");
+
+        let zero_d0 =
+            solve_tridiagonal(&[0.0, 1.0], &[0.0, 1.0], &[1.0, 0.0], &[1.0, 2.0]).unwrap();
+        assert!((zero_d0[0] - 1.0).abs() < 1e-14, "{zero_d0:?}");
+        assert!((zero_d0[1] - 1.0).abs() < 1e-14, "{zero_d0:?}");
+
+        let near = solve_tridiagonal(&[0.0, 1.0], &[1e-16, 1.0], &[1.0, 0.0], &[1.0, 2.0]).unwrap();
+        assert!((near[0] - 1.0).abs() < 1e-14, "{near:?}");
+        assert!((near[1] - 1.0).abs() < 1e-14, "{near:?}");
+
+        // 4x4 system requiring row swaps and `du2` fill-in: exact x = [1, 2, 3, 4].
+        let lower = [0.0, 3.0, 4.0, 2.0];
+        let diag = [0.0, 1.0, 0.5, 5.0];
+        let upper = [2.0, -1.0, 1.0, 0.0];
+        let rhs = [4.0, 2.0, 13.5, 26.0];
+        let sol = solve_tridiagonal(&lower, &diag, &upper, &rhs).unwrap();
+        for (idx, (&got, expected)) in sol.iter().zip([1.0, 2.0, 3.0, 4.0]).enumerate() {
+            assert!(
+                (got - expected).abs() < 1e-13,
+                "x[{idx}]={got} != {expected}"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "at least one knot derivative")]
+    fn evaluate_unit_cubic_spline_panics_cleanly_on_empty_derivatives() {
+        let _ = evaluate_unit_cubic_spline(f64::OPS, 0.0, |_| (0.0_f64, true), &[]);
     }
 }
