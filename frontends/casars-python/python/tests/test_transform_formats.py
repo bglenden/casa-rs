@@ -150,6 +150,44 @@ def test_mstransform_scalar_noise_does_not_mask_channel_averages(tmp_path):
     np.testing.assert_array_equal(result["SIGMA"][:, 0], [0.5, -1])
 
 
+@pytest.mark.parametrize(
+    ("width", "sign", "sampled", "nominal", "spans"),
+    [
+        (4, 1, [44197, 44739], [44202, 44734], [532, 532]),
+        (4, -1, [44739, 44197], [44734, 44202], [-532, -532]),
+        (2, 1, [44064, 44330, 44606, 44872], [44064, 44330, 44606, 44872], [256, 276, 276, 256]),
+    ],
+)
+def test_split_gapped_channel_bandwidth(tmp_path, width, sign, sampled, nominal, spans):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    centres = np.array([44000, 44128, 44256, 44404, 44532, 44680, 44808, 44936]) * 1e6
+    with closing(table()) as tb:
+        assert tb.open(str(source / "SPECTRAL_WINDOW"), nomodify=False)
+        assert tb.putcell("CHAN_FREQ", 0, centres[::sign].copy())
+        assert tb.putcell("CHAN_WIDTH", 0, np.full(8, sign * 128e6))
+
+    # CASA 6.7.6.14 includes gaps in each span. MSv4 counts only the
+    # sampled bandwidth, even when the averaged data return to MSv2.
+    native = tmp_path / "native.ms"
+    store = tmp_path / "averaged.ps.zarr"
+    exported = tmp_path / "exported.ms"
+    tasks.split(vis=source, outputvis=native, spw="0", width=width, datacolumn="data")
+    tasks.split(vis=source, outputvis=store, spw="0", width=width, datacolumn="data", outformat="msv4")
+    tasks.split(vis=store, outputvis=exported, width=1, datacolumn="data")
+
+    for path, freqs, widths in (
+        (native, nominal, spans),
+        (exported, sampled, [sign * width * 128] * len(sampled)),
+    ):
+        spw = read_columns(path / "SPECTRAL_WINDOW", [
+            "CHAN_FREQ", "CHAN_WIDTH", "TOTAL_BANDWIDTH", "REF_FREQUENCY",
+        ])
+        np.testing.assert_array_equal(spw["CHAN_FREQ"][:, 0], np.array(freqs) * 1e6)
+        np.testing.assert_array_equal(spw["CHAN_WIDTH"][:, 0], np.array(widths) * 1e6)
+        assert spw["TOTAL_BANDWIDTH"][0] == sum(abs(w) for w in widths) * 1e6
+        assert spw["REF_FREQUENCY"][0] == min(nominal) * 1e6
+
+
 @pytest.mark.parametrize(("spw", "reference_hz"), [("1:57~62", 84368429999.9), ("1:0~6", 86102804999.9)])
 def test_split_msv4_descending_band_reference(tmp_path, spw, reference_hz):
     source = trial_store(tmp_path, "mssel_test_small.ms", fixtures=FIXTURES)

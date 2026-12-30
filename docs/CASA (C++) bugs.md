@@ -8643,6 +8643,31 @@ Regridding FLOAT_DATA likewise leaves those cells undefined in CASA. The
 native regrid uses the selected calibrated noise spectrum and the output
 flags for the scalar reductions (#1618).
 
+## Averaging across frequency gaps includes the gaps in CASA's channel widths
+
+In a copy of `ms_trial.ms`, set spectral window 0's `CHAN_FREQ` to
+`[44000, 44128, 44256, 44404, 44532, 44680, 44808, 44936]` MHz. Keep the
+128 MHz widths. Run CASA 6.7.6.14 `split(width=4)` or
+`mstransform(chanaverage=True, chanbin=4)` with `spw="0"` and
+`datacolumn="data"`. Each complete bin spans one 20 MHz gap.
+
+CASA and the casa-rs MSv2-only path label each bin at the midpoint of its
+first and last channel centres and use the full outer-edge span. The
+centres are 44202 and 44734 MHz, the widths 532 MHz and the total bandwidth
+1064 MHz. With MSv4 input or output, casa-rs averages the four measured
+centres and sums their signed widths. This gives 44197 and 44739 MHz,
+512 MHz each and 1024 MHz total, also after `split(width=1)` export to MSv2.
+Reversing the centres and negating the input widths reverses each output
+axis and negates its widths. Both conventions keep `REF_FREQUENCY` at
+44202 MHz in either order, the lower of the two end bins' nominal midpoints.
+
+With two channels per bin the centres agree. CASA's widths are 256, 276,
+276 and 256 MHz in ascending order. The MSv4 writer stores one scalar
+`channel_width` for the partition, so it cannot encode these varying spans.
+The choice of 256 MHz throughout preserves the sampled bandwidth
+([#3201](https://github.com/bglenden/casa-rs/issues/3201)). See
+`test_split_gapped_channel_bandwidth`.
+
 ## A spectral stride can shift the frequency assigned to each visibility
 
 On `ms_trial.ms`, run CASA 6.7.6.14 `split` or `mstransform` with

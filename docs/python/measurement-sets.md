@@ -562,6 +562,15 @@ and field grids.
   MMS creation, `reindex=False`, `ddistart`, and `tileshape`. The
   [transform acceptance cases][transform-format-tests] record supported
   averaging, continuum subtraction, materialization and refusal behavior.
+- **Averaging across frequency gaps.** For complete bins of consecutive,
+  equal-width channels, `split(width=...)` and
+  `mstransform(chanaverage=True, chanbin=...)` with MSv4 input or output
+  use the arithmetic mean of the channel centres and sum the signed widths.
+  Gaps add no bandwidth. Exporting these bins to MSv2 with `split(width=1)`
+  keeps these labels. Averaging entirely in MSv2 follows CASA 6.7.6.14 and
+  uses the midpoint and span of the outer edges, including gaps. Both paths
+  use the lower of the first and last bins' edge midpoints as the reference
+  frequency, even on a descending axis.
 - **Channel strides.** Without averaging, `spw="0:0~7^2"` selects channels
   0, 2, 4 and 6. With MSv4 input or output, each keeps its original centre
   and width. The MSv2-only path and CASA 6.7.6.14 use the full stride span
