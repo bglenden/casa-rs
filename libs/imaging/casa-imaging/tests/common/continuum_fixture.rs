@@ -902,3 +902,14 @@ pub(super) fn execute(
 ) -> Result<ImagingOutcome, ApplicationDispatchError> {
     casa_imaging::execute(request, context())
 }
+
+/// Twelve integrations of fifteen baselines each, with an initially
+/// undefined spectral-weight column and linear correlations.
+pub(super) fn selected_weights_measurement_set(root: &Path) -> PathBuf {
+    measurement_set_fixture(
+        root,
+        "selected-weights.ms",
+        MeasurementSetFixtureOptions::new(true, false, 16, 1, 6, 180, true)
+            .with_linear_correlations(),
+    )
+}

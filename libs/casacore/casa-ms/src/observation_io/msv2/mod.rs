@@ -16,8 +16,11 @@ mod main_rows;
 mod metadata;
 pub(super) mod packed;
 mod pointing;
+mod selected_weights;
 mod standard_scratch;
 mod tiled_update;
+mod weight_source;
+use weight_source::{weight_probe_row, weight_source};
 pub(super) mod update;
 
 #[cfg(feature = "msv4")]
@@ -25,6 +28,7 @@ pub(crate) use catalogue::{metres, radians};
 pub use cursor::Msv2Cursor;
 #[cfg(unix)]
 pub(crate) use pointing::{POLYNOMIAL_TERMS, scan_rows};
+pub use selected_weights::{Msv2SelectedBaselines, Msv2WeightSelection};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -45,7 +49,7 @@ use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut
 use super::{OpenOptions, heap};
 use crate::{MeasurementSet, MsError};
 pub(in crate::observation_io) use held::{storage_bytes, table_opening_bytes};
-use index::{Grid, Index, PartitionKey, ROWS_PER_CHUNK};
+use index::{Grid, Index, ROWS_PER_CHUNK};
 pub use main_rows::{
     MainRowKeys, Msv2ScanSample, Msv2ScanSamples, visit_msv2_main_rows, visit_msv2_scan_samples,
 };
@@ -81,7 +85,10 @@ struct Partition {
     /// Whether its weights are `WEIGHT_SPECTRUM` ([`has_content`] at its
     /// first row): CASA's iterator asks again at each new spectral window,
     /// on the first row it meets there.
-    spectral_weights: bool,
+    spectral_weights: Option<bool>,
+    /// Stored weights restricted to a survey, if it excludes cells or
+    /// contains a mix of scalar and per-channel integrations.
+    selected_weights: Option<Box<Msv2WeightSelection>>,
 }
 
 /// An opened MeasurementSet v2 and its catalogue.
@@ -261,6 +268,17 @@ impl Msv2Observation {
         options: &OpenOptions,
         described: usize,
         prefetch_catalogue: bool,
+        grant: Option<&mut dyn FnMut(usize) -> Result<(), ObservationError>>,
+    ) -> Result<Self, ObservationError> {
+        Self::open_described(ms, options, described, prefetch_catalogue, false, grant)
+    }
+
+    fn open_described(
+        ms: MeasurementSet,
+        options: &OpenOptions,
+        described: usize,
+        prefetch_catalogue: bool,
+        defer_weights: bool,
         mut grant: Option<&mut dyn FnMut(usize) -> Result<(), ObservationError>>,
     ) -> Result<Self, ObservationError> {
         // Boolean reduction scratch dies before the next query or index
@@ -275,6 +293,7 @@ impl Msv2Observation {
             ms,
             options,
             prefetch_catalogue,
+            defer_weights,
             spectrum_probe,
             &mut |total| {
                 let wanted = described.saturating_add(total);
@@ -295,6 +314,7 @@ impl Msv2Observation {
         ms: MeasurementSet,
         options: &OpenOptions,
         prefetch_catalogue: bool,
+        defer_weights: bool,
         spectrum_probe: SpectrumProbe,
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     ) -> Result<Self, ObservationError> {
@@ -370,10 +390,14 @@ impl Msv2Observation {
             states: main_states,
         } = index;
         let mut grids = indexed_grids.into_iter();
+        let deferred = defer_weights
+            && main
+                .schema()
+                .is_some_and(|s| s.contains_column("WEIGHT_SPECTRUM"));
         let mut spectral_weights = false;
         let mut remaining_in_weight_group = 0;
         while let Some((key, grid)) = grids.next() {
-            if remaining_in_weight_group == 0 {
+            if !deferred && remaining_in_weight_group == 0 {
                 let (row, siblings) = weight_probe_row(
                     &key,
                     &grid,
@@ -388,7 +412,7 @@ impl Msv2Observation {
                     &mut |scratch| grant(opening.saturating_add(scratch)),
                 )?;
                 remaining_in_weight_group = siblings;
-            } else {
+            } else if !deferred {
                 remaining_in_weight_group -= 1;
             }
             let data_description_id = u32::try_from(key.data_description)
@@ -458,7 +482,8 @@ impl Msv2Observation {
                 obs_mode: key.obs_mode.to_owned(),
                 data_description_id,
                 spectral_window_id: setup.spectral_window_id,
-                spectral_weights,
+                spectral_weights: (!deferred).then_some(spectral_weights),
+                selected_weights: None,
             });
         }
         drop(grids);
@@ -617,7 +642,11 @@ impl Msv2Observation {
                 .partitions
                 .iter()
                 .map(|partition| {
-                    partition.obs_mode.capacity()
+                    partition
+                        .selected_weights
+                        .as_deref()
+                        .map_or(0, Msv2WeightSelection::held_bytes)
+                        + partition.obs_mode.capacity()
                         + partition.grid.states.capacity() * size_of::<i32>()
                 })
                 .sum::<usize>();
@@ -954,10 +983,20 @@ impl Msv2Observation {
             } else {
                 self.spectral_sigmas
             };
+        if roles.weights && partition.spectral_weights.is_none() {
+            return Err(invalid(
+                "stored weights must be bound to surveyed MSv2 rows",
+            ));
+        }
+        let selection = partition
+            .selected_weights
+            .as_deref()
+            .filter(|_| roles.weights && matches!(request.weights, WeightRequest::Stored));
+        let mixed = selection.is_some_and(|s| s.mixed);
         let weights = weight_source(
             request.weights,
             &entry.data_groups[resolved.data_group],
-            partition.spectral_weights,
+            partition.spectral_weights.unwrap_or(false),
             spectral_sigmas,
         );
         let per_channel = weights.per_channel;
@@ -984,6 +1023,8 @@ impl Msv2Observation {
         let scratch_bytes_per_sample = 2 * size_of::<usize>()
             + usize::from(roles.flags)
             + 8 * scalars
+            // Only a mixed batch groups row numbers and broadcasts scalar weights.
+            + usize::from(mixed) * (size_of::<usize>() + stored * size_of::<f32>())
             + if roles.values && group.visibilities == "FLOAT_DATA" {
                 channels * stored * size_of::<f32>()
             } else {
@@ -1010,7 +1051,14 @@ impl Msv2Observation {
         // The selection's rows: its cells that a row fills, counted at
         // opening for the whole grid.
         let cells = times * baselines;
-        let rows = if times == grid.times_s.len() {
+        let rows = if let Some(selection) = selection {
+            resolved
+                .times
+                .runs()
+                .iter()
+                .map(|run| selection.count(grid, run.clone()))
+                .sum()
+        } else if times == grid.times_s.len() {
             grid.rows
         } else {
             resolved
@@ -1039,8 +1087,21 @@ impl Msv2Observation {
         let io_staging_bytes = if rows == 0 {
             0
         } else {
-            self.tile_read_bounds
-                .staging_bytes(group, roles, &weights)?
+            let mut bytes = self
+                .tile_read_bounds
+                .staging_bytes(group, roles, &weights)?;
+            if mixed {
+                bytes = bytes.max(self.tile_read_bounds.staging_bytes(
+                    group,
+                    roles,
+                    &WeightSource {
+                        variable: "WEIGHT".to_owned(),
+                        per_channel: false,
+                        rule: WeightRule::Stored,
+                    },
+                )?);
+            }
+            bytes
         };
         let estimate = PartitionEstimate {
             partition: id,
@@ -1310,68 +1371,6 @@ impl Observation for Msv2Observation {
             fields,
         )
     }
-}
-
-/// What the weights role of data group `group` delivers under `request`,
-/// on a MAIN with or without `WEIGHT_SPECTRUM` and `SIGMA_SPECTRUM`: the
-/// group's stored weights, or 1/σ² from `SIGMA_SPECTRUM` when MAIN has both
-/// it and `WEIGHT_SPECTRUM` (CASA's rule, `VisBufferImpl2`), else from
-/// `SIGMA`. Every MSv2 has `SIGMA`, so no fallback is taken.
-fn weight_source(
-    request: WeightRequest,
-    group: &DataGroupEntry,
-    spectral_weights: bool,
-    spectral_sigmas: bool,
-) -> WeightSource {
-    match request {
-        WeightRequest::Stored => WeightSource {
-            rule: WeightRule::Stored,
-            variable: group.weights.clone(),
-            per_channel: spectral_weights,
-        },
-        WeightRequest::InverseSigmaSquared { .. } | WeightRequest::Observed { .. } => {
-            let per_channel = spectral_sigmas
-                && (spectral_weights || matches!(request, WeightRequest::Observed { .. }));
-            WeightSource {
-                rule: WeightRule::InverseSigmaSquared,
-                variable: if per_channel {
-                    "SIGMA_SPECTRUM"
-                } else {
-                    "SIGMA"
-                }
-                .to_string(),
-                per_channel,
-            }
-        }
-    }
-}
-
-/// The weight extent's first row by time and then physical row number,
-/// and the number of immediately following grids that share that probe.
-fn weight_probe_row(
-    key: &PartitionKey<'_>,
-    grid: &Grid,
-    later: &[(PartitionKey<'_>, Grid)],
-    unsplit: bool,
-) -> (usize, usize) {
-    let mut first = (grid.times_s[0], grid.first_time_row());
-    let mut siblings = 0;
-    for (_, sibling) in later
-        .iter()
-        .take_while(|(other, _)| key.same_weight_partition(other, unsplit))
-    {
-        let candidate = (sibling.times_s[0], sibling.first_time_row());
-        if candidate
-            .0
-            .total_cmp(&first.0)
-            .then(candidate.1.cmp(&first.1))
-            .is_lt()
-        {
-            first = candidate;
-        }
-        siblings += 1;
-    }
-    (first.1, siblings)
 }
 
 #[derive(Clone, Copy)]

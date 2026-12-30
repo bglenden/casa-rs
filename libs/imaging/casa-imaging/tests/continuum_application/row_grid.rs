@@ -152,3 +152,102 @@ fn simultaneous_acquisitions_contribute_their_own_flux_and_weight() {
         }
     }
 }
+
+/// #3365. Only scans 2 and 3 contribute. The first physical row of
+/// each selected integration decides the source before flag rejection.
+/// An undefined interior cell of a spectral integration is a read error.
+#[test]
+fn selected_integrations_choose_stored_weights_before_gridding() {
+    let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
+    for (case, expected, mean) in [
+        ("excluded-hole", 10800.0, 10.777778),
+        ("excluded-only", 960.0, 10.0),
+        ("first-hole", 9840.0, 11.067073),
+        ("interior-hole", 0.0, 0.0),
+        ("one-array", 6960.0, 12.413793),
+        ("two-arrays", 960.0, 10.0),
+        ("simultaneous-arrays", 3256.0, 10.601966),
+    ] {
+        let root = tempfile::tempdir().expect("root");
+        let path = selected_weights_measurement_set(root.path());
+        let mut ms = MeasurementSet::open(&path).expect("fixture");
+        let main = ms.main_table_mut();
+        for row in 0..180 {
+            let scan = (row / 60 + 1) as i32;
+            let data = ArrayD::from_shape_fn(vec![4, 16], |index| {
+                Complex32::new((scan * scan + index[1] as i32) as f32, 0.0)
+            });
+            let mut cells = main.row_accessor_mut();
+            cells.set_cell(row, "SCAN_NUMBER", int(scan)).expect("scan");
+            cells
+                .set_cell(row, "DATA", Value::Array(ArrayValue::Complex32(data)))
+                .expect("data");
+            // The same spectral window on another array retains the
+            // previous array's last source. In the simultaneous case
+            // array 0 alternates, ending on scalar, and array 1 stays scalar.
+            let second = match case {
+                "two-arrays" => scan == 3,
+                "simultaneous-arrays" => row % 15 < 8,
+                _ => false,
+            };
+            cells
+                .set_cell(row, "ARRAY_ID", int(i32::from(second)))
+                .expect("array");
+            if match case {
+                "excluded-hole" => row == 0,
+                "excluded-only" => scan != 1,
+                "first-hole" => row == 60,
+                "one-array" | "two-arrays" => scan != 3,
+                "simultaneous-arrays" => !second && row / 15 % 2 == 1,
+                _ => row == 61,
+            } {
+                continue;
+            }
+            let spectrum =
+                ArrayD::from_shape_fn(vec![4, 16], |index| (scan * (index[1] as i32 + 1)) as f32);
+            cells
+                .set_cell(
+                    row,
+                    "WEIGHT_SPECTRUM",
+                    Value::Array(ArrayValue::Float32(spectrum)),
+                )
+                .expect("spectrum");
+        }
+        ms.save().expect("save");
+        drop(ms);
+        for workers in [1, 3] {
+            let image = root.path().join(format!("out-{workers}"));
+            let imaging = request(
+                &path,
+                &image,
+                json!({
+                    "niter": 0, "scan": "2,3", "channel_start": 2, "channel_count": 4,
+                    "weighting": "natural", "backend": "cpu", "gridprecision": "f64",
+                }),
+            );
+            let outcome = casa_imaging::execute(
+                &imaging,
+                context_with(ResourcePolicy::Explicit {
+                    workers,
+                    memory: 512 << 20,
+                }),
+            );
+            if case == "interior-hole" {
+                let error = outcome.err().expect("incomplete spectral integration");
+                assert!(error.to_string().contains("WEIGHT_SPECTRUM"), "{error}");
+                continue;
+            }
+            let result = outcome.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(
+                result.problem.observation().sources()[0]
+                    .selection()
+                    .samples(),
+                120
+            );
+            let sum = product_plane(&image, ".sumwt")[[0, 0, 0, 0]];
+            let flux = product_plane(&image, ".residual")[[8, 8, 0, 0]];
+            assert_eq!(sum, expected, "{case} on {workers} worker(s)");
+            assert!((flux - mean).abs() < 1e-3, "{case}: {flux}");
+        }
+    }
+}
