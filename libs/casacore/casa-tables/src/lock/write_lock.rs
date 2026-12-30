@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use super::lock_file::path_key;
 #[cfg(unix)]
-use super::{DelegatedTableWrite, LockFile, LockOptions, LockOutcome, LockType, SyncData};
+use super::{DelegatedTableWrite, LockFile, LockOptions, LockType, SyncData};
 use crate::TableError;
 #[cfg(not(unix))]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -127,6 +127,11 @@ impl TableUseLock {
                 message: error.to_string(),
             };
             let directory = std::fs::File::open(path).map_err(lock_io)?;
+            let lock_file_missing = || {
+                path.join(super::LOCK_FILE_NAME)
+                    .symlink_metadata()
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            };
             let mut lock_file = match LockFile::create_or_open(
                 path,
                 false,
@@ -141,7 +146,7 @@ impl TableUseLock {
                             std::io::ErrorKind::PermissionDenied
                                 | std::io::ErrorKind::ReadOnlyFilesystem
                         )
-                        && !path.join("table.lock").exists() =>
+                        && lock_file_missing() =>
                 {
                     return Ok(Self {
                         _lock_file: None,
@@ -162,10 +167,17 @@ impl TableUseLock {
             if !hold_read {
                 lock_file.release().map_err(lock_io)?;
             }
-            Ok(Self {
+            let guard = Self {
                 _lock_file: Some(lock_file),
                 directory,
-            })
+            };
+            if !guard.matches_directory(path) {
+                return Err(TableError::LockFailed {
+                    path: path.display().to_string(),
+                    message: "table directory was replaced".into(),
+                });
+            }
+            Ok(guard)
         }
         #[cfg(not(unix))]
         {
@@ -206,8 +218,9 @@ impl TableUseLock {
 /// until the change is complete or abandoned, as casacore holds a table's
 /// write lock while it writes. The lock is casacore's own: the `fcntl` write
 /// lock on byte 0 of the table's `table.lock`. It therefore excludes casacore
-/// processes, other casa-rs processes, and every other casa-rs handle on the
-/// table in this process.
+/// processes, other casa-rs processes, and every other writer on the table in
+/// this process (in-process read handles may coexist and synchronize via the
+/// published modify counter).
 ///
 /// A lock another process holds, read or write, is waited for as casacore
 /// waits (see [`acquire`](Self::acquire)): the waiter adds its process id to
@@ -520,29 +533,31 @@ impl TableWriteLock {
                 false,
             )
             .map_err(lock_io)?;
-            let mut published = None;
-            let mut outcome = match cancelled {
+            let published = (refuse_stale && (cancelled.is_some() || nattempts != 1))
+                .then(|| published_modify_counter(&lock_file));
+            let mut contended = false;
+            let outcome = match cancelled {
                 Some(cancelled) => lock_file.acquire_with_reservation_interruptibly(
                     LockType::Write,
                     reservations.as_deref(),
                     cancelled,
-                    |lock| published = refuse_stale.then(|| published_modify_counter(lock)),
+                    |_| contended = true,
                 ),
-                None => {
-                    lock_file.acquire_with_reservation(LockType::Write, 1, reservations.as_deref())
-                }
+                None => lock_file.acquire_with_reservation_observing(
+                    LockType::Write,
+                    nattempts,
+                    reservations.as_deref(),
+                    || contended = true,
+                ),
             }
             .map_err(lock_io)?;
-            if outcome == LockOutcome::HeldByAnotherProcess && nattempts != 1 {
-                published = refuse_stale.then(|| published_modify_counter(&lock_file));
-                outcome = lock_file
-                    .acquire_with_reservation(LockType::Write, nattempts, reservations.as_deref())
-                    .map_err(lock_io)?;
-            }
             if !outcome.is_acquired() {
                 return Err(lock_failed(outcome.refusal(LockType::Write, nattempts)));
             }
-            if published.is_some_and(|before| published_modify_counter(&lock_file) != before) {
+            if contended
+                && let Some(before) = published
+                && published_modify_counter(&lock_file) != before
+            {
                 return Err(lock_failed(
                     "another process wrote the table while this writer waited for its \
                      write lock; reopen the table and retry"

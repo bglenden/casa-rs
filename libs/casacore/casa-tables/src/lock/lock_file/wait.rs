@@ -2,55 +2,68 @@
 //! Interruptible lock acquisition and request-list cleanup for `LockFile`.
 
 use std::io;
-use std::os::unix::io::RawFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
     Acquisition, DelegatedTableWrite, LockFile, LockOutcome, LockType, NRREQID, SIZEINT, SIZEREQID,
-    SharedLockFd, WAIT_REPORT_INTERVAL, delegated_write, lock_name, read_at, write_at,
+    SharedLockFd, WAIT_REPORT_INTERVAL, delegated_write, fsync_fd, lock_name, read_up_to_at,
+    write_all_at,
 };
 
-struct RequestIdGuard {
+pub(super) struct RequestIdGuard {
     shared: Arc<SharedLockFd>,
     pid: i32,
     active: bool,
 }
 
-impl Drop for RequestIdGuard {
-    fn drop(&mut self) {
-        if self.active {
-            let _ = remove_request_id_from_fd(self.shared.fd, self.pid);
+impl RequestIdGuard {
+    pub(super) fn register(lock: &LockFile) -> Self {
+        let active = lock.add_to_list && lock.shared.writable && lock.add_request_id().is_ok();
+        Self {
+            shared: Arc::clone(&lock.shared),
+            pid: lock.pid,
+            active,
         }
     }
 }
 
-/// Remove `pid` from the request list at the head of `fd`.
-pub(super) fn remove_request_id_from_fd(fd: RawFd, target_pid: i32) -> io::Result<()> {
+impl Drop for RequestIdGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = remove_request_id_from_fd(&self.shared, self.pid);
+        }
+    }
+}
+
+/// Remove `pid` from the request list at the head of `shared.fd`.
+pub(super) fn remove_request_id_from_fd(shared: &SharedLockFd, target_pid: i32) -> io::Result<()> {
+    let _guard = shared.state();
+    let fd = shared.fd;
     let mut header = [0u8; SIZEREQID];
-    let n = read_at(fd, &mut header, 0)?;
+    let n = read_up_to_at(fd, &mut header, 0)?;
     if n < SIZEINT {
         return Ok(());
     }
 
-    let count = i32::from_be_bytes(header[0..4].try_into().unwrap());
-    if count <= 0 {
+    let count =
+        i32::from_be_bytes(header[0..4].try_into().unwrap()).clamp(0, NRREQID as i32) as usize;
+    if count == 0 {
         return Ok(());
     }
 
     let mut found = false;
-    for i in 0..count.min(NRREQID as i32) as usize {
+    for i in 0..count {
         let pid_offset = (1 + 2 * i) * SIZEINT;
         let pid = i32::from_be_bytes(header[pid_offset..pid_offset + 4].try_into().unwrap());
         if pid == target_pid {
-            let remaining = count as usize - i - 1;
+            let remaining = count - i - 1;
             if remaining > 0 {
                 let src_start = (1 + 2 * (i + 1)) * SIZEINT;
-                let dst_start = pid_offset;
                 let len = remaining * 2 * SIZEINT;
-                header.copy_within(src_start..src_start + len, dst_start);
+                header.copy_within(src_start..src_start + len, pid_offset);
             }
-            let last_offset = (1 + 2 * (count as usize - 1)) * SIZEINT;
+            let last_offset = (1 + 2 * (count - 1)) * SIZEINT;
             header[last_offset..last_offset + 2 * SIZEINT].fill(0);
             found = true;
             break;
@@ -58,13 +71,23 @@ pub(super) fn remove_request_id_from_fd(fd: RawFd, target_pid: i32) -> io::Resul
     }
 
     if found {
-        let new_count = count - 1;
+        let new_count = (count - 1) as i32;
         header[0..4].copy_from_slice(&new_count.to_be_bytes());
-        write_at(fd, &header, 0)?;
-        unsafe { libc::fsync(fd) };
+        write_all_at(fd, &header, 0)?;
+        fsync_fd(fd)?;
     }
 
     Ok(())
+}
+
+fn cancelled_error(lock_type: LockType) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Interrupted,
+        format!(
+            "task cancelled while acquiring table {} lock",
+            lock_name(lock_type)
+        ),
+    )
 }
 
 impl LockFile {
@@ -78,6 +101,10 @@ impl LockFile {
         cancelled: &dyn Fn() -> bool,
         on_contention: impl FnOnce(&Self),
     ) -> io::Result<LockOutcome> {
+        if cancelled() {
+            return Err(cancelled_error(lock_type));
+        }
+
         let shared = Arc::clone(&self.shared);
         let _acquisition = {
             let mut state = shared.state();
@@ -102,12 +129,7 @@ impl LockFile {
                 "table {} is locked by another process; waiting for the {lock} lock",
                 table.display()
             );
-            let added = self.add_to_list && self.shared.writable && self.add_request_id().is_ok();
-            let request_guard = RequestIdGuard {
-                shared: Arc::clone(&self.shared),
-                pid: self.pid,
-                active: added,
-            };
+            let request_guard = RequestIdGuard::register(self);
             let started = Instant::now();
             let mut last_report = Instant::now();
             while outcome == LockOutcome::HeldByAnotherProcess && !cancelled() {
@@ -147,10 +169,7 @@ impl LockFile {
             if outcome.is_acquired() {
                 let _ = self.release();
             }
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "task cancelled while acquiring table write lock",
-            ));
+            return Err(cancelled_error(lock_type));
         }
 
         Ok(outcome)

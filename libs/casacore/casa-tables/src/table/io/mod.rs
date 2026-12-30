@@ -448,9 +448,7 @@ impl Table {
     /// tables on disk.
     pub fn save_metadata_only(&self, options: TableOptions) -> Result<(), TableError> {
         #[cfg(unix)]
-        if let Some(state) = &self.lock_state
-            && !state.flush_buffered_mutations
-        {
+        if let Some(state) = &self.lock_state {
             let root = super::reference_writes::reference_lock_path(&options.path)?;
             let own_table = super::locking::same_directory(&state.path, &root);
             if own_table {
@@ -460,7 +458,9 @@ impl Table {
                 }
             }
             let mut guard = crate::TableWriteLock::acquire(&root, 0)?;
-            self.validate_write_snapshot(&guard)?;
+            if own_table {
+                state.validate_snapshot(guard.modify_counter()?)?;
+            }
             guard.record_write();
             let result = self.save_metadata_under_lock(options);
             let sync = guard.sync_recorded_write();

@@ -102,7 +102,7 @@ impl SyncData {
         let mut io = AipsIo::new_read_only(buf);
 
         let version = io.getstart("sync").map_err(aipsio_to_io)?;
-        if version > 2 {
+        if !(1..=2).contains(&version) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("unsupported sync version {version}"),
@@ -120,7 +120,7 @@ impl SyncData {
 
         let (table_change_counter, data_man_change_counters) = if nrcolumn >= 0 {
             let tcc = io.get_u32().map_err(aipsio_to_io)?;
-            let dmcc = Self::decode_block_u32(&mut io)?;
+            let dmcc = Self::decode_block_u32(&mut io, data.len())?;
             (tcc, dmcc)
         } else {
             (0, Vec::new())
@@ -196,9 +196,17 @@ impl SyncData {
     }
 
     /// Decode a C++ `Block<uInt>`: AipsIO object "Block" version 1.
-    fn decode_block_u32(io: &mut AipsIo) -> Result<Vec<u32>, io::Error> {
+    fn decode_block_u32(io: &mut AipsIo, max_bytes: usize) -> Result<Vec<u32>, io::Error> {
         io.getstart("Block").map_err(aipsio_to_io)?;
-        let values = io.getnew_u32().map_err(aipsio_to_io)?;
+        let count = io.get_u32().map_err(aipsio_to_io)? as usize;
+        if count.checked_mul(4).is_none_or(|bytes| bytes > max_bytes) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("sync data Block count {count} exceeds payload size {max_bytes}"),
+            ));
+        }
+        let mut values = vec![0u32; count];
+        io.get_u32_into(&mut values).map_err(aipsio_to_io)?;
         io.getend().map_err(aipsio_to_io)?;
         Ok(values)
     }
@@ -318,5 +326,62 @@ mod tests {
             ..SyncData::new()
         };
         assert!(c.needs_reload(a.modify_counter));
+    }
+
+    #[test]
+    fn encode_and_decode_match_casa_6_7_6_14_golden_vectors() {
+        let cases = [
+            (
+                SyncData {
+                    nrrow: 5,
+                    nrcolumn: 1,
+                    modify_counter: 1,
+                    table_change_counter: 1,
+                    data_man_change_counters: vec![1],
+                },
+                "bebebebe000000390000000473796e6300000001000000050000000100000001000000010000001900000005426c6f636b000000010000000100000001",
+            ),
+            (
+                SyncData {
+                    nrrow: 3,
+                    nrcolumn: 2,
+                    modify_counter: 1,
+                    table_change_counter: 1,
+                    data_man_change_counters: vec![1, 1],
+                },
+                "bebebebe0000003d0000000473796e6300000001000000030000000200000001000000010000001d00000005426c6f636b00000001000000020000000100000001",
+            ),
+        ];
+        for (expected, hex) in cases {
+            let encoded = expected.encode().expect("encode");
+            let actual_hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(actual_hex, hex);
+            assert_eq!(SyncData::decode(&encoded).expect("decode"), expected);
+        }
+    }
+
+    #[test]
+    fn decode_rejects_oversized_block_count_and_version_zero() {
+        let mut oversized = SyncData {
+            nrrow: 1,
+            nrcolumn: 1,
+            modify_counter: 1,
+            table_change_counter: 1,
+            data_man_change_counters: vec![1],
+        }
+        .encode()
+        .expect("encode");
+        let len = oversized.len();
+        oversized[len - 8..len - 4].copy_from_slice(&0x4000_0000u32.to_be_bytes());
+        let err = SyncData::decode(&oversized).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("exceeds payload size"));
+
+        let mut v0 = SyncData::new().encode().expect("encode");
+        // Header: 4B magic + 4B len + 4B str_len + 4B "sync" + 4B version.
+        v0[16..20].copy_from_slice(&0u32.to_be_bytes());
+        let err = SyncData::decode(&v0).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("unsupported sync version 0"));
     }
 }

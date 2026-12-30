@@ -170,8 +170,10 @@ struct ProcessLockState {
     /// any is, no handle claims the write lock: the read lock the kernel
     /// grants such a thread replaces the process's write lock.
     blocked_readers: usize,
-    /// Length of the in-use read lock at byte 1 (2 under permanent locking).
-    in_use_len: i64,
+    /// Whether the in-use read lock on byte 1 is held.
+    in_use_locked: bool,
+    /// Open handles holding the permanent-locking marker on byte 2.
+    perm_handles: usize,
     /// Acquisitions that may still obtain the data lock, including kernel waits.
     acquisitions: usize,
     /// The reservation handle that delegates access to one task.
@@ -216,14 +218,26 @@ pub(super) fn path_key(path: &Path) -> io::Result<Option<(u64, u64)>> {
     }
 }
 
-/// Device and inode of an open descriptor.
-fn fd_key(fd: RawFd) -> io::Result<LockFileKey> {
+/// File metadata (`fstat`) of an open descriptor.
+fn fd_stat(fd: RawFd) -> io::Result<libc::stat> {
     let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `stat` points to valid writable storage for `libc::stat`.
     if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let stat = unsafe { stat.assume_init() };
+    // SAFETY: `libc::fstat` succeeded and initialized `stat`.
+    Ok(unsafe { stat.assume_init() })
+}
+
+/// Device and inode of an open descriptor.
+fn fd_key(fd: RawFd) -> io::Result<LockFileKey> {
+    let stat = fd_stat(fd)?;
     Ok((stat.st_dev as u64, stat.st_ino as u64))
+}
+
+/// Byte length of an open descriptor.
+fn fd_len(fd: RawFd) -> io::Result<u64> {
+    Ok(u64::try_from(fd_stat(fd)?.st_size).unwrap_or(0))
 }
 
 /// Outcome of a lock request.
@@ -294,7 +308,6 @@ fn lock_name(lock_type: LockType) -> &'static str {
 /// reading/writing sync data.
 ///
 /// C++ equivalent: `LockFile`.
-#[allow(dead_code)] // fields used for AutoLocking (wave 3+)
 pub(crate) struct LockFile {
     /// The process's descriptor on this lock file.
     shared: Arc<SharedLockFd>,
@@ -314,7 +327,7 @@ pub(crate) struct LockFile {
     last_inspect: Instant,
     /// Counter for inspection throttling (check every 25 calls).
     inspect_count: u32,
-    /// Whether permanent locking is in use (affects in-use byte range).
+    /// Whether this handle registered the permanent-locking marker on byte 2.
     perm_locking: bool,
     /// Path to the lock file (for diagnostics).
     path: PathBuf,
@@ -328,15 +341,8 @@ impl LockFile {
     }
 
     pub(crate) fn retained_heap_bytes(&self) -> usize {
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            self.path.as_os_str().as_bytes().len()
-        }
-        #[cfg(not(unix))]
-        {
-            self.path.as_os_str().to_string_lossy().len()
-        }
+        use std::os::unix::ffi::OsStrExt;
+        self.path.as_os_str().as_bytes().len()
     }
 
     /// Create or open a `table.lock` file at the given path.
@@ -356,6 +362,7 @@ impl LockFile {
     ) -> io::Result<Self> {
         static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
         let path = table_dir.join(LOCK_FILE_NAME);
+        // SAFETY: `getpid` is always safe to call.
         let pid = unsafe { libc::getpid() };
 
         let mut registry = registry();
@@ -363,10 +370,10 @@ impl LockFile {
         let (shared, key) = match existing.filter(|key| registry.contains_key(key)) {
             Some(key) => {
                 let entry = registry.get_mut(&key).expect("registered lock file");
-                entry.handles += 1;
                 if create && entry.shared.writable {
-                    write_at(entry.shared.fd, &[0u8; SIZEREQID], 0)?;
+                    write_all_at(entry.shared.fd, &[0u8; SIZEREQID], 0)?;
                 }
+                entry.handles += 1;
                 (Arc::clone(&entry.shared), key)
             }
             None => {
@@ -374,6 +381,7 @@ impl LockFile {
                 let key = match fd_key(fd) {
                     Ok(key) => key,
                     Err(error) => {
+                        // SAFETY: `fd` was just opened and is not registered.
                         unsafe { libc::close(fd) };
                         return Err(error);
                     }
@@ -403,12 +411,31 @@ impl LockFile {
         };
 
         // Acquire the in-use read lock (byte 1, length 1 or 2 for permanent).
+        let mut perm_locked = false;
         {
             let mut state = shared.state();
             let use_len = if perm_locking { 2 } else { 1 };
-            if state.in_use_len < use_len {
-                let _ = shared.set_lock(libc::F_RDLCK as i32, 1, use_len);
-                state.in_use_len = use_len;
+            let current_len = if state.perm_handles > 0 {
+                2
+            } else if state.in_use_locked {
+                1
+            } else {
+                0
+            };
+            if current_len >= use_len {
+                if perm_locking {
+                    state.perm_handles += 1;
+                    perm_locked = true;
+                }
+            } else if shared
+                .set_lock(libc::F_RDLCK as i32, 1, use_len)
+                .unwrap_or(false)
+            {
+                state.in_use_locked = true;
+                if perm_locking {
+                    state.perm_handles += 1;
+                    perm_locked = true;
+                }
             }
         }
         drop(registry);
@@ -423,7 +450,7 @@ impl LockFile {
             interval,
             last_inspect: Instant::now(),
             inspect_count: 0,
-            perm_locking,
+            perm_locking: perm_locked,
             path,
             held: None,
         })
@@ -467,6 +494,16 @@ impl LockFile {
         nattempts: u32,
         reservations: Option<&[DelegatedTableWrite]>,
     ) -> io::Result<LockOutcome> {
+        self.acquire_with_reservation_observing(lock_type, nattempts, reservations, || {})
+    }
+
+    pub(in crate::lock) fn acquire_with_reservation_observing(
+        &mut self,
+        lock_type: LockType,
+        nattempts: u32,
+        reservations: Option<&[DelegatedTableWrite]>,
+        on_contention: impl FnOnce(),
+    ) -> io::Result<LockOutcome> {
         let shared = Arc::clone(&self.shared);
         let _acquisition = {
             let mut state = shared.state();
@@ -481,12 +518,9 @@ impl LockFile {
         };
         let first = self.try_acquire(lock_type)?;
         let result = if first == LockOutcome::HeldByAnotherProcess && nattempts != 1 {
-            let added = self.add_to_list && self.shared.writable && self.add_request_id().is_ok();
-            let result = self.wait_for_other_process(lock_type, nattempts);
-            if added {
-                self.remove_request_id().ok();
-            }
-            result
+            on_contention();
+            let _request_guard = wait::RequestIdGuard::register(self);
+            self.wait_for_other_process(lock_type, nattempts)
         } else {
             Ok(first)
         };
@@ -713,26 +747,27 @@ impl LockFile {
     pub fn release(&mut self) -> io::Result<bool> {
         let shared = &self.shared;
         let mut state = shared.state();
-        let Some(held) = self.held.take() else {
+        let Some(held) = self.held else {
             return Ok(false);
         };
         match held {
             LockType::Read => {
-                state.readers -= 1;
-                if state.readers == 0 && state.writer.is_none() {
+                if state.readers == 1 && state.writer.is_none() {
                     shared.set_lock(libc::F_UNLCK as i32, 0, 1)?;
                 }
+                state.readers -= 1;
             }
             LockType::Write => {
-                state.writer = None;
                 let remaining = if state.readers > 0 {
                     libc::F_RDLCK
                 } else {
                     libc::F_UNLCK
                 };
                 shared.set_lock(remaining as i32, 0, 1)?;
+                state.writer = None;
             }
         }
+        self.held = None;
         Ok(true)
     }
 
@@ -780,9 +815,11 @@ impl LockFile {
             ));
         }
         let fd = self.shared.fd;
-        let previous = read_sync_payload(fd)?;
+        let previous = read_sync_payload(fd).ok();
         if let Err(error) = write_sync_payload(fd, payload) {
-            if let Err(recovery) = write_sync_payload(fd, &previous) {
+            if let Some(previous) = previous
+                && let Err(recovery) = write_sync_payload(fd, &previous)
+            {
                 return Err(io::Error::other(format!(
                     "writing table.lock sync data failed: {error}; restoring the previous record also failed: {recovery}"
                 )));
@@ -847,25 +884,23 @@ impl LockFile {
     /// Read the request count from the first SIZEINT bytes of the lock file.
     fn read_request_count(&self) -> io::Result<u32> {
         let mut buf = [0u8; SIZEINT];
-        let n = read_at(self.shared.fd, &mut buf, 0)?;
+        let n = read_up_to_at(self.shared.fd, &mut buf, 0)?;
         if n < SIZEINT {
             return Ok(0);
         }
-        Ok(i32::from_be_bytes(buf) as u32)
+        Ok(i32::from_be_bytes(buf).max(0) as u32)
     }
 
     /// Add our PID to the request list.
-    fn add_request_id(&self) -> io::Result<()> {
+    pub(super) fn add_request_id(&self) -> io::Result<()> {
+        let _guard = self.shared.state();
         let fd = self.shared.fd;
         let mut header = [0u8; SIZEREQID];
-        let n = read_at(fd, &mut header, 0)?;
-        if n < SIZEREQID {
-            // Pad with zeros if short.
-            header[n..].fill(0);
-        }
+        let _ = read_up_to_at(fd, &mut header, 0)?;
 
-        let count = i32::from_be_bytes(header[0..4].try_into().unwrap());
-        let inx = count.min(NRREQID as i32 - 1) as usize;
+        let count =
+            i32::from_be_bytes(header[0..4].try_into().unwrap()).clamp(0, NRREQID as i32) as usize;
+        let inx = count.min(NRREQID - 1);
 
         // Write our PID and host ID at the next slot.
         let pid_offset = (1 + 2 * inx) * SIZEINT;
@@ -874,17 +909,17 @@ impl LockFile {
         header[host_offset..host_offset + 4].copy_from_slice(&self.host_id.to_be_bytes());
 
         // Increment count.
-        let new_count = (count + 1).min(NRREQID as i32);
+        let new_count = (count + 1).min(NRREQID) as i32;
         header[0..4].copy_from_slice(&new_count.to_be_bytes());
 
-        write_at(fd, &header, 0)?;
-        unsafe { libc::fsync(fd) };
-        Ok(())
+        write_all_at(fd, &header, 0)?;
+        fsync_fd(fd)
     }
 
     /// Remove our PID from the request list.
+    #[cfg(test)]
     fn remove_request_id(&self) -> io::Result<()> {
-        wait::remove_request_id_from_fd(self.shared.fd, self.pid)
+        wait::remove_request_id_from_fd(&self.shared, self.pid)
     }
 }
 
@@ -899,6 +934,7 @@ fn open_lock_file(path: &Path, create: bool, truncate: bool) -> io::Result<(RawF
         } else {
             libc::O_EXCL
         };
+        // SAFETY: `c_path` is a valid NUL-terminated C string.
         let fd = unsafe {
             libc::open(
                 c_path.as_ptr(),
@@ -908,7 +944,8 @@ fn open_lock_file(path: &Path, create: bool, truncate: bool) -> io::Result<(RawF
         };
         if fd >= 0 {
             // Initialize the request list header to zeros.
-            if let Err(error) = write_at(fd, &[0u8; SIZEREQID], 0) {
+            if let Err(error) = write_all_at(fd, &[0u8; SIZEREQID], 0) {
+                // SAFETY: `fd` was just opened and is not registered.
                 unsafe { libc::close(fd) };
                 return Err(error);
             }
@@ -922,10 +959,12 @@ fn open_lock_file(path: &Path, create: bool, truncate: bool) -> io::Result<(RawF
         // Open its initialized or in-progress inode without truncating it.
     }
     // Open existing, try read-write first, fall back to read-only.
+    // SAFETY: `c_path` is a valid NUL-terminated C string.
     let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDWR) };
     if fd >= 0 {
         return Ok((fd, true));
     }
+    // SAFETY: `c_path` is a valid NUL-terminated C string.
     let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDONLY) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
@@ -943,31 +982,7 @@ fn open_lock_file(path: &Path, create: bool, truncate: bool) -> io::Result<(RawF
 /// shared descriptor; closing a second descriptor would release the
 /// process's locks on it.
 pub(crate) fn read_sync_data_from_table_dir(table_dir: &Path) -> io::Result<Option<SyncData>> {
-    let path = table_dir.join(LOCK_FILE_NAME);
-    let registry = registry();
-    let Some(key) = path_key(&path)? else {
-        return Ok(None);
-    };
-    if let Some(entry) = registry.get(&key) {
-        return read_sync_data_from_fd(entry.shared.fd);
-    }
-
-    // The process holds no lock on this file, so closing this descriptor
-    // releases nothing; the registry stays locked until it is closed.
-    let c_path = path_to_cstring(&path)?;
-    let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDONLY) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-
-    struct FdGuard(i32);
-    impl Drop for FdGuard {
-        fn drop(&mut self) {
-            unsafe { libc::close(self.0) };
-        }
-    }
-    let _guard = FdGuard(fd);
-    read_sync_data_from_fd(fd)
+    Ok(with_lock_fd(table_dir, read_sync_data_from_fd, read_sync_data_from_fd)?.flatten())
 }
 
 /// Where the table at `table_dir` is held open, tested without opening the
@@ -1050,31 +1065,57 @@ fn probe_lock<T>(
     local: T,
     probe: impl FnOnce(RawFd) -> io::Result<Option<T>>,
 ) -> io::Result<Option<T>> {
+    Ok(with_lock_fd(table_dir, |_| Ok(Some(local)), probe)?.flatten())
+}
+
+/// Run an operation against `table.lock` while holding the registry mutex.
+/// If this process already holds the inode open (including via a race between
+/// `stat` and `open`), never close a duplicate descriptor on it — closing any
+/// descriptor on a locked inode drops all POSIX `fcntl` locks for the process.
+fn with_lock_fd<T>(
+    table_dir: &Path,
+    on_registered: impl FnOnce(RawFd) -> io::Result<T>,
+    on_unregistered: impl FnOnce(RawFd) -> io::Result<T>,
+) -> io::Result<Option<T>> {
     let path = table_dir.join(LOCK_FILE_NAME);
-    let registry = registry();
+    let mut registry = registry();
     let Some(key) = path_key(&path)? else {
         return Ok(None);
     };
-    if registry.contains_key(&key) {
-        return Ok(Some(local));
+    if let Some(entry) = registry.get(&key) {
+        return on_registered(entry.shared.fd).map(Some);
     }
 
-    // As above: the process holds no lock on this file, so closing this
-    // descriptor releases nothing.
     let c_path = path_to_cstring(&path)?;
+    // SAFETY: `c_path` is a valid NUL-terminated C string.
     let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDONLY) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
 
-    struct FdGuard(i32);
+    match fd_key(fd) {
+        Ok(opened_key) => {
+            if let Some(entry) = registry.get_mut(&opened_key) {
+                entry.extra_fds.push(fd);
+                return on_registered(entry.shared.fd).map(Some);
+            }
+        }
+        Err(error) => {
+            // SAFETY: `fd` was just opened and is not registered.
+            unsafe { libc::close(fd) };
+            return Err(error);
+        }
+    }
+
+    struct FdGuard(RawFd);
     impl Drop for FdGuard {
         fn drop(&mut self) {
+            // SAFETY: `self.0` is an unregistered descriptor owned by this call.
             unsafe { libc::close(self.0) };
         }
     }
     let _guard = FdGuard(fd);
-    probe(fd)
+    on_unregistered(fd).map(Some)
 }
 
 /// Read the sync data that follows the request list in an open lock file.
@@ -1095,6 +1136,16 @@ fn read_sync_payload(fd: RawFd) -> io::Result<Vec<u8>> {
         return Ok(Vec::new());
     }
     let info_len = u32::from_be_bytes(len_buf) as usize;
+    if info_len == 0 {
+        return Ok(Vec::new());
+    }
+    let available = fd_len(fd)?.saturating_sub(SYNC_PAYLOAD_OFFSET as u64);
+    if (info_len as u64) > available {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!("sync data truncated: expected {info_len}, got {available}"),
+        ));
+    }
     let mut payload = vec![0u8; info_len];
     let n = read_up_to_at(fd, &mut payload, SYNC_PAYLOAD_OFFSET)?;
     if n < info_len {
@@ -1106,7 +1157,7 @@ fn read_sync_payload(fd: RawFd) -> io::Result<Vec<u8>> {
     Ok(payload)
 }
 
-fn read_up_to_at(fd: RawFd, buf: &mut [u8], offset: i64) -> io::Result<usize> {
+pub(super) fn read_up_to_at(fd: RawFd, buf: &mut [u8], offset: i64) -> io::Result<usize> {
     let mut read = 0;
     while read < buf.len() {
         match read_at(fd, &mut buf[read..], offset + read as i64) {
@@ -1121,10 +1172,28 @@ fn read_up_to_at(fd: RawFd, buf: &mut [u8], offset: i64) -> io::Result<usize> {
 
 fn write_sync_payload(fd: RawFd, payload: &[u8]) -> io::Result<()> {
     let info_len = u32::try_from(payload.len()).map_err(io::Error::other)?;
-    write_all_at(fd, payload, SYNC_PAYLOAD_OFFSET)?;
-    write_all_at(fd, &info_len.to_be_bytes(), SIZEREQID as i64)?;
+    let len_bytes = info_len.to_be_bytes();
+    let total = SIZEINT + payload.len();
+    // Match casacore `LockFile::putInfo`: combine length + payload into a single
+    // pwrite for typical records so concurrent unlocked readers see a consistent
+    // length prefix and payload.
+    if total <= 1024 {
+        let mut buf = [0u8; 1024];
+        buf[..SIZEINT].copy_from_slice(&len_bytes);
+        buf[SIZEINT..total].copy_from_slice(payload);
+        write_all_at(fd, &buf[..total], SIZEREQID as i64)?;
+    } else {
+        let mut buf = Vec::with_capacity(total);
+        buf.extend_from_slice(&len_bytes);
+        buf.extend_from_slice(payload);
+        write_all_at(fd, &buf, SIZEREQID as i64)?;
+    }
+    fsync_fd(fd)
+}
+
+pub(super) fn fsync_fd(fd: RawFd) -> io::Result<()> {
     loop {
-        // SAFETY: the caller retains the registered descriptor.
+        // SAFETY: the caller retains a valid registered descriptor.
         if unsafe { libc::fsync(fd) } == 0 {
             return Ok(());
         }
@@ -1135,7 +1204,7 @@ fn write_sync_payload(fd: RawFd, payload: &[u8]) -> io::Result<()> {
     }
 }
 
-fn write_all_at(fd: RawFd, mut buf: &[u8], mut offset: i64) -> io::Result<()> {
+pub(super) fn write_all_at(fd: RawFd, mut buf: &[u8], mut offset: i64) -> io::Result<()> {
     while !buf.is_empty() {
         match write_at(fd, buf, offset) {
             Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
@@ -1159,11 +1228,20 @@ impl Drop for LockFile {
             return;
         };
         entry.handles -= 1;
+        if self.perm_locking {
+            let mut state = entry.shared.state();
+            state.perm_handles = state.perm_handles.saturating_sub(1);
+            if state.perm_handles == 0 && entry.handles > 0 {
+                let _ = entry.shared.set_lock(libc::F_UNLCK as i32, 2, 1);
+            }
+        }
         if entry.handles == 0 {
             let entry = registry.remove(&self.key).expect("registered lock file");
             // Closing the last descriptor also drops the in-use lock.
+            // SAFETY: no handle remains for this registered descriptor.
             unsafe { libc::close(entry.shared.fd) };
             for fd in entry.extra_fds {
+                // SAFETY: `fd` was stashed in `extra_fds` for this registry entry.
                 unsafe { libc::close(fd) };
             }
         }
@@ -1214,6 +1292,7 @@ fn fcntl_lock(fd: RawFd, lock_type: i32, start: i64, len: i64) -> io::Result<Fcn
         l_len: len,
         l_pid: 0,
     };
+    // SAFETY: `flock` is an initialized stack `libc::flock` and `fd` is open.
     if unsafe { libc::fcntl(fd, libc::F_SETLK, &mut flock) } == -1 {
         outcome_of_failed_lock(io::Error::last_os_error())
     } else {
@@ -1235,6 +1314,7 @@ fn fcntl_lock_wait(fd: RawFd, lock_type: i32, start: i64, len: i64) -> io::Resul
             l_len: len,
             l_pid: 0,
         };
+        // SAFETY: `flock` is an initialized stack `libc::flock` and `fd` is open.
         if unsafe { libc::fcntl(fd, libc::F_SETLKW, &mut flock) } != -1 {
             return Ok(FcntlOutcome::Granted);
         }
@@ -1266,6 +1346,7 @@ fn conflicting_lock(
         l_len: len,
         l_pid: 0,
     };
+    // SAFETY: `flock` is an initialized stack `libc::flock` and `fd` is open.
     if unsafe { libc::fcntl(fd, libc::F_GETLK, &mut flock) } == -1 {
         return Err(io::Error::last_os_error());
     }
@@ -1274,6 +1355,7 @@ fn conflicting_lock(
 
 /// Read from a file descriptor at a given offset using `pread`.
 fn read_at(fd: RawFd, buf: &mut [u8], offset: i64) -> io::Result<usize> {
+    // SAFETY: `buf` is valid writable memory for `buf.len()` bytes.
     let n = unsafe { libc::pread(fd, buf.as_mut_ptr().cast(), buf.len(), offset) };
     if n < 0 {
         Err(io::Error::last_os_error())
@@ -1285,7 +1367,7 @@ fn read_at(fd: RawFd, buf: &mut [u8], offset: i64) -> io::Result<usize> {
 /// Write to a file descriptor at a given offset using `pwrite`.
 fn write_at(fd: RawFd, buf: &[u8], offset: i64) -> io::Result<usize> {
     #[cfg(test)]
-    let buf = if offset >= SYNC_PAYLOAD_OFFSET {
+    let buf = if offset >= SIZEREQID as i64 {
         match SYNC_WRITE_FAULT.take() {
             Some(0) => return Err(io::Error::from_raw_os_error(libc::ENOSPC)),
             Some(count) => {
@@ -1297,6 +1379,7 @@ fn write_at(fd: RawFd, buf: &[u8], offset: i64) -> io::Result<usize> {
     } else {
         buf
     };
+    // SAFETY: `buf` is valid readable memory for `buf.len()` bytes.
     let n = unsafe { libc::pwrite(fd, buf.as_ptr().cast(), buf.len(), offset) };
     if n < 0 {
         Err(io::Error::last_os_error())
@@ -1312,8 +1395,9 @@ thread_local! {
 
 #[cfg(test)]
 pub(crate) fn inject_short_sync_write() {
-    // Reach the changed counters but leave part of the AipsIO record unwritten.
-    SYNC_WRITE_FAULT.set(Some(29));
+    // Reach the changed counters past the 4-byte info_len prefix, leaving part
+    // of the AipsIO record unwritten.
+    SYNC_WRITE_FAULT.set(Some(SIZEINT + 29));
 }
 
 /// Convert a `Path` to a C string for use with `libc::open`.
