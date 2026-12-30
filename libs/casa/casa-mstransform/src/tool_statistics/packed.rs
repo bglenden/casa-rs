@@ -135,15 +135,16 @@ pub(super) fn reduce(
     let Some(&first_channel) = axes.channels.first() else {
         return Ok(None);
     };
-    let channel_count = axes.channels.len();
-    if !axes
-        .channels
-        .iter()
-        .copied()
-        .eq(first_channel..first_channel + channel_count)
-    {
-        return Ok(None);
+    // Read the same contiguous physical range even when a later segment
+    // revisits earlier channels. Gaps still need the general cell reader.
+    let mut end_channel = first_channel;
+    for &channel in &axes.channels {
+        if channel < first_channel || channel > end_channel {
+            return Ok(None);
+        }
+        end_channel = end_channel.max(channel + 1);
     }
+    let channel_count = end_channel - first_channel;
     let bytes_per_row = channel_count
         .saturating_mul(axes.stored_correlations)
         .saturating_mul(kind.element_bytes(reduction.use_flags))
@@ -319,7 +320,7 @@ fn reduce_single_table(
                 &data,
                 &flags,
                 row_base,
-                channel_count,
+                first_channel,
                 axes,
                 kind,
                 reduction.use_flags,
@@ -391,7 +392,7 @@ fn reduce_multi_part(
                 data,
                 flags,
                 row_base,
-                channel_count,
+                first_channel,
                 axes,
                 kind,
                 reduction.use_flags,
@@ -484,7 +485,7 @@ fn push_row_samples(
     data: &TypedData,
     flags: &[bool],
     row_base: usize,
-    channel_count: usize,
+    first_channel: usize,
     axes: &SampleAxes,
     kind: PackedKind<'_>,
     use_flags: bool,
@@ -494,8 +495,8 @@ fn push_row_samples(
 ) {
     match (kind, data) {
         (PackedKind::Complex(_, component), TypedData::Complex(values)) => {
-            for channel in 0..channel_count {
-                let channel_base = row_base + channel * axes.stored_correlations;
+            for &channel in &axes.channels {
+                let channel_base = row_base + (channel - first_channel) * axes.stored_correlations;
                 for &correlation in &axes.correlations {
                     let offset = channel_base + correlation;
                     if !use_flags || !flags[offset] {
@@ -507,8 +508,8 @@ fn push_row_samples(
             }
         }
         (PackedKind::Flag, TypedData::Flag(values)) => {
-            for channel in 0..channel_count {
-                let channel_base = row_base + channel * axes.stored_correlations;
+            for &channel in &axes.channels {
+                let channel_base = row_base + (channel - first_channel) * axes.stored_correlations;
                 for &correlation in &axes.correlations {
                     let offset = channel_base + correlation;
                     let flag_val = values[offset];

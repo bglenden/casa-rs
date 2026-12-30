@@ -55,7 +55,8 @@ pub(crate) fn selection_from_options(
     }
 
     if full_row_grammar || flagdata {
-        selection = super::row_grammar::apply(ms, selection, options, flagdata)?;
+        selection =
+            super::row_grammar::apply(ms, selection, options, flagdata, work.retain_full_segments)?;
     }
     if !full_row_grammar {
         if !flagdata && let Some(spw) = options.spw.as_deref() {

@@ -23,6 +23,7 @@ pub(super) fn apply(
     mut compiled: CompiledMsSelection,
     options: &ListObsOptions,
     flagdata: bool,
+    retain_full_segments: bool,
 ) -> MsResult<CompiledMsSelection> {
     if let Some(text) = options.spw.as_deref().filter(|text| !text.is_empty()) {
         let spw = if flagdata {
@@ -39,7 +40,7 @@ pub(super) fn apply(
             }
             flagdata_channel_ranges(ms, &spw, false)?
         } else {
-            selected_channel_ranges(ms, &spw)?
+            channel_ranges(ms, &spw, retain_full_segments)?
         };
     }
     if let Some(text) = options.antenna.as_deref().filter(|text| !text.is_empty()) {
@@ -84,13 +85,6 @@ pub(super) fn apply(
         }
     }
     Ok(compiled)
-}
-
-pub(crate) fn selected_channel_ranges(
-    ms: &MeasurementSet,
-    spw: &SpwSelection,
-) -> MsResult<BTreeMap<i32, ChannelSelection>> {
-    channel_ranges(ms, spw, false)
 }
 
 fn channel_ranges(

@@ -770,7 +770,20 @@ pub fn resolve_casa_selection_with_system_budget(
     ms: &MeasurementSet,
     request: &MsSelection,
 ) -> MsResult<ResolvedMsSelection> {
-    resolve_selection_with_grammar(ms, request, RowGrammar::Casa)
+    resolve_selection_with_grammar(ms, request, RowGrammar::Casa, false)
+}
+
+/// Resolve CASA row selection with the system budget and retain each channel
+/// segment, including whole windows, for ordered iterator projections.
+/// Use [`ChannelSelection::indices_with_overlaps`] to expand the result.
+///
+/// # Errors
+/// Returns the same selection and budget errors as [`resolve_casa_selection_with_system_budget`].
+pub fn resolve_casa_selection_with_channel_segments(
+    ms: &MeasurementSet,
+    request: &MsSelection,
+) -> MsResult<ResolvedMsSelection> {
+    resolve_selection_with_grammar(ms, request, RowGrammar::Casa, true)
 }
 
 /// Compile the flag agent’s time expression with defaults taken from the selected MAIN row.
@@ -804,6 +817,7 @@ pub fn resolve_flagdata_selection_with_system_budget(
         RowGrammar::FlagData {
             agent_time_default_row,
         },
+        false,
     )
 }
 
@@ -849,7 +863,7 @@ pub(crate) fn resolve_row_indices_with_grammar(
     request: &MsSelection,
     grammar: RowGrammar,
 ) -> MsResult<Vec<usize>> {
-    resolve_selection_with_grammar(ms, request, grammar)
+    resolve_selection_with_grammar(ms, request, grammar, false)
         .map(|resolved| resolved.row_indices().collect())
 }
 
@@ -857,12 +871,16 @@ fn resolve_selection_with_grammar(
     ms: &MeasurementSet,
     request: &MsSelection,
     grammar: RowGrammar,
+    retain_full_segments: bool,
 ) -> MsResult<ResolvedMsSelection> {
     ms.resolve_rows(
         request,
         default_selection_budget()?,
         grammar,
-        SelectionWork::default(),
+        SelectionWork {
+            retain_full_segments,
+            ..Default::default()
+        },
         usize::MAX,
     )
     .map(|(resolved, _)| resolved)
@@ -1165,6 +1183,7 @@ impl MeasurementSet {
             SelectionWork {
                 cancellation: Some(cancellation),
                 after_block: Some(&after_block),
+                ..Default::default()
             },
             block_limit.get(),
         )
@@ -1223,6 +1242,7 @@ pub enum MsSelectionReadBlock {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SelectionWork<'a> {
+    retain_full_segments: bool,
     cancellation: Option<&'a Cancellation>,
     after_block: Option<&'a dyn Fn(MsSelectionReadBlock)>,
 }
