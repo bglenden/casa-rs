@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use casa_core::measures::MjdHighPrec;
+use casa_core::measures::{MeasureError, MjdHighPrec};
 use casa_ms::observation_io::creation::{
     Loss, Msv2CreationPartition, catalogue_for_creation, default_memory_bytes, losses,
 };
@@ -423,11 +423,25 @@ fn unix_utc(seconds_tai: f64, frame: &MeasFrame) -> Result<f64, VlaError> {
         ),
         EpochRef::TAI,
     );
+    const LEAP_DAY_REFUSAL: &str =
+        "archive timestamps on a leap-second day are outside the MSv4 UNIX/UTC profile";
     let convert = |epoch: &MEpoch, scale| {
         epoch.convert_to(scale, frame).map_err(|error| {
-            refused(format!(
-                "cannot convert an archive timestamp to MSv4 UNIX/UTC: {error}"
-            ))
+            // `casa-measures` rejects instants inside an inserted positive leap
+            // second (#3373) before the day-length check below can run.
+            if matches!(
+                &error,
+                MeasureError::ModelError {
+                    model: "TAI_UTC",
+                    reason,
+                } if reason.contains("positive leap second")
+            ) {
+                refused(LEAP_DAY_REFUSAL)
+            } else {
+                refused(format!(
+                    "cannot convert an archive timestamp to MSv4 UNIX/UTC: {error}"
+                ))
+            }
         })
     };
     let utc = convert(&tai, EpochRef::UTC)?;
@@ -443,9 +457,7 @@ fn unix_utc(seconds_tai: f64, frame: &MeasFrame) -> Result<f64, VlaError> {
     if ((end.value() - begin.value()) * DAY_S - DAY_S).abs() > 1e-6
         || ((roundtrip.value() - tai.value()) * DAY_S).abs() > 1e-6
     {
-        return Err(refused(
-            "archive timestamps on a leap-second day are outside the MSv4 UNIX/UTC profile",
-        ));
+        return Err(refused(LEAP_DAY_REFUSAL));
     }
     Ok((utc.value() - MjdHighPrec::new(UNIX_EPOCH, 0.0)) * DAY_S)
 }
@@ -641,7 +653,7 @@ mod tests {
         // second and the preceding UTC day have no encoding in this
         // writer's uniform 86,400-seconds-per-day convention.
         let next = 57_754.0 * DAY_S;
-        for time in [next - 1.0, next + 36.5] {
+        for time in [next - 1.0, next + 36.0, next + 36.5] {
             let error = unix_utc(time, &frame).unwrap_err();
             assert!(matches!(
                 error,
@@ -654,5 +666,13 @@ mod tests {
         }
         let expected = (57_754.0 - UNIX_EPOCH) * DAY_S + 0.5;
         assert!((unix_utc(next + 37.5, &frame).unwrap() - expected).abs() <= 1e-6);
+
+        let missing = unix_utc(next + 37.5, &MeasFrame::new()).unwrap_err();
+        assert!(
+            missing
+                .to_string()
+                .contains("cannot convert an archive timestamp"),
+            "{missing}"
+        );
     }
 }

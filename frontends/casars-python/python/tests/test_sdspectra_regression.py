@@ -169,11 +169,36 @@ def test_msv4_smoothing_matches_casa(tmp_path, reference_root, kernel):
             np.testing.assert_array_equal(actual["flag"][..., order], expected["FLAG"][..., ref])
             np.testing.assert_allclose(actual["data"][..., order], expected["DATA"][..., ref],
                                        rtol=2e-6, atol=1e-5)
+            # Under #3358, width=1 ms.getdata returns the full-window mean of finite
+            # positive channel weights. Check both that summary and the stored spectra.
+            raw_weights = ms.getdata(["weight", "time"])
+            raw_order = np.argsort(raw_weights["time"])
+            ref_weights = expected["WEIGHT_SPECTRUM"][..., ref]
+            valid = np.isfinite(ref_weights) & (ref_weights > 0)
+            expected_mean = np.where(valid, ref_weights, 0.0).sum(axis=1) / np.maximum(
+                valid.sum(axis=1), 1
+            )
+            np.testing.assert_allclose(
+                raw_weights["weight"][:, raw_order], expected_mean, rtol=2e-6, atol=1e-5
+            )
             for channel in (0, 2, 50, 95):
-                assert ms.selectchannel(nchan=1, start=channel, width=1, inc=1)
-                weight = ms.getdata(["weight"])["weight"]
-                np.testing.assert_allclose(weight[:, order], expected["WEIGHT_SPECTRUM"][:, channel, :][:, ref],
-                                           rtol=2e-6, atol=1e-5)
+                chan_ms = tmp_path / f"chan_{channel}.ms"
+                tasks.split(
+                    vis=str(product),
+                    outputvis=str(chan_ms),
+                    spw=f"0:{channel},1:{channel}",
+                    datacolumn="data",
+                    outformat="msv2",
+                )
+                with opened(chan_ms) as chan_table:
+                    weight = chan_table.getcol("WEIGHT")
+                    chan_order = np.argsort(chan_table.getcol("TIME"))
+                np.testing.assert_allclose(
+                    weight[:, chan_order],
+                    expected["WEIGHT_SPECTRUM"][:, channel, :][:, ref],
+                    rtol=2e-6,
+                    atol=1e-5,
+                )
         finally:
             ms.close()
 
