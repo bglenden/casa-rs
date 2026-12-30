@@ -15,9 +15,8 @@
 //! `setconfig` also logs "The sm tool must be opened first."; a failure CASA
 //! reports by logging and returning `False` is logged at ERROR on the Python
 //! logger `casars.tools.simulator`; a failure CASA raises is a
-//! `RuntimeError`. What CASA does and casa-rs does not yet (a whole method,
-//! or a mode such as `setnoise(OTF=False)`) raises
-//! `NotImplementedError` naming the phase that implements it.
+//! `RuntimeError`. Unimplemented methods and modes raise
+//! `NotImplementedError`.
 //!
 //! Divergence: the MeasurementSet is written at `close` or `done` (and by an
 //! `open` that replaces the session), never while observing, so `predict`
@@ -68,8 +67,8 @@ pub(crate) struct Session {
 ///   machine's free memory.
 /// - `backend` is the device to predict on: `'auto'` (the machine's Metal
 ///   device when it has one, else the CPU), `'cpu'` or `'metal'`; `'metal'`
-///   on a machine without a Metal device raises `RuntimeError`. Noise is
-///   computed on the CPU whatever the backend.
+///   on a machine without a Metal device raises `RuntimeError`. Metal prediction
+///   can add simple noise on the device. Otherwise the CPU adds it.
 /// - `workers` is the number of threads `close` keeps busy, the writer's
 ///   among them; `None` takes three quarters of the machine's threads, at
 ///   most its performance cores.
@@ -830,15 +829,24 @@ impl PySimulator {
         stubs::deprecated_oldsetnoise()
     }
 
-    /// Add a noise term with the current seed. `mode='simplenoise'` adds
-    /// σ = `simplenoise` (Jy) to each real and imaginary part;
-    /// `mode='tsys-manual'` adds the σ of each row's system temperature
-    /// (`tau`, `tatmos`, the efficiencies, `trx`, `tground`, `tcmb`,
-    /// `senscoeff`, `rxtype`, the row's dishes, elevations, channel width
-    /// and integration time); `mode='tsys-atm'` the σ of each row's and
-    /// channel's, its atmosphere ATM's for `pwv`, `pground`, `relhum`,
-    /// `altitude`, `waterheight` and `tground`. `OTF=False`, and a Tsys
-    /// mode with a `table`, raise `NotImplementedError`.
+    /// Add a noise term with the current seed. Each `corrupt` draws fresh
+    /// noise by default. `OTF=False` reuses the same additive noise.
+    ///
+    /// In `mode='simplenoise'`, `simplenoise` gives the standard deviation
+    /// in Jy of each real and imaginary component of a cross-correlation.
+    /// Autocorrelations get real noise only.
+    ///
+    /// `mode='tsys-manual'` derives the standard deviation per row from
+    /// the system temperature (`tau`, `tatmos`, `trx`, `tground`, `tcmb`,
+    /// `rxtype`), efficiencies, `senscoeff`, dish sizes, elevations,
+    /// channel width and integration time. `mode='tsys-atm'` uses ATM
+    /// per row and channel with `pwv`, `pground`, `relhum`, `altitude`,
+    /// `waterheight` and `tground`.
+    ///
+    /// For MSv2, `table='noise.cal'` makes `close` write `noise.A.cal`
+    /// for `OTF=False` and `noise.T.cal` for either Tsys mode.
+    /// For MSv4, leave `table=''`. Requesting either output table makes
+    /// `close` fail while looking for the MSv2 file `table.dat`.
     #[allow(unused_variables, non_snake_case, clippy::too_many_arguments)]
     #[pyo3(
         signature = (
