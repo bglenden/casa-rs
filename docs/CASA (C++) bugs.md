@@ -31,6 +31,30 @@ treats the transposed cell as defined and empty. The regression tests are
 `transpose_preserves_empty_axes_with_or_without_a_mask` and
 `mask_reductions_admit_only_selected_boolean_cells`.
 
+## TaQL can combine different observing days in one date group
+
+In CASA 6.7.6.14, make a table `tab` with a scalar string column `STAMP`
+containing `2024-02-28`, `2024-03-01`, `2024-02-29`, `2024-02-28`,
+`2024-03-01` and `2024-03-01` in that order. Projecting
+`DATETIME(STAMP)` gives the expected Modified Julian Dates 60368, 60370,
+60369, 60368, 60370 and 60370. Yet the following query returns a single
+count of 6.
+
+```sql
+SELECT GCOUNT() AS V FROM tab GROUP BY DATETIME(STAMP)
+```
+
+Casacore stores a date key as a number but compares its unused string
+field when ordering keys. All six keys therefore compare alike.
+The Rust `Table::query_result` path returns no rows for this grouping.
+It hashes the dates but fails to recognize even equal dates when
+retrieving the groups.
+
+For these date strings, using `GROUP BY MJD(DATETIME(STAMP))` instead
+gives the three expected counts of 2, 3 and 1 in both implementations.
+The numeric key preserves the distinctions already present in the
+projected dates.
+
 ## Large spectral-window strides can select every channel (#21)
 
 CASA 6.7.6.14 on Linux with `ms_trial.ms` returns `[0, 2, 7, 1]` from
