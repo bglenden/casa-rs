@@ -23,9 +23,9 @@ mod plan;
 use plan::MIN_STREAMING_CHUNK_SAMPLES;
 use plan::{INGEST_CHUNKS_PER_WORKER, max_pending_blocks};
 pub use plan::{
-    WStackResidency, WStackStoreState, plan_wstack_residency, wstack_ingest_scratch_bytes,
-    wstack_layer_working_bytes, wstack_pass_owners, wstack_store_estimated_bytes,
-    wstack_write_chunk_block_bytes,
+    WStackResidency, WStackStoreState, WStackWriteQueue, plan_wstack_residency,
+    wstack_ingest_scratch_bytes, wstack_layer_working_bytes, wstack_pass_owners,
+    wstack_store_estimated_bytes, wstack_write_chunk_block_bytes, wstack_write_values_bytes,
 };
 
 #[cfg(test)]
@@ -396,8 +396,8 @@ pub fn run_wstack_predict_to_sink<D: DeviceDriver>(
         metal_stage_timing,
     )?;
     let npol = operator.polarization().correlations().len();
-    let max_block = source.maximum_block();
     let layout = source.maximum_block_layout();
+    let max_block = layout.shape;
     let chunk_cap = chunk_samples.max(1);
     let pending_cap = max_pending_blocks(layout, chunk_cap);
     source
@@ -408,13 +408,13 @@ pub fn run_wstack_predict_to_sink<D: DeviceDriver>(
         )
         .map_err(PassError::Source)?;
 
-    let mut builder = WStackSampleStore::builder(plan.clone());
+    let mut builder: Option<WStackStoreBuilder> = None;
     let mut pending_blocks: Vec<NativeBlock> = Vec::with_capacity(pending_cap);
     let mut row_buf = SampleBuffer::with_capacity(npol, max_block.channels().max(1));
     let mut values =
         vec![Complex32::default(); max_block.rows * max_block.channels() * max_block.correlations];
 
-    let flush_chunk = |builder: &mut WStackStoreBuilder,
+    let flush_chunk = |builder: &mut Option<WStackStoreBuilder>,
                        pending: &mut Vec<NativeBlock>,
                        exec: &mut WStackExecutor,
                        values: &mut [Complex32],
@@ -423,14 +423,14 @@ pub fn run_wstack_predict_to_sink<D: DeviceDriver>(
         if pending.is_empty() {
             return Ok(());
         }
-        let (preds, expected_samples) = if builder.is_empty() {
-            (Vec::new(), 0)
-        } else {
-            let finished = std::mem::replace(builder, WStackSampleStore::builder(plan.clone()))
-                .finish(team)?;
-            let total = finished.total_samples();
-            let preds = exec.predict_shifted(&finished, model, ModelPrescale::Unit, team)?;
-            (preds, total)
+        let (preds, expected_samples) = match builder.take() {
+            Some(b) if !b.is_empty() => {
+                let finished = b.finish(team)?;
+                let total = finished.total_samples();
+                let preds = exec.predict_shifted(&finished, model, ModelPrescale::Unit, team)?;
+                (preds, total)
+            }
+            _ => (Vec::new(), 0),
         };
         let mut cursor = 0_usize;
         for blk in pending.drain(..) {
@@ -468,10 +468,17 @@ pub fn run_wstack_predict_to_sink<D: DeviceDriver>(
             .fill_with(&mut block, Some(team))
             .map_err(PassError::Source)?
         {
+            drop(block);
             break;
         }
-        let block_est = block.len() * block.channels();
-        if !pending_blocks.is_empty() && builder.len() + block_est > chunk_cap {
+        let block_est = block.len().saturating_mul(block.channels());
+        if !pending_blocks.is_empty()
+            && builder
+                .as_ref()
+                .map_or(0, WStackStoreBuilder::len)
+                .saturating_add(block_est)
+                > chunk_cap
+        {
             flush_chunk(
                 &mut builder,
                 &mut pending_blocks,
@@ -480,6 +487,7 @@ pub fn run_wstack_predict_to_sink<D: DeviceDriver>(
                 sink,
             )?;
         }
+        let b = builder.get_or_insert_with(|| WStackSampleStore::builder(plan.clone()));
         for row_idx in 0..block.len() {
             row_buf.clear();
             place_prediction_only_row(
@@ -489,7 +497,7 @@ pub fn run_wstack_predict_to_sink<D: DeviceDriver>(
                 &block.row(0, row_idx),
                 &mut row_buf,
             );
-            builder.push_block_with_options(&row_buf.block(), true, None)?;
+            b.push_block_with_options(&row_buf.block(), true, None)?;
         }
         pending_blocks.push(block);
     }
@@ -770,7 +778,7 @@ fn run_wstack_streaming_write_predictions<D: DeviceDriver>(
         )
         .map_err(PassError::Source)?;
 
-    let mut builder = WStackSampleStore::builder(pass.plan.clone());
+    let mut builder: Option<WStackStoreBuilder> = None;
     let mut pending_blocks: Vec<NativeBlock> = Vec::with_capacity(pending_cap);
     let mut values =
         vec![Complex32::default(); max_block.rows * max_block.channels() * max_block.correlations];
@@ -778,7 +786,7 @@ fn run_wstack_streaming_write_predictions<D: DeviceDriver>(
     let mut total_samples = 0_u64;
     let mut blocks = 0_u64;
 
-    let flush_chunk = |builder: &mut WStackStoreBuilder,
+    let flush_chunk = |builder: &mut Option<WStackStoreBuilder>,
                        pending: &mut Vec<NativeBlock>,
                        exec: &mut WStackExecutor,
                        total_images: &mut Option<NormalImages>,
@@ -788,25 +796,25 @@ fn run_wstack_streaming_write_predictions<D: DeviceDriver>(
         if pending.is_empty() {
             return Ok(());
         }
-        let (preds, expected_samples) = if builder.is_empty() {
-            (Vec::new(), 0)
-        } else {
-            let store = std::mem::replace(builder, WStackSampleStore::builder(pass.plan.clone()))
-                .finish(team)?;
-            let total = store.total_samples();
-            let (chunk_img, preds_opt) = exec.predict_and_grid_residual(
-                &store,
-                model,
-                ModelPrescale::Unit,
-                pass.modes,
-                true,
-                team,
-            )?;
-            match total_images {
-                Some(acc) => accumulate_normal_images(acc, &chunk_img),
-                None => *total_images = Some(chunk_img),
+        let (preds, expected_samples) = match builder.take() {
+            Some(b) if !b.is_empty() => {
+                let store = b.finish(team)?;
+                let total = store.total_samples();
+                let (chunk_img, preds_opt) = exec.predict_and_grid_residual(
+                    &store,
+                    model,
+                    ModelPrescale::Unit,
+                    pass.modes,
+                    true,
+                    team,
+                )?;
+                match total_images {
+                    Some(acc) => accumulate_normal_images(acc, &chunk_img),
+                    None => *total_images = Some(chunk_img),
+                }
+                (preds_opt.expect("return_predictions requested"), total)
             }
-            (preds_opt.expect("return_predictions requested"), total)
+            _ => (Vec::new(), 0),
         };
         let mut cursor = 0_usize;
         for blk in pending.drain(..) {
@@ -848,11 +856,18 @@ fn run_wstack_streaming_write_predictions<D: DeviceDriver>(
             .fill_with(&mut block, Some(team))
             .map_err(PassError::Source)?
         {
+            drop(block);
             break;
         }
         blocks += 1;
-        let block_est = block.len() * block.channels();
-        if !pending_blocks.is_empty() && builder.len() + block_est > chunk_cap {
+        let block_est = block.len().saturating_mul(block.channels());
+        if !pending_blocks.is_empty()
+            && builder
+                .as_ref()
+                .map_or(0, WStackStoreBuilder::len)
+                .saturating_add(block_est)
+                > chunk_cap
+        {
             flush_chunk(
                 &mut builder,
                 &mut pending_blocks,
@@ -862,6 +877,7 @@ fn run_wstack_streaming_write_predictions<D: DeviceDriver>(
                 sink,
             )?;
         }
+        let b_store = builder.get_or_insert_with(|| WStackSampleStore::builder(pass.plan.clone()));
         for slice in slices(block.len(), count, rows_per_chunk) {
             let mut used = 0;
             for ((range, _), rows) in chunks.iter_mut().zip(chunk_ranges(slice, count)) {
@@ -888,7 +904,7 @@ fn run_wstack_streaming_write_predictions<D: DeviceDriver>(
             for (_, buffer) in &chunks[..used] {
                 let b = buffer.block();
                 total_samples += count_weighted_samples(&b);
-                builder.push_block_with_options(&b, true, None)?;
+                b_store.push_block_with_options(&b, true, None)?;
             }
         }
         pending_blocks.push(block);

@@ -6,8 +6,8 @@
 use casa_imaging_model::{ContinuumFitRule, SequentialContinuumTransform};
 use casa_imaging_runtime::pass::SourceError;
 
-use super::observation_source::BatchRoute;
 pub(crate) use super::observation_source::BatchWriter as VisibilityWriter;
+use super::observation_source::{BatchRoute, WriteCharge};
 
 /// Where the visibilities go: the update session of the batch route the
 /// run reads.
@@ -15,10 +15,10 @@ pub(crate) use super::observation_source::BatchWriter as VisibilityWriter;
 pub(crate) struct VisibilityWriteTarget<'a>(pub(crate) &'a BatchRoute);
 
 impl<'a> VisibilityWriteTarget<'a> {
-    /// Heap bytes the write holds at most, admitted with the pass that
-    /// writes ([`BatchRoute::write_bytes`]).
-    pub(crate) fn retained_bytes(&self) -> Result<u64, SourceError> {
-        self.0.write_bytes()
+    /// Structured heap-byte breakdown the write holds at most
+    /// ([`BatchRoute::write_charge`]).
+    pub(crate) fn write_charge(&self) -> Result<WriteCharge, SourceError> {
+        self.0.write_charge()
     }
 
     /// Whether CASA follows the final major cycle with a separate parent

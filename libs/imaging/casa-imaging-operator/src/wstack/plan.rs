@@ -460,8 +460,8 @@ impl WStackPlan {
         num_complex::Complex64::new(c, s)
     }
 
-    /// Bytes of one `w`-layer's active grids + FFT scratch + output image
-    /// accumulators for `modes` at `precision` (CPU path).
+    /// Bytes of one `w`-layer's active grids, pixel geometry, FFT scratch, and
+    /// output image accumulators for `modes` at `precision` (CPU path).
     #[must_use]
     pub fn cpu_layer_bytes(&self, modes: ModeSet, precision: GridPrecision) -> u64 {
         let grid_cells = self.geometry.cells() as u64;
@@ -479,20 +479,50 @@ impl WStackPlan {
         } else {
             0
         };
-        let active_terms = data_terms.max(psf_terms).max(1);
-        let total_terms = data_terms + psf_terms;
+        let total_terms = data_terms.saturating_add(psf_terms);
         let complex_bytes: u64 = match precision {
             GridPrecision::F32 => 8,
             GridPrecision::F64 => 16,
         };
-        // One streaming w-layer grid per active term & gpol + FFT planning scratch
-        // + f64 sky accumulation buffers + output f32 NormalImages.
-        let layer_grid = active_terms * gpols * grid_cells * complex_bytes;
-        let sky_acc_elem = if gpols > 1 { 16_u64 } else { 8_u64 };
-        let sky_accum = total_terms * gpols * img_cells * sky_acc_elem;
-        let out_images = total_terms * req_pols * img_cells * 4;
+        let pixel_geom = 2_u64
+            .saturating_mul(img_cells)
+            .saturating_mul(size_of::<f64>() as u64);
+        let fft_scratch = if total_terms > 0 {
+            grid_cells.saturating_mul(complex_bytes)
+        } else {
+            0
+        };
+        let layer_grid = total_terms
+            .saturating_mul(gpols)
+            .saturating_mul(grid_cells)
+            .saturating_mul(complex_bytes);
+        let sky_accum = total_terms
+            .saturating_mul(gpols)
+            .saturating_mul(img_cells)
+            .saturating_mul(size_of::<num_complex::Complex64>() as u64);
+        let out_images = total_terms
+            .saturating_mul(req_pols)
+            .saturating_mul(img_cells)
+            .saturating_mul(size_of::<f32>() as u64);
+        // `layer_grids` and FFT scratch drop before `finalize_normal_images` allocates `out_images`.
+        let adjoint_peak =
+            sky_accum.saturating_add(layer_grid.saturating_add(fft_scratch).max(out_images));
+        let forward_peak = if data_terms > 0 {
+            data_terms
+                .saturating_mul(gpols)
+                .saturating_mul(
+                    img_cells
+                        .saturating_mul(size_of::<num_complex::Complex64>() as u64)
+                        .saturating_add(grid_cells.saturating_mul(complex_bytes)),
+                )
+                .saturating_add(grid_cells.saturating_mul(complex_bytes))
+        } else {
+            0
+        };
         let planning = crate::grid_planning_bytes(self.geometry.cells());
-        layer_grid + sky_accum + out_images + planning
+        pixel_geom
+            .saturating_add(adjoint_peak.max(forward_peak))
+            .saturating_add(planning)
     }
 
     /// Bytes of the per-sample prediction vector `predicted[n_samples * gpols]`

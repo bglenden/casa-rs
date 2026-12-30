@@ -186,7 +186,7 @@ pub fn drive_batch_write(
     };
     read(source(), planes, planes)?;
     let target = VisibilityWriteTarget(&admitted.value);
-    let write = target.retained_bytes().map_err(failed)?;
+    let write = target.write_charge().map_err(failed)?.bytes();
     let mut source = source();
     let layout = source.maximum_block_layout();
     let maximum = layout.shape;

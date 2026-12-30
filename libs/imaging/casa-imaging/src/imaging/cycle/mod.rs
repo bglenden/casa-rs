@@ -211,9 +211,9 @@ struct Run<'a> {
     /// Whether each Metal backend logs its timing.
     metal_stage_timing: bool,
     visibility_write: Option<VisibilityWriteTarget<'a>>,
-    /// What the visibility write holds, admitted with the pass that writes;
-    /// zero when nothing is written.
-    visibility_write_bytes: u64,
+    /// Structured heap-byte upper bound of the visibility write, admitted with
+    /// the pass that writes; zero when nothing is written.
+    visibility_write_charge: super::observation_source::WriteCharge,
     /// Planes per wave of the most finely waved pass so far.
     planes_per_wave: Option<u32>,
     /// Each image plane's start-model flux, in `.model`'s units.
@@ -482,7 +482,7 @@ fn predict_final_model(
         .as_ref()
         .is_some_and(VisibilityWriteTarget::predicts_final_model)
     {
-        let plan = prediction::admit_model(run)?;
+        let plan = prediction::admit_model(run, false)?;
         let corrected = if run
             .visibility_write
             .as_ref()
@@ -496,7 +496,7 @@ fn predict_final_model(
         outcome.visibility_products = Some(VisibilityProductCompletion::new(corrected + model));
         return Ok(outcome);
     }
-    let plan = prediction::admit_model(run)?;
+    let plan = prediction::admit_model(run, true)?;
     let written = prediction::write_tuned(run, outcome.scientific.final_model(), plan)?;
     if outcome.major_cycle_count > 0 {
         outcome.major_cycle_count += 1;
@@ -606,13 +606,13 @@ impl<'a> Run<'a> {
         );
         let stitch = ChartStitch::new(problem, charts.clone());
         let facet_weights = stitch.reserve_weights(&host, &policy)?;
-        let visibility_write_bytes = inputs
+        let visibility_write_charge = inputs
             .visibility_write
             .as_ref()
-            .map(VisibilityWriteTarget::retained_bytes)
+            .map(VisibilityWriteTarget::write_charge)
             .transpose()
             .map_err(|error| ImagingError::Pass(PassError::VisibilityWrite(error)))?
-            .unwrap_or(0);
+            .unwrap_or_default();
         let initial = ModeSet {
             data: !psf_only,
             psf: true,
@@ -652,7 +652,7 @@ impl<'a> Run<'a> {
             write: inputs.visibility_write.as_ref().map(|_| {
                 let seeded = (inputs.has_model_seed(), reseed.is_some());
                 let (modes, with_model) = write_pass(problem, inputs.forms, initial, seeded);
-                (modes, with_model, visibility_write_bytes)
+                (modes, with_model, visibility_write_charge.bytes())
             }),
             spill_directory: inputs.spill_directory,
             weight_image,
@@ -759,7 +759,7 @@ impl<'a> Run<'a> {
             backend,
             metal_stage_timing: inputs.diagnostics.metal_stage_timing,
             visibility_write: inputs.visibility_write,
-            visibility_write_bytes,
+            visibility_write_charge,
             planes_per_wave: None,
             start_model_flux: Vec::new(),
             weight_image,
@@ -845,12 +845,7 @@ impl<'a> Run<'a> {
         } else {
             0
         };
-        let plan = self.admit_pass(
-            modes,
-            with_model,
-            self.visibility_write_bytes + seeding,
-            true,
-        )?;
+        let plan = self.admit_pass(modes, with_model, seeding, true)?;
         if plan.value.residency != Residency::All {
             return Err(ImagingError::Pass(PassError::VisibilityWriteWaves));
         }
@@ -884,12 +879,11 @@ impl<'a> Run<'a> {
                     .is_some_and(ExistingProducts::residual_in_image_units)
         });
         let seeding = saved_seed.map_or(0, |_| self.seeding_bytes());
-        let besides = self.write_bytes(last) + seeding;
         let writes = self.writes(last);
         let Admitted {
             value: plan,
             reservation: mut pass,
-        } = match self.admit_pass(ModeSet::DATA, true, besides, writes) {
+        } = match self.admit_pass(ModeSet::DATA, true, seeding, writes) {
             Ok(admitted) => admitted,
             Err(ImagingError::Admission(_))
                 if self.metal_cache.is_some()
@@ -899,7 +893,7 @@ impl<'a> Run<'a> {
                         .is_some_and(|ws| ws.state.store.is_some()) =>
             {
                 self.drop_metal_cache();
-                self.admit_pass(ModeSet::DATA, true, besides, writes)?
+                self.admit_pass(ModeSet::DATA, true, seeding, writes)?
             }
             Err(error) => return Err(error),
         };
@@ -923,16 +917,6 @@ impl<'a> Run<'a> {
         pass.join(results);
         self.retain(&major, pass)?;
         Ok(major)
-    }
-
-    /// What the pass holds for the visibility write: the write's bytes on
-    /// the last pass, which writes.
-    fn write_bytes(&self, last: bool) -> u64 {
-        if self.writes(last) {
-            self.visibility_write_bytes
-        } else {
-            0
-        }
     }
 
     /// The separate parent prediction and corrected-data traversals run
@@ -1118,7 +1102,12 @@ impl<'a> Run<'a> {
         let cube_wave = self.cube_weights.as_ref().map_or(0, |store| {
             store.wave_bytes(self.source.maximum_block(), workers)
         });
-        let besides = besides + image_reader + cube_wave;
+        let write_bytes = if writes {
+            self.visibility_write_charge.bytes()
+        } else {
+            0
+        };
+        let besides = besides + image_reader + cube_wave + write_bytes;
         let domains = pass_domains(&self.domains, workers, self.backend, self.row_work(modes));
         let mut demand = WaveDemand {
             domains: &domains,

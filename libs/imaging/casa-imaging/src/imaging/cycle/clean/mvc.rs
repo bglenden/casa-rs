@@ -244,12 +244,7 @@ impl Run<'_> {
         let Admitted {
             value: plan,
             reservation: mut pass,
-        } = self.admit_pass(
-            ModeSet::DATA,
-            true,
-            self.write_bytes(last),
-            self.writes(last),
-        )?;
+        } = self.admit_pass(ModeSet::DATA, true, 0, self.writes(last))?;
         pass.join(projected.reservation);
         let cycle = MajorCycle::refresh(
             self.problem,

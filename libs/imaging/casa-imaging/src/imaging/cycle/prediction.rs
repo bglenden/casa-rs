@@ -44,9 +44,12 @@ pub(super) fn write_corrected(run: &mut Run<'_>) -> Result<u64, ImagingError> {
 /// Reserve the final predictor and writer before either split traversal
 /// can change the observation. The same reservation covers the corrected
 /// traversal, whose source and writer are a subset of this demand.
-pub(super) fn admit_model(run: &Run<'_>) -> Result<Admitted<PassPlan>, ImagingError> {
+pub(super) fn admit_model(
+    run: &mut Run<'_>,
+    reuse_wstack: bool,
+) -> Result<Admitted<PassPlan>, ImagingError> {
     if run.wstack.is_some() {
-        return super::wstack::admit_predict(run);
+        return super::wstack::admit_predict(run, reuse_wstack);
     }
     let team = run.teams.streaming();
     let layout = run.source.maximum_block_layout();
@@ -62,12 +65,7 @@ pub(super) fn admit_model(run: &Run<'_>) -> Result<Admitted<PassPlan>, ImagingEr
     );
     // The full major-wave demand bounds model preparation; predictor scratch
     // is admitted separately. The source already admits its blocks and output.
-    let plan = run.admit_pass(
-        ModeSet::DATA,
-        true,
-        run.visibility_write_bytes + predictor_bytes,
-        true,
-    )?;
+    let plan = run.admit_pass(ModeSet::DATA, true, predictor_bytes, true)?;
     if plan.value.residency != Residency::All {
         return Err(ImagingError::Pass(PassError::VisibilityWriteWaves));
     }

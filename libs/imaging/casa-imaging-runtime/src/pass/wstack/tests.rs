@@ -152,6 +152,7 @@ fn residency_planner_switches_to_bounded_streaming_chunks_under_tight_budget() {
         ModeSet::DATA_PSF,
         false,
         false,
+        None,
         GridPrecision::F32,
         BackendChoice::Cpu,
         None,
@@ -160,13 +161,15 @@ fn residency_planner_switches_to_bounded_streaming_chunks_under_tight_budget() {
     );
     assert!(matches!(ample, WStackResidency::Resident { .. }));
 
+    let read_budget = 2_600_000_000_u64;
     let tight = plan_wstack_residency(
         &plan,
         n_samples,
-        2_500_000_000,
+        read_budget,
         ModeSet::DATA,
         true,
         false,
+        None,
         GridPrecision::F32,
         BackendChoice::Cpu,
         None,
@@ -188,7 +191,15 @@ fn residency_planner_switches_to_bounded_streaming_chunks_under_tight_budget() {
     }
 
     // Uncached final pass writing predicted model visibilities must return
-    // `StreamingChunks` whose `OwnerBytes` accounts for `pending_blocks` + output buffer.
+    // `StreamingChunks` whose `OwnerBytes` accounts for `pending_blocks`
+    // (including `NativeBlock` vector headers), provenance queue slots, and
+    // output buffer.
+    let write_queue = WStackWriteQueue {
+        entry_slot_bytes: 256,
+        block_bytes: 64 * 1024,
+        partition_bytes: 32 * 96,
+        partition_count: 32,
+    };
     let write_budget = 3_000_000_000_u64;
     let tight_write = plan_wstack_residency(
         &plan,
@@ -197,6 +208,7 @@ fn residency_planner_switches_to_bounded_streaming_chunks_under_tight_budget() {
         ModeSet::DATA,
         true,
         true,
+        Some(write_queue),
         GridPrecision::F32,
         BackendChoice::Cpu,
         None,
@@ -215,6 +227,7 @@ fn residency_planner_switches_to_bounded_streaming_chunks_under_tight_budget() {
         ModeSet::DATA,
         true,
         true,
+        Some(write_queue),
         GridPrecision::F32,
         BackendChoice::Cpu,
         None,
@@ -234,6 +247,7 @@ fn residency_planner_switches_to_bounded_streaming_chunks_under_tight_budget() {
         ModeSet::DATA,
         true,
         false,
+        None,
         GridPrecision::F32,
         BackendChoice::Cpu,
         None,
@@ -241,8 +255,8 @@ fn residency_planner_switches_to_bounded_streaming_chunks_under_tight_budget() {
         4,
     );
     assert!(
-        owners_tight_read.total() <= 2_500_000_000,
-        "planned read StreamingChunks must never exceed budget ({} > 2_500_000_000)",
+        owners_tight_read.total() <= read_budget,
+        "planned read StreamingChunks must never exceed budget ({} > {read_budget})",
         owners_tight_read.total()
     );
     let owners_without_write = wstack_pass_owners(
@@ -252,6 +266,7 @@ fn residency_planner_switches_to_bounded_streaming_chunks_under_tight_budget() {
         ModeSet::DATA,
         true,
         false,
+        None,
         GridPrecision::F32,
         BackendChoice::Cpu,
         None,
@@ -265,13 +280,16 @@ fn residency_planner_switches_to_bounded_streaming_chunks_under_tight_budget() {
         ModeSet::DATA,
         true,
         true,
+        Some(write_queue),
         GridPrecision::F32,
         BackendChoice::Cpu,
         None,
         block_layout,
         4,
     );
-    let expected_extra = wstack_write_chunk_block_bytes(block_layout, chunk_samples);
+    let pending = max_pending_blocks(block_layout, chunk_samples);
+    let expected_extra =
+        wstack_write_chunk_block_bytes(block_layout, chunk_samples) + write_queue.bytes(pending);
     assert_eq!(
         owners_with_write.visibilities - owners_without_write.visibilities,
         expected_extra
@@ -281,6 +299,97 @@ fn residency_planner_switches_to_bounded_streaming_chunks_under_tight_budget() {
         "write pass owners {} must stay within budget {}",
         owners_with_write.total(),
         write_budget
+    );
+}
+
+#[test]
+fn write_queue_ring_capacity_and_headers_match_formula() {
+    let n = 4860;
+    let cell_rad = (5.0 / 3600.0_f64).to_radians();
+    let geom = GridGeometry::new(
+        ImageExtent {
+            shape: [n, n],
+            increment_rad: [-cell_rad, cell_rad],
+            reference_pixel: [n / 2, n / 2],
+        },
+        GridPadding::CasaComposite(PaddingFactor::TCLEAN),
+    )
+    .expect("geom");
+    let pol = PolarizationRouting::compile(
+        &[Correlation::XX, Correlation::YY],
+        &[PolarizationCoordinate::StokesI],
+    )
+    .expect("pol");
+    let plan = WStackPlan::new(
+        geom,
+        Basis::Taylor {
+            terms: 2,
+            reference_hz: 320.0e6,
+        },
+        pol,
+        6000.0,
+        None,
+        WStackConfig::default(),
+    );
+    let block = BlockShape {
+        rows: 16_384,
+        spectrum: RowSpectrum::evenly_spaced(64),
+        correlations: 2,
+        domains: 1,
+    };
+    let block_layout = CompactBlockLayout::from_shape(block);
+    let block_samples = block.rows * block.channels();
+    let write_queue = WStackWriteQueue {
+        entry_slot_bytes: 256,
+        block_bytes: 64 * 1024,
+        partition_bytes: 32 * 96,
+        partition_count: 32,
+    };
+    let res = WStackResidency::StreamingChunks {
+        chunk_samples: block_samples,
+        chunk_bytes: wstack_store_estimated_bytes(&plan, block_samples),
+    };
+    let without_write = wstack_pass_owners(
+        &plan,
+        res,
+        false,
+        ModeSet::DATA,
+        true,
+        false,
+        None,
+        GridPrecision::F32,
+        BackendChoice::Cpu,
+        None,
+        block_layout,
+        4,
+    );
+    let resident_write = wstack_pass_owners(
+        &plan,
+        res,
+        false,
+        ModeSet::DATA,
+        true,
+        false,
+        Some(write_queue),
+        GridPrecision::F32,
+        BackendChoice::Cpu,
+        None,
+        block_layout,
+        4,
+    );
+    assert_eq!(
+        resident_write.visibilities - without_write.visibilities,
+        wstack_write_values_bytes(block_layout) + write_queue.bytes(crate::pass::STREAM_SLOTS + 1)
+    );
+    // 310 blocks + 32 partitions => 342 entries => 512 ring slots.
+    assert_eq!(
+        write_queue.bytes(310),
+        512 * 256 + 310 * (64 * 1024) + 32 * 96
+    );
+    assert!(
+        wstack_write_chunk_block_bytes(block_layout, 310 * block_samples)
+            >= 310 * (block_layout.bytes() + size_of::<NativeBlock>() as u64)
+                + wstack_write_values_bytes(block_layout)
     );
 }
 
@@ -708,4 +817,92 @@ fn final_taylor_prediction_matches_dft_with_cached_store_and_fresh_chunks() {
         }
         assert_dft_nrms(&written, &dft, label);
     }
+}
+
+#[test]
+fn fresh_predict_cancellation_leaves_sink_unwritten() {
+    let n = 32;
+    let basis = Basis::Constant;
+    let operator = iquv_operator(n, basis);
+    let geom = operator.geometry();
+    let [dx, dy] = geom.image().increment_rad;
+    let freqs = vec![300.0e6, 310.0e6, 320.0e6, 330.0e6];
+    let (rows, _) =
+        make_iquv_wstack_fixture(n, dx, dy, &freqs, |_| [(16, 16, [1.0, 0.0, 0.0, 0.0])], 20);
+    let source = iquv_source(rows, freqs, 5);
+    let team = WorkerTeam::new(2).expect("team");
+    let cancel = Cancel::new();
+    let plan = WStackPlan::new(
+        geom.clone(),
+        basis,
+        operator.polarization().clone(),
+        1000.0,
+        None,
+        WStackConfig::default(),
+    );
+    let model = ModelImages {
+        first_plane: 0,
+        planes: vec![ModelPlane {
+            images: vec![Array2::zeros((n, n)); 4],
+        }],
+    };
+    let mut calls = 0_usize;
+    let mut write_cb = |_blk: &NativeBlock, _preds: &[Complex32]| {
+        calls += 1;
+        Ok(())
+    };
+    let mut sink = VisibilitySink {
+        predictions: true,
+        write: &mut write_cb,
+    };
+
+    struct CancelAfterTwoBlocks {
+        inner: SyntheticWSource,
+        filled: usize,
+        cancel: Cancel,
+    }
+    impl BoundedSource for CancelAfterTwoBlocks {
+        fn begin(&mut self, p: PlaneRange, r: bool, c: SampleContent) -> Result<(), SourceError> {
+            self.inner.begin(p, r, c)
+        }
+        fn fill(&mut self, block: &mut NativeBlock) -> Result<bool, SourceError> {
+            let ok = self.inner.fill(block)?;
+            if ok {
+                self.filled += 1;
+                if self.filled == 2 {
+                    self.cancel.cancel();
+                }
+            }
+            Ok(ok)
+        }
+        fn maximum_block(&self) -> BlockShape {
+            self.inner.maximum_block()
+        }
+    }
+
+    let mut wrapped = CancelAfterTwoBlocks {
+        inner: source,
+        filled: 0,
+        cancel: cancel.clone(),
+    };
+    let res = run_wstack_predict_to_sink::<NoDeviceDriver>(
+        &plan,
+        &operator,
+        &SpectralResampler::direct(basis).expect("resampler"),
+        &model,
+        GridPrecision::F64,
+        BackendChoice::Cpu,
+        false,
+        None,
+        10_000,
+        SampleContent::Prediction,
+        &mut wrapped,
+        &team,
+        &cancel,
+        None,
+        &mut sink,
+    );
+    assert!(matches!(res, Err(PassError::Cancelled)), "got {res:?}");
+    assert_eq!(wrapped.filled, 2);
+    assert_eq!(calls, 0, "cancelled chunk must not write any block");
 }

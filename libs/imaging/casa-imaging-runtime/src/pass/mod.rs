@@ -67,10 +67,10 @@ pub use team::{WORKER_STACK_BYTES, WorkerTeam, WorkerTeams};
 pub use wave::DevicePassCache;
 pub use weights::WeightCache;
 pub use wstack::{
-    WStackPass, WStackResidency, WStackStoreState, plan_wstack_residency, run_wstack_major_cycle,
-    run_wstack_predict_to_sink, scan_wstack_max_abs_w, wstack_ingest_scratch_bytes,
-    wstack_layer_working_bytes, wstack_pass_owners, wstack_store_estimated_bytes,
-    wstack_write_chunk_block_bytes,
+    WStackPass, WStackResidency, WStackStoreState, WStackWriteQueue, plan_wstack_residency,
+    run_wstack_major_cycle, run_wstack_predict_to_sink, scan_wstack_max_abs_w,
+    wstack_ingest_scratch_bytes, wstack_layer_working_bytes, wstack_pass_owners,
+    wstack_store_estimated_bytes, wstack_write_chunk_block_bytes, wstack_write_values_bytes,
 };
 
 use stream::stream_blocks;

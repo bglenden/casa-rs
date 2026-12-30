@@ -56,6 +56,8 @@ mod outliers;
 mod single_dish;
 #[path = "admission_memory_cases/staging.rs"]
 mod staging;
+#[path = "admission_memory_cases/wstack.rs"]
+mod wstack;
 use just_above_probe::just_above;
 use synthetic_observation::{CELL_ARCSEC, observation, observation_as};
 
