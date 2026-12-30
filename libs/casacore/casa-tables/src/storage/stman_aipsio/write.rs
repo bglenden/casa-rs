@@ -206,12 +206,13 @@ pub(super) fn write_stman_record_as_indirect(
 
     // Serialize each record to uChar bytes and write to the array file.
     let mut offsets = Vec::with_capacity(nrrow as usize);
+    let empty = RecordValue::default();
     for row in rows {
         let record = match row.get(col_name) {
-            Some(Value::Record(r)) => r.clone(),
-            _ => RecordValue::default(),
+            Some(Value::Record(record)) => record,
+            _ => &empty,
         };
-        let bytes = table_control::serialize_record_to_uchar(&record)?;
+        let bytes = table_control::serialize_record_to_uchar(record)?;
         // Write as 1-D Array<uChar> to the array file.
         let arr = ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[bytes.len()]), bytes)
             .map_err(|e| StorageError::FormatMismatch(format!("record serialize shape: {e}")))?;
