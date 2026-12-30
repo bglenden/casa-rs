@@ -111,3 +111,34 @@ pub fn parse(query: &str) -> Result<Statement, TaqlError> {
 pub fn execute(stmt: &Statement, table: &mut crate::Table) -> Result<TaqlResult, TaqlError> {
     exec::execute(stmt, table)
 }
+
+fn column_unit(
+    table: &crate::Table,
+    name: &str,
+) -> Result<Option<casa_core::quanta::Unit>, TaqlError> {
+    use casa_core::{ArrayValue, ScalarValue, Value, quanta::Unit};
+
+    let Some(keywords) = table.column_keywords(name) else {
+        return Ok(None);
+    };
+    // TableExprNodeColumn uses the first fixed unit or the legacy UNIT keyword.
+    let unit = match keywords.get("QuantumUnits") {
+        Some(Value::Array(ArrayValue::String(units))) => units.iter().next(),
+        Some(_) => {
+            return Err(TaqlError::TypeError {
+                message: format!("QuantumUnits of metadata column {name:?} must be a string array"),
+            });
+        }
+        None => match keywords.get("UNIT") {
+            Some(Value::Scalar(ScalarValue::String(unit))) => Some(unit),
+            _ => None,
+        },
+    };
+    unit.filter(|unit| !unit.is_empty())
+        .map(|unit| {
+            Unit::new(unit).map_err(|err| TaqlError::TypeError {
+                message: err.to_string(),
+            })
+        })
+        .transpose()
+}
