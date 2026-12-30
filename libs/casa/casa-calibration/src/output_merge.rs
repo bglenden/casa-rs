@@ -55,7 +55,7 @@ pub(crate) fn save_sorted(
         .map_err(|e| invalid(path, e.to_string()))?;
     for source in order {
         table
-            .add_row(rows[source].clone())
+            .add_row(std::mem::take(&mut rows[source]))
             .map_err(|e| invalid(path, e.to_string()))?;
     }
     table
