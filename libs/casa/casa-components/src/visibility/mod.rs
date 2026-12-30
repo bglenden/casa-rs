@@ -368,11 +368,9 @@ impl ShapeTransform {
                 let y = y_row[0] * u + y_row[1] * v;
                 AtBaseline::Gaussian((x * x + y * y) * wavenumber_squared)
             }
-            // 1 where `u + v` is near zero, as CASA tests it (casacore
-            // `near`, relative to 1e-13), and otherwise `2 J₁(r)/r` of the
-            // rotated baseline scaled by the axes (the minor axis on u, the
-            // major on v) and by `π ν/c`.
-            Transform::Disk { .. } if near_zero(u + v) => AtBaseline::One,
+            // CASA tests u + v, which also vanishes on resolved baselines
+            // with opposite coordinates. Only the origin has zero spacing.
+            Transform::Disk { .. } if near_zero(u) && near_zero(v) => AtBaseline::One,
             Transform::Disk {
                 rotation,
                 minor_axis,
@@ -437,7 +435,7 @@ const NEAR_ABS: f64 = 1.0e-13;
 /// casacore `near(x, 0.0)` with its default 1e-13: relative to zero, only
 /// values within `DBL_MIN` of it.
 fn near_zero(x: f64) -> bool {
-    x == 0.0 || x.abs() <= (1.0 + 1.0e-13) * f64::MIN_POSITIVE
+    x.abs() <= (1.0 + 1.0e-13) * f64::MIN_POSITIVE
 }
 
 impl SkyComponent {
