@@ -386,6 +386,68 @@ def test_ms_tool_msv4_ifr_number_selects_unordered_cross_pairs(tmp_path):
             assert reader.done()
 
 
+def test_ms_tool_msv4_raw_row_noise_uses_full_window(tmp_path):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    store = tmp_path / "weighted.ps.zarr"
+    with opened(source, writable=True) as table:
+        flags = np.zeros_like(table.getcol("FLAG"))
+        flags[0, 0::2, :] = True
+        flags[3, :, :] = True
+        spectrum = np.empty(flags.shape, dtype=np.float32)
+        spectrum[0, :, :] = np.array([1, 4] * 4)[:, None]
+        spectrum[1, :, :] = np.array([0, 9, np.nan, 9, -1, 9, np.inf, 9])[:, None]
+        spectrum[2, :, :] = 0
+        spectrum[2, :, 0] = np.nan
+        spectrum[3, :, :] = 16
+        if "WEIGHT_SPECTRUM" not in table.colnames():
+            assert table.addcols({"WEIGHT_SPECTRUM": {"valueType": "float", "ndim": 2}})
+        assert table.putcol("WEIGHT_SPECTRUM", spectrum)
+        assert table.putcol("FLAG", flags)
+        original = {name: table.getcol(name.upper()) for name in ("weight", "sigma")}
+    assert tasks.msconvert(
+        vis=source, outputvis=store, outformat="msv4", withpointing=False,
+    ).successful
+
+    # A flagged positive weight still describes the row. The mean of
+    # per-channel sigmas for XX is 0.75, distinct from 1 / sqrt(2.5).
+    expected = {
+        "weight": np.array([2.5, 9, 0, 16]),
+        "sigma": np.array([0.75, 1 / 3, 0, 0.25]),
+    }
+    visible_flags = flags | ~np.isfinite(spectrum)
+    for path in (source, store):
+        reader = tools.ms()
+        assert reader.open(str(path))
+        try:
+            for plan, channels in [(None, slice(None)), ((2, 0, 1, 2), [0, 2]), ((1, 1, 1, 1), [1])]:
+                if plan:
+                    assert reader.selectchannel(*plan)
+                scalars = reader.getdata(["weight", "sigma"])
+                joint = reader.getdata(["weight", "sigma", "flag", "flag_row", "flag_sum", "data"])
+                for key in ("weight", "sigma"):
+                    values = scalars[key]
+                    assert values.shape == (4, 120)
+                    np.testing.assert_array_equal(values, reader.getdata(key)[key])
+                    np.testing.assert_array_equal(values, joint[key])
+                    if path == source:
+                        np.testing.assert_array_equal(values, original[key])
+                    else:
+                        want = np.broadcast_to(expected[key][:, None], values.shape)
+                        np.testing.assert_allclose(values, want, rtol=1e-6)
+                if path == store:
+                    mask = visible_flags[:, channels, :]
+                    np.testing.assert_array_equal(joint["flag"], mask)
+                    np.testing.assert_array_equal(joint["flag_sum"], mask.sum(axis=2))
+                    np.testing.assert_array_equal(joint["flag_row"], mask.all(axis=(0, 1)))
+            if path == store:
+                assert reader.selectchannel(2, 0, 2, 2)
+                binned = reader.getdata(["weight", "sigma"])
+                np.testing.assert_array_equal(binned["weight"][0], 4.0)
+                np.testing.assert_array_equal(binned["sigma"][0], 0.5)
+        finally:
+            assert reader.done()
+
+
 def test_ms_tool_msv4_selection_getdata_and_refusals(tmp_path):
     native, msv4 = _paired_paths(tmp_path)
     ms2 = tools.ms()
