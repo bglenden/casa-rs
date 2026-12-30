@@ -25,7 +25,9 @@
 //! assert_eq!(time_format("fits"), 2049);
 //! ```
 
-use super::read::unique_prefix_index;
+use std::fmt::Write;
+
+use super::read::unique_prefix_position;
 
 /// Degrees and minutes separated by `.` (or hours and minutes by `:`).
 pub const ANGLE: u32 = 0;
@@ -122,8 +124,7 @@ const TIME_NAMES: [(&str, u32); 32] = [
 ];
 
 fn named(name: &str, table: &[(&str, u32)]) -> u32 {
-    let names = table.iter().map(|(name, _)| *name).collect::<Vec<_>>();
-    unique_prefix_index(name, &names).map_or(0, |index| table[index].1)
+    unique_prefix_position(name, table, |entry| entry.0).map_or(0, |index| table[index].1)
 }
 
 /// The angle format a name gives (`MVAngle::giveMe`): one of `ANGLE`,
@@ -213,16 +214,16 @@ fn write_angle(out: &mut String, radians: f64, format: u32, precision: u32) {
             if whole > 999 {
                 out.push_str("***");
             } else if clean {
-                out.push_str(&format!("{whole:>3}"));
+                let _ = write!(out, "{whole:>3}");
             } else {
-                out.push_str(&format!("{whole:03}"));
+                let _ = write!(out, "{whole:03}");
             }
         } else if whole > 99 {
             out.push_str("**");
         } else if kind == ANGLE && clean {
-            out.push_str(&format!("{whole:>2}"));
+            let _ = write!(out, "{whole:>2}");
         } else {
-            out.push_str(&format!("{whole:02}"));
+            let _ = write!(out, "{whole:02}");
         }
         if precision > 2 || !clean {
             out.push(first_separator);
@@ -233,7 +234,7 @@ fn write_angle(out: &mut String, radians: f64, format: u32, precision: u32) {
     if precision > 2 {
         t = (t % 1.0) * 60.0;
         if !flag(NO_DM) {
-            out.push_str(&format!("{:02}", ifloor(t)));
+            let _ = write!(out, "{:02}", ifloor(t));
             if precision > 4 || !clean {
                 out.push(second_separator);
             }
@@ -245,7 +246,7 @@ fn write_angle(out: &mut String, radians: f64, format: u32, precision: u32) {
     }
     if precision > 4 && precision < 7 {
         t = (t % 1.0) * 60.0;
-        out.push_str(&format!("{:02}", ifloor(t)));
+        let _ = write!(out, "{:02}", ifloor(t));
     }
     if precision > 6 {
         t = (((t % 1.0) - 6.0 * unit) * 60.0).abs();
@@ -254,6 +255,8 @@ fn write_angle(out: &mut String, radians: f64, format: u32, precision: u32) {
         }
         let decimals = (precision - 6) as usize;
         let width = (precision - 3) as usize;
+        // Append the fractional field in one piece. Incremental writes
+        // can double the retained capacity of high-precision angles.
         out.push_str(&format!("{t:0width$.decimals$}"));
     }
     if flag(FITS) && flag(LOCAL) {
