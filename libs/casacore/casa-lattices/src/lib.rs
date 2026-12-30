@@ -102,3 +102,6 @@ pub use traversal::{
     TraversalCacheHint, TraversalCacheMode, TraversalCacheScope, TraversalChunk, TraversalCursor,
     TraversalCursorIter, TraversalIter, TraversalSpec, recommended_tile_cache_size,
 };
+
+#[cfg(test)]
+mod paged_array_slice_tests;

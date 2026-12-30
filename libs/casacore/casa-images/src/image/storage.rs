@@ -10,24 +10,33 @@ pub(super) fn paged_image_put_slice_view<T: ImagePixel>(
     image
         .check_writable()
         .map_err(|error| LatticeError::Table(error.to_string()))?;
-    if start.len() != image.shape.len() {
+    let ndim = image.shape.len();
+    if start.len() != ndim {
         return Err(LatticeError::NdimMismatch {
-            expected: image.shape.len(),
+            expected: ndim,
             got: start.len(),
         });
     }
-    let end: Vec<usize> = start
+    if data.ndim() != ndim {
+        return Err(LatticeError::NdimMismatch {
+            expected: ndim,
+            got: data.ndim(),
+        });
+    }
+    if start
         .iter()
-        .zip(data.shape().iter())
-        .map(|(&s, &n)| s + n)
-        .collect();
-    for (&limit, &dim) in end.iter().zip(image.shape.iter()) {
-        if limit > dim {
-            return Err(LatticeError::ShapeMismatch {
-                expected: image.shape.clone(),
-                got: end,
-            });
-        }
+        .zip(data.shape())
+        .zip(&image.shape)
+        .any(|((&s, &n), &dim)| s.checked_add(n).is_none_or(|limit| limit > dim))
+    {
+        return Err(LatticeError::ShapeMismatch {
+            expected: image.shape.clone(),
+            got: start
+                .iter()
+                .zip(data.shape())
+                .map(|(&s, &n)| s.saturating_add(n))
+                .collect(),
+        });
     }
     if let Some(ref tio) = image.tiled_io {
         #[cfg(unix)]
@@ -76,7 +85,7 @@ pub(super) fn paged_image_put_slice_view<T: ImagePixel>(
     {
         let mut view = array.slice_each_axis_mut(|axis| {
             let idx = axis.axis.index();
-            Slice::from(start[idx] as isize..end[idx] as isize)
+            Slice::from(start[idx] as isize..(start[idx] + data.shape()[idx]) as isize)
         });
         view.assign(&data);
     }

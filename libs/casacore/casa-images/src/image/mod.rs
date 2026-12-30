@@ -1152,3 +1152,7 @@ mod tests;
 #[cfg(test)]
 #[path = "observation_date_tests.rs"]
 mod observation_date_tests;
+
+#[cfg(test)]
+#[path = "slice_validation_tests.rs"]
+mod slice_validation_tests;

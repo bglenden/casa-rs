@@ -316,10 +316,12 @@ fn transpose_flushes_a_late_mask_before_activating_it() {
             }),
         };
         let result = copy_transposed_image(&src, &mut out, &[0], &[true]);
-        assert_eq!(
-            out.get().unwrap(),
+        let expected_pixels = if fail_read {
+            ndarray::array![0., 3., 2., 1., 0.].into_dyn()
+        } else {
             ndarray::array![4., 3., 2., 1., 0.].into_dyn()
-        );
+        };
+        assert_eq!(out.get().unwrap(), expected_pixels);
         if fail_flush {
             assert_eq!(out.default_mask_name(), None);
             if fail_read {

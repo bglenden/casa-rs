@@ -60,6 +60,21 @@ pub fn copy_transposed_image(
     let copied = cursors.try_for_each(|cursor| -> Result<(), ImageError> {
         let cursor = cursor?;
         let data = source.get_slice(&cursor.position, &cursor.shape, &ones)?;
+        if data.shape() != cursor.shape.as_slice() {
+            return Err(ImageError::ShapeMismatch {
+                expected: cursor.shape.clone(),
+                got: data.shape().to_vec(),
+            });
+        }
+        let mask = source.get_mask_slice(&cursor.position, &cursor.shape, &ones)?;
+        if let Some(mask) = &mask
+            && mask.shape() != data.shape()
+        {
+            return Err(ImageError::ShapeMismatch {
+                expected: data.shape().to_vec(),
+                got: mask.shape().to_vec(),
+            });
+        }
         let start = order
             .iter()
             .map(|&axis| {
@@ -71,8 +86,10 @@ pub fn copy_transposed_image(
                 }
             })
             .collect::<Vec<_>>();
-        output.put_slice(&transpose(data, order, reverse), &start)?;
-        if let Some(mask) = source.get_mask_slice(&cursor.position, &cursor.shape, &ones)? {
+        let data = transpose(data, order, reverse);
+        validate_mask_slice_write(&expected, data.shape(), &start)?;
+        if let Some(mask) = mask {
+            let mask = transpose(mask, order, reverse);
             if !mask_created {
                 output.create_filled_mask("mask0", true)?;
                 if let Some(image) = output
@@ -84,13 +101,14 @@ pub fn copy_transposed_image(
                 }
                 mask_created = true;
             }
-            let mask = transpose(mask, order, reverse);
+            output.put_slice(&data, &start)?;
             if let Some(writer) = &mut paged_mask {
-                validate_mask_slice_write(&expected, mask.shape(), &start)?;
                 writer.put_slice(&mask, &start)?;
             } else {
                 output.put_mask_slice("mask0", &mask, &start)?;
             }
+        } else {
+            output.put_slice(&data, &start)?;
         }
         Ok(())
     });
