@@ -7,11 +7,11 @@
 //!
 //! This corresponds to C++ `StokesCoordinate`.
 
-use casa_core::{RecordValue, Value};
+use casa_core::{ArrayValue, RecordValue, ScalarValue, Value};
 
 use crate::coordinate::{Coordinate, CoordinateType};
 use crate::error::CoordinateError;
-use crate::record_utils::{get_optional_vec_string, get_required_vec_i32};
+use crate::record_utils::get_required_vec_i32;
 
 /// Stokes parameter types, matching C++ `Stokes::StokesTypes`.
 ///
@@ -205,38 +205,35 @@ impl StokesCoordinate {
 
     /// Reconstructs a Stokes coordinate from a serialized record.
     pub fn from_record(rec: &RecordValue) -> Result<Self, CoordinateError> {
-        let name = get_optional_vec_string(rec, "axes")
-            .and_then(|names| names.into_iter().next())
-            .unwrap_or_else(|| "Stokes".into());
-        if let Ok(codes) = get_required_vec_i32(rec, "stokes") {
-            let stokes = codes
+        let axis_name = match rec.get("axes") {
+            Some(Value::Array(ArrayValue::String(names))) => names.first(),
+            Some(Value::Scalar(ScalarValue::String(name))) => Some(name),
+            _ => None,
+        }
+        .cloned()
+        .unwrap_or_else(|| "Stokes".into());
+        let parse = |name: &str| {
+            StokesType::from_name(name).ok_or_else(|| {
+                CoordinateError::InvalidRecord(format!("invalid stokes name {name}"))
+            })
+        };
+        let stokes = match rec.get("stokes") {
+            Some(Value::Array(ArrayValue::String(names))) => names
+                .iter()
+                .map(|name| parse(name))
+                .collect::<Result<_, _>>()?,
+            Some(Value::Scalar(ScalarValue::String(name))) => vec![parse(name)?],
+            _ => get_required_vec_i32(rec, "stokes")
+                .map_err(|_| CoordinateError::InvalidRecord("missing or invalid stokes".into()))?
                 .into_iter()
                 .map(|code| {
                     StokesType::from_code(code).ok_or_else(|| {
                         CoordinateError::InvalidRecord(format!("invalid stokes code {code}"))
                     })
                 })
-                .collect::<Result<Vec<_>, _>>()?;
-            return Ok(Self {
-                stokes,
-                axis_name: name,
-            });
-        }
-
-        let names = get_optional_vec_string(rec, "stokes")
-            .ok_or_else(|| CoordinateError::InvalidRecord("missing or invalid stokes".into()))?;
-        let stokes = names
-            .into_iter()
-            .map(|name| {
-                StokesType::from_name(&name).ok_or_else(|| {
-                    CoordinateError::InvalidRecord(format!("invalid stokes name {name}"))
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
-            stokes,
-            axis_name: name,
-        })
+                .collect::<Result<_, _>>()?,
+        };
+        Ok(Self { stokes, axis_name })
     }
 }
 
@@ -552,6 +549,26 @@ mod tests {
     fn stokes_display() {
         assert_eq!(format!("{}", StokesType::V), "V");
         assert_eq!(format!("{}", StokesType::XX), "XX");
+    }
+
+    #[test]
+    fn restores_polarization_labels_in_logical_order() {
+        let mut rec = RecordValue::default();
+        rec.upsert("axes", ScalarValue::String("Products".into()).into());
+        rec.upsert("stokes", ScalarValue::String("xy".into()).into());
+        let single = StokesCoordinate::from_record(&rec).unwrap();
+        assert_eq!(single.axis_names(), ["Products"]);
+        assert_eq!(single.stokes(), [StokesType::XY]);
+
+        let labels = ndarray::array![["LL", "RL"], ["LR", "RR"]]
+            .mapv(str::to_owned)
+            .reversed_axes();
+        rec.upsert("stokes", ArrayValue::String(labels.into_dyn()).into());
+        let products = StokesCoordinate::from_record(&rec).unwrap();
+        assert_eq!(products.to_world(&[1.0]).unwrap(), [7.0]);
+        rec.upsert("stokes", ArrayValue::from_i32_vec(vec![8, 7, 6, 5]).into());
+        let numeric = StokesCoordinate::from_record(&rec).unwrap();
+        assert_eq!(products.stokes(), numeric.stokes());
     }
 
     #[test]
