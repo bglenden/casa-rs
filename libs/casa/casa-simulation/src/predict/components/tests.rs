@@ -67,6 +67,41 @@ fn prepare(
 }
 
 #[test]
+fn only_epoch_dependent_projections_need_row_times_without_a_beam() {
+    // Hold the baseline fixed across two epochs to isolate the rotation.
+    let uvw = [120., -40., 3.];
+    for reference in [
+        DirectionRef::J2000,
+        DirectionRef::ICRS,
+        DirectionRef::GALACTIC,
+        DirectionRef::SUPERGAL,
+        DirectionRef::ECLIPTIC,
+        DirectionRef::B1950Vla,
+        DirectionRef::B1950,
+    ] {
+        let components = list(vec![point(
+            Flux::stokes_jy(1., 0., 0., 0.),
+            [2.61, -0.49],
+            reference,
+        )]);
+        let prediction = prepare(&components, &[window(vec![9, 12])], None).unwrap();
+        let mut out = [Complex32::default(); 8];
+        prediction
+            .add_rows(
+                0,
+                [51544., 60000.].into_iter().map(|mjd| (uvw, mjd * 86400.)),
+                &mut out,
+                None,
+                0,
+            )
+            .unwrap();
+        let timed = reference == DirectionRef::B1950;
+        assert_eq!(prediction.needs_epoch(), timed, "{reference:?}");
+        assert_eq!(out[..4] != out[4..], timed, "{reference:?}");
+    }
+}
+
+#[test]
 fn a_point_at_the_phase_centre_adds_its_flux_in_the_windows_basis() {
     let components = list(vec![point(
         Flux::stokes_jy(1.0, 0.1, 0.0, 0.0),
