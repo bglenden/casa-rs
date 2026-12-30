@@ -27,7 +27,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use super::casacore_aberration::{
-    earth_barycentric_velocity_derivative_ms_per_day, earth_barycentric_velocity_ms,
+    earth_barycentric_velocity_and_derivative, earth_barycentric_velocity_ms,
 };
 use super::direction::DirectionRef;
 use super::epoch::EpochRef;
@@ -300,8 +300,8 @@ impl CasacoreAberrationInterpolation {
             .is_none_or(|anchor| (tdb_mjd - anchor).abs() > Self::INTERVAL_DAYS);
         if refresh {
             self.anchor_tdb_mjd = Some(tdb_mjd);
-            self.velocity_ms = earth_barycentric_velocity_ms(tdb_mjd);
-            self.derivative_ms_per_day = earth_barycentric_velocity_derivative_ms_per_day(tdb_mjd);
+            (self.velocity_ms, self.derivative_ms_per_day) =
+                earth_barycentric_velocity_and_derivative(tdb_mjd);
         }
         let delta_days = tdb_mjd - self.anchor_tdb_mjd.expect("anchor set above");
         std::array::from_fn(|axis| {
@@ -1119,8 +1119,8 @@ mod tests {
         converter.convert_hz(frequency_hz, &anchor_frame).unwrap();
         let interpolated = converter.convert_hz(frequency_hz, &next_frame).unwrap();
 
-        let mut expected_velocity = earth_barycentric_velocity_ms(anchor_mjd);
-        let derivative = earth_barycentric_velocity_derivative_ms_per_day(anchor_mjd);
+        let (mut expected_velocity, derivative) =
+            earth_barycentric_velocity_and_derivative(anchor_mjd);
         for axis in 0..3 {
             expected_velocity[axis] += (next_mjd - anchor_mjd) * derivative[axis];
         }
