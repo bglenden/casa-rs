@@ -165,7 +165,10 @@ impl StatWtAlgorithm {
                     }
                 }
                 return if count == 0 {
-                    f64::NAN
+                    // Both components are required. An empty half gives the
+                    // whole bin zero inverse variance, including when a
+                    // duration bin computes its scalar as exposure / variance.
+                    f64::INFINITY
                 } else {
                     variance / f64::from(count)
                 };
