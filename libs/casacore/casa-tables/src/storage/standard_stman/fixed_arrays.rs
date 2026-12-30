@@ -12,7 +12,18 @@ struct FixedCells<T> {
     values: Vec<T>,
     order: Vec<usize>,
     ordered: bool,
+    mismatched: bool,
     stored_shape: Vec<usize>,
+}
+
+impl<T> FixedCells<T> {
+    fn mark_mismatch(&mut self) {
+        self.mismatched = true;
+        self.values.clear();
+        self.values.shrink_to_fit();
+        self.order.clear();
+        self.order.shrink_to_fit();
+    }
 }
 
 impl<T: CanonicalArrayElement> ReadCell for FixedCells<T> {
@@ -25,8 +36,12 @@ impl<T: CanonicalArrayElement> ReadCell for FixedCells<T> {
         desc: &ColumnDescContents,
         (row, slot): (usize, usize),
     ) -> Result<Option<()>, StorageError> {
+        if self.mismatched {
+            return Ok(None);
+        }
         let Some(reader) = reader else {
             return if offset == 0 {
+                self.mark_mismatch();
                 Ok(None)
             } else {
                 Err(StorageError::FormatMismatch(format!(
@@ -41,6 +56,7 @@ impl<T: CanonicalArrayElement> ReadCell for FixedCells<T> {
             &mut self.stored_shape,
             &mut self.values,
         )? {
+            self.mark_mismatch();
             return Ok(None);
         }
         self.order.try_reserve(1).map_err(|error| {
@@ -84,12 +100,13 @@ fn read<T: CanonicalArrayElement>(
         values: Vec::new(),
         order: Vec::new(),
         ordered: true,
+        mismatched: false,
         stored_shape: Vec::with_capacity(2),
     };
     let Some(defined) = array_rows::read(path, blob, None, descs, column, rows, &mut cells)? else {
         return Ok(None);
     };
-    if defined.iter().any(Option::is_none) {
+    if cells.mismatched || defined.iter().any(Option::is_none) {
         return Ok(None);
     }
     let values = if shape[1] == 1 && cells.ordered {

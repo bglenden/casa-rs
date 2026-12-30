@@ -563,9 +563,7 @@ fn open_indirect_array(
     file: &Path,
     header: &SsmHeader,
 ) -> Result<Option<StManArrayFileReader>, StorageError> {
-    let mut array_path = file.as_os_str().to_os_string();
-    array_path.push("i");
-    let array_path = std::path::PathBuf::from(array_path);
+    let array_path = indirect_array_path(file);
     DataFile::is_file(&array_path)
         .then(|| StManArrayFileReader::open(&array_path, header.big_endian))
         .transpose()

@@ -2,6 +2,7 @@
 //! The string buckets of a StandardStMan file being written: where long
 //! scalar strings and string arrays are stored (casacore's `SSMStringHandler`).
 
+#[cfg(test)]
 use std::convert::Infallible;
 
 use super::StorageError;
@@ -11,7 +12,7 @@ use super::StorageError;
 /// its bucket cache links a bucket into its free list there once it is
 /// freed), the used length, the deleted count (the bytes not in use) and
 /// the next bucket of a string that continues there.
-const HEADER_BYTES: usize = 16;
+pub(super) const HEADER_BYTES: usize = 16;
 
 /// Free bytes of the open bucket below which data that does not fit
 /// starts a new bucket rather than continuing from it (casacore's
@@ -53,12 +54,14 @@ impl StringBuckets {
     }
 
     /// The buckets still held, numbered from the count of released ones.
+    #[cfg(test)]
     pub(super) fn held(&self) -> &[Vec<u8>] {
         &self.held
     }
 
     /// Store `data` in buckets of `bucket_size` bytes, keeping every
     /// bucket, and return where it starts ([`Self::place`]).
+    #[cfg(test)]
     pub(super) fn allocate(&mut self, data: &[u8], bucket_size: usize) -> (usize, usize) {
         let Ok(start) = self.place(data, bucket_size, |_| Ok::<_, Infallible>(()));
         start
@@ -74,6 +77,22 @@ impl StringBuckets {
         bucket_size: usize,
         mut write: impl FnMut(usize, &[u8]) -> Result<(), StorageError>,
     ) -> Result<(usize, usize), StorageError> {
+        if bucket_size <= HEADER_BYTES || i32::try_from(bucket_size - HEADER_BYTES).is_err() {
+            return Err(StorageError::FormatMismatch(format!(
+                "invalid StandardStMan string bucket size {bucket_size}"
+            )));
+        }
+        let capacity = bucket_size - HEADER_BYTES;
+        let max_extra = data.len().div_ceil(capacity).saturating_add(1);
+        let max_bucket = self
+            .first
+            .checked_add(self.len())
+            .and_then(|n| n.checked_add(max_extra));
+        if max_bucket.is_none_or(|n| i32::try_from(n).is_err()) {
+            return Err(StorageError::FormatMismatch(
+                "StandardStMan string bucket number exceeds i32".into(),
+            ));
+        }
         self.place(data, bucket_size, |buckets| buckets.release(&mut write))
     }
 
@@ -91,6 +110,10 @@ impl StringBuckets {
         bucket_size: usize,
         mut finish: impl FnMut(&mut Self) -> Result<(), E>,
     ) -> Result<(usize, usize), E> {
+        assert!(
+            bucket_size > HEADER_BYTES,
+            "SSM string bucket size {bucket_size} must exceed {HEADER_BYTES}"
+        );
         let capacity = bucket_size - HEADER_BYTES;
         let free = self.held.last().map(|open| capacity - used(open));
         if free.is_none_or(|free| data.len() > free && free < SPLIT_FREE_BYTES) {
@@ -144,11 +167,11 @@ impl StringBuckets {
         &mut self,
         mut write: impl FnMut(usize, &[u8]) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
-        let count = self.held.len();
-        for (index, bucket) in self.held.drain(..).enumerate() {
-            write(self.released + index, &bucket)?;
+        while let Some(bucket) = self.held.first() {
+            write(self.released, bucket)?;
+            self.held.remove(0);
+            self.released += 1;
         }
-        self.released += count;
         Ok(())
     }
 }

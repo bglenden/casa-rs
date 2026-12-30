@@ -3,18 +3,18 @@
 
 use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use casa_core::RecordValue;
 
 use super::column_writer::write_indirect_cell;
 use super::index::{IndexBucketSink, index_bucket_offset};
-use super::string_buckets::StringBuckets;
+use super::string_buckets::{HEADER_BYTES as STRING_BUCKET_HEADER_BYTES, StringBuckets};
 use super::{
     ColumnDescContents, SsmHeader, SsmIndex, StManArrayFileWriter, StorageError, bucket_offset,
-    is_ssm_indirect, last_string_bucket, parse_ssm_dm_blob, parse_ssm_header, parse_ssm_indices,
-    read_bucket, read_i32_be, serialize_ssm_header, ssm_cell_element_count, write_cell_to_bucket,
-    write_i64_be, write_i64_le,
+    indirect_array_path, is_ssm_indirect, last_string_bucket, parse_ssm_dm_blob, parse_ssm_header,
+    parse_ssm_indices, read_bucket, read_i32_be, serialize_ssm_header, ssm_cell_element_count,
+    write_cell_to_bucket, write_i64_canonical,
 };
 
 pub(crate) struct StagedRecords {
@@ -39,8 +39,25 @@ pub(crate) fn stage_records(
     let mut indices = parse_ssm_indices(&mut source, &header)?;
     let layout = parse_ssm_dm_blob(layout)?;
     let malformed = || StorageError::FormatMismatch("invalid StandardStMan append layout".into());
-    if indices.is_empty()
-        || indices.iter().any(|index| index.rows_per_bucket == 0)
+    let bucket_bytes = header.bucket_size as usize;
+    if bucket_bytes <= STRING_BUCKET_HEADER_BYTES
+        || indices.is_empty()
+        || indices.iter().any(|index| {
+            let n_used = index.n_used as usize;
+            let row_mismatch = if n_used == 0 {
+                old_rows != 0
+            } else {
+                index
+                    .last_row
+                    .get(n_used - 1)
+                    .and_then(|last| last.checked_add(1))
+                    != Some(old_rows)
+            };
+            index.rows_per_bucket == 0
+                || n_used > index.last_row.len()
+                || n_used > index.bucket_number.len()
+                || row_mismatch
+        })
         || layout.col_index_map.len() < columns.len()
         || layout.column_offsets.len() < columns.len()
         || layout
@@ -52,14 +69,9 @@ pub(crate) fn stage_records(
         return Err(malformed());
     }
 
-    let indirect_path = |path: &Path| {
-        let mut name = path.as_os_str().to_os_string();
-        name.push("i");
-        PathBuf::from(name)
-    };
     let mut arrays = if columns.iter().any(is_ssm_indirect) {
-        let original = indirect_path(original);
-        let destination = indirect_path(destination);
+        let original = indirect_array_path(original);
+        let destination = indirect_array_path(destination);
         Some(if original.exists() {
             fs::copy(original, &destination)?;
             StManArrayFileWriter::open_append(&destination, header.big_endian)?
@@ -69,7 +81,6 @@ pub(crate) fn stage_records(
     } else {
         None
     };
-    let bucket_bytes = header.bucket_size as usize;
     let first_changed_bucket = append_start(&mut source, &header, &indices)? as usize;
     let retained_end = bucket_offset(first_changed_bucket, bucket_bytes);
     let tail_offset = |bucket| bucket_offset(bucket, bucket_bytes) - retained_end;
@@ -94,7 +105,7 @@ pub(crate) fn stage_records(
             .enumerate()
             .filter(|(slot, _)| layout.col_index_map[*slot] as usize == number)
             .collect::<Vec<_>>();
-        columns_per_index[number] = managed.len() as i32;
+        columns_per_index[number] = i32::try_from(managed.len()).map_err(|_| malformed())?;
         index.last_row.truncate(index.n_used as usize);
         index.bucket_number.truncate(index.n_used as usize);
         let rows_per_bucket = index.rows_per_bucket as usize;
@@ -115,11 +126,7 @@ pub(crate) fn stage_records(
                         let bytes = data
                             .get_mut(offset + row * 8..offset + row * 8 + 8)
                             .ok_or_else(malformed)?;
-                        if header.big_endian {
-                            write_i64_be(bytes, array_offset);
-                        } else {
-                            write_i64_le(bytes, array_offset);
-                        }
+                        write_i64_canonical(bytes, array_offset, header.big_endian);
                     } else {
                         write_cell_to_bucket(
                             &mut data,
@@ -144,9 +151,10 @@ pub(crate) fn stage_records(
             }
             tail.seek(SeekFrom::Start(tail_offset(next_bucket)))?;
             tail.write_all(&data)?;
-            index
-                .last_row
-                .push(old_rows + (block * rows_per_bucket + rows.len() - 1) as u64);
+            let last_row = old_rows
+                .checked_add((block * rows_per_bucket + rows.len() - 1) as u64)
+                .ok_or_else(malformed)?;
+            index.last_row.push(last_row);
             index
                 .bucket_number
                 .push(u32::try_from(next_bucket).map_err(|_| malformed())?);
@@ -165,10 +173,12 @@ pub(crate) fn stage_records(
     let mut sink =
         IndexBucketSink::at_offset(tail, first_index, bucket_bytes, tail_offset(first_index));
     for (index, columns) in indices.iter().zip(columns_per_index) {
+        let n_used = u32::try_from(index.bucket_number.len()).map_err(|_| malformed())?;
         sink = sink.write_index(
-            index.bucket_number.len() as u32,
+            n_used,
             index.rows_per_bucket,
             columns,
+            &index.free_space,
             index.last_row.iter().copied(),
             index.bucket_number.iter().copied(),
             header.big_endian,
@@ -179,18 +189,18 @@ pub(crate) fn stage_records(
     let string_bucket = if strings.len() == 0 {
         header.last_string_bucket
     } else {
-        last_string_bucket(string_start, strings.len())
+        last_string_bucket(string_start, strings.len())?
     };
     let revised = serialize_ssm_header(
         header.bucket_size,
         u32::try_from(nr_buckets).map_err(|_| malformed())?,
         header.nr_free_buckets,
         header.first_free_bucket,
-        index_buckets as u32,
-        first_index as i32,
+        u32::try_from(index_buckets).map_err(|_| malformed())?,
+        i32::try_from(first_index).map_err(|_| malformed())?,
         index_bucket_offset(index_length, bucket_bytes),
         string_bucket,
-        index_length as u32,
+        u32::try_from(index_length).map_err(|_| malformed())?,
         header.nr_indices,
         header.pers_cache_size,
         header.big_endian,

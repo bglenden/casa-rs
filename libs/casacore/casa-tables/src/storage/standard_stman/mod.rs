@@ -64,7 +64,14 @@ pub(super) const DEFAULT_SSM_BUCKET_SIZE: u32 = 32768;
 
 /// File offset of bucket `bucket` of a file of `bucket_bytes`-byte buckets.
 fn bucket_offset(bucket: usize, bucket_bytes: usize) -> u64 {
-    SSM_HEADER_SIZE + (bucket * bucket_bytes) as u64
+    SSM_HEADER_SIZE + (bucket as u64) * (bucket_bytes as u64)
+}
+
+/// Companion indirect array file path (`table.fNi`) for `table.fN`.
+fn indirect_array_path(path: &Path) -> std::path::PathBuf {
+    let mut array_path = path.as_os_str().to_os_string();
+    array_path.push("i");
+    std::path::PathBuf::from(array_path)
 }
 
 type SparseScalarCell = (usize, Option<ScalarValue>);
@@ -168,16 +175,27 @@ pub(crate) enum SsmColumnResult {
     Indirect(Vec<Option<Value>>),
 }
 
+/// String columns stored via SSM string buckets (12-byte locator per row):
+/// variable-length scalar strings and ALL string array columns (casacore's
+/// `SSMDirColumn::setMaxLength` is a no-op, so string arrays ignore `max_length`
+/// for storage layout and never use inline fixed-width slots or `.fNi`).
+fn is_ssm_string_bucket_column(col_desc: &ColumnDescContents) -> bool {
+    col_desc.data_type == CasacoreDataType::TpString
+        && (col_desc.is_array || col_desc.max_length == 0)
+}
+
 fn is_ssm_variable_string(col_desc: &ColumnDescContents) -> bool {
-    col_desc.data_type == CasacoreDataType::TpString && col_desc.max_length == 0
+    is_ssm_string_bucket_column(col_desc)
 }
 
 fn is_ssm_fixed_string(col_desc: &ColumnDescContents) -> bool {
-    col_desc.data_type == CasacoreDataType::TpString && col_desc.max_length > 0
+    col_desc.data_type == CasacoreDataType::TpString
+        && !col_desc.is_array
+        && col_desc.max_length > 0
 }
 
 fn is_ssm_array_file_indirect(col_desc: &ColumnDescContents) -> bool {
-    col_desc.is_array && (col_desc.option & 1) == 0 && !is_ssm_variable_string(col_desc)
+    col_desc.is_array && (col_desc.option & 1) == 0 && !is_ssm_string_bucket_column(col_desc)
 }
 
 fn is_ssm_indirect(col_desc: &ColumnDescContents) -> bool {
@@ -230,9 +248,9 @@ struct SsmDmInfo {
 
 #[derive(Debug, Clone)]
 struct SsmIndex {
-    #[allow(dead_code)]
     n_used: u32,
     rows_per_bucket: u32,
+    free_space: Vec<(i32, i32)>,
     last_row: Vec<u64>,
     bucket_number: Vec<u32>,
 }
@@ -459,14 +477,17 @@ fn parse_ssm_indices(
         let _nr_columns = buf.read_i32()?;
 
         // Free space map: nested "SimpleOrderedMap" AipsIO object
+        let mut free_space = Vec::new();
         {
             let _map_version = buf.getstart("SimpleOrderedMap")?;
             let _default_val = buf.read_i32()?;
             let nr = buf.read_u32()?;
             let _incr = buf.read_u32()?;
+            free_space.reserve(nr.min(1024) as usize);
             for _ in 0..nr {
-                let _key = buf.read_i32()?;
-                let _val = buf.read_i32()?;
+                let key = buf.read_i32()?;
+                let val = buf.read_i32()?;
+                free_space.push((key, val));
             }
             buf.getend()?;
         }
@@ -486,9 +507,18 @@ fn parse_ssm_indices(
 
         buf.getend()?;
 
+        if (n_used as usize) > last_row.len() || (n_used as usize) > bucket_number.len() {
+            return Err(StorageError::FormatMismatch(format!(
+                "SSM index n_used ({n_used}) exceeds block lengths (last_row={}, bucket_number={})",
+                last_row.len(),
+                bucket_number.len()
+            )));
+        }
+
         indices.push(SsmIndex {
             n_used,
             rows_per_bucket,
+            free_space,
             last_row,
             bucket_number,
         });
@@ -502,17 +532,17 @@ impl SsmIndex {
     /// Returns (bucket_nr, start_row, end_row) where the data bucket contains
     /// rows [start_row..=end_row].
     fn find_bucket(&self, row_nr: u64) -> Option<(u32, u64, u64)> {
-        let pos = self.last_row.partition_point(|&lr| lr < row_nr);
-        if pos >= self.last_row.len() {
+        let active = (self.n_used as usize)
+            .min(self.last_row.len())
+            .min(self.bucket_number.len());
+        let last_rows = &self.last_row[..active];
+        let pos = last_rows.partition_point(|&lr| lr < row_nr);
+        if pos >= active {
             return None;
         }
         let bucket_nr = self.bucket_number[pos];
-        let start_row = if pos == 0 {
-            0
-        } else {
-            self.last_row[pos - 1] + 1
-        };
-        let end_row = self.last_row[pos];
+        let start_row = if pos == 0 { 0 } else { last_rows[pos - 1] + 1 };
+        let end_row = last_rows[pos];
         Some((bucket_nr, start_row, end_row))
     }
 }
@@ -526,6 +556,14 @@ fn read_i32_canonical(src: &[u8], big_endian: bool) -> i32 {
         read_i32_be(src)
     } else {
         i32::from_le_bytes([src[0], src[1], src[2], src[3]])
+    }
+}
+
+fn write_i64_canonical(dst: &mut [u8], value: i64, big_endian: bool) {
+    if big_endian {
+        write_i64_be(dst, value);
+    } else {
+        write_i64_le(dst, value);
     }
 }
 
@@ -860,3 +898,6 @@ fn write_block_u32(io: &mut AipsIo, values: &[u32]) -> Result<(), StorageError> 
     io.putend()?;
     Ok(())
 }
+
+#[cfg(test)]
+mod write_safety_tests;

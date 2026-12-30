@@ -18,6 +18,19 @@ struct ArrayMutation<'a> {
     value: Option<&'a ArrayValue>,
 }
 
+enum ResolvedMutation<'a> {
+    Direct {
+        offset: usize,
+        data_type: CasacoreDataType,
+        elements: usize,
+        value: Option<&'a ArrayValue>,
+    },
+    IndirectOffset {
+        offset: usize,
+        file_offset: i64,
+    },
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -47,12 +60,6 @@ pub(crate) fn supports_sparse_array_update(
     }
 }
 
-fn indirect_array_path(path: &Path) -> std::path::PathBuf {
-    let mut array_path = path.as_os_str().to_os_string();
-    array_path.push("i");
-    std::path::PathBuf::from(array_path)
-}
-
 fn has_supported_array_version(path: &Path) -> Result<bool, StorageError> {
     match File::open(path) {
         Ok(mut file) => {
@@ -64,6 +71,27 @@ fn has_supported_array_version(path: &Path) -> Result<bool, StorageError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(error) => Err(error.into()),
     }
+}
+
+fn validate_direct_shape(
+    desc: &ColumnDescContents,
+    value: &ArrayValue,
+) -> Result<(), StorageError> {
+    let matches = value.shape().len() == desc.shape.len()
+        && value
+            .shape()
+            .iter()
+            .zip(&desc.shape)
+            .all(|(&actual, &expected)| usize::try_from(expected) == Ok(actual));
+    if !matches {
+        return Err(StorageError::FormatMismatch(format!(
+            "SSM direct array replacement shape {:?} does not match column '{}' shape {:?}",
+            value.shape(),
+            desc.col_name,
+            desc.shape
+        )));
+    }
+    Ok(())
 }
 
 /// Append replacement records and patch their bucket offsets. SSMBase uses
@@ -93,13 +121,16 @@ pub(crate) fn save_ssm_array_rows_in_place(
             };
             has_indirect |= indirect;
             for (_, value) in values {
-                if let Some(value) = value
-                    && Some(value.primitive_type()) != desc.primitive_type
-                {
-                    return Err(StorageError::FormatMismatch(format!(
-                        "SSM array replacement type mismatch for {}",
-                        desc.col_name
-                    )));
+                if let Some(value) = value {
+                    if Some(value.primitive_type()) != desc.primitive_type {
+                        return Err(StorageError::FormatMismatch(format!(
+                            "SSM array replacement type mismatch for {}",
+                            desc.col_name
+                        )));
+                    }
+                    if !indirect {
+                        validate_direct_shape(desc, value)?;
+                    }
                 }
             }
         }
@@ -169,6 +200,9 @@ pub(crate) fn save_ssm_array_rows_in_place(
             )));
         }
     }
+    // Append and commit all indirect payloads to table.fNi BEFORE patching any
+    // bucket offsets in table.fN so a write error or crash never leaves
+    // table.fN pointing past table.fNi's committed length.
     let mut writer = has_indirect
         .then(|| {
             if array_path.exists() {
@@ -178,18 +212,52 @@ pub(crate) fn save_ssm_array_rows_in_place(
             }
         })
         .transpose()?;
-    write_buckets(&mut file, &header, buckets, writer.as_mut())?;
+    let resolved = resolve_mutations(buckets, writer.as_mut())?;
     if let Some(mut writer) = writer {
         writer.finish()?;
     }
+    write_buckets(&mut file, &header, resolved)?;
     Ok(true)
+}
+
+fn resolve_mutations<'a>(
+    buckets: BTreeMap<u32, Vec<ArrayMutation<'a>>>,
+    mut writer: Option<&mut StManArrayFileWriter>,
+) -> Result<BTreeMap<u32, Vec<ResolvedMutation<'a>>>, StorageError> {
+    let mut resolved = BTreeMap::new();
+    for (bucket, mutations) in buckets {
+        let mut out = Vec::with_capacity(mutations.len());
+        for mutation in mutations {
+            if let Some(elements) = mutation.direct_elements {
+                out.push(ResolvedMutation::Direct {
+                    offset: mutation.offset,
+                    data_type: mutation.data_type,
+                    elements,
+                    value: mutation.value,
+                });
+            } else {
+                let file_offset = match mutation.value {
+                    Some(value) => writer
+                        .as_mut()
+                        .expect("indirect arrays have a writer")
+                        .write_array_value(value, mutation.data_type)?,
+                    None => 0,
+                };
+                out.push(ResolvedMutation::IndirectOffset {
+                    offset: mutation.offset,
+                    file_offset,
+                });
+            }
+        }
+        resolved.insert(bucket, out);
+    }
+    Ok(resolved)
 }
 
 fn write_buckets(
     file: &mut File,
     header: &SsmHeader,
-    buckets: BTreeMap<u32, Vec<ArrayMutation<'_>>>,
-    mut writer: Option<&mut StManArrayFileWriter>,
+    buckets: BTreeMap<u32, Vec<ResolvedMutation<'_>>>,
 ) -> Result<(), StorageError> {
     // Patch adjacent touched buckets together, without rewriting a bucket
     // outside the selection. The buffer never grows beyond 64 KiB or one
@@ -224,28 +292,27 @@ fn write_buckets(
         for (slot, (_, mutations)) in batch.drain(..).enumerate() {
             let bucket = &mut buffer[slot * bucket_size..(slot + 1) * bucket_size];
             for mutation in mutations {
-                let destination = &mut bucket[mutation.offset..];
-                if let Some(elements) = mutation.direct_elements {
-                    encode_fixed_cell(
-                        destination,
-                        mutation.value.map_or(Cell::Undefined, Cell::Array),
-                        mutation.data_type,
+                match mutation {
+                    ResolvedMutation::Direct {
+                        offset,
+                        data_type,
                         elements,
-                        header.big_endian,
-                    );
-                    continue;
-                }
-                let offset = match mutation.value {
-                    Some(value) => writer
-                        .as_mut()
-                        .expect("indirect arrays have a writer")
-                        .write_array_value(value, mutation.data_type)?,
-                    None => 0,
-                };
-                if header.big_endian {
-                    write_i64_be(destination, offset);
-                } else {
-                    write_i64_le(destination, offset);
+                        value,
+                    } => {
+                        encode_fixed_cell(
+                            &mut bucket[offset..],
+                            value.map_or(Cell::Undefined, Cell::Array),
+                            data_type,
+                            elements,
+                            header.big_endian,
+                        );
+                    }
+                    ResolvedMutation::IndirectOffset {
+                        offset,
+                        file_offset,
+                    } => {
+                        write_i64_canonical(&mut bucket[offset..], file_offset, header.big_endian);
+                    }
                 }
             }
         }

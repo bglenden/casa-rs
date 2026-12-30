@@ -74,7 +74,7 @@ pub(super) fn single_row_bucket(
         skip_index_object(&mut io)?;
     }
     let version = io.getstart("SSMIndex")?;
-    io.get_u32()?; // Active entries.
+    let n_used = io.get_u32()? as usize; // Active entries.
     io.get_u32()?; // Rows per bucket.
     io.get_i32()?; // Number of columns.
     io.getstart("SimpleOrderedMap")?;
@@ -82,8 +82,28 @@ pub(super) fn single_row_bucket(
     let last_rows = IndexBlock::read(&mut io, if version == 1 { 4 } else { 8 })?;
     let bucket_numbers = IndexBlock::read(&mut io, 4)?;
     io.getend()?;
+    if n_used > last_rows.len || n_used > bucket_numbers.len {
+        return Err(StorageError::FormatMismatch(format!(
+            "SSM index n_used ({n_used}) exceeds block lengths (last_row={}, bucket_number={})",
+            last_rows.len, bucket_numbers.len
+        )));
+    }
     let mut stream = io.into_inner_typed::<IndexBucketReader>()?;
-    let slot = last_rows.partition_point(&mut stream, |end| end < row)?;
+    let (mut low, mut high) = (0usize, n_used);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if last_rows.entry(&mut stream, middle)? < row {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    let slot = low;
+    if slot >= n_used {
+        return Err(StorageError::FormatMismatch(format!(
+            "SSM index has no bucket for row {row}"
+        )));
+    }
     let number = bucket_numbers.entry(&mut stream, slot)? as u32;
     let start = if slot == 0 {
         0
@@ -220,7 +240,7 @@ impl Write for IndexBucketReader {
 /// casacore alternates between the halves when it rewrites it, and 0, the
 /// index spanning whole buckets, otherwise.
 pub(super) fn index_bucket_offset(index_length: usize, bucket_bytes: usize) -> u32 {
-    if index_length <= (bucket_bytes - CHAIN_BYTES) / 2 {
+    if bucket_bytes > CHAIN_BYTES && index_length <= (bucket_bytes - CHAIN_BYTES) / 2 {
         CHAIN_BYTES as u32
     } else {
         0
@@ -292,34 +312,49 @@ pub(super) fn write_group_indexes(
     big_endian: bool,
 ) -> Result<(), StorageError> {
     let bucket_bytes = bucket_size as usize;
+    if bucket_bytes <= CHAIN_BYTES {
+        return Err(StorageError::FormatMismatch(format!(
+            "StandardStMan bucket size {bucket_size} must exceed {CHAIN_BYTES} bytes"
+        )));
+    }
+    let overflow = || StorageError::FormatMismatch("StandardStMan index limit overflow".into());
     let nr_data_buckets = streams.last().map_or(0, |stream| stream.buckets.end);
-    let first_idx_bucket = nr_data_buckets + nr_string_buckets;
+    let first_idx_bucket = nr_data_buckets
+        .checked_add(nr_string_buckets)
+        .ok_or_else(overflow)?;
     let mut sink = IndexBucketSink::new(file.try_clone()?, first_idx_bucket, bucket_bytes);
     for stream in streams {
         let rows = stream.rows_per_bucket as usize;
+        let n_used = u32::try_from(stream.buckets.len()).map_err(|_| overflow())?;
+        let nr_columns = i32::try_from(stream.columns).map_err(|_| overflow())?;
+        let bucket_start = u32::try_from(stream.buckets.start).map_err(|_| overflow())?;
+        let bucket_end = u32::try_from(stream.buckets.end).map_err(|_| overflow())?;
         sink = sink.write_index(
-            stream.buckets.len() as u32,
+            n_used,
             stream.rows_per_bucket,
-            stream.columns as i32,
+            nr_columns,
+            &[],
             (0..stream.buckets.len())
                 .map(|bucket| (((bucket + 1) * rows - 1).min(nrrow - 1)) as u64),
-            stream.buckets.start as u32..stream.buckets.end as u32,
+            bucket_start..bucket_end,
             big_endian,
         )?;
     }
     let (_, nr_idx_buckets, index_length) = sink.finish()?;
-    let nr_buckets = first_idx_bucket + nr_idx_buckets;
+    let nr_buckets = first_idx_bucket
+        .checked_add(nr_idx_buckets)
+        .ok_or_else(overflow)?;
     let header = serialize_ssm_header(
         bucket_size,
-        nr_buckets as u32,
+        u32::try_from(nr_buckets).map_err(|_| overflow())?,
         0,
         -1,
-        nr_idx_buckets as u32,
-        first_idx_bucket as i32,
+        u32::try_from(nr_idx_buckets).map_err(|_| overflow())?,
+        i32::try_from(first_idx_bucket).map_err(|_| overflow())?,
         index_bucket_offset(index_length, bucket_bytes),
-        last_string_bucket(nr_data_buckets, nr_string_buckets),
-        index_length as u32,
-        streams.len() as u32,
+        last_string_bucket(nr_data_buckets, nr_string_buckets)?,
+        u32::try_from(index_length).map_err(|_| overflow())?,
+        u32::try_from(streams.len()).map_err(|_| overflow())?,
         cache_size,
         big_endian,
     )?;
@@ -380,11 +415,13 @@ impl<W: Write + Seek + 'static> IndexBucketSink<W> {
     /// Stream the `SSMIndex` of `n_used` data buckets of `rows_per_bucket`
     /// rows, their last rows and their bucket numbers, in the file's byte
     /// order.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn write_index(
         self,
         n_used: u32,
         rows_per_bucket: u32,
         nr_columns: i32,
+        free_space: &[(i32, i32)],
         last_row: impl ExactSizeIterator<Item = u64>,
         bucket_number: impl ExactSizeIterator<Item = u32>,
         big_endian: bool,
@@ -394,28 +431,41 @@ impl<W: Write + Seek + 'static> IndexBucketSink<W> {
         } else {
             ByteOrder::LittleEndian
         };
+        let free_len = u32::try_from(free_space.len()).map_err(|_| {
+            StorageError::FormatMismatch("SSM free-space entry count exceeds u32".into())
+        })?;
+        let last_row_len = u32::try_from(last_row.len()).map_err(|_| {
+            StorageError::FormatMismatch("SSM last_row block length exceeds u32".into())
+        })?;
+        let bucket_number_len = u32::try_from(bucket_number.len()).map_err(|_| {
+            StorageError::FormatMismatch("SSM bucket_number block length exceeds u32".into())
+        })?;
         let mut io = AipsIo::new_write_only_with_order(self, order);
         // A top-level object, so it starts with AipsIO's magic number.
         io.putstart("SSMIndex", 2)?;
         io.put_u32(n_used)?;
         io.put_u32(rows_per_bucket)?;
         io.put_i32(nr_columns)?;
-        // The free-space map: an empty SimpleOrderedMap.
+        // The free-space map: SimpleOrderedMap<Int, Int>.
         io.putstart("SimpleOrderedMap", 1)?;
         io.put_i32(0)?;
+        io.put_u32(free_len)?;
         io.put_u32(0)?;
-        io.put_u32(0)?;
+        for &(offset, length) in free_space {
+            io.put_i32(offset)?;
+            io.put_i32(length)?;
+        }
         io.putend()?;
         // lastRow: a Block<Int64>.
         io.putstart("Block", 1)?;
-        io.put_u32(last_row.len() as u32)?;
+        io.put_u32(last_row_len)?;
         for row in last_row {
             io.put_u64(row)?;
         }
         io.putend()?;
         // bucketNumber: a Block<uInt>.
         io.putstart("Block", 1)?;
-        io.put_u32(bucket_number.len() as u32)?;
+        io.put_u32(bucket_number_len)?;
         for bucket in bucket_number {
             io.put_u32(bucket)?;
         }
@@ -461,11 +511,22 @@ impl<W: Write + Seek + 'static> IndexBucketSink<W> {
                 "SSM index stream skips from index bucket {next} to {bucket}"
             )));
         }
+        let next_link = self
+            .first_bucket
+            .checked_add(bucket)
+            .and_then(|n| n.checked_add(1))
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "SSM index bucket link exceeds i32",
+                )
+            })?;
         self.write_open()?;
         let mut bytes = self.open.take().map_or_else(Vec::new, |(_, bytes)| bytes);
         bytes.clear();
         bytes.resize(self.bucket_bytes, 0);
-        write_chain_header(&mut bytes, (self.first_bucket + bucket + 1) as i32);
+        write_chain_header(&mut bytes, next_link);
         self.open = Some((bucket, bytes));
         Ok(())
     }
@@ -477,7 +538,16 @@ impl<W: Write + Seek + 'static> Write for IndexBucketSink<W> {
         if buf.is_empty() {
             return Ok(0);
         }
-        let data_bytes = (self.bucket_bytes - CHAIN_BYTES) as u64;
+        let data_bytes = self
+            .bucket_bytes
+            .checked_sub(CHAIN_BYTES)
+            .filter(|&n| n > 0)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "SSM index bucket size must exceed chain header",
+                )
+            })? as u64;
         let bucket = (self.position / data_bytes) as usize;
         let within = (self.position % data_bytes) as usize;
         let count = buf.len().min(data_bytes as usize - within);
@@ -626,6 +696,7 @@ mod tests {
                         nr_data_buckets as u32,
                         rows_per_bucket,
                         ncol as i32,
+                        &[],
                         &last_row,
                         &bucket_number,
                         big_endian,
@@ -641,6 +712,7 @@ mod tests {
                                 nr_data_buckets as u32,
                                 rows_per_bucket,
                                 ncol as i32,
+                                &[],
                                 last_row.iter().copied(),
                                 bucket_number.iter().copied(),
                                 big_endian,
