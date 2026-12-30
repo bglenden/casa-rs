@@ -35,13 +35,17 @@ impl FrequencyValues {
         for (channel, sample) in cell.chunks_exact_mut(receptors.len()).enumerate() {
             let channel = first_channel + channel;
             debug_assert!(channel < channels);
-            apply_receptors(
-                kind,
-                self.values[start + p * channels + channel],
-                self.values[start + q * channels + channel],
-                receptors,
-                sample,
-            );
+            let p = self.values[start + p * channels + channel];
+            let q = self.values[start + q * channels + channel];
+            if matches!(kind, JonesKind::Gain | JonesKind::SkyGain) {
+                // Each factor is used once. Only a frequency-independent gain
+                // can reuse a row's factors across channels.
+                for (value, &[r1, r2]) in sample.iter_mut().zip(receptors) {
+                    *value *= p[r1] * q[r2].conj();
+                }
+            } else {
+                apply_receptors(kind, p, q, receptors, sample);
+            }
         }
     }
 }
