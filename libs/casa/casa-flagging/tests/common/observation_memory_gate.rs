@@ -1157,6 +1157,42 @@ fn summary_counts_acquired_rows_and_channels_across_batches_and_windows() {
 }
 
 #[test]
+fn summary_intersects_requested_products_after_counting_acquired_rows() {
+    let temp = tempdir().unwrap();
+    let v2 = create_multi_spw_ms(temp.path(), "products.ms", 2, 4, 8, true);
+    let v4 = convert_to_msv4(&v2, &temp.path().join("products.ps.zarr"));
+    let policy = FlaggingRunPolicy {
+        batch_bytes: 1,
+        ..FlaggingRunPolicy::default()
+    };
+    for path in [v2, v4] {
+        let mut req = request_for(FlagDataMode::Summary);
+        req.selection.correlation = Some("RR,RL".into());
+        req.correlation = Some("LL,RR".into());
+        req.summary_options.spwchan = true;
+        req.summary_options.fieldcnt = true;
+        let report = run_observation_flagdata_with_policy(&path, &req, false, policy)
+            .unwrap()
+            .report;
+        assert_eq!(report.selected_rows, 22);
+        let summary = report.summary.unwrap();
+        assert_eq!(summary.correlation.len(), 1);
+        let counts = summary.correlation["RR"];
+        assert_eq!((counts.flagged, counts.total), (6, 176));
+        assert_eq!(summary.spw_channel.unwrap()["1:1"].total, 11);
+
+        req.correlation = Some("LL".into());
+        let report = run_observation_flagdata_with_policy(&path, &req, false, policy)
+            .unwrap()
+            .report;
+        assert_eq!(report.selected_rows, 22);
+        let summary = report.summary.unwrap();
+        assert!(summary.correlation.is_empty());
+        assert!(summary.by_field.unwrap().is_empty());
+    }
+}
+
+#[test]
 fn sweep3_peak_memory_is_flat_in_time_chunk_count_on_msv2_and_msv4() {
     let temp = tempdir().expect("tempdir");
     let ns = [2usize, 8, 32];

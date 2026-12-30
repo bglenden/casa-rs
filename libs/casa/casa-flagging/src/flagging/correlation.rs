@@ -100,6 +100,60 @@ fn stored_correlation_modes(ms: &MeasurementSet) -> Result<Vec<Vec<&'static str>
         .collect()
 }
 
+fn correlation_text(expression: &str) -> String {
+    expression
+        .split('\0')
+        .next()
+        .unwrap_or_default()
+        .to_uppercase()
+}
+
+fn has_visibility_operator(text: &str) -> bool {
+    CLIP_OPERATORS.iter().any(|(name, _)| text.contains(*name))
+}
+
+fn required_products(
+    text: &str,
+    labels: impl Iterator<Item = &'static str>,
+    decorated: bool,
+) -> BTreeSet<&'static str> {
+    labels
+        .filter(|name| {
+            (RECEPTOR_PRODUCTS.contains(name)
+                || *name == "I"
+                || (decorated && STOKES_PRODUCTS.contains(name)))
+                && text.contains(*name)
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+pub(crate) fn summary_products(
+    expression: &str,
+    labels: impl Iterator<Item = &'static str>,
+) -> Option<BTreeSet<&'static str>> {
+    let text = correlation_text(expression);
+    // CASA leaves stored flags unfiltered for visibility expressions.
+    (!text.is_empty() && !has_visibility_operator(&text))
+        .then(|| required_products(&text, labels, false))
+}
+
+pub(crate) fn stored_planes(
+    labels: impl Iterator<Item = &'static str> + Clone,
+    required: &BTreeSet<&'static str>,
+) -> Vec<usize> {
+    // Each name contributes its first plane, in stored axis order.
+    let mut planes = Vec::with_capacity(required.len());
+    for &name in required {
+        let Some(index) = labels.clone().position(|label| label == name) else {
+            return Vec::new();
+        };
+        planes.push(index);
+    }
+    planes.sort_unstable();
+    planes
+}
+
 impl CorrelationSelection {
     pub(super) fn read(
         ms: &MeasurementSet,
@@ -107,11 +161,7 @@ impl CorrelationSelection {
         data_column: FlagDataColumn,
         expression: &str,
     ) -> Result<Option<Self>, FlaggingError> {
-        let mut text = expression
-            .split('\0')
-            .next()
-            .unwrap_or_default()
-            .to_uppercase();
+        let mut text = correlation_text(expression);
         if mode == FlagDataMode::Clip && text.is_empty() {
             text.push_str(if data_column.is_real() {
                 "REAL_ALL"
@@ -127,7 +177,7 @@ impl CorrelationSelection {
                 "flagdata correlation {expression:?} is unimplemented in this mode (#978)"
             ),
         };
-        let has_operator = CLIP_OPERATORS.iter().any(|(name, _)| text.contains(*name));
+        let has_operator = has_visibility_operator(&text);
         let clip_operator = (mode == FlagDataMode::Clip)
             .then(|| clip_visibility_operator(&text))
             .flatten();
@@ -167,18 +217,15 @@ impl CorrelationSelection {
         let modes = stored_correlation_modes(ms).map_err(failed)?;
         // CASA finds names in the expression using the whole POLARIZATION
         // table, then requires each selected buffer to contain every match.
-        let required: BTreeSet<_> = modes
-            .iter()
-            .flatten()
-            .copied()
-            .filter(|name| {
-                clip_operator.is_none()
-                    && (RECEPTOR_PRODUCTS.contains(name)
-                        || *name == "I"
-                        || (decorated_stored_products && STOKES_PRODUCTS.contains(name)))
-                    && text.contains(*name)
-            })
-            .collect();
+        let required = if clip_operator.is_none() {
+            required_products(
+                &text,
+                modes.iter().flatten().copied(),
+                decorated_stored_products,
+            )
+        } else {
+            BTreeSet::new()
+        };
         // CASA disables the clip agent when no stored product matches the
         // in-row filter, before it interprets a visibility expression.
         let mut unknown_clip_expression = None;
@@ -249,22 +296,13 @@ impl CorrelationSelection {
         let by_polarization: Vec<SelectedCorrelations> = modes
             .iter()
             .map(|names| {
-                if !required.iter().all(|name| names.contains(name)) {
-                    return SelectedCorrelations::Stored(Vec::new());
-                }
                 if let Some((products, wvr)) = &clip_products {
+                    if !required.iter().all(|name| names.contains(name)) {
+                        return SelectedCorrelations::Stored(Vec::new());
+                    }
                     return SelectedCorrelations::Clip(clip_projections(products, names, *wvr));
                 }
-                let mut seen = BTreeSet::new();
-                SelectedCorrelations::Stored(
-                    names
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(plane, name)| {
-                            (required.contains(name) && seen.insert(name)).then_some(plane)
-                        })
-                        .collect(),
-                )
+                SelectedCorrelations::Stored(stored_planes(names.iter().copied(), &required))
             })
             .collect();
 
