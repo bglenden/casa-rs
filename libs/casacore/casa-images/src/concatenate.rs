@@ -95,23 +95,50 @@ fn axes(coordinates: &CoordinateSystem) -> Vec<Axis> {
     output.into_iter().map(|(_, axis)| axis).collect()
 }
 
+/// Sample one public pixel axis while keeping the other axes at their
+/// reference pixels. Pixel and world order may differ between inputs.
+struct AxisSampler<'a> {
+    coordinates: &'a CoordinateSystem,
+    pixel: Vec<f64>,
+    pixel_axis: usize,
+    world_axis: usize,
+}
+
+impl<'a> AxisSampler<'a> {
+    // Fuse setup and conversion for isolated endpoints. Separate calls
+    // here slow down contiguous joins, which never rebuild a grid.
+    #[inline(always)]
+    fn new(input: &ConcatInput<'a>, axes: &[Axis], axis: usize) -> Result<Self, ImageError> {
+        let world_axis = input
+            .coordinates
+            .pixel_axis_to_world_axis(axis)
+            .ok_or_else(|| {
+                ImageError::InvalidMetadata(
+                    "concatenation pixel axis has no visible world coordinate".into(),
+                )
+            })?;
+        Ok(Self {
+            coordinates: input.coordinates,
+            pixel: axes.iter().map(|axis| axis.reference_pixel).collect(),
+            pixel_axis: axis,
+            world_axis,
+        })
+    }
+
+    #[inline(always)]
+    fn world_at(&mut self, pixel: f64) -> Result<f64, ImageError> {
+        self.pixel[self.pixel_axis] = pixel;
+        Ok(self.coordinates.to_world(&self.pixel)?[self.world_axis])
+    }
+}
+
 fn world_at(
     input: &ConcatInput<'_>,
     axes: &[Axis],
     axis: usize,
     pixel: f64,
 ) -> Result<f64, ImageError> {
-    let mut at: Vec<_> = axes.iter().map(|axis| axis.reference_pixel).collect();
-    at[axis] = pixel;
-    let world_axis = input
-        .coordinates
-        .pixel_axis_to_world_axis(axis)
-        .ok_or_else(|| {
-            ImageError::InvalidMetadata(
-                "concatenation pixel axis has no visible world coordinate".into(),
-            )
-        })?;
-    Ok(input.coordinates.to_world(&at)?[world_axis])
+    AxisSampler::new(input, axes, axis)?.world_at(pixel)
 }
 
 fn near(lhs: f64, rhs: f64) -> bool {
@@ -430,8 +457,9 @@ impl ConcatenationPlan {
         let mut increment = None;
         let mut usable = 0;
         'inputs: for (position, &index) in self.order.iter().enumerate() {
+            let mut sampler = AxisSampler::new(&inputs[index], &bases[index], self.axis)?;
             for pixel in 0..inputs[index].shape[self.axis] {
-                let value = world_at(&inputs[index], &bases[index], self.axis, pixel as f64)?;
+                let value = sampler.world_at(pixel as f64)?;
                 if let Some(&previous) = world.last() {
                     let step = value - previous;
                     let first = *increment.get_or_insert(step);
@@ -452,15 +480,20 @@ impl ConcatenationPlan {
         }
         // CASA keeps the most recent valid grid when a later input makes it nonmonotonic.
         world.truncate(usable);
-        let inc = world[1] - world[0];
         let pixels = (0..world.len()).map(|i| i as f64).collect();
         let coordinate = if let CoordinateModel::Spectral(spectral) = original {
+            // Casacore derives the nominal increment from the endpoints of
+            // the retained grid, even when the first channels are contiguous.
+            let last = world.len() - 1;
+            let reference = world[0];
+            let increment = (world[last] - reference) / last as f64;
+            world.shrink_to_fit();
             CoordinateModel::from(SpectralCoordinate::from_tabular(
                 spectral.frequency_ref(),
                 pixels,
-                world.clone(),
-                world[0],
-                inc,
+                world,
+                reference,
+                increment,
                 0.0,
                 spectral.rest_frequency(),
             )?)
@@ -609,4 +642,45 @@ pub fn copy_concatenated_input<T: ImagePixel>(
         output.put_slice(&chunk.data, &destination)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::measures::frequency::FrequencyRef;
+
+    #[test]
+    fn gapped_spectral_increment_uses_the_retained_grid() {
+        let info = ImageInfo::default();
+        let systems = [1_421_000_000., 1_420_000_000., 1_421_000_000.].map(|first| {
+            let mut coords = CoordinateSystem::new();
+            coords.add_coordinate(SpectralCoordinate::new(
+                FrequencyRef::LSRK,
+                first,
+                -125_000.,
+                0.,
+                1_420_405_752.,
+            ));
+            coords
+        });
+        let inputs = systems.each_ref().map(|coordinates| ConcatInput {
+            path: Path::new("spectrum"),
+            shape: &[4],
+            coordinates,
+            image_info: &info,
+            brightness_unit: "",
+        });
+
+        // A repeated first band adds pixels but does not extend the last
+        // monotonic lookup table. Both tables still span seven intervals.
+        for count in [2, 3] {
+            let plan = ConcatenationPlan::new(&inputs[..count], -1, true, false).unwrap();
+            assert_eq!(plan.shape, [4 * count]);
+            let restored = CoordinateSystem::from_record(&plan.coordinates.to_record()).unwrap();
+            for cs in [&plan.coordinates, &restored] {
+                assert_eq!(cs.to_world(&[4.]).unwrap(), [1_420_000_000.]);
+                assert_eq!(cs.coordinate(0).increment(), [-1_375_000. / 7.]);
+            }
+        }
+    }
 }
