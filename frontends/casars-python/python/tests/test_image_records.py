@@ -60,6 +60,31 @@ def test_misc_info_and_history_on_disk(tmp_path, writer, reader):
     assert table.done()
 
 
+@pytest.mark.parametrize("backend", ["casars", "casa"])
+def test_custom_history_preserves_nonblank_text_on_disk(tmp_path, backend):
+    module = tools if backend == "casars" else pytest.importorskip("casatools")
+    path = str(tmp_path / "history.im")
+    image = module.image()
+    try:
+        assert image.fromshape(path, [2, 3])
+        start = len(image.history(False))
+        assert image.sethistory("probe", [" \t\r\n", "a\nb\n\n", "c\r\n", "  d  ", "\u00a0"])
+        assert image.sethistory(history="last\n")
+        expected = ["a\nb", "c\r", "  d  ", "\u00a0", "last"]
+        assert list(image.history(False)[start:]) == expected
+        assert image.close()
+        assert image.open(path)
+        assert list(image.history(False)[start:]) == expected
+    finally:
+        image.done()
+    table = module.table()
+    try:
+        assert table.open(path + "/logtable")
+        assert [table.getcell("MESSAGE", i) for i in range(start, table.nrows())] == expected
+    finally:
+        table.done()
+
+
 def test_temporary_misc_info_and_history():
     ia = tools.image()
     assert ia.miscinfo() == {}

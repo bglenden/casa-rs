@@ -141,7 +141,14 @@ pub fn set_history_casa(
     mut messages: Vec<String>,
 ) -> ImageToolResult<Vec<ToolLogLine>> {
     let only_empty_string = matches!(messages.as_slice(), [message] if message.is_empty());
-    messages.retain(|message| !message.is_empty());
+    // CASA skips blank entries. For other messages casacore's LogMessage
+    // removes only trailing line feeds, preserving even a preceding CR.
+    messages.retain_mut(|message| {
+        message.truncate(message.trim_end_matches('\n').len());
+        message
+            .bytes()
+            .any(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    });
     if !messages.is_empty() {
         let location = if origin.is_empty() {
             "ImageHistory::addHistory".to_owned()
