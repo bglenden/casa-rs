@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! CASA spectral-velocity constructors and direct algebraic conversions.
-use super::{PyMeasures, record::Measures};
+use super::{PyMeasures, State, record::Measures};
 use crate::convert::holder::{
     C_MPS, DOPPLER_CODES, FREQUENCY_CODES, Measure, MeasureKind, MeasureValue,
     RADIAL_VELOCITY_CODES, doppler_ref,
@@ -102,12 +102,75 @@ fn quantity_rest_hz(value: &RecordArg) -> Option<f64> {
     }
     crate::convert::holder::frequency_hz(&q)
 }
-fn doppler(value: Measure) -> Result<MDoppler, String> {
-    let MeasureValue::Doppler(v) = value.value else {
-        return Err("Illegal Doppler specified".into());
+fn read_doppler(
+    state: &mut State,
+    record: &RecordArg,
+    lines: &mut Vec<LogLine>,
+    context: &str,
+) -> PyResult<Option<Measures>> {
+    let Some(values) = read(record, lines, context) else {
+        return Ok(None);
     };
-    Ok(MDoppler::new(v, doppler_ref(value.refer)?))
+    let first = values.values[0];
+    // Without an origin, resolving a Doppler in its own convention is an identity.
+    if values.offset.is_none() && first.kind() == MeasureKind::Doppler {
+        return Ok(Some(values));
+    }
+    match values.resolve(state, first.refer)? {
+        Ok(values) => Ok(Some(values)),
+        Err(error) => {
+            failed(lines, error);
+            Ok(None)
+        }
+    }
 }
+
+// A MeasureHolder has one convention. Keep the reference and empty frame local
+// to this call, including when a scalar Doppler is paired with many frequencies.
+fn beta_converter(first: Measure) -> impl Fn(Measure) -> Result<MDoppler, String> {
+    let source = doppler_ref(first.refer);
+    let frame = MeasFrame::new();
+    move |v| {
+        let MeasureValue::Doppler(value) = v.value else {
+            return Err("Illegal Doppler specified".into());
+        };
+        MDoppler::new(value, *source.as_ref().map_err(Clone::clone)?)
+            .convert_to(DopplerRef::BETA, &frame)
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn from_doppler(
+    state: &mut State,
+    record: &RecordArg,
+    lines: &mut Vec<LogLine>,
+    refer: &'static str,
+    output: impl Fn(MDoppler) -> MeasureValue,
+) -> PyResult<CasaValue> {
+    let Some(mut values) = read_doppler(
+        state,
+        record,
+        lines,
+        "Non-measure type v0 in measure conversion\n",
+    )?
+    else {
+        return Ok(CasaValue::empty_record());
+    };
+    let beta = beta_converter(values.values[0]);
+    // The resolved input is owned and has no offset left to serialize.
+    for value in &mut values.values {
+        let velocity = match beta(*value) {
+            Ok(velocity) => velocity,
+            Err(error) => return Ok(failed(lines, error)),
+        };
+        *value = Measure {
+            refer,
+            value: output(velocity),
+        };
+    }
+    Ok(values.to_value())
+}
+
 fn converted(result: Result<Measures, String>, lines: &mut Vec<LogLine>) -> CasaValue {
     match result {
         Ok(values) => values.to_value(),
@@ -158,26 +221,46 @@ impl PyMeasures {
     ) -> PyResult<Py<PyAny>> {
         let rf = super::arguments::reference(Some(rf), "")?;
         let v0 = super::arguments::record(Some(v0), "v0")?;
-        self.call(py,|_,lines| {
-            let Some(values)=read(&v0,lines,"Non-measure type radvel/freq in measure conversion\n") else {return Ok(CasaValue::empty_record())};
-            let target=DOPPLER_CODES.resolve_or_default(&rf);
-            let rest=match doppler_rest_hz(&rfq) { Ok(rest)=>rest, Err(error)=>return Ok(failed(lines,error)) };
-            let result=values.map(|v| {
+        const INVALID: &str = "Illegal Doppler or rest frequency specified.  todoppler can only convert MFrequency or MRadialVelocity";
+        self.call(py, |_, lines| {
+            let Some(values) = read(
+                &v0,
+                lines,
+                "Non-measure type radvel/freq in measure conversion\n",
+            ) else {
+                return Ok(CasaValue::empty_record());
+            };
+            let target = DOPPLER_CODES.resolve_or_default(&rf);
+            let rest = match doppler_rest_hz(&rfq) {
+                Ok(rest) => rest,
+                Err(error) => return Ok(failed(lines, error)),
+            };
+            let target_ref = match doppler_ref(target) {
+                Ok(code) => code,
+                Err(error) => return Ok(failed(lines, error)),
+            };
+            let frame = MeasFrame::new();
+            let result = values.map(|v| {
                 // CASA's direct helpers use getValue(); input reference offsets
                 // are not materialized here as they are in me.measure().
-                let dop=match v.value {
-                    MeasureValue::RadialVelocity(ms)=>MDoppler::new(ms/C_MPS,DopplerRef::BETA),
-                    MeasureValue::Frequency(hz)=> {
-                        let ratio = hz/rest.ok_or("Illegal Doppler or rest frequency specified.  todoppler can only convert MFrequency or MRadialVelocity")?;
+                let beta = match v.value {
+                    MeasureValue::RadialVelocity(ms) => ms / C_MPS,
+                    MeasureValue::Frequency(hz) => {
+                        let ratio = hz / rest.ok_or(INVALID)?;
                         let squared = ratio * ratio;
-                        MDoppler::new((1.0 - squared)/(1.0 + squared), DopplerRef::BETA)
-                    },
-                    _=>return Err("Illegal Doppler or rest frequency specified.  todoppler can only convert MFrequency or MRadialVelocity".into()),
+                        (1.0 - squared) / (1.0 + squared)
+                    }
+                    _ => return Err(INVALID.into()),
                 };
-                let dop=dop.convert_to(doppler_ref(target)?,&MeasFrame::new()).map_err(|e|e.to_string())?;
-                Ok(Measure { refer:target,value:MeasureValue::Doppler(dop.value()) })
+                let dop = MDoppler::new(beta, DopplerRef::BETA)
+                    .convert_to(target_ref, &frame)
+                    .map_err(|e| e.to_string())?;
+                Ok(Measure {
+                    refer: target,
+                    value: MeasureValue::Doppler(dop.value()),
+                })
             });
-            Ok(converted(result,lines))
+            Ok(converted(result, lines))
         })
     }
     /// Convert a Doppler measure to a frequency using the supplied rest frequency.
@@ -196,29 +279,10 @@ impl PyMeasures {
             let Some(rest) = quantity_rest_hz(&rfq) else {
                 return Ok(failed(lines, "Illegal Doppler or rest frequency specified"));
             };
-            let Some(values) = read(&v0, lines, "Non-measure type v0 in measure conversion\n")
-            else {
-                return Ok(CasaValue::empty_record());
-            };
-            let values = match values.resolve(state, values.values[0].refer)? {
-                Ok(values) => values,
-                Err(error) => return Ok(failed(lines, error)),
-            };
             let refer = FREQUENCY_CODES.resolve(&rf).unwrap_or("REST");
-            Ok(converted(
-                values.map(|v| {
-                    Ok(Measure {
-                        refer,
-                        value: MeasureValue::Frequency(
-                            doppler(v)?
-                                .convert_to(DopplerRef::BETA, &MeasFrame::new())
-                                .map_err(|e| e.to_string())?
-                                .shift_frequency_hz(rest),
-                        ),
-                    })
-                }),
-                lines,
-            ))
+            from_doppler(state, &v0, lines, refer, |beta| {
+                MeasureValue::Frequency(beta.shift_frequency_hz(rest))
+            })
         })
     }
     /// Convert a Doppler convention to relativistic radial velocity.
@@ -232,27 +296,10 @@ impl PyMeasures {
         let rf = super::arguments::reference(Some(rf), "")?;
         let v0 = super::arguments::record(Some(v0), "v0")?;
         self.call(py, |state, lines| {
-            let Some(values) = read(&v0, lines, "Non-measure type v0 in measure conversion\n")
-            else {
-                return Ok(CasaValue::empty_record());
-            };
-            let values = match values.resolve(state, values.values[0].refer)? {
-                Ok(values) => values,
-                Err(error) => return Ok(failed(lines, error)),
-            };
             let refer = RADIAL_VELOCITY_CODES.resolve_or_default(&rf);
-            Ok(converted(
-                values.map(|v| {
-                    let beta = doppler(v)?
-                        .convert_to(DopplerRef::BETA, &MeasFrame::new())
-                        .map_err(|e| e.to_string())?;
-                    Ok(Measure {
-                        refer,
-                        value: MeasureValue::RadialVelocity(beta.value() * C_MPS),
-                    })
-                }),
-                lines,
-            ))
+            from_doppler(state, &v0, lines, refer, |beta| {
+                MeasureValue::RadialVelocity(beta.value() * C_MPS)
+            })
         })
     }
     /// Recover a rest frequency from an observed frequency and a Doppler measure.
@@ -269,12 +316,9 @@ impl PyMeasures {
             let Some(mut freq) = read(&v0, lines, "Non-frequency measure in conversion\n") else {
                 return Ok(CasaValue::empty_record());
             };
-            let Some(dop) = read(&d0, lines, "Non-Doppler measure in conversion\n") else {
+            let Some(dop) = read_doppler(state, &d0, lines, "Non-Doppler measure in conversion\n")?
+            else {
                 return Ok(CasaValue::empty_record());
-            };
-            let dop = match dop.resolve(state, dop.values[0].refer)? {
-                Ok(values) => values,
-                Err(error) => return Ok(failed(lines, error)),
             };
             if freq.values.len() == 1 && dop.values.len() > 1 {
                 freq.values.resize(dop.values.len(), freq.values[0]);
@@ -286,14 +330,13 @@ impl PyMeasures {
                     "frequency and Doppler array lengths differ (#1252)",
                 ));
             }
+            let beta = beta_converter(dop.values[0]);
             let mut i = 0;
             let result = freq.map(|v| {
                 let MeasureValue::Frequency(hz) = v.value else {
                     return Err("Illegal frequency or Doppler specified".into());
                 };
-                let dop = doppler(dop.values[i % dop.values.len()])?
-                    .convert_to(DopplerRef::BETA, &MeasFrame::new())
-                    .map_err(|e| e.to_string())?;
+                let dop = beta(dop.values[i % dop.values.len()])?;
                 i += 1;
                 Ok(Measure {
                     refer: "REST",
