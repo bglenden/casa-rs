@@ -11,15 +11,12 @@
 //!
 //! Conversions between reference frames use the IAU SOFA algorithms via the
 //! [`sofars`] crate where appropriate, plus the standard CASA `geodetic/TAI_UTC`
-//! table for UTC↔TAI conversion parity. The conversion engine finds the
-//! shortest path through a routing graph (matching C++ `MCEpoch::ToRef_p`) and
-//! applies each hop sequentially.
+//! table for UTC↔TAI conversion parity. As in C++ `MCEpoch::getConvert`, each
+//! conversion follows the next hop toward the requested time scale.
 
-use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::ops;
 use std::str::FromStr;
-use std::sync::LazyLock;
 
 use super::casacore_sidereal;
 use super::error::MeasureError;
@@ -198,7 +195,7 @@ pub enum EpochRef {
     LAST,
     /// Local Mean Sidereal Time.
     LMST,
-    /// Greenwich Mean Sidereal Time (IAU 2006).
+    /// Greenwich Mean Sidereal Time (IAU 1982).
     GMST1,
     /// Greenwich Apparent Sidereal Time.
     GAST,
@@ -479,7 +476,7 @@ impl MEpoch {
 
     /// Converts this epoch to a different reference frame.
     ///
-    /// Resolves the input offset in the source scale, follows the cached
+    /// Resolves the input offset in the source scale, follows the
     /// conversion path, then applies any input RAZE flag in the target scale.
     /// TAI ↔ TT keeps the whole day and fractional day separate.
     ///
@@ -494,13 +491,11 @@ impl MEpoch {
             current =
                 MjdHighPrec::new(current.day() + origin.day(), current.frac() + origin.frac());
         }
-        if self.refer != target {
-            let path = find_path(self.refer, target)?;
-            let mut current_ref = self.refer;
-            for &next_ref in path {
-                current = apply_hop(current, current_ref, next_ref, frame)?;
-                current_ref = next_ref;
-            }
+        let mut current_ref = self.refer;
+        while current_ref != target {
+            let next = NEXT_HOP[target as usize][current_ref as usize];
+            current = apply_hop(current, current_ref, next, frame)?;
+            current_ref = next;
         }
         if self.razing {
             current = MjdHighPrec::new(current.day(), 0.0);
@@ -536,104 +531,39 @@ const ROUTING_EDGES: &[(EpochRef, EpochRef)] = &[
     (EpochRef::GAST, EpochRef::LAST),
 ];
 
-/// Pre-computed BFS paths for all reachable (source, target) pairs.
-///
-/// The routing graph is static, so paths never change. Computing them once
-/// at startup avoids per-call BFS overhead.
-type EpochPathMap = HashMap<(EpochRef, EpochRef), Result<Vec<EpochRef>, String>>;
+const N_EPOCHS: usize = EpochRef::ALL.len();
 
-static PATH_CACHE: LazyLock<EpochPathMap> = LazyLock::new(|| {
-    let mut cache = HashMap::new();
-    for src in EpochRef::ALL {
-        for tgt in EpochRef::ALL {
-            if src != tgt {
-                cache.insert((src, tgt), bfs_find_path(src, tgt));
+/// The bidirectional edges form a tree. Grow it from each target, recording
+/// the unique next hop back toward that target for every newly reached scale.
+/// Check connectivity and the tree edge count at compile time.
+static NEXT_HOP: [[EpochRef; N_EPOCHS]; N_EPOCHS] = {
+    assert!(ROUTING_EDGES.len() + 1 == N_EPOCHS);
+    let mut routes = [[EpochRef::UT1; N_EPOCHS]; N_EPOCHS];
+    let mut target = 0;
+    while target < N_EPOCHS {
+        let mut seen = [false; N_EPOCHS];
+        seen[target] = true;
+        let mut reached = 1;
+        while reached < N_EPOCHS {
+            let before = reached;
+            let mut edges = ROUTING_EDGES;
+            while let Some((&(a, b), rest)) = edges.split_first() {
+                edges = rest;
+                let (from, via) = match (seen[a as usize], seen[b as usize]) {
+                    (false, true) => (a, b),
+                    (true, false) => (b, a),
+                    _ => continue,
+                };
+                routes[target][from as usize] = via;
+                seen[from as usize] = true;
+                reached += 1;
             }
+            assert!(reached > before, "disconnected epoch scale");
         }
+        target += 1;
     }
-    cache
-});
-
-/// Finds the shortest path from `source` to `target` in the routing graph.
-///
-/// Returns the sequence of intermediate + final reference types to visit
-/// (excluding the source). Results are cached in `PATH_CACHE`.
-fn find_path(source: EpochRef, target: EpochRef) -> Result<&'static [EpochRef], MeasureError> {
-    PATH_CACHE
-        .get(&(source, target))
-        .expect("all pairs pre-computed")
-        .as_deref()
-        .map_err(|route| MeasureError::NotYetImplemented {
-            route: route.clone(),
-        })
-}
-
-/// BFS implementation used to populate the path cache.
-fn bfs_find_path(source: EpochRef, target: EpochRef) -> Result<Vec<EpochRef>, String> {
-    let mut visited = [false; EpochRef::ALL.len()];
-    let mut parent = [None; EpochRef::ALL.len()];
-    let mut queue = VecDeque::new();
-
-    let src_idx = epoch_ref_index(source);
-    visited[src_idx] = true;
-    queue.push_back(source);
-
-    let mut found = false;
-
-    while let Some(current) = queue.pop_front() {
-        if current == target {
-            found = true;
-            break;
-        }
-
-        for &(a, b) in ROUTING_EDGES {
-            let neighbor = if a == current {
-                b
-            } else if b == current {
-                a
-            } else {
-                continue;
-            };
-            let idx = epoch_ref_index(neighbor);
-            if !visited[idx] {
-                visited[idx] = true;
-                parent[idx] = Some(current);
-                queue.push_back(neighbor);
-            }
-        }
-    }
-
-    if found {
-        let mut path = Vec::new();
-        let mut cur = target;
-        while cur != source {
-            path.push(cur);
-            cur = parent[epoch_ref_index(cur)].expect("BFS parent must be set");
-        }
-        path.reverse();
-        return Ok(path);
-    }
-
-    Err(format!("{source} → {target} (no route found)"))
-}
-
-/// Maps an `EpochRef` variant to a unique index 0..11 for the BFS arrays.
-fn epoch_ref_index(r: EpochRef) -> usize {
-    match r {
-        EpochRef::LAST => 0,
-        EpochRef::LMST => 1,
-        EpochRef::GMST1 => 2,
-        EpochRef::GAST => 3,
-        EpochRef::UT1 => 4,
-        EpochRef::UT2 => 5,
-        EpochRef::UTC => 6,
-        EpochRef::TAI => 7,
-        EpochRef::TT => 8,
-        EpochRef::TCG => 9,
-        EpochRef::TDB => 10,
-        EpochRef::TCB => 11,
-    }
-}
+    routes
+};
 
 /// Applies a single conversion hop from `from_ref` to `to_ref`.
 fn apply_hop(
