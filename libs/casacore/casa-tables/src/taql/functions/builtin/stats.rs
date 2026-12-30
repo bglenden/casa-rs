@@ -150,23 +150,173 @@ pub(super) fn rms(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError
 
 pub(super) fn median(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
     check_arity(name, args, 1)?;
-    let arr = require_array(name, &args[0])?;
-    if arr.data.is_empty() {
+    let (array, mask) = masked_arrays::require_array(name, &args[0])?;
+    let size = array.data.len();
+    if mask.is_some_and(|flags| flags.len() != size) {
+        return Err(TaqlError::TypeError {
+            message: format!("{name}() data and mask lengths differ"),
+        });
+    }
+    if size == 0 {
         return Ok(ExprValue::Null);
     }
-    let mut vals: Vec<f64> = arr
-        .data
-        .iter()
-        .map(|v| v.to_float())
-        .collect::<Result<_, _>>()?;
-    vals.sort_by(|a, b| a.total_cmp(b));
-    let n = vals.len();
-    let med = if n.is_multiple_of(2) {
-        (vals[n / 2 - 1] + vals[n / 2]) / 2.0
+    // UVW and per-correlation weights usually fit in four slots.
+    let mut small = [0.; 4];
+    let mut large;
+    let values: &mut [f64] = if size <= small.len() {
+        &mut small
     } else {
-        vals[n / 2]
+        large = vec![0.; size];
+        &mut large
     };
-    Ok(ExprValue::Float(med))
+    let mut count = 0;
+    for (index, item) in array.data.iter().enumerate() {
+        let x = match item {
+            ExprValue::Int(n) => *n as f64,
+            ExprValue::Float(x) => *x,
+            _ => {
+                return Err(TaqlError::TypeError {
+                    message: format!("{name}() requires real elements, got {}", item.type_name()),
+                });
+            }
+        };
+        if !mask.is_some_and(|flags| flags[index]) {
+            values[count] = x;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return Ok(ExprValue::Float(0.0));
+    }
+    // MArrayMath chooses the even-pair rule before removing flagged samples.
+    let even_pair = size <= 100 && count.is_multiple_of(2);
+    let values = &mut values[..count];
+    let middle = (count - 1) / 2;
+    // Order a short cell once for both ranks. NaNs and signed-zero
+    // ties need CASA's partition order even on a four-element cell.
+    let ordered = if count <= 4
+        && values
+            .iter()
+            .all(|x| !x.is_nan() && x.to_bits() != (-0.0_f64).to_bits())
+    {
+        values.sort_unstable_by(f64::total_cmp);
+        true
+    } else {
+        values[1..]
+            .iter()
+            .all(|x| x.to_bits() == values[0].to_bits())
+    };
+    let mut rank = |i| {
+        if ordered {
+            values[i]
+        } else {
+            cell_rank(values, i)
+        }
+    };
+    let lower = rank(middle);
+    Ok(ExprValue::Float(if even_pair {
+        0.5 * (lower + rank(middle + 1))
+    } else {
+        lower
+    }))
+}
+
+// ArrayMath uses nth_element twice on the same buffer for an even pair.
+// The pinned partition order is observable for NaNs and signed zeros.
+// GMEDIAN uses a different rank algorithm.
+fn cell_rank(mut values: &mut [f64], mut rank: usize) -> f64 {
+    let mut budget = 2 * values.len().ilog2();
+    while values.len() > 3 {
+        if budget == 0 {
+            return heap_rank(values, rank);
+        }
+        budget -= 1;
+        let last = values.len() - 1;
+        let mid = values.len() / 2;
+        // Median of the second, middle and last elements. Keep comparison
+        // order even for unordered pairs.
+        let (a, b) = if values[1] < values[mid] {
+            (1, mid)
+        } else {
+            (mid, 1)
+        };
+        let pivot = if values[b] < values[last] {
+            b
+        } else if values[a] < values[last] {
+            last
+        } else {
+            a
+        };
+        values.swap(0, pivot);
+        let (mut left, mut right) = (1, last);
+        loop {
+            while left < last && values[left] < values[0] {
+                left += 1;
+            }
+            while values[right] > values[0] {
+                right -= 1;
+            }
+            if left >= right {
+                break;
+            }
+            values.swap(left, right);
+            left += 1;
+            right -= 1;
+        }
+        if rank < left {
+            values = &mut values[..left];
+        } else {
+            rank -= left;
+            values = &mut values[left..];
+        }
+    }
+    // At most three remain, so insertion moves each by at most two places.
+    for i in 1..values.len() {
+        if values[i] < values[0] {
+            values[..=i].rotate_right(1);
+        } else if values[i] < values[i - 1] {
+            values.swap(i, i - 1);
+        }
+    }
+    values[rank]
+}
+
+// Bound the work for adversarial partitions with a max heap of the
+// smallest rank + 1 values. The pinned nth_element chooses the right
+// child on ties, which can change the sign of a zero at the median.
+fn heap_rank(values: &mut [f64], rank: usize) -> f64 {
+    fn restore(heap: &mut [f64], start: usize) {
+        let x = heap[start];
+        let mut pos = start;
+        while pos < heap.len() / 2 {
+            let left = 2 * pos + 1;
+            let child = if left + 1 == heap.len() || heap[left + 1] < heap[left] {
+                left
+            } else {
+                left + 1
+            };
+            heap[pos] = heap[child];
+            pos = child;
+        }
+        while pos > start && heap[(pos - 1) / 2] < x {
+            heap[pos] = heap[(pos - 1) / 2];
+            pos = (pos - 1) / 2;
+        }
+        heap[pos] = x;
+    }
+
+    let (heap, rest) = values.split_at_mut(rank + 1);
+    for start in (0..heap.len() / 2).rev() {
+        restore(heap, start);
+    }
+    for sample in rest {
+        if *sample < heap[0] {
+            std::mem::swap(&mut heap[0], sample);
+            restore(heap, 0);
+        }
+    }
+    heap.swap(0, rank);
+    heap[rank]
 }
 
 pub(super) fn fractile(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
