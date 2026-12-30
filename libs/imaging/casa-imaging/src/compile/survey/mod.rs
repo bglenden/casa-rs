@@ -24,7 +24,7 @@ use casa_imaging_model::{
 };
 use casa_imaging_runtime::pass::WorkerTeam;
 use casa_imaging_runtime::{Admitted, Demand, HostResources, ResourcePolicy, admit, free_memory};
-use casa_ms::observation_io::Msv2Observation;
+use casa_ms::observation_io::{Msv2Observation, Msv2SelectedBaselines, Msv2WeightSelection};
 use casa_observation::{
     AccessRequest, BatchBuffers, CorrelationRequest, Deliver, FlagsFrom, Grouping, Observation,
     OrderedBaseline, PartitionEntry, ReadEvent, ReadExecutor, Roles, TimeSelection,
@@ -99,6 +99,8 @@ pub(super) struct FirstCrossSample {
 
 /// What the survey establishes.
 pub(super) struct Survey {
+    /// MSv2 rows to bind before payload estimates and catalogue sharing.
+    pub(super) weights: Vec<Msv2WeightSelection>,
     /// The per-sample predicates.
     pub(super) row_selection: RowSelection,
     /// The partitions holding a selected sample, in partition order, with
@@ -207,6 +209,7 @@ impl FirstVisibility {
 
 /// The facts gathered over every partition.
 struct Facts {
+    weights: Vec<Msv2WeightSelection>,
     fields: BTreeSet<i32>,
     first_visibility: Option<FirstVisibility>,
     earliest_field_id: Option<i32>,
@@ -220,6 +223,10 @@ struct Facts {
 }
 
 impl SurveyPlan<'_> {
+    fn tests_within_time(&self) -> bool {
+        self.baselines_tested() || !matches!(self.row_selection.uv_distances(), UvSelection::All)
+    }
+
     /// Whether the survey reads UVW: for the W range, a UV-distance
     /// interval's test, or to tell the MSv2 adapter's padding (NaN UVW)
     /// from the samples a scan or baseline selection counts.
@@ -492,7 +499,15 @@ fn survey_demand(
     } else {
         0
     };
-    let fixed_bytes = epoch_bytes + several_arrays_bytes + pb_antenna_count * size_of::<bool>();
+    let weight_bytes = plan.msv2.map_or(0, |ms| {
+        plan.candidates
+            .partitions
+            .iter()
+            .map(|candidate| ms.weight_selection_bytes(candidate.id, plan.tests_within_time()))
+            .sum::<usize>()
+    });
+    let fixed_bytes =
+        epoch_bytes + several_arrays_bytes + pb_antenna_count * size_of::<bool>() + weight_bytes;
     let demand = SurveyBatchDemand {
         min_batch_bytes,
         fixed_bytes,
@@ -541,6 +556,7 @@ pub(super) fn survey(
         },
     )?;
     let mut facts = Facts {
+        weights: Vec::new(),
         fields: BTreeSet::new(),
         first_visibility: None,
         earliest_field_id: None,
@@ -650,6 +666,7 @@ pub(super) fn survey(
     };
     Ok(Admitted {
         value: Survey {
+            weights: facts.weights,
             row_selection: plan.row_selection,
             partitions,
             samples,
@@ -714,6 +731,9 @@ fn survey_partition(
         || array.is_none();
     let counted = tested || check_weights || array.is_none();
     let description = plan.description(candidate);
+    let mut weights = plan
+        .msv2
+        .and_then(|ms| ms.weight_selection(candidate.id, plan.tests_within_time()));
     let (mut rows, mut arrays) = (Vec::new(), Vec::new());
     let estimate = traversal_samples(&traversal.estimate);
     let mut samples = if counted { 0 } else { estimate };
@@ -731,6 +751,12 @@ fn survey_partition(
             if !plan.time_holds(&batch, time)? {
                 continue;
             }
+            let selected_baselines = match (&mut weights, plan.msv2) {
+                (Some(selection), Some(ms)) => {
+                    selection.include_time(ms, batch.time.offsets_s()[time])?
+                }
+                _ => Msv2SelectedBaselines::default(),
+            };
             // Once physical row zero is selected no later row can precede it.
             let find_first = plan.image_row_epoch
                 && plan.msv2.is_some()
@@ -751,7 +777,7 @@ fn survey_partition(
                     w,
                     array.is_none().then_some(&mut rows),
                     &mut facts.pb_antennas,
-                    find_first,
+                    (find_first, selected_baselines),
                 )?;
                 samples += if counted { held } else { 0 };
                 (held > 0, first_row, has_unflagged_cross)
@@ -782,6 +808,9 @@ fn survey_partition(
                     plan.msv2
                         .expect("only an MSv2 partition holds several arrays")
                         .array_ids(&rows, &mut arrays)?;
+                    if let Some(weights) = &mut weights {
+                        weights.record_arrays(&rows, &arrays)?;
+                    }
                     *arrays.iter().min().expect("a selected time holds a row")
                 }
             };
@@ -809,6 +838,14 @@ fn survey_partition(
     }
     facts.image_first_row = image_first_row;
     if samples > 0 {
+        if let Some(weights) = weights {
+            if facts.weights.is_empty() {
+                facts
+                    .weights
+                    .reserve_exact(plan.candidates.partitions.len());
+            }
+            facts.weights.push(weights);
+        }
         let entry = plan.observation.catalogue().partition(candidate.id);
         facts
             .observation_ids
@@ -830,7 +867,7 @@ fn observe_time(
     w: &mut WRange,
     mut rows: Option<&mut Vec<usize>>,
     pb_antennas: &mut [bool],
-    find_first: bool,
+    (find_first, mut selected_baselines): (bool, Msv2SelectedBaselines<'_>),
 ) -> Result<(u64, Option<u32>, bool), PrepareError> {
     let uv = plan.row_selection.uv_distances();
     let per_time = batch.samples_per_time();
@@ -866,6 +903,7 @@ fn observe_time(
             }
             w.observe(uvw_m[2]);
         }
+        selected_baselines.include(sample % per_time);
         if (find_first || rows.is_some())
             && let Some(ms) = plan.msv2
             && let Some(row) = ms.main_row(candidate.id, batch.time.offsets_s()[time], baseline)

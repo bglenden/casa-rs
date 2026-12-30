@@ -207,6 +207,7 @@ fn a_nonfinite_stored_uvw_is_refused_but_grid_padding_is_skipped() {
             first_cross: false,
         };
         let mut facts = Facts {
+            weights: Vec::new(),
             fields: BTreeSet::new(),
             first_visibility: None,
             earliest_field_id: None,
@@ -345,6 +346,7 @@ fn aw_cross_times(rows: [(bool, bool, bool); 2]) -> (Option<f64>, Vec<f64>) {
         .expect("the pass reads")
         .map(|sample| sample.time_mjd_seconds);
     let mut facts = Facts {
+        weights: Vec::new(),
         fields: BTreeSet::new(),
         first_visibility: None,
         earliest_field_id: None,
@@ -395,6 +397,7 @@ fn surveyed(
             wavelength_m: None,
         };
         let mut facts = Facts {
+            weights: Vec::new(),
             fields: BTreeSet::new(),
             first_visibility: None,
             earliest_field_id: None,
@@ -549,6 +552,7 @@ fn surveyed_under(observation: &Msv2Observation, row_selection: RowSelection) ->
             wavelength_m: None,
         };
         let mut facts = Facts {
+            weights: Vec::new(),
             fields: BTreeSet::new(),
             first_visibility: None,
             earliest_field_id: None,

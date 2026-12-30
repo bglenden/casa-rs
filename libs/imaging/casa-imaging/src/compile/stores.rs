@@ -107,6 +107,7 @@ pub(super) fn survey_stores(
                 partition_scheme,
                 (&context.host, &context.policy),
                 expected,
+                true,
             )?;
             Ok((selection.clone(), opened))
         })
@@ -118,12 +119,12 @@ pub(super) fn survey_stores(
             .earliest_time_mjd_seconds()
             .unwrap_or(f64::INFINITY)
     });
-    for (selection, opened) in ordered {
+    for (selection, mut opened) in ordered {
         let surveyed = super::survey_observation(request, &selection, &opened.value, context);
         let (
             Admitted {
-                value: survey,
-                reservation: survey_charge,
+                value: mut survey,
+                reservation: mut survey_charge,
             },
             columns,
         ) = match surveyed {
@@ -137,6 +138,22 @@ pub(super) fn survey_stores(
             }
             surveyed => surveyed?,
         };
+        if let OpenedStore::V2(ms) = &mut opened.value
+            && !survey.weights.is_empty()
+        {
+            // Move the retained part of the survey grant to the store.
+            // Shape scratch is reusable and released before payload admission.
+            let selections = std::mem::take(&mut survey.weights);
+            let retained = super::opening::admitted_opening(
+                (0, "selected MSv2 weights"),
+                |grant| ms.bind_selected_weights(selections, grant),
+                (|_| 0, "selected MSv2 weights"),
+                (&context.host, &context.policy),
+            )?;
+            opened
+                .reservation
+                .join(survey_charge.split(retained.value as u64));
+        }
         let engine = MsCalEngine::from_catalogue(opened.value.catalogue(), Arc::clone(measures))?;
         stores.push(SurveyedStore {
             selection,
