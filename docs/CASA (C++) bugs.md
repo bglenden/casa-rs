@@ -8761,6 +8761,21 @@ tree before publishing the copy. A directory with readable contents whose
 permissions prevent removal causes a refusal with both public names preserved.
 See [#1955](https://github.com/bglenden/casa-rs/issues/1955).
 
+### A MIRIAD channel change can look like a polarization change
+
+Open a MIRIAD image of shape `[33, 17, 2, 2]` with axes `RA---SIN`,
+`DEC--SIN`, `STOKES` (I, Q) and `FREQ-LSR`. Set `crpix4=3.75`,
+`crval4=1.41012321` GHz and `cdelt4=-0.000125` GHz. CASA 6.7.6.14
+preserves the shape and pixel values but reports frequency on the third
+axis and Stokes on the fourth. Moving from `[1, 1, 0, 0]` to `[1, 1, 0, 1]`
+in `ia.toworld()` changes I to Q at a fixed 1,410,466,960 Hz.
+
+[Casacore's MIRIAD reader](https://github.com/casacore/casacore/blob/aaf72eb7edd5a5fecefa78ca04713233b7b6ffd6/images/Images/MIRIADImage.cc#L1036-L1069)
+adds the spectral coordinate before Stokes and disables the axis reorder.
+casa-rs keeps the coordinates in file order. Both samples are Stokes I,
+and the second frequency is 1,410,341,960 Hz, one channel lower.
+See [#1955](https://github.com/bglenden/casa-rs/issues/1955).
+
 ### Copying a MIRIAD image with incomplete coordinates can leave a partial table
 
 Open a MIRIAD image whose header describes fewer coordinate axes than its
