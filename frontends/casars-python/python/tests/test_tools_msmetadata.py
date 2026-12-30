@@ -1259,6 +1259,36 @@ def test_msmetadata_exposure_with_multiple_polarizations(native_dataset):
             assert metadata.done()
 
 
+def test_msmetadata_summary_revisits_timestamps_in_a_reference_view(native_dataset, tmp_path):
+    casatools = pytest.importorskip("casatools")
+    table = casatools.table()
+    assert table.open(str(native_dataset))
+    times = table.getcol("TIME")
+    scan = table.getcell("SCAN_NUMBER", 0)
+    first = np.flatnonzero(times == times.min())
+    last = np.flatnonzero(times == times.max())
+    rows = np.array([last[0], first[0], first[1], last[1], last[1], first[2], last[-1]])
+    view = tmp_path / "revisited.ms"
+    selected = table.selectrows(rows, str(view))
+    antennas = np.union1d(selected.getcol("ANTENNA1"), selected.getcol("ANTENNA2"))
+    assert selected.done()
+    assert table.done()
+
+    for module in (casatools, tools):
+        metadata = module.msmetadata()
+        assert metadata.open(str(view))
+        try:
+            summary = metadata.summary()
+            record = summary["observationID=0"]["arrayID=0"][f"scan={scan}"]
+            field = record["fieldID=0"]
+            assert summary["nrows"] == record["nrows"] == field["nrows"] == len(rows)
+            np.testing.assert_array_equal(field["antennas"], antennas)
+            assert (field["0"]["time"], field["0"]["nrows"]) == (times.min(), 3)
+            assert (field["1"]["time"], field["1"]["nrows"]) == (times.max(), 4)
+        finally:
+            assert metadata.done()
+
+
 def test_msmetadata_summary_handles_an_empty_reference_view(native_dataset, tmp_path):
     casatools = pytest.importorskip("casatools")
     assert casatools.version_string().replace("-", ".") == "6.7.6.14"

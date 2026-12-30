@@ -93,6 +93,45 @@ fn text_array(values: Vec<String>) -> CasaValue {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Sample {
+    scan: ScanKey,
+    field: i32,
+    time: Time,
+    description: i32,
+    state: i32,
+}
+
+impl Sample {
+    fn subscan(self, scans: &mut BTreeMap<ScanKey, Scan>) -> &mut SubScan {
+        scans
+            .entry(self.scan)
+            .or_default()
+            .fields
+            .entry(self.field)
+            .or_default()
+    }
+}
+
+struct Run {
+    sample: Sample,
+    antennas: [i32; 2],
+    count: usize,
+}
+
+impl Run {
+    fn finish(self, scans: &mut BTreeMap<ScanKey, Scan>) {
+        let subscan = self.sample.subscan(scans);
+        subscan.antennas.extend(self.antennas);
+        subscan.rows += self.count;
+        subscan.data_descriptions.insert(self.sample.description);
+        subscan.states.insert(self.sample.state);
+        let timestamp = subscan.times.entry(self.sample.time).or_default();
+        timestamp.count += self.count;
+        timestamp.data_descriptions.insert(self.sample.description);
+    }
+}
+
 fn summary(ms: &MeasurementSet) -> MsResult<CasaValue> {
     let windows = ms.spectral_window()?;
     let names = (0..windows.row_count())
@@ -117,6 +156,7 @@ fn summary(ms: &MeasurementSet) -> MsResult<CasaValue> {
     let mut scan_data = BTreeMap::<ScanKey, Scan>::new();
     let mut time_min = f64::INFINITY;
     let mut time_max = f64::NEG_INFINITY;
+    let mut pending: Option<Run> = None;
     visit_msv2_main_rows(ms, |row| {
         let time = row.time_s;
         if !time.is_finite() {
@@ -129,21 +169,34 @@ fn summary(ms: &MeasurementSet) -> MsResult<CasaValue> {
             array: row.array,
             number: row.scan,
         };
-        let subscan = scan_data
-            .entry(key)
-            .or_default()
-            .fields
-            .entry(row.field)
-            .or_default();
-        subscan.rows += 1;
-        subscan.antennas.extend([row.antenna1, row.antenna2]);
-        subscan.data_descriptions.insert(row.data_description);
-        subscan.states.insert(row.state);
-        let timestamp = subscan.times.entry(Time(time)).or_default();
-        timestamp.count += 1;
-        timestamp.data_descriptions.insert(row.data_description);
+        let sample = Sample {
+            scan: key,
+            field: row.field,
+            time: Time(time),
+            description: row.data_description,
+            state: row.state,
+        };
+        // Keep the last antenna pair for the same lookup as the run totals.
+        // Even when MAIN is shuffled we visit the subscan just once per row.
+        let antennas = [row.antenna1, row.antenna2];
+        if let Some(run) = &mut pending
+            && run.sample == sample
+        {
+            let previous = std::mem::replace(&mut run.antennas, antennas);
+            sample.subscan(&mut scan_data).antennas.extend(previous);
+            run.count += 1;
+        } else if let Some(previous) = pending.replace(Run {
+            sample,
+            antennas,
+            count: 1,
+        }) {
+            previous.finish(&mut scan_data);
+        }
         Ok(())
     })?;
+    if let Some(run) = pending {
+        run.finish(&mut scan_data);
+    }
 
     if ms.row_count() == 0 {
         return Err(MsError::InvalidInput(
