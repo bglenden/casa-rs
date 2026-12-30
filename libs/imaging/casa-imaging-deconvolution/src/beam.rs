@@ -222,12 +222,12 @@ impl RestoringBeam {
         numeric_beam(self).area()
     }
 
-    /// Compute CASA's minimum-area common enclosing restoring beam.
+    /// Compute a common restoring beam enclosing all supplied beams.
     ///
     /// # Errors
     ///
     /// Returns [`PsfBeamFitError::Gaussian`] when the set is empty or
-    /// contains an invalid beam.
+    /// contains an invalid beam, or the search cannot verify an enclosure.
     pub fn common_enclosing(beams: &[Self]) -> Result<Self, PsfBeamFitError> {
         Ok(restoring_beam(common_enclosing_gaussian(
             &beams.iter().copied().map(numeric_beam).collect::<Vec<_>>(),
