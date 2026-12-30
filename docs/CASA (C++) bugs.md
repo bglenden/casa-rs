@@ -9868,6 +9868,25 @@ CASA 6.7.6.14 indexes the world-unit vector with pixel positions in
 casa-rs uses the coordinate's world axes and reports `["rad","rad"]`
 for direction and `[""]` for Stokes. See #1002 and #1819.
 
+## FITS headers for a rotated sky plane with independent axis orders
+
+On a 35 by 23 J2000 SIN image, set the zero-based reference pixel to
+`[12.25, 7.375]`, the reference sky position to `[34.1, 14.2]` degrees
+and the increments to `[-0.07, 0.13]` degrees per pixel. Pass
+`[[0.8, -0.6], [0.6, 0.8]]` to `coordsys.setlineartransform("direction", ...)`.
+Set `worldmap0` to `[1, 0]` and leave `pixelmap0` at `[0, 1]`.
+
+CASA 6.7.6.14 returns declination and right ascension of
+`[11.837856, 33.129055]` degrees from `ia.toworld([34, 1])`. Both the
+dictionary and the card string from `ia.fitsheader` give the FITS PC
+matrix `[[0.6, 0.8], [0.8, -0.6]]`. Interpreting that header at the same
+pixel gives `[15.228657, 32.559994]` degrees.
+
+Reversing only the world axes must exchange the rows of PC and keep
+its pixel columns in place. casa-rs returns `[[-0.6, 0.8], [0.8, 0.6]]`,
+which reproduces the image's sky positions. With an identity transform
+either exchange gives the same matrix and hides the error.
+
 ## FITS import with independently placed spectral and Stokes axes
 
 CASA 6.7.6.14 writes a two-axis image with Stokes followed by frequency
