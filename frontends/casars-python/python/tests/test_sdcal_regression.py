@@ -174,3 +174,44 @@ def test_msv4_position_switch_sky_matches_casa(tmp_path, calibration_reference):
     with pytest.raises(tasks.TaskParameterError, match="full dataset"):
         tasks.sdcal(str(store), "ps", scan="1", outfile=str(refused))
     assert not refused.exists()
+
+
+@pytest.mark.parametrize("msv4", [False, True])
+def test_sdcal_position_switch_off_row_flags(tmp_path, calibration_reference, msv4):
+    vis = tmp_path / "rowflags.ms"
+    copytree(calibration_reference / "tp.aca.tp.sd.ms", vis)
+    with opened(vis, writable=True) as table:
+        # OFF pairs bookend 238 ON integrations. Only the second OFF row is usable.
+        data = table.getcol("DATA")
+        data[:] = 6
+        data[..., 0] = 32
+        data[..., 1] = 2
+        assert table.putcol("DATA", data)
+        assert table.putcol("FLAG", np.zeros(data.shape, dtype=bool))
+        flags = np.zeros(table.nrows(), dtype=bool)
+        flags[[0, -2, -1]] = True
+        assert table.putcol("FLAG_ROW", flags)
+        times = table.getcol("TIME")
+        exposures = table.getcol("EXPOSURE")
+
+    source = vis
+    if msv4:
+        source = tmp_path / "tp.ps.zarr"
+        tasks.msconvert(vis=str(vis), outputvis=str(source), outformat="msv4", withpointing=False)
+    sky = tmp_path / "rowflags.cal"
+    tasks.sdcal(str(source), "ps", outfile=str(sky))
+    with opened(sky) as table:
+        np.testing.assert_allclose(table.getcol("TIME"), [times[1], times[-2:].mean()],
+                                   rtol=0, atol=1e-6)
+        np.testing.assert_array_equal(table.getcol("INTERVAL"), [exposures[1], exposures[-2:].sum()])
+        np.testing.assert_array_equal(table.getcell("FPARAM", 0), np.full((2, 3), 2.))
+        assert not table.getcell("FLAG", 0).any()
+        np.testing.assert_array_equal(table.getcell("FPARAM", 1), np.zeros((2, 3)))
+        assert table.getcell("FLAG", 1).all()
+
+    # CASA 6.7.6.14 includes the row with power 32, reversing the ON signal's sign.
+    tasks.sdcal(str(vis), "apply", applytable=str(sky), interp="nearest")
+    with opened(vis) as table:
+        np.testing.assert_array_equal(table.getcell("CORRECTED_DATA", 2), np.full((2, 3), 2.))
+        assert not table.getcell("FLAG", 2).any()
+        assert not table.getcell("FLAG_ROW", 2)

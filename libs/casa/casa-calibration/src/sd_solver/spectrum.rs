@@ -8,6 +8,7 @@ use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
 use casa_ms::MeasurementSet;
 use casa_tables::TableColumn;
 use ndarray::{ArrayD, Axis, IxDyn, ShapeBuilder};
+use num_complex::ComplexFloat;
 
 use crate::constants::*;
 use crate::output::CalibrationOutputMode;
@@ -115,7 +116,7 @@ impl SkySpectrum {
     pub(super) fn add_slice(
         &mut self,
         shape: [usize; 2],
-        data: &[f32],
+        data: &[impl ComplexFloat<Real = f32>],
         flags: &[bool],
         time: f64,
         exposure: f64,
@@ -137,7 +138,7 @@ impl SkySpectrum {
             .zip(data.iter().zip(flags))
         {
             if !flagged {
-                *sig += weight * power;
+                *sig += weight * power.re();
                 *exp += weight;
                 has_usable_channel = true;
             }
@@ -153,7 +154,7 @@ impl SkySpectrum {
     pub(super) fn add_packed_flags_slice(
         &mut self,
         shape: [usize; 2],
-        data: &[f32],
+        data: &[impl ComplexFloat<Real = f32>],
         packed_flags: &[u8],
         time: f64,
         exposure: f64,
@@ -178,13 +179,13 @@ impl SkySpectrum {
             if bits == 0 {
                 has_usable_channel = true;
                 for k in 0..8 {
-                    self.signal[base + k] += weight * data[base + k];
+                    self.signal[base + k] += weight * data[base + k].re();
                     self.exposure[base + k] += weight;
                 }
             } else {
                 for k in 0..8 {
                     if (bits & (1u8 << k)) == 0 {
-                        self.signal[base + k] += weight * data[base + k];
+                        self.signal[base + k] += weight * data[base + k].re();
                         self.exposure[base + k] += weight;
                         has_usable_channel = true;
                     }
@@ -196,7 +197,7 @@ impl SkySpectrum {
             let bits = packed_flags[full_bytes];
             for k in 0..(len - rem_base) {
                 if (bits & (1u8 << k)) == 0 {
-                    self.signal[rem_base + k] += weight * data[rem_base + k];
+                    self.signal[rem_base + k] += weight * data[rem_base + k].re();
                     self.exposure[rem_base + k] += weight;
                     has_usable_channel = true;
                 }
