@@ -113,7 +113,9 @@ pub struct LmConfig {
     pub cost_abs_tolerance: Option<f64>,
     /// Stop as converged when `cost <= cost_floor`.
     pub cost_floor: f64,
-    /// Require both `next_cost < cost` and positive predicted reduction on accepted steps.
+    /// Require both `next_cost < cost` and a positive post-step predicted reduction
+    /// matching casacore `LSQFit::solveItLoop` (`LSQFit.cc:378-381`, which evaluates
+    /// `delta^T (lambda * D_new * delta + g_new)` at the candidate point).
     pub require_predicted_reduction: bool,
     /// If `Some((max_damping, rel_tol))`, converge when `damping <= max_damping` and `|next - cost| <= rel_tol * cost`.
     pub accept_stalled_relative: Option<(f64, f64)>,
@@ -146,7 +148,7 @@ impl Default for LmConfig {
             step_tolerance: None,
             cost_rel_tolerance: Some(1e-9),
             cost_abs_tolerance: None,
-            cost_floor: f64::NEG_INFINITY,
+            cost_floor: 0.0,
             require_predicted_reduction: false,
             accept_stalled_relative: None,
             final_undamped_correction: false,
@@ -184,11 +186,43 @@ pub fn solve_damped_normal(
     ldlt_precision: f64,
     zero_diagonal_replacement: Option<f64>,
 ) -> Option<Vec<f64>> {
+    let mut damped = Vec::new();
+    let mut step = Vec::new();
+    solve_damped_normal_into(
+        curvature,
+        gradient,
+        damping,
+        backend,
+        ldlt_precision,
+        zero_diagonal_replacement,
+        &mut damped,
+        &mut step,
+    )
+    .then_some(step)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solve_damped_normal_into(
+    curvature: &[f64],
+    gradient: &[f64],
+    damping: f64,
+    backend: LinearSolveBackend,
+    ldlt_precision: f64,
+    zero_diagonal_replacement: Option<f64>,
+    damped: &mut Vec<f64>,
+    step: &mut Vec<f64>,
+) -> bool {
     let size = gradient.len();
-    if size == 0 || curvature.len() != size.checked_mul(size)? {
-        return None;
+    if size == 0
+        || !damping.is_finite()
+        || size.checked_mul(size) != Some(curvature.len())
+        || gradient.iter().any(|v| !v.is_finite())
+        || curvature.iter().any(|v| !v.is_finite())
+    {
+        return false;
     }
-    let mut damped = curvature.to_vec();
+    damped.clear();
+    damped.extend_from_slice(curvature);
     let stride = size + 1;
     for index in 0..size {
         let diag = &mut damped[index * stride];
@@ -201,14 +235,25 @@ pub fn solve_damped_normal(
         }
     }
     match backend {
-        LinearSolveBackend::Cholesky => solve_symmetric_positive_definite(&damped, gradient),
+        LinearSolveBackend::Cholesky => {
+            let Some(solved) = solve_symmetric_positive_definite(damped, gradient) else {
+                return false;
+            };
+            step.clear();
+            step.extend_from_slice(&solved);
+        }
         LinearSolveBackend::CasacoreLdlt => {
-            let factor = CasacoreLdlt::factor(&mut damped, size, ldlt_precision)?;
-            let mut step = gradient.to_vec();
-            factor.solve(&mut step)?;
-            step.iter().all(|v| v.is_finite()).then_some(step)
+            let Some(factor) = CasacoreLdlt::factor(damped, size, ldlt_precision) else {
+                return false;
+            };
+            step.clear();
+            step.extend_from_slice(gradient);
+            if factor.solve(step).is_none() {
+                return false;
+            }
         }
     }
+    step.iter().all(|v| v.is_finite())
 }
 
 /// Fixed-size 4x4 convenience wrapper matching `solve_symmetric_ldlt_casacore_with_precision`.
@@ -226,46 +271,79 @@ pub fn solve_damped_4x4_casacore(
 }
 
 /// Compute an undamped normal-equation correction and diagonal inverse covariance using
-/// `CasacoreLdlt`, falling back to the Moore-Penrose pseudoinverse on rank-deficient matrices.
+/// `CasacoreLdlt`, falling back to the Moore-Penrose pseudoinverse when any pivot is
+/// non-positive or numerically rank-deficient relative to its original diagonal.
 #[must_use]
 pub fn undamped_correction_and_covariance(
-    mut curvature: Vec<f64>,
+    curvature: impl AsRef<[f64]>,
     gradient: &[f64],
     zero_diagonal_replacement: Option<f64>,
 ) -> Option<(Vec<f64>, Vec<f64>)> {
+    let curvature = curvature.as_ref();
     let size = gradient.len();
-    if size == 0 || curvature.len() != size.checked_mul(size)? {
+    if size == 0
+        || curvature.len() != size.checked_mul(size)?
+        || gradient.iter().any(|v| !v.is_finite())
+        || curvature.iter().any(|v| !v.is_finite())
+    {
         return None;
     }
-    if let Some(replacement) = zero_diagonal_replacement {
-        for index in 0..size {
-            let diagonal = &mut curvature[index * (size + 1)];
-            if *diagonal == 0.0 {
-                *diagonal = replacement;
+    let stride = size + 1;
+    let prepared: std::borrow::Cow<'_, [f64]> = match zero_diagonal_replacement {
+        Some(replacement) if (0..size).any(|i| curvature[i * stride] == 0.0) => {
+            let mut copy = curvature.to_vec();
+            for index in 0..size {
+                let diagonal = &mut copy[index * stride];
+                if *diagonal == 0.0 {
+                    *diagonal = replacement;
+                }
+            }
+            std::borrow::Cow::Owned(copy)
+        }
+        _ => std::borrow::Cow::Borrowed(curvature),
+    };
+    let mut factors = prepared.to_vec();
+    let rel_pivot_tol = (size as f64) * 64.0 * f64::EPSILON;
+    if let Some(factor) = CasacoreLdlt::factor(&mut factors, size, 0.0) {
+        let pivots_ok = (0..size).all(|i| {
+            let orig = prepared[i * stride];
+            let pivot = factor.diagonal(i);
+            orig > 0.0 && pivot.is_finite() && pivot > orig * rel_pivot_tol
+        });
+        if pivots_ok {
+            let mut correction = gradient.to_vec();
+            if factor.solve(&mut correction).is_some() && correction.iter().all(|v| v.is_finite()) {
+                let mut covariance = Vec::with_capacity(size);
+                let mut column = vec![0.0; size];
+                let mut cov_ok = true;
+                for index in 0..size {
+                    column.fill(0.0);
+                    column[index] = 1.0;
+                    if factor.solve(&mut column).is_none()
+                        || !column[index].is_finite()
+                        || column[index] < 0.0
+                    {
+                        cov_ok = false;
+                        break;
+                    }
+                    covariance.push(column[index]);
+                }
+                if cov_ok {
+                    return Some((correction, covariance));
+                }
             }
         }
     }
-    let mut factors = curvature.clone();
-    if let Some(factor) = CasacoreLdlt::factor(&mut factors, size, 0.0) {
-        let mut correction = gradient.to_vec();
-        factor.solve(&mut correction)?;
-        let mut covariance = Vec::with_capacity(size);
-        let mut column = vec![0.0; size];
-        for index in 0..size {
-            column.fill(0.0);
-            column[index] = 1.0;
-            factor.solve(&mut column)?;
-            covariance.push(column[index]);
-        }
-        return Some((correction, covariance));
-    }
-    let inverse = pseudoinvert_normal_matrix(&curvature, size)?;
-    let correction = inverse
+    let inverse = pseudoinvert_normal_matrix(&prepared, size)?;
+    let correction: Vec<f64> = inverse
         .chunks_exact(size)
         .map(|row| row.iter().zip(gradient).map(|(&a, &b)| a * b).sum::<f64>())
         .collect();
-    let covariance = (0..size).map(|index| inverse[index * (size + 1)]).collect();
-    Some((correction, covariance))
+    let covariance: Vec<f64> = (0..size)
+        .map(|index| inverse[index * stride].max(0.0))
+        .collect();
+    (correction.iter().all(|v| v.is_finite()) && covariance.iter().all(|v| v.is_finite()))
+        .then_some((correction, covariance))
 }
 
 /// Compute marginal standard errors for `free` parameters from the un-damped curvature matrix.
@@ -278,17 +356,39 @@ pub fn parameter_errors_from_curvature(
     cost: f64,
 ) -> Vec<f64> {
     let mut errors = vec![0.0; total_params];
-    if free.is_empty() || samples <= free.len() {
+    if free.is_empty()
+        || samples <= free.len()
+        || !cost.is_finite()
+        || cost < 0.0
+        || free.iter().any(|&param| param >= total_params)
+    {
         return errors;
     }
     let variance = cost / (samples - free.len()) as f64;
     let covariance = invert_symmetric_positive_definite(curvature, free.len());
     for (column, &parameter) in free.iter().enumerate() {
         errors[parameter] = covariance.as_ref().map_or(f64::NAN, |cov| {
-            (cov[column * (free.len() + 1)] * variance).sqrt()
+            (cov[column * (free.len() + 1)].max(0.0) * variance).sqrt()
         });
     }
     errors
+}
+
+fn failed_outcome(parameters: Vec<f64>, cost: f64, normal: Option<NormalSystem>) -> LmOutcome {
+    LmOutcome {
+        errors: vec![0.0; parameters.len()],
+        parameters,
+        cost,
+        iterations: 0,
+        converged: false,
+        normal,
+    }
+}
+
+fn valid_normal(eq: &NormalSystem, n_free: usize) -> bool {
+    eq.cost.is_finite()
+        && eq.gradient.len() == n_free
+        && n_free.checked_mul(n_free) == Some(eq.curvature.len())
 }
 
 /// Run Levenberg-Marquardt nonlinear least squares with configurable stopping and damping rules.
@@ -301,31 +401,21 @@ pub fn solve_levenberg_marquardt(
     mut is_valid: impl FnMut(&[f64]) -> bool,
 ) -> LmOutcome {
     let mut values = initial.to_vec();
+    let n_free = free.len();
+    if free.iter().any(|&idx| idx >= values.len()) {
+        return failed_outcome(values, f64::NAN, None);
+    }
     let Some(mut equations) = eval_normal(&values) else {
-        return LmOutcome {
-            parameters: values,
-            errors: vec![0.0; initial.len()],
-            cost: f64::NAN,
-            iterations: 0,
-            converged: false,
-            normal: None,
-        };
+        return failed_outcome(values, f64::NAN, None);
     };
-    if !equations.cost.is_finite() {
-        return LmOutcome {
-            parameters: values,
-            errors: vec![0.0; initial.len()],
-            cost: equations.cost,
-            iterations: 0,
-            converged: false,
-            normal: Some(equations),
-        };
+    if !valid_normal(&equations, n_free) {
+        let cost = equations.cost;
+        return failed_outcome(values, cost, Some(equations));
     }
     if free.is_empty() || equations.cost <= config.cost_floor {
         return finish_outcome(values, equations, free, samples, 0, true, config, is_valid);
     }
 
-    let n_free = free.len();
     let stride = n_free + 1;
     let mut damping = config.initial_damping;
     let mut adaptive_increase = match config.damping_update {
@@ -337,6 +427,8 @@ pub fn solve_levenberg_marquardt(
     let mut iterations = 0;
     let mut converged = false;
     let mut trial = values.clone();
+    let mut damped_buf = Vec::with_capacity(equations.curvature.len());
+    let mut step = Vec::with_capacity(n_free);
 
     while iterations < config.max_iterations {
         if let DampingUpdate::Factor { max_damping, .. } = config.damping_update
@@ -352,33 +444,33 @@ pub fn solve_levenberg_marquardt(
             converged = true;
             break;
         }
-        if let Some((factor, power)) = config.scaled_gradient_tolerance {
-            let stationary = equations.gradient.iter().enumerate().all(|(i, g)| {
+        if let Some((factor, power)) = config.scaled_gradient_tolerance
+            && equations.gradient.iter().enumerate().all(|(i, g)| {
                 let c = equations.curvature[i * stride];
                 c > 0.0 && g.abs() <= factor * (power * c).sqrt()
-            });
-            if stationary {
-                converged = true;
-                break;
-            }
+            })
+        {
+            converged = true;
+            break;
         }
 
-        let Some(step) = solve_damped_normal(
+        if !solve_damped_normal_into(
             &equations.curvature,
             &equations.gradient,
             damping,
             config.backend,
             config.ldlt_precision,
             config.zero_diagonal_replacement,
-        ) else {
-            if config.return_on_factor_failure {
-                break;
-            }
-            if !advance_rejection(&mut damping, &mut adaptive_increase, config.damping_update) {
+            &mut damped_buf,
+            &mut step,
+        ) {
+            if config.return_on_factor_failure
+                || !advance_rejection(&mut damping, &mut adaptive_increase, config.damping_update)
+            {
                 break;
             }
             continue;
-        };
+        }
 
         trial.copy_from_slice(&values);
         for (&idx, &delta) in free.iter().zip(&step) {
@@ -401,15 +493,22 @@ pub fn solve_levenberg_marquardt(
             && let Some(tol) = config.step_tolerance
             && step_norm <= tol * (free_norm + tol)
         {
-            std::mem::swap(&mut values, &mut trial);
-            if let Some(next_eq) = eval_normal(&values) {
+            if let Some(next_eq) = eval_normal(&trial)
+                && valid_normal(&next_eq, n_free)
+            {
+                std::mem::swap(&mut values, &mut trial);
                 equations = next_eq;
                 converged = true;
             }
             break;
         }
 
-        if valid_trial && let Some(candidate) = eval_normal(&trial) {
+        let mut evaluated_valid_trial = false;
+        if valid_trial
+            && let Some(candidate) = eval_normal(&trial)
+            && valid_normal(&candidate, n_free)
+        {
+            evaluated_valid_trial = true;
             let predicted_ok = if config.require_predicted_reduction {
                 let predicted = step
                     .iter()
@@ -460,8 +559,10 @@ pub fn solve_levenberg_marquardt(
         }
 
         if !advance_rejection(&mut damping, &mut adaptive_increase, config.damping_update) {
-            // Match casacore Adaptive stopping: next iteration triggers convergence.
-            if matches!(config.damping_update, DampingUpdate::Adaptive { .. })
+            // Match casacore Adaptive NOREDUCTION stopping only when an evaluable
+            // valid trial failed to reduce cost (not on invalid/non-finite trials).
+            if evaluated_valid_trial
+                && matches!(config.damping_update, DampingUpdate::Adaptive { .. })
                 && iterations < config.max_iterations
             {
                 iterations += 1;
@@ -530,7 +631,7 @@ fn finish_outcome(
     } else if converged && !free.is_empty() && config.final_undamped_correction {
         if samples > free.len() {
             if let Some((correction, covariance)) = undamped_correction_and_covariance(
-                equations.curvature.clone(),
+                &equations.curvature,
                 &equations.gradient,
                 config.zero_diagonal_replacement,
             ) {
@@ -547,7 +648,7 @@ fn finish_outcome(
                     } else {
                         next
                     };
-                    errors[param] = cov_diag.abs().sqrt() * rms;
+                    errors[param] = cov_diag.max(0.0).sqrt() * rms;
                 }
                 if config.validate_final_step && !is_valid(&values) {
                     converged = false;
@@ -617,5 +718,135 @@ mod tests {
         assert!(outcome.converged);
         assert!((outcome.parameters[0] - 2.5).abs() < 1e-10);
         assert!((outcome.parameters[1] + 0.7).abs() < 1e-10);
+    }
+
+    #[test]
+    fn default_config_converges_immediately_at_exact_zero_residual() {
+        let xs = [0.0, 1.0, 2.0, 3.0];
+        let outcome = solve_levenberg_marquardt(
+            &[2.0, 3.0],
+            &[0, 1],
+            xs.len(),
+            &LmConfig::default(),
+            |params| {
+                let mut sys = NormalSystem::new(2);
+                for &x in &xs {
+                    let y = 2.0 + 3.0 * x;
+                    sys.add_sample(y - (params[0] + params[1] * x), &[1.0, x], 1.0);
+                }
+                sys.mirror_lower_to_upper();
+                Some(sys)
+            },
+            |_| true,
+        );
+        assert!(outcome.converged);
+        assert_eq!(outcome.iterations, 0);
+        assert_eq!(outcome.cost, 0.0);
+    }
+
+    #[test]
+    fn undamped_correction_falls_back_on_near_singular_and_rejects_overflow() {
+        for eps in [1e-15_f64, -1e-15_f64] {
+            let (step, cov) = undamped_correction_and_covariance(
+                [1.0, 1.0, 1.0, 1.0 + eps],
+                &[1e-8, -1e-8],
+                None,
+            )
+            .unwrap();
+            assert!(
+                step.iter().all(|v| v.abs() < 1e-6),
+                "eps={eps}: step blew up to {step:?}"
+            );
+            assert!(
+                cov.iter().all(|v| (0.0..10.0).contains(v)),
+                "eps={eps}: bad covariance {cov:?}"
+            );
+        }
+        assert!(
+            undamped_correction_and_covariance([1e-300, 0.0, 0.0, 1e-300], &[1e300, 1.0], None)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn step_tolerance_rejects_nan_and_adaptive_rejects_all_invalid_trials() {
+        let mut calls = 0usize;
+        let cfg_step = LmConfig {
+            max_iterations: 5,
+            step_tolerance: Some(10.0),
+            cost_rel_tolerance: None,
+            ..Default::default()
+        };
+        let out_nan = solve_levenberg_marquardt(
+            &[1.0],
+            &[0],
+            2,
+            &cfg_step,
+            |_| {
+                calls += 1;
+                Some(if calls == 1 {
+                    NormalSystem {
+                        curvature: vec![1.0],
+                        gradient: vec![0.5],
+                        cost: 1.0,
+                    }
+                } else {
+                    NormalSystem {
+                        curvature: vec![1.0],
+                        gradient: vec![f64::NAN],
+                        cost: f64::NAN,
+                    }
+                })
+            },
+            |_| true,
+        );
+        assert!(!out_nan.converged);
+        assert_eq!(out_nan.parameters, [1.0]);
+
+        let cfg_adapt = LmConfig {
+            max_iterations: 50,
+            damping_update: DampingUpdate::Adaptive {
+                decrease: 0.3,
+                initial_increase: 2.0,
+                max_increase: 1e10,
+            },
+            cost_rel_tolerance: None,
+            ..Default::default()
+        };
+        let out_invalid = solve_levenberg_marquardt(
+            &[1.0],
+            &[0],
+            2,
+            &cfg_adapt,
+            |_| {
+                Some(NormalSystem {
+                    curvature: vec![1.0],
+                    gradient: vec![0.5],
+                    cost: 1.0,
+                })
+            },
+            |_| false,
+        );
+        assert!(!out_invalid.converged);
+
+        let out_oob = solve_levenberg_marquardt(
+            &[1.0],
+            &[5],
+            2,
+            &LmConfig::default(),
+            |_| {
+                Some(NormalSystem {
+                    curvature: vec![1.0],
+                    gradient: vec![0.1],
+                    cost: 1.0,
+                })
+            },
+            |_| true,
+        );
+        assert!(!out_oob.converged);
+        assert_eq!(
+            parameter_errors_from_curvature(&[4.0], 1, &[0], 5, -1.0),
+            [0.0]
+        );
     }
 }

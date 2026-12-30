@@ -62,11 +62,23 @@ impl LinearBasisModel<'_> {
         max_fits: usize,
         mut first_design: Option<&mut Option<LeastSquaresDesign>>,
     ) -> Result<Option<ClippedFitResult>, String> {
-        if spectrum.len() != self.channels || included.len() != self.channels {
+        let expected_basis_len = self
+            .channels
+            .checked_mul(self.terms)
+            .ok_or(self.failure_message)?;
+        if self.terms == 0
+            || spectrum.len() != self.channels
+            || included.len() != self.channels
+            || self.basis_row_major.len() != expected_basis_len
+            || !clip_sigma.is_finite()
+            || clip_sigma < 0.0
+        {
             return Err(self.failure_message.into());
         }
         let mut included = included.to_vec();
         let mut observed = Vec::with_capacity(self.channels);
+        let mut baseline = vec![0.0_f32; self.channels];
+        let mut residuals = vec![0.0_f32; self.channels];
         for iteration in 0..max_fits {
             observed.clear();
             for (&value, &use_channel) in spectrum.iter().zip(&included) {
@@ -91,9 +103,7 @@ impl LinearBasisModel<'_> {
                 .and_then(|design| design.solve(&observed))
                 .ok_or(self.failure_message)?;
 
-            let mut baseline = Vec::with_capacity(self.channels);
-            let mut residuals = Vec::with_capacity(self.channels);
-            let (mut sum, mut power) = (0.0_f64, 0.0_f64);
+            let mut sum = 0.0_f64;
             for (channel, (&value, &use_channel)) in spectrum.iter().zip(&included).enumerate() {
                 let row = &self.basis_row_major[channel * self.terms..(channel + 1) * self.terms];
                 let fit = row
@@ -102,17 +112,25 @@ impl LinearBasisModel<'_> {
                     .map(|(b, c)| b * c)
                     .sum::<f64>() as f32;
                 let res = value - fit;
-                baseline.push(fit);
-                residuals.push(res);
+                baseline[channel] = fit;
+                residuals[channel] = res;
                 if use_channel {
-                    let r = f64::from(res);
-                    sum += r;
-                    power += r * r;
+                    sum += f64::from(res);
                 }
             }
             let count = observed.len() as f64;
             let mean = sum / count;
-            let rms = (power / count - mean * mean).abs().sqrt();
+            let variance = residuals
+                .iter()
+                .zip(&included)
+                .filter(|&(_, &use_channel)| use_channel)
+                .map(|(&res, _)| {
+                    let delta = f64::from(res) - mean;
+                    delta * delta
+                })
+                .sum::<f64>()
+                / count;
+            let rms = variance.sqrt();
             if iteration + 1 < max_fits
                 && self.clip(&residuals, &mut included, mean, clip_sigma * rms)
             {
@@ -137,9 +155,15 @@ impl LinearBasisModel<'_> {
         let mut endpoints = self.segment_ends.iter().copied();
         let mut next = endpoints.next();
         for (channel, (&value, use_channel)) in residuals.iter().zip(included).enumerate() {
-            if next == Some(channel + 1) {
+            let boundary = channel + 1;
+            while next.is_some_and(|end| end < boundary) {
                 next = endpoints.next();
-            } else if *use_channel && (value - lower) * (upper - value) < 0.0 {
+            }
+            if next == Some(boundary) {
+                while next == Some(boundary) {
+                    next = endpoints.next();
+                }
+            } else if *use_channel && (value < lower || value > upper) {
                 *use_channel = false;
                 changed = true;
             }
@@ -214,7 +238,10 @@ impl PolynomialBaselineModel {
         max_fits: usize,
         cache: Option<&mut PreparedPolynomialCache>,
     ) -> Result<Option<ClippedFitResult>, String> {
-        let key = (self.family, spectrum.len(), self.terms);
+        if spectrum.len() != self.channels || included.len() != self.channels {
+            return Err(Self::FAILURE_MESSAGE.into());
+        }
+        let key = (self.family, self.channels, self.terms);
         let first_design = if let Some(cache) = cache {
             if cache.key != Some(key) || cache.included != included {
                 cache.key = Some(key);
@@ -262,5 +289,86 @@ mod tests {
         assert!(!fit.included[15]);
         assert!((fit.baseline[0] - 2.0).abs() < 1e-4);
         assert!((fit.baseline[31] - 5.1).abs() < 1e-4);
+    }
+
+    #[test]
+    fn clipping_is_scale_invariant_for_tiny_fluxes() {
+        let channels = 32;
+        let model = PolynomialBaselineModel::new(PolynomialFamily::Chebyshev, 1, channels).unwrap();
+        let mut spectrum: Vec<f32> = (0..channels)
+            .map(|c| 1e-24_f32 * (2.0 + 0.1 * c as f32))
+            .collect();
+        spectrum[15] += 2e-23_f32;
+        let fit = model
+            .fit(&spectrum, &vec![true; channels], 3.0, 5, None)
+            .unwrap()
+            .unwrap();
+        assert!(
+            !fit.included[15],
+            "5.6-sigma tiny-flux outlier must be clipped"
+        );
+    }
+
+    #[test]
+    fn centered_rms_avoids_cancellation_on_large_dc_zero_mean_basis() {
+        let n = 2048;
+        let basis: Vec<f64> = (0..n)
+            .map(|c| (std::f64::consts::TAU * c as f64 / n as f64).sin())
+            .collect();
+        let seg = [n];
+        let model = LinearBasisModel {
+            basis_row_major: &basis,
+            channels: n,
+            terms: 1,
+            segment_ends: &seg,
+            failure_message: "failed",
+        };
+        let mut spec = vec![1e8_f32; n];
+        spec[0] = 1e8_f32 - 8.0_f32;
+        spec[1024] = 1e8_f32 + 8.0_f32;
+        let fit = model
+            .solve(&spec, &vec![true; n], 100.0, 2, None)
+            .unwrap()
+            .unwrap();
+        assert!((fit.rms - 0.25_f32).abs() < 1e-4, "rms={}", fit.rms);
+        assert!(fit.included[0] && fit.included[1024]);
+    }
+
+    #[test]
+    fn duplicate_segment_ends_and_mismatched_lengths_are_handled_safely() {
+        let basis = vec![1.0_f64; 12];
+        let seg = [0usize, 5, 5, 12];
+        let model = LinearBasisModel {
+            basis_row_major: &basis,
+            channels: 12,
+            terms: 1,
+            segment_ends: &seg,
+            failure_message: "failed",
+        };
+        let mut spec = vec![0.0_f32; 12];
+        spec[11] = 100.0;
+        let fit = model
+            .solve(&spec, &[true; 12], 1.0, 2, None)
+            .unwrap()
+            .unwrap();
+        assert!(
+            fit.included[11],
+            "segment endpoint ch 11 must remain protected"
+        );
+
+        let poly = PolynomialBaselineModel::new(PolynomialFamily::Chebyshev, 1, 8).unwrap();
+        let mut cache = PreparedPolynomialCache::default();
+        poly.fit(&[1.0; 8], &[true; 8], 3.0, 1, Some(&mut cache))
+            .unwrap()
+            .unwrap();
+        assert!(cache.design.is_some());
+        assert!(
+            poly.fit(&[1.0; 4], &[true; 8], 3.0, 1, Some(&mut cache))
+                .is_err()
+        );
+        assert!(
+            cache.design.is_some(),
+            "invalid call must not clobber cache"
+        );
     }
 }

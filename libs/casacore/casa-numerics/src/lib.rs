@@ -79,15 +79,100 @@ impl LeastSquaresDesign {
     }
 
     fn solve_vector(&self, observed: &DVector<f64>) -> Option<Vec<f64>> {
-        let solution = self.decomposition.solve(observed, 1.0e-12).ok()?;
-        Some(solution.as_slice().to_vec())
+        let largest = self.decomposition.singular_values.amax();
+        if !largest.is_finite() {
+            return None;
+        }
+        let tolerance = largest * 1.0e-12;
+        let solution = self.decomposition.solve(observed, tolerance).ok()?;
+        let values = solution.as_slice();
+        values
+            .iter()
+            .all(|v| v.is_finite())
+            .then(|| values.to_vec())
     }
+}
+
+/// Solve a flat row-major weighted linear least-squares system with scale-invariant
+/// row scaling and relative SVD rank cutoff, optionally filtering to `active` rows
+/// directly into `DMatrix`/`DVector` without intermediate copies.
+pub(crate) fn solve_weighted_active_flat(
+    design_row_major: &[f64],
+    observed: &[f64],
+    weights: &[f64],
+    active: Option<&[bool]>,
+    cols: usize,
+) -> Option<Vec<f64>> {
+    let total_rows = observed.len();
+    if total_rows == 0
+        || cols == 0
+        || weights.len() != total_rows
+        || design_row_major.len() != total_rows.checked_mul(cols)?
+        || active.is_some_and(|mask| mask.len() != total_rows)
+    {
+        return None;
+    }
+    let mut active_rows = 0usize;
+    let mut max_weight = 0.0_f64;
+    for row_idx in 0..total_rows {
+        if active.is_some_and(|mask| !mask[row_idx]) {
+            continue;
+        }
+        let weight = weights[row_idx];
+        if !weight.is_finite() || weight <= 0.0 {
+            return None;
+        }
+        max_weight = max_weight.max(weight);
+        active_rows += 1;
+    }
+    if active_rows == 0 {
+        return None;
+    }
+    let max_scale = max_weight.sqrt();
+    if !max_scale.is_finite() || max_scale == 0.0 {
+        return None;
+    }
+    let mut design = DMatrix::zeros(active_rows, cols);
+    let mut rhs = DVector::zeros(active_rows);
+    let mut out_row = 0usize;
+    for row_idx in 0..total_rows {
+        if active.is_some_and(|mask| !mask[row_idx]) {
+            continue;
+        }
+        let value = observed[row_idx];
+        let weight = weights[row_idx];
+        if !value.is_finite() {
+            return None;
+        }
+        let ratio = weight / max_weight;
+        let scale = if ratio > 0.0 {
+            ratio.sqrt()
+        } else {
+            weight.sqrt() / max_scale
+        };
+        let scaled_val = value * scale;
+        if !scale.is_finite() || !scaled_val.is_finite() {
+            return None;
+        }
+        rhs[out_row] = scaled_val;
+        let row = &design_row_major[row_idx * cols..(row_idx + 1) * cols];
+        for (col, &entry) in row.iter().enumerate() {
+            let scaled_entry = entry * scale;
+            if !entry.is_finite() || !scaled_entry.is_finite() {
+                return None;
+            }
+            design[(out_row, col)] = scaled_entry;
+        }
+        out_row += 1;
+    }
+    LeastSquaresDesign::factor(design).solve_vector(&rhs)
 }
 
 /// Solve a weighted linear least-squares system with an SVD-backed solver.
 ///
-/// Each row is `(basis_values, observed_value, weight)`. The implementation
-/// applies the usual `sqrt(weight)` row scaling before solving `A x = b`.
+/// Each row is `(basis_values, observed_value, weight)`. Weights are normalized
+/// by `sqrt(weight / max_weight)` for positive-scaling invariance before
+/// solving `A x = b` with a relative singular-value cutoff of `1e-12 * sigma_max`.
 #[must_use]
 pub fn solve_weighted_least_squares(
     rows: &[(Vec<f64>, f64, f64)],
@@ -96,25 +181,19 @@ pub fn solve_weighted_least_squares(
     if coefficient_count == 0 || rows.len() < coefficient_count {
         return None;
     }
-
-    let mut design = Vec::with_capacity(rows.len() * coefficient_count);
+    let total = rows.len().checked_mul(coefficient_count)?;
+    let mut flat = Vec::with_capacity(total);
     let mut observed = Vec::with_capacity(rows.len());
+    let mut weights = Vec::with_capacity(rows.len());
     for (basis, value, weight) in rows {
-        if basis.len() != coefficient_count
-            || !value.is_finite()
-            || !weight.is_finite()
-            || *weight <= 0.0
-        {
+        if basis.len() != coefficient_count {
             return None;
         }
-        let scale = weight.sqrt();
-        design.extend(basis.iter().map(|entry| entry * scale));
-        observed.push(value * scale);
+        flat.extend_from_slice(basis);
+        observed.push(*value);
+        weights.push(*weight);
     }
-
-    let design = DMatrix::from_row_slice(rows.len(), coefficient_count, &design);
-    let observed = DVector::from_row_slice(&observed);
-    LeastSquaresDesign::factor(design).solve_vector(&observed)
+    solve_weighted_active_flat(&flat, &observed, &weights, None, coefficient_count)
 }
 
 /// Solve an unweighted real least-squares system with the default relative
@@ -266,6 +345,10 @@ impl<'a> CasacoreLdlt<'a> {
         Some(Self { normal, size })
     }
 
+    pub(crate) fn diagonal(&self, index: usize) -> f64 {
+        self.normal[index * (self.size + 1)]
+    }
+
     /// Overwrite the right-hand side with the solution. Its length must
     /// equal the factor's dimension.
     pub fn solve(&self, solution: &mut [f64]) -> Option<()> {
@@ -377,6 +460,8 @@ mod tests {
         assert!(solve_weighted_least_squares(&[], 1).is_none());
         assert!(solve_weighted_least_squares(&[(vec![1.0], 1.0, 0.0)], 1).is_none());
         assert!(solve_weighted_least_squares(&[(vec![1.0], f64::NAN, 1.0)], 1).is_none());
+        assert!(solve_weighted_least_squares(&[(vec![f64::INFINITY], 1.0, 1.0)], 1).is_none());
+        assert!(solve_weighted_least_squares(&[(vec![f64::NAN], 1.0, 1.0)], 1).is_none());
     }
 
     #[test]
