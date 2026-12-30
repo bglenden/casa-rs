@@ -65,8 +65,8 @@ pub(crate) use pointing::pointing_direction;
 pub(crate) use selection::{PartitionSelection, SelectedPartition};
 use survey::{PartitionSurvey, survey};
 use window::{density_runs, wave_window};
-pub(crate) use write::{BatchWriter, WriteBack};
-use write::{Delivered, Provenance, WriteCharge};
+pub(crate) use write::{BatchWriter, WriteBack, WriteCharge};
+use write::{Delivered, Provenance};
 
 /// Output-frame frequency bounds of a plane range, for windowed traversals
 /// of a cube: the low edge of the first plane to the high edge of the last.
@@ -241,56 +241,61 @@ impl BatchRoute {
             .expect("an unfiltered field request always returns a request"))
     }
 
-    /// The most bytes the write-back of a writing pass holds beside the
-    /// passes', over every partition's traversal of its selected channels
-    /// ([`WriteBack::write_bytes`]): the largest updater's, the largest
-    /// patch's and the largest provenance's, since the sink's buffers keep
-    /// one partition's capacity while another's updater writes; zero when
-    /// the run writes nothing.
-    pub(crate) fn write_bytes(&self) -> Result<u64, SourceError> {
+    /// Structured heap-byte upper bound of the write-back of a writing pass
+    /// beside the passes' ([`WriteBack::write_bytes`]): the largest updater's
+    /// and patch's, the largest single block's provenance, and the summed
+    /// partition-transition requests across one traversal (taking the larger
+    /// of tuned and parent requests per partition).
+    pub(crate) fn write_charge(&self) -> Result<WriteCharge, SourceError> {
         let Some(write_back) = self.write_back() else {
-            return Ok(0);
+            return Ok(WriteCharge::default());
         };
-        let charge = self
-            .partitions()
-            .try_fold(WriteCharge::default(), |most, key| {
-                let route = &self.stores[key.store];
-                let partition = &route.selection.partitions[key.partition];
-                let session = route
-                    .session()
-                    .ok_or("a writing run's store was opened to read only")?;
-                let mut most = most;
-                // A split write may visit the tuned fit/output union and
-                // the parent selection separately. Bound both traversals.
-                for prediction in [false, true] {
-                    if prediction
-                        && (write_back.by_band() || partition.prediction_channels.is_none())
-                    {
-                        continue;
-                    }
-                    let channels = if prediction {
-                        partition
-                            .prediction_channels
-                            .as_ref()
-                            .expect("prediction selection")
-                            .len()
-                    } else {
-                        partition.channels.len()
-                    };
-                    if channels == 0 {
-                        continue;
-                    }
-                    let bands = if prediction {
-                        partition.prediction_bands.is_some()
-                    } else {
-                        partition.frequency_bands.is_some()
-                    };
-                    let (request, _) = self.request(key, 0..channels, true, prediction, bands)?;
-                    most = most.most(write_back.write_bytes(session, &request, bands)?);
+        let mut total = WriteCharge::default();
+        for key in self.partitions() {
+            let route = &self.stores[key.store];
+            let partition = &route.selection.partitions[key.partition];
+            let session = route
+                .session()
+                .ok_or("a writing run's store was opened to read only")?;
+            let mut part_bytes = 0_u64;
+            let mut visited = false;
+            // A split write may visit the tuned fit/output union and
+            // the parent selection separately. Bound both traversals.
+            for prediction in [false, true] {
+                if prediction && (write_back.by_band() || partition.prediction_channels.is_none()) {
+                    continue;
                 }
-                Ok::<_, SourceError>(most)
-            })?;
-        Ok(charge.bytes())
+                let channels = if prediction {
+                    partition
+                        .prediction_channels
+                        .as_ref()
+                        .expect("prediction selection")
+                        .len()
+                } else {
+                    partition.channels.len()
+                };
+                if channels == 0 {
+                    continue;
+                }
+                let bands = if prediction {
+                    partition.prediction_bands.is_some()
+                } else {
+                    partition.frequency_bands.is_some()
+                };
+                let (request, _) = self.request(key, 0..channels, true, prediction, bands)?;
+                let charge = write_back.write_bytes(session, &request, bands)?;
+                total.updater = total.updater.max(charge.updater);
+                total.patch = total.patch.max(charge.patch);
+                total.block_provenance = total.block_provenance.max(charge.block_provenance);
+                part_bytes = part_bytes.max(charge.partition_bytes);
+                visited = true;
+            }
+            if visited {
+                total.partition_bytes = total.partition_bytes.saturating_add(part_bytes);
+                total.partition_count = total.partition_count.saturating_add(1);
+            }
+        }
+        Ok(total)
     }
 }
 

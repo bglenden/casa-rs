@@ -19,6 +19,7 @@ use super::super::ImagingError;
 use super::super::charts::Chart;
 use super::super::images::{model_images, pass_images};
 use super::super::measurement::DomainOperator;
+use super::super::observation_source::WriteCharge;
 use super::super::visibility_write::VisibilityWriter;
 use super::{PassPlan, Run, SeparatePsf, continuation};
 
@@ -179,7 +180,6 @@ pub(super) fn admit_pass(
 ) -> Result<Admitted<PassPlan>, ImagingError> {
     let ws = run.wstack.as_ref().expect("wstack active");
     let (image_reader, stitched_bytes_per_channel) = run.pass_image_bytes(modes);
-    let besides = besides + image_reader + stitched_bytes_per_channel;
     let workers = run.teams.streaming().workers();
     let precision = run.domains[0].operator.precision();
     let accounting = (run.backend == BackendChoice::Metal)
@@ -187,6 +187,12 @@ pub(super) fn admit_pass(
     let block_layout = run.source.maximum_block_layout();
     let store_reserved = ws.state.store.is_some() && ws.store_reservation.memory() > 0;
     let writes_inline_blocks = !store_reserved && writes && with_model;
+    let write_charge = writes.then_some(run.visibility_write_charge);
+    let write_queue = write_charge.map(WriteCharge::wstack_queue);
+    let besides = besides
+        .saturating_add(image_reader)
+        .saturating_add(stitched_bytes_per_channel)
+        .saturating_add(write_charge.map_or(0, |c| c.updater.saturating_add(c.patch)));
     let free = free_memory(&run.host, &run.policy).saturating_sub(besides);
 
     let residency = if store_reserved {
@@ -206,6 +212,7 @@ pub(super) fn admit_pass(
             modes,
             with_model,
             writes_inline_blocks,
+            write_queue,
             precision,
             run.backend,
             accounting,
@@ -220,6 +227,7 @@ pub(super) fn admit_pass(
         modes,
         with_model,
         writes_inline_blocks,
+        write_queue,
         precision,
         run.backend,
         accounting,
@@ -367,8 +375,31 @@ pub(super) fn run_pass(
 }
 
 /// Admit standalone final-model prediction (`predict_final_model`) for W-stacking.
-pub(super) fn admit_predict(run: &Run<'_>) -> Result<Admitted<PassPlan>, ImagingError> {
-    admit_pass(run, ModeSet::DATA, true, run.visibility_write_bytes, true)
+///
+/// Drops any retained store immediately when reuse is disallowed (mandatory
+/// fresh parent traversal) or when the store lacks prediction-only samples,
+/// and retries without a reusable store if keeping it does not fit.
+pub(super) fn admit_predict(
+    run: &mut Run<'_>,
+    reuse_resident: bool,
+) -> Result<Admitted<PassPlan>, ImagingError> {
+    let can_reuse = reuse_resident
+        && run.wstack.as_ref().is_some_and(|ws| {
+            ws.state.includes_prediction_only
+                && ws.state.store.is_some()
+                && ws.store_reservation.memory() > 0
+        });
+    if !can_reuse {
+        drop_store(&mut run.wstack);
+    }
+    match admit_pass(run, ModeSet::DATA, true, 0, true) {
+        Ok(admitted) => Ok(admitted),
+        Err(ImagingError::Admission(_)) if can_reuse => {
+            drop_store(&mut run.wstack);
+            admit_pass(run, ModeSet::DATA, true, 0, true)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Execute standalone final-model prediction (`savemodel='modelcolumn'`) via
@@ -386,7 +417,12 @@ pub(super) fn write_prediction_stream(
     let model_imgs = model_images(model, (domain, window), PlaneRange::new(0, 1), false)?;
     let precision = run.domains[0].operator.precision();
     let ws = run.wstack.as_ref().expect("wstack active");
-    let resident_store = if reuse_resident && ws.state.includes_prediction_only {
+    let can_reuse = reuse_resident && ws.state.includes_prediction_only;
+    debug_assert!(
+        can_reuse || ws.state.store.is_none(),
+        "fresh WStack prediction must release any retained store before admission"
+    );
+    let resident_store = if can_reuse {
         ws.state.store.as_ref()
     } else {
         None

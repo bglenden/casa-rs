@@ -204,13 +204,16 @@ kept in git at the location above as a record, not a binding document.
       `plan_wstack_residency` binary-searches the largest bounded
       `StreamingChunks` size `M` whose exact `wstack_pass_owners` total fits
       within budget, summing linear `NormalImages` across chunks. Uncached
-      final passes that write `savemodel='modelcolumn'` execute residual
-      gridding and block writeback inside a single `source.begin` traversal
-      (with `M >= min(max_samples, max(65_536, block_samples))`), charging
-      the chunk's bounded buffered blocks (`ceil(M / block_samples)`
-      `NativeBlock`s) and single-block output scratch via
-      `wstack_write_chunk_block_bytes` under `OwnerBytes::visibilities`.
-      (Amended 2026-12-23, #2838.)
+      final passes and mandatory fresh predictions (after dropping any
+      unusable retained store before admission) that write
+      `savemodel='modelcolumn'` execute inside a single `source.begin`
+      traversal (with `M >= min(max_samples, max(65_536, block_samples))`),
+      charging the chunk's bounded buffered blocks (`ceil(M / block_samples)`
+      `NativeBlock`s plus `Vec<NativeBlock>` headers), single-block output
+      scratch, and write-back provenance `VecDeque` (`WStackWriteQueue`:
+      power-of-two ring slots, per-block provenance, and all partition
+      transitions including empty partitions) under `OwnerBytes::visibilities`.
+      (Amended 2026-12-23, #2838; 2026-12-30, #2980.)
 
 ### Metal ring-slot `bin_tile` scratch counting law (#2837 Wave 2)
 

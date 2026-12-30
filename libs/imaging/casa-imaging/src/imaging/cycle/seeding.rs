@@ -210,7 +210,7 @@ impl Run<'_> {
         } = self.admit_pass(
             self.initial_modes(),
             seeded,
-            self.lifecycle.resident_bytes() + self.write_bytes(last) + seeding,
+            self.lifecycle.resident_bytes() + seeding,
             self.writes(last),
         )?;
         let generation = if seeded {
@@ -252,12 +252,7 @@ impl Run<'_> {
         let Admitted {
             value: plan,
             reservation: mut pass,
-        } = self.admit_pass(
-            ModeSet::DATA,
-            true,
-            self.write_bytes(last) + seeding,
-            self.writes(last),
-        )?;
+        } = self.admit_pass(ModeSet::DATA, true, seeding, self.writes(last))?;
         let generation = {
             let _seeding = pass.split(seeding);
             self.physical_generation(&start, &normal_state, response)?

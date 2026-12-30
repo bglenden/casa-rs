@@ -9,7 +9,10 @@ use num_complex::Complex32;
 
 use crate::OwnerBytes;
 
-use super::super::{BackendChoice, BlockShape, CHUNK_PLACEMENTS, CompactBlockLayout, chunk_rows};
+use super::super::{
+    BackendChoice, BlockShape, CHUNK_PLACEMENTS, CompactBlockLayout, NativeBlock, STREAM_SLOTS,
+    chunk_rows,
+};
 
 /// Minimum chunk size in samples for bounded streaming fallback mode.
 pub(super) const MIN_STREAMING_CHUNK_SAMPLES: usize = 65_536;
@@ -124,19 +127,67 @@ pub(super) fn max_pending_blocks(layout: CompactBlockLayout, chunk_samples: usiz
     chunk_samples.div_ceil(block_samples).max(1)
 }
 
-/// Upper-bound heap bytes held by `pending_blocks` plus the single-block
-/// unshifted prediction output buffer during one fused streaming-and-writeback
-/// chunk (`writes && with_model && !store_already_reserved`).
+/// Upper-bound write-back provenance queue costs for one traversal.
+///
+/// The visibility source supplies the per-block and per-partition heap costs
+/// before collapsing them into a scalar so W-stacking chunk sizing and
+/// admission use the same pending-block bound.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WStackWriteQueue {
+    /// Size in bytes of one queued ring-buffer slot (`size_of::<Delivered>()`).
+    pub entry_slot_bytes: u64,
+    /// Owned heap bytes held per queued block provenance record.
+    pub block_bytes: u64,
+    /// Total owned heap bytes held across all partition-transition entries in
+    /// one traversal (including empty partitions).
+    pub partition_bytes: u64,
+    /// Maximum partition-transition entries queued in one traversal.
+    pub partition_count: usize,
+}
+
+impl WStackWriteQueue {
+    /// Heap bytes for a `VecDeque` holding up to `pending_blocks` block
+    /// provenance records plus all partition transitions (rounded to its
+    /// power-of-two ring capacity).
+    #[must_use]
+    pub fn bytes(self, pending_blocks: usize) -> u64 {
+        let entries = pending_blocks.saturating_add(self.partition_count);
+        let slots = if entries == 0 {
+            0
+        } else {
+            entries
+                .checked_next_power_of_two()
+                .map_or(u64::MAX, |n| n as u64)
+        };
+        slots
+            .saturating_mul(self.entry_slot_bytes)
+            .saturating_add((pending_blocks as u64).saturating_mul(self.block_bytes))
+            .saturating_add(self.partition_bytes)
+    }
+}
+
+/// Heap bytes of the single-block unshifted prediction output buffer.
+#[must_use]
+pub const fn wstack_write_values_bytes(layout: CompactBlockLayout) -> u64 {
+    (layout.shape.rows as u64)
+        .saturating_mul(layout.shape.channels() as u64)
+        .saturating_mul(layout.shape.correlations as u64)
+        .saturating_mul(size_of::<Complex32>() as u64)
+}
+
+/// Upper-bound heap bytes held by `pending_blocks` (including vector headers)
+/// plus the single-block unshifted prediction output buffer during one fused
+/// streaming-and-writeback or fresh chunked prediction pass
+/// (`writes && with_model && !store_already_reserved`).
 #[must_use]
 pub fn wstack_write_chunk_block_bytes(layout: CompactBlockLayout, chunk_samples: usize) -> u64 {
     let blocks = max_pending_blocks(layout, chunk_samples) as u64;
-    let write_values = (layout.shape.rows
-        * layout.shape.channels()
-        * layout.shape.correlations
-        * size_of::<Complex32>()) as u64;
+    let per_block = layout
+        .bytes()
+        .saturating_add(size_of::<NativeBlock>() as u64);
     blocks
-        .saturating_mul(layout.bytes())
-        .saturating_add(write_values)
+        .saturating_mul(per_block)
+        .saturating_add(wstack_write_values_bytes(layout))
 }
 
 /// Binary-search the largest `chunk_samples` in `[min_cap, max_cap]` whose
@@ -150,6 +201,7 @@ fn largest_fitting_chunk(
     modes: ModeSet,
     with_model: bool,
     writes_inline_blocks: bool,
+    write_queue: Option<WStackWriteQueue>,
     precision: GridPrecision,
     backend: BackendChoice,
     accounting: Option<&dyn DeviceAccounting>,
@@ -168,6 +220,7 @@ fn largest_fitting_chunk(
             modes,
             with_model,
             writes_inline_blocks,
+            write_queue,
             precision,
             backend,
             accounting,
@@ -201,10 +254,11 @@ fn largest_fitting_chunk(
 /// block buffering is needed), or [`WStackResidency::StreamingChunks`] bounded
 /// to fit `available_bytes`.
 ///
-/// When `writes_inline_blocks` is true (an uncached final pass writing
-/// predicted model visibilities in a single `source.begin` traversal), the
-/// pass always returns [`WStackResidency::StreamingChunks`] whose chunk cap
-/// accounts for the buffered `pending_blocks` and output buffer alongside the
+/// When `writes_inline_blocks` is true (an uncached final pass or mandatory
+/// fresh prediction writing model visibilities in a single `source.begin`
+/// traversal), the pass always returns [`WStackResidency::StreamingChunks`]
+/// whose chunk cap accounts for the buffered `pending_blocks` (with vector
+/// headers), provenance queue (`write_queue`), and output buffer alongside the
 /// chunk store and prediction vector.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
@@ -215,6 +269,7 @@ pub fn plan_wstack_residency(
     modes: ModeSet,
     with_model: bool,
     writes_inline_blocks: bool,
+    write_queue: Option<WStackWriteQueue>,
     precision: GridPrecision,
     backend: BackendChoice,
     accounting: Option<&dyn DeviceAccounting>,
@@ -239,6 +294,7 @@ pub fn plan_wstack_residency(
                 modes,
                 with_model,
                 true,
+                write_queue,
                 precision,
                 backend,
                 accounting,
@@ -265,6 +321,7 @@ pub fn plan_wstack_residency(
         modes,
         with_model,
         false,
+        write_queue,
         precision,
         backend,
         accounting,
@@ -285,6 +342,7 @@ pub fn plan_wstack_residency(
         modes,
         with_model,
         false,
+        write_queue,
         precision,
         backend,
         accounting,
@@ -308,6 +366,7 @@ pub fn wstack_pass_owners(
     modes: ModeSet,
     with_model: bool,
     writes_inline_blocks: bool,
+    write_queue: Option<WStackWriteQueue>,
     precision: GridPrecision,
     backend: BackendChoice,
     accounting: Option<&dyn DeviceAccounting>,
@@ -344,7 +403,11 @@ pub fn wstack_pass_owners(
         0
     };
     let write_blocks = if writes_inline_blocks {
+        let pending = max_pending_blocks(block_layout, active_samples);
         wstack_write_chunk_block_bytes(block_layout, active_samples)
+            .saturating_add(write_queue.map_or(0, |q| q.bytes(pending)))
+    } else if let Some(q) = write_queue {
+        wstack_write_values_bytes(block_layout).saturating_add(q.bytes(STREAM_SLOTS + 1))
     } else {
         0
     };

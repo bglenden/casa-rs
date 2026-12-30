@@ -64,14 +64,14 @@ pub(crate) fn estimate_memory(
     let visibility_write_bytes = inputs
         .visibility_write
         .as_ref()
-        .map(super::super::VisibilityWriteTarget::retained_bytes)
+        .map(super::super::VisibilityWriteTarget::write_charge)
         .transpose()
         .map_err(|error| {
             ImagingError::Pass(casa_imaging_runtime::pass::PassError::VisibilityWrite(
                 error,
             ))
         })?
-        .unwrap_or(0);
+        .map_or(0, super::super::observation_source::WriteCharge::bytes);
     let initial = ModeSet {
         data: true,
         psf: true,

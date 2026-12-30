@@ -276,56 +276,79 @@ impl WriteBack {
         };
         let elements = samples * request.channels.len() * products;
         let patch = elements * (targets.len() * size_of::<Complex32>() + size_of::<bool>());
-        // The blocks in flight and the one being written, each with its
-        // batch's times and products and which channels each time reads.
         let in_band = if bands {
             partition.times_per_batch * request.channels.len() * size_of::<bool>()
         } else {
             0
         };
-        let provenance = (STREAM_SLOTS + 1)
-            * (samples * size_of::<u32>()
-                + size_of::<Delivered>()
-                + partition.times_per_batch * size_of::<f64>()
-                + products * size_of::<Correlation>()
-                + in_band);
+        let block_provenance = samples * size_of::<u32>()
+            + partition.times_per_batch * size_of::<f64>()
+            + products * size_of::<Correlation>()
+            + in_band;
         Ok(WriteCharge {
             updater: updater as u64,
             patch: patch as u64,
-            provenance: provenance as u64,
+            block_provenance: block_provenance as u64,
+            partition_bytes: access_request_heap_bytes(request),
+            partition_count: 1,
         })
     }
 }
 
-/// What one partition's write holds beyond the passes'.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct WriteCharge {
-    /// Its updater, writing its largest batch
+/// Owned heap bytes retained by one queued `Delivered::Partition` request.
+fn access_request_heap_bytes(request: &AccessRequest) -> u64 {
+    let partitions = request.partitions.capacity() * size_of::<casa_observation::PartitionId>();
+    let group = request.data_group.capacity();
+    let fields = match &request.fields {
+        casa_observation::FieldSelection::All => 0,
+        casa_observation::FieldSelection::Only(fields) => {
+            fields.capacity() * size_of::<casa_observation::FieldId>()
+        }
+    };
+    let correlations = match &request.correlations.deliver {
+        Deliver::All => 0,
+        Deliver::These(products) => products.capacity() * size_of::<Correlation>(),
+    };
+    (partitions + group + fields + correlations) as u64
+}
+
+/// What a writing traversal holds beyond the passes', keeping per-block and
+/// per-partition provenance costs separate until a caller supplies its maximum
+/// in-flight block bound.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WriteCharge {
+    /// Largest updater writing its largest batch
     /// ([`UpdateSession::write_bytes`]).
-    pub(super) updater: u64,
-    /// The patch the sink assembles for its largest batch: each column's
-    /// values and the mask over the batch's samples, channels and
-    /// products. The sink's buffers keep the largest partition's
-    /// capacity.
-    pub(super) patch: u64,
-    /// The provenance of the blocks in flight and the one being written.
-    pub(super) provenance: u64,
+    pub(crate) updater: u64,
+    /// Largest patch assembled for one batch (each target's values and mask).
+    pub(crate) patch: u64,
+    /// Largest owned heap bytes of one queued block provenance record
+    /// (excluding the queue's `Delivered` slot).
+    pub(crate) block_provenance: u64,
+    /// Summed owned heap bytes of all `Delivered::Partition` requests queued
+    /// in one traversal (including empty partitions).
+    pub(crate) partition_bytes: u64,
+    /// Maximum partition-transition entries queued in one traversal.
+    pub(crate) partition_count: usize,
 }
 
 impl WriteCharge {
-    /// Each term's most over `self` and `other`: the sink's buffers keep
-    /// one partition's capacity while another's updater writes.
-    pub(super) fn most(self, other: Self) -> Self {
-        Self {
-            updater: self.updater.max(other.updater),
-            patch: self.patch.max(other.patch),
-            provenance: self.provenance.max(other.provenance),
+    /// Queue-cost view passed into W-stacking planning and admission.
+    pub(crate) fn wstack_queue(self) -> casa_imaging_runtime::pass::WStackWriteQueue {
+        casa_imaging_runtime::pass::WStackWriteQueue {
+            entry_slot_bytes: size_of::<Delivered>() as u64,
+            block_bytes: self.block_provenance,
+            partition_bytes: self.partition_bytes,
+            partition_count: self.partition_count,
         }
     }
 
-    /// The bytes charged.
-    pub(super) fn bytes(self) -> u64 {
-        self.updater + self.patch + self.provenance
+    /// Total bytes charged for the two-slot streaming pipeline (plus the
+    /// block being written and all partition transitions).
+    pub(crate) fn bytes(self) -> u64 {
+        self.updater
+            .saturating_add(self.patch)
+            .saturating_add(self.wstack_queue().bytes(STREAM_SLOTS + 1))
     }
 }
 
@@ -389,7 +412,7 @@ impl<'a> BatchWriter<'a> {
             return Err("CORRECTED_DATA is written only by a continuum transform".into());
         }
         let mut queue = write_back.queue();
-        queue.entries.clear();
+        queue.entries = VecDeque::new();
         queue.armed = true;
         queue.parent_prediction = parent_prediction;
         drop(queue);
@@ -549,8 +572,10 @@ impl<'a> BatchWriter<'a> {
     pub(crate) fn complete(mut self) -> Result<u64, SourceError> {
         // Partitions bound after the last block hold nothing to write, but
         // their updaters prepare the columns as the others did.
-        let rest: Vec<Delivered> = self.write_back.queue().entries.drain(..).collect();
-        for entry in rest {
+        loop {
+            let Some(entry) = self.write_back.queue().entries.pop_front() else {
+                break;
+            };
             let Delivered::Partition { store, request } = entry else {
                 return Err("a block's provenance was left unwritten".into());
             };
@@ -567,7 +592,7 @@ impl Drop for BatchWriter<'_> {
     fn drop(&mut self) {
         let mut queue = self.write_back.queue();
         queue.armed = false;
-        queue.entries.clear();
+        queue.entries = VecDeque::new();
     }
 }
 
@@ -617,5 +642,66 @@ fn check(block: &NativeBlock, provenance: &Provenance) -> Result<(), SourceError
         Ok(())
     } else {
         Err("a block's rows are not the samples its source recorded for it".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_observation::{
+        CorrelationRequest, FieldId, FieldSelection, FlagsFrom, Grouping, PartitionId, Roles,
+        TimeSelection, WeightRequest,
+    };
+
+    #[test]
+    fn write_charge_accounts_for_ring_capacity_and_request_heap() {
+        let mut fields = Vec::with_capacity(8);
+        fields.extend([FieldId(0), FieldId(2)]);
+        let mut products = Vec::with_capacity(4);
+        products.extend([Correlation::XX, Correlation::YY]);
+        let mut group = String::with_capacity(16);
+        group.push_str("DATA");
+        let mut partitions = Vec::with_capacity(2);
+        partitions.push(PartitionId(3));
+        let request = AccessRequest {
+            partitions,
+            data_group: group,
+            roles: Roles::PAYLOAD,
+            weights: WeightRequest::Stored,
+            channels: 0..16,
+            times: TimeSelection::All,
+            fields: FieldSelection::Only(fields),
+            correlations: CorrelationRequest {
+                deliver: Deliver::These(products),
+                flags_from: FlagsFrom::Delivered,
+            },
+            grouping: Grouping::None,
+            batch_bytes: 1024,
+        };
+        let expected_req = 2 * size_of::<PartitionId>()
+            + 16
+            + 8 * size_of::<FieldId>()
+            + 4 * size_of::<Correlation>();
+        assert_eq!(access_request_heap_bytes(&request), expected_req as u64);
+
+        let charge = WriteCharge {
+            updater: 1_000,
+            patch: 2_000,
+            block_provenance: 500,
+            partition_bytes: 31 * expected_req as u64,
+            partition_count: 31,
+        };
+        let q = charge.wstack_queue();
+        assert_eq!(q.entry_slot_bytes, size_of::<Delivered>() as u64);
+        // 310 blocks + 31 partitions = 341 entries => 512 ring slots.
+        assert_eq!(
+            q.bytes(310),
+            512 * size_of::<Delivered>() as u64 + 310 * 500 + 31 * expected_req as u64
+        );
+        // 2-slot pipeline: 3 blocks + 31 partitions = 34 entries => 64 ring slots.
+        assert_eq!(
+            charge.bytes(),
+            1_000 + 2_000 + 64 * size_of::<Delivered>() as u64 + 3 * 500 + 31 * expected_req as u64
+        );
     }
 }
