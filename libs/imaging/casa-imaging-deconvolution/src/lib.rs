@@ -97,6 +97,7 @@ pub use normal_state::storage::{
 pub use normal_state::{
     EMPTY_PLANE_SUM_WEIGHT, NormalBasis, NormalStateError, PassImages, SpectralChannelValidity,
     SpectralSlabPlan, casa_divides_plane, coupled_metadata_bytes, resident_bytes_per_cell,
+    resident_channel_normal_bytes,
 };
 pub use normal_values::{NormalValues, SensitivityValues};
 
@@ -129,6 +130,7 @@ pub use scales::spheroidal;
 pub use solver::{Candidate, Delta, MinorCycleView, Next, Solver, StepEnd};
 pub use taylor::{
     Taylor, TaylorPrepared, TaylorState, invert_taylor_hessian, refresh_taylor_residuals,
+    refresh_taylor_residuals_bytes,
 };
 
 /// Why a minor cycle could not run.

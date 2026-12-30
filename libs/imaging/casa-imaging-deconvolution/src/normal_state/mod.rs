@@ -159,6 +159,34 @@ pub fn coupled_metadata_bytes(role: &ImageDomainRole, polarizations: usize, mome
         as u64
 }
 
+/// Heap bytes held by a resident channel-local normal state (`NormalStoragePlan::resident`)
+/// covering `values` samples across `planes` `(channel, polarization)` planes.
+///
+/// Includes the complex-scalar `dirty` and `psf` backing arrays (plus dense
+/// `sensitivity` when present) and per-domain metadata.
+///
+/// # Errors
+///
+/// Returns [`NormalStateError::ResidencyOverflow`] when the byte count overflows.
+pub fn resident_channel_normal_bytes(
+    values: usize,
+    planes: usize,
+    dense_sensitivity: bool,
+) -> Result<u64, NormalStateError> {
+    let fields = storage::ChannelNormalFields::new(values, dense_sensitivity)?;
+    let array_bytes = (fields.scalars as u64)
+        .checked_mul(size_of::<f64>() as u64)
+        .ok_or(NormalStateError::ResidencyOverflow)?;
+    let per_plane = (2 * size_of::<f64>() + size_of::<SpectralChannelValidity>()) as u64;
+    let metadata = (planes as u64)
+        .checked_mul(per_plane)
+        .and_then(|bytes| bytes.checked_add(size_of::<storage::StoredChannelNormalDomain>() as u64))
+        .ok_or(NormalStateError::ResidencyOverflow)?;
+    array_bytes
+        .checked_add(metadata)
+        .ok_or(NormalStateError::ResidencyOverflow)
+}
+
 impl NormalPrimitives {
     /// Heap bytes these primitives hold.
     #[must_use]

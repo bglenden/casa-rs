@@ -407,16 +407,16 @@ impl NormalArrayStorage for Box<[f64]> {
 /// image beside the PSF, which a residual refresh shares, or empty when it is
 /// each plane's `sumwt` alone.
 #[derive(Debug, Clone)]
-struct ChannelNormalFields {
+pub(super) struct ChannelNormalFields {
     dirty: Range<usize>,
     psf: Range<usize>,
     sensitivity: Range<usize>,
-    scalars: usize,
+    pub(super) scalars: usize,
     epoch_scalars: usize,
 }
 
 impl ChannelNormalFields {
-    fn new(values: usize, dense_sensitivity: bool) -> Result<Self, NormalStateError> {
+    pub(super) fn new(values: usize, dense_sensitivity: bool) -> Result<Self, NormalStateError> {
         let complex = values
             .checked_mul(2)
             .ok_or(NormalStateError::ResidencyOverflow)?;

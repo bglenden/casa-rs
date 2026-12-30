@@ -11,12 +11,14 @@ use casa_images::PagedImage;
 use casa_imaging_deconvolution::{PlaneShape, RestoringBeam, Support};
 use casa_imaging_model::{DirectionCoordinateSpec, PolarizationCoordinate};
 use casa_imaging_products::SavedMosaicBeam;
+use casa_imaging_runtime::Reservation;
 
 use crate::compile::ImageSpectralCoordinate;
 use crate::compile::domains::direction_model_spec;
 use crate::restart::{Family, complete_psf_beams, product_path, residual_pixel_beams};
-use crate::{ImagingRequest, SpecMode, UseMask};
+use crate::{ImagingRequest, RunContext, SpecMode, UseMask};
 
+use super::memory::{admit_resident_and_scratch, residual_mask_bytes};
 use super::run::{CACHE_BYTES, DEFAULT_REST_FREQUENCY_HZ, DeconvolveError};
 
 pub(super) struct InspectedImages {
@@ -35,12 +37,17 @@ pub(super) struct InspectedImages {
     pub(super) mask_beams: Option<Arc<[RestoringBeam]>>,
     pub(super) saved_pb: Option<SavedMosaicBeam>,
     pub(super) residual_masks: Vec<Option<Support>>,
+    pub(super) _residual_mask_charge: Reservation,
     pub(super) saved_residual_mask_bytes: Option<u64>,
+    pub(super) read_cache_bytes: u64,
     pub(super) model_paths: Vec<Option<PathBuf>>,
     pub(super) has_existing_model: bool,
 }
 
-pub(super) fn inspect_images(imaging: &ImagingRequest) -> Result<InspectedImages, DeconvolveError> {
+pub(super) fn inspect_images(
+    imaging: &ImagingRequest,
+    context: &RunContext,
+) -> Result<InspectedImages, DeconvolveError> {
     let prefix = &imaging.imagename;
     let family = Family::of(imaging);
 
@@ -86,16 +93,16 @@ pub(super) fn inspect_images(imaging: &ImagingRequest) -> Result<InspectedImages
     }
 
     let principal_res_path = product_path(prefix, &family.names("residual")[0]);
-    let res_img = PagedImage::<f32>::open_with_cache(&principal_res_path, CACHE_BYTES)?;
-    let &[nx, ny, polarizations, channels] = res_img.shape() else {
+    let res_header = PagedImage::<f32>::read_header(&principal_res_path, CACHE_BYTES)?;
+    let &[nx, ny, polarizations, channels] = res_header.shape.as_slice() else {
         return Err(DeconvolveError::InvalidImage {
             reason: format!(
                 "{principal_res_path:?} must be 4-dimensional, found shape {:?}",
-                res_img.shape()
+                res_header.shape
             ),
         });
     };
-    validate_image_axes(res_img.coordinates(), &principal_res_path)?;
+    validate_image_axes(&res_header.coordinates, &principal_res_path)?;
     if matches!(family, Family::Taylor { .. }) && channels != 1 {
         return Err(DeconvolveError::InvalidImage {
             reason: format!(
@@ -104,20 +111,23 @@ pub(super) fn inspect_images(imaging: &ImagingRequest) -> Result<InspectedImages
         });
     }
     let expected_shape = [nx, ny, polarizations, channels];
+    let mut read_cache_bytes = (res_header.read_buffer_bytes as u64).max(CACHE_BYTES as u64);
 
     for base in ["psf", "residual"] {
         for name in family.names(base) {
             let path = product_path(prefix, &name);
-            let img = PagedImage::<f32>::open_with_cache(&path, CACHE_BYTES)?;
-            validate_shape_and_axes(&img, &path, expected_shape)?;
+            let hdr = PagedImage::<f32>::read_header(&path, CACHE_BYTES)?;
+            validate_shape_and_axes(&hdr.shape, &hdr.coordinates, &path, expected_shape)?;
+            read_cache_bytes = read_cache_bytes.max(hdr.read_buffer_bytes as u64);
         }
     }
     for path in model_paths.iter().flatten() {
-        let img = PagedImage::<f32>::open_with_cache(path, CACHE_BYTES)?;
-        validate_shape_and_axes(&img, path, expected_shape)?;
+        let hdr = PagedImage::<f32>::read_header(path, CACHE_BYTES)?;
+        validate_shape_and_axes(&hdr.shape, &hdr.coordinates, path, expected_shape)?;
+        read_cache_bytes = read_cache_bytes.max(hdr.read_buffer_bytes as u64);
     }
 
-    let coordinates = res_img.coordinates().clone();
+    let coordinates = res_header.coordinates;
     let obs_info = coordinates.obs_info().clone();
     let direction_idx = coordinates
         .find_coordinate(CoordinateType::Direction)
@@ -136,7 +146,7 @@ pub(super) fn inspect_images(imaging: &ImagingRequest) -> Result<InspectedImages
     }
     let spectral = extract_spectral(&coordinates, channels);
 
-    let info = res_img.image_info()?;
+    let info = res_header.image_info;
     let object_name = info.object_name.clone();
     let telescope = obs_info.telescope.clone();
 
@@ -146,30 +156,21 @@ pub(super) fn inspect_images(imaging: &ImagingRequest) -> Result<InspectedImages
     let mask_beams = residual_pixel_beams(&info.beam_set, channels, polarizations, cell_rad)
         .map_err(|reason| DeconvolveError::InvalidImage { reason })?;
 
-    let mut residual_masks = Vec::with_capacity(channels);
-    let mut saved_residual_mask_bytes: Option<u64> = None;
-    if res_img.default_mask_name().is_some() {
-        if polarizations == 1 {
-            for ch in 0..channels {
-                let slice = res_img.get_mask_slice(&[0, 0, 0, ch], &[nx, ny, 1, 1], &[1; 4])?;
-                residual_masks.push(
-                    slice.map(|m| {
-                        Support::new(PlaneShape::new(nx, ny), m.iter().copied().collect())
-                    }),
-                );
-            }
-        }
-        saved_residual_mask_bytes = Some((nx * ny * 4) as u64);
-    }
+    let masks = read_residual_masks(
+        &principal_res_path,
+        res_header.default_mask_name.is_some(),
+        res_header.read_buffer_bytes,
+        [nx, ny],
+        channels,
+        polarizations,
+        context,
+    )?;
 
     let psf_path = product_path(prefix, &family.names("psf")[0]);
-    let psf_img = PagedImage::<f32>::open_with_cache(&psf_path, CACHE_BYTES)?;
-    let psf_info = psf_img.image_info()?;
-    let psf_beams =
-        complete_psf_beams(&psf_info.beam_set, channels, polarizations).map_err(|e| {
-            DeconvolveError::InvalidImage {
-                reason: e.to_string(),
-            }
+    let psf_header = PagedImage::<f32>::read_header(&psf_path, CACHE_BYTES)?;
+    let psf_beams = complete_psf_beams(&psf_header.image_info.beam_set, channels, polarizations)
+        .map_err(|e| DeconvolveError::InvalidImage {
+            reason: e.to_string(),
         })?;
     let psf_pixel_beams = psf_beams
         .as_ref()
@@ -200,8 +201,19 @@ pub(super) fn inspect_images(imaging: &ImagingRequest) -> Result<InspectedImages
     let pb_path = product_path(prefix, &pb_name);
     let needs_pb = imaging.nsigma > 0.0 || imaging.usemask == UseMask::Pb || imaging.pbmask > 0.0;
     let saved_pb = if pb_path.exists() {
+        let pb_header = PagedImage::<f32>::read_header(&pb_path, CACHE_BYTES)?;
+        validate_shape_and_axes(
+            &pb_header.shape,
+            &pb_header.coordinates,
+            &pb_path,
+            expected_shape,
+        )?;
+        let _pb_charge = super::memory::admit_scratch(
+            context,
+            "primary beam",
+            pb_header.read_buffer_bytes as u64,
+        )?;
         let pb_img = PagedImage::<f32>::open_with_cache(&pb_path, CACHE_BYTES)?;
-        validate_shape_and_axes(&pb_img, &pb_path, expected_shape)?;
         Some(SavedMosaicBeam::new(&pb_path, &pb_img)?)
     } else if needs_pb {
         return Err(DeconvolveError::MissingPrimaryBeam { path: pb_path });
@@ -224,27 +236,81 @@ pub(super) fn inspect_images(imaging: &ImagingRequest) -> Result<InspectedImages
         psf_pixel_beams,
         mask_beams,
         saved_pb,
-        residual_masks,
-        saved_residual_mask_bytes,
+        residual_masks: masks.planes,
+        _residual_mask_charge: masks.charge,
+        saved_residual_mask_bytes: masks.saved_bytes,
+        read_cache_bytes,
         model_paths,
         has_existing_model,
     })
 }
 
+struct ResidualMasks {
+    planes: Vec<Option<Support>>,
+    charge: Reservation,
+    saved_bytes: Option<u64>,
+}
+
+fn read_residual_masks(
+    path: &Path,
+    has_default_mask: bool,
+    read_buffer_bytes: usize,
+    [nx, ny]: [usize; 2],
+    channels: usize,
+    polarizations: usize,
+    context: &RunContext,
+) -> Result<ResidualMasks, DeconvolveError> {
+    if !has_default_mask {
+        return Ok(ResidualMasks {
+            planes: Vec::new(),
+            charge: Reservation::none(),
+            saved_bytes: None,
+        });
+    }
+    let (retained, transient) = residual_mask_bytes([nx, ny], channels, polarizations, true);
+    let mut charge = if retained > 0 {
+        admit_resident_and_scratch(
+            context,
+            "residual mask",
+            retained,
+            transient.saturating_add(read_buffer_bytes as u64),
+        )?
+    } else {
+        Reservation::none()
+    };
+    let mut planes = Vec::new();
+    if polarizations == 1 {
+        let res_img = PagedImage::<f32>::open_with_cache(path, CACHE_BYTES)?;
+        planes.reserve_exact(channels);
+        for ch in 0..channels {
+            let slice = res_img.get_mask_slice(&[0, 0, 0, ch], &[nx, ny, 1, 1], &[1; 4])?;
+            planes.push(
+                slice.map(|m| Support::new(PlaneShape::new(nx, ny), m.iter().copied().collect())),
+            );
+        }
+        charge.retain(retained);
+    }
+    Ok(ResidualMasks {
+        planes,
+        charge,
+        saved_bytes: Some((nx * ny * 4) as u64),
+    })
+}
+
 fn validate_shape_and_axes(
-    img: &PagedImage<f32>,
+    shape: &[usize],
+    coordinates: &CoordinateSystem,
     path: &Path,
     expected_shape: [usize; 4],
 ) -> Result<(), DeconvolveError> {
-    if img.shape() != expected_shape {
+    if shape != expected_shape {
         return Err(DeconvolveError::InvalidImage {
             reason: format!(
-                "{path:?} has a shape mismatch: {:?}, expected {expected_shape:?}",
-                img.shape()
+                "{path:?} has a shape mismatch: {shape:?}, expected {expected_shape:?}"
             ),
         });
     }
-    validate_image_axes(img.coordinates(), path)
+    validate_image_axes(coordinates, path)
 }
 
 fn validate_image_axes(coordinates: &CoordinateSystem, path: &Path) -> Result<(), DeconvolveError> {

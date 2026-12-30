@@ -166,14 +166,18 @@ impl<T: ImagePixel> PagedImage<T> {
         <Self as ImageInterface<T>>::has_pixel_mask(self)
     }
 
-    /// Returns the default mask name if present.
-    pub fn default_mask_name(&self) -> Option<String> {
-        match self.table.keywords().get(DEFAULT_MASK_KEYWORD) {
+    pub(super) fn read_default_mask_name(table: &Table) -> Option<String> {
+        match table.keywords().get(DEFAULT_MASK_KEYWORD) {
             Some(Value::Scalar(ScalarValue::String(name))) if !name.is_empty() => {
                 Some(name.clone())
             }
             _ => None,
         }
+    }
+
+    /// Returns the default mask name if present.
+    pub fn default_mask_name(&self) -> Option<String> {
+        Self::read_default_mask_name(&self.table)
     }
 
     /// Returns the names of all stored masks.

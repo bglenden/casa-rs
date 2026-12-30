@@ -1100,6 +1100,25 @@ pub fn invert_taylor_hessian(normal: &[f64], terms: usize) -> Result<Vec<f64>, E
     invert_symmetric_positive_definite(normal, terms).ok_or(Error::SingularHessian)
 }
 
+/// Upper bound on heap bytes transiently held by [`refresh_taylor_residuals`]
+/// for one polarization plane of `shape` and `terms` Taylor coefficients.
+#[must_use]
+pub fn refresh_taylor_residuals_bytes(shape: PlaneShape, terms: usize, fft_threads: usize) -> u64 {
+    let plane = crate::scales::plane_bytes(shape);
+    let spectrum = crate::scales::spectrum_bytes(shape);
+    let owned_plan = crate::scales::owned_plan_bytes(shape, fft_threads.max(1));
+    let planning = crate::scales::planning_bytes(shape);
+    let output = (terms as u64).saturating_mul(plane);
+    let spectra = (terms as u64)
+        .saturating_mul(spectrum.saturating_add(size_of::<Option<Vec<Complex64>>>() as u64));
+    let work = plane
+        .saturating_add(spectrum.saturating_mul(2))
+        .saturating_add(owned_plan)
+        .saturating_add(planning)
+        .saturating_add((terms as u64).saturating_mul(size_of::<bool>() as u64));
+    output.saturating_add(spectra).saturating_add(work)
+}
+
 /// Recompute full-plane multi-term residuals after a minor cycle:
 /// `dirty[t] - sum_q convolve(psf[t + q], delta[q])`, matching CASA's
 /// `MultiTermMatrixCleaner::mtclean` end-of-cycle full-plane update with each

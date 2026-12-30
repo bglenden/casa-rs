@@ -9,6 +9,7 @@
 //! and `casa-imaging-products`.
 
 mod inspect;
+mod memory;
 mod request;
 mod run;
 #[cfg(test)]
