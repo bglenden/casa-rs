@@ -233,8 +233,7 @@ fn frequency_record(record: &BTreeMap<String, Variant>) -> ConvertResult<MFreque
     }
 }
 
-/// `MFrequency(quantity, refer)`: a frequency, period, wavelength, energy
-/// or momentum (`MVFrequency::makeF`).
+/// `MFrequency(quantity, refer)` uses the unit conventions of [`frequency_hz`].
 fn frequency_of(quantity: &Quantity, refer: FrequencyRef) -> ConvertResult<MFrequency> {
     let hz = frequency_hz(quantity).ok_or_else(|| {
         ConvertError::runtime(format!(

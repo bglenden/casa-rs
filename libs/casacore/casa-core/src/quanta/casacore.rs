@@ -378,8 +378,12 @@ const SPEED_OF_LIGHT_M_S: f64 = 299_792_458.0;
 /// value).
 const PLANCK_J_S: f64 = 6.626_075_5e-34;
 
-/// Convert a frequency, period, angular rate, wavelength, wavenumber, energy
-/// or momentum to Hz using casacore’s `MVFrequency::makeF` conventions.
+/// Convert a frequency, period, angular rate, wavelength, wavenumber or
+/// energy to Hz using casacore’s `MVFrequency::makeF` conventions.
+///
+/// For compatibility, the impulse branch accepts mass times length (`kg.m`)
+/// and rejects physical momentum (`kg.m/s`). For a photon of momentum `p`,
+/// supply its energy `p * c` in joules.
 pub fn frequency_hz(quantity: &Quantity) -> Option<f64> {
     let unit = quantity.unit().val();
     let (value, factor) = (quantity.value(), unit.factor);

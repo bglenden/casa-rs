@@ -6136,6 +6136,23 @@ negative world-axis index. casa-rs uses the surviving declination and spectral
 measure and returns `[2, 1]`, consistent with the numeric, quantity, and
 string encodings of the same position.
 
+## CASA uses mass times length for photon momentum
+
+In CASA 6.7.6.14, set `f = qa.constants("HI")` and
+`q = qa.convertfreq(f, "kg.m")`. The result is `3.1394104490675e-33 kg.m`.
+`qa.checkfreq(q)` returns true and `me.frequency("LSRK", q)` recovers
+`1420405751.786 Hz`.
+
+Photon momentum is `h * f / c`. Set `e = qa.convertfreq(f, "J")` and
+`p = qa.convert(qa.div(e, qa.constants("c")), "kg.m/s")`. This gives
+the same number in `kg.m/s`. Yet `qa.checkfreq(p)` returns false,
+`me.frequency("LSRK", p)` returns an empty record, and `qa.convertfreq`
+rejects `kg.m/s` as either input or output.
+
+casa-rs preserves the CASA unit check for compatibility. To convert physical
+photon momentum to frequency, multiply by the speed of light and pass the
+resulting energy in joules to `qa.convertfreq`.
+
 ## Measures spectral conversions reject or truncate valid vectors
 
 CASA 6.7.6.14 `me.tofrequency` and `me.toradialvelocity` return only the
