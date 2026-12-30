@@ -187,8 +187,8 @@ impl Msv4Observation {
         );
         #[cfg(not(unix))]
         let store = Arc::new(ReadStore::open_path(path)?);
-        let metadata = held::metadata_bytes(&store)?;
-        grant(metadata)?;
+        let metadata = held::metadata_summary(&store)?;
+        grant(metadata.root)?;
         let names = processing_set_names(&store)?;
         let only_group = profile.only_group();
         let omit_versions = options.omit_owned_flag_versions;
@@ -200,7 +200,11 @@ impl Msv4Observation {
             .iter()
             .map(|name| held::dataset_bytes(&store, &format!("/{name}"), only_group, omit_versions))
             .sum::<Result<usize, _>>()?;
-        grant(metadata.saturating_add(opening_bytes(&projections).max(decoded)))?;
+        grant(
+            metadata
+                .max_doc
+                .saturating_add(opening_bytes(&projections).max(decoded)),
+        )?;
         let mut observation = Self {
             root: path.to_path_buf(),
             #[cfg(unix)]
@@ -303,14 +307,15 @@ pub(super) fn processing_set_datasets(
     Ok(names)
 }
 
-/// What decoding holds besides the arrays it decodes, at most: the codecs'
-/// contexts and the metadata documents parsed while a dataset opens.
-pub(super) const WORKSPACE_BYTES: usize = 2 << 20;
+/// What decoding holds besides the arrays it decodes, at most: Zstd
+/// decompression state and small per-dataset scratch. Metadata documents
+/// are bounded separately by `held::metadata_summary` and `handle_bytes`.
+pub(super) const WORKSPACE_BYTES: usize = 256 << 10;
 
-/// What a dataset holds beyond its per-time, per-baseline and per-channel
-/// arrays, at most, as projected before it opens: its catalogue entries,
-/// names and array handles. [`dataset_bytes`] counts them once open.
-const DATASET_BYTES: usize = 256 << 10;
+/// What a dataset holds beyond its per-time, per-baseline, per-channel and
+/// retained array handles, at most: its catalogue entries and names.
+/// [`dataset_bytes`] counts them once open.
+const DATASET_BYTES: usize = 32 << 10;
 
 /// What an array handle holds beside its metadata document's serialized
 /// bytes: its codec chain and chunk grid.
@@ -368,6 +373,22 @@ fn project(
         .ok()
         .and_then(|group| selected_data_groups(group.attributes(), only_group, omit_versions).ok())
         .unwrap_or_default();
+    let mut retained_handles = doc_handle_bytes(store, &format!("{path}/TIME_CENTROID"))
+        .saturating_add(doc_handle_bytes(
+            store,
+            &format!("{path}/EFFECTIVE_INTEGRATION_TIME"),
+        ));
+    for record in &records {
+        for var in [
+            &record.correlated_data,
+            &record.flag,
+            &record.weight,
+            &record.uvw,
+        ] {
+            retained_handles =
+                retained_handles.saturating_add(doc_handle_bytes(store, &format!("{path}/{var}")));
+        }
+    }
     let mut field_datasets: Vec<&str> = records
         .iter()
         .map(|record| record.field_and_source.as_str())
@@ -405,10 +426,22 @@ fn project(
             // The partition's frequencies and widths, and its window's.
             + channels * 4 * size_of::<f64>()
             + ephemeris_held
+            + retained_handles
             + DATASET_BYTES,
         // The time coordinate as decoded beside its copy, and the names.
         transient: times * size_of::<f64>() + names + scan_names + ephemeris_transient,
     }
+}
+
+fn doc_handle_bytes(store: &ReadStore, path: &str) -> usize {
+    use zarrs::storage::ReadableStorageTraits as _;
+    let Ok(key) = super::read_store::metadata_key(path) else {
+        return 0;
+    };
+    let Ok(Some(size)) = store.size_key(&key) else {
+        return 0;
+    };
+    handle_bytes_from_document(usize::try_from(size).unwrap_or(usize::MAX))
 }
 
 /// The length of the one-dimensional array at `path`, or `missing` when it

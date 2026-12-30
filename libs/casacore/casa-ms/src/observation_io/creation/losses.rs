@@ -163,7 +163,11 @@ pub fn inventory(
 
 /// Inventory losses for an already-open [`crate::observation_io::Msv2Observation`],
 /// reusing its table handle and opening-index `ARRAY_ID` summary.
-pub(super) fn inventory_msv2(
+///
+/// # Errors
+///
+/// Any storage or unsupported-field error encountered while inspecting the MS.
+pub fn inventory_msv2(
     source: &Path,
     observation: &crate::observation_io::Msv2Observation,
     groups: &[String],
@@ -218,10 +222,29 @@ fn positive_array_id(observation: &crate::observation_io::Msv2Observation) -> Op
 
 /// Transient scan buffer bound for [`inventory_msv2`] when targeting an MSv2.
 pub(super) fn msv2_scan_bytes(observation: &crate::observation_io::Msv2Observation) -> usize {
-    let array_bytes = if positive_array_id(observation).is_none() {
-        ROW_CHUNK * (size_of::<usize>() + size_of::<i32>())
-    } else {
-        0
+    msv2_scan_bytes_for(observation, Store::Msv2)
+}
+
+/// Transient scan buffer bound for [`inventory_msv2`] targeting `destination`.
+#[must_use]
+pub fn msv2_scan_bytes_for(
+    observation: &crate::observation_io::Msv2Observation,
+    destination: Store,
+) -> usize {
+    let rows = observation
+        .measurement_set()
+        .main_table()
+        .row_count()
+        .min(ROW_CHUNK);
+    let key_bytes = match (destination, positive_array_id(observation).is_none()) {
+        (Store::Msv2, true) => rows.saturating_mul(size_of::<usize>() + size_of::<i32>()),
+        (Store::Msv2, false) => 0,
+        (Store::Msv4, true) => {
+            rows.saturating_mul(size_of::<usize>() + size_of::<bool>() + 2 * size_of::<i32>())
+        }
+        (Store::Msv4, false) => {
+            rows.saturating_mul(size_of::<usize>() + size_of::<bool>() + size_of::<i32>())
+        }
     };
     let has_categories = observation
         .measurement_set()
@@ -233,7 +256,31 @@ pub(super) fn msv2_scan_bytes(observation: &crate::observation_io::Msv2Observati
     } else {
         0
     };
-    array_bytes.max(categories)
+    key_bytes.max(categories)
+}
+
+/// Transient metadata-read bound for [`inventory`] on an MSv4 processing set
+/// (at most one child `zarr.json` document held in memory at a time).
+#[must_use]
+pub fn msv4_scan_bytes(source: &Path) -> usize {
+    let mut max_doc = 0usize;
+    if let Ok(datasets) = std::fs::read_dir(source) {
+        for dataset in datasets.flatten() {
+            let dataset = dataset.path();
+            if !dataset.join("zarr.json").is_file() {
+                continue;
+            }
+            if let Ok(children) = std::fs::read_dir(&dataset) {
+                for child in children.flatten() {
+                    let meta = child.path().join("zarr.json");
+                    if let Ok(info) = std::fs::metadata(meta) {
+                        max_doc = max_doc.max(usize::try_from(info.len()).unwrap_or(usize::MAX));
+                    }
+                }
+            }
+        }
+    }
+    max_doc.saturating_mul(2).saturating_add(4 << 10)
 }
 
 fn category_scan_bytes(catalogue: &Catalogue) -> usize {

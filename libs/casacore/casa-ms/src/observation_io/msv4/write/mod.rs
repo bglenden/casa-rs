@@ -930,6 +930,113 @@ impl Msv4Writer {
     pub fn chunk_times(&self) -> usize {
         self.chunk_times
     }
+
+    /// Bytes one time holds across every payload variable (matching
+    /// [`Self::buffer_bytes`] per time).
+    #[must_use]
+    pub fn payload_per_time_bytes(
+        baselines: usize,
+        channels: usize,
+        correlations: usize,
+        groups: usize,
+    ) -> usize {
+        chunks::PerTime {
+            baselines,
+            cube: baselines
+                .saturating_mul(channels)
+                .saturating_mul(correlations),
+            groups,
+        }
+        .bytes()
+    }
+
+    /// Peak transient workspace (Rust Zarr buffers plus native codec scratch)
+    /// while encoding one batch of `batch_times` times into an array of
+    /// `extents` (`[time, baseline, frequency, polarization]`) and `chunks`
+    /// with `codec`.
+    ///
+    /// For `Msv4Codec::BloscLz4` (single-threaded), `zarrs` allocates a
+    /// `chunk + BLOSC_MAX_OVERHEAD` destination vector (plus one `chunk`
+    /// extraction buffer when a write touches multiple chunks), and `c-blosc`
+    /// allocates a `3 * min(chunk, 1 MiB) + 32` native temporary buffer.
+    #[must_use]
+    pub fn write_workspace_bytes(
+        chunks: [u64; 4],
+        extents: [usize; 4],
+        codec: Msv4Codec,
+        batch_times: usize,
+    ) -> usize {
+        let [times, baselines, channels, correlations] = extents;
+        let ct = (chunks[0].max(1) as usize).min(times.max(1));
+        let cb = (chunks[1].max(1) as usize).min(baselines.max(1));
+        let cf = (chunks[2].max(1) as usize).min(channels.max(1));
+        let cp = (chunks[3].max(1) as usize).min(correlations.max(1));
+        let cube_chunk = ct
+            .saturating_mul(cb)
+            .saturating_mul(cf)
+            .saturating_mul(cp)
+            .saturating_mul(size_of::<num_complex::Complex32>());
+        let uvw_chunk = ct.saturating_mul(cb).saturating_mul(3 * size_of::<f64>());
+        let aux_chunk = ct.saturating_mul(cb).saturating_mul(size_of::<f64>());
+        let max_chunk_raw = cube_chunk.max(uvw_chunk).max(aux_chunk);
+        let inner_chunks = cb < baselines || cf < channels || cp < correlations;
+        let multi_chunk = batch_times > ct || inner_chunks;
+        let extract = if multi_chunk { max_chunk_raw } else { 0 };
+        // `blosc_compress_ctx` uses `typesize <= 8` and caps automatic LZ4
+        // level-5 blocks at 1 MiB (`tmp = 3 * blocksize + typesize * 4`),
+        // plus `blosc_context` and `zarrs` `store_encoded_chunk` handles.
+        let encode = match codec {
+            Msv4Codec::None => 0,
+            Msv4Codec::BloscLz4 => max_chunk_raw
+                .saturating_add(16)
+                .saturating_add(max_chunk_raw.min(1 << 20).saturating_mul(3))
+                .saturating_add(32 + (32 << 10)),
+            Msv4Codec::Zstd => max_chunk_raw
+                .saturating_add(max_chunk_raw / 128)
+                .saturating_add((256 << 10) + 4096),
+        };
+        extract.saturating_add(encode)
+    }
+
+    /// Upper bound for what an open [`Msv4Writer`] retains between batches
+    /// (excluding its optional held chunk, [`Self::buffer_bytes`]): the
+    /// resolved grid, time lookup map, written bitmap, and payload array
+    /// handles.
+    #[must_use]
+    pub fn retained_bytes(
+        times: usize,
+        baselines: usize,
+        groups: usize,
+        array_doc_bytes: usize,
+    ) -> usize {
+        let handles = (5usize.saturating_add(groups))
+            .saturating_mul(size_of::<Array<FilesystemStore>>() + (4 << 10))
+            .saturating_add(array_doc_bytes.saturating_mul(4));
+        let times_map = times.saturating_mul(size_of::<(u64, usize)>() * 2 + 16);
+        let grid = times
+            .saturating_mul(size_of::<f64>() + 2 * size_of::<u32>() + size_of::<bool>())
+            .saturating_add(baselines.saturating_mul(2 * size_of::<u32>()));
+        handles
+            .saturating_add(times_map)
+            .saturating_add(grid)
+            .saturating_add(32 << 10)
+    }
+
+    /// Upper bound for the transient buffers used by [`Self::write_pointing`]
+    /// for `samples` pointing timestamps across `antennas` antennas (one chunk
+    /// of `POINTING_BEAM` plus coordinate/Zstd encode scratch).
+    #[must_use]
+    pub fn pointing_write_workspace_bytes(samples: usize, antennas: usize) -> usize {
+        let chunk_times = samples.min(pointing::CHUNK_TIMES);
+        let chunk_bytes = chunk_times
+            .saturating_mul(antennas)
+            .saturating_mul(2 * size_of::<f64>());
+        let coords = samples.saturating_mul(2 * size_of::<f64>());
+        let encode = chunk_bytes
+            .saturating_add(chunk_bytes / 128)
+            .saturating_add(if chunk_bytes > 0 { 256 << 10 } else { 0 });
+        chunk_bytes.saturating_add(coords).saturating_add(encode)
+    }
 }
 
 /// The antennas `grid`'s baselines name, in catalogue order: a dataset's

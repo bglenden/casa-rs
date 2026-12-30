@@ -22,7 +22,7 @@ use crate::observation_io::msv4::metadata::{UNIX_EPOCH_MJD, time_attributes};
 use crate::observation_io::msv4::pointing::POINTING_FRAMES;
 
 /// Pointing times per chunk of `POINTING_BEAM`, and per write.
-const CHUNK_TIMES: usize = 4096;
+pub(super) const CHUNK_TIMES: usize = 4096;
 
 /// The series' samples of `antennas` (each with its catalogue id), with
 /// times in `scale` from `origin`, as `path`; nothing when no antenna has a

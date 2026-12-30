@@ -47,10 +47,13 @@ pub struct Read {
 
 /// The reads of one partition in lockstep: a request per group, and what
 /// each holds per time.
-pub(crate) struct Sizing {
+pub struct Sizing {
     requests: Vec<AccessRequest>,
     per_time: Vec<usize>,
     staging: usize,
+    max_staging: usize,
+    chunk_row_cache: usize,
+    weights_per_channel: bool,
     /// The partition's times.
     pub(crate) times: usize,
     /// The source's natural time block.
@@ -63,7 +66,11 @@ impl Sizing {
     /// The reads of partition `id` of `observation`, every channel and
     /// product of each of `groups`, the first with `first` roles and every
     /// other with its visibilities only.
-    pub(crate) fn of(
+    ///
+    /// # Errors
+    ///
+    /// Any error estimating a group's traversal.
+    pub fn of(
         observation: &dyn Observation,
         id: PartitionId,
         groups: &[String],
@@ -100,15 +107,27 @@ impl Sizing {
         let mut sizing = Self {
             per_time: Vec::with_capacity(requests.len()),
             staging: 0,
+            max_staging: 0,
+            chunk_row_cache: 0,
+            weights_per_channel: true,
             requests: Vec::new(),
             times: 0,
             natural: 1,
             samples_per_time: entry.baselines.len(),
         };
-        for request in &requests {
+        for (index, request) in requests.iter().enumerate() {
             let estimate = &observation.estimate(request)?.partitions[0];
             sizing.per_time.push(estimate.held_bytes_per_time());
             sizing.staging = sizing.staging.saturating_add(estimate.io_staging_bytes);
+            sizing.max_staging = sizing.max_staging.max(estimate.io_staging_bytes);
+            sizing.chunk_row_cache = sizing
+                .chunk_row_cache
+                .saturating_add(estimate.chunk_row_cache_bytes);
+            if index == 0
+                && let Some(weight_source) = &estimate.weights
+            {
+                sizing.weights_per_channel = weight_source.per_channel;
+            }
             sizing.times = estimate.times;
             sizing.natural = estimate.natural_blocks.times;
         }
@@ -117,18 +136,52 @@ impl Sizing {
     }
 
     /// One integration: what one time of every group's batches holds.
-    pub(crate) fn integration(&self) -> usize {
+    #[must_use]
+    pub fn integration(&self) -> usize {
         self.per_time.iter().sum()
     }
 
     /// Transient read-session staging held concurrently across every group's traversal.
-    pub(crate) fn staging(&self) -> usize {
+    #[must_use]
+    pub fn staging(&self) -> usize {
         self.staging
+    }
+
+    /// Largest single-group transient decode staging (for sequential cursors
+    /// that drop scratch between groups).
+    #[must_use]
+    pub fn max_staging(&self) -> usize {
+        self.max_staging
+    }
+
+    /// Retained chunk-row cache bytes across all groups' traversals.
+    #[must_use]
+    pub fn chunk_row_cache(&self) -> usize {
+        self.chunk_row_cache
+    }
+
+    /// Whether the first group's weights vary by channel.
+    #[must_use]
+    pub fn weights_per_channel(&self) -> bool {
+        self.weights_per_channel
+    }
+
+    /// Number of times in the partition.
+    #[must_use]
+    pub fn times(&self) -> usize {
+        self.times
+    }
+
+    /// Number of baselines (samples) per time.
+    #[must_use]
+    pub fn samples_per_time(&self) -> usize {
+        self.samples_per_time
     }
 
     /// Whole times per batch within `budget`, a multiple of `chunk` times
     /// where that fits (with `None` the source's natural block).
-    pub(crate) fn times_per_batch(&self, budget: usize, chunk: Option<usize>) -> usize {
+    #[must_use]
+    pub fn times_per_batch(&self, budget: usize, chunk: Option<usize>) -> usize {
         let chunk = chunk.unwrap_or(self.natural).max(1);
         times_per_batch(budget, self.integration(), chunk, self.times)
     }

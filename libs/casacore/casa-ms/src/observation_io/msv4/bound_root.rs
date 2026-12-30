@@ -192,8 +192,9 @@ pub(super) fn read_key(root: &File, key: &Path) -> io::Result<(File, u64)> {
 }
 
 /// Count the Zarr headers within `depth` levels of a held directory.
-pub(super) fn header_tree_bytes(directory: &File, depth: usize) -> io::Result<usize> {
-    let mut bytes = header_bytes(directory)?;
+pub(super) fn header_tree_summary(directory: &File, depth: usize) -> io::Result<(usize, usize)> {
+    let root = header_bytes(directory)?;
+    let mut max_doc = root;
     if depth > 0 {
         let mut entries = DirectoryEntries::open(directory)?;
         while let Some((name, directory_kind)) = entries.next_entry()? {
@@ -201,13 +202,16 @@ pub(super) fn header_tree_bytes(directory: &File, depth: usize) -> io::Result<us
                 continue;
             }
             match open_child(directory, name) {
-                Ok(child) => bytes = bytes.saturating_add(header_tree_bytes(&child, depth - 1)?),
+                Ok(child) => {
+                    let (_, child_max) = header_tree_summary(&child, depth - 1)?;
+                    max_doc = max_doc.max(child_max);
+                }
                 Err(error) if is_missing_directory(&error) => {}
                 Err(error) => return Err(error),
             }
         }
     }
-    Ok(bytes)
+    Ok((root, max_doc))
 }
 
 fn header_bytes(directory: &File) -> io::Result<usize> {
@@ -317,6 +321,6 @@ mod tests {
         assert_eq!(size, 6);
         assert!(read_key(&directory, Path::new("alias/zarr.json")).is_err());
         assert!(read_key(&directory, Path::new("../other/zarr.json")).is_err());
-        assert_eq!(header_tree_bytes(&directory, 1).unwrap(), 6);
+        assert_eq!(header_tree_summary(&directory, 1).unwrap(), (0, 6));
     }
 }

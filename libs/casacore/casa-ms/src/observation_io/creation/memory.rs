@@ -42,7 +42,7 @@ use crate::observation_io::heap::{entries, plain, strings, units_bytes};
 use crate::observation_io::msv2::GRID_READ_ROWS;
 use crate::observation_io::update::request_error;
 
-pub(super) use crate::observation_io::heap::catalogue_bytes;
+pub use crate::observation_io::heap::catalogue_bytes;
 
 /// Bytes a `HISTORY` row's record holds in its table beside its strings:
 /// its nine fields' names and values, and the arrays' headers.
@@ -81,14 +81,16 @@ pub struct MemoryCharges {
 }
 
 /// The bytes admitted so far against a budget, and the most at once.
-pub(super) struct Ledger {
+pub struct Ledger {
     budget: usize,
     held: usize,
     peak: usize,
 }
 
 impl Ledger {
-    pub(super) fn new(budget: usize) -> Self {
+    /// Start an empty ledger bounded by `budget` bytes.
+    #[must_use]
+    pub fn new(budget: usize) -> Self {
         Self {
             budget,
             held: 0,
@@ -97,11 +99,11 @@ impl Ledger {
     }
 
     /// Admit `bytes` more for `what`, refused beyond the budget.
-    pub(super) fn admit(
-        &mut self,
-        what: &'static str,
-        bytes: usize,
-    ) -> Result<(), ObservationError> {
+    ///
+    /// # Errors
+    ///
+    /// [`ObservationError::OverBudget`] when `held + bytes` exceeds `budget`.
+    pub fn admit(&mut self, what: &'static str, bytes: usize) -> Result<(), ObservationError> {
         let required = self.held.saturating_add(bytes);
         if required > self.budget {
             return Err(ObservationError::OverBudget {
@@ -116,13 +118,18 @@ impl Ledger {
     }
 
     /// Release `bytes` admitted earlier.
-    pub(super) fn release(&mut self, bytes: usize) {
+    pub fn release(&mut self, bytes: usize) {
         self.held = self.held.saturating_sub(bytes);
     }
 
     /// Trim `bound` bytes, admitted for `what` before what they bound was
     /// allocated, to the `held` bytes it holds.
-    pub(super) fn trim(
+    ///
+    /// # Errors
+    ///
+    /// [`ObservationError::OverBudget`] when `held > bound` pushes the total
+    /// beyond `budget`.
+    pub fn trim(
         &mut self,
         what: &'static str,
         bound: usize,
@@ -137,7 +144,12 @@ impl Ledger {
     }
 
     /// Admit `bytes` for `what` while `run` runs.
-    pub(super) fn during<T>(
+    ///
+    /// # Errors
+    ///
+    /// [`ObservationError::OverBudget`] if `bytes` do not fit, or any error
+    /// returned by `run`.
+    pub fn during<T>(
         &mut self,
         what: &'static str,
         bytes: usize,
@@ -149,15 +161,27 @@ impl Ledger {
         value
     }
 
-    pub(super) fn held(&self) -> usize {
+    /// Bytes currently held.
+    #[must_use]
+    pub fn held(&self) -> usize {
         self.held
     }
 
-    pub(super) fn peak(&self) -> usize {
+    /// Remaining unallocated bytes within `budget`.
+    #[must_use]
+    pub fn remaining(&self) -> usize {
+        self.budget.saturating_sub(self.held)
+    }
+
+    /// Largest `held` total admitted so far.
+    #[must_use]
+    pub fn peak(&self) -> usize {
         self.peak
     }
 
-    pub(super) fn budget(&self) -> usize {
+    /// Budget ceiling in bytes.
+    #[must_use]
+    pub fn budget(&self) -> usize {
         self.budget
     }
 }
@@ -179,7 +203,8 @@ pub fn default_memory_bytes() -> Result<usize, ObservationError> {
 /// `baselines` baselines holds while it is made: its times, fields and
 /// scans and its baselines, and the MSv2 adapter's chunk of row numbers
 /// and intervals ([`GRID_READ_ROWS`] at most).
-pub(super) fn grid_bytes(times: usize, baselines: usize) -> usize {
+#[must_use]
+pub fn grid_bytes(times: usize, baselines: usize) -> usize {
     let per_time = size_of::<f64>() + size_of::<FieldId>() + size_of::<ScanId>();
     let read = times.saturating_mul(baselines).min(GRID_READ_ROWS)
         * (size_of::<usize>() + size_of::<f64>());
@@ -191,7 +216,8 @@ pub(super) fn grid_bytes(times: usize, baselines: usize) -> usize {
 /// combination's partitions beside it until it finishes, and the maps and
 /// notices. Each holds no more than the inputs' catalogues, whose entities
 /// it matches, appends or combines as clones.
-pub(super) fn merge_bound(catalogues: usize) -> usize {
+#[must_use]
+pub fn merge_bound(catalogues: usize) -> usize {
     3 * catalogues
 }
 

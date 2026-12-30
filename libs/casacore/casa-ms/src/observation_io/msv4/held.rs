@@ -22,15 +22,31 @@ use crate::observation_io::flag_versions::owned_flag_version_array;
 /// holds once parsed: array descriptions and attributes.
 const METADATA_FACTOR: usize = 16;
 
-/// What the processing set holds of its metadata once opened.
-pub(super) fn metadata_bytes(store: &ReadStore) -> Result<usize, ObservationError> {
+/// Metadata header bounds derived from `zarr.json` file sizes without reading
+/// file contents: the root group document and the largest single document in
+/// the first three directory levels.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct MetadataSummary {
+    pub(super) root: usize,
+    pub(super) max_doc: usize,
+}
+
+/// Bounds for parsing the root header and any single group or array document.
+pub(super) fn metadata_summary(store: &ReadStore) -> Result<MetadataSummary, ObservationError> {
     #[cfg(unix)]
     if let ReadStore::Held { root, .. } = store {
-        return super::bound_root::header_tree_bytes(root, 3)
-            .map(|bytes| METADATA_FACTOR.saturating_mul(bytes))
+        return super::bound_root::header_tree_summary(root, 3)
+            .map(|(root, max_doc)| MetadataSummary {
+                root: METADATA_FACTOR.saturating_mul(root),
+                max_doc: METADATA_FACTOR.saturating_mul(max_doc),
+            })
             .map_err(storage);
     }
-    Ok(METADATA_FACTOR.saturating_mul(metadata_files(store, "", 3)?))
+    let (root, max_doc) = metadata_file_summary(store, "", 3)?;
+    Ok(MetadataSummary {
+        root: METADATA_FACTOR.saturating_mul(root),
+        max_doc: METADATA_FACTOR.saturating_mul(max_doc),
+    })
 }
 
 /// Admitted bytes for decoding one Zarr group's header.
@@ -39,28 +55,31 @@ pub(super) fn group_metadata_bytes(
     store: &ReadStore,
     directory: &str,
 ) -> Result<usize, ObservationError> {
-    Ok(METADATA_FACTOR.saturating_mul(metadata_files(store, directory, 0)?))
+    let (bytes, _) = metadata_file_summary(store, directory, 0)?;
+    Ok(METADATA_FACTOR.saturating_mul(bytes))
 }
 
-/// The bytes of the `zarr.json` files at most `depth` levels below
-/// `directory`, its own included.
-fn metadata_files(
+/// The root size and largest single `zarr.json` file at most `depth` levels
+/// below `directory`, its own included.
+fn metadata_file_summary(
     store: &ReadStore,
     directory: &str,
     depth: usize,
-) -> Result<usize, ObservationError> {
-    let mut bytes = store
+) -> Result<(usize, usize), ObservationError> {
+    let own = store
         .size_key(&metadata_key(directory)?)
         .map_err(storage)?
         .map_or(0, |bytes| usize::try_from(bytes).unwrap_or(usize::MAX));
+    let mut max_doc = own;
     if depth > 0 {
         store.visit_directories(directory, |name| {
             let child = format!("{directory}/{name}");
-            bytes = bytes.saturating_add(metadata_files(store, &child, depth - 1)?);
+            let (_, child_max) = metadata_file_summary(store, &child, depth - 1)?;
+            max_doc = max_doc.max(child_max);
             Ok(())
         })?;
     }
-    Ok(bytes)
+    Ok((own, max_doc))
 }
 
 /// What reading the opening's arrays of dataset `dataset` (`/name`) of the

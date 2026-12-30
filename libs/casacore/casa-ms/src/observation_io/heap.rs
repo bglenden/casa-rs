@@ -15,7 +15,8 @@ use casa_observation::{
 
 /// The heap `catalogue` holds ([`Catalogue::ephemeris_bytes`] for its
 /// ephemerides).
-pub(crate) fn catalogue_bytes(catalogue: &Catalogue) -> usize {
+#[must_use]
+pub fn catalogue_bytes(catalogue: &Catalogue) -> usize {
     let Catalogue {
         antennas,
         fields,
