@@ -14,14 +14,14 @@ mod lock_file;
 mod sync_data;
 mod write_lock;
 
-#[cfg(all(test, unix))]
-pub(crate) use lock_file::inject_short_sync_write;
 #[cfg(unix)]
 pub(crate) use lock_file::read_sync_data_from_table_dir;
 #[cfg(unix)]
 pub use lock_file::{DelegatedTableWrite, TableLockStatus, table_holder, table_lock_status};
 #[cfg(unix)]
-pub(crate) use lock_file::{LOCK_FILE_NAME, LockFile, LockOutcome};
+pub(crate) use lock_file::{LOCK_FILE_NAME, LockFile};
+#[cfg(all(test, unix))]
+pub(crate) use lock_file::{LockOutcome, inject_short_sync_write};
 pub(crate) use sync_data::SyncData;
 pub(crate) use write_lock::WriteSyncCheckpoint;
 pub use write_lock::{TableUseLock, TableWriteLock};
@@ -70,9 +70,9 @@ pub enum LockMode {
     /// C++ equivalent: `TableLock::AutoNoReadLocking`.
     AutoNoReadLocking,
 
-    /// Like [`UserLocking`](Self::UserLocking) but skips acquiring a read
-    /// lock when the user calls [`Table::lock(Read)`](crate::Table::lock).
-    /// Only write locks are acquired.
+    /// Like [`UserLocking`](Self::UserLocking) but skips automatic read
+    /// locking; an explicit [`Table::lock(Read)`](crate::Table::lock) still
+    /// acquires a read lock, matching casacore's `PlainTable::lock`.
     ///
     /// C++ equivalent: `TableLock::UserNoReadLocking`.
     UserNoReadLocking,
@@ -198,7 +198,7 @@ impl LockOptions {
 ///
 /// # C++ equivalent
 ///
-/// `ExternalLockSync` (abstract base class in `TableLockData`).
+/// `ExternalLockSync` (`tables/Tables/ExternalLockSync.h`).
 pub trait ExternalLockSync: Send + Sync {
     /// Called before acquiring a read lock.
     fn acquire_read(&self);

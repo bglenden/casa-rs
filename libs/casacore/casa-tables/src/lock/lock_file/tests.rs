@@ -315,3 +315,194 @@ fn a_table_held_in_this_process_is_reported_before_any_other_holder() {
     drop(holder);
     assert_eq!(table_holder(dir.path()).unwrap(), None, "closed");
 }
+
+#[test]
+fn corrupt_request_counts_never_panic_or_report_negative_as_pending() {
+    let dir = TempDir::new().unwrap();
+    let mut lf = LockFile::create_or_open(dir.path(), true, 5.0, false).unwrap();
+
+    // count > NRREQID: remove_request_id_from_fd must clamp instead of panicking OOB.
+    let mut header = [0u8; SIZEREQID];
+    header[0..4].copy_from_slice(&40i32.to_be_bytes());
+    header[4..8].copy_from_slice(&lf.pid.to_be_bytes());
+    write_all_at(lf.shared.fd, &header, 0).unwrap();
+    lf.remove_request_id().unwrap();
+    assert_eq!(lf.read_request_count().unwrap(), (NRREQID - 1) as u32);
+
+    // Negative count: read_request_count reports 0, inspect returns false,
+    // and add_request_id clamps to slot 0 without overflow.
+    header.fill(0);
+    header[0..4].copy_from_slice(&(-1i32).to_be_bytes());
+    write_all_at(lf.shared.fd, &header, 0).unwrap();
+    assert_eq!(lf.read_request_count().unwrap(), 0);
+    assert!(!lf.inspect(true).unwrap());
+    lf.add_request_id().unwrap();
+    assert_eq!(lf.read_request_count().unwrap(), 1);
+
+    // i32::MAX count: add_request_id clamps to NRREQID without overflow.
+    header[0..4].copy_from_slice(&i32::MAX.to_be_bytes());
+    write_all_at(lf.shared.fd, &header, 0).unwrap();
+    lf.add_request_id().unwrap();
+    assert_eq!(lf.read_request_count().unwrap(), NRREQID as u32);
+}
+
+#[test]
+fn read_sync_data_rejects_oversized_info_len_without_allocating() {
+    let dir = TempDir::new().unwrap();
+    let lf = LockFile::create_or_open(dir.path(), true, 5.0, false).unwrap();
+    write_all_at(lf.shared.fd, &u32::MAX.to_be_bytes(), SIZEREQID as i64).unwrap();
+    let err = lf.read_sync_data().unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+}
+
+#[test]
+fn write_and_clear_sync_data_heal_truncated_sync_payload() {
+    let dir = TempDir::new().unwrap();
+    let lf = LockFile::create_or_open(dir.path(), true, 5.0, false).unwrap();
+
+    // Truncated payload: info_len=61 with only 10 payload bytes on disk.
+    write_all_at(lf.shared.fd, &61u32.to_be_bytes(), SIZEREQID as i64).unwrap();
+    write_all_at(lf.shared.fd, &[0xBE; 10], SYNC_PAYLOAD_OFFSET).unwrap();
+
+    let valid = SyncData {
+        nrrow: 4,
+        nrcolumn: 1,
+        modify_counter: 2,
+        table_change_counter: 1,
+        data_man_change_counters: vec![2],
+    };
+    lf.write_sync_data(&valid).unwrap();
+    assert_eq!(lf.read_sync_data().unwrap(), Some(valid));
+
+    // Re-corrupt and verify clear_sync_data also heals.
+    write_all_at(lf.shared.fd, &200u32.to_be_bytes(), SIZEREQID as i64).unwrap();
+    lf.clear_sync_data().unwrap();
+    assert_eq!(lf.read_sync_data().unwrap(), None);
+}
+
+#[test]
+fn dropping_permanent_handle_unlocks_byte2_while_non_permanent_handle_remains() {
+    const INSPECT_DIR_ENV: &str = "CASA_RS_TEST_INSPECT_PERM_DIR";
+    if let Some(dir) = std::env::var_os(INSPECT_DIR_ENV) {
+        let status = table_lock_status(Path::new(&dir)).unwrap();
+        let Some(TableLockStatus::External { permanent, .. }) = status else {
+            panic!("expected external lock holder, got {status:?}");
+        };
+        assert!(
+            !permanent,
+            "byte 2 permanent mark leaked after permanent handle dropped"
+        );
+        return;
+    }
+
+    let dir = TempDir::new().unwrap();
+    let perm = LockFile::create_or_open(dir.path(), true, 5.0, true).unwrap();
+    let normal = LockFile::create_or_open(dir.path(), false, 5.0, false).unwrap();
+    drop(perm);
+
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "lock::lock_file::tests::dropping_permanent_handle_unlocks_byte2_while_non_permanent_handle_remains",
+        ])
+        .env(INSPECT_DIR_ENV, dir.path())
+        .status()
+        .expect("spawn inspector child");
+    assert!(
+        status.success(),
+        "child inspector saw leaked permanent mark"
+    );
+    drop(normal);
+}
+
+#[test]
+fn pre_cancelled_interruptible_acquire_returns_interrupted_without_taking_lock() {
+    let dir = TempDir::new().unwrap();
+    let mut lf = LockFile::create_or_open(dir.path(), true, 5.0, false).unwrap();
+    let err = lf
+        .acquire_with_reservation_interruptibly(LockType::Read, None, &|| true, |_| {
+            panic!("pre-cancelled acquire should not enter contention")
+        })
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    assert!(err.to_string().contains("read lock"));
+    assert!(!lf.has_lock(LockType::Read));
+}
+
+#[test]
+fn auto_locking_rejects_stale_writes_and_save_metadata_only_enforces_locks() {
+    use crate::{
+        ColumnSchema, DataManagerKind, LockMode, LockOptions, Table, TableError, TableOptions,
+        TableSchema,
+    };
+    use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("auto_stale_guard.tbl");
+    let opts = TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan);
+    let schema = TableSchema::new(vec![ColumnSchema::scalar("id", PrimitiveType::Int32)]).unwrap();
+    let mut init = Table::with_schema(schema);
+    init.add_row(RecordValue::new(vec![RecordField::new(
+        "id",
+        Value::Scalar(ScalarValue::Int32(10)),
+    )]))
+    .unwrap();
+    init.keywords_mut()
+        .upsert("K", Value::Scalar(ScalarValue::Int32(1)));
+    init.save(opts.clone()).unwrap();
+
+    // T1 opens AutoLocking, performs write #1 (which unlocks on completion).
+    let mut t1 =
+        Table::open_with_lock(opts.clone(), LockOptions::new(LockMode::AutoLocking)).unwrap();
+    t1.add_row(RecordValue::new(vec![RecordField::new(
+        "id",
+        Value::Scalar(ScalarValue::Int32(20)),
+    )]))
+    .unwrap();
+    assert!(!t1.has_lock(LockType::Read));
+
+    // T2 updates keyword K=999 without changing row count and unlocks.
+    {
+        let mut t2 =
+            Table::open_with_lock(opts.clone(), LockOptions::new(LockMode::UserLocking)).unwrap();
+        assert!(t2.lock(LockType::Write, 1).unwrap());
+        t2.keywords_mut()
+            .upsert("K", Value::Scalar(ScalarValue::Int32(999)));
+        t2.unlock().unwrap();
+    }
+
+    // Stale T1 must not clobber T2's committed K=999 via add_row or save_metadata_only.
+    t1.keywords_mut()
+        .upsert("OTHER", Value::Scalar(ScalarValue::Int32(42)));
+    assert!(matches!(
+        t1.add_row(RecordValue::new(vec![RecordField::new(
+            "id",
+            Value::Scalar(ScalarValue::Int32(30)),
+        )])),
+        Err(TableError::LockFailed { .. })
+    ));
+    assert!(!t1.has_lock(LockType::Read));
+    assert!(!t1.has_lock(LockType::Write));
+    assert!(matches!(
+        t1.save_metadata_only(opts.clone()),
+        Err(TableError::LockFailed { .. })
+    ));
+
+    // Unlocked UserLocking handle must also be refused by save_metadata_only.
+    let mut user =
+        Table::open_with_lock(opts.clone(), LockOptions::new(LockMode::UserLocking)).unwrap();
+    user.keywords_mut()
+        .upsert("K", Value::Scalar(ScalarValue::Int32(777)));
+    assert!(matches!(
+        user.save_metadata_only(opts.clone()),
+        Err(TableError::LockFailed { .. })
+    ));
+
+    let reopened = Table::open(opts).unwrap();
+    assert_eq!(
+        reopened.keywords().get("K"),
+        Some(&Value::Scalar(ScalarValue::Int32(999)))
+    );
+    assert_eq!(reopened.keywords().get("OTHER"), None);
+    assert_eq!(reopened.row_count(), 2);
+}

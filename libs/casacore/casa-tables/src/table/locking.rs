@@ -340,14 +340,6 @@ impl Table {
     fn lock_self(&mut self, lock_type: LockType, nattempts: u32) -> Result<bool, TableError> {
         self.refresh_replaced_lock_file(nattempts)?;
 
-        // Notify external sync hook before acquiring.
-        if let Some(sync) = &self.external_sync {
-            match lock_type {
-                LockType::Read => sync.acquire_read(),
-                LockType::Write => sync.acquire_write(),
-            }
-        }
-
         let state = self
             .lock_state
             .as_mut()
@@ -364,9 +356,24 @@ impl Table {
         // changes, and a repeated read lock does not synchronize.
         let already_locked = state.lock_file.has_lock(LockType::Read);
         let already_write_locked = state.lock_file.has_lock(LockType::Write);
-        let acquired = state
-            .lock_file
-            .acquire(lock_type, nattempts)
+
+        // Notify external sync hook before acquiring.
+        if let Some(sync) = &self.external_sync {
+            match lock_type {
+                LockType::Read => sync.acquire_read(),
+                LockType::Write => sync.acquire_write(),
+            }
+        }
+
+        let result = state.lock_file.acquire(lock_type, nattempts);
+        let acquired = matches!(&result, Ok(outcome) if outcome.is_acquired());
+        if !acquired
+            && !already_locked
+            && let Some(sync) = &self.external_sync
+        {
+            sync.release();
+        }
+        let acquired = result
             .map_err(|e| TableError::LockIo {
                 path: state.path.display().to_string(),
                 message: e.to_string(),
@@ -1317,13 +1324,14 @@ impl Table {
                 }
             }
             LockMode::AutoLocking | LockMode::AutoNoReadLocking | LockMode::DefaultLocking => {
-                if !state.flush_buffered_mutations {
-                    state.validate_identity()?;
-                }
+                state.validate_identity()?;
                 if state.lock_file.has_lock(LockType::Write) {
                     return Ok(false);
                 }
 
+                let had_read_lock = state.lock_file.has_lock(LockType::Read);
+                let flush_buffered = state.flush_buffered_mutations;
+                let has_unflushed = state.has_unflushed_changes(&self.inner);
                 let outcome = state.lock_file.acquire(LockType::Write, 0).map_err(|e| {
                     TableError::LockIo {
                         path: state.path.display().to_string(),
@@ -1331,8 +1339,11 @@ impl Table {
                     }
                 })?;
                 if outcome.is_acquired() {
-                    if !state.flush_buffered_mutations {
-                        let current = state
+                    let sync_result = if flush_buffered && !has_unflushed {
+                        self.reload_if_published().map(|_| ())
+                    } else {
+                        let state = self.lock_state.as_ref().expect("lock_state present");
+                        state
                             .lock_file
                             .read_sync_data()
                             .map_err(|error| TableError::LockIo {
@@ -1341,11 +1352,16 @@ impl Table {
                             })
                             .and_then(|sync| {
                                 state.validate_snapshot(sync.map(|sync| sync.modify_counter))
-                            });
-                        if let Err(error) = current {
+                            })
+                    };
+                    if let Err(error) = sync_result {
+                        let state = self.lock_state.as_mut().expect("lock_state present");
+                        if had_read_lock {
                             let _ = state.lock_file.downgrade_to_read();
-                            return Err(error);
+                        } else {
+                            let _ = state.lock_file.release();
                         }
+                        return Err(error);
                     }
                     Ok(true)
                 } else {
@@ -1426,7 +1442,10 @@ impl LockState {
         Ok(())
     }
 
-    fn validate_snapshot(&self, published: Option<u32>) -> Result<(), TableError> {
+    pub(in crate::table) fn validate_snapshot(
+        &self,
+        published: Option<u32>,
+    ) -> Result<(), TableError> {
         self.validate_identity()?;
         if published.unwrap_or(0) != self.observed_modify_counter() {
             return Err(TableError::LockFailed {
