@@ -6,6 +6,7 @@
 //! while MSv4 inputs and flagged-padding writes iterate output partitions in
 //! time and baseline order).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use casa_core::measures::EpochRef;
@@ -65,6 +66,7 @@ use crate::write_session::MeasurementSetWritePlan;
 /// padding omitted it is the acquisitions, which only the weights record,
 /// so the plan reads them to count; otherwise it is the grids' cells.
 pub struct CreationPlan {
+    intervals: BTreeMap<String, super::AveragedIntervals>,
     inputs: Vec<Input>,
     pointing: Vec<PointingPlan>,
     combined: Combined,
@@ -139,6 +141,35 @@ impl CreationPlan {
         options: &CreationOptions,
         destination: Destination,
     ) -> Result<Self, ObservationError> {
+        Self::with_intervals(inputs, options, destination, BTreeMap::new())
+    }
+
+    /// Plan an MSv2 export from a temporary MSv4 processing set, carrying
+    /// the original per-acquisition intervals of mixed datasets by name.
+    ///
+    /// # Errors
+    /// As for [`Self::new`]. Overrides require one input with padding
+    /// omitted and must identify datasets in that input.
+    pub fn from_transform_stage(
+        stage: &Path,
+        options: &CreationOptions,
+        output: &Path,
+        intervals: BTreeMap<String, super::AveragedIntervals>,
+    ) -> Result<Self, ObservationError> {
+        Self::with_intervals(
+            &[CreationInput::new(stage)],
+            options,
+            Destination::New(output.to_owned()),
+            intervals,
+        )
+    }
+
+    fn with_intervals(
+        inputs: &[CreationInput],
+        options: &CreationOptions,
+        destination: Destination,
+        intervals: BTreeMap<String, super::AveragedIntervals>,
+    ) -> Result<Self, ObservationError> {
         if inputs.is_empty() {
             return Err(request_error("a MeasurementSet is created from an input"));
         }
@@ -168,6 +199,26 @@ impl CreationPlan {
             .iter()
             .map(|input| Input::open(input, &mut ledger))
             .collect::<Result<Vec<_>, _>>()?;
+        if !intervals.is_empty() {
+            if inputs.len() != 1
+                || options.padding != PaddingRows::Omitted
+                || inputs[0]
+                    .observation()
+                    .catalogue()
+                    .partition_ids()
+                    .into_iter()
+                    .filter_map(|id| inputs[0].dataset(id))
+                    .filter(|name| intervals.contains_key(*name))
+                    .count()
+                    != intervals.len()
+            {
+                return Err(request_error(
+                    "averaged intervals require matching staged datasets and padding omitted",
+                ));
+            }
+            let retained = interval_storage_bytes(&intervals);
+            ledger.admit("averaged intervals", retained + super::averaged::BUFFER)?;
+        }
         let groups = selected_groups(&inputs, options.data_groups.as_deref())?;
         let names = groups
             .iter()
@@ -245,7 +296,7 @@ impl CreationPlan {
                 .into_iter()
                 .filter_map(|ephemeris| losses::extrapolated(ephemeris)),
         );
-        let grids = occupancy::grids(&inputs, &combined, options.padding, &mut ledger)?;
+        let grids = occupancy::grids(&inputs, &combined, options.padding, &mut ledger, &intervals)?;
         // What writing the subtables defaults or leaves out, found by writing
         // them in memory, and where they put each partition; the catalogue
         // read back from them stays.
@@ -304,6 +355,7 @@ impl CreationPlan {
             options.batch_bytes,
         )?;
         Ok(Self {
+            intervals,
             inputs,
             pointing,
             combined,
@@ -502,6 +554,11 @@ impl CreationPlan {
                     (StateIds::PerRow(_), Some(msv2)) => Some(msv2),
                     _ => None,
                 };
+                let mut timing = input
+                    .dataset(id)
+                    .and_then(|name| self.intervals.get(name))
+                    .map(super::AveragedIntervals::reader)
+                    .transpose()?;
                 row_states.restart();
                 let read = lockstep::read(
                     observation,
@@ -524,9 +581,12 @@ impl CreationPlan {
                         } else {
                             None
                         };
-                        main.push(map, batches, states, original)
+                        main.push(map, batches, states, original, timing.as_mut())
                     },
                 )?;
+                if let Some(reader) = timing {
+                    reader.finish()?;
+                }
                 report.partitions += 1;
                 report.batches += read.batches;
                 report.samples += read.samples;
@@ -539,6 +599,18 @@ impl CreationPlan {
         msv2_ephemeris::write_tables(staging, catalogue, &self.creation_date)?;
         Ok(report)
     }
+}
+
+fn interval_storage_bytes(intervals: &BTreeMap<String, super::AveragedIntervals>) -> usize {
+    intervals
+        .iter()
+        .map(|(name, timing)| {
+            // Include room for partially occupied tree nodes.
+            name.capacity()
+                + timing.path.as_os_str().len()
+                + 3 * size_of::<(String, super::AveragedIntervals)>()
+        })
+        .sum::<usize>()
 }
 
 fn scan_inputs(

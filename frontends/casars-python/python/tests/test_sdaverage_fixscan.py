@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from _ms_fixtures import opened, unpack_reference
+from _ms_fixtures import opened, trial_store, unpack_reference
 from casars import tasks, tools
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -63,6 +63,46 @@ def test_sdtimeaverage_and_sdpolaverage_python_surfaces(tmp_path: Path) -> None:
         assert list(corr_type) == [1]
     finally:
         tb.done()
+
+
+@pytest.mark.parametrize(
+    "timebin, split, expected_time, intervals",
+    [("90s", 12, [40, 100], [90, 30]), ("all", 4, [15, 75], [40, 80])],
+)
+def test_sdtimeaverage_mixed_intervals_from_msv4(
+    tmp_path: Path, timebin, split, expected_time, intervals
+) -> None:
+    # Twelve ten-second autocorrelations. The first flagged sample still
+    # sets the left edge, but contributes neither exposure nor centroid.
+    fixture = trial_store(tmp_path, "ms_trial.ms")
+    source = tmp_path / "single.ms"
+    tasks.split(vis=str(fixture), outputvis=str(source), antenna="0&1", datacolumn="data")
+    start = 4895231290.0
+    with opened(source, writable=True) as table:
+        assert table.nrows() == 12
+        for name in ("ANTENNA1", "ANTENNA2"):
+            assert table.putcol(name, np.zeros(12, dtype=np.int32))
+        for name in ("TIME", "TIME_CENTROID"):
+            assert table.putcol(name, start + 10 * np.arange(12))
+        assert table.putcol("SCAN_NUMBER", np.where(np.arange(12) < split, 1, 2))
+        flags = np.zeros_like(table.getcol("FLAG"))
+        flags[:, :, 0] = True
+        assert table.putcol("FLAG", flags)
+        assert table.putcol("FLAG_ROW", np.arange(12) == 0)
+        assert table.putcol("WEIGHT", np.ones_like(table.getcol("WEIGHT")))
+        assert table.putcol("UVW", np.zeros_like(table.getcol("UVW")))
+
+    raw = tmp_path / "raw.ps.zarr"
+    output = tmp_path / "averaged.ms"
+    tasks.msconvert(vis=str(source), outputvis=str(raw), outformat="msv4", withpointing=False)
+    tasks.sdtimeaverage(infile=str(raw), outfile=str(output), datacolumn="data", timebin=timebin, timespan="")
+    with opened(output) as table:
+        np.testing.assert_array_equal(table.getcol("INTERVAL"), intervals)
+        np.testing.assert_array_equal(table.getcol("TIME") - start, expected_time)
+        np.testing.assert_array_equal(table.getcol("TIME_CENTROID") - start, np.add(expected_time, [5, 0]))
+        np.testing.assert_array_equal(table.getcol("EXPOSURE"), np.subtract(intervals, [10, 0]))
+    with opened(output / "OBSERVATION") as table:
+        np.testing.assert_array_equal(table.getcell("TIME_RANGE", 0) - start, [-5, 115])
 
 
 def test_sdpolaverage_uses_selected_channels_for_hand_weights(tmp_path: Path) -> None:
