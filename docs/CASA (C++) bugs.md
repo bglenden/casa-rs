@@ -9980,6 +9980,23 @@ before it validates the requested spectral frame. With `direction="GALACTIC"`
 and `spectral="invalid"`, the call raises after changing the direction
 conversion. casa-rs preserves both conversion layers when the call fails.
 
+## Sampled spectral frequencies can depend on NumPy byte order and stride
+
+On a little-endian host, CASA 6.7.6.14 accepts
+`cs.setspectral(frequencies={"value": column, "unit": "MHz"})` with a
+big-endian Float32 FITS table column containing `[1400, 1401, 1402]`.
+It stores the middle channel at about `3.00160934e-33 Hz`. This matches
+reading the same bytes as native-endian floats. The error persists after
+saving and reopening an image. casa-rs stores `1401000000 Hz`.
+
+A packed NumPy record with a native Float64 frequency followed by a
+Float32 weight gives the frequency column a 12-byte stride. With
+`[1400, 1400.052, 1400.104]` MHz and weights of `0.5`, both CASA and
+casa-rs store the middle channel near `7062.5 Hz`, consistent with an
+8-byte stride. The expected value is `1400052000 Hz`. Using
+`np.ascontiguousarray(column, dtype=np.float64)` as the frequency values
+preserves the expected frequencies in both cases.
+
 ## Rebuilding a sampled spectral axis can relabel its rest frequency
 
 CASA 6.7.6.14 passes the old rest-frequency number to the new `setspectral`
