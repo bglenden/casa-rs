@@ -38,7 +38,7 @@ pub struct FitsImage {
     /// `BUNIT` with casacore's FITS unit aliases, or empty.
     pub units: String,
     /// The pixels in Fortran order, as single precision: casacore's
-    /// `FITSImage` reads every `BITPIX` as `Float`.
+    /// `FITSImage` reads every `BITPIX` as `Float`. Integer `BLANK` pixels become NaN.
     pub pixels: ArrayD<f32>,
 }
 
@@ -89,13 +89,7 @@ pub fn fits_image_shape(path: impl AsRef<Path>) -> Result<Vec<usize>, ImageError
 /// image, or its header does not make a coordinate system.
 pub fn read_fits_image(fitsimage: impl AsRef<Path>) -> Result<FitsImage, ImageError> {
     let mut primary = PrimaryHdu::open(fitsimage.as_ref())?;
-    let data = primary
-        .hdu
-        .read_image::<Vec<f32>>(&mut primary.fits)
-        .map_err(|error| ImageError::Io(error.to_string()))?;
-    let pixels = ArrayD::from_shape_vec(IxDyn(&primary.shape).f(), data).map_err(|error| {
-        ImageError::InvalidMetadata(format!("invalid FITS image shape: {error}"))
-    })?;
+    let pixels = primary.read_image_pixels()?;
     let mut image_info = image_info_from_fits_header(&primary.header);
     if let Some((beams, _)) = beams::read_beams(&mut primary)? {
         image_info.beam_set = beams;
@@ -168,6 +162,88 @@ impl PrimaryHdu {
             header,
             coordinates,
         })
+    }
+
+    // CFITSIO uses this otherwise valid integer to mean that BLANK was
+    // absent (fitsio2.h, NULL_UNDEFINED). Even its null-flag reader skips it.
+    const NULL_UNDEFINED: i64 = 1_234_554_321;
+
+    fn read_image_pixels(&mut self) -> Result<ArrayD<f32>, ImageError> {
+        // BLANK is a stored integer code. The equivalent type reported by
+        // fitsio may already be Float because of BSCALE or BZERO.
+        let blank = self.header.get_int("BLANK");
+        let integer_blanks = blank.is_some()
+            && self
+                .hdu
+                .read_key::<i32>(&mut self.fits, "BITPIX")
+                .map_err(|error| ImageError::Io(error.to_string()))?
+                > 0;
+        let mut pixels = ArrayD::<f32>::zeros(IxDyn(&self.shape).f());
+        let count = i64::try_from(pixels.len())
+            .map_err(|_| ImageError::InvalidMetadata("FITS image is too large".into()))?;
+        if integer_blanks && blank == Some(Self::NULL_UNDEFINED) {
+            self.read_stored_integers(
+                pixels
+                    .as_slice_memory_order_mut()
+                    .expect("new contiguous FITS array"),
+            )?;
+            return Ok(pixels);
+        }
+        let (mut any_null, mut status) = (0, 0);
+        // CFITSIO substitutes before scaling. Zero disables substitution
+        // for float data so infinities remain distinct from NaNs.
+        // SAFETY: open() left the file on its primary image. The new
+        // Fortran-order array is contiguous and writable for count floats.
+        unsafe {
+            fitsio::sys::ffgpve(
+                self.fits.as_raw(),
+                1,
+                1,
+                count,
+                if integer_blanks { f32::NAN } else { 0.0 },
+                pixels.as_mut_ptr(),
+                &mut any_null,
+                &mut status,
+            );
+        }
+        fitsio::errors::check_status(status).map_err(|error| ImageError::Io(error.to_string()))?;
+        Ok(pixels)
+    }
+
+    fn read_stored_integers(&mut self, pixels: &mut [f32]) -> Result<(), ImageError> {
+        use fitsio::images::ReadImage;
+
+        let scale = read_optional_key::<f64>(&mut self.fits, &self.hdu, "BSCALE")?.unwrap_or(1.0);
+        let zero = read_optional_key::<f64>(&mut self.fits, &self.hdu, "BZERO")?.unwrap_or(0.0);
+        let mut status = 0;
+        // SAFETY: the open primary image is read just once. ffpscl only
+        // changes the current HDU's in-memory scaling, leaving the file intact.
+        unsafe { fitsio::sys::ffpscl(self.fits.as_raw(), 1.0, 0.0, &mut status) };
+        fitsio::errors::check_status(status).map_err(|error| ImageError::Io(error.to_string()))?;
+
+        // Adjacent codes can round to the same float, even without scaling.
+        // Read both 32-bit and 64-bit storage losslessly in bounded sections.
+        const BLOCK: usize = 8192;
+        for (index, output) in pixels.chunks_mut(BLOCK).enumerate() {
+            let start = index * BLOCK;
+            let raw =
+                Vec::<i64>::read_section(&mut self.fits, &self.hdu, start..start + output.len())
+                    .map_err(|error| ImageError::Io(error.to_string()))?;
+            for (pixel, code) in output.iter_mut().zip(raw) {
+                *pixel = if code == Self::NULL_UNDEFINED {
+                    f32::NAN
+                } else if scale == 1.0 && zero == 0.0 {
+                    code as f32
+                } else if scale == 1.0 && zero == (1_u64 << 63) as f64 {
+                    // FITS unsigned 64-bit convention. Adding BZERO in f64
+                    // would erase small values just above the signed minimum.
+                    code.abs_diff(i64::MIN) as f32
+                } else {
+                    (code as f64 * scale + zero) as f32
+                };
+            }
+        }
+        Ok(())
     }
 
     /// Read a bounded, linear block and its FITS null flags.
