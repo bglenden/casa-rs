@@ -11420,6 +11420,29 @@ a density of 6, `sumwt=30` and a central pixel of 1.200001. casa-rs
 gives these values in all three cases because the MeasurementSet row
 flag excludes the entire row from both density estimation and gridding.
 
+## Interpolated MS pointings can land on the opposite side of the sky
+
+In CASA 6.7.6.14, take an MSv2 MAIN row with a one-second interval,
+centered at time t. For each antenna put two absolute J2000 samples in
+POINTING at t − 4 s and t + 4 s, with eight-second intervals and
+NUM_POLY = 0. Use longitude +179.995° then −179.995°, both at latitude
+0°. Store DIRECTION in radians. Running
+`msmetadata.pointingdirection(row, interpolate=True)` returns a longitude
+of 0° at the midpoint. For this 36 arcsecond scan along the equator,
+the midpoint is 180°. Reversing the scan or using 180.005° for the
+second longitude gives the same error.
+
+The C++ [MSMetaData::_getInterpolatedDirection](https://github.com/casacore/casacore/blob/v3.7.1/ms/MSOper/MSMetaData.cc#L4663-L4669)
+subtracts signed angles directly and therefore interpolates over 359.99°.
+For absolute samples in the same coordinate frame, casa-rs takes the
+shorter longitude step when the signed difference exceeds half a turn
+in magnitude. It compares the separation in the stored angular unit.
+For example, −172° and +8° in degrees are exactly half a turn apart
+and keep their signed midpoint of −82°. Different references, dynamical
+source labels and relative directions with offsets keep the signed step.
+Sample selection, latitude interpolation and the default non-interpolating
+query are unchanged (#1029).
+
 ## Summarizing an empty MeasurementSet can abort CASA
 
 Open a valid zero-row MeasurementSet, for example a disk reference view
