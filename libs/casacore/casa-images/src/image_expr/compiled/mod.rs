@@ -47,6 +47,14 @@ pub use execution::MemorySnapshotImage;
 pub use execution::bounded_read_cursor;
 use execution::*;
 
+// LELFunction1D uses NumericTraits<T>::PrecisionType for SUM and MEAN1D.
+// Keep both components of complex pixels until the final result is narrowed.
+pub trait SumPixel {
+    type Sum: Default + std::ops::Div<f64, Output = Self::Sum>;
+    fn add_to_sum(self, sum: &mut Self::Sum);
+    fn from_sum(sum: Self::Sum) -> Self;
+}
+
 #[derive(Clone)]
 enum CompiledImageSourceKind<T: ImageExprValue> {
     Snapshot(Arc<ArrayD<T>>),

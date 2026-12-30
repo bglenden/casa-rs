@@ -429,6 +429,41 @@ fn compiled_conditional_replace_and_mask_counts_work() {
 }
 
 #[test]
+fn masked_sum_and_mean_keep_small_signals_during_cancellation() {
+    let mut image = make_temp_image(vec![4], vec![16_777_216.0, f32::NAN, 1.0, -16_777_216.0]);
+    image
+        .set_anonymous_mask(ndarray::array![true, false, true, true].into_dyn())
+        .unwrap();
+    let input = ImageExprBuilder::from_image(&image).unwrap();
+    let sum = input.clone().sum_reduce().compile().unwrap();
+    let mean = input.mean_reduce().compile().unwrap();
+    assert_eq!(sum.get_at(&[]).unwrap(), 1.0);
+    assert_eq!(mean.get_at(&[]).unwrap(), 1.0 / 3.0);
+}
+
+#[test]
+fn mean_divides_before_narrowing_to_the_pixel_type() {
+    let mean = ImageExprBuilder::from_vector(vec![f32::MAX, f32::MAX])
+        .mean_reduce()
+        .compile()
+        .unwrap();
+    assert_eq!(mean.get_at(&[]).unwrap(), f32::MAX);
+}
+
+#[test]
+fn complex_sum_and_mean_keep_both_components() {
+    use casa_core::Complex32;
+
+    let large = Complex32::new(16_777_216.0, -33_554_432.0);
+    let small = Complex32::new(1.0, -2.0);
+    let input = ImageExprBuilder::from_vector(vec![large, small, -large]);
+    let sum = input.clone().sum_reduce().compile().unwrap();
+    let mean = input.mean_reduce().compile().unwrap();
+    assert_eq!(sum.get_at(&[]).unwrap(), small);
+    assert_eq!(mean.get_at(&[]).unwrap(), small / 3.0);
+}
+
+#[test]
 fn compiled_custom_ops_and_reductions_work() {
     let image = make_temp_image(vec![2, 2], vec![10.0, 20.0, 30.0, 40.0]);
     let mapped = ImageExprBuilder::map(&image, |value| value + 1.0)
