@@ -202,19 +202,28 @@ impl<'a> DirectionCell<'a> {
         self.read(element, &mut Vec::new())
     }
 
+    fn stored_angle(&self, element: usize, axis: usize) -> MsResult<f64> {
+        match self.values.shape() {
+            [2] if element == 0 => self.values.get(ndarray::IxDyn(&[axis])),
+            [2, _] => self.values.get(ndarray::IxDyn(&[axis, element])),
+            _ => None,
+        }
+        .copied()
+        .ok_or_else(|| {
+            MsError::InvalidInput(format!("{} has an invalid direction shape", self.column))
+        })
+    }
+
+    /// Constant longitude and radians per unit, before direction-cosine conversion.
+    pub(super) fn stored_longitude(&self) -> MsResult<(f64, f64)> {
+        Ok((self.stored_angle(0, 0)?, self.units[0]))
+    }
+
     fn read(&self, element: usize, visited: &mut Vec<String>) -> MsResult<MetadataDirection> {
-        let angle = |axis| {
-            match self.values.shape() {
-                [2] if element == 0 => self.values.get(ndarray::IxDyn(&[axis])),
-                [2, _] => self.values.get(ndarray::IxDyn(&[axis, element])),
-                _ => None,
-            }
-            .map(|value| value * self.units[axis])
-            .ok_or_else(|| {
-                MsError::InvalidInput(format!("{} has an invalid direction shape", self.column))
-            })
-        };
-        let angles = [angle(0)?, angle(1)?];
+        let angles = [
+            self.stored_angle(element, 0)? * self.units[0],
+            self.stored_angle(element, 1)? * self.units[1],
+        ];
         let Some(desc) = &self.desc else {
             return Ok(MetadataDirection::new(MDirection::from_angles(
                 angles[0],

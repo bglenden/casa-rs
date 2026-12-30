@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use casa_core::measures::direction::MDirection;
+use std::f64::consts::{PI, TAU};
+
+use casa_core::measures::direction::{DirectionRef, MDirection};
 use casa_tables::{RequiredScalarColumnValues, Table};
 
 use crate::{MsError, MsResult};
@@ -17,6 +19,64 @@ struct Sample {
     row: usize,
     time: f64,
     interval: f64,
+}
+
+struct PointingDirection {
+    measure: MetadataDirection,
+    longitude: f64,
+    radians_per_unit: f64,
+}
+
+impl PointingDirection {
+    fn read(cell: DirectionCell<'_>) -> MsResult<Self> {
+        let measure = cell.coefficient(0)?;
+        let (longitude, radians_per_unit) = cell.stored_longitude()?;
+        Ok(Self {
+            measure,
+            longitude,
+            radians_per_unit,
+        })
+    }
+
+    fn half_turn(&self) -> f64 {
+        let half = PI / self.radians_per_unit;
+        // A prefixed sexagesimal unit can lose an integer half turn in the
+        // reciprocal (e.g. 648000000 mas). Only use that integer if the
+        // degree, arcminute or arcsecond scale reproduces the column factor
+        // exactly. Never round the samples or widen the comparison.
+        let whole = half.round();
+        if whole != half && whole > 0.0 {
+            for parts in [1.0, 60.0, 3600.0] {
+                let prefix = 180.0 * parts / whole;
+                if PI / 180.0 / parts * prefix == self.radians_per_unit {
+                    return whole;
+                }
+            }
+        }
+        half
+    }
+
+    fn crosses_cut(&self, other: &Self, a: f64, b: f64) -> bool {
+        let reference = self.measure.direction.refer();
+        if a.is_sign_negative() == b.is_sign_negative()
+            || self.measure.offset.is_some()
+            || other.measure.offset.is_some()
+            || reference != other.measure.direction.refer()
+            || !DirectionRef::ALL.contains(&reference)
+        {
+            return false;
+        }
+
+        // The direction cosines give the signed branch, but converting a
+        // stored half turn (e.g. -172 to +8 degrees) can round it above π.
+        // Compare magnitudes in the column's own unit, folding whole turns.
+        let half = self.half_turn();
+        let magnitude = |longitude: f64| {
+            let angle = longitude.abs() % (2.0 * half);
+            angle.min(2.0 * half - angle)
+        };
+        magnitude(self.longitude) + magnitude(other.longitude) > half
+    }
 }
 
 struct PointingRows<'a>(&'a Table);
@@ -194,7 +254,7 @@ impl MsPointing<'_> {
         samples.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
         samples.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
         let rows = samples.iter().map(|&(_, _, row)| row).collect::<Vec<_>>();
-        let directions = self.read_metadata_directions(&rows)?;
+        let directions = self.read_metadata_directions(&rows, |cell| cell.coefficient(0))?;
         Ok(samples
             .into_iter()
             .zip(directions)
@@ -205,7 +265,8 @@ impl MsPointing<'_> {
     /// Read the pointing directions of the antennas associated with one MAIN
     /// row. Start at the requested POINTING row and wrap through the subtable.
     /// Interpolate only when requested and the integration interval is shorter
-    /// than the matched POINTING interval.
+    /// than the matched POINTING interval. Absolute samples in the same
+    /// coordinate frame follow the shorter longitude step across ±π.
     ///
     /// # Errors
     ///
@@ -233,11 +294,14 @@ impl MsPointing<'_> {
         let selected = [first_sample.row, second_sample.row];
         let autocorrelation = antennas[0] == antennas[1];
         let mut directions = self
-            .read_metadata_directions(&selected[..if autocorrelation { 1 } else { 2 }])?
+            .read_metadata_directions(
+                &selected[..if autocorrelation { 1 } else { 2 }],
+                PointingDirection::read,
+            )?
             .into_iter();
-        let direction = |antenna, sample: Sample, mut left: MetadataDirection| {
+        let direction = |antenna, sample: Sample, mut left: PointingDirection| {
             if !interpolate || main_interval >= sample.interval {
-                return Ok(left);
+                return Ok(left.measure);
             }
             let after = (sample.row + 1, sample.time + sample.interval);
             let before = (0, sample.time - sample.interval);
@@ -264,16 +328,21 @@ impl MsPointing<'_> {
                     "Pointing interpolation needs distinct times".into(),
                 ));
             }
-            let a = signed_angles(&left.direction);
-            let right = self.read_metadata_directions(&[neighbor.row])?;
-            let b = signed_angles(&right[0].direction);
+            let a = signed_angles(&left.measure.direction);
+            let right = self.read_metadata_directions(&[neighbor.row], PointingDirection::read)?;
+            let right = &right[0];
+            let b = signed_angles(&right.measure.direction);
+            let mut longitude_step = b[0] - a[0];
+            if left.crosses_cut(right, a[0], b[0]) {
+                longitude_step -= TAU.copysign(longitude_step);
+            }
             let delta = (time - sample.time) / (neighbor.time - sample.time);
-            left.direction = MDirection::from_angles(
-                a[0] + (b[0] - a[0]) * delta,
+            left.measure.direction = MDirection::from_angles(
+                a[0] + longitude_step * delta,
                 a[1] + (b[1] - a[1]) * delta,
-                left.direction.refer(),
+                left.measure.direction.refer(),
             );
-            Ok(left)
+            Ok(left.measure)
         };
         let first = direction(
             antennas[0],
@@ -292,7 +361,11 @@ impl MsPointing<'_> {
         Ok([first, last])
     }
 
-    fn read_metadata_directions(&self, rows: &[usize]) -> MsResult<Vec<MetadataDirection>> {
+    fn read_metadata_directions<T>(
+        &self,
+        rows: &[usize],
+        decode: impl Fn(DirectionCell<'_>) -> MsResult<T>,
+    ) -> MsResult<Vec<T>> {
         let table = self.table();
         let values = table
             .column_accessor("DIRECTION")?
@@ -302,7 +375,7 @@ impl MsPointing<'_> {
             .map(|(&row, values)| {
                 let values = values
                     .ok_or_else(|| MsError::InvalidInput("Missing POINTING direction".into()))?;
-                DirectionCell::new(table, "DIRECTION", row, &values)?.coefficient(0)
+                decode(DirectionCell::new(table, "DIRECTION", row, &values)?)
             })
             .collect()
     }

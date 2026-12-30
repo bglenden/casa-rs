@@ -907,6 +907,85 @@ def test_msmetadata_attached_ephemeris_direction_records(ephemeris_dataset):
             assert metadata.done()
 
 
+@pytest.mark.parametrize(
+    "reference,unit,start_lon,end_lon,wrap",
+    [
+        ("J2000", "rad", np.deg2rad(179.995), np.deg2rad(-179.995), True),
+        ("mixed", "rad", np.deg2rad(179.995), np.deg2rad(-179.995), False),
+        ("relative", "rad", np.deg2rad(179.995), np.deg2rad(-179.995), False),
+        # In degrees these samples are exactly half a turn apart. A cosine
+        # round trip can put the angular separation one ULP above pi.
+        ("J2000", "deg", -172.0, 8.0, False),
+        ("J2000", "mas", -619200000.0, 28800000.0, False),
+        ("J2000", "mas", np.nextafter(-619200000.0, -np.inf), 28800000.0, True),
+        ("J2000", "deg", np.nextafter(-172.0, 0.0), 8.0, False),
+        ("J2000", "deg", np.nextafter(-172.0, -np.inf), 8.0, True),
+    ],
+)
+def test_msmetadata_pointing_longitude_wrap(native_dataset, reference, unit, start_lon, end_lon, wrap):
+    casatools = pytest.importorskip("casatools")
+    assert casatools.version_string().replace("-", ".") == "6.7.6.14"
+    table = tools.table()
+    assert table.open(str(native_dataset), nomodify=False)
+    first, second = table.getcol("ANTENNA1"), table.getcol("ANTENNA2")
+    row = int(np.flatnonzero(first != second)[0])
+    time = float(table.getcell("TIME", row))
+    assert table.putcell("INTERVAL", row, 1.0)
+    assert table.done()
+
+    assert table.open(str(native_dataset / "POINTING"), nomodify=False)
+    if table.nrows():
+        assert table.removerows(list(range(table.nrows())))
+    assert table.addrows(4)
+    info: dict[str, object] = {"type": "direction", "Ref": "J2000"}
+    if reference == "mixed":
+        assert table.addcols({"POINTING_REF": {"valueType": "string"}})
+        info = {"type": "direction", "VarRefCol": "POINTING_REF"}
+    elif reference == "relative":
+        info["RefOffMsr"] = {
+            "type": "direction", "refer": "J2000",
+            "m0": {"value": 0.5, "unit": "rad"}, "m1": {"value": 0.1, "unit": "rad"},
+        }
+    assert table.putcolkeyword("DIRECTION", "MEASINFO", info)
+    for column in ("DIRECTION", "TARGET"):
+        assert table.putcolkeyword(column, "QuantumUnits", [unit, unit])
+    for index, antenna in enumerate((first[row], second[row])):
+        for sample in range(2):
+            record = 2 * sample + index
+            assert table.putcell("ANTENNA_ID", record, int(antenna))
+            assert table.putcell("TIME", record, time - 4 + 8 * sample)
+            assert table.putcell("INTERVAL", record, 8.0)
+            assert table.putcell("NUM_POLY", record, 0)
+            if reference == "mixed":
+                assert table.putcell("POINTING_REF", record, ("J2000", "B1950")[sample])
+            longitude = start_lon if sample == index else end_lon
+            direction = np.array([[longitude], [0.0]])
+            assert table.putcell("DIRECTION", record, direction)
+            assert table.putcell("TARGET", record, direction)
+    assert table.done()
+
+    midpoint = (start_lon + end_lon) / 2
+    if unit != "rad":
+        midpoint = np.deg2rad(midpoint / (3600000.0 if unit == "mas" else 1.0))
+    for module in (casatools, tools):
+        metadata = module.msmetadata()
+        assert metadata.open(str(native_dataset))
+        try:
+            # At the inclusive midpoint either endpoint can be selected first.
+            for start in (0, 2):
+                output = metadata.pointingdirection(row, interpolate=True, initialrow=start)
+                for antenna in ("antenna1", "antenna2"):
+                    direction = output[antenna]["pointingdirection"]
+                    longitude = direction["m0"]["value"]
+                    expected = midpoint + np.pi if wrap and module is tools else midpoint
+                    assert np.exp(1j * longitude) == pytest.approx(
+                        np.exp(1j * expected), rel=0, abs=2e-14
+                    )
+                    assert ("offset" in direction) == (reference == "relative")
+        finally:
+            assert metadata.done()
+
+
 def test_msmetadata_pointing_interpolation_uses_each_antenna(native_dataset):
     casatools = pytest.importorskip("casatools")
     assert casatools.version_string().replace("-", ".") == "6.7.6.14"
