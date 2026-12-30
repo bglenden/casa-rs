@@ -162,6 +162,10 @@ pub struct PagedImageReadHeader {
     pub units: String,
     /// User-supplied image metadata.
     pub misc_info: RecordValue,
+    /// Structured image metadata (`imageinfo` keyword, including restoring beams).
+    pub image_info: ImageInfo,
+    /// Default pixel mask name, if one is attached.
+    pub default_mask_name: Option<String>,
     /// Tile cache and its bookkeeping, or the row-backed read workspace.
     /// The requested output slice is counted separately by the caller.
     pub read_buffer_bytes: usize,
@@ -300,6 +304,8 @@ impl<T: ImagePixel> PagedImage<T> {
                 coordinates,
                 units,
                 misc_info: Self::read_misc_info(&table).cloned().unwrap_or_default(),
+                image_info: Self::read_image_info(&table)?,
+                default_mask_name: Self::read_default_mask_name(&table),
                 read_buffer_bytes: cached_bytes(&layout)?,
             });
         }
@@ -321,6 +327,8 @@ impl<T: ImagePixel> PagedImage<T> {
             coordinates,
             units,
             misc_info: Self::read_misc_info(&table).cloned().unwrap_or_default(),
+            image_info: Self::read_image_info(&table)?,
+            default_mask_name: Self::read_default_mask_name(&table),
             read_buffer_bytes,
         })
     }

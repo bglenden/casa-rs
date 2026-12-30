@@ -96,15 +96,19 @@ impl<T: ImagePixel> PagedImage<T> {
         Ok(())
     }
 
-    /// Reads the image info record.
-    pub fn image_info(&self) -> Result<ImageInfo, ImageError> {
-        match self.table.keywords().get("imageinfo") {
+    pub(super) fn read_image_info(table: &Table) -> Result<ImageInfo, ImageError> {
+        match table.keywords().get("imageinfo") {
             Some(Value::Record(rec)) => ImageInfo::from_record(rec),
             None => Ok(ImageInfo::default()),
             Some(_) => Err(ImageError::InvalidMetadata(
                 "imageinfo is not a record".into(),
             )),
         }
+    }
+
+    /// Reads the image info record.
+    pub fn image_info(&self) -> Result<ImageInfo, ImageError> {
+        Self::read_image_info(&self.table)
     }
 
     /// Return a single restoring beam with its stored quantity units.

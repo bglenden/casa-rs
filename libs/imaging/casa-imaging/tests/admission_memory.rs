@@ -44,6 +44,8 @@ mod synthetic_observation;
 
 #[path = "admission_memory_cases/aw.rs"]
 mod aw;
+#[path = "admission_memory_cases/deconvolve.rs"]
+mod deconvolve;
 #[path = "admission_memory_cases/just_above.rs"]
 mod just_above_probe;
 #[path = "admission_memory_cases/metal.rs"]

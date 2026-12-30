@@ -48,16 +48,16 @@ use casa_imaging_products::{
 };
 use casa_imaging_runtime::pass::{BackendChoice, PassError, WorkerTeams};
 use casa_imaging_runtime::{
-    Admission, Cancelled, MinorCycleOutcome, MinorCycleRunError, MinorCycleSetup, PsfCache,
-    Reservation, RunStatus, RunSummary, admit, free_memory,
-    prepare_minor_cycle_with_residual_masks, run_phase,
+    Admission, Cancelled, MinorCycleOutcome, MinorCycleRunError, MinorCycleSetup, OwnerBytes,
+    PsfCache, Reservation, RunStatus, RunSummary, admit, admit_owned, free_memory, mask_bytes,
+    prepare_bytes, prepare_minor_cycle_with_residual_masks, psf_cache_bytes, run_phase,
 };
 use casa_observation::PartitionId;
 use thiserror::Error;
 
 use crate::compile::domains::{mask_plans, named_with_pbmask, request_mask};
 use crate::compile::{DomainMask, PreparedImageDomain, StartModel};
-use crate::restart::{Family, MaskInput, product_path};
+use crate::restart::{Family, product_path};
 use crate::{
     Deconvolver, ImagingRequest, NativeMinorCycleOutcome, NativeMinorCycleStopReason, PlaneRows,
     PrepareError, RunContext, UseMask,
@@ -65,6 +65,10 @@ use crate::{
 
 use super::DeconvolveRequest;
 use super::inspect::{InspectedImages, configure_imaging_from_disk, inspect_images};
+use super::memory::{
+    admit_resident_and_scratch, admit_scratch, plan_setup_memory, refresh_extra_bytes,
+    residual_masks_clone_bytes,
+};
 
 pub(super) const CACHE_BYTES: usize = 64 * 1024;
 pub(super) const DEFAULT_REST_FREQUENCY_HZ: f64 = 1.420_405_751_786e9;
@@ -241,28 +245,47 @@ fn run_inner<'a>(
     summary: &mut RunSummary,
 ) -> Result<impl FnOnce(RunSummary) -> DeconvolveOutcome + use<'a>, DeconvolveError> {
     let cancel = context.cancel.clone();
-    let inspected = inspect_images(&request.imaging)?;
+    let inspected = inspect_images(&request.imaging, context)?;
     configure_imaging_from_disk(&mut request.imaging, &inspected);
 
     let (problem, domain, domain_output) = build_compiled_problem(request, &inspected)?;
     let teams = WorkerTeams::new(context.policy.cores(&context.host))?;
     let team = teams.compute();
 
-    let (start_samples, start_model_flux) = prepare_initial_model(request, &inspected, &domain)?;
     let cells = inspected.shape[0] * inspected.shape[1];
     let model_lifecycle = ModelLifecycle::new(&problem, ModelStoragePlan::resident(cells)?);
+    let normal_storage = NormalStoragePlan::resident(inspected.channels)?;
+    let start_model = prepare_start_model(request, &inspected, &domain)?;
+    let partial_existing_merge = request.imaging.has_start_model() && inspected.has_existing_model;
+    let setup_plan = plan_setup_memory(
+        &inspected,
+        &model_lifecycle,
+        &domain,
+        start_model.as_ref(),
+        partial_existing_merge,
+    )?;
+    let mut setup_charge = admit_resident_and_scratch(
+        context,
+        "deconvolve state",
+        setup_plan.retained_bytes,
+        setup_plan.peak_bytes - setup_plan.retained_bytes,
+    )?;
+
+    let (start_samples, start_model_flux) =
+        read_start_model_samples(request, &inspected, start_model)?;
     let model = if let Some(samples) = &start_samples {
         model_lifecycle.initial_from_start_model(samples)?
     } else {
         model_lifecycle.initial_empty()?
     };
+    drop(start_samples);
     let prepared_model = model_lifecycle.prepare_final_model(model, std::iter::empty())?;
 
     let initial_pass = read_initial_pass_images(&request.imaging.imagename, &inspected)?;
-    let normal_storage = NormalStoragePlan::resident(inspected.channels)?;
     let mut cycle = MajorCycle::initial(&problem, prepared_model, normal_storage.clone())?;
     cycle.parts().1.append(initial_pass)?;
     let mut scientific = cycle.finish_read()?;
+    setup_charge.retain(setup_plan.retained_bytes);
 
     let (mask_plans, _mask_resident) = prepare_mask_plans(request, &inspected, &domain, context)?;
     let mut setup = build_minor_setup(&request.imaging, &inspected, &mask_plans);
@@ -273,13 +296,42 @@ fn run_inner<'a>(
     };
 
     let diagnostics = request.imaging.diagnostics;
-    let prepared = run_phase(
+    let mask_gen_bytes = mask_bytes(&scientific, &mask_plans);
+    let mask_copies = if mask_plans.automatic() { 2 } else { 1 };
+    let _masks_charge = admit_resident_and_scratch(
+        context,
+        "reconstruction masks",
+        mask_copies * mask_gen_bytes,
+        0,
+    )?;
+    let psf_bytes = psf_cache_bytes(&scientific);
+    let psf_cache_charge = admit_owned(
+        &context.host,
+        &context.policy,
+        &casa_imaging_runtime::Demand {
+            phase: "psf cache",
+            memory: psf_bytes,
+        },
+        0,
+        OwnerBytes {
+            other: psf_bytes,
+            ..OwnerBytes::default()
+        },
+    )?;
+    let (prepared, kept) = run_phase(
         "minor-cycle preparation",
         &cancel,
         diagnostics,
         summary,
         || {
-            prepare_minor_cycle_with_residual_masks(
+            let clone_bytes = residual_masks_clone_bytes(&inspected.residual_masks);
+            let mut preparing = admit_scratch(
+                context,
+                "minor-cycle preparation",
+                prepare_bytes(&scientific, &mask_plans, &setup, &cache, team.workers())
+                    .saturating_add(clone_bytes),
+            )?;
+            let prepared = prepare_minor_cycle_with_residual_masks(
                 &scientific,
                 &mask_plans,
                 &setup,
@@ -288,7 +340,9 @@ fn run_inner<'a>(
                 inspected.residual_masks.clone(),
                 None,
             )
-            .map_err(DeconvolveError::from)
+            .map_err(DeconvolveError::from)?;
+            let kept = preparing.split(prepared.retained_bytes().saturating_add(clone_bytes));
+            Ok::<_, DeconvolveError>((prepared, kept))
         },
     )?;
 
@@ -306,6 +360,7 @@ fn run_inner<'a>(
             model_lifecycle: &model_lifecycle,
             inspected: &inspected,
             normal_storage,
+            mask_plans: &mask_plans,
             setup: &setup,
             cache: &mut cache,
             team,
@@ -316,12 +371,13 @@ fn run_inner<'a>(
             start_model_flux,
         },
         prepared,
+        kept,
         scientific,
         summary,
     )?;
     scientific = minor_phase.scientific;
     let _ = setup.saved_primary_beam.take();
-    drop(cache);
+    drop((cache, psf_cache_charge));
 
     summary.minor_cycles = usize::from(!minor_phase.minor_cycles.is_empty());
     summary.minor_iterations = minor_phase.total_minor_iterations;
@@ -344,6 +400,7 @@ fn run_inner<'a>(
         minor_phase.total_actual_minor_iterations,
         &mut summary.products,
     )?;
+    drop(setup_charge);
 
     Ok(move |summary: RunSummary| DeconvolveOutcome {
         problem,
@@ -373,6 +430,7 @@ struct MinorPhaseInputs<'a> {
     model_lifecycle: &'a ModelLifecycle,
     inspected: &'a InspectedImages,
     normal_storage: NormalStoragePlan,
+    mask_plans: &'a ImageDomainReconstructionMaskPlans,
     setup: &'a MinorCycleSetup<'a>,
     cache: &'a mut PsfCache,
     team: &'a casa_imaging_runtime::pass::WorkerTeam,
@@ -399,6 +457,7 @@ struct MinorPhaseOutput {
 fn execute_minor_phase(
     inputs: MinorPhaseInputs<'_>,
     prepared: casa_imaging_runtime::PreparedMinorCycle,
+    kept: Reservation,
     mut scientific: MajorCycleCompletion,
     summary: &mut RunSummary,
 ) -> Result<MinorPhaseOutput, DeconvolveError> {
@@ -428,7 +487,17 @@ fn execute_minor_phase(
             nsigma: inputs.request.imaging.nsigma,
         };
         let minor = run_phase("minor cycle", cancel, diagnostics, summary, || {
-            casa_imaging_runtime::run_minor_cycle(
+            let _solving = super::memory::admit_minor_cycle(
+                inputs.context,
+                &scientific,
+                inputs.mask_plans,
+                inputs.setup,
+                &cycle_controls,
+                inputs.cache,
+                inputs.team.workers(),
+                prepared.retained_bytes(),
+            )?;
+            let minor = casa_imaging_runtime::run_minor_cycle(
                 prepared,
                 &scientific,
                 inputs.setup,
@@ -437,8 +506,13 @@ fn execute_minor_phase(
                 inputs.team,
                 (&inputs.context.host, &inputs.context.policy),
             )
-            .map_err(DeconvolveError::from)
+            .map_err(DeconvolveError::from);
+            // `deconvolve` runs a single minor cycle, so drop cached solver PSF
+            // products before `_solving` releases the minor-cycle reservation.
+            *inputs.cache = PsfCache::default();
+            minor
         })?;
+        drop(kept);
 
         if minor.mem_alpha.is_some() {
             mem_alpha = minor.mem_alpha;
@@ -504,11 +578,12 @@ fn execute_minor_phase(
                 inputs.inspected,
                 inputs.normal_storage,
                 inputs.team.workers(),
+                inputs.context,
             )?;
         }
     } else {
         zero_iterations_stop = true;
-        drop(prepared);
+        drop((prepared, kept));
     }
 
     Ok(MinorPhaseOutput {
@@ -819,11 +894,11 @@ fn build_problem_from_parts(
 
 type PreparedStartModel = (Option<Vec<f32>>, Vec<([usize; 3], f64)>);
 
-fn prepare_initial_model(
+fn prepare_start_model(
     request: &DeconvolveRequest,
     inspected: &InspectedImages,
     domain: &PreparedImageDomain,
-) -> Result<PreparedStartModel, DeconvolveError> {
+) -> Result<Option<StartModel>, DeconvolveError> {
     let [nx, ny] = inspected.shape;
     let planes = match inspected.family {
         Family::Single => inspected.channels,
@@ -833,7 +908,7 @@ fn prepare_initial_model(
         Family::Single => 1,
         Family::Taylor { terms } => terms,
     };
-    let start_model = if request.imaging.has_start_model() {
+    Ok(if request.imaging.has_start_model() {
         Some(StartModel::prepare(
             &request.imaging.startmodel,
             domain,
@@ -850,11 +925,18 @@ fn prepare_initial_model(
         ))
     } else {
         None
-    };
+    })
+}
 
+fn read_start_model_samples(
+    request: &DeconvolveRequest,
+    inspected: &InspectedImages,
+    start_model: Option<StartModel>,
+) -> Result<PreparedStartModel, DeconvolveError> {
     let Some(model) = start_model else {
         return Ok((None, Vec::new()));
     };
+    let [nx, ny] = inspected.shape;
     let mut samples = model.main_samples()?;
     let cells = nx * ny;
     let pols = inspected.polarizations;
@@ -869,7 +951,7 @@ fn prepare_initial_model(
                 .is_none()
                 && let Some(path) = existing_opt
             {
-                let img = PagedImage::<f32>::open(path)?;
+                let img = PagedImage::<f32>::open_with_cache(path, CACHE_BYTES)?;
                 let values = img.get()?;
                 let offset = term * per_plane;
                 for (dst, &src) in samples[offset..offset + per_plane]
@@ -1023,16 +1105,22 @@ fn prepare_mask_plans(
         || imaging.mask_polygon.is_some()
         || imaging.explicit_empty_mask;
 
+    let cells = inspected.shape[0] * inspected.shape[1];
+    let mut existing_mask_charge = Reservation::none();
     let domain_mask = match (imaging.usemask, mask_path.exists()) {
         (UseMask::AutoMultithresh, true) => {
-            let previous = MaskInput::open(&mask_path)?.read()?;
+            let (planes, support, charge) =
+                super::memory::admit_and_read_existing_mask(&mask_path, cells, context)?;
+            existing_mask_charge = charge;
             DomainMask::AutoMultithresh {
                 controls: crate::compile::domains::automask_controls(imaging),
-                previous: Some((previous.0, previous.1.into())),
+                previous: Some((planes, support.into())),
             }
         }
         (UseMask::User, true) if !has_explicit_user_mask => {
-            let (planes, support) = MaskInput::open(&mask_path)?.read()?;
+            let (planes, support, charge) =
+                super::memory::admit_and_read_existing_mask(&mask_path, cells, context)?;
+            existing_mask_charge = charge;
             let base = DomainMask::PixelSupport {
                 planes,
                 support: support.into(),
@@ -1056,7 +1144,9 @@ fn prepare_mask_plans(
         gridder: domain.gridder,
         spectral: None,
     };
-    Ok(mask_plans(&[mask_domain], inspected.channels, context)?)
+    let (plans, mut resident) = mask_plans(&[mask_domain], inspected.channels, context)?;
+    resident.join(existing_mask_charge);
+    Ok((plans, resident))
 }
 
 fn build_minor_setup<'a>(
@@ -1088,14 +1178,16 @@ fn build_minor_setup<'a>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_minor_updates_and_refresh(
     problem: &CompiledProblem,
     model_lifecycle: &ModelLifecycle,
     scientific: MajorCycleCompletion,
-    minor: MinorCycleOutcome,
+    mut minor: MinorCycleOutcome,
     inspected: &InspectedImages,
     normal_storage: NormalStoragePlan,
     fft_threads: usize,
+    context: &RunContext,
 ) -> Result<MajorCycleCompletion, DeconvolveError> {
     let [nx, ny] = inspected.shape;
     let cells = nx * ny;
@@ -1105,6 +1197,12 @@ fn apply_minor_updates_and_refresh(
         Family::Single => 1,
         Family::Taylor { terms } => terms,
     };
+    let has_updates = !minor.terms.is_empty() || !minor.dense.is_empty();
+    let _refresh_charge = admit_scratch(
+        context,
+        "residual refresh",
+        refresh_extra_bytes(inspected, has_updates, fft_threads)?,
+    )?;
 
     let (previous_normal, base_model) = scientific.into_parts();
     let mut refreshed_residual = vec![0.0_f32; channels * terms * pols * cells];
@@ -1127,6 +1225,7 @@ fn apply_minor_updates_and_refresh(
             }
         }
         Family::Taylor { .. } => {
+            drop(std::mem::take(&mut minor.end_residuals));
             refresh_taylor_residual_planes(
                 &previous_normal,
                 [nx, ny],
