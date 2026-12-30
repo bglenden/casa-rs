@@ -226,31 +226,17 @@ pub fn position_to_record(pos: &MPosition) -> RecordValue {
 ///
 /// Three lengths are Cartesian components. Two angles and a length, in
 /// either order, are spherical coordinates in the declared frame.
-/// Only absolute positions are supported. A relative measure needs its
-/// reference origin, which an [`MPosition`] alone cannot preserve.
+/// Resolves nested ITRF origins to an absolute site. A relative WGS84
+/// position still requires signed-height handling (#3195). Keep the input
+/// record for serialization when the distinction matters.
 pub fn position_from_record(rec: &RecordValue) -> Result<MPosition, MeasureError> {
     use PositionComponents::{Cartesian, Spherical};
 
     if rec.get("offset").is_some() {
-        return Err(MeasureError::InvalidRecord {
-            reason: "position with a reference offset is unsupported (#3195)".into(),
-        });
+        let [x, y, z] = itrf_site_vector(rec)?;
+        return Ok(MPosition::new_itrf(x, y, z));
     }
-    let type_str = extract_string(rec, "type")?;
-    if type_str != "position" {
-        return Err(MeasureError::InvalidRecord {
-            reason: format!("expected type 'position', got '{type_str}'"),
-        });
-    }
-
-    let refer = extract_string(rec, "refer")?.parse()?;
-    let component = |key| scalar_quantity(extract_sub_record(rec, key)?);
-    let values = [component("m0")?, component("m1")?, component("m2")?];
-    let components = PositionComponents::from_quantities(&values).ok_or_else(|| {
-        MeasureError::InvalidRecord {
-            reason: "expected three lengths, or a length before or after two angles".into(),
-        }
-    })?;
+    let (refer, components) = position_components(rec)?;
     Ok(match (refer, components) {
         (PositionRef::ITRF, Cartesian([x, y, z])) => MPosition::new_itrf(x, y, z),
         (PositionRef::ITRF, Spherical([lon, lat, radius])) => {
@@ -268,6 +254,63 @@ pub fn position_from_record(rec: &RecordValue) -> Result<MPosition, MeasureError
         }
         (PositionRef::WGS84, Cartesian(vector)) => MPosition::from_wgs84_vector(vector),
     })
+}
+
+// Keep the common absolute path free of a separate tuple return and call.
+#[inline(always)]
+fn position_components(
+    rec: &RecordValue,
+) -> Result<(PositionRef, PositionComponents), MeasureError> {
+    let type_str = extract_string(rec, "type")?;
+    if type_str != "position" {
+        return Err(MeasureError::InvalidRecord {
+            reason: format!("expected type 'position', got '{type_str}'"),
+        });
+    }
+
+    let refer = extract_string(rec, "refer")?.parse()?;
+    let component = |key| scalar_quantity(extract_sub_record(rec, key)?);
+    let values = [component("m0")?, component("m1")?, component("m2")?];
+    let components = PositionComponents::from_quantities(&values).ok_or_else(|| {
+        MeasureError::InvalidRecord {
+            reason: "expected three lengths, or a length before or after two angles".into(),
+        }
+    })?;
+    Ok((refer, components))
+}
+
+// MeasConvert resolves the origin before adding the parent's MVPosition.
+// Keep the raw Cartesian lengths throughout the addition.
+fn itrf_site_vector(rec: &RecordValue) -> Result<[f64; 3], MeasureError> {
+    let (refer, components) = position_components(rec)?;
+    if refer != PositionRef::ITRF {
+        return Err(MeasureError::InvalidRecord {
+            reason: "WGS84 position in a reference offset is unsupported (#3195)".into(),
+        });
+    }
+    let vector = match components {
+        PositionComponents::Cartesian(xyz) => xyz,
+        PositionComponents::Spherical([lon, lat, length]) => {
+            let scale = super::position::encode_position_length(length);
+            let (sin_lat, cos_lat) = lat.sin_cos();
+            let (sin_lon, cos_lon) = lon.sin_cos();
+            [
+                cos_lon * cos_lat * scale,
+                sin_lon * cos_lat * scale,
+                sin_lat * scale,
+            ]
+        }
+    };
+    match rec.get("offset") {
+        None => Ok(vector),
+        Some(Value::Record(origin)) => {
+            let offset = itrf_site_vector(origin)?;
+            Ok(std::array::from_fn(|i| vector[i] + offset[i]))
+        }
+        Some(_) => Err(MeasureError::InvalidRecord {
+            reason: "position offset must be a record".into(),
+        }),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -646,10 +689,16 @@ mod tests {
     }
 
     #[test]
-    fn position_record_requires_an_absolute_origin() {
+    fn position_record_adds_an_itrf_origin_as_a_vector() {
         let mut rec = position_to_record(&MPosition::new_itrf(6_371_000., 0., 0.));
         let offset = position_to_record(&MPosition::new_itrf(0., 1000., 0.));
         rec.upsert("offset", Value::Record(offset));
+        assert_eq!(
+            position_from_record(&rec).unwrap().values(),
+            [6_371_000., 1000., 0.]
+        );
+        let geodetic = position_to_record(&MPosition::new_wgs84(0., 0., -89.));
+        rec.upsert("offset", Value::Record(geodetic));
         let error = position_from_record(&rec).unwrap_err();
         assert!(error.to_string().contains("#3195"));
     }

@@ -1024,8 +1024,13 @@ fn parse_conversion(rec: &RecordValue) -> Result<Option<SpectralConversion>, Coo
     let Some(Value::Record(position_rec)) = conversion.get("position") else {
         return Ok(None);
     };
-    // A supplied site with an unsupported origin cannot be treated as a
-    // missing conversion. That would silently change the frequency frame.
+    // The conversion record must retain its original position and origin.
+    // MeasFrame alone can only serialize the resolved absolute site.
+    if position_rec.get("offset").is_some() {
+        return Err(CoordinateError::InvalidRecord(
+            "spectral conversion position with a reference offset is unsupported (#3195)".into(),
+        ));
+    }
     let position = position_from_record(position_rec).map_err(|err| {
         CoordinateError::InvalidRecord(format!("invalid spectral conversion position: {err}"))
     })?;

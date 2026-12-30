@@ -205,6 +205,10 @@ fn sky(p: &Input<'_>, out: &mut Record) -> Result<(), String> {
     out.upsert("phasecenterfieldid", S::Int32(field).into());
     let position = match p.0.get("obslocation_rec") {
         None => MPosition::new_itrf(0., 0., 0.),
+        // Serializing an absolute MPosition would discard the supplied origin.
+        Some(V::Record(r)) if r.get("offset").is_some() => {
+            return Err("obslocation_rec with a reference offset is unsupported (#3195)".into());
+        }
         Some(V::Record(r)) => position_from_record(r).map_err(|e| e.to_string())?,
         _ => return Err("Expected obslocation_rec position measure".into()),
     };
