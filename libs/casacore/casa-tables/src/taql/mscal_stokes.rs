@@ -153,9 +153,36 @@ impl Conversion {
         let mut data = Vec::with_capacity(input.data.len() / self.input_width * self.outputs.len());
         for sample in input.data.chunks_exact(self.input_width) {
             match sample[0] {
-                ExprValue::Complex(_) => self.convert_complex(sample, &mut data)?,
-                ExprValue::Float(_) => self.convert_weights(sample, &mut data)?,
-                ExprValue::Bool(_) => self.convert_flags(sample, &mut data)?,
+                ExprValue::Complex(_) => with_sample(
+                    sample,
+                    |value| match value {
+                        ExprValue::Complex(z) => Some(Complex32::new(z.re as f32, z.im as f32)),
+                        _ => None,
+                    },
+                    |values| self.convert_complex(values, &mut data),
+                )?,
+                ExprValue::Float(_) => with_sample(
+                    sample,
+                    |value| match value {
+                        ExprValue::Float(weight) => Some(*weight as f32),
+                        _ => None,
+                    },
+                    |values| self.convert_weights(values, &mut data),
+                )?,
+                ExprValue::Bool(_) => with_sample(
+                    sample,
+                    |value| match value {
+                        ExprValue::Bool(flag) => Some(*flag),
+                        _ => None,
+                    },
+                    |values| {
+                        data.extend(
+                            self.outputs
+                                .iter()
+                                .map(|output| ExprValue::Bool(output.flagged(values))),
+                        );
+                    },
+                )?,
                 _ => {
                     return Err(type_error(
                         "MSCAL.STOKES requires a Complex, Double or Bool array",
@@ -181,19 +208,8 @@ impl Conversion {
         ))
     }
 
-    fn convert_complex(
-        &self,
-        sample: &[ExprValue],
-        data: &mut Vec<ExprValue>,
-    ) -> Result<(), TaqlError> {
-        let sample = sample
-            .iter()
-            .map(|value| match value {
-                ExprValue::Complex(value) => Ok(Complex32::new(value.re as f32, value.im as f32)),
-                _ => Err(type_error("MSCAL.STOKES input array must be homogeneous")),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let product = |row: &[Complex32]| row.iter().zip(&sample).map(|(a, b)| a * b).sum();
+    fn convert_complex(&self, sample: &[Complex32], data: &mut Vec<ExprValue>) {
+        let product = |row: &[Complex32]| row.iter().zip(sample).map(|(a, b)| a * b).sum();
         let stokes = self
             .stokes
             .as_ref()
@@ -205,41 +221,9 @@ impl Conversion {
             };
             ExprValue::Complex(Complex64::new(f64::from(value.re), f64::from(value.im)))
         }));
-        Ok(())
     }
 
-    fn convert_flags(
-        &self,
-        sample: &[ExprValue],
-        data: &mut Vec<ExprValue>,
-    ) -> Result<(), TaqlError> {
-        let sample = sample
-            .iter()
-            .map(|value| match value {
-                ExprValue::Bool(value) => Ok(*value),
-                _ => Err(type_error("MSCAL.STOKES input array must be homogeneous")),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        data.extend(
-            self.outputs
-                .iter()
-                .map(|output| ExprValue::Bool(output.flagged(&sample))),
-        );
-        Ok(())
-    }
-
-    fn convert_weights(
-        &self,
-        sample: &[ExprValue],
-        data: &mut Vec<ExprValue>,
-    ) -> Result<(), TaqlError> {
-        let sample = sample
-            .iter()
-            .map(|value| match value {
-                ExprValue::Float(value) => Ok(*value as f32),
-                _ => Err(type_error("MSCAL.STOKES input array must be homogeneous")),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+    fn convert_weights(&self, sample: &[f32], data: &mut Vec<ExprValue>) {
         let has_zero = sample.contains(&0.0);
         data.extend(self.outputs.iter().map(|output| {
             let variance = if has_zero {
@@ -248,7 +232,7 @@ impl Conversion {
                 output
                     .weights
                     .iter()
-                    .zip(&sample)
+                    .zip(sample)
                     .map(|(factor, weight)| factor * factor / weight)
                     .sum()
             };
@@ -258,8 +242,30 @@ impl Conversion {
                 f64::from(1.0_f32 / variance)
             })
         }));
-        Ok(())
     }
+}
+
+// Each supported receptor frame has at most four distinct correlations.
+// Keep the common case on the stack, but preserve wider lists with repeats.
+fn with_sample<T: Copy + Default>(
+    sample: &[ExprValue],
+    read: impl Fn(&ExprValue) -> Option<T>,
+    convert: impl FnOnce(&[T]),
+) -> Result<(), TaqlError> {
+    let mut local = [T::default(); 4];
+    let mut wide;
+    let values = if let Some(values) = local.get_mut(..sample.len()) {
+        values
+    } else {
+        wide = vec![T::default(); sample.len()];
+        &mut wide[..]
+    };
+    for (slot, value) in values.iter_mut().zip(sample) {
+        *slot = read(value)
+            .ok_or_else(|| type_error("MSCAL.STOKES input array must be homogeneous"))?;
+    }
+    convert(values);
+    Ok(())
 }
 
 impl Product {
@@ -412,5 +418,60 @@ fn basis_row(code: usize) -> [Complex32; 4] {
 fn type_error(message: &str) -> TaqlError {
     TaqlError::TypeError {
         message: message.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linear_hands_keep_channel_order_and_cross_hand_sign() {
+        // XX, XY, YX, YY. Only the cross hands contribute to V = (XY - YX) / i.
+        let plan = Conversion::new(&[8, 9, 10, 11], "V,I", false).unwrap();
+        let z = |r, i| ExprValue::Complex(Complex64::new(r, i));
+        let input = ArrayValue {
+            shape: vec![4, 2],
+            data: vec![
+                z(2., 0.),
+                z(0., 3.),
+                z(0., 1.),
+                z(1., 0.),
+                z(5., 0.),
+                z(0., -1.),
+                z(0., 2.),
+                z(3., 0.),
+            ],
+        };
+        let mask = vec![true, false, false, false, false, true, false, false];
+        let output = plan.convert(input, Some(mask)).unwrap();
+        let (array, mask) = output.array_with_mask().unwrap();
+        assert_eq!(array.shape, [2, 2]);
+        assert_eq!(array.data, [z(2., 0.), z(3., 0.), z(-3., 0.), z(8., 0.)]);
+        assert_eq!(mask.unwrap(), [false, true, true, false]);
+    }
+
+    #[test]
+    fn repeated_hands_beyond_four_still_contribute_and_are_checked() {
+        let plan = Conversion::new(&[8, 9, 10, 11, 8], "XX", false).unwrap();
+        let sample = |last| ArrayValue {
+            shape: vec![5],
+            data: vec![
+                ExprValue::Float(2.),
+                ExprValue::Float(1.),
+                ExprValue::Float(1.),
+                ExprValue::Float(1.),
+                last,
+            ],
+        };
+        let output = plan.convert(sample(ExprValue::Float(2.)), None).unwrap();
+        assert_eq!(
+            output.array_with_mask().unwrap().0.data,
+            [ExprValue::Float(1.)]
+        );
+        assert!(matches!(
+            plan.convert(sample(ExprValue::Bool(false)), None),
+            Err(TaqlError::TypeError { .. })
+        ));
     }
 }
