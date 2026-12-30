@@ -255,14 +255,23 @@ fn write_angle(out: &mut String, radians: f64, format: u32, precision: u32) {
         }
         let decimals = (precision - 6) as usize;
         let width = (precision - 3) as usize;
-        // Append the fractional field in one piece. Incremental writes
-        // can double the retained capacity of high-precision angles.
-        out.push_str(&format!("{t:0width$.decimals$}"));
+        // Float formatting can emit several fragments. Reserve once as for
+        // a single append, without allocating for unrepresentable widths.
+        if let Ok(width) = u16::try_from(width) {
+            out.reserve(usize::from(width));
+        }
+        let _ = write!(out, "{t:0width$.decimals$}");
     }
     if flag(FITS) && flag(LOCAL) {
         // The time zone, `+hh:mm`: zero here.
         write_angle(out, 0.0, TIME + CLEAN + DIG2, 4);
     }
+}
+
+// Reserve each date field as one append, including the sign for negative
+// years and MJD days. Separate writes can grow the returned buffer twice.
+fn decimal_width(value: i64) -> usize {
+    value.unsigned_abs().max(1).ilog10() as usize + 1 + usize::from(value < 0)
 }
 
 /// A time in MJD days as `MVTime::print` writes it (`MVTime::string`).
@@ -286,11 +295,20 @@ pub fn format_time(mjd_days: f64, format: u32, precision: u32) -> String {
     }
     if kind == YMD || kind == DMY || kind == FITS {
         let (year, month, day) = (date.year, date.month, date.monthday);
-        out.push_str(&match kind {
-            YMD => format!("{year:04}/{month:02}/{day:02}"),
-            DMY => format!("{day:02}-{}-{year:04}", MONTH_NAMES[(month - 1) as usize]),
-            _ => format!("{year:04}-{month:02}-{day:02}"),
-        });
+        let month_width = if kind == DMY {
+            3
+        } else {
+            decimal_width(month).max(2)
+        };
+        out.reserve(decimal_width(year).max(4) + month_width + decimal_width(day).max(2) + 2);
+        let _ = match kind {
+            YMD => write!(out, "{year:04}/{month:02}/{day:02}"),
+            DMY => {
+                let name = MONTH_NAMES[(month - 1) as usize];
+                write!(out, "{day:02}-{name}-{year:04}")
+            }
+            _ => write!(out, "{year:04}-{month:02}-{day:02}"),
+        };
         if !flag(NO_TIME) {
             out.push(if flag(USE_SPACE) {
                 ' '
@@ -302,7 +320,9 @@ pub fn format_time(mjd_days: f64, format: u32, precision: u32) -> String {
         }
     }
     if kind == MJD {
-        out.push_str(&format!("{}", ifloor(day)));
+        let mjd = ifloor(day);
+        out.reserve(decimal_width(mjd));
+        let _ = write!(out, "{mjd}");
         if !flag(NO_TIME) {
             out.push('/');
         }
