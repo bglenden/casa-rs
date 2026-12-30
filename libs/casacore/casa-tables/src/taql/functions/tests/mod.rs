@@ -1003,15 +1003,33 @@ fn angdistx_same_as_angdist() {
 }
 
 #[test]
-fn normangle_basic() {
-    let v = call("normangle", vec![ExprValue::Float(4.0)]);
-    match v {
-        ExprValue::Float(f) => {
-            let pi = std::f64::consts::PI;
-            assert!(f >= -pi && f < pi, "got {f}");
-        }
-        _ => panic!("expected Float"),
+fn normangle_keeps_both_half_turns() {
+    use std::f64::consts::{PI, TAU};
+    for (angle, expected) in [
+        (4.0, 4.0 - TAU),
+        (3.0 * PI, PI),
+        (-3.0 * PI, -PI),
+        (PI.next_up(), (-PI).next_up()),
+        ((-PI).next_down(), PI.next_down()),
+    ] {
+        assert_eq!(
+            call("normangle", vec![ExprValue::Float(angle)]),
+            ExprValue::Float(expected)
+        );
     }
+}
+
+#[test]
+fn normangle_distinguishes_the_two_sides_of_the_negative_real_axis() {
+    let rows = [0.0, -0.0].map(|im| {
+        let z = ScalarValue::Complex64(num_complex::Complex64::new(-1., im));
+        RecordValue::new(vec![RecordField::new("VIS", Value::Scalar(z))])
+    });
+    let table = crate::Table::from_rows(rows.into());
+    let result = table
+        .query("SELECT * WHERE NORMANGLE(PHASE(VIS)) > 0")
+        .unwrap();
+    assert_eq!(result.row_numbers(), &[0]);
 }
 
 #[test]

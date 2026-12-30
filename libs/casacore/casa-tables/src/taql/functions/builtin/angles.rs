@@ -81,7 +81,7 @@ pub(super) fn angdistx(name: &str, args: &[ExprValue]) -> Result<ExprValue, Taql
 }
 
 pub(super) fn normangle(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
-    // Normalise angle to [-pi, pi)
+    // Like casacore, keep the sign of an exact half-turn after reduction.
     check_arity(name, args, 1)?;
     if args[0].is_null() {
         return Ok(ExprValue::Null);
@@ -89,7 +89,7 @@ pub(super) fn normangle(name: &str, args: &[ExprValue]) -> Result<ExprValue, Taq
     let rad = args[0].to_float()?;
     let pi = std::f64::consts::PI;
     let mut norm = rad % (2.0 * pi);
-    if norm >= pi {
+    if norm > pi {
         norm -= 2.0 * pi;
     } else if norm < -pi {
         norm += 2.0 * pi;
