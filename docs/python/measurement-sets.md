@@ -223,6 +223,20 @@ empty arrays. Use MSv2 for writes, TaQL, Stokes conversions in
 `selectpolarization`, and the `ifraxis` and `average` data layouts. Reopen
 the tool if a path is exchanged for a different processing set.
 
+`ms.getdata` on MSv2 returns the stored row `WEIGHT` and `SIGMA` for
+unaveraged channels. MSv4 stores channel weights. Flagging before or after
+channel averaging can produce identical MSv4 data, flags and weights from
+different MSv2 row statistics. Keep the original MSv2 for exact values.
+
+For raw reads and `selectchannel` with `width=1`, MSv4 estimates `weight`
+as the mean of all finite positive channel weights in the stored window
+for each row and correlation. It estimates `sigma` separately as the mean
+of `1 / sqrt(w)` over those same weights. Neither flags nor channel selection
+changes the estimates. Missing, nonfinite and nonpositive values contribute
+to neither mean. Both estimates are zero if no weight qualifies. A row
+with only nonfinite weights remains padding. With `width>1`, the tool
+continues to reduce the selected bins, preferring unflagged bins.
+
 ## Export antenna declination
 
 ```python

@@ -678,11 +678,24 @@ impl<'a> DataCollector<'a> {
     ) {
         let sample = row.sample;
         let need_vis = !self.products.is_empty();
-        let need_flag = self.names.contains("flag")
-            || self.names.contains("flag_row")
-            || self.names.contains("flag_sum");
-        let need_weight = self.names.contains("weight") || self.names.contains("sigma");
-        if !need_vis && !need_flag && !need_weight {
+        let emit_flag = self.names.contains("flag");
+        let need_flag = emit_flag || self.names.contains("flag_row") || self.flag_sum.is_some();
+        let emit_weight = self.names.contains("weight");
+        let emit_sigma = self.names.contains("sigma");
+        let need_noise = emit_weight || emit_sigma;
+        let bin_noise = need_noise && chan_plan.is_some_and(|plan| plan.width() > 1);
+        if need_noise && !bin_noise {
+            for &pol in pol_indices {
+                let (weight, sigma) = raw_row_noise(batch, sample, pol, emit_sigma);
+                if emit_weight {
+                    self.weight.push(weight);
+                }
+                if emit_sigma {
+                    self.sigma.push(sigma);
+                }
+            }
+        }
+        if !need_vis && !need_flag && !bin_noise {
             return;
         }
 
@@ -697,12 +710,11 @@ impl<'a> DataCollector<'a> {
             model_map.and_then(|m| m.cells.get(&key).map(|v| (m.ncorr, v.as_slice())));
 
         let mut all_flagged = true;
-        let mut unflagged_w_sum = vec![0.0f32; pol_indices.len()];
-        let mut unflagged_s_sum = vec![0.0f32; pol_indices.len()];
-        let mut unflagged_count = vec![0usize; pol_indices.len()];
-        let mut flagged_w_sum = vec![0.0f32; pol_indices.len()];
-        let mut flagged_s_sum = vec![0.0f32; pol_indices.len()];
-        let mut flagged_count = vec![0usize; pol_indices.len()];
+        let mut bins = if bin_noise {
+            vec![[BinNoise::default(); 2]; pol_indices.len()]
+        } else {
+            Vec::new()
+        };
 
         for chan_idx in 0..out_chans {
             let span = chan_plan.map_or(chan_idx..chan_idx + 1, |p| {
@@ -712,19 +724,16 @@ impl<'a> DataCollector<'a> {
                 let bin = |cells| bin_channel_pol(batch, sample, &span, pol_in, cells);
                 let (base_val, flagged, bin_w) = bin(ChannelCells::Observed);
                 all_flagged &= flagged;
-                if flagged {
-                    if let Some(counts) = &mut self.flag_sum {
-                        counts[[pol_out, chan_idx]] += 1;
-                    }
-                    flagged_w_sum[pol_out] += bin_w;
-                    flagged_s_sum[pol_out] += sigma_from_weight(bin_w);
-                    flagged_count[pol_out] += 1;
-                } else {
-                    unflagged_w_sum[pol_out] += bin_w;
-                    unflagged_s_sum[pol_out] += sigma_from_weight(bin_w);
-                    unflagged_count[pol_out] += 1;
+                if flagged && let Some(counts) = &mut self.flag_sum {
+                    counts[[pol_out, chan_idx]] += 1;
                 }
-                if self.names.contains("flag") {
+                if let Some(pair) = bins.get_mut(pol_out) {
+                    let stats = &mut pair[usize::from(flagged)];
+                    stats.weight += bin_w;
+                    stats.sigma += sigma_from_weight(bin_w);
+                    stats.count += 1;
+                }
+                if emit_flag {
                     self.flag.push(flagged);
                 }
                 if need_vis {
@@ -746,23 +755,14 @@ impl<'a> DataCollector<'a> {
         if self.names.contains("flag_row") {
             self.flag_row.push(all_flagged);
         }
-        if need_weight {
-            for p in 0..pol_indices.len() {
-                let (w, s) = if unflagged_count[p] > 0 {
-                    let n = unflagged_count[p] as f32;
-                    (unflagged_w_sum[p] / n, unflagged_s_sum[p] / n)
-                } else if flagged_count[p] > 0 {
-                    let n = flagged_count[p] as f32;
-                    (flagged_w_sum[p] / n, flagged_s_sum[p] / n)
-                } else {
-                    (0.0, 0.0)
-                };
-                if self.names.contains("weight") {
-                    self.weight.push(w);
-                }
-                if self.names.contains("sigma") {
-                    self.sigma.push(s);
-                }
+        for [good, flagged] in bins {
+            let stats = if good.count > 0 { good } else { flagged };
+            let count = stats.count.max(1) as f32;
+            if emit_weight {
+                self.weight.push(stats.weight / count);
+            }
+            if emit_sigma {
+                self.sigma.push(stats.sigma / count);
             }
         }
     }
@@ -887,6 +887,45 @@ impl<'a> DataCollector<'a> {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct BinNoise {
+    weight: f32,
+    sigma: f32,
+    count: usize,
+}
+
+// Conversion retains the spectrum and discards MSv2 row statistics. Estimate
+// both over the full window even for a width-one channel selection. Flags
+// and the requested output columns must not change the contributing cells.
+fn raw_row_noise(
+    batch: &VisibilityBatch<'_>,
+    sample: usize,
+    pol: usize,
+    need_sigma: bool,
+) -> (f32, f32) {
+    let Some(weights) = batch.group.weights else {
+        return (0.0, 0.0);
+    };
+    let mut weight = 0.0_f64;
+    let mut sigma = 0.0_f64;
+    let mut count = 0usize;
+    for &w in weights.slice(ndarray::s![sample, .., pol]) {
+        if w.is_finite() && w > 0.0 {
+            let w = f64::from(w);
+            weight += w;
+            if need_sigma {
+                sigma += w.sqrt().recip();
+            }
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return (0.0, 0.0);
+    }
+    let n = count as f64;
+    ((weight / n) as f32, (sigma / n) as f32)
+}
+
 fn sigma_from_weight(weight: f32) -> f32 {
     if weight > 0.0 {
         1.0 / weight.sqrt()
@@ -991,10 +1030,9 @@ fn bin_channel_pol(
             .group
             .flags
             .is_some_and(|flags| flags[[sample, chan, pol]]);
-        let val = cell_val(chan);
-        let weight = weights.map_or(1.0, |weights| weights[[sample, chan, pol]]);
-        let w = if weight.is_finite() { weight } else { 0.0 };
-        return (val, flagged, w);
+        // Only wider bins consume the third result. Raw row noise is
+        // estimated once from the stored window, outside this loop.
+        return (cell_val(chan), flagged, 0.0);
     }
     let mut sum_val = Complex32::default();
     let mut sum_w = 0.0f32;
