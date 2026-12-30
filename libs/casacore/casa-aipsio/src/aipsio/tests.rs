@@ -538,6 +538,424 @@ fn close_marks_stream_as_not_open() {
     let _ = std::fs::remove_file(path);
 }
 
+#[test]
+fn malformed_counts_reject_before_allocating_in_string_getnew_record_and_truncated_streams() {
+    use crate::ByteOrder;
+
+    // 1. Bounded 21-byte frame claiming 2 GiB string -> ReadBeyondEndOfObject
+    let mut w = AipsIo::new_write_only(Cursor::new(Vec::<u8>::new()));
+    w.putstart("S", 1).unwrap();
+    w.put_u32(0x7fff_ffff).unwrap();
+    w.putend().unwrap();
+    let bytes = w
+        .into_inner_typed::<Cursor<Vec<u8>>>()
+        .unwrap()
+        .into_inner();
+    let mut r = AipsIo::new_read_only(Cursor::new(bytes));
+    r.getstart("S").unwrap();
+    assert!(matches!(
+        r.get_string(),
+        Err(AipsIoObjectError::ReadBeyondEndOfObject)
+    ));
+
+    // 2. Bounded 21-byte frame claiming 100M Complex64 / String / Bool via getnew_*
+    let mut w = AipsIo::new_write_only(Cursor::new(Vec::<u8>::new()));
+    w.putstart("A", 1).unwrap();
+    w.put_u32(100_000_000).unwrap();
+    w.putend().unwrap();
+    let bytes = w
+        .into_inner_typed::<Cursor<Vec<u8>>>()
+        .unwrap()
+        .into_inner();
+    for check in [
+        (|io: &mut AipsIo| io.getnew_complex64().map(|_| ())) as fn(&mut AipsIo) -> _,
+        |io: &mut AipsIo| io.getnew_string().map(|_| ()),
+        |io: &mut AipsIo| io.getnew_bool().map(|_| ()),
+        |io: &mut AipsIo| io.getnew_u64().map(|_| ()),
+    ] {
+        let mut r = AipsIo::new_read_only(Cursor::new(bytes.clone()));
+        r.getstart("A").unwrap();
+        assert!(matches!(
+            check(&mut r),
+            Err(AipsIoObjectError::ReadBeyondEndOfObject)
+        ));
+    }
+
+    // 3. Bounded 22-byte frame claiming 100M RecordValue fields
+    let mut w = AipsIo::new_write_only(Cursor::new(Vec::<u8>::new()));
+    w.putstart("R", 1).unwrap();
+    w.put_u8(super::VALUE_KIND_RECORD).unwrap();
+    w.put_u32(100_000_000).unwrap();
+    w.putend().unwrap();
+    let bytes = w
+        .into_inner_typed::<Cursor<Vec<u8>>>()
+        .unwrap()
+        .into_inner();
+    let mut r = AipsIo::new_read_only(Cursor::new(bytes));
+    r.getstart("R").unwrap();
+    assert!(matches!(
+        r.get_value(),
+        Err(AipsIoObjectError::ReadBeyondEndOfObject)
+    ));
+
+    // 4. Truncated stream with forged huge object_len (and unknown-length sentinel MAGIC_VALUE)
+    for declared in [2_000_000_000_u32, MAGIC_VALUE] {
+        // Forged huge string within declared object length on a truncated stream
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&MAGIC_VALUE.to_be_bytes());
+        raw.extend_from_slice(&declared.to_be_bytes());
+        raw.extend_from_slice(&1_u32.to_be_bytes());
+        raw.push(b'S');
+        raw.extend_from_slice(&1_u32.to_be_bytes());
+        raw.extend_from_slice(&1_000_000_000_u32.to_be_bytes());
+        let mut r = AipsIo::new_read_only_with_order(Cursor::new(raw), ByteOrder::BigEndian);
+        r.getstart("S").unwrap();
+        assert!(matches!(
+            r.get_string(),
+            Err(AipsIoObjectError::Io(ref io)) if io.kind() == std::io::ErrorKind::UnexpectedEof
+        ));
+
+        // Forged huge dynamic Float64 array
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&MAGIC_VALUE.to_be_bytes());
+        raw.extend_from_slice(&declared.to_be_bytes());
+        raw.extend_from_slice(&1_u32.to_be_bytes());
+        raw.push(b'V');
+        raw.extend_from_slice(&1_u32.to_be_bytes());
+        raw.push(super::VALUE_KIND_ARRAY);
+        raw.push(super::primitive_type_tag(crate::PrimitiveType::Float64));
+        raw.extend_from_slice(&1_u32.to_be_bytes());
+        raw.extend_from_slice(&100_000_000_u64.to_be_bytes());
+        let mut r = AipsIo::new_read_only(Cursor::new(raw));
+        r.getstart("V").unwrap();
+        assert!(matches!(
+            r.get_value(),
+            Err(AipsIoObjectError::Io(ref io)) if io.kind() == std::io::ErrorKind::UnexpectedEof
+        ));
+    }
+}
+
+#[test]
+fn framing_state_machine_rejects_cross_mode_and_misordered_calls() {
+    let mut w = AipsIo::new_write_only(Cursor::new(Vec::<u8>::new()));
+    w.putstart("Outer", 1).unwrap();
+    w.putstart("Inner", 42).unwrap();
+    w.put_u32(99).unwrap();
+    w.putend().unwrap();
+    w.putend().unwrap();
+    let bytes = w
+        .into_inner_typed::<Cursor<Vec<u8>>>()
+        .unwrap()
+        .into_inner();
+
+    // 1. putend() during read must return NoPutStart and NEVER clobber offset 0 magic.
+    let mut io = AipsIo::new_read_write(Cursor::new(bytes.clone()));
+    assert_eq!(io.getstart("Outer").unwrap(), 1);
+    assert!(matches!(io.putend(), Err(AipsIoObjectError::NoPutStart)));
+    let inner_bytes = io
+        .into_inner_typed::<Cursor<Vec<u8>>>()
+        .unwrap()
+        .into_inner();
+    assert_eq!(&inner_bytes[0..4], &MAGIC_VALUE.to_be_bytes());
+
+    // 2. getend() during putstart must return NoGetStart and preserve active write.
+    let mut io = AipsIo::new_read_write(Cursor::new(Vec::<u8>::new()));
+    io.putstart("Obj", 1).unwrap();
+    assert!(matches!(io.getend(), Err(AipsIoObjectError::NoGetStart)));
+    io.put_u32(7).unwrap();
+    io.putend().unwrap();
+
+    // 3. putstart() after get_next_type() must fail cleanly without breaking subsequent getstart().
+    let mut io = AipsIo::new_read_write(Cursor::new(bytes.clone()));
+    assert_eq!(io.get_next_type().unwrap(), "Outer");
+    assert!(matches!(
+        io.putstart("Other", 1),
+        Err(AipsIoObjectError::PutStartUnavailable)
+    ));
+    assert_eq!(io.getstart("Outer").unwrap(), 1);
+
+    // 4. Nested get_next_type() must block raw get_* and getend() until getstart() is called.
+    assert_eq!(io.get_next_type().unwrap(), "Inner");
+    assert!(matches!(io.get_u32(), Err(AipsIoObjectError::NoGetStart)));
+    assert!(matches!(io.getend(), Err(AipsIoObjectError::NoGetStart)));
+    assert_eq!(io.getstart("Inner").unwrap(), 42);
+    assert_eq!(io.get_u32().unwrap(), 99);
+    io.getend().unwrap();
+    io.getend().unwrap();
+
+    // 5. Failed get_next_type() at level 0 restores swget=0 so unframed get fails and putstart works.
+    let mut io = AipsIo::new_read_write(Cursor::new(vec![0x12, 0x34, 0x56, 0x78, 1, 2, 3, 4]));
+    assert!(matches!(
+        io.get_next_type(),
+        Err(AipsIoObjectError::NoMagicValueFound)
+    ));
+    assert!(matches!(io.get_u32(), Err(AipsIoObjectError::NoGetStart)));
+    io.setpos(0).unwrap();
+    io.putstart("Recovered", 1).unwrap();
+    io.putend().unwrap();
+}
+
+#[test]
+fn nested_object_cannot_exceed_parent_frame_and_skip_bytes_rejects_eof() {
+    let mut w = AipsIo::new_write_only(Cursor::new(Vec::<u8>::new()));
+    w.putstart("Outer", 1).unwrap();
+    w.putstart("Inner", 1).unwrap();
+    w.put_u32(7).unwrap();
+    w.putend().unwrap();
+    w.putend().unwrap();
+    let mut bytes = w
+        .into_inner_typed::<Cursor<Vec<u8>>>()
+        .unwrap()
+        .into_inner();
+    let inner_name = bytes.windows(5).position(|p| p == b"Inner").unwrap();
+    let inner_len_off = inner_name - 8;
+    for bad_len in [1_000_000_000_u32, MAGIC_VALUE] {
+        bytes[inner_len_off..inner_len_off + 4].copy_from_slice(&bad_len.to_be_bytes());
+        let mut r = AipsIo::new_read_only(Cursor::new(bytes.clone()));
+        assert_eq!(r.getstart("Outer").unwrap(), 1);
+        assert!(matches!(
+            r.getstart("Inner"),
+            Err(AipsIoObjectError::ReadBeyondEndOfObject)
+        ));
+    }
+
+    // Truncated stream with valid declared length: skip_bytes must return UnexpectedEof.
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&MAGIC_VALUE.to_be_bytes());
+    raw.extend_from_slice(&1000_u32.to_be_bytes());
+    raw.extend_from_slice(&5_u32.to_be_bytes());
+    raw.extend_from_slice(b"Block");
+    raw.extend_from_slice(&1_u32.to_be_bytes());
+    let mut r = AipsIo::new_read_only(Cursor::new(raw));
+    assert_eq!(r.getstart("Block").unwrap(), 1);
+    let pos_before = r.getpos().unwrap();
+    let rem = r.remaining_object_bytes().unwrap().unwrap();
+    assert!(matches!(
+        r.skip_bytes(rem),
+        Err(AipsIoObjectError::Io(ref io)) if io.kind() == std::io::ErrorKind::UnexpectedEof
+    ));
+    assert_eq!(r.getpos().unwrap(), pos_before);
+    assert_eq!(r.remaining_object_bytes().unwrap(), Some(rem));
+}
+
+#[test]
+fn empty_slices_enforce_putstart_and_getstart() {
+    let mut io = AipsIo::new_read_write(Cursor::new(Vec::<u8>::new()));
+    assert!(matches!(
+        io.put_bool_slice(&[], false),
+        Err(AipsIoObjectError::NoPutStart)
+    ));
+    assert!(matches!(
+        io.put_i32_slice(&[], false),
+        Err(AipsIoObjectError::NoPutStart)
+    ));
+    assert!(matches!(
+        io.put_complex64_slice(&[], false),
+        Err(AipsIoObjectError::NoPutStart)
+    ));
+    assert!(matches!(
+        io.put_string_slice(&[], false),
+        Err(AipsIoObjectError::NoPutStart)
+    ));
+    assert!(matches!(
+        io.get_i32_into(&mut []),
+        Err(AipsIoObjectError::NoGetStart)
+    ));
+    assert!(matches!(
+        io.get_string_into(&mut []),
+        Err(AipsIoObjectError::NoGetStart)
+    ));
+}
+
+#[test]
+fn deeply_nested_record_value_returns_error_instead_of_stack_overflow() {
+    let depth = super::MAX_VALUE_NESTING_DEPTH + 10;
+    let mut w = AipsIo::new_write_only(Cursor::new(Vec::<u8>::new()));
+    w.putstart("Deep", 1).unwrap();
+    for _ in 0..depth {
+        w.put_u8(super::VALUE_KIND_RECORD).unwrap();
+        w.put_u32(1).unwrap();
+        w.put_u32(0).unwrap();
+    }
+    w.put_u8(super::VALUE_KIND_SCALAR).unwrap();
+    w.put_u8(super::primitive_type_tag(crate::PrimitiveType::Bool))
+        .unwrap();
+    w.put_bool(true).unwrap();
+    w.putend().unwrap();
+    let bytes = w
+        .into_inner_typed::<Cursor<Vec<u8>>>()
+        .unwrap()
+        .into_inner();
+    let mut r = AipsIo::new_read_only(Cursor::new(bytes));
+    r.getstart("Deep").unwrap();
+    assert!(matches!(
+        r.get_value(),
+        Err(AipsIoObjectError::InvalidFrame(_))
+    ));
+}
+
+#[test]
+fn close_propagates_flush_errors_and_drop_removes_scratch_and_delete_files() {
+    use std::io::{Error, ErrorKind, Read, Seek, SeekFrom, Write};
+
+    struct FailFlush(Cursor<Vec<u8>>);
+    impl Read for FailFlush {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+    impl Write for FailFlush {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(Error::new(ErrorKind::StorageFull, "simulated ENOSPC"))
+        }
+    }
+    impl Seek for FailFlush {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(pos)
+        }
+    }
+
+    let mut io = AipsIo::new_write_only(FailFlush(Cursor::new(Vec::new())));
+    io.putstart("Obj", 1).unwrap();
+    io.put_u32(1).unwrap();
+    io.putend().unwrap();
+    let err = io.close().expect_err("close must propagate flush error");
+    assert!(matches!(
+        err,
+        AipsIoObjectError::Io(ref io_err) if io_err.kind() == ErrorKind::StorageFull
+    ));
+    assert!(!io.is_open());
+
+    let scratch_path = temp_file("drop_removes_scratch.data");
+    {
+        let mut scratch = AipsIo::open(&scratch_path, AipsOpenOption::Scratch).unwrap();
+        scratch.putstart("Tmp", 1).unwrap();
+        scratch.putend().unwrap();
+        assert!(scratch_path.exists());
+    }
+    assert!(
+        !scratch_path.exists(),
+        "Scratch file must be deleted on Drop"
+    );
+
+    let delete_path = temp_file("drop_removes_delete.data");
+    {
+        let mut created = AipsIo::open(&delete_path, AipsOpenOption::New).unwrap();
+        created.close().unwrap();
+    }
+    assert!(delete_path.exists());
+    {
+        let _del = AipsIo::open(&delete_path, AipsOpenOption::Delete).unwrap();
+    }
+    assert!(!delete_path.exists(), "Delete file must be deleted on Drop");
+}
+
+#[test]
+fn read_buffered_file_stream_position_preserves_bufreader_buffer() {
+    use std::io::{BufReader, Read, Seek};
+
+    let path = temp_file("read_buffered_stream_pos.data");
+    std::fs::write(&path, vec![0x5a_u8; 256]).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    let mut buffered = super::ReadBufferedFile(BufReader::new(file));
+    let mut first = [0_u8; 4];
+    buffered.read_exact(&mut first).unwrap();
+    assert_eq!(buffered.0.buffer().len(), 252);
+    assert_eq!(buffered.stream_position().unwrap(), 4);
+    assert_eq!(
+        buffered.0.buffer().len(),
+        252,
+        "stream_position must not discard buffered bytes"
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn reopen_and_open_file_preserve_little_endian_byte_order() {
+    use crate::ByteOrder;
+
+    let path = temp_file("reopen_preserves_le.data");
+    let mut io = AipsIo::open_with_order(&path, AipsOpenOption::New, ByteOrder::LittleEndian)
+        .expect("open LE");
+    io.putstart("Obj", 3).unwrap();
+    io.put_u32(0x0102_0304).unwrap();
+    io.putend().unwrap();
+
+    io.reopen(&path, AipsOpenOption::Old).unwrap();
+    assert_eq!(io.byte_order(), ByteOrder::LittleEndian);
+    assert_eq!(io.getstart("Obj").unwrap(), 3);
+    assert_eq!(io.get_u32().unwrap(), 0x0102_0304);
+    io.getend().unwrap();
+
+    io.close().unwrap();
+    io.open_file(&path, AipsOpenOption::Old).unwrap();
+    assert_eq!(io.byte_order(), ByteOrder::LittleEndian);
+    assert_eq!(io.getstart("Obj").unwrap(), 3);
+    assert_eq!(io.get_u32().unwrap(), 0x0102_0304);
+    io.getend().unwrap();
+    io.close().unwrap();
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn multi_chunk_slices_strings_and_fortran_arrays_round_trip_both_byte_orders() {
+    use crate::ByteOrder;
+    use ndarray::ShapeBuilder;
+
+    let big_bools: Vec<bool> = (0..70_003).map(|i| (i % 7 == 0) || (i % 13 == 3)).collect();
+    let big_complex: Vec<Complex64> = (0..1_200)
+        .map(|i| Complex64::new(i as f64 * 0.25, -(i as f64) * 0.5))
+        .collect();
+    let big_string = "ab".repeat(40_000); // 80 KiB > MAX_INITIAL_ALLOC_BYTES
+    let fortran_bool = ArrayD::from_shape_fn(IxDyn(&[3, 5]).f(), |ix| (ix[0] + ix[1]) % 2 == 0);
+    let fortran_c64 = ArrayD::from_shape_fn(IxDyn(&[3, 4]).f(), |ix| {
+        Complex64::new(ix[0] as f64, ix[1] as f64)
+    });
+    let fortran_str =
+        ArrayD::from_shape_fn(IxDyn(&[2, 3]).f(), |ix| format!("r{}c{}", ix[0], ix[1]));
+
+    for order in [ByteOrder::BigEndian, ByteOrder::LittleEndian] {
+        let mut w = AipsIo::new_write_only_with_order(Cursor::new(Vec::<u8>::new()), order);
+        w.putstart("Chunked", 1).unwrap();
+        w.put_bool_slice(&big_bools, true).unwrap();
+        w.put_complex64_slice(&big_complex, true).unwrap();
+        w.put_string(&big_string).unwrap();
+        w.put_value(&Value::Array(ArrayValue::Bool(fortran_bool.clone())))
+            .unwrap();
+        w.put_value(&Value::Array(ArrayValue::Complex64(fortran_c64.clone())))
+            .unwrap();
+        w.put_value(&Value::Array(ArrayValue::String(fortran_str.clone())))
+            .unwrap();
+        w.putend().unwrap();
+
+        let bytes = w
+            .into_inner_typed::<Cursor<Vec<u8>>>()
+            .unwrap()
+            .into_inner();
+        let mut r = AipsIo::new_read_only_with_order(Cursor::new(bytes), order);
+        assert_eq!(r.getstart("Chunked").unwrap(), 1);
+        assert_eq!(r.getnew_bool().unwrap(), big_bools);
+        assert_eq!(r.getnew_complex64().unwrap(), big_complex);
+        assert_eq!(r.get_string().unwrap(), big_string);
+        assert_eq!(
+            r.get_value().unwrap(),
+            Value::Array(ArrayValue::Bool(fortran_bool.clone()))
+        );
+        assert_eq!(
+            r.get_value().unwrap(),
+            Value::Array(ArrayValue::Complex64(fortran_c64.clone()))
+        );
+        assert_eq!(
+            r.get_value().unwrap(),
+            Value::Array(ArrayValue::String(fortran_str.clone()))
+        );
+        r.getend().unwrap();
+    }
+}
+
 fn temp_file(name: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
     let nanos = std::time::SystemTime::now()

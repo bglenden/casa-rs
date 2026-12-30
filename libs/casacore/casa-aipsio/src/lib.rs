@@ -148,10 +148,10 @@ pub enum AipsIoError {
 
 /// Streaming writer for casacore primitive values in canonical wire format.
 ///
-/// `AipsWriter` is a lower-level building block used by [`aipsio::AipsIo`].
-/// It encodes individual scalars and arrays without any object-framing
-/// headers; callers that need type-checked, versioned object persistence
-/// should use [`aipsio::AipsIo`] instead.
+/// `AipsWriter` backs the unframed [`encode_value`] helper. It encodes
+/// individual scalars and rank-1 arrays without any object-framing headers;
+/// callers that need type-checked, versioned object persistence should use
+/// [`aipsio::AipsIo`] instead.
 ///
 /// All multi-byte integers and floats are encoded in the byte order chosen at
 /// construction time. The casacore canonical format is big-endian, which is
@@ -441,8 +441,15 @@ impl<R: Read> AipsReader<R> {
     /// Read a length-prefixed UTF-8 string (4-byte `u32` length then UTF-8 bytes). See [`read_bool`](Self::read_bool).
     pub fn read_string(&mut self) -> AipsIoResult<String> {
         let len = self.read_u32()? as usize;
-        let mut bytes = vec![0_u8; len];
-        self.inner.read_exact(&mut bytes)?;
+        let mut bytes = Vec::with_capacity(len.min(64 * 1024));
+        let read = (&mut self.inner).take(len as u64).read_to_end(&mut bytes)?;
+        if read < len {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "failed to fill whole buffer",
+            )
+            .into());
+        }
         Ok(String::from_utf8(bytes)?)
     }
 
@@ -783,6 +790,23 @@ mod tests {
         assert!(matches!(
             error,
             AipsIoError::UnsupportedValueKind(super::ValueKind::Record)
+        ));
+    }
+
+    #[test]
+    fn decode_value_rejects_oversized_string_without_oom() {
+        let err = super::decode_value(
+            &[0xff, 0xff, 0xff, 0xff],
+            TypeTag {
+                primitive: PrimitiveType::String,
+                rank: ValueRank::Scalar,
+            },
+            ByteOrder::BigEndian,
+        )
+        .expect_err("truncated oversized string must fail with EOF");
+        assert!(matches!(
+            err,
+            AipsIoError::Io(ref io) if io.kind() == std::io::ErrorKind::UnexpectedEof
         ));
     }
 }

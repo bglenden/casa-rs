@@ -94,15 +94,20 @@ impl AipsIoSliceReader {
     /// Construct a reader using byte order supplied by the containing format.
     pub fn new(data: &[u8], byte_order: ByteOrder) -> AipsIoObjectResult<Self> {
         validate_root_frame(data, byte_order).map_err(AipsIoObjectError::InvalidFrame)?;
-        Ok(Self {
-            io: AipsIo::new_read_only_with_order(Cursor::new(data.to_vec()), byte_order),
-            len: data.len() as u64,
-        })
+        Ok(Self::from_validated(data, byte_order))
     }
 
     /// Construct a reader after unambiguous structural byte-order detection.
     pub fn from_detected(data: &[u8]) -> AipsIoObjectResult<Self> {
-        Self::new(data, detect_aipsio_byte_order(data)?)
+        let byte_order = detect_aipsio_byte_order(data)?;
+        Ok(Self::from_validated(data, byte_order))
+    }
+
+    fn from_validated(data: &[u8], byte_order: ByteOrder) -> Self {
+        Self {
+            io: AipsIo::new_read_only_with_order(Cursor::new(data.to_vec()), byte_order),
+            len: data.len() as u64,
+        }
     }
 
     /// Return the configured byte order.
@@ -155,21 +160,17 @@ impl AipsIoSliceReader {
         self.getstart("Block")?;
         let count = self.block_len(4)?;
         let mut values = vec![0; count];
-        for chunk in values.chunks_mut(1024) {
-            self.io.get_u32_into(chunk)?;
-        }
+        self.io.get_u32_into(&mut values)?;
         self.getend()?;
         Ok(values)
     }
 
-    /// Read a nested `Block<Int64>` object.
+    /// Read a nested `Block<uInt64>` object.
     pub fn read_block_u64(&mut self) -> AipsIoObjectResult<Vec<u64>> {
         self.getstart("Block")?;
         let count = self.block_len(8)?;
         let mut values = vec![0; count];
-        for chunk in values.chunks_mut(512) {
-            self.io.get_u64_into(chunk)?;
-        }
+        self.io.get_u64_into(&mut values)?;
         self.getend()?;
         Ok(values)
     }

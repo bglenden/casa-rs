@@ -109,7 +109,7 @@
 //!
 //! Encoding notes:
 //!
-//! - numeric primitives use big-endian canonical encoding
+//! - numeric primitives use the configured [`ByteOrder`] (big-endian canonical by default)
 //! - string encodes `u32` byte length then UTF-8 bytes
 //! - booleans encode as byte `0`/`1`
 //!
@@ -141,11 +141,12 @@
 //!
 //! - `Value::Scalar(ScalarValue)`
 //! - `Value::Array(ArrayValue)` (`ndarray::ArrayD<T>`, any rank)
-//! - `Value::Record(RecordValue)` (recursive)
+//! - `Value::TableRef(String)`
+//! - `Value::Record(RecordValue)` (recursive, bounded nesting depth)
 //!
 //! Dynamic encoding includes:
 //!
-//! - value-kind tag (`scalar|array|record`)
+//! - value-kind tag (`scalar|array|record|table_ref`)
 //! - primitive tag for scalar/array kinds
 //! - for arrays: rank + shape + linear payload
 //! - for records: field count + `(field_name, field_value)` pairs
@@ -235,6 +236,10 @@ impl Seek for ReadBufferedFile {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
         self.0.seek(pos)
     }
+
+    fn stream_position(&mut self) -> std::io::Result<u64> {
+        self.0.stream_position()
+    }
 }
 
 /// A file wrapper that buffers writes while still allowing occasional reads.
@@ -271,6 +276,9 @@ const VALUE_KIND_SCALAR: u8 = 0;
 const VALUE_KIND_ARRAY: u8 = 1;
 const VALUE_KIND_RECORD: u8 = 2;
 const VALUE_KIND_TABLE_REF: u8 = 3;
+const SLICE_IO_BUF_BYTES: usize = 4096;
+const MAX_INITIAL_ALLOC_BYTES: usize = 64 * 1024;
+const MAX_VALUE_NESTING_DEPTH: usize = 128;
 
 /// Object-safe byte stream used as the backing store for [`AipsIo`].
 ///
@@ -505,8 +513,13 @@ pub struct AipsIo {
     has_cached_type: bool,
     /// Cached type name from the most recent `get_next_type` call.
     object_type: String,
-    seekable: bool,
     file_state: Option<FileState>,
+}
+
+impl Drop for AipsIo {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
 }
 
 mod values;
@@ -514,17 +527,17 @@ mod values;
 impl AipsIo {
     /// Construct a stream-backed `AipsIo` with read/write access (big-endian).
     pub fn new_read_write<S: Read + Write + Seek + Any>(inner: S) -> Self {
-        Self::with_access(Box::new(inner), true, true, true, ByteOrder::BigEndian)
+        Self::with_access(Box::new(inner), true, true, ByteOrder::BigEndian)
     }
 
     /// Construct a stream-backed `AipsIo` with read-only access (big-endian).
     pub fn new_read_only<S: Read + Write + Seek + Any>(inner: S) -> Self {
-        Self::with_access(Box::new(inner), true, false, true, ByteOrder::BigEndian)
+        Self::with_access(Box::new(inner), true, false, ByteOrder::BigEndian)
     }
 
     /// Construct a stream-backed `AipsIo` with write-only access (big-endian).
     pub fn new_write_only<S: Read + Write + Seek + Any>(inner: S) -> Self {
-        Self::with_access(Box::new(inner), false, true, true, ByteOrder::BigEndian)
+        Self::with_access(Box::new(inner), false, true, ByteOrder::BigEndian)
     }
 
     /// Construct a buffered writer over an already opened file.
@@ -541,7 +554,7 @@ impl AipsIo {
         inner: S,
         order: ByteOrder,
     ) -> Self {
-        Self::with_access(Box::new(inner), true, false, true, order)
+        Self::with_access(Box::new(inner), true, false, order)
     }
 
     /// Construct with write-only access and explicit byte order.
@@ -549,7 +562,7 @@ impl AipsIo {
         inner: S,
         order: ByteOrder,
     ) -> Self {
-        Self::with_access(Box::new(inner), false, true, true, order)
+        Self::with_access(Box::new(inner), false, true, order)
     }
 
     /// Return the byte order used for encoding/decoding.
@@ -558,13 +571,13 @@ impl AipsIo {
     }
 
     /// Consume and return the underlying stream if still open.
-    pub fn into_inner(self) -> Option<Box<dyn AipsIoStream>> {
-        self.inner
+    pub fn into_inner(mut self) -> Option<Box<dyn AipsIoStream>> {
+        self.inner.take()
     }
 
     /// Consume and return the underlying stream as a concrete type.
-    pub fn into_inner_typed<S: Read + Write + Seek + Any>(self) -> AipsIoObjectResult<S> {
-        let inner = self.inner.ok_or(AipsIoObjectError::NotOpen)?;
+    pub fn into_inner_typed<S: Read + Write + Seek + Any>(mut self) -> AipsIoObjectResult<S> {
+        let inner = self.inner.take().ok_or(AipsIoObjectError::NotOpen)?;
         let any = inner.into_any();
         any.downcast::<S>()
             .map(|boxed| *boxed)
@@ -578,14 +591,19 @@ impl AipsIo {
         self.inner.is_some()
     }
 
-    /// Close the stream and reset object nesting state.
+    /// Close the stream, flushing buffered writes, and reset object nesting state.
     ///
     /// For `Scratch` and `Delete` file options this also removes the file.
     pub fn close(&mut self) -> AipsIoObjectResult<()> {
-        if self.inner.is_none() {
+        let Some(mut inner) = self.inner.take() else {
             return Ok(());
-        }
-        self.inner = None;
+        };
+        let flush_result = if self.swput >= 0 {
+            inner.flush()
+        } else {
+            Ok(())
+        };
+        drop(inner);
         self.swput = -1;
         self.swget = -1;
         self.level = 0;
@@ -596,6 +614,7 @@ impl AipsIo {
         {
             let _ = remove_file(state.path);
         }
+        flush_result?;
         Ok(())
     }
 
@@ -627,48 +646,59 @@ impl AipsIo {
 
     /// Begin writing an object with type and version header.
     pub fn putstart(&mut self, object_type: &str, object_version: u32) -> AipsIoObjectResult<u32> {
-        if self.swput < 0 || self.swget > 0 {
+        if self.swput < 0 || self.swget > 0 || self.has_cached_type {
             return Err(AipsIoObjectError::PutStartUnavailable);
         }
-        if self.level == 0 {
-            self.swput = 1;
-            self.objlen[0] = 0;
+        let _ = u32::try_from(object_type.len()).map_err(|_| AipsIoObjectError::LengthOverflow)?;
+        let prev_swput = self.swput;
+        let prev_level = self.level;
+        let result = (|| {
+            if self.level == 0 {
+                self.swput = 1;
+                self.objlen[0] = 0;
+                self.put_u32(MAGIC_VALUE)?;
+            }
+            self.level += 1;
+            self.ensure_level();
+            self.objlen[self.level] = 0;
+            self.objptr[self.level] = self.getpos()?;
             self.put_u32(MAGIC_VALUE)?;
+            self.put_string(object_type)?;
+            self.put_u32(object_version)?;
+            Ok(self.level as u32)
+        })();
+        if result.is_err() {
+            self.swput = prev_swput;
+            self.level = prev_level;
         }
-        self.level += 1;
-        self.ensure_level();
-        self.objlen[self.level] = 0;
-        self.objptr[self.level] = self.getpos()?;
-        self.put_u32(MAGIC_VALUE)?;
-        self.put_string(object_type)?;
-        self.put_u32(object_version)?;
-        Ok(self.level as u32)
+        result
     }
 
     /// Finish writing the current object and return its encoded length.
     pub fn putend(&mut self) -> AipsIoObjectResult<u32> {
-        if self.level == 0 {
+        if self.swput <= 0 || self.level == 0 {
             return Err(AipsIoObjectError::NoPutStart);
         }
         let len = self.objlen[self.level];
-        if self.seekable {
-            let pos = self.getpos()?;
-            let objptr = self.objptr[self.level];
-            {
-                let inner = self.inner_mut()?;
-                inner.seek(SeekFrom::Start(objptr))?;
-            }
-            self.write_u32_raw(len)?;
-            let inner = self.inner_mut()?;
-            inner.seek(SeekFrom::Start(pos))?;
-        }
-        self.level -= 1;
-        if self.level == 0 {
-            self.swput = 0;
+        let parent_len = if self.level > 1 {
+            Some(
+                self.objlen[self.level - 1]
+                    .checked_add(len)
+                    .ok_or(AipsIoObjectError::LengthOverflow)?,
+            )
         } else {
-            self.objlen[self.level] = self.objlen[self.level]
-                .checked_add(len)
-                .ok_or(AipsIoObjectError::LengthOverflow)?;
+            None
+        };
+        let pos = self.getpos()?;
+        let objptr = self.objptr[self.level];
+        self.inner_mut()?.seek(SeekFrom::Start(objptr))?;
+        self.write_u32_raw(len)?;
+        self.inner_mut()?.seek(SeekFrom::Start(pos))?;
+        self.level -= 1;
+        if let Some(parent_len) = parent_len {
+            self.objlen[self.level] = parent_len;
+        } else {
+            self.swput = 0;
         }
         Ok(len)
     }
@@ -683,22 +713,38 @@ impl AipsIo {
         }
 
         let swget_old = self.swget;
-        if self.level == 0 {
-            self.swget = 1;
-            self.objlen[0] = 0;
-            let mval = self.get_u32()?;
-            if mval != MAGIC_VALUE {
-                return Err(AipsIoObjectError::NoMagicValueFound);
+        let prev_level = self.level;
+        let result = (|| {
+            if prev_level == 0 {
+                self.swget = 1;
+                self.objlen[0] = 0;
+                let mval = self.get_u32()?;
+                if mval != MAGIC_VALUE {
+                    return Err(AipsIoObjectError::NoMagicValueFound);
+                }
             }
-        }
-        self.level += 1;
-        self.ensure_level();
-        self.objlen[self.level] = 0;
-        self.objtln[self.level] = 16;
-        let object_len = self.get_u32()?;
-        self.objtln[self.level] = object_len;
-        self.object_type = self.get_string()?;
+            self.level = prev_level + 1;
+            self.ensure_level();
+            self.objlen[self.level] = 0;
+            self.objtln[self.level] = 16;
+            let object_len = self.get_u32()?;
+            if prev_level > 0 && self.objtln[prev_level] != MAGIC_VALUE {
+                let parent_remaining = self.objtln[prev_level]
+                    .checked_sub(self.objlen[prev_level])
+                    .ok_or(AipsIoObjectError::ReadBeyondEndOfObject)?;
+                if object_len == MAGIC_VALUE || object_len > parent_remaining {
+                    return Err(AipsIoObjectError::ReadBeyondEndOfObject);
+                }
+            }
+            self.objtln[self.level] = object_len;
+            self.object_type = self.get_string()?;
+            Ok(())
+        })();
         self.swget = swget_old;
+        if let Err(err) = result {
+            self.level = prev_level;
+            return Err(err);
+        }
         self.has_cached_type = true;
         Ok(self.object_type.clone())
     }
@@ -728,9 +774,6 @@ impl AipsIo {
     /// already exceeded its declared length.
     pub fn remaining_object_bytes(&self) -> AipsIoObjectResult<Option<u32>> {
         self.test_get()?;
-        if self.has_cached_type {
-            return Err(AipsIoObjectError::NoGetStart);
-        }
         let declared = self.objtln[self.level];
         if declared == MAGIC_VALUE {
             return Ok(None);
@@ -750,27 +793,53 @@ impl AipsIo {
         {
             return Err(AipsIoObjectError::ReadBeyondEndOfObject);
         }
-        self.inner_mut()?
-            .seek(SeekFrom::Current(i64::from(bytes)))?;
-        self.add_objlen(bytes as usize)
+        let next_objlen = self.objlen[self.level]
+            .checked_add(bytes)
+            .ok_or(AipsIoObjectError::LengthOverflow)?;
+        if bytes > 0 {
+            let inner = self.inner_mut()?;
+            let pos = inner.stream_position()?;
+            let target = pos
+                .checked_add(u64::from(bytes))
+                .ok_or(AipsIoObjectError::LengthOverflow)?;
+            let end = inner.seek(SeekFrom::End(0))?;
+            if target > end {
+                let _ = inner.seek(SeekFrom::Start(pos));
+                return Err(std::io::Error::new(
+                    ErrorKind::UnexpectedEof,
+                    "AipsIO: skip beyond end of stream",
+                )
+                .into());
+            }
+            inner.seek(SeekFrom::Start(target))?;
+        }
+        self.objlen[self.level] = next_objlen;
+        Ok(())
     }
 
     /// Finish reading the current object, validating full consumption.
     pub fn getend(&mut self) -> AipsIoObjectResult<u32> {
-        if self.level == 0 {
+        if self.swget <= 0 || self.has_cached_type || self.level == 0 {
             return Err(AipsIoObjectError::NoGetStart);
         }
         let len = self.objlen[self.level];
         if len != self.objtln[self.level] && self.objtln[self.level] != MAGIC_VALUE {
             return Err(AipsIoObjectError::IncompleteObjectRead);
         }
-        self.level -= 1;
-        if self.level == 0 {
-            self.swget = 0;
-        } else {
-            self.objlen[self.level] = self.objlen[self.level]
+        if self.level > 1 {
+            let parent_len = self.objlen[self.level - 1]
                 .checked_add(len)
                 .ok_or(AipsIoObjectError::LengthOverflow)?;
+            if self.objtln[self.level - 1] != MAGIC_VALUE
+                && parent_len > self.objtln[self.level - 1]
+            {
+                return Err(AipsIoObjectError::ReadBeyondEndOfObject);
+            }
+            self.level -= 1;
+            self.objlen[self.level] = parent_len;
+        } else {
+            self.level = 0;
+            self.swget = 0;
         }
         Ok(len)
     }
@@ -779,7 +848,6 @@ impl AipsIo {
         inner: Box<dyn AipsIoStream>,
         readable: bool,
         writable: bool,
-        seekable: bool,
         byte_order: ByteOrder,
     ) -> Self {
         Self {
@@ -793,7 +861,6 @@ impl AipsIo {
             objptr: vec![0],
             has_cached_type: false,
             object_type: String::new(),
-            seekable,
             file_state: None,
         }
     }
@@ -802,59 +869,67 @@ impl AipsIo {
         self.inner.as_deref_mut().ok_or(AipsIoObjectError::NotOpen)
     }
 
-    fn encode_i16(&self, v: i16) -> [u8; 2] {
-        primitive_codec::encode_i16(v, self.byte_order)
-    }
-    fn encode_u16(&self, v: u16) -> [u8; 2] {
-        primitive_codec::encode_u16(v, self.byte_order)
-    }
-    fn encode_i32(&self, v: i32) -> [u8; 4] {
-        primitive_codec::encode_i32(v, self.byte_order)
-    }
-    fn encode_u32(&self, v: u32) -> [u8; 4] {
-        primitive_codec::encode_u32(v, self.byte_order)
-    }
-    fn encode_i64(&self, v: i64) -> [u8; 8] {
-        primitive_codec::encode_i64(v, self.byte_order)
-    }
-    fn encode_u64(&self, v: u64) -> [u8; 8] {
-        primitive_codec::encode_u64(v, self.byte_order)
-    }
-    fn decode_i16(&self, b: [u8; 2]) -> i16 {
-        primitive_codec::decode_i16(b, self.byte_order)
-    }
-    fn decode_u16(&self, b: [u8; 2]) -> u16 {
-        primitive_codec::decode_u16(b, self.byte_order)
-    }
-    fn decode_i32(&self, b: [u8; 4]) -> i32 {
-        primitive_codec::decode_i32(b, self.byte_order)
-    }
-    fn decode_u32(&self, b: [u8; 4]) -> u32 {
-        primitive_codec::decode_u32(b, self.byte_order)
-    }
-    fn decode_i64(&self, b: [u8; 8]) -> i64 {
-        primitive_codec::decode_i64(b, self.byte_order)
-    }
-    fn decode_u64(&self, b: [u8; 8]) -> u64 {
-        primitive_codec::decode_u64(b, self.byte_order)
-    }
-
     fn read_fixed_width_into<T, const N: usize>(
         &mut self,
         values: &mut [T],
         decode: impl Fn([u8; N]) -> T,
     ) -> AipsIoObjectResult<()> {
         self.test_get()?;
-        let byte_len = values
+        if values.is_empty() {
+            return Ok(());
+        }
+        let _ = values
             .len()
             .checked_mul(N)
             .ok_or(AipsIoObjectError::LengthOverflow)?;
-        let mut buf = vec![0_u8; byte_len];
-        self.read_counted(&mut buf)?;
-        for (value, bytes) in values.iter_mut().zip(buf.as_chunks::<N>().0) {
-            *value = decode(*bytes);
+        let max_elems = (SLICE_IO_BUF_BYTES / N).max(1);
+        let mut buf = [0_u8; SLICE_IO_BUF_BYTES];
+        for chunk in values.chunks_mut(max_elems) {
+            let raw = &mut buf[..chunk.len() * N];
+            self.read_counted(raw)?;
+            for (value, bytes) in chunk.iter_mut().zip(raw.as_chunks::<N>().0) {
+                *value = decode(*bytes);
+            }
         }
         Ok(())
+    }
+
+    fn write_fixed_width_iter<T, const N: usize>(
+        &mut self,
+        iter: impl IntoIterator<Item = T>,
+        encode: impl Fn(T) -> [u8; N],
+    ) -> AipsIoObjectResult<()> {
+        self.test_put()?;
+        let max_elems = (SLICE_IO_BUF_BYTES / N).max(1);
+        let mut buf = [0_u8; SLICE_IO_BUF_BYTES];
+        let mut count = 0_usize;
+        for value in iter {
+            let offset = count * N;
+            buf[offset..offset + N].copy_from_slice(&encode(value));
+            count += 1;
+            if count == max_elems {
+                self.write_counted(&buf[..count * N])?;
+                count = 0;
+            }
+        }
+        if count > 0 {
+            self.write_counted(&buf[..count * N])?;
+        }
+        Ok(())
+    }
+
+    fn write_fixed_width_slice<T: Copy, const N: usize>(
+        &mut self,
+        values: &[T],
+        put_nr: bool,
+        encode: impl Fn(T) -> [u8; N],
+    ) -> AipsIoObjectResult<()> {
+        self.test_put()?;
+        if put_nr {
+            let len = u32::try_from(values.len()).map_err(|_| AipsIoObjectError::LengthOverflow)?;
+            self.put_u32(len)?;
+        }
+        self.write_fixed_width_iter(values.iter().copied(), encode)
     }
 
     fn ensure_level(&mut self) {
@@ -874,7 +949,7 @@ impl AipsIo {
     }
 
     fn test_get(&self) -> AipsIoObjectResult<()> {
-        if self.swget <= 0 {
+        if self.swget <= 0 || self.has_cached_type {
             Err(AipsIoObjectError::NoGetStart)
         } else {
             Ok(())
@@ -913,7 +988,7 @@ impl AipsIo {
     }
 
     fn write_u32_raw(&mut self, value: u32) -> AipsIoObjectResult<()> {
-        let bytes = self.encode_u32(value);
+        let bytes = primitive_codec::encode_u32(value, self.byte_order);
         let inner = self.inner_mut()?;
         inner.write_all(&bytes)?;
         Ok(())
@@ -946,7 +1021,7 @@ impl AipsIo {
         } else {
             Box::new(WriteBufferedFile(BufWriter::new(file)))
         };
-        let mut io = Self::with_access(buffered, readable, writable, true, byte_order);
+        let mut io = Self::with_access(buffered, readable, writable, byte_order);
         if option == AipsOpenOption::Append {
             let inner = io.inner_mut()?;
             inner.seek(SeekFrom::End(0))?;
@@ -959,7 +1034,7 @@ impl AipsIo {
         Ok(io)
     }
 
-    /// Open a new file on this object, failing if it is already open.
+    /// Open a new file on this object, preserving its byte order and failing if already open.
     pub fn open_file<P: AsRef<Path>>(
         &mut self,
         path: P,
@@ -968,18 +1043,19 @@ impl AipsIo {
         if self.is_open() {
             return Err(AipsIoObjectError::AlreadyOpen);
         }
-        *self = Self::open(path, option)?;
+        *self = Self::open_with_order(path, option, self.byte_order)?;
         Ok(())
     }
 
-    /// Close the current file and open a new one with the given option.
+    /// Close the current file and open a new one with the given option, preserving byte order.
     pub fn reopen<P: AsRef<Path>>(
         &mut self,
         path: P,
         option: AipsOpenOption,
     ) -> AipsIoObjectResult<()> {
+        let order = self.byte_order;
         self.close()?;
-        *self = Self::open(path, option)?;
+        *self = Self::open_with_order(path, option, order)?;
         Ok(())
     }
 }
@@ -1020,12 +1096,6 @@ fn open_file_with_option(
             Ok((file, true, true, true))
         }
         AipsOpenOption::Delete => {
-            if !path.exists() {
-                return Err(std::io::Error::new(
-                    ErrorKind::NotFound,
-                    format!("{}: No such file or directory", path.display()),
-                ));
-            }
             let file = OpenOptions::new().read(true).write(true).open(path)?;
             Ok((file, true, true, true))
         }
@@ -1086,16 +1156,6 @@ fn array_from_shape_vec<T>(shape: &[usize], values: Vec<T>) -> AipsIoObjectResul
         shape: shape.to_vec(),
         len,
     })
-}
-
-fn pack_bool_slice(values: &[bool]) -> Vec<u8> {
-    let mut packed = vec![0_u8; values.len().div_ceil(8)];
-    for (index, value) in values.iter().enumerate() {
-        if *value {
-            packed[index / 8] |= 1 << (index % 8);
-        }
-    }
-    packed
 }
 
 fn unpack_bool_slice(packed: &[u8], values: &mut [bool]) {
