@@ -6434,6 +6434,25 @@ does not cover the current date. The fixture retains CASA's exact
 display and uses direct TDB and TT conversions as independent controls
 (#1252).
 
+## A Saturn conjunction can return a direction before light time converges (#3066)
+
+With the WSRT 2026-04-08 DE200 table, set the frame epoch to TDB MJD
+64160.375 and call `me.measure(me.direction("SATURN"), "JNAT")`.
+CASA 6.7.6.14 returns a longitude of 2.0307730384677964 rad and a
+latitude of 0.3711704979948007 rad.
+
+The [planet loop in MCDirection.cc](https://github.com/casacore/casacore/blob/v3.7.1/measures/Measures/MCDirection.cc#L508-L526)
+samples the Sun at reception for Earth and at emission for Saturn.
+The sum of the heliocentric distances minus the geocentric range
+changes from +60.3525 km to −5.1982 km after the first delay.
+The next delay contains the logarithm of a negative number. Comparing
+the resulting NaN with the convergence threshold ends the loop, so
+CASA applies solar deflection to the last finite relative vector.
+
+The approved casa-rs policy reports an undefined light-time logarithm
+when its denominator is nonpositive. The measures tool warns and
+returns `{}`. The Sun follows its existing geometric delay path.
+
 ## A NaN UTC date can produce an apparent UT1 result
 
 With the bundled IERS tables, CASA 6.7.6.14 accepts
