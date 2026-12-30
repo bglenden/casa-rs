@@ -5,7 +5,8 @@ import shutil
 import numpy as np
 import pytest
 
-from casars import tools
+from casars import tasks, tools
+from _ms_fixtures import opened, trial_store
 from test_tools_ms import pinned_casa
 from test_tools_ms_selection_indices import two_spws_dataset
 from test_tools_msmetadata import measures, native_dataset
@@ -294,6 +295,101 @@ def test_ms_getdata_ratio_preserves_infinite_components(native_dataset):
         assert result["ratio_phase"][0, 0, 0] == pytest.approx(np.pi / 4, rel=1e-6)
         assert np.isinf(result["ratio_amplitude"][0, 0, 0])
         assert tool.done()
+
+
+def test_ms_getdata_ratio_zero_model_across_formats(tmp_path):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    tasks.clearcal(vis=source, addmodel=True)
+    with opened(source, writable=True) as table:
+        corrected = np.ones_like(table.getcol("DATA"))
+        model = np.ones_like(corrected)
+        flags = np.zeros_like(table.getcol("FLAG"))
+        corrected[0, :4, 0] = [0, 1 - 2j, 2j, 3 + 4j]
+        model[0, :3, 0] = 0
+        model[0, 3, 0] = 1 + 2j
+        corrected[0, 4, 0] = model[0, 4, 0] = 0
+        flags[0, :2, 0] = True
+        assert table.putcol("CORRECTED_DATA", corrected)
+        assert table.putcol("MODEL_DATA", model)
+        assert table.putcol("FLAG", flags)
+
+    store = tmp_path / "ratio.ps.zarr"
+    converted = tasks.msconvert(vis=source, outputvis=store, outformat="msv4", withpointing=False)
+    assert converted.successful, converted.describe()
+    for path in (source, store):
+        reader = tools.ms()
+        assert reader.open(str(path))
+        try:
+            raw = reader.getdata(["ratio_data", "ratio_phase", "flag"])
+            ratio = raw["ratio_data"][0, :4, 0]
+            np.testing.assert_array_equal(raw["flag"], flags)
+            np.testing.assert_array_equal(ratio.real[:3], [np.nan, np.inf, np.nan])
+            np.testing.assert_array_equal(ratio.imag[:3], [np.nan, -np.inf, np.inf])
+            assert raw["ratio_phase"][0, 1, 0] == pytest.approx(-np.pi / 4)
+            assert ratio[3] == pytest.approx((3 + 4j) / (1 + 2j))
+
+            unflagged = raw["ratio_data"][0, 4, 0]
+            assert np.isnan(unflagged.real) and np.isnan(unflagged.imag)
+
+            names = ["ratio_real", "ratio_imaginary", "ratio_amplitude"]
+            parts = reader.getdata(names)
+            assert set(parts) == set(names)
+            np.testing.assert_array_equal(parts["ratio_real"], raw["ratio_data"].real)
+            np.testing.assert_array_equal(parts["ratio_imaginary"], raw["ratio_data"].imag)
+            np.testing.assert_allclose(parts["ratio_amplitude"], np.abs(raw["ratio_data"]), rtol=3e-7)
+
+            # Only channel averaging masks the fully flagged bin.
+            assert reader.selectchannel(2, 0, 2, 2)
+            averaged = reader.getdata(["ratio_data", "flag"])
+            assert averaged["flag"][0, 0, 0]
+            assert averaged["ratio_data"][0, 0, 0] == 0
+        finally:
+            assert reader.done()
+
+
+def test_ms_getdata_ratio_averages_model_without_spectral_weights(tmp_path):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    tasks.clearcal(vis=source, addmodel=True)
+    with opened(source, writable=True) as table:
+        if "WEIGHT_SPECTRUM" not in table.colnames():
+            assert table.addcols({"WEIGHT_SPECTRUM": {"valueType": "float", "ndim": 2}})
+        shape = table.getcol("DATA").shape
+        weights = np.ones(shape, dtype=np.float32)
+        weights[:, 1::2, :] = 3
+        corrected = np.ones(shape, dtype=np.complex64)
+        model = np.ones_like(corrected)
+        corrected[:, :6, :] = np.array([3, -1, 2, 6, 1 + 2j, 1 + 2j])[:, None]
+        model[:, :6, :] = np.array([3, -1, 1, 3, 1, -1])[:, None]
+        flags = np.zeros(shape, dtype=bool)
+        flags[1, [0, 2, 3], :] = True
+        assert table.putcol("FLAG_ROW", np.zeros(shape[-1], dtype=bool))
+        assert table.putcol("FLAG", flags)
+        assert table.putcol("WEIGHT_SPECTRUM", weights)
+        assert table.putcol("CORRECTED_DATA", corrected)
+        assert table.putcol("MODEL_DATA", model)
+
+    store = tmp_path / "weighted.ps.zarr"
+    converted = tasks.msconvert(vis=source, outputvis=store, outformat="msv4", withpointing=False)
+    assert converted.successful, converted.describe()
+    for path in (source, store):
+        reader = tools.ms()
+        assert reader.open(str(path))
+        try:
+            assert reader.selectchannel(3, 0, 2, 2)
+            result = reader.getdata(["ratio_data", "model_data", "corrected_data", "flag"])
+            ratio = result["ratio_data"]
+            # A weighted model would spuriously cancel in bin 0 and miss true cancellation in bin 2.
+            np.testing.assert_array_equal(result["model_data"][0, :, 0], [1, 2, 0])
+            np.testing.assert_array_equal(result["corrected_data"][0, :, 0], [0, 5, 1 + 2j])
+            np.testing.assert_array_equal(ratio[0, 0], 0)
+            np.testing.assert_array_equal(ratio[0, 1], 2.5)
+            np.testing.assert_array_equal(ratio[:, 2].real, np.inf)
+            np.testing.assert_array_equal(ratio[:, 2].imag, np.inf)
+            np.testing.assert_array_equal(result["flag"][1, :, 0], [False, True, False])
+            np.testing.assert_array_equal(ratio[1, 0], 1)
+            np.testing.assert_array_equal(ratio[1, 1], 0)
+        finally:
+            assert reader.done()
 
 
 def test_ms_getdata_reads_single_precision_float_visibilities(native_dataset):
