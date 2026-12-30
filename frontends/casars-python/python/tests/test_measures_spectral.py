@@ -108,3 +108,49 @@ assert m.doppler()['type']=='doppler'
 """.replace('EXPRESSION',expression)
     result = subprocess.run([sys.executable,'-c',code],capture_output=True,text=True,timeout=10)
     assert result.returncode == 0, result.stderr
+
+
+def test_vector_doppler_resolves_origin_once_without_mutating_input():
+    # A positive optical redshift z sets the origin at f/f0 = 1/(1+z).
+    # Radio velocities then subtract v/c from that ratio in input order.
+    tool = measures()
+    try:
+        velocities = np.array([340., 0., -710.])[::-1]
+        original = velocities.copy()
+        doppler = {
+            'type': 'doppler', 'refer': 'RADIO',
+            'm0': {'value': velocities, 'unit': 'km/s'},
+            'offset': {'type': 'doppler', 'refer': 'OPTICAL', 'm0': {'value': 0.12, 'unit': ''}},
+        }
+        rest = {'value': 1.42, 'unit': 'GHz'}
+        ratio = 1 / 1.12 - original / 299792.458
+        shifted = tool.tofrequency('LSRK', doppler, rest)
+        velocity = tool.toradialvelocity('BARY', doppler)
+        assert 'offset' not in shifted and 'offset' not in velocity
+        np.testing.assert_allclose(shifted['m0']['value'], 1.42e9 * ratio, rtol=2e-14)
+        beta = (1 - ratio**2) / (1 + ratio**2)
+        np.testing.assert_allclose(velocity['m0']['value'], 299792458 * beta, rtol=2e-14)
+        np.testing.assert_array_equal(velocities, original)
+        assert not np.shares_memory(velocities, shifted['m0']['value'])
+    finally:
+        tool.done()
+
+
+def test_todoppler_singleton_uses_raw_velocity_and_returns_scalar():
+    tool = measures()
+    try:
+        # Direct conversion uses the velocity itself, even with a reference origin.
+        velocity = {
+            'type': 'radialvelocity', 'refer': 'BARY',
+            'm0': {'value': np.array([-120.]), 'unit': 'km/s'},
+            'offset': {'type': 'radialvelocity', 'refer': 'BARY',
+                       'm0': {'value': 50., 'unit': 'km/s'}},
+        }
+        beta = -120. / 299792.458
+        expected = 299792458. * np.expm1(np.arctanh(beta))
+        result = tool.todoppler('OPTICAL', velocity)
+        assert isinstance(result['m0']['value'], float)
+        compare(result, {'type': 'doppler', 'refer': 'OPTICAL',
+                         'm0': {'value': expected, 'unit': 'm/s'}})
+    finally:
+        tool.done()
