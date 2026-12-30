@@ -22,8 +22,8 @@
 //! in each window's correlations and the beam's power, per channel; each
 //! shape's transform ([`ShapeTransform`]); and, for each observed field,
 //! each component's rotation (a scan is phased on its field's direction).
-//! Native-frame transforms are rebuilt once per integration, as CASA's
-//! component machine does, using the first antenna's position.
+//! Only epoch-dependent transforms are rebuilt at each integration,
+//! using the first antenna's position.
 //! A row then takes one rotation and one phasor per component, and each
 //! channel advances the phasor by the channel spacing's rotation: a
 //! window's channels are evenly spaced (`setspwindow`).
@@ -361,12 +361,14 @@ impl ComponentPrediction {
                 .map_or(0, |squint| squint.resident_bytes())
     }
 
+    // The phase centre is J2000. Unlike the beam lookup, the UVW rotation
+    // for ordinary B1950 uses the observation epoch (B1950_VLA uses 1979.9).
+    fn projection_needs_epoch(direction: &MDirection) -> bool {
+        direction.refer() == DirectionRef::B1950 || !super::fixed_direction_frame(direction.refer())
+    }
+
     pub(crate) fn needs_epoch(&self) -> bool {
-        self.squint.is_some()
-            || self
-                .directions
-                .iter()
-                .any(|direction| direction.refer() != DirectionRef::J2000)
+        self.squint.is_some() || self.directions.iter().any(Self::projection_needs_epoch)
     }
 
     pub(crate) fn covers_scan(&self, scan: usize) -> bool {
@@ -455,6 +457,7 @@ impl ComponentPrediction {
             let direction = &self.directions[component];
             let mut beam_context = context;
             let mut flux_state = None;
+            let timed_projection = Self::projection_needs_epoch(direction);
             let mut projection = *initial_projection;
             let mut epoch = None;
             for (row, (uvw_m, time_s)) in rows.clone().enumerate() {
@@ -473,7 +476,7 @@ impl ComponentPrediction {
                 } else {
                     time_s
                 };
-                if direction.refer() != DirectionRef::J2000 && epoch != Some(time_s) {
+                if timed_projection && epoch != Some(time_s) {
                     let current = self
                         .frame
                         .clone()
