@@ -15213,3 +15213,28 @@ When checking whether a Levenberg-Marquardt trial step has positive predicted re
 - Affected code: `casatools/src/code/mstransform/TVI/DenoisingLib.cc:548–570` (`IterativelyReweightedLeastSquares::updateWeights`)
 
 In `DenoisingLib`, `updateWeights` stores each active sample's absolute residual into `weights(idx)` and then normalizes only entries with `weights(idx) > 0` via `(maxResidual - weights(idx)) / maxResidual`. Any active sample that lands on the fitted polynomial (`residual == 0`) is left with weight `0.0` (dropped from subsequent passes instead of receiving weight `1.0`). Furthermore, when all active samples tie at `maxResidual` (for example symmetric observations `[(0, 101, 1), (1, 99, 1)]`), every weight becomes `0.0`, wiping a `100` continuum estimate to `0.0` on pass 2. `casa-rs` tracks active channels separately so zero-residual active samples receive weight `1.0`, and stops early returning the prior pass's coefficients whenever no active samples survive a tie at `maxResidual`.
+
+## `immoments` moment 2 (`weighted_dispersion_coord`) suffers catastrophic cancellation at large coordinate offsets (#3387)
+
+- Status: CASA 6.7.6.14 numerical defect; owner approved centered `f64` dispersion in `casa-rs` (original reference snapshots and tolerances preserved)
+- Affected code: `casatools/src/code/imageanalysis/ImageAnalysis/MomentCalcBase.tcc` (`MomentCalcBase<T>::setCalcMoments`, lines 663–677 in the inspected CASA 6.7.5.18 source checkout; runtime verified against pinned CASA 6.7.6.14)
+
+`MomentCalcBase<T>::setCalcMoments` computes the intensity-weighted coordinate dispersion (`IM::WEIGHTED_DISPERSION_COORDINATE`, moment `2`) as `(s2 / s0) - mean_f32 * mean_f32`, where `mean_f32 = T(s1 / s0)` is narrowed to `float32` before squaring, then takes `abs()` and `sqrt()` if `> 0.0`. At large coordinate offsets (such as radio velocities near `10,000` km/s, where `mean_f32^2 ~ 10^8` has an `f32` ULP of `8`), subtracting two large nearly equal numbers destroys the true variance.
+
+Verified on pinned CASA 6.7.6.14 with synthetic `[1, 1, 2]` `float32` spectral cubes (`restfreq = 1.0e9 Hz`, radio velocity convention `v = c * (1 - f / restfreq)`, `dv = 0.2 km/s`, `Jy/beam`, equal unmasked intensities `[1.0, 1.0]` except as noted; analytic population standard deviation `0.1 km/s`):
+
+| Case | Channel offset (km/s) | CASA 6.7.6.14 moment 2 (km/s) | Mask | `casa-rs` (centered `f64`) | Analytic |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Equal `[1.0, 1.0]`, `dv = +0.2` | `0` | `0.09999999403953552` | `True` | `0.1` | `0.1` |
+| Equal `[1.0, 1.0]`, `dv = +0.2` | `10,000` | `2.831960439682007` | `True` | `0.1` | `0.1` |
+| Equal `[1.0, 1.0]`, `dv = +0.2` | `11,621` | `3.6359317302703857` | `True` | `0.1` | `0.1` |
+| Equal `[-1.0, -1.0]`, `dv = +0.2` | `10,000` | `2.831960439682007` | `True` | `0.1` | `0.1` |
+| Reversed `[1.0, 1.0]`, `dv = -0.2` | `11,621` | `3.3436508178710938` | `True` | `0.1` | `0.1` |
+| Single valid `[1.0, masked]`, `dv = +0.2` | `10,000` | `0.00032296768040396273` | `True` | `0.0` (masked) | `0.0` (masked) |
+| Mixed `[1.0, -0.5]`, `dv = +0.2` | `10,000` | `0.1999991536140442` | `True` | `0.2828427` | `sqrt(abs(-0.08)) = 0.2828427` |
+
+`casa-rs` (`libs/casa/casa-imageanalysis/src/analysis/immoments/collapse.rs::calculate`) previously mirrored CASA's raw `(squares / sum - mean_f32^2)` difference and reproduced `2.8319604` at `10,000` km/s. It now centers coordinates in `f64` on the first nonzero-weight sample (`origin`), computes `mean_offset = sum(v_i * (x_i - origin)) / sum` and `centered = sum(v_i * ((x_i - origin) - mean_offset)^2)`, and evaluates `variance = (centered / sum).abs()` in `f64` before `variance > 0.0` and `sqrt()`.
+
+Rationale: dispersion is physically translation-invariant. Centering in `f64` restores exact `0.1 km/s` across arbitrary offsets and masks single-sample / identical-coordinate profiles cleanly, while preserving CASA's `abs(variance)` convention for negative-variance mixed-sign weights (verified on `[1.0, -0.5]` at `0` km/s, `dv = 1.0`, where CASA returns `1.4142135381698608 = sqrt(abs(-2.0))`, mask `True`), as well as moment 0/1, units, masks, `includepix`/`excludepix`, and output naming.
+
+This same defect corrupts the preserved `libs/casacore/casa-images/tests/data/immoments/expected.json` CASA 6.7.6.14 snapshot for `all_positive.out.weighted_dispersion_coord` (`cube.im`, `restfreq = 1420405751.7860003 Hz`, channel velocities `1141.366..1140.522 km/s`, `dv = -0.211061 km/s`): the raw `s2/s0 - mean_f32^2` formula yields values ranging from `0.0746042` (pixel `[1, 0, 1]`, true `0.2983504`) to `0.5133170` (pixel `[2, 1, 2]`, true `0.2984617`), and `0.3476677` at `[0, 0, 0]` (true `0.2110611`). With centered `f64` dispersion, all 24 pixels match independent centered `f64` weighted standard deviation to `<= 1.5e-8 km/s`. The original `expected.json` snapshot and global comparison tolerances remain unchanged; `frontends/casars-cli/tests/immoments_casa.rs` and `frontends/casars-python/python/tests/test_immoments.py` verify that `expected.json` matches the raw cancellation formula while native `all_positive.out.weighted_dispersion_coord` matches independent centered `f64` within `1e-6`, keeping the original `1e-5` / `atol=1e-6, rtol=1e-5` comparison against CASA on every other product and metadata field.

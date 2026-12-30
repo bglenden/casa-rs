@@ -299,11 +299,20 @@ fn calculate(
         0 => Some(sum * scale),
         1 if sum != 0.0 => Some(weighted_mean()?),
         2 if sum != 0.0 => {
-            let mean = weighted_mean()? as f32;
-            let squares = sum_samples(samples, cancellation, |sample| {
-                sample.value * sample.position * sample.position
+            // Center coordinates in f64 on the first nonzero-weight sample to avoid
+            // catastrophic cancellation in CASA's `s2/s0 - mean_f32^2` formula (#3387).
+            let origin = samples
+                .iter()
+                .find(|sample| sample.value != 0.0)
+                .map_or(samples[0].position, |sample| sample.position);
+            let mean_offset = sum_samples(samples, cancellation, |sample| {
+                sample.value * (sample.position - origin)
+            })? / sum;
+            let centered = sum_samples(samples, cancellation, |sample| {
+                let offset = (sample.position - origin) - mean_offset;
+                sample.value * offset * offset
             })?;
-            let variance = f64::from(((squares / sum - f64::from(mean * mean)) as f32).abs());
+            let variance = (centered / sum).abs();
             (variance > 0.0).then(|| variance.sqrt())
         }
         3 => {

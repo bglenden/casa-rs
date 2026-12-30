@@ -163,7 +163,9 @@ fn moments_match_pinned_casa_images() {
                     .any(|item| item["outfile"] == json!(path.canonicalize().unwrap())),
                 "{name}{suffix}"
             );
-            validate_product(&path, image);
+            let source = (name == "all_positive" && suffix == ".weighted_dispersion_coord")
+                .then(|| workspace.path().join(case["imagename"].as_str().unwrap()));
+            validate_product(&path, image, source.as_deref(), &case["params"]);
         }
     }
 }
@@ -217,7 +219,7 @@ fn publication_keeps_source_tables_and_existing_entries_safe() {
     assert_eq!(fs::read_link(dangling).unwrap(), Path::new("missing"));
 }
 
-fn validate_product(path: &Path, oracle: &Value) {
+fn validate_product(path: &Path, oracle: &Value, dispersion_source: Option<&Path>, params: &Value) {
     let image = PagedImage::<f32>::open(path).unwrap();
     let data = image
         .get_slice(&vec![0; image.shape().len()], image.shape())
@@ -235,6 +237,8 @@ fn validate_product(path: &Path, oracle: &Value) {
     let values = oracle["pixels"].as_array().unwrap();
     let validity = oracle["mask"].as_array().unwrap();
     assert_eq!(values.len(), data.len());
+    let expected_dispersion =
+        dispersion_source.map(|src| cube_dispersion_expectations(src, params));
     for (mut offset, (pixel, mask)) in values.iter().zip(validity).enumerate() {
         let index = image
             .shape()
@@ -254,12 +258,37 @@ fn validate_product(path: &Path, oracle: &Value) {
         if valid[&index[..]] {
             let expected = pixel.as_f64().unwrap();
             let got = f64::from(data[&index[..]]);
-            assert!(
-                (expected - got).abs() <= 1e-5 * expected.abs().max(1.0),
-                "{} at {index:?}: CASA {expected}, native {got}",
-                path.display()
-            );
+            if let Some((ref centered, ref casa_raw)) = expected_dispersion {
+                let linear = index[0] + image.shape()[0] * (index[1] + image.shape()[1] * index[2]);
+                assert!(
+                    (expected - casa_raw[linear]).abs() <= 1e-5,
+                    "{} at {index:?}: expected.json {expected} != raw CASA formula {}",
+                    path.display(),
+                    casa_raw[linear]
+                );
+                assert!(
+                    (got - centered[linear]).abs() <= 1e-6,
+                    "{} at {index:?}: centered f64 {}, native {got}",
+                    path.display(),
+                    centered[linear]
+                );
+            } else {
+                assert!(
+                    (expected - got).abs() <= 1e-5 * expected.abs().max(1.0),
+                    "{} at {index:?}: CASA {expected}, native {got}",
+                    path.display()
+                );
+            }
         }
+    }
+    if let Some((centered, casa_raw)) = expected_dispersion {
+        assert!(
+            centered
+                .iter()
+                .zip(casa_raw)
+                .any(|(c, r)| (c - r).abs() > 0.2),
+            "expected preserved CASA snapshot to exhibit #3387 cancellation"
+        );
     }
     let history = image.history().unwrap();
     assert!(
@@ -268,4 +297,61 @@ fn validate_product(path: &Path, oracle: &Value) {
             .any(|line| line == "CASA immoments oracle input")
     );
     assert!(history.iter().any(|line| line.starts_with("immoments(")));
+}
+
+fn cube_dispersion_expectations(source: &Path, params: &Value) -> (Vec<f64>, Vec<f64>) {
+    const C_KM_S: f64 = 299_792.458;
+    let cube = PagedImage::<f32>::open(source).unwrap();
+    let shape = cube.shape().to_vec();
+    let data = cube.get_slice(&vec![0; shape.len()], &shape).unwrap();
+    let mask = cube.get_mask().unwrap();
+    let record = cube.coordinates().to_record();
+    let Some(casa_core::Value::Record(spectral)) = record.get("spectral2") else {
+        panic!("missing spectral2 coordinate in {}", source.display());
+    };
+    let Some(casa_core::Value::Scalar(casa_core::ScalarValue::Float64(rest))) =
+        spectral.get("restfreq")
+    else {
+        panic!("missing restfreq in {}", source.display());
+    };
+    let vels: Vec<f64> = (0..shape[3])
+        .map(|k| {
+            let world = cube
+                .coordinates()
+                .to_world(&[0.0, 0.0, 0.0, k as f64])
+                .unwrap();
+            C_KM_S * (1.0 - world[3] / rest)
+        })
+        .collect();
+    let limits = params["includepix"].as_array().unwrap();
+    let (lo, hi) = (limits[0].as_f64().unwrap(), limits[1].as_f64().unwrap());
+    let mut centered = Vec::new();
+    let mut casa_raw = Vec::new();
+    for s in 0..shape[2] {
+        for y in 0..shape[1] {
+            for x in 0..shape[0] {
+                let samples: Vec<(f64, f64)> = (0..shape[3])
+                    .filter_map(|k| {
+                        let v = f64::from(data[[x, y, s, k]]);
+                        let keep = mask.as_ref().is_none_or(|m| m[[x, y, s, k]]);
+                        (keep && v >= lo && v <= hi).then_some((v, vels[k]))
+                    })
+                    .collect();
+                let s0: f64 = samples.iter().map(|(v, _)| v).sum();
+                let mu = samples.iter().map(|(v, p)| v * p).sum::<f64>() / s0;
+                let var = (samples
+                    .iter()
+                    .map(|(v, p)| v * (p - mu) * (p - mu))
+                    .sum::<f64>()
+                    / s0)
+                    .abs();
+                centered.push(var.sqrt());
+                let s2: f64 = samples.iter().map(|(v, p)| v * p * p).sum();
+                let mu32 = mu as f32;
+                let raw_var = f64::from(((s2 / s0 - f64::from(mu32 * mu32)) as f32).abs());
+                casa_raw.push(raw_var.sqrt());
+            }
+        }
+    }
+    (centered, casa_raw)
 }

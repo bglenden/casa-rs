@@ -181,8 +181,47 @@ Path("readback.json").write_text(json.dumps(output, allow_nan=False))
         for key in ("reference_pixel", "reference_value", "first_world"):
             np.testing.assert_allclose(actual[key], reference[key], atol=1e-8, rtol=1e-10, err_msg=name)
         mask = np.asarray(reference["mask"])
-        np.testing.assert_allclose(
-            np.asarray(actual["pixels"])[mask].astype(float),
-            np.asarray(reference["pixels"])[mask].astype(float),
-            atol=1e-6, rtol=1e-5, err_msg=name,
-        )
+        actual_pixels = np.asarray(actual["pixels"])[mask].astype(float)
+        reference_pixels = np.asarray(reference["pixels"])[mask].astype(float)
+        if name == "all_positive.out.weighted_dispersion_coord":
+            centered, casa_raw = _cube_dispersion_expectations(
+                workspace / CASES["all_positive"]["imagename"],
+                CASES["all_positive"]["params"]["includepix"],
+            )
+            np.testing.assert_allclose(reference_pixels, casa_raw, atol=1e-5, rtol=0, err_msg=name)
+            np.testing.assert_allclose(actual_pixels, centered, atol=1e-6, rtol=0, err_msg=name)
+            assert np.max(np.abs(centered - casa_raw)) > 0.2
+        else:
+            np.testing.assert_allclose(
+                actual_pixels, reference_pixels, atol=1e-6, rtol=1e-5, err_msg=name
+            )
+
+
+def _cube_dispersion_expectations(source, includepix):
+    c_km_s = 299792.458
+    image = tools.image()
+    assert image.open(str(source))
+    data = image.getchunk()
+    mask = image.getchunk(getmask=True)
+    rest = float(image.coordsys().restfrequency()["value"][0])
+    vels = np.array([
+        c_km_s * (1.0 - image.toworld([0, 0, 0, k])["numeric"][3] / rest)
+        for k in range(data.shape[3])
+    ])
+    image.done()
+    lo, hi = includepix
+    centered = []
+    casa_raw = []
+    for s in range(data.shape[2]):
+        for y in range(data.shape[1]):
+            for x in range(data.shape[0]):
+                keep = mask[x, y, s] & (data[x, y, s] >= lo) & (data[x, y, s] <= hi)
+                w = data[x, y, s][keep].astype(np.float64)
+                p = vels[keep]
+                s0 = np.sum(w)
+                mu = np.sum(w * p) / s0
+                centered.append(np.sqrt(np.abs(np.sum(w * (p - mu) ** 2) / s0)))
+                s2 = np.sum(w * p * p)
+                mu32 = np.float32(mu)
+                casa_raw.append(np.sqrt(np.abs(np.float32(s2 / s0 - np.float64(np.float32(mu32 * mu32))))))
+    return np.asarray(centered), np.asarray(casa_raw)
