@@ -96,7 +96,10 @@ pub(super) fn read_ssm_string_array_value(
     fixed_shape: Option<&[i32]>,
 ) -> Result<Option<Value>, StorageError> {
     if length == 0 {
-        return Ok(None);
+        return match fixed_shape {
+            Some(shape) => string_arrays::decode_empty_fixed(shape).map(Some),
+            None => Ok(None),
+        };
     }
     let block = read_ssm_string_bytes(file, header, buckets, bucket_nr, offset, length)?;
     string_arrays::decode(&block, fixed_shape).map(Some)

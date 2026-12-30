@@ -21,9 +21,7 @@ pub(crate) fn read_ssm_file_columns(
 
     // Lazily open the shared array file for indirect columns.
     let mut array_reader: Option<StManArrayFileReader> = if has_indirect {
-        let mut arr_path = file_path.as_os_str().to_os_string();
-        arr_path.push("i");
-        let arr_pathbuf = std::path::PathBuf::from(arr_path);
+        let arr_pathbuf = indirect_array_path(file_path);
         if DataFile::is_file(&arr_pathbuf) {
             Some(StManArrayFileReader::open(&arr_pathbuf, header.big_endian)?)
         } else {

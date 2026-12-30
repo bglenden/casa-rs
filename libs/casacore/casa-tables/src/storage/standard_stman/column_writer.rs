@@ -19,17 +19,19 @@
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use casa_core::{ArrayValue, RecordValue, Value};
 use ndarray::{ArrayD, IxDyn};
 
 use super::index::{StreamIndex, write_group_indexes};
+use super::string_buckets::HEADER_BYTES as STRING_BUCKET_HEADER_BYTES;
 use super::{
     CasacoreDataType, ColumnDescContents, ColumnSources, StManArrayFileWriter, StorageError,
-    StringBuckets, bucket_offset, canonical_element_size, is_ssm_fixed_string, is_ssm_indirect,
-    is_ssm_variable_string, new_ssm_bucket_layout_with_policy, serialize_ssm_dm_blob_mapped,
-    ssm_cell_element_count, write_cell_to_bucket, write_i64_be, write_i64_le,
+    StringBuckets, bucket_offset, canonical_element_size, indirect_array_path, is_ssm_fixed_string,
+    is_ssm_indirect, is_ssm_string_bucket_column, new_ssm_bucket_layout_with_policy,
+    serialize_ssm_dm_blob_mapped, ssm_cell_element_count, write_cell_to_bucket,
+    write_i64_canonical,
 };
 
 /// The cells a StandardStMan file is written from, by column and row.
@@ -100,15 +102,15 @@ impl SsmCells for RowCells<'_> {
 }
 
 /// Bits a row of each column takes in a data bucket: the bits of its
-/// elements; 12 bytes for a variable-length string's reference; 8 bytes for
-/// an indirect cell's array-file offset.
+/// elements; 12 bytes for a variable-length string's or string array's
+/// reference; 8 bytes for an indirect cell's array-file offset.
 fn column_bits(col_descs: &[ColumnDescContents]) -> Vec<usize> {
     col_descs
         .iter()
         .map(|desc| {
             if is_ssm_fixed_string(desc) {
-                desc.max_length as usize * ssm_cell_element_count(desc) * 8
-            } else if is_ssm_variable_string(desc) {
+                desc.max_length as usize * 8
+            } else if is_ssm_string_bucket_column(desc) {
                 96
             } else if is_ssm_indirect(desc) {
                 64
@@ -164,6 +166,11 @@ fn data_streams(
     size: usize,
     new_table_rows_per_bucket: Option<u32>,
 ) -> Result<Vec<StreamIndex>, StorageError> {
+    if size <= STRING_BUCKET_HEADER_BYTES {
+        return Err(StorageError::FormatMismatch(format!(
+            "StandardStMan bucket size {size} must exceed {STRING_BUCKET_HEADER_BYTES} bytes"
+        )));
+    }
     let mut groups = vec![(0usize, 0usize)];
     for (index, &width) in bits.iter().enumerate() {
         let bytes = width.div_ceil(8);
@@ -227,19 +234,8 @@ pub(super) fn write_ssm_file_columns_with_layout(
 ) -> Result<Vec<u8>, StorageError> {
     let nrrow = cells.row_count();
     let ncol = col_descs.len();
-    // The shared array file of indirect columns (SSM's version 0, without
-    // reference counts).
-    let mut array_writer = if col_descs.iter().any(is_ssm_indirect) {
-        let mut path = file_path.as_os_str().to_os_string();
-        path.push("i");
-        Some(StManArrayFileWriter::create(
-            &PathBuf::from(path),
-            big_endian,
-            0,
-        )?)
-    } else {
-        None
-    };
+    // Validate bucket geometry and stream layout BEFORE creating or truncating
+    // any on-disk file (including the companion `.fNi` array file).
     let bits = column_bits(col_descs);
     let (bucket, cache_size) = inherited.unwrap_or((None, 2));
     let (default_rows, bucket_size) = if let Some(size) = bucket {
@@ -263,6 +259,18 @@ pub(super) fn write_ssm_file_columns_with_layout(
         }
         first_column += stream.columns;
     }
+
+    // The shared array file of indirect columns (SSM's version 0, without
+    // reference counts).
+    let mut array_writer = if col_descs.iter().any(is_ssm_indirect) {
+        Some(StManArrayFileWriter::create(
+            &indirect_array_path(file_path),
+            big_endian,
+            0,
+        )?)
+    } else {
+        None
+    };
 
     let mut file = File::create(file_path)?;
     let mut strings = StringBuckets::after(nr_data_buckets);
@@ -288,12 +296,7 @@ pub(super) fn write_ssm_file_columns_with_layout(
                         .as_mut()
                         .expect("indirect columns have an array file");
                     let offset = write_indirect_cell(writer, desc, value.as_deref())?;
-                    let cell = &mut slice[row_in_bucket * 8..];
-                    if big_endian {
-                        write_i64_be(cell, offset);
-                    } else {
-                        write_i64_le(cell, offset);
-                    }
+                    write_i64_canonical(&mut slice[row_in_bucket * 8..], offset, big_endian);
                 } else {
                     write_cell_to_bucket(
                         &mut slice,

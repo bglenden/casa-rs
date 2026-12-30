@@ -14,13 +14,46 @@ use super::StorageError;
 /// shape (its dimension count, each extent) and a filled flag, the strings
 /// following only when the flag is set. A 0-dimensional shape is
 /// casacore's empty `IPosition`, an array of no elements, read as `[0]`.
+pub(super) fn decode_empty_fixed(fixed_shape: &[i32]) -> Result<Value, StorageError> {
+    let shape = parse_fixed_shape(fixed_shape)?;
+    let nrelem = checked_element_count(&shape)?;
+    let mut values = Vec::new();
+    values.try_reserve_exact(nrelem).map_err(|error| {
+        StorageError::FormatMismatch(format!("cannot allocate SSM string array: {error}"))
+    })?;
+    values.resize(nrelem, String::new());
+    let arr = ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&shape).f(), values)
+        .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
+    Ok(Value::Array(ArrayValue::String(arr)))
+}
+
+fn parse_fixed_shape(fixed_shape: &[i32]) -> Result<Vec<usize>, StorageError> {
+    fixed_shape
+        .iter()
+        .map(|&dim| {
+            usize::try_from(dim).map_err(|_| {
+                StorageError::FormatMismatch(
+                    "SSM string array fixed shape contains negative extent".to_string(),
+                )
+            })
+        })
+        .collect()
+}
+
+fn checked_element_count(shape: &[usize]) -> Result<usize, StorageError> {
+    shape.iter().try_fold(1usize, |acc, &dim| {
+        acc.checked_mul(dim).ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "SSM string array shape product overflow for shape {:?}",
+                shape
+            ))
+        })
+    })
+}
+
 pub(super) fn decode(block: &[u8], fixed_shape: Option<&[i32]>) -> Result<Value, StorageError> {
     let (shape, mut pos, filled_flag) = if let Some(shape) = fixed_shape {
-        (
-            shape.iter().map(|&dim| dim as usize).collect::<Vec<_>>(),
-            0usize,
-            true,
-        )
+        (parse_fixed_shape(shape)?, 0usize, true)
     } else {
         if block.len() < 8 {
             return Err(StorageError::FormatMismatch(
@@ -28,7 +61,14 @@ pub(super) fn decode(block: &[u8], fixed_shape: Option<&[i32]>) -> Result<Value,
             ));
         }
         let ndim = u32::from_be_bytes([block[0], block[1], block[2], block[3]]) as usize;
-        let shape_bytes = 4 + ndim * 4 + 4;
+        let shape_bytes = ndim
+            .checked_mul(4)
+            .and_then(|bytes| bytes.checked_add(8))
+            .ok_or_else(|| {
+                StorageError::FormatMismatch(
+                    "SSM string array dimension count overflow".to_string(),
+                )
+            })?;
         if block.len() < shape_bytes {
             return Err(StorageError::FormatMismatch(
                 "SSM string array block too short for declared shape".to_string(),
@@ -56,18 +96,26 @@ pub(super) fn decode(block: &[u8], fixed_shape: Option<&[i32]>) -> Result<Value,
         (shape, pos + 4, filled_flag)
     };
 
-    let nrelem = shape.iter().try_fold(1usize, |acc, &dim| {
-        acc.checked_mul(dim).ok_or_else(|| {
-            StorageError::FormatMismatch(format!(
-                "SSM string array shape product overflow for shape {:?}",
-                shape
-            ))
-        })
+    let nrelem = checked_element_count(&shape)?;
+    if filled_flag
+        && nrelem
+            .checked_mul(4)
+            .is_none_or(|min_bytes| min_bytes > block.len() - pos)
+    {
+        return Err(StorageError::FormatMismatch(
+            "SSM string array: block too short for declared element count".to_string(),
+        ));
+    }
+    let mut values = Vec::new();
+    values.try_reserve_exact(nrelem).map_err(|error| {
+        StorageError::FormatMismatch(format!("cannot allocate SSM string array: {error}"))
     })?;
-    let mut values = Vec::with_capacity(nrelem);
     if filled_flag {
         for _ in 0..nrelem {
-            if pos + 4 > block.len() {
+            let len_end = pos.checked_add(4).ok_or_else(|| {
+                StorageError::FormatMismatch("SSM string array offset overflow".to_string())
+            })?;
+            if len_end > block.len() {
                 return Err(StorageError::FormatMismatch(
                     "SSM string array: block too short for element length prefix".to_string(),
                 ));
@@ -75,15 +123,18 @@ pub(super) fn decode(block: &[u8], fixed_shape: Option<&[i32]>) -> Result<Value,
             let slen =
                 u32::from_be_bytes([block[pos], block[pos + 1], block[pos + 2], block[pos + 3]])
                     as usize;
-            pos += 4;
-            if pos + slen > block.len() {
+            pos = len_end;
+            let payload_end = pos.checked_add(slen).ok_or_else(|| {
+                StorageError::FormatMismatch("SSM string array payload offset overflow".to_string())
+            })?;
+            if payload_end > block.len() {
                 return Err(StorageError::FormatMismatch(
                     "SSM string array: block too short for element payload".to_string(),
                 ));
             }
-            let s = String::from_utf8(block[pos..pos + slen].to_vec())
+            let s = String::from_utf8(block[pos..payload_end].to_vec())
                 .map_err(|e| StorageError::FormatMismatch(format!("invalid UTF-8: {e}")))?;
-            pos += slen;
+            pos = payload_end;
             values.push(s);
         }
     } else {

@@ -232,8 +232,8 @@ pub(super) fn write_ssm_file_in_memory(
         .iter()
         .map(|c| {
             if is_ssm_fixed_string(c) {
-                c.max_length as usize * ssm_cell_element_count(c) * 8
-            } else if is_ssm_variable_string(c) {
+                c.max_length as usize * 8
+            } else if is_ssm_string_bucket_column(c) {
                 96 // 12 bytes = 3 ints (bucketNr, offset, length) per row
             } else if is_ssm_indirect(c) {
                 64 // i64 offset = 8 bytes = 64 bits
@@ -332,11 +332,7 @@ pub(super) fn write_ssm_file_in_memory(
                 let offset = write_reference_payload(writer, *dt, col_desc, value)?;
                 let byte_off = col_off + row_in_bucket * 8;
                 // Write i64 offset in canonical byte order.
-                if big_endian {
-                    write_i64_be(&mut bucket[byte_off..], offset);
-                } else {
-                    write_i64_le(&mut bucket[byte_off..], offset);
-                }
+                write_i64_canonical(&mut bucket[byte_off..], offset, big_endian);
             } else {
                 write_cell_to_bucket(
                     bucket,
@@ -434,6 +430,7 @@ fn finish_reference_file(
         nr_data_buckets as u32,
         rows_per_bucket,
         ncol as i32,
+        &[],
         &last_row,
         &bucket_number,
         big_endian,
@@ -453,7 +450,7 @@ fn finish_reference_file(
     let first_idx_bucket = (nr_data_buckets + nr_string_buckets) as i32;
     let nr_buckets = nr_data_buckets + nr_string_buckets + nr_idx_buckets;
 
-    // 8. Write the 512-byte header (BE AipsIO framing, v3)
+    // 8. Write the 512-byte header (table-endian AipsIO framing, v3)
     let header_buf = serialize_ssm_header(
         bucket_size,
         nr_buckets as u32,
@@ -462,7 +459,7 @@ fn finish_reference_file(
         nr_idx_buckets as u32,
         first_idx_bucket,
         index::index_bucket_offset(index_data.len(), bucket_size as usize),
-        last_string_bucket(nr_data_buckets, nr_string_buckets),
+        last_string_bucket(nr_data_buckets, nr_string_buckets)?,
         index_data.len() as u32,
         1, // nr_indices (single index for all columns)
         2, // persistent cache size
@@ -548,14 +545,16 @@ pub(super) fn write_ssm_fixed_scalar_sources_streaming(
         .unwrap_or(0);
     let mut encoded =
         Vec::with_capacity(SCALAR_BLOCK_CELLS.min(rows_per_bucket as usize) * widest_cell);
+    let mut bucket = vec![0u8; bucket_size as usize];
+    let mut written_columns = vec![false; ncol];
     for bucket_index in 0..nr_data_buckets {
-        let mut bucket = vec![0u8; bucket_size as usize];
+        bucket.fill(0);
         let first_row = bucket_index * rows_per_bucket as usize;
         let end_row = (first_row + rows_per_bucket as usize).min(nrrow);
         let rows_in_bucket = end_row - first_row;
         // A column is written whole when it is one constant run or its
         // source encodes a block of cells; the rest go cell by cell.
-        let mut written_columns = vec![false; ncol];
+        written_columns.fill(false);
         for (col_idx, col_desc) in col_descs.iter().enumerate() {
             let column_offset = column_offsets[col_idx] as usize;
             if let Some([run]) = scalar_columns.scalar_runs(col_idx)
@@ -763,6 +762,153 @@ pub(super) fn no_string_buckets(_: &[u8]) -> Result<(usize, usize), StorageError
     ))
 }
 
+fn write_ssm_string_ref(
+    slot: &mut [u8],
+    abs_bucket: usize,
+    sb_offset: usize,
+    len: usize,
+    big_endian: bool,
+) -> Result<(), StorageError> {
+    let bucket = i32::try_from(abs_bucket).map_err(|_| {
+        StorageError::FormatMismatch("SSM string bucket number exceeds i32".to_string())
+    })?;
+    let offset = i32::try_from(sb_offset).map_err(|_| {
+        StorageError::FormatMismatch("SSM string bucket offset exceeds i32".to_string())
+    })?;
+    let length = i32::try_from(len)
+        .map_err(|_| StorageError::FormatMismatch("SSM string length exceeds i32".to_string()))?;
+    if big_endian {
+        write_i32_be(slot, bucket);
+        write_i32_be(&mut slot[4..], offset);
+        write_i32_be(&mut slot[8..], length);
+    } else {
+        write_i32_le(slot, bucket);
+        write_i32_le(&mut slot[4..], offset);
+        write_i32_le(&mut slot[8..], length);
+    }
+    Ok(())
+}
+
+fn write_string_array_to_bucket(
+    slot: &mut [u8],
+    col_desc: &ColumnDescContents,
+    value: Option<&casa_core::Value>,
+    strings: &mut StoreStrings<'_>,
+    string_bucket_base: usize,
+    big_endian: bool,
+) -> Result<(), StorageError> {
+    use casa_core::{ArrayValue, Value};
+
+    let (shape, elements) = match value {
+        Some(Value::Array(ArrayValue::String(arr))) => {
+            if !col_desc.shape.is_empty() {
+                let matches = arr.shape().len() == col_desc.shape.len()
+                    && arr
+                        .shape()
+                        .iter()
+                        .zip(&col_desc.shape)
+                        .all(|(&actual, &expected)| usize::try_from(expected) == Ok(actual));
+                if !matches {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "SSM fixed-shape string array column '{}' shape {:?} does not match {:?}",
+                        col_desc.col_name,
+                        arr.shape(),
+                        col_desc.shape
+                    )));
+                }
+            }
+            (
+                stored_shape(arr.shape()),
+                arr.t().into_iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+        }
+        // An unwritten cell of a variable-shape column stays undefined:
+        // casacore's SSMIndStringColumn reads a zero length as no array.
+        _ if col_desc.shape.is_empty() => return Ok(()),
+        _ => {
+            let shape: Vec<usize> = col_desc
+                .shape
+                .iter()
+                .map(|&dim| {
+                    usize::try_from(dim).map_err(|_| {
+                        StorageError::FormatMismatch(format!(
+                            "SSM string array column '{}' has negative shape extent",
+                            col_desc.col_name
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let count = shape.iter().product();
+            (shape, vec![""; count])
+        }
+    };
+    if col_desc.max_length > 0 {
+        let max_len = col_desc.max_length as usize;
+        for &s in &elements {
+            if s.len() > max_len {
+                return Err(StorageError::FormatMismatch(format!(
+                    "SSM string array column '{}' element of {} bytes exceeds max_length {max_len}",
+                    col_desc.col_name,
+                    s.len()
+                )));
+            }
+        }
+    }
+
+    // Variable shapes' ndim, shape and filled flag, then each element's length
+    // and bytes (omitted when variable-shape and all elements are empty,
+    // matching SSMStringHandler::putShape).
+    let variable_shape = col_desc.shape.is_empty();
+    let filled = !variable_shape || elements.iter().any(|s| !s.is_empty());
+    let prefix = if variable_shape {
+        4 * (shape.len() + 2)
+    } else {
+        0
+    };
+    let elem_bytes = if filled {
+        elements.iter().map(|s| 4 + s.len()).sum::<usize>()
+    } else {
+        0
+    };
+    let mut block = Vec::with_capacity(prefix + elem_bytes);
+    if variable_shape {
+        let ndim = u32::try_from(shape.len()).map_err(|_| {
+            StorageError::FormatMismatch("SSM string array ndim exceeds u32".into())
+        })?;
+        block.extend_from_slice(&ndim.to_be_bytes());
+        for &dim in &shape {
+            let extent = i32::try_from(dim).map_err(|_| {
+                StorageError::FormatMismatch("SSM string array extent exceeds i32".into())
+            })?;
+            block.extend_from_slice(&extent.to_be_bytes());
+        }
+        block.extend_from_slice(&u32::from(filled).to_be_bytes());
+    }
+    if filled {
+        for s in &elements {
+            let slen = u32::try_from(s.len()).map_err(|_| {
+                StorageError::FormatMismatch("SSM string array element length exceeds u32".into())
+            })?;
+            block.extend_from_slice(&slen.to_be_bytes());
+            block.extend_from_slice(s.as_bytes());
+        }
+    }
+
+    if block.is_empty() {
+        slot.fill(0);
+    } else {
+        let (sb_nr, sb_offset) = strings(&block)?;
+        write_ssm_string_ref(
+            slot,
+            string_bucket_base + sb_nr,
+            sb_offset,
+            block.len(),
+            big_endian,
+        )?;
+    }
+    Ok(())
+}
+
 /// Write a single cell value into a data bucket using the specified byte
 /// order, putting long strings and string arrays in `strings`, whose
 /// buckets follow the file's `string_bucket_base` data buckets.
@@ -779,160 +925,135 @@ pub(super) fn write_cell_to_bucket(
     string_bucket_base: usize,
     big_endian: bool,
 ) -> Result<(), StorageError> {
-    use casa_core::{ArrayValue, ScalarValue, Value};
+    use casa_core::{ScalarValue, Value};
 
     match data_type {
         // A column's Bools are packed one bit each from the start of its
         // area, so a cell starts at bit `row_in_bucket * nrelem`, not on a
         // byte.
         CasacoreDataType::TpBool => {
-            encode_bools(
-                &mut bucket[col_offset..],
-                row_in_bucket * nrelem,
-                value.into(),
-                nrelem,
-            );
+            let start_bit = row_in_bucket.checked_mul(nrelem).ok_or_else(|| {
+                StorageError::FormatMismatch("SSM bool bit offset overflow".into())
+            })?;
+            let end_byte = start_bit
+                .checked_add(nrelem)
+                .map(|bits| bits.div_ceil(8))
+                .and_then(|bytes| col_offset.checked_add(bytes))
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch("SSM bool byte offset overflow".into())
+                })?;
+            if end_byte > bucket.len() {
+                return Err(StorageError::FormatMismatch(
+                    "SSM bool cell exceeds bucket bounds".into(),
+                ));
+            }
+            encode_bools(&mut bucket[col_offset..], start_bit, value.into(), nrelem);
         }
         CasacoreDataType::TpString => {
-            if col_desc.max_length > 0 {
+            if is_ssm_fixed_string(col_desc) {
                 let width = col_desc.max_length as usize;
-                let row_offset = col_offset + row_in_bucket * width * nrelem;
-                if !col_desc.is_array {
-                    let s = match value {
-                        Some(Value::Scalar(ScalarValue::String(s))) => s.as_str(),
-                        _ => "",
-                    };
-                    let bytes = s.as_bytes();
-                    let copy_len = bytes.len().min(width);
-                    bucket[row_offset..row_offset + copy_len].copy_from_slice(&bytes[..copy_len]);
-                } else {
-                    let strings = match value {
-                        Some(Value::Array(ArrayValue::String(arr))) => {
-                            arr.t().iter().cloned().collect::<Vec<_>>()
-                        }
-                        _ => vec![String::new(); nrelem],
-                    };
-                    for (elem, s) in strings.iter().take(nrelem).enumerate() {
-                        let elem_offset = row_offset + elem * width;
-                        let bytes = s.as_bytes();
-                        let copy_len = bytes.len().min(width);
-                        bucket[elem_offset..elem_offset + copy_len]
-                            .copy_from_slice(&bytes[..copy_len]);
-                    }
-                }
-                return Ok(());
-            }
-            // C++ SSM stores ONE 12-byte reference (bucketNr, offset, length)
-            // per row, regardless of nrelem. For scalars (nrelem=1), short
-            // strings (<=8 bytes) are inlined in the reference slot. For arrays
-            // or long scalars, all element data goes to a string bucket as
-            // [BE_i32_len][string_bytes] pairs. String bucket metadata is BE.
-            let ref_offset = col_offset + row_in_bucket * 12;
-
-            if !col_desc.is_array {
-                // Scalar string
+                let row_offset = row_in_bucket
+                    .checked_mul(width)
+                    .and_then(|off| col_offset.checked_add(off))
+                    .ok_or_else(|| {
+                        StorageError::FormatMismatch("SSM fixed string offset overflow".into())
+                    })?;
+                let slot = bucket
+                    .get_mut(row_offset..row_offset.saturating_add(width))
+                    .filter(|slot| slot.len() == width)
+                    .ok_or_else(|| {
+                        StorageError::FormatMismatch(
+                            "SSM fixed string cell exceeds bucket bounds".into(),
+                        )
+                    })?;
                 let s = match value {
                     Some(Value::Scalar(ScalarValue::String(s))) => s.as_str(),
                     _ => "",
                 };
-                let len = s.len() as i32;
-                if len <= 8 {
-                    bucket[ref_offset..ref_offset + s.len()].copy_from_slice(s.as_bytes());
+                let bytes = s.as_bytes();
+                if bytes.len() > width {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "SSM fixed-length string column '{}' value of {} bytes exceeds max_length {width}",
+                        col_desc.col_name,
+                        bytes.len()
+                    )));
+                }
+                slot[..bytes.len()].copy_from_slice(bytes);
+                slot[bytes.len()..].fill(0);
+                return Ok(());
+            }
+            // C++ SSM stores ONE 12-byte reference (bucketNr, offset, length)
+            // per row for variable scalar strings and ALL string arrays
+            // (SSMDirColumn/SSMIndStringColumn ignore maxLength for layout).
+            // For scalars, short strings (<=8 bytes) are inlined in the
+            // reference slot. For arrays or long scalars, data goes to a
+            // string bucket with BE metadata.
+            let ref_offset = row_in_bucket
+                .checked_mul(12)
+                .and_then(|off| col_offset.checked_add(off))
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch("SSM string locator offset overflow".into())
+                })?;
+            let slot = bucket
+                .get_mut(ref_offset..ref_offset.saturating_add(12))
+                .filter(|slot| slot.len() == 12)
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch("SSM string locator exceeds bucket bounds".into())
+                })?;
+
+            if !col_desc.is_array {
+                let s = match value {
+                    Some(Value::Scalar(ScalarValue::String(s))) => s.as_str(),
+                    _ => "",
+                };
+                if s.len() <= 8 {
+                    slot[..s.len()].copy_from_slice(s.as_bytes());
+                    slot[s.len()..8].fill(0);
+                    let len = s.len() as i32;
                     if big_endian {
-                        write_i32_be(&mut bucket[ref_offset + 8..], len);
+                        write_i32_be(&mut slot[8..], len);
                     } else {
-                        write_i32_le(&mut bucket[ref_offset + 8..], len);
+                        write_i32_le(&mut slot[8..], len);
                     }
                 } else {
                     let (sb_nr, sb_offset) = strings(s.as_bytes())?;
-                    let abs_bucket = (string_bucket_base + sb_nr) as i32;
-                    if big_endian {
-                        write_i32_be(&mut bucket[ref_offset..], abs_bucket);
-                        write_i32_be(&mut bucket[ref_offset + 4..], sb_offset as i32);
-                        write_i32_be(&mut bucket[ref_offset + 8..], len);
-                    } else {
-                        write_i32_le(&mut bucket[ref_offset..], abs_bucket);
-                        write_i32_le(&mut bucket[ref_offset + 4..], sb_offset as i32);
-                        write_i32_le(&mut bucket[ref_offset + 8..], len);
-                    }
+                    write_ssm_string_ref(
+                        slot,
+                        string_bucket_base + sb_nr,
+                        sb_offset,
+                        s.len(),
+                        big_endian,
+                    )?;
                 }
             } else {
-                // String arrays also use one 12-byte locator per row.
-                // Fixed-shape arrays store only the element data; variable-shape
-                // arrays prefix ndim, shape, and a filled flag. The elements
-                // are borrowed in Fortran order and encoded once, as one block.
-                let (shape, elements) = match value {
-                    Some(Value::Array(ArrayValue::String(arr))) => (
-                        stored_shape(arr.shape()),
-                        arr.t().into_iter().map(String::as_str).collect::<Vec<_>>(),
-                    ),
-                    // An unwritten cell of a variable-shape column stays
-                    // undefined: casacore's SSMIndStringColumn reads a zero
-                    // length as no array in the row.
-                    _ if col_desc.shape.is_empty() => return Ok(()),
-                    _ => {
-                        let shape: Vec<usize> =
-                            col_desc.shape.iter().map(|&dim| dim as usize).collect();
-                        let count = shape.iter().product();
-                        (shape, vec![""; count])
-                    }
-                };
-
-                // Variable shapes' ndim, shape and filled flag, then each
-                // element's length and bytes.
-                let prefix = if col_desc.shape.is_empty() {
-                    4 * (shape.len() + 2)
-                } else {
-                    0
-                };
-                let mut block = Vec::with_capacity(
-                    prefix + elements.iter().map(|s| 4 + s.len()).sum::<usize>(),
-                );
-                if col_desc.shape.is_empty() {
-                    block.extend_from_slice(&(shape.len() as u32).to_be_bytes());
-                    for &dim in &shape {
-                        block.extend_from_slice(&(dim as i32).to_be_bytes());
-                    }
-                    let filled = if elements.iter().any(|s| !s.is_empty()) {
-                        1u32
-                    } else {
-                        0u32
-                    };
-                    block.extend_from_slice(&filled.to_be_bytes());
-                }
-                for s in &elements {
-                    block.extend_from_slice(&(s.len() as u32).to_be_bytes());
-                    block.extend_from_slice(s.as_bytes());
-                }
-
-                if block.is_empty() {
-                    // All empty strings — leave reference as zeroes
-                } else {
-                    let (sb_nr, sb_offset) = strings(&block)?;
-                    let abs_bucket = (string_bucket_base + sb_nr) as i32;
-                    let total = block.len() as i32;
-                    if big_endian {
-                        write_i32_be(&mut bucket[ref_offset..], abs_bucket);
-                        write_i32_be(&mut bucket[ref_offset + 4..], sb_offset as i32);
-                        write_i32_be(&mut bucket[ref_offset + 8..], total);
-                    } else {
-                        write_i32_le(&mut bucket[ref_offset..], abs_bucket);
-                        write_i32_le(&mut bucket[ref_offset + 4..], sb_offset as i32);
-                        write_i32_le(&mut bucket[ref_offset + 8..], total);
-                    }
-                }
+                write_string_array_to_bucket(
+                    slot,
+                    col_desc,
+                    value,
+                    strings,
+                    string_bucket_base,
+                    big_endian,
+                )?;
             }
         }
         _ => {
             let (elem_bytes, _) = canonical_element_size(data_type);
-            let data_start = col_offset + row_in_bucket * elem_bytes * nrelem;
-            encode_fixed_cell(
-                &mut bucket[data_start..],
-                value.into(),
-                data_type,
-                nrelem,
-                big_endian,
-            );
+            let cell_bytes = elem_bytes.checked_mul(nrelem).ok_or_else(|| {
+                StorageError::FormatMismatch("SSM fixed cell byte size overflow".into())
+            })?;
+            let data_start = row_in_bucket
+                .checked_mul(cell_bytes)
+                .and_then(|off| col_offset.checked_add(off))
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch("SSM fixed cell offset overflow".into())
+                })?;
+            let cell_slice = bucket
+                .get_mut(data_start..data_start.saturating_add(cell_bytes))
+                .filter(|slice| slice.len() == cell_bytes)
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch("SSM fixed cell exceeds bucket bounds".into())
+                })?;
+            encode_fixed_cell(cell_slice, value.into(), data_type, nrelem, big_endian);
         }
     }
     Ok(())
@@ -941,10 +1062,18 @@ pub(super) fn write_cell_to_bucket(
 /// The header's last string bucket in use, where casacore appends the next
 /// string (`SSMBase::itsLastStringBucket`): the last of the
 /// `nr_string_buckets` after the `nr_data_buckets`, or -1 for none.
-pub(super) fn last_string_bucket(nr_data_buckets: usize, nr_string_buckets: usize) -> i32 {
+pub(super) fn last_string_bucket(
+    nr_data_buckets: usize,
+    nr_string_buckets: usize,
+) -> Result<i32, StorageError> {
     match nr_string_buckets {
-        0 => -1,
-        count => (nr_data_buckets + count - 1) as i32,
+        0 => Ok(-1),
+        count => nr_data_buckets
+            .checked_add(count - 1)
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(|| {
+                StorageError::FormatMismatch("SSM last string bucket exceeds i32".into())
+            }),
     }
 }
 
@@ -1007,6 +1136,7 @@ pub(super) fn serialize_ssm_index(
     n_used: u32,
     rows_per_bucket: u32,
     nr_columns: i32,
+    free_space: &[(i32, i32)],
     last_row: &[u64],
     bucket_number: &[u32],
     big_endian: bool,
@@ -1022,11 +1152,15 @@ pub(super) fn serialize_ssm_index(
     buf.put_u32(n_used);
     buf.put_u32(rows_per_bucket);
     buf.put_i32(nr_columns);
-    // freeSpace map: empty SimpleOrderedMap
+    // freeSpace map: SimpleOrderedMap<Int, Int>
     buf.putstart("SimpleOrderedMap", 1)?;
     buf.put_i32(0); // default_value
-    buf.put_u32(0); // nr entries
+    buf.put_u32(free_space.len() as u32); // nr entries
     buf.put_u32(0); // incr
+    for &(offset, length) in free_space {
+        buf.put_i32(offset);
+        buf.put_i32(length);
+    }
     buf.putend()?;
     // lastRow: Block<Int64> (version 2)
     buf.putstart("Block", 1)?;

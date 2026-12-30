@@ -207,9 +207,15 @@ fn apply_column_chunk(
                 return Ok(None);
             };
             let bytes = text.as_bytes();
-            let copy_len = bytes.len().min(width);
-            slot[..copy_len].copy_from_slice(&bytes[..copy_len]);
-            slot[copy_len..].fill(0);
+            if bytes.len() > width {
+                return Err(StorageError::FormatMismatch(format!(
+                    "SSM fixed-length string column '{}' value of {} bytes exceeds max_length {width}",
+                    col_desc.col_name,
+                    bytes.len()
+                )));
+            }
+            slot[..bytes.len()].copy_from_slice(bytes);
+            slot[bytes.len()..].fill(0);
         }
         return Ok(Some(true));
     }
