@@ -2,6 +2,7 @@
 //! Writing transformed observations to staged MSv4 and publishing as MSv4 or
 //! MSv2 via `CreationPlan`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,8 +15,7 @@ use num_complex::Complex32;
 
 use casa_ms::observation_io::Msv4Writer;
 use casa_ms::observation_io::creation::{
-    CreationInput, CreationOptions, CreationPlan, Destination, LossKind, PaddingRows,
-    default_memory_bytes,
+    AveragedIntervals, CreationOptions, CreationPlan, LossKind, PaddingRows, default_memory_bytes,
 };
 
 use super::super::{
@@ -26,6 +26,7 @@ use super::c6_refusal;
 use casa_ms::MeasurementSetWriteTelemetry;
 
 pub(super) struct OutputPublishStats {
+    pub(super) intervals: BTreeMap<String, AveragedIntervals>,
     pub(super) row_count: usize,
     pub(super) elapsed_ns: u64,
     pub(super) source_column: String,
@@ -65,10 +66,11 @@ pub(super) fn publish_staged_msv4(
                 history: Vec::new(),
                 creation_date: casa_core::quanta::time::utc_now_iso8601(),
             };
-            let plan = CreationPlan::new(
-                &[CreationInput::new(staged_msv4)],
+            let plan = CreationPlan::from_transform_stage(
+                staged_msv4,
                 &creation_options,
-                Destination::New(request.output_ms.clone()),
+                &request.output_ms,
+                stats.intervals,
             )
             .map_err(|err| map_creation_err(&request.output_ms, err))?;
             let report = plan

@@ -440,6 +440,7 @@ impl MainRows {
         batches: &[VisibilityBatch<'_>],
         states: Option<&[i32]>,
         stored: Option<&super::stored_weights::StoredWeights>,
+        mut timing: Option<&mut super::averaged::IntervalReader>,
     ) -> Result<(), ObservationError> {
         let batch = &batches[0];
         let missing = |role: &str| request_error(format!("a converted batch carries its {role}"));
@@ -570,11 +571,12 @@ impl MainRows {
             keys.time.push(time);
             if acquisition {
                 keys.centroid.push(centroid.seconds_since(sample, origin));
-                keys.interval.push(
-                    batch
+                keys.interval.push(match &mut timing {
+                    Some(reader) => reader.interval(batch, sample)?,
+                    None => batch
                         .interval_s(sample)
                         .ok_or_else(|| missing("intervals"))?,
-                );
+                });
                 keys.exposure.push(
                     batch
                         .exposure_s(sample)

@@ -55,6 +55,17 @@ impl Input {
         }
     }
 
+    pub(super) fn dataset(&self, id: casa_observation::PartitionId) -> Option<&str> {
+        match &self.opening {
+            #[cfg(feature = "msv4")]
+            Opening::Msv4(observation) => Some(observation.dataset_name(id)),
+            Opening::Msv2(_) => {
+                let _ = id;
+                None
+            }
+        }
+    }
+
     /// Its opening when it is an MSv2's, whose rows state what an
     /// observation does not (each row's `STATE_ID`).
     pub(super) fn msv2(&self) -> Option<&Msv2Observation> {

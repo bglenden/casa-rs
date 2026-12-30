@@ -6,15 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use casa_core::measures::MjdHighPrec;
 use casa_core::measures::frequency::MFrequency;
+use casa_core::measures::{EpochView, MjdHighPrec};
 use casa_observation::{
     Catalogue, Correlation, DataGroupEntry, FieldId, Observation, OrderedBaseline, PartitionEntry,
     PartitionId, Roles, ScanId, SigmaFallback, TimeBaselineGrid, VisibilityBatch, WeightRequest,
     WindowEntry, WindowId,
 };
 
-use casa_ms::observation_io::creation::{lockstep, name_msv4_entities};
+use casa_ms::observation_io::creation::{AveragedIntervals, lockstep, name_msv4_entities};
 use casa_ms::observation_io::selection::ObservationSelection;
 use casa_ms::observation_io::{
     Msv2Observation, Msv4Observation, Msv4ProcessingSetWriter, OpenOptions, default_memory_bytes,
@@ -167,6 +167,7 @@ pub(super) fn execute(
     out_catalogue.partitions.clear();
 
     let mut plans = Vec::new();
+    let mut intervals = BTreeMap::new();
     let mut spw_set = BTreeSet::new();
     let mut output_channels_by_spw = BTreeMap::new();
     let mut regrid_budget = GridBudget::new(memory_bytes / 4);
@@ -189,6 +190,7 @@ pub(super) fn execute(
             &out_groups,
             &mut regrid_budget,
             batch_bytes,
+            &mut intervals,
         )?;
         let Some(mut plan) = plan.take() else {
             continue;
@@ -302,6 +304,7 @@ pub(super) fn execute(
         request,
         options,
         OutputPublishStats {
+            intervals,
             row_count: total_samples,
             elapsed_ns: started.elapsed().as_nanos() as u64,
             source_column: src_label,
@@ -578,6 +581,7 @@ fn build_partition_plan(
     out_groups: &[String],
     regrid_budget: &mut GridBudget,
     batch_bytes: usize,
+    intervals: &mut BTreeMap<String, AveragedIntervals>,
 ) -> Result<Option<PartitionPlan>, MsTransformError> {
     let entry = source.catalogue.partition(pid);
     let mut chan_bins: Vec<Vec<usize>> = sel_channels
@@ -684,6 +688,7 @@ fn build_partition_plan(
             request.keep_flags,
             ta,
             batch_bytes,
+            interval_export(source, pid, request, options, intervals),
         )?,
     };
 
@@ -974,6 +979,26 @@ struct ActiveBinMeta {
     has_unflagged: bool,
 }
 
+type IntervalExport<'a> = (
+    &'a str,
+    &'a Path,
+    &'a mut BTreeMap<String, AveragedIntervals>,
+);
+
+fn interval_export<'a>(
+    source: &'a OpenedSource,
+    pid: PartitionId,
+    request: &'a MsTransformRequest,
+    options: &MsTransformTaskOptions,
+    intervals: &'a mut BTreeMap<String, AveragedIntervals>,
+) -> Option<IntervalExport<'a>> {
+    (options.output_format == TransformOutputFormat::Msv2).then_some((
+        &source.dataset_names[pid.0 as usize][..],
+        request.output_ms.parent().unwrap_or(Path::new(".")),
+        intervals,
+    ))
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "pass-1 time-average schedule planner"
@@ -993,6 +1018,7 @@ fn scan_averaged_grid(
     keep_flags: bool,
     ta: TimeAverageOptions,
     batch_bytes: usize,
+    export: Option<IntervalExport<'_>>,
 ) -> Result<(TimeBaselineGrid, TimeSchedule), MsTransformError> {
     let mut active: Vec<Option<ActiveBinMeta>> = vec![None; kept_baselines.len()];
     let mut finished: Vec<ActiveBinMeta> = Vec::new();
@@ -1110,8 +1136,8 @@ fn scan_averaged_grid(
     let mut interval_out = finished.first().map_or(in_grid.interval_s, span);
     let mut uniform = true;
     let mut previous_key = None;
-    for meta in finished {
-        uniform &= span(&meta) == interval_out;
+    for meta in &finished {
+        uniform &= span(meta) == interval_out;
         let mid_s = 0.5 * (meta.bin_start_time_s + meta.last_time_s);
         let key = (mid_s.to_bits(), meta.first_field, meta.first_scan);
         // The sort above makes all baselines of one slot adjacent.
@@ -1135,15 +1161,38 @@ fn scan_averaged_grid(
     }
 
     if !uniform {
-        // The MSv4 staging grid also backs MSv2 export. Preserve the
-        // existing width for mixed spans until it can carry row intervals.
-        interval_out = ta.interval_seconds.max(in_grid.interval_s);
-        tracing::warn!(
-            ?pid,
-            interval_out,
-            "Unequal time bins share one MSv4 INTERVAL. INTERVAL and derived TIME_RANGE may be incorrect"
-        );
+        if let Some((name, directory, intervals)) = export {
+            // The temporary MSv4 dataset only carries the first interval.
+            // Pass the planner's exact spans to the MSv2 row writer.
+            let rows = finished.iter().map(|m| {
+                (
+                    0.5 * (m.bin_start_time_s + m.last_time_s),
+                    m.bl_out,
+                    span(m),
+                )
+            });
+            let epoch = EpochView::new(
+                in_grid.time_scale,
+                in_grid.time_origin,
+                ndarray::aview1(&[0.]),
+            );
+            let origin_unix_s = epoch.seconds_since(0, MjdHighPrec::new(40_587., 0.));
+            intervals.insert(
+                name.to_owned(),
+                AveragedIntervals::record(directory, out_baselines.len(), origin_unix_s, rows)
+                    .map_err(map_obs_err)?,
+            );
+        } else {
+            // Persisted MSv4 still requires one nominal interval (#2965).
+            interval_out = ta.interval_seconds.max(in_grid.interval_s);
+            tracing::warn!(
+                ?pid,
+                interval_out,
+                "Unequal time bins share one MSv4 INTERVAL. INTERVAL and derived TIME_RANGE may be incorrect"
+            );
+        }
     }
+
     let grid = TimeBaselineGrid {
         time_scale: in_grid.time_scale,
         time_origin: in_grid.time_origin,

@@ -54,7 +54,13 @@ impl Spanning {
 
     /// Widen the spans by `grid`, of observing session `session`, whose
     /// fields are the output's `fields` (by the grid's field).
-    fn add(&mut self, grid: &TimeBaselineGrid, session: ObservationId, fields: &[i32]) {
+    fn add(
+        &mut self,
+        grid: &TimeBaselineGrid,
+        session: ObservationId,
+        fields: &[i32],
+        edges: Option<[f64; 2]>,
+    ) {
         if grid.times_s.is_empty() {
             return;
         }
@@ -68,9 +74,7 @@ impl Spanning {
             }
         }
         let (first, last) = (seconds(grid, 0), seconds(grid, grid.times_s.len() - 1));
-        let span =
-            |known: [f64; 2], half: f64| [known[0].min(first - half), known[1].max(last + half)];
-        self.range = span(self.range, 0.0);
+        self.range = [self.range[0].min(first), self.range[1].max(last)];
         // A session's TIME_RANGE spans its integrations, edge to edge, as
         // fillers write it.
         let half = if grid.interval_s.is_finite() {
@@ -79,7 +83,8 @@ impl Spanning {
             0.0
         };
         if let Some(known) = self.sessions.get_mut(session.0 as usize) {
-            *known = span(*known, half);
+            let [left, right] = edges.unwrap_or([-half, half]);
+            *known = [known[0].min(first + left), known[1].max(last + right)];
         }
     }
 
@@ -191,6 +196,7 @@ pub(super) fn grids(
     combined: &Combined,
     padding: PaddingRows,
     ledger: &mut Ledger,
+    intervals: &std::collections::BTreeMap<String, super::AveragedIntervals>,
 ) -> Result<Grids, ObservationError> {
     let output = &combined.catalogue;
     let mut spanned = Spanning::new(output.observations.len(), output.fields.len());
@@ -206,6 +212,7 @@ pub(super) fn grids(
     for (index, contributors) in combined.contributors.iter().enumerate() {
         let mut grids = Vec::with_capacity(contributors.len());
         let mut identities = Vec::with_capacity(contributors.len());
+        let mut mixed = false;
         let mut held = 0;
         for (input, id) in contributors {
             let map = &combined.rows[*input];
@@ -221,7 +228,18 @@ pub(super) fn grids(
             ledger.admit("a partition's grids", bytes)?;
             held += bytes;
             let grid = observation.grid(*id, group)?;
-            spanned.add(&grid, output.partitions[index].observation, &map.fields);
+            let edges = source
+                .dataset(*id)
+                .and_then(|name| intervals.get(name))
+                .map(|v| v.edges(&grid))
+                .transpose()?;
+            mixed |= edges.is_some();
+            spanned.add(
+                &grid,
+                output.partitions[index].observation,
+                &map.fields,
+                edges,
+            );
             identities.push(
                 grid.field_per_time
                     .iter()
@@ -236,7 +254,13 @@ pub(super) fn grids(
             );
             grids.push(grid);
         }
-        read.intervals.push(one_interval(&grids)?);
+        // Only padding needs a partition-wide duration at write time.
+        // A staged average exports acquisitions only, each with its own.
+        read.intervals.push(if mixed {
+            grids[0].interval_s
+        } else {
+            one_interval(&grids)?
+        });
         read.cells.push(
             grids
                 .iter()
@@ -334,6 +358,7 @@ pub(super) fn spans(
             &observation.grid(id, group)?,
             catalogue.partition(id).observation,
             &fields,
+            None,
         );
     }
     Ok(spanned.finish())

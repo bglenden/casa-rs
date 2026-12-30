@@ -64,6 +64,75 @@ mod pointing;
 #[path = "creation_row_order.rs"]
 mod row_order;
 
+/// The stage can rebase its epoch, but must not retime acquisitions (#2965).
+#[test]
+fn averaged_intervals_follow_time_and_baseline_across_batches() {
+    use casa_ms::observation_io::creation::AveragedIntervals;
+    use zarrs::{array::Array, filesystem::FilesystemStore};
+
+    let root = tempfile::tempdir().expect("root");
+    let stage = fixture(root.path(), "ms_trial.ps.zarr");
+    let output = root.path().join("averaged.ms");
+    let options = CreationOptions {
+        padding: PaddingRows::Omitted,
+        accept: LossKind::ALL.to_vec(),
+        batch_bytes: 1 << 14,
+        ..options()
+    };
+    let write = |origin, rows: &[(f64, usize, f64)]| {
+        let timing = AveragedIntervals::record(root.path(), 10, origin, rows.iter().copied())?;
+        let datasets = BTreeMap::from([("ms_trial_0".to_owned(), timing)]);
+        CreationPlan::from_transform_stage(&stage, &options, &output, datasets)?.write()
+    };
+
+    // UTC MJD 51544. Inferring the epoch from the first pair loses one ULP.
+    let origin = 946_684_800.;
+    let offset = |i: usize| 441_829_690. + (0.1 + i as f64 * 10.1);
+    let unix: Vec<f64> = (0..12).map(|i| origin + offset(i)).collect();
+    let storage = std::sync::Arc::new(FilesystemStore::new(&stage).unwrap());
+    let time = Array::open(storage, "/ms_trial_0/time").unwrap();
+    time.store_array_subset(&time.subset_all(), &unix).unwrap();
+
+    let rows: Vec<_> = (0..120)
+        .map(|i| (offset(i / 10), i % 10, (i + 1) as f64))
+        .collect();
+    let mut missing = rows.clone();
+    missing.drain(20..30);
+    missing.extend((0..10).map(|b| (offset(12), b, 130.)));
+    let mut reversed = rows.clone();
+    reversed.reverse();
+    let mut duplicate = rows.clone();
+    duplicate[1] = rows[0];
+    let mut drift = rows.clone();
+    for cell in &mut drift[50..60] {
+        cell.0 = unix[5].next_up() - origin;
+    }
+    for invalid in [missing, reversed, duplicate, drift] {
+        assert!(matches!(
+            write(origin, &invalid),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+        assert!(!output.exists());
+        assert_eq!(
+            root.path().read_dir().unwrap().count(),
+            1,
+            "only the source"
+        );
+    }
+
+    let report = write(origin, &rows).expect("rebased intervals");
+    assert!(report.batches > 1);
+    assert_eq!(report.rows, rows.len());
+    let ms = MeasurementSet::open(&output).expect("MSv2");
+    for (i, &(_, _, interval)) in rows.iter().enumerate() {
+        let row = ms.main_table().row_accessor().row(i).expect("row");
+        assert_eq!(
+            row.get("INTERVAL"),
+            Some(&Value::Scalar(ScalarValue::Float64(interval)))
+        );
+    }
+}
+
 /// An input's weight scale multiplies every `WEIGHT`, and `SIGMA` is derived
 /// from the scaled weight: `1/√(W·w)`.
 #[test]

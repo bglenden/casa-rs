@@ -31,6 +31,7 @@
 //! feature) share this machinery; converting into an MSv2 is a plan over
 //! one input.
 
+mod averaged;
 mod column_blocks;
 mod combine;
 mod direct_msv2;
@@ -67,6 +68,7 @@ use std::path::PathBuf;
 pub use super::msv2::creation_metadata::{
     Msv2CreationPartition, catalogue_for_creation, name_msv4_entities,
 };
+pub use averaged::AveragedIntervals;
 #[cfg(feature = "msv4")]
 pub(super) use memory::subtables_bytes;
 pub use memory::{MemoryCharges, default_memory_bytes};
