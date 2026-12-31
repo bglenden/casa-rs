@@ -13,6 +13,9 @@ pub(in crate::storage) fn stage_scalar_append(
     records: &[RecordValue],
     old_rows: u64,
 ) -> Result<bool, StorageError> {
+    if records.is_empty() || old_rows == 0 {
+        return Ok(false);
+    }
     let mut old = File::open(old_path)?;
     let mut header = parse_ism_header(&mut old)?;
     let prior = parse_ism_index(&mut old, &header)?;
@@ -28,6 +31,7 @@ pub(in crate::storage) fn stage_scalar_append(
         .parent()
         .ok_or_else(|| invalid("staging directory missing"))?;
     let temporary = tempfile::NamedTempFile::new_in(parent)?;
+    let dm_name = dm_name_from_blob(manager).unwrap_or_else(|| "ISM".to_string());
     write_columns::write_ism_column_sources_with_layout(
         temporary.path(),
         columns,
@@ -35,10 +39,16 @@ pub(in crate::storage) fn stage_scalar_append(
         header.big_endian,
         Some(header.bucket_size),
         header.pers_cache_size,
+        &dm_name,
     )?;
     let mut suffix = File::open(temporary.path())?;
     let suffix_header = parse_ism_header(&mut suffix)?;
     let suffix_index = parse_ism_index(&mut suffix, &suffix_header)?;
+    if suffix_header.bucket_size != header.bucket_size
+        || suffix_header.big_endian != header.big_endian
+    {
+        return Err(invalid("ISM append suffix changed bucket layout"));
+    }
     validate_index(
         &suffix_index,
         records.len() as u64,
@@ -88,20 +98,22 @@ fn column_values(
     old_rows: u64,
 ) -> Result<Vec<Vec<Option<ScalarValue>>>, StorageError> {
     let descriptors = columns.iter().collect::<Vec<_>>();
-    let scalar = |record: &RecordValue, name: &str| match record.get(name) {
-        Some(Value::Scalar(value)) => Some(value.clone()),
-        _ => None,
-    };
     let last = usize::try_from(old_rows - 1).map_err(|_| invalid("ISM row index exceeds usize"))?;
     columns
         .iter()
         .enumerate()
         .map(|(column, desc)| {
             let name = desc.col_name.as_str();
-            let mut previous = if records[0].get(name).is_some() {
-                None
-            } else {
-                read_ism_scalar_column_rows(
+            let expected_ty = desc.require_primitive_type()?;
+            let mut previous = match records[0].get(name) {
+                Some(Value::Scalar(_)) => None,
+                Some(other) => {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "ISM scalar append column '{name}' expected scalar value, got {:?}",
+                        other.kind()
+                    )));
+                }
+                None => read_ism_scalar_column_rows(
                     old_path,
                     manager,
                     None,
@@ -110,17 +122,29 @@ fn column_values(
                     &[last],
                     false,
                 )?
-                .and_then(|mut values| values.pop().flatten())
+                .and_then(|mut values| values.pop().flatten()),
             };
-            Ok(records
+            records
                 .iter()
                 .map(|record| {
-                    if let Some(explicit) = scalar(record, name) {
-                        previous = Some(explicit);
+                    if let Some(cell) = record.get(name) {
+                        let Value::Scalar(explicit) = cell else {
+                            return Err(StorageError::FormatMismatch(format!(
+                                "ISM scalar append column '{name}' expected scalar value, got {:?}",
+                                cell.kind()
+                            )));
+                        };
+                        if explicit.primitive_type() != expected_ty {
+                            return Err(StorageError::FormatMismatch(format!(
+                                "ISM scalar append column '{name}' expected {expected_ty:?}, got {:?}",
+                                explicit.primitive_type()
+                            )));
+                        }
+                        previous = Some(explicit.clone());
                     }
-                    previous.clone()
+                    Ok(previous.clone())
                 })
-                .collect())
+                .collect()
         })
         .collect()
 }

@@ -63,8 +63,8 @@ pub(super) fn remove(image: &Path, name: &str) -> Result<(), ImageError> {
 
     // Publish the new region list before deleting any backing table. If the
     // metadata write fails, the old list still has all its backing storage.
+    table.save_metadata_with_write_lock(options, &lock)?;
     lock.record_write();
-    table.save_metadata_only(options)?;
     for (path, _mask_lock) in mask_locks {
         std::fs::remove_dir_all(path).map_err(image_io)?;
     }

@@ -200,30 +200,46 @@ impl UnitRegistry {
             operation: RwLock::new(()),
         }
     }
+}
 
+fn read_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    lock.read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn write_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    lock.write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl UnitRegistry {
     /// Looks up a unit by name.
     ///
-    /// User definitions override built-in names. The immutable built-in maps
-    /// remain lock-free until a caller explicitly overrides one.
+    /// User definitions override built-in names and cached parses. The
+    /// immutable built-in maps remain lock-free until a caller explicitly
+    /// overrides one.
     pub fn lookup_unit(&self, name: &str) -> Option<UnitVal> {
         if let Some(value) = self.lookup_builtin_unit(name) {
             return Some(value);
         }
+        if let Some(entry) = read_lock(&self.user).get(name) {
+            return Some(entry.val);
+        }
         // A parse begun before FITS registration can finish after the cache
         // is cleared. Any FITS alias can change an expression's meaning.
-        if let Some(cached) = self.cache.read().unwrap().get(name)
+        if let Some(cached) = read_lock(&self.cache).get(name)
             && cached.user_generation == self.user_generation()
             && cached.fits_enabled == self.fits_enabled.load(Ordering::Acquire)
         {
             return Some(cached.value);
         }
-        self.user.read().unwrap().get(name).map(|entry| entry.val)
+        None
     }
 
     /// A declared unit name, excluding cached compound and prefixed units.
     pub(super) fn lookup_declared_unit(&self, name: &str) -> Option<UnitVal> {
         self.lookup_builtin_unit(name)
-            .or_else(|| self.user.read().unwrap().get(name).map(|entry| entry.val))
+            .or_else(|| read_lock(&self.user).get(name).map(|entry| entry.val))
     }
 
     fn lookup_builtin_unit(&self, name: &str) -> Option<UnitVal> {
@@ -231,11 +247,14 @@ impl UnitRegistry {
         // precedence for that name, even if a caller already defined it.
         if (self.has_builtin_overrides.load(Ordering::Acquire)
             || (name == "S" && self.fits_enabled.load(Ordering::Acquire)))
-            && let Some(entry) = self.user.read().unwrap().get(name)
+            && let Some(entry) = read_lock(&self.user).get(name)
         {
             return Some(entry.val);
         }
-        // Check immutable built-in maps first (no locking needed).
+        self.lookup_immutable_builtin(name)
+    }
+
+    fn lookup_immutable_builtin(&self, name: &str) -> Option<UnitVal> {
         if let Some(entry) = self.defining.get(name) {
             return Some(entry.val);
         }
@@ -244,6 +263,38 @@ impl UnitRegistry {
         }
         if let Some(entry) = self.customary.get(name) {
             return Some(entry.val);
+        }
+        None
+    }
+
+    fn is_builtin_or_prefixed_builtin(&self, name: &str) -> bool {
+        if self.lookup_immutable_builtin(name).is_some() {
+            return true;
+        }
+        for len in [1usize, 2] {
+            if name.len() > len
+                && name.is_char_boundary(len)
+                && self.prefixes.contains_key(&name[..len])
+                && self.lookup_immutable_builtin(&name[len..]).is_some()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn resolve_immutable_unit(&self, name: &str) -> Option<UnitVal> {
+        if let Some(val) = self.lookup_immutable_builtin(name) {
+            return Some(val);
+        }
+        for len in [1usize, 2] {
+            if name.len() > len
+                && name.is_char_boundary(len)
+                && let Some(prefix) = self.prefixes.get(&name[..len])
+                && let Some(base) = self.lookup_immutable_builtin(&name[len..])
+            {
+                return Some(UnitVal::new(prefix.factor * base.factor, base.dim));
+            }
         }
         None
     }
@@ -296,7 +347,7 @@ impl UnitRegistry {
     /// Run a stateful operation while user definitions remain unchanged.
     /// The closure must not mutate this unit registry.
     pub fn with_locked_units<T>(&self, work: impl FnOnce() -> T) -> T {
-        let _operation = self.operation.read().unwrap();
+        let _operation = read_lock(&self.operation);
         work()
     }
 
@@ -308,7 +359,12 @@ impl UnitRegistry {
         fits_enabled: bool,
         user_generation: u64,
     ) {
-        self.cache.write().unwrap().insert(
+        const MAX_CACHE_ENTRIES: usize = 4_096;
+        let mut cache = write_lock(&self.cache);
+        if cache.len() >= MAX_CACHE_ENTRIES && !cache.contains_key(name) {
+            cache.clear();
+        }
+        cache.insert(
             name.to_owned(),
             CachedUnit {
                 value: val,
@@ -324,7 +380,7 @@ impl UnitRegistry {
     /// Unless already user-defined, `S` changes from SI siemens to seconds.
     pub fn add_fits_units(&self) {
         self.fits_once.call_once(|| {
-            let _operation = self.operation.write().unwrap();
+            let _operation = write_lock(&self.operation);
             const ALIASES: &[(&str, &str, &str)] = &[
                 ("BEAM", "beam", "dimensionless beam"),
                 ("DAYS", "d", "day"),
@@ -349,12 +405,13 @@ impl UnitRegistry {
             let entries: Vec<_> = ALIASES
                 .iter()
                 .map(|&(alias, unit, description)| {
-                    let val = crate::quanta::parser::parse_unit(unit)
+                    let val = self
+                        .resolve_immutable_unit(unit)
                         .expect("built-in FITS base unit must be valid");
                     UnitName::new(alias, val, description)
                 })
                 .collect();
-            let mut user = self.user.write().unwrap();
+            let mut user = write_lock(&self.user);
             for entry in entries {
                 user.entry(entry.name.clone()).or_insert(entry);
             }
@@ -369,7 +426,7 @@ impl UnitRegistry {
     /// If a unit with the same name already exists in the user map it is
     /// replaced. An explicit user definition takes precedence over a built-in.
     pub fn put_user(&self, name: impl Into<String>, val: UnitVal, desc: impl Into<String>) {
-        let _operation = self.operation.write().unwrap();
+        let _operation = write_lock(&self.operation);
         self.put_user_locked(name.into(), val, desc.into());
     }
 
@@ -381,16 +438,14 @@ impl UnitRegistry {
         desc: impl Into<String>,
         value: impl FnOnce() -> Result<UnitVal, E>,
     ) -> Result<(), E> {
-        let _operation = self.operation.write().unwrap();
+        let _operation = write_lock(&self.operation);
         self.put_user_locked(name.into(), value()?, desc.into());
         Ok(())
     }
 
     fn put_user_locked(&self, name: String, val: UnitVal, desc: String) {
-        let overrides_builtin = self.defining.contains_key(&name)
-            || self.si.contains_key(&name)
-            || self.customary.contains_key(&name);
-        let mut user = self.user.write().unwrap();
+        let overrides_builtin = self.is_builtin_or_prefixed_builtin(&name);
+        let mut user = write_lock(&self.user);
         user.insert(name.clone(), UnitName::new(name, val, desc));
         if overrides_builtin {
             self.has_builtin_overrides.store(true, Ordering::Release);
@@ -398,27 +453,27 @@ impl UnitRegistry {
         self.user_generation.fetch_add(1, Ordering::Release);
         drop(user);
         // Invalidate the cache since user units affect lookup.
-        self.cache.write().unwrap().clear();
+        self.clear_cache();
     }
 
     /// Removes a user-defined unit.
     ///
     /// Returns `true` if the unit existed and was removed.
     pub fn remove_user(&self, name: &str) -> bool {
-        let _operation = self.operation.write().unwrap();
-        let mut user = self.user.write().unwrap();
+        let _operation = write_lock(&self.operation);
+        let mut user = write_lock(&self.user);
         let removed = user.remove(name).is_some();
         if removed {
             self.user_generation.fetch_add(1, Ordering::Release);
             drop(user);
-            self.cache.write().unwrap().clear();
+            self.clear_cache();
         }
         removed
     }
 
     /// Clears the parse cache.
     pub fn clear_cache(&self) {
-        self.cache.write().unwrap().clear();
+        write_lock(&self.cache).clear();
     }
 
     /// Returns `(name, formatted_entry)` pairs sorted in ASCII key order for one of
@@ -458,10 +513,7 @@ impl UnitRegistry {
             "SI" => builtin[1].clone(),
             "Custom" => builtin[2].clone(),
             "User" => {
-                let mut entries: Vec<(String, String)> = self
-                    .user
-                    .read()
-                    .unwrap()
+                let mut entries: Vec<(String, String)> = read_lock(&self.user)
                     .values()
                     .map(|entry| (entry.name.clone(), entry.format_map_entry()))
                     .collect();
@@ -727,5 +779,40 @@ mod tests {
         assert_eq!(val.factor, 42.0);
         assert!(reg.remove_user("test_unit"));
         assert!(reg.lookup_unit("test_unit").is_none());
+    }
+
+    #[test]
+    fn prefixed_builtin_override_sets_hint_and_user_beats_cache() {
+        let reg = UnitRegistry::from_builtin();
+        assert!(!reg.has_user_builtin_overrides());
+        reg.put_user("GHz", UnitVal::LENGTH, "override prefixed builtin");
+        assert!(reg.has_user_builtin_overrides());
+        assert_eq!(reg.lookup_unit("GHz").unwrap().dim, UnitVal::LENGTH.dim);
+
+        reg.put_user("shadow_target", UnitVal::LENGTH, "user");
+        reg.cache_put("shadow_target", UnitVal::TIME);
+        assert_eq!(
+            reg.lookup_unit("shadow_target").unwrap().dim,
+            UnitVal::LENGTH.dim
+        );
+    }
+
+    #[test]
+    fn define_user_panic_does_not_poison_registry_and_cache_is_bounded() {
+        let reg = UnitRegistry::from_builtin();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = reg.define_user::<()>("boom", "panic test", || panic!("intentional"));
+        }));
+        assert!(res.is_err());
+        reg.put_user("after_panic", UnitVal::TIME, "still usable");
+        assert_eq!(
+            reg.lookup_unit("after_panic").unwrap().dim,
+            UnitVal::TIME.dim
+        );
+
+        for i in 0..4_200 {
+            reg.cache_put(&format!("dyn_{i}"), UnitVal::NODIM);
+        }
+        assert!(reg.cache.read().unwrap().len() <= 4_096);
     }
 }

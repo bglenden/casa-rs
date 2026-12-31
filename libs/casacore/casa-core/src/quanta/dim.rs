@@ -111,7 +111,7 @@ impl UnitDim {
             if e % n != 0 {
                 return Err(UnitError::IndivisibleRoot);
             }
-            *r = (e / n) as i8;
+            *r = i8::try_from(e / n).map_err(|_| UnitError::IndivisibleRoot)?;
         }
         Ok(Self { dims: result })
     }
@@ -132,7 +132,9 @@ impl UnitDim {
         let mut result = [0i8; NDIM];
         let mut i = 0;
         while i < NDIM {
-            result[i] = self.dims[i] + other.dims[i];
+            // Match `pow` and casacore's `signed char` arithmetic so extreme
+            // user-written unit powers never panic in debug builds.
+            result[i] = self.dims[i].wrapping_add(other.dims[i]);
             i += 1;
         }
         Self { dims: result }
@@ -143,7 +145,7 @@ impl UnitDim {
         let mut result = [0i8; NDIM];
         let mut i = 0;
         while i < NDIM {
-            result[i] = self.dims[i] - other.dims[i];
+            result[i] = self.dims[i].wrapping_sub(other.dims[i]);
             i += 1;
         }
         Self { dims: result }
@@ -248,6 +250,22 @@ mod tests {
     #[test]
     fn root_zero_error() {
         assert_eq!(UnitDim::NODIM.root(0), Err(UnitError::ZeroRoot));
+    }
+
+    #[test]
+    fn combine_and_combine_inv_wrap_without_panicking() {
+        let m100 = UnitDim::basis(Dimension::Length).pow(100);
+        let m_neg100 = UnitDim::basis(Dimension::Length).pow(-100);
+        assert_eq!((m100 * m100).get(Dimension::Length), -56);
+        assert_eq!((m100 / m_neg100).get(Dimension::Length), -56);
+    }
+
+    #[test]
+    fn root_rejects_i8_min_negation_overflow() {
+        let min_dim = UnitDim::new([i8::MIN, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(min_dim.root(-1), Err(UnitError::IndivisibleRoot));
+        let m2 = UnitDim::basis(Dimension::Length).pow(2);
+        assert_eq!(m2.root(-2).unwrap().get(Dimension::Length), -1);
     }
 
     #[test]

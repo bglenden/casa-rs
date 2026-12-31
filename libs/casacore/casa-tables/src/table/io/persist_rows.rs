@@ -43,7 +43,9 @@ impl<'a> TableWritePlan<'a> {
 
     /// Validate the complete table and save it to `options.path()`.
     pub fn save(&mut self, options: TableOptions) -> Result<(), TableError> {
-        self.table.save_with_write_lock(options, self.write_lock)
+        let path = options.path.clone();
+        self.table.save_with_write_lock(options, self.write_lock)?;
+        self.table.refresh_dm_metadata_if_own(&path)
     }
 
     /// Validate the table and per-column bindings, then save it.
@@ -53,8 +55,10 @@ impl<'a> TableWritePlan<'a> {
         bindings: &std::collections::HashMap<String, ColumnBinding>,
     ) -> Result<(), TableError> {
         self.validate_bindings(bindings)?;
+        let path = options.path.clone();
         self.table
-            .save_bindings_with_write_lock(options, bindings, self.write_lock)
+            .persist_with_bindings(options, bindings, self.write_lock)?;
+        self.table.refresh_dm_metadata_if_own(&path)
     }
 
     /// Validate bindings and column overrides, then save without materializing
@@ -114,12 +118,14 @@ impl<'a> TableWritePlan<'a> {
                 }
             }
         }
+        let path = options.path.clone();
         self.table.persist_with_bindings_and_column_overrides(
             options,
             bindings,
             overrides,
             self.write_lock,
-        )
+        )?;
+        self.table.refresh_dm_metadata_if_own(&path)
     }
 
     fn validate_bindings(
@@ -574,7 +580,8 @@ impl Table {
         let source_path = self
             .source_path
             .as_ref()
-            .ok_or_else(|| TableError::Storage("table has no source path".to_string()))?;
+            .ok_or_else(|| TableError::Storage("table has no source path".to_string()))?
+            .clone();
         let changed_rows = if changed_rows.is_empty() {
             None
         } else {
@@ -587,10 +594,20 @@ impl Table {
             rows.dedup();
             Some(rows)
         };
+        let control_path = source_path.join(crate::storage::TABLE_CONTROL_FILE);
+        let mut table_dat =
+            match crate::storage::table_control::read_table_dat_dispatch(&control_path)? {
+                crate::storage::table_control::TableDatResult::Plain(table_dat) => table_dat,
+                _ => {
+                    return Err(TableError::Storage(
+                        "partial in-place save only supports plain tables".to_string(),
+                    ));
+                }
+            };
+        let disk_dm_info = CompositeStorage::extract_dm_info(&source_path, &table_dat);
         let changed_set: std::collections::HashSet<&str> =
             changed_columns.iter().copied().collect();
-        let affected_groups: Vec<_> = self
-            .dm_info
+        let affected_groups: Vec<_> = disk_dm_info
             .iter()
             .filter(|dm| {
                 dm.columns
@@ -610,26 +627,16 @@ impl Table {
         if affected_groups.is_empty() {
             return Ok(());
         }
-
-        let control_path = source_path.join(crate::storage::TABLE_CONTROL_FILE);
-        let mut table_dat =
-            match crate::storage::table_control::read_table_dat_dispatch(&control_path)? {
-                crate::storage::table_control::TableDatResult::Plain(table_dat) => table_dat,
-                _ => {
-                    return Err(TableError::Storage(
-                        "partial in-place save only supports plain tables".to_string(),
-                    ));
-                }
-            };
+        super::group_write::preflight_groups(&affected_groups, &table_dat)?;
         if !allow_standard_rewrite && table_dat.uses_multifile() {
             return Err(TableError::Storage(
                 "a sparse StandardStMan save cannot rewrite a MultiFile container".to_owned(),
             ));
         }
-        let persisted_rows = self.require_persisted_rows(source_path, &table_dat)?;
+        let persisted_rows = self.require_persisted_rows(&source_path, &table_dat)?;
         table_dat.set_row_count(persisted_rows);
         let packed_edit = crate::storage::multifile::PackedManagerEdit::stage(
-            source_path,
+            &source_path,
             &table_dat,
             &affected_groups,
         )?;
@@ -638,7 +645,7 @@ impl Table {
             .map_or(source_path.as_path(), |edit| edit.path());
         let control = packed_edit
             .is_none()
-            .then(|| StagedTableDat::for_existing_table(source_path))
+            .then(|| StagedTableDat::for_existing_table(&source_path))
             .transpose()?;
 
         let mut profiler = StorageProfiler::start(format!(
@@ -659,22 +666,30 @@ impl Table {
         }
 
         let cache_invalidation = TileManagerInvalidation {
-            table: source_path,
+            table: &source_path,
             managers: &affected_groups,
         };
-        if control.is_some() {
-            self.note_persisted_write(source_path);
-        }
-
         let selection = super::group_write::SelectedRows {
             table: self,
-            source_path,
+            source_path: &source_path,
             storage_path,
             rows: changed_rows.as_deref(),
             columns: &changed_set,
+            stage_fallbacks: packed_edit.is_none(),
         };
+        let mut group_stage = super::group_write::GroupStage::new(&source_path);
+        let mut noted_write = false;
         for group in &affected_groups {
-            selection.write(group, &mut table_dat, allow_standard_rewrite)?;
+            let sparse = selection.write(
+                group,
+                &mut table_dat,
+                allow_standard_rewrite,
+                &mut group_stage,
+            )?;
+            if sparse && control.is_some() && !noted_write {
+                self.note_persisted_write(&source_path);
+                noted_write = true;
+            }
             if let Some(profiler) = profiler.as_mut() {
                 profiler.mark_with_detail(
                     "group_save",
@@ -689,19 +704,45 @@ impl Table {
         }
 
         if let Some(control) = control {
-            control.publish(&table_dat)?;
+            if !noted_write {
+                self.note_persisted_write(&source_path);
+            }
+            if group_stage.has_staged_files() {
+                group_stage.publish(control, &table_dat)?;
+            } else {
+                control.publish(&table_dat)?;
+            }
         } else {
             let edit = packed_edit.expect("in-place saves use a plain descriptor or a packed edit");
             edit.publish(&table_dat)?;
-            self.note_persisted_write(source_path);
+            self.note_persisted_write(&source_path);
         }
         if let Some(profiler) = profiler.as_mut() {
             profiler.mark("publish");
         }
         drop(cache_invalidation);
+        self.dm_info = disk_dm_info;
         self.inner.refresh_read_metadata(table_dat)?;
         self.inner
             .note_selected_cells_saved(changed_columns, changed_rows.as_deref().unwrap_or(&[]));
+        Ok(())
+    }
+
+    pub(super) fn refresh_dm_metadata_if_own(&mut self, path: &Path) -> Result<(), TableError> {
+        if !self
+            .source_path
+            .as_deref()
+            .is_some_and(|source| super::super::locking::same_directory(source, path))
+        {
+            return Ok(());
+        }
+        let control_path = path.join(crate::storage::TABLE_CONTROL_FILE);
+        if let Ok(crate::storage::table_control::TableDatResult::Plain(table_dat)) =
+            crate::storage::table_control::read_table_dat_dispatch(&control_path)
+        {
+            self.dm_info = CompositeStorage::extract_dm_info(path, &table_dat);
+            self.inner.refresh_read_metadata(table_dat)?;
+        }
         Ok(())
     }
 

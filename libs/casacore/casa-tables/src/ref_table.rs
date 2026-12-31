@@ -148,6 +148,11 @@ impl RefLayout {
     ) -> Result<(), TableError> {
         let parent_path = parent.path().ok_or(TableError::ParentNotSaved)?;
         let ref_path = opts.path();
+        if same_table_path(parent_path, ref_path) || same_table_path(parent_path, link_owner) {
+            return Err(TableError::Storage(
+                "cannot save RefTable over its own parent table".into(),
+            ));
+        }
         let parent_relative = strip_directory(parent_path, link_owner);
 
         let ref_dat = RefTableDatContents {
@@ -163,10 +168,18 @@ impl RefLayout {
 
         let storage = CompositeStorage;
         storage
-            .save_ref_table(ref_path, &ref_dat, &crate::storage::TableInfo::default())
+            .save_ref_table(ref_path, &ref_dat, parent.info())
             .map_err(|e| TableError::Storage(e.to_string()))?;
         Ok(())
     }
+}
+
+fn same_table_path(a: &Path, b: &Path) -> bool {
+    crate::table_path::lexical_absolute(a) == crate::table_path::lexical_absolute(b)
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
 }
 
 fn default_column_names(parent: &Table) -> Vec<String> {
@@ -197,13 +210,18 @@ fn validate_columns<'a>(
     parent: &Table,
     columns: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), TableError> {
-    if let Some(schema) = parent.schema() {
-        for name in columns {
-            if !schema.columns().iter().any(|c| c.name() == name) {
-                return Err(TableError::UnknownColumn {
-                    name: name.to_string(),
-                });
-            }
+    let mut seen = std::collections::HashSet::new();
+    let schema = parent.schema();
+    for name in columns {
+        if !seen.insert(name) {
+            return Err(crate::SchemaError::DuplicateColumn(name.to_string()).into());
+        }
+        if let Some(schema) = schema
+            && !schema.columns().iter().any(|c| c.name() == name)
+        {
+            return Err(TableError::UnknownColumn {
+                name: name.to_string(),
+            });
         }
     }
     Ok(())
@@ -321,7 +339,7 @@ impl<'a> RefTable<'a> {
     /// Stage this reference table with its parent link relative to
     /// the intended publication path. The staged directory must be moved
     /// to that destination before opening it. A saved reference parent is
-    /// flattened to its physical root, with its visible column names preserved.
+    /// flattened to its root (plain or concatenated), with its visible column names preserved.
     /// Hold the root's write lock and verify the source descriptors while staging.
     ///
     /// # Errors
@@ -340,11 +358,11 @@ impl<'a> RefTable<'a> {
                 .collect::<Vec<_>>();
             let projection = self
                 .parent
-                .reference_write_projection(&self.layout.row_map, &names)?
+                .reference_root_projection(&self.layout.row_map, &names)?
                 .ok_or_else(|| {
                     TableError::Storage("reference parent changed while staging".into())
                 })?;
-            let root = Table::open(crate::table::TableOptions::new(projection.path))?;
+            let root = Table::open_without_lock(crate::table::TableOptions::new(projection.path))?;
             let mut layout =
                 RefLayout::from_rows_and_columns(&root, projection.rows, &projection.columns)?;
             layout.column_names = self.layout.column_names.clone();
@@ -432,9 +450,9 @@ impl<'a> RefTableMut<'a> {
     /// incompatible values return a table error.
     pub fn set_cell(&mut self, row: usize, column: &str, value: Value) -> Result<(), TableError> {
         let parent_idx = self.layout.translate_row(row)?;
-        let parent_col = self.layout.translate_column(column)?.to_string();
+        let parent_col = self.layout.translate_column(column)?;
         self.parent
-            .cell_accessor_mut(parent_idx, &parent_col)?
+            .cell_accessor_mut(parent_idx, parent_col)?
             .set(value)
     }
 
@@ -1045,5 +1063,147 @@ mod tests {
         let inside = moved.join("sub").join("parent.tbl").join("sel.tbl");
         let reopened = Table::open(crate::table::TableOptions::new(inside)).unwrap();
         assert_eq!(reopened.row_count(), 2);
+    }
+
+    #[test]
+    fn duplicate_columns_are_rejected() {
+        let table = test_table();
+        let err = table
+            .select_columns(&["id", "id"])
+            .err()
+            .expect("duplicate column error");
+        assert!(
+            matches!(err, TableError::Schema(ref msg) if msg.contains("duplicate") && msg.contains("id")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn save_preserves_parent_table_info_and_rejects_self_or_plain_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent_path = dir.path().join("parent.tbl");
+        let other_plain = dir.path().join("other_plain.tbl");
+        let ref_path = dir.path().join("ref.tbl");
+        let mut table = test_table();
+        table.set_info(crate::TableInfo {
+            table_type: "Measurement Set".into(),
+            sub_type: "VLA".into(),
+            readme: vec!["from parent".into()],
+        });
+        table
+            .save(crate::table::TableOptions::new(&parent_path))
+            .unwrap();
+        test_table()
+            .save(crate::table::TableOptions::new(&other_plain))
+            .unwrap();
+
+        let parent = Table::open(crate::table::TableOptions::new(&parent_path)).unwrap();
+        let view = parent.select_rows(&[0, 2]).unwrap();
+        view.save(crate::table::TableOptions::new(&ref_path))
+            .unwrap();
+        let reopened = Table::open(crate::table::TableOptions::new(&ref_path)).unwrap();
+        assert_eq!(reopened.info().table_type, "Measurement Set");
+        assert_eq!(reopened.info().sub_type, "VLA");
+        assert_eq!(reopened.info().readme, vec!["from parent".to_string()]);
+
+        // Self-overwrite and overwriting a PlainTable are both rejected cleanly.
+        assert!(
+            view.save(crate::table::TableOptions::new(&parent_path))
+                .is_err()
+        );
+        assert!(
+            view.save(crate::table::TableOptions::new(&other_plain))
+                .is_err()
+        );
+        assert_eq!(
+            Table::open(crate::table::TableOptions::new(&parent_path))
+                .unwrap()
+                .row_count(),
+            5
+        );
+        assert_eq!(
+            Table::open(crate::table::TableOptions::new(&other_plain))
+                .unwrap()
+                .row_count(),
+            5
+        );
+    }
+
+    #[test]
+    fn save_for_destination_flattens_ref_over_concat_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let p0 = dir.path().join("p0.tbl");
+        let p1 = dir.path().join("p1.tbl");
+        let concat_path = dir.path().join("concat.tbl");
+        let ref_path = dir.path().join("ref.tbl");
+        let stage = dir.path().join("stage.tbl");
+        let dest = dir.path().join("dest.tbl");
+
+        test_table()
+            .save(crate::table::TableOptions::new(&p0))
+            .unwrap();
+        test_table()
+            .save(crate::table::TableOptions::new(&p1))
+            .unwrap();
+        let t0 = Table::open(crate::table::TableOptions::new(&p0)).unwrap();
+        let t1 = Table::open(crate::table::TableOptions::new(&p1)).unwrap();
+        Table::concat(vec![t0, t1])
+            .unwrap()
+            .save(crate::table::TableOptions::new(&concat_path))
+            .unwrap();
+
+        let concat = Table::open(crate::table::TableOptions::new(&concat_path)).unwrap();
+        concat
+            .select_rows(&[1, 6, 8])
+            .unwrap()
+            .save(crate::table::TableOptions::new(&ref_path))
+            .unwrap();
+
+        let outer = Table::open(crate::table::TableOptions::new(&ref_path)).unwrap();
+        outer
+            .select_rows(&[2, 0])
+            .unwrap()
+            .save_for_destination(crate::table::TableOptions::new(&stage), &dest)
+            .unwrap();
+        std::fs::rename(&stage, &dest).unwrap();
+
+        let reopened = Table::open(crate::table::TableOptions::new(&dest)).unwrap();
+        assert_eq!(reopened.row_count(), 2);
+        assert_eq!(stored_parent(&dest), "./concat.tbl");
+    }
+
+    #[test]
+    fn open_rejects_oob_row_on_normal_parent_and_forged_row_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent_path = dir.path().join("parent.tbl");
+        let ref_path = dir.path().join("ref.tbl");
+        test_table()
+            .save(crate::table::TableOptions::new(&parent_path))
+            .unwrap();
+        let parent = Table::open(crate::table::TableOptions::new(&parent_path)).unwrap();
+        parent
+            .select_rows(&[0, 1])
+            .unwrap()
+            .save(crate::table::TableOptions::new(&ref_path))
+            .unwrap();
+
+        // Patch row_map[0] = 999 while parent_nrrow remains 5 (normal non-stale parent).
+        let dat_path = ref_path.join("table.dat");
+        let original = std::fs::read(&dat_path).unwrap();
+        let mut oob = original.clone();
+        let len = oob.len();
+        assert_eq!(&oob[len - 8..len], &[0, 0, 0, 0, 0, 0, 0, 1]);
+        oob[len - 8..len - 4].copy_from_slice(&999u32.to_be_bytes());
+        std::fs::write(&dat_path, &oob).unwrap();
+        let err = Table::open(crate::table::TableOptions::new(&ref_path)).unwrap_err();
+        assert!(err.to_string().contains("beyond its parent"), "{err}");
+
+        // Patch ref_nrrow = 0x1000_0000 in ~80-byte file: must error cleanly without OOM.
+        let mut forged = original;
+        assert_eq!(&forged[len - 12..len - 8], &2u32.to_be_bytes());
+        forged[len - 12..len - 8].copy_from_slice(&0x1000_0000u32.to_be_bytes());
+        std::fs::write(&dat_path, &forged).unwrap();
+        let err = Table::open(crate::table::TableOptions::new(&ref_path)).unwrap_err();
+        assert!(err.to_string().contains("exceeds remaining"), "{err}");
     }
 }

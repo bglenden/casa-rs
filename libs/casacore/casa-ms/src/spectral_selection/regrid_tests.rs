@@ -456,3 +456,159 @@ fn centered_legacy_numeric_grids_match_casa() {
         }
     }
 }
+
+#[test]
+fn regrid_rejects_non_monotonic_nan_negative_zero_mismatch_and_velocity_poles() {
+    let asc_freqs: Vec<f64> = (0..20).map(|i| 1.0e9 + i as f64 * 5.0e7).collect();
+    let asc_widths = vec![5.0e7; 20];
+
+    let freq_req = RegridRequest {
+        quantity: RegridQuantity::Frequency,
+        start: Some(1.05e9),
+        width: Some(5.0e7),
+        nchan: Some(3),
+        rest_frequency_hz: 0.0,
+    };
+    // Up-then-down non-monotonic band must be rejected.
+    assert!(
+        casa_data_channel_frequencies(&freq_req, &[1.0e9, 1.2e9, 1.1e9], &[5.0e7; 3], 100).is_err()
+    );
+    // Equal adjacent channels are handled symmetrically in ascending & descending bands.
+    assert!(
+        casa_data_channel_frequencies(&freq_req, &[1.0e9, 1.1e9, 1.1e9], &[5.0e7; 3], 100).is_ok()
+    );
+    assert!(
+        casa_data_channel_frequencies(&freq_req, &[1.2e9, 1.1e9, 1.1e9], &[5.0e7; 3], 100).is_ok()
+    );
+    // NaN channel frequencies or start/centre must be rejected.
+    assert!(
+        casa_data_channel_frequencies(&freq_req, &[1.0e9, f64::NAN, 1.2e9], &[5.0e7; 3], 100)
+            .is_err()
+    );
+    assert!(
+        casa_data_channel_frequencies(
+            &RegridRequest {
+                start: Some(f64::NAN),
+                ..freq_req
+            },
+            &asc_freqs,
+            &asc_widths,
+            100,
+        )
+        .is_err()
+    );
+    assert!(
+        centered_numeric_frequencies(
+            LegacyRegridQuantity::Frequency,
+            (f64::NAN, 2.0e8, 5.0e7, 0.0),
+            &asc_freqs,
+            &asc_widths,
+            100,
+        )
+        .is_err()
+    );
+
+    // `-0.0` width must agree with `+0.0` (start stays at channel 0).
+    let neg_zero = casa_channel_frequencies(
+        &RegridRequest {
+            quantity: RegridQuantity::Frequency,
+            start: Some(1.5e9),
+            width: Some(-0.0),
+            nchan: Some(5),
+            rest_frequency_hz: 0.0,
+        },
+        &asc_freqs,
+        &asc_widths,
+    )
+    .unwrap();
+    assert_eq!(neg_zero.centres_hz[0], 1.5e9);
+
+    // Unphysical radio velocity >= c and optical velocity <= -c (or crossing pole) must error.
+    assert!(
+        casa_data_channel_frequencies(
+            &RegridRequest {
+                quantity: RegridQuantity::RadioVelocity,
+                start: Some(400_000_000.0),
+                width: Some(20_000_000.0),
+                nchan: Some(4),
+                rest_frequency_hz: 1.25e9,
+            },
+            &asc_freqs,
+            &asc_widths,
+            100,
+        )
+        .is_err()
+    );
+    for start in [-C, -350_000_000.0, -299_792_000.0] {
+        assert!(
+            casa_data_channel_frequencies(
+                &RegridRequest {
+                    quantity: RegridQuantity::OpticalVelocity,
+                    start: Some(start),
+                    width: Some(20_000_000.0),
+                    nchan: Some(4),
+                    rest_frequency_hz: 1.25e9,
+                },
+                &asc_freqs,
+                &asc_widths,
+                100,
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn optical_velocity_unset_width_and_truncate_fallback_stay_in_band() {
+    let asc_freqs: Vec<f64> = (0..20).map(|i| 1.0e9 + i as f64 * 5.0e7).collect();
+    let asc_widths = vec![5.0e7; 20];
+
+    // Previously doubled the optical width (returning 10 channels spilling down to 1.009 GHz).
+    let opt = casa_data_channel_frequencies(
+        &RegridRequest {
+            quantity: RegridQuantity::OpticalVelocity,
+            start: Some(-60_000_000.0),
+            width: None,
+            nchan: Some(4),
+            rest_frequency_hz: 1.25e9,
+        },
+        &asc_freqs,
+        &asc_widths,
+        100,
+    )
+    .unwrap();
+    assert!((3..=4).contains(&opt.centres_hz.len()), "{opt:?}");
+    assert!(
+        opt.centres_hz
+            .iter()
+            .all(|&f| (1.35e9..=1.65e9).contains(&f)),
+        "{opt:?}"
+    );
+
+    // Previously hit `last_width_hz` typo and jumped to 550 MHz with negative bandwidth.
+    for start in [10_000_000.0, 70_000_000.0] {
+        let edge = casa_data_channel_frequencies(
+            &RegridRequest {
+                quantity: RegridQuantity::OpticalVelocity,
+                start: Some(start),
+                width: None,
+                nchan: Some(4),
+                rest_frequency_hz: 1.25e9,
+            },
+            &asc_freqs,
+            &asc_widths,
+            100,
+        )
+        .unwrap();
+        assert!(
+            edge.centres_hz
+                .iter()
+                .all(|&f| (0.975e9..=1.975e9).contains(&f)),
+            "start={start}: {edge:?}"
+        );
+        assert!(
+            edge.steps_hz.iter().all(|&w| w > 0.0),
+            "start={start}: {edge:?}"
+        );
+    }
+}

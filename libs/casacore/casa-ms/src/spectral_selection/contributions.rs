@@ -6,35 +6,58 @@ pub(super) fn nearest_channel_index(
     channel_frequencies_hz: &[f64],
     frequency_hz: f64,
 ) -> Option<usize> {
+    if !frequency_hz.is_finite() || channel_frequencies_hz.is_empty() {
+        return None;
+    }
     let (best_index, best_diff) = channel_frequencies_hz
         .iter()
         .enumerate()
+        .filter(|(_, freq)| freq.is_finite())
         .map(|(index, channel_frequency_hz)| (index, (channel_frequency_hz - frequency_hz).abs()))
-        .min_by(|left, right| {
-            left.1
-                .partial_cmp(&right.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })?;
-    let max_allowed_diff = if channel_frequencies_hz.len() <= 1 {
-        f64::INFINITY
-    } else {
-        let lower_spacing = best_index
-            .checked_sub(1)
-            .map(|index| (channel_frequencies_hz[best_index] - channel_frequencies_hz[index]).abs())
-            .unwrap_or(f64::INFINITY);
-        let upper_spacing = channel_frequencies_hz
-            .get(best_index + 1)
-            .map(|frequency| (frequency - channel_frequencies_hz[best_index]).abs())
-            .unwrap_or(f64::INFINITY);
-        0.5 * lower_spacing.min(upper_spacing)
+        .min_by(|left, right| left.1.total_cmp(&right.1))?;
+    if channel_frequencies_hz.len() == 1 {
+        return Some(best_index);
+    }
+    let best_freq = channel_frequencies_hz[best_index];
+    let lower_neighbor = best_index
+        .checked_sub(1)
+        .map(|index| channel_frequencies_hz[index])
+        .filter(|freq| freq.is_finite());
+    let upper_neighbor = channel_frequencies_hz
+        .get(best_index + 1)
+        .copied()
+        .filter(|freq| freq.is_finite());
+    let query_delta = frequency_hz - best_freq;
+    let directional_spacing = match (lower_neighbor, upper_neighbor) {
+        (Some(low), Some(high)) => {
+            if (low - best_freq) * query_delta > 0.0 {
+                (low - best_freq).abs()
+            } else if (high - best_freq) * query_delta > 0.0 {
+                (high - best_freq).abs()
+            } else {
+                (low - best_freq).abs().min((high - best_freq).abs())
+            }
+        }
+        (Some(neighbor), None) | (None, Some(neighbor)) => (neighbor - best_freq).abs(),
+        (None, None) => return None,
     };
-    if best_diff <= max_allowed_diff {
-        Some(best_index)
+    (best_diff <= 0.5 * directional_spacing).then_some(best_index)
+}
+
+fn channel_center_tolerance_hz(source_channel_frequencies_hz: &[f64]) -> f64 {
+    let min_spacing_hz = source_channel_frequencies_hz
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .filter(|spacing| spacing.is_finite() && *spacing > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    if min_spacing_hz.is_finite() {
+        min_spacing_hz * 1.0e-12
     } else {
-        None
+        f64::EPSILON
     }
 }
 
+#[cfg(test)]
 pub(super) fn spectral_interpolation_contributions(
     native_source_channel_frequencies_hz: &[f64],
     source_channel_frequencies_hz: &[f64],
@@ -42,8 +65,67 @@ pub(super) fn spectral_interpolation_contributions(
     interpolation: CubeInterpolation,
     frequency_hz: f64,
 ) -> Vec<CubeChannelContribution> {
+    let center_tolerance_hz = channel_center_tolerance_hz(source_channel_frequencies_hz);
+    spectral_interpolation_contributions_with_tol(
+        native_source_channel_frequencies_hz,
+        source_channel_frequencies_hz,
+        source_channel_widths_hz,
+        interpolation,
+        frequency_hz,
+        center_tolerance_hz,
+        false,
+    )
+}
+
+pub(super) fn spectral_model_contributions_with_tol(
+    native_source_channel_frequencies_hz: &[f64],
+    source_channel_frequencies_hz: &[f64],
+    source_channel_widths_hz: &[f64],
+    interpolation: CubeInterpolation,
+    frequency_hz: f64,
+    center_tolerance_hz: f64,
+) -> Vec<CubeChannelContribution> {
+    spectral_interpolation_contributions_with_tol(
+        native_source_channel_frequencies_hz,
+        source_channel_frequencies_hz,
+        source_channel_widths_hz,
+        interpolation,
+        frequency_hz,
+        center_tolerance_hz,
+        true,
+    )
+}
+
+fn spectral_interpolation_contributions_with_tol(
+    native_source_channel_frequencies_hz: &[f64],
+    source_channel_frequencies_hz: &[f64],
+    source_channel_widths_hz: &[f64],
+    interpolation: CubeInterpolation,
+    frequency_hz: f64,
+    center_tolerance_hz: f64,
+    clip_to_edge_channel: bool,
+) -> Vec<CubeChannelContribution> {
     match interpolation {
         CubeInterpolation::Nearest => {
+            if !frequency_hz.is_finite() || source_channel_frequencies_hz.is_empty() {
+                return Vec::new();
+            }
+            if source_channel_frequencies_hz.len() == 1 {
+                let half_width_hz = source_channel_widths_hz
+                    .first()
+                    .copied()
+                    .filter(|w| w.is_finite())
+                    .map(|w| 0.5 * w.abs())
+                    .unwrap_or(f64::INFINITY);
+                if (frequency_hz - source_channel_frequencies_hz[0]).abs() > half_width_hz {
+                    return Vec::new();
+                }
+                return vec![CubeChannelContribution {
+                    source_channel: 0,
+                    source_frequency_hz: native_source_channel_frequencies_hz[0],
+                    factor: 1.0,
+                }];
+            }
             nearest_channel_index(source_channel_frequencies_hz, frequency_hz)
                 .map(|index| {
                     vec![CubeChannelContribution {
@@ -54,11 +136,21 @@ pub(super) fn spectral_interpolation_contributions(
                 })
                 .unwrap_or_default()
         }
-        CubeInterpolation::Linear | CubeInterpolation::Cubic => linear_channel_contributions(
+        CubeInterpolation::Linear => linear_channel_contributions_with_tol(
             native_source_channel_frequencies_hz,
             source_channel_frequencies_hz,
             source_channel_widths_hz,
             frequency_hz,
+            center_tolerance_hz,
+            clip_to_edge_channel,
+        ),
+        CubeInterpolation::Cubic => cubic_channel_contributions_with_tol(
+            native_source_channel_frequencies_hz,
+            source_channel_frequencies_hz,
+            source_channel_widths_hz,
+            frequency_hz,
+            center_tolerance_hz,
+            clip_to_edge_channel,
         ),
     }
 }
@@ -70,16 +162,43 @@ pub(super) fn build_output_channel_contributions(
     output_frequencies_for_interpolation: &[f64],
     interpolation: CubeInterpolation,
 ) -> Vec<Vec<CubeChannelContribution>> {
+    let center_tolerance_hz = channel_center_tolerance_hz(source_frequencies_for_interpolation);
     output_frequencies_for_interpolation
         .iter()
         .copied()
         .map(|output_frequency_hz| {
-            spectral_interpolation_contributions(
+            spectral_interpolation_contributions_with_tol(
                 native_source_channel_frequencies_hz,
                 source_frequencies_for_interpolation,
                 source_channel_widths_for_interpolation,
                 interpolation,
                 output_frequency_hz,
+                center_tolerance_hz,
+                false,
+            )
+        })
+        .collect()
+}
+
+pub(super) fn build_source_channel_model_contributions(
+    native_output_channel_frequencies_hz: &[f64],
+    output_frequencies_for_interpolation: &[f64],
+    output_channel_widths_for_interpolation: &[f64],
+    source_frequencies_for_interpolation: &[f64],
+    interpolation: CubeInterpolation,
+) -> Vec<Vec<CubeChannelContribution>> {
+    let center_tolerance_hz = channel_center_tolerance_hz(output_frequencies_for_interpolation);
+    source_frequencies_for_interpolation
+        .iter()
+        .copied()
+        .map(|source_frequency_hz| {
+            spectral_model_contributions_with_tol(
+                native_output_channel_frequencies_hz,
+                output_frequencies_for_interpolation,
+                output_channel_widths_for_interpolation,
+                interpolation,
+                source_frequency_hz,
+                center_tolerance_hz,
             )
         })
         .collect()
@@ -115,6 +234,16 @@ pub(super) fn build_source_channel_output_map(
     if !(first_hz.is_finite() && increment_hz.is_finite() && increment_hz != 0.0) {
         return source_channel_frequencies_hz.iter().map(|_| None).collect();
     }
+    let uniform = output_channel_frequencies_hz
+        .windows(2)
+        .all(|pair| ((pair[1] - pair[0]) - increment_hz).abs() <= 1.0e-6 * increment_hz.abs());
+    if !uniform {
+        return source_channel_frequencies_hz
+            .iter()
+            .copied()
+            .map(|frequency_hz| nearest_channel_index(output_channel_frequencies_hz, frequency_hz))
+            .collect();
+    }
     let nchan = output_channel_frequencies_hz.len() as isize;
     source_channel_frequencies_hz
         .iter()
@@ -123,7 +252,8 @@ pub(super) fn build_source_channel_output_map(
             if !frequency_hz.is_finite() {
                 return None;
             }
-            let pixel = ((frequency_hz - first_hz) / increment_hz).round() as isize;
+            // Match CASA `FTMachine::matchChannel`: `Int(floor(c + 0.5))`.
+            let pixel = ((frequency_hz - first_hz) / increment_hz + 0.5).floor() as isize;
             (pixel >= 0 && pixel < nchan).then_some(pixel as usize)
         })
         .collect()
@@ -195,17 +325,20 @@ pub(super) fn build_grid_channel_contributions(
             })
             .collect();
     }
+    let center_tolerance_hz = channel_center_tolerance_hz(source_channel_frequencies_hz);
     grid_frequencies_hz
         .into_iter()
         .zip(channel_map)
         .filter_map(|(grid_frequency_hz, output_channel)| {
             let output_channel = output_channel?;
-            let contributions = spectral_interpolation_contributions(
+            let contributions = spectral_interpolation_contributions_with_tol(
                 native_source_channel_frequencies_hz,
                 source_channel_frequencies_hz,
                 source_channel_widths_hz,
                 interpolation,
                 grid_frequency_hz,
+                center_tolerance_hz,
+                false,
             );
             (!contributions.is_empty()).then_some(CubeGridChannelContributions {
                 output_channel,
@@ -250,13 +383,9 @@ pub(super) fn casa_grid_frequency_channel_map(
         );
     }
 
+    // Match CASA `FTMachine.cc:729` active threshold: `if (width > 1.0)`.
     let width = image_increment_hz.abs() / source_increment_hz.abs();
-    let direct_width_limit = match interpolation {
-        CubeInterpolation::Linear => 2.0,
-        CubeInterpolation::Cubic => 4.0,
-        CubeInterpolation::Nearest => 1.0,
-    };
-    if width <= direct_width_limit {
+    if width <= 1.0 {
         return (
             output_channel_frequencies_hz.to_vec(),
             (0..output_channel_frequencies_hz.len()).map(Some).collect(),
@@ -303,9 +432,16 @@ pub(super) fn casa_grid_frequency_channel_map(
     }
 
     let interp_width_hz = (image_width_hz / width.floor()).copysign(source_increment_hz);
-    let ninterp = (((max_image_hz - min_image_hz).abs() + image_width_hz) / interp_width_hz.abs())
-        .ceil() as usize
-        + 2;
+    let ninterp_f =
+        (((max_image_hz - min_image_hz).abs() + image_width_hz) / interp_width_hz.abs()).ceil()
+            + 2.0;
+    if !ninterp_f.is_finite() || ninterp_f > regrid::MAX_REGRID_CHANNELS as f64 {
+        return (
+            output_channel_frequencies_hz.to_vec(),
+            (0..output_channel_frequencies_hz.len()).map(Some).collect(),
+        );
+    }
+    let ninterp = ninterp_f as usize;
     let mut first = if interp_width_hz > 0.0 {
         min_image_hz
     } else {
@@ -326,17 +462,55 @@ pub(super) fn casa_grid_frequency_channel_map(
         .map(|index| first + index as f64 * interp_width_hz)
         .collect::<Vec<_>>();
     let half_image_width_hz = image_width_hz / 2.0;
+    let out_ascending = output_channel_frequencies_hz[output_channel_frequencies_hz.len() - 1]
+        >= output_channel_frequencies_hz[0];
     let channel_map = grid_frequencies_hz
         .iter()
         .copied()
         .map(|frequency_hz| {
-            output_channel_frequencies_hz.iter().position(|output_hz| {
-                frequency_hz >= output_hz - half_image_width_hz
-                    && frequency_hz < output_hz + half_image_width_hz
-            })
+            map_grid_frequency_to_output_channel(
+                output_channel_frequencies_hz,
+                out_ascending,
+                half_image_width_hz,
+                frequency_hz,
+            )
         })
         .collect();
     (grid_frequencies_hz, channel_map)
+}
+
+fn map_grid_frequency_to_output_channel(
+    output_channel_frequencies_hz: &[f64],
+    ascending: bool,
+    half_image_width_hz: f64,
+    frequency_hz: f64,
+) -> Option<usize> {
+    let n = output_channel_frequencies_hz.len();
+    if n == 0 || !frequency_hz.is_finite() {
+        return None;
+    }
+    let idx = if ascending {
+        output_channel_frequencies_hz.partition_point(|&out_hz| out_hz < frequency_hz)
+    } else {
+        output_channel_frequencies_hz.partition_point(|&out_hz| out_hz > frequency_hz)
+    };
+    let start = idx.saturating_sub(1);
+    let end = (idx + 1).min(n);
+    // Match `FTMachine.cc:777-781`: last `j` satisfying `[out - half, out + half)`.
+    let mut matched = None;
+    for (j, &output_hz) in output_channel_frequencies_hz
+        .iter()
+        .enumerate()
+        .take(end)
+        .skip(start)
+    {
+        if frequency_hz >= output_hz - half_image_width_hz
+            && frequency_hz < output_hz + half_image_width_hz
+        {
+            matched = Some(j);
+        }
+    }
+    matched
 }
 
 pub(super) fn nearest_bracketed_output_frequency(
@@ -346,103 +520,101 @@ pub(super) fn nearest_bracketed_output_frequency(
     output_channel_frequencies_hz
         .iter()
         .copied()
+        .filter(|freq| freq.is_finite())
         .min_by(|left, right| {
             (left - frequency_hz)
                 .abs()
-                .partial_cmp(&(right - frequency_hz).abs())
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .total_cmp(&(right - frequency_hz).abs())
         })
 }
 
+#[cfg(test)]
 pub(super) fn linear_channel_contributions(
     native_source_channel_frequencies_hz: &[f64],
     source_channel_frequencies_hz: &[f64],
     source_channel_widths_hz: &[f64],
     frequency_hz: f64,
 ) -> Vec<CubeChannelContribution> {
-    linear_channel_contributions_impl(
+    let center_tolerance_hz = channel_center_tolerance_hz(source_channel_frequencies_hz);
+    linear_channel_contributions_with_tol(
         native_source_channel_frequencies_hz,
         source_channel_frequencies_hz,
         source_channel_widths_hz,
         frequency_hz,
+        center_tolerance_hz,
         false,
     )
 }
 
+#[cfg(test)]
 pub(super) fn linear_channel_model_contributions(
     native_source_channel_frequencies_hz: &[f64],
     source_channel_frequencies_hz: &[f64],
     source_channel_widths_hz: &[f64],
     frequency_hz: f64,
 ) -> Vec<CubeChannelContribution> {
-    linear_channel_contributions_impl(
+    let center_tolerance_hz = channel_center_tolerance_hz(source_channel_frequencies_hz);
+    linear_channel_contributions_with_tol(
         native_source_channel_frequencies_hz,
         source_channel_frequencies_hz,
         source_channel_widths_hz,
         frequency_hz,
+        center_tolerance_hz,
         true,
     )
 }
 
-pub(super) fn linear_channel_contributions_impl(
-    native_source_channel_frequencies_hz: &[f64],
+/// Locate the bracketing interval `(lower_index, ascending)` for `frequency_hz`
+/// on a monotonic channel axis, returning exact single-channel matches early.
+enum BracketMatch {
+    Empty,
+    Single(usize),
+    Interval(usize),
+}
+
+fn bracket_source_channel(
     source_channel_frequencies_hz: &[f64],
     source_channel_widths_hz: &[f64],
     frequency_hz: f64,
+    center_tolerance_hz: f64,
     clip_to_edge_channel: bool,
-) -> Vec<CubeChannelContribution> {
+) -> BracketMatch {
     let nchan = source_channel_frequencies_hz.len();
-    if nchan == 0 {
-        return Vec::new();
-    }
-    if native_source_channel_frequencies_hz.len() != nchan {
-        return Vec::new();
-    }
-    if source_channel_widths_hz.len() != nchan {
-        return Vec::new();
+    if nchan == 0 || source_channel_widths_hz.len() != nchan || !frequency_hz.is_finite() {
+        return BracketMatch::Empty;
     }
     if nchan == 1 {
-        let low_edge_hz =
-            source_channel_frequencies_hz[0] - source_channel_widths_hz[0].abs() / 2.0;
-        let high_edge_hz =
-            source_channel_frequencies_hz[0] + source_channel_widths_hz[0].abs() / 2.0;
-        if frequency_hz < low_edge_hz || frequency_hz > high_edge_hz {
-            return Vec::new();
+        let center_hz = source_channel_frequencies_hz[0];
+        let half_width_hz = source_channel_widths_hz[0].abs() / 2.0;
+        if !(center_hz.is_finite() && half_width_hz.is_finite()) {
+            return BracketMatch::Empty;
         }
-        return Some(0)
-            .map(|index| {
-                vec![CubeChannelContribution {
-                    source_channel: index,
-                    source_frequency_hz: native_source_channel_frequencies_hz[index],
-                    factor: 1.0,
-                }]
-            })
-            .unwrap_or_default();
-    }
-
-    let min_spacing_hz = source_channel_frequencies_hz
-        .windows(2)
-        .map(|pair| (pair[1] - pair[0]).abs())
-        .filter(|spacing| spacing.is_finite() && *spacing > 0.0)
-        .fold(f64::INFINITY, f64::min);
-    let center_tolerance_hz = if min_spacing_hz.is_finite() {
-        min_spacing_hz * 1.0e-12
-    } else {
-        f64::EPSILON
-    };
-
-    if let Some(index) = source_channel_frequencies_hz
-        .iter()
-        .position(|center| (*center - frequency_hz).abs() <= center_tolerance_hz)
-    {
-        return vec![CubeChannelContribution {
-            source_channel: index,
-            source_frequency_hz: native_source_channel_frequencies_hz[index],
-            factor: 1.0,
-        }];
+        let low_edge_hz = center_hz - half_width_hz;
+        let high_edge_hz = center_hz + half_width_hz;
+        return if frequency_hz >= low_edge_hz && frequency_hz <= high_edge_hz {
+            BracketMatch::Single(0)
+        } else {
+            BracketMatch::Empty
+        };
     }
 
     let ascending = source_channel_frequencies_hz[nchan - 1] >= source_channel_frequencies_hz[0];
+    let pos = if ascending {
+        source_channel_frequencies_hz.partition_point(|&freq| freq < frequency_hz)
+    } else {
+        source_channel_frequencies_hz.partition_point(|&freq| freq > frequency_hz)
+    };
+    for (candidate, &center_hz) in source_channel_frequencies_hz
+        .iter()
+        .enumerate()
+        .take(pos.min(nchan - 1) + 1)
+        .skip(pos.saturating_sub(1))
+    {
+        if (center_hz - frequency_hz).abs() <= center_tolerance_hz {
+            return BracketMatch::Single(candidate);
+        }
+    }
+
     let first_center_hz = source_channel_frequencies_hz[0];
     let last_index = nchan - 1;
     let last_center_hz = source_channel_frequencies_hz[last_index];
@@ -452,51 +624,69 @@ pub(super) fn linear_channel_contributions_impl(
             let last_outer_edge_hz =
                 last_center_hz + source_channel_widths_hz[last_index].abs() / 2.0;
             if first_outer_edge_hz <= frequency_hz && frequency_hz < first_center_hz {
-                return vec![CubeChannelContribution {
-                    source_channel: 0,
-                    source_frequency_hz: native_source_channel_frequencies_hz[0],
-                    factor: 1.0,
-                }];
+                return BracketMatch::Single(0);
             }
             if last_center_hz < frequency_hz && frequency_hz <= last_outer_edge_hz {
-                return vec![CubeChannelContribution {
-                    source_channel: last_index,
-                    source_frequency_hz: native_source_channel_frequencies_hz[last_index],
-                    factor: 1.0,
-                }];
+                return BracketMatch::Single(last_index);
             }
         } else {
             let first_outer_edge_hz = first_center_hz + source_channel_widths_hz[0].abs() / 2.0;
             let last_outer_edge_hz =
                 last_center_hz - source_channel_widths_hz[last_index].abs() / 2.0;
             if first_center_hz < frequency_hz && frequency_hz <= first_outer_edge_hz {
-                return vec![CubeChannelContribution {
-                    source_channel: 0,
-                    source_frequency_hz: native_source_channel_frequencies_hz[0],
-                    factor: 1.0,
-                }];
+                return BracketMatch::Single(0);
             }
             if last_outer_edge_hz <= frequency_hz && frequency_hz < last_center_hz {
-                return vec![CubeChannelContribution {
-                    source_channel: last_index,
-                    source_frequency_hz: native_source_channel_frequencies_hz[last_index],
-                    factor: 1.0,
-                }];
+                return BracketMatch::Single(last_index);
             }
         }
     }
 
-    let interval = if ascending {
-        source_channel_frequencies_hz
-            .windows(2)
-            .position(|pair| pair[0] <= frequency_hz && frequency_hz <= pair[1])
+    if pos == 0 || pos >= nchan {
+        return BracketMatch::Empty;
+    }
+    let lower_index = pos - 1;
+    let a = source_channel_frequencies_hz[lower_index];
+    let b = source_channel_frequencies_hz[pos];
+    let in_bracket = if ascending {
+        a <= frequency_hz && frequency_hz <= b
     } else {
-        source_channel_frequencies_hz
-            .windows(2)
-            .position(|pair| pair[1] <= frequency_hz && frequency_hz <= pair[0])
+        b <= frequency_hz && frequency_hz <= a
     };
-    let Some(lower_index) = interval else {
+    if in_bracket {
+        BracketMatch::Interval(lower_index)
+    } else {
+        BracketMatch::Empty
+    }
+}
+
+fn linear_channel_contributions_with_tol(
+    native_source_channel_frequencies_hz: &[f64],
+    source_channel_frequencies_hz: &[f64],
+    source_channel_widths_hz: &[f64],
+    frequency_hz: f64,
+    center_tolerance_hz: f64,
+    clip_to_edge_channel: bool,
+) -> Vec<CubeChannelContribution> {
+    if native_source_channel_frequencies_hz.len() != source_channel_frequencies_hz.len() {
         return Vec::new();
+    }
+    let lower_index = match bracket_source_channel(
+        source_channel_frequencies_hz,
+        source_channel_widths_hz,
+        frequency_hz,
+        center_tolerance_hz,
+        clip_to_edge_channel,
+    ) {
+        BracketMatch::Empty => return Vec::new(),
+        BracketMatch::Single(index) => {
+            return vec![CubeChannelContribution {
+                source_channel: index,
+                source_frequency_hz: native_source_channel_frequencies_hz[index],
+                factor: 1.0,
+            }];
+        }
+        BracketMatch::Interval(lower_index) => lower_index,
     };
 
     let upper_index = lower_index + 1;
@@ -527,6 +717,90 @@ pub(super) fn linear_channel_contributions_impl(
             source_frequency_hz: native_source_channel_frequencies_hz[upper_index],
             factor: upper_factor,
         });
+    }
+    contributions
+}
+
+/// 4-point Lagrange cubic polynomial interpolation weights matching casacore
+/// `InterpolateArray1D::polynomialInterpolation` (and `casa-imaging-operator`'s
+/// `Stencil::cubic`), shifting inward at the ends and using all available
+/// points when fewer than 4 channels exist.
+fn cubic_channel_contributions_with_tol(
+    native_source_channel_frequencies_hz: &[f64],
+    source_channel_frequencies_hz: &[f64],
+    source_channel_widths_hz: &[f64],
+    frequency_hz: f64,
+    center_tolerance_hz: f64,
+    clip_to_edge_channel: bool,
+) -> Vec<CubeChannelContribution> {
+    let nchan = source_channel_frequencies_hz.len();
+    if native_source_channel_frequencies_hz.len() != nchan {
+        return Vec::new();
+    }
+    let lower_index = match bracket_source_channel(
+        source_channel_frequencies_hz,
+        source_channel_widths_hz,
+        frequency_hz,
+        center_tolerance_hz,
+        clip_to_edge_channel,
+    ) {
+        BracketMatch::Empty => return Vec::new(),
+        BracketMatch::Single(index) => {
+            return vec![CubeChannelContribution {
+                source_channel: index,
+                source_frequency_hz: native_source_channel_frequencies_hz[index],
+                factor: 1.0,
+            }];
+        }
+        BracketMatch::Interval(lower_index) => lower_index,
+    };
+
+    const STENCIL: usize = 4;
+    let len = nchan.min(STENCIL);
+    let bracket = lower_index + 1;
+    let first = if nchan <= STENCIL || bracket <= 1 {
+        0
+    } else if bracket < nchan - 1 {
+        bracket - 2
+    } else {
+        nchan - STENCIL
+    };
+
+    let mut contributions = Vec::with_capacity(len);
+    for i in 0..len {
+        let xi = source_channel_frequencies_hz[first + i];
+        let mut weight = 1.0_f64;
+        let mut valid = true;
+        for j in 0..len {
+            if j == i {
+                continue;
+            }
+            let xj = source_channel_frequencies_hz[first + j];
+            let denom = xi - xj;
+            if !denom.is_finite() || denom == 0.0 {
+                valid = false;
+                break;
+            }
+            weight *= (frequency_hz - xj) / denom;
+        }
+        if !valid || !weight.is_finite() {
+            return linear_channel_contributions_with_tol(
+                native_source_channel_frequencies_hz,
+                source_channel_frequencies_hz,
+                source_channel_widths_hz,
+                frequency_hz,
+                center_tolerance_hz,
+                clip_to_edge_channel,
+            );
+        }
+        let factor = weight as f32;
+        if factor != 0.0 {
+            contributions.push(CubeChannelContribution {
+                source_channel: first + i,
+                source_frequency_hz: native_source_channel_frequencies_hz[first + i],
+                factor,
+            });
+        }
     }
     contributions
 }

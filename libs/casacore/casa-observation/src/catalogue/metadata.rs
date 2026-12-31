@@ -54,32 +54,44 @@ pub struct WindowEntry {
 }
 
 impl WindowEntry {
-    /// Whether `other` can describe the same window: every member both
-    /// state is equal (bit for bit), and a member either leaves unstated
-    /// matches anything, so that an MSv2 and its XRADIO conversion, which
-    /// keeps fewer members, still bind. Names, which converters rewrite,
-    /// take no part. Concatenation's matching is stricter: it needs the
-    /// members its predicate compares.
+    /// Whether `other` can describe the same window in the same channel order:
+    /// every member both state is equal (finite values matching), and a member
+    /// either leaves unstated matches anything, so that an MSv2 and its XRADIO
+    /// conversion, which keeps fewer members, still bind. Names, which
+    /// converters rewrite, take no part. Concatenation's matching is stricter:
+    /// it needs the members its predicate compares.
     #[must_use]
     pub fn compatible(&self, other: &Self) -> bool {
+        self.compatible_in_order(other, super::ChannelOrder::Same)
+    }
+
+    /// Whether `other` can describe the same window when its channels lie in
+    /// `order` relative to `self`.
+    pub(super) fn compatible_in_order(&self, other: &Self, order: super::ChannelOrder) -> bool {
         fn agree<T>(a: Option<&T>, b: Option<&T>, same: impl Fn(&T, &T) -> bool) -> bool {
             match (a, b) {
                 (Some(a), Some(b)) => same(a, b),
                 _ => true,
             }
         }
-        let bits = |a: &f64, b: &f64| a.to_bits() == b.to_bits();
-        let all_bits = |a: &Vec<f64>, b: &Vec<f64>| {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| bits(a, b))
+        let finite_eq = |a: &f64, b: &f64| a.is_finite() && b.is_finite() && *a == *b;
+        let per_channel_eq = |a: &Vec<f64>, b: &Vec<f64>| {
+            a.len() == b.len()
+                && match order {
+                    super::ChannelOrder::Same => a.iter().zip(b).all(|(x, y)| finite_eq(x, y)),
+                    super::ChannelOrder::Reversed => {
+                        a.iter().rev().zip(b).all(|(x, y)| finite_eq(x, y))
+                    }
+                }
         };
         agree(
             self.reference_frequency.as_ref(),
             other.reference_frequency.as_ref(),
-            |a, b| a.refer() == b.refer() && bits(&a.hz(), &b.hz()),
+            |a, b| a.refer() == b.refer() && finite_eq(&a.hz(), &b.hz()),
         ) && agree(
             self.total_bandwidth_hz.as_ref(),
             other.total_bandwidth_hz.as_ref(),
-            bits,
+            finite_eq,
         ) && agree(
             self.if_chain.as_ref(),
             other.if_chain.as_ref(),
@@ -99,11 +111,11 @@ impl WindowEntry {
         ) && agree(
             self.effective_bandwidths_hz.as_ref(),
             other.effective_bandwidths_hz.as_ref(),
-            all_bits,
+            per_channel_eq,
         ) && agree(
             self.resolutions_hz.as_ref(),
             other.resolutions_hz.as_ref(),
-            all_bits,
+            per_channel_eq,
         ) && agree(self.flagged.as_ref(), other.flagged.as_ref(), PartialEq::eq)
     }
 }
@@ -297,25 +309,29 @@ impl super::Catalogue {
                     .any(|known| matches_intent_pattern(known, intent))
             } else {
                 partition.states.iter().any(|state| {
-                    self.states[state.0 as usize]
-                        .obs_mode
-                        .split(',')
-                        .any(|element| matches_intent_pattern(element, intent))
+                    self.states.get(state.0 as usize).is_some_and(|entry| {
+                        entry
+                            .obs_mode
+                            .split(',')
+                            .filter(|element| !element.is_empty())
+                            .any(|element| matches_intent_pattern(element, intent))
+                    })
                 })
             };
             if !matched {
                 continue;
             }
             let id = super::PartitionId(u32::try_from(index).expect("few partitions"));
-            let flags: Vec<bool> = partition
-                .states
-                .iter()
-                .map(|state| self.states[state.0 as usize].flagged == Some(true))
-                .collect();
-            match (
-                flags.iter().any(|flagged| *flagged),
-                flags.iter().all(|flagged| *flagged),
-            ) {
+            let (mut any_flagged, mut all_flagged) = (false, true);
+            for state in &partition.states {
+                let flagged = self
+                    .states
+                    .get(state.0 as usize)
+                    .is_some_and(|entry| entry.flagged == Some(true));
+                any_flagged |= flagged;
+                all_flagged &= flagged;
+            }
+            match (any_flagged, all_flagged) {
                 (false, _) => selected.push(id),
                 (true, true) => {}
                 (true, false) => {
@@ -331,13 +347,19 @@ impl super::Catalogue {
 }
 
 fn matches_intent_pattern(candidate: &str, pattern: &str) -> bool {
-    pattern.split(',').any(|term| {
-        if term.contains(['*', '?']) {
-            glob_match(candidate.as_bytes(), term.as_bytes())
-        } else {
-            candidate == term
-        }
-    })
+    if candidate.is_empty() {
+        return false;
+    }
+    pattern
+        .split(',')
+        .filter(|term| !term.is_empty())
+        .any(|term| {
+            if term.contains(['*', '?']) {
+                glob_match(candidate.as_bytes(), term.as_bytes())
+            } else {
+                candidate == term
+            }
+        })
 }
 
 fn glob_match(text: &[u8], pattern: &[u8]) -> bool {
@@ -518,6 +540,7 @@ mod tests {
                 state("OBSERVE_TARGET#ON_SOURCE", Some(false)),
                 state("OBSERVE_TARGET#ON_SOURCE", Some(true)),
                 state("CALIBRATE_PHASE#ON_SOURCE", None),
+                state("", Some(false)),
             ],
             partitions: vec![
                 partition(&["OBSERVE_TARGET#ON_SOURCE"], &[0]),
@@ -525,6 +548,8 @@ mod tests {
                 partition(&["CALIBRATE_PHASE#ON_SOURCE"], &[2]),
                 partition(&["OBSERVE_TARGET#ON_SOURCE"], &[]),
                 partition(&[], &[]),
+                partition(&[], &[3]),
+                partition(&[], &[99]),
             ],
             ..Catalogue::default()
         };
@@ -540,6 +565,14 @@ mod tests {
             catalogue.partitions_with_intent("OBSERVE_TARGET"),
             Ok(Vec::new()),
             "an element matches whole"
+        );
+        // Empty OBS_MODE (partition 5) and out-of-bounds StateId (partition 6)
+        // match neither empty, trailing-comma, nor wildcard patterns.
+        assert_eq!(catalogue.partitions_with_intent(""), Ok(Vec::new()));
+        assert_eq!(catalogue.partitions_with_intent("TARGET,"), Ok(Vec::new()));
+        assert_eq!(
+            catalogue.partitions_with_intent("*"),
+            Ok(vec![PartitionId(0), PartitionId(2), PartitionId(3)])
         );
         // A state's stored OBS_MODE is matched element by element, untrimmed,
         // as CASA's literal matcher does, whatever the intents say.
@@ -602,10 +635,13 @@ mod tests {
             "OBSERVE_TARGET#ON_SOURCE",
             "OBSERVE_TARGET"
         ));
+        assert!(!matches_intent_pattern("", ""));
+        assert!(!matches_intent_pattern("", "*"));
     }
 
     /// Window metadata one store leaves unstated does not keep two
-    /// partitions from binding; members both state must agree.
+    /// partitions from binding; members both state must agree, and reversed
+    /// windows compare per-channel metadata in reverse.
     #[test]
     fn windows_bind_when_their_stated_members_agree() {
         let full = WindowEntry {
@@ -627,6 +663,11 @@ mod tests {
         };
         assert!(full.compatible(&sparse) && sparse.compatible(&full));
         assert!(!full.compatible(&other));
+        let nan_bw = WindowEntry {
+            total_bandwidth_hz: Some(f64::NAN),
+            ..WindowEntry::default()
+        };
+        assert!(!nan_bw.compatible(&nan_bw));
         let catalogue = |window: WindowEntry| Catalogue {
             fields: vec![field(None)],
             observations: vec![ObservationEntry::default()],

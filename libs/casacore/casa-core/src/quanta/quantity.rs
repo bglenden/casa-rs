@@ -95,7 +95,7 @@ impl Quantity {
                 rhs: target.name().to_owned(),
             });
         }
-        Ok(self.value * src.factor / dst.factor)
+        Ok(scale_by_factor(self.value, src.factor, dst.factor))
     }
 
     /// Returns the value in SI base units.
@@ -114,6 +114,53 @@ impl Quantity {
         };
         self.convert(&target)
     }
+
+    fn compare_values(&self, other: &Self) -> Option<(f64, f64)> {
+        let src = self.unit.val();
+        let dst = other.unit.val();
+        if !src.conformant(dst) {
+            return None;
+        }
+        if src.factor == dst.factor {
+            return Some((self.value, other.value));
+        }
+        let src_abs = src.factor.abs();
+        let dst_abs = dst.factor.abs();
+        if src_abs > dst_abs || (src_abs == dst_abs && src.factor >= dst.factor) {
+            Some((
+                self.value,
+                scale_by_factor(other.value, dst.factor, src.factor),
+            ))
+        } else {
+            Some((
+                scale_by_factor(self.value, src.factor, dst.factor),
+                other.value,
+            ))
+        }
+    }
+}
+
+fn scale_by_factor(value: f64, src_factor: f64, dst_factor: f64) -> f64 {
+    if src_factor == dst_factor {
+        return value;
+    }
+    let ratio = src_factor / dst_factor;
+    if ratio.is_finite() && ratio != 0.0 {
+        value * ratio
+    } else {
+        value * src_factor / dst_factor
+    }
+}
+
+fn approx_eq(a: f64, b: f64) -> bool {
+    if a == b {
+        return true;
+    }
+    if !a.is_finite() || !b.is_finite() {
+        return false;
+    }
+    let scale = a.abs().max(b.abs());
+    (a - b).abs() <= 4.0 * f64::EPSILON * scale
 }
 
 impl fmt::Display for Quantity {
@@ -126,21 +173,57 @@ impl fmt::Display for Quantity {
     }
 }
 
+fn numeric_prefix_len(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let mut pos = 0;
+    if matches!(bytes.get(pos), Some(b'+' | b'-')) {
+        pos += 1;
+    }
+    let digits_start = pos;
+    while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
+        pos += 1;
+    }
+    let mut has_digits = pos > digits_start;
+    if bytes.get(pos) == Some(&b'.') {
+        let frac_start = pos + 1;
+        let mut frac_end = frac_start;
+        while bytes.get(frac_end).is_some_and(u8::is_ascii_digit) {
+            frac_end += 1;
+        }
+        if has_digits || frac_end > frac_start {
+            pos = frac_end;
+            has_digits = true;
+        }
+    }
+    if !has_digits {
+        return 0;
+    }
+    // Consume scientific exponent only when followed by `[+-]? digits`, so units
+    // starting with `e`/`E` (e.g. `1eV`, `5erg`, `1EHz`, `1.5e-3eV`) stay intact.
+    if matches!(bytes.get(pos), Some(b'e' | b'E')) {
+        let mut exp_pos = pos + 1;
+        if matches!(bytes.get(exp_pos), Some(b'+' | b'-')) {
+            exp_pos += 1;
+        }
+        let exp_digits_start = exp_pos;
+        while bytes.get(exp_pos).is_some_and(u8::is_ascii_digit) {
+            exp_pos += 1;
+        }
+        if exp_pos > exp_digits_start {
+            pos = exp_pos;
+        }
+    }
+    pos
+}
+
 impl FromStr for Quantity {
     type Err = UnitError;
-    /// Parses a string like `"2.73 km/s"` into a `Quantity`.
+    /// Parses a string like `"2.73 km/s"` or `"1eV"` into a `Quantity`.
     ///
-    /// The value and unit are separated by whitespace. If no unit is present,
-    /// the quantity is dimensionless.
+    /// If no unit is present, the quantity is dimensionless.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let s = s.trim();
-        // Find the split between numeric value and unit.
-        let split = s
-            .find(|c: char| {
-                !c.is_ascii_digit() && c != '.' && c != '-' && c != '+' && c != 'e' && c != 'E'
-            })
-            .unwrap_or(s.len());
-
+        let split = numeric_prefix_len(s);
         let num_str = s[..split].trim();
         let unit_str = s[split..].trim();
 
@@ -163,48 +246,66 @@ fn auto_display_unit_for(quantity: &Quantity) -> Option<Unit> {
         return Some(original.clone());
     }
 
-    let base_name = strip_leading_si_prefix(original_name).unwrap_or_else(|| original_name.into());
-    let mut candidate_names = Vec::<String>::new();
-    candidate_names.push(original_name.to_string());
-    candidate_names.push(base_name.clone());
+    let base_name =
+        strip_leading_si_prefix(original_name, original).unwrap_or_else(|| original_name.into());
+    let mut best_unit: Option<Unit> = None;
+    let mut best_score = f64::INFINITY;
+
+    let mut consider = |unit: Unit| {
+        if !unit.conformant(original) {
+            return;
+        }
+        let score = auto_display_score(quantity, &unit);
+        if best_unit.is_none() || score < best_score {
+            best_score = score;
+            best_unit = Some(unit);
+        }
+    };
+
+    consider(original.clone());
+    if base_name != original_name
+        && let Ok(unit) = Unit::with_local_definitions(&base_name, &[])
+    {
+        consider(unit);
+    }
+    let mut candidate = String::with_capacity(base_name.len() + 2);
     for &(prefix, factor, _) in PREFIXES {
         let exponent = factor.abs().log10().round() as i32;
         if exponent % 3 != 0 {
             continue;
         }
-        candidate_names.push(format!("{prefix}{base_name}"));
-    }
-    candidate_names.dedup();
-
-    candidate_names
-        .into_iter()
-        .filter_map(|name| Unit::new(&name).ok())
-        .filter(|unit| unit.conformant(original))
-        .min_by(|left, right| {
-            auto_display_score(quantity, left)
-                .partial_cmp(&auto_display_score(quantity, right))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-}
-
-fn strip_leading_si_prefix(unit_name: &str) -> Option<String> {
-    let mut prefixes = PREFIXES
-        .iter()
-        .map(|(prefix, _, _)| *prefix)
-        .collect::<Vec<_>>();
-    prefixes.sort_by_key(|prefix| std::cmp::Reverse(prefix.len()));
-    for prefix in prefixes {
-        let Some(rest) = unit_name.strip_prefix(prefix) else {
-            continue;
-        };
-        if rest.is_empty() {
+        candidate.clear();
+        candidate.push_str(prefix);
+        candidate.push_str(&base_name);
+        if candidate == original_name {
             continue;
         }
-        if let Ok(rest_unit) = Unit::new(rest)
-            && let Ok(full_unit) = Unit::new(unit_name)
-            && rest_unit.conformant(&full_unit)
-        {
-            return Some(rest.to_string());
+        // Parse without polluting the process-wide unit cache with unused prefixes.
+        if let Ok(unit) = Unit::with_local_definitions(&candidate, &[]) {
+            consider(unit);
+        }
+    }
+    best_unit
+}
+
+fn strip_leading_si_prefix(unit_name: &str, full_unit: &Unit) -> Option<String> {
+    // Check 2-char prefixes (`da`) before 1-char prefixes without sorting/allocating.
+    for target_len in [2usize, 1] {
+        for &(prefix, _, _) in PREFIXES {
+            if prefix.len() != target_len {
+                continue;
+            }
+            let Some(rest) = unit_name.strip_prefix(prefix) else {
+                continue;
+            };
+            if rest.is_empty() {
+                continue;
+            }
+            if let Ok(rest_unit) = Unit::with_local_definitions(rest, &[])
+                && rest_unit.conformant(full_unit)
+            {
+                return Some(rest.to_string());
+            }
         }
     }
     None
@@ -267,39 +368,55 @@ impl ops::Sub for &Quantity {
 
 impl ops::Mul for &Quantity {
     type Output = Quantity;
-    /// Multiplies two quantities, combining their units.
+    /// Multiplies two quantities, combining their units directly without
+    /// losing local definitions or re-parsing through the global registry.
     fn mul(self, rhs: &Quantity) -> Quantity {
-        let name = if rhs.unit.name().is_empty() {
-            self.unit.name().to_owned()
-        } else if self.unit.name().is_empty() {
-            rhs.unit.name().to_owned()
+        let unit = if rhs.unit.name().is_empty() && *rhs.unit.val() == crate::quanta::UnitVal::NODIM
+        {
+            self.unit.clone()
+        } else if self.unit.name().is_empty() && *self.unit.val() == crate::quanta::UnitVal::NODIM {
+            rhs.unit.clone()
         } else {
-            format!("{}.{}", self.unit.name(), rhs.unit.name())
+            let name = if rhs.unit.name().is_empty() {
+                self.unit.name().to_owned()
+            } else if self.unit.name().is_empty() {
+                rhs.unit.name().to_owned()
+            } else {
+                format!("{}.{}", self.unit.name(), rhs.unit.name())
+            };
+            Unit::from_parts(name, *self.unit.val() * *rhs.unit.val())
         };
         Quantity {
             value: self.value * rhs.value,
-            unit: Unit::new(&name).unwrap_or_else(|_| {
-                // If the combined name can't be parsed back, create from val directly
-                Unit::dimensionless()
-            }),
+            unit,
         }
     }
 }
 
 impl ops::Div for &Quantity {
     type Output = Quantity;
-    /// Divides two quantities, combining their units.
+    /// Divides two quantities, parenthesizing compound denominators and
+    /// combining unit values directly.
     fn div(self, rhs: &Quantity) -> Quantity {
-        let name = if rhs.unit.name().is_empty() {
-            self.unit.name().to_owned()
-        } else if self.unit.name().is_empty() {
-            format!("({})-1", rhs.unit.name())
+        let unit = if rhs.unit.name().is_empty() && *rhs.unit.val() == crate::quanta::UnitVal::NODIM
+        {
+            self.unit.clone()
         } else {
-            format!("{}/{}", self.unit.name(), rhs.unit.name())
+            let rhs_name = rhs.unit.name();
+            let name = if rhs_name.is_empty() {
+                self.unit.name().to_owned()
+            } else if self.unit.name().is_empty() {
+                format!("({rhs_name})-1")
+            } else if rhs_name.contains(['.', '/', ' ', '*']) {
+                format!("{}/({rhs_name})", self.unit.name())
+            } else {
+                format!("{}/{rhs_name}", self.unit.name())
+            };
+            Unit::from_parts(name, *self.unit.val() / *rhs.unit.val())
         };
         Quantity {
             value: self.value / rhs.value,
-            unit: Unit::new(&name).unwrap_or_else(|_| Unit::dimensionless()),
+            unit,
         }
     }
 }
@@ -343,31 +460,29 @@ impl ops::Neg for &Quantity {
     }
 }
 
-// ── Comparison (auto-converting) ──
+// ── Comparison (auto-converting, symmetric, consistent) ──
 
 impl PartialEq for Quantity {
     fn eq(&self, other: &Self) -> bool {
-        if let Ok(other_val) = other.get_value_in(&self.unit) {
-            (self.value - other_val).abs()
-                < f64::EPSILON * self.value.abs().max(other_val.abs()).max(1.0)
-        } else {
-            false
-        }
+        self.compare_values(other)
+            .is_some_and(|(a, b)| approx_eq(a, b))
     }
 }
 
 impl PartialOrd for Quantity {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        other
-            .get_value_in(&self.unit)
-            .ok()
-            .map(|other_val| self.value.total_cmp(&other_val))
+        let (a, b) = self.compare_values(other)?;
+        if approx_eq(a, b) {
+            return Some(std::cmp::Ordering::Equal);
+        }
+        a.partial_cmp(&b)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quanta::{Dimension, UnitVal};
 
     fn close(a: f64, b: f64, tol: f64) -> bool {
         let diff = (a - b).abs();
@@ -406,6 +521,21 @@ mod tests {
     }
 
     #[test]
+    fn quantity_get_value_in_avoids_intermediate_overflow_and_underflow() {
+        let mpc = Unit::new("Mpc").unwrap();
+        let pc = Unit::new("pc").unwrap();
+        let huge = Quantity::with_unit(1e300, mpc.clone());
+        assert_eq!(huge.get_value_in(&mpc).unwrap(), 1e300);
+        assert!(close(huge.get_value_in(&pc).unwrap(), 1e306, 1e-12));
+
+        let jy = Unit::new("Jy").unwrap();
+        let mjy = Unit::new("mJy").unwrap();
+        let tiny = Quantity::with_unit(1e-300, jy.clone());
+        assert_eq!(tiny.get_value_in(&jy).unwrap(), 1e-300);
+        assert!(close(tiny.get_value_in(&mjy).unwrap(), 1e-297, 1e-12));
+    }
+
+    #[test]
     fn quantity_add() {
         let a = Quantity::new(1.0, "km").unwrap();
         let b = Quantity::new(500.0, "m").unwrap();
@@ -440,10 +570,64 @@ mod tests {
     }
 
     #[test]
+    fn quantity_div_parenthesizes_compound_denominators_and_preserves_dimensions() {
+        let dist = Quantity::new(10.0, "m").unwrap();
+        let vel = Quantity::new(2.0, "m/s").unwrap();
+        let time = &dist / &vel;
+        assert_eq!(time.unit().name(), "m/(m/s)");
+        assert_eq!(time.unit().val().dim.get(Dimension::Time), 1);
+        assert!(close(
+            time.get_value_in(&Unit::new("s").unwrap()).unwrap(),
+            5.0,
+            1e-12
+        ));
+
+        let ratio = &vel / &vel;
+        assert!(ratio.unit().val().dim.is_dimensionless());
+
+        let energy = Quantity::new(10.0, "J").unwrap();
+        let kms = Quantity::new(2.0, "km.s").unwrap();
+        let res = &energy / &kms;
+        assert_eq!(res.unit().name(), "J/(km.s)");
+        assert_eq!(res.unit().val().dim.get(Dimension::Time), -3);
+        assert_eq!(res.unit().val().dim.get(Dimension::Length), 1);
+    }
+
+    #[test]
+    fn quantity_mul_div_preserve_local_definitions() {
+        let area = UnitVal::new(2e-10, UnitVal::ANGLE.pow(2).dim);
+        let local_u = Unit::with_local_definitions("Jy/beam", &[("beam", area)]).unwrap();
+        let q_local = Quantity::with_unit(1.0, local_u);
+        let scaled = &q_local * &Quantity::dimensionless(2.0);
+        assert_eq!(scaled.unit().val(), q_local.unit().val());
+        let divided = &q_local / &Quantity::new(2.0, "s").unwrap();
+        assert_eq!(
+            divided.unit().val().dim,
+            q_local.unit().val().dim / UnitVal::TIME.dim
+        );
+    }
+
+    #[test]
     fn quantity_from_str() {
         let q: Quantity = "2.73 km/s".parse().unwrap();
         assert!(close(q.value(), 2.73, 1e-12));
         assert_eq!(q.unit().name(), "km/s");
+    }
+
+    #[test]
+    fn quantity_from_str_handles_units_starting_with_e() {
+        for (input, expected_val, expected_unit) in [
+            ("1eV", 1.0, "eV"),
+            ("5erg", 5.0, "erg"),
+            ("1EHz", 1.0, "EHz"),
+            ("1.5e-3eV", 1.5e-3, "eV"),
+            ("1e3erg/s", 1e3, "erg/s"),
+        ] {
+            let q: Quantity = input.parse().unwrap_or_else(|e| panic!("{input}: {e}"));
+            assert!(close(q.value(), expected_val, 1e-12), "{input}");
+            assert_eq!(q.unit().name(), expected_unit, "{input}");
+        }
+        assert!("1e".parse::<Quantity>().is_err());
     }
 
     #[test]
@@ -464,6 +648,36 @@ mod tests {
         let a = Quantity::new(1.0, "km").unwrap();
         let b = Quantity::new(500.0, "m").unwrap();
         assert!(a > b);
+    }
+
+    #[test]
+    fn quantity_eq_and_partial_ord_are_symmetric_consistent_and_scale_accurate() {
+        let one_mjy_si = Quantity::new(1e-20, "W/m2/Hz").unwrap();
+        let zero_si = Quantity::new(0.0, "W/m2/Hz").unwrap();
+        assert_ne!(one_mjy_si, zero_si);
+        assert!(one_mjy_si > zero_si);
+
+        let a = Quantity::new(1e-17, "km").unwrap();
+        let b = Quantity::new(0.0, "m").unwrap();
+        assert_ne!(a, b);
+        assert_ne!(b, a);
+        assert!(a > b);
+        assert!(b < a);
+
+        let deg = Quantity::new(1.0, "deg").unwrap();
+        let arcmin = Quantity::new(60.0, "arcmin").unwrap();
+        assert_eq!(deg, arcmin);
+        assert_eq!(arcmin, deg);
+        assert_eq!(deg.partial_cmp(&arcmin), Some(std::cmp::Ordering::Equal));
+
+        let inf = Quantity::new(f64::INFINITY, "m").unwrap();
+        assert_eq!(inf, inf);
+        assert_eq!(inf.partial_cmp(&inf), Some(std::cmp::Ordering::Equal));
+        assert!(inf > a);
+
+        let nan = Quantity::new(f64::NAN, "m").unwrap();
+        assert_ne!(nan, nan);
+        assert_eq!(nan.partial_cmp(&nan), None);
     }
 
     #[test]

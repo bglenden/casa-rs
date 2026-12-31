@@ -111,14 +111,7 @@ pub(crate) fn fill_tiled_column_rows_2d_channel_range_slice_with_session(
         (CasacoreDataType::TpBool, RowChannelSliceMut::Bool(values))
             if values.len() == sample_count =>
         {
-            let unpacked = patches_by_cube
-                .keys()
-                .all(|&cube| header.cubes[cube].tile_shape.iter().product::<usize>() > 1);
-            if unpacked {
-                fill_typed_selected_2d_rows_by_copy(fill_plan, session, values)?;
-            } else {
-                fill_typed_selected_2d_rows(fill_plan, session, values, |bytes, _| bytes[0] != 0)?;
-            }
+            fill_typed_selected_2d_rows_by_copy(fill_plan, session, values)?;
         }
         (CasacoreDataType::TpFloat, RowChannelSliceMut::Float32(values))
             if values.len() == sample_count =>
@@ -657,19 +650,9 @@ pub(super) fn fill_tiled_column_rows_shape_variant_2d_channel_range_typed_with_s
             SelectedArray2DCellsMut::Bool(values) | SelectedArray2DCellsMut::RowChannelBool(values),
         ) => {
             values.resize(sample_count, false);
-            let unpacked = patches_by_cube
-                .keys()
-                .all(|&cube| header.cubes[cube].tile_shape.iter().product::<usize>() > 1);
-            if unpacked {
-                // Both tile loaders expand packed booleans into bytes 0 or 1
-                // when a tile has more than one pixel. Those bytes are valid
-                // bool representations, so the typed copy can place them
-                // directly in the destination. A one-pixel tile can instead
-                // contain its packed byte and must be decoded below.
-                fill_typed_selected_2d_rows_by_copy(fill_plan, session, values)?;
-            } else {
-                fill_typed_selected_2d_rows(fill_plan, session, values, |bytes, _| bytes[0] != 0)?;
-            }
+            // Both tile loaders unpack every TpBool tile (including single-pixel
+            // tiles) into canonical 0/1 bytes, which are valid Rust bool values.
+            fill_typed_selected_2d_rows_by_copy(fill_plan, session, values)?;
         }
         (
             CasacoreDataType::TpFloat,

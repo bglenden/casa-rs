@@ -20,6 +20,13 @@ impl TiledFileIO {
         shape: &[usize],
         stride: &[usize],
     ) -> Result<ArrayD<T>, StorageError> {
+        if T::STORAGE_TYPE != self.pixel_type {
+            return Err(StorageError::FormatMismatch(format!(
+                "tiled array pixel type mismatch: requested {:?}, found {:?}",
+                T::STORAGE_TYPE,
+                self.pixel_type
+            )));
+        }
         let rank = self.cube_shape.len();
         if rank == 0
             || start.len() != rank

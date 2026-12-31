@@ -32,16 +32,14 @@ fn format_error(message: &str) -> StorageError {
     StorageError::FormatMismatch(message.into())
 }
 
-fn read_number(input: &mut impl Read, width: usize, big_endian: bool) -> Result<u64, StorageError> {
-    let mut bytes = [0u8; 8];
-    input.read_exact(&mut bytes[..width])?;
-    Ok(match (width, big_endian) {
+fn read_number_slice(bytes: &[u8], width: usize, big_endian: bool) -> u64 {
+    match (width, big_endian) {
         (4, true) => u32::from_be_bytes(bytes[..4].try_into().unwrap()) as u64,
         (4, false) => u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64,
-        (8, true) => u64::from_be_bytes(bytes),
-        (8, false) => u64::from_le_bytes(bytes),
+        (8, true) => u64::from_be_bytes(bytes[..8].try_into().unwrap()),
+        (8, false) => u64::from_le_bytes(bytes[..8].try_into().unwrap()),
         _ => unreachable!(),
-    })
+    }
 }
 
 fn check_bucket(
@@ -52,35 +50,45 @@ fn check_bucket(
     big_endian: bool,
     mut location: IncrementalCorruption,
 ) -> Result<Option<IncrementalCorruption>, StorageError> {
-    let end = start
+    start
         .checked_add(size)
         .ok_or_else(|| format_error("ISM bucket end overflow"))?;
     if size < 4 {
         return Err(format_error("ISM bucket too small"));
     }
     input.seek(SeekFrom::Start(start))?;
-    let raw_offset = read_number(input, 4, big_endian)?;
+    let mut prefix = [0u8; 4];
+    input.read_exact(&mut prefix)?;
+    let raw_offset = read_number_slice(&prefix, 4, big_endian);
     let row_width = if raw_offset & 0xf000_0000 == 0 { 4 } else { 8 };
     let offset = raw_offset & 0x0fff_ffff;
     if offset < 4 || offset > size {
         return Err(format_error("invalid ISM bucket index offset"));
     }
+    let tail_len = usize::try_from(size - offset)
+        .map_err(|_| format_error("ISM bucket index tail size overflow"))?;
     input.seek(SeekFrom::Start(start + offset))?;
+    let mut tail = vec![0u8; tail_len];
+    input.read_exact(&mut tail)?;
+
+    let mut pos = 0usize;
     for column in 0..ncols {
-        let pos = input.stream_position()?;
-        if end.saturating_sub(pos) < 4 {
+        if tail.len() - pos < 4 {
             return Err(format_error("truncated ISM column index"));
         }
-        let count = read_number(input, 4, big_endian)?;
+        let count = read_number_slice(&tail[pos..], 4, big_endian);
+        pos += 4;
         let bytes = count
             .checked_mul(row_width as u64 + 4)
+            .and_then(|n| usize::try_from(n).ok())
             .ok_or_else(|| format_error("ISM index size overflow"))?;
-        if bytes > end.saturating_sub(input.stream_position()?) {
+        if bytes > tail.len() - pos {
             return Err(format_error("ISM column index exceeds bucket"));
         }
         let mut previous = None;
         for index in 0..count {
-            let row = read_number(input, row_width, big_endian)?;
+            let row = read_number_slice(&tail[pos..], row_width, big_endian);
+            pos += row_width;
             if let Some(prev) = previous
                 && row <= prev
             {
@@ -92,7 +100,7 @@ fn check_bucket(
             }
             previous = Some(row);
         }
-        input.seek(SeekFrom::Current((count * 4) as i64))?;
+        pos += (count as usize) * 4;
     }
     Ok(None)
 }
@@ -112,6 +120,12 @@ pub(crate) fn check_incremental_layout(
     let index = parse_ism_index(&mut file, &header)?;
     if index.used > index.bucket_nrs.len() || index.used >= index.rows.len() {
         return Err(format_error("invalid ISM bucket index"));
+    }
+    if index.rows.first() != Some(&0) {
+        return Err(format_error("ISM bucket index does not start at row 0"));
+    }
+    if index.used == 0 {
+        return Ok(None);
     }
     if index.rows[index.used] == 0 {
         return Ok(None);

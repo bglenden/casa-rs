@@ -68,14 +68,15 @@ impl TimeRuns {
     ///
     /// # Panics
     ///
-    /// If `range` reaches past `fields`.
+    /// If `range` is inverted or reaches past `fields`.
     #[must_use]
     pub fn selected(range: Range<usize>, fields: &[FieldId], selection: &FieldSelection) -> Self {
+        let slice = &fields[range.clone()];
         if *selection == FieldSelection::All {
             return Self::whole(range);
         }
         Self::from_indices(
-            fields[range.clone()]
+            slice
                 .iter()
                 .enumerate()
                 .filter(|(_, field)| selection.holds(**field))
@@ -179,7 +180,7 @@ impl TimeRuns {
     pub fn block_at(&self, time: usize, per_block: usize) -> Option<Range<usize>> {
         let run = self.runs.get(self.run_from(time))?;
         let start = run.start.max(time);
-        Some(start..(start + per_block.max(1)).min(run.end))
+        Some(start..start.saturating_add(per_block.max(1)).min(run.end))
     }
 
     /// The blocks of a traversal of every time held, `per_block` times or
@@ -189,7 +190,7 @@ impl TimeRuns {
         self.runs.iter().flat_map(move |run| {
             run.clone()
                 .step_by(per_block)
-                .map(move |start| start..(start + per_block).min(run.end))
+                .map(move |start| start..start.saturating_add(per_block).min(run.end))
         })
     }
 }
@@ -249,5 +250,29 @@ mod tests {
             walked.push(block);
         }
         assert_eq!(walked, runs.blocks(2).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn unbounded_per_block_does_not_overflow_or_wrap() {
+        let runs = TimeRuns::whole(1..5);
+        assert_eq!(runs.block_at(1, usize::MAX), Some(1..5));
+        assert_eq!(
+            runs.blocks(usize::MAX).collect::<Vec<_>>(),
+            std::slice::from_ref(&(1..5))
+        );
+        assert_eq!(runs.block_at(2, usize::MAX), Some(2..5));
+    }
+
+    #[test]
+    #[should_panic]
+    fn selected_all_panics_when_range_exceeds_fields() {
+        let _ = TimeRuns::selected(0..10, &fields(&[0, 0, 0]), &FieldSelection::All);
+    }
+
+    #[test]
+    #[should_panic]
+    fn selected_all_panics_on_inverted_range() {
+        let inverted = Range { start: 4, end: 2 };
+        let _ = TimeRuns::selected(inverted, &fields(&[0, 0, 0, 0, 0]), &FieldSelection::All);
     }
 }

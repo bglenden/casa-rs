@@ -15238,3 +15238,90 @@ Verified on pinned CASA 6.7.6.14 with synthetic `[1, 1, 2]` `float32` spectral c
 Rationale: dispersion is physically translation-invariant. Centering in `f64` restores exact `0.1 km/s` across arbitrary offsets and masks single-sample / identical-coordinate profiles cleanly, while preserving CASA's `abs(variance)` convention for negative-variance mixed-sign weights (verified on `[1.0, -0.5]` at `0` km/s, `dv = 1.0`, where CASA returns `1.4142135381698608 = sqrt(abs(-2.0))`, mask `True`), as well as moment 0/1, units, masks, `includepix`/`excludepix`, and output naming.
 
 This same defect corrupts the preserved `libs/casacore/casa-images/tests/data/immoments/expected.json` CASA 6.7.6.14 snapshot for `all_positive.out.weighted_dispersion_coord` (`cube.im`, `restfreq = 1420405751.7860003 Hz`, channel velocities `1141.366..1140.522 km/s`, `dv = -0.211061 km/s`): the raw `s2/s0 - mean_f32^2` formula yields values ranging from `0.0746042` (pixel `[1, 0, 1]`, true `0.2983504`) to `0.5133170` (pixel `[2, 1, 2]`, true `0.2984617`), and `0.3476677` at `[0, 0, 0]` (true `0.2110611`). With centered `f64` dispersion, all 24 pixels match independent centered `f64` weighted standard deviation to `<= 1.5e-8 km/s`. The original `expected.json` snapshot and global comparison tolerances remain unchanged; `frontends/casars-cli/tests/immoments_casa.rs` and `frontends/casars-python/python/tests/test_immoments.py` verify that `expected.json` matches the raw cancellation formula while native `all_positive.out.weighted_dispersion_coord` matches independent centered `f64` within `1e-6`, keeping the original `1e-5` / `atol=1e-6, rtol=1e-5` comparison against CASA on every other product and metadata field.
+
+## `concat` deletes spectral-line `SOURCE` rows on continuum+line matched fields and orphans multi-SPW rows on unmatched mosaic fields (#3394)
+
+- Status: CASA 6.7.6.14 bug corrected in `casa-rs` (`casa_observation::merge::sources`)
+- Affected code: casacore `ms/MSOper/MSConcat.cc` (`updateSource`, `sourceRowsEquivalent`)
+
+When concatenating two MeasurementSets where a matched field has a continuum spectral window (`NUM_LINES = 0`, no `SYSVEL`) in one input and a spectral-line window (`NUM_LINES = 1`, `REST_FREQUENCY = 230.5 GHz`, `SYSVEL = 600 km/s`) in the other, CASA 6.7.6.14's `concat` deletes the spectral-line `SOURCE` row (`SOURCE` retains only 1 row, `SPW_ID = [0]`), permanently dropping line rest frequencies and systemic velocities. Likewise, when an unmatched mosaic field in input 1 shares a redundant `SOURCE` row in SPW 0 with input 0 while carrying a second `SOURCE` row in SPW 1 (`CO(2-1)`), CASA 6.7.6.14 redirects `FIELD.SOURCE_ID` to `[0, 0]` while leaving `SOURCE` row 1 (`SPW_ID = 1`) orphaned under `SOURCE_ID = 1` with no referencing field.
+
+`casa-rs` gates `num_lines` and `systemic_velocities` under `compared.lines` in `casa_observation::merge::sources::equivalent` so line-blind reattachment preserves spectral-line metadata, propagates redirections transitively in `redundant()` while re-attaching remaining non-redundant rows across windows, and restricts `stray()` to attach orphans only to field-referenced sources.
+
+## `casacore::UnitDim` wraps `signed char` dimension exponents modulo 256 (#3394)
+
+- Status: upstream casacore defect documented; `casa-rs` mirrors wrapping `i8` exponents in `casa_core::quanta::dim::UnitDim` for casacore `J2000` parity without debug panics
+- Affected code: `casatools/casacore/casa/Quanta/UnitDim.cc:62,74,86` (`UnitDim::operator*=`, `operator/=`, `pow`)
+
+Because `casacore::UnitDim` stores each base-unit exponent in an 8-bit `signed char` (`-128..=127`) without overflow checking, CASA 6.7.6.14's `qa.canonical("1 m256")` and `qa.canonical("1 m100.m156")` wrap modulo 256 to `""` (dimensionless), so `qa.compare("1 m256", "1")` returns `True`; `qa.canonical("1 m100.m100")` wraps to `m-56`, and `J2000` (parsed as `J^2000`) wraps to `m-96.kg-48.s96`.
+
+`casa-rs` uses explicit wrapping `i8` arithmetic in `UnitDim::pow`, `combine`, and `combine_inv` so debug builds never panic while preserving casacore's `J2000` unit-parsing parity, and rejects `i8::MIN / -1` sign-flip overflow in `UnitDim::root` with `UnitError::IndivisibleRoot`.
+
+## `casacore::MVTime::print` shifts negative sub-epsilon MJD dates back by 24 hours (#3394)
+
+- Status: upstream casacore defect documented; `casa-rs` `quanta::format::format_time` preserves `qa.time` parity while `MvTime::format_dmy` avoids wrapping back to `00:00:00`
+- Affected code: `casatools/casacore/casa/Quanta/MVTime.cc:379` (`MVTime::print`)
+
+In CASA 6.7.6.14, `qa.time(qa.quantity(-1e-20, 'd'), prec=7, form=['dmy'])` outputs `'16-Nov-1858/00:00:00.0'` — 24 hours earlier than MJD 0 (`17-Nov-1858/00:00:00.0`) — because `locday = ifloor(-1e-20) = -1`, `(loctmp - loc.val)` rounds to `1.0`, and `atmp(0.0)` wraps `2π` to `0.0` without advancing `locday`.
+
+In `casa-rs`, `casa_core::quanta::format::format_time` mirrors `MVTime::print` for `qa.time` compatibility, whereas `casa_core::quanta::time::MvTime` formats whole and fractional seconds in carry-safe `u128` without wrapping `24:00:00` back to `00:00:00` on the preceding day.
+
+## `casacore::UnitName::operator<<` underflows unsigned padding width on names longer than 10 characters (#3394)
+
+- Status: upstream casacore quirk preserved in `casa-rs` (`casa_core::quanta::registry::UnitName::format_map_entry`) for `qa.map` parity
+- Affected code: `casatools/casacore/casa/Quanta/UnitName.cc:66` (`operator<<(ostream&, const UnitName&)`)
+
+In CASA 6.7.6.14, defining a user unit with a name longer than 10 characters (for example `qa.define("my_long_unit_name", "1m")`) causes `10 - name.basicTag.length()` to underflow unsigned `size_t`, which `FillString` clamps to 32 spaces. `casa-rs` preserves the 32-space padding for names of 10 or more bytes in `UnitName::format_map_entry` so `qa.map` output matches CASA 6.7.6.14 verbatim.
+
+## `qa.quantity` strips `^` power markers before a second unit validation pass (`m^0` rejected, `MS^02` re-parsed as `kg2`) (#3394)
+
+- Status: upstream CASA/casacore quirk documented; `casa-rs` resolves `UnitVal` before stripping `^` in `Unit::from_casa` (`casa_core::quanta::unit`)
+- Affected code: `casatools/casacore/casa/Quanta/Unit.cc` (`Unit::check`) and `casatools` `qa.quantity` wrapper
+
+In CASA 6.7.6.14, `qa.quantity(1.0, "m^0")` fails with `Illegal unit string 'm0'`, and `qa.quantity(1.0, "MS^02")` resolves to `kg2` (`(MS0)^2`, mega-solar-mass squared) because explicit `^` characters are stripped before a second unit validation pass re-parses the resulting string. `casa-rs`'s `Unit::from_casa` parses the unit expression into `UnitVal` before removing `^` from the displayed name, keeping distinct dimensions and cache keys for `MS^02` versus `MS02`.
+
+## `MSTransformRegridder::combineSpwsCore` emits out-of-order duplicate channels on gapped/1-ULP overlaps and overwrites interior channels on prepend (#3394)
+
+- Status: CASA 6.7.6.14 bug corrected in `casa-rs` (`casa_ms::spectral_selection::combine`)
+- Affected code: `casatools/src/code/mstransform/MSTransform/MSTransformRegridder.cc:614–696` (`MSTransformRegridder::combineSpwsCore`)
+
+When combining two overlapping spectral windows where the second window has a channel gap straddling the first window's upper edge `uboundj` (for example `[(1.0, 0.1), (1.1, 0.1)]` GHz + `[(1.05, 0.1), (1.35, 0.1)]` GHz) or a 1-ULP IEEE-754 rounding gap between touching channels (`width = 1e8 / 3`), `lboundk < uboundj && uboundj < uboundk` is false, so `combineSpwsCore` fails to increment `k` and appends channel `k` out of order after `j`, causing downstream `calcChanFreqs` to fail in CASA 6.7.6.14 `mstransform(combinespws=True)`. In addition, line 633 indexes `mergedChanFreq[j]` using the pre-prepend index `j = newNUM_CHAN - 1`, overwriting an interior channel whenever channels were prepended before `axis[0]`.
+
+`casa-rs` validates finite monotonic windows, advances `k` past any channel with `lower_k < upper_axis` and `upper_k <= upper_axis`, and widens `merged.last_mut()` instead of `merged[last_axis]`.
+
+## `regridChanBounds` accepts up-then-down non-monotonic SPWs and mis-reverses them (#3394)
+
+- Status: CASA 6.7.6.14 bug corrected in `casa-rs` (`casa_ms::spectral_selection::regrid`)
+- Affected code: `casatools/src/code/mstransform/MSTransform/MSTransformRegridder.cc:1214–1226`, `casatools/src/code/msvis/MSVis/SubMS.cc:2900` (`regridChanBounds`)
+
+Both `MSTransformRegridder::regridChanBounds` and `SubMS::regridChanBounds` track only `isDescending` without tracking `isAscending`. On a non-monotonic up-then-down SPW such as `[1.0, 1.2, 1.1] GHz`, CASA 6.7.6.14 `ms.cvelfreqs` accepts the input, sets `isDescending = true` on the final pair, and reverses the band to `[1.1, 1.2, 1.0] GHz`, while asymmetrically rejecting descending equal-frequency pairs (`[1.2, 1.1, 1.1]`). `casa-rs` rejects non-finite or non-monotonic channel arrays cleanly via `validate_monotonic_channel_order`.
+
+## `MSTransformRegridder::regridChanBounds` doubles `vopt` unset-width channel spans (#3394)
+
+- Status: CASA 6.7.6.14 bug corrected in `casa-rs` (`casa_ms::spectral_selection::regrid`)
+- Affected code: `casatools/src/code/mstransform/MSTransform/MSTransformRegridder.cc:1703–1704` (`MSTransformRegridder::regridChanBounds`)
+
+When `mode="velocity"` with `veltype="optical"` specifies `nchan` and `start` with an unset `width=""`, `regridChanBounds` estimates the default velocity channel width as `vopt(f - w) - vopt(f + w)` (a `2 * w` frequency span, missing `/ 2.0`) evaluated at the band edge. Requesting `nchan = 4, start = -60,000 km/s, width = ""` outputs 10 channels in CASA 6.7.6.14 `ms.cvelfreqs`. `casa-rs` evaluates the default optical width across `±width_hz / 2.0` near the grid midpoint so the resulting grid matches the requested `nchan`.
+
+## `regridChanBounds` `truncate` fallback substitutes `transCHAN_WIDTH` for the last channel frequency (#3394)
+
+- Status: CASA 6.7.6.14 bug corrected in `casa-rs` (`casa_ms::spectral_selection::regrid`)
+- Affected code: `casatools/src/code/mstransform/MSTransform/MSTransformRegridder.cc:2137–2142`, `casatools/src/code/msvis/MSVis/SubMS.cc:3415` (`regridChanBounds`)
+
+When symmetrical truncation around `theRegridCenterF` leaves less than one channel width, `regridChanBounds` writes `transCHAN_WIDTH[oldNUM_CHAN - 1]` where it meant `transNewXin[oldNUM_CHAN - 1]`. On a 1.0–1.95 GHz band, CASA 6.7.6.14 `ms.cvelfreqs` jumps the band centre down to `550 MHz` with negative bandwidth `-950 MHz` (and breaks `tclean` PSF setup). `casa-rs` uses `last_hz` (`transNewXin[oldNUM_CHAN - 1]`) so the fallback covers the full data band cleanly.
+
+## `MSTransformRegridder::regridChanBounds` hangs near the `vopt = -c` pole and silently falls back on `vrad >= c` (#3394)
+
+- Status: CASA 6.7.6.14 bug corrected in `casa-rs` (`casa_ms::spectral_selection::regrid`)
+- Affected code: `casatools/src/code/mstransform/MSTransform/MSTransformRegridder.cc:1540–1750` (`MSTransformRegridder::regridChanBounds`)
+
+In CASA 6.7.6.14 `ms.cvelfreqs`, requesting `veltype="optical"` with `start="-299792km/s", width="20000km/s"` crosses the `1 + v/c = 0` pole and enters a CPU-bound hang (`> 79 s` until killed), while `veltype="radio"` with unphysical `start="400000km/s"` (`> c`) yields a negative frequency that is silently treated as an unset start and falls back to the band's lower edge. `casa-rs` validates velocity bounds upfront and rejects `vrad >= c` and `vopt <= -c` (including shifted half-width edges) with `MsError::InvalidInput`.
+
+## `SynthesisParamsImage::buildCoordinateSystemCore` misses 1-ULP default-start cuts and skips negative-width LSB SPWs (#3394)
+
+- Status: 1-ULP rounding bug corrected in `casa-rs`; signed-width LSB parity preserved (`casa_ms::spectral_selection::default_start`)
+- Affected code: `casatools/src/code/synthesis/ImagerObjects/SynthesisUtilMethods.cc:3002–3015` (`SynthesisParamsImage::buildCoordinateSystemCore`)
+
+When determining default `start` / `nchan` channel cuts from a selected frequency band, `buildCoordinateSystemCore` compares `diff_fmin <= dataChanWidth[ichan] / 2.` with zero rounding tolerance and uses the signed `dataChanWidth`. At high frequencies where `w / 2` has bits below `ulp(freq)` (for example `100 GHz` with `w = 1e5 / 3 Hz`), `freq - (freq - w / 2) > w / 2` by 1 ULP, causing CASA 6.7.6.14 `tclean` with `spw="0:1~6"` to miss the cut on every channel and output all 20 channels instead of 6. For negative-width LSB SPWs, `dataChanWidth / 2 < 0` makes the positive-distance test fail on every channel.
+
+`casa-rs` adds a `2 * |freq| * f64::EPSILON` tolerance for positive channel widths so high-frequency `spw` cuts succeed cleanly, while preserving CASA's signed-width LSB parity as pinned by `default_start::tests`.

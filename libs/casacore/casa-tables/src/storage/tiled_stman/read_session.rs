@@ -17,6 +17,7 @@ pub(super) struct TileReadSessionFile {
 #[derive(Default)]
 pub struct TileReadSession {
     table_path: Option<PathBuf>,
+    generation: Option<TableCacheGeneration>,
     manager_ids: std::collections::HashMap<u32, u64>,
     pub(super) files: std::collections::HashMap<(u32, u32), TileReadSessionFile>,
     read_ahead_key: Option<(u32, u32)>,
@@ -38,6 +39,7 @@ impl TileReadSession {
     /// Drops all cached file handles, buffers, and recent tiles.
     pub fn clear(&mut self) {
         self.table_path = None;
+        self.generation = None;
         self.manager_ids.clear();
         self.files.clear();
         self.read_ahead_key = None;
@@ -50,7 +52,10 @@ impl TileReadSession {
     }
 
     fn bind_table(&mut self, table_path: &Path) {
-        if self.table_path.as_deref() != Some(table_path) {
+        let generation_stale = self
+            .generation
+            .is_some_and(|generation| !generation.is_current());
+        if self.table_path.as_deref() != Some(table_path) || generation_stale {
             self.manager_ids.clear();
             self.files.clear();
             self.read_ahead_key = None;
@@ -58,6 +63,7 @@ impl TileReadSession {
             self.read_ahead_len = 0;
             self.recent_tiles.clear();
             self.table_path = Some(table_path.to_path_buf());
+            self.generation = TableCacheGeneration::capture(table_path);
         }
     }
 
@@ -157,7 +163,14 @@ impl TileReadSession {
                 .get_mut(&file_key)
                 .expect("session file inserted above");
             if session_file.file_position != file_pos {
-                session_file.file.seek(SeekFrom::Start(file_pos))?;
+                session_file
+                    .file
+                    .seek(SeekFrom::Start(file_pos))
+                    .inspect_err(|_| {
+                        self.read_ahead_key = None;
+                        self.read_ahead_len = 0;
+                        session_file.file_position = u64::MAX;
+                    })?;
             }
             // Prefetch only the contiguous selected tile run. The next row
             // tile may start at a different channel or may not be selected.
@@ -175,15 +188,21 @@ impl TileReadSession {
             }
             let mut bytes_read = 0usize;
             while bytes_read < read_ahead_bytes {
-                let read = session_file
+                let read = match session_file
                     .file
                     .read(&mut self.read_ahead[bytes_read..read_ahead_bytes])
-                    .inspect_err(|_| {
+                {
+                    Ok(n) => n,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => {
                         // A failed refill can overwrite the previous window and
                         // leave the file at a different offset (e.g. a MultiFile CRC error).
                         self.read_ahead_key = None;
+                        self.read_ahead_len = 0;
                         session_file.file_position = u64::MAX;
-                    })?;
+                        return Err(err.into());
+                    }
+                };
                 if read == 0 {
                     break;
                 }
@@ -197,7 +216,7 @@ impl TileReadSession {
             self.read_ahead_key = Some(file_key);
             self.read_ahead_start = file_pos;
             self.read_ahead_len = bytes_read;
-            session_file.file_position = file_pos + bytes_read as u64;
+            session_file.file_position = file_pos.saturating_add(bytes_read as u64);
             if bytes_read < file_tile_bytes {
                 self.read_ahead_key = None;
                 self.read_ahead_len = 0;
@@ -209,13 +228,12 @@ impl TileReadSession {
         let buffered_start = usize::try_from(file_pos - self.read_ahead_start)
             .map_err(|_| StorageError::FormatMismatch("tile buffer offset overflow".to_string()))?;
         let buffered = &self.read_ahead[buffered_start..buffered_start + file_tile_bytes];
-        if file_tile_bytes == dst.len() {
+        if dt != CasacoreDataType::TpBool {
             dst.copy_from_slice(buffered);
             if needs_swap {
                 swap_bytes_inplace(dst, swap_size);
             }
         } else {
-            debug_assert_eq!(dt, CasacoreDataType::TpBool);
             debug_assert_eq!(dst.len(), tile_nelem);
             unpack_bool_bits(buffered, dst);
         }
@@ -245,6 +263,52 @@ impl TileReadSession {
     }
 }
 
+fn checked_cube_tile_position(
+    cube: &TsmCubeInfo,
+    tile_index: usize,
+    bucket_size: usize,
+    col_offset_in_tile: usize,
+) -> Result<(u32, u64), StorageError> {
+    let file_seq_nr = u32::try_from(cube.file_seq_nr).map_err(|_| {
+        StorageError::FormatMismatch(format!("negative tiled file_seq_nr: {}", cube.file_seq_nr))
+    })?;
+    let base_offset = u64::try_from(cube.file_offset).map_err(|_| {
+        StorageError::FormatMismatch(format!("negative tiled file_offset: {}", cube.file_offset))
+    })?;
+    let tile_offset = (tile_index as u64)
+        .checked_mul(bucket_size as u64)
+        .and_then(|off| base_offset.checked_add(off))
+        .and_then(|off| off.checked_add(col_offset_in_tile as u64))
+        .ok_or_else(|| StorageError::FormatMismatch("tile file offset overflow".into()))?;
+    Ok((file_seq_nr, tile_offset))
+}
+
+fn checked_tile_sizes(
+    tile_shape: &[usize],
+    dt: CasacoreDataType,
+) -> Result<(usize, usize, usize, usize), StorageError> {
+    let elem_size = tile_element_size(dt);
+    if elem_size == 0 {
+        return Err(StorageError::FormatMismatch(format!(
+            "unsupported tiled column element type: {dt:?}"
+        )));
+    }
+    let tile_nelem = checked_storage_product(tile_shape, "tile elements")?;
+    let tile_bytes = tile_nelem
+        .checked_mul(elem_size)
+        .ok_or_else(|| StorageError::FormatMismatch("unpacked tile byte size overflow".into()))?;
+    let file_tile_bytes = match dt {
+        CasacoreDataType::TpBool => tile_nelem.div_ceil(8),
+        _ => tile_bytes,
+    };
+    let swap_size = match dt {
+        CasacoreDataType::TpComplex => 4,
+        CasacoreDataType::TpDComplex => 8,
+        _ => elem_size,
+    };
+    Ok((tile_nelem, tile_bytes, file_tile_bytes, swap_size))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn load_streamed_column_tile(
     table_path: &Path,
@@ -259,21 +323,15 @@ pub(super) fn load_streamed_column_tile(
     session: &mut TileReadSession,
     tile: &mut Vec<u8>,
 ) -> Result<(), StorageError> {
-    let tile_nelem: usize = cube.tile_shape.iter().product();
-    let tile_bytes = tile_nelem * tile_element_size(dt);
-    let file_tile_bytes = tile_storage_bytes(dt, tile_nelem);
+    let (tile_nelem, tile_bytes, file_tile_bytes, swap_size) =
+        checked_tile_sizes(&cube.tile_shape, dt)?;
     let useful_read_ahead_bytes = read_ahead_span(contiguous_tiles, bucket_size, file_tile_bytes)
         .ok_or_else(|| {
         StorageError::FormatMismatch("selected tile run size overflow".into())
     })?;
-    let swap_size = match dt {
-        CasacoreDataType::TpComplex => 4,
-        CasacoreDataType::TpDComplex => 8,
-        _ => tile_element_size(dt),
-    };
-    let needs_swap = header.big_endian != cfg!(target_endian = "big");
-    let file_pos =
-        (cube.file_offset as usize + tile_index * bucket_size + col_offset_in_tile) as u64;
+    let needs_swap = header.big_endian != cfg!(target_endian = "big") && swap_size > 1;
+    let (file_seq_nr, file_pos) =
+        checked_cube_tile_position(cube, tile_index, bucket_size, col_offset_in_tile)?;
     if tile_bytes > tile.capacity() {
         *tile = Vec::new();
         tile.reserve_exact(tile_bytes);
@@ -282,7 +340,7 @@ pub(super) fn load_streamed_column_tile(
     session.read_tile_streamed(
         table_path,
         dm_seq_nr,
-        cube.file_seq_nr as u32,
+        file_seq_nr,
         file_pos,
         tile,
         file_tile_bytes,
@@ -305,9 +363,13 @@ pub(super) fn read_ahead_span(
     if bucket_bytes > STREAMING_TILED_READ_AHEAD_BYTES.saturating_sub(column_tile_bytes) {
         return Some(column_tile_bytes);
     }
-    additional_tiles
-        .checked_mul(bucket_bytes)?
-        .checked_add(column_tile_bytes)
+    let cap = STREAMING_TILED_READ_AHEAD_BYTES.max(column_tile_bytes);
+    Some(
+        additional_tiles
+            .saturating_mul(bucket_bytes)
+            .saturating_add(column_tile_bytes)
+            .min(cap),
+    )
 }
 
 /// The byte order of a shared tile's pixels: [`load_shared_column_tile`]
@@ -330,14 +392,15 @@ pub(super) fn load_shared_column_tile(
     session: &mut TileReadSession,
 ) -> Result<Arc<[u8]>, StorageError> {
     let manager_id = session.manager_id(table_path, dm_seq_nr);
-    let tile_nelem: usize = cube.tile_shape.iter().product();
+    let (tile_nelem, tile_bytes, file_tile_bytes, swap_size) =
+        checked_tile_sizes(&cube.tile_shape, dt)?;
     let key = SharedTileKey {
         manager_id,
         cube_idx,
         target_col_idx,
         tile_index,
         is_bool: dt == CasacoreDataType::TpBool,
-        single_pixel: tile_nelem <= 1,
+        tile_nelem,
     };
     if let Some(hit) = session.recent_tile(&key) {
         return Ok(hit);
@@ -351,18 +414,14 @@ pub(super) fn load_shared_column_tile(
         return Ok(hit);
     }
 
-    let tile_bytes = tile_nelem * tile_element_size(dt);
-    let file_tile_bytes = tile_storage_bytes(dt, tile_nelem);
-    let swap_size = match dt {
-        CasacoreDataType::TpComplex => 4,
-        CasacoreDataType::TpDComplex => 8,
-        _ => tile_element_size(dt),
-    };
-    let needs_swap = header.big_endian != cfg!(target_endian = "big");
-    let file_pos =
-        (cube.file_offset as usize + tile_index * bucket_size + col_offset_in_tile) as u64;
-    let session_file = session.file(table_path, dm_seq_nr, cube.file_seq_nr as u32)?;
+    let needs_swap = header.big_endian != cfg!(target_endian = "big") && swap_size > 1;
+    let (file_seq_nr, file_pos) =
+        checked_cube_tile_position(cube, tile_index, bucket_size, col_offset_in_tile)?;
+    let session_file = session.file(table_path, dm_seq_nr, file_seq_nr)?;
     let mut tile = vec![0u8; tile_bytes];
+    // Mark tracked cursor unknown before seeking/reading so a mid-read error
+    // cannot leave `file_position` stale for subsequent streamed reads.
+    session_file.file_position = u64::MAX;
     read_tiled_file_tile(
         &mut session_file.file,
         file_pos,
@@ -373,7 +432,7 @@ pub(super) fn load_shared_column_tile(
         needs_swap,
         swap_size,
     )?;
-    session_file.file_position = file_pos + file_tile_bytes as u64;
+    session_file.file_position = file_pos.saturating_add(file_tile_bytes as u64);
     session.read_ahead_key = None;
     session.read_ahead_len = 0;
     let data: Arc<[u8]> = Arc::from(tile);
@@ -401,14 +460,53 @@ pub(super) fn reconstruct_cube_column_from_shared_tiles(
     elem_size: usize,
     session: &mut TileReadSession,
 ) -> Result<Vec<u8>, StorageError> {
-    let (bucket_size, col_offsets) = compute_tile_layout(&header.col_data_types, &cube.tile_shape);
     let ndim = cube.cube_shape.len();
+    if cube.tile_shape.len() != ndim || cube.tile_shape.contains(&0) {
+        return Err(StorageError::FormatMismatch(format!(
+            "invalid tile shape {:?} for cube shape {:?}",
+            cube.tile_shape, cube.cube_shape
+        )));
+    }
+    if elem_size == 0 {
+        return Err(StorageError::FormatMismatch(format!(
+            "unsupported tiled column element type: {dt:?}"
+        )));
+    }
+    let (bucket_size, col_offsets) = checked_tile_layout(&header.col_data_types, &cube.tile_shape)?;
+    let col_offset = *col_offsets.get(target_col_idx).ok_or_else(|| {
+        StorageError::FormatMismatch(format!(
+            "tiled column index {target_col_idx} out of bounds for {} columns",
+            col_offsets.len()
+        ))
+    })?;
     let tiles_per_dim: Vec<usize> = (0..ndim)
         .map(|i| cube.cube_shape[i].div_ceil(cube.tile_shape[i]))
         .collect();
-    let nr_tiles: usize = tiles_per_dim.iter().product();
-    let cube_nelem: usize = cube.cube_shape.iter().product();
-    let mut result = vec![0u8; cube_nelem * elem_size];
+    let nr_tiles = checked_storage_product(&tiles_per_dim, "tile count")?;
+    let cube_nelem = checked_storage_product(&cube.cube_shape, "cube elements")?;
+    let result_bytes = cube_nelem.checked_mul(elem_size).ok_or_else(|| {
+        StorageError::FormatMismatch("reconstructed cube byte size overflow".into())
+    })?;
+
+    if nr_tiles > 0 {
+        let (_, _, file_tile_bytes, _) = checked_tile_sizes(&cube.tile_shape, dt)?;
+        let (file_seq_nr, last_tile_start) =
+            checked_cube_tile_position(cube, nr_tiles - 1, bucket_size, col_offset)?;
+        let last_tile_end = last_tile_start
+            .checked_add(file_tile_bytes as u64)
+            .ok_or_else(|| StorageError::FormatMismatch("tile file end offset overflow".into()))?;
+        let file_len = session
+            .file(table_path, dm_seq_nr, file_seq_nr)?
+            .file
+            .len()?;
+        if last_tile_end > file_len {
+            return Err(StorageError::FormatMismatch(format!(
+                "tile data out of bounds: need {last_tile_end} bytes but file has {file_len}"
+            )));
+        }
+    }
+
+    let mut result = vec![0u8; result_bytes];
 
     for tile_idx in 0..nr_tiles {
         let tile_pos = linear_to_nd(tile_idx, &tiles_per_dim);
@@ -426,7 +524,7 @@ pub(super) fn reconstruct_cube_column_from_shared_tiles(
             cube,
             target_col_idx,
             bucket_size,
-            col_offsets[target_col_idx],
+            col_offset,
             dt,
             tile_idx,
             session,
@@ -443,157 +541,6 @@ pub(super) fn reconstruct_cube_column_from_shared_tiles(
     }
 
     Ok(result)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn decode_selected_cube_row_2d_channel_range_typed_from_shared_tiles(
-    table_path: &Path,
-    dm_seq_nr: u32,
-    header: &TiledStManHeader,
-    cube_idx: usize,
-    cube: &TsmCubeInfo,
-    target_col_idx: usize,
-    col_desc: &ColumnDescContents,
-    dt: CasacoreDataType,
-    elem_size: usize,
-    selected: SelectedCubeRow,
-    channel_start: usize,
-    channel_count: usize,
-    corr_count: usize,
-    tile_corr_count: usize,
-    tile_channel_count: usize,
-    session: &mut TileReadSession,
-) -> Result<Option<ArrayValue>, StorageError> {
-    let channel_end = channel_start + channel_count;
-    let cell_ndim = cube.cube_shape.len().saturating_sub(1);
-    let cell_shape = &cube.cube_shape[..cell_ndim];
-    let cell_tile_shape = &cube.tile_shape[..cell_ndim];
-    let row_tile = selected.pos_in_cube / cube.tile_shape[cell_ndim];
-    let row_in_tile = selected.pos_in_cube % cube.tile_shape[cell_ndim];
-    let row_tile_nelem: usize = cell_tile_shape.iter().product();
-    let tiles_per_dim: Vec<usize> = cube
-        .cube_shape
-        .iter()
-        .zip(cube.tile_shape.iter())
-        .map(|(&shape, &tile)| shape.div_ceil(tile))
-        .collect();
-    let tile_grid_strides = fortran_order_strides(&tiles_per_dim);
-    let (bucket_size, col_offsets) = compute_tile_layout(&header.col_data_types, &cube.tile_shape);
-    let first_channel_tile = channel_start / tile_channel_count;
-    let last_channel_tile = (channel_end.saturating_sub(1)) / tile_channel_count;
-
-    match dt {
-        CasacoreDataType::TpComplex => {
-            let mut values = vec![Complex32::new(0.0, 0.0); corr_count * channel_count];
-            for channel_tile in first_channel_tile..=last_channel_tile {
-                let tile_channel_start = channel_tile * tile_channel_count;
-                let actual_tile_channels =
-                    std::cmp::min(tile_channel_count, cell_shape[1] - tile_channel_start);
-                let overlap_start = std::cmp::max(channel_start, tile_channel_start);
-                let overlap_end =
-                    std::cmp::min(channel_end, tile_channel_start + actual_tile_channels);
-                if overlap_start >= overlap_end {
-                    continue;
-                }
-
-                let full_tile_pos = [0usize, channel_tile, row_tile];
-                let tile_index: usize = full_tile_pos
-                    .iter()
-                    .zip(tile_grid_strides.iter())
-                    .map(|(pos, stride)| pos * stride)
-                    .sum();
-                let tile = load_shared_column_tile(
-                    table_path,
-                    dm_seq_nr,
-                    header,
-                    cube_idx,
-                    cube,
-                    target_col_idx,
-                    bucket_size,
-                    col_offsets[target_col_idx],
-                    dt,
-                    tile_index,
-                    session,
-                )?;
-                let src_start = row_in_tile * row_tile_nelem * elem_size;
-                let src_end = src_start + row_tile_nelem * elem_size;
-                let tile_row = &tile[src_start..src_end];
-
-                for channel in overlap_start..overlap_end {
-                    let src_channel = channel - tile_channel_start;
-                    let dst_channel = channel - channel_start;
-                    for corr in 0..corr_count {
-                        let src_elem = corr + src_channel * tile_corr_count;
-                        let dst_elem = corr + dst_channel * corr_count;
-                        let src_byte = src_elem * elem_size;
-                        values[dst_elem] = decode_complex32_scalar(
-                            &tile_row[src_byte..src_byte + elem_size],
-                            header.big_endian,
-                        );
-                    }
-                }
-            }
-            ArrayD::from_shape_vec(IxDyn(&[corr_count, channel_count]).f(), values)
-                .map(ArrayValue::Complex32)
-                .map(Some)
-                .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))
-        }
-        CasacoreDataType::TpBool => {
-            let mut values = vec![false; corr_count * channel_count];
-            for channel_tile in first_channel_tile..=last_channel_tile {
-                let tile_channel_start = channel_tile * tile_channel_count;
-                let actual_tile_channels =
-                    std::cmp::min(tile_channel_count, cell_shape[1] - tile_channel_start);
-                let overlap_start = std::cmp::max(channel_start, tile_channel_start);
-                let overlap_end =
-                    std::cmp::min(channel_end, tile_channel_start + actual_tile_channels);
-                if overlap_start >= overlap_end {
-                    continue;
-                }
-
-                let full_tile_pos = [0usize, channel_tile, row_tile];
-                let tile_index: usize = full_tile_pos
-                    .iter()
-                    .zip(tile_grid_strides.iter())
-                    .map(|(pos, stride)| pos * stride)
-                    .sum();
-                let tile = load_shared_column_tile(
-                    table_path,
-                    dm_seq_nr,
-                    header,
-                    cube_idx,
-                    cube,
-                    target_col_idx,
-                    bucket_size,
-                    col_offsets[target_col_idx],
-                    dt,
-                    tile_index,
-                    session,
-                )?;
-                let src_start = row_in_tile * row_tile_nelem * elem_size;
-                let src_end = src_start + row_tile_nelem * elem_size;
-                let tile_row = &tile[src_start..src_end];
-
-                for channel in overlap_start..overlap_end {
-                    let src_channel = channel - tile_channel_start;
-                    let dst_channel = channel - channel_start;
-                    for corr in 0..corr_count {
-                        let src_elem = corr + src_channel * tile_corr_count;
-                        let dst_elem = corr + dst_channel * corr_count;
-                        values[dst_elem] = tile_row[src_elem * elem_size] != 0;
-                    }
-                }
-            }
-            ArrayD::from_shape_vec(IxDyn(&[corr_count, channel_count]).f(), values)
-                .map(ArrayValue::Bool)
-                .map(Some)
-                .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))
-        }
-        other => Err(StorageError::FormatMismatch(format!(
-            "typed 2-D channel-range tiled read does not support {other:?} for column {}",
-            col_desc.col_name
-        ))),
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

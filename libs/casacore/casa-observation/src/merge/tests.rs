@@ -549,3 +549,324 @@ fn records_for_every_window_merge_with_their_like() {
     assert_eq!(merged.sources.len(), 1);
     assert_eq!(merged.sources[0].records.len(), 1);
 }
+
+/// F1: MSv4 inputs lacking `flagged`/MSv2-only fields emit merge notices when
+/// entities are appended rather than matched.
+#[test]
+fn msv4_unstated_members_emit_notices_for_antennas_sessions_and_processors() {
+    let mut ant = antenna("DA41", "A001", 0.0);
+    ant.flagged = None;
+    let mut obs = session("P1", 0.0);
+    obs.time_range = None;
+    obs.flagged = None;
+    let mut proc = processor(0);
+    proc.mode_id = None;
+    proc.flagged = None;
+    let msv4 = Catalogue {
+        antennas: vec![ant],
+        observations: vec![obs],
+        processors: vec![proc],
+        ..Catalogue::default()
+    };
+    let merged = merge(&[&msv4, &msv4], &tolerance()).expect("merge");
+    assert_eq!(merged.antennas.len(), 2);
+    assert_eq!(merged.observations.len(), 2);
+    assert_eq!(merged.processors.len(), 2);
+    assert!(merged.notices.iter().any(|n| n.contains("antenna DA41")));
+    assert!(merged.notices.iter().any(|n| n.contains("observation P1")));
+    assert!(merged.notices.iter().any(|n| n.contains("processor")));
+}
+
+/// F2: continuum+line SPW merge on a matched field keeps the line record,
+/// unmatched mosaic fields keep multi-SPW records via transitive `sent`,
+/// and `stray` never attaches an orphan to another unnamed source.
+#[test]
+fn sources_preserve_continuum_plus_line_mosaic_spws_and_drop_unnamed_orphans() {
+    let spws = || Catalogue {
+        windows: vec![window(1.0e11, 0), window(2.0e11, 1)],
+        partitions: vec![partition(0, 1.0e11, 4), partition(1, 2.0e11, 4)],
+        ..Catalogue::default()
+    };
+    // Continuum SPW 0 (num_lines=0) + line SPW 1 (num_lines=1) on matched field M51.
+    let mut cont_rec = record(SourceWindow::Window(WindowId(0)), 2.3e11, 1.0);
+    cont_rec.num_lines = 0;
+    cont_rec.transitions = None;
+    cont_rec.rest_frequencies = None;
+    let mut line_rec = record(SourceWindow::Window(WindowId(1)), 2.305e11, 1.0);
+    line_rec.systemic_velocities = Some(vec![crate::Velocity {
+        value_m_s: 600.0e3,
+        frame: Some(casa_core::measures::radial_velocity::RadialVelocityRef::LSRK),
+    }]);
+    let c0 = Catalogue {
+        fields: vec![FieldEntry {
+            source: Some(SourceId(0)),
+            ..field("M51", 1.0, 0.5)
+        }],
+        sources: vec![SourceEntry {
+            name: "M51".to_string(),
+            records: vec![cont_rec],
+        }],
+        ..spws()
+    };
+    let c1 = Catalogue {
+        fields: vec![FieldEntry {
+            source: Some(SourceId(0)),
+            ..field("M51", 1.0, 0.5)
+        }],
+        sources: vec![SourceEntry {
+            name: "M51".to_string(),
+            records: vec![line_rec],
+        }],
+        ..spws()
+    };
+    let merged = merge(&[&c0, &c1], &tolerance()).expect("merge");
+    assert_eq!(merged.sources.len(), 1);
+    assert_eq!(merged.sources[0].records.len(), 2, "SPW 1 line record kept");
+
+    // Unmatched mosaic fields sharing SPW 0 + second input also having SPW 1.
+    let r_w0 = record(SourceWindow::Window(WindowId(0)), 1.15e11, 1.0);
+    let r_w1 = record(SourceWindow::Window(WindowId(1)), 2.30e11, 1.0);
+    let m0 = Catalogue {
+        fields: vec![FieldEntry {
+            source: Some(SourceId(0)),
+            ..field("M51_p0", 1.0, 0.5)
+        }],
+        sources: vec![SourceEntry {
+            name: "M51".to_string(),
+            records: vec![r_w0.clone()],
+        }],
+        ..spws()
+    };
+    let m1 = Catalogue {
+        fields: vec![FieldEntry {
+            source: Some(SourceId(0)),
+            ..field("M51_p1", 1.2, 0.5)
+        }],
+        sources: vec![SourceEntry {
+            name: "M51".to_string(),
+            records: vec![r_w0, r_w1],
+        }],
+        ..spws()
+    };
+    let merged_mosaic = merge(&[&m0, &m1], &tolerance()).expect("merge");
+    assert_eq!(merged_mosaic.sources.len(), 1);
+    assert_eq!(merged_mosaic.sources[0].records.len(), 2);
+    assert_eq!(merged_mosaic.fields[1].source, Some(SourceId(0)));
+
+    // Two unnamed orphan sources in different windows are both dropped when stray runs.
+    let other_rec = record(SourceWindow::Window(WindowId(0)), 1.0e11, 2.5);
+    let o0 = Catalogue {
+        fields: vec![FieldEntry {
+            source: Some(SourceId(0)),
+            ..field("CAL", 2.5, 0.5)
+        }],
+        sources: vec![
+            SourceEntry {
+                name: "CAL".to_string(),
+                records: vec![other_rec.clone()],
+            },
+            SourceEntry {
+                name: "ORPHAN".to_string(),
+                records: vec![record(SourceWindow::Window(WindowId(0)), 1.15e11, 1.0)],
+            },
+        ],
+        ..spws()
+    };
+    let o1 = Catalogue {
+        fields: vec![FieldEntry {
+            source: Some(SourceId(0)),
+            ..field("CAL", 2.5, 0.5)
+        }],
+        sources: vec![
+            SourceEntry {
+                name: "CAL".to_string(),
+                records: vec![other_rec],
+            },
+            SourceEntry {
+                name: "ORPHAN".to_string(),
+                records: vec![record(SourceWindow::Window(WindowId(1)), 2.30e11, 1.0)],
+            },
+        ],
+        ..spws()
+    };
+    let merged_orphan = merge(&[&o0, &o1], &tolerance()).expect("merge");
+    assert_eq!(merged_orphan.sources.len(), 1);
+    assert_eq!(merged_orphan.sources[0].name, "CAL");
+}
+
+/// F3 & F12: ephemeris fields, mixed `known` frames, NaN directions, and
+/// distinct execution-block UIDs do not silently merge.
+#[test]
+fn fields_check_ephemeris_known_frames_nan_and_sessions_check_uids() {
+    use crate::FieldEphemeris;
+    use casa_core::measures::radial_velocity::RadialVelocityRef;
+    use std::sync::Arc;
+
+    let ephem = |name: &str, lon: f64| {
+        Arc::new(
+            FieldEphemeris::new(
+                name,
+                vec![59000.0, 59001.0],
+                vec![[lon, 0.1], [lon + 0.01, 0.1]],
+                DirectionRef::J2000,
+                vec![1.0e11, 1.0e11],
+                (vec![0.0, 0.0], RadialVelocityRef::GEO),
+            )
+            .expect("ephemeris"),
+        )
+    };
+    let mut mars = field("Mars", 0.0, 0.0);
+    mars.ephemeris = Some(ephem("Mars", 0.5));
+    let mut jupiter = field("Jupiter", 0.0, 0.0);
+    jupiter.ephemeris = Some(ephem("Jupiter", 2.0));
+    let m = merge(
+        &[
+            &Catalogue {
+                fields: vec![mars],
+                ..Catalogue::default()
+            },
+            &Catalogue {
+                fields: vec![jupiter],
+                ..Catalogue::default()
+            },
+        ],
+        &tolerance(),
+    )
+    .expect("merge");
+    assert_eq!(m.fields.len(), 2, "Mars and Jupiter stay separate");
+
+    let mut mixed_known = field("F", 1.0, 0.5);
+    mixed_known.phase_centre = MDirection::from_angles(1.0, 0.5, DirectionRef::ICRS);
+    let m_frame = merge(
+        &[
+            &Catalogue {
+                fields: vec![mixed_known],
+                ..Catalogue::default()
+            },
+            &Catalogue {
+                fields: vec![field("F", 1.0, 0.5)],
+                ..Catalogue::default()
+            },
+        ],
+        &tolerance(),
+    )
+    .expect("merge");
+    assert_eq!(m_frame.fields.len(), 2, "ICRS known phase_centre != J2000");
+
+    let nan_dir = MDirection::from_cosines([f64::NAN, 0.0, 0.0], DirectionRef::J2000);
+    assert!(separation(&nan_dir, &field("OK", 1.0, 0.5).phase_centre).is_nan());
+
+    let mut s_a = session("P1", 0.0);
+    s_a.execution_block = Some("uid://eb/A".to_string());
+    let mut s_b = session("P1", 0.0);
+    s_b.execution_block = Some("uid://eb/B".to_string());
+    let m_obs = merge(
+        &[
+            &Catalogue {
+                observations: vec![s_a],
+                ..Catalogue::default()
+            },
+            &Catalogue {
+                observations: vec![s_b],
+                ..Catalogue::default()
+            },
+        ],
+        &tolerance(),
+    )
+    .expect("merge");
+    assert_eq!(m_obs.observations.len(), 2, "distinct EBs stay separate");
+}
+
+/// F4, F9 & F10: window channel FrequencyRef, earlier-reversed + later-forward
+/// SPW matching, widen INFINITY/NaN safety, OOB field.source error, and WGS84
+/// antenna positions in metres.
+#[test]
+fn windows_sources_widen_and_wgs84_antennas_are_guarded() {
+    // Mismatched channel FrequencyRef stays separate even with matching ref frame.
+    let mut c_lsrk = with_window(1.0e11, 0, 1.0e11);
+    c_lsrk.partitions[0].frequency_frame = FrequencyRef::LSRK;
+    let mut c_bary = with_window(1.0e11, 0, 1.0e11);
+    c_bary.partitions[0].frequency_frame = FrequencyRef::BARY;
+    assert_eq!(
+        merge(&[&c_lsrk, &c_bary], &tolerance())
+            .unwrap()
+            .windows
+            .len(),
+        2
+    );
+
+    // Earlier reversed window does not abort a later exact forward match.
+    let mut p_desc = partition(0, 1.0e11, 4);
+    p_desc.frequencies_hz.reverse();
+    let c_both = Catalogue {
+        windows: vec![window(1.0e11, 0), window(1.0e11, 0)],
+        partitions: vec![p_desc, partition(1, 1.0e11, 4)],
+        ..Catalogue::default()
+    };
+    let c_asc = with_window(1.0e11, 0, 1.0e11);
+    let m_win = merge(&[&c_both, &c_asc], &tolerance()).expect("matches WindowId(1)");
+    assert_eq!(m_win.inputs[1].windows, [WindowId(1)]);
+
+    // widen with INFINITY preserves finite TIME; OOB field.source returns Err.
+    let mut inf_rec = record(SourceWindow::Window(WindowId(0)), 2.3e11, 1.0);
+    inf_rec.interval_s = Some(f64::INFINITY);
+    let mut c_inf = with_window(1.0e11, 0, 1.0e11);
+    c_inf.sources = vec![SourceEntry {
+        name: "M51".to_string(),
+        records: vec![inf_rec],
+    }];
+    let m_inf = merge(&[&c_inf, &c_inf], &tolerance()).expect("merge");
+    assert!(
+        m_inf.sources[0].records[0]
+            .time
+            .as_ref()
+            .unwrap()
+            .value()
+            .as_mjd()
+            .is_finite()
+    );
+    let c_oob = Catalogue {
+        fields: vec![FieldEntry {
+            source: Some(SourceId(99)),
+            ..field("BAD", 1.0, 0.5)
+        }],
+        ..Catalogue::default()
+    };
+    assert!(matches!(
+        merge(&[&Catalogue::default(), &c_oob], &tolerance()),
+        Err(ObservationError::InvalidRequest { .. })
+    ));
+
+    // WGS84 antennas 0.5 rad apart stay separate; mixed input-0 frames refused.
+    let mut w0 = antenna("DA41", "A001", 0.0);
+    w0.position = MPosition::new_wgs84(0.0, 0.0, 0.0);
+    let mut w1 = antenna("DA41", "A001", 0.0);
+    w1.position = MPosition::new_wgs84(0.5, 0.5, 0.0);
+    let m_wgs = merge(
+        &[
+            &Catalogue {
+                antennas: vec![w0.clone()],
+                ..Catalogue::default()
+            },
+            &Catalogue {
+                antennas: vec![w1],
+                ..Catalogue::default()
+            },
+        ],
+        &tolerance(),
+    )
+    .expect("merge");
+    assert_eq!(m_wgs.antennas.len(), 2);
+    let mixed0 = Catalogue {
+        antennas: vec![antenna("DA41", "A001", 0.0), w0],
+        ..Catalogue::default()
+    };
+    let itrf1 = Catalogue {
+        antennas: vec![antenna("DA42", "A002", 0.0)],
+        ..Catalogue::default()
+    };
+    assert!(matches!(
+        merge(&[&mixed0, &itrf1], &tolerance()),
+        Err(ObservationError::Unsupported { .. })
+    ));
+}

@@ -50,8 +50,11 @@ pub fn combine_spectral_windows(windows: &[(&[f64], &[f64])]) -> MsResult<(Vec<f
 /// One input channel contributing its fractional bandwidth to a combined channel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowContribution {
+    /// Zero-based index of the contributing input window.
     pub window: usize,
+    /// Zero-based channel index in that window's stored order.
     pub channel: usize,
+    /// Fraction of the input channel's bandwidth included in this combined channel.
     pub fraction: f64,
 }
 
@@ -98,7 +101,7 @@ pub fn combine_windows(
     ascending.sort_by(|a, b| a[0].frequency.total_cmp(&b[0].frequency));
     let mut windows = ascending.into_iter();
     let mut axis = windows.next().ok_or_else(|| {
-        MsError::VersionError("combining spectral windows needs at least one".to_string())
+        MsError::InvalidInput("combining spectral windows needs at least one".to_string())
     })?;
     for window in windows {
         axis = merge_window(axis, window, track_sources);
@@ -114,13 +117,19 @@ fn ascending_window(
     track_sources: bool,
 ) -> MsResult<Vec<CombinedChannel>> {
     if frequencies_hz.is_empty() || frequencies_hz.len() != widths_hz.len() {
-        return Err(MsError::VersionError(format!(
+        return Err(MsError::InvalidInput(format!(
             "combining spectral windows needs matching non-empty frequency/width arrays, got {} \
              and {}",
             frequencies_hz.len(),
             widths_hz.len()
         )));
     }
+    if frequencies_hz.iter().any(|f| !f.is_finite()) || widths_hz.iter().any(|w| !w.is_finite()) {
+        return Err(MsError::InvalidInput(
+            "combining spectral windows requires finite channel frequencies and widths".to_string(),
+        ));
+    }
+    let saw_descending = super::validate_monotonic_channel_order(frequencies_hz)?;
     let mut channels = frequencies_hz
         .iter()
         .zip(widths_hz)
@@ -139,7 +148,7 @@ fn ascending_window(
             },
         })
         .collect::<Vec<_>>();
-    if frequencies_hz[0] > frequencies_hz[frequencies_hz.len() - 1] {
+    if saw_descending {
         channels.reverse();
     }
     Ok(channels)
@@ -165,6 +174,7 @@ fn merge_window(
     }
     let mut merged = Vec::with_capacity(axis.len() + window.len());
     let mut axis_start = 0;
+    let mut merged_lower_source: Option<(usize, usize, f64)> = None;
     // The window starts below the axis (CASA compares with its last
     // channel's lower edge).
     if window[0].lower() < lower_axis {
@@ -174,6 +184,15 @@ fn merge_window(
                     let mut wide = incoming.clone();
                     wide.width = axis[0].upper() - incoming.lower();
                     wide.frequency = incoming.lower() + wide.width / 2.0;
+                    if track_sources && let Some(first_src) = wide.sources.first_mut() {
+                        let frac = if incoming.upper() > axis[0].upper() && incoming.width > 0.0 {
+                            ((axis[0].upper() - incoming.lower()) / incoming.width).clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        };
+                        first_src.fraction = frac;
+                        merged_lower_source = Some((first_src.window, first_src.channel, frac));
+                    }
                     wide.sources.append(&mut axis[0].sources);
                     merged.push(wide);
                     axis_start = 1;
@@ -194,7 +213,7 @@ fn merge_window(
                 .take_while(|c| c.frequency < high + half_max_width)
             {
                 let overlap = high.min(incoming.upper()) - low.max(incoming.lower());
-                if overlap > 0.0 {
+                if overlap > 0.0 && incoming.width > 0.0 {
                     let mut source = incoming.sources[0];
                     source.fraction = if low <= incoming.lower() && incoming.upper() <= high {
                         1.0
@@ -208,27 +227,42 @@ fn merge_window(
     }
     merged.extend(axis.into_iter().skip(axis_start));
     if upper_axis < window[last_window].upper() {
-        // The overlap case holds a window channel starting at or below the
-        // axis's upper edge.
         let mut k = window
             .iter()
             .rposition(|incoming| incoming.lower() <= upper_axis)
-            .expect("an overlapping window starts at or below the axis's upper edge");
+            .unwrap_or(0);
         let incoming = &window[k];
         let lower_k = incoming.lower();
         let upper_k = incoming.upper();
         if lower_k < upper_axis && upper_axis < upper_k {
-            if (upper_axis - lower_k) / incoming.width > 0.01 {
-                let widened = &mut merged[last_axis];
-                widened.set_edges(lower_axis, upper_k);
-                if let Some(source) = widened.sources.last_mut() {
-                    source.fraction = 1.0;
+            if incoming.width > 0.0 && (upper_axis - lower_k) / incoming.width > 0.01 {
+                if let Some(widened) = merged.last_mut() {
+                    widened.set_edges(lower_axis, upper_k);
+                    if track_sources
+                        && let Some(incoming_src) = incoming.sources.first()
+                        && let Some(source) = widened.sources.iter_mut().rev().find(|s| {
+                            s.window == incoming_src.window && s.channel == incoming_src.channel
+                        })
+                    {
+                        let prior = merged_lower_source
+                            .filter(|&(w, c, _)| {
+                                w == incoming_src.window && c == incoming_src.channel
+                            })
+                            .map_or(0.0, |(_, _, f)| f);
+                        source.fraction = (1.0 - prior).max(0.0);
+                    }
                 }
             } else {
                 let mut narrow = incoming.clone();
                 narrow.set_edges(upper_axis, upper_k);
                 merged.push(narrow);
             }
+            k += 1;
+        } else if lower_k < upper_axis {
+            // `window[k]` ends at or below `upper_axis` (e.g. a gapped window
+            // or a 1-ULP IEEE-754 rounding gap between adjacent channels) and
+            // has already been merged into `axis`; skip past it so we never
+            // append a duplicate channel out of frequency order.
             k += 1;
         }
         merged.extend(window.into_iter().skip(k));
@@ -425,5 +459,55 @@ mod tests {
     fn combining_needs_matching_non_empty_windows() {
         assert!(combine_spectral_windows(&[]).is_err());
         assert!(combine_spectral_windows(&[(&[1.0e9], &[])]).is_err());
+        assert!(
+            combine_spectral_windows(&[(&[10.0], &[2.0]), (&[f64::NAN, 12.0], &[1.0, 1.0])])
+                .is_err()
+        );
+        assert!(combine_spectral_windows(&[(&[1.0e9, 1.2e9, 1.1e9], &[5.0e7; 3])]).is_err());
+    }
+
+    #[test]
+    fn gapped_and_ulp_touching_overlaps_stay_monotonic_without_duplication() {
+        let (cf, _) = combine_spectral_windows(&[
+            (&[1.0e9, 1.1e9], &[1.0e8, 1.0e8]),
+            (&[1.05e9, 1.35e9], &[1.0e8, 1.0e8]),
+        ])
+        .unwrap();
+        assert_eq!(cf, vec![1.0e9, 1.1e9, 1.35e9]);
+
+        let w = 1.0e8 / 3.0;
+        let axis_f = [1.0e9, 1.0e9 + w];
+        let axis_w = [w, w];
+        let upper_axis: f64 = axis_f[1] + axis_w[1] / 2.0;
+        let win_f = [
+            upper_axis.next_down() - w / 2.0,
+            upper_axis.next_up() + w / 2.0,
+        ];
+        let (cf_ulp, _) =
+            combine_spectral_windows(&[(&axis_f, &axis_w), (&win_f, &[w, w])]).unwrap();
+        assert!(cf_ulp.windows(2).all(|p| p[0] <= p[1]), "{cf_ulp:?}");
+        assert_eq!(cf_ulp.len(), 3);
+    }
+
+    #[test]
+    fn zero_width_prepend_widens_last_channel_and_wide_overlap_conserves_fraction() {
+        let (cf, _) =
+            combine_spectral_windows(&[(&[10.0, 12.0], &[0.0, 2.0]), (&[10.0, 13.5], &[0.0, 2.0])])
+                .unwrap();
+        assert!(cf.windows(2).all(|p| p[0] <= p[1]), "{cf:?}");
+
+        let tracked =
+            combine_windows(&[(&[11.0, 13.0], &[2.0, 2.0]), (&[12.5], &[6.0])], true).unwrap();
+        let sum: f64 = tracked
+            .iter()
+            .flat_map(|c| c.sources.iter())
+            .filter(|s| s.window == 1 && s.channel == 0)
+            .map(|s| s.fraction)
+            .sum();
+        assert!(
+            (sum - 1.0).abs() < 1e-12,
+            "sum={sum} tracked={:?}",
+            tracked[0].sources
+        );
     }
 }

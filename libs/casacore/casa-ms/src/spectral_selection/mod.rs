@@ -26,7 +26,7 @@ mod default_start;
 mod regrid;
 
 pub use combine::combine_spectral_windows;
-pub use combine::{CombinedChannel, combine_windows};
+pub use combine::{CombinedChannel, WindowContribution, combine_windows};
 pub use default_start::{casa_default_start_channels, casa_selected_band_hz};
 pub use regrid::LegacyRegridQuantity;
 pub use regrid::{
@@ -44,7 +44,6 @@ use axis::*;
 use contributions::*;
 pub use frames::convert_frequency_to_frame;
 pub use frames::convert_frequency_to_frame_with_frame;
-pub(crate) use frames::convert_frequency_to_frame_with_frames;
 pub use frames::velocity_ms_from_frequency_hz;
 use frames::*;
 
@@ -120,7 +119,7 @@ impl CubeAxisValue {
     pub fn parse(text: &str, veltype: DopplerRef) -> MsResult<Self> {
         let text = text.trim();
         if text.is_empty() {
-            return Err(MsError::VersionError(
+            return Err(MsError::InvalidInput(
                 "cube axis value was empty".to_string(),
             ));
         }
@@ -129,39 +128,57 @@ impl CubeAxisValue {
         }
 
         let quantity = Quantity::from_str(text).map_err(|error| {
-            MsError::VersionError(format!("parse cube axis value {text:?}: {error}"))
+            MsError::InvalidInput(format!("parse cube axis value {text:?}: {error}"))
         })?;
         let hz = Unit::new("Hz").expect("built-in Hz unit must parse");
         let velocity = Unit::new("m/s").expect("built-in velocity unit must parse");
         let dimensionless = Unit::dimensionless();
         if quantity.unit().conformant(&hz) {
+            let value_hz = quantity.get_value_in(&hz).map_err(|error| {
+                MsError::InvalidInput(format!(
+                    "convert cube axis frequency {text:?} to Hz: {error}"
+                ))
+            })?;
+            if !value_hz.is_finite() {
+                return Err(MsError::InvalidInput(format!(
+                    "cube axis frequency {text:?} must be finite"
+                )));
+            }
             return Ok(Self::FrequencyHz {
-                hz: quantity.get_value_in(&hz).map_err(|error| {
-                    MsError::VersionError(format!(
-                        "convert cube axis frequency {text:?} to Hz: {error}"
-                    ))
-                })?,
+                hz: value_hz,
                 frame: None,
             });
         }
         if quantity.unit().conformant(&velocity) {
+            let value_ms = quantity.get_value_in(&velocity).map_err(|error| {
+                MsError::InvalidInput(format!(
+                    "convert cube axis velocity {text:?} to m/s: {error}"
+                ))
+            })?;
+            if !value_ms.is_finite() {
+                return Err(MsError::InvalidInput(format!(
+                    "cube axis velocity {text:?} must be finite"
+                )));
+            }
             return Ok(Self::VelocityMs {
-                ms: quantity.get_value_in(&velocity).map_err(|error| {
-                    MsError::VersionError(format!(
-                        "convert cube axis velocity {text:?} to m/s: {error}"
-                    ))
-                })?,
+                ms: value_ms,
                 frame: None,
             });
         }
         if quantity.unit().conformant(&dimensionless) {
+            let value = quantity.value();
+            if !value.is_finite() {
+                return Err(MsError::InvalidInput(format!(
+                    "cube axis doppler value {text:?} must be finite"
+                )));
+            }
             return Ok(Self::Doppler {
-                value: quantity.value(),
+                value,
                 convention: veltype,
             });
         }
 
-        Err(MsError::VersionError(format!(
+        Err(MsError::InvalidInput(format!(
             "cube axis value {text:?} is neither a channel id, frequency, velocity, nor dimensionless doppler value"
         )))
     }
@@ -169,23 +186,26 @@ impl CubeAxisValue {
 
 /// Parse a CASA-style rest frequency quantity into Hz.
 ///
-/// This accepts explicit frequency units such as `1.25GHz`. Bare numeric values
-/// follow CASA task semantics and are interpreted as MHz.
+/// Accepts explicit frequency units such as `1.25GHz` or `1420.4MHz`. Bare
+/// numeric values follow casacore / `tclean` / `mstransform` / `ms.cvelfreqs`
+/// (`QuantumHolder::asQuantity().getValue("Hz")`) semantics and are interpreted
+/// as Hz. Tasks with a different bare-number convention (such as `plotms`,
+/// which treats unitless numbers as MHz) apply their policy at the caller.
 pub fn parse_rest_frequency_hz(value: &str) -> MsResult<f64> {
     let quantity = value.trim().parse::<Quantity>().map_err(|error| {
-        MsError::VersionError(format!("invalid rest frequency {value:?}: {error}"))
+        MsError::InvalidInput(format!("invalid rest frequency {value:?}: {error}"))
     })?;
     let hz = if quantity.unit().name().is_empty() {
-        quantity.value() * 1.0e6
+        quantity.value()
     } else {
         quantity
             .get_value_in(&Unit::new("Hz").expect("built-in Hz unit must parse"))
             .map_err(|error| {
-                MsError::VersionError(format!("convert rest frequency {value:?} to Hz: {error}"))
+                MsError::InvalidInput(format!("convert rest frequency {value:?} to Hz: {error}"))
             })?
     };
     if hz <= 0.0 || !hz.is_finite() {
-        return Err(MsError::VersionError(format!(
+        return Err(MsError::InvalidInput(format!(
             "rest frequency must resolve to a positive finite Hz value, got {hz}"
         )));
     }
@@ -244,7 +264,7 @@ pub struct ResolvedChannelSelection {
 
 /// Cube spectral-axis setup shared between the MeasurementSet adapter and the
 /// pure imaging core.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct CubeSpectralSetup {
     /// Source spectral frame from the SPW definition.
     pub source_freq_ref: FrequencyRef,
@@ -261,12 +281,40 @@ pub struct CubeSpectralSetup {
     pub output_frame_reference_time_mjd_sec: f64,
     /// Field id used to define the output cube spectral frame.
     pub output_frame_field_id: usize,
+    /// Optional explicit phase-center direction overriding `output_frame_field_id`
+    /// when defining the output cube spectral frame.
+    pub output_phase_center: Option<MDirection>,
     /// Output cube channel frequencies in `output_freq_ref`.
     pub output_channel_frequencies_hz: Vec<f64>,
-    /// CASA's stored frequency table, which may be shorter than the cube.
+    /// CASA's stored frequency table for non-linear velocity conventions
+    /// (`OPTICAL`/`Z`, `BETA`/`RELATIVISTIC`, `GAMMA`), which may be shorter
+    /// than the cube in truncated optical-velocity mode.
     pub output_channel_table_hz: Option<Vec<f64>>,
-    /// Output cube channel widths in `output_freq_ref`.
+    /// Output cube channel widths in `output_freq_ref` (signed increment on a
+    /// single-channel cube so `CDELT` sign matches CASA `tclean`).
     pub output_channel_widths_hz: Vec<f64>,
+}
+
+impl PartialEq for CubeSpectralSetup {
+    fn eq(&self, other: &Self) -> bool {
+        let phase_eq = match (&self.output_phase_center, &other.output_phase_center) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.refer() == b.refer() && a.as_angles() == b.as_angles(),
+            _ => false,
+        };
+        self.source_freq_ref == other.source_freq_ref
+            && self.output_freq_ref == other.output_freq_ref
+            && self.specmode == other.specmode
+            && self.interpolation == other.interpolation
+            && self.interpolation_uses_native_source_frequencies
+                == other.interpolation_uses_native_source_frequencies
+            && self.output_frame_reference_time_mjd_sec == other.output_frame_reference_time_mjd_sec
+            && self.output_frame_field_id == other.output_frame_field_id
+            && phase_eq
+            && self.output_channel_frequencies_hz == other.output_channel_frequencies_hz
+            && self.output_channel_table_hz == other.output_channel_table_hz
+            && self.output_channel_widths_hz == other.output_channel_widths_hz
+    }
 }
 
 /// One source-spectral contribution into an output cube plane.
@@ -276,8 +324,31 @@ pub struct CubeChannelContribution {
     pub source_channel: usize,
     /// Native source-channel frequency in Hz used for wavelength scaling.
     pub source_frequency_hz: f64,
-    /// Linear contribution factor in `[0, 1]`.
+    /// Interpolation contribution factor (in `[0, 1]` for nearest/linear;
+    /// may include negative sidelobes for 4-tap cubic interpolation).
     pub factor: f32,
+}
+
+/// Validate that channel frequencies are monotonic (ascending or descending)
+/// and return `true` when strictly descending.
+pub(super) fn validate_monotonic_channel_order(frequencies_hz: &[f64]) -> MsResult<bool> {
+    let mut saw_ascending = false;
+    let mut saw_descending = false;
+    for pair in frequencies_hz.windows(2) {
+        if pair[1] > pair[0] {
+            saw_ascending = true;
+        } else if pair[1] < pair[0] {
+            saw_descending = true;
+        }
+        if saw_ascending && saw_descending {
+            return Err(MsError::InvalidInput(
+                "Channel frequencies are neither in ascending nor in descending order. \
+                 Cannot process."
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(saw_descending)
 }
 
 /// One CASA `FTMachine::interpolateFrequencyTogrid` spectral sample and the
@@ -406,10 +477,10 @@ impl CubeSpectralSetup {
                     derived_engine,
                     reference_row_time_mjd_sec,
                     field_id,
-                    phase_center_direction,
+                    phase_center_direction.clone(),
                 )
                 .map_err(|error| {
-                    MsError::VersionError(format!(
+                    MsError::InvalidInput(format!(
                         "build spectral frame for field {field_id}: {error}"
                     ))
                 })?,
@@ -423,17 +494,13 @@ impl CubeSpectralSetup {
         let (source_frequencies_hz, source_widths_hz) = match frame.as_ref() {
             None => (band_frequencies_hz.to_vec(), regridding_widths_hz),
             Some(frame) => (
-                band_frequencies_hz
-                    .iter()
-                    .map(|&frequency_hz| {
-                        convert_frequency_to_frame_with_frame(
-                            source_freq_ref,
-                            output_freq_ref,
-                            frequency_hz,
-                            Some(frame),
-                        )
-                    })
-                    .collect::<MsResult<Vec<_>>>()?,
+                convert_frequencies_to_frame_with_frames(
+                    source_freq_ref,
+                    output_freq_ref,
+                    band_frequencies_hz,
+                    Some(frame),
+                    Some(frame),
+                )?,
                 convert_channel_widths_to_frame_with_frame(
                     source_freq_ref,
                     output_freq_ref,
@@ -446,7 +513,8 @@ impl CubeSpectralSetup {
         let request = casa_regrid_request(axis_config, nchan)?;
         let channels =
             regrid::casa_channel_frequencies(&request, &source_frequencies_hz, &source_widths_hz)?;
-        let tabulated_optical = request.quantity == regrid::RegridQuantity::OpticalVelocity;
+        let tabular = request.quantity == regrid::RegridQuantity::OpticalVelocity
+            || casa_tabular_convention(axis_config.veltype);
         let output_channel_frequencies_hz =
             casa_regridded_image_axis_hz(&channels, &request, axis_config.veltype);
         Ok(Self {
@@ -459,13 +527,14 @@ impl CubeSpectralSetup {
             ),
             output_frame_reference_time_mjd_sec: reference_row_time_mjd_sec,
             output_frame_field_id: field_id,
+            output_phase_center: phase_center_direction,
             output_channel_widths_hz: if output_channel_frequencies_hz.len() == 1 {
-                vec![channels.steps_hz[0].abs()]
+                vec![channels.steps_hz[0]]
             } else {
                 channel_widths_from_centers(&output_channel_frequencies_hz)?
             },
             output_channel_frequencies_hz,
-            output_channel_table_hz: tabulated_optical.then_some(channels.centres_hz),
+            output_channel_table_hz: tabular.then_some(channels.centres_hz),
         })
     }
 
@@ -491,7 +560,7 @@ impl CubeSpectralSetup {
         derived_engine: &MsCalEngine,
     ) -> MsResult<Self> {
         if nchan == Some(0) {
-            return Err(MsError::VersionError(
+            return Err(MsError::InvalidInput(
                 "cube output channel count must be positive".to_string(),
             ));
         }
@@ -499,7 +568,7 @@ impl CubeSpectralSetup {
             None => 0,
             Some(CubeAxisValue::Channel(channel)) => *channel,
             Some(other) => {
-                return Err(MsError::VersionError(format!(
+                return Err(MsError::InvalidInput(format!(
                     "channel-mode cube axis currently expects a channel-valued start, found {other:?}"
                 )));
             }
@@ -508,23 +577,28 @@ impl CubeSpectralSetup {
             None => 1,
             Some(CubeAxisValue::Channel(channel_width)) => *channel_width,
             Some(other) => {
-                return Err(MsError::VersionError(format!(
+                return Err(MsError::InvalidInput(format!(
                     "channel-mode cube axis currently expects a channel-valued width, found {other:?}"
                 )));
             }
         };
         if width_channels == 0 {
-            return Err(MsError::VersionError(
+            return Err(MsError::InvalidInput(
                 "cube channel width must not be zero".to_string(),
             ));
         }
         let regridding_input_widths_hz =
             casa_regridding_input_widths(data_frequencies_hz, data_channel_widths_hz)?;
-        // CASA `calcChanFreqs` skips the frame transform for cubedata and
-        // builds the bounds with the same `regridChanBounds` code.
+        // CASA `calcChanFreqs` skips the frame transform for cubedata or an
+        // unchanged frame and builds the bounds with `regridChanBounds`.
         let (output_freq_ref, frequencies_hz, widths_hz) = match axis_config.specmode {
             CubeSpecMode::Cubedata => (
                 source_freq_ref,
+                data_frequencies_hz.to_vec(),
+                regridding_input_widths_hz,
+            ),
+            CubeSpecMode::Cube if source_freq_ref == axis_config.outframe => (
+                axis_config.outframe,
                 data_frequencies_hz.to_vec(),
                 regridding_input_widths_hz,
             ),
@@ -534,24 +608,20 @@ impl CubeSpectralSetup {
                     derived_engine,
                     reference_row_time_mjd_sec,
                     field_id,
-                    phase_center_direction,
+                    phase_center_direction.clone(),
                 )
                 .map_err(|error| {
-                    MsError::VersionError(format!(
+                    MsError::InvalidInput(format!(
                         "build spectral frame for field {field_id}: {error}"
                     ))
                 })?;
-                let frequencies_hz = data_frequencies_hz
-                    .iter()
-                    .map(|&frequency_hz| {
-                        convert_frequency_to_frame_with_frame(
-                            source_freq_ref,
-                            output_freq_ref,
-                            frequency_hz,
-                            Some(&frame),
-                        )
-                    })
-                    .collect::<MsResult<Vec<_>>>()?;
+                let frequencies_hz = convert_frequencies_to_frame_with_frames(
+                    source_freq_ref,
+                    output_freq_ref,
+                    data_frequencies_hz,
+                    Some(&frame),
+                    Some(&frame),
+                )?;
                 let widths_hz = convert_channel_widths_to_frame_with_frame(
                     source_freq_ref,
                     output_freq_ref,
@@ -562,23 +632,19 @@ impl CubeSpectralSetup {
                 (output_freq_ref, frequencies_hz, widths_hz)
             }
         };
-        let output_channel_frequencies_hz = casa_image_spectral_axis_hz(
-            casa_transformed_channel_mode_output_centers(
-                &frequencies_hz,
-                &widths_hz,
-                start_channel,
-                width_channels,
-                nchan,
-            )?,
-            axis_config.veltype,
-        );
+        let channels = casa_transformed_channel_mode_output_channels(
+            &frequencies_hz,
+            &widths_hz,
+            start_channel,
+            width_channels,
+            nchan,
+        )?;
+        let tabular = casa_tabular_convention(axis_config.veltype);
+        let output_channel_table_hz = tabular.then(|| channels.centres_hz.clone());
+        let output_channel_frequencies_hz =
+            casa_image_spectral_axis_hz(channels.centres_hz, axis_config.veltype);
         let output_channel_widths_hz = if output_channel_frequencies_hz.len() == 1 {
-            vec![channel_mode_single_output_width_hz(
-                &frequencies_hz,
-                &widths_hz,
-                start_channel,
-                width_channels,
-            )?]
+            vec![channels.steps_hz[0]]
         } else {
             channel_widths_from_centers(&output_channel_frequencies_hz)?
         };
@@ -592,9 +658,10 @@ impl CubeSpectralSetup {
             ),
             output_frame_reference_time_mjd_sec: reference_row_time_mjd_sec,
             output_frame_field_id: field_id,
+            output_phase_center: phase_center_direction,
             output_channel_widths_hz,
             output_channel_frequencies_hz,
-            output_channel_table_hz: None,
+            output_channel_table_hz,
         })
     }
 
@@ -616,7 +683,7 @@ impl CubeSpectralSetup {
             interpolation => interpolation,
         };
         if source_channel_widths_hz.len() != source_frequencies_hz.len() {
-            return Err(MsError::VersionError(format!(
+            return Err(MsError::InvalidInput(format!(
                 "row cube interpolation requires matching frequency/width arrays, got {} and {}",
                 source_frequencies_hz.len(),
                 source_channel_widths_hz.len()
@@ -625,7 +692,7 @@ impl CubeSpectralSetup {
         let RowSourceInputs {
             source_frame: source_spectral_frame,
             output_frame: output_spectral_frame,
-            same_frame_lsrk_factor,
+            lsrk_factor,
             frequencies_hz: source_frequencies_for_interpolation,
             widths_hz: source_channel_widths_for_interpolation,
         } = self.row_source_inputs_for_interpolation(
@@ -638,7 +705,7 @@ impl CubeSpectralSetup {
         )?;
         let output_frequencies_for_interpolation =
             if self.interpolation_uses_native_source_frequencies {
-                if let Some(factor) = same_frame_lsrk_factor {
+                if let Some(factor) = lsrk_factor {
                     self.output_channel_frequencies_hz
                         .iter()
                         .map(|&hz| hz / factor)
@@ -648,20 +715,15 @@ impl CubeSpectralSetup {
                         source_spectral_frame.as_ref(),
                         output_spectral_frame.as_ref(),
                     ) {
-                        (Some(source_frame), Some(output_frame)) => self
-                            .output_channel_frequencies_hz
-                            .iter()
-                            .copied()
-                            .map(|output_frequency_hz| {
-                                convert_frequency_to_frame_with_frames(
-                                    self.output_freq_ref,
-                                    self.source_freq_ref,
-                                    output_frequency_hz,
-                                    Some(output_frame),
-                                    Some(source_frame),
-                                )
-                            })
-                            .collect::<MsResult<Vec<_>>>()?,
+                        (Some(source_frame), Some(output_frame)) => {
+                            convert_frequencies_to_frame_with_frames(
+                                self.output_freq_ref,
+                                self.source_freq_ref,
+                                &self.output_channel_frequencies_hz,
+                                Some(output_frame),
+                                Some(source_frame),
+                            )?
+                        }
                         (None, None) => self.output_channel_frequencies_hz.clone(),
                         _ => unreachable!("source and output spectral frames are paired"),
                     }
@@ -671,7 +733,7 @@ impl CubeSpectralSetup {
             };
         let output_channel_widths_for_interpolation =
             if self.interpolation_uses_native_source_frequencies {
-                if let Some(factor) = same_frame_lsrk_factor {
+                if let Some(factor) = lsrk_factor {
                     self.output_channel_widths_hz
                         .iter()
                         .map(|&width| width / factor)
@@ -736,31 +798,13 @@ impl CubeSpectralSetup {
             &[],
             interpolation,
         );
-        let source_channel_model_contributions = source_frequencies_for_interpolation
-            .into_iter()
-            .map(|source_frequency_hz| match interpolation {
-                CubeInterpolation::Nearest => nearest_channel_index(
-                    &output_frequencies_for_interpolation,
-                    source_frequency_hz,
-                )
-                .map(|index| {
-                    vec![CubeChannelContribution {
-                        source_channel: index,
-                        source_frequency_hz: self.output_channel_frequencies_hz[index],
-                        factor: 1.0,
-                    }]
-                })
-                .unwrap_or_default(),
-                CubeInterpolation::Linear | CubeInterpolation::Cubic => {
-                    linear_channel_model_contributions(
-                        &self.output_channel_frequencies_hz,
-                        &output_frequencies_for_interpolation,
-                        &output_channel_widths_for_interpolation,
-                        source_frequency_hz,
-                    )
-                }
-            })
-            .collect();
+        let source_channel_model_contributions = build_source_channel_model_contributions(
+            &self.output_channel_frequencies_hz,
+            &output_frequencies_for_interpolation,
+            &output_channel_widths_for_interpolation,
+            &source_frequencies_for_interpolation,
+            interpolation,
+        );
         Ok(CubeRowSpectralContributions {
             output_channel_contributions,
             source_channel_output_map,
@@ -784,7 +828,7 @@ impl CubeSpectralSetup {
             return Ok(source_frequencies_hz.to_vec());
         }
         if let Some(factor) =
-            self.same_frame_lsrk_factor(row_time_mjd_sec, row_field_id, derived_engine)?
+            self.lsrk_mediated_factor(row_time_mjd_sec, row_field_id, derived_engine, false)?
         {
             return Ok(source_frequencies_hz
                 .iter()
@@ -793,19 +837,13 @@ impl CubeSpectralSetup {
         }
         let (source_spectral_frame, output_spectral_frame) =
             self.row_and_output_spectral_frames(row_time_mjd_sec, row_field_id, derived_engine)?;
-        source_frequencies_hz
-            .iter()
-            .copied()
-            .map(|source_frequency_hz| {
-                convert_frequency_to_frame_with_frames(
-                    self.source_freq_ref,
-                    self.output_freq_ref,
-                    source_frequency_hz,
-                    source_spectral_frame.as_ref(),
-                    output_spectral_frame.as_ref(),
-                )
-            })
-            .collect()
+        convert_frequencies_to_frame_with_frames(
+            self.source_freq_ref,
+            self.output_freq_ref,
+            source_frequencies_hz,
+            source_spectral_frame.as_ref(),
+            output_spectral_frame.as_ref(),
+        )
     }
 
     /// Build output-channel interpolation contributions for one row, reusing
@@ -851,15 +889,26 @@ impl CubeSpectralSetup {
         .map(|contributions| contributions.source_channel_model_contributions)
     }
 
-    fn converts_same_frame_through_lsrk(&self, row_time_mjd_sec: f64, row_field_id: usize) -> bool {
-        self.specmode == CubeSpecMode::Cube
-            && self.source_freq_ref == self.output_freq_ref
-            && matches!(
-                self.output_freq_ref,
-                FrequencyRef::TOPO | FrequencyRef::BARY
-            )
-            && (row_time_mjd_sec != self.output_frame_reference_time_mjd_sec
-                || row_field_id != self.output_frame_field_id)
+    /// Whether this row's frequency mapping converts through LSRK
+    /// (`source@row -> LSRK / output@anchor -> LSRK`), matching CASA
+    /// `FTMachine::matchChannel` and `casa-imaging-model`. Covers all
+    /// non-`REST` frames (`TOPO`, `GEO`, `BARY`, `LSRD`, `GALACTO`, `LGROUP`,
+    /// `CMB`, and cross-frame conversions involving `LSRK`).
+    fn converts_through_lsrk(&self, row_time_mjd_sec: f64, row_field_id: usize) -> bool {
+        if self.specmode != CubeSpecMode::Cube
+            || self.source_freq_ref == FrequencyRef::REST
+            || self.output_freq_ref == FrequencyRef::REST
+        {
+            return false;
+        }
+        if self.source_freq_ref == FrequencyRef::LSRK && self.output_freq_ref == FrequencyRef::LSRK
+        {
+            return false;
+        }
+        self.source_freq_ref != self.output_freq_ref
+            || row_time_mjd_sec != self.output_frame_reference_time_mjd_sec
+            || row_field_id != self.output_frame_field_id
+            || self.output_phase_center.is_some()
     }
 
     fn build_source_and_output_frames(
@@ -867,53 +916,91 @@ impl CubeSpectralSetup {
         row_time_mjd_sec: f64,
         row_field_id: usize,
         derived_engine: &MsCalEngine,
+        allow_fallback_output_field: bool,
     ) -> MsResult<(MeasFrame, MeasFrame)> {
         let source_spectral_frame = derived_engine
             .spectral_frame_observatory(row_time_mjd_sec, row_field_id)
             .map_err(|error| {
-                MsError::VersionError(format!(
+                MsError::InvalidInput(format!(
                     "build source spectral frame for field {row_field_id}: {error}"
                 ))
             })?;
-        let output_spectral_frame = derived_engine
-            .spectral_frame_observatory(
+        let output_spectral_frame = if let Some(direction) = self.output_phase_center.clone() {
+            derived_engine
+                .spectral_frame_observatory_direction(
+                    self.output_frame_reference_time_mjd_sec,
+                    direction,
+                )
+                .map_err(|error| {
+                    MsError::InvalidInput(format!(
+                        "build output spectral frame for phase center: {error}"
+                    ))
+                })?
+        } else {
+            match derived_engine.spectral_frame_observatory(
                 self.output_frame_reference_time_mjd_sec,
                 self.output_frame_field_id,
-            )
-            .map_err(|error| {
-                MsError::VersionError(format!(
-                    "build output spectral frame for field {}: {error}",
-                    self.output_frame_field_id
-                ))
-            })?;
+            ) {
+                Ok(frame) => frame,
+                Err(MsError::InvalidIndex { .. }) if allow_fallback_output_field => derived_engine
+                    .spectral_frame_observatory(
+                        self.output_frame_reference_time_mjd_sec,
+                        row_field_id,
+                    )
+                    .map_err(|error| {
+                        MsError::InvalidInput(format!(
+                            "build output spectral frame for field {row_field_id}: {error}"
+                        ))
+                    })?,
+                Err(error) => {
+                    return Err(MsError::InvalidInput(format!(
+                        "build output spectral frame for field {}: {error}",
+                        self.output_frame_field_id
+                    )));
+                }
+            }
+        };
         Ok((source_spectral_frame, output_spectral_frame))
     }
 
-    fn same_frame_lsrk_factor(
+    fn lsrk_mediated_factor(
         &self,
         row_time_mjd_sec: f64,
         row_field_id: usize,
         derived_engine: &MsCalEngine,
+        allow_fallback_output_field: bool,
     ) -> MsResult<Option<f64>> {
-        if !self.converts_same_frame_through_lsrk(row_time_mjd_sec, row_field_id) {
+        if !self.converts_through_lsrk(row_time_mjd_sec, row_field_id) {
             return Ok(None);
         }
-        let (source_frame, output_frame) =
-            self.build_source_and_output_frames(row_time_mjd_sec, row_field_id, derived_engine)?;
-        let source_to_lsrk = prepare_frequency_conversion(
-            self.source_freq_ref,
-            FrequencyRef::LSRK,
-            Some(&source_frame),
-            Some(&source_frame),
-        )?
-        .convert_hz(1.0);
-        let output_to_lsrk = prepare_frequency_conversion(
-            self.output_freq_ref,
-            FrequencyRef::LSRK,
-            Some(&output_frame),
-            Some(&output_frame),
-        )?
-        .convert_hz(1.0);
+        let (source_frame, output_frame) = self.build_source_and_output_frames(
+            row_time_mjd_sec,
+            row_field_id,
+            derived_engine,
+            allow_fallback_output_field,
+        )?;
+        let source_to_lsrk = if self.source_freq_ref == FrequencyRef::LSRK {
+            1.0
+        } else {
+            prepare_frequency_conversion(
+                self.source_freq_ref,
+                FrequencyRef::LSRK,
+                Some(&source_frame),
+                Some(&source_frame),
+            )?
+            .convert_hz(1.0)
+        };
+        let output_to_lsrk = if self.output_freq_ref == FrequencyRef::LSRK {
+            1.0
+        } else {
+            prepare_frequency_conversion(
+                self.output_freq_ref,
+                FrequencyRef::LSRK,
+                Some(&output_frame),
+                Some(&output_frame),
+            )?
+            .convert_hz(1.0)
+        };
         Ok(Some(source_to_lsrk / output_to_lsrk))
     }
 
@@ -926,9 +1013,9 @@ impl CubeSpectralSetup {
         row_field_id: usize,
         derived_engine: &MsCalEngine,
     ) -> MsResult<RowSourceInputs> {
-        let same_frame_lsrk_factor =
-            self.same_frame_lsrk_factor(row_time_mjd_sec, row_field_id, derived_engine)?;
-        if let Some(factor) = same_frame_lsrk_factor {
+        let lsrk_factor =
+            self.lsrk_mediated_factor(row_time_mjd_sec, row_field_id, derived_engine, false)?;
+        if let Some(factor) = lsrk_factor {
             let (frequencies_hz, widths_hz) = if self.interpolation_uses_native_source_frequencies {
                 (
                     source_frequencies_hz.to_vec(),
@@ -952,7 +1039,7 @@ impl CubeSpectralSetup {
             return Ok(RowSourceInputs {
                 source_frame: None,
                 output_frame: None,
-                same_frame_lsrk_factor: Some(factor),
+                lsrk_factor: Some(factor),
                 frequencies_hz,
                 widths_hz,
             });
@@ -962,19 +1049,13 @@ impl CubeSpectralSetup {
         let frequencies_hz = if self.interpolation_uses_native_source_frequencies {
             source_frequencies_hz.to_vec()
         } else {
-            source_frequencies_hz
-                .iter()
-                .copied()
-                .map(|source_frequency_hz| {
-                    convert_frequency_to_frame_with_frames(
-                        self.source_freq_ref,
-                        self.output_freq_ref,
-                        source_frequency_hz,
-                        source_frame.as_ref(),
-                        output_frame.as_ref(),
-                    )
-                })
-                .collect::<MsResult<Vec<_>>>()?
+            convert_frequencies_to_frame_with_frames(
+                self.source_freq_ref,
+                self.output_freq_ref,
+                source_frequencies_hz,
+                source_frame.as_ref(),
+                output_frame.as_ref(),
+            )?
         };
         let widths_hz = if interpolation == CubeInterpolation::Nearest
             || self.interpolation_uses_native_source_frequencies
@@ -999,7 +1080,7 @@ impl CubeSpectralSetup {
         Ok(RowSourceInputs {
             source_frame,
             output_frame,
-            same_frame_lsrk_factor: None,
+            lsrk_factor: None,
             frequencies_hz,
             widths_hz,
         })
@@ -1014,8 +1095,12 @@ impl CubeSpectralSetup {
         if self.specmode == CubeSpecMode::Cubedata || self.source_freq_ref == self.output_freq_ref {
             return Ok((None, None));
         }
-        let (source_spectral_frame, output_spectral_frame) =
-            self.build_source_and_output_frames(row_time_mjd_sec, row_field_id, derived_engine)?;
+        let (source_spectral_frame, output_spectral_frame) = self.build_source_and_output_frames(
+            row_time_mjd_sec,
+            row_field_id,
+            derived_engine,
+            false,
+        )?;
         Ok((Some(source_spectral_frame), Some(output_spectral_frame)))
     }
 }
@@ -1023,16 +1108,18 @@ impl CubeSpectralSetup {
 impl CubeSpectralSetup {
     /// The channels of one window, `window_frequencies_hz` and
     /// `window_channel_widths_hz` in its own order, whose samples reach a
-    /// plane of this axis (or of its padded Briggs density axis) at either
-    /// end of `time_bounds_mjd_sec` towards `field_id`, widened by one
-    /// channel below and two above: the channels CASA reads of the window
-    /// when `SynthesisImager::tuneSelectData` replaces the selection by the
-    /// image's band. Empty when none reaches the axis.
+    /// plane of this axis (or of its padded Briggs density axis) at any point
+    /// across `time_bounds_mjd_sec` towards `field_id`, widened symmetrically
+    /// for the interpolation stencil (`±2` for nearest/linear, `±3` for cubic).
+    /// Empty when none reaches the axis.
     ///
-    /// The window and `field_id` are `derived_engine`'s MeasurementSet's,
-    /// which may be another than the one the axis was made from (CASA's
-    /// tclean images several MeasurementSets on one's axis), so the output
-    /// frame is taken at this axis's reference time towards that field.
+    /// Samples interior diurnal (≤ 3 h) and seasonal orbital (≤ 15 d) phases
+    /// across `[time_bounds_mjd_sec[0], time_bounds_mjd_sec[1]]` so full-track
+    /// and multi-epoch observations capture interior Doppler extrema instead
+    /// of checking only endpoints. Preserves `self.output_phase_center` and
+    /// `self.output_frame_field_id` (falling back to `field_id` only when
+    /// `output_phase_center` is unset and `output_frame_field_id` is out of
+    /// range for a secondary MeasurementSet's engine).
     ///
     /// # Errors
     ///
@@ -1046,67 +1133,266 @@ impl CubeSpectralSetup {
         field_id: usize,
         derived_engine: &MsCalEngine,
     ) -> MsResult<ResolvedChannelSelection> {
-        let setup = Self {
-            output_frame_field_id: field_id,
-            ..self.clone()
+        if window_channel_widths_hz.len() != window_frequencies_hz.len() {
+            return Err(MsError::InvalidInput(format!(
+                "row cube interpolation requires matching frequency/width arrays, got {} and {}",
+                window_frequencies_hz.len(),
+                window_channel_widths_hz.len()
+            )));
+        }
+        let nchan = window_frequencies_hz.len();
+        if nchan == 0 || self.output_channel_frequencies_hz.is_empty() {
+            return Ok(ResolvedChannelSelection {
+                indices: Vec::new(),
+                frequencies_hz: Vec::new(),
+            });
+        }
+
+        let (min_factor, max_factor) =
+            self.doppler_factor_envelope(time_bounds_mjd_sec, field_id, derived_engine)?;
+        if !(min_factor.is_finite()
+            && max_factor.is_finite()
+            && min_factor > 0.0
+            && max_factor > 0.0)
+        {
+            return Ok(ResolvedChannelSelection {
+                indices: Vec::new(),
+                frequencies_hz: Vec::new(),
+            });
+        }
+
+        let padded_output = build_briggs_cube_weight_output_frequencies(
+            &self.output_channel_frequencies_hz,
+            &self.output_channel_widths_hz,
+        );
+        let mut out_lo_hz = padded_output.iter().copied().fold(f64::INFINITY, f64::min);
+        let mut out_hi_hz = padded_output
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        if self.output_channel_frequencies_hz.len() == 1
+            && let Some(&w) = self.output_channel_widths_hz.first()
+            && w.is_finite()
+        {
+            let c = self.output_channel_frequencies_hz[0];
+            let hw = 0.5 * w.abs();
+            out_lo_hz = out_lo_hz.min(c - hw);
+            out_hi_hz = out_hi_hz.max(c + hw);
+        }
+        if !(out_lo_hz.is_finite() && out_hi_hz.is_finite()) {
+            return Ok(ResolvedChannelSelection {
+                indices: Vec::new(),
+                frequencies_hz: Vec::new(),
+            });
+        }
+
+        // Source-frame frequency span that maps into `[out_lo_hz, out_hi_hz]`
+        // at some epoch in `[t_lo, t_hi]`.
+        let src_lo_hz = out_lo_hz / max_factor;
+        let src_hi_hz = out_hi_hz / min_factor;
+
+        if nchan == 1 {
+            let center_hz = window_frequencies_hz[0];
+            let half_width_hz = window_channel_widths_hz[0].abs() / 2.0;
+            let overlaps = center_hz.is_finite()
+                && half_width_hz.is_finite()
+                && (center_hz + half_width_hz) >= src_lo_hz
+                && (center_hz - half_width_hz) <= src_hi_hz;
+            return Ok(if overlaps {
+                ResolvedChannelSelection {
+                    indices: vec![0],
+                    frequencies_hz: vec![center_hz],
+                }
+            } else {
+                ResolvedChannelSelection {
+                    indices: Vec::new(),
+                    frequencies_hz: Vec::new(),
+                }
+            });
+        }
+
+        let ascending = window_frequencies_hz[nchan - 1] >= window_frequencies_hz[0];
+        let (win_min_hz, win_max_hz) = if ascending {
+            (window_frequencies_hz[0], window_frequencies_hz[nchan - 1])
+        } else {
+            (window_frequencies_hz[nchan - 1], window_frequencies_hz[0])
         };
+        let (lo_margin_hz, hi_margin_hz) = if self.interpolation == CubeInterpolation::Nearest {
+            let first_step = (window_frequencies_hz[1] - window_frequencies_hz[0]).abs() * 0.5;
+            let last_step =
+                (window_frequencies_hz[nchan - 1] - window_frequencies_hz[nchan - 2]).abs() * 0.5;
+            if ascending {
+                (first_step, last_step)
+            } else {
+                (last_step, first_step)
+            }
+        } else {
+            (0.0, 0.0)
+        };
+        if src_hi_hz < win_min_hz - lo_margin_hz || src_lo_hz > win_max_hz + hi_margin_hz {
+            return Ok(ResolvedChannelSelection {
+                indices: Vec::new(),
+                frequencies_hz: Vec::new(),
+            });
+        }
+
         let mut first_index = None::<usize>;
         let mut last_index = None::<usize>;
-        for row_time_mjd_sec in [time_bounds_mjd_sec[0], time_bounds_mjd_sec[1]] {
-            let contributions = setup.row_spectral_contributions(
-                window_frequencies_hz,
-                window_channel_widths_hz,
-                row_time_mjd_sec,
-                field_id,
-                derived_engine,
-            )?;
-            for source_index in contributions
-                .output_channel_contributions
-                .into_iter()
-                .flatten()
-                .chain(
-                    contributions
-                        .grid_channel_contributions
-                        .into_iter()
-                        .flat_map(|grid| grid.contributions),
-                )
-                .chain(
-                    contributions
-                        .padded_grid_channel_contributions
-                        .into_iter()
-                        .flat_map(|grid| grid.contributions),
-                )
-                .map(|contribution| contribution.source_channel)
-            {
-                first_index =
-                    Some(first_index.map_or(source_index, |current| current.min(source_index)));
-                last_index =
-                    Some(last_index.map_or(source_index, |current| current.max(source_index)));
+        for (idx, &freq_hz) in window_frequencies_hz.iter().enumerate() {
+            let left_hz = idx
+                .checked_sub(1)
+                .map_or(freq_hz, |prev| window_frequencies_hz[prev]);
+            let right_hz = window_frequencies_hz
+                .get(idx + 1)
+                .copied()
+                .unwrap_or(freq_hz);
+            let mut seg_lo = freq_hz.min(left_hz).min(right_hz);
+            let mut seg_hi = freq_hz.max(left_hz).max(right_hz);
+            if self.interpolation == CubeInterpolation::Nearest {
+                if idx == 0 {
+                    if ascending {
+                        seg_lo -= lo_margin_hz;
+                    } else {
+                        seg_hi += hi_margin_hz;
+                    }
+                }
+                if idx == nchan - 1 {
+                    if ascending {
+                        seg_hi += hi_margin_hz;
+                    } else {
+                        seg_lo -= lo_margin_hz;
+                    }
+                }
+            }
+            if seg_hi >= src_lo_hz && seg_lo <= src_hi_hz {
+                first_index = Some(first_index.map_or(idx, |cur| cur.min(idx)));
+                last_index = Some(last_index.map_or(idx, |cur| cur.max(idx)));
             }
         }
-        let Some(mut first_index) = first_index else {
+        let Some(first_index) = first_index else {
             return Ok(ResolvedChannelSelection {
                 indices: Vec::new(),
                 frequencies_hz: Vec::new(),
             });
         };
-        let mut last_index = last_index.expect("first_index implies last_index");
-        first_index = first_index.saturating_sub(1);
-        last_index = (last_index + 2).min(window_frequencies_hz.len().saturating_sub(1));
+        let last_index = last_index.expect("first_index implies last_index");
+        let pad = match self.interpolation {
+            CubeInterpolation::Cubic => 3,
+            CubeInterpolation::Nearest | CubeInterpolation::Linear => 2,
+        };
+        let first_index = first_index.saturating_sub(pad);
+        let last_index = last_index.saturating_add(pad).min(nchan - 1);
         Ok(ResolvedChannelSelection {
             indices: (first_index..=last_index).collect(),
             frequencies_hz: window_frequencies_hz[first_index..=last_index].to_vec(),
         })
+    }
+
+    fn doppler_factor_at(
+        &self,
+        row_time_mjd_sec: f64,
+        field_id: usize,
+        derived_engine: &MsCalEngine,
+    ) -> MsResult<f64> {
+        if let Some(factor) =
+            self.lsrk_mediated_factor(row_time_mjd_sec, field_id, derived_engine, true)?
+        {
+            return Ok(factor);
+        }
+        if self.specmode == CubeSpecMode::Cubedata || self.source_freq_ref == self.output_freq_ref {
+            return Ok(1.0);
+        }
+        let (source_frame, output_frame) =
+            self.build_source_and_output_frames(row_time_mjd_sec, field_id, derived_engine, true)?;
+        Ok(prepare_frequency_conversion(
+            self.source_freq_ref,
+            self.output_freq_ref,
+            Some(&source_frame),
+            Some(&output_frame),
+        )?
+        .convert_hz(1.0))
+    }
+
+    fn doppler_factor_envelope(
+        &self,
+        time_bounds_mjd_sec: [f64; 2],
+        field_id: usize,
+        derived_engine: &MsCalEngine,
+    ) -> MsResult<(f64, f64)> {
+        let [t_lo, t_hi] = if time_bounds_mjd_sec[0] <= time_bounds_mjd_sec[1] {
+            [time_bounds_mjd_sec[0], time_bounds_mjd_sec[1]]
+        } else {
+            [time_bounds_mjd_sec[1], time_bounds_mjd_sec[0]]
+        };
+        let time_dependent = self.specmode == CubeSpecMode::Cube
+            && self.source_freq_ref != FrequencyRef::REST
+            && self.output_freq_ref != FrequencyRef::REST
+            && !(self.source_freq_ref == FrequencyRef::LSRK
+                && self.output_freq_ref == FrequencyRef::LSRK);
+        if !time_dependent || !(t_lo.is_finite() && t_hi.is_finite()) || t_hi <= t_lo {
+            let factor = self.doppler_factor_at(t_lo, field_id, derived_engine)?;
+            return Ok((factor, factor));
+        }
+
+        const DAY_S: f64 = 86_400.0;
+        const DIURNAL_STEP_S: f64 = 10_800.0; // 3 hours
+        const YEAR_S: f64 = 366.0 * DAY_S;
+
+        let span_s = t_hi - t_lo;
+        let mut min_factor = f64::INFINITY;
+        let mut max_factor = f64::NEG_INFINITY;
+        let mut min_time = t_lo;
+        let mut max_time = t_lo;
+        let mut sample_times = vec![t_lo, t_hi];
+        if span_s <= DAY_S {
+            let steps = ((span_s / DIURNAL_STEP_S).ceil() as usize).clamp(2, 8);
+            for k in 1..steps {
+                sample_times.push(t_lo + span_s * (k as f64 / steps as f64));
+            }
+        } else {
+            let seasonal_span = span_s.min(YEAR_S);
+            let seasonal_steps = 24usize;
+            for k in 1..seasonal_steps {
+                sample_times
+                    .push((t_lo + seasonal_span * (k as f64 / seasonal_steps as f64)).min(t_hi));
+            }
+        }
+        for t in sample_times {
+            let factor = self.doppler_factor_at(t, field_id, derived_engine)?;
+            if factor < min_factor {
+                min_factor = factor;
+                min_time = t;
+            }
+            if factor > max_factor {
+                max_factor = factor;
+                max_time = t;
+            }
+        }
+        if span_s > DAY_S {
+            // Refine diurnal rotational phase around the extremal orbital epochs.
+            for anchor in [min_time, max_time] {
+                for hour in [-12, -9, -6, -3, 3, 6, 9, 12] {
+                    let t = (anchor + f64::from(hour) * 3_600.0).clamp(t_lo, t_hi);
+                    let factor = self.doppler_factor_at(t, field_id, derived_engine)?;
+                    min_factor = min_factor.min(factor);
+                    max_factor = max_factor.max(factor);
+                }
+            }
+        }
+        Ok((min_factor, max_factor))
     }
 }
 
 struct RowSourceInputs {
     source_frame: Option<MeasFrame>,
     output_frame: Option<MeasFrame>,
-    same_frame_lsrk_factor: Option<f64>,
+    lsrk_factor: Option<f64>,
     frequencies_hz: Vec<f64>,
     widths_hz: Vec<f64>,
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod review_tests;

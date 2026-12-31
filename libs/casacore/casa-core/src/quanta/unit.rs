@@ -40,9 +40,13 @@ impl Unit {
     ///
     /// Returns `Err(UnitError)` if the string is not a valid unit expression.
     pub fn new(s: &str) -> Result<Self, UnitError> {
-        let val = match parse_unit(s) {
-            Ok(value) => value,
-            Err(_) => parse_unit(&normalize(s, true))?,
+        let val = if needs_normalization(s) {
+            parse_unit(&normalized_parse_target(&normalize(s, true)))?
+        } else {
+            match parse_unit(s) {
+                Ok(value) => value,
+                Err(_) => parse_unit(&normalized_parse_target(&normalize(s, true)))?,
+            }
         };
         Ok(Self {
             name: s.to_owned(),
@@ -50,12 +54,17 @@ impl Unit {
         })
     }
 
+    /// Creates a `Unit` directly from a name and pre-computed [`UnitVal`].
+    pub(crate) fn from_parts(name: String, val: UnitVal) -> Self {
+        Self { name, val }
+    }
+
     /// Like casacore Unit::check, resolve the value before removing explicit
     /// power markers from the displayed name. MS^02 and MS02 display alike
     /// but have different dimensions and must use different cache keys.
     pub(super) fn from_casa(input: &str) -> Result<Self, UnitError> {
         let mut name = normalize(input, true);
-        let val = parse_unit(&name)?;
+        let val = parse_unit(&normalized_parse_target(&name))?;
         if name.contains('^') {
             name.retain(|ch| ch != '^');
         }
@@ -70,8 +79,15 @@ impl Unit {
         name: &str,
         definitions: &[(&str, UnitVal)],
     ) -> Result<Self, UnitError> {
-        let val = parse_unit_with_definitions(name, definitions)
-            .or_else(|_| parse_unit_with_definitions(&normalize(name, true), definitions))?;
+        let val = if needs_normalization(name) {
+            let normalized = normalize(name, true);
+            parse_unit_with_definitions(&normalized_parse_target(&normalized), definitions)?
+        } else {
+            parse_unit_with_definitions(name, definitions).or_else(|_| {
+                let normalized = normalize(name, true);
+                parse_unit_with_definitions(&normalized_parse_target(&normalized), definitions)
+            })?
+        };
         Ok(Self {
             name: name.to_owned(),
             val,
@@ -99,6 +115,18 @@ impl Unit {
             name: String::new(),
             val: UnitVal::NODIM,
         }
+    }
+}
+
+fn needs_normalization(input: &str) -> bool {
+    input.bytes().any(|b| matches!(b, b'*' | b' ')) || input.contains("//") || input.contains("/.")
+}
+
+fn normalized_parse_target(normalized: &str) -> std::borrow::Cow<'_, str> {
+    if normalized.contains("//") {
+        std::borrow::Cow::Owned(normalized.replace("//", "."))
+    } else {
+        std::borrow::Cow::Borrowed(normalized)
     }
 }
 
@@ -172,7 +200,7 @@ impl fmt::Display for Unit {
 
 impl PartialEq for Unit {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
+        self.name == other.name && self.val == other.val
     }
 }
 
@@ -196,6 +224,34 @@ mod tests {
         let afterward = Unit::new("Jy/beam").unwrap();
         assert_eq!(ordinary.val().dim, afterward.val().dim);
         assert_eq!(ordinary.val().factor, afterward.val().factor);
+    }
+
+    #[test]
+    fn unit_equality_compares_resolved_value_not_only_name() {
+        let angle = UnitVal::ANGLE.pow(2).dim;
+        let area_a =
+            Unit::with_local_definitions("Jy/beam", &[("beam", UnitVal::new(1e-10, angle))])
+                .unwrap();
+        let area_b =
+            Unit::with_local_definitions("Jy/beam", &[("beam", UnitVal::new(5e-10, angle))])
+                .unwrap();
+        let global = Unit::new("Jy/beam").unwrap();
+        assert_ne!(area_a, area_b);
+        assert_ne!(area_a, global);
+        assert_eq!(
+            area_a,
+            Unit::with_local_definitions("Jy/beam", &[("beam", UnitVal::new(1e-10, angle))])
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn from_casa_and_new_accept_double_slash_via_dot_separator() {
+        let casa = Unit::from_casa("m/./s").unwrap();
+        assert_eq!(casa.name(), "m//s");
+        assert_eq!(casa.val().dim, (UnitVal::LENGTH * UnitVal::TIME).dim);
+        let u = Unit::new("m/./s").unwrap();
+        assert_eq!(u.val().dim, (UnitVal::LENGTH * UnitVal::TIME).dim);
     }
 
     #[test]

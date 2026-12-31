@@ -252,16 +252,13 @@ impl ObservationEntry {
     }
 
     fn same_metadata(&self, other: &Self) -> bool {
-        let epoch = |a: &MEpoch, b: &MEpoch| {
-            a.refer() == b.refer() && a.value().as_mjd() == b.value().as_mjd()
-        };
         let range = match (&self.time_range, &other.time_range) {
-            (Some([a0, a1]), Some([b0, b1])) => epoch(a0, b0) && epoch(a1, b1),
+            (Some([a0, a1]), Some([b0, b1])) => same_epoch(a0, b0) && same_epoch(a1, b1),
             (None, None) => true,
             _ => false,
         };
         let release = match (&self.release_date, &other.release_date) {
-            (Some(a), Some(b)) => epoch(a, b),
+            (Some(a), Some(b)) => same_epoch(a, b),
             (None, None) => true,
             _ => false,
         };
@@ -592,49 +589,80 @@ impl Catalogue {
         other: &Self,
         tolerance: &BindingTolerance,
     ) -> Result<Binding, ObservationError> {
-        let within = |a: f64, b: f64, tolerance: f64| (a - b).abs() <= tolerance;
+        if !tolerance.position_m.is_finite()
+            || tolerance.position_m < 0.0
+            || !tolerance.direction_rad.is_finite()
+            || tolerance.direction_rad < 0.0
+        {
+            return Err(ObservationError::InvalidRequest {
+                reason: format!(
+                    "binding tolerance must be finite and non-negative (got position_m={}, direction_rad={})",
+                    tolerance.position_m, tolerance.direction_rad
+                ),
+            });
+        }
+        let within = |a: f64, b: f64, tolerance: f64| {
+            a.is_finite() && b.is_finite() && (a - b).abs() <= tolerance
+        };
         let antennas = bind_each("antenna", &self.antennas, &other.antennas, |a, b| {
             a.station == b.station
                 && a.position.refer() == b.position.refer()
                 && a.position
-                    .values()
+                    .as_itrf()
                     .iter()
-                    .zip(b.position.values())
+                    .zip(b.position.as_itrf())
                     .all(|(x, y)| within(*x, y, tolerance.position_m))
         })?;
         let fields = bind_each("field", &self.fields, &other.fields, |a, b| {
-            let (al, ab) = a.phase_centre.as_angles();
-            let (bl, bb) = b.phase_centre.as_angles();
-            a.phase_centre.refer() == b.phase_centre.refer()
-                && within(al, bl, tolerance.direction_rad)
-                && within(ab, bb, tolerance.direction_rad)
+            let frame = a.phase_centre.refer();
+            let epoch_ok = !is_time_dependent_direction(frame)
+                || match (&a.reference_epoch, &b.reference_epoch) {
+                    (Some(ea), Some(eb)) => same_epoch(ea, eb),
+                    _ => true,
+                };
+            frame == b.phase_centre.refer()
+                && a.ephemeris == b.ephemeris
+                && epoch_ok
+                && crate::merge::separation(&a.phase_centre, &b.phase_centre)
+                    <= tolerance.direction_rad
         })?;
-        let scans = bind_each("scan", &self.scans, &other.scans, |a, b| match a.number {
-            Some(number) => b.number == Some(number),
-            None => b.number.is_none() && a.name == b.name,
-        })?;
+        let scans = if self.scans.is_empty() || other.scans.is_empty() {
+            Vec::new()
+        } else {
+            bind_each("scan", &self.scans, &other.scans, |a, b| match a.number {
+                Some(number) => b.number == Some(number),
+                None => b.number.is_none() && a.name == b.name,
+            })?
+        };
         let observations = bind_each(
             "observation",
             &self.observations,
             &other.observations,
             ObservationEntry::same_session,
         )?;
-        let windows_agree = |a: WindowId, b: WindowId| match (
-            self.windows.get(a.0 as usize),
-            other.windows.get(b.0 as usize),
-        ) {
-            (Some(a), Some(b)) => a.compatible(b),
-            _ => true,
+        let windows_agree = |a: WindowId, b: WindowId, order: ChannelOrder| {
+            if self.windows.is_empty() && other.windows.is_empty() {
+                return true;
+            }
+            match (
+                self.windows.get(a.0 as usize),
+                other.windows.get(b.0 as usize),
+            ) {
+                (Some(a), Some(b)) => a.compatible_in_order(b, order),
+                _ => false,
+            }
         };
         let partitions = bind_each("partition", &self.partitions, &other.partitions, |a, b| {
-            a.channel_order(b).is_some()
-                && windows_agree(a.window, b.window)
+            let Some(order) = a.channel_order(b) else {
+                return false;
+            };
+            windows_agree(a.window, b.window, order)
                 && observations.get(a.observation.0 as usize) == Some(&b.observation.0)
                 && (a.feeds.is_none() || b.feeds.is_none() || a.feeds == b.feeds)
                 && same_set(&a.fields, &b.fields, |field| field.0, &fields)
                 && (a.scans.is_empty()
                     || b.scans.is_empty()
-                    || same_set(&a.scans, &b.scans, |scan| scan.0, &scans))
+                    || (!scans.is_empty() && same_set(&a.scans, &b.scans, |scan| scan.0, &scans)))
         })?;
         let channel_orders = self
             .partitions
@@ -656,18 +684,57 @@ impl Catalogue {
     }
 }
 
-/// Whether identities `ours`, renumbered through `binding`, are the sorted
-/// set `theirs`.
+/// Whether two epochs are in the same time scale at the same instant,
+/// preserving full [`MjdHighPrec`] precision and rejecting `NaN`.
+pub(crate) fn same_epoch(a: &MEpoch, b: &MEpoch) -> bool {
+    if a.refer() != b.refer() {
+        return false;
+    }
+    let (av, bv) = (a.value(), b.value());
+    av.day().is_finite()
+        && av.frac().is_finite()
+        && bv.day().is_finite()
+        && bv.frac().is_finite()
+        && av.day() == bv.day()
+        && av.frac() == bv.frac()
+}
+
+/// Whether `frame` moves with time and therefore requires a reference epoch
+/// to identify a fixed sky direction.
+pub(crate) const fn is_time_dependent_direction(frame: DirectionRef) -> bool {
+    !matches!(
+        frame,
+        DirectionRef::J2000
+            | DirectionRef::ICRS
+            | DirectionRef::B1950
+            | DirectionRef::B1950Vla
+            | DirectionRef::GALACTIC
+            | DirectionRef::SUPERGAL
+            | DirectionRef::ECLIPTIC
+    )
+}
+
+/// Whether identities `ours`, renumbered through `binding`, are the same set
+/// as `theirs`.
 fn same_set<T: Copy>(ours: &[T], theirs: &[T], id: fn(T) -> u32, binding: &[u32]) -> bool {
+    if ours.len() != theirs.len() {
+        return false;
+    }
     let renumbered: Option<Vec<u32>> = ours
         .iter()
         .map(|ours| binding.get(id(*ours) as usize).copied())
         .collect();
     renumbered.is_some_and(|mut renumbered| {
         renumbered.sort_unstable();
-        renumbered
-            .into_iter()
-            .eq(theirs.iter().map(|theirs| id(*theirs)))
+        if theirs.windows(2).all(|pair| id(pair[0]) <= id(pair[1])) {
+            renumbered
+                .into_iter()
+                .eq(theirs.iter().map(|theirs| id(*theirs)))
+        } else {
+            let mut expected: Vec<u32> = theirs.iter().map(|theirs| id(*theirs)).collect();
+            expected.sort_unstable();
+            renumbered == expected
+        }
     })
 }
 
@@ -936,5 +1003,145 @@ mod tests {
         );
         a.antennas.push(antenna("W9", 9.0));
         assert!(a.bind_to(&b, &tolerance).is_err(), "W9 matches nothing");
+    }
+
+    #[test]
+    fn bind_to_handles_ra_wrap_poles_ephemeris_wgs84_scanless_and_reversed_windows() {
+        use casa_core::measures::radial_velocity::RadialVelocityRef;
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+        let tol = BindingTolerance {
+            position_m: 1.0,
+            direction_rad: 1e-12,
+        };
+        // RA 0 / 2pi wrap and near-pole great-circle separation.
+        let c_ra0 = Catalogue {
+            fields: vec![field(0.0)],
+            ..Catalogue::default()
+        };
+        let c_ra_wrap = Catalogue {
+            fields: vec![field(TAU - 1e-13)],
+            ..Catalogue::default()
+        };
+        assert!(c_ra0.bind_to(&c_ra_wrap, &tol).is_ok());
+
+        let mut pole_a = field(0.0);
+        pole_a.phase_centre = MDirection::from_angles(0.0, FRAC_PI_2 - 1e-14, DirectionRef::J2000);
+        let mut pole_b = field(PI);
+        pole_b.phase_centre = MDirection::from_angles(PI, FRAC_PI_2 - 1e-14, DirectionRef::J2000);
+        assert!(
+            Catalogue {
+                fields: vec![pole_a],
+                ..Catalogue::default()
+            }
+            .bind_to(
+                &Catalogue {
+                    fields: vec![pole_b],
+                    ..Catalogue::default()
+                },
+                &tol
+            )
+            .is_ok()
+        );
+
+        // Distinct ephemerides at (0, 0) never bind.
+        let ephem = |name: &str, lon: f64| {
+            Arc::new(
+                FieldEphemeris::new(
+                    name,
+                    vec![59000.0, 59001.0],
+                    vec![[lon, 0.1], [lon + 0.01, 0.1]],
+                    DirectionRef::J2000,
+                    vec![1.0e11, 1.0e11],
+                    (vec![0.0, 0.0], RadialVelocityRef::GEO),
+                )
+                .expect("ephemeris"),
+            )
+        };
+        let mut mars = field(0.0);
+        mars.ephemeris = Some(ephem("Mars", 0.5));
+        let mut jupiter = field(0.0);
+        jupiter.ephemeris = Some(ephem("Jupiter", 2.0));
+        assert!(
+            Catalogue {
+                fields: vec![mars.clone()],
+                ..Catalogue::default()
+            }
+            .bind_to(
+                &Catalogue {
+                    fields: vec![jupiter],
+                    ..Catalogue::default()
+                },
+                &BindingTolerance::EXACT
+            )
+            .is_err()
+        );
+
+        // WGS84 antennas separated by 0.5 rad (~3,185 km) do not match under 1 m tolerance.
+        let mut wgs_a = antenna("A0", 0.0);
+        wgs_a.position = MPosition::new_wgs84(0.0, 0.0, 0.0);
+        let mut wgs_b = antenna("A0", 0.0);
+        wgs_b.position = MPosition::new_wgs84(0.5, 0.5, 0.0);
+        assert!(
+            Catalogue {
+                antennas: vec![wgs_a],
+                ..Catalogue::default()
+            }
+            .bind_to(
+                &Catalogue {
+                    antennas: vec![wgs_b],
+                    ..Catalogue::default()
+                },
+                &tol
+            )
+            .is_err()
+        );
+
+        // Scanless MSv4 (empty other.scans) binds cleanly against scanned MSv2.
+        let scanned = observed(vec![session("p", None)], vec![partition(0, &[0], &[0])]);
+        let scanless = Catalogue {
+            fields: scanned.fields.clone(),
+            scans: Vec::new(),
+            observations: scanned.observations.clone(),
+            partitions: vec![partition(0, &[0], &[])],
+            ..Catalogue::default()
+        };
+        let bound = scanned
+            .bind_to(&scanless, &BindingTolerance::EXACT)
+            .expect("scanless MSv4 binds");
+        assert!(bound.scans.is_empty());
+        assert_eq!(bound.partitions, [PartitionId(0)]);
+
+        // Reversed window with asymmetric per-channel effective_bandwidths_hz binds.
+        let mut p_desc = partition(0, &[0], &[]);
+        p_desc.frequencies_hz = vec![103.0e9, 102.0e9, 101.0e9];
+        p_desc.channel_widths_hz = vec![-1.0e6, -2.0e6, -3.0e6];
+        let mut p_asc = partition(0, &[0], &[]);
+        p_asc.frequencies_hz = vec![101.0e9, 102.0e9, 103.0e9];
+        p_asc.channel_widths_hz = vec![3.0e6, 2.0e6, 1.0e6];
+        let cat_desc = Catalogue {
+            fields: vec![field(0.0)],
+            observations: vec![session("p", None)],
+            windows: vec![WindowEntry {
+                effective_bandwidths_hz: Some(vec![1.0e6, 2.0e6, 3.0e6]),
+                ..WindowEntry::default()
+            }],
+            partitions: vec![p_desc],
+            ..Catalogue::default()
+        };
+        let cat_asc = Catalogue {
+            fields: vec![field(0.0)],
+            observations: vec![session("p", None)],
+            windows: vec![WindowEntry {
+                effective_bandwidths_hz: Some(vec![3.0e6, 2.0e6, 1.0e6]),
+                ..WindowEntry::default()
+            }],
+            partitions: vec![p_asc],
+            ..Catalogue::default()
+        };
+        let rev_bound = cat_desc
+            .bind_to(&cat_asc, &BindingTolerance::EXACT)
+            .expect("reversed window binds");
+        assert_eq!(rev_bound.channel_orders, [ChannelOrder::Reversed]);
     }
 }

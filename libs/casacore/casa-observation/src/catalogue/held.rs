@@ -4,7 +4,9 @@
 //! capacity. A store's opening charges it with what else the store holds.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use casa_core::RecordValue;
 use casa_core::quanta::Quantity;
 
 use super::{
@@ -15,10 +17,11 @@ use super::{
 
 impl Catalogue {
     /// Bytes the catalogue holds on the heap: its entry vectors, each
-    /// entry's own vectors and strings, by capacity, and the fields'
-    /// ephemerides ([`Self::ephemeris_bytes`]). Receptor-map nodes are
-    /// bounded at minimum occupancy, including a small map's root;
-    /// keys' and values' own buffers are counted by capacity.
+    /// entry's own vectors and strings, by capacity, the fields'
+    /// ephemerides ([`Self::ephemeris_bytes`]), and any deduplicated
+    /// source-model records. Receptor-map nodes are bounded at minimum
+    /// occupancy, including a small map's root; keys' and values' own
+    /// buffers are counted by capacity.
     #[must_use]
     pub fn held_bytes(&self) -> usize {
         [
@@ -30,17 +33,42 @@ impl Catalogue {
             items(&self.partitions, partition),
             items(&self.windows, window),
             items(&self.sources, source),
+            source_model_bytes(&self.sources),
             items(&self.states, |state: &StateEntry| state.obs_mode.capacity()),
             items(&self.processors, processor),
         ]
         .into_iter()
-        .sum()
+        .fold(0usize, usize::saturating_add)
     }
+}
+
+/// Bytes the sources' opaque `SOURCE_MODEL` records hold, each shared `Arc`
+/// counted once.
+fn source_model_bytes(sources: &[SourceEntry]) -> usize {
+    let mut counted: Vec<&Arc<RecordValue>> = Vec::new();
+    for model in sources
+        .iter()
+        .flat_map(|entry| entry.records.iter())
+        .filter_map(|record| record.model.as_ref())
+    {
+        if !counted.iter().any(|known| Arc::ptr_eq(known, model)) {
+            counted.push(model);
+        }
+    }
+    counted.iter().fold(0usize, |total, model| {
+        let own = (2 * size_of::<usize>())
+            .saturating_add(size_of::<RecordValue>())
+            .saturating_add(model.retained_heap_bytes().unwrap_or(usize::MAX));
+        total.saturating_add(own)
+    })
 }
 
 /// A vector's buffer and what each of its items holds beyond itself.
 fn items<T>(items: &Vec<T>, held: impl Fn(&T) -> usize) -> usize {
-    items.capacity() * size_of::<T>() + items.iter().map(held).sum::<usize>()
+    items
+        .capacity()
+        .saturating_mul(size_of::<T>())
+        .saturating_add(items.iter().map(held).fold(0usize, usize::saturating_add))
 }
 
 fn strings(strings: &Vec<String>) -> usize {
@@ -80,11 +108,11 @@ fn observation(entry: &ObservationEntry) -> usize {
 }
 
 fn receptors(map: &BTreeMap<AntennaId, Receptors>) -> usize {
-    casa_core::memory::btree_node_bytes::<AntennaId, Receptors>(map.len())
-        + map
-            .values()
+    casa_core::memory::btree_node_bytes::<AntennaId, Receptors>(map.len()).saturating_add(
+        map.values()
             .map(|receptors| strings(&receptors.types) + items(&receptors.angles, quantity))
-            .sum::<usize>()
+            .fold(0usize, usize::saturating_add),
+    )
 }
 
 fn data_group(entry: &DataGroupEntry) -> usize {
@@ -141,4 +169,73 @@ fn record(record: &SourceRecord) -> usize {
 
 fn processor(entry: &ProcessorEntry) -> usize {
     optional(entry.kind.as_ref()) + optional(entry.sub_type.as_ref())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use casa_core::{ArrayValue, RecordField, RecordValue, Value};
+
+    use super::*;
+    use crate::SourceWindow;
+
+    fn empty_record(model: Option<Arc<RecordValue>>) -> SourceRecord {
+        SourceRecord {
+            model,
+            window: SourceWindow::All,
+            time: None,
+            interval_s: None,
+            code: None,
+            calibration_group: None,
+            direction: None,
+            proper_motion_rad_s: None,
+            position: None,
+            pulsar_id: None,
+            num_lines: 0,
+            transitions: None,
+            rest_frequencies: None,
+            systemic_velocities: None,
+        }
+    }
+
+    #[test]
+    fn held_bytes_counts_source_model_records_deduplicated_by_arc() {
+        let mut model = RecordValue::default();
+        model.push(RecordField::new(
+            "flux",
+            Value::Array(ArrayValue::from_f64_vec(vec![1.0; 1024])),
+        ));
+        let model = Arc::new(model);
+        let expected_model = 2 * size_of::<usize>()
+            + size_of::<RecordValue>()
+            + model.retained_heap_bytes().expect("bounded");
+
+        let mut catalogue = Catalogue {
+            sources: vec![SourceEntry {
+                name: "M51".to_string(),
+                records: vec![empty_record(None), empty_record(None)],
+            }],
+            ..Catalogue::default()
+        };
+        let without_model = catalogue.held_bytes();
+        catalogue.sources[0].records[0].model = Some(Arc::clone(&model));
+        let with_one = catalogue.held_bytes();
+        assert_eq!(with_one - without_model, expected_model);
+
+        // Sharing the same Arc across two records counts it once.
+        catalogue.sources[0].records[1].model = Some(Arc::clone(&model));
+        assert_eq!(catalogue.held_bytes(), with_one);
+
+        // A distinct Arc with identical contents is counted separately.
+        let second = Arc::new((*model).clone());
+        let expected_second = 2 * size_of::<usize>()
+            + size_of::<RecordValue>()
+            + second.retained_heap_bytes().expect("bounded");
+        catalogue.sources[0].records[1].model = Some(second);
+        assert_eq!(
+            catalogue.held_bytes() - without_model,
+            expected_model + expected_second
+        );
+    }
 }

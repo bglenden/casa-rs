@@ -298,7 +298,8 @@ pub use decode_records::read_table_record_file;
 pub(crate) use decode_records::write_record;
 use decode_records::*;
 pub(crate) use decode_records::{
-    TableLink, read_plain_table_keywords, read_plain_table_shape_from_bytes, read_table_link,
+    TableEndianLink, TableLink, read_plain_table_keywords, read_plain_table_shape_from_bytes,
+    read_table_endian_or_ref, read_table_link,
 };
 pub(crate) use decode_records::{read_ref_table_file, read_selected_ref_rows};
 pub(crate) use encode_records::deserialize_record_from_uchar;
@@ -381,12 +382,29 @@ fn write_table_dat_contents(
     Ok(())
 }
 
-/// Write a RefTable table.dat file.
+/// Write a RefTable table.dat file atomically via a temporary file in the same directory.
 pub(crate) fn write_ref_table_dat(
     path: &Path,
     contents: &RefTableDatContents,
 ) -> Result<(), StorageError> {
-    write_ref_table_stream(AipsIo::open(path, AipsOpenOption::New)?, contents)
+    let dir = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("table.dat_tmp.");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    let staged = builder.tempfile_in(dir)?;
+    write_ref_table_stream(
+        AipsIo::new_read_write(staged.as_file().try_clone()?),
+        contents,
+    )?;
+    staged.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 /// `put` each of `array`'s elements in casacore's order.

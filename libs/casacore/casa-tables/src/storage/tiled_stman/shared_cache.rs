@@ -9,10 +9,11 @@ pub(super) struct SharedTileKey {
     pub(super) target_col_idx: usize,
     pub(super) tile_index: usize,
     /// A surviving handle can retain older metadata after a table at the
-    /// same path is rewritten. A cached tile is safe to copy into bools
-    /// only when it was decoded as a multi-pixel bool tile.
+    /// same path is rewritten. Keying on `is_bool` and `tile_nelem` ensures
+    /// a stale handle's cached bytes never alias a differently typed or
+    /// differently sized tile.
     pub(super) is_bool: bool,
-    pub(super) single_pixel: bool,
+    pub(super) tile_nelem: usize,
 }
 
 #[derive(Clone)]
@@ -28,6 +29,7 @@ pub(super) struct SharedTileCacheState {
     pub(super) clock: u64,
     pub(super) next_manager_id: u64,
     pub(super) manager_ids: std::collections::HashMap<PathBuf, std::collections::HashMap<u32, u64>>,
+    pub(super) active_managers: std::collections::HashSet<u64>,
     pub(super) entries: std::collections::HashMap<SharedTileKey, SharedTileEntry>,
 }
 
@@ -39,6 +41,7 @@ impl SharedTileCacheState {
             clock: 0,
             next_manager_id: 1,
             manager_ids: std::collections::HashMap::new(),
+            active_managers: std::collections::HashSet::new(),
             entries: std::collections::HashMap::new(),
         }
     }
@@ -63,6 +66,7 @@ impl SharedTileCacheState {
     fn reset_for_tests(&mut self) {
         self.entries.clear();
         self.manager_ids.clear();
+        self.active_managers.clear();
         self.bytes_used = 0;
         self.clock = 0;
         self.next_manager_id = 1;
@@ -83,36 +87,46 @@ impl SharedTileCacheState {
             .entry(table_path.to_path_buf())
             .or_default()
             .insert(sequence, id);
+        self.active_managers.insert(id);
         id
     }
 
     fn retire(&mut self, retired: impl Fn(u64) -> bool) {
-        let mut freed = 0;
+        let mut freed = 0usize;
+        self.active_managers.retain(|id| !retired(*id));
         self.entries.retain(|key, entry| {
             let keep = !retired(key.manager_id);
             if !keep {
-                freed += entry.bytes;
+                freed = freed.saturating_add(entry.bytes);
             }
             keep
         });
         self.bytes_used = self.bytes_used.saturating_sub(freed);
+        if self.entries.is_empty() {
+            self.bytes_used = 0;
+        }
     }
 
     pub(super) fn insert(&mut self, key: SharedTileKey, data: Arc<[u8]>) -> Arc<[u8]> {
         let bytes = data.len();
-        if self.budget_bytes == 0 || bytes > self.budget_bytes {
+        if self.budget_bytes == 0
+            || bytes > self.budget_bytes
+            || !self.active_managers.contains(&key.manager_id)
+        {
             return data;
         }
         let tick = self.next_tick();
-        self.bytes_used += bytes;
-        self.entries.insert(
+        if let Some(previous) = self.entries.insert(
             key,
             SharedTileEntry {
                 data: data.clone(),
                 bytes,
                 last_used: tick,
             },
-        );
+        ) {
+            self.bytes_used = self.bytes_used.saturating_sub(previous.bytes);
+        }
+        self.bytes_used = self.bytes_used.saturating_add(bytes);
         self.evict_to_budget();
         data
     }
@@ -125,10 +139,30 @@ impl SharedTileCacheState {
                 .min_by_key(|(_, entry)| entry.last_used)
                 .map(|(key, entry)| (key.clone(), entry.bytes))
             else {
+                self.bytes_used = 0;
                 break;
             };
             self.entries.remove(&evict_key);
             self.bytes_used = self.bytes_used.saturating_sub(evict_bytes);
+        }
+        if self.entries.is_empty() {
+            self.bytes_used = 0;
+        }
+        // Bound `manager_ids` growth in long-running processes that read many
+        // ephemeral tables without ever writing/invalidating them.
+        if self.manager_ids.len() > 256 {
+            let live_ids: std::collections::HashSet<u64> =
+                self.entries.keys().map(|k| k.manager_id).collect();
+            self.manager_ids.retain(|_, seqs| {
+                seqs.retain(|_, id| {
+                    let keep = live_ids.contains(id);
+                    if !keep {
+                        self.active_managers.remove(id);
+                    }
+                    keep
+                });
+                !seqs.is_empty()
+            });
         }
     }
 }

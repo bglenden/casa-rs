@@ -199,6 +199,25 @@ use crate::plot::{
 
 pub use plotms_spw::MsScatterPlotMsAverageSpw;
 
+/// Parse a PlotMS `restfreq` string into Hz.
+///
+/// PlotMS interprets bare numeric strings (without units) as MHz, while
+/// explicit frequency units (e.g. `1.42GHz`, `1420.4MHz`) delegate to
+/// [`casa_ms::parse_rest_frequency_hz`].
+pub(super) fn parse_plotms_rest_frequency_hz(value: &str) -> Result<f64, String> {
+    let trimmed = value.trim();
+    if let Ok(mhz) = trimmed.parse::<f64>() {
+        let hz = mhz * 1.0e6;
+        if hz > 0.0 && hz.is_finite() {
+            return Ok(hz);
+        }
+        return Err(format!(
+            "rest frequency must resolve to a positive finite Hz value, got {hz}"
+        ));
+    }
+    parse_rest_frequency_hz(trimmed).map_err(|error| error.to_string())
+}
+
 /// Compute MODEL_DATA on the exact selected MAIN rows. Return None when the
 /// physical or default model supplies all selected cells.
 pub type PlotMsModelLoader = fn(
@@ -790,3 +809,21 @@ fn share_axis_bounds(self_scale: bool, shared_axis: bool) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod plotms_restfreq_tests {
+    use super::parse_plotms_rest_frequency_hz;
+
+    #[test]
+    fn bare_numbers_default_to_mhz_while_explicit_units_convert_to_hz() {
+        assert_eq!(
+            parse_plotms_rest_frequency_hz("1420.405752").unwrap(),
+            1.420_405_752e9
+        );
+        assert_eq!(parse_plotms_rest_frequency_hz("1.25GHz").unwrap(), 1.25e9);
+        assert_eq!(parse_plotms_rest_frequency_hz("1420MHz").unwrap(), 1.42e9);
+        assert!(parse_plotms_rest_frequency_hz("0").is_err());
+        assert!(parse_plotms_rest_frequency_hz("-1420").is_err());
+        assert!(parse_plotms_rest_frequency_hz("NaN").is_err());
+    }
+}

@@ -385,9 +385,8 @@ pub(super) fn resolve_spectral_context(
         .transforms
         .restfreq
         .as_deref()
-        .map(parse_rest_frequency_hz)
-        .transpose()
-        .map_err(|error| error.to_string())?
+        .map(parse_plotms_rest_frequency_hz)
+        .transpose()?
         .unwrap_or_else(|| {
             // The public PlotMS task defaults to the middle selected buffer channel.
             // The msexplore request defaults to the arithmetic centre of the window.

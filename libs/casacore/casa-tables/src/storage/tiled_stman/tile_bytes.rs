@@ -62,11 +62,19 @@ pub(super) fn checked_tile_layout(
         offsets.push(offset);
         let col_bytes = match dt {
             CasacoreDataType::TpBool => nrpixels.div_ceil(8),
-            _ => nrpixels.checked_mul(tile_element_size(dt)).ok_or_else(|| {
-                StorageError::FormatMismatch(
-                    "tile byte size overflow while planning tiled storage".into(),
-                )
-            })?,
+            _ => {
+                let elem_size = tile_element_size(dt);
+                if elem_size == 0 {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "unsupported tiled column element type: {dt:?}"
+                    )));
+                }
+                nrpixels.checked_mul(elem_size).ok_or_else(|| {
+                    StorageError::FormatMismatch(
+                        "tile byte size overflow while planning tiled storage".into(),
+                    )
+                })?
+            }
         };
         offset = offset.checked_add(col_bytes).ok_or_else(|| {
             StorageError::FormatMismatch(
@@ -236,16 +244,54 @@ pub(super) fn reconstruct_cube_column(
     elem_size: usize,
 ) -> Result<Vec<u8>, StorageError> {
     let ndim = cube_shape.len();
-    let nrpixels: usize = tile_shape.iter().product();
-    let col_bytes_per_tile = tile_storage_bytes(dt, nrpixels);
+    if tile_shape.len() != ndim || tile_shape.contains(&0) {
+        return Err(StorageError::FormatMismatch(format!(
+            "invalid tile shape {tile_shape:?} for cube shape {cube_shape:?}"
+        )));
+    }
+    if elem_size == 0 {
+        return Err(StorageError::FormatMismatch(format!(
+            "unsupported tiled column element type: {dt:?}"
+        )));
+    }
+    let nrpixels = checked_storage_product(tile_shape, "tile elements")?;
+    let col_bytes_per_tile = match dt {
+        CasacoreDataType::TpBool => nrpixels.div_ceil(8),
+        _ => nrpixels
+            .checked_mul(elem_size)
+            .ok_or_else(|| StorageError::FormatMismatch("tile byte size overflow".into()))?,
+    };
 
     let tiles_per_dim: Vec<usize> = (0..ndim)
         .map(|i| cube_shape[i].div_ceil(tile_shape[i]))
         .collect();
-    let nr_tiles: usize = tiles_per_dim.iter().product();
+    let nr_tiles = checked_storage_product(&tiles_per_dim, "tile count")?;
+    let cube_nelem = checked_storage_product(cube_shape, "cube elements")?;
+    let result_bytes = cube_nelem.checked_mul(elem_size).ok_or_else(|| {
+        StorageError::FormatMismatch("reconstructed cube byte size overflow".into())
+    })?;
 
-    let cube_nelem: usize = cube_shape.iter().product();
-    let mut result = vec![0u8; cube_nelem * elem_size];
+    if nr_tiles > 0 {
+        let last_tile_end = (nr_tiles - 1)
+            .checked_mul(bucket_size)
+            .and_then(|off| file_offset.checked_add(off))
+            .and_then(|off| off.checked_add(col_offset_in_tile))
+            .and_then(|off| off.checked_add(col_bytes_per_tile))
+            .ok_or_else(|| StorageError::FormatMismatch("tile data offset overflow".into()))?;
+        if last_tile_end > file_data.len() {
+            return Err(StorageError::FormatMismatch(format!(
+                "tile data out of bounds: need {last_tile_end} bytes but file has {}",
+                file_data.len()
+            )));
+        }
+    }
+
+    let mut result = vec![0u8; result_bytes];
+    let mut bool_scratch = if dt == CasacoreDataType::TpBool {
+        vec![0u8; nrpixels]
+    } else {
+        Vec::new()
+    };
 
     for tile_idx in 0..nr_tiles {
         let tile_pos = linear_to_nd(tile_idx, &tiles_per_dim);
@@ -257,16 +303,15 @@ pub(super) fn reconstruct_cube_column(
 
         let tile_data_start = file_offset + tile_idx * bucket_size + col_offset_in_tile;
         let tile_data_end = tile_data_start + col_bytes_per_tile;
-        if tile_data_end > file_data.len() {
-            return Err(StorageError::FormatMismatch(format!(
-                "tile data out of bounds: need {tile_data_end} bytes but file has {}",
-                file_data.len()
-            )));
-        }
-        let tile_bytes =
-            read_tile_storage(&file_data[tile_data_start..tile_data_end], dt, nrpixels);
+        let raw_tile = &file_data[tile_data_start..tile_data_end];
+        let tile_bytes: &[u8] = if dt == CasacoreDataType::TpBool {
+            unpack_bool_bits(raw_tile, &mut bool_scratch);
+            &bool_scratch
+        } else {
+            raw_tile
+        };
         copy_tile_to_cube(
-            &tile_bytes,
+            tile_bytes,
             tile_shape,
             &mut result,
             cube_shape,
@@ -290,7 +335,17 @@ pub(super) fn decode_array_value(
     dt: CasacoreDataType,
     big_endian: bool,
 ) -> Result<Value, StorageError> {
-    let nelem: usize = shape.iter().product();
+    let nelem = checked_storage_product(shape, "array elements")?;
+    let elem_size = tile_element_size(dt);
+    let required_bytes = nelem
+        .checked_mul(elem_size)
+        .ok_or_else(|| StorageError::FormatMismatch("decoded array byte length overflow".into()))?;
+    if elem_size > 0 && raw.len() < required_bytes {
+        return Err(StorageError::FormatMismatch(format!(
+            "tiled array buffer too short: need {required_bytes} bytes for shape {shape:?} ({dt:?}), found {}",
+            raw.len()
+        )));
+    }
     let av = match dt {
         CasacoreDataType::TpBool => {
             let vals: Vec<bool> = raw[..nelem].iter().map(|&b| b != 0).collect();
@@ -632,13 +687,7 @@ pub(super) fn array_memory_order_values<T: Clone>(array: &ArrayD<T>) -> Cow<'_, 
     {
         Cow::Borrowed(slice)
     } else {
-        let fortran_ordered = array.t().as_standard_layout().into_owned();
-        Cow::Owned(
-            fortran_ordered
-                .as_slice()
-                .expect("contiguous after as_standard_layout")
-                .to_vec(),
-        )
+        Cow::Owned(array.t().iter().cloned().collect())
     }
 }
 

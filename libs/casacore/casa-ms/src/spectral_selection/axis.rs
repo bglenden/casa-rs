@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn channel_edges_from_centers(all_source_frequencies_hz: &[f64]) -> MsResult<Vec<f64>> {
     if all_source_frequencies_hz.is_empty() {
-        return Err(MsError::VersionError(
+        return Err(MsError::InvalidInput(
             "cannot build cube channel axis from an empty SPW".to_string(),
         ));
     }
@@ -33,68 +33,19 @@ pub(super) fn channel_widths_from_centers(channel_frequencies_hz: &[f64]) -> MsR
         .collect())
 }
 
-pub(super) fn channel_mode_single_output_width_hz(
-    source_frequencies_hz: &[f64],
-    source_channel_widths_hz: &[f64],
-    start_channel: i32,
-    width_channels: i32,
-) -> MsResult<f64> {
-    if width_channels == 0 {
-        return Err(MsError::VersionError(
-            "cube channel width must not be zero".to_string(),
-        ));
-    }
-    let nchannels = i32::try_from(source_frequencies_hz.len()).map_err(|_| {
-        MsError::VersionError("spectral window channel count exceeds i32".to_string())
-    })?;
-    if source_channel_widths_hz.len() != source_frequencies_hz.len() {
-        return Err(MsError::VersionError(format!(
-            "channel-mode cube axis requires matching frequency/width arrays, got {} and {}",
-            source_frequencies_hz.len(),
-            source_channel_widths_hz.len()
-        )));
-    }
-    let (low, high) = if width_channels > 0 {
-        let low = start_channel;
-        let high = low + width_channels;
-        (low, high)
-    } else {
-        let high = start_channel + 1;
-        let low = high + width_channels;
-        (low, high)
-    };
-    if low < 0 || high < 0 || low >= nchannels || high > nchannels || low >= high {
-        return Err(MsError::VersionError(format!(
-            "cube channel axis bin [{low}, {high}) is outside the SPW with {nchannels} channels"
-        )));
-    }
-    let selected = usize::try_from(low).expect("validated low bound")
-        ..usize::try_from(high).expect("validated high bound");
-    let low_edge_hz = selected
-        .clone()
-        .map(|index| source_frequencies_hz[index] - source_channel_widths_hz[index].abs() / 2.0)
-        .reduce(f64::min)
-        .expect("validated non-empty channel range");
-    let high_edge_hz = selected
-        .map(|index| source_frequencies_hz[index] + source_channel_widths_hz[index].abs() / 2.0)
-        .reduce(f64::max)
-        .expect("validated non-empty channel range");
-    Ok((high_edge_hz - low_edge_hz).abs())
-}
-
 pub(super) fn casa_regridding_input_widths(
     source_frequencies_hz: &[f64],
     source_channel_widths_hz: &[f64],
 ) -> MsResult<Vec<f64>> {
     if source_frequencies_hz.len() != source_channel_widths_hz.len() {
-        return Err(MsError::VersionError(format!(
+        return Err(MsError::InvalidInput(format!(
             "CASA regridding widths require matching frequency/width arrays, got {} and {}",
             source_frequencies_hz.len(),
             source_channel_widths_hz.len()
         )));
     }
     match source_frequencies_hz.len() {
-        0 => Err(MsError::VersionError(
+        0 => Err(MsError::InvalidInput(
             "cannot build CASA regridding widths from an empty SPW".to_string(),
         )),
         _ => Ok(source_channel_widths_hz
@@ -104,45 +55,66 @@ pub(super) fn casa_regridding_input_widths(
     }
 }
 
-/// CASA's channel-mode `chanFreq` vector: the regridder's output channel
-/// centres, ordered as `SynthesisParamsImage::getImFreq` leaves them after
-/// its final reversal.
+/// CASA's channel-mode `chanFreq` and signed `chanFreqStep` vectors, ordered
+/// as `SynthesisParamsImage::getImFreq` leaves them after its final reversal.
 ///
 /// This is a step-for-step port of `MSTransformRegridder::regridChanBounds`
-/// and the `(lo + hi)/2` centres of `MSTransformRegridder::calcChanFreqs`.
-/// These are not the frequencies CASA grids on:
-/// [`casa_image_spectral_axis_hz`] turns them into the image spectral axis.
-/// An unset `nchan` (`-1`) counts the output channels as `regridChanBounds`
-/// does when only the start is set: the span from the start channel's edge
-/// to the band's far edge in whole output widths, with a 1% tolerance.
-pub(super) fn casa_transformed_channel_mode_output_centers(
+/// and the `(lo + hi)/2` centres / `hi - lo` widths of
+/// `MSTransformRegridder::calcChanFreqs`, with `steps_hz` negated when
+/// `width_channels < 0` (`getImFreq`'s `specmode == "channel" &&
+/// descendingfreq == 1` reversal).
+pub(super) fn casa_transformed_channel_mode_output_channels(
     transformed_source_frequencies_hz: &[f64],
     transformed_source_channel_widths_hz: &[f64],
     start_channel: i32,
     width_channels: i32,
     nchan: Option<usize>,
-) -> MsResult<Vec<f64>> {
+) -> MsResult<regrid::CasaChannelFrequencies> {
     if width_channels == 0 {
-        return Err(MsError::VersionError(
+        return Err(MsError::InvalidInput(
             "cube channel width must not be zero".to_string(),
         ));
     }
     if transformed_source_frequencies_hz.len() != transformed_source_channel_widths_hz.len() {
-        return Err(MsError::VersionError(format!(
+        return Err(MsError::InvalidInput(format!(
             "CASA transformed cube axis requires matching frequency/width arrays, got {} and {}",
             transformed_source_frequencies_hz.len(),
             transformed_source_channel_widths_hz.len()
         )));
     }
     if transformed_source_frequencies_hz.is_empty() {
-        return Err(MsError::VersionError(
+        return Err(MsError::InvalidInput(
             "cannot build CASA transformed cube axis from an empty SPW".to_string(),
+        ));
+    }
+    if transformed_source_frequencies_hz
+        .iter()
+        .any(|f| !f.is_finite())
+        || transformed_source_channel_widths_hz
+            .iter()
+            .any(|w| !w.is_finite())
+    {
+        return Err(MsError::InvalidInput(
+            "CASA transformed cube axis requires finite frequencies and widths".to_string(),
+        ));
+    }
+    if nchan == Some(0) {
+        return Err(MsError::InvalidInput(
+            "cube output channel count must be positive".to_string(),
         ));
     }
 
     let nchannels = i32::try_from(transformed_source_frequencies_hz.len()).map_err(|_| {
-        MsError::VersionError("spectral window channel count exceeds i32".to_string())
+        MsError::InvalidInput("spectral window channel count exceeds i32".to_string())
     })?;
+    if start_channel < 0 || start_channel >= nchannels {
+        return Err(MsError::InvalidInput(format!(
+            "cube channel start {start_channel} is outside the SPW with {nchannels} channels"
+        )));
+    }
+
+    let descending = validate_monotonic_channel_order(transformed_source_frequencies_hz)?;
+
     let mut transformed_frequencies_hz = transformed_source_frequencies_hz.to_vec();
     let mut transformed_widths_hz = transformed_source_channel_widths_hz
         .iter()
@@ -150,7 +122,6 @@ pub(super) fn casa_transformed_channel_mode_output_centers(
         .collect::<Vec<_>>();
     let mut first_channel = start_channel;
     let mut start_is_end = width_channels < 0;
-    let descending = transformed_frequencies_hz.first() > transformed_frequencies_hz.last();
 
     if descending {
         transformed_frequencies_hz.reverse();
@@ -159,17 +130,24 @@ pub(super) fn casa_transformed_channel_mode_output_centers(
         start_is_end = !start_is_end;
     }
 
-    if first_channel < 0 || first_channel >= nchannels {
-        return Err(MsError::VersionError(format!(
-            "cube channel start {start_channel} is outside the SPW with {nchannels} channels"
-        )));
-    }
-
     let output_channel_width_hz =
         transformed_widths_hz[0] * f64::from(width_channels.unsigned_abs());
+    if !(output_channel_width_hz.is_finite() && output_channel_width_hz > 0.0) {
+        return Err(MsError::InvalidInput(format!(
+            "cube channel output width must be finite and positive, got {output_channel_width_hz} Hz"
+        )));
+    }
     let first_channel = usize::try_from(first_channel).expect("validated channel index");
     let nchan = match nchan {
-        Some(nchan) => nchan,
+        Some(nchan) => {
+            if nchan > regrid::MAX_REGRID_CHANNELS {
+                return Err(MsError::InvalidInput(format!(
+                    "cube output channel count {nchan} exceeds grid limit ({})",
+                    regrid::MAX_REGRID_CHANNELS
+                )));
+            }
+            nchan
+        }
         None => {
             let last = transformed_frequencies_hz.len() - 1;
             let span_hz = if start_is_end {
@@ -183,8 +161,8 @@ pub(super) fn casa_transformed_channel_mode_output_centers(
             };
             let count =
                 ((span_hz + output_channel_width_hz * 0.01) / output_channel_width_hz).floor();
-            if !(count >= 1.0 && count < u32::MAX as f64) {
-                return Err(MsError::VersionError(format!(
+            if !(count >= 1.0 && count <= regrid::MAX_REGRID_CHANNELS as f64) {
+                return Err(MsError::InvalidInput(format!(
                     "no output channel of {output_channel_width_hz} Hz fits from cube channel \
                      start {start_channel}"
                 )));
@@ -196,11 +174,7 @@ pub(super) fn casa_transformed_channel_mode_output_centers(
     // CASA `MSTransformRegridder::regridChanBounds` ("freq" regridding)
     // moves the start edge to the band centre, steps the channel bounds out
     // from the centre channel by repeated subtraction and addition of the
-    // width, and `calcChanFreqs` takes each centre as `(lo + hi)/2`. The
-    // rounding of the first two centres fixes the image axis, and so
-    // whether an output channel lies exactly on a transformed source
-    // channel, which `FTMachine::interpolateFrequencyTogrid` keeps and a
-    // frequency one ulp below it discards.
+    // width, and `calcChanFreqs` takes each centre as `(lo + hi)/2`.
     let centre_hz = if start_is_end {
         transformed_frequencies_hz[first_channel] + transformed_widths_hz[first_channel] / 2.0
             - output_bandwidth_hz / 2.0
@@ -228,14 +202,40 @@ pub(super) fn casa_transformed_channel_mode_output_centers(
         let low_hz = bounds_hz[index - 1].1;
         bounds_hz[index] = (low_hz, low_hz + output_channel_width_hz);
     }
-    let mut centers_hz = bounds_hz
-        .iter()
-        .map(|(low_hz, high_hz)| (low_hz + high_hz) / 2.0)
-        .collect::<Vec<_>>();
+    let (mut centres_hz, mut steps_hz): (Vec<f64>, Vec<f64>) = bounds_hz
+        .into_iter()
+        .map(|(low_hz, high_hz)| ((low_hz + high_hz) / 2.0, high_hz - low_hz))
+        .unzip();
     if descending ^ (width_channels < 0) {
-        centers_hz.reverse();
+        centres_hz.reverse();
     }
-    Ok(centers_hz)
+    if width_channels < 0 {
+        for step_hz in &mut steps_hz {
+            *step_hz = -*step_hz;
+        }
+    }
+    Ok(regrid::CasaChannelFrequencies {
+        centres_hz,
+        steps_hz,
+    })
+}
+
+#[cfg(test)]
+pub(super) fn casa_transformed_channel_mode_output_centers(
+    transformed_source_frequencies_hz: &[f64],
+    transformed_source_channel_widths_hz: &[f64],
+    start_channel: i32,
+    width_channels: i32,
+    nchan: Option<usize>,
+) -> MsResult<Vec<f64>> {
+    casa_transformed_channel_mode_output_channels(
+        transformed_source_frequencies_hz,
+        transformed_source_channel_widths_hz,
+        start_channel,
+        width_channels,
+        nchan,
+    )
+    .map(|channels| channels.centres_hz)
 }
 
 /// The image spectral axis CASA builds from its `chanFreq` vector and grids
@@ -300,7 +300,7 @@ pub(super) fn casa_regrid_request(
     };
     let quantity = match (kind(&axis_config.start), kind(&axis_config.width)) {
         (Some(start), Some(width)) if start != width => {
-            return Err(MsError::VersionError(format!(
+            return Err(MsError::InvalidInput(format!(
                 "Cannot mix start and width with different unit types: a {start} start and a \
                  {width} width"
             )));
@@ -311,7 +311,7 @@ pub(super) fn casa_regrid_request(
         }
         (Some("velocity"), _) | (_, Some("velocity")) => regrid::RegridQuantity::RadioVelocity,
         _ => {
-            return Err(MsError::VersionError(
+            return Err(MsError::InvalidInput(
                 "a frequency or velocity cube axis needs a frequency or velocity start or width"
                     .to_string(),
             ));
@@ -321,28 +321,61 @@ pub(super) fn casa_regrid_request(
         regrid::RegridQuantity::OpticalVelocity => DopplerRef::Z,
         _ => DopplerRef::RADIO,
     };
-    let in_grid_unit = |value: &CubeAxisValue| match value {
-        CubeAxisValue::FrequencyHz { hz, .. } => Ok(*hz),
-        CubeAxisValue::VelocityMs { ms, .. } => Ok(*ms),
-        CubeAxisValue::Doppler {
-            value,
-            convention: from,
-        } => MDoppler::new(*value, *from)
-            .convert_to(convention, &MeasFrame::new())
-            .map(|doppler| doppler.value() * SPEED_OF_LIGHT_M_S)
-            .map_err(|error| {
-                MsError::VersionError(format!(
-                    "convert cube-axis doppler value {value} to {convention}: {error}"
-                ))
-            }),
-        CubeAxisValue::Channel(channel) => Err(MsError::VersionError(format!(
-            "expected a frequency or velocity cube axis value, found channel {channel}"
-        ))),
+    let in_grid_unit = |value: &CubeAxisValue| -> MsResult<f64> {
+        let converted = match value {
+            CubeAxisValue::FrequencyHz { hz, .. } => *hz,
+            CubeAxisValue::VelocityMs { ms, .. } => *ms,
+            CubeAxisValue::Doppler {
+                value,
+                convention: from,
+            } => {
+                if !value.is_finite() {
+                    return Err(MsError::InvalidInput(format!(
+                        "cube-axis doppler value must be finite, got {value}"
+                    )));
+                }
+                if matches!(from, DopplerRef::BETA) && value.abs() >= 1.0 {
+                    return Err(MsError::InvalidInput(format!(
+                        "relativistic beta doppler value {value} must satisfy |beta| < 1"
+                    )));
+                }
+                if matches!(from, DopplerRef::GAMMA) && *value < 1.0 {
+                    return Err(MsError::InvalidInput(format!(
+                        "lorentz gamma doppler value {value} must satisfy gamma >= 1"
+                    )));
+                }
+                if matches!(from, DopplerRef::Z) && *value <= -1.0 {
+                    return Err(MsError::InvalidInput(format!(
+                        "optical redshift doppler value {value} must satisfy z > -1"
+                    )));
+                }
+                MDoppler::new(*value, *from)
+                    .convert_to(convention, &MeasFrame::new())
+                    .map(|doppler| doppler.value() * SPEED_OF_LIGHT_M_S)
+                    .map_err(|error| {
+                        MsError::InvalidInput(format!(
+                            "convert cube-axis doppler value {value} to {convention}: {error}"
+                        ))
+                    })?
+            }
+            CubeAxisValue::Channel(channel) => {
+                return Err(MsError::InvalidInput(format!(
+                    "expected a frequency or velocity cube axis value, found channel {channel}"
+                )));
+            }
+        };
+        if !converted.is_finite() {
+            return Err(MsError::InvalidInput(format!(
+                "cube axis value {value:?} converted to non-finite grid coordinate {converted}"
+            )));
+        }
+        Ok(converted)
     };
     let rest_frequency_hz = if quantity == regrid::RegridQuantity::Frequency {
         0.0
     } else {
-        required_rest_frequency_hz(axis_config.rest_frequency_hz, &axis_config.start)?
+        let velocity_param = axis_config.start.as_ref().or(axis_config.width.as_ref());
+        required_rest_frequency_hz(axis_config.rest_frequency_hz, &velocity_param)?
     };
     Ok(regrid::RegridRequest {
         quantity,
@@ -366,7 +399,8 @@ pub(super) fn casa_regrid_request(
 /// `chanFreq`, whose header records `chanFreq[0]` and the table's mean step
 /// `(chanFreq[n−1] − chanFreq[0])/(n − 1)`. The optical-velocity grid
 /// retains each centre and extrapolates additional planes by the last
-/// table interval. The other conventions use a uniform frequency grid.
+/// table interval (or repeats the single entry when only one entry exists).
+/// The other conventions use a uniform frequency grid.
 pub(super) fn casa_regridded_image_axis_hz(
     channels: &regrid::CasaChannelFrequencies,
     request: &regrid::RegridRequest,
@@ -376,7 +410,10 @@ pub(super) fn casa_regridded_image_axis_hz(
     let nchan = request.nchan.unwrap_or(centres_hz.len());
     let first_hz = centres_hz[0];
     let last = centres_hz.len() - 1;
-    if request.quantity == regrid::RegridQuantity::OpticalVelocity && last > 0 {
+    if request.quantity == regrid::RegridQuantity::OpticalVelocity {
+        if last == 0 {
+            return vec![first_hz; nchan];
+        }
         let step = centres_hz[last] - centres_hz[last - 1];
         return (0..nchan)
             .map(|pixel| {
@@ -423,22 +460,24 @@ pub fn resolve_contiguous_channel_selection(
 ) -> MsResult<ResolvedChannelSelection> {
     let start = start.unwrap_or(0);
     if start >= all_frequencies_hz.len() {
-        return Err(MsError::VersionError(format!(
+        return Err(MsError::InvalidInput(format!(
             "channel start {start} is outside spectral window with {} channels",
             all_frequencies_hz.len()
         )));
     }
-    let count = count.unwrap_or(all_frequencies_hz.len() - start);
-    if count == 0 || start + count > all_frequencies_hz.len() {
-        return Err(MsError::VersionError(format!(
+    let remaining = all_frequencies_hz.len() - start;
+    let count = count.unwrap_or(remaining);
+    if count == 0 || count > remaining {
+        return Err(MsError::InvalidInput(format!(
             "channel selection [{start}, {}) is outside spectral window with {} channels",
-            start + count,
+            start.saturating_add(count),
             all_frequencies_hz.len()
         )));
     }
+    let end = start + count;
     Ok(ResolvedChannelSelection {
-        indices: (start..start + count).collect(),
-        frequencies_hz: all_frequencies_hz[start..start + count].to_vec(),
+        indices: (start..end).collect(),
+        frequencies_hz: all_frequencies_hz[start..end].to_vec(),
     })
 }
 
@@ -449,7 +488,7 @@ pub fn resolve_channel_selector_selection(
 ) -> MsResult<ResolvedChannelSelection> {
     let indices = selector.indices(all_frequencies_hz.len())?;
     if indices.is_empty() {
-        return Err(MsError::VersionError(
+        return Err(MsError::InvalidInput(
             "channel selector resolved to zero channels".to_string(),
         ));
     }

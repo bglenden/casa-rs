@@ -711,7 +711,7 @@ fn fit_gaussian_size(total: GaussianBeam, applied: GaussianBeam) -> Option<(Gaus
 
 fn quantity_value_record(value: f64, unit: &str) -> RecordValue {
     RecordValue::new(vec![
-        RecordField::new("unit", Value::from(unit.to_owned())),
+        RecordField::new("unit", Value::Scalar(ScalarValue::String(unit.to_owned()))),
         RecordField::new("value", Value::Scalar(ScalarValue::Float64(value))),
     ])
 }

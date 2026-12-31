@@ -245,7 +245,7 @@ fn position_fields(
     let world = format_world_display(coordinates, &world_pixel)?;
     Ok((
         Value::Array(ArrayValue::from_i64_vec(coords_i64)),
-        Value::from(world),
+        Value::Scalar(casa_core::ScalarValue::String(world)),
     ))
 }
 
