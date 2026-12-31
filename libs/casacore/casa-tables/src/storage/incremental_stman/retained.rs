@@ -25,6 +25,7 @@ impl SelectedIsmLayout {
         let _dm_name = parse_ism_dm_blob(dm_blob)?;
         let header = parse_ism_header(file)?;
         let index = parse_ism_index(file, &header)?;
+        super::read::validate_ism_index(&index)?;
         Ok(Self { header, index })
     }
 

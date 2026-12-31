@@ -24,7 +24,7 @@ pub(crate) fn read_ism_array_column_shapes(
         if descriptor.shape.is_empty() {
             return Ok(None);
         }
-        let shape = descriptor.shape.iter().map(|&size| size as usize).collect();
+        let shape = parse_shape(&descriptor.shape)?;
         return Ok(Some(vec![Some(shape); rows.len()]));
     }
     if rows.len() == 1 {
@@ -74,7 +74,7 @@ pub(crate) fn read_ism_array_column_rows(
     if descriptor.shape.is_empty() {
         return Ok(None);
     }
-    let shape: Vec<_> = descriptor.shape.iter().map(|&size| size as usize).collect();
+    let shape = parse_shape(&descriptor.shape)?;
     let (elements, bytes) = direct_size(kind, &shape)?;
     let min_bytes = bytes.unwrap_or(size_of::<u32>());
     let mut source = ArrayRows::open(path, columns.len(), column, false)?;
@@ -94,6 +94,12 @@ pub(crate) fn read_ism_array_column_rows(
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
+}
+
+fn parse_shape(dims: &[i32]) -> Result<Vec<usize>, StorageError> {
+    dims.iter()
+        .map(|&size| usize::try_from(size).map_err(|_| invalid("negative array shape dimension")))
+        .collect()
 }
 
 fn array_descriptor<'a>(
@@ -138,6 +144,7 @@ impl ArrayRows {
         let mut file = DataFile::open(path)?;
         let header = parse_ism_header(&mut file)?;
         let index = parse_ism_index(&mut file, &header)?;
+        validate_ism_index(&index)?;
         let array_path = indirect_array_path(path);
         let indirect = (indirect && DataFile::is_file(&array_path))
             .then(|| StManArrayFileReader::open(&array_path, header.big_endian))
@@ -155,13 +162,9 @@ impl ArrayRows {
     }
 
     fn payload(&mut self, row: usize) -> Result<Option<&[u8]>, StorageError> {
-        let interval = self
-            .index
-            .rows
-            .partition_point(|&start| start <= row as u64)
-            .checked_sub(1)
-            .filter(|&slot| slot < self.index.bucket_nrs.len())
-            .ok_or_else(|| invalid(&format!("array row {row} is outside the index")))?;
+        let active_rows = &self.index.rows[..=self.index.used];
+        let interval = find_active_interval(active_rows, row)
+            .map_err(|_| invalid(&format!("array row {row} is outside the index")))?;
         let number = self.index.bucket_nrs[interval];
         if self
             .bucket
@@ -176,7 +179,7 @@ impl ArrayRows {
         let Some(indices) = bucket.col_indices.get(self.column) else {
             return Ok(None);
         };
-        let relative = u32::try_from(row as u64 - self.index.rows[interval])
+        let relative = u32::try_from(row as u64 - active_rows[interval])
             .map_err(|_| invalid("relative array row is too large"))?;
         let entry = get_interval(indices, relative);
         let offset = *indices
@@ -232,24 +235,29 @@ pub(crate) fn read_ism_array_rows_with_shape(
 ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
     let kind = CasacoreDataType::from_primitive_type(desc.require_primitive_type()?, false);
     if is_ism_indirect_array(desc) {
+        if selected.is_empty() {
+            return Ok(Vec::new());
+        }
         return read_indirect_rows(path, column, selected, |reader, offset| {
             reader.read_array_at_with_shape(offset, kind, shape)
         });
     }
-    if shape.is_empty()
-        || !desc
-            .shape
-            .iter()
-            .map(|&n| n as usize)
-            .eq(shape.iter().copied())
-    {
+    let desc_shape = parse_shape(&desc.shape)?;
+    if shape.is_empty() || desc_shape != shape {
         return Err(invalid(
             "direct array shape differs from the admitted shape",
         ));
     }
     let (elements, width) = direct_size(kind, shape)?;
     let width = width.ok_or_else(|| invalid("variable-width direct array"))?;
-    let mut bytes = vec![0; width];
+    if selected.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(width)
+        .map_err(|err| invalid(&format!("cannot allocate direct array cell: {err}")))?;
+    bytes.resize(width, 0);
     read_selected_rows(path, column, selected, width, |file, big_endian| {
         let value = match file {
             Some(file) => {
@@ -308,6 +316,9 @@ fn read_indirect_rows<T>(
             return Ok(None);
         }
         if reader.is_none() {
+            if !DataFile::is_file(&array_path) {
+                return Err(StorageError::MissingDataFile(array_path.clone()));
+            }
             reader = Some(StManArrayFileReader::open(&array_path, big_endian)?);
         }
         read(reader.as_mut().expect("opened array file"), offset)
@@ -327,21 +338,37 @@ fn read_selected_rows<T>(
     file.seek(SeekFrom::Start(offset))?;
     let mut io = AipsIo::new_read_only_with_order(file, header.io_order);
     let version = io.getstart("ISMIndex")?;
-    io.get_u32()?; // Active entries.
+    let used = io.get_u32()? as usize;
     let rows = IndexBlock::read(&mut io, if version == 1 { 4 } else { 8 })?;
     let buckets = IndexBlock::read(&mut io, 4)?;
     io.getend()?;
+    if used > buckets.len || used >= rows.len {
+        return Err(invalid("index active count exceeds block length"));
+    }
     let mut file = io.into_inner_typed::<DataFile>()?;
+    let active_rows_len = used + 1;
     selected
         .iter()
         .map(|&index| {
             let row = index as u64;
-            let slot = rows
-                .partition_point(&mut file, |start| start <= row)?
+            let (mut low, mut high) = (0usize, active_rows_len);
+            while low < high {
+                let mid = low + (high - low) / 2;
+                if rows.entry(&mut file, mid)? <= row {
+                    low = mid + 1;
+                } else {
+                    high = mid;
+                }
+            }
+            let slot = low
                 .checked_sub(1)
-                .filter(|&slot| slot < buckets.len)
+                .filter(|&slot| slot < used)
                 .ok_or_else(|| invalid(&format!("array row {row} is outside the index")))?;
             let first = rows.entry(&mut file, slot)?;
+            let next = rows.entry(&mut file, slot + 1)?;
+            if row < first || row >= next {
+                return Err(invalid(&format!("array row {row} is outside the index")));
+            }
             let bucket = buckets.entry(&mut file, slot)? as u32;
             let relative = u32::try_from(row - first)
                 .map_err(|_| invalid("relative array row is too large"))?;
@@ -360,17 +387,23 @@ fn seek_cell(
     relative: u32,
     width: usize,
 ) -> Result<bool, StorageError> {
+    if bucket >= header.nr_buckets {
+        return Err(invalid(&format!(
+            "array bucket {bucket} exceeds nr_buckets {}",
+            header.nr_buckets
+        )));
+    }
     let size = u64::from(header.bucket_size);
     let base = ISM_HEADER_SIZE + u64::from(bucket) * size;
     let big_endian = header.big_endian;
     let index = u64::from(read_bucket_word(file, base, big_endian)?);
-    if index & 0x80000000 != 0 || !(4..=size).contains(&index) {
+    if index & 0xf000_0000 != 0 || !(4..=size).contains(&index) {
         return Err(invalid("array bucket has an unsupported index offset"));
     }
     let mut column_start = index;
     for column in 0..=target {
         if column_start + 4 > size {
-            return Ok(false);
+            return Err(invalid("array bucket index truncated"));
         }
         let count = u64::from(read_bucket_word(file, base + column_start, big_endian)?);
         let rows = column_start + 4;
@@ -419,4 +452,145 @@ fn read_bucket_word(
     } else {
         read_u32_le(&bytes)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::{PrimitiveType, RecordField, RecordValue};
+    use ndarray::{ArrayD, IxDyn};
+
+    fn direct_array_desc(shape: Vec<i32>) -> ColumnDescContents {
+        ColumnDescContents {
+            class_name: "ArrayColumnDesc<double>".into(),
+            col_name: "ARR".into(),
+            comment: String::new(),
+            data_manager_type: "IncrementalStMan".into(),
+            data_manager_group: "ISM".into(),
+            data_type: CasacoreDataType::TpDouble,
+            option: 5, // Direct | FixedShape
+            nrdim: shape.len() as i32,
+            shape,
+            max_length: 0,
+            scalar_default: Default::default(),
+            keywords: RecordValue::default(),
+            is_array: true,
+            primitive_type: Some(PrimitiveType::Float64),
+        }
+    }
+
+    fn rewrite_index(path: &Path, used: u32, rows: &[u64], bucket_nrs: &[u32]) {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        let header = parse_ism_header(&mut file).unwrap();
+        let mut buf = AipsIoBufferWriter::new(header.io_order);
+        buf.putstart("ISMIndex", 2).unwrap();
+        buf.put_u32(used);
+        buf.putstart("Block", 1).unwrap();
+        buf.put_u32(rows.len() as u32);
+        for &r in rows {
+            buf.put_u64(r);
+        }
+        buf.putend().unwrap();
+        buf.putstart("Block", 1).unwrap();
+        buf.put_u32(bucket_nrs.len() as u32);
+        for &b in bucket_nrs {
+            buf.put_u32(b);
+        }
+        buf.putend().unwrap();
+        buf.putend().unwrap();
+
+        let index_offset =
+            ISM_HEADER_SIZE + u64::from(header.nr_buckets) * u64::from(header.bucket_size);
+        file.set_len(index_offset).unwrap();
+        file.seek(SeekFrom::Start(index_offset)).unwrap();
+        file.write_all(&buf.into_bytes()).unwrap();
+    }
+
+    fn write_overallocated_index_ism(path: &Path, desc: &ColumnDescContents, big_endian: bool) {
+        let rows: Vec<RecordValue> = (0..4)
+            .map(|r| {
+                RecordValue::new(vec![RecordField::new(
+                    "ARR",
+                    Value::Array(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(IxDyn(&[2]), vec![r as f64, (r * 10) as f64])
+                            .unwrap(),
+                    )),
+                )])
+            })
+            .collect();
+        write_ism_with_layout(
+            path,
+            std::slice::from_ref(desc),
+            &rows,
+            big_endian,
+            Some(64),
+            1,
+        )
+        .unwrap();
+
+        // Rewrite trailing ISMIndex with casacore-style over-allocated blocks
+        // (extra trailing zeros past `used`).
+        let mut file = File::open(path).unwrap();
+        let header = parse_ism_header(&mut file).unwrap();
+        let index = parse_ism_index(&mut file, &header).unwrap();
+        drop(file);
+        assert!(index.used >= 2);
+        let mut padded_rows = index.rows[..=index.used].to_vec();
+        padded_rows.extend([0u64; 8]);
+        let mut padded_buckets = index.bucket_nrs[..index.used].to_vec();
+        padded_buckets.extend([0u32; 8]);
+        rewrite_index(path, index.used as u32, &padded_rows, &padded_buckets);
+    }
+
+    #[test]
+    fn array_rows_and_streaming_reader_handle_overallocated_casacore_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("overalloc.f0");
+        let desc = direct_array_desc(vec![2]);
+        write_overallocated_index_ism(&path, &desc, false);
+
+        let via_array_rows = read_ism_array_column_rows(&path, &[&desc], 0, &[0, 3, 1])
+            .unwrap()
+            .unwrap();
+        let via_stream = read_ism_array_rows_with_shape(&path, &desc, 0, &[0, 3, 1], &[2]).unwrap();
+        assert_eq!(via_array_rows, via_stream);
+        assert_eq!(via_stream.len(), 3);
+        // Out-of-bounds row past active `used` must fail, not read trailing slots.
+        assert!(read_ism_array_column_rows(&path, &[&desc], 0, &[4]).is_err());
+        assert!(read_ism_array_rows_with_shape(&path, &desc, 0, &[4], &[2]).is_err());
+    }
+
+    #[test]
+    fn rejects_negative_shape_oob_bucket_and_high_nibble_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.f0");
+        let desc = direct_array_desc(vec![2]);
+        write_overallocated_index_ism(&path, &desc, false);
+
+        // Negative shape dimension rejected before any allocation.
+        let neg_desc = direct_array_desc(vec![-2]);
+        assert!(read_ism_array_column_shapes(&path, &[&neg_desc], 0, &[0]).is_err());
+        assert!(read_ism_array_column_rows(&path, &[&neg_desc], 0, &[0]).is_err());
+        assert!(read_ism_array_rows_with_shape(&path, &neg_desc, 0, &[0], &[2]).is_err());
+
+        // High-nibble flag (0x1000_0000) in bucket 0 index offset rejected by seek_cell.
+        let mut raw = std::fs::read(&path).unwrap();
+        let orig = read_u32_le(&raw[ISM_HEADER_SIZE as usize..]);
+        raw[ISM_HEADER_SIZE as usize..ISM_HEADER_SIZE as usize + 4]
+            .copy_from_slice(&(orig | 0x1000_0000).to_le_bytes());
+        let flagged = dir.path().join("flagged.f0");
+        std::fs::write(&flagged, &raw).unwrap();
+        assert!(read_ism_array_rows_with_shape(&flagged, &desc, 0, &[0], &[2]).is_err());
+
+        // Out-of-range bucket number in ISMIndex rejected by seek_cell.
+        let oob_path = dir.path().join("oob_bucket.f0");
+        std::fs::copy(&path, &oob_path).unwrap();
+        let header = parse_ism_header(&mut File::open(&oob_path).unwrap()).unwrap();
+        rewrite_index(&oob_path, 1, &[0, 4], &[header.nr_buckets]);
+        assert!(read_ism_array_rows_with_shape(&oob_path, &desc, 0, &[0], &[2]).is_err());
+    }
 }
