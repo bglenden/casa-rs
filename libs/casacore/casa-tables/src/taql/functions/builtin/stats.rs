@@ -19,16 +19,21 @@ pub(super) fn sumsqr(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlEr
 
 pub(super) fn mean(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
     check_arity(name, args, 1)?;
-    let arr = require_array(name, &args[0])?;
-    if arr.data.is_empty() {
-        return Ok(ExprValue::Null);
+    let mut acc = crate::taql::aggregate::MeanAccum::default();
+    if let Some((arr, mask)) = args[0].array_with_mask() {
+        if mask.is_some_and(|flags| flags.len() != arr.data.len()) {
+            return Err(TaqlError::TypeError {
+                message: format!("{name}() data and mask lengths differ"),
+            });
+        }
+        if arr.data.is_empty() {
+            return Ok(ExprValue::Null);
+        }
+        acc.add_array_expr(name, arr, mask)?;
+    } else {
+        acc.add_expr(name, &args[0], false)?;
     }
-    let sum = arr
-        .data
-        .iter()
-        .map(ExprValue::to_float)
-        .sum::<Result<f64, _>>()?;
-    Ok(ExprValue::Float(sum / arr.data.len() as f64))
+    Ok(acc.finish())
 }
 
 pub(super) fn dispersion(

@@ -44,6 +44,8 @@ mod table_quantum;
 mod taql;
 #[path = "api_cases/taql_mask_probes.rs"]
 mod taql_mask_probes;
+#[path = "api_cases/taql_mean_and_group_order.rs"]
+mod taql_mean_and_group_order;
 #[path = "api_cases/taql_median.rs"]
 mod taql_median;
 #[path = "api_cases/taql_mixed_units.rs"]

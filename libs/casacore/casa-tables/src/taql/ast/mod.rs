@@ -722,8 +722,12 @@ pub enum AggregateFunc {
     Count,
     /// Arithmetic total of the group values.
     Sum,
-    /// Arithmetic mean of the group values.
+    /// Arithmetic mean of the group values (SQL `AVG`).
+    ///
+    /// On array operands, `AVG(array)` is resolved as the per-cell mean.
     Avg,
+    /// Sample-weighted arithmetic mean across a group (TaQL `GMEAN`/`GAVG`).
+    GroupMean,
     /// Smallest value in the group.
     Min,
     /// Largest value in the group.
@@ -780,7 +784,8 @@ pub fn aggregate_from_name(name: &str) -> Option<AggregateFunc> {
     match name.to_lowercase().as_str() {
         "count" | "gcount" | "countall" => Some(AggregateFunc::Count),
         "sum" | "gsum" => Some(AggregateFunc::Sum),
-        "avg" | "mean" | "gmean" | "gavg" => Some(AggregateFunc::Avg),
+        "avg" => Some(AggregateFunc::Avg),
+        "gmean" | "gavg" => Some(AggregateFunc::GroupMean),
         "min" | "gmin" => Some(AggregateFunc::Min),
         "max" | "gmax" => Some(AggregateFunc::Max),
         "gfirst" => Some(AggregateFunc::First),
@@ -1404,6 +1409,7 @@ impl fmt::Display for AggregateFunc {
             Self::Count => write!(f, "COUNT"),
             Self::Sum => write!(f, "SUM"),
             Self::Avg => write!(f, "AVG"),
+            Self::GroupMean => write!(f, "GMEAN"),
             Self::Min => write!(f, "MIN"),
             Self::Max => write!(f, "MAX"),
             Self::First => write!(f, "GFIRST"),

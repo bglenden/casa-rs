@@ -823,7 +823,7 @@ fn alter_set_keyword_accepts_quantity_and_rejects_non_scalar() {
 fn expr_value_materialization_handles_quantities() {
     let quantity = ExprValue::Quantity(casa_core::quanta::Quantity::new(2.5, "rad").unwrap());
     assert!(matches!(
-        expr_value_to_literal(&quantity),
+        group::expr_value_to_literal(&quantity),
         Literal::Quantity { value, ref unit }
             if (value - 2.5).abs() < 1e-12 && unit == "rad"
     ));

@@ -110,11 +110,61 @@ pub fn clear_udfs() {
     with_registry(|reg| reg.clear());
 }
 
+fn try_eval_mean_call(
+    name: &str,
+    args: &[super::ast::Expr],
+    ctx: &EvalContext<'_>,
+) -> Result<Option<ExprValue>, TaqlError> {
+    let lower = if name.eq_ignore_ascii_case("mean") {
+        "mean"
+    } else if name.eq_ignore_ascii_case("avg") {
+        "avg"
+    } else {
+        return Ok(None);
+    };
+    if let [super::ast::Expr::ColumnRef(column)] = args {
+        let value = super::eval::column_value(column, ctx)?;
+        if !with_registry(|reg| reg.contains_key(lower)) {
+            let mut acc = super::aggregate::MeanAccum::default();
+            if acc.add_table_array(value, None)? {
+                return Ok(Some(acc.finish()));
+            }
+        }
+        return call_function(name, &[ExprValue::from(value)], ctx).map(Some);
+    }
+    if let [
+        super::ast::Expr::FunctionCall {
+            name: inner,
+            args: inner_args,
+        },
+    ] = args
+        && inner.eq_ignore_ascii_case("marray")
+        && let [
+            super::ast::Expr::ColumnRef(data_col),
+            super::ast::Expr::ColumnRef(flag_col),
+        ] = inner_args.as_slice()
+        && !with_registry(|reg| reg.contains_key(lower) || reg.contains_key("marray"))
+    {
+        let data = super::eval::column_value(data_col, ctx)?;
+        let flags = super::eval::column_value(flag_col, ctx)?;
+        if let casa_core::Value::Array(casa_core::ArrayValue::Bool(mask)) = flags {
+            let mut acc = super::aggregate::MeanAccum::default();
+            if acc.add_table_array(data, Some(mask))? {
+                return Ok(Some(acc.finish()));
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub(super) fn eval_call(
     name: &str,
     args: &[super::ast::Expr],
     ctx: &EvalContext<'_>,
 ) -> Result<ExprValue, TaqlError> {
+    if let Some(result) = try_eval_mean_call(name, args, ctx)? {
+        return Ok(result);
+    }
     if let [super::ast::Expr::ColumnRef(column)] = args {
         let value = super::eval::column_value(column, ctx)?;
         if let casa_core::Value::Array(casa_core::ArrayValue::Bool(values)) = value {

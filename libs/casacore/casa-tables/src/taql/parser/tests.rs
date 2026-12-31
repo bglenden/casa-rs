@@ -1009,7 +1009,7 @@ fn gmean_aggregate_in_select() {
     match stmt {
         Statement::Select(s) => match &s.columns[0].expr {
             Expr::Aggregate { func, .. } => {
-                assert_eq!(*func, AggregateFunc::Avg);
+                assert_eq!(*func, AggregateFunc::GroupMean);
             }
             other => panic!("expected Aggregate, got {other:?}"),
         },
