@@ -547,18 +547,443 @@ fn slice_helpers_cover_remaining_array_variants() {
         other => panic!("unexpected put string value: {other:?}"),
     }
 
-    table
+    let mismatch = table
         .put_cell_slice(
             "ints",
             0,
             &slicer,
             &ArrayValue::Float64(ArrayD::from_shape_vec(IxDyn(&[2]), vec![9.0, 9.0]).unwrap()),
         )
-        .unwrap();
+        .unwrap_err();
+    assert!(matches!(
+        mismatch,
+        TableError::PrimitiveTypeMismatch {
+            row_index: 0,
+            ref column,
+            expected: PrimitiveType::Int32,
+            found: PrimitiveType::Float64,
+        } if column == "ints"
+    ));
     match table_cell(&table, 0, "ints").unwrap().unwrap() {
         Value::Array(ArrayValue::Int32(values)) => assert_eq!(values.as_slice().unwrap(), &[1, 2]),
         other => panic!("unexpected mismatch target value: {other:?}"),
     }
+}
+
+#[test]
+fn put_cell_slice_rejects_malformed_shapes_and_wrong_type_without_mutating() {
+    use super::super::Slicer;
+    use casa_core::ArrayD;
+    use ndarray::{IxDyn, ShapeBuilder};
+
+    let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
+        "data",
+        PrimitiveType::Float64,
+        vec![4, 7],
+    )])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    let original = ArrayD::from_shape_fn(IxDyn(&[4, 7]), |idx| (100 * idx[0] + idx[1]) as f64);
+    table
+        .add_row(RecordValue::new(vec![RecordField::new(
+            "data",
+            Value::Array(ArrayValue::Float64(original.clone())),
+        )]))
+        .unwrap();
+
+    let slicer = Slicer::new(vec![1, 0], vec![4, 7], vec![2, 3]).unwrap();
+
+    // Exact malformed shapes from #3099 that previously broadcast or panicked.
+    for bad_shape in [vec![1, 3], vec![3, 2], vec![2, 4], vec![2, 0]] {
+        let patch = ArrayValue::Float64(ArrayD::from_elem(IxDyn(&bad_shape), -1.0));
+        let err = table
+            .put_cell_slice("data", 0, &slicer, &patch)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                TableError::ArrayShapeMismatch {
+                    row_index: 0,
+                    ref column,
+                    ref expected,
+                    ref found,
+                } if column == "data" && expected == &[2, 3] && found == &bad_shape
+            ),
+            "shape {bad_shape:?}: unexpected error {err:?}"
+        );
+        assert_eq!(
+            table_array(&table, 0, "data").unwrap(),
+            &ArrayValue::Float64(original.clone()),
+            "shape {bad_shape:?} mutated cell"
+        );
+    }
+
+    for bad_rank in [vec![3], vec![]] {
+        let patch = ArrayValue::Float64(ArrayD::from_elem(IxDyn(&bad_rank), -1.0));
+        let err = table
+            .put_cell_slice("data", 0, &slicer, &patch)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                TableError::ArrayNdimMismatch {
+                    row_index: 0,
+                    ref column,
+                    expected: 2,
+                    found,
+                } if column == "data" && found == bad_rank.len()
+            ),
+            "rank shape {bad_rank:?}: unexpected error {err:?}"
+        );
+        assert_eq!(
+            table_array(&table, 0, "data").unwrap(),
+            &ArrayValue::Float64(original.clone()),
+            "rank shape {bad_rank:?} mutated cell"
+        );
+    }
+
+    let wrong_type = ArrayValue::String(ArrayD::from_elem(IxDyn(&[2, 3]), "x".to_string()));
+    let err = table
+        .put_cell_slice("data", 0, &slicer, &wrong_type)
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        TableError::PrimitiveTypeMismatch {
+            row_index: 0,
+            ref column,
+            expected: PrimitiveType::Float64,
+            found: PrimitiveType::String,
+        } if column == "data"
+    ));
+    assert_eq!(
+        table_array(&table, 0, "data").unwrap(),
+        &ArrayValue::Float64(original.clone())
+    );
+
+    // Valid Fortran-order patch preserves logical element order.
+    let mut patch_f = ArrayD::zeros(IxDyn(&[2, 3]).f());
+    let values = [[900.0, 901.0, 902.0], [903.0, 904.0, 905.0]];
+    for i in 0..2 {
+        for j in 0..3 {
+            patch_f[[i, j]] = values[i][j];
+        }
+    }
+    assert!(patch_f.as_slice().is_none());
+    table
+        .put_cell_slice("data", 0, &slicer, &ArrayValue::Float64(patch_f))
+        .unwrap();
+
+    let mut expected = original;
+    for (pi, ti) in [1, 3].into_iter().enumerate() {
+        for (pj, tj) in [0, 3, 6].into_iter().enumerate() {
+            expected[[ti, tj]] = values[pi][pj];
+        }
+    }
+    assert_eq!(
+        table_array(&table, 0, "data").unwrap(),
+        &ArrayValue::Float64(expected)
+    );
+    assert_eq!(
+        table.get_cell_slice("data", 0, &slicer).unwrap(),
+        Value::Array(ArrayValue::Float64(
+            ArrayD::from_shape_vec(IxDyn(&[2, 3]), values.into_iter().flatten().collect()).unwrap()
+        ))
+    );
+}
+
+#[test]
+fn put_cell_slice_with_max_stride_updates_only_start_and_validates_length() {
+    use super::super::Slicer;
+
+    let mut table = Table::from_rows(vec![row_with_fixed_arrays(0, &[10, 20, 30, 40], &[4])]);
+    let slicer = Slicer::new(vec![1], vec![4], vec![usize::MAX]).unwrap();
+
+    for bad_len in [0, 2] {
+        let patch = ArrayValue::from_i32_vec(vec![99; bad_len]);
+        let err = table
+            .put_cell_slice("data", 0, &slicer, &patch)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            TableError::ArrayShapeMismatch {
+                row_index: 0,
+                ref column,
+                ref expected,
+                ref found,
+            } if column == "data" && expected == &[1] && found == &[bad_len]
+        ));
+        assert_eq!(
+            table_array(&table, 0, "data").unwrap(),
+            &ArrayValue::from_i32_vec(vec![10, 20, 30, 40])
+        );
+    }
+
+    table
+        .put_cell_slice("data", 0, &slicer, &ArrayValue::from_i32_vec(vec![99]))
+        .unwrap();
+    assert_eq!(
+        table_array(&table, 0, "data").unwrap(),
+        &ArrayValue::from_i32_vec(vec![10, 99, 30, 40])
+    );
+    assert_eq!(
+        table.get_cell_slice("data", 0, &slicer).unwrap(),
+        Value::Array(ArrayValue::from_i32_vec(vec![99]))
+    );
+
+    let at_end = Slicer::new(vec![4], vec![4], vec![usize::MAX]).unwrap();
+    assert!(
+        table
+            .put_cell_slice("data", 0, &at_end, &ArrayValue::from_i32_vec(vec![]))
+            .is_ok()
+    );
+    let err = table
+        .put_cell_slice("data", 0, &at_end, &ArrayValue::from_i32_vec(vec![7]))
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        TableError::ArrayShapeMismatch {
+            row_index: 0,
+            ref column,
+            ref expected,
+            ref found,
+        } if column == "data" && expected == &[0] && found == &[1]
+    ));
+    assert_eq!(
+        table_array(&table, 0, "data").unwrap(),
+        &ArrayValue::from_i32_vec(vec![10, 99, 30, 40])
+    );
+}
+
+#[test]
+fn zero_rank_and_empty_slices_round_trip_and_validate() {
+    use super::super::Slicer;
+    use casa_core::ArrayD;
+    use ndarray::IxDyn;
+
+    let schema = TableSchema::new(vec![
+        ColumnSchema::array_variable("scalar_arr", PrimitiveType::Float64, Some(0)),
+        ColumnSchema::array_fixed("grid", PrimitiveType::Float64, vec![4, 7]),
+        ColumnSchema::array_fixed("empty_rows", PrimitiveType::Float64, vec![0, 4]),
+    ])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    let grid = ArrayD::from_shape_fn(IxDyn(&[4, 7]), |idx| (10 * idx[0] + idx[1]) as f64);
+    table
+        .add_row(RecordValue::new(vec![
+            RecordField::new(
+                "scalar_arr",
+                Value::Array(ArrayValue::Float64(ArrayD::from_elem(IxDyn(&[]), 7.5))),
+            ),
+            RecordField::new("grid", Value::Array(ArrayValue::Float64(grid.clone()))),
+            RecordField::new(
+                "empty_rows",
+                Value::Array(ArrayValue::Float64(ArrayD::zeros(IxDyn(&[0, 4])))),
+            ),
+        ]))
+        .unwrap();
+
+    let zero_rank = Slicer::new(vec![], vec![], vec![]).unwrap();
+    assert_eq!(
+        table.get_cell_slice("scalar_arr", 0, &zero_rank).unwrap(),
+        Value::Array(ArrayValue::Float64(ArrayD::from_elem(IxDyn(&[]), 7.5)))
+    );
+    assert!(matches!(
+        table
+            .put_cell_slice(
+                "scalar_arr",
+                0,
+                &zero_rank,
+                &ArrayValue::Float64(ArrayD::from_elem(IxDyn(&[1]), 9.0)),
+            )
+            .unwrap_err(),
+        TableError::ArrayNdimMismatch {
+            row_index: 0,
+            expected: 0,
+            found: 1,
+            ..
+        }
+    ));
+    assert!(matches!(
+        table
+            .put_cell_slice(
+                "scalar_arr",
+                0,
+                &zero_rank,
+                &ArrayValue::String(ArrayD::from_elem(IxDyn(&[]), "bad".to_string())),
+            )
+            .unwrap_err(),
+        TableError::PrimitiveTypeMismatch {
+            row_index: 0,
+            expected: PrimitiveType::Float64,
+            found: PrimitiveType::String,
+            ..
+        }
+    ));
+    assert_eq!(
+        table_array(&table, 0, "scalar_arr").unwrap(),
+        &ArrayValue::Float64(ArrayD::from_elem(IxDyn(&[]), 7.5))
+    );
+    table
+        .put_cell_slice(
+            "scalar_arr",
+            0,
+            &zero_rank,
+            &ArrayValue::Float64(ArrayD::from_elem(IxDyn(&[]), 9.5)),
+        )
+        .unwrap();
+    assert_eq!(
+        table_array(&table, 0, "scalar_arr").unwrap(),
+        &ArrayValue::Float64(ArrayD::from_elem(IxDyn(&[]), 9.5))
+    );
+
+    let empty_col = Slicer::new(vec![1, 3], vec![4, 3], vec![2, 3]).unwrap();
+    assert_eq!(
+        table.get_cell_slice("grid", 0, &empty_col).unwrap(),
+        Value::Array(ArrayValue::Float64(ArrayD::zeros(IxDyn(&[2, 0]))))
+    );
+    table
+        .put_cell_slice(
+            "grid",
+            0,
+            &empty_col,
+            &ArrayValue::Float64(ArrayD::zeros(IxDyn(&[2, 0]))),
+        )
+        .unwrap();
+    assert_eq!(
+        table_array(&table, 0, "grid").unwrap(),
+        &ArrayValue::Float64(grid.clone())
+    );
+    assert!(matches!(
+        table
+            .put_cell_slice(
+                "grid",
+                0,
+                &empty_col,
+                &ArrayValue::Float64(ArrayD::zeros(IxDyn(&[0, 0]))),
+            )
+            .unwrap_err(),
+        TableError::ArrayShapeMismatch {
+            row_index: 0,
+            ref expected,
+            ref found,
+            ..
+        } if expected == &[2, 0] && found == &[0, 0]
+    ));
+    assert!(matches!(
+        table
+            .put_cell_slice(
+                "grid",
+                0,
+                &empty_col,
+                &ArrayValue::String(ArrayD::from_elem(IxDyn(&[2, 0]), String::new())),
+            )
+            .unwrap_err(),
+        TableError::PrimitiveTypeMismatch {
+            row_index: 0,
+            expected: PrimitiveType::Float64,
+            found: PrimitiveType::String,
+            ..
+        }
+    ));
+
+    let empty_rows = Slicer::contiguous(vec![0, 0], vec![0, 4]).unwrap();
+    table
+        .put_cell_slice(
+            "empty_rows",
+            0,
+            &empty_rows,
+            &ArrayValue::Float64(ArrayD::zeros(IxDyn(&[0, 4]))),
+        )
+        .unwrap();
+    assert_eq!(
+        table.get_cell_slice("empty_rows", 0, &empty_rows).unwrap(),
+        Value::Array(ArrayValue::Float64(ArrayD::zeros(IxDyn(&[0, 4]))))
+    );
+}
+
+#[test]
+fn put_column_slice_preserves_selected_row_order_and_rejects_bad_patch() {
+    use super::super::{RowRange, Slicer};
+    use casa_core::ArrayD;
+    use ndarray::IxDyn;
+
+    let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
+        "data",
+        PrimitiveType::Float64,
+        vec![4],
+    )])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    for row in 0..4 {
+        let arr = ArrayD::from_shape_fn(IxDyn(&[4]), |idx| (row * 10 + idx[0]) as f64);
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "data",
+                Value::Array(ArrayValue::Float64(arr)),
+            )]))
+            .unwrap();
+    }
+
+    let slicer = Slicer::contiguous(vec![1], vec![3]).unwrap();
+    let patches = vec![
+        ArrayValue::Float64(ArrayD::from_shape_vec(IxDyn(&[2]), vec![101.0, 102.0]).unwrap()),
+        ArrayValue::Float64(ArrayD::from_shape_vec(IxDyn(&[2]), vec![301.0, 302.0]).unwrap()),
+    ];
+    table
+        .put_column_slice("data", RowRange::with_stride(1, 4, 2), &slicer, &patches)
+        .unwrap();
+    assert_eq!(
+        table_array(&table, 0, "data").unwrap(),
+        &ArrayValue::Float64(
+            ArrayD::from_shape_vec(IxDyn(&[4]), vec![0.0, 1.0, 2.0, 3.0]).unwrap()
+        )
+    );
+    assert_eq!(
+        table_array(&table, 1, "data").unwrap(),
+        &ArrayValue::Float64(
+            ArrayD::from_shape_vec(IxDyn(&[4]), vec![10.0, 101.0, 102.0, 13.0]).unwrap()
+        )
+    );
+    assert_eq!(
+        table_array(&table, 2, "data").unwrap(),
+        &ArrayValue::Float64(
+            ArrayD::from_shape_vec(IxDyn(&[4]), vec![20.0, 21.0, 22.0, 23.0]).unwrap()
+        )
+    );
+    assert_eq!(
+        table_array(&table, 3, "data").unwrap(),
+        &ArrayValue::Float64(
+            ArrayD::from_shape_vec(IxDyn(&[4]), vec![30.0, 301.0, 302.0, 33.0]).unwrap()
+        )
+    );
+
+    let bad_patches = vec![
+        ArrayValue::Float64(ArrayD::from_shape_vec(IxDyn(&[2]), vec![201.0, 202.0]).unwrap()),
+        ArrayValue::Float64(ArrayD::from_shape_vec(IxDyn(&[1]), vec![999.0]).unwrap()),
+    ];
+    let err = table
+        .put_column_slice(
+            "data",
+            RowRange::with_stride(1, 4, 2),
+            &slicer,
+            &bad_patches,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        TableError::ArrayShapeMismatch {
+            row_index: 3,
+            ref column,
+            ref expected,
+            ref found,
+        } if column == "data" && expected == &[2] && found == &[1]
+    ));
+    assert_eq!(
+        table_array(&table, 3, "data").unwrap(),
+        &ArrayValue::Float64(
+            ArrayD::from_shape_vec(IxDyn(&[4]), vec![30.0, 301.0, 302.0, 33.0]).unwrap()
+        )
+    );
 }
 
 // ---- Row copy and fill tests ----
