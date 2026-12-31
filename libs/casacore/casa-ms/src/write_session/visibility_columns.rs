@@ -304,8 +304,10 @@ mod review_tests {
             .expect("install");
         let raw = std::fs::read(dir.path().join("table.f0_TSM0")).expect("read tsm");
         let floats: Vec<u32> = raw
-            .chunks_exact(4)
-            .map(|chunk| u32::from_le_bytes(chunk.try_into().expect("4 bytes")))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| u32::from_le_bytes(*chunk))
             .collect();
         // Tile 0 holds rows 0..4 (2 correlations each); tile 1 holds rows 4..6 (padded to 4 rows).
         assert_eq!(floats[0..6], [2.0f32.to_bits(); 6]);
