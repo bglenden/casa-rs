@@ -323,7 +323,7 @@ pub(super) fn planning_bytes(
     planning_bytes_for(source, observation, None, budget)
 }
 
-/// As [`planning_bytes`], optionally capping MSv2 `POINTING` scan scratch to
+/// As `planning_bytes`, optionally capping MSv2 `POINTING` scan scratch to
 /// `pointing_rows` from an already-open handle.
 ///
 /// # Errors

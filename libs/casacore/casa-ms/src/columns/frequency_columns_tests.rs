@@ -563,8 +563,7 @@ fn mixed_units_and_type_only_offsets_match_casa_conversions() {
     }
 }
 
-#[test]
-fn malformed_offset_and_reference_descriptors_are_rejected() {
+fn make_malformed_offset_table() -> Table {
     let extras = vec![
         ColumnSchema::scalar("FREQ_OFF", PrimitiveType::Float64),
         ColumnSchema::scalar("OFF2", PrimitiveType::Float64),
@@ -589,6 +588,28 @@ fn malformed_offset_and_reference_descriptors_are_rejected() {
             ],
         )],
     );
+    set_col_meta(
+        &mut table,
+        "FREQ_OFF",
+        RecordValue::new(vec![s("type", "frequency"), s("Ref", "LSRK")]),
+        unit_arr(&["Hz"]),
+    );
+    table
+}
+
+fn assert_bad_ref_frequency_cases(table: &mut Table, bad_cases: Vec<(RecordValue, Option<Value>)>) {
+    for (index, (info, units)) in bad_cases.into_iter().enumerate() {
+        set_col_meta(table, "REF_FREQUENCY", info, units);
+        assert!(
+            ChanFreqColumn::ref_frequency_measure(table, 0).is_err(),
+            "case {index} unexpectedly succeeded"
+        );
+    }
+}
+
+#[test]
+fn malformed_ref_off_msr_descriptors_are_rejected() {
+    let mut table = make_malformed_offset_table();
     let rec = RecordValue::new;
     let dir_rec = rec(vec![
         s("type", "direction"),
@@ -615,12 +636,6 @@ fn malformed_offset_and_reference_descriptors_are_rejected() {
     ]);
     let missing_m0 = rec(vec![s("type", "frequency"), s("refer", "LSRK")]);
 
-    set_col_meta(
-        &mut table,
-        "FREQ_OFF",
-        rec(vec![s("type", "frequency"), s("Ref", "LSRK")]),
-        unit_arr(&["Hz"]),
-    );
     let bad_cases = vec![
         (
             rec(vec![
@@ -716,6 +731,15 @@ fn malformed_offset_and_reference_descriptors_are_rejected() {
             ]),
             unit_arr(&["Hz"]),
         ),
+    ];
+    assert_bad_ref_frequency_cases(&mut table, bad_cases);
+}
+
+#[test]
+fn malformed_ref_off_col_units_and_var_ref_descriptors_are_rejected() {
+    let mut table = make_malformed_offset_table();
+    let rec = RecordValue::new;
+    let bad_cases = vec![
         (
             rec(vec![
                 s("type", "frequency"),
@@ -846,13 +870,13 @@ fn malformed_offset_and_reference_descriptors_are_rejected() {
             unit_arr(&["Hz"]),
         ),
     ];
-    for (index, (info, units)) in bad_cases.into_iter().enumerate() {
-        set_col_meta(&mut table, "REF_FREQUENCY", info, units);
-        assert!(
-            ChanFreqColumn::ref_frequency_measure(&table, 0).is_err(),
-            "case {index} unexpectedly succeeded"
-        );
-    }
+    assert_bad_ref_frequency_cases(&mut table, bad_cases);
+}
+
+#[test]
+fn malformed_offset_cycles_and_chan_freq_isolation() {
+    let mut table = make_malformed_offset_table();
+    let rec = RecordValue::new;
 
     // Two-hop cycle: REF_FREQUENCY -> FREQ_OFF -> OFF2 -> FREQ_OFF.
     set_col_meta(
