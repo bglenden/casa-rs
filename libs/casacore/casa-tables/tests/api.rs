@@ -46,6 +46,8 @@ mod taql;
 mod taql_mask_probes;
 #[path = "api_cases/taql_median.rs"]
 mod taql_median;
+#[path = "api_cases/taql_mixed_units.rs"]
+mod taql_mixed_units;
 #[path = "api_cases/taql_simulation_arithmetic.rs"]
 mod taql_simulation_arithmetic;
 #[path = "api_cases/taql_source_rows.rs"]
