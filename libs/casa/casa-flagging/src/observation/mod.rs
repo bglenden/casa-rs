@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Streaming, memory-bounded flagging execution over [`casa_observation`] (#1055).
 
+#[cfg(test)]
+mod autocorr_tests;
 mod extend;
 mod geometry;
 mod memory;

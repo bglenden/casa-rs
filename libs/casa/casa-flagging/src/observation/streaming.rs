@@ -666,6 +666,7 @@ fn process_direct_batch(
             let s = t * in_b + bl_idx;
             let bl = b.baselines[bl_idx];
             if request.mode == FlagDataMode::Manual
+                && request.action == FlagDataAction::Flag
                 && request.autocorr
                 && bl.antenna1 != bl.antenna2
             {

@@ -5,14 +5,15 @@ use rayon::prelude::*;
 
 use super::rflag::{
     RFlagHistograms, RFlagThresholds, RflagContext, apply_rflag_result, extend_autoflag_grouped,
-    extend_rflag_selected_channels, rflag_accumulate_group_histograms, rflag_group_flags,
+    extend_rflag_selected_channels, rflag_accumulate_group_histograms,
     rflag_group_flags_with_offset, rflag_threshold_maps_with_roundoff,
     validate_rflag_matrix_scales,
 };
 use super::*;
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn stream_rflag_batches(
+pub(super) fn stream_rflag_batches_impl(
     ms: &mut MeasurementSet,
     selected_rows: &[usize],
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
@@ -23,9 +24,10 @@ pub(super) fn stream_rflag_batches(
     active: bool,
     widths: Option<&[u32]>,
     averaged_time: Option<&TimeSelection>,
+    use_tile_scan: bool,
     direct_persist: bool,
 ) -> Result<ChangeSet, FlaggingError> {
-    stream_rflag_batches_impl(
+    stream_rflag_batches_with_plan(
         ms,
         selected_rows,
         channel_selections,
@@ -36,13 +38,14 @@ pub(super) fn stream_rflag_batches(
         active,
         widths,
         averaged_time,
-        true,
+        use_tile_scan,
         direct_persist,
+        None,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn stream_rflag_batches_impl(
+pub(super) fn stream_rflag_batches_with_plan(
     ms: &mut MeasurementSet,
     selected_rows: &[usize],
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
@@ -55,6 +58,7 @@ pub(super) fn stream_rflag_batches_impl(
     averaged_time: Option<&TimeSelection>,
     use_tile_scan: bool,
     direct_persist: bool,
+    mut candidate_out: Option<&mut rflag_plan::RflagCandidatePlan>,
 ) -> Result<ChangeSet, FlaggingError> {
     let path = display_ms_path(ms);
     let timed = clip_time::ordered_baseline_chunks(
@@ -148,6 +152,7 @@ pub(super) fn stream_rflag_batches_impl(
                 active,
                 widths,
                 averaged_time,
+                candidate_out.as_deref_mut(),
             )?;
             buffer_cutoffs.push(single.1);
             merge_autoflag_changes(&mut changes, single.0);
@@ -206,6 +211,7 @@ pub(super) fn stream_rflag_batches_impl(
                 context,
                 channel_selections,
                 active,
+                candidate_out.as_deref_mut(),
             )?;
             part.selected_rows = loaded.axes.time_selected_rows(averaged_time);
             merge_autoflag_changes(&mut changes, part);
@@ -351,6 +357,7 @@ fn apply_single_rflag_batch(
     active: bool,
     widths: Option<&[u32]>,
     averaged_time: Option<&TimeSelection>,
+    candidate_out: Option<&mut rflag_plan::RflagCandidatePlan>,
 ) -> Result<(ChangeSet, (f64, f64)), FlaggingError> {
     let batch_rows: Vec<usize> = batch.iter().map(|row| row.row).collect();
     let loaded = load_automatic_samples(
@@ -417,6 +424,7 @@ fn apply_single_rflag_batch(
         context,
         channel_selections,
         active,
+        candidate_out,
     )?;
     part.selected_rows = loaded.axes.time_selected_rows(averaged_time);
     Ok((part, cutoff))
@@ -545,6 +553,7 @@ fn apply_rflag_batch_fast(
     context: RflagContext<'_>,
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
     active: bool,
+    candidate_out: Option<&mut rflag_plan::RflagCandidatePlan>,
 ) -> Result<ChangeSet, FlaggingError> {
     if axes.rows_outside_time.is_empty()
         && context.model_roundoff.is_empty()
@@ -553,6 +562,8 @@ fn apply_rflag_batch_fast(
         let mut modified = vec![false; samples.len()];
         let mut time_flags = vec![false; samples.len()];
         let mut freq_flags = vec![false; samples.len()];
+        let check_existing = request.action.value() && candidate_out.is_none();
+        let do_extend = request.extendflags && candidate_out.is_none();
         let selected_chans = channel_selections.is_some() && axes.channels_by_row.is_empty();
         let fit_flags = selected_chans.then(|| axes.flags_by_bin.as_ref().unwrap_or(&flags_by_row));
 
@@ -594,10 +605,11 @@ fn apply_rflag_batch_fast(
                         context,
                         &mut [],
                         start,
+                        check_existing,
                         &mut masks,
                     )?;
                 }
-                if request.extendflags {
+                if do_extend {
                     super::dense_extend::extend_autoflag_group_dense(
                         group, fit_flags, m_here, start,
                     );
@@ -607,6 +619,10 @@ fn apply_rflag_batch_fast(
             .collect();
         for res in results {
             res?;
+        }
+        if let Some(plan) = candidate_out {
+            plan.record_samples(samples, &modified, &flags_by_row, axes);
+            return Ok(ChangeSet::default());
         }
         return apply_rflag_result(
             samples,
@@ -633,6 +649,7 @@ fn apply_rflag_batch_fast(
         context,
         channel_selections,
         active,
+        candidate_out,
     )
 }
 
@@ -650,10 +667,12 @@ fn apply_rflag_batch(
     context: RflagContext<'_>,
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
     active: bool,
+    candidate_out: Option<&mut rflag_plan::RflagCandidatePlan>,
 ) -> Result<ChangeSet, FlaggingError> {
     let mut modified = vec![false; samples.len()];
     let mut time_flags = vec![false; samples.len()];
     let mut freq_flags = vec![false; samples.len()];
+    let check_existing = request.action.value() && candidate_out.is_none();
     if active {
         let mut roundoff_buf = if context.model_roundoff.is_empty() {
             Vec::new()
@@ -666,16 +685,22 @@ fn apply_rflag_batch(
             time_flags: &mut time_flags,
         };
         for (chunk_key, group) in fit_groups {
-            rflag_group_flags(
+            rflag_group_flags_with_offset(
                 context.correlations.map(|_| chunk_key.0[4]),
                 group,
                 chunk_thresholds,
                 request,
                 context,
                 &mut roundoff_buf,
+                0,
+                check_existing,
                 &mut masks,
             )?;
         }
+    }
+    if let Some(plan) = candidate_out {
+        plan.record_samples(samples, &modified, &flags_by_row, axes);
+        return Ok(ChangeSet::default());
     }
     if request.extendflags {
         if channel_selections.is_some() && axes.channels_by_row.is_empty() {

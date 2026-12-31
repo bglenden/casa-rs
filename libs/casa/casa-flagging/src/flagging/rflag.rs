@@ -13,6 +13,31 @@ pub(super) fn apply_rflag_flags(
     averaging: AveragedAgentInput<'_>,
     direct_persist: bool,
 ) -> Result<ChangeSet, FlaggingError> {
+    apply_rflag_flags_with_plan(
+        ms,
+        selected_rows,
+        channel_selections,
+        request,
+        calculate,
+        model_factory,
+        averaging,
+        direct_persist,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_rflag_flags_with_plan(
+    ms: &mut MeasurementSet,
+    selected_rows: &[usize],
+    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
+    request: &FlagDataRequest,
+    calculate: bool,
+    model_factory: Option<FlagDataModelFactory>,
+    averaging: AveragedAgentInput<'_>,
+    direct_persist: bool,
+    candidate_out: Option<&mut rflag_plan::RflagCandidatePlan>,
+) -> Result<ChangeSet, FlaggingError> {
     let AveragedAgentInput {
         time: averaged_time,
         uv: averaged_uv,
@@ -64,7 +89,7 @@ pub(super) fn apply_rflag_flags(
         check_channel_bins(ms, widths, &display_ms_path(ms))?;
     }
     if view.is_none() && !calibration && public_ms && time_average.flatten().is_none() {
-        return stream_rflag_batches(
+        return rflag_stream::stream_rflag_batches_with_plan(
             ms,
             selected_rows,
             channel_selections,
@@ -75,7 +100,9 @@ pub(super) fn apply_rflag_flags(
             active,
             widths,
             averaged_time,
+            candidate_out.is_none(),
             direct_persist,
+            candidate_out,
         );
     }
     let loaded = load_automatic_samples(
@@ -153,6 +180,7 @@ pub(super) fn apply_rflag_flags(
             active,
             started,
             loaded_ms,
+            candidate_out,
         },
     )
 }
@@ -170,6 +198,7 @@ struct RflagLoadedContext<'a> {
     active: bool,
     started: Instant,
     loaded_ms: u128,
+    candidate_out: Option<&'a mut rflag_plan::RflagCandidatePlan>,
 }
 
 fn apply_loaded_rflag(
@@ -192,19 +221,22 @@ fn apply_loaded_rflag(
         active,
         started,
         loaded_ms,
+        candidate_out,
     } = state;
     let mut modified = vec![false; samples.len()];
     let mut time_flags = vec![false; samples.len()];
     let mut freq_flags = vec![false; samples.len()];
+    let check_existing = request.action.value() && candidate_out.is_none();
     let RflagFitOutcome {
         thresholds,
         buffer_cutoffs,
         threshold_ms,
     } = if active {
-        fit_rflag_chunks(
+        fit_rflag_chunks_with_policy(
             fit_groups,
             request,
             context,
+            check_existing,
             &mut TfcropFitMasks {
                 modified: &mut modified,
                 freq_flags: &mut freq_flags,
@@ -214,6 +246,22 @@ fn apply_loaded_rflag(
     } else {
         RflagFitOutcome::default()
     };
+    if let Some(plan) = candidate_out {
+        plan.record_samples(samples, &modified, &flags_by_row, axes);
+        let thresholds_pair = if casa_rflag {
+            buffer_cutoffs
+                .first()
+                .copied()
+                .filter(|cutoff| buffer_cutoffs.iter().all(|candidate| candidate == cutoff))
+        } else {
+            Some(thresholds.representative_pair())
+        };
+        return Ok(ChangeSet {
+            selected_rows: axes.time_selected_rows(averaged_time),
+            thresholds: thresholds_pair,
+            ..ChangeSet::default()
+        });
+    }
     if request.extendflags && view.is_none() {
         if casa_rflag && channel_selections.is_some() && axes.channels_by_row.is_empty() {
             extend_rflag_selected_channels(groups, axes, &flags_by_row, &mut modified, request)?;
@@ -501,10 +549,21 @@ pub(super) struct RflagFitOutcome {
     pub(super) threshold_ms: u128,
 }
 
+#[cfg(test)]
 pub(super) fn fit_rflag_chunks(
     groups: &[(AutoflagChunk, Vec<Sample>)],
     request: &FlagDataRequest,
     context: RflagContext<'_>,
+    masks: &mut TfcropFitMasks<'_>,
+) -> Result<RflagFitOutcome, FlaggingError> {
+    fit_rflag_chunks_with_policy(groups, request, context, request.action.value(), masks)
+}
+
+pub(super) fn fit_rflag_chunks_with_policy(
+    groups: &[(AutoflagChunk, Vec<Sample>)],
+    request: &FlagDataRequest,
+    context: RflagContext<'_>,
+    check_existing: bool,
     masks: &mut TfcropFitMasks<'_>,
 ) -> Result<RflagFitOutcome, FlaggingError> {
     let mut thresholds = RFlagThresholds::default();
@@ -526,13 +585,15 @@ pub(super) fn fit_rflag_chunks(
         threshold_ms += threshold_started.elapsed().as_millis();
         for (chunk_key, group) in chunk {
             let ddid = context.correlations.map(|_| chunk_key.0[4]);
-            rflag_group_flags(
+            rflag_group_flags_with_offset(
                 ddid,
                 group,
                 &chunk_thresholds,
                 request,
                 context,
                 &mut roundoff_buf,
+                0,
+                check_existing,
                 masks,
             )?;
         }
@@ -1008,6 +1069,7 @@ pub(super) fn mark_rflag_flagged(
     }
 }
 
+#[cfg(test)]
 pub(super) fn rflag_group_flags(
     description: Option<i32>,
     group: &[Sample],
@@ -1025,6 +1087,7 @@ pub(super) fn rflag_group_flags(
         context,
         roundoff_buf,
         0,
+        request.action.value(),
         masks,
     )
 }
@@ -1038,6 +1101,7 @@ pub(super) fn rflag_group_flags_with_offset(
     context: RflagContext<'_>,
     roundoff_buf: &mut [f32],
     base_offset: usize,
+    check_existing: bool,
     masks: &mut TfcropFitMasks<'_>,
 ) -> Result<(), FlaggingError> {
     let Some(window_size) = request.rflag_window else {
@@ -1046,7 +1110,6 @@ pub(super) fn rflag_group_flags_with_offset(
     let Some(first) = group.first() else {
         return Ok(());
     };
-    let check_existing = request.action.value();
     let projections_spec = rflag_group_projections(group, description, context)?;
     if context.model_roundoff.is_empty()
         && super::rflag_fast::flag_rect_stored_group(

@@ -182,6 +182,11 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         calibration,
         time_chunk,
     )?;
+    // task_flagdata.py only forwards autocorr to manual agents; list mode still
+    // passes per-command autocorr straight to FlagAgentBase.
+    if request.mode != FlagDataMode::Manual {
+        request.autocorr = false;
+    }
     if is_msv4
         && save_parameters
         && display_option.is_empty()

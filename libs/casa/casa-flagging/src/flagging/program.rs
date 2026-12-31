@@ -22,8 +22,8 @@ use super::{
     FlaggingError, SelectedFlagRowPolicy, antint, apply_clip_flags, apply_quack_flags,
     apply_rflag_flags, apply_tfcrop_flags, check_cancelled, display_ms_path, elevation, extend,
     flagging_channels, is_calibration_table, load_i32_cells, persist_changed_flags, report_after,
-    save_next_casa_flag_backup, save_next_flag_backup, selected_flag_row_policy, selected_rows,
-    set_selected_flags_with_summary, shadow, summary,
+    rflag_plan, save_next_casa_flag_backup, save_next_flag_backup, selected_flag_row_policy,
+    selected_rows, set_selected_flags_with_summary, shadow, summary,
 };
 
 fn summary_matches_rows(request: &FlagDataRequest, time_selection: FlagTimeSelection) -> bool {
@@ -32,12 +32,12 @@ fn summary_matches_rows(request: &FlagDataRequest, time_selection: FlagTimeSelec
             || (request.selection.timerange.is_none() && request.selection.msselect.is_none()))
 }
 
-struct AgentSelection {
-    rows: Vec<usize>,
-    channels: Option<BTreeMap<i32, ChannelSelection>>,
-    correlations: Option<CorrelationSelection>,
-    averaged_time: Option<TimeSelection>,
-    averaged_uv: Option<UvDistanceSelection>,
+pub(super) struct AgentSelection {
+    pub(super) rows: Vec<usize>,
+    pub(super) channels: Option<BTreeMap<i32, ChannelSelection>>,
+    pub(super) correlations: Option<CorrelationSelection>,
+    pub(super) averaged_time: Option<TimeSelection>,
+    pub(super) averaged_uv: Option<UvDistanceSelection>,
 }
 
 impl AgentSelection {
@@ -55,6 +55,11 @@ impl AgentSelection {
 struct AntintPlan {
     selection: AgentSelection,
     affected: Option<Vec<usize>>,
+}
+
+enum AgentPlan {
+    Antint(AntintPlan),
+    Rflag(rflag_plan::RflagPlan),
 }
 
 /// Validate CASA's allowed time and channel averaging in a list of agents.
@@ -291,21 +296,20 @@ pub fn flagdata_ms_program(
     } else {
         None
     };
-    // Scan the supplied FLAG view before any list agent stages changes.
-    // Keep row indices for later application, never copies of FLAG arrays.
-    let antint_plans: Vec<_> = requests
-        .iter()
-        .enumerate()
-        .map(|(index, request)| {
-            check_cancelled(cancellation)?;
-            Ok((shared.is_none()
-                && index > 0
-                && local_selection
-                && request.casa_row_selection
-                && request.mode == FlagDataMode::Antint)
-                .then(|| plan_antint(&ms, request, &ms_path, time_selection)))
-        })
-        .collect::<Result<_, FlaggingError>>()?;
+    let agent_plans = plan_program_agents(
+        &mut ms,
+        requests,
+        shared.is_none(),
+        ProgramAgentContext {
+            local_selection,
+            calculate: !write_flags,
+            direct_persist: false,
+            model_factory,
+            time_selection,
+        },
+        &ms_path,
+        cancellation,
+    )?;
     let mut selection_cache =
         (requests.len() > 1).then(|| casa_ms::selection::MsRowSelectionCache::new(ms.row_count()));
     let mut reports = Vec::with_capacity(requests.len());
@@ -319,11 +323,11 @@ pub fn flagdata_ms_program(
     let can_coalesce_manual =
         write_flags && requests.len() > 1 && shared.is_none() && ms.path().is_some();
     let mut pending_manual: Vec<(&FlagDataRequest, AgentSelection)> = Vec::new();
-    for (request, antint_plan) in requests.iter().zip(antint_plans) {
+    for (request, agent_plan) in requests.iter().zip(agent_plans) {
         check_cancelled(cancellation)?;
         if can_coalesce_manual
             && !dirty_in_table
-            && antint_plan.is_none()
+            && agent_plan.is_none()
             && request.mode == FlagDataMode::Manual
             && !(request.autocorr && request.action == FlagDataAction::Flag)
         {
@@ -368,7 +372,7 @@ pub fn flagdata_ms_program(
                 model_factory,
                 time_selection,
             },
-            antint_plan,
+            agent_plan,
             shared.as_mut(),
             selection_cache.as_mut(),
             summary_cache.as_mut().filter(|_| requests.len() > 1),
@@ -431,6 +435,54 @@ pub fn flagdata_ms_program(
     Ok(reports)
 }
 
+type AgentPlanSlot = Option<Result<Option<AgentPlan>, FlaggingError>>;
+
+// Scan the supplied FLAG view before any list agent stages changes.
+// Keep row indices (or sparse RFlag candidate bits), never copies of FLAG arrays.
+fn plan_program_agents(
+    ms: &mut MeasurementSet,
+    requests: &[FlagDataRequest],
+    allow_preplan: bool,
+    context: ProgramAgentContext,
+    ms_path: &str,
+    cancellation: Option<&casa_core::cancellation::Cancellation>,
+) -> Result<Vec<AgentPlanSlot>, FlaggingError> {
+    let antint_plans: Vec<_> = requests
+        .iter()
+        .enumerate()
+        .map(|(index, request)| {
+            check_cancelled(cancellation)?;
+            Ok((allow_preplan
+                && index > 0
+                && context.local_selection
+                && request.casa_row_selection
+                && request.mode == FlagDataMode::Antint)
+                .then(|| plan_antint(ms, request, ms_path, context.time_selection)))
+        })
+        .collect::<Result<_, FlaggingError>>()?;
+    let rflag_plans = rflag_plan::plan_program(
+        ms,
+        requests,
+        rflag_plan::RflagPlanOptions {
+            allow_preplan,
+            local_selection: context.local_selection,
+            calculate: context.calculate,
+            model_factory: context.model_factory,
+            time_selection: context.time_selection,
+            cancellation,
+        },
+    )?;
+    Ok(antint_plans
+        .into_iter()
+        .zip(rflag_plans)
+        .map(|(antint, rflag)| match (antint, rflag) {
+            (Some(plan), _) => Some(plan.map(|p| p.map(AgentPlan::Antint))),
+            (_, Some(plan)) => Some(plan.map(|p| p.map(AgentPlan::Rflag))),
+            (None, None) => None,
+        })
+        .collect())
+}
+
 fn plan_antint(
     ms: &MeasurementSet,
     request: &FlagDataRequest,
@@ -460,7 +512,7 @@ fn plan_antint(
     }))
 }
 
-fn select_agent(
+pub(super) fn select_agent(
     ms: &MeasurementSet,
     request: &FlagDataRequest,
     local_selection: bool,
@@ -878,7 +930,7 @@ fn stage_ms_program_request(
     ms: &mut MeasurementSet,
     request: &FlagDataRequest,
     context: ProgramAgentContext,
-    antint_plan: Option<Result<Option<AntintPlan>, FlaggingError>>,
+    agent_plan: AgentPlanSlot,
     mut shared: Option<&mut SharedFlagView>,
     selection_cache: Option<&mut casa_ms::selection::MsRowSelectionCache>,
     mut summary_cache: Option<&mut (Vec<usize>, FlagSummary)>,
@@ -890,11 +942,14 @@ fn stage_ms_program_request(
         model_factory,
         time_selection,
     } = context;
-    let (selection, affected) = if let Some(plan) = antint_plan {
+    let (selection, antint_affected, rflag_data) = if let Some(plan) = agent_plan {
         let Some(plan) = plan? else {
             return Ok(None);
         };
-        (plan.selection, Some(plan.affected))
+        match plan {
+            AgentPlan::Antint(plan) => (plan.selection, Some(plan.affected), None),
+            AgentPlan::Rflag(plan) => (plan.selection, None, Some(plan.data)),
+        }
     } else {
         let Some(selection) = select_agent(
             ms,
@@ -907,7 +962,7 @@ fn stage_ms_program_request(
         else {
             return Ok(None);
         };
-        (selection, None)
+        (selection, None, None)
     };
     if request.mode == FlagDataMode::Summary {
         return summary::report(
@@ -934,7 +989,7 @@ fn stage_ms_program_request(
     {
         return Ok(None);
     }
-    let mut changes = if let Some(affected) = affected {
+    let mut changes = if let Some(affected) = antint_affected {
         antint::apply_affected(
             ms,
             affected,
@@ -946,6 +1001,14 @@ fn stage_ms_program_request(
                 cancellation: request.cancellation.as_ref(),
             },
         )?
+    } else if let Some(data) = rflag_data {
+        match data {
+            rflag_plan::RflagPlannedData::Skipped => return Ok(None),
+            rflag_plan::RflagPlannedData::Calculated(changes) => changes,
+            rflag_plan::RflagPlannedData::Candidates(plan) => {
+                rflag_plan::apply_candidates(ms, &selection, request, plan)?
+            }
+        }
     } else {
         stage_selected_ms_request(
             ms,
