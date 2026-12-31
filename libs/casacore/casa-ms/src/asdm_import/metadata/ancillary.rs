@@ -16,9 +16,17 @@ fn strings(values: &[String]) -> Value {
     )
 }
 fn transpose<T: Copy>(values: &[T], n: usize, m: usize) -> Vec<T> {
-    (0..m)
-        .flat_map(|b| (0..n).map(move |a| values[a * m + b]))
-        .collect()
+    let mut out = Vec::with_capacity(values.len());
+    for b in 0..m {
+        for a in 0..n {
+            out.push(values[a * m + b]);
+        }
+    }
+    out
+}
+
+fn checked_i32(r: &Row, key: &str, value: usize) -> Result<i32> {
+    i32::try_from(value).map_err(|_| r.err(key, "out of i32 range"))
 }
 
 type ReceiverBands = BTreeMap<(usize, i32), Vec<(Interval, String)>>;
@@ -58,6 +66,13 @@ fn feeds(root: &Path, ranges: &[(i64, i64)], j: &Joins, out: &mut ArchiveMetadat
             .iter()
             .map(|c| Complex32::new(c[0], c[1]))
             .collect::<Vec<_>>();
+        if angles.iter().chain(&beams).any(|v| !v.is_finite())
+            || complex
+                .iter()
+                .any(|c| !c.re.is_finite() || !c.im.is_finite())
+        {
+            return Err(invalid("non-finite FEED geometry or polarization response"));
+        }
         let position = if r.opt("position").is_some() {
             r.point("position", &[3])?
         } else {
@@ -138,12 +153,13 @@ fn sources(root: &Path, ranges: &[(i64, i64)], j: &Joins, out: &mut ArchiveMetad
         let dir = fixed_direction(r.point("direction", &[2])?);
         let motion = r.point::<2>("properMotion", &[2])?;
         let lines = r.optional::<usize>("numLines")?.unwrap_or(0);
+        let num_lines = checked_i32(&r, "numLines", lines)?;
         let mut values = vec![
             ("SOURCE_ID", i(r.num("sourceId")?)),
             ("TIME", f(time.time())),
             ("INTERVAL", f(time.seconds())),
             ("SPECTRAL_WINDOW_ID", i(sw as i32)),
-            ("NUM_LINES", i(lines as i32)),
+            ("NUM_LINES", i(num_lines)),
             ("NAME", s(r.get("sourceName")?)),
             (
                 "CALIBRATION_GROUP",
@@ -165,7 +181,11 @@ fn sources(root: &Path, ranges: &[(i64, i64)], j: &Joins, out: &mut ArchiveMetad
             }
             for (raw, ms) in [("restFrequency", "REST_FREQUENCY"), ("sysVel", "SYSVEL")] {
                 if r.opt(raw).is_some() {
-                    values.push((ms, f64_array(&r.arr(raw, &[lines])?, vec![lines])));
+                    let vals = r.arr::<f64>(raw, &[lines])?;
+                    if vals.iter().any(|v| !v.is_finite()) {
+                        return Err(r.err(raw, "non-finite spectral value"));
+                    }
+                    values.push((ms, f64_array(&vals, vec![lines])));
                 }
             }
         }
@@ -192,15 +212,17 @@ pub(super) fn caldevices(
         )?;
         let loads = r.num::<usize>("numCalload")?;
         let n = r.optional::<usize>("numReceptor")?.unwrap_or(0);
+        let num_loads = checked_i32(&r, "numCalload", loads)?;
+        let num_receptors = checked_i32(&r, "numReceptor", n)?;
         let mut values = vec![
             ("ANTENNA_ID", i(antenna as i32)),
             ("FEED_ID", i(r.num("feedId")?)),
             ("SPECTRAL_WINDOW_ID", i(sw as i32)),
             ("TIME", f(time.time())),
             ("INTERVAL", f(time.seconds())),
-            ("NUM_CAL_LOAD", i(loads as i32)),
+            ("NUM_CAL_LOAD", i(num_loads)),
             ("CAL_LOAD_NAMES", strings(&r.arr("calLoadNames", &[loads])?)),
-            ("NUM_RECEPTOR", i(n as i32)),
+            ("NUM_RECEPTOR", i(num_receptors)),
         ];
         for (raw, ms) in [("calEff", "CAL_EFF"), ("coupledNoiseCal", "NOISE_CAL")] {
             if r.opt(raw).is_some() {
@@ -247,12 +269,13 @@ fn weather(
             continue;
         }
         let station = r.id("stationId", "Station")?;
+        let station_i32 = checked_i32(&r, "stationId", station)?;
         let xyz = lookup(stations, "Station", station)?.point::<3>("position", &[3])?;
         let mut values = vec![
             ("ANTENNA_ID", i(-1)),
             ("TIME", f(time.time())),
             ("INTERVAL", f(time.seconds())),
-            ("NS_WX_STATION_ID", i(station as i32)),
+            ("NS_WX_STATION_ID", i(station_i32)),
             ("NS_WX_STATION_POSITION", f64_array(&xyz, vec![3])),
         ];
         for (raw, ms, flag) in [
@@ -303,6 +326,7 @@ pub(super) fn syscals(
         ];
         // ASDM SysCal arrays serialize in [numReceptor, numChan] C-order;
         // casacore Matrix(numReceptor, numChan) indexes (receptor, chan) directly.
+        let mut staged_bytes = 0usize;
         for (raw_spec, ms_spec, raw_flag, ms_flag) in [
             ("tcalSpectrum", "TCAL_SPECTRUM", "tcalFlag", "TCAL_FLAG"),
             ("trxSpectrum", "TRX_SPECTRUM", "trxFlag", "TRX_FLAG"),
@@ -316,14 +340,24 @@ pub(super) fn syscals(
                 "TANT_TSYS_FLAG",
             ),
         ] {
-            if r.opt(raw_spec).is_some() {
+            if let Some(raw_text) = r.opt(raw_spec) {
                 let samples = num_receptor
                     .checked_mul(num_chan)
                     .ok_or_else(|| invalid("SYSCAL spectrum shape overflow"))?;
-                out.admit(samples.saturating_mul(2 * size_of::<f32>()))?;
+                let bytes = samples
+                    .checked_mul(size_of::<f32>())
+                    .ok_or_else(|| invalid("SYSCAL spectrum shape overflow"))?;
+                if samples <= raw_text.trim().len().saturating_add(1) / 2 {
+                    let peak = bytes
+                        .checked_mul(2)
+                        .and_then(|tmp| staged_bytes.checked_add(tmp))
+                        .ok_or_else(|| invalid("SYSCAL spectrum shape overflow"))?;
+                    out.admit(peak)?;
+                }
                 let spectrum = r.arr::<f32>(raw_spec, &[num_receptor, num_chan])?;
                 values.push((ms_spec, f32_array(&spectrum, vec![num_receptor, num_chan])));
-                if let Some(flag) = r.optional::<bool>(raw_flag)? {
+                staged_bytes = staged_bytes.saturating_add(bytes);
+                if let Some(flag) = r.optional_flag(raw_flag)? {
                     values.push((ms_flag, b(flag)));
                 }
             }
@@ -379,4 +413,93 @@ pub(crate) fn ancillary_table(
         result.add_row(record).map_err(|e| invalid(e.to_string()))?;
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asdm_import::metadata::MetadataError;
+    use std::fs;
+
+    #[test]
+    fn sources_reject_i32_overflow_num_lines_and_parse_quoted_transitions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let joins = Joins {
+            windows: BTreeMap::from([(0, 0)]),
+            ..Default::default()
+        };
+        fs::write(
+            tmp.path().join("Source.xml"),
+            "<SourceTable><row><sourceId>0</sourceId><spectralWindowId>SpectralWindow_0</spectralWindowId>\
+             <timeInterval>150 100</timeInterval><sourceName>S</sourceName><code>C</code>\
+             <direction>1 2 0 0</direction><properMotion>1 2 0 0</properMotion>\
+             <numLines>2147483648</numLines></row></SourceTable>",
+        )
+        .unwrap();
+        let mut out = ArchiveMetadata {
+            limit: usize::MAX,
+            ..Default::default()
+        };
+        assert!(sources(tmp.path(), &[(100, 200)], &joins, &mut out).is_err());
+
+        fs::write(
+            tmp.path().join("Source.xml"),
+            "<SourceTable><row><sourceId>0</sourceId><spectralWindowId>SpectralWindow_0</spectralWindowId>\
+             <timeInterval>150 100</timeInterval><sourceName>S</sourceName><code>C</code>\
+             <direction>1 2 0 0</direction><properMotion>1 2 0 0</properMotion>\
+             <numLines>1</numLines><transition>1 1 \"CO J=1-0\"</transition>\
+             <restFrequency>1 1 115.27e9</restFrequency></row></SourceTable>",
+        )
+        .unwrap();
+        sources(tmp.path(), &[(100, 200)], &joins, &mut out).unwrap();
+        let row = &out.tables["SOURCE"][0];
+        let Some(Value::Array(casa_core::ArrayValue::String(tr))) = row.get("TRANSITION") else {
+            panic!("missing TRANSITION");
+        };
+        assert_eq!(tr[[0]], "CO J=1-0");
+    }
+
+    #[test]
+    fn syscals_accept_numeric_flags_and_enforce_cumulative_staging_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let joins = Joins {
+            antennas: BTreeMap::from([(0, 0)]),
+            windows: BTreeMap::from([(0, 0)]),
+            ..Default::default()
+        };
+        fs::write(
+            tmp.path().join("SysCal.xml"),
+            "<SysCalTable><row><antennaId>Antenna_0</antennaId><spectralWindowId>SpectralWindow_0</spectralWindowId>\
+             <feedId>0</feedId><timeInterval>150 100</timeInterval><numReceptor>2</numReceptor><numChan>4</numChan>\
+             <tcalFlag>1</tcalFlag><tcalSpectrum>2 2 4 1 2 3 4 5 6 7 8</tcalSpectrum>\
+             <tsysFlag>0</tsysFlag><tsysSpectrum>2 2 4 1 2 3 4 5 6 7 8</tsysSpectrum>\
+             </row></SysCalTable>",
+        )
+        .unwrap();
+        let rows = table(tmp.path(), "SysCal").unwrap().rows;
+        // Budget allows one spectrum (2*32=64 bytes) but rejects cumulative staging of both (32 + 64 = 96 > 80).
+        let mut tight = ArchiveMetadata {
+            limit: 80,
+            ..Default::default()
+        };
+        assert!(matches!(
+            syscals(rows, &[(100, 200)], &joins, &mut tight),
+            Err(MetadataError::Budget { .. })
+        ));
+
+        let rows = table(tmp.path(), "SysCal").unwrap().rows;
+        let mut ok = ArchiveMetadata {
+            limit: usize::MAX,
+            ..Default::default()
+        };
+        syscals(rows, &[(100, 200)], &joins, &mut ok).unwrap();
+        assert_eq!(
+            ok.tables["SYSCAL"][0].get("TCAL_FLAG"),
+            Some(&Value::Scalar(ScalarValue::Bool(true)))
+        );
+        assert_eq!(
+            ok.tables["SYSCAL"][0].get("TSYS_FLAG"),
+            Some(&Value::Scalar(ScalarValue::Bool(false)))
+        );
+    }
 }

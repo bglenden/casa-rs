@@ -28,6 +28,13 @@ pub(super) fn antennas(
             y + east * clon + radial * slon,
             z + north * clat + up * slat,
         ];
+        if !emitted.iter().all(|v| v.is_finite()) {
+            return Err(r.err("position", "non-finite ITRF position"));
+        }
+        let diameter = r.num::<f64>("dishDiameter")?;
+        if !diameter.is_finite() || diameter < 0.0 {
+            return Err(r.err("dishDiameter", "invalid dish diameter"));
+        }
         let offset = r.point::<3>("offset", &[3])?;
         let name = r.get("name")?.replace('&', "#");
         if r.get("antennaType")? != "GROUND_BASED" {
@@ -40,7 +47,7 @@ pub(super) fn antennas(
                 ("STATION", s(station.get("name")?)),
                 ("TYPE", s("GROUND-BASED")),
                 ("MOUNT", s("ALT-AZ")),
-                ("DISH_DIAMETER", f(r.num("dishDiameter")?)),
+                ("DISH_DIAMETER", f(diameter)),
                 ("POSITION", f64_array(&emitted, vec![3])),
                 ("OFFSET", f64_array(&offset, vec![3])),
                 ("FLAG_ROW", b(false)),
@@ -132,11 +139,14 @@ fn window(r: &Row, j: &Joins, out: &mut ArchiveMetadata) -> Result<()> {
     }
     let effective_bw = channels(r, "effectiveBw", n)?;
     let resolution = channels(r, "resolution", n)?;
+    let ref_freq = r.num::<f64>("refFreq")?;
+    let tot_bw = r.num::<f64>("totBandwidth")?;
     if frequencies
         .iter()
         .chain(&width)
         .chain(&effective_bw)
         .chain(&resolution)
+        .chain([&ref_freq, &tot_bw])
         .any(|x| !x.is_finite())
         || effective_bw.iter().any(|x| *x <= 0.0)
     {
@@ -179,12 +189,12 @@ fn window(r: &Row, j: &Joins, out: &mut ArchiveMetadata) -> Result<()> {
     let mut values = vec![
         ("NAME", s(name)),
         ("NUM_CHAN", i(n as i32)),
-        ("REF_FREQUENCY", f(r.num("refFreq")?)),
+        ("REF_FREQUENCY", f(ref_freq)),
         ("CHAN_FREQ", f64_array(&frequencies, vec![n])),
         ("CHAN_WIDTH", f64_array(&width, vec![n])),
         ("EFFECTIVE_BW", f64_array(&effective_bw, vec![n])),
         ("RESOLUTION", f64_array(&resolution, vec![n])),
-        ("TOTAL_BANDWIDTH", f(r.num("totBandwidth")?)),
+        ("TOTAL_BANDWIDTH", f(tot_bw)),
         ("MEAS_FREQ_REF", i(frame)),
         ("NET_SIDEBAND", i(net)),
         ("BBC_NO", i(bbc)),
@@ -199,7 +209,7 @@ fn window(r: &Row, j: &Joins, out: &mut ArchiveMetadata) -> Result<()> {
             s(r.opt("correlationBit").unwrap_or("UNKNOWN")),
         ),
     ];
-    if let Some(v) = r.optional("quantization")? {
+    if let Some(v) = r.optional_flag("quantization")? {
         values.push(("SDM_QUANTIZATION", b(v)));
     }
     if r.opt("assocSpectralWindowId").is_some() {
@@ -252,6 +262,9 @@ fn polarization(r: &Row, out: &mut ArchiveMetadata) -> Result<usize> {
         _ if count == 2 || count == 4 => raw,
         _ => return Err(unsupported("polarization sequence")),
     };
+    if expanded.iter().collect::<BTreeSet<_>>().len() != expanded.len() {
+        return Err(invalid("duplicate polarization product"));
+    }
     let value = Polarization { products: expanded };
     if let Some(index) = out.polarizations.iter().position(|p| p == &value) {
         return Ok(index);
@@ -326,4 +339,82 @@ pub(super) fn spectra(root: &Path, out: &mut ArchiveMetadata, j: &mut Joins) -> 
         j.descriptions.insert(id, idx);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn rejects_invalid_dish_diameter_non_finite_spw_scalars_and_duplicate_pols() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("Station.xml"),
+            "<StationTable><row><stationId>Station_0</stationId><name>P0</name>\
+             <position>1 3 1 0 0</position></row></StationTable>",
+        )
+        .unwrap();
+        let stations = keyed(tmp.path(), "Station", "stationId").unwrap();
+        for bad in ["-1.0", "NaN", "inf"] {
+            fs::write(
+                tmp.path().join("Antenna.xml"),
+                format!(
+                    "<AntennaTable><row><antennaId>Antenna_0</antennaId>\
+                     <stationId>Station_0</stationId><name>A0</name>\
+                     <position>1 3 0 0 0</position><offset>1 3 0 0 0</offset>\
+                     <antennaType>GROUND_BASED</antennaType><dishDiameter>{bad}</dishDiameter>\
+                     </row></AntennaTable>"
+                ),
+            )
+            .unwrap();
+            let mut out = ArchiveMetadata {
+                limit: usize::MAX,
+                ..Default::default()
+            };
+            assert!(antennas(tmp.path(), &stations, &mut out, &mut Joins::default()).is_err());
+        }
+
+        fs::write(
+            tmp.path().join("DataDescription.xml"),
+            "<DataDescriptionTable><row><dataDescriptionId>DataDescription_0</dataDescriptionId>\
+             <polOrHoloId>Polarization_0</polOrHoloId><spectralWindowId>SpectralWindow_0</spectralWindowId>\
+             </row></DataDescriptionTable>",
+        )
+        .unwrap();
+        fs::write(
+            tmp.path().join("SpectralWindow.xml"),
+            "<SpectralWindowTable><row><spectralWindowId>SpectralWindow_0</spectralWindowId>\
+             <numChan>1</numChan><chanFreqStart>100</chanFreqStart><chanFreqStep>1</chanFreqStep>\
+             <chanWidth>1</chanWidth><effectiveBw>1</effectiveBw><resolution>1</resolution>\
+             <refFreq>NaN</refFreq><totBandwidth>1</totBandwidth><basebandName>NOBB</basebandName>\
+             <netSideband>USB</netSideband><windowFunction>UNIFORM</windowFunction>\
+             <quantization>1</quantization></row></SpectralWindowTable>",
+        )
+        .unwrap();
+        fs::write(
+            tmp.path().join("Polarization.xml"),
+            "<PolarizationTable><row><polarizationId>Polarization_0</polarizationId>\
+             <numCorr>2</numCorr><corrType>1 2 XX XX</corrType><corrProduct>2 2 2 X X X X</corrProduct>\
+             </row></PolarizationTable>",
+        )
+        .unwrap();
+        let mut out = ArchiveMetadata {
+            limit: usize::MAX,
+            ..Default::default()
+        };
+        assert!(spectra(tmp.path(), &mut out, &mut Joins::default()).is_err());
+
+        // Fix refFreq; duplicate XX XX must still fail while numeric quantization=1 parses.
+        let spw_ok = fs::read_to_string(tmp.path().join("SpectralWindow.xml"))
+            .unwrap()
+            .replace("NaN", "100");
+        fs::write(tmp.path().join("SpectralWindow.xml"), spw_ok).unwrap();
+        let mut out = ArchiveMetadata {
+            limit: usize::MAX,
+            ..Default::default()
+        };
+        let err = spectra(tmp.path(), &mut out, &mut Joins::default()).unwrap_err();
+        assert!(err.to_string().contains("duplicate polarization"), "{err}");
+    }
 }

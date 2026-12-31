@@ -13,20 +13,21 @@ fn processors(root: &Path, out: &mut ArchiveMetadata, j: &mut Joins) -> Result<(
     let modes = keyed(root, "CorrelatorMode", "correlatorModeId")?;
     for (id, r) in keyed(root, "Processor", "processorId")? {
         let typ = r.get("processorType")?;
-        let mode = r
+        let mode_raw = r
             .get("modeId")?
             .rsplit_once('_')
             .ok_or_else(|| invalid("invalid processor mode"))?
             .1
-            .parse()
+            .parse::<u32>()
             .map_err(|_| invalid("invalid processor mode ID"))?;
+        let mode =
+            i32::try_from(mode_raw).map_err(|_| invalid("processor mode ID out of range"))?;
         let subtype = if typ == "CORRELATOR" {
             lookup(&modes, "CorrelatorMode", r.id("modeId", "CorrelatorMode")?)?
                 .get("correlatorName")?
         } else {
             r.get("processorSubType")?
         };
-        j.processors.insert(id, j.processors.len());
         out.push(
             "PROCESSOR",
             row([
@@ -37,6 +38,7 @@ fn processors(root: &Path, out: &mut ArchiveMetadata, j: &mut Joins) -> Result<(
                 ("FLAG_ROW", b(false)),
             ]),
         )?;
+        j.processors.insert(id, j.processors.len());
     }
     Ok(())
 }
@@ -55,10 +57,12 @@ fn observations(
         if !matches!(telescope, "ALMA" | "EVLA") {
             return Err(unsupported(format!("telescope {telescope}")));
         }
-        let range = [
-            r.num::<i64>("startTime")? as f64 / 1e9,
-            r.num::<i64>("endTime")? as f64 / 1e9,
-        ];
+        let start_ns = r.num::<i64>("startTime")?;
+        let end_ns = r.num::<i64>("endTime")?;
+        if end_ns < start_ns {
+            return Err(invalid("backwards ExecBlock interval"));
+        }
+        let range = [start_ns as f64 / 1e9, end_ns as f64 / 1e9];
         let project = r.entity(if r.opt("projectUID").is_some() {
             "projectUID"
         } else {
@@ -69,8 +73,8 @@ fn observations(
             format!("SchedulingBlock {}", sb.entity("sbSummaryUID")?),
             format!("ExecBlock {}", r.entity("execBlockUID")?),
         ];
-        let log = if r.opt("numObservingLog").is_some() {
-            r.vec::<String>("observingLog")?
+        let log = if let Some(n) = r.optional::<usize>("numObservingLog")? {
+            r.arr::<String>("observingLog", &[n])?
         } else {
             vec![r.get("observingLog")?.to_owned()]
         };
@@ -79,8 +83,6 @@ fn observations(
         } else {
             log.iter().map(String::as_str).collect()
         };
-        j.observations.insert(id, j.observations.len());
-        j.telescopes.insert(id, telescope.into());
         out.push(
             "OBSERVATION",
             row([
@@ -98,6 +100,8 @@ fn observations(
                 ("FLAG_ROW", b(false)),
             ]),
         )?;
+        j.observations.insert(id, j.observations.len());
+        j.telescopes.insert(id, telescope.into());
     }
     Ok(())
 }
@@ -110,12 +114,14 @@ fn state_id(
     ids: &mut BTreeMap<StateKey, usize>,
     out: &mut ArchiveMetadata,
 ) -> Result<usize> {
+    let subscan_i32 =
+        i32::try_from(subscan).map_err(|_| invalid("subscan number exceeds i32 range"))?;
     // sdm::fillState visits every State row for each Main row. The final
     // inserted or matched ID is the one copied to the visibility records.
     let mut selected = None;
     for r in states.values() {
-        let sig = r.num("sig")?;
-        let reference = r.num("ref")?;
+        let sig = r.flag("sig")?;
+        let reference = r.flag("ref")?;
         let key = (sig, reference, subscan, obs_mode.to_owned());
         let next = ids.len();
         if let Some(&id) = ids.get(&key) {
@@ -129,7 +135,7 @@ fn state_id(
                 ("REF", b(reference)),
                 ("CAL", f(0.0)),
                 ("LOAD", f(0.0)),
-                ("SUB_SCAN", i(subscan as i32)),
+                ("SUB_SCAN", i(subscan_i32)),
                 ("OBS_MODE", s(obs_mode)),
                 ("FLAG_ROW", b(false)),
             ]),
@@ -145,14 +151,23 @@ fn joined(ids: Vec<usize>, map: &BTreeMap<usize, usize>, kind: &str) -> Result<V
         .collect()
 }
 
-fn main_entry(
-    root: &Path,
-    r: &Row,
+fn non_negative_i32_u32(r: &Row, key: &str) -> Result<u32> {
+    let value = r.num::<u32>(key)?;
+    if value > i32::MAX as u32 {
+        return Err(r.err(key, "out of i32 range"));
+    }
+    Ok(value)
+}
+
+struct MainKey {
+    eb: usize,
+    scan: u32,
+    subscan: u32,
     config_id: usize,
-    config: &Row,
-    j: &Joins,
     state: usize,
-) -> Result<MainEntry> {
+}
+
+fn main_entry(root: &Path, r: &Row, key: MainKey, config: &Row, j: &Joins) -> Result<MainEntry> {
     let processor_kind = match config.get("processorType")? {
         "CORRELATOR" => ProcessorKind::Correlator,
         "RADIOMETER" => ProcessorKind::Radiometer,
@@ -214,6 +229,7 @@ fn main_entry(
         "dataOid"
     })?;
     if !uid.starts_with("uid://")
+        || uid.len() <= "uid://".len()
         || !uid
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b":/_-".contains(&b))
@@ -224,29 +240,20 @@ fn main_entry(
     Ok(MainEntry {
         bdf: root.join("ASDMBinary").join(name),
         uid: uid.into(),
-        telescope: lookup(
-            &j.telescopes,
-            "ExecBlock",
-            r.id("execBlockId", "ExecBlock")?,
-        )?
-        .clone(),
-        config_id,
+        telescope: lookup(&j.telescopes, "ExecBlock", key.eb)?.clone(),
+        config_id: key.config_id,
         processor_kind,
         correlation_mode,
-        scan: r.num("scanNumber")?,
-        subscan: r.num("subscanNumber")?,
+        scan: key.scan,
+        subscan: key.subscan,
         field: *lookup(&j.fields, "Field", r.id("fieldId", "Field")?)?,
-        observation: *lookup(
-            &j.observations,
-            "ExecBlock",
-            r.id("execBlockId", "ExecBlock")?,
-        )?,
+        observation: *lookup(&j.observations, "ExecBlock", key.eb)?,
         processor: *lookup(
             &j.processors,
             "Processor",
             config.id("processorId", "Processor")?,
         )?,
-        state,
+        state: key.state,
         antennas,
         feeds,
         descriptions,
@@ -263,7 +270,7 @@ pub(super) fn selected_main(
     let mut ranges = Vec::new();
     let mut execs = BTreeSet::new();
     for r in table(root, "Scan")?.rows {
-        let scan = r.num::<u32>("scanNumber")?;
+        let scan = non_negative_i32_u32(&r, "scanNumber")?;
         if !requested.is_empty() && !requested.iter().any(|&(lo, hi)| (lo..=hi).contains(&scan)) {
             continue;
         }
@@ -274,10 +281,14 @@ pub(super) fn selected_main(
             return Err(invalid("empty scan interval"));
         }
         ranges.push(span);
-        if scans
-            .insert((eb, scan), r.vec::<String>("scanIntent")?)
-            .is_some()
+        let intents = r.vec::<String>("scanIntent")?;
+        if intents.is_empty()
+            || r.optional::<usize>("numIntent")?
+                .is_some_and(|n| n != intents.len())
         {
+            return Err(invalid("invalid Scan intent count"));
+        }
+        if scans.insert((eb, scan), intents).is_some() {
             return Err(invalid("duplicate Scan key"));
         }
     }
@@ -288,8 +299,8 @@ pub(super) fn selected_main(
     for r in table(root, "Subscan")?.rows {
         let key = (
             r.id("execBlockId", "ExecBlock")?,
-            r.num::<u32>("scanNumber")?,
-            r.num::<u32>("subscanNumber")?,
+            non_negative_i32_u32(&r, "scanNumber")?,
+            non_negative_i32_u32(&r, "subscanNumber")?,
         );
         if subscans
             .insert(key, r.get("subscanIntent")?.to_owned())
@@ -305,8 +316,8 @@ pub(super) fn selected_main(
     let mut state_ids = BTreeMap::new();
     for r in table(root, "Main")?.rows {
         let eb = r.id("execBlockId", "ExecBlock")?;
-        let scan = r.num::<u32>("scanNumber")?;
-        let sub = r.num("subscanNumber")?;
+        let scan = non_negative_i32_u32(&r, "scanNumber")?;
+        let sub = non_negative_i32_u32(&r, "subscanNumber")?;
         let Some(intents) = scans.get(&(eb, scan)) else {
             continue;
         };
@@ -330,8 +341,19 @@ pub(super) fn selected_main(
             return Err(invalid("invalid Main state association"));
         }
         let state = state_id(sub, &mode, &states, &mut state_ids, out)?;
-        out.main
-            .push(main_entry(root, &r, config_id, config, j, state)?);
+        out.main.push(main_entry(
+            root,
+            &r,
+            MainKey {
+                eb,
+                scan,
+                subscan: sub,
+                config_id,
+                state,
+            },
+            config,
+            j,
+        )?);
     }
     if out.main.is_empty() {
         return Err(invalid("no matching Main rows"));
@@ -382,4 +404,94 @@ pub(super) fn flags(rows: Vec<Row>, out: &mut ArchiveMetadata, j: &Joins) -> Res
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::{ArrayValue, Value};
+    use std::fs;
+
+    #[test]
+    fn observations_validates_time_range_and_quoted_observing_log_count() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("SBSummary.xml"),
+            "<SBSummaryTable><row><sBSummaryId>SBSummary_0</sBSummaryId>\
+             <sbSummaryUID><EntityRef entityId=\"uid://sb/1\" partId=\"X0\" entityTypeName=\"SBSummary\" documentVersion=\"1\"/></sbSummaryUID>\
+             </row></SBSummaryTable>",
+        )
+        .unwrap();
+        let write_eb = |start: i64, end: i64, nlog: usize, log: &str| {
+            fs::write(
+                tmp.path().join("ExecBlock.xml"),
+                format!(
+                    "<ExecBlockTable><row><execBlockId>ExecBlock_0</execBlockId>\
+                     <telescopeName>ALMA</telescopeName><startTime>{start}</startTime><endTime>{end}</endTime>\
+                     <projectUID><EntityRef entityId=\"uid://p/1\" partId=\"X0\" entityTypeName=\"Project\" documentVersion=\"1\"/></projectUID>\
+                     <sBSummaryId>SBSummary_0</sBSummaryId>\
+                     <execBlockUID><EntityRef entityId=\"uid://eb/1\" partId=\"X0\" entityTypeName=\"ExecBlock\" documentVersion=\"1\"/></execBlockUID>\
+                     <observerName>obs</observerName><numObservingLog>{nlog}</numObservingLog>\
+                     <observingLog>{log}</observingLog></row></ExecBlockTable>"
+                ),
+            )
+            .unwrap();
+        };
+        let execs = BTreeSet::from([0]);
+        let mut out = ArchiveMetadata {
+            limit: usize::MAX,
+            ..Default::default()
+        };
+        // Backwards time range rejected.
+        write_eb(200, 100, 1, "1 1 \"good weather\"");
+        assert!(observations(tmp.path(), &execs, &mut out, &mut Joins::default()).is_err());
+
+        // Mismatched numObservingLog rejected.
+        write_eb(100, 200, 2, "1 1 \"good weather\"");
+        assert!(observations(tmp.path(), &execs, &mut out, &mut Joins::default()).is_err());
+
+        // Quoted observingLog with spaces accepted.
+        write_eb(100, 200, 1, "1 1 \"good weather\"");
+        observations(tmp.path(), &execs, &mut out, &mut Joins::default()).unwrap();
+        let Some(Value::Array(ArrayValue::String(log))) = out.tables["OBSERVATION"][0].get("LOG")
+        else {
+            panic!("missing LOG");
+        };
+        assert_eq!(log[[0]], "good weather");
+    }
+
+    #[test]
+    fn processors_reject_negative_mode_id_and_state_accepts_numeric_booleans() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("CorrelatorMode.xml"),
+            "<CorrelatorModeTable/>",
+        )
+        .unwrap();
+        fs::write(
+            tmp.path().join("Processor.xml"),
+            "<ProcessorTable><row><processorId>Processor_0</processorId>\
+             <processorType>RADIOMETER</processorType><processorSubType>ALMA_RADIOMETER</processorSubType>\
+             <modeId>WVRMode_-1</modeId></row></ProcessorTable>",
+        )
+        .unwrap();
+        let mut out = ArchiveMetadata {
+            limit: usize::MAX,
+            ..Default::default()
+        };
+        assert!(processors(tmp.path(), &mut out, &mut Joins::default()).is_err());
+
+        fs::write(
+            tmp.path().join("State.xml"),
+            "<StateTable><row><stateId>State_0</stateId><sig>1</sig><ref>0</ref></row></StateTable>",
+        )
+        .unwrap();
+        let states = keyed(tmp.path(), "State", "stateId").unwrap();
+        let mut ids = BTreeMap::new();
+        assert_eq!(
+            state_id(1, "OBSERVE#ON", &states, &mut ids, &mut out).unwrap(),
+            0
+        );
+        assert!(state_id(u32::MAX, "OBSERVE#ON", &states, &mut ids, &mut out).is_err());
+    }
 }
