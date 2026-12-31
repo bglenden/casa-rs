@@ -15,7 +15,7 @@ use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{ColumnSchema, ColumnType, DataManagerKind, Table, TableInfo, TableOptions};
 use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
@@ -200,15 +200,9 @@ impl LogFilterTaql {
 /// Convert `SystemTime` to CASA TableLogSink TIME units: MJD seconds UTC.
 pub fn system_time_to_mjd_seconds(time: SystemTime) -> f64 {
     match time.duration_since(UNIX_EPOCH) {
-        Ok(duration) => duration_to_unix_seconds(duration) + UNIX_EPOCH_MJD_DAYS * SECONDS_PER_DAY,
-        Err(error) => {
-            UNIX_EPOCH_MJD_DAYS * SECONDS_PER_DAY - duration_to_unix_seconds(error.duration())
-        }
+        Ok(duration) => duration.as_secs_f64() + UNIX_EPOCH_MJD_DAYS * SECONDS_PER_DAY,
+        Err(error) => UNIX_EPOCH_MJD_DAYS * SECONDS_PER_DAY - error.duration().as_secs_f64(),
     }
-}
-
-fn duration_to_unix_seconds(duration: Duration) -> f64 {
-    duration.as_secs() as f64 + f64::from(duration.subsec_nanos()) / 1_000_000_000.0
 }
 
 fn trim_message(mut message: String) -> String {
@@ -424,19 +418,28 @@ impl CasaLogSink for CompositeSink {
     }
 
     fn write(&self, record: &CasaLogRecord) -> Result<(), CasaLoggingError> {
+        let mut first_error = None;
         for sink in &self.sinks {
-            if sink.enabled(record.priority) {
-                sink.write(record)?;
+            if sink.enabled(record.priority)
+                && let Err(error) = sink.write(record)
+                && first_error.is_none()
+            {
+                first_error = Some(error);
             }
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 
     fn flush(&self) -> Result<(), CasaLoggingError> {
+        let mut first_error = None;
         for sink in &self.sinks {
-            sink.flush()?;
+            if let Err(error) = sink.flush()
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 }
 
@@ -451,6 +454,36 @@ pub enum TableLogOpenMode {
     AppendExisting,
 }
 
+thread_local! {
+    static IN_LOG_TABLE_FLUSH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct FlushGuard {
+    previous: bool,
+}
+
+impl FlushGuard {
+    fn enter() -> Self {
+        let previous = IN_LOG_TABLE_FLUSH.with(|flag| flag.replace(true));
+        Self { previous }
+    }
+}
+
+impl Drop for FlushGuard {
+    fn drop(&mut self) {
+        IN_LOG_TABLE_FLUSH.with(|flag| flag.set(self.previous));
+    }
+}
+
+fn in_log_table_flush() -> bool {
+    IN_LOG_TABLE_FLUSH.with(std::cell::Cell::get)
+}
+
+#[derive(Debug, Default)]
+struct FlushState {
+    created: bool,
+}
+
 /// Buffered sink that writes casacore `TableLogSink` compatible rows.
 #[derive(Debug)]
 pub struct CasaTableLogSink {
@@ -458,6 +491,7 @@ pub struct CasaTableLogSink {
     threshold: CasaPriority,
     mode: TableLogOpenMode,
     pending: Mutex<Vec<CasaLogRecord>>,
+    flush_state: Mutex<FlushState>,
 }
 
 impl CasaTableLogSink {
@@ -468,6 +502,7 @@ impl CasaTableLogSink {
             threshold,
             mode,
             pending: Mutex::new(Vec::new()),
+            flush_state: Mutex::new(FlushState::default()),
         }
     }
 
@@ -480,16 +515,29 @@ impl CasaTableLogSink {
             .len())
     }
 
-    fn flush_records(&self, records: &[CasaLogRecord]) -> Result<(), CasaLoggingError> {
+    fn flush_records(
+        &self,
+        records: &[CasaLogRecord],
+        state: &mut FlushState,
+    ) -> Result<(), CasaLoggingError> {
         if records.is_empty() {
             return Ok(());
         }
-        let mut table = open_or_create_log_table(&self.path, self.mode)?;
+        // Table::open / Table::save emit tracing events (including SEVERE on
+        // save failure). Suppress CASA logging on this thread so flushing never
+        // re-enters CasaLogLayer, deadlocks flush_state, or logs itself.
+        let _guard = FlushGuard::enter();
+        let effective_mode = match self.mode {
+            TableLogOpenMode::CreateNew if state.created => TableLogOpenMode::AppendExisting,
+            mode => mode,
+        };
+        let mut table = open_or_create_log_table(&self.path, effective_mode)?;
         validate_log_table(&table)?;
         for record in records {
             table.add_row(log_record_to_row(record))?;
         }
         table.save(log_table_options(&self.path))?;
+        state.created = true;
         Ok(())
     }
 }
@@ -500,7 +548,7 @@ impl CasaLogSink for CasaTableLogSink {
     }
 
     fn write(&self, record: &CasaLogRecord) -> Result<(), CasaLoggingError> {
-        if !self.enabled(record.priority) {
+        if !self.enabled(record.priority) || in_log_table_flush() {
             return Ok(());
         }
         {
@@ -516,6 +564,10 @@ impl CasaLogSink for CasaTableLogSink {
     }
 
     fn flush(&self) -> Result<(), CasaLoggingError> {
+        let mut state = self
+            .flush_state
+            .lock()
+            .map_err(|_| CasaLoggingError::PoisonedLock)?;
         let records = {
             let mut pending = self
                 .pending
@@ -526,7 +578,7 @@ impl CasaLogSink for CasaTableLogSink {
             }
             std::mem::take(&mut *pending)
         };
-        if let Err(error) = self.flush_records(&records) {
+        if let Err(error) = self.flush_records(&records, &mut state) {
             let mut pending = self
                 .pending
                 .lock()
@@ -583,7 +635,15 @@ fn open_or_create_log_table(
     mode: TableLogOpenMode,
 ) -> Result<Table, CasaLoggingError> {
     match mode {
-        TableLogOpenMode::CreateNew => Ok(create_log_table()),
+        TableLogOpenMode::CreateNew => {
+            if path.symlink_metadata().is_ok() {
+                return Err(CasaLoggingError::Write(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("log table path already exists: {}", path.display()),
+                )));
+            }
+            Ok(create_log_table())
+        }
         TableLogOpenMode::AppendExisting => {
             Table::open(TableOptions::new(path)).map_err(Into::into)
         }
@@ -689,6 +749,9 @@ struct SinkThreshold {
 
 impl<S> Filter<S> for SinkThreshold {
     fn enabled(&self, metadata: &Metadata<'_>, _cx: &Context<'_, S>) -> bool {
+        if !metadata.is_span() && in_log_table_flush() {
+            return false;
+        }
         // Spans only name an event's location. `tracing::enabled!` asks with
         // a hint, which is not an event but is filtered as one.
         metadata.is_span()
@@ -728,6 +791,9 @@ where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
+        if in_log_table_flush() {
+            return;
+        }
         let metadata = event.metadata();
         let mut visitor = EventVisitor::default();
         event.record(&mut visitor);
@@ -822,10 +888,10 @@ impl Visit for EventVisitor {
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
         let rendered = format!("{value:?}");
         match field.name() {
-            "message" => self.message = Some(rendered.trim_matches('"').to_string()),
-            "casa.priority" => self.priority = Some(rendered.trim_matches('"').to_string()),
-            "casa.location" => self.location = Some(rendered.trim_matches('"').to_string()),
-            "casa.object_id" => self.object_id = Some(rendered.trim_matches('"').to_string()),
+            "message" => self.message = Some(rendered),
+            "casa.priority" => self.priority = Some(strip_outer_quotes(&rendered).to_string()),
+            "casa.location" => self.location = Some(strip_outer_quotes(&rendered).to_string()),
+            "casa.object_id" => self.object_id = Some(strip_outer_quotes(&rendered).to_string()),
             name => self.push_field(name, rendered),
         }
     }
@@ -842,6 +908,13 @@ impl Visit for EventVisitor {
             name => self.push_field(name, value),
         }
     }
+}
+
+fn strip_outer_quotes(rendered: &str) -> &str {
+    rendered
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .unwrap_or(rendered)
 }
 
 #[cfg(test)]
@@ -1133,5 +1206,149 @@ mod tests {
         assert_eq!(records(CasaPriority::Debug1), 1);
         assert_eq!(records(CasaPriority::Info), 0);
         assert_eq!(records(CasaPriority::Debug1), 1);
+    }
+
+    #[test]
+    fn table_log_sink_flush_does_not_reenter_tracing_on_success_or_failure() {
+        let _guard = crate::tracing_test_lock();
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let good_path = dir.path().join("good.log");
+        let good_sink = Arc::new(CasaTableLogSink::new(
+            &good_path,
+            CasaPriority::Info,
+            TableLogOpenMode::CreateNew,
+        ));
+        let mirror = Arc::new(MemorySink::new(CasaPriority::Info));
+        let composite = Arc::new(CompositeSink::new(vec![good_sink.clone(), mirror.clone()]));
+        let subscriber = tracing_subscriber::registry().with(CasaLogLayer::filtered(composite));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!("first warning");
+            tracing::error!("second error");
+        });
+        assert_eq!(good_sink.pending_len().unwrap(), 0);
+        assert_eq!(mirror.records().unwrap().len(), 2);
+        let reopened = Table::open(TableOptions::new(&good_path)).unwrap();
+        assert_eq!(reopened.row_count(), 2);
+
+        // Save failure on a regular file path must not recurse infinitely via Table::save's SEVERE event.
+        let blocked = dir.path().join("not_a_dir");
+        std::fs::write(&blocked, b"file").unwrap();
+        let failing_sink = Arc::new(CasaTableLogSink::new(
+            &blocked,
+            CasaPriority::Info,
+            TableLogOpenMode::CreateOrAppend,
+        ));
+        let failing_sub =
+            tracing_subscriber::registry().with(CasaLogLayer::filtered(failing_sink.clone()));
+        tracing::subscriber::with_default(failing_sub, || {
+            tracing::error!("trigger save error");
+        });
+        assert_eq!(failing_sink.pending_len().unwrap(), 1);
+    }
+
+    #[test]
+    fn create_new_rejects_existing_path_and_preserves_rows_across_flushes() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("existing.log");
+        std::fs::create_dir(&existing).unwrap();
+        let reject_sink =
+            CasaTableLogSink::new(&existing, CasaPriority::Info, TableLogOpenMode::CreateNew);
+        let err = reject_sink
+            .write(&CasaLogRecord::new(CasaPriority::Warn, "blocked", "test"))
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            CasaLoggingError::Write(ref io) if io.kind() == std::io::ErrorKind::AlreadyExists
+        ));
+        assert_eq!(reject_sink.pending_len().unwrap(), 1);
+
+        let fresh = dir.path().join("fresh.log");
+        let sink = CasaTableLogSink::new(&fresh, CasaPriority::Info, TableLogOpenMode::CreateNew);
+        sink.write(&CasaLogRecord::new(CasaPriority::Warn, "row-1", "test"))
+            .unwrap();
+        sink.write(&CasaLogRecord::new(CasaPriority::Severe, "row-2", "test"))
+            .unwrap();
+        let table = Table::open(TableOptions::new(&fresh)).unwrap();
+        assert_eq!(table.row_count(), 2);
+    }
+
+    #[test]
+    fn concurrent_table_log_flushes_do_not_drop_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("concurrent.log");
+        let sink = Arc::new(CasaTableLogSink::new(
+            &path,
+            CasaPriority::Info,
+            TableLogOpenMode::CreateOrAppend,
+        ));
+        std::thread::scope(|scope| {
+            for thread_id in 0..4 {
+                let sink = sink.clone();
+                scope.spawn(move || {
+                    for idx in 0..4 {
+                        sink.write(&CasaLogRecord::new(
+                            CasaPriority::Warn,
+                            format!("t{thread_id}-m{idx}"),
+                            "concurrent",
+                        ))
+                        .unwrap();
+                    }
+                });
+            }
+        });
+        sink.flush().unwrap();
+        let table = Table::open(TableOptions::new(&path)).unwrap();
+        assert_eq!(table.row_count(), 16);
+    }
+
+    struct FailingSink;
+
+    impl CasaLogSink for FailingSink {
+        fn enabled(&self, _priority: CasaPriority) -> bool {
+            true
+        }
+
+        fn write(&self, _record: &CasaLogRecord) -> Result<(), CasaLoggingError> {
+            Err(CasaLoggingError::Write(std::io::Error::other("boom")))
+        }
+
+        fn flush(&self) -> Result<(), CasaLoggingError> {
+            Err(CasaLoggingError::Write(std::io::Error::other("flush boom")))
+        }
+    }
+
+    #[test]
+    fn composite_sink_delivers_and_flushes_healthy_children_after_error() {
+        let healthy = Arc::new(MemorySink::new(CasaPriority::Info));
+        let composite = CompositeSink::new(vec![Arc::new(FailingSink), healthy.clone()]);
+        assert!(
+            composite
+                .write(&CasaLogRecord::new(CasaPriority::Severe, "alert", "test"))
+                .is_err()
+        );
+        assert!(composite.flush().is_err());
+        let records = healthy.records().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].message, "alert");
+    }
+
+    #[test]
+    fn event_visitor_preserves_quotes_in_formatted_messages() {
+        let _guard = crate::tracing_test_lock();
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let sink = Arc::new(MemorySink::new(CasaPriority::Info));
+        let subscriber = tracing_subscriber::registry().with(CasaLogLayer::filtered(sink.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!("missing column \"DATA\"");
+            tracing::info!("\"quoted\"");
+            tracing::info!(casa.location = ?"origin", "ok");
+        });
+        let records = sink.records().unwrap();
+        assert_eq!(records[0].message, "missing column \"DATA\"");
+        assert_eq!(records[1].message, "\"quoted\"");
+        assert_eq!(records[2].location, "origin");
     }
 }

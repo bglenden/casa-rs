@@ -136,6 +136,17 @@ pub(crate) fn write_f64_le(dst: &mut [u8], val: f64) {
 /// Uses LSB-first bit order within each byte, matching C++ casacore's
 /// `Conversion::bitToBool`.
 pub(crate) fn read_bool_bits(src: &[u8], bit_offset: usize, count: usize) -> Vec<bool> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let end_bit = bit_offset
+        .checked_add(count)
+        .expect("bit range overflows usize");
+    assert!(
+        end_bit.div_ceil(8) <= src.len(),
+        "bit range [{bit_offset}..{end_bit}) exceeds source buffer of {} bytes",
+        src.len()
+    );
     let mut result = Vec::with_capacity(count);
     for i in 0..count {
         let bit = bit_offset + i;
@@ -162,6 +173,17 @@ pub(crate) fn write_bool_bits_from_bytes(dst: &mut [u8], bit_offset: usize, valu
 }
 
 fn pack_bits<T: Copy>(dst: &mut [u8], bit_offset: usize, values: &[T], is_set: impl Fn(T) -> bool) {
+    if values.is_empty() {
+        return;
+    }
+    let end_bit = bit_offset
+        .checked_add(values.len())
+        .expect("bit range overflows usize");
+    assert!(
+        end_bit.div_ceil(8) <= dst.len(),
+        "bit range [{bit_offset}..{end_bit}) exceeds destination buffer of {} bytes",
+        dst.len()
+    );
     // Assemble each aligned output byte once. Preserve neighboring cells
     // when a range begins or ends inside a byte.
     let (bit_offset, values) = if bit_offset.is_multiple_of(8) && values.len() >= 8 {
@@ -225,85 +247,115 @@ pub(crate) fn read_f64_le(src: &[u8]) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// Bulk slice reads (big-endian)
+// Bulk slice reads (big-endian and little-endian)
 // ---------------------------------------------------------------------------
 
+fn read_slice_chunks<T, const N: usize>(
+    src: &[u8],
+    count: usize,
+    decode: impl Fn([u8; N]) -> T,
+) -> Vec<T> {
+    let byte_len = count
+        .checked_mul(N)
+        .expect("canonical slice byte length overflows usize");
+    assert!(
+        byte_len <= src.len(),
+        "canonical slice requires {byte_len} bytes, source has {}",
+        src.len()
+    );
+    src[..byte_len]
+        .as_chunks::<N>()
+        .0
+        .iter()
+        .copied()
+        .map(decode)
+        .collect()
+}
+
 pub(crate) fn read_i16_slice_be(src: &[u8], count: usize) -> Vec<i16> {
-    (0..count).map(|i| read_i16_be(&src[i * 2..])).collect()
+    read_slice_chunks(src, count, i16::from_be_bytes)
 }
 
 pub(crate) fn read_u16_slice_be(src: &[u8], count: usize) -> Vec<u16> {
-    (0..count).map(|i| read_u16_be(&src[i * 2..])).collect()
+    read_slice_chunks(src, count, u16::from_be_bytes)
 }
 
 pub(crate) fn read_i32_slice_be(src: &[u8], count: usize) -> Vec<i32> {
-    (0..count).map(|i| read_i32_be(&src[i * 4..])).collect()
+    read_slice_chunks(src, count, i32::from_be_bytes)
 }
 
 pub(crate) fn read_u32_slice_be(src: &[u8], count: usize) -> Vec<u32> {
-    (0..count).map(|i| read_u32_be(&src[i * 4..])).collect()
+    read_slice_chunks(src, count, u32::from_be_bytes)
 }
 
 pub(crate) fn read_i64_slice_be(src: &[u8], count: usize) -> Vec<i64> {
-    (0..count).map(|i| read_i64_be(&src[i * 8..])).collect()
+    read_slice_chunks(src, count, i64::from_be_bytes)
 }
 
 pub(crate) fn read_f32_slice_be(src: &[u8], count: usize) -> Vec<f32> {
-    (0..count).map(|i| read_f32_be(&src[i * 4..])).collect()
+    read_slice_chunks(src, count, f32::from_be_bytes)
 }
 
 pub(crate) fn read_f64_slice_be(src: &[u8], count: usize) -> Vec<f64> {
-    (0..count).map(|i| read_f64_be(&src[i * 8..])).collect()
+    read_slice_chunks(src, count, f64::from_be_bytes)
 }
 
-// ---------------------------------------------------------------------------
-// Bulk slice reads (little-endian)
-// ---------------------------------------------------------------------------
-
 pub(crate) fn read_i16_slice_le(src: &[u8], count: usize) -> Vec<i16> {
-    (0..count).map(|i| read_i16_le(&src[i * 2..])).collect()
+    read_slice_chunks(src, count, i16::from_le_bytes)
 }
 
 pub(crate) fn read_u16_slice_le(src: &[u8], count: usize) -> Vec<u16> {
-    (0..count).map(|i| read_u16_le(&src[i * 2..])).collect()
+    read_slice_chunks(src, count, u16::from_le_bytes)
 }
 
 pub(crate) fn read_i32_slice_le(src: &[u8], count: usize) -> Vec<i32> {
-    (0..count).map(|i| read_i32_le(&src[i * 4..])).collect()
+    read_slice_chunks(src, count, i32::from_le_bytes)
 }
 
 pub(crate) fn read_u32_slice_le(src: &[u8], count: usize) -> Vec<u32> {
-    (0..count).map(|i| read_u32_le(&src[i * 4..])).collect()
+    read_slice_chunks(src, count, u32::from_le_bytes)
 }
 
 pub(crate) fn read_i64_slice_le(src: &[u8], count: usize) -> Vec<i64> {
-    (0..count).map(|i| read_i64_le(&src[i * 8..])).collect()
+    read_slice_chunks(src, count, i64::from_le_bytes)
 }
 
 pub(crate) fn read_f32_slice_le(src: &[u8], count: usize) -> Vec<f32> {
-    (0..count).map(|i| read_f32_le(&src[i * 4..])).collect()
+    read_slice_chunks(src, count, f32::from_le_bytes)
 }
 
 pub(crate) fn read_f64_slice_le(src: &[u8], count: usize) -> Vec<f64> {
-    (0..count).map(|i| read_f64_le(&src[i * 8..])).collect()
+    read_slice_chunks(src, count, f64::from_le_bytes)
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 /// Test whether memory order is also logical column-major order.
 /// Contiguous arrays with a negative stride still need to be reordered.
 pub(super) fn is_fortran_contiguous(shape: &[usize], strides: &[isize]) -> bool {
+    if shape.len() != strides.len() {
+        return false;
+    }
+    if shape.contains(&0) {
+        return true;
+    }
     let mut expected = 1isize;
     for (&dim, &stride) in shape.iter().zip(strides.iter()) {
         if dim > 1 && stride != expected {
             return false;
         }
-        expected = expected.saturating_mul(dim.max(1) as isize);
+        let Ok(extent) = isize::try_from(dim) else {
+            return false;
+        };
+        let Some(next) = expected.checked_mul(extent) else {
+            return false;
+        };
+        expected = next;
     }
     true
 }
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -396,5 +448,73 @@ mod tests {
         write_f64_be(&mut data[0..8], 1.5);
         write_f64_be(&mut data[8..16], -99.5);
         assert_eq!(read_f64_slice_be(&data, 2), vec![1.5, -99.5]);
+    }
+
+    #[test]
+    fn float_codecs_preserve_nan_inf_and_negative_zero_bits() {
+        let f32_cases = [
+            0x8000_0000_u32, // -0.0
+            0x7f80_0000_u32, // +inf
+            0xff80_0000_u32, // -inf
+            0x7fc0_1234_u32, // quiet NaN with payload
+        ];
+        let mut buf4 = [0u8; 4];
+        for bits in f32_cases {
+            let val = f32::from_bits(bits);
+            write_f32_be(&mut buf4, val);
+            assert_eq!(read_f32_be(&buf4).to_bits(), bits);
+            write_f32_le(&mut buf4, val);
+            assert_eq!(read_f32_le(&buf4).to_bits(), bits);
+        }
+
+        let f64_cases = [
+            0x8000_0000_0000_0000_u64, // -0.0
+            0x7ff0_0000_0000_0000_u64, // +inf
+            0xfff0_0000_0000_0000_u64, // -inf
+            0x7ff8_0000_0000_5678_u64, // quiet NaN with payload
+        ];
+        let mut buf8 = [0u8; 8];
+        for bits in f64_cases {
+            let val = f64::from_bits(bits);
+            write_f64_be(&mut buf8, val);
+            assert_eq!(read_f64_be(&buf8).to_bits(), bits);
+            write_f64_le(&mut buf8, val);
+            assert_eq!(read_f64_le(&buf8).to_bits(), bits);
+        }
+    }
+
+    #[test]
+    fn empty_bool_and_slice_reads_accept_empty_buffers() {
+        assert!(read_bool_bits(&[], 0, 0).is_empty());
+        let mut empty = [];
+        write_bool_bits(&mut empty, 0, &[]);
+        assert!(read_i32_slice_le(&[], 0).is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "exceeds source buffer")]
+    fn read_bool_bits_rejects_out_of_bounds_before_allocating() {
+        let _ = read_bool_bits(&[0u8; 1], 4, 5);
+    }
+
+    #[test]
+    #[should_panic(expected = "canonical slice requires")]
+    fn read_slice_rejects_short_buffer_before_allocating() {
+        let _ = read_i64_slice_be(&[0u8; 7], 1);
+    }
+
+    #[test]
+    fn is_fortran_contiguous_handles_mismatched_empty_and_overflow_cases() {
+        assert!(is_fortran_contiguous(&[2, 3, 4], &[1, 2, 6]));
+        assert!(is_fortran_contiguous(&[2, 1, 3], &[1, 99, 2]));
+        assert!(!is_fortran_contiguous(&[2, 3], &[3, 1]));
+        assert!(!is_fortran_contiguous(&[2, 3], &[1, -2]));
+        assert!(!is_fortran_contiguous(&[2, 3], &[1]));
+        assert!(!is_fortran_contiguous(&[2], &[1, 2]));
+        assert!(is_fortran_contiguous(&[0, 3], &[1, 0]));
+        assert!(!is_fortran_contiguous(
+            &[isize::MAX as usize, 2, 2],
+            &[1, isize::MAX, isize::MAX]
+        ));
     }
 }

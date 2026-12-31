@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-#![allow(dead_code)]
 
 use casa_core::PrimitiveType;
 
@@ -97,7 +96,22 @@ impl CasacoreDataType {
     }
 
     pub(crate) fn is_scalar(self) -> bool {
-        (self as i32) <= Self::TpString as i32 && self != Self::TpTable || self == Self::TpInt64
+        matches!(
+            self,
+            Self::TpBool
+                | Self::TpChar
+                | Self::TpUChar
+                | Self::TpShort
+                | Self::TpUShort
+                | Self::TpInt
+                | Self::TpUInt
+                | Self::TpFloat
+                | Self::TpDouble
+                | Self::TpComplex
+                | Self::TpDComplex
+                | Self::TpString
+                | Self::TpInt64
+        )
     }
 
     pub(crate) fn from_primitive_type(pt: PrimitiveType, is_array: bool) -> Self {
@@ -204,23 +218,19 @@ pub(crate) const RECORD_COLUMN_CLASS_NAME: &str = "ScalarRecordColumnDesc";
 /// `>`), and `ScalarRecordColumnDesc`.
 pub(crate) fn parse_column_class_name(class_name: &str) -> Option<ColumnClassInfo> {
     if class_name == RECORD_COLUMN_CLASS_NAME {
-        Some(ColumnClassInfo::Record)
-    } else if let Some(inner) = class_name.strip_prefix("ScalarColumnDesc<") {
-        // Strip optional closing '>' (legacy Rust format) then trim spaces
-        let inner = inner.strip_suffix('>').unwrap_or(inner).trim();
-        casacore_type_name_to_primitive(inner).map(|pt| ColumnClassInfo::Typed {
-            primitive_type: pt,
-            is_array: false,
-        })
-    } else if let Some(inner) = class_name.strip_prefix("ArrayColumnDesc<") {
-        let inner = inner.strip_suffix('>').unwrap_or(inner).trim();
-        casacore_type_name_to_primitive(inner).map(|pt| ColumnClassInfo::Typed {
-            primitive_type: pt,
-            is_array: true,
-        })
-    } else {
-        None
+        return Some(ColumnClassInfo::Record);
     }
+    let (inner, is_array) = if let Some(inner) = class_name.strip_prefix("ScalarColumnDesc<") {
+        (inner, false)
+    } else {
+        (class_name.strip_prefix("ArrayColumnDesc<")?, true)
+    };
+    // Strip optional closing '>' (legacy Rust format) then trim spaces.
+    let inner = inner.strip_suffix('>').unwrap_or(inner).trim();
+    casacore_type_name_to_primitive(inner).map(|primitive_type| ColumnClassInfo::Typed {
+        primitive_type,
+        is_array,
+    })
 }
 
 /// Map a casacore type name to PrimitiveType.
@@ -242,5 +252,97 @@ fn casacore_type_name_to_primitive(name: &str) -> Option<PrimitiveType> {
         "String" => Some(PrimitiveType::String),
         "Int64" => Some(PrimitiveType::Int64),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_PRIMITIVES: [PrimitiveType; 12] = [
+        PrimitiveType::Bool,
+        PrimitiveType::UInt8,
+        PrimitiveType::Int16,
+        PrimitiveType::UInt16,
+        PrimitiveType::Int32,
+        PrimitiveType::UInt32,
+        PrimitiveType::Float32,
+        PrimitiveType::Float64,
+        PrimitiveType::Complex32,
+        PrimitiveType::Complex64,
+        PrimitiveType::String,
+        PrimitiveType::Int64,
+    ];
+
+    #[test]
+    fn from_i32_covers_exact_casacore_discriminants() {
+        assert!(CasacoreDataType::from_i32(-1).is_none());
+        assert!(CasacoreDataType::from_i32(31).is_none());
+        for code in 0..=30 {
+            let dt = CasacoreDataType::from_i32(code).expect("valid casacore DataType");
+            assert_eq!(dt as i32, code);
+        }
+    }
+
+    #[test]
+    fn primitive_type_and_scalar_classification_invariants() {
+        for pt in ALL_PRIMITIVES {
+            let scalar = CasacoreDataType::from_primitive_type(pt, false);
+            let array = CasacoreDataType::from_primitive_type(pt, true);
+            assert!(scalar.is_scalar());
+            assert!(!array.is_scalar());
+            assert_eq!(scalar.to_primitive_type(), Some(pt));
+            assert_eq!(array.to_primitive_type(), Some(pt));
+        }
+        assert!(CasacoreDataType::TpChar.is_scalar());
+        assert_eq!(CasacoreDataType::TpChar.to_primitive_type(), None);
+        assert!(!CasacoreDataType::TpTable.is_scalar());
+        assert!(!CasacoreDataType::TpRecord.is_scalar());
+        assert!(!CasacoreDataType::TpOther.is_scalar());
+        assert!(!CasacoreDataType::TpQuantity.is_scalar());
+    }
+
+    #[test]
+    fn column_class_names_use_eight_char_casacore_padding_and_round_trip() {
+        for pt in ALL_PRIMITIVES {
+            let scalar = scalar_column_class_name(pt);
+            let array = array_column_class_name(pt);
+            assert_eq!(scalar.strip_prefix("ScalarColumnDesc<").unwrap().len(), 8);
+            assert_eq!(array.strip_prefix("ArrayColumnDesc<").unwrap().len(), 8);
+            assert_eq!(
+                parse_column_class_name(scalar),
+                Some(ColumnClassInfo::Typed {
+                    primitive_type: pt,
+                    is_array: false,
+                })
+            );
+            assert_eq!(
+                parse_column_class_name(array),
+                Some(ColumnClassInfo::Typed {
+                    primitive_type: pt,
+                    is_array: true,
+                })
+            );
+        }
+        assert_eq!(
+            parse_column_class_name(RECORD_COLUMN_CLASS_NAME),
+            Some(ColumnClassInfo::Record)
+        );
+        assert_eq!(
+            parse_column_class_name("ScalarColumnDesc<Float>"),
+            Some(ColumnClassInfo::Typed {
+                primitive_type: PrimitiveType::Float32,
+                is_array: false,
+            })
+        );
+        assert_eq!(
+            parse_column_class_name("ArrayColumnDesc<Double>"),
+            Some(ColumnClassInfo::Typed {
+                primitive_type: PrimitiveType::Float64,
+                is_array: true,
+            })
+        );
+        assert_eq!(parse_column_class_name("ScalarColumnDesc<Unknown>"), None);
+        assert_eq!(parse_column_class_name("OtherDesc<Int>"), None);
     }
 }

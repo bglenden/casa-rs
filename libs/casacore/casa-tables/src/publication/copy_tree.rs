@@ -90,7 +90,7 @@ pub fn preserve_replacement_tree_entries(source: &Path, target: &Path) -> io::Re
 
 fn managed_table_file(name: &OsStr, file_type: FileType) -> bool {
     name.to_str().is_some_and(|name| {
-        matches!(name, "table.dat" | "table.info" | "table.lock")
+        matches!(name, "table.dat" | "table.info" | "table.lock" | "table.mf")
             || file_type.is_file()
                 && (name == "table.dat_tmp"
                     || crate::storage::table_control::is_staged_table_dat(name))
@@ -102,9 +102,11 @@ pub fn table_manager_file_sequence(name: &OsStr) -> Option<u32> {
     let suffix = name.to_str()?.strip_prefix("table.f")?;
     let extension = suffix.trim_start_matches(|character: char| character.is_ascii_digit());
     if matches!(extension, "" | "i" | "asdmindex")
-        || extension
-            .strip_prefix("_TSM")
-            .is_some_and(|cube| cube.parse::<u32>().is_ok())
+        || extension.strip_prefix("_TSM").is_some_and(|cube| {
+            !cube.is_empty()
+                && cube.bytes().all(|byte| byte.is_ascii_digit())
+                && cube.parse::<u32>().is_ok()
+        })
     {
         suffix[..suffix.len() - extension.len()].parse().ok()
     } else {
@@ -192,7 +194,31 @@ fn copy_tree(
             "Expected a table directory",
         ));
     }
+    reject_target_inside_source(source, target)?;
     copy_directory(source, target, &metadata, external_root, shared_root_files)
+}
+
+fn reject_target_inside_source(source: &Path, target: &Path) -> io::Result<()> {
+    let canonical_source = source.canonicalize()?;
+    let mut probe = target;
+    while let Some(parent) = probe.parent() {
+        let check = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if check.exists() {
+            if check.canonicalize()?.starts_with(&canonical_source) {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "Destination path lies inside the source directory tree",
+                ));
+            }
+            break;
+        }
+        probe = parent;
+    }
+    Ok(())
 }
 
 fn copy_directory(
@@ -209,7 +235,7 @@ fn copy_directory(
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         #[cfg(unix)]
-        if is_table && entry.file_name() == LOCK_FILE_NAME {
+        if is_table && entry.file_name() == LOCK_FILE_NAME && entry.file_type()?.is_file() {
             copy_table_lock(source, target)?;
             continue;
         }
@@ -275,7 +301,7 @@ fn copy_entry(source: &Path, target: &Path) -> io::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             use std::os::unix::fs::MetadataExt;
-            if metadata.blocks() < metadata.len() / 512 && copy_sparse(source, target, &metadata)? {
+            if metadata.blocks() < metadata.len() / 512 && copy_sparse(source, target)? {
                 return Ok(());
             }
         }
@@ -323,25 +349,54 @@ fn try_clonefile(source: &Path, target: &Path) -> io::Result<bool> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn copy_sparse(source: &Path, target: &Path, metadata: &Metadata) -> io::Result<bool> {
-    use std::fs::File;
+fn copy_sparse(source: &Path, target: &Path) -> io::Result<bool> {
+    use std::fs::{File, OpenOptions};
     use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::fs::OpenOptionsExt;
 
-    let mut input = File::open(source)?;
+    let mut input = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(source)?;
+    let input_meta = input.metadata()?;
+    if !input_meta.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "Table entry {} changed before sparse copy",
+                source.display()
+            ),
+        ));
+    }
+    let file_len = input_meta.len();
     let mut offset = 0;
     let mut data = next_extent(&input, offset, libc::SEEK_DATA);
-    if matches!(&data, Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOTSUP)))
-    {
+    if matches!(
+        &data,
+        Err(error)
+            if error
+                .raw_os_error()
+                .is_some_and(|code| code == libc::EINVAL
+                    || code == libc::ENOTSUP
+                    || code == libc::EOPNOTSUPP)
+    ) {
         return Ok(false);
     }
     let mut output = File::create_new(target)?;
     #[cfg(target_os = "macos")]
     let block_size = destination_block_size(&output)?;
     while let Some(start) = data? {
-        let end = next_extent(&input, start, libc::SEEK_HOLE)?.unwrap_or(metadata.len());
+        let end = next_extent(&input, start, libc::SEEK_HOLE)?.unwrap_or(file_len);
+        if end <= start || end > file_len {
+            return Err(io::Error::new(
+                ErrorKind::UnexpectedEof,
+                "Table extent changed during copy",
+            ));
+        }
+        let extent_len = end - start;
         input.seek(SeekFrom::Start(start))?;
         output.seek(SeekFrom::Start(start))?;
-        if io::copy(&mut (&mut input).take(end - start), &mut output)? != end - start {
+        if io::copy(&mut (&mut input).take(extent_len), &mut output)? != extent_len {
             return Err(io::Error::new(
                 ErrorKind::UnexpectedEof,
                 "Table extent changed during copy",
@@ -352,8 +407,10 @@ fn copy_sparse(source: &Path, target: &Path, metadata: &Metadata) -> io::Result<
         offset = end;
         data = next_extent(&input, offset, libc::SEEK_DATA);
     }
-    output.set_len(metadata.len())?;
-    output.set_permissions(metadata.permissions())?;
+    output.set_len(file_len)?;
+    #[cfg(target_os = "macos")]
+    preserve_sparse_gap(&output, offset, file_len, block_size)?;
+    output.set_permissions(input_meta.permissions())?;
     Ok(true)
 }
 
@@ -385,18 +442,26 @@ fn preserve_sparse_gap(
 ) -> io::Result<()> {
     use std::os::fd::AsRawFd;
 
-    let start = start.next_multiple_of(block_size);
+    let Some(start) = start.checked_next_multiple_of(block_size) else {
+        return Ok(());
+    };
     let end = end / block_size * block_size;
     if start >= end {
         return Ok(());
     }
+    let (Ok(fp_offset), Ok(fp_length)) = (
+        libc::off_t::try_from(start),
+        libc::off_t::try_from(end - start),
+    ) else {
+        return Ok(());
+    };
     // APFS can allocate skipped ranges when the copied file is closed.
     // Punch only ranges that the source filesystem reported as holes.
     let gap = libc::fpunchhole_t {
         fp_flags: 0,
         reserved: 0,
-        fp_offset: start as libc::off_t,
-        fp_length: (end - start) as libc::off_t,
+        fp_offset,
+        fp_length,
     };
     // SAFETY: the descriptor is live and the argument uses Darwin's ABI.
     if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PUNCHHOLE, &gap) } == 0 {
@@ -416,8 +481,10 @@ fn preserve_sparse_gap(
 fn next_extent(file: &std::fs::File, offset: u64, whence: libc::c_int) -> io::Result<Option<u64>> {
     use std::os::fd::AsRawFd;
 
+    let seek_offset = libc::off_t::try_from(offset)
+        .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "sparse extent offset overflow"))?;
     // SAFETY: this is a live file descriptor and does not outlive the call.
-    let result = unsafe { libc::lseek(file.as_raw_fd(), offset as libc::off_t, whence) };
+    let result = unsafe { libc::lseek(file.as_raw_fd(), seek_offset, whence) };
     if result >= 0 {
         return Ok(Some(result as u64));
     }
@@ -683,5 +750,102 @@ mod tests {
 
     fn open_lock(table: &Path) -> LockFile {
         LockFile::create_or_open(table, false, 0., false).unwrap()
+    }
+
+    #[test]
+    fn managed_table_file_excludes_obsolete_multifile_and_rejects_symlink_multifile() {
+        let scratch = tempfile::tempdir().unwrap();
+        let source = scratch.path().join("source");
+        let replacement = scratch.path().join("replacement");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&replacement).unwrap();
+        fs::write(source.join("table.dat"), b"source").unwrap();
+        fs::write(source.join("table.mf"), b"obsolete multifile").unwrap();
+        fs::write(source.join("notes.txt"), b"keep me").unwrap();
+        fs::write(replacement.join("table.dat"), b"replacement").unwrap();
+
+        preserve_replacement_tree_entries(&source, &replacement).unwrap();
+        assert!(!replacement.join("table.mf").exists());
+        assert_eq!(fs::read(replacement.join("notes.txt")).unwrap(), b"keep me");
+
+        let external = scratch.path().join("external.mf");
+        fs::write(&external, b"outside").unwrap();
+        std::os::unix::fs::symlink(&external, replacement.join("table.mf")).unwrap();
+        let err = write_private_table_preserving_modes(&replacement, || Ok(())).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn table_manager_file_sequence_requires_unsigned_ascii_digits() {
+        assert_eq!(table_manager_file_sequence(OsStr::new("table.f0")), Some(0));
+        assert_eq!(
+            table_manager_file_sequence(OsStr::new("table.f12_TSM3")),
+            Some(12)
+        );
+        assert_eq!(
+            table_manager_file_sequence(OsStr::new("table.f0_TSM+1")),
+            None
+        );
+        assert_eq!(
+            table_manager_file_sequence(OsStr::new("table.f0_TSM-1")),
+            None
+        );
+        assert_eq!(
+            table_manager_file_sequence(OsStr::new("table.f0_TSM")),
+            None
+        );
+    }
+
+    #[test]
+    fn copy_locked_table_tree_rejects_destination_inside_source() {
+        let scratch = tempfile::tempdir().unwrap();
+        let source = scratch.path().join("table");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("table.dat"), b"0").unwrap();
+        let nested = source.join("nested");
+        let err = copy_locked_table_tree(&source, &nested).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert!(!nested.exists());
+    }
+
+    #[test]
+    fn copy_locked_table_tree_preserves_symlinked_table_lock_as_symlink() {
+        let scratch = tempfile::tempdir().unwrap();
+        let source = scratch.path().join("source");
+        let target = scratch.path().join("target");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("table.dat"), b"0").unwrap();
+        std::os::unix::fs::symlink("missing_lock_target", source.join("table.lock")).unwrap();
+
+        copy_locked_table_tree(&source, &target).unwrap();
+        assert_eq!(
+            fs::read_link(target.join("table.lock")).unwrap(),
+            Path::new("missing_lock_target")
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn copy_entry_copies_sparse_files_with_leading_middle_and_trailing_holes() {
+        use std::io::{Seek, SeekFrom, Write};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let source = scratch.path().join("sparse.bin");
+        let target = scratch.path().join("copied.bin");
+        let total_len = 512 * 1024;
+        {
+            let mut file = fs::File::create(&source).unwrap();
+            file.seek(SeekFrom::Start(64 * 1024)).unwrap();
+            file.write_all(b"extent-one").unwrap();
+            file.seek(SeekFrom::Start(256 * 1024)).unwrap();
+            file.write_all(b"extent-two").unwrap();
+            file.set_len(total_len).unwrap();
+        }
+
+        copy_entry(&source, &target).unwrap();
+        let expected = fs::read(&source).unwrap();
+        let actual = fs::read(&target).unwrap();
+        assert_eq!(actual.len() as u64, total_len);
+        assert_eq!(actual, expected);
     }
 }
