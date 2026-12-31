@@ -987,7 +987,7 @@ mod tests {
     fn channel_dedup_scales_linearly_and_preserves_order_across_many_segments() {
         let mut segments = Vec::new();
         for i in 0..300 {
-            let start = (i % 16) as i32;
+            let start = i % 16;
             segments.push(ChannelSelectionSegment {
                 start,
                 end: 127,
