@@ -126,7 +126,7 @@ pub(super) fn project(
     } else {
         1e-12
     };
-    if x.abs() > 1.0 + tolerance || y.abs() > 1.0 + tolerance {
+    if !x.is_finite() || !y.is_finite() || x.abs() > 1.0 + tolerance || y.abs() > 1.0 + tolerance {
         return Err(boundary(kind));
     }
     let (x_offset, y_offset) = face.offset();
@@ -319,6 +319,39 @@ mod tests {
             let canonical = deproject(kind, 6.0 * FRAC_PI_4, 0.0).unwrap();
             let alias = deproject(kind, -2.0 * FRAC_PI_4, 0.0).unwrap();
             assert_eq!(canonical, alias, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn cube_rejects_nan_and_roundtrips_all_six_faces() {
+        for kind in [
+            ProjectionType::TSC,
+            ProjectionType::CSC,
+            ProjectionType::QSC,
+        ] {
+            assert!(project(kind, f64::NAN, 0.0).is_err());
+            assert!(deproject(kind, f64::NAN, 0.0).is_err());
+            let tol = if kind == ProjectionType::CSC {
+                5e-4
+            } else {
+                1e-12
+            };
+            for (phi, theta) in [
+                (0.2, 1.3),
+                (0.2, 0.1),
+                (1.4, 0.1),
+                (3.0, 0.1),
+                (-1.4, 0.1),
+                (0.2, -1.3),
+            ] {
+                let (x, y) = project(kind, phi, theta).unwrap();
+                let (phi2, theta2) = deproject(kind, x, y).unwrap();
+                assert!((phi2 - phi).abs() < tol, "{kind:?}: {phi} -> {phi2}");
+                assert!(
+                    (theta2 - theta).abs() < tol,
+                    "{kind:?}: {theta} -> {theta2}"
+                );
+            }
         }
     }
 }

@@ -72,7 +72,7 @@ impl Conic {
                 let (t1, t2) = (tangent(first), tangent(second));
                 let (_, c1) = wcslib_sin_cos_degrees(first);
                 let (_, c2) = wcslib_sin_cos_degrees(second);
-                let cone = if first == second {
+                let cone = if (second - first).abs() < 1e-7 {
                     sin_sigma
                 } else {
                     (c2 / c1).ln() / (t2 / t1).ln()
@@ -143,7 +143,7 @@ impl Conic {
 
     pub(super) fn deproject(&self, x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
         let relative_y = self.fiducial_radius - y;
-        let r = x.hypot(relative_y).copysign(self.mean_latitude);
+        let r = x.hypot(relative_y).copysign(self.cone);
         let angle = if r == 0.0 {
             0.0
         } else {
@@ -163,16 +163,62 @@ impl Conic {
                 sine.clamp(-1.0, 1.0).asin()
             }
             Radius::Orthomorphic { scale } => {
-                if r == 0.0 && self.cone > 0.0 {
-                    return Err(bad_projection("Pixel is outside the COO projection"));
+                if r == 0.0 {
+                    FRAC_PI_2.copysign(self.cone)
+                } else {
+                    FRAC_PI_2 - 2.0 * (r / scale).powf(1.0 / self.cone).atan()
                 }
-                FRAC_PI_2 - 2.0 * (r / scale).powf(1.0 / self.cone).atan()
             }
         };
         if phi.abs() <= PI + 1e-13 && theta.abs() <= FRAC_PI_2 + 1e-13 {
             Ok((phi.clamp(-PI, PI), theta.clamp(-FRAC_PI_2, FRAC_PI_2)))
         } else {
             Err(bad_projection("Pixel is outside the conic projection"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coo_roundtrips_convergent_poles_and_avoids_tiny_delta_cancellation() {
+        for (sigma, pole) in [(45.0, FRAC_PI_2), (-45.0, -FRAC_PI_2)] {
+            let coo = Conic::new(ProjectionType::COO, &[sigma, 15.0]).unwrap();
+            let (x, y) = coo.project(0.0, pole).unwrap();
+            let (phi, theta) = coo.deproject(x, y).unwrap();
+            assert_eq!(phi, 0.0);
+            assert!((theta - pole).abs() < 1e-12);
+        }
+
+        let exact = Conic::new(ProjectionType::COO, &[45.0, 0.0]).unwrap();
+        let tiny = Conic::new(ProjectionType::COO, &[45.0, 1e-10]).unwrap();
+        let (x0, y0) = exact
+            .project(30.0_f64.to_radians(), 60.0_f64.to_radians())
+            .unwrap();
+        let (x1, y1) = tiny
+            .project(30.0_f64.to_radians(), 60.0_f64.to_radians())
+            .unwrap();
+        assert!((x1 - x0).abs() < 1e-12 && (y1 - y0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn all_four_conics_roundtrip_both_hemispheres() {
+        for kind in [
+            ProjectionType::COP,
+            ProjectionType::COD,
+            ProjectionType::COE,
+            ProjectionType::COO,
+        ] {
+            for sign in [-1.0, 1.0] {
+                let conic = Conic::new(kind, &[30.0 * sign, 10.0]).unwrap();
+                let (phi, theta) = (0.4, 0.5 * sign);
+                let (x, y) = conic.project(phi, theta).unwrap();
+                let (phi2, theta2) = conic.deproject(x, y).unwrap();
+                assert!((phi2 - phi).abs() < 1e-12, "{kind:?} {sign}");
+                assert!((theta2 - theta).abs() < 1e-12, "{kind:?} {sign}");
+            }
         }
     }
 }

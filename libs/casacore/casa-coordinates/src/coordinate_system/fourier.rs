@@ -24,8 +24,13 @@ impl CoordinateSystem {
                 got: shape.len(),
             });
         }
-        if axes.is_empty() || shape.contains(&0) {
+        if axes.is_empty() {
             return Err(failed("You have not specified any axes to transform"));
+        }
+        if shape.contains(&0) {
+            return Err(failed(
+                "Image shape must have positive lengths along all axes",
+            ));
         }
         let mut active = vec![false; ndim];
         for &axis in axes {
@@ -112,13 +117,19 @@ fn fourier_coordinate(
             let source_unit = units[0].clone();
             let canonical = inverse_axis_units(&mut names[0], &mut units[0])?;
             increment[0] = convert_increment(increment[0], &source_unit, &canonical)?;
-            Array2::eye(n)
+            invert_pc(
+                &Array2::from_elem((1, 1), spectral.linear_transform()),
+                lengths,
+            )?
         }
         CoordinateModel::Tabular(table) if table.pixel_values().is_empty() => {
             let source_unit = units[0].clone();
             let canonical = inverse_axis_units(&mut names[0], &mut units[0])?;
             increment[0] = convert_increment(increment[0], &source_unit, &canonical)?;
-            Array2::eye(n)
+            invert_pc(
+                &Array2::from_elem((1, 1), table.linear_transform()),
+                lengths,
+            )?
         }
         CoordinateModel::Spectral(_) => {
             return Err(failed(
@@ -148,8 +159,14 @@ fn fourier_coordinate(
                     "A Fourier transform requires a nonzero finite coordinate increment",
                 ));
             }
+            let fourier_increment = 1. / (length as f64 * increment[i]);
+            if fourier_increment == 0. || !fourier_increment.is_finite() {
+                return Err(failed(
+                    "A Fourier transform requires a nonzero finite coordinate increment",
+                ));
+            }
             center[i] = 0.;
-            increment[i] = 1. / (length as f64 * increment[i]);
+            increment[i] = fourier_increment;
             pixel[i] = (length / 2) as f64;
         }
     }
@@ -165,23 +182,36 @@ fn invert_pc(
     matrix: &Array2<f64>,
     lengths: &[Option<usize>],
 ) -> Result<Array2<f64>, CoordinateError> {
-    if matrix
+    if matrix.iter().any(|value| !value.is_finite()) {
+        return Err(CoordinateError::SingularTransform("non-finite PC matrix"));
+    }
+    let all_selected = lengths.iter().all(Option::is_some);
+    let exact_diagonal = matrix
         .indexed_iter()
-        .all(|((i, j), &value)| i == j || value.abs() <= 1e-12)
-    {
+        .all(|((i, j), &value)| i == j || value == 0.0);
+    let near_diagonal = !all_selected
+        && matrix
+            .indexed_iter()
+            .all(|((i, j), &value)| i == j || value.abs() <= 1e-12);
+    if exact_diagonal || near_diagonal {
         let mut inverse = matrix.clone();
         for (i, length) in lengths.iter().enumerate() {
             if length.is_some() {
-                let reciprocal = inverse[[i, i]].recip();
-                if !reciprocal.is_finite() {
+                let diag = inverse[[i, i]];
+                let reciprocal = diag.recip();
+                if diag == 0.0 || !reciprocal.is_finite() || reciprocal == 0.0 {
                     return Err(CoordinateError::SingularTransform("singular PC matrix"));
                 }
                 inverse[[i, i]] = reciprocal;
             }
         }
         Ok(inverse)
-    } else if lengths.iter().all(Option::is_some) {
-        invert_matrix(matrix)
+    } else if all_selected {
+        let inverse = invert_matrix(matrix)?;
+        if inverse.iter().any(|value| !value.is_finite()) {
+            return Err(CoordinateError::SingularTransform("singular PC matrix"));
+        }
+        Ok(inverse)
     } else {
         Err(failed(
             "Cannot invert non-diagonal PC matrix when some axes are not being transformed",
@@ -204,7 +234,14 @@ fn inverse_axis_units(name: &mut String, unit: &mut String) -> Result<String, Co
     } else {
         *name = format!("Inverse({name})");
         let original = std::mem::take(unit);
-        *unit = format!("1/{original}");
+        let trimmed = original.trim();
+        if trimmed.is_empty() {
+            *unit = String::new();
+        } else if trimmed.contains(['/', '.', '*', ' ']) {
+            *unit = format!("1/({trimmed})");
+        } else {
+            *unit = format!("1/{trimmed}");
+        }
         original
     };
     Ok(canonical)
@@ -215,4 +252,111 @@ fn convert_increment(value: f64, unit: &str, canonical: &str) -> Result<f64, Coo
     Quantity::new(value, unit)
         .and_then(|increment| increment.get_value_in(&target))
         .map_err(|error| failed(&error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::measures::frequency::FrequencyRef;
+    use casa_core::quanta::Unit;
+    use ndarray::array;
+
+    use super::*;
+    use crate::spectral::SpectralCoordinate;
+    use crate::tabular::TabularCoordinate;
+
+    #[test]
+    fn fourier_inverts_spectral_and_tabular_linear_transform() {
+        let mut cs = CoordinateSystem::new();
+        cs.add_coordinate(
+            SpectralCoordinate::new(FrequencyRef::LSRK, 1.4e9, 1.0, 0.0, 1.42e9)
+                .with_linear_transform(1.0e6)
+                .unwrap(),
+        );
+        cs.add_coordinate(
+            TabularCoordinate::linear(0.0, 1.0, 0.0, "Delay", "s")
+                .with_linear_transform(0.002)
+                .unwrap(),
+        );
+        let transformed = cs.fourier_axes(&[4, 4], &[0, 1]).unwrap();
+        // Effective spectral world increment is 1 / (4 * 1e6) = 2.5e-7 s.
+        let world = transformed.to_world(&[3.0, 3.0]).unwrap();
+        assert!((world[0] - 2.5e-7).abs() < 1e-18, "world[0]={}", world[0]);
+        // Effective tabular world increment is 1 / (4 * 0.002) = 125 Hz.
+        assert!((world[1] - 125.0).abs() < 1e-10, "world[1]={}", world[1]);
+    }
+
+    #[test]
+    fn fourier_preserves_compound_and_empty_unit_dimensions() {
+        let mut cs = CoordinateSystem::new();
+        cs.add_coordinate(
+            LinearCoordinate::new(
+                2,
+                vec!["Velocity".into(), "Index".into()],
+                vec!["m/s".into(), String::new()],
+            )
+            .with_increment(vec![2.0, 5.0]),
+        );
+        let transformed = cs.fourier_axes(&[4, 4], &[0, 1]).unwrap();
+        let units = transformed.coordinate(0).axis_units();
+        assert_eq!(units, vec!["1/(m/s)", ""]);
+        assert!(
+            Unit::new(&units[0])
+                .unwrap()
+                .conformant(&Unit::new("s/m").unwrap())
+        );
+        assert!(Unit::new(&units[1]).is_ok());
+
+        // Double Fourier transform of "km" yields "1/(1/km)", conformant with "km".
+        let mut cs_km = CoordinateSystem::new();
+        cs_km.add_coordinate(LinearCoordinate::new(
+            1,
+            vec!["Dist".into()],
+            vec!["km".into()],
+        ));
+        let once = cs_km.fourier_axes(&[4], &[0]).unwrap();
+        assert_eq!(once.coordinate(0).axis_units(), vec!["1/km"]);
+        let twice = once.fourier_axes(&[4], &[0]).unwrap();
+        assert!(
+            Unit::new(&twice.coordinate(0).axis_units()[0])
+                .unwrap()
+                .conformant(&Unit::new("km").unwrap())
+        );
+    }
+
+    #[test]
+    fn fourier_rejects_nonfinite_pc_and_overflowing_increment_and_inverts_small_offdiag() {
+        let mut bad_pc = CoordinateSystem::new();
+        bad_pc.add_coordinate(
+            LinearCoordinate::new(
+                2,
+                vec!["X".into(), "Y".into()],
+                vec!["m".into(), "m".into()],
+            )
+            .with_pc_matrix(array![[f64::INFINITY, 0.0], [0.0, 1.0]]),
+        );
+        assert!(bad_pc.fourier_axes(&[4, 4], &[0, 1]).is_err());
+
+        let mut tiny_inc = CoordinateSystem::new();
+        tiny_inc.add_coordinate(
+            LinearCoordinate::new(1, vec!["X".into()], vec!["m".into()])
+                .with_increment(vec![1e-315]),
+        );
+        assert!(tiny_inc.fourier_axes(&[1], &[0]).is_err());
+
+        // Full transform with small off-diagonal 1e-13 must negate it on inversion.
+        let mut shear = CoordinateSystem::new();
+        shear.add_coordinate(
+            LinearCoordinate::new(
+                2,
+                vec!["X".into(), "Y".into()],
+                vec!["m".into(), "m".into()],
+            )
+            .with_pc_matrix(array![[1.0, 1e-13], [0.0, 1.0]]),
+        );
+        let inv = shear.fourier_axes(&[4, 4], &[0, 1]).unwrap();
+        let CoordinateModel::Linear(linear) = inv.coordinate(0) else {
+            panic!("expected linear coordinate");
+        };
+        assert!((linear.pc_matrix()[[0, 1]] + 1e-13).abs() < 1e-25);
+    }
 }

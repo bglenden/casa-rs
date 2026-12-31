@@ -30,7 +30,7 @@ pub enum FitsValue {
 impl fmt::Display for FitsValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::String(s) => write!(f, "'{s}'"),
+            Self::String(s) => write!(f, "'{}'", s.replace('\'', "''")),
             Self::Integer(i) => write!(f, "{i}"),
             Self::Float(v) => {
                 // Use enough precision to round-trip f64
@@ -64,7 +64,8 @@ pub struct FitsKeyword {
 ///
 /// Keywords are stored in insertion order and looked up by name. The `set`
 /// method performs an upsert: if a keyword with the same name already exists,
-/// its value and comment are replaced; otherwise a new keyword is appended.
+/// its value is replaced (retaining any existing comment); `set_with_comment`
+/// replaces both value and comment. Otherwise a new keyword is appended.
 #[derive(Debug, Clone, Default)]
 pub struct FitsHeader {
     keywords: Vec<FitsKeyword>,
@@ -154,32 +155,42 @@ impl FitsHeader {
     /// Parses FITS card images (80-character lines) into a header.
     ///
     /// Each card should follow the format `KEYWORD = value / comment`.
-    /// Cards without `=` (e.g. `COMMENT`, `HISTORY`, `END`) are ignored.
-    /// Leading/trailing whitespace on each card is trimmed.
+    /// Commentary cards (`COMMENT`, `HISTORY`), `END`, and cards without a
+    /// valid keyword before `=` are ignored. Leading/trailing whitespace on
+    /// each card is trimmed.
     pub fn from_cards(cards: &[&str]) -> Self {
         let mut header = Self::new();
         for card in cards {
             let card = card.trim();
-            if card.is_empty() || card.starts_with("END") {
+            if card.is_empty() || card == "END" {
                 continue;
             }
             // Must have '=' in columns 9 (0-indexed 8) or anywhere for our
-            // tolerant parser.
+            // tolerant parser, with a single-token non-commentary keyword name.
             let Some(eq_pos) = card.find('=') else {
                 continue;
             };
-            let name = card[..eq_pos].trim().to_string();
-            if name.is_empty() {
+            let name = card[..eq_pos].trim();
+            if name.is_empty()
+                || name == "COMMENT"
+                || name == "HISTORY"
+                || name.bytes().any(|byte| byte.is_ascii_whitespace())
+            {
                 continue;
             }
 
             let rest = card[eq_pos + 1..].trim();
             let (value, comment) = parse_value_comment(rest);
-            header.keywords.push(FitsKeyword {
-                name,
-                value,
-                comment,
-            });
+            if let Some(kw) = header.keywords.iter_mut().find(|k| k.name == name) {
+                kw.value = value;
+                kw.comment = comment;
+            } else {
+                header.keywords.push(FitsKeyword {
+                    name: name.to_string(),
+                    value,
+                    comment,
+                });
+            }
         }
         header
     }
@@ -231,8 +242,8 @@ fn parse_value_comment(rest: &str) -> (FitsValue, Option<String>) {
                         break;
                     }
                 }
-                Some(_) => {
-                    end += 1;
+                Some(ch) => {
+                    end += ch.len_utf8();
                 }
             }
         }
@@ -288,9 +299,11 @@ fn parse_value_comment(rest: &str) -> (FitsValue, Option<String>) {
     }
 
     // Float
-    // FITS uses 'D' as exponent delimiter sometimes
+    // FITS uses 'D' as exponent delimiter sometimes; reject non-finite strings.
     let float_str = val_str.replace('D', "E").replace('d', "e");
-    if let Ok(f) = float_str.parse::<f64>() {
+    if let Ok(f) = float_str.parse::<f64>()
+        && f.is_finite()
+    {
         return (FitsValue::Float(f), comment);
     }
 
@@ -302,8 +315,9 @@ fn parse_value_comment(rest: &str) -> (FitsValue, Option<String>) {
 fn format_card(kw: &FitsKeyword) -> String {
     let val_str = match &kw.value {
         FitsValue::String(s) => {
-            // String values: left-justified in single quotes, min 8 chars between quotes
-            let padded = format!("{:<8}", s);
+            // String values: doubled single quotes, left-justified, min 8 chars between quotes.
+            let escaped = s.replace('\'', "''");
+            let padded = format!("{escaped:<8}");
             format!("'{padded}'")
         }
         FitsValue::Integer(i) => format!("{i:>20}"),
@@ -321,7 +335,12 @@ fn format_card(kw: &FitsKeyword) -> String {
     let card = if let Some(ref c) = kw.comment {
         let with_comment = format!("{base} / {c}");
         if with_comment.len() > 80 {
-            with_comment[..80].to_string()
+            let cut = with_comment
+                .char_indices()
+                .take_while(|&(index, ch)| index + ch.len_utf8() <= 80)
+                .last()
+                .map_or(0, |(index, ch)| index + ch.len_utf8());
+            with_comment[..cut].to_string()
         } else {
             with_comment
         }
@@ -407,6 +426,10 @@ mod tests {
     fn fits_value_display() {
         assert_eq!(FitsValue::Integer(42).to_string(), "42");
         assert_eq!(FitsValue::Logical(true).to_string(), "T");
+        assert_eq!(
+            FitsValue::String("Barnard's".into()).to_string(),
+            "'Barnard''s'"
+        );
         let s = FitsValue::Float(1.5e9).to_string();
         assert!(s.contains('E'));
     }
@@ -425,5 +448,41 @@ mod tests {
         let cards = h.to_cards();
         assert!(cards[0].contains("M51"));
         assert!(cards[0].contains("target name"));
+    }
+
+    #[test]
+    fn cards_preserve_quotes_utf8_end_prefixed_keys_and_skip_commentary() {
+        let mut h = FitsHeader::new();
+        h.set("OBJECT", FitsValue::String("Barnard's Star".into()));
+        h.set("CUNIT1", FitsValue::String("'".into()));
+        h.set_with_comment(
+            "OBSERVER",
+            FitsValue::String("Müller".into()),
+            "observing notes with multi-byte symbol αβγδεζηθικλμνξοπρστυφχψω",
+        );
+        let cards = h.to_cards();
+        let refs: Vec<&str> = cards.iter().map(String::as_str).collect();
+        let roundtrip = FitsHeader::from_cards(&refs);
+        assert_eq!(roundtrip.get_string("OBJECT"), Some("Barnard's Star"));
+        assert_eq!(roundtrip.get_string("CUNIT1"), Some("'"));
+        assert_eq!(roundtrip.get_string("OBSERVER"), Some("Müller"));
+
+        let parsed = FitsHeader::from_cards(&[
+            "ENDFREQ = 1.42E9",
+            "ENDTIME = 59000.5",
+            "HISTORY imhead: mode='put', hdkey='BUNIT'",
+            "COMMENT WCS = Calabretta & Greisen",
+            "CRVAL1  = 1.0",
+            "CRVAL1  = 2.0",
+            "BADNUM  = NaN",
+            "INFNUM  = inf",
+            "END",
+        ]);
+        assert_eq!(parsed.get_float("ENDFREQ"), Some(1.42e9));
+        assert_eq!(parsed.get_float("ENDTIME"), Some(59000.5));
+        assert_eq!(parsed.get_float("CRVAL1"), Some(2.0));
+        assert_eq!(parsed.get_float("BADNUM"), None);
+        assert_eq!(parsed.get_float("INFNUM"), None);
+        assert_eq!(parsed.len(), 5);
     }
 }

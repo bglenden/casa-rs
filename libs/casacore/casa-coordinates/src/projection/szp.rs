@@ -3,7 +3,7 @@
 
 use std::f64::consts::FRAC_PI_2;
 
-use super::{deproject_tan, planeward_latitude, project_tan};
+use super::{deproject_slant_ray, deproject_tan, planeward_latitude, project_tan};
 use crate::error::CoordinateError;
 
 pub(super) struct SlantZenithalPerspective {
@@ -45,7 +45,11 @@ impl SlantZenithalPerspective {
             return project_tan(phi, theta);
         }
         let (sin_phi, cos_phi) = phi.sin_cos();
-        let (sin_theta, cos_theta) = theta.sin_cos();
+        let (sin_theta, cos_theta) = if theta == FRAC_PI_2 {
+            (1.0, 0.0)
+        } else {
+            theta.sin_cos()
+        };
         let z = 1.0 - sin_theta;
         let divisor = self.depth - z;
         let axial_distance = self.depth - 1.0;
@@ -74,44 +78,86 @@ impl SlantZenithalPerspective {
         if self.distance == 0.0 {
             return deproject_tan(x, y);
         }
-        let radius_squared = x * x + y * y;
-        if radius_squared == 0.0 {
+        if x == 0.0 && y == 0.0 {
             return Ok((0.0, FRAC_PI_2));
         }
         let ray_x = (x - self.center_x) / self.depth;
         let ray_y = (y - self.center_y) / self.depth;
-        let dot = x * ray_x + y * ray_y;
-        let (theta, z) = if radius_squared < 1e-10 {
-            // WCSLIB uses the small angle form at the native pole.
+        deproject_slant_ray(
+            x,
+            y,
+            ray_x,
+            ray_y,
+            "SZP deproject: pixel outside the projected sphere",
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projection::{DEG_TO_RAD, Projection, ProjectionType};
+
+    const TOL: f64 = 1e-12;
+
+    #[test]
+    fn szp_maps_native_pole_exactly_and_inverts_large_displacement_near_pole() {
+        let proj = SlantZenithalPerspective::new(&[2.0, 30.0, 45.0]).unwrap();
+        assert_eq!(proj.project(0.5, FRAC_PI_2).unwrap(), (0.0, 0.0));
+        assert_eq!(proj.deproject(0.0, 0.0).unwrap(), (0.0, FRAC_PI_2));
+
+        // Large displacement near the pole where r² < 1e-10 and dot is O(1).
+        let steep = SlantZenithalPerspective::new(&[1.0e5, 0.0, 0.0]).unwrap();
+        let theta = FRAC_PI_2 - 1.0e-5;
+        let (x, y) = steep.project(0.0, theta).unwrap();
+        let (phi2, theta2) = steep.deproject(x, y).unwrap();
+        assert!(phi2.abs() < 1e-10, "phi2={phi2}");
+        assert!(
+            (theta2 - theta).abs() < 1e-10,
+            "theta2={theta2}, theta={theta}"
+        );
+    }
+
+    #[test]
+    fn szp_matches_wcslib_for_displaced_projection_points() {
+        // WCSLIB via Astropy's slant perspective transform, in degrees.
+        for (parameters, native, plane) in [
             (
-                FRAC_PI_2 - (radius_squared / (1.0 + dot)).sqrt(),
-                radius_squared / 2.0,
-            )
-        } else {
-            let ray_squared = ray_x * ray_x + ray_y * ray_y;
-            let a = ray_squared + 1.0;
-            let b = dot - ray_squared;
-            let c = radius_squared - 2.0 * dot + ray_squared - 1.0;
-            let root = (b * b - a * c).sqrt();
-            let mut sine = (-b + root) / a;
-            // Use the valid intersection closest to the native pole.
-            const TOLERANCE: f64 = 1e-13;
-            if sine > 1.0 + TOLERANCE {
-                sine = (-b - root) / a;
-            }
-            if !(-1.0 - TOLERANCE..=1.0 + TOLERANCE).contains(&sine) {
-                return Err(CoordinateError::ConversionFailed(
-                    "SZP deproject: pixel outside the projected sphere".into(),
-                ));
-            }
-            let sine = sine.clamp(-1.0, 1.0);
-            (sine.asin(), 1.0 - sine)
-        };
-        if !theta.is_finite() {
-            return Err(CoordinateError::ConversionFailed(
-                "SZP deproject: pixel outside the projected sphere".into(),
-            ));
+                [2.0, 30.0, 45.0],
+                [35.0, 55.0],
+                [23.656763006284216, -34.782361134931605],
+            ),
+            (
+                [0.7, 55.0, 40.0],
+                [115.0, 40.0],
+                [61.0095691277204, 18.85213736129163],
+            ),
+            (
+                [3.0, 25.0, 90.0],
+                [25.0, 30.0],
+                [23.96588497000227, -51.395006174305884],
+            ),
+            (
+                [2.0, 30.0, 45.0],
+                [30.0, 89.9998],
+                [0.00010000010224184309, -0.00017320525784495465],
+            ),
+        ] {
+            let projection = Projection::with_parameters(ProjectionType::SZP, parameters.to_vec());
+            let [phi, theta] = native.map(|value| value * DEG_TO_RAD);
+            let [x, y] = plane.map(|value| value * DEG_TO_RAD);
+            let actual = projection.project(phi, theta).unwrap();
+            assert!((actual.0 - x).abs() < TOL);
+            assert!((actual.1 - y).abs() < TOL);
+            let actual = projection.deproject(x, y).unwrap();
+            assert!((actual.0 - phi).abs() < TOL);
+            assert!((actual.1 - theta).abs() < TOL);
         }
-        Ok(((x - ray_x * z).atan2(-(y - ray_y * z)), theta))
+        let projection = Projection::with_parameters(ProjectionType::SZP, vec![-2.0, -35.0, 70.0]);
+        assert!(
+            projection
+                .project(-52.0 * DEG_TO_RAD, 50.0 * DEG_TO_RAD)
+                .is_err()
+        );
     }
 }

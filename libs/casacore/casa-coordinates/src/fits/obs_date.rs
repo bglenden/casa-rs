@@ -42,7 +42,8 @@ pub(super) fn obs_epoch(
         Some(name) => name.parse().ok()?,
     };
     let mjd = match (mjd_obs, date_obs) {
-        (Some(mjd), _) => mjd,
+        (Some(mjd), _) if mjd.is_finite() => mjd,
+        (Some(_), _) => return None,
         (None, Some(date)) => date_mjd(date.trim())?,
         (None, None) => return None,
     };
@@ -63,13 +64,34 @@ fn date_mjd(date: &str) -> Option<f64> {
         }
         return days(&format!("19{year}/{month}/{day}"));
     }
+    // Require a FITS ISO-8601 calendar prefix (`yyyy-mm-dd[...]`) so Quantity::read
+    // does not accept non-date day quantities such as `"5 d"`, `"today"`, or `"now"`.
+    if !is_fits_iso_date_prefix(date) {
+        return None;
+    }
     days(date)
+}
+
+fn is_fits_iso_date_prefix(date: &str) -> bool {
+    let date_part = date.split(['T', 't', ' ']).next().unwrap_or("");
+    let mut parts = date_part.split('-');
+    let (Some(year), Some(month), Some(day), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    year.len() >= 4
+        && (1..=2).contains(&month.len())
+        && (1..=2).contains(&day.len())
+        && [year, month, day]
+            .into_iter()
+            .all(|part| part.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// `text` read as `MVTime::read` reads a date, in days.
 fn days(text: &str) -> Option<f64> {
     let quantity = Quantity::read(text).ok()?;
-    (quantity.unit().name() == "d").then(|| quantity.value())
+    (quantity.unit().name() == "d" && quantity.value().is_finite()).then(|| quantity.value())
 }
 
 #[cfg(test)]
@@ -175,10 +197,17 @@ mod tests {
 
     #[test]
     fn a_date_or_scale_that_does_not_decode_gives_no_date() {
-        // casa-rs's old placeholder, an unknown scale, and no date at all.
+        // casa-rs's old placeholder, an unknown scale, non-finite MJD,
+        // non-date day quantities, and no date at all.
         assert!(obs_epoch(None, Some("MJD 51544.0000000000"), None).is_none());
         assert!(obs_epoch(None, Some("2020-05-31"), Some("GPS-ish")).is_none());
         assert!(obs_epoch(None, Some("1/2/3"), None).is_none());
         assert!(obs_epoch(None, None, Some("UTC")).is_none());
+        assert!(obs_epoch(Some(f64::NAN), Some("2020-05-31"), None).is_none());
+        assert!(obs_epoch(Some(f64::INFINITY), None, None).is_none());
+        assert!(obs_epoch(None, Some("5 d"), None).is_none());
+        assert!(obs_epoch(None, Some("10.d"), None).is_none());
+        assert!(obs_epoch(None, Some("today"), None).is_none());
+        assert!(obs_epoch(None, Some("now"), None).is_none());
     }
 }

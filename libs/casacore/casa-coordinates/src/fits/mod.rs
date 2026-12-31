@@ -55,7 +55,11 @@ pub use header::{FitsHeader, FitsKeyword, FitsValue};
 
 /// Convert a FITS unit expression to the canonical casacore unit spelling.
 pub fn canonical_unit_name(input: &str) -> String {
-    map_unit_symbols(input, |token| match token {
+    map_unit_symbols(input, canonical_unit_token)
+}
+
+fn canonical_unit_token(token: &str) -> &str {
+    match token {
         "BEAM" => "beam",
         "DAYS" => "d",
         "DEGREES" | "DEG" => "deg",
@@ -70,14 +74,14 @@ pub fn canonical_unit_name(input: &str) -> String {
         "VOLTS" => "V",
         "YEARS" | "YEAR" => "a",
         _ => token,
-    })
+    }
 }
 
 // CUNIT aliases before casacore's unit parser, matching WCSLIB UNITFIX
 // (wcsutrn with ctrl=7), including S, H, and D in astronomical headers.
 fn wcs_unit_name(input: &str) -> String {
-    let translated = map_unit_symbols(input, |token| match token {
-        "Angstroms" | "angstrom" | "angstroms" => "Angstrom",
+    map_unit_symbols(input, |token| match token {
+        "Angstroms" | "angstrom" | "angstroms" | "ANGSTROM" | "ANGSTROMS" => "Angstrom",
         "arcmins" | "ARCMIN" | "ARCMINS" => "arcmin",
         "arcsecs" | "ARCSEC" | "ARCSECS" => "arcsec",
         "Byte" => "byte",
@@ -98,13 +102,12 @@ fn wcs_unit_name(input: &str) -> String {
         "sec" | "second" | "seconds" | "SECOND" => "s",
         "volt" | "volts" | "Volt" | "Volts" | "VOLT" => "V",
         "year" | "years" | "YR" => "a",
-        _ => token,
-    });
-    canonical_unit_name(&translated)
+        other => canonical_unit_token(other),
+    })
 }
 
 fn map_unit_symbols(input: &str, translate: impl Fn(&str) -> &str) -> String {
-    let mut output = String::new();
+    let mut output = String::with_capacity(input.len());
     let mut remaining = input;
     while !remaining.is_empty() {
         let alphabetic = remaining.as_bytes()[0].is_ascii_alphabetic();
@@ -116,4 +119,18 @@ fn map_unit_symbols(input: &str, translate: impl Fn(&str) -> &str) -> String {
         remaining = &remaining[end..];
     }
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unit_symbol_translation_covers_fits_and_wcs_aliases_and_utf8() {
+        assert_eq!(canonical_unit_name("JY/BEAM"), "Jy/beam");
+        assert_eq!(canonical_unit_name("KM/S"), "km/s");
+        assert_eq!(wcs_unit_name("ANGSTROMS"), "Angstrom");
+        assert_eq!(wcs_unit_name("MHZ/S"), "MHz/s");
+        assert_eq!(wcs_unit_name("Å/S"), "Å/s");
+    }
 }
