@@ -221,7 +221,7 @@ impl StokesCoordinate {
             Some(Value::Array(ArrayValue::String(names))) => names
                 .iter()
                 .map(|name| parse(name))
-                .collect::<Result<_, _>>()?,
+                .collect::<Result<Vec<_>, _>>()?,
             Some(Value::Scalar(ScalarValue::String(name))) => vec![parse(name)?],
             _ => get_required_vec_i32(rec, "stokes")
                 .map_err(|_| CoordinateError::InvalidRecord("missing or invalid stokes".into()))?
@@ -231,8 +231,20 @@ impl StokesCoordinate {
                         CoordinateError::InvalidRecord(format!("invalid stokes code {code}"))
                     })
                 })
-                .collect::<Result<_, _>>()?,
+                .collect::<Result<Vec<_>, _>>()?,
         };
+        if stokes.is_empty() {
+            return Err(CoordinateError::InvalidRecord(
+                "StokesCoordinate requires at least one Stokes value".into(),
+            ));
+        }
+        for (i, value) in stokes.iter().enumerate() {
+            if stokes[..i].contains(value) {
+                return Err(CoordinateError::InvalidRecord(
+                    "You have specified the same Stokes more than once".into(),
+                ));
+            }
+        }
         Ok(Self { stokes, axis_name })
     }
 }
@@ -298,13 +310,20 @@ impl Coordinate for StokesCoordinate {
 impl StokesCoordinate {
     pub(crate) fn world_at_pixel(&self, pixel: f64) -> Result<f64, CoordinateError> {
         let index = (pixel + 0.5).trunc();
-        if !index.is_finite() || index < 0.0 || index >= self.stokes.len() as f64 {
+        if !index.is_finite() || index < 0.0 || index > usize::MAX as f64 {
+            return Err(CoordinateError::ConversionFailed(format!(
+                "Stokes pixel {pixel} is out of range [0..{})",
+                self.stokes.len()
+            )));
+        }
+        let idx = index as usize;
+        if idx >= self.stokes.len() {
             return Err(CoordinateError::AxisOutOfRange {
-                index: index as usize,
+                index: idx,
                 naxes: self.stokes.len(),
             });
         }
-        Ok(f64::from(self.stokes[index as usize].code()))
+        Ok(f64::from(self.stokes[idx].code()))
     }
 
     pub(crate) fn pixel_at_world(&self, world: f64) -> Result<f64, CoordinateError> {
@@ -576,5 +595,44 @@ mod tests {
         let coord = StokesCoordinate::new(vec![StokesType::RR, StokesType::RL, StokesType::LL]);
         let restored = StokesCoordinate::from_record(&coord.to_record()).unwrap();
         assert_eq!(restored.stokes(), coord.stokes());
+    }
+
+    #[test]
+    fn from_record_rejects_empty_and_duplicate_stokes() {
+        let mut empty = RecordValue::default();
+        empty.upsert("stokes", ArrayValue::from_string_vec(vec![]).into());
+        assert!(StokesCoordinate::from_record(&empty).is_err());
+
+        let mut dup_str = RecordValue::default();
+        dup_str.upsert(
+            "stokes",
+            ArrayValue::from_string_vec(vec!["I".into(), "i".into()]).into(),
+        );
+        assert!(StokesCoordinate::from_record(&dup_str).is_err());
+
+        let mut dup_code = RecordValue::default();
+        dup_code.upsert("stokes", ArrayValue::from_i32_vec(vec![1, 1]).into());
+        assert!(StokesCoordinate::from_record(&dup_code).is_err());
+    }
+
+    #[test]
+    fn world_at_pixel_reports_non_saturated_errors_for_negative_and_nan() {
+        let coord = make_iquv();
+        assert!(matches!(
+            coord.to_world(&[-5.0]),
+            Err(CoordinateError::ConversionFailed(_))
+        ));
+        assert!(matches!(
+            coord.to_world(&[f64::NAN]),
+            Err(CoordinateError::ConversionFailed(_))
+        ));
+        assert!(matches!(
+            coord.to_world(&[f64::INFINITY]),
+            Err(CoordinateError::ConversionFailed(_))
+        ));
+        assert!(matches!(
+            coord.to_world(&[4.0]),
+            Err(CoordinateError::AxisOutOfRange { index: 4, naxes: 4 })
+        ));
     }
 }

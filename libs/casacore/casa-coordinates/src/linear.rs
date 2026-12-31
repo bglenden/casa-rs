@@ -19,7 +19,7 @@ use ndarray::{Array2, ArrayView2, ArrayViewMut2, Axis, ShapeBuilder};
 
 use crate::coordinate::{Coordinate, CoordinateType};
 use crate::error::CoordinateError;
-use crate::record_utils::{get_optional_vec_f64, get_optional_vec_string, get_required_vec_f64};
+use crate::record_utils::{get_optional_vec_string, get_required_vec_f64};
 
 /// An N-axis linear coordinate with an affine pixel-to-world mapping.
 ///
@@ -68,16 +68,30 @@ impl LinearCoordinate {
         let inverse = invert_matrix(&self.pc)?;
         let mut scaled = vec![0.0; self.n_axes()];
         for (input, mut output) in world.axis_iter(Axis(1)).zip(pixels.axis_iter_mut(Axis(1))) {
+            if input.iter().any(|value| !value.is_finite()) {
+                return Err(CoordinateError::ConversionFailed(
+                    "non-finite linear world coordinate".into(),
+                ));
+            }
             self.scale_world(input.iter().copied(), &mut scaled);
             self.project_to_pixel(&inverse, &scaled, output.iter_mut());
+            if output.iter().any(|value| !value.is_finite()) {
+                return Err(CoordinateError::ConversionFailed(
+                    "non-finite linear pixel coordinate".into(),
+                ));
+            }
         }
         Ok(())
     }
 
     fn validate_increments(&self) -> Result<(), CoordinateError> {
-        if let Some(axis) = self.cdelt.iter().position(|value| value.abs() < 1e-300) {
+        if let Some(axis) = self
+            .cdelt
+            .iter()
+            .position(|value| !value.is_finite() || *value == 0.0)
+        {
             return Err(CoordinateError::ConversionFailed(format!(
-                "zero increment on axis {axis}"
+                "zero or non-finite increment on axis {axis}"
             )));
         }
         Ok(())
@@ -198,11 +212,22 @@ impl LinearCoordinate {
     /// kept axes' world values or theirs move it. Without coupling, the kept
     /// axes convert exactly as before, whatever the dropped axes hold.
     pub fn kept_axes(&self, kept: &[usize]) -> Option<Self> {
-        let dropped = (0..self.n_axes()).filter(|axis| !kept.contains(axis));
+        let n = self.n_axes();
+        if kept.is_empty() {
+            return None;
+        }
+        let mut seen = vec![false; n];
+        for &axis in kept {
+            if axis >= n || seen[axis] {
+                return None;
+            }
+            seen[axis] = true;
+        }
+        let dropped = (0..n).filter(|&axis| !seen[axis]);
         let coupled = dropped
             .flat_map(|axis| kept.iter().map(move |&k| (axis, k)))
             .any(|(axis, k)| self.pc[[k, axis]] != 0.0 || self.pc[[axis, k]] != 0.0);
-        if kept.is_empty() || coupled {
+        if coupled {
             return None;
         }
         let pick = |values: &[f64]| kept.iter().map(|&k| values[k]).collect();
@@ -230,6 +255,11 @@ impl LinearCoordinate {
                 "linear coordinate axis vectors must have matching non-zero lengths".into(),
             ));
         }
+        if cdelt.iter().chain(&crpix).any(|value| !value.is_finite()) {
+            return Err(CoordinateError::InvalidRecord(
+                "linear coordinate increments and reference pixels must be finite".into(),
+            ));
+        }
 
         let names = get_optional_vec_string(rec, "axes").unwrap_or_default();
         let units = get_optional_vec_string(rec, "units").unwrap_or_default();
@@ -239,13 +269,21 @@ impl LinearCoordinate {
             .with_increment(cdelt)
             .with_reference_pixel(crpix);
 
-        if let Some(pc_flat) = get_optional_vec_f64(rec, "pc") {
-            if pc_flat.len() != naxes * naxes {
+        if rec.get("pc").is_some() {
+            let pc_flat = get_required_vec_f64(rec, "pc")?;
+            let expected = naxes.checked_mul(naxes).ok_or_else(|| {
+                CoordinateError::InvalidRecord("linear pc matrix size overflow".into())
+            })?;
+            if pc_flat.len() != expected {
                 return Err(CoordinateError::InvalidRecord(format!(
-                    "linear pc matrix has {} elements, expected {}",
+                    "linear pc matrix has {} elements, expected {expected}",
                     pc_flat.len(),
-                    naxes * naxes
                 )));
+            }
+            if pc_flat.iter().any(|value| !value.is_finite()) {
+                return Err(CoordinateError::InvalidRecord(
+                    "linear pc matrix values must be finite".into(),
+                ));
             }
             // casacore's matrix is the transpose of the FITS PC matrix this
             // coordinate holds (`LinearXform`: `pc[i*n+j] = pcIn(j,i)`), so
@@ -281,8 +319,19 @@ impl Coordinate for LinearCoordinate {
                 got: pixel.len(),
             });
         }
+        if pixel.iter().any(|value| !value.is_finite()) {
+            return Err(CoordinateError::ConversionFailed(
+                "non-finite linear pixel coordinate".into(),
+            ));
+        }
 
-        Ok(self.world_values(pixel).collect())
+        let world: Vec<f64> = self.world_values(pixel).collect();
+        if world.iter().any(|value| !value.is_finite()) {
+            return Err(CoordinateError::ConversionFailed(
+                "non-finite linear world coordinate".into(),
+            ));
+        }
+        Ok(world)
     }
 
     fn to_pixel(&self, world: &[f64]) -> Result<Vec<f64>, CoordinateError> {
@@ -293,6 +342,11 @@ impl Coordinate for LinearCoordinate {
                 got: world.len(),
             });
         }
+        if world.iter().any(|value| !value.is_finite()) {
+            return Err(CoordinateError::ConversionFailed(
+                "non-finite linear world coordinate".into(),
+            ));
+        }
 
         // Compute (world - crval) / cdelt
         self.validate_increments()?;
@@ -300,11 +354,15 @@ impl Coordinate for LinearCoordinate {
         self.scale_world(world.iter().copied(), &mut scaled);
 
         // Invert PC matrix: pixel = crpix + PC^-1 * scaled
-        // For small N, use direct inversion via cofactor / Gauss elimination.
         let inv_pc = invert_matrix(&self.pc)?;
 
         let mut pixel = vec![0.0; n];
         self.project_to_pixel(&inv_pc, &scaled, &mut pixel);
+        if pixel.iter().any(|value| !value.is_finite()) {
+            return Err(CoordinateError::ConversionFailed(
+                "non-finite linear pixel coordinate".into(),
+            ));
+        }
 
         Ok(pixel)
     }
@@ -376,25 +434,42 @@ impl LinearCoordinate {
     }
 }
 
-/// Inverts a square matrix using Gauss-Jordan elimination with partial pivoting.
+/// Inverts a square matrix using row-equilibrated Gauss-Jordan elimination with partial pivoting.
 ///
-/// Returns an error if the matrix is singular.
+/// Returns [`CoordinateError::SingularTransform`] if the matrix contains
+/// non-finite values, is rank-deficient, or its inverse overflows to non-finite.
 pub(crate) fn invert_matrix(m: &Array2<f64>) -> Result<Array2<f64>, CoordinateError> {
     let n = m.nrows();
     assert_eq!(n, m.ncols());
+    if m.iter().any(|value| !value.is_finite()) {
+        return Err(CoordinateError::SingularTransform("non-finite PC matrix"));
+    }
 
-    // Augmented matrix [M | I]
+    // Equilibrate rows by infinity norm so elimination is scale-invariant:
+    // M = D * A => M^-1 = A^-1 * D^-1, where every row of A has max |a_ij| = 1.
+    let mut row_scale = vec![0.0; n];
     let mut aug = Array2::zeros((n, 2 * n));
     for i in 0..n {
+        let mut scale = 0.0_f64;
         for j in 0..n {
-            aug[[i, j]] = m[[i, j]];
+            scale = scale.max(m[[i, j]].abs());
+        }
+        if scale == 0.0 {
+            return Err(CoordinateError::SingularTransform("singular PC matrix"));
+        }
+        row_scale[i] = scale;
+        for j in 0..n {
+            aug[[i, j]] = m[[i, j]] / scale;
         }
         aug[[i, n + i]] = 1.0;
     }
 
+    // Equilibrated rows start at unit infinity norm, so a rank-deficient pivot
+    // decays to O(n * eps) regardless of the original matrix scale.
+    let pivot_tol = (n as f64) * 64.0 * f64::EPSILON;
+
     // Forward elimination with partial pivoting
     for col in 0..n {
-        // Find pivot
         let mut max_val = aug[[col, col]].abs();
         let mut max_row = col;
         for row in (col + 1)..n {
@@ -405,11 +480,10 @@ pub(crate) fn invert_matrix(m: &Array2<f64>) -> Result<Array2<f64>, CoordinateEr
             }
         }
 
-        if max_val == 0.0 || !max_val.is_finite() {
+        if !max_val.is_finite() || max_val <= pivot_tol {
             return Err(CoordinateError::SingularTransform("singular PC matrix"));
         }
 
-        // Swap rows
         if max_row != col {
             for j in 0..2 * n {
                 let tmp = aug[[col, j]];
@@ -418,28 +492,32 @@ pub(crate) fn invert_matrix(m: &Array2<f64>) -> Result<Array2<f64>, CoordinateEr
             }
         }
 
-        // Scale pivot row
         let pivot = aug[[col, col]];
         for j in 0..2 * n {
             aug[[col, j]] /= pivot;
         }
 
-        // Eliminate column
         for row in 0..n {
             if row != col {
                 let factor = aug[[row, col]];
-                for j in 0..2 * n {
-                    aug[[row, j]] -= factor * aug[[col, j]];
+                if factor != 0.0 {
+                    for j in 0..2 * n {
+                        aug[[row, j]] -= factor * aug[[col, j]];
+                    }
                 }
             }
         }
     }
 
-    // Extract inverse from right half
+    // Recover M^-1 = A^-1 * D^-1 and verify finiteness.
     let mut inv = Array2::zeros((n, n));
     for i in 0..n {
         for j in 0..n {
-            inv[[i, j]] = aug[[i, n + j]];
+            let value = aug[[i, n + j]] / row_scale[j];
+            if !value.is_finite() {
+                return Err(CoordinateError::SingularTransform("singular PC matrix"));
+            }
+            inv[[i, j]] = value;
         }
     }
 
@@ -631,5 +709,90 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn invert_matrix_rejects_rank_deficient_and_non_finite_and_keeps_scaled_invertibles() {
+        // Rank-2 3x3 and rank-1 2x2 matrices with non-zero floating-point residual pivots.
+        let rank2 =
+            Array2::from_shape_vec((3, 3), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0])
+                .unwrap();
+        assert!(matches!(
+            invert_matrix(&rank2),
+            Err(CoordinateError::SingularTransform(_))
+        ));
+        let rank1 = Array2::from_shape_vec((2, 2), vec![0.1, 0.3, 0.7, 2.1]).unwrap();
+        assert!(matches!(
+            invert_matrix(&rank1),
+            Err(CoordinateError::SingularTransform(_))
+        ));
+        let subnormal = Array2::from_shape_vec((1, 1), vec![1e-309]).unwrap();
+        assert!(matches!(
+            invert_matrix(&subnormal),
+            Err(CoordinateError::SingularTransform(_))
+        ));
+        let overflow = Array2::from_shape_vec((2, 2), vec![1e-308, 1.0, 0.0, 1e-308]).unwrap();
+        assert!(matches!(
+            invert_matrix(&overflow),
+            Err(CoordinateError::SingularTransform(_))
+        ));
+        let nan_m = Array2::from_shape_vec((2, 2), vec![1.0, f64::NAN, 0.0, 1.0]).unwrap();
+        assert!(matches!(
+            invert_matrix(&nan_m),
+            Err(CoordinateError::SingularTransform(_))
+        ));
+
+        // Well-conditioned matrices across extreme scales must still invert accurately.
+        for scale in [1e-16, 1e-200, 1e200] {
+            let scaled = Array2::eye(2) * scale;
+            let inv = invert_matrix(&scaled).unwrap();
+            let prod = scaled.dot(&inv);
+            assert!((prod[[0, 0]] - 1.0).abs() < 1e-12);
+            assert!((prod[[1, 1]] - 1.0).abs() < 1e-12);
+        }
+        let mixed = Array2::from_shape_vec((2, 2), vec![1e-150, 0.0, 0.0, 1e150]).unwrap();
+        let inv = invert_matrix(&mixed).unwrap();
+        assert!((inv[[0, 0]] - 1e150).abs() <= 1e135);
+        assert!((inv[[1, 1]] - 1e-150).abs() <= 1e-165);
+    }
+
+    #[test]
+    fn linear_rejects_non_finite_and_invalid_record_pc_and_accepts_small_cdelt() {
+        let small = LinearCoordinate::new(1, vec![], vec![]).with_increment(vec![1e-305]);
+        assert!((small.to_pixel(&[1e-305]).unwrap()[0] - 1.0).abs() < 1e-12);
+
+        let nan_cdelt = LinearCoordinate::new(1, vec![], vec![]).with_increment(vec![f64::NAN]);
+        assert!(nan_cdelt.to_pixel(&[1.0]).is_err());
+
+        let coord = LinearCoordinate::new(1, vec![], vec![]).with_increment(vec![10.0]);
+        assert!(coord.to_world(&[f64::NAN]).is_err());
+        assert!(coord.to_world(&[1e308]).is_err());
+        assert!(coord.to_pixel(&[f64::INFINITY]).is_err());
+
+        let mut bad_pc = coord.to_record();
+        bad_pc.upsert("pc", Value::Scalar(ScalarValue::String("bad".into())));
+        assert!(LinearCoordinate::from_record(&bad_pc).is_err());
+
+        let mut nan_crpix = coord.to_record();
+        nan_crpix.upsert(
+            "crpix",
+            Value::Array(ArrayValue::from_f64_vec(vec![f64::NAN])),
+        );
+        assert!(LinearCoordinate::from_record(&nan_crpix).is_err());
+
+        let nan_crval =
+            LinearCoordinate::new(1, vec![], vec![]).with_reference_value(vec![f64::NAN]);
+        assert!(nan_crval.to_world(&[0.0]).is_err());
+        assert!(nan_crval.to_pixel(&[0.0]).is_err());
+    }
+
+    #[test]
+    fn kept_axes_rejects_out_of_range_and_duplicate_indices() {
+        let coord = LinearCoordinate::new(2, vec!["X".into(), "Y".into()], vec!["m".into(); 2]);
+        assert!(coord.kept_axes(&[]).is_none());
+        assert!(coord.kept_axes(&[2]).is_none());
+        assert!(coord.kept_axes(&[0, 0]).is_none());
+        let swapped = coord.kept_axes(&[1, 0]).unwrap();
+        assert_eq!(swapped.axis_names(), vec!["Y", "X"]);
     }
 }

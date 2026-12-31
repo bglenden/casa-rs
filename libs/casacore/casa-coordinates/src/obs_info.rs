@@ -93,9 +93,10 @@ impl ObsInfo {
 
     /// Serializes this observation info to a casacore-compatible record.
     ///
-    /// The record contains string fields `telescope` and `observer`, and
-    /// optionally `date` (as MJD float) and `telescopeposition` (as a
-    /// sub-record).
+    /// The record contains string fields `telescope` and `observer`,
+    /// `pointingcenter` (a sub-record with `value` and `initial`), and
+    /// optionally `obsdate` (an `MEpoch` measure sub-record) and
+    /// `telescopeposition` (an `MPosition` measure sub-record).
     pub fn to_record(&self) -> RecordValue {
         let mut rec = RecordValue::default();
 
@@ -130,28 +131,43 @@ impl ObsInfo {
 
     /// Deserializes observation info, restoring absolute telescope positions in ITRF.
     pub fn from_record(rec: &RecordValue) -> Result<Self, CoordinateError> {
-        let telescope = match rec.get("telescope") {
-            Some(Value::Scalar(ScalarValue::String(s))) => s.clone(),
-            _ => String::new(),
-        };
-        let observer = match rec.get("observer") {
-            Some(Value::Scalar(ScalarValue::String(s))) => s.clone(),
-            _ => String::new(),
-        };
-        let date = match rec.get("date").or_else(|| rec.get("obsdate")) {
+        let telescope = optional_string_field(rec, "telescope")?;
+        let observer = optional_string_field(rec, "observer")?;
+        let date = match rec.get("obsdate").or_else(|| rec.get("date")) {
             Some(Value::Scalar(ScalarValue::Float64(mjd))) => {
+                if !mjd.is_finite() {
+                    return Err(CoordinateError::InvalidRecord(
+                        "observation date must be finite".into(),
+                    ));
+                }
                 Some(MEpoch::from_mjd(*mjd, EpochRef::UTC))
             }
             Some(Value::Record(epoch_rec)) => {
-                Some(epoch_from_record(epoch_rec).map_err(|err| {
+                let epoch = epoch_from_record(epoch_rec).map_err(|err| {
                     CoordinateError::InvalidRecord(format!("invalid observation date: {err}"))
-                })?)
+                })?;
+                if !epoch.value().as_mjd().is_finite() {
+                    return Err(CoordinateError::InvalidRecord(
+                        "observation date must be finite".into(),
+                    ));
+                }
+                Some(epoch)
             }
-            _ => None,
+            Some(_) => {
+                return Err(CoordinateError::InvalidRecord(
+                    "invalid observation date".into(),
+                ));
+            }
+            None => None,
         };
         let telescope_position = match rec.get("telescopeposition") {
             Some(Value::Record(position)) => Some(telescope_position_from_record(position)?),
-            _ => None,
+            Some(_) => {
+                return Err(CoordinateError::InvalidRecord(
+                    "telescopeposition must be a record".into(),
+                ));
+            }
+            None => None,
         };
         let (pointing_center_rad, pointing_center_initial) = match rec.get("pointingcenter") {
             Some(Value::Record(pointing_center_rec)) => {
@@ -173,6 +189,11 @@ impl ObsInfo {
                         "pointingcenter.value must contain exactly two angles".into(),
                     ));
                 }
+                if !values[0].is_finite() || !values[1].is_finite() {
+                    return Err(CoordinateError::InvalidRecord(
+                        "pointingcenter.value must contain finite angles".into(),
+                    ));
+                }
                 let initial = match pointing_center_rec.get("initial") {
                     Some(Value::Scalar(ScalarValue::Bool(value))) => *value,
                     _ => {
@@ -183,7 +204,12 @@ impl ObsInfo {
                 };
                 ([values[0], values[1]], initial)
             }
-            _ => ([0.0, 0.0], true),
+            Some(_) => {
+                return Err(CoordinateError::InvalidRecord(
+                    "pointingcenter must be a record".into(),
+                ));
+            }
+            None => ([0.0, 0.0], true),
         };
 
         Ok(Self {
@@ -197,12 +223,25 @@ impl ObsInfo {
     }
 }
 
+fn optional_string_field(rec: &RecordValue, field: &str) -> Result<String, CoordinateError> {
+    match rec.get(field) {
+        Some(Value::Scalar(ScalarValue::String(s))) => Ok(s.clone()),
+        Some(_) => Err(CoordinateError::InvalidRecord(format!(
+            "{field} must be a string"
+        ))),
+        None => Ok(String::new()),
+    }
+}
+
 // ObsInfo::setTelescopePosition stores an absolute, geocentric site.
 fn telescope_position_from_record(rec: &RecordValue) -> Result<MPosition, CoordinateError> {
     if rec.get("refer").is_none() && rec.get("offset").is_none() {
         // Legacy records contain bare ITRF coordinates in metres.
         let component = |key| match rec.get(key) {
-            Some(Value::Scalar(ScalarValue::Float64(v))) => Ok(*v),
+            Some(Value::Scalar(ScalarValue::Float64(v))) if v.is_finite() => Ok(*v),
+            Some(Value::Scalar(ScalarValue::Float64(_))) => Err(CoordinateError::InvalidRecord(
+                format!("non-finite {key} in telescopeposition"),
+            )),
             _ => Err(CoordinateError::InvalidRecord(format!(
                 "missing {key} in telescopeposition"
             ))),
@@ -216,6 +255,11 @@ fn telescope_position_from_record(rec: &RecordValue) -> Result<MPosition, Coordi
     let position = position_from_record(rec).map_err(|err| {
         CoordinateError::InvalidRecord(format!("invalid telescopeposition measure: {err}"))
     })?;
+    if position.values().iter().any(|value| !value.is_finite()) {
+        return Err(CoordinateError::InvalidRecord(
+            "non-finite telescopeposition coordinates".into(),
+        ));
+    }
     if position.refer() == PositionRef::ITRF {
         return Ok(position);
     }
@@ -224,6 +268,11 @@ fn telescope_position_from_record(rec: &RecordValue) -> Result<MPosition, Coordi
     let [lon, lat, height] = position.values();
     let height = decode_position_length(encode_position_length(height));
     let [x, y, z] = MPosition::new_wgs84(lon, lat, height).as_itrf();
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+        return Err(CoordinateError::InvalidRecord(
+            "non-finite telescopeposition coordinates".into(),
+        ));
+    }
     Ok(MPosition::new_itrf(x, y, z))
 }
 
@@ -366,5 +415,58 @@ mod tests {
         assert!(info.telescope.is_empty());
         assert_eq!(info.pointing_center_rad, [0.0, 0.0]);
         assert!(info.pointing_center_initial);
+    }
+
+    #[test]
+    fn from_record_rejects_non_finite_and_wrong_typed_fields_and_prefers_obsdate() {
+        // Canonical obsdate takes precedence over legacy date.
+        let mut both = ObsInfo::new("ALMA")
+            .with_date(MEpoch::from_mjd(60000.0, EpochRef::UTC))
+            .to_record();
+        both.upsert("date", Value::Scalar(ScalarValue::Float64(50000.0)));
+        let restored = ObsInfo::from_record(&both).unwrap();
+        assert!((restored.date.unwrap().value().as_mjd() - 60000.0).abs() < 1e-10);
+
+        // Non-finite legacy date, pointingcenter, and legacy telescopeposition are rejected.
+        let mut nan_date = RecordValue::default();
+        nan_date.upsert("date", Value::Scalar(ScalarValue::Float64(f64::NAN)));
+        assert!(ObsInfo::from_record(&nan_date).is_err());
+
+        let mut bad_pc = RecordValue::default();
+        bad_pc.upsert(
+            "pointingcenter",
+            Value::Record(RecordValue::new(vec![
+                RecordField::new(
+                    "value",
+                    Value::Array(ArrayValue::from_f64_vec(vec![f64::INFINITY, 0.0])),
+                ),
+                RecordField::new("initial", Value::Scalar(ScalarValue::Bool(false))),
+            ])),
+        );
+        assert!(ObsInfo::from_record(&bad_pc).is_err());
+
+        let mut nan_pos = RecordValue::default();
+        let mut legacy = RecordValue::default();
+        legacy.upsert("m0", Value::Scalar(ScalarValue::Float64(f64::NAN)));
+        legacy.upsert("m1", Value::Scalar(ScalarValue::Float64(0.0)));
+        legacy.upsert("m2", Value::Scalar(ScalarValue::Float64(0.0)));
+        nan_pos.upsert("telescopeposition", Value::Record(legacy));
+        assert!(ObsInfo::from_record(&nan_pos).is_err());
+
+        // Wrong-typed fields are rejected rather than silently ignored.
+        for field in [
+            "telescope",
+            "observer",
+            "obsdate",
+            "telescopeposition",
+            "pointingcenter",
+        ] {
+            let mut rec = RecordValue::default();
+            rec.upsert(field, Value::Scalar(ScalarValue::Bool(true)));
+            assert!(
+                ObsInfo::from_record(&rec).is_err(),
+                "expected error for wrong-typed {field}"
+            );
+        }
     }
 }
