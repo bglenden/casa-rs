@@ -177,6 +177,13 @@ impl<T: ImagePixel> PagedImage<T> {
         messages: &[String],
     ) -> Result<(), ImageError> {
         self.check_writable()?;
+        if let Some(path) = &self.path {
+            // Preflight before ensure_logtable(), replace_misc_info(), or any
+            // staged mask/history flush. The atomic save still checks O_WRONLY
+            // at commit time to close TOCTOU races.
+            casa_tables::publication::check_write_access(&path.join("table.dat"))
+                .map_err(|error| ImageError::Io(error.to_string()))?;
+        }
         #[cfg(unix)]
         let can_reload =
             self.has_lock(casa_tables::LockType::Write) && !self.table.holds_unflushed_changes();
@@ -328,14 +335,14 @@ impl<T: ImagePixel> PagedImage<T> {
 impl<T: ImagePixel> PagedImage<T> {
     pub(super) fn ensure_logtable(&mut self) -> Result<(), ImageError> {
         if let Some(path) = &self.path {
-            self.table.keywords_mut().upsert(
-                LOGTABLE_KEYWORD,
-                Value::TableRef(subtable_reference(LOGTABLE_NAME)),
-            );
             let logtable_path = Self::logtable_path(path);
             if !logtable_path.exists() {
                 Self::reset_logtable(&logtable_path)?;
             }
+            self.table.keywords_mut().upsert(
+                LOGTABLE_KEYWORD,
+                Value::TableRef(subtable_reference(LOGTABLE_NAME)),
+            );
         }
         Ok(())
     }

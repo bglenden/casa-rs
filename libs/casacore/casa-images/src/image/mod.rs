@@ -1160,3 +1160,7 @@ mod slice_validation_tests;
 #[cfg(test)]
 #[path = "mask_rename_tests.rs"]
 mod mask_rename_tests;
+
+#[cfg(test)]
+#[path = "miscinfo_refusal_tests.rs"]
+mod miscinfo_refusal_tests;

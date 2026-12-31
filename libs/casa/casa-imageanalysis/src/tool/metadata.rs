@@ -102,6 +102,11 @@ pub fn set_misc_info(
     } else if image.image_type_name() == "ImageConcat" {
         attached.check_bound_name(&image)?;
     } else {
+        if with_pixels!(&*image, storage => matches!(storage, Storage::Paged(paged) if paged.is_writable()))
+        {
+            attached.check_bound_name(&image)?;
+            attached.check_native_write(&image)?;
+        }
         attached.require_lock(&mut image, casa_tables::LockType::Write)?;
     }
     let history = record_history.then(|| {
