@@ -1075,7 +1075,9 @@ mod tests {
             .expect("reconstruct");
             let expected: Vec<f64> = rows.into_iter().flatten().collect();
             let actual: Vec<f64> = raw
-                .chunks_exact(8)
+                .as_chunks::<8>()
+                .0
+                .iter()
                 .map(|b| decode_f64_scalar(b, big_endian))
                 .collect();
             assert_eq!(actual, expected);
@@ -1116,7 +1118,9 @@ mod tests {
             )
             .expect("reconstruct f32");
             let actual_f32: Vec<f32> = raw
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|b| decode_f32_scalar(b, big_endian))
                 .collect();
             let expected_f32: Vec<f32> = std::iter::repeat_n(cell, 3).flatten().collect();
