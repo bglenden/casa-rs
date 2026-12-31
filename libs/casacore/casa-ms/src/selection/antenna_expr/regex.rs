@@ -352,12 +352,22 @@ pub(super) fn to_ecma(rx: &[u8]) -> Vec<u8> {
 fn ecma_to_rust(ecma: &[u8], allow_lookahead: bool) -> Result<(String, bool), &'static str> {
     let mut out = String::with_capacity(4 * ecma.len());
     let mut has_lookahead = false;
+    let mut in_repetition = false;
     let mut i = 0;
     while i < ecma.len() {
         let c = ecma[i];
         i += 1;
+        let next_in_repetition = match c {
+            b'{' => true,
+            b',' | b'0'..=b'9' if in_repetition => true,
+            _ => false,
+        };
         match c {
-            b'\\' => i = translate_escape(ecma, i, false, &mut out)?,
+            b'\\' => {
+                let (atom, next) = parse_escape(ecma, i, false)?;
+                atom.push_to(&mut out);
+                i = next;
+            }
             b'[' => i = translate_class(ecma, i, &mut out)?,
             b'.' => out.push_str(r"[^\n\r]"),
             b'(' => {
@@ -379,82 +389,108 @@ fn ecma_to_rust(ecma: &[u8], allow_lookahead: bool) -> Result<(String, bool), &'
                 }
             }
             b')' | b'|' | b'*' | b'+' | b'?' | b'{' | b'}' | b'^' | b'$' => out.push(c as char),
-            b',' | b'0'..=b'9' if is_inside_repetition(&out) => out.push(c as char),
+            b',' | b'0'..=b'9' if in_repetition => out.push(c as char),
             _ => push_byte(&mut out, c),
         }
+        in_repetition = next_in_repetition;
     }
     Ok((out, has_lookahead))
 }
 
-/// Whether the translation so far ends inside an open `{n,m}` repetition,
-/// whose digits and comma must stay bare.
-fn is_inside_repetition(out: &str) -> bool {
-    let bytes = out.as_bytes();
-    let mut index = bytes.len();
-    while index > 0 && matches!(bytes[index - 1], b'0'..=b'9' | b',') {
-        index -= 1;
-    }
-    // `\{` was escaped as `\x7B`, so a bare `{` opens a repetition.
-    index > 0 && bytes[index - 1] == b'{'
+enum ClassAtom {
+    Byte(u8),
+    Escape(u8),
+    Posix(&'static str),
 }
 
-/// Translate the ECMAScript escape whose character is at `ecma[i]` (the
-/// backslash already consumed); returns the index after it.
-fn translate_escape(
-    ecma: &[u8],
-    i: usize,
-    in_class: bool,
-    out: &mut String,
-) -> Result<usize, &'static str> {
+impl ClassAtom {
+    fn push_to(self, out: &mut String) {
+        match self {
+            Self::Byte(byte) => push_byte(out, byte),
+            Self::Escape(kind) => {
+                out.push('\\');
+                out.push(kind as char);
+            }
+            Self::Posix(name) => {
+                out.push_str("[:");
+                out.push_str(name);
+                out.push_str(":]");
+            }
+        }
+    }
+}
+
+/// Parse the ECMAScript escape whose character is at `ecma[i]` (the
+/// backslash already consumed); returns the translated atom and next index.
+fn parse_escape(ecma: &[u8], i: usize, in_class: bool) -> Result<(ClassAtom, usize), &'static str> {
     let Some(&c) = ecma.get(i) else {
         return Err("trailing backslash");
     };
-    match c {
-        b'd' | b'D' | b'w' | b'W' | b's' | b'S' => {
-            out.push('\\');
-            out.push(c as char);
-        }
-        b'b' | b'B' if !in_class => {
-            out.push('\\');
-            out.push(c as char);
-        }
-        b'b' => push_byte(out, 0x08),
-        b'n' => push_byte(out, b'\n'),
-        b't' => push_byte(out, b'\t'),
-        b'r' => push_byte(out, b'\r'),
-        b'f' => push_byte(out, 0x0c),
-        b'v' => push_byte(out, 0x0b),
-        b'0' if !ecma.get(i + 1).is_some_and(u8::is_ascii_digit) => push_byte(out, 0),
+    let atom = match c {
+        b'd' | b'D' | b'w' | b'W' | b's' | b'S' => ClassAtom::Escape(c),
+        b'b' | b'B' if !in_class => ClassAtom::Escape(c),
+        b'b' => ClassAtom::Byte(0x08),
+        b'n' => ClassAtom::Byte(b'\n'),
+        b't' => ClassAtom::Byte(b'\t'),
+        b'r' => ClassAtom::Byte(b'\r'),
+        b'f' => ClassAtom::Byte(0x0c),
+        b'v' => ClassAtom::Byte(0x0b),
+        b'0' if !ecma.get(i + 1).is_some_and(u8::is_ascii_digit) => ClassAtom::Byte(0),
         b'0'..=b'9' => return Err("backreferences are not supported"),
         b'x' => {
             let value = hex_value(ecma.get(i + 1..i + 3)).ok_or("invalid \\x escape")?;
-            push_byte(out, value);
-            return Ok(i + 3);
+            return Ok((ClassAtom::Byte(value), i + 3));
         }
         b'c' => {
             let letter = ecma
                 .get(i + 1)
                 .filter(|letter| letter.is_ascii_alphabetic())
                 .ok_or("invalid \\c escape")?;
-            push_byte(out, letter % 32);
-            return Ok(i + 2);
+            return Ok((ClassAtom::Byte(letter % 32), i + 2));
         }
         b'u' => return Err("\\u escapes are not supported over bytes"),
-        _ => push_byte(out, c),
-    }
-    Ok(i + 1)
+        _ => ClassAtom::Byte(c),
+    };
+    Ok((atom, i + 1))
 }
 
 fn hex_value(digits: Option<&[u8]>) -> Option<u8> {
-    let digits = std::str::from_utf8(digits?).ok()?;
-    if digits.len() != 2 {
+    let digits = digits?;
+    if digits.len() != 2 || !digits.iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
+    let digits = std::str::from_utf8(digits).ok()?;
     u8::from_str_radix(digits, 16).ok()
+}
+
+fn read_class_atom(ecma: &[u8], i: usize) -> Result<(ClassAtom, usize), &'static str> {
+    let Some(&c) = ecma.get(i) else {
+        return Err("unterminated bracket expression");
+    };
+    match c {
+        b'\\' => parse_escape(ecma, i + 1, true),
+        b'[' if ecma.get(i + 1) == Some(&b':') => {
+            let start = i + 2;
+            let length = ecma[start..]
+                .windows(2)
+                .position(|pair| pair == b":]")
+                .ok_or("unterminated character class name")?;
+            let name = std::str::from_utf8(&ecma[start..start + length])
+                .ok()
+                .and_then(|name| POSIX_CLASSES.iter().copied().find(|&known| known == name))
+                .ok_or("unknown character class name")?;
+            Ok((ClassAtom::Posix(name), start + length + 2))
+        }
+        _ => Ok((ClassAtom::Byte(c), i + 1)),
+    }
 }
 
 /// Translate an ECMAScript class whose `[` is just before `ecma[i]`;
 /// returns the index after its `]`.
+///
+/// Only emits a bare `-` when separating two single-byte range endpoints so
+/// Rust `regex`'s `--` set-difference operator and class-endpoint errors can
+/// never be triggered by valid ECMAScript classes.
 fn translate_class(ecma: &[u8], mut i: usize, out: &mut String) -> Result<usize, &'static str> {
     let negated = ecma.get(i) == Some(&b'^');
     if negated {
@@ -470,34 +506,52 @@ fn translate_class(ecma: &[u8], mut i: usize, out: &mut String) -> Result<usize,
         return Ok(i + 1);
     }
     out.push_str(if negated { "[^" } else { "[" });
+    let mut pending: Option<u8> = None;
     loop {
         let Some(&c) = ecma.get(i) else {
             return Err("unterminated bracket expression");
         };
-        i += 1;
-        match c {
-            b']' => {
+        if c == b']' {
+            if let Some(byte) = pending {
+                push_byte(out, byte);
+            }
+            out.push(']');
+            return Ok(i + 1);
+        }
+        if c == b'-'
+            && let Some(start) = pending
+        {
+            if ecma.get(i + 1) == Some(&b']') {
+                push_byte(out, start);
+                push_byte(out, b'-');
                 out.push(']');
-                return Ok(i);
+                return Ok(i + 2);
             }
-            b'\\' => i = translate_escape(ecma, i, true, out)?,
-            b'-' => out.push('-'),
-            b'[' if ecma.get(i) == Some(&b':') => {
-                let start = i + 1;
-                let length = ecma[start..]
-                    .windows(2)
-                    .position(|pair| pair == b":]")
-                    .ok_or("unterminated character class name")?;
-                let name = std::str::from_utf8(&ecma[start..start + length])
-                    .ok()
-                    .filter(|name| POSIX_CLASSES.contains(name))
-                    .ok_or("unknown character class name")?;
-                out.push_str("[:");
-                out.push_str(name);
-                out.push_str(":]");
-                i = start + length + 2;
+            let (end, next) = read_class_atom(ecma, i + 1)?;
+            i = next;
+            match end {
+                ClassAtom::Byte(end_byte) => {
+                    push_byte(out, start);
+                    out.push('-');
+                    push_byte(out, end_byte);
+                }
+                other => {
+                    push_byte(out, start);
+                    push_byte(out, b'-');
+                    other.push_to(out);
+                }
             }
-            _ => push_byte(out, c),
+            pending = None;
+            continue;
+        }
+        if let Some(byte) = pending.take() {
+            push_byte(out, byte);
+        }
+        let (atom, next) = read_class_atom(ecma, i)?;
+        i = next;
+        match atom {
+            ClassAtom::Byte(byte) => pending = Some(byte),
+            other => other.push_to(out),
         }
     }
 }
@@ -538,5 +592,61 @@ mod tests {
             "{:.200}",
             &error[error.len().saturating_sub(200)..]
         );
+    }
+
+    #[test]
+    fn character_classes_with_double_dash_or_class_adjacent_hyphens_compile_and_match() {
+        let double_dash = FullMatch::compile("[--]").unwrap();
+        assert!(double_dash.matches("-"));
+        assert!(!double_dash.matches("a"));
+
+        let dash_to_zero = FullMatch::compile("[--0]").unwrap();
+        for ch in ["-", ".", "/", "0"] {
+            assert!(dash_to_zero.matches(ch), "expected [--0] to match {ch:?}");
+        }
+        assert!(!dash_to_zero.matches("1"));
+
+        let plus_to_dash = FullMatch::compile("[+--]").unwrap();
+        for ch in ["+", ",", "-"] {
+            assert!(plus_to_dash.matches(ch), "expected [+--] to match {ch:?}");
+        }
+        assert!(!plus_to_dash.matches("."));
+
+        let negated_pattern = FullMatch::compile_pattern("[!--]").unwrap();
+        assert!(!negated_pattern.matches("-"));
+        assert!(negated_pattern.matches("a"));
+
+        let after_range = FullMatch::compile("[a-c-0]").unwrap();
+        for ch in ["a", "b", "c", "-", "0"] {
+            assert!(after_range.matches(ch));
+        }
+        assert!(!after_range.matches("."));
+
+        for pattern in [r"[\d-a]", r"[a-\d]", "[[:digit:]-a]", "[a-[:digit:]]"] {
+            let matcher = FullMatch::compile(pattern).unwrap();
+            assert!(matcher.matches("-"), "{pattern} should match '-'");
+            assert!(matcher.matches("5"), "{pattern} should match '5'");
+            assert!(matcher.matches("a"), "{pattern} should match 'a'");
+            assert!(!matcher.matches("b"), "{pattern} should not match 'b'");
+        }
+
+        // Reversed single-byte ranges remain rejected as in ECMAScript.
+        assert!(FullMatch::compile("[z-a]").is_err());
+    }
+
+    #[test]
+    fn hex_escape_refuses_signed_or_non_hex_digits() {
+        assert!(FullMatch::compile(r"\x41").unwrap().matches("A"));
+        for bad in [r"\x+a", r"\x+0", r"\x-1", r"\x0g", r"\x1"] {
+            assert!(FullMatch::compile(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn unclosed_repetition_with_many_digits_translates_in_linear_time() {
+        let pattern = format!("a{{{}", "1".repeat(20_000));
+        let (body, has_lookahead) = translate(&pattern, false).unwrap();
+        assert!(!has_lookahead);
+        assert!(body.ends_with(&"1".repeat(20_000)));
     }
 }

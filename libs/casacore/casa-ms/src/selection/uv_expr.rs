@@ -17,6 +17,11 @@ pub struct UvDistanceSelection {
 
 impl UvDistanceSelection {
     /// Compile the UV-distance expression against the MeasurementSet’s spectral metadata.
+    ///
+    /// # Errors
+    /// Returns [`MsError::InvalidInput`] if any UV-distance term, unit, or percent
+    /// tolerance fails to parse, or a subtable read error if wavelength units require
+    /// reading `DATA_DESCRIPTION` / `SPECTRAL_WINDOW`.
     pub fn parse(ms: &MeasurementSet, text: &str) -> MsResult<Self> {
         let mut selection = Self::default();
         let mut wavelengths = Vec::new();
@@ -53,7 +58,8 @@ impl UvDistanceSelection {
     /// Test whether this baseline and data-description ID satisfy the compiled UV selection.
     pub fn holds(&self, uvw: [f64; 3], ddid: Option<i32>) -> bool {
         let distance = uvw[0].powi(2) + uvw[1].powi(2);
-        let matches = |&(lower, upper): &(f64, f64)| (lower..=upper).contains(&distance);
+        let matches =
+            |&(lower, upper): &(f64, f64)| lower.is_finite() && (lower..=upper).contains(&distance);
         self.meters.iter().any(matches)
             || ddid
                 .and_then(|ddid| self.by_ddid.get(&ddid))
@@ -185,4 +191,32 @@ fn invalid_uv(token: &str) -> MsError {
     MsError::InvalidInput(format!(
         "UV Distribution Expression: Parse error at or near {token:?}"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holds_and_to_taql_agree_on_non_finite_squared_bounds() {
+        let overflowed = UvDistanceSelection {
+            meters: vec![(f64::INFINITY, f64::INFINITY)],
+            by_ddid: BTreeMap::new(),
+        };
+        assert_eq!(overflowed.to_taql(), "FALSE");
+        assert!(!overflowed.holds([1e200, 0.0, 0.0], None));
+        assert!(!overflowed.holds([f64::INFINITY, 0.0, 0.0], None));
+
+        let open_upper = UvDistanceSelection {
+            meters: vec![(100.0, f64::INFINITY)],
+            by_ddid: BTreeMap::new(),
+        };
+        assert_eq!(
+            open_upper.to_taql(),
+            "(SQUARE(UVW[1]) + SQUARE(UVW[2]))>=1e2"
+        );
+        assert!(open_upper.holds([10.0, 0.0, 0.0], None));
+        assert!(!open_upper.holds([9.9, 0.0, 0.0], None));
+        assert!(!open_upper.holds([f64::NAN, 0.0, 0.0], None));
+    }
 }
