@@ -58,7 +58,10 @@ impl ImportColumns {
         use MeasurementSetColumnStorage::{TiledColumn, TiledShape};
         use StreamedTiledShapeValueType::{Bool, Complex32, Float32, Float64};
 
-        let category_tile = [tile[0], tile[1], 1, tile[2]];
+        let [corr_tile, chan_tile, row_tile] = tile.as_slice() else {
+            return Err(invalid("Visibility tile shape must have 3 extents"));
+        };
+        let category_tile = [*corr_tile, *chan_tile, 1, *row_tile];
         let weight = [visibility[0]];
         let shape = |name: &str, value_type, cell: &[usize], tile_shape, storage_manager| {
             MeasurementSetArrayColumnPlan {
@@ -124,7 +127,7 @@ impl ImportColumns {
         let flags = samples
             .flags
             .as_slice_memory_order()
-            .expect("contiguous FITS flags");
+            .ok_or_else(|| invalid("FITS flag array must be contiguous"))?;
         for (name, value) in [
             ("ANTENNA1", Int32(row.antennas[0])),
             ("ANTENNA2", Int32(row.antennas[1])),
@@ -156,12 +159,11 @@ impl ImportColumns {
     fn append_samples(&mut self, samples: MainSamples<'_>, flags: &[bool]) -> MsResult<()> {
         let data = samples.data;
         let shape = data.shape();
+        let data_slice = data
+            .as_slice_memory_order()
+            .ok_or_else(|| invalid("FITS visibility array must be contiguous"))?;
         self.writer
-            .push_complex32_row(
-                "DATA",
-                shape,
-                data.as_slice_memory_order().expect("contiguous FITS data"),
-            )
+            .push_complex32_row("DATA", shape, data_slice)
             .map_err(invalid)?;
         self.writer
             .push_bool_row("FLAG", shape, flags)
@@ -175,12 +177,11 @@ impl ImportColumns {
                 .map_err(invalid)?;
         }
         for (name, values) in [("WEIGHT", samples.weight), ("SIGMA", samples.sigma)] {
+            let slice = values
+                .as_slice()
+                .ok_or_else(|| invalid("FITS correlation vector must be contiguous"))?;
             self.writer
-                .push_f32_row(
-                    name,
-                    values.shape(),
-                    values.as_slice().expect("contiguous correlation vector"),
-                )
+                .push_f32_row(name, values.shape(), slice)
                 .map_err(invalid)?;
         }
         for (name, values) in [
@@ -188,14 +189,11 @@ impl ImportColumns {
             ("SIGMA_SPECTRUM", samples.sigma_spectrum),
         ] {
             if let Some(values) = values {
+                let slice = values
+                    .as_slice_memory_order()
+                    .ok_or_else(|| invalid("FITS spectrum array must be contiguous"))?;
                 self.writer
-                    .push_f32_row(
-                        name,
-                        shape,
-                        values
-                            .as_slice_memory_order()
-                            .expect("contiguous FITS spectrum"),
-                    )
+                    .push_f32_row(name, shape, slice)
                     .map_err(invalid)?;
             }
         }

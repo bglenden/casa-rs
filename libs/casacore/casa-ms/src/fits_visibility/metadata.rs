@@ -15,9 +15,17 @@ use fitsio::{
     tables::ReadsCol,
 };
 
-use super::groups::{GroupLayout, binary_extension, binary_extension_name, optional_key};
+use super::groups::{
+    GroupLayout, binary_extension, binary_extension_name, is_aips_extension, optional_key,
+};
 use super::invalid;
 use crate::MsResult;
+
+/// Upper bound on 1-based AIPS AN station numbers (`NOSTA`) to prevent OOM
+/// from sparse crafted headers (covers 256- and 2048-encodings and large arrays).
+const MAX_STATION_ID: i32 = 65_536;
+/// Minimum upper bound on 1-based AIPS SU source numbers (`ID. NO.`).
+const MIN_MAX_SOURCE_ID: usize = 65_536;
 
 pub(super) struct Antenna {
     pub(super) number: i32,
@@ -43,9 +51,22 @@ pub(super) struct Array {
 
 #[derive(Clone, Copy)]
 pub(super) struct SpectralWindow {
+    pub(super) offset: f64,
     pub(super) frequency: f64,
     pub(super) increment: f64,
     pub(super) bandwidth: f64,
+    pub(super) sideband: Option<i32>,
+}
+
+pub(super) struct SpectralTable {
+    by_id: BTreeMap<i32, usize>,
+    pub(super) windows: Vec<SpectralWindow>,
+}
+
+impl SpectralTable {
+    pub(super) fn first_window(&self, freq_id: i32) -> Option<usize> {
+        self.by_id.get(&freq_id).copied()
+    }
 }
 
 pub(super) struct Source {
@@ -55,8 +76,8 @@ pub(super) struct Source {
     pub(super) direction_deg: [f64; 2],
     pub(super) apparent_deg: [f64; 2],
     pub(super) motion_per_day: [f64; 2],
-    pub(super) rest_frequency: f64,
-    pub(super) velocity: f64,
+    pub(super) rest_frequencies: Vec<f64>,
+    pub(super) velocities: Vec<f64>,
 }
 
 pub(super) struct Header {
@@ -80,7 +101,7 @@ impl Header {
         let telescope = string_key(&hdu, fits, "TELESCOP", "unknown")?;
         let observer = string_key(&hdu, fits, "OBSERVER", "")?;
         let object = string_key(&hdu, fits, "OBJECT", "unknown")?;
-        let epoch = optional_key(&hdu, fits, "EPOCH")?
+        let epoch: f64 = optional_key(&hdu, fits, "EPOCH")?
             .or(optional_key(&hdu, fits, "EQUINOX")?)
             .unwrap_or(2000.0);
         let date = optional_key(&hdu, fits, "DATE-OBS")?
@@ -92,12 +113,19 @@ impl Header {
             date.clone()
         };
         let frame = optional_key(&hdu, fits, "SPECSYS")?;
-        let rest_frequency = optional_key(&hdu, fits, "RESTFREQ")?
+        let rest_frequency: f64 = optional_key(&hdu, fits, "RESTFREQ")?
             .or(optional_key(&hdu, fits, "RESTFRQ")?)
             .unwrap_or(0.0);
         let alternate_value = optional_key(&hdu, fits, "ALTRVAL")?;
         let alternate_pixel = optional_key(&hdu, fits, "ALTRPIX")?;
         let velocity_reference = optional_key(&hdu, fits, "VELREF")?;
+        if !epoch.is_finite()
+            || !rest_frequency.is_finite()
+            || alternate_value.is_some_and(|value: f64| !value.is_finite())
+            || alternate_pixel.is_some_and(|value: f64| !value.is_finite())
+        {
+            return Err(invalid("Non-finite metadata keyword in UVFITS header"));
+        }
         let history = history(fits)?;
         Ok(Self {
             telescope,
@@ -118,7 +146,7 @@ impl Header {
 
 pub(super) struct Extensions {
     pub(super) array: Array,
-    pub(super) spectral: Option<Vec<SpectralWindow>>,
+    pub(super) spectral: Option<SpectralTable>,
     pub(super) sources: Option<BTreeMap<i32, Source>>,
     pub(super) system_power: Option<Table>,
     pub(super) velocity_type: Option<String>,
@@ -140,11 +168,11 @@ impl Extensions {
             let Some(name) = binary_extension_name(fits, index)? else {
                 continue;
             };
-            let recognized = (array.is_none() && name.contains("AN"))
-                || (spectral.is_none() && name.contains("FQ"))
-                || (sources.is_none() && name.contains("SU"))
-                || (system_power.is_none() && name.contains("SY"));
-            if !recognized {
+            let is_an = array.is_none() && is_aips_extension(&name, "AN");
+            let is_fq = spectral.is_none() && is_aips_extension(&name, "FQ");
+            let is_su = sources.is_none() && is_aips_extension(&name, "SU");
+            let is_sy = system_power.is_none() && is_aips_extension(&name, "SY");
+            if !(is_an || is_fq || is_su || is_sy) {
                 continue;
             }
             let hdu = binary_extension(fits, index)?;
@@ -156,14 +184,14 @@ impl Extensions {
                 hdu: &hdu,
                 rows: *num_rows,
             };
-            if array.is_none() && name.contains("AN") {
+            if is_an {
                 array = Some(read_array(table, &header.telescope)?);
-            } else if spectral.is_none() && name.contains("FQ") {
+            } else if is_fq {
                 spectral = Some(read_spectral(table, layout)?);
-            } else if sources.is_none() && name.contains("SU") {
+            } else if is_su {
                 velocity_type = optional_key(table.hdu, table.fits, "VELTYP")?;
                 sources = Some(read_sources(table)?);
-            } else if system_power.is_none() && name.contains("SY") {
+            } else if is_sy {
                 system_power = Some(read_system_power(table)?);
             }
         }
@@ -231,15 +259,34 @@ impl BinaryTable<'_> {
         column_descriptions.iter().any(|column| column.name == name)
     }
 
-    fn source_vector(&mut self, name: &str, width: usize) -> MsResult<Vec<f64>> {
-        let values = self.hdu.read_col::<f64>(self.fits, name).map_err(invalid)?;
-        if self.rows.checked_mul(width) == Some(values.len()) {
-            Ok(values.chunks_exact(width).map(|row| row[0]).collect())
-        } else if values.len() == self.rows {
-            Ok(values)
-        } else {
-            Err(invalid(format!("Inconsistent UVFITS source column {name}")))
+    fn source_vector(&mut self, name: &str, width: usize) -> MsResult<Vec<Vec<f64>>> {
+        let HduInfo::TableInfo {
+            column_descriptions,
+            ..
+        } = &self.hdu.info
+        else {
+            return Err(invalid("Expected a UVFITS binary table"));
+        };
+        let column = column_descriptions
+            .iter()
+            .find(|column| column.name == name)
+            .ok_or_else(|| invalid(format!("Cannot find UVFITS column {name}")))?;
+        let repeat = column.data_type.repeat;
+        if repeat != width && repeat != 1 {
+            return Err(invalid(format!("Inconsistent UVFITS source column {name}")));
         }
+        let expected = self
+            .rows
+            .checked_mul(repeat)
+            .ok_or_else(|| invalid("FITS source column size overflow"))?;
+        let values = self.hdu.read_col::<f64>(self.fits, name).map_err(invalid)?;
+        if values.len() != expected {
+            return Err(invalid(format!("Inconsistent UVFITS source column {name}")));
+        }
+        if !values.iter().all(|value| value.is_finite()) {
+            return Err(invalid(format!("Non-finite value in UVFITS column {name}")));
+        }
+        Ok(values.chunks_exact(repeat).map(ToOwned::to_owned).collect())
     }
 }
 
@@ -260,6 +307,9 @@ pub fn fixed_text_column(fits: &mut FitsFile, hdu: &FitsHdu, name: &str) -> MsRe
     let column = i32::try_from(index + 1).map_err(invalid)?;
     fits.hdu(hdu.number).map_err(invalid)?;
     let width = fixed_text_width(fits, column, name)?;
+    if *num_rows == 0 {
+        return Ok(Vec::new());
+    }
     let len = width
         .checked_mul(*num_rows)
         .ok_or_else(|| invalid("FITS text column size overflow"))?;
@@ -271,8 +321,8 @@ pub fn fixed_text_column(fits: &mut FitsFile, hdu: &FitsHdu, name: &str) -> MsRe
         .map(<[_]>::as_mut_ptr)
         .collect::<Vec<_>>();
     let mut status = 0;
-    // SAFETY: the current HDU is a table and every output string has room
-    // for its entire fixed field plus the terminating NUL byte.
+    // SAFETY: the current HDU is a table, num_rows > 0, and every output string
+    // has room for its entire fixed field plus the terminating NUL byte.
     unsafe {
         sys::ffgcvs(
             fits.as_raw(),
@@ -335,24 +385,35 @@ fn read_array(mut table: BinaryTable<'_>, telescope: &str) -> MsResult<Array> {
     let stations = table.strings("ANNAME")?;
     let mounts = table.column::<i32>("MNTSTA", 1)?;
     let axis_offsets = table.column::<f32>("STAXOF", 1)?;
-    let angle_a = table.column::<f32>("POLAA", 1)?;
-    let angle_b = table.column::<f32>("POLAB", 1)?;
-    let origin = ["ARRAYX", "ARRAYY", "ARRAYZ"].map(|key| table.hdu.read_key(table.fits, key));
-    let [x, y, z] = origin;
+    let angle_a = if table.has_column("POLAA") {
+        table.column::<f32>("POLAA", 1)?
+    } else {
+        vec![0.0; table.rows]
+    };
+    let angle_b = if table.has_column("POLAB") {
+        table.column::<f32>("POLAB", 1)?
+    } else {
+        vec![0.0; table.rows]
+    };
     let origin = [
-        x.map_err(invalid)?,
-        y.map_err(invalid)?,
-        z.map_err(invalid)?,
+        optional_key::<f64>(table.hdu, table.fits, "ARRAYX")?.unwrap_or(0.0),
+        optional_key::<f64>(table.hdu, table.fits, "ARRAYY")?.unwrap_or(0.0),
+        optional_key::<f64>(table.hdu, table.fits, "ARRAYZ")?.unwrap_or(0.0),
     ];
     let name = string_key(table.hdu, table.fits, "ARRNAM", "Unknown")?;
-    let left_handed = string_key(table.hdu, table.fits, "XYZHAND", "")? == "LEFT";
+    let left_handed = string_key(table.hdu, table.fits, "XYZHAND", "")?
+        .trim()
+        .eq_ignore_ascii_case("LEFT");
     let frame_defined = optional_key::<String>(table.hdu, table.fits, "FRAME")?.is_some();
     let date = string_key(table.hdu, table.fits, "RDATE", "")?;
     let time_system = string_key(table.hdu, table.fits, "TIMSYS", "TAI")?;
     let gst = optional_key::<f64>(table.hdu, table.fits, "GSTIA0")?
         .unwrap_or(0.0)
         .to_radians();
-    let degrees_per_day = optional_key(table.hdu, table.fits, "DEGPDY")?.unwrap_or(0.0);
+    let degrees_per_day: f64 = optional_key(table.hdu, table.fits, "DEGPDY")?.unwrap_or(0.0);
+    if !origin.iter().all(|v| v.is_finite()) || !gst.is_finite() || !degrees_per_day.is_finite() {
+        return Err(invalid("Non-finite keyword in UVFITS AN table"));
+    }
     let diameters = if table.has_column("DIAMETER") {
         table.column::<f32>("DIAMETER", 1)?
     } else {
@@ -361,25 +422,31 @@ fn read_array(mut table: BinaryTable<'_>, telescope: &str) -> MsResult<Array> {
     let use_diameters = diameters.iter().any(|&diameter| diameter > 0.0);
     let mut antennas = BTreeMap::new();
     for (index, number) in numbers.into_iter().enumerate() {
-        if number < 1 {
-            return Err(invalid("Invalid station number in UVFITS AN table"));
+        if !(1..=MAX_STATION_ID).contains(&number) {
+            return Err(invalid(format!(
+                "Invalid station number {number} in UVFITS AN table"
+            )));
         }
-        let station = stations[index]
-            .split('\0')
-            .next()
-            .unwrap_or_default()
-            .trim_end();
+        let station = &stations[index];
         let position: [f64; 3] = positions[3 * index..3 * index + 3].try_into().unwrap();
         let diameter = if use_diameters {
             diameters[index]
         } else {
             diameter(telescope, number, station)
         };
+        if !position.iter().all(|v| v.is_finite())
+            || !axis_offsets[index].is_finite()
+            || !angle_a[index].is_finite()
+            || !angle_b[index].is_finite()
+            || !diameter.is_finite()
+        {
+            return Err(invalid("Non-finite antenna geometry in UVFITS AN table"));
+        }
         antennas.insert(
             number - 1,
             Antenna {
                 number,
-                station: station.to_owned(),
+                station: station.clone(),
                 position,
                 mount: if telescope == "SMA" { 0 } else { mounts[index] },
                 axis_offset: f64::from(axis_offsets[index]),
@@ -460,6 +527,15 @@ fn read_system_power(mut table: BinaryTable<'_>) -> MsResult<Table> {
     );
     let mut output = Table::with_schema(TableSchema::new(columns).map_err(invalid)?);
     for row in 0..table.rows {
+        if antennas[row] < 1
+            || windows[row] < 1
+            || !time[row].is_finite()
+            || !intervals[row].is_finite()
+        {
+            return Err(invalid(
+                "Invalid antenna, frequency ID, time or interval in UVFITS SY table",
+            ));
+        }
         let mut values = RecordValue::new(vec![
             RecordField::new(
                 "ANTENNA_ID",
@@ -488,25 +564,59 @@ fn read_system_power(mut table: BinaryTable<'_>) -> MsResult<Table> {
     Ok(output)
 }
 
-fn read_spectral(
-    mut table: BinaryTable<'_>,
-    layout: &GroupLayout,
-) -> MsResult<Vec<SpectralWindow>> {
+fn read_spectral(mut table: BinaryTable<'_>, layout: &GroupLayout) -> MsResult<SpectralTable> {
     let windows = layout.windows;
-    let _ids = table.column::<i32>("FRQSEL", 1)?;
+    let ids = table.column::<i32>("FRQSEL", 1)?;
     let offsets = table.column::<f64>("IF FREQ", windows)?;
-    let widths = table.column::<f32>("CH WIDTH", windows)?;
-    let bandwidths = table.column::<f32>("TOTAL BANDWIDTH", windows)?;
-    Ok(offsets
-        .into_iter()
-        .zip(widths)
-        .zip(bandwidths)
-        .map(|((offset, increment), bandwidth)| SpectralWindow {
-            frequency: layout.frequency.reference + offset,
-            increment: f64::from(increment),
-            bandwidth: f64::from(bandwidth),
-        })
-        .collect())
+    let widths = table.column::<f64>("CH WIDTH", windows)?;
+    let bandwidths = table.column::<f64>("TOTAL BANDWIDTH", windows)?;
+    let sidebands = if table.has_column("SIDEBAND") {
+        Some(table.column::<i32>("SIDEBAND", windows)?)
+    } else {
+        None
+    };
+    let mut rows_by_id = BTreeMap::new();
+    for (row, id) in ids.into_iter().enumerate() {
+        if id < 1 {
+            return Err(invalid(format!("Invalid FRQSEL {id} in UVFITS FQ table")));
+        }
+        let start = row * windows;
+        let end = start + windows;
+        let mut entry = Vec::with_capacity(windows);
+        for idx in start..end {
+            let offset = offsets[idx];
+            let increment = widths[idx];
+            let bandwidth = bandwidths[idx];
+            if !offset.is_finite() || !increment.is_finite() || !bandwidth.is_finite() {
+                return Err(invalid("Non-finite frequency metadata in UVFITS FQ table"));
+            }
+            let sideband = sidebands
+                .as_ref()
+                .map(|values| values[idx])
+                .filter(|&value| value != 0)
+                .map(|value| if value < 0 { -1 } else { 1 });
+            entry.push(SpectralWindow {
+                offset,
+                frequency: layout.frequency.reference + offset,
+                increment,
+                bandwidth,
+                sideband,
+            });
+        }
+        if rows_by_id.insert(id - 1, entry).is_some() {
+            return Err(invalid(format!("Duplicate FRQSEL {id} in UVFITS FQ table")));
+        }
+    }
+    let mut by_id = BTreeMap::new();
+    let mut flat = Vec::with_capacity(rows_by_id.len() * windows);
+    for (id, entry) in rows_by_id {
+        by_id.insert(id, flat.len());
+        flat.extend(entry);
+    }
+    Ok(SpectralTable {
+        by_id,
+        windows: flat,
+    })
 }
 
 fn read_sources(mut table: BinaryTable<'_>) -> MsResult<BTreeMap<i32, Source>> {
@@ -532,12 +642,29 @@ fn read_sources(mut table: BinaryTable<'_>) -> MsResult<BTreeMap<i32, Source>> {
     let frequencies = table.source_vector("RESTFREQ", windows)?;
     let velocities = table.source_vector("LSRVEL", windows)?;
     let multi_qualifier = qualifiers.windows(2).any(|pair| pair[0] != pair[1]);
+    let max_source_id = MIN_MAX_SOURCE_ID
+        .max(table.rows.saturating_mul(16))
+        .min(i32::MAX as usize) as i32;
     let mut sources = BTreeMap::new();
     for (index, number) in numbers.into_iter().enumerate() {
-        if number < 1 {
-            return Err(invalid("Invalid source number in UVFITS SU table"));
+        if !(1..=max_source_id).contains(&number) {
+            return Err(invalid(format!(
+                "Invalid source number {number} in UVFITS SU table"
+            )));
         }
-        let mut name = names[index].trim_end().to_owned();
+        let coords = [
+            epochs[index],
+            ra[index],
+            dec[index],
+            app_ra[index],
+            app_dec[index],
+            motion_ra[index],
+            motion_dec[index],
+        ];
+        if !coords.iter().all(|v| v.is_finite()) {
+            return Err(invalid("Non-finite source coordinate in UVFITS SU table"));
+        }
+        let mut name = names[index].clone();
         if multi_qualifier {
             name = format!("{name}_{}", qualifiers[index]);
         }
@@ -545,13 +672,13 @@ fn read_sources(mut table: BinaryTable<'_>) -> MsResult<BTreeMap<i32, Source>> {
             number - 1,
             Source {
                 name,
-                code: codes[index].trim_end().to_owned(),
+                code: codes[index].clone(),
                 epoch: epochs[index],
                 direction_deg: [ra[index], dec[index]],
                 apparent_deg: [app_ra[index], app_dec[index]],
                 motion_per_day: [motion_ra[index], motion_dec[index]],
-                rest_frequency: frequencies[index],
-                velocity: velocities[index],
+                rest_frequencies: frequencies[index].clone(),
+                velocities: velocities[index].clone(),
             },
         );
     }
