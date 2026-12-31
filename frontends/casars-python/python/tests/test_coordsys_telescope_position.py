@@ -3,7 +3,6 @@
 import math
 
 import pytest
-
 from casars import tools
 
 
@@ -130,22 +129,20 @@ def test_angular_telescope_position_and_cartesian_origin():
 @pytest.mark.parametrize(
     "frame, origin", [("WGS84", "ITRF"), ("ITRF", "WGS84"), ("WGS84", "WGS84")]
 )
-def test_unresolved_position_references_preserve_the_previous_site(frame, origin):
+def test_cross_reference_position_offsets_resolve_without_error(frame, origin):
     coordinate = tools.coordsys().newcoordsys(direction=True)
     record = coordinate.torecord()
-    previous = record["telescopeposition"]
     primary = _position(frame, (0.0, "deg"), (0.0, "deg"), (30.0, "m"))
     primary["offset"] = _position(origin, (0.0, "rad"), (0.0, "rad"), (100.0, "m"))
     record["telescopeposition"] = primary
-    with pytest.raises(RuntimeError, match="offset.*#3195"):
-        coordinate.fromrecord(record)
-    assert coordinate.torecord()["telescopeposition"] == previous
+    assert coordinate.fromrecord(record)
+    site = coordinate.torecord()["telescopeposition"]
+    assert site["refer"] == "ITRF"
+    assert site["m2"]["unit"] == "m"
 
 
 @pytest.mark.parametrize("field", ["telescopeposition", "conversion"])
-def test_invalid_or_unrepresentable_origin_preserves_the_previous_coordinate_frame(
-    field,
-):
+def test_invalid_origin_preserves_state_and_valid_conversion_offset_is_kept(field):
     coordinate = tools.coordsys().newcoordsys(spectral=True)
     record = coordinate.torecord()
     site = _position("ITRF", (6371.0, "km"), (0.0, "m"), (0.0, "m"))
@@ -162,13 +159,15 @@ def test_invalid_or_unrepresentable_origin_preserves_the_previous_coordinate_fra
     site["offset"] = _position("ITRF", (90.0, "deg"), (0.0, "deg"), (1.0, "km"))
     if field == "telescopeposition":
         site["offset"]["type"] = "direction"
-        message = "expected type 'position'"
+        with pytest.raises(RuntimeError, match="expected type 'position'"):
+            coordinate.fromrecord(record)
+        restored = coordinate.torecord()
+        assert restored["telescopeposition"] == previous["telescopeposition"]
+        assert restored["spectral0"]["conversion"] == previous["spectral0"]["conversion"]
+        assert coordinate.toworld([1.0])["numeric"][0] == frequency
     else:
-        # The spectral record must retain the primary and its origin.
-        message = "offset.*#3195"
-    with pytest.raises(RuntimeError, match=message):
-        coordinate.fromrecord(record)
-    restored = coordinate.torecord()
-    assert restored["telescopeposition"] == previous["telescopeposition"]
-    assert restored["spectral0"]["conversion"] == previous["spectral0"]["conversion"]
-    assert coordinate.toworld([1.0])["numeric"][0] == frequency
+        assert coordinate.fromrecord(record)
+        restored = coordinate.torecord()
+        kept = restored["spectral0"]["conversion"]["position"]
+        assert "offset" in kept
+        assert kept["offset"]["m2"] == {"value": 1.0, "unit": "km"}
