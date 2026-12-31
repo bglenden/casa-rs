@@ -18,42 +18,14 @@ impl CompositeStorage {
         widen_complex: bool,
     ) -> Result<Option<ArrayValue>, StorageError> {
         let table = &metadata.table_dat;
-        let Some(entry) = table
-            .column_set
-            .columns
-            .iter()
-            .find(|entry| entry.original_name == column)
+        let Some((dm_seq_nr, bound, bound_index)) =
+            Self::resolve_tiled_shape_column(table, column, rows)
         else {
-            return Ok(None);
-        };
-        if rows.is_empty()
-            || !table
-                .column_set
-                .data_managers
-                .iter()
-                .any(|dm| dm.seq_nr == entry.dm_seq_nr && dm.type_name == "TiledShapeStMan")
-            || table
-                .column_set
-                .data_managers
-                .iter()
-                .any(|dm| is_virtual_engine(&dm.type_name))
-        {
-            return Ok(None);
-        }
-        let bound: Vec<_> = table
-            .column_set
-            .columns
-            .iter()
-            .enumerate()
-            .filter(|(_, candidate)| candidate.dm_seq_nr == entry.dm_seq_nr)
-            .map(|(index, _)| &table.table_desc.columns[index])
-            .collect();
-        let Some(bound_index) = bound.iter().position(|desc| desc.col_name == column) else {
             return Ok(None);
         };
         metadata.tiled.load_uniform_2d(
             path,
-            entry.dm_seq_nr,
+            dm_seq_nr,
             &bound,
             &table.table_desc,
             bound_index,
@@ -74,7 +46,8 @@ impl CompositeStorage {
             .columns
             .iter()
             .find(|entry| entry.original_name == column)?;
-        if rows.is_empty()
+        if !entry.is_array
+            || rows.is_empty()
             || !table
                 .column_set
                 .data_managers
@@ -88,14 +61,14 @@ impl CompositeStorage {
         {
             return None;
         }
-        let bound: Vec<_> = table
+        let bound = table
             .column_set
             .columns
             .iter()
             .enumerate()
             .filter(|(_, candidate)| candidate.dm_seq_nr == entry.dm_seq_nr)
-            .map(|(index, _)| &table.table_desc.columns[index])
-            .collect();
+            .map(|(index, _)| table.table_desc.columns.get(index))
+            .collect::<Option<Vec<_>>>()?;
         let bound_index = bound.iter().position(|desc| desc.col_name == column)?;
         Some((entry.dm_seq_nr, bound, bound_index))
     }
@@ -167,6 +140,9 @@ impl CompositeStorage {
         cell_shape: [usize; 2],
         data_type: CasacoreDataType,
     ) -> Result<Option<PackedArrayUpdate>, StorageError> {
+        if table.uses_multifile() {
+            return Ok(None);
+        }
         let set = &table.column_set;
         let Some(entry) = set
             .columns
@@ -210,7 +186,14 @@ impl CompositeStorage {
         rows: &[usize],
         shape: [usize; 2],
     ) -> Result<Option<SelectedArray2DCells>, StorageError> {
-        if rows.is_empty() || shape.contains(&0) {
+        if rows.is_empty()
+            || shape.contains(&0)
+            || rows
+                .len()
+                .checked_mul(shape[0])
+                .and_then(|count| count.checked_mul(shape[1]))
+                .is_none()
+        {
             return Ok(None);
         }
         let entry = table
@@ -244,8 +227,15 @@ impl CompositeStorage {
                 .iter()
                 .enumerate()
                 .filter(|(_, entry)| entry.dm_seq_nr == dm.seq_nr)
-                .map(|(index, _)| &table.table_desc.columns[index])
-                .collect::<Vec<_>>();
+                .map(|(index, entry)| {
+                    table.table_desc.columns.get(index).ok_or_else(|| {
+                        StorageError::FormatMismatch(format!(
+                            "column {} has no descriptor at index {index}",
+                            entry.original_name
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             let index = descs
                 .iter()
                 .position(|desc| desc.col_name == column)
@@ -265,5 +255,92 @@ impl CompositeStorage {
         }
         self.whole_cell_read(path, table, column, rows)
             .load_fixed_2d(shape)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::PrimitiveType;
+
+    use super::*;
+    use crate::schema::{ColumnSchema, TableSchema};
+    use crate::storage::table_control::{ColumnSetStorage, PlainColumnEntry};
+
+    fn make_table_dat(dm_type: &str) -> TableDatContents {
+        let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+            "DATA",
+            PrimitiveType::Float32,
+            Some(2),
+        )])
+        .unwrap();
+        TableDatContents::from_snapshot(
+            &schema,
+            &RecordValue::default(),
+            &HashMap::new(),
+            4,
+            dm_type,
+            &[],
+            true,
+        )
+    }
+
+    #[test]
+    fn prepare_packed_array_update_declines_multifile_tables() {
+        let mut table = make_table_dat("TiledShapeStMan");
+        table.column_set.storage = Some(ColumnSetStorage {
+            kind: ColumnSetStorage::MULTI_FILE,
+            block_size: 4096,
+        });
+        let update = CompositeStorage
+            .prepare_packed_array_update(
+                Path::new("/nonexistent"),
+                &table,
+                "DATA",
+                0..2,
+                [2, 4],
+                CasacoreDataType::TpFloat,
+            )
+            .expect("multifile table must cleanly decline packed update");
+        assert!(update.is_none());
+    }
+
+    #[test]
+    fn resolve_tiled_shape_column_guards_non_array_and_misaligned_descriptors() {
+        let mut table = make_table_dat("TiledShapeStMan");
+        table.column_set.columns[0].is_array = false;
+        assert!(CompositeStorage::resolve_tiled_shape_column(&table, "DATA", &[0]).is_none());
+
+        table.column_set.columns[0].is_array = true;
+        table.column_set.columns.push(PlainColumnEntry {
+            original_name: "EXTRA".into(),
+            dm_seq_nr: 0,
+            is_array: true,
+        });
+        assert!(CompositeStorage::resolve_tiled_shape_column(&table, "DATA", &[0]).is_none());
+    }
+
+    #[test]
+    fn load_fixed_2d_guards_shape_overflow_and_misaligned_descriptors() {
+        let mut table = make_table_dat("StandardStMan");
+        let overflow = CompositeStorage
+            .load_fixed_2d_from_plain(
+                Path::new("/nonexistent"),
+                &table,
+                "DATA",
+                &[0, 1],
+                [usize::MAX / 2, 4],
+            )
+            .expect("overflowing shape product must return None");
+        assert!(overflow.is_none());
+
+        table.column_set.columns.push(PlainColumnEntry {
+            original_name: "EXTRA".into(),
+            dm_seq_nr: 0,
+            is_array: true,
+        });
+        let err = CompositeStorage
+            .load_fixed_2d_from_plain(Path::new("/nonexistent"), &table, "DATA", &[0], [2, 2])
+            .expect_err("misaligned column_set must return FormatMismatch");
+        assert!(err.to_string().contains("no descriptor at index"));
     }
 }

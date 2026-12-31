@@ -182,7 +182,7 @@ impl CompositeStorage {
         if table.uses_multifile() {
             return Ok(None);
         }
-        let binding = checked_array_binding(table, column)?;
+        let binding = Binding::of(table, column)?;
         if binding.manager.type_name != "StandardStMan" {
             return Ok(None);
         }
@@ -202,7 +202,10 @@ impl CompositeStorage {
         if !standard_stman::supports_sparse_array_update(&data, binding.columns[binding.column])? {
             return Ok(None);
         }
-        let fixed = self.checked_array_workspace_bytes(table_path, table, column)?;
+        let references = binding.columns.len().saturating_mul(2 * size_of::<usize>());
+        let fixed =
+            standard_stman::selected_array_workspace_bytes(&data, binding.manager.data.len())?
+                .saturating_add(references);
         Ok(Some(fixed.saturating_add(selected_rows.saturating_mul(
             standard_stman::ARRAY_UPDATE_BYTES_PER_CELL,
         ))))
@@ -313,7 +316,7 @@ impl CompositeStorage {
             return Ok(Vec::new());
         }
         let binding = Binding::shape_source(&metadata.table_dat, column)?;
-        self.bound_array_shapes(table_path, metadata, binding, rows)
+        self.bound_array_shapes(table_path, metadata, binding, rows, &HashSet::new())
     }
 
     /// TaQL operands may pass through shape-preserving mappings, but a
@@ -331,7 +334,7 @@ impl CompositeStorage {
                 binding.manager.type_name.clone(),
             ));
         }
-        self.bound_array_shapes(table_path, metadata, binding, rows)
+        self.bound_array_shapes(table_path, metadata, binding, rows, &HashSet::new())
     }
 
     fn bound_array_shapes(
@@ -340,19 +343,22 @@ impl CompositeStorage {
         metadata: &RetainedTableReadMetadata,
         binding: Binding<'_>,
         rows: &[usize],
+        ancestors: &HashSet<PathBuf>,
     ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
         // A manager can decline a shape probe for a valid layout (e.g. SSM
         // string arrays). Only ordinary cell reads may then load the value.
         let manager = binding.manager;
         let mut shapes = match manager.type_name.as_str() {
             "ForwardColumnEngine" => {
+                let mut seen = ancestors.clone();
+                check_forward_path(&mut seen, table_path)?;
                 let forwarded = binding.columns[binding.column];
                 let origin = super::virtual_forward::get_forward_table_name(
                     &forwarded.keywords,
                     &forwarded.col_name,
                 )?;
                 let path = add_directory_for_link(&origin, table_path);
-                self.forwarded_shapes(path, None, &forwarded.col_name, rows, &HashSet::new())
+                self.forwarded_shapes(path, None, &forwarded.col_name, rows, &seen)
             }
             "StManAipsIO" => {
                 let data = table_path.join(format!("{TABLE_DATA_FILE_PREFIX}{}", manager.seq_nr));
@@ -402,7 +408,7 @@ impl CompositeStorage {
                 rows,
             ),
             "ForwardColumnIndexedRowEngine" => {
-                self.indexed_forward_array_shapes(table_path, metadata, &binding, rows)
+                self.indexed_forward_array_shapes(table_path, metadata, &binding, rows, ancestors)
             }
             "VirtualTaQLColumn" => super::taql_shapes::shapes(
                 table_path,
@@ -433,14 +439,17 @@ impl CompositeStorage {
         metadata: &RetainedTableReadMetadata,
         binding: &Binding<'_>,
         rows: &[usize],
+        ancestors: &HashSet<PathBuf>,
     ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
+        let mut seen = ancestors.clone();
+        check_forward_path(&mut seen, table_path)?;
         let (path, mapped) = self.indexed_rows(table_path, &metadata.table_dat, binding, rows)?;
         self.forwarded_shapes(
             path,
             None,
             &binding.columns[binding.column].col_name,
             &mapped,
-            &HashSet::new(),
+            &seen,
         )
     }
 
@@ -546,7 +555,9 @@ impl CompositeStorage {
             {
                 break;
             }
-            let count = table.effective_row_count(&path, None) as usize;
+            let count = usize::try_from(table.effective_row_count(&path, None)).map_err(|_| {
+                StorageError::FormatMismatch("table row count does not fit usize".into())
+            })?;
             if rows.iter().any(|&row| row >= count) {
                 (slots, rows) = slots
                     .into_iter()
@@ -573,8 +584,9 @@ impl CompositeStorage {
                 }
                 _ => {
                     let metadata = RetainedTableReadMetadata::open(&path, table)?;
+                    let binding = Binding::shape_source(&metadata.table_dat, &column)?;
                     let selected =
-                        self.plain_array_cell_shapes_uncached(&path, &metadata, &column, &rows)?;
+                        self.bound_array_shapes(&path, &metadata, binding, &rows, &seen)?;
                     for (slot, shape) in slots.into_iter().zip(selected) {
                         shapes[slot] = shape;
                     }
@@ -622,8 +634,17 @@ impl CompositeStorage {
                 match read_table_link(&control)? {
                     TableLink::Plain => {
                         let table = read_table_dat(&control)?;
-                        let count = table.effective_row_count(&member, None) as usize;
-                        return Ok(Some(((member, Some(table)), count)));
+                        let count = usize::try_from(table.effective_row_count(&member, None))
+                            .map_err(|_| {
+                                StorageError::FormatMismatch(
+                                    "table row count does not fit usize".into(),
+                                )
+                            })?;
+                        let mut leaf_ancestors = ancestors.clone();
+                        for (_, ancestor, _) in &stack {
+                            leaf_ancestors.insert(ancestor.clone());
+                        }
+                        return Ok(Some(((member, Some(table), leaf_ancestors), count)));
                     }
                     // The saved reference length remains fixed when its parent grows.
                     TableLink::Reference { row_count, .. } => {
@@ -632,11 +653,18 @@ impl CompositeStorage {
                                 "reference row count does not fit usize".into(),
                             )
                         })?;
-                        return Ok(Some(((member, None), count)));
+                        let mut leaf_ancestors = ancestors.clone();
+                        for (_, ancestor, _) in &stack {
+                            leaf_ancestors.insert(ancestor.clone());
+                        }
+                        return Ok(Some(((member, None, leaf_ancestors), count)));
                     }
                     TableLink::Concatenation => {
                         let child = fs::canonicalize(&member)?;
-                        if stack.iter().any(|(_, ancestor, _)| ancestor == &child) {
+                        if ancestors.contains(&child)
+                            || stack.iter().any(|(_, ancestor, _)| ancestor == &child)
+                            || ancestors.len().saturating_add(stack.len()) >= MAX_FORWARD_DEPTH
+                        {
                             return Err(StorageError::FormatMismatch(
                                 "cyclic concatenation".into(),
                             ));
@@ -651,8 +679,8 @@ impl CompositeStorage {
                     }
                 }
             },
-            |(member, plain), selected| {
-                self.forwarded_shapes(member, plain, column, selected, ancestors)
+            |(member, plain, leaf_ancestors), selected| {
+                self.forwarded_shapes(member, plain, column, selected, &leaf_ancestors)
             },
         )
     }
@@ -665,25 +693,222 @@ impl CompositeStorage {
         row: usize,
     ) -> Result<bool, StorageError> {
         let binding = Binding::shape_source(&metadata.table_dat, column)?;
-        if binding.manager.type_name == "TiledShapeStMan" {
-            return metadata.tiled.shape_cell_is_defined(
-                binding.manager.seq_nr,
-                binding.column,
-                row,
-            );
-        }
         // BaseMappedArrayEngine delegates definedness to the stored cell.
         // An empty array has a shape and is still defined.
-        let shapes = self.bound_array_shapes(path, metadata, binding, &[row])?;
+        let shapes = self.bound_array_shapes(path, metadata, binding, &[row], &HashSet::new())?;
         Ok(shapes.first().is_some_and(Option::is_some))
     }
 }
 
+const MAX_FORWARD_DEPTH: usize = 64;
+
 fn check_forward_path(seen: &mut HashSet<PathBuf>, path: &Path) -> Result<(), StorageError> {
-    if !seen.insert(fs::canonicalize(path)?) {
+    if seen.len() >= MAX_FORWARD_DEPTH || !seen.insert(fs::canonicalize(path)?) {
         return Err(StorageError::FormatMismatch(
             "cyclic array forwarding".into(),
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::PrimitiveType;
+    use ndarray::ArrayD;
+
+    use super::*;
+    use crate::schema::{ColumnSchema, TableSchema};
+    use crate::storage::table_control::{
+        ColumnDescContents, ColumnSetContents, DataManagerEntry, PlainColumnEntry,
+        TableDescContents, write_table_dat,
+    };
+    use crate::table::{DataManagerKind, Table, TableOptions};
+
+    #[test]
+    fn standard_array_write_workspace_returns_none_for_tiled_column() {
+        let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+            "DATA",
+            PrimitiveType::Float32,
+            Some(2),
+        )])
+        .unwrap();
+        let table = TableDatContents::from_snapshot(
+            &schema,
+            &RecordValue::default(),
+            &HashMap::new(),
+            4,
+            "TiledShapeStMan",
+            &[],
+            true,
+        );
+        let bytes = CompositeStorage
+            .standard_array_write_workspace_bytes(Path::new("/nonexistent"), &table, "DATA", 2)
+            .expect("tiled manager must cleanly return None");
+        assert!(bytes.is_none());
+    }
+
+    #[test]
+    fn plain_array_cell_is_defined_validates_tiled_shape_and_scaled_complex_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let table_path = dir.path().join("tiled_defined_scaled");
+        let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+            "STORED",
+            PrimitiveType::Int16,
+            Some(2),
+        )])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        // Leading stored dimension is 3 (not 2), valid for STORED itself
+        // but invalid for a ScaledComplexData wrapper.
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "STORED",
+                Value::Array(ArrayValue::Int16(
+                    ArrayD::from_shape_vec(vec![3, 4], vec![1i16; 12]).unwrap(),
+                )),
+            )]))
+            .unwrap();
+        table
+            .save(
+                TableOptions::new(&table_path).with_data_manager(DataManagerKind::TiledShapeStMan),
+            )
+            .unwrap();
+
+        let TableDatResult::Plain(mut table_dat) =
+            read_table_dat_dispatch(&table_path.join(TABLE_CONTROL_FILE)).unwrap()
+        else {
+            panic!("expected plain table");
+        };
+        let next_seq = table_dat.column_set.seq_count;
+        table_dat.column_set.seq_count += 1;
+        let mut virt = ColumnDescContents::from_column_schema(&ColumnSchema::array_variable(
+            "COMPLEX_VIEW",
+            PrimitiveType::Complex32,
+            Some(1),
+        ));
+        virt.data_manager_type = "ScaledComplexData<Complex,Short>".into();
+        virt.data_manager_group = "SCD".into();
+        virt.keywords.push(RecordField::new(
+            "_BaseMappedArrayEngine_Name",
+            Value::Scalar(ScalarValue::String("STORED".into())),
+        ));
+        table_dat.table_desc.columns.push(virt);
+        table_dat.column_set.data_managers.push(DataManagerEntry {
+            type_name: "ScaledComplexData<Complex,Short>".into(),
+            seq_nr: next_seq,
+            data: Vec::new(),
+        });
+        table_dat.column_set.columns.push(PlainColumnEntry {
+            original_name: "COMPLEX_VIEW".into(),
+            dm_seq_nr: next_seq,
+            is_array: true,
+        });
+        write_table_dat(&table_path.join(TABLE_CONTROL_FILE), &table_dat).unwrap();
+
+        let metadata = RetainedTableReadMetadata::open(&table_path, table_dat).unwrap();
+        assert!(
+            CompositeStorage
+                .plain_array_cell_is_defined_uncached(&table_path, &metadata, "STORED", 0)
+                .expect("STORED row 0 definedness must succeed")
+        );
+        assert!(
+            !CompositeStorage
+                .plain_array_cell_is_defined_uncached(&table_path, &metadata, "STORED", 1)
+                .expect("unmapped STORED row 1 must report undefined")
+        );
+        let err = CompositeStorage
+            .plain_array_cell_is_defined_uncached(&table_path, &metadata, "COMPLEX_VIEW", 0)
+            .expect_err("ScaledComplexData over [3, 4] TiledShapeStMan must fail shape validation");
+        assert!(err.to_string().contains("first dimension must be 2"));
+    }
+
+    #[test]
+    fn cyclic_scaled_and_forward_shapes_error_without_stack_overflow() {
+        let dir = tempfile::tempdir().unwrap();
+        let tab_a = dir.path().join("tab_a");
+        let tab_b = dir.path().join("tab_b");
+        fs::create_dir_all(&tab_a).unwrap();
+        fs::create_dir_all(&tab_b).unwrap();
+
+        let write_cycle_table =
+            |path: &Path, target_rel: &str, virt_name: &str, fwd_name: &str| {
+                let mut virt = ColumnDescContents::from_column_schema(
+                    &ColumnSchema::array_variable(virt_name, PrimitiveType::Float32, Some(1)),
+                );
+                virt.data_manager_type = "ScaledArrayEngine<float,Int>".into();
+                virt.data_manager_group = "SC".into();
+                virt.keywords.push(RecordField::new(
+                    "_BaseMappedArrayEngine_Name",
+                    Value::Scalar(ScalarValue::String(fwd_name.into())),
+                ));
+                let mut fwd = ColumnDescContents::from_column_schema(
+                    &ColumnSchema::array_variable(fwd_name, PrimitiveType::Int32, Some(1)),
+                );
+                fwd.data_manager_type = "ForwardColumnEngine".into();
+                fwd.data_manager_group = "FWD".into();
+                fwd.keywords.push(RecordField::new(
+                    "_ForwardColumn_TableName",
+                    Value::Scalar(ScalarValue::String(target_rel.into())),
+                ));
+                let dat = TableDatContents {
+                    nrrow: 1,
+                    big_endian: true,
+                    table_desc: TableDescContents {
+                        name: String::new(),
+                        version: String::new(),
+                        comment: String::new(),
+                        table_keywords: RecordValue::default(),
+                        private_keywords: RecordValue::default(),
+                        columns: vec![virt, fwd],
+                    },
+                    column_set: ColumnSetContents {
+                        nrrow: 1,
+                        storage: None,
+                        seq_count: 2,
+                        data_managers: vec![
+                            DataManagerEntry {
+                                type_name: "ScaledArrayEngine<float,Int>".into(),
+                                seq_nr: 0,
+                                data: Vec::new(),
+                            },
+                            DataManagerEntry {
+                                type_name: "ForwardColumnEngine".into(),
+                                seq_nr: 1,
+                                data: Vec::new(),
+                            },
+                        ],
+                        columns: vec![
+                            PlainColumnEntry {
+                                original_name: virt_name.into(),
+                                dm_seq_nr: 0,
+                                is_array: true,
+                            },
+                            PlainColumnEntry {
+                                original_name: fwd_name.into(),
+                                dm_seq_nr: 1,
+                                is_array: true,
+                            },
+                        ],
+                    },
+                    names_on_file: HashMap::new(),
+                    asdm: Default::default(),
+                    standard: Default::default(),
+                    incremental: Default::default(),
+                };
+                write_table_dat(&path.join(TABLE_CONTROL_FILE), &dat).unwrap();
+                dat
+            };
+
+        let dat_a = write_cycle_table(&tab_a, "./tab_b", "COL_A", "COL_B");
+        let _dat_b = write_cycle_table(&tab_b, "./tab_a", "COL_B", "COL_A");
+
+        let metadata = RetainedTableReadMetadata::open(&tab_a, dat_a).unwrap();
+        let err = CompositeStorage
+            .plain_array_cell_shapes_uncached(&tab_a, &metadata, "COL_A", &[0])
+            .expect_err("wrapper+forward cycle must return FormatMismatch");
+        assert!(
+            err.to_string().contains("cyclic array forwarding"),
+            "unexpected error: {err}"
+        );
+    }
 }
