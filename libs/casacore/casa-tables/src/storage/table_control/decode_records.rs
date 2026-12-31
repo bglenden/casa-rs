@@ -647,21 +647,20 @@ pub(crate) fn read_iposition(io: &mut AipsIo) -> Result<Vec<i32>, StorageError> 
 // TableRecord / RecordDesc helpers
 // ---------------------------------------------------------------------------
 
+struct ParsedRecordField {
+    name: String,
+    data_type: CasacoreDataType,
+    sub_desc: Vec<ParsedRecordField>,
+    fixed_array_shape: Option<Vec<i32>>,
+    comment: String,
+}
+
 /// Read a C++ `Record` (serialized as `"RecordRep"`) from AipsIO.
 ///
 /// This is the format used by `TSMCube::values_p` in tiled storage managers.
 /// Structurally identical to `TableRecord` but uses a different AipsIO type name.
 pub(crate) fn read_record_rep(io: &mut AipsIo) -> Result<RecordValue, StorageError> {
-    let _version = io.getstart("RecordRep")?;
-    let desc = read_record_desc(io)?;
-    let _record_type = io.get_i32()?;
-    let mut fields = Vec::with_capacity(desc.len());
-    for (name, field_type) in &desc {
-        let value = read_record_field_value(io, *field_type)?;
-        fields.push(RecordField::new(name.clone(), value));
-    }
-    io.getend()?;
-    Ok(RecordValue::new(fields))
+    read_record_object(io, RecordEnvelope::RecordRep, 0)
 }
 
 /// Read a C++ `Record` object.
@@ -672,43 +671,7 @@ pub(crate) fn read_record_rep(io: &mut AipsIo) -> Result<RecordValue, StorageErr
 ///
 /// The TSMCube `values` field uses this format (`ios << values_p` in TSMCube.cc).
 pub(crate) fn read_record(io: &mut AipsIo) -> Result<RecordValue, StorageError> {
-    let _version = io.getstart("Record")?;
-    let desc = read_record_desc(io)?;
-    let _record_type = io.get_i32()?;
-    let mut fields = Vec::with_capacity(desc.len());
-    for (name, field_type) in &desc {
-        let value = read_record_field_value(io, *field_type)?;
-        fields.push(RecordField::new(name.clone(), value));
-    }
-    io.getend()?;
-    Ok(RecordValue::new(fields))
-}
-
-/// Write a C++ `Record` object.
-///
-/// Writes: `putstart("Record", 1)`, `RecordDesc`, `recordType`, field data, `putend()`.
-/// This matches C++ `RecordRep::putRecord`.
-pub(crate) fn write_record(io: &mut AipsIo, record: &RecordValue) -> Result<(), StorageError> {
-    io.putstart("Record", 1)?;
-    write_record_desc(io, record)?;
-    io.put_i32(1)?; // recordType = RecordInterface::Variable
-    for field in record.fields() {
-        write_record_field_value(io, &field.value)?;
-    }
-    io.putend()?;
-    Ok(())
-}
-
-/// Write a C++ `Record` (serialized as `"RecordRep"`) to AipsIO.
-pub(crate) fn write_record_rep(io: &mut AipsIo, record: &RecordValue) -> Result<(), StorageError> {
-    io.putstart("RecordRep", 1)?;
-    write_record_desc(io, record)?;
-    io.put_i32(1)?; // recordType = RecordInterface::Variable
-    for field in record.fields() {
-        write_record_field_value(io, &field.value)?;
-    }
-    io.putend()?;
-    Ok(())
+    read_record_object(io, RecordEnvelope::Record, 0)
 }
 
 /// Read a standalone casacore `TableRecord`, such as a saved image region.
@@ -720,53 +683,150 @@ pub fn read_table_record_file(path: &Path) -> Result<RecordValue, StorageError> 
 }
 
 pub(super) fn read_table_record(io: &mut AipsIo) -> Result<RecordValue, StorageError> {
-    let _version = io.getstart("TableRecord")?;
-
-    let desc = read_record_desc(io)?;
-    let _record_type = io.get_i32()?; // RecordType enum
-
-    let mut fields = Vec::with_capacity(desc.len());
-    for (name, field_type) in desc {
-        let value = read_record_field_value(io, field_type)?;
-        fields.push(RecordField::new(name, value));
-    }
-
-    io.getend()?;
-    Ok(RecordValue::new(fields))
+    read_record_object(io, RecordEnvelope::TableRecord, 0)
 }
 
-pub(super) fn read_record_desc(
+fn read_record_object(
     io: &mut AipsIo,
-) -> Result<Vec<(String, CasacoreDataType)>, StorageError> {
-    let _version = io.getstart("RecordDesc")?;
+    envelope: RecordEnvelope,
+    depth: usize,
+) -> Result<RecordValue, StorageError> {
+    check_record_depth(depth)?;
+    let _version = io.getstart(envelope.name())?;
+    let desc = read_record_desc_depth(io, depth)?;
+    let is_fixed = match io.get_i32()? {
+        0 => true,
+        1 => false,
+        other => {
+            return Err(StorageError::FormatMismatch(format!(
+                "unsupported recordType {other} (expected 0=Fixed or 1=Variable)"
+            )));
+        }
+    };
+    let record = read_record_data(io, envelope, desc, is_fixed, depth)?;
+    io.getend()?;
+    Ok(record)
+}
+
+fn read_record_data(
+    io: &mut AipsIo,
+    envelope: RecordEnvelope,
+    desc: Vec<ParsedRecordField>,
+    is_fixed: bool,
+    depth: usize,
+) -> Result<RecordValue, StorageError> {
+    let mut fields = Vec::with_capacity(desc.len());
+    let mut pending_meta: Vec<(usize, String, Option<Vec<i32>>)> = Vec::new();
+    for (idx, field) in desc.into_iter().enumerate() {
+        let value = match field.data_type {
+            CasacoreDataType::TpRecord => {
+                // Match TableRecordRep::getData / RecordRep::getData:
+                // nonempty sub-RecordDesc means inline payload with Fixed layout;
+                // empty sub-RecordDesc means a full child object envelope.
+                let sub = if field.sub_desc.is_empty() {
+                    read_record_object(io, envelope.child(), depth + 1)?
+                } else {
+                    read_record_data(io, envelope, field.sub_desc, true, depth + 1)?
+                };
+                Value::Record(sub)
+            }
+            CasacoreDataType::TpTable if !envelope.allows_tables() => {
+                return Err(StorageError::FormatMismatch(format!(
+                    "TpTable field '{}' is invalid inside {}",
+                    field.name,
+                    envelope.name()
+                )));
+            }
+            dt => read_record_field_value(io, dt)?,
+        };
+        if !field.comment.is_empty() || field.fixed_array_shape.is_some() {
+            pending_meta.push((idx, field.comment, field.fixed_array_shape));
+        }
+        fields.push(RecordField::new(field.name, value));
+    }
+    let mut record = RecordValue::new(fields);
+    if is_fixed {
+        record.set_fixed(true);
+    }
+    for (idx, comment, fixed_shape) in pending_meta {
+        let name = record.fields()[idx].name.clone();
+        if !comment.is_empty() {
+            record.set_field_comment(&name, comment);
+        }
+        if let Some(shape) = fixed_shape {
+            record.set_fixed_array_shape(&name, Some(shape));
+        }
+    }
+    Ok(record)
+}
+
+fn read_record_desc_depth(
+    io: &mut AipsIo,
+    depth: usize,
+) -> Result<Vec<ParsedRecordField>, StorageError> {
+    check_record_depth(depth)?;
+    let version = io.getstart("RecordDesc")?;
+    if !matches!(version, 1 | 2) {
+        return Err(StorageError::FormatMismatch(format!(
+            "unsupported RecordDesc version: {version}"
+        )));
+    }
     let nfields = io.get_i32()?;
     if nfields < 0 {
         return Err(StorageError::FormatMismatch(format!(
             "negative RecordDesc field count: {nfields}"
         )));
     }
-    let mut desc = Vec::new();
+    let mut desc: Vec<ParsedRecordField> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
 
     for _ in 0..nfields {
         let name = io.get_string()?;
+        let duplicate = if nfields <= 16 {
+            desc.iter().any(|field| field.name == name)
+        } else {
+            !seen.insert(name.clone())
+        };
+        if duplicate {
+            return Err(StorageError::FormatMismatch(format!(
+                "duplicate RecordDesc field name: '{name}'"
+            )));
+        }
         let type_i32 = io.get_i32()?;
-        let dt = CasacoreDataType::from_i32(type_i32).ok_or_else(|| {
+        let data_type = CasacoreDataType::from_i32(type_i32).ok_or_else(|| {
             StorageError::FormatMismatch(format!("unknown RecordDesc field type: {type_i32}"))
         })?;
 
-        // Sub-record, array shape, or table name depending on type
-        if dt == CasacoreDataType::TpRecord {
-            // Recursive RecordDesc — skip it (we don't use sub-record shapes)
-            let _sub_desc = read_record_desc(io)?;
-        } else if is_array_data_type(dt) {
-            // Array field: read IPosition shape
-            let _shape = read_iposition(io)?;
-        } else if dt == CasacoreDataType::TpTable {
+        let mut sub_desc = Vec::new();
+        let mut fixed_array_shape = None;
+        if data_type == CasacoreDataType::TpRecord {
+            sub_desc = read_record_desc_depth(io, depth + 1)?;
+        } else if is_array_data_type(data_type) {
+            let shape = read_iposition(io)?;
+            if shape.iter().any(|&dim| dim < -1) {
+                return Err(StorageError::FormatMismatch(format!(
+                    "invalid negative RecordDesc array extent in field '{name}': {shape:?}"
+                )));
+            }
+            if shape.as_slice() != [-1] {
+                fixed_array_shape = Some(shape);
+            }
+        } else if data_type == CasacoreDataType::TpTable {
             let _table_desc_name = io.get_string()?;
         }
 
-        let _comment = io.get_string()?;
-        desc.push((name, dt));
+        let comment = if version > 1 {
+            io.get_string()?
+        } else {
+            String::new()
+        };
+        desc.push(ParsedRecordField {
+            name,
+            data_type,
+            sub_desc,
+            fixed_array_shape,
+            comment,
+        });
     }
 
     io.getend()?;

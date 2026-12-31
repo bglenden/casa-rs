@@ -269,14 +269,33 @@ pub(crate) fn write_iposition(io: &mut AipsIo, values: &[i32]) -> Result<(), Sto
     Ok(())
 }
 
+/// Write a C++ `Record` object.
+///
+/// Writes: `putstart("Record", 1)`, `RecordDesc`, `recordType`, field data, `putend()`.
+/// This matches C++ `RecordRep::putRecord`.
+pub(crate) fn write_record(io: &mut AipsIo, record: &RecordValue) -> Result<(), StorageError> {
+    validate_record_for_encode(record, RecordEnvelope::Record, 0)?;
+    write_record_object(io, RecordEnvelope::Record, record, true, 0)
+}
+
+/// Write a C++ `Record` (serialized as `"RecordRep"`) to AipsIO.
+pub(crate) fn write_record_rep(io: &mut AipsIo, record: &RecordValue) -> Result<(), StorageError> {
+    validate_record_for_encode(record, RecordEnvelope::RecordRep, 0)?;
+    write_record_object(io, RecordEnvelope::RecordRep, record, true, 0)
+}
+
 /// Write a standalone casacore `TableRecord` file, such as a saved image region.
+///
+/// Validates nesting depth, field counts, duplicate names, metadata consistency,
+/// and fixed array shapes before opening or overwriting `path`.
 ///
 /// # Errors
 ///
-/// Returns an error if the file cannot be created or the record cannot be encoded.
+/// Returns an error if the record cannot be encoded or the file cannot be created.
 pub fn write_table_record_file(path: &Path, record: &RecordValue) -> Result<(), StorageError> {
+    validate_record_for_encode(record, RecordEnvelope::TableRecord, 0)?;
     let mut io = AipsIo::open(path, AipsOpenOption::New)?;
-    write_table_record(&mut io, record)?;
+    write_record_object(&mut io, RecordEnvelope::TableRecord, record, true, 0)?;
     io.close()?;
     Ok(())
 }
@@ -285,15 +304,50 @@ pub(super) fn write_table_record(
     io: &mut AipsIo,
     record: &RecordValue,
 ) -> Result<(), StorageError> {
-    io.putstart("TableRecord", 1)?;
-    write_record_desc(io, record)?;
-    io.put_i32(1)?; // recordType = RecordInterface::Variable
+    validate_record_for_encode(record, RecordEnvelope::TableRecord, 0)?;
+    write_record_object(io, RecordEnvelope::TableRecord, record, true, 0)
+}
 
-    for field in record.fields() {
-        write_record_field_value(io, &field.value)?;
-    }
-
+fn write_record_object(
+    io: &mut AipsIo,
+    envelope: RecordEnvelope,
+    record: &RecordValue,
+    is_root: bool,
+    depth: usize,
+) -> Result<(), StorageError> {
+    check_record_depth(depth)?;
+    io.putstart(envelope.name(), 1)?;
+    write_record_desc_depth(io, record, depth)?;
+    // Match TableRecordRep::addField: an empty child record is always Variable (1).
+    let record_type = if record.is_fixed() && (is_root || !record.is_empty()) {
+        0
+    } else {
+        1
+    };
+    io.put_i32(record_type)?;
+    write_record_data(io, envelope, record, depth)?;
     io.putend()?;
+    Ok(())
+}
+
+fn write_record_data(
+    io: &mut AipsIo,
+    envelope: RecordEnvelope,
+    record: &RecordValue,
+    depth: usize,
+) -> Result<(), StorageError> {
+    for field in record.fields() {
+        match &field.value {
+            Value::Record(child) if child.is_fixed() && !child.is_empty() => {
+                // Nonempty Fixed child: inline payload matching its nonempty sub-RecordDesc.
+                write_record_data(io, envelope, child, depth + 1)?;
+            }
+            Value::Record(child) => {
+                write_record_object(io, envelope.child(), child, false, depth + 1)?;
+            }
+            other => write_record_field_value(io, other)?,
+        }
+    }
     Ok(())
 }
 
@@ -327,6 +381,97 @@ pub(crate) fn serialize_record_to_uchar(record: &RecordValue) -> Result<Vec<u8>,
     Ok(cursor.into_inner())
 }
 
+fn validate_record_for_encode(
+    record: &RecordValue,
+    envelope: RecordEnvelope,
+    depth: usize,
+) -> Result<(), StorageError> {
+    check_record_depth(depth)?;
+    let fields = record.fields();
+    if i32::try_from(fields.len()).is_err() {
+        return Err(StorageError::FormatMismatch(format!(
+            "RecordDesc field count {} exceeds i32::MAX",
+            fields.len()
+        )));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (idx, field) in fields.iter().enumerate() {
+        let duplicate = if fields.len() <= 16 {
+            fields[..idx].iter().any(|prev| prev.name == field.name)
+        } else {
+            !seen.insert(field.name.as_str())
+        };
+        if duplicate {
+            return Err(StorageError::FormatMismatch(format!(
+                "duplicate record field name: '{}'",
+                field.name
+            )));
+        }
+        match &field.value {
+            Value::Record(child) => {
+                validate_record_for_encode(child, envelope.child(), depth + 1)?;
+            }
+            Value::TableRef(_) if !envelope.allows_tables() => {
+                return Err(StorageError::FormatMismatch(format!(
+                    "TpTable field '{}' is invalid inside {}",
+                    field.name,
+                    envelope.name()
+                )));
+            }
+            Value::Array(av) => {
+                if let Some(shape) = record.fixed_array_shape(&field.name) {
+                    validate_fixed_array_shape(&field.name, shape, av)?;
+                }
+            }
+            Value::Scalar(_) | Value::TableRef(_) => {}
+        }
+    }
+    for (name, _) in record.field_comments() {
+        if !fields.iter().any(|field| field.name == name) {
+            return Err(StorageError::FormatMismatch(format!(
+                "record comment references missing field '{name}'"
+            )));
+        }
+    }
+    for (name, _) in record.fixed_array_shapes() {
+        if !fields
+            .iter()
+            .any(|field| field.name == name && matches!(field.value, Value::Array(_)))
+        {
+            return Err(StorageError::FormatMismatch(format!(
+                "record fixed array shape references missing or non-array field '{name}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_fixed_array_shape(
+    name: &str,
+    desc_shape: &[i32],
+    av: &ArrayValue,
+) -> Result<(), StorageError> {
+    if desc_shape.iter().any(|&dim| dim < -1) {
+        return Err(StorageError::FormatMismatch(format!(
+            "invalid negative fixed array shape for field '{name}': {desc_shape:?}"
+        )));
+    }
+    if !desc_shape.is_empty() && desc_shape.iter().all(|&dim| dim > 0) {
+        let actual = stored_shape_ref(av.shape());
+        let matches = actual.len() == desc_shape.len()
+            && actual
+                .iter()
+                .zip(desc_shape.iter())
+                .all(|(&got, &expected)| got == expected as usize);
+        if !matches {
+            return Err(StorageError::FormatMismatch(format!(
+                "array field '{name}' has shape {actual:?}, expected fixed RecordDesc shape {desc_shape:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn write_empty_record_desc(io: &mut AipsIo) -> Result<(), StorageError> {
     io.putstart("RecordDesc", 2)?;
     io.put_i32(0)?; // nfields=0
@@ -334,7 +479,12 @@ pub(super) fn write_empty_record_desc(io: &mut AipsIo) -> Result<(), StorageErro
     Ok(())
 }
 
-pub(super) fn write_record_desc(io: &mut AipsIo, record: &RecordValue) -> Result<(), StorageError> {
+fn write_record_desc_depth(
+    io: &mut AipsIo,
+    record: &RecordValue,
+    depth: usize,
+) -> Result<(), StorageError> {
+    check_record_depth(depth)?;
     io.putstart("RecordDesc", 2)?;
     io.put_i32(record.fields().len() as i32)?;
 
@@ -343,27 +493,33 @@ pub(super) fn write_record_desc(io: &mut AipsIo, record: &RecordValue) -> Result
         let dt = value_to_casacore_data_type(&field.value)?;
         io.put_i32(dt as i32)?;
 
-        if dt == CasacoreDataType::TpRecord {
-            // C++ writes an empty sub-record schema here (nfields=0).
-            // The actual fields are written in write_record_field_value as
-            // a full TableRecord (Variable record type).
-            write_empty_record_desc(io)?;
-        } else if dt == CasacoreDataType::TpTable {
-            // Table keyword entries carry an additional table-desc name slot.
-            // We do not model named table descriptors, so persist an empty name
-            // while keeping the wire layout aligned with casacore.
-            io.put_string("")?;
-        } else if is_array_data_type(dt) {
-            // A keyword array is of variable shape, as `RecordDesc::addField`
-            // without a shape makes it: `IPosition(1, -1)`. The array's own
-            // shape is written with its data (`write_array_record_field`).
-            // Writing the current shape here would fix the field to it, and
-            // `TableRecordRep::defineDataField` then refuses a later update of
-            // another shape (`Record::define - fixed array conformance error`).
-            write_iposition(io, &[-1])?;
+        match &field.value {
+            Value::Record(child) if child.is_fixed() && !child.is_empty() => {
+                // Nonempty Fixed child: embed its RecordDesc inline.
+                write_record_desc_depth(io, child, depth + 1)?;
+            }
+            Value::Record(_) => {
+                // Variable (or empty) child: empty RecordDesc; full object in data payload.
+                write_empty_record_desc(io)?;
+            }
+            Value::TableRef(_) => {
+                // Table keyword entries carry an additional table-desc name slot.
+                // We do not model named table descriptors, so persist an empty name
+                // while keeping the wire layout aligned with casacore.
+                io.put_string("")?;
+            }
+            Value::Array(_) => {
+                if let Some(shape) = record.fixed_array_shape(&field.name) {
+                    write_iposition(io, shape)?;
+                } else {
+                    // Variable-shape array keyword (`RecordDesc::addField` without shape).
+                    write_iposition(io, &[-1])?;
+                }
+            }
+            Value::Scalar(_) => {}
         }
 
-        io.put_string("")?; // comment
+        io.put_string(record.field_comment(&field.name).unwrap_or(""))?;
     }
 
     io.putend()?;
