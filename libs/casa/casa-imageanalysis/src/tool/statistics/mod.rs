@@ -13,11 +13,11 @@ use casa_coordinates::{CoordinateModel, CoordinateSystem, CoordinateType, format
 use casa_core::measures::MeasFrame;
 use casa_core::measures::doppler::{DopplerRef, MDoppler};
 use casa_core::quanta::Unit;
-use casa_core::{ArrayValue, RecordField, RecordValue, Value};
+use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
 use casa_images::{ImageInterface, ImagePixel};
 use casa_lattices::{
-    ExecutionResources, FitHalfCenter, Lattice, LatticeStatistics, ScratchSpace, Statistic,
-    StatisticsAlgorithm, StatsElement, TempStoragePolicy,
+    ExecutionResources, FitHalfCenter, Lattice, LatticeStatistics, RobustStatsError, ScratchSpace,
+    Statistic, StatisticsAlgorithm, StatsElement, TempStoragePolicy,
 };
 use ndarray::{ArrayD, IxDyn, ShapeBuilder, Zip};
 
@@ -147,6 +147,9 @@ pub fn parse_statistics_algorithm(
             niter: i64::from(request.niter),
         })
     } else if name.starts_with('h') {
+        if request.fence.is_nan() {
+            return Err(RobustStatsError::InvalidHingesFence.into());
+        }
         Ok(StatisticsAlgorithm::HingesFences {
             fence: request.fence,
         })
@@ -245,7 +248,7 @@ fn position_fields(
     let world = format_world_display(coordinates, &world_pixel)?;
     Ok((
         Value::Array(ArrayValue::from_i64_vec(coords_i64)),
-        Value::Scalar(casa_core::ScalarValue::String(world)),
+        Value::Scalar(ScalarValue::String(world)),
     ))
 }
 
@@ -673,3 +676,6 @@ fn run_typed<T: ImagePixel + StatsElement>(
 pub fn stats_logs(result: &ImageStatisticsResult) -> &[ToolLogLine] {
     &result.logs
 }
+
+#[cfg(test)]
+mod tests;
