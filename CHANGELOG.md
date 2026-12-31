@@ -2,6 +2,45 @@
 
 All notable high-level changes to `casa-rs` are summarized in this file.
 
+## [1.3.0-rc1] — since [1.2.0](https://github.com/bglenden/casa-rs/releases/tag/v1.2.0)
+
+Milestone 1.3 RC1 focuses on casacore/CASA hardening, bounded-memory table and
+TaQL paths, measures/quanta/coordinate correctness, and MS spectral offset
+fidelity. [Install 1.3.0-rc1](docs/install.md) in a separate environment to
+keep your previous version available.
+
+- **Hardened casacore storage, tables, and TaQL.** Integrates P0 Waves 1–2
+  (#3394), bounded 32 KiB block-grouped nested `RefTable` exports (#3056),
+  unified masked `MEDIAN`/`FRACTILE` and mixed-unit normalization (#3067,
+  #3215), static vs row-dependent TaQL `WHERE` Boolean guards and datetime
+  parsing fixes (#3058), and per-cell `MEAN`/`AVG(array)` plus grouped
+  `ORDER BY`/`OFFSET`/`LIMIT` after `HAVING` (#3200, #3064).
+- **Measures, quanta, coordinates, and MS spectral offsets (Wave 3C, #3440).**
+  Restricts `meas.doppler`/`meas.redshift` unitless overloads to `Int | Float`
+  (#3048); adds O(1) DE200 grid/layout validation and removes redundant
+  manifest scans (#3065); aligns `MeasIERS::get` predicted-row handoff on the
+  final measured UTC day (#3070); fixes checked calendar parsing and incomplete
+  ISO rejection (#3071); resolves nested same-frame RV/Doppler offsets and
+  requires explicit frames across frames (#3054); resolves and preserves
+  `ITRF`/`WGS84` position offsets across `obs_info`, spectral conversion, and
+  `synthesis_params` (#3195); and preserves fixed/variable MSv2 `reffreq`
+  spectral offsets with zero-clone `MEASINFO` parsing (#3323).
+- **Earlier R1.3 fixes on `release/1.3`.** Includes Wave 3A (#3424: #2959,
+  #2962, #2972, #3100 NaN hinges-fences rejection, #3101 `int64` ndarray
+  indices, #3324), #3047 (#3422), #3020 paged-mask rename handling, and #3392
+  read-only `0444` table-mutation refusal without leaving partial writes.
+- **Direct Boolean `StManAipsIO` layout warning (retained).** Releases before
+  `1.1.1` and `1.2.0-rc1` can misread or miswrite fixed-shape Direct Boolean
+  arrays; keep originals, avoid in-place edits, and recreate affected tables
+  from source. See
+  [legacy Direct Boolean arrays](libs/casacore/casa-tables/README.md#legacy-direct-boolean-arrays).
+- **RC1 caveats and deferred items.** Qualified on Apple M2 (24 GB) and hosted
+  Linux CI (`scope=release`); full Apple M4 CASA oracle baseline (#2871) and
+  bare-metal Linux x86_64 AVX2/scalar timing (#2859) remain open RC1 caveats.
+  Clean POSIX `0444` refusal (#3392) is retained. Deferred to RC2/1.4: #2965,
+  P2 items (#3210, #2979, #3205, #3388), and later #3394 P0 Waves 3–4+ on
+  `main` (`708e9fe7b`, `b5c62372d`).
+
 ## [1.2.0] — since [1.1.0](https://github.com/bglenden/casa-rs/releases/tag/v1.1.0)
 
 Final `1.2.0` is promoted from

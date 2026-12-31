@@ -2,7 +2,7 @@
 
 <!-- Truth class: current descriptive -->
 
-Last updated: 2026-12-30 · [Changelog](CHANGELOG.md)
+Last updated: 2026-12-31 · [Changelog](CHANGELOG.md)
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
@@ -40,12 +40,12 @@ might be of interest if:
 ## CASA coverage
 
 The [complete CASA task and tool tables](docs/casa-coverage.md) describe
-the [1.2.0 release](https://github.com/bglenden/casa-rs/releases/tag/v1.2.0).
+the [1.3.0-rc1 release](https://github.com/bglenden/casa-rs/releases/tag/v1.3.0-rc1).
 Check the status of individual methods and parameters before porting a
 script. An available entry point can still have unreviewed modes. For a
 published wheel, use the documentation for its [release](https://github.com/bglenden/casa-rs/releases).
 
-## 1.2 scope
+## 1.3 scope
 
 1. **CASA Python task and tool compatibility with good performance.** Match
    the signatures and scientific behavior of CASA 6.7.6.14 and measure
@@ -106,7 +106,7 @@ environment so it can find the model and antenna configuration.
 
 ### Deliberate limits
 
-- The 1.2 release targets headless workflows. MPI, HPG and interactive
+- The 1.3.0-rc1 release targets headless workflows. MPI, HPG and interactive
   GUI operation are outside the [product scope](docs/adr/0017-python-first-surface.md).
   Use Python to render or inspect plot data.
 - MSv2 storage controls such as `tileshape` and `ddistart`, and raw

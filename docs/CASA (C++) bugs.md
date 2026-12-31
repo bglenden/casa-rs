@@ -3093,10 +3093,17 @@ described above. Applying that height decoder to an ITRF radius changes
 the serialized quantity. A cancelling pair of vectors also gives zero
 initially but 0.000001 m after a second restoration in CASA.
 
-For an absolute telescope site, casa-rs adds ITRF vectors and writes
-their Euclidean norm, including zero. It refuses relative WGS84 sites
-until the geodetic height and origin can be preserved reliably. See
-`test_itrf_origin_preserves_geocentric_radius`.
+For both absolute and relative `ITRF`/`WGS84` telescope sites, `casa-rs`
+now resolves cross-reference offsets via `resolve_position_record` and
+`position_from_record_preserving_offset`, sums `ITRF` Cartesian vectors
+and writes their Euclidean norm (including zero), and preserves caller
+`offset` records through `obs_info`, spectral conversions, and
+`synthesis_params`. In CASA 6.7.6.14, `WGS84(0, 0, -89m)` combined with
+offset `WGS84(0, 0, -100m)` adds the `MVPosition` encoded vector lengths,
+producing height `+1487.138 m` (and `2e-6 m` for `0 + 0`). See
+`test_itrf_origin_preserves_geocentric_radius`,
+`test_cross_reference_position_offsets_resolve_without_error`, and
+`test_image_position_preserves_its_reference_offset`.
 
 ## Ten ITRF observatories' tabulated positions disagree with themselves
 
@@ -15336,3 +15343,59 @@ In `HingesFencesStatistics::_setRange`, casacore sets `_hasRange = _f >= 0;`. Wh
 `casa-rs` previously checked `if *fence < 0.0` (also `false` for `NaN`), which computed `NaN` bounds and returned 0 points / empty vectors. `casa-rs` now explicitly rejects `NaN` `fence` multipliers with `RobustStatsError::InvalidHingesFence` (`"hinges-fences fence must not be NaN"`) in the native reducer, the Rust image tool parser, and the `imstat` parser — including on empty selections — while preserving cancellation priority (`check(cancellation)` runs first) and all existing ordered-fence (`fence < 0.0`, `fence == 0.0`, `fence > 0.0`, `-inf`, `+inf`), sample, and clipping semantics.
 
 Rationale: `NaN` is not a valid fence multiplier; silently falling back to classical statistics masks invalid caller input (and the Python `imstat` task already rejects nonfinite parameter values).
+
+## Renaming a shared paged mask leaves dangling region references (#3020)
+
+- Status: CASA 6.7.6.14 bug avoided in `casa-rs`
+- Affected code: `casatools/casacore/images/Regions/RegionHandlerTable.cc`, `casatools/casacore/lattices/LRegions/LCPagedMask.cc`
+
+In CASA 6.7.6.14, renaming a paged mask that is referenced by multiple region/image entries can leave dangling table references pointing at the old mask name. `casa-rs` updates/validates paged mask references consistently so renames do not orphan shared mask entries.
+
+## `image.setmiscinfo` aborts and desynchronizes `logtable` on read-only `0444` images (#3392)
+
+- Status: CASA 6.7.6.14 crash/desync avoided in `casa-rs`
+- Affected code: `casatools/casacore/tables/Tables/Table.cc` / `image.setmiscinfo`
+
+In CASA 6.7.6.14, calling `image.setmiscinfo` on a POSIX `0444` read-only image triggers a deferred `table.dat` flush abort (`libc++abi`) and can leave `logtable` desynchronized from the image metadata. `casa-rs` refuses mutation of POSIX `0444` read-only tables cleanly up front without leaving partial writes or aborting the process.
+
+## `phaseshift` fails in `ArrayColumn::setShape` on channel selection (#2959)
+
+- Status: CASA 6.7.6.14 bug corrected in `casa-rs`
+- Affected code: `casatools/src/code/mstransform/MSTransform/MSTransformManager.cc` (`ArrayColumn::setShape`)
+
+When `phaseshift` is invoked with a channel selection that changes the per-row spectral shape, CASA 6.7.6.14 can fail inside `ArrayColumn::setShape`. `casa-rs` writes the selected channel shape consistently when constructing the output MeasurementSet.
+
+## `FRACTILE` with a `NaN` fraction invokes C++ UB via `size_t(NaN)` (#3215)
+
+- Status: casacore C++ UB avoided in `casa-rs` (`casa-tables` TaQL `FRACTILE`)
+- Affected code: `casatools/casacore/lattices/LatticeMath/LatticeFractile.tcc` / TaQL `FRACTILE`
+
+Passing `NaN` as the fraction argument to `FRACTILE` casts `NaN` to `size_t` in C++ (undefined behavior). `casa-rs` rejects non-finite `FRACTILE` fractions cleanly with an error before index conversion.
+
+## `qa.quantity("2020-01-01T")` falls back to numeric `2020` with unit `"-01-01T"` (#3071)
+
+- Status: CASA 6.7.6.14 parsing bug rejected in `casa-rs` (`casa_core::quanta::read`)
+- Affected code: `casatools/casacore/casa/Quanta/Quantum.tcc` / `Quantity::read`
+
+In CASA 6.7.6.14, calling `qa.quantity("2020-01-01T")` with an incomplete ISO timestamp falls back to parsing the leading digits as numeric value `2020` with bogus unit `"-01-01T"` instead of failing. `casa-rs` uses checked signed calendar arithmetic (`calendar_mjd`, `get_uint_checked`) and rejects incomplete ISO strings and trailing garbage cleanly.
+
+## `MeasJPL::doInitMeas` conflates `RADS`/`ASUN` bounds and truncates `MJD0`/`dMJD` (#3065)
+
+- Status: casacore bug corrected in `casa-rs` (`casa_measures::planet`)
+- Affected code: `casatools/casacore/measures/Measures/MeasJPL.cc:174-194` (`MeasJPL::doInitMeas`)
+
+`MeasJPL::doInitMeas` tests `RADS > 6e5 || ASUN > 6e5` but then uses `RADS` unconditionally, and truncates `MJD0` and `dMJD` through `Int(...)`. `casa-rs` validates bounds explicitly, requires `Rows == 3` and `Columns == 13`, and performs O(1) endpoint-only ISM MJD validation without truncating floating-point epochs.
+
+## `MeasIERS::get` drops `dUT1` on the exact final predicted row (#3070)
+
+- Status: parity handoff documented in `casa-rs` (`casa_measures::interp`)
+- Affected code: `casatools/casacore/measures/Measures/MeasIERS.cc:103` (`MeasIERS::get`)
+
+`MeasIERS::get` uses a strict `< mjds.last()` comparison, returning `dUT1 = 0.0` on the exact final predicted EOP row (for example MJD `61438.0`). For the last measured UTC day, `casa-rs` retains a single inline predicted-bracket handoff matching CASA 6.7.6.14's `MeasIERS::get` transition while preserving prior-day measured interpolation and hashing the handoff in `scientific_state_identity`.
+
+## `ScalarMeasColumn` leaks last-row frames and mishandles malformed variable-offset descriptors (#3323)
+
+- Status: casacore bugs corrected in `casa-rs` (`casa_ms::columns::frequency_columns`)
+- Affected code: `casatools/casacore/measures/TableMeasures/ScalarMeasColumn.tcc` (`RefOffMsr` / variable-offset resolution)
+
+On integer-reference variable-offset columns, CASA 6.7.6.14's `ScalarMeasColumn` reuses a shared handle so a later row's frame can leak into earlier lookups. It also crashes (exit 255) on self-referential offset cycles, silently falls back from `BOGUS` to `LSRK` in `RefOffMsr`, and silently ignores non-record nested descriptors such as `offset: 42`. `casa-rs` isolates variable-offset frames per row with zero-clone borrowed `MEASINFO`/`QuantumUnits` parsing and rejects cycles and malformed descriptors cleanly.
