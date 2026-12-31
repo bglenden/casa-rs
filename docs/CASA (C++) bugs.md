@@ -15571,4 +15571,28 @@ For dynamic non-model direction references (`AZEL`, `HADEC`, `APP`, `TOPO`, `ITR
 - `TabularCoordinate`'s monotonicity check loop begins at interval `i = 1`, permitting the first interval `(0 -> 1)` to run opposite to the rest of the table (`[0, 2, 5] -> [10, 7, 30]`) and failing to reject `world[0] == world[1]` on tables of length `>= 3`. `casa-rs` preserves reversed-first-interval parity (`test_coordsys_tabular.py`) while rejecting exact duplicate `world[0] == world[1]`.
 - `StokesCoordinate::toWorld` and `QualityCoordinate::toWorld` compute `Int(pixel + 0.5)` (truncation toward zero), mapping negative pixels in `(-1.5, -0.5]` (such as `-1.0`) to index `0` instead of out-of-range. `casa-rs` preserves this truncation for CASA 6.7.6.14 parity while rejecting negative values below `-0.5` after truncation (`< 0.0`) and non-finite inputs cleanly.
 
+## Vendored CFITSIO `ffgcls2` stack buffer overflow on `-TSTRING`, `ffmbyt(IGNORE_EOF)` zero-fill, and `ffainit` `rowlength == 0` bypass (#3394)
 
+- Status: upstream CFITSIO bugs mitigated in `casa-rs` (`casa_images::fits_table`)
+- Affected code: vendored `fitsio-sys-0.5.7/ext/cfitsio/getcols.c:808,838-849,916`, `fitscore.c:4892,4902,5655-5694`, `buffers.c:804`
+
+- `ffgcls2` allocates a fixed 28,800-byte stack buffer `cbuff[DBUFFSIZE / sizeof(double)]`. For `-TSTRING` (`1PA`/`1QA` variable-length heap strings), `ffgcprll` sets `*twidth = nelem = 1`, bypassing the `COL_TOO_WIDE` check (`(DBUFFSIZE - 1) / 1 != 0`). `ffgcls2` then overwrites `twidth = repeat` and copies `repeat` bytes straight into `cbuff`, smashing the C stack whenever any heap string exceeds 28,800 bytes. `casa-rs` bypasses `ffgcvs`/`ffgcls2` for heap strings in `Column::text`, validating the heap descriptor and reading raw bytes directly into a Rust `Vec<u8>` via `ffgextn`.
+- `ffgextn` seeks using `ffmbyt(..., IGNORE_EOF)`, silently zero-filling reads past physical EOF rather than reporting EOF on truncated/corrupt FITS tables. `casa-rs` probes the final declared HDU/cell byte with `ffghadll` + `ffmbyt(..., REPORT_EOF)` before allocating buffers.
+- `ffainit` guards ASCII table `BAD_TBCOL` and `COL_TOO_WIDE` checks with `(fptr->Fptr)->rowlength != 0`, admitting huge `TFORM` widths on `NAXIS1 = 0` ASCII tables, and `ffgtbb` divides by `rowlength` (`SIGFPE`) when `NAXIS1 = 0` on binary tables. `casa-rs` validates both binary and ASCII column byte extents against `NAXIS1` in `Column::read`.
+
+## `CoordinateSystem` `Coordinate::toMix`, `makeWorldAbsolute`, and `Projection` short-vector quirks (#3394)
+
+- Status: casacore quirks preserved for CASA 6.7.6.14 parity (`casa_coordinates::coordinate_system::{edit,mapped}`)
+- Affected code: casacore `coordinates/Coordinates/Coordinate.cc::toMix`, `CoordinateSystem.cc::makeWorldAbsolute`, `Projection.cc`
+
+- `Coordinate::toMix` ignores off-diagonal `PC` linear coupling: for mixed pixel/world inputs on a coupled `LinearCoordinate`, it substitutes `crval` on unknown world axes, calls `toPixel`, and overwrites known pixel axes rather than solving the coupled linear system. Preserved in `mapped::mixed` (`test_coordsys_mixed_transform.py`).
+- `CoordinateSystem::makeWorldAbsolute` injects absolute `worldReplace` values into hidden direction axes when converting relative offsets to absolute coordinates. Preserved in `mapped::offsets` (`test_coordsys_transform_relative.py`).
+- `Projection(type, params)` resizes short parameter vectors to default length without preserving supplied prefix elements. Preserved in `edit::apply_casa_projection_defaults` (with `CYP`, `CEA`, and `HPX` defaults added).
+
+## Casacore LEL `D`-exponent mantissa truncation and `ImageOpener` manifest leniency (#3394)
+
+- Status: casacore quirks preserved in CASA tool-parity modes (`casa_images::{expr_file,expr_parser}`)
+- Affected code: casacore `images/Images/ImageExprGram.ll`, `ImageOpener.cc::openImageExpr`
+
+- Casacore's LEL lexer recognizes `d`/`D` exponent markers as double-precision literals, but its numeric conversion consumes only the leading mantissa (e.g., `1.5d2` evaluates to `1.5` instead of `150.0`). Preserved in `casa_scalar_literals = true` mode for CASA tool parity; native `expr_parser::parse_image_expr` evaluates `1.5d2` as `150.0`.
+- `ImageOpener::openImageExpr` ignores unknown `Version` and `DataType` fields in `imageexpr.json`, consuming only `ImageExpr` and optional `MiscInfo`. Preserved in `expr_file::read_tool_manifest` (`test_image_saved_metadata.py`, `test_image_mixed_masks.py`), while `expr_file::read_info` validates `Version == 1` and `DataType`.

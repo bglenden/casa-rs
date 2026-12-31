@@ -17,7 +17,7 @@ mod fourier;
 mod mapped;
 mod record_axes;
 
-use casa_core::{ArrayValue, RecordValue, Value};
+use casa_core::{ArrayValue, RecordValue, ScalarValue, Value};
 use ndarray::{Array2, ArrayView2, Axis, ShapeBuilder};
 
 use crate::coordinate::{CoordinateModel, CoordinateType};
@@ -25,7 +25,6 @@ use crate::direction::DirectionCoordinate;
 use crate::error::CoordinateError;
 use crate::linear::LinearCoordinate;
 use crate::obs_info::ObsInfo;
-use crate::record_utils::get_optional_string;
 use crate::spectral::SpectralCoordinate;
 use crate::stokes::StokesCoordinate;
 use crate::tabular::TabularCoordinate;
@@ -184,7 +183,20 @@ impl CoordinateSystem {
                     world.push(spectral.world_at_pixel(pix_slice[0])?)
                 }
                 CoordinateModel::Stokes(stokes) => world.push(stokes.world_at_pixel(pix_slice[0])?),
-                CoordinateModel::Linear(linear) => world.extend(linear.world_values(pix_slice)),
+                CoordinateModel::Linear(linear) => {
+                    if pix_slice.iter().any(|value| !value.is_finite()) {
+                        return Err(CoordinateError::ConversionFailed(
+                            "non-finite linear pixel coordinate".into(),
+                        ));
+                    }
+                    let start = world.len();
+                    world.extend(linear.world_values(pix_slice));
+                    if world[start..].iter().any(|value| !value.is_finite()) {
+                        return Err(CoordinateError::ConversionFailed(
+                            "non-finite linear world coordinate".into(),
+                        ));
+                    }
+                }
                 _ => world.extend(coord.to_world(pix_slice)?),
             }
             pix_offset += np;
@@ -286,7 +298,7 @@ impl CoordinateSystem {
             return maps.to_pixel_columns(&self.coordinates, world, undefined);
         }
 
-        let mut pixels = Array2::zeros((self.n_pixel_axes(), world.ncols()).f());
+        let mut pixels = allocate_column_matrix(self.n_pixel_axes(), world.ncols())?;
         let mut world_offset = 0;
         let mut pixel_offset = 0;
         for coord in &self.coordinates {
@@ -363,13 +375,7 @@ impl CoordinateSystem {
                 format!("pixelreplace{index}"),
                 Value::Array(ArrayValue::from_f64_vec(vec![0.0; n_pixel as usize])),
             );
-            let world_replace = if matches!(coord, CoordinateModel::System(_)) {
-                mapped::default_world_replacements(coord)
-            } else {
-                coord
-                    .to_world(&vec![0.0; n_pixel as usize])
-                    .unwrap_or_else(|_| vec![0.0; n_world as usize])
-            };
+            let world_replace = mapped::default_world_replacements(coord);
             rec.upsert(
                 format!("worldreplace{index}"),
                 Value::Array(ArrayValue::from_f64_vec(world_replace)),
@@ -391,6 +397,8 @@ impl CoordinateSystem {
     /// # Errors
     /// The record's coordinates, axis maps or observation metadata are invalid.
     pub fn from_record(rec: &RecordValue) -> Result<Self, CoordinateError> {
+        check_obsinfo_record(rec)?;
+        checked_coordinate_record_entries(rec)?;
         match Self::restore_record(rec, false) {
             Err(CoordinateError::UnsupportedAxisLayout(_)) => Self::from_mapped_record(rec),
             result => result,
@@ -413,6 +421,7 @@ impl CoordinateSystem {
     ///
     /// As [`from_record`](Self::from_record).
     pub fn record_coordinates(rec: &RecordValue) -> Result<Vec<RecordCoordinate>, CoordinateError> {
+        checked_coordinate_record_entries(rec)?;
         match record_axes::read_coordinates(rec) {
             Ok(placed) => Ok(placed.into_iter().map(|(placed, _)| placed).collect()),
             Err(CoordinateError::UnsupportedAxisLayout(_)) => {
@@ -433,7 +442,7 @@ impl CoordinateSystem {
     pub fn first_spectral_in_record(
         rec: &RecordValue,
     ) -> Result<Option<(String, SpectralCoordinate)>, CoordinateError> {
-        for (_, key) in coordinate_record_entries(rec) {
+        for (_, key) in checked_coordinate_record_entries(rec)? {
             let Some(Value::Record(coordinate)) = rec.get(&key) else {
                 return Err(CoordinateError::InvalidRecord(format!(
                     "coordinate field {key:?} is not a record"
@@ -455,7 +464,7 @@ impl CoordinateSystem {
     pub fn first_direction_in_record(
         rec: &RecordValue,
     ) -> Result<Option<(String, DirectionCoordinate)>, CoordinateError> {
-        for (_, key) in coordinate_record_entries(rec) {
+        for (_, key) in checked_coordinate_record_entries(rec)? {
             let Some(Value::Record(coordinate)) = rec.get(&key) else {
                 return Err(CoordinateError::InvalidRecord(format!(
                     "coordinate field {key:?} is not a record"
@@ -508,21 +517,63 @@ impl Default for CoordinateSystem {
     }
 }
 
+fn parse_canonical_index(suffix: &str) -> Option<usize> {
+    if suffix.is_empty()
+        || !suffix.bytes().all(|byte| byte.is_ascii_digit())
+        || (suffix.len() > 1 && suffix.starts_with('0'))
+    {
+        return None;
+    }
+    suffix.parse::<usize>().ok()
+}
+
+pub(super) fn allocate_column_matrix(
+    rows: usize,
+    cols: usize,
+) -> Result<Array2<f64>, CoordinateError> {
+    let size = rows.checked_mul(cols).ok_or_else(|| {
+        CoordinateError::ConversionFailed("coordinate matrix size overflow".into())
+    })?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(size)
+        .map_err(|error| CoordinateError::ConversionFailed(error.to_string()))?;
+    data.resize(size, 0.0);
+    Array2::from_shape_vec((rows, cols).f(), data)
+        .map_err(|error| CoordinateError::ConversionFailed(error.to_string()))
+}
+
+pub(super) fn check_obsinfo_record(rec: &RecordValue) -> Result<(), CoordinateError> {
+    if matches!(rec.get("obsinfo"), Some(value) if !matches!(value, Value::Record(_))) {
+        return Err(CoordinateError::InvalidRecord(
+            "obsinfo must be a record".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn checked_coordinate_record_entries(
+    rec: &RecordValue,
+) -> Result<Vec<(usize, String)>, CoordinateError> {
+    let entries = coordinate_record_entries(rec);
+    if let Some(pair) = entries.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+        return Err(CoordinateError::InvalidRecord(format!(
+            "duplicate coordinate index {} ({:?} and {:?})",
+            pair[0].0, pair[0].1, pair[1].1
+        )));
+    }
+    Ok(entries)
+}
+
 fn coordinate_record_entries(rec: &RecordValue) -> Vec<(usize, String)> {
     let mut modern = rec
         .fields()
         .iter()
         .filter_map(|field| {
-            field
-                .name
-                .strip_prefix("coordinate")?
-                .parse::<usize>()
-                .ok()
-                .map(|index| (index, field.name.clone()))
+            let suffix = field.name.strip_prefix("coordinate")?;
+            parse_canonical_index(suffix).map(|index| (index, field.name.clone()))
         })
         .collect::<Vec<_>>();
-    modern.sort_unstable_by_key(|(index, _)| *index);
-    modern.dedup_by_key(|(index, _)| *index);
+    modern.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     if !modern.is_empty() {
         return modern;
     }
@@ -532,15 +583,12 @@ fn coordinate_record_entries(rec: &RecordValue) -> Vec<(usize, String)> {
         .iter()
         .filter_map(|field| {
             legacy_coordinate_prefix(&field.name).and_then(|prefix| {
-                field.name[prefix.len()..]
-                    .parse::<usize>()
-                    .ok()
+                parse_canonical_index(&field.name[prefix.len()..])
                     .map(|index| (index, field.name.clone()))
             })
         })
         .collect::<Vec<_>>();
-    legacy.sort_unstable_by_key(|(index, _)| *index);
-    legacy.dedup_by_key(|(index, _)| *index);
+    legacy.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     legacy
 }
 
@@ -576,13 +624,21 @@ fn parse_coordinate_record(
     name: &str,
     rec: &RecordValue,
 ) -> Result<CoordinateModel, CoordinateError> {
-    let coord_type = get_optional_string(rec, "coordinate_type")
-        .or_else(|| inferred_coordinate_type(name).map(str::to_string))
-        .ok_or_else(|| {
-            CoordinateError::InvalidRecord(format!(
-                "coordinate '{name}' has no recognized coordinate type"
-            ))
-        })?;
+    let coord_type = match rec.get("coordinate_type") {
+        Some(Value::Scalar(ScalarValue::String(kind))) => kind.clone(),
+        Some(_) => {
+            return Err(CoordinateError::InvalidRecord(format!(
+                "coordinate '{name}' has non-string coordinate_type"
+            )));
+        }
+        None => inferred_coordinate_type(name)
+            .map(str::to_string)
+            .ok_or_else(|| {
+                CoordinateError::InvalidRecord(format!(
+                    "coordinate '{name}' has no recognized coordinate type"
+                ))
+            })?,
+    };
     match coord_type.as_str() {
         "Linear" => LinearCoordinate::from_record(rec).map(CoordinateModel::Linear),
         "Direction" => DirectionCoordinate::from_record(rec).map(CoordinateModel::Direction),
@@ -997,7 +1053,7 @@ mod tests {
         ])
     }
 
-    fn casa_style_coords_with_tabular_spectral() -> RecordValue {
+    fn casa_style_bima_coords(obs_mjd: f64, spectral: RecordValue) -> RecordValue {
         RecordValue::new(vec![
             RecordField::new(
                 "telescope",
@@ -1009,7 +1065,7 @@ mod tests {
             ),
             RecordField::new(
                 "obsdate",
-                Value::Record(measure_epoch_record(50_919.1, "UTC")),
+                Value::Record(measure_epoch_record(obs_mjd, "UTC")),
             ),
             RecordField::new(
                 "pointingcenter",
@@ -1030,94 +1086,25 @@ mod tests {
             RecordField::new("stokes1", Value::Record(casa_stokes_record())),
             RecordField::new("worldmap1", Value::Array(ArrayValue::from_i32_vec(vec![2]))),
             RecordField::new("pixelmap1", Value::Array(ArrayValue::from_i32_vec(vec![2]))),
-            RecordField::new("spectral2", Value::Record(casa_spectral_tabular_record())),
+            RecordField::new("spectral2", Value::Record(spectral)),
             RecordField::new("worldmap2", Value::Array(ArrayValue::from_i32_vec(vec![3]))),
             RecordField::new("pixelmap2", Value::Array(ArrayValue::from_i32_vec(vec![3]))),
         ])
+    }
+
+    fn casa_style_coords_with_tabular_spectral() -> RecordValue {
+        casa_style_bima_coords(50_919.1, casa_spectral_tabular_record())
     }
 
     fn casa_style_coords_with_non_linear_tabular_spectral() -> RecordValue {
-        RecordValue::new(vec![
-            RecordField::new(
-                "telescope",
-                Value::Scalar(ScalarValue::String("BIMA".into())),
-            ),
-            RecordField::new(
-                "observer",
-                Value::Scalar(ScalarValue::String(String::new())),
-            ),
-            RecordField::new(
-                "obsdate",
-                Value::Record(measure_epoch_record(50_919.1, "UTC")),
-            ),
-            RecordField::new(
-                "pointingcenter",
-                Value::Record(casa_pointing_center_record(
-                    -2.8940293347227444,
-                    0.3784702849718404,
-                )),
-            ),
-            RecordField::new("direction0", Value::Record(casa_direction_record())),
-            RecordField::new(
-                "worldmap0",
-                Value::Array(ArrayValue::from_i32_vec(vec![0, 1])),
-            ),
-            RecordField::new(
-                "pixelmap0",
-                Value::Array(ArrayValue::from_i32_vec(vec![0, 1])),
-            ),
-            RecordField::new("stokes1", Value::Record(casa_stokes_record())),
-            RecordField::new("worldmap1", Value::Array(ArrayValue::from_i32_vec(vec![2]))),
-            RecordField::new("pixelmap1", Value::Array(ArrayValue::from_i32_vec(vec![2]))),
-            RecordField::new(
-                "spectral2",
-                Value::Record(casa_spectral_non_linear_tabular_record()),
-            ),
-            RecordField::new("worldmap2", Value::Array(ArrayValue::from_i32_vec(vec![3]))),
-            RecordField::new("pixelmap2", Value::Array(ArrayValue::from_i32_vec(vec![3]))),
-        ])
+        casa_style_bima_coords(50_919.1, casa_spectral_non_linear_tabular_record())
     }
 
     fn casa_style_coords_with_tabular_spectral_conversion() -> RecordValue {
-        RecordValue::new(vec![
-            RecordField::new(
-                "telescope",
-                Value::Scalar(ScalarValue::String("BIMA".into())),
-            ),
-            RecordField::new(
-                "observer",
-                Value::Scalar(ScalarValue::String(String::new())),
-            ),
-            RecordField::new(
-                "obsdate",
-                Value::Record(measure_epoch_record(50_919.14846423176, "UTC")),
-            ),
-            RecordField::new(
-                "pointingcenter",
-                Value::Record(casa_pointing_center_record(
-                    -2.8940293347227444,
-                    0.3784702849718404,
-                )),
-            ),
-            RecordField::new("direction0", Value::Record(casa_direction_record())),
-            RecordField::new(
-                "worldmap0",
-                Value::Array(ArrayValue::from_i32_vec(vec![0, 1])),
-            ),
-            RecordField::new(
-                "pixelmap0",
-                Value::Array(ArrayValue::from_i32_vec(vec![0, 1])),
-            ),
-            RecordField::new("stokes1", Value::Record(casa_stokes_record())),
-            RecordField::new("worldmap1", Value::Array(ArrayValue::from_i32_vec(vec![2]))),
-            RecordField::new("pixelmap1", Value::Array(ArrayValue::from_i32_vec(vec![2]))),
-            RecordField::new(
-                "spectral2",
-                Value::Record(casa_spectral_tabular_record_with_conversion()),
-            ),
-            RecordField::new("worldmap2", Value::Array(ArrayValue::from_i32_vec(vec![3]))),
-            RecordField::new("pixelmap2", Value::Array(ArrayValue::from_i32_vec(vec![3]))),
-        ])
+        casa_style_bima_coords(
+            50_919.14846423176,
+            casa_spectral_tabular_record_with_conversion(),
+        )
     }
 
     fn make_typical_system() -> CoordinateSystem {

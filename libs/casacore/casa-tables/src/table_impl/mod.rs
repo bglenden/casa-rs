@@ -143,6 +143,10 @@ impl PendingArrayColumn {
             }
         }
         if let Some(latest) = &mut self.latest {
+            if let Some(&offset) = latest.get(&row_index) {
+                self.rows[offset].1 = value;
+                return;
+            }
             latest.insert(row_index, self.rows.len());
         }
         self.rows.push((row_index, value));
@@ -168,11 +172,14 @@ impl PendingArrayColumn {
     }
 
     fn discard(&mut self, saved: &HashSet<usize>) {
+        if saved.is_empty() {
+            return;
+        }
         let previous = self.rows.len();
         self.rows.retain(|(row, _)| !saved.contains(row));
         if self.latest.is_some() && self.rows.len() != previous {
-            // Compaction moves offsets. Even if the remaining order is
-            // nondecreasing, duplicates still require last-write lookup.
+            // Compaction moves offsets. Re-enable binary search once surviving
+            // rows are strictly increasing.
             self.latest =
                 (!self.rows.windows(2).all(|w| w[0].0 < w[1].0)).then(|| self.index_rows());
         }
@@ -200,17 +207,6 @@ pub(crate) enum LazyArrayLookup<'a> {
     Hit(&'a ArrayValue),
     Missing,
     Unknown,
-}
-
-fn lazy_array_column_store(
-    schema: Option<&TableSchema>,
-) -> HashMap<String, OnceLock<Vec<Option<ArrayValue>>>> {
-    schema
-        .into_iter()
-        .flat_map(|schema| schema.columns())
-        .filter(|column| matches!(column.column_type(), ColumnType::Array(_)))
-        .map(|column| (column.name().to_string(), OnceLock::new()))
-        .collect()
 }
 
 fn lazy_scalar_column_store(
@@ -298,20 +294,6 @@ fn apply_prepared_scalar_overrides(
     }
 }
 
-fn apply_prepared_array_column(
-    rows: &mut [RecordValue],
-    column: &str,
-    values: &[Option<ArrayValue>],
-) {
-    for (row_index, value) in values.iter().enumerate() {
-        if let Some(value) = value
-            && let Some(row) = rows.get_mut(row_index)
-        {
-            row.upsert(column.to_string(), Value::Array(value.clone()));
-        }
-    }
-}
-
 fn apply_prepared_array_overrides(
     rows: &mut [RecordValue],
     column: &str,
@@ -329,7 +311,6 @@ pub(crate) struct TableImpl {
     loaded_rows: OnceLock<LoadedRows>,
     loaded_scalar_columns: HashMap<String, OnceLock<Vec<Option<ScalarValue>>>>,
     pending_scalar_cells: PendingScalarCells,
-    loaded_array_columns: HashMap<String, OnceLock<Vec<Option<ArrayValue>>>>,
     buffered_array_cells: HashMap<String, OnceLock<BufferedArrayColumn>>,
     pending_array_cells: PendingArrayCells,
     lazy_rows: Option<LazyRowsSource>,
@@ -369,6 +350,41 @@ impl TableImpl {
         self.rows_reshaped.store(false, Ordering::Relaxed);
     }
 
+    pub(super) fn is_unloaded_construction(&self) -> bool {
+        self.lazy_rows.is_none() && !self.rows_are_loaded()
+    }
+
+    fn clear_lazy_column_caches(&mut self) {
+        for cells in self.loaded_scalar_columns.values_mut() {
+            *cells = OnceLock::new();
+        }
+        for cells in self.buffered_array_cells.values_mut() {
+            *cells = OnceLock::new();
+        }
+    }
+
+    pub(super) fn has_any_pending_array_cells(&self) -> bool {
+        self.pending_array_cells
+            .by_column
+            .values()
+            .any(|cells| !cells.rows.is_empty())
+    }
+
+    pub(super) fn unpersisted_scalar_column_values(
+        &self,
+        column: &str,
+    ) -> Vec<Option<ScalarValue>> {
+        let mut values = vec![None; self.row_count()];
+        if let Some(overrides) = self.pending_scalar_cells.by_column.get(column) {
+            for (&row, value) in overrides {
+                if let Some(cell) = values.get_mut(row) {
+                    *cell = Some(value.clone());
+                }
+            }
+        }
+        values
+    }
+
     pub(crate) fn retained_lazy_metadata_heap_bytes(&self) -> Option<usize> {
         if self.loaded_rows.get().is_some() || self.lazy_rows.is_none() {
             return None;
@@ -399,16 +415,6 @@ impl TableImpl {
                 }
             }
         }
-        for column in self.loaded_array_columns.values().filter_map(OnceLock::get) {
-            bytes = bytes.checked_add(
-                column
-                    .capacity()
-                    .checked_mul(size_of::<Option<ArrayValue>>())?,
-            )?;
-            for array in column.iter().flatten() {
-                bytes = bytes.checked_add(array.retained_heap_bytes()?)?;
-            }
-        }
         for column in self.buffered_array_cells.values().filter_map(OnceLock::get) {
             bytes = bytes.checked_add(
                 column
@@ -416,6 +422,34 @@ impl TableImpl {
                     .checked_mul(size_of::<OnceLock<Option<ArrayValue>>>())?,
             )?;
             for array in column.iter().filter_map(OnceLock::get).flatten() {
+                bytes = bytes.checked_add(array.retained_heap_bytes()?)?;
+            }
+        }
+        for column in self.pending_scalar_cells.by_column.values() {
+            bytes = bytes.checked_add(
+                column
+                    .capacity()
+                    .checked_mul(size_of::<(usize, ScalarValue)>())?,
+            )?;
+            for value in column.values() {
+                if let ScalarValue::String(text) = value {
+                    bytes = bytes.checked_add(text.capacity())?;
+                }
+            }
+        }
+        for column in self.pending_array_cells.by_column.values() {
+            bytes = bytes.checked_add(
+                column
+                    .rows
+                    .capacity()
+                    .checked_mul(size_of::<(usize, ArrayValue)>())?,
+            )?;
+            if let Some(latest) = &column.latest {
+                bytes =
+                    bytes
+                        .checked_add(latest.capacity().checked_mul(size_of::<(usize, usize)>())?)?;
+            }
+            for (_, array) in &column.rows {
                 bytes = bytes.checked_add(array.retained_heap_bytes()?)?;
             }
         }
@@ -427,10 +461,6 @@ impl TableImpl {
             .loaded_scalar_columns
             .values()
             .any(|values| values.get().is_some())
-            || self
-                .loaded_array_columns
-                .values()
-                .any(|values| values.get().is_some())
             || self
                 .buffered_array_cells
                 .values()
@@ -469,7 +499,6 @@ impl TableImpl {
         }
         bytes = bytes
             .checked_add(string_keyed_map_heap_bytes(&self.loaded_scalar_columns)?)?
-            .checked_add(string_keyed_map_heap_bytes(&self.loaded_array_columns)?)?
             .checked_add(string_keyed_map_heap_bytes(&self.buffered_array_cells)?)?
             .checked_add(string_keyed_map_heap_bytes(
                 &self.pending_scalar_cells.by_column,
@@ -507,7 +536,6 @@ impl TableImpl {
             loaded_rows,
             loaded_scalar_columns: HashMap::new(),
             pending_scalar_cells: PendingScalarCells::default(),
-            loaded_array_columns: HashMap::new(),
             buffered_array_cells: HashMap::new(),
             pending_array_cells: PendingArrayCells::default(),
             lazy_rows: None,
@@ -532,7 +560,6 @@ impl TableImpl {
             loaded_rows,
             loaded_scalar_columns: HashMap::new(),
             pending_scalar_cells: PendingScalarCells::default(),
-            loaded_array_columns: HashMap::new(),
             buffered_array_cells: HashMap::new(),
             pending_array_cells: PendingArrayCells::default(),
             lazy_rows: None,
@@ -563,7 +590,6 @@ impl TableImpl {
             loaded_rows,
             loaded_scalar_columns: lazy_scalar_column_store(schema.as_ref()),
             pending_scalar_cells: PendingScalarCells::default(),
-            loaded_array_columns: lazy_array_column_store(schema.as_ref()),
             buffered_array_cells: lazy_buffered_array_cell_store(schema.as_ref()),
             pending_array_cells: PendingArrayCells::default(),
             lazy_rows: None,
@@ -596,7 +622,6 @@ impl TableImpl {
             loaded_rows: OnceLock::new(),
             loaded_scalar_columns: lazy_scalar_column_store(schema.as_ref()),
             pending_scalar_cells: PendingScalarCells::default(),
-            loaded_array_columns: lazy_array_column_store(schema.as_ref()),
             buffered_array_cells: lazy_buffered_array_cell_store(schema.as_ref()),
             pending_array_cells: PendingArrayCells::default(),
             lazy_rows: Some(LazyRowsSource {
@@ -638,7 +663,6 @@ impl TableImpl {
             loaded_rows: OnceLock::new(),
             loaded_scalar_columns: lazy_scalar_column_store(schema.as_ref()),
             pending_scalar_cells: PendingScalarCells::default(),
-            loaded_array_columns: lazy_array_column_store(schema.as_ref()),
             buffered_array_cells: lazy_buffered_array_cell_store(schema.as_ref()),
             pending_array_cells: PendingArrayCells::default(),
             lazy_rows: None,
@@ -671,12 +695,18 @@ impl TableImpl {
     }
 
     pub(crate) fn add_row(&mut self, row: RecordValue) -> Result<(), TableError> {
-        let first = self.row_count();
+        if self.is_unloaded_construction() && self.persisted_row_count > 0 {
+            return Err(TableError::Storage(
+                "cannot append rows to an unloaded construction descriptor".into(),
+            ));
+        }
         let loaded = self.ensure_loaded_mut()?;
+        let first = loaded.rows.len();
         loaded.rows.push(row);
         loaded.undefined_cells.push(HashSet::new());
         self.persisted_row_count = loaded.rows.len();
         self.lazy_rows = None;
+        self.clear_lazy_column_caches();
         *self.rows_reshaped.get_mut() = true;
         self.note_row_append(first);
         Ok(())
@@ -697,6 +727,12 @@ impl TableImpl {
         let Some(source) = &self.lazy_rows else {
             return Ok(None);
         };
+        if columns
+            .iter()
+            .any(|column| self.is_unpersisted_added_column(column))
+        {
+            return Ok(None);
+        }
 
         let storage = CompositeStorage;
         let row_hint = Some(source.row_count_hint as u64);
@@ -717,21 +753,18 @@ impl TableImpl {
         })?
         .rows;
 
-        for &column in columns {
-            if let Some(cached_column) = self.loaded_scalar_columns.get(column)
-                && let Some(values) = cached_column.get()
-            {
-                apply_prepared_scalar_column(&mut rows, column, values);
-            } else if let Some(overrides) = self.pending_scalar_cells.by_column.get(column) {
-                apply_prepared_scalar_overrides(&mut rows, column, overrides);
-            }
-            if let Some(cached_column) = self.loaded_array_columns.get(column)
-                && let Some(values) = cached_column.get()
-            {
-                apply_prepared_array_column(&mut rows, column, values);
-            }
-            if let Some(overrides) = self.pending_array_cells.by_column.get(column) {
-                apply_prepared_array_overrides(&mut rows, column, overrides);
+        if self.generation() != 0 {
+            for &column in columns {
+                if let Some(cached_column) = self.loaded_scalar_columns.get(column)
+                    && let Some(values) = cached_column.get()
+                {
+                    apply_prepared_scalar_column(&mut rows, column, values);
+                } else if let Some(overrides) = self.pending_scalar_cells.by_column.get(column) {
+                    apply_prepared_scalar_overrides(&mut rows, column, overrides);
+                }
+                if let Some(overrides) = self.pending_array_cells.by_column.get(column) {
+                    apply_prepared_array_overrides(&mut rows, column, overrides);
+                }
             }
         }
 
@@ -743,8 +776,14 @@ impl TableImpl {
     }
 
     pub(crate) fn undefined_cells_mut(&mut self) -> Result<&mut [HashSet<String>], TableError> {
+        self.ensure_loaded_mut()?;
         self.note_change();
-        Ok(self.ensure_loaded_mut()?.undefined_cells.as_mut_slice())
+        Ok(self
+            .loaded_rows
+            .get_mut()
+            .expect("row store initialized before mutable access")
+            .undefined_cells
+            .as_mut_slice())
     }
 
     pub(crate) fn row_count(&self) -> usize {
@@ -761,13 +800,29 @@ impl TableImpl {
         &mut self,
         row_index: usize,
     ) -> Result<Option<&mut RecordValue>, TableError> {
+        if self.is_unloaded_construction() {
+            return Ok(None);
+        }
+        let row_count = self.ensure_loaded_mut()?.rows.len();
+        if row_index >= row_count {
+            return Ok(None);
+        }
         self.note_row_change(row_index);
-        Ok(self.ensure_loaded_mut()?.rows.get_mut(row_index))
+        Ok(self
+            .loaded_rows
+            .get_mut()
+            .and_then(|loaded| loaded.rows.get_mut(row_index)))
     }
 
     pub(crate) fn rows_mut(&mut self) -> Result<&mut [RecordValue], TableError> {
+        self.ensure_loaded_mut()?;
         self.note_change();
-        Ok(self.ensure_loaded_mut()?.rows.as_mut_slice())
+        Ok(self
+            .loaded_rows
+            .get_mut()
+            .expect("row store initialized before mutable access")
+            .rows
+            .as_mut_slice())
     }
 
     pub(crate) fn set_cached_scalar_cell(
@@ -776,7 +831,6 @@ impl TableImpl {
         column: &str,
         value: ScalarValue,
     ) -> Result<Option<ScalarValue>, TableError> {
-        self.note_cell_change(row_index, column);
         if let Some(loaded_rows) = self.loaded_rows.get_mut() {
             // Cells written before the rows were loaded are in them now; an
             // older value must not be saved over this one.
@@ -786,10 +840,14 @@ impl TableImpl {
                 return Ok(Some(value));
             };
             row.upsert(column.to_string(), Value::Scalar(value));
+            if let Some(undefined) = loaded_rows.undefined_cells.get_mut(row_index) {
+                undefined.remove(column);
+            }
+            self.note_cell_change(row_index, column);
             return Ok(None);
         }
 
-        if row_index >= self.row_count() {
+        if self.lazy_rows.is_none() || row_index >= self.row_count() {
             return Ok(Some(value));
         }
 
@@ -799,11 +857,12 @@ impl TableImpl {
             let column_values = cached_column
                 .get_mut()
                 .expect("scalar column initialized before mutable access");
-            if let Some(cell) = column_values.get_mut(row_index) {
-                *cell = Some(value);
-                return Ok(None);
-            }
-            return Ok(Some(value));
+            let Some(cell) = column_values.get_mut(row_index) else {
+                return Ok(Some(value));
+            };
+            *cell = Some(value);
+            self.note_cell_change(row_index, column);
+            return Ok(None);
         }
 
         self.pending_scalar_cells
@@ -811,6 +870,7 @@ impl TableImpl {
             .entry(column.to_string())
             .or_default()
             .insert(row_index, value);
+        self.note_cell_change(row_index, column);
         Ok(None)
     }
 
@@ -820,7 +880,6 @@ impl TableImpl {
         column: &str,
         value: ArrayValue,
     ) -> Result<Option<ArrayValue>, TableError> {
-        self.note_cell_change(row_index, column);
         if let Some(loaded_rows) = self.loaded_rows.get_mut() {
             // As in `set_cached_scalar_cell`.
             self.pending_scalar_cells.by_column.clear();
@@ -829,24 +888,24 @@ impl TableImpl {
                 return Ok(Some(value));
             };
             row.upsert(column.to_string(), Value::Array(value));
+            if let Some(undefined) = loaded_rows.undefined_cells.get_mut(row_index) {
+                undefined.remove(column);
+            }
+            self.note_cell_change(row_index, column);
             return Ok(None);
         }
 
-        if row_index >= self.row_count() {
+        if self.lazy_rows.is_none() || row_index >= self.row_count() {
             return Ok(Some(value));
         }
 
-        if let Some(cached_column) = self.loaded_array_columns.get_mut(column)
-            && cached_column.get().is_some()
+        if let Some(buffered_slot) = self
+            .buffered_array_cells
+            .get_mut(column)
+            .and_then(OnceLock::get_mut)
+            .and_then(|cells| cells.get_mut(row_index))
         {
-            let column_values = cached_column
-                .get_mut()
-                .expect("array column initialized before mutable access");
-            if let Some(cell) = column_values.get_mut(row_index) {
-                *cell = Some(value);
-                return Ok(None);
-            }
-            return Ok(Some(value));
+            buffered_slot.take();
         }
         if let Some(pending) = self.pending_array_cells.by_column.get_mut(column) {
             pending.insert(row_index, value);
@@ -857,10 +916,14 @@ impl TableImpl {
                 .or_default()
                 .insert(row_index, value);
         }
+        self.note_cell_change(row_index, column);
         Ok(None)
     }
 
     pub(crate) fn reserve_pending_array_cells(&mut self, column: &str, additional: usize) {
+        if additional == 0 || self.loaded_rows.get().is_some() {
+            return;
+        }
         self.pending_array_cells
             .by_column
             .entry(column.to_string())
@@ -897,6 +960,7 @@ impl TableImpl {
         self.pending_scalar_cells
             .by_column
             .get(column)
+            .filter(|cells| !cells.is_empty())
             .map(ScalarEdits::Sparse)
     }
 
@@ -904,6 +968,7 @@ impl TableImpl {
         self.pending_array_cells
             .by_column
             .get(column)
+            .filter(|cells| !cells.rows.is_empty())
             .map(|cells| cells.rows.as_slice())
     }
 
@@ -924,33 +989,53 @@ impl TableImpl {
             }
             return;
         };
+        let Some(dirty) = self.dirty.as_mut() else {
+            if let Some(values) = pending.get_mut(column) {
+                values.retain(|row, _| !saved.contains(row));
+                if values.is_empty() {
+                    pending.remove(column);
+                }
+            }
+            if self.generation == 0 {
+                cached.take();
+            }
+            return;
+        };
         let mut sparse = pending.remove(column).unwrap_or_default();
-        let Some(rows) = self.dirty.as_mut().and_then(|dirty| {
-            dirty
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .cells
-                .get(column)
-        }) else {
+        let Some(rows) = dirty
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cells
+            .get(column)
+        else {
             cached.take();
             return;
         };
+        let remaining = rows.iter().filter(|row| !saved.contains(row)).count();
+        if remaining == 0 {
+            cached.take();
+            return;
+        }
         let values = cached.get_mut().expect("initialized scalar column");
         // A dense set of outstanding edits can cost more to index by row
         // than to keep in place, even before hash-table overhead.
-        if rows.len().saturating_mul(size_of::<(usize, ScalarValue)>())
+        if remaining.saturating_mul(size_of::<(usize, ScalarValue)>())
             >= std::mem::size_of_val(values.as_slice())
         {
             return;
         }
         sparse.clear();
-        sparse.reserve(rows.len());
+        sparse.reserve(remaining);
         for &row in rows {
-            if let Some(value) = values.get_mut(row).and_then(Option::take) {
+            if !saved.contains(&row)
+                && let Some(value) = values.get_mut(row).and_then(Option::take)
+            {
                 sparse.insert(row, value);
             }
         }
-        pending.insert(column.to_owned(), sparse);
+        if !sparse.is_empty() {
+            pending.insert(column.to_owned(), sparse);
+        }
         cached.take();
     }
 
@@ -967,9 +1052,6 @@ impl TableImpl {
             // Persisted values are now authoritative. Drop any lazy read cache
             // populated before the mutation so subsequent access observes the
             // just-written cells and long sessions release completed payloads.
-            if let Some(values) = self.loaded_array_columns.get_mut(*column) {
-                *values = OnceLock::new();
-            }
             if let Some(values) = self.buffered_array_cells.get_mut(*column) {
                 *values = OnceLock::new();
             }
@@ -980,8 +1062,18 @@ impl TableImpl {
         &mut self,
         row_index: usize,
     ) -> Result<Option<&mut HashSet<String>>, TableError> {
+        if self.is_unloaded_construction() {
+            return Ok(None);
+        }
+        let row_count = self.ensure_loaded_mut()?.rows.len();
+        if row_index >= row_count {
+            return Ok(None);
+        }
         self.note_row_change(row_index);
-        Ok(self.ensure_loaded_mut()?.undefined_cells.get_mut(row_index))
+        Ok(self
+            .loaded_rows
+            .get_mut()
+            .and_then(|loaded| loaded.undefined_cells.get_mut(row_index)))
     }
 
     pub(crate) fn remove_rows(&mut self, indices: &[usize]) -> Result<(), TableError> {
@@ -989,16 +1081,31 @@ impl TableImpl {
             return Ok(());
         };
         // A construction descriptor has an output count but no source rows.
-        if self.lazy_rows.is_none() && !self.rows_are_loaded() {
+        if self.is_unloaded_construction() {
             return Err(TableError::RowOutOfBounds {
                 row_index: first,
                 row_count: 0,
             });
         }
-        self.note_change();
         let loaded = self.ensure_loaded_mut()?;
+        let row_count = loaded.rows.len();
+        for (pos, &index) in indices.iter().enumerate() {
+            if index >= row_count {
+                return Err(TableError::RowOutOfBounds {
+                    row_index: index,
+                    row_count,
+                });
+            }
+            if pos > 0 && index <= indices[pos - 1] {
+                return Err(TableError::InvalidRowRange {
+                    start: indices[pos - 1],
+                    end: index,
+                    row_count,
+                });
+            }
+        }
         // Strictly increasing indices filling the suffix only remove tail rows.
-        if indices.len() == loaded.rows.len() - first {
+        if indices.len() == row_count - first {
             for _ in indices {
                 loaded.undefined_cells.pop();
                 loaded.rows.pop();
@@ -1015,18 +1122,41 @@ impl TableImpl {
         }
         self.persisted_row_count = loaded.rows.len();
         self.lazy_rows = None;
+        self.clear_lazy_column_caches();
         *self.rows_reshaped.get_mut() = true;
+        self.note_change();
         Ok(())
     }
 
     pub(crate) fn insert_row(&mut self, index: usize, row: RecordValue) -> Result<(), TableError> {
-        self.note_change();
+        if self.is_unloaded_construction() {
+            if index > 0 {
+                return Err(TableError::RowOutOfBounds {
+                    row_index: index,
+                    row_count: 0,
+                });
+            }
+            if self.persisted_row_count > 0 {
+                return Err(TableError::Storage(
+                    "cannot insert rows into an unloaded construction descriptor".into(),
+                ));
+            }
+        }
         let loaded = self.ensure_loaded_mut()?;
+        let row_count = loaded.rows.len();
+        if index > row_count {
+            return Err(TableError::RowOutOfBounds {
+                row_index: index,
+                row_count,
+            });
+        }
         loaded.rows.insert(index, row);
         loaded.undefined_cells.insert(index, HashSet::new());
         self.persisted_row_count = loaded.rows.len();
         self.lazy_rows = None;
+        self.clear_lazy_column_caches();
         *self.rows_reshaped.get_mut() = true;
+        self.note_change();
         Ok(())
     }
 
@@ -1088,10 +1218,23 @@ impl TableImpl {
         column: &str,
         default: Option<Value>,
     ) -> Result<(), TableError> {
+        if default.is_some() {
+            if self.is_unloaded_construction() && self.persisted_row_count > 0 {
+                return Err(TableError::Storage(
+                    "cannot populate default column values on an unloaded construction descriptor"
+                        .into(),
+                ));
+            }
+            self.ensure_loaded_mut()?;
+        }
         self.note_column_added(column);
         self.install_schema(Some(schema));
         if let Some(value) = default {
-            for row in &mut self.ensure_loaded_mut()?.rows {
+            let loaded = self
+                .loaded_rows
+                .get_mut()
+                .expect("row store initialized before adding default column values");
+            for row in &mut loaded.rows {
                 row.push(casa_core::RecordField::new(column, value.clone()));
             }
         }
@@ -1100,24 +1243,63 @@ impl TableImpl {
 
     fn install_schema(&mut self, schema: Option<TableSchema>) {
         // The schema can replace a cache before the rows are loaded. Return
-        // its current values to the earlier sparse slots, even after a flush.
+        // warm scalar edits—both earlier sparse slots (even after a flush) and
+        // unpersisted in-place edits—to sparse storage before rebuilding caches.
         if !self.rows_are_loaded() {
-            for (column, edits) in &mut self.pending_scalar_cells.by_column {
-                if let Some(mut values) = self
-                    .loaded_scalar_columns
-                    .get_mut(column)
-                    .and_then(OnceLock::take)
-                {
+            let dirty = self.dirty.as_mut().map(|dirty| {
+                dirty
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            for (column, cached) in &mut self.loaded_scalar_columns {
+                let Some(mut values) = cached.take() else {
+                    continue;
+                };
+                if let Some(edits) = self.pending_scalar_cells.by_column.get_mut(column) {
                     for (&row, edit) in edits {
                         if let Some(value) = values.get_mut(row).and_then(Option::take) {
                             *edit = value;
                         }
                     }
                 }
+                match dirty.as_deref() {
+                    Some(dirty) => {
+                        if let Some(rows) = dirty.cells.get(column) {
+                            let edits = self
+                                .pending_scalar_cells
+                                .by_column
+                                .entry(column.clone())
+                                .or_default();
+                            for &row in rows {
+                                if let Some(value) = values.get_mut(row).and_then(Option::take) {
+                                    edits.insert(row, value);
+                                }
+                            }
+                            if edits.is_empty() {
+                                self.pending_scalar_cells.by_column.remove(column);
+                            }
+                        }
+                    }
+                    None if self.generation != 0 => {
+                        let edits = self
+                            .pending_scalar_cells
+                            .by_column
+                            .entry(column.clone())
+                            .or_default();
+                        for (row, value) in values.into_iter().enumerate() {
+                            if let Some(value) = value {
+                                edits.insert(row, value);
+                            }
+                        }
+                        if edits.is_empty() {
+                            self.pending_scalar_cells.by_column.remove(column);
+                        }
+                    }
+                    None => {}
+                }
             }
         }
         self.loaded_scalar_columns = lazy_scalar_column_store(schema.as_ref());
-        self.loaded_array_columns = lazy_array_column_store(schema.as_ref());
         self.buffered_array_cells = lazy_buffered_array_cell_store(schema.as_ref());
         self.schema = schema;
     }
@@ -1153,10 +1335,8 @@ impl TableImpl {
     }
 
     #[cfg(test)]
-    pub(crate) fn has_loaded_array_column(&self, column: &str) -> bool {
-        self.loaded_array_columns
-            .get(column)
-            .is_some_and(|cached| cached.get().is_some())
+    pub(crate) fn has_loaded_array_column(&self, _column: &str) -> bool {
+        false
     }
 
     #[cfg(test)]
@@ -1205,7 +1385,6 @@ impl TableImpl {
             .is_some_and(|cached| cached.get().is_some())
     }
 
-    #[cfg(test)]
     pub(crate) fn has_pending_array_cells(&self, column: &str) -> bool {
         self.pending_array_cells
             .by_column
@@ -1240,123 +1419,4 @@ fn string_keyed_map_heap_bytes<V>(map: &HashMap<String, V>) -> Option<usize> {
             map.keys()
                 .try_fold(0_usize, |bytes, key| bytes.checked_add(key.capacity()))?,
         )
-}
-
-fn required_scalar_column_data_len(values: &RequiredScalarColumnData) -> usize {
-    match values {
-        RequiredScalarColumnData::Bool(values) => values.len(),
-        RequiredScalarColumnData::Int32(values) => values.len(),
-        RequiredScalarColumnData::Float32(values) => values.len(),
-        RequiredScalarColumnData::Float64(values) => values.len(),
-    }
-}
-
-fn set_required_scalar_column_value(
-    values: &mut RequiredScalarColumnData,
-    row_index: usize,
-    value: &ScalarValue,
-    column: &str,
-) -> Result<(), TableError> {
-    match (values, value) {
-        (RequiredScalarColumnData::Bool(values), ScalarValue::Bool(value)) => {
-            let Some(slot) = values.get_mut(row_index) else {
-                return Err(TableError::Storage(format!(
-                    "required scalar column {column} override row {row_index} is out of bounds"
-                )));
-            };
-            *slot = *value;
-        }
-        (RequiredScalarColumnData::Int32(values), ScalarValue::Int32(value)) => {
-            let Some(slot) = values.get_mut(row_index) else {
-                return Err(TableError::Storage(format!(
-                    "required scalar column {column} override row {row_index} is out of bounds"
-                )));
-            };
-            *slot = *value;
-        }
-        (RequiredScalarColumnData::Float32(values), ScalarValue::Float32(value)) => {
-            let Some(slot) = values.get_mut(row_index) else {
-                return Err(TableError::Storage(format!(
-                    "required scalar column {column} override row {row_index} is out of bounds"
-                )));
-            };
-            *slot = *value;
-        }
-        (RequiredScalarColumnData::Float64(values), ScalarValue::Float64(value)) => {
-            let Some(slot) = values.get_mut(row_index) else {
-                return Err(TableError::Storage(format!(
-                    "required scalar column {column} override row {row_index} is out of bounds"
-                )));
-            };
-            *slot = *value;
-        }
-        (_, other) => {
-            return Err(TableError::Storage(format!(
-                "required scalar column {column} override has incompatible type {:?}",
-                other.primitive_type()
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn required_scalar_column_data_from_optional_scalars(
-    values: &[Option<ScalarValue>],
-    column: &str,
-) -> Result<RequiredScalarColumnData, TableError> {
-    let Some(first) = values.iter().find_map(|value| value.as_ref()) else {
-        return Err(TableError::Storage(format!(
-            "required scalar column {column} has no values"
-        )));
-    };
-    match first {
-        ScalarValue::Bool(_) => values
-            .iter()
-            .enumerate()
-            .map(|(row, value)| match value {
-                Some(ScalarValue::Bool(value)) => Ok(*value),
-                _ => Err(TableError::Storage(format!(
-                    "required scalar column {column} row {row} is not Bool"
-                ))),
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(RequiredScalarColumnData::Bool),
-        ScalarValue::Int32(_) => values
-            .iter()
-            .enumerate()
-            .map(|(row, value)| match value {
-                Some(ScalarValue::Int32(value)) => Ok(*value),
-                _ => Err(TableError::Storage(format!(
-                    "required scalar column {column} row {row} is not Int32"
-                ))),
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(RequiredScalarColumnData::Int32),
-        ScalarValue::Float32(_) => values
-            .iter()
-            .enumerate()
-            .map(|(row, value)| match value {
-                Some(ScalarValue::Float32(value)) => Ok(*value),
-                _ => Err(TableError::Storage(format!(
-                    "required scalar column {column} row {row} is not Float32"
-                ))),
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(RequiredScalarColumnData::Float32),
-        ScalarValue::Float64(_) => values
-            .iter()
-            .enumerate()
-            .map(|(row, value)| match value {
-                Some(ScalarValue::Float64(value)) => Ok(*value),
-                _ => Err(TableError::Storage(format!(
-                    "required scalar column {column} row {row} is not Float64"
-                ))),
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(RequiredScalarColumnData::Float64),
-        other => Err(TableError::Storage(format!(
-            "required scalar column {column} has unsupported type {:?}",
-            other.primitive_type()
-        ))),
-    }
 }

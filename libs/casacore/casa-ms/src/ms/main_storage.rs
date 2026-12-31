@@ -23,13 +23,17 @@ impl InPlaceSaveLocks {
     /// Release the locks after the saves have published their changes.
     pub(super) fn release(self, ms: &mut MeasurementSet) -> MsResult<()> {
         #[cfg(unix)]
-        restore_table_reads(ms, &self.yielded_reads)?;
+        let restore_result = restore_table_reads(ms, &self.yielded_reads);
         #[cfg(not(unix))]
-        let _ = ms;
+        let restore_result = {
+            let _ = ms;
+            Ok(())
+        };
+        let mut release_result = Ok(());
         for (_, lock) in self.locks.into_iter().rev() {
-            lock.release()?;
+            release_result = release_result.and(lock.release().map_err(MsError::from));
         }
-        Ok(())
+        release_result.and(restore_result)
     }
 }
 
@@ -181,7 +185,13 @@ pub(super) fn main_visibility_cell_shape(main: &Table) -> Option<(usize, usize)>
     if main.row_count() == 0 {
         return None;
     }
-    for column in ["DATA", "MODEL_DATA", "CORRECTED_DATA"] {
+    for column in [
+        "DATA",
+        "MODEL_DATA",
+        "CORRECTED_DATA",
+        "FLOAT_DATA",
+        "LAG_DATA",
+    ] {
         let Ok(column) = main.column_accessor(column) else {
             continue;
         };
@@ -243,18 +253,21 @@ pub fn casa_interferometer_count(telescope_name: &str) -> usize {
 
 /// Project a visibility tile into the correlation-by-row shape of a WEIGHT tile.
 pub fn casa_weight_tile_shape(visibility_tile_shape: &[usize]) -> Vec<usize> {
-    vec![
-        visibility_tile_shape[0],
-        visibility_tile_shape[1] * visibility_tile_shape[2],
-    ]
+    let corr = visibility_tile_shape.first().copied().unwrap_or(1).max(1);
+    let chan = visibility_tile_shape.get(1).copied().unwrap_or(1).max(1);
+    let row = visibility_tile_shape.get(2).copied().unwrap_or(1).max(1);
+    vec![corr, chan.saturating_mul(row).max(1)]
 }
 
 /// Choose the three-coordinate UVW tile with the row capacity of the visibility tile.
 pub fn casa_uvw_tile_shape(visibility_tile_shape: &[usize]) -> Vec<usize> {
-    vec![
-        3,
-        (visibility_tile_shape[0] * visibility_tile_shape[1] * visibility_tile_shape[2] / 3).max(1),
-    ]
+    let corr = visibility_tile_shape.first().copied().unwrap_or(1).max(1) as u128;
+    let chan = visibility_tile_shape.get(1).copied().unwrap_or(1).max(1) as u128;
+    let row = visibility_tile_shape.get(2).copied().unwrap_or(1).max(1) as u128;
+    let rows = usize::try_from((corr * chan * row) / 3)
+        .unwrap_or(usize::MAX)
+        .max(1);
+    vec![3, rows]
 }
 
 pub(crate) fn measurement_set_main_data_manager_sequence(
@@ -268,6 +281,9 @@ pub(crate) fn measurement_set_main_data_manager_sequence(
 
     for column in schema.columns() {
         let column_name = column.name();
+        if main.is_virtual_column(column_name) {
+            continue;
+        }
         let Some(binding) = bindings.get(column_name) else {
             if column_name == target_column {
                 return Some(0);
@@ -299,4 +315,159 @@ pub(crate) fn measurement_set_main_data_manager_sequence(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::MeasurementSetBuilder;
+    use crate::schema::main_table::OptionalMainColumn;
+    use casa_core::PrimitiveType;
+    use casa_tables::{ColumnSchema, TableSchema};
+
+    #[test]
+    fn tile_shape_helpers_handle_short_zero_and_overflowing_inputs() {
+        assert_eq!(casa_weight_tile_shape(&[]), vec![1, 1]);
+        assert_eq!(casa_weight_tile_shape(&[4, 0, 10]), vec![4, 10]);
+        assert_eq!(
+            casa_weight_tile_shape(&[4, usize::MAX, 2]),
+            vec![4, usize::MAX]
+        );
+        assert_eq!(casa_uvw_tile_shape(&[]), vec![3, 1]);
+        assert_eq!(casa_uvw_tile_shape(&[4, 0, 10]), vec![3, 13]);
+        assert_eq!(
+            casa_uvw_tile_shape(&[usize::MAX, 4, 2]),
+            vec![3, usize::MAX]
+        );
+    }
+
+    #[test]
+    fn main_visibility_cell_shape_detects_float_data() {
+        let mut ms = MeasurementSet::create_memory(
+            MeasurementSetBuilder::new().with_main_column(OptionalMainColumn::FloatData),
+        )
+        .unwrap();
+        let schema = ms.main_table().schema().unwrap().clone();
+        let fields = schema
+            .columns()
+            .iter()
+            .map(|col| {
+                let value = if col.name() == "FLOAT_DATA" {
+                    Value::Array(ArrayValue::Float32(ndarray::ArrayD::zeros(vec![2, 64])))
+                } else {
+                    crate::test_helpers::default_value(col.name())
+                };
+                RecordField::new(col.name(), value)
+            })
+            .collect();
+        ms.main_table_mut()
+            .add_row(RecordValue::new(fields))
+            .unwrap();
+
+        assert_eq!(main_visibility_cell_shape(ms.main_table()), Some((2, 64)));
+    }
+
+    #[test]
+    fn data_manager_sequence_skips_virtual_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let table_path = dir.path().join("virtual_main");
+        let schema = TableSchema::new(vec![
+            ColumnSchema::array_variable("MODEL_DATA", PrimitiveType::Complex32, Some(2)),
+            ColumnSchema::array_variable("DATA", PrimitiveType::Complex32, Some(2)),
+            ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, Some(2)),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        table.bind_taql_column("MODEL_DATA", "DATA").unwrap();
+
+        assert_eq!(
+            measurement_set_main_data_manager_sequence(&table, "MODEL_DATA"),
+            None
+        );
+        assert_eq!(
+            measurement_set_main_data_manager_sequence(&table, "DATA"),
+            Some(1)
+        );
+        assert_eq!(
+            measurement_set_main_data_manager_sequence(&table, "FLAG"),
+            Some(2)
+        );
+
+        save_main_table_with_policy(&mut table, &table_path, None).unwrap();
+        let reopened = Table::open(TableOptions::new(&table_path)).unwrap();
+        for column in ["DATA", "FLAG"] {
+            let dm = reopened
+                .data_manager_info()
+                .iter()
+                .find(|info| info.columns.iter().any(|name| name == column))
+                .expect("persisted column data manager");
+            assert_eq!(
+                measurement_set_main_data_manager_sequence(&table, column),
+                Some(dm.seq_nr),
+                "sequence mismatch for {column}"
+            );
+        }
+    }
+
+    #[test]
+    fn open_concatenation_metadata_rejects_pathless_main() {
+        let main = Table::new();
+        let err = MeasurementSet::open_concatenation_metadata(main, Vec::new(), false)
+            .err()
+            .expect("pathless MAIN must fail");
+        assert!(matches!(err, MsError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn save_rejects_aliased_subtable_directories_instead_of_livelocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let ms_path = dir.path().join("aliased.ms");
+        MeasurementSet::create(&ms_path, MeasurementSetBuilder::new()).unwrap();
+        let mut ms = MeasurementSet::open(&ms_path).unwrap();
+        ms.subtable_paths
+            .insert(SubtableId::Field, ms_path.join("ANTENNA"));
+
+        let err = ms.save().unwrap_err();
+        assert!(
+            matches!(err, MsError::InvalidInput(ref msg) if msg.contains("same directory")),
+            "expected duplicate directory error, got {err}"
+        );
+    }
+
+    #[test]
+    fn failed_save_as_restores_state_and_cleans_staging_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_path = dir.path().join("src.ms");
+        let dst_path = dir.path().join("dst.ms");
+        let mut ms = MeasurementSet::create(&src_path, MeasurementSetBuilder::new()).unwrap();
+        let original_antenna = ms.subtable_paths.get(&SubtableId::Antenna).cloned();
+
+        let err = ms
+            .save_as_using(&dst_path, |_, _, _| {
+                Err(MsError::InvalidInput("injected save failure".into()))
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("injected save failure"));
+        assert_eq!(ms.path(), Some(src_path.as_path()));
+        assert_eq!(
+            ms.subtable_paths.get(&SubtableId::Antenna).cloned(),
+            original_antenna
+        );
+        let staging_left = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .contains("casa-rs-incomplete")
+            });
+        assert!(
+            !staging_left,
+            "staging directory must be removed on failure"
+        );
+
+        // A retry to the same destination must succeed cleanly.
+        ms.save_as(&dst_path).unwrap();
+        assert_eq!(ms.path(), Some(dst_path.as_path()));
+    }
 }

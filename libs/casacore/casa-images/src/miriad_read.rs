@@ -179,7 +179,7 @@ impl MiriadImage {
         let observation = coordinates.obs_info_mut();
         observation.telescope = header.text("telescop")?;
         let obstime = header.number("obstime", -1.)?;
-        if obstime > -1. {
+        if obstime.is_finite() && obstime > -1. {
             observation.date = Some(MEpoch::from_mjd(obstime - 2_400_000.5, EpochRef::UTC));
         }
         let units = brightness_unit(&wcs);
@@ -410,10 +410,15 @@ impl<'a> Items<'a> {
             {
                 cached.insert(name.to_owned(), value[..size].to_vec());
             }
-            position += (CACHE_ENTRY + size.next_multiple_of(CACHE_ENTRY)) as u64;
+            let padded = size.next_multiple_of(CACHE_ENTRY);
+            position = position
+                .checked_add((CACHE_ENTRY + padded) as u64)
+                .ok_or_else(|| malformed("MIRIAD header is too large"))?;
             // The last item can end at EOF before its cache padding.
-            if position < length {
-                header.seek(SeekFrom::Start(position)).map_err(io_error)?;
+            let pad = padded - size;
+            if pad > 0 && position < length {
+                let mut skip = [0; CACHE_ENTRY];
+                header.read_exact(&mut skip[..pad]).map_err(io_error)?;
             }
         }
         Ok(Self { directory, cached })
@@ -443,6 +448,7 @@ impl<'a> Items<'a> {
             Some([0, 0, 0, 2, value @ ..]) if value.len() == 4 => {
                 Some(i32::from_be_bytes(value.try_into().expect("four bytes")))
             }
+            Some([0, 0, 0, 3, a, b]) => Some(i32::from(i16::from_be_bytes([*a, *b]))),
             Some([0, 0, 0, 8, _, _, _, _, value @ ..]) if value.len() == 8 => {
                 i32::try_from(i64::from_be_bytes(value.try_into().expect("eight bytes"))).ok()
             }
@@ -455,11 +461,15 @@ impl<'a> Items<'a> {
             Some([0, 0, 0, 2, value @ ..]) if value.len() == 4 => {
                 f64::from(i32::from_be_bytes(value.try_into().expect("four bytes")))
             }
+            Some([0, 0, 0, 3, a, b]) => f64::from(i16::from_be_bytes([*a, *b])),
             Some([0, 0, 0, 4, value @ ..]) if value.len() == 4 => {
                 f64::from(f32::from_be_bytes(value.try_into().expect("four bytes")))
             }
             Some([0, 0, 0, 5, _, _, _, _, value @ ..]) if value.len() == 8 => {
                 f64::from_be_bytes(value.try_into().expect("eight bytes"))
+            }
+            Some([0, 0, 0, 8, _, _, _, _, value @ ..]) if value.len() == 8 => {
+                i64::from_be_bytes(value.try_into().expect("eight bytes")) as f64
             }
             _ => default,
         })
@@ -522,7 +532,7 @@ impl<'a> Items<'a> {
                     }
                 }
                 ""
-            } else if let Some(axis) = sky_axis(&kind) {
+            } else if let Some(sky) = sky_axis(&kind) {
                 let projection = kind
                     .get(4..)
                     .unwrap_or_default()
@@ -532,7 +542,12 @@ impl<'a> Items<'a> {
                 if projection.is_empty() {
                     ""
                 } else {
-                    let prefix = match (galactic, axis) {
+                    if !pix.is_finite() || !step.is_finite() || !value.is_finite() {
+                        return Err(malformed(format!(
+                            "non-finite MIRIAD WCS parameter on axis {axis}"
+                        )));
+                    }
+                    let prefix = match (galactic, sky) {
                         (true, SkyAxis::Longitude) => "GLON-",
                         (true, SkyAxis::Latitude) => "GLAT-",
                         (false, SkyAxis::Longitude) => "RA---",
@@ -552,9 +567,19 @@ impl<'a> Items<'a> {
                     }
                     step = step.to_degrees();
                     value = value.to_degrees();
+                    if !step.is_finite() || !value.is_finite() {
+                        return Err(malformed(format!(
+                            "non-finite MIRIAD WCS parameter on axis {axis}"
+                        )));
+                    }
                     "deg"
                 }
             } else if kind.starts_with("FREQ") {
+                if !pix.is_finite() || !step.is_finite() || !value.is_finite() {
+                    return Err(malformed(format!(
+                        "non-finite MIRIAD WCS parameter on axis {axis}"
+                    )));
+                }
                 if step == 0. {
                     return Err(singular_wcs());
                 }
@@ -563,15 +588,29 @@ impl<'a> Items<'a> {
                     FitsValue::String(legacy_spectral_frame(&kind).into()),
                 );
                 let rest = self.number("restfreq", -1.)?;
-                if rest >= 0. {
-                    header.set("RESTFRQ", FitsValue::Float(rest * 1e9));
+                if rest.is_finite() && rest >= 0. {
+                    let rest_hz = rest * 1e9;
+                    if !rest_hz.is_finite() {
+                        return Err(malformed("non-finite MIRIAD rest frequency"));
+                    }
+                    header.set("RESTFRQ", FitsValue::Float(rest_hz));
                 }
                 step *= 1e9;
                 value *= 1e9;
+                if !step.is_finite() || !value.is_finite() {
+                    return Err(malformed(format!(
+                        "non-finite MIRIAD WCS parameter on axis {axis}"
+                    )));
+                }
                 "Hz"
             } else if kind.starts_with("VELO") || kind.starts_with("FELO") {
+                if !pix.is_finite() || !step.is_finite() || !value.is_finite() {
+                    return Err(malformed(format!(
+                        "non-finite MIRIAD WCS parameter on axis {axis}"
+                    )));
+                }
                 let rest = self.number("restfreq", -1.)? * 1e9;
-                if rest <= 0. || step == 0. {
+                if !rest.is_finite() || rest <= 0. || step == 0. {
                     return Err(singular_wcs());
                 }
                 let velocity = value * 1e3;
@@ -581,8 +620,15 @@ impl<'a> Items<'a> {
                     step = -velocity_step * rest / LIGHT_SPEED_M_S;
                 } else {
                     // MIRIAD uses the tangent to the optical Doppler law at CRPIX.
+                    let denom = LIGHT_SPEED_M_S + velocity;
+                    if !denom.is_finite() || denom == 0. {
+                        return Err(singular_wcs());
+                    }
                     value = rest / (1. + velocity / LIGHT_SPEED_M_S);
-                    step = -velocity_step * value / (LIGHT_SPEED_M_S + velocity);
+                    step = -velocity_step * value / denom;
+                }
+                if !value.is_finite() || !step.is_finite() || step == 0. {
+                    return Err(singular_wcs());
                 }
                 header.set(
                     "SPECSYS",
@@ -699,9 +745,12 @@ const AXIS_ITEM_PREFIXES: &[&str] = &["naxis", "ctype", "crpix", "cdelt", "crval
 fn is_image_keyword(name: &str) -> bool {
     IMAGE_KEYWORDS.contains(&name)
         || AXIS_ITEM_PREFIXES.iter().any(|stem| {
-            name.strip_prefix(stem)
-                .and_then(|suffix| suffix.parse::<usize>().ok())
-                .is_some_and(|axis| (1..=MAX_AXES).contains(&axis))
+            name.strip_prefix(stem).is_some_and(|suffix| {
+                matches!(
+                    suffix.as_bytes(),
+                    [digit] if (b'1'..=(b'0' + MAX_AXES as u8)).contains(digit)
+                )
+            })
         })
 }
 
@@ -726,4 +775,157 @@ fn same_pixel_file(expected: &Metadata, actual: &Metadata) -> bool {
 
 fn io_error(error: std::io::Error) -> ImageError {
     ImageError::Io(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item_text(value: &str) -> Vec<u8> {
+        let mut out = vec![0, 0, 0, 1];
+        out.extend_from_slice(value.as_bytes());
+        out
+    }
+
+    fn item_i32(value: i32) -> Vec<u8> {
+        let mut out = vec![0, 0, 0, 2];
+        out.extend_from_slice(&value.to_be_bytes());
+        out
+    }
+
+    fn item_i16(value: i16) -> Vec<u8> {
+        let mut out = vec![0, 0, 0, 3];
+        out.extend_from_slice(&value.to_be_bytes());
+        out
+    }
+
+    fn item_f64(value: f64) -> Vec<u8> {
+        let mut out = vec![0, 0, 0, 5, 0, 0, 0, 0];
+        out.extend_from_slice(&value.to_be_bytes());
+        out
+    }
+
+    fn item_i64(value: i64) -> Vec<u8> {
+        let mut out = vec![0, 0, 0, 8, 0, 0, 0, 0];
+        out.extend_from_slice(&value.to_be_bytes());
+        out
+    }
+
+    fn write_miriad(dir: &Path, items: &[(&str, Vec<u8>)], pixels: &[f32]) {
+        std::fs::create_dir_all(dir).unwrap();
+        let mut header = Vec::new();
+        for (idx, (name, value)) in items.iter().enumerate() {
+            let mut entry = [0u8; CACHE_ENTRY];
+            entry[..name.len()].copy_from_slice(name.as_bytes());
+            entry[CACHE_ENTRY - 1] = u8::try_from(value.len()).unwrap();
+            header.extend_from_slice(&entry);
+            header.extend_from_slice(value);
+            if idx + 1 < items.len() {
+                let pad = value.len().next_multiple_of(CACHE_ENTRY) - value.len();
+                header.resize(header.len() + pad, 0);
+            }
+        }
+        std::fs::write(dir.join("header"), header).unwrap();
+        let mut img = REAL_TAG.to_vec();
+        for &p in pixels {
+            img.extend_from_slice(&p.to_be_bytes());
+        }
+        std::fs::write(dir.join("image"), img).unwrap();
+    }
+
+    fn base_2d_items() -> Vec<(&'static str, Vec<u8>)> {
+        vec![
+            ("naxis", item_i32(2)),
+            ("naxis1", item_i32(2)),
+            ("naxis2", item_i32(2)),
+            ("ctype1", item_text("RA---SIN")),
+            ("ctype2", item_text("DEC--SIN")),
+            ("crpix1", item_f64(1.0)),
+            ("crpix2", item_f64(1.0)),
+            ("crval1", item_f64(1.0)),
+            ("crval2", item_f64(0.25)),
+            ("cdelt1", item_f64(-0.0001)),
+            ("cdelt2", item_f64(0.0001)),
+        ]
+    }
+
+    #[test]
+    fn miriad_ignores_non_finite_obstime_and_supports_int2_int8_tags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("tags.mir");
+        let items = vec![
+            ("naxis", item_i16(2)),
+            ("naxis1", item_i16(2)),
+            ("naxis2", item_i16(2)),
+            ("ctype1", item_text("RA---SIN")),
+            ("ctype2", item_text("DEC--SIN")),
+            ("crpix1", item_i16(1)),
+            ("crpix2", item_i64(1)),
+            ("crval1", item_i64(1)),
+            ("crval2", item_f64(0.25)),
+            ("cdelt1", item_f64(-0.0001)),
+            ("cdelt2", item_f64(0.0001)),
+            ("obstime", item_f64(f64::INFINITY)),
+        ];
+        write_miriad(&dir, &items, &[1.0, 2.0, 3.0, 4.0]);
+        let img = MiriadImage::open(&dir).unwrap();
+        assert_eq!(img.shape(), &[2, 2]);
+        assert!(img.coordinates().obs_info().date.is_none());
+        let data = img.read(&[0, 0], &[2, 2], &[1, 1]).unwrap();
+        assert_eq!(data[[0, 0]], 1.0);
+        assert_eq!(data[[1, 1]], 4.0);
+    }
+
+    #[test]
+    fn miriad_rejects_non_finite_wcs_and_felo_minus_c_singularity() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Non-finite sky cdelt.
+        let nan_sky = tmp.path().join("nan_sky.mir");
+        let mut items = base_2d_items();
+        items.push(("cdelt1", item_f64(f64::NAN)));
+        write_miriad(&nan_sky, &items, &[0.0; 4]);
+        assert!(MiriadImage::open(&nan_sky).is_err());
+
+        // Non-finite restfreq on VELO axis.
+        let nan_rest = tmp.path().join("nan_rest.mir");
+        let mut items = base_2d_items();
+        items.extend([
+            ("naxis", item_i32(3)),
+            ("naxis3", item_i32(2)),
+            ("ctype3", item_text("VELO-LSR")),
+            ("crpix3", item_f64(1.0)),
+            ("crval3", item_f64(10.0)),
+            ("cdelt3", item_f64(1.0)),
+            ("restfreq", item_f64(f64::NAN)),
+        ]);
+        write_miriad(&nan_rest, &items, &[0.0; 8]);
+        assert!(MiriadImage::open(&nan_rest).is_err());
+
+        // FELO optical Doppler singularity at v = -c (-299792.458 km/s).
+        let felo_sing = tmp.path().join("felo_sing.mir");
+        let mut items = base_2d_items();
+        items.extend([
+            ("naxis", item_i32(3)),
+            ("naxis3", item_i32(2)),
+            ("ctype3", item_text("FELO-LSR")),
+            ("crpix3", item_f64(1.0)),
+            ("crval3", item_f64(-LIGHT_SPEED_M_S / 1e3)),
+            ("cdelt3", item_f64(1.0)),
+            ("restfreq", item_f64(1.42)),
+        ]);
+        write_miriad(&felo_sing, &items, &[0.0; 8]);
+        assert!(MiriadImage::open(&felo_sing).is_err());
+    }
+
+    #[test]
+    fn miriad_is_image_keyword_accepts_only_canonical_axis_names() {
+        assert!(is_image_keyword("naxis"));
+        assert!(is_image_keyword("naxis1"));
+        assert!(is_image_keyword("ctype7"));
+        assert!(!is_image_keyword("naxis0"));
+        assert!(!is_image_keyword("naxis8"));
+        assert!(!is_image_keyword("naxis+1"));
+        assert!(!is_image_keyword("naxis01"));
+    }
 }

@@ -2,7 +2,7 @@
 //! Small XML trees for the size-limited main and subset MIME headers only.
 use std::collections::{BTreeMap, BTreeSet};
 
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::events::{BytesRef, BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
 use super::{Result, invalid};
@@ -72,6 +72,19 @@ impl Node {
     }
 }
 
+fn decode_entity(reference: &BytesRef<'_>, out: &mut String) -> Result<()> {
+    if let Some(ch) = reference.resolve_char_ref().map_err(invalid)? {
+        out.push(ch);
+    } else {
+        let name = reference.as_ref();
+        out.push_str(
+            quick_xml::escape::resolve_xml_entity(name)
+                .ok_or_else(|| invalid(format!("unknown XML entity &{name};")))?,
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn root(bytes: &[u8], name: &str) -> Result<Node> {
     let mut r = Reader::from_reader(bytes);
     let mut parents = vec![Node::default()];
@@ -96,7 +109,19 @@ pub(super) fn root(bytes: &[u8], name: &str) -> Result<Node> {
                 let node = parents.pop().unwrap();
                 parents.last_mut().unwrap().children.push(node);
             }
-            Event::Text(text) => parents.last_mut().unwrap().text.push_str(text.as_ref()),
+            Event::Text(text) => parents
+                .last_mut()
+                .unwrap()
+                .text
+                .push_str(&text.xml_content(XmlVersion::Implicit1_0)),
+            Event::CData(text) => parents
+                .last_mut()
+                .unwrap()
+                .text
+                .push_str(&text.xml_content(XmlVersion::Implicit1_0)),
+            Event::GeneralRef(reference) => {
+                decode_entity(&reference, &mut parents.last_mut().unwrap().text)?;
+            }
             Event::Decl(_) | Event::Comment(_) => {}
             Event::Eof => break,
             _ => return Err(invalid("unexpected XML construct in BDF header")),
@@ -111,4 +136,28 @@ pub(super) fn root(bytes: &[u8], name: &str) -> Result<Node> {
         return Err(invalid(format!("expected {name} XML document")));
     }
     Ok(doc.children.pop().unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_xml_entities_char_refs_and_cdata_while_rejecting_dtd_and_unknown_entities() {
+        let doc = root(
+            b"<sdmDataHeader><note>a&amp;b&#32;<![CDATA[<ok>]]></note></sdmDataHeader>",
+            "sdmDataHeader",
+        )
+        .unwrap();
+        assert_eq!(doc.child("note").unwrap().text, "a&b <ok>");
+
+        assert!(
+            root(
+                b"<sdmDataHeader><note>&bogus;</note></sdmDataHeader>",
+                "sdmDataHeader"
+            )
+            .is_err()
+        );
+        assert!(root(b"<!DOCTYPE x><sdmDataHeader/>", "sdmDataHeader").is_err());
+    }
 }

@@ -85,12 +85,19 @@ impl ChannelSelectionSegment {
 impl ChannelSelection {
     /// Expand the selection into concrete channel indices for a spectral window
     /// with `total_channels` channels.
+    ///
+    /// # Errors
+    /// Returns [`MsError::VersionError`] if any segment has a zero stride, a
+    /// negative endpoint, or visits a channel at or past `total_channels`.
     pub fn indices(&self, total_channels: usize) -> MsResult<Vec<usize>> {
         self.expand_indices(total_channels, false)
     }
 
     /// Expand the ordered logical channel axis of a flagging agent. Overlaps
     /// contribute one logical channel for each segment that names the cell.
+    ///
+    /// # Errors
+    /// Returns the same validation errors as [`ChannelSelection::indices`].
     pub fn indices_with_overlaps(&self, total_channels: usize) -> MsResult<Vec<usize>> {
         self.expand_indices(total_channels, true)
     }
@@ -126,6 +133,8 @@ impl ChannelSelection {
     fn expand_indices(&self, total_channels: usize, retain_overlaps: bool) -> MsResult<Vec<usize>> {
         self.validate_bounds(total_channels)?;
         let mut indices = Vec::<usize>::new();
+        let mut seen = (!retain_overlaps && self.segments.len() > 8)
+            .then(std::collections::HashSet::<usize>::new);
         for (prior, segment) in self.segments.iter().enumerate() {
             // Walk offsets inside the interval so that neither a large stride
             // nor the step past the final channel can overflow an i32.
@@ -138,11 +147,16 @@ impl ChannelSelection {
                     start - offset
                 };
                 // A positive stride never repeats within this segment.
-                if retain_overlaps
-                    || !self.segments[..prior]
+                let emit = if retain_overlaps {
+                    true
+                } else if let Some(seen) = seen.as_mut() {
+                    seen.insert(index)
+                } else {
+                    !self.segments[..prior]
                         .iter()
                         .any(|s| s.contains_index(index))
-                {
+                };
+                if emit {
                     indices.push(index);
                 }
             }
@@ -177,12 +191,36 @@ impl NumericIdSet {
     }
 }
 
+/// Maximum IDs materialized by [`parse_numeric_id_selector`].
+const MAX_EXPANDED_NUMERIC_IDS: u64 = 1_000_000;
+
+/// Maximum spectral-window clauses materialized by [`parse_spw_selector`].
+const MAX_EXPANDED_SPW_SELECTORS: u64 = 65_536;
+
+fn inclusive_interval_len(start: i32, end: i32) -> u64 {
+    (i64::from(end) - i64::from(start)) as u64 + 1
+}
+
 /// Parse a CASA-style numeric id selector such as `0,2~4`.
+///
+/// # Errors
+/// Returns an error if a nonempty term is malformed or if the expanded ID
+/// count exceeds `1_000_000` (use [`NumericIdSet::parse`] for unbounded spans).
 pub fn parse_numeric_id_selector(value: &str, label: &str) -> MsResult<Vec<i32>> {
-    Ok(parse_numeric_id_ranges(value, label)?
-        .into_iter()
-        .flat_map(|(start, end)| start..=end)
-        .collect())
+    let ranges = parse_numeric_id_ranges(value, label)?;
+    let total = ranges.iter().fold(0u64, |acc, &(start, end)| {
+        acc.saturating_add(inclusive_interval_len(start, end))
+    });
+    if total > MAX_EXPANDED_NUMERIC_IDS {
+        return Err(MsError::InvalidInput(format!(
+            "{label} selector expands to more than {MAX_EXPANDED_NUMERIC_IDS} IDs; use NumericIdSet for unbounded ranges"
+        )));
+    }
+    let mut ids = Vec::with_capacity(total as usize);
+    for (start, end) in ranges {
+        ids.extend(start..=end);
+    }
+    Ok(ids)
 }
 
 /// Legacy numeric selectors normalize range direction before expansion.
@@ -347,9 +385,25 @@ pub(super) fn canonical_numeric_ranges(mut values: Vec<(i32, i32)>) -> Vec<(i32,
 /// - `2~17:4~13`
 /// - `0:4~9;12~14`
 /// - `0:0~10^2`
+///
+/// # Errors
+/// Returns an error if the expression is empty or malformed, or if the
+/// expanded window count exceeds `65_536`.
 pub fn parse_spw_selector(value: &str) -> MsResult<Vec<SpwSelector>> {
-    let mut selectors = Vec::new();
-    for clause in parse_spw_ranges(value)? {
+    let clauses = parse_spw_ranges(value)?;
+    let total = clauses.iter().fold(0u64, |acc, clause| {
+        acc.saturating_add(inclusive_interval_len(
+            *clause.windows.start(),
+            *clause.windows.end(),
+        ))
+    });
+    if total > MAX_EXPANDED_SPW_SELECTORS {
+        return Err(MsError::InvalidInput(format!(
+            "spw selector expands to more than {MAX_EXPANDED_SPW_SELECTORS} spectral windows"
+        )));
+    }
+    let mut selectors = Vec::with_capacity(total as usize);
+    for clause in clauses {
         selectors.extend(clause.windows.map(|spw_id| SpwSelector {
             spw_id,
             channels: clause.channels.clone(),
@@ -911,5 +965,47 @@ mod tests {
             .indices(10)
             .unwrap_err();
         assert!(error.to_string().contains("exceeds spectral window"));
+    }
+
+    #[test]
+    fn expanding_numeric_and_spw_selectors_reject_unbounded_ranges() {
+        for expr in ["0~999999999", "-2147483648~2147483647", "0~1000000"] {
+            let err = parse_numeric_id_selector(expr, "scan")
+                .expect_err("huge numeric expansion must be refused");
+            assert!(matches!(err, MsError::InvalidInput(_)), "{expr}: {err}");
+        }
+        assert_eq!(parse_numeric_id_selector("0~5", "scan").unwrap().len(), 6);
+
+        for expr in ["0~999999999:0~10", "0~65536", "0~40000,100000~140000"] {
+            let err = parse_spw_selector(expr).expect_err("huge SPW expansion must be refused");
+            assert!(matches!(err, MsError::InvalidInput(_)), "{expr}: {err}");
+        }
+        assert_eq!(parse_spw_selector("0~10:1~2").unwrap().len(), 11);
+    }
+
+    #[test]
+    fn channel_dedup_scales_linearly_and_preserves_order_across_many_segments() {
+        let mut segments = Vec::new();
+        for i in 0..300 {
+            let start = i % 16;
+            segments.push(ChannelSelectionSegment {
+                start,
+                end: 127,
+                stride: 2,
+            });
+        }
+        segments.push(ChannelSelectionSegment {
+            start: 127,
+            end: 0,
+            stride: 3,
+        });
+        let selection = ChannelSelection { segments };
+        let deduped = selection.indices(128).unwrap();
+        // Even channels 0..=126 arrive first (from i=0 start=0), then odd channels
+        // 1..=127 (from i=1 start=1); all 128 channels appear exactly once.
+        let mut expected: Vec<usize> = (0..128).step_by(2).collect();
+        expected.extend((1..128).step_by(2));
+        assert_eq!(deduped, expected);
+        assert!(selection.indices_with_overlaps(128).unwrap().len() > deduped.len());
     }
 }

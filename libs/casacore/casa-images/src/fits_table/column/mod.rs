@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use std::ffi::{CStr, c_char};
+use std::ops::Range;
 use std::ptr;
 
 use casa_core::{ArrayValue, PrimitiveType, RecordValue, ScalarValue, Value};
@@ -9,7 +10,7 @@ use fitsio::sys;
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 use num_complex::{Complex32, Complex64};
 
-use super::{FitsTableError, Reader, Result, cards::Header, fits_status};
+use super::{FitsTableError, Reader, Result, cards::Header, fits_status, probe_extent, try_vec};
 
 mod listing;
 
@@ -18,6 +19,7 @@ pub(super) struct Column {
     number: i32,
     code: u32,
     repeat: usize,
+    ascii_width: i64,
     primitive: PrimitiveType,
     promoted: bool,
     heap: bool,
@@ -27,7 +29,7 @@ pub(super) struct Column {
 }
 
 impl Column {
-    pub fn read(fits: &mut Reader, header: &Header) -> Result<Vec<Self>> {
+    pub fn read(fits: &mut Reader, header: &Header, row_size: i64) -> Result<Vec<Self>> {
         let (mut ncols, mut status) = (0, 0);
         // SAFETY: Ptr has exclusive use and ncols/status are writable.
         unsafe { sys::ffgncl(fits.ptr, &mut ncols, &mut status) };
@@ -36,13 +38,31 @@ impl Column {
         let mut first_byte = 1_i64;
         for number in 1..=ncols {
             let mut column = Self::describe_for(fits, header, number, false)?;
-            if !fits.ascii_table {
+            if fits.ascii_table {
+                let tbcol = header.int64(&format!("TBCOL{number}")).unwrap_or(0);
+                let offset = tbcol.checked_sub(1).unwrap_or(-1);
+                let end = offset.checked_add(column.ascii_width).ok_or_else(|| {
+                    invalid_column(&column.name, "FITS column extends beyond the table row")
+                })?;
+                if offset < 0 || end > row_size {
+                    return Err(invalid_column(
+                        &column.name,
+                        "FITS column extends beyond the table row",
+                    ));
+                }
+            } else {
                 if column.code == sys::TSTRING && !column.heap {
                     column.text_start = Some(first_byte);
                 }
                 first_byte = first_byte
                     .checked_add(column.binary_row_bytes(header)?)
                     .ok_or_else(|| invalid_column(&column.name, "row width out of bounds"))?;
+                if first_byte - 1 > row_size {
+                    return Err(invalid_column(
+                        &column.name,
+                        "FITS column extends beyond the table row",
+                    ));
+                }
             }
             cols.push(column);
         }
@@ -53,12 +73,8 @@ impl Column {
                 if col.primitive != PrimitiveType::String {
                     return None;
                 }
-                let refers_to = col
-                    .name
-                    .strip_prefix("TDIM")?
-                    .parse::<usize>()
-                    .ok()?
-                    .checked_sub(1)?;
+                let digits = col.name.strip_prefix("TDIM")?;
+                let refers_to = parse_ascii_usize(digits)?.checked_sub(1)?;
                 (refers_to < cols.len()).then_some((refers_to, i))
             })
             .collect::<Vec<_>>();
@@ -93,7 +109,8 @@ impl Column {
         let code = if fits.ascii_table {
             match header
                 .text(&format!("TFORM{number}"))
-                .and_then(|form| form.as_bytes().first())
+                .and_then(|form| form.trim_start().as_bytes().first())
+                .map(u8::to_ascii_uppercase)
             {
                 Some(b'I') => sys::TINT,
                 Some(b'F' | b'E') => sys::TFLOAT,
@@ -107,6 +124,9 @@ impl Column {
             .text(&format!("TTYPE{number}"))
             .unwrap_or("")
             .to_owned();
+        if fits.ascii_table && width < 0 {
+            return Err(invalid_column(&name, "invalid ASCII field width"));
+        }
         let repeat = usize::try_from(if code == sys::TSTRING && fits.ascii_table {
             width
         } else {
@@ -160,6 +180,7 @@ impl Column {
             number,
             code,
             repeat,
+            ascii_width: if fits.ascii_table { width } else { 0 },
             primitive,
             promoted,
             heap,
@@ -172,22 +193,32 @@ impl Column {
     fn binary_row_bytes(&self, header: &Header) -> Result<i64> {
         if self.heap {
             let format = header.text(&format!("TFORM{}", self.number)).unwrap_or("");
-            let descriptor_bytes = if format.contains('Q') { 16 } else { 8 };
-            Ok((self.repeat as i64).saturating_mul(descriptor_bytes))
+            let descriptor_bytes = if format.bytes().any(|b| b.eq_ignore_ascii_case(&b'Q')) {
+                16_i64
+            } else {
+                8_i64
+            };
+            i64::try_from(self.repeat)
+                .ok()
+                .and_then(|repeat| repeat.checked_mul(descriptor_bytes))
+                .ok_or_else(|| invalid_column(&self.name, "row width out of bounds"))
         } else {
             self.value_bytes(self.repeat)
         }
     }
 
     fn value_bytes(&self, len: usize) -> Result<i64> {
-        let length = i64::try_from(len).unwrap_or(i64::MAX);
+        let overflow = || invalid_column(&self.name, "column byte length out of bounds");
+        let length = i64::try_from(len).map_err(|_| overflow())?;
         Ok(match self.code {
-            sys::TBIT => len.div_ceil(8) as i64,
+            sys::TBIT => i64::try_from(len.div_ceil(8)).map_err(|_| overflow())?,
             sys::TLOGICAL | sys::TSTRING | sys::TBYTE => length,
-            sys::TSHORT => length.saturating_mul(2),
-            sys::TLONG | sys::TINT | sys::TFLOAT => length.saturating_mul(4),
-            sys::TLONGLONG | sys::TDOUBLE | sys::TCOMPLEX => length.saturating_mul(8),
-            sys::TDBLCOMPLEX => length.saturating_mul(16),
+            sys::TSHORT => length.checked_mul(2).ok_or_else(overflow)?,
+            sys::TLONG | sys::TINT | sys::TFLOAT => length.checked_mul(4).ok_or_else(overflow)?,
+            sys::TLONGLONG | sys::TDOUBLE | sys::TCOMPLEX => {
+                length.checked_mul(8).ok_or_else(overflow)?
+            }
+            sys::TDBLCOMPLEX => length.checked_mul(16).ok_or_else(overflow)?,
             _ => return Err(invalid_column(&self.name, "field type cannot be listed")),
         })
     }
@@ -313,7 +344,34 @@ impl Column {
         if !self.heap {
             return Ok(self.repeat);
         }
-        self.descriptor(fits, row).map(|(len, _)| len)
+        let heap = fits.heap.clone();
+        self.validated_heap(fits, row, &heap).map(|(len, _, _)| len)
+    }
+
+    fn validated_heap(
+        &self,
+        fits: &mut Reader,
+        row: i64,
+        heap: &Range<i64>,
+    ) -> Result<(usize, i64, i64)> {
+        let (len, offset) = self.descriptor(fits, row)?;
+        let out_of_bounds =
+            || invalid_column(&self.name, "descriptor extends beyond the FITS heap");
+        if offset < 0 || heap.start > heap.end {
+            return Err(out_of_bounds());
+        }
+        let byte_len = self.value_bytes(len)?;
+        let value_offset = heap.start.checked_add(offset).ok_or_else(out_of_bounds)?;
+        let cell_end = value_offset
+            .checked_add(byte_len)
+            .ok_or_else(out_of_bounds)?;
+        if cell_end > heap.end {
+            return Err(out_of_bounds());
+        }
+        if byte_len > 0 {
+            probe_extent(fits.ptr, cell_end)?;
+        }
+        Ok((len, offset, value_offset))
     }
 
     fn descriptor(&self, fits: &mut Reader, row: i64) -> Result<(usize, i64)> {
@@ -342,8 +400,10 @@ impl Column {
         len: usize,
         read_as: u32,
     ) -> Result<Vec<T>> {
+        let count = i64::try_from(len)
+            .map_err(|_| invalid_column(&self.name, "column length out of bounds"))?;
         let (mut any_null, mut status) = (0, 0);
-        let mut buffer = vec![T::default(); len];
+        let mut buffer = try_vec::<T>(len)?;
         if len > 0 {
             // SAFETY: The call sites supply a C-compatible T with exactly the
             // layout specified by read_as (a pair of floats for complex).
@@ -356,7 +416,7 @@ impl Column {
                     self.number,
                     row,
                     1,
-                    len as i64,
+                    count,
                     ptr::null_mut(),
                     buffer.as_mut_ptr().cast(),
                     &mut any_null,
@@ -377,7 +437,9 @@ impl Column {
     }
 
     fn logical_bytes(&self, fits: &mut Reader, row: i64, len: usize) -> Result<Vec<c_char>> {
-        let mut data: Vec<c_char> = vec![0; len];
+        let count = i64::try_from(len)
+            .map_err(|_| invalid_column(&self.name, "column length out of bounds"))?;
+        let mut data: Vec<c_char> = try_vec(len)?;
         let mut status = 0;
         if len > 0 {
             // SAFETY: Both CFITSIO calls write len C chars; the live buffer
@@ -389,7 +451,7 @@ impl Column {
                         self.number,
                         row,
                         1,
-                        len as i64,
+                        count,
                         data.as_mut_ptr(),
                         &mut status,
                     );
@@ -399,7 +461,7 @@ impl Column {
                         self.number,
                         row,
                         1,
-                        len as i64,
+                        count,
                         data.as_mut_ptr(),
                         &mut status,
                     );
@@ -411,14 +473,46 @@ impl Column {
     }
 
     fn text(&self, fits: &mut Reader, row: i64) -> Result<String> {
-        let width = self.row_length(fits, row)?;
+        if self.heap {
+            // Read variable-length strings directly via ffgextn after validating
+            // heap bounds: CFITSIO's ffgcvs/ffgcls2 overflows its 28,800-byte
+            // stack buffer on -TSTRING cells wider than DBUFFSIZE.
+            let heap = fits.heap.clone();
+            let (width, _, value_offset) = self.validated_heap(fits, row, &heap)?;
+            if width == 0 {
+                return Ok(String::new());
+            }
+            let count = i64::try_from(width)
+                .map_err(|_| invalid_column(&self.name, "text width out of bounds"))?;
+            let mut bytes = try_vec::<u8>(width)?;
+            let mut status = 0;
+            // SAFETY: value_offset..value_offset+count is within the validated
+            // and probed FITS heap, and bytes holds `width` writable bytes.
+            unsafe {
+                sys::ffgextn(
+                    fits.ptr,
+                    value_offset,
+                    count,
+                    bytes.as_mut_ptr().cast(),
+                    &mut status,
+                );
+            }
+            fits_status(status)?;
+            let visible = bytes.split(|&byte| byte == 0).next().unwrap_or_default();
+            return Ok(String::from_utf8_lossy(visible)
+                .trim_end_matches(' ')
+                .to_owned());
+        }
+        let width = self.repeat;
         if width == 0 {
             return Ok(String::new());
         }
+        let count = i64::try_from(width)
+            .map_err(|_| invalid_column(&self.name, "text width out of bounds"))?;
         let len = width
             .checked_add(1)
             .ok_or_else(|| invalid_column(&self.name, "text width out of bounds"))?;
-        let mut buffer = vec![0; len];
+        let mut buffer = try_vec::<c_char>(len)?;
         let mut status = 0;
         if let Some(start) = self.text_start {
             // FITSTable takes the full character field. With TDIM or rAw,
@@ -430,7 +524,7 @@ impl Column {
                     fits.ptr,
                     row,
                     start,
-                    width as i64,
+                    count,
                     buffer.as_mut_ptr().cast(),
                     &mut status,
                 );
@@ -438,7 +532,7 @@ impl Column {
         } else {
             let mut strings = [buffer.as_mut_ptr()];
             let mut any_null = 0;
-            // SAFETY: one ASCII or variable-length field plus a terminator.
+            // SAFETY: one ASCII table string field plus a trailing terminator.
             unsafe {
                 sys::ffgcvs(
                     fits.ptr,
@@ -464,6 +558,13 @@ fn invalid_column(name: &str, note: &str) -> FitsTableError {
     FitsTableError::Fits(format!("FITS column {name}: {note}"))
 }
 
+fn parse_ascii_usize(text: &str) -> Option<usize> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
 fn parse_shape(text: &str) -> Result<Vec<usize>> {
     let bad = || FitsTableError::Fits(format!("invalid FITS TDIM '{text}'"));
     text.trim()
@@ -471,7 +572,7 @@ fn parse_shape(text: &str) -> Result<Vec<usize>> {
         .and_then(|s| s.strip_suffix(')'))
         .ok_or_else(bad)?
         .split(',')
-        .map(|dim| dim.trim().parse().map_err(|_| bad()))
+        .map(|dim| parse_ascii_usize(dim.trim()).ok_or_else(bad))
         .collect()
 }
 

@@ -39,11 +39,12 @@
 //! not_expr    → '!' not_expr | rel_expr
 //! rel_expr    → add_expr (('==' | '!=' | '>' | '>=' | '<' | '<=') add_expr)?
 //! add_expr    → mul_expr (('+' | '-') mul_expr)*
-//! mul_expr    → power_expr (('*' | '/') power_expr)*
-//! power_expr  → unary_expr ('^' power_expr)?        // right-associative
-//! unary_expr  → ('-' | '+') unary_expr | call_expr
-//! call_expr   → IDENT '(' arglist? ')' | primary
-//! primary     → '(' expression ')' | NUMBER | IMAGE_REF
+//! mul_expr    → unary_expr (('*' | '/' | '%') unary_expr)*
+//! unary_expr  → ('-' | '+') unary_expr | power_expr
+//! power_expr  → masked_expr ('^' unary_expr)?       // right-associative
+//! masked_expr → call_expr ('[' expression ']')*
+//! call_expr   → IDENT '(' arglist? ')' | 'T' | 'F' | IDENT | primary
+//! primary     → '(' expression ')' | '[' array_elems ']' | NUMBER | IMAGE_REF
 //! ```
 //!
 //! # Operator precedence (lowest → highest)
@@ -55,9 +56,10 @@
 //! | 3     | `!`                | prefix        |
 //! | 4     | `== != > >= < <=`  | non-assoc     |
 //! | 5     | `+ -`              | left          |
-//! | 6     | `* /`              | left          |
-//! | 7     | `^`                | right         |
-//! | 8     | unary `- +`        | prefix        |
+//! | 6     | `* / %`            | left          |
+//! | 7     | unary `- +`        | prefix        |
+//! | 8     | `^`                | right         |
+//! | 9     | postfix `[mask]`   | left          |
 //!
 //! # Path quoting rules
 //!
@@ -68,16 +70,13 @@
 //! are **not** concatenated (unlike the full C++ lexer); each quoted token is
 //! a single image reference.
 //!
-//! # Deferred features (Wave 14 / beyond)
+//! # Deferred features
 //!
 //! - `$n` temporary lattice references
 //! - Region references (`::region`)
 //! - `indexnotin`
-//! - Reduction functions (single-arg `min`, `max`, `mean`, `median`, etc.)
-//! - Type conversion functions (`float`, `double`, `complex`, etc.)
-//! - `iif(cond, true, false)` conditional
 //! - Complex literal suffix `i`
-//! - `%` modulo infix operator (use `fmod()` instead)
+//! - Boolean mask equality comparisons (`mask == mask`)
 //!
 //! # Example
 //!
@@ -506,6 +505,7 @@ where
             .split(',')
             .map(|item| item.trim().parse::<f64>())
             .collect::<Result<Vec<_>, _>>()
+        && values.iter().all(|v| v.is_finite())
     {
         check_shape(&[values.len()])?;
         return Ok(ReplacementPixels::Real(
@@ -612,22 +612,21 @@ where
 // ImageExprValue extension: from_f64 / to_f64
 // ---------------------------------------------------------------------------
 
-/// Extension for converting between `f64` and pixel types during parsing.
-///
-/// This is used internally by the parser to handle numeric literal constants.
-/// It is intentionally narrower than a full `From<f64>` implementation to
-/// avoid surprising precision behavior.
 /// Conversion between pixel values and `f64` for constant folding during
 /// expression parsing.
 ///
-/// Implemented for `f32` and `f64`.  The parser folds purely-scalar
-/// sub-expressions (e.g. `2.0 + 3.0`) at parse time to avoid building
-/// unnecessary DAG nodes.
+/// Implemented for `f32`, `f64`, `Complex32`, and `Complex64`. The parser
+/// folds purely-scalar sub-expressions (e.g. `2.0 + 3.0`) at parse time to
+/// avoid building unnecessary DAG nodes.
 pub trait ExprValueConvert: Sized {
     /// Create a value from an `f64` literal (potentially lossy for `f32`).
     fn from_f64(v: f64) -> Self;
-    /// Convert to `f64` for constant-folding during parse.
+    /// Convert the real component to `f64` for constant-folding during parse.
     fn to_f64(self) -> f64;
+    /// Imaginary component as `f64` for complex constant-folding checks.
+    fn imag_to_f64(self) -> f64 {
+        0.0
+    }
     /// Whether this pixel type is complex-valued.
     fn is_complex() -> bool;
 }
@@ -663,6 +662,9 @@ impl ExprValueConvert for casa_core::Complex32 {
     fn to_f64(self) -> f64 {
         self.re as f64
     }
+    fn imag_to_f64(self) -> f64 {
+        self.im as f64
+    }
     fn is_complex() -> bool {
         true
     }
@@ -675,6 +677,9 @@ impl ExprValueConvert for casa_core::Complex64 {
     fn to_f64(self) -> f64 {
         self.re
     }
+    fn imag_to_f64(self) -> f64 {
+        self.im
+    }
     fn is_complex() -> bool {
         true
     }
@@ -682,12 +687,11 @@ impl ExprValueConvert for casa_core::Complex64 {
 
 /// The parser's own wording, as CASA reports a refused mask expression.
 pub fn mask_error_wording(error: ExprParseError) -> String {
-    if error.message.starts_with("unknown image") {
+    if let Some(name) = error.message.strip_prefix("unknown image: ") {
         // The resolver's miss: CASA's ImageExprParse wording.
-        error
-            .message
-            .replace("unknown image: ", "ImageExprParse: '")
-            + "' is an unknown lattice or image or it is an unqualified region"
+        format!(
+            "ImageExprParse: '{name}' is an unknown lattice or image or it is an unqualified region"
+        )
     } else {
         format!("Image Expression: {error}")
     }
@@ -695,3 +699,242 @@ pub fn mask_error_wording(error: ExprParseError) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod review_regression_tests {
+    use super::*;
+    use crate::temp_image::TempImage;
+    use casa_coordinates::CoordinateSystem;
+    use casa_core::Complex32;
+
+    fn make_f32(shape: Vec<usize>, value: f32) -> TempImage<f32> {
+        let mut img = TempImage::<f32>::new(
+            shape,
+            CoordinateSystem::new(),
+            casa_lattices::TempStoragePolicy::Memory,
+        )
+        .unwrap();
+        img.set(value).unwrap();
+        img
+    }
+
+    fn make_c64(shape: Vec<usize>, value: Complex64) -> TempImage<Complex64> {
+        let mut img = TempImage::<Complex64>::new(
+            shape,
+            CoordinateSystem::new(),
+            casa_lattices::TempStoragePolicy::Memory,
+        )
+        .unwrap();
+        img.set(value).unwrap();
+        img
+    }
+
+    #[test]
+    fn recursion_depth_limit_prevents_stack_overflow() {
+        let r: HashMapResolver<f32> = HashMapResolver(HashMap::new());
+        let parens = format!("{}1{}", "(".repeat(400), ")".repeat(400));
+        let err = parse_image_expr(&parens, &r).unwrap_err();
+        assert!(err.message.contains("maximum depth"), "got: {err}");
+
+        let bangs = format!("{}T", "!".repeat(400));
+        let err = parse_mask_expr(&bangs, &r).unwrap_err();
+        assert!(err.message.contains("maximum depth"), "got: {err}");
+
+        let minuses = format!("{}1", "-".repeat(400));
+        let err = parse_image_expr(&minuses, &r).unwrap_err();
+        assert!(err.message.contains("maximum depth"), "got: {err}");
+
+        let powers = format!("{}1", "2^".repeat(400));
+        let err = parse_image_expr(&powers, &r).unwrap_err();
+        assert!(err.message.contains("maximum depth"), "got: {err}");
+    }
+
+    #[test]
+    fn unary_minus_binds_looser_than_power_matching_casacore_lel() {
+        let a = make_f32(vec![2, 2], 0.0);
+        let mut map = HashMap::new();
+        map.insert("a".to_string(), &a as &dyn ImageInterface<f32>);
+        let r = HashMapResolver(map);
+
+        // -2^2 == -(2^2) == -4 (NOT +4)
+        let e1 = parse_image_expr("'a' + -2.0^2.0", &r).unwrap();
+        assert_eq!(e1.get_at(&[0, 0]).unwrap(), -4.0);
+
+        // (-2)^2 == +4
+        let e2 = parse_image_expr("'a' + (-2.0)^2.0", &r).unwrap();
+        assert_eq!(e2.get_at(&[0, 0]).unwrap(), 4.0);
+
+        // 2^-3 == 0.125
+        let e3 = parse_image_expr("'a' + 2.0^-3.0", &r).unwrap();
+        assert!((e3.get_at(&[0, 0]).unwrap() - 0.125).abs() < 1e-6);
+
+        // -2^-3 == -0.125
+        let e4 = parse_image_expr("'a' + -2.0^-3.0", &r).unwrap();
+        assert!((e4.get_at(&[0, 0]).unwrap() + 0.125).abs() < 1e-6);
+
+        // -a^2 with a=3 => -9
+        let b = make_f32(vec![2, 2], 3.0);
+        let mut map2 = HashMap::new();
+        map2.insert("b".to_string(), &b as &dyn ImageInterface<f32>);
+        let r2 = HashMapResolver(map2);
+        let e5 = parse_image_expr("-'b'^2", &r2).unwrap();
+        assert_eq!(e5.get_at(&[0, 0]).unwrap(), -9.0);
+    }
+
+    #[test]
+    fn length_rebin_and_indexin_reject_negative_fractional_and_overflow_axes() {
+        let a = make_f32(vec![4, 7], 1.0);
+        let mut map = HashMap::new();
+        map.insert("a".to_string(), &a as &dyn ImageInterface<f32>);
+        let r = HashMapResolver(map);
+
+        for bad in [
+            "length('a', -1)",
+            "length('a', 1.7)",
+            "length('a', 0.0 / 0.0)",
+            "length('a', 1e30)",
+            "rebin('a', 1e30)",
+            "rebin('a', 1.5)",
+        ] {
+            assert!(
+                parse_image_expr(bad, &r).is_err(),
+                "expected error for {bad}"
+            );
+        }
+        assert!(parse_mask_expr("indexin(1e30, [0])", &r).is_err());
+        assert!(parse_mask_expr("indexin(0.5, [0])", &r).is_err());
+    }
+
+    #[test]
+    fn non_indexin_integer_range_rejects_huge_spans_without_oom() {
+        let a = make_f32(vec![4, 4], 1.0);
+        let mut map = HashMap::new();
+        map.insert("a".to_string(), &a as &dyn ImageInterface<f32>);
+        let r = HashMapResolver(map);
+
+        let err = parse_image_expr("rebin('a', [1:1000000000])", &r).unwrap_err();
+        assert!(
+            err.message.contains("exceeds maximum array literal length"),
+            "got: {err}"
+        );
+
+        let err = parse_image_expr("rebin('a', [-9223372036854775808:9223372036854775807])", &r)
+            .unwrap_err();
+        assert!(
+            err.message.contains("exceeds maximum array literal length"),
+            "got: {err}"
+        );
+    }
+
+    #[test]
+    fn complex_expression_preserves_imaginary_part_and_rejects_complex_ctor_args() {
+        assert_eq!(Complex32::new(2.0, 3.0).imag_to_f64(), 3.0);
+        assert_eq!(Complex64::new(2.0, -4.5).imag_to_f64(), -4.5);
+
+        let c = make_c64(vec![2, 2], Complex64::new(2.0, 3.0));
+        let real = HashMapResolver::<f64>(HashMap::new());
+        let mut cmap = HashMap::new();
+        cmap.insert("c".to_string(), &c as &dyn ImageInterface<Complex64>);
+        let complex = HashMapResolver(cmap);
+
+        // sqrt(complex(-1.0, 0.0)) == 0 + 1i, so c + sqrt(complex(-1.0, 0.0)) == 2 + 4i.
+        let (compiled, _) =
+            compile_image_tool_pixels("'c' + sqrt(complex(-1.0, 0.0))", &real, &complex, &|_| {
+                false
+            })
+            .unwrap();
+        let ImageToolPixelExpression::Complex(expr) = compiled else {
+            panic!("expected complex image expression");
+        };
+        let val = expr.get_at(&[0, 0]).unwrap();
+        assert!(
+            (val.re - 2.0).abs() < 1e-12 && (val.im - 4.0).abs() < 1e-12,
+            "got {val}"
+        );
+
+        // complex(c, c) must be rejected when arguments are already complex.
+        assert!(
+            compile_image_tool_pixels("abs(complex('c', 'c'))", &real, &complex, &|_| false)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn evaluate_replacement_fast_path_rejects_non_lel_nan_and_inf() {
+        let real = HashMapResolver::<f64>(HashMap::new());
+        let complex = HashMapResolver::<Complex64>(HashMap::new());
+        for bad in ["[nan]", "[inf]", "[-inf]", "[infinity]"] {
+            assert!(
+                evaluate_replacement(bad, &real, &complex, &|_| false, &[1], false).is_err(),
+                "expected error for {bad}"
+            );
+        }
+        let ok =
+            evaluate_replacement("[1.5, -2.5]", &real, &complex, &|_| false, &[2], false).unwrap();
+        match ok {
+            ReplacementPixels::Real(arr) => assert_eq!(arr.as_slice().unwrap(), &[1.5, -2.5]),
+            ReplacementPixels::Complex(_) => panic!("expected real replacement pixels"),
+        }
+    }
+
+    #[test]
+    fn mask_error_wording_uses_strip_prefix_and_missing_rparen_after_3rd_arg() {
+        let worded = mask_error_wording(ExprParseError {
+            message: "unknown image: dir/unknown image: a.im".into(),
+            position: 0,
+        });
+        assert_eq!(
+            worded,
+            "ImageExprParse: 'dir/unknown image: a.im' is an unknown lattice or image or it is an unqualified region"
+        );
+
+        let a = make_f32(vec![2, 2], 1.0);
+        let mut map = HashMap::new();
+        map.insert("a".to_string(), &a as &dyn ImageInterface<f32>);
+        let r = HashMapResolver(map);
+
+        let err_eof = parse_image_expr("iif('a' > 0, 'a', 0.0", &r).unwrap_err();
+        assert!(err_eof.message.contains("expected )"), "got: {err_eof}");
+
+        let err_arity = parse_image_expr("iif('a' > 0, 'a', 0.0, 1.0)", &r).unwrap_err();
+        assert!(
+            err_arity.message.contains("takes at most 3 arguments"),
+            "got: {err_arity}"
+        );
+    }
+
+    #[test]
+    fn indexin_preserves_exact_parenthesized_and_double_signed_large_integers() {
+        for expr in [
+            "indexin(0, (16777217))",
+            "indexin(0, --16777217)",
+            "indexin(0, +(16777217))",
+        ] {
+            let mask = parse_image_tool_mask(
+                expr,
+                &HashMapResolver(HashMap::new()),
+                &HashMapResolver(HashMap::new()),
+                &|_| false,
+            )
+            .unwrap();
+            assert_eq!(
+                mask.eval_window_for_shape(&[16777216], &[2], &[16777218])
+                    .unwrap(),
+                ndarray::arr1(&[false, true]).into_dyn(),
+                "{expr}"
+            );
+        }
+
+        #[cfg(target_pointer_width = "64")]
+        {
+            let r: HashMapResolver<f32> = HashMapResolver(HashMap::new());
+            let start = 1_usize << 53;
+            let mask = parse_mask_expr("indexin(0, (9007199254740993))", &r).unwrap();
+            assert_eq!(
+                mask.eval_window_for_shape(&[start], &[2], &[start + 2])
+                    .unwrap(),
+                ndarray::arr1(&[false, true]).into_dyn()
+            );
+        }
+    }
+}

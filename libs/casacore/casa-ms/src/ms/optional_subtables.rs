@@ -3,7 +3,7 @@
 //! code adds one (`MSSource::requiredTableDesc`, then the MS keyword that
 //! names it).
 
-use casa_core::{RecordField, Value};
+use casa_core::Value;
 use casa_tables::Table;
 
 use super::{MeasurementSet, apply_column_metadata};
@@ -30,14 +30,38 @@ impl MeasurementSet {
         }
         let mut table = Table::with_schema(schema::required_subtable_schema(id)?);
         apply_column_metadata(&mut table, schema::required_columns(id));
-        apply_column_metadata(&mut table, schema::optional_columns(id));
-        self.main.keywords_mut().push(RecordField::new(
-            id.name(),
-            Value::table_ref(id.name().to_string()),
-        ));
+        self.main
+            .keywords_mut()
+            .upsert(id.name(), Value::table_ref(id.name().to_string()));
         if let Some(path) = &self.path {
             self.subtable_paths.insert(id, path.join(id.name()));
         }
         Ok(self.subtables.entry(id).or_insert(table))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::MeasurementSetBuilder;
+
+    #[test]
+    fn add_optional_subtable_replaces_stale_keyword_without_duplicates() {
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        ms.main_table_mut()
+            .keywords_mut()
+            .upsert("SOURCE", Value::table_ref("/nonexistent/stale/SOURCE"));
+
+        ms.add_optional_subtable(SubtableId::Source).unwrap();
+
+        let source_fields: Vec<_> = ms
+            .main_table()
+            .keywords()
+            .fields()
+            .iter()
+            .filter(|field| field.name == "SOURCE")
+            .collect();
+        assert_eq!(source_fields.len(), 1);
+        assert_eq!(source_fields[0].value, Value::table_ref("SOURCE"));
     }
 }

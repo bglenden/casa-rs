@@ -304,6 +304,9 @@ impl BdfHeader {
         singleton: bool,
     ) -> Result<usize> {
         let normalized = part.opt_attr("normalized").unwrap_or("false");
+        if !matches!(normalized, "true" | "false") {
+            return Err(invalid(format!("invalid autoData normalized {normalized}")));
+        }
         if self.processor_kind == ProcessorKind::Correlator && normalized != "false" {
             return Err(unsupported(
                 "normalized correlator autocorrelation attachment",
@@ -338,7 +341,6 @@ impl BdfHeader {
         baselines: usize,
         multi_spw: bool,
     ) -> Result<usize> {
-        let has_spw = axes.contains(&"SPW");
         let valid = if self.packed_times.is_some() {
             let single_pol_window =
                 self.windows.len() == 1 && self.windows[0].auto_products.len() == 1;
@@ -369,26 +371,18 @@ impl BdfHeader {
         if !valid {
             return Err(unsupported(format!("{name} axes {axes:?}")));
         }
+        // Every valid layout without SPW enforces !multi_spw, so every window has its own slot.
         let mut cross_stride = 0usize;
         let mut auto_stride = 0usize;
-        let mut prev_band: Option<usize> = None;
-        let mut prev_cross_offset = 0usize;
-        let mut prev_auto_offset = 0usize;
         for w in &mut self.windows {
-            let new_band = prev_band != Some(w.baseband_index);
-            if has_spw || new_band {
-                prev_cross_offset = cross_stride;
-                prev_auto_offset = auto_stride;
-                if self.correlation_mode == CorrelationMode::CrossAndAuto {
-                    cross_stride = add(cross_stride, w.products.len())?;
-                }
-                auto_stride = add(auto_stride, w.auto_products.len())?;
-                prev_band = Some(w.baseband_index);
-            }
             if name == "flags" {
-                w.flag_cross_offset = prev_cross_offset;
-                w.flag_auto_offset = prev_auto_offset;
+                w.flag_cross_offset = cross_stride;
+                w.flag_auto_offset = auto_stride;
             }
+            if self.correlation_mode == CorrelationMode::CrossAndAuto {
+                cross_stride = add(cross_stride, w.products.len())?;
+            }
+            auto_stride = add(auto_stride, w.auto_products.len())?;
         }
         let cross_total = if self.correlation_mode == CorrelationMode::CrossAndAuto {
             mul(baselines, cross_stride)?
@@ -434,7 +428,7 @@ fn parse_time_layout(
     if processor_kind == ProcessorKind::Radiometer
         && let Some(num_time_node) = root.opt_child("numTime")?
     {
-        let num_time: usize = num_time_node.text.trim().parse().map_err(invalid)?;
+        let num_time: u32 = num_time_node.text.trim().parse().map_err(invalid)?;
         if num_time == 0 {
             return Err(invalid("packed BDF numTime must be positive"));
         }
@@ -444,7 +438,7 @@ fn parse_time_layout(
                 layout.attr("type")?
             )));
         }
-        return Ok(Some(num_time));
+        return Ok(Some(usize::try_from(num_time).map_err(invalid)?));
     }
     let dims = root.child("dimensionality")?;
     if dims.text.trim() != "1" || dims.attr("axes")? != "TIM" {
@@ -484,4 +478,31 @@ fn matches_data_axes(axes: &[&str], first: &str, multi_spw: bool, singleton: boo
             ["BAB", "SPW", "BIN", "SPP", "STO"] => true,
             _ => false,
         }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asdm_import::bdf::xml::root;
+
+    #[test]
+    fn rejects_num_time_overflow_and_invalid_normalized_attribute() {
+        let too_large = br#"<sdmDataHeader byteOrder="Little_Endian" projectPath="1/1/1/">
+            <dataOID href="uid://wvr"/><numTime>4294967296</numTime><numAntenna>1</numAntenna>
+            <correlationMode>AUTO_ONLY</correlationMode><processorType>RADIOMETER</processorType>
+            <dataStruct type="true"><baseband name="NOBB">
+            <spectralWindow sw="1" swbb="NOBB" sdPolProducts="I" numSpectralPoint="1" numBin="1"/>
+            </baseband><autoData size="1" axes="TIM ANT SPP" normalized="true"/></dataStruct>
+            </sdmDataHeader>"#;
+        assert!(BdfHeader::parse(root(too_large, "sdmDataHeader").unwrap()).is_err());
+
+        let bad_norm = br#"<sdmDataHeader byteOrder="Little_Endian" projectPath="1/1/1/">
+            <dataOID href="uid://wvr"/><numTime>1</numTime><numAntenna>1</numAntenna>
+            <correlationMode>AUTO_ONLY</correlationMode><processorType>RADIOMETER</processorType>
+            <dataStruct type="true"><baseband name="NOBB">
+            <spectralWindow sw="1" swbb="NOBB" sdPolProducts="I" numSpectralPoint="1" numBin="1"/>
+            </baseband><autoData size="1" axes="TIM ANT SPP" normalized="maybe"/></dataStruct>
+            </sdmDataHeader>"#;
+        assert!(BdfHeader::parse(root(bad_norm, "sdmDataHeader").unwrap()).is_err());
+    }
 }

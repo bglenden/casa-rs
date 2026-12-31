@@ -38,13 +38,31 @@ impl Boundary {
         let name = fields
             .filter_map(|f| f.split_once('='))
             .find(|(k, _)| k.trim().eq_ignore_ascii_case("boundary"))
-            .map(|(_, v)| v.trim().trim_matches('"').trim_matches('\''))
-            .filter(|s| !s.is_empty() && s.len() <= 70 && s.is_ascii())
+            .and_then(|(_, v)| unquote_boundary(v.trim()))
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 70
+                    && s.is_ascii()
+                    && !s.bytes().any(|b| b.is_ascii_control())
+                    && !s.ends_with(' ')
+            })
             .ok_or_else(|| invalid("missing or invalid MIME boundary"))?;
         Ok(Self {
             next: format!("--{name}"),
             close: format!("--{name}--"),
         })
+    }
+}
+
+fn unquote_boundary(value: &str) -> Option<&str> {
+    if let Some(rest) = value.strip_prefix('"') {
+        rest.strip_suffix('"')
+    } else if let Some(rest) = value.strip_prefix('\'') {
+        rest.strip_suffix('\'')
+    } else if value.ends_with('"') || value.ends_with('\'') {
+        None
+    } else {
+        Some(value)
     }
 }
 
@@ -57,16 +75,28 @@ fn field<'a>(headers: &'a Headers, name: &str) -> Result<&'a str> {
 
 impl Mime {
     fn line(&mut self, limit: usize) -> Result<String> {
+        self.read_line_inner(limit, false)
+    }
+
+    fn line_or_eof(&mut self, limit: usize) -> Result<String> {
+        self.read_line_inner(limit, true)
+    }
+
+    fn read_line_inner(&mut self, limit: usize, allow_eof: bool) -> Result<String> {
         let mut line = Vec::new();
         (&mut self.file)
             .take(limit as u64 + 1)
             .read_until(b'\n', &mut line)?;
-        if line.len() > limit || line.last() != Some(&b'\n') {
+        if line.len() > limit {
             return Err(invalid("oversized or truncated MIME line"));
         }
-        line.pop();
-        if line.last() == Some(&b'\r') {
+        if line.last() == Some(&b'\n') {
             line.pop();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+        } else if !allow_eof || line.is_empty() || self.file.stream_position()? != self.end {
+            return Err(invalid("oversized or truncated MIME line"));
         }
         String::from_utf8(line).map_err(invalid)
     }
@@ -286,6 +316,8 @@ impl Mime {
         &mut self,
         header: &BdfHeader,
         num_time: usize,
+        base: usize,
+        budget: usize,
         read_flags: bool,
     ) -> Result<Vec<BdfIntegration>> {
         let boundary = self.begin_container("multipart/related")?;
@@ -300,12 +332,17 @@ impl Mime {
                 "packed subset descriptor location or main-header association",
             ));
         }
+        let num_time_u32 = u32::try_from(num_time).map_err(invalid)?;
+        let num_time_i64 = i64::from(num_time_u32);
         let (time_ns, obs_duration_ns) = parse_schedule_time(&subset)?;
-        let delta_ns = obs_duration_ns / num_time as i64;
+        let delta_ns = obs_duration_ns / num_time_i64;
         if delta_ns <= 0 {
             return Err(invalid("non-positive packed integration interval"));
         }
-        let start_ns = time_ns - obs_duration_ns / 2 + delta_ns / 2;
+        let start_ns = time_ns
+            .checked_sub(obs_duration_ns / 2)
+            .and_then(|v| v.checked_add(delta_ns / 2))
+            .ok_or_else(|| invalid("packed integration time overflows"))?;
         subset.child("autoData")?;
         let (cross, auto, flags) =
             self.read_subset_parts(&boundary, header, &subset, path, BdfEncoding::Auto)?;
@@ -326,23 +363,42 @@ impl Mime {
             }
             None => None,
         };
-        let mut out = Vec::with_capacity(num_time);
+        let payload_bytes = if read_flags && let Some((_, step)) = flag_step {
+            add(auto_step, step)?
+        } else {
+            auto_step
+        };
+        let fixed = add(base, payload_bytes)?;
+        let required = add(fixed, mul(num_time, size_of::<BdfIntegration>())?)?;
+        if required > budget {
+            return Err(BdfError::Budget { required, budget });
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(num_time).map_err(invalid)?;
+        let actual_required = add(fixed, mul(out.capacity(), size_of::<BdfIntegration>())?)?;
+        if actual_required > budget {
+            return Err(BdfError::Budget {
+                required: actual_required,
+                budget,
+            });
+        }
         for t in 0..num_time {
+            let t_i64 = i64::try_from(t).map_err(invalid)?;
+            let step_time_ns = t_i64
+                .checked_mul(delta_ns)
+                .and_then(|offset| start_ns.checked_add(offset))
+                .ok_or_else(|| invalid("packed integration time overflows"))?;
             let auto_slice = Extent {
                 start: auto.start + (t * auto_step) as u64,
                 bytes: auto_step,
             };
-            let flag_slice = flag_step.map(|(base, step)| Extent {
-                start: base + (t * step) as u64,
+            let flag_slice = flag_step.map(|(flag_base, step)| Extent {
+                start: flag_base + (t * step) as u64,
                 bytes: step,
             });
-            let mut payload_bytes = auto_slice.bytes;
-            if read_flags && let Some(flag_ext) = flag_slice {
-                payload_bytes = add(payload_bytes, flag_ext.bytes)?;
-            }
             out.push(BdfIntegration {
                 subset: (t as u32 + 1, 0),
-                time_ns: start_ns + t as i64 * delta_ns,
+                time_ns: step_time_ns,
                 interval_ns: delta_ns,
                 encoding: BdfEncoding::Auto,
                 payload_bytes,
@@ -401,16 +457,8 @@ pub(super) fn index(
     }
     let base = add(add(base_bytes, header.heap_bytes())?, header.max_cell_bytes)?;
     let mut integrations = if let Some(num_time) = header.packed_times {
-        let entries = r.packed_integrations(&header, num_time, read_flags)?;
-        let largest_raw = entries.iter().map(|e| e.payload_bytes).max().unwrap_or(0);
-        let required = add(
-            add(base, largest_raw)?,
-            mul(entries.capacity(), size_of::<BdfIntegration>())?,
-        )?;
-        if required > budget {
-            return Err(BdfError::Budget { required, budget });
-        }
-        let line = r.line(1024)?;
+        let entries = r.packed_integrations(&header, num_time, base, budget, read_flags)?;
+        let line = r.line_or_eof(1024)?;
         if line != outer.close {
             return Err(invalid("packed BDF must contain a single data subset"));
         }
@@ -440,7 +488,7 @@ pub(super) fn index(
                     .map_err(invalid)?;
             }
             entries.push(entry);
-            let line = r.line(1024)?;
+            let line = r.line_or_eof(1024)?;
             if line == outer.close {
                 break;
             }
@@ -482,4 +530,83 @@ fn reject_adjacent_duplicates(integrations: &[BdfIntegration]) -> Result<()> {
         return Err(invalid("duplicate BDF integration or subintegration"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    fn packed_bdf(num_time: usize, time_ns: i64, interval_ns: i64, trailing_nl: bool) -> Vec<u8> {
+        let mut s = Vec::new();
+        s.extend_from_slice(
+            format!(
+                "MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"outer\"\n\n\
+                 --outer\nContent-Type: text/xml\nContent-Location: 1/1/1/desc.xml\n\n\
+                 <sdmDataHeader byteOrder=\"Little_Endian\" projectPath=\"1/1/1/\">\
+                 <dataOID href=\"uid://wvr\"/><numTime>{num_time}</numTime><numAntenna>1</numAntenna>\
+                 <correlationMode>AUTO_ONLY</correlationMode><processorType>RADIOMETER</processorType>\
+                 <dataStruct type=\"true\"><baseband name=\"NOBB\">\
+                 <spectralWindow sw=\"1\" swbb=\"NOBB\" sdPolProducts=\"I\" numSpectralPoint=\"1\" numBin=\"1\"/>\
+                 </baseband><autoData size=\"{num_time}\" axes=\"TIM ANT SPP\" normalized=\"true\"/>\
+                 </dataStruct></sdmDataHeader>\n\
+                 --outer\nContent-Type: multipart/related; boundary=\"inner\"\n\
+                 --inner\nContent-Type: text/xml\nContent-Location: 1/1/1/desc.xml\n\n\
+                 <sdmDataSubsetHeader projectPath=\"1/1/1/\">\
+                 <schedulePeriodTime><time>{time_ns}</time><interval>{interval_ns}</interval></schedulePeriodTime>\
+                 <dataStruct ref=\"true\"/><autoData href=\"1/1/1/autoData.bin\"/></sdmDataSubsetHeader>\n\
+                 --inner\nContent-Type: application/octet-stream\nContent-Location: 1/1/1/autoData.bin\n\n"
+            )
+            .as_bytes(),
+        );
+        for _ in 0..num_time {
+            s.extend_from_slice(&1.0f32.to_le_bytes());
+        }
+        s.extend_from_slice(if trailing_nl {
+            b"\n--inner--\n--outer--\n"
+        } else {
+            b"\n--inner--\n--outer--"
+        });
+        s
+    }
+
+    #[test]
+    fn packed_bdf_enforces_budget_guards_time_overflow_and_accepts_eof_close() {
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(&packed_bdf(100, 1000, 1000, false)).unwrap();
+        let meta = f.as_file().metadata().unwrap();
+        // Tight budget must fail with Budget before allocating 100 integrations.
+        let err = index(f.reopen().unwrap(), meta.len(), 64, 512, false).unwrap_err();
+        assert!(matches!(err, BdfError::Budget { .. }), "got {err:?}");
+        // Generous budget succeeds even without trailing newline after --outer--.
+        let (_, integrations) = index(f.reopen().unwrap(), meta.len(), 64, 65536, false).unwrap();
+        assert_eq!(integrations.len(), 100);
+
+        // Signed i64 timestamp overflow in packed start_ns must fail cleanly, not panic.
+        let mut bad_time = tempfile::NamedTempFile::new().unwrap();
+        bad_time
+            .write_all(&packed_bdf(2, i64::MIN, 100, true))
+            .unwrap();
+        let bad_meta = bad_time.as_file().metadata().unwrap();
+        let err = index(bad_time.reopen().unwrap(), bad_meta.len(), 64, 65536, false).unwrap_err();
+        assert!(matches!(err, BdfError::Malformed(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn boundary_rejects_mismatched_quotes_and_control_characters() {
+        for bad in [
+            "multipart/mixed; boundary=\"unclosed",
+            "multipart/mixed; boundary=unopened\"",
+            "multipart/mixed; boundary=\"has\ttab\"",
+            "multipart/mixed; boundary=\"trail \"",
+        ] {
+            let mut h = Headers::new();
+            h.insert("content-type".into(), bad.into());
+            assert!(
+                Boundary::from_headers(&h, "multipart/mixed").is_err(),
+                "{bad}"
+            );
+        }
+    }
 }

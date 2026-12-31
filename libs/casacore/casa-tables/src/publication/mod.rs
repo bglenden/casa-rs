@@ -74,7 +74,7 @@ pub fn open_directory_identity(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(target_os = "linux")]
     let flags = libc::O_PATH | libc::O_DIRECTORY;
     #[cfg(target_os = "macos")]
-    let flags = libc::O_SEARCH;
+    let flags = libc::O_SEARCH | libc::O_DIRECTORY;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let flags = libc::O_DIRECTORY;
     std::fs::OpenOptions::new()
@@ -163,12 +163,16 @@ fn lock_table_tree_inner(
                 });
             }
         }
+        let mut children = Vec::new();
         for entry in directory.read_dir().map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
             if entry.file_type().map_err(io_error)?.is_dir() {
-                pending.push(entry.path());
+                children.push(entry.path());
             }
         }
+        children.sort();
+        children.reverse();
+        pending.extend(children);
     }
     Ok(locks)
 }
@@ -345,4 +349,88 @@ pub fn exchange_directories(_: &Path, _: &Path) -> std::io::Result<()> {
         std::io::ErrorKind::Unsupported,
         "atomic non-empty directory exchange is unavailable",
     ))
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn open_directory_identity_accepts_directory_and_rejects_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(open_directory_identity(dir.path()).is_ok());
+        let file = dir.path().join("plain.txt");
+        fs::write(&file, b"data").unwrap();
+        assert!(open_directory_identity(&file).is_err());
+    }
+
+    #[test]
+    fn rename_without_replacing_rejects_existing_targets_and_dangling_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let existing = dir.path().join("existing");
+        let dangling = dir.path().join("dangling");
+        let dest = dir.path().join("dest");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("marker"), b"ok").unwrap();
+        fs::create_dir(&existing).unwrap();
+        symlink("nonexistent", &dangling).unwrap();
+
+        assert!(rename_without_replacing(&src, &existing).is_err());
+        assert!(rename_without_replacing(&src, &dangling).is_err());
+        assert!(rename_without_replacing(&src, &src).is_err());
+
+        rename_without_replacing(&src, &dest).unwrap();
+        assert!(!src.exists());
+        assert_eq!(fs::read(dest.join("marker")).unwrap(), b"ok");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn exchange_directories_atomically_swaps_contents_and_rejects_missing_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        let missing = dir.path().join("missing");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        fs::write(first.join("id"), b"1").unwrap();
+        fs::write(second.join("id"), b"2").unwrap();
+
+        assert!(exchange_directories(&first, &missing).is_err());
+        exchange_directories(&first, &second).unwrap();
+        assert_eq!(fs::read(first.join("id")).unwrap(), b"2");
+        assert_eq!(fs::read(second.join("id")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn check_write_access_and_deterministic_tree_locking() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("table");
+        for sub in ["", "Z_SUB", "A_SUB"] {
+            let path = root.join(sub);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("table.dat"), b"0").unwrap();
+        }
+        check_write_access(&root).unwrap();
+        assert!(check_write_access(&dir.path().join("absent")).is_err());
+
+        let locks = lock_table_tree_for_replacement(&root).unwrap();
+        let names: Vec<_> = locks
+            .iter()
+            .map(|lock| lock.path().strip_prefix(&root).unwrap().to_path_buf())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                PathBuf::from(""),
+                PathBuf::from("A_SUB"),
+                PathBuf::from("Z_SUB")
+            ]
+        );
+    }
 }

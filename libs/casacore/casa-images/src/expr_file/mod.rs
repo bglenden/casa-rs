@@ -43,9 +43,9 @@
 //! `ImageOpener::openImageExpr()`, and files written by C++ are openable
 //! by [`open`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use casa_coordinates::CoordinateSystem;
 use casa_core::{ArrayD, PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
@@ -60,6 +60,9 @@ use crate::image_info::ImageInfo;
 
 pub(crate) mod tool_metadata;
 
+/// Maximum nesting depth when opening recursive `.imgexpr` directories.
+const MAX_NESTED_EXPR_DEPTH: usize = 64;
+
 // ---------------------------------------------------------------------------
 // Type string mapping
 // ---------------------------------------------------------------------------
@@ -67,13 +70,15 @@ pub(crate) mod tool_metadata;
 /// Returns the C++ casacore type string for a given `PrimitiveType`.
 ///
 /// Matches `ValType::getTypeStr()` in C++.
-fn data_type_str(pt: PrimitiveType) -> &'static str {
+fn data_type_str(pt: PrimitiveType) -> Result<&'static str, ImageError> {
     match pt {
-        PrimitiveType::Float32 => "float",
-        PrimitiveType::Float64 => "double",
-        PrimitiveType::Complex32 => "complex",
-        PrimitiveType::Complex64 => "dcomplex",
-        _ => "float", // fallback, shouldn't happen for image types
+        PrimitiveType::Float32 => Ok("float"),
+        PrimitiveType::Float64 => Ok("double"),
+        PrimitiveType::Complex32 => Ok("complex"),
+        PrimitiveType::Complex64 => Ok("dcomplex"),
+        other => Err(ImageError::InvalidMetadata(format!(
+            "unsupported expression image pixel type: {other:?}"
+        ))),
     }
 }
 
@@ -114,16 +119,22 @@ enum SourceImage<T: ImageExprValue + PartialOrd + ExprValueConvert> {
     ConvertedExprF64(Box<ImageExpression<f64>>),
 }
 
+macro_rules! delegate_source {
+    ($self:expr, $inner:ident => $body:expr) => {
+        match $self {
+            Self::Native($inner) => $body,
+            Self::ConvertedF32($inner) => $body,
+            Self::ConvertedF64($inner) => $body,
+            Self::Expr($inner) => $body,
+            Self::ConvertedExprF32($inner) => $body,
+            Self::ConvertedExprF64($inner) => $body,
+        }
+    };
+}
+
 impl<T: ImageExprValue + PartialOrd + ExprValueConvert> Lattice<T> for SourceImage<T> {
     fn shape(&self) -> &[usize] {
-        match self {
-            Self::Native(img) => img.shape(),
-            Self::ConvertedF32(img) => img.shape(),
-            Self::ConvertedF64(img) => img.shape(),
-            Self::Expr(expr) => expr.shape(),
-            Self::ConvertedExprF32(expr) => expr.shape(),
-            Self::ConvertedExprF64(expr) => expr.shape(),
-        }
+        delegate_source!(self, inner => inner.shape())
     }
 
     fn is_writable(&self) -> bool {
@@ -133,26 +144,14 @@ impl<T: ImageExprValue + PartialOrd + ExprValueConvert> Lattice<T> for SourceIma
     fn get_at(&self, position: &[usize]) -> Result<T, LatticeError> {
         match self {
             Self::Native(img) => Lattice::get_at(img, position),
-            Self::ConvertedF32(img) => {
-                let val = Lattice::get_at(img, position)?;
-                Ok(T::from_f64(val.to_f64()))
-            }
-            Self::ConvertedF64(img) => {
-                let val = Lattice::get_at(img, position)?;
-                Ok(T::from_f64(val.to_f64()))
-            }
+            Self::ConvertedF32(img) => Ok(T::from_f64(Lattice::get_at(img, position)?.to_f64())),
+            Self::ConvertedF64(img) => Ok(T::from_f64(Lattice::get_at(img, position)?.to_f64())),
             Self::Expr(expr) => Lattice::get_at(&**expr, position),
             Self::ConvertedExprF32(expr) => {
-                let val = expr
-                    .get_at(position)
-                    .map_err(|e| LatticeError::Table(e.to_string()))?;
-                Ok(T::from_f64(val.to_f64()))
+                Ok(T::from_f64(Lattice::get_at(&**expr, position)?.to_f64()))
             }
             Self::ConvertedExprF64(expr) => {
-                let val = expr
-                    .get_at(position)
-                    .map_err(|e| LatticeError::Table(e.to_string()))?;
-                Ok(T::from_f64(val.to_f64()))
+                Ok(T::from_f64(Lattice::get_at(&**expr, position)?.to_f64()))
             }
         }
     }
@@ -165,105 +164,107 @@ impl<T: ImageExprValue + PartialOrd + ExprValueConvert> Lattice<T> for SourceIma
     ) -> Result<ArrayD<T>, LatticeError> {
         match self {
             Self::Native(img) => Lattice::get_slice(img, start, shape, stride),
-            Self::ConvertedF32(img) => {
-                let data = Lattice::get_slice(img, start, shape, stride)?;
-                Ok(data.mapv(|v| T::from_f64(v.to_f64())))
-            }
-            Self::ConvertedF64(img) => {
-                let data = Lattice::get_slice(img, start, shape, stride)?;
-                Ok(data.mapv(|v| T::from_f64(v.to_f64())))
-            }
+            Self::ConvertedF32(img) => Ok(
+                Lattice::get_slice(img, start, shape, stride)?.mapv(|v| T::from_f64(v.to_f64()))
+            ),
+            Self::ConvertedF64(img) => Ok(
+                Lattice::get_slice(img, start, shape, stride)?.mapv(|v| T::from_f64(v.to_f64()))
+            ),
             Self::Expr(expr) => Lattice::get_slice(&**expr, start, shape, stride),
-            Self::ConvertedExprF32(expr) => {
-                let data = Lattice::get_slice(&**expr, start, shape, stride)?;
-                Ok(data.mapv(|v| T::from_f64(v.to_f64())))
-            }
-            Self::ConvertedExprF64(expr) => {
-                let data = Lattice::get_slice(&**expr, start, shape, stride)?;
-                Ok(data.mapv(|v| T::from_f64(v.to_f64())))
-            }
+            Self::ConvertedExprF32(expr) => Ok(Lattice::get_slice(&**expr, start, shape, stride)?
+                .mapv(|v| T::from_f64(v.to_f64()))),
+            Self::ConvertedExprF64(expr) => Ok(Lattice::get_slice(&**expr, start, shape, stride)?
+                .mapv(|v| T::from_f64(v.to_f64()))),
         }
     }
 }
 
 impl<T: ImageExprValue + PartialOrd + ExprValueConvert> ImageInterface<T> for SourceImage<T> {
     fn as_any(&self) -> Option<&dyn std::any::Any> {
-        None
+        match self {
+            Self::Native(img) => img.as_any(),
+            Self::Expr(expr) => expr.as_any(),
+            Self::ConvertedF32(_)
+            | Self::ConvertedF64(_)
+            | Self::ConvertedExprF32(_)
+            | Self::ConvertedExprF64(_) => None,
+        }
     }
 
     fn coordinates(&self) -> &CoordinateSystem {
-        match self {
-            Self::Native(img) => img.coordinates(),
-            Self::ConvertedF32(img) => img.coordinates(),
-            Self::ConvertedF64(img) => img.coordinates(),
-            Self::Expr(expr) => expr.coordinates(),
-            Self::ConvertedExprF32(expr) => expr.coordinates(),
-            Self::ConvertedExprF64(expr) => expr.coordinates(),
-        }
+        delegate_source!(self, inner => inner.coordinates())
     }
 
     fn units(&self) -> &str {
-        match self {
-            Self::Native(img) => img.units(),
-            Self::ConvertedF32(img) => img.units(),
-            Self::ConvertedF64(img) => img.units(),
-            Self::Expr(expr) => expr.units(),
-            Self::ConvertedExprF32(expr) => expr.units(),
-            Self::ConvertedExprF64(expr) => expr.units(),
-        }
+        delegate_source!(self, inner => inner.units())
     }
 
     fn misc_info(&self) -> RecordValue {
-        match self {
-            Self::Native(img) => img.misc_info(),
-            Self::ConvertedF32(img) => img.misc_info(),
-            Self::ConvertedF64(img) => img.misc_info(),
-            Self::Expr(expr) => expr.misc_info(),
-            Self::ConvertedExprF32(expr) => expr.misc_info(),
-            Self::ConvertedExprF64(expr) => expr.misc_info(),
-        }
+        delegate_source!(self, inner => inner.misc_info())
     }
 
     fn image_info(&self) -> Result<ImageInfo, ImageError> {
-        match self {
-            Self::Native(img) => img.image_info(),
-            Self::ConvertedF32(img) => img.image_info(),
-            Self::ConvertedF64(img) => img.image_info(),
-            Self::Expr(expr) => expr.image_info(),
-            Self::ConvertedExprF32(expr) => expr.image_info(),
-            Self::ConvertedExprF64(expr) => expr.image_info(),
-        }
+        delegate_source!(self, inner => inner.image_info())
     }
 
     fn name(&self) -> Option<&Path> {
-        match self {
-            Self::Native(img) => img.name(),
-            Self::ConvertedF32(img) => img.name(),
-            Self::ConvertedF64(img) => img.name(),
-            Self::Expr(expr) => expr.name(),
-            Self::ConvertedExprF32(expr) => expr.name(),
-            Self::ConvertedExprF64(expr) => expr.name(),
-        }
+        delegate_source!(self, inner => inner.name())
+    }
+
+    fn default_mask(&self) -> Result<Option<ArrayD<bool>>, ImageError> {
+        delegate_source!(self, inner => inner.default_mask())
+    }
+
+    fn default_mask_name(&self) -> Option<String> {
+        delegate_source!(self, inner => inner.default_mask_name())
+    }
+
+    fn mask_names(&self) -> Vec<String> {
+        delegate_source!(self, inner => inner.mask_names())
+    }
+
+    fn get_named_mask(&self, name: &str) -> Result<ArrayD<bool>, ImageError> {
+        delegate_source!(self, inner => inner.get_named_mask(name))
+    }
+
+    fn get_named_mask_slice(
+        &self,
+        name: &str,
+        start: &[usize],
+        shape: &[usize],
+        stride: &[usize],
+    ) -> Result<ArrayD<bool>, ImageError> {
+        delegate_source!(self, inner => inner.get_named_mask_slice(name, start, shape, stride))
+    }
+
+    fn history(&self) -> Result<Vec<String>, ImageError> {
+        delegate_source!(self, inner => inner.history())
     }
 }
 
 /// Opens a single source dependency, handling type mismatches and nested
 /// `.imgexpr` directories.
-fn open_source<T>(img_path: &Path) -> Result<SourceImage<T>, ImageError>
+fn open_source<T>(
+    img_path: &Path,
+    active: &mut HashSet<PathBuf>,
+    depth: usize,
+) -> Result<SourceImage<T>, ImageError>
 where
     T: ImageExprValue + PartialOrd + ExprValueConvert,
 {
-    // Nested .imgexpr directory — open recursively.
+    // Nested .imgexpr directory — open recursively with cycle & depth guards.
     if is_image_expr(img_path) {
         let inner_info = read_info(img_path)?;
         return match inner_info.data_type {
-            pt if pt == T::PRIMITIVE_TYPE => Ok(SourceImage::Expr(Box::new(open::<T>(img_path)?))),
-            PrimitiveType::Float32 => Ok(SourceImage::ConvertedExprF32(Box::new(open::<f32>(
-                img_path,
+            pt if pt == T::PRIMITIVE_TYPE => Ok(SourceImage::Expr(Box::new(open_inner::<T>(
+                img_path, active, depth,
             )?))),
-            PrimitiveType::Float64 => Ok(SourceImage::ConvertedExprF64(Box::new(open::<f64>(
-                img_path,
-            )?))),
+            PrimitiveType::Float32 => Ok(SourceImage::ConvertedExprF32(Box::new(
+                open_inner::<f32>(img_path, active, depth)?,
+            ))),
+            PrimitiveType::Float64 => Ok(SourceImage::ConvertedExprF64(Box::new(
+                open_inner::<f64>(img_path, active, depth)?,
+            ))),
             other => Err(ImageError::InvalidMetadata(format!(
                 "cannot convert nested .imgexpr {:?} to {:?}",
                 other,
@@ -308,10 +309,10 @@ fn misc_info_to_json(record: &RecordValue) -> serde_json::Value {
                 ScalarValue::Bool(v) => serde_json::Value::Bool(*v),
                 ScalarValue::Int32(v) => serde_json::json!(*v),
                 ScalarValue::Int64(v) => serde_json::json!(*v),
-                ScalarValue::Float32(v) => serde_json::json!(*v),
-                ScalarValue::Float64(v) => serde_json::json!(*v),
+                ScalarValue::Float32(v) if v.is_finite() => serde_json::json!(*v),
+                ScalarValue::Float64(v) if v.is_finite() => serde_json::json!(*v),
                 ScalarValue::String(v) => serde_json::Value::String(v.clone()),
-                _ => continue, // skip unsupported scalar types
+                _ => continue, // skip unsupported or non-finite scalar types
             },
             Value::Record(sub) => misc_info_to_json(sub),
             _ => continue, // skip arrays, table refs
@@ -365,6 +366,7 @@ pub fn save(
     pixel_type: PrimitiveType,
     misc_info: &RecordValue,
 ) -> Result<(), ImageError> {
+    let data_type = data_type_str(pixel_type)?;
     let dir = path.as_ref();
     fs::create_dir_all(dir).map_err(|e| {
         ImageError::InvalidMetadata(format!("cannot create .imgexpr directory {dir:?}: {e}"))
@@ -372,7 +374,7 @@ pub fn save(
 
     let json = serde_json::json!({
         "Version": 1,
-        "DataType": data_type_str(pixel_type),
+        "DataType": data_type,
         "ImageExpr": expr_string,
         "MiscInfo": misc_info_to_json(misc_info),
     });
@@ -419,7 +421,23 @@ pub struct ExprFileInfo {
 /// Reads and parses the `imageexpr.json` from an expression image directory.
 pub fn read_info(path: impl AsRef<Path>) -> Result<ExprFileInfo, ImageError> {
     let json = read_manifest(path.as_ref())?;
-    let version = json.get("Version").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+    let version = match json.get("Version") {
+        None => 1,
+        Some(v) => {
+            let raw = v.as_u64().ok_or_else(|| {
+                ImageError::InvalidMetadata(format!("invalid Version in imageexpr.json: {v}"))
+            })?;
+            let ver = u32::try_from(raw).map_err(|_| {
+                ImageError::InvalidMetadata(format!("invalid Version in imageexpr.json: {raw}"))
+            })?;
+            if ver != 1 {
+                return Err(ImageError::InvalidMetadata(format!(
+                    "unsupported imageexpr.json Version: {ver}"
+                )));
+            }
+            ver
+        }
+    };
 
     let data_type_s = json
         .get("DataType")
@@ -506,9 +524,10 @@ pub fn encode_tool_manifest(
     pixel_type: PrimitiveType,
     misc: &RecordValue,
 ) -> Result<Vec<u8>, ImageError> {
+    let data_type = data_type_str(pixel_type)?;
     let json = serde_json::json!({
         "Version": 1,
-        "DataType": data_type_str(pixel_type),
+        "DataType": data_type,
         "ImageExpr": expression,
         "MiscInfo": tool_metadata::encode(misc)?,
     });
@@ -557,141 +576,93 @@ fn manifest_expression(json: &serde_json::Value) -> Result<&str, ImageError> {
 /// # Errors
 ///
 /// Returns an error if the JSON is malformed, the pixel type doesn't match
-/// `T`, any referenced source image cannot be opened, or the expression
-/// string fails to parse.
+/// `T`, any referenced source image cannot be opened, a cyclic or overly deep
+/// nested `.imgexpr` reference is detected, or the expression string fails to
+/// parse.
 pub fn open<T>(path: impl AsRef<Path>) -> Result<ImageExpression<T>, ImageError>
 where
     T: ImageExprValue + PartialOrd + ExprValueConvert,
 {
-    let path = path.as_ref();
-    let info = read_info(path)?;
+    let mut active = HashSet::new();
+    open_inner(path.as_ref(), &mut active, 0)
+}
 
-    if info.data_type != T::PRIMITIVE_TYPE {
+fn open_inner<T>(
+    path: &Path,
+    active: &mut HashSet<PathBuf>,
+    depth: usize,
+) -> Result<ImageExpression<T>, ImageError>
+where
+    T: ImageExprValue + PartialOrd + ExprValueConvert,
+{
+    if depth > MAX_NESTED_EXPR_DEPTH {
         return Err(ImageError::InvalidMetadata(format!(
-            "expression file has DataType {:?} but opened as {:?}",
-            info.data_type,
-            T::PRIMITIVE_TYPE,
+            "nested expression image recursion depth exceeds maximum of {MAX_NESTED_EXPR_DEPTH}"
+        )));
+    }
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !active.insert(canonical.clone()) {
+        return Err(ImageError::InvalidMetadata(format!(
+            "cyclic expression image reference: {}",
+            path.display()
         )));
     }
 
-    // Determine the base directory for resolving relative image paths.
-    let base_dir = path.parent().unwrap_or(Path::new("."));
+    let result = (|| {
+        let info = read_info(path)?;
 
-    // Extract image names from the expression.
-    let names = extract_image_names(&info.expr_string);
+        if info.data_type != T::PRIMITIVE_TYPE {
+            return Err(ImageError::InvalidMetadata(format!(
+                "expression file has DataType {:?} but opened as {:?}",
+                info.data_type,
+                T::PRIMITIVE_TYPE,
+            )));
+        }
 
-    // Open each source image (native, converted, or nested .imgexpr).
-    let mut sources = Vec::new();
-    let mut source_names = Vec::new();
-    for name in &names {
-        let img_path = if Path::new(name).is_absolute() {
-            std::path::PathBuf::from(name)
-        } else {
-            base_dir.join(name)
+        // Determine the base directory for resolving relative image paths.
+        let base_dir = path.parent().unwrap_or(Path::new("."));
+
+        // Extract image names using the canonical LEL lexer.
+        let names = expr_parser::referenced_images(&info.expr_string)?;
+
+        // Open each source image (native, converted, or nested .imgexpr).
+        let mut sources = Vec::with_capacity(names.len());
+        let mut source_names = Vec::with_capacity(names.len());
+        for name in &names {
+            let img_path = if Path::new(name).is_absolute() {
+                PathBuf::from(name)
+            } else {
+                base_dir.join(name)
+            };
+            let src = open_source::<T>(&img_path, active, depth + 1).map_err(|e| {
+                ImageError::InvalidMetadata(format!(
+                    "cannot open source image {name:?} (resolved to {img_path:?}): {e}"
+                ))
+            })?;
+            sources.push(src);
+            source_names.push(name.clone());
+        }
+
+        if sources.is_empty() {
+            return Err(ImageError::InvalidMetadata(
+                "expression references no images; cannot determine shape".into(),
+            ));
+        }
+
+        let mut compiled = {
+            let mut images: HashMap<String, &dyn ImageInterface<T>> = HashMap::new();
+            for (name, source) in source_names.iter().zip(sources.iter()) {
+                images.insert(name.clone(), source);
+            }
+            let resolver = HashMapResolver(images);
+            expr_parser::parse_image_expr(&info.expr_string, &resolver)?
         };
-        let src = open_source::<T>(&img_path).map_err(|e| {
-            ImageError::InvalidMetadata(format!(
-                "cannot open source image {name:?} (resolved to {img_path:?}): {e}"
-            ))
-        })?;
-        sources.push(src);
-        source_names.push(name.clone());
-    }
+        compiled.set_persisted_metadata(path.to_path_buf(), info.misc_info);
+        Ok(compiled)
+    })();
 
-    // Derive shape and metadata from the first source image.
-    if sources.is_empty() {
-        return Err(ImageError::InvalidMetadata(
-            "expression references no images; cannot determine shape".into(),
-        ));
-    }
-    let first: &dyn ImageInterface<T> = &sources[0];
-    let shape = first.shape().to_vec();
-    let mut compiled = {
-        let mut images: HashMap<String, &dyn ImageInterface<T>> = HashMap::new();
-        for (name, source) in source_names.iter().zip(sources.iter()) {
-            images.insert(name.clone(), source);
-        }
-        let resolver = HashMapResolver(images);
-        expr_parser::parse_image_expr(&info.expr_string, &resolver)?
-    };
-    debug_assert_eq!(compiled.shape(), shape);
-    compiled.set_persisted_metadata(path.to_path_buf(), info.misc_info);
-    Ok(compiled)
-}
-
-/// Extracts image name tokens from a LEL expression string.
-///
-/// Scans for quoted strings (`'...'`, `"..."`) and bare identifiers that are
-/// not function calls.
-fn extract_image_names(expr: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let chars: Vec<char> = expr.chars().collect();
-    let mut i = 0;
-
-    while i < chars.len() {
-        let ch = chars[i];
-        // Quoted path
-        if ch == '\'' || ch == '"' {
-            let quote = ch;
-            i += 1;
-            let start = i;
-            while i < chars.len() && chars[i] != quote {
-                i += 1;
-            }
-            let name: String = chars[start..i].iter().collect();
-            if !name.is_empty() && seen.insert(name.clone()) {
-                names.push(name);
-            }
-            if i < chars.len() {
-                i += 1; // skip closing quote
-            }
-        }
-        // Bare identifier that might be a filename.
-        // Skip 'e'/'E' that form part of scientific notation (e.g. 3.5e10).
-        else if (ch.is_ascii_alphabetic() || ch == '_')
-            && !((ch == 'e' || ch == 'E') && i > 0 && chars[i - 1].is_ascii_digit())
-        {
-            let start = i;
-            while i < chars.len()
-                && (chars[i].is_alphanumeric()
-                    || chars[i] == '_'
-                    || chars[i] == '.'
-                    || chars[i] == '/'
-                    || chars[i] == '~')
-            {
-                i += 1;
-            }
-            let token: String = chars[start..i].iter().collect();
-            // The parser treats bare identifiers as image names unless they are
-            // followed by `(`, in which case they are function calls.
-            if !is_function_call(&chars, i)
-                && is_image_reference(&token)
-                && seen.insert(token.clone())
-            {
-                names.push(token);
-            }
-        } else {
-            i += 1;
-        }
-    }
-    names
-}
-
-fn is_function_call(chars: &[char], mut idx: usize) -> bool {
-    while idx < chars.len() && chars[idx].is_ascii_whitespace() {
-        idx += 1;
-    }
-    idx < chars.len() && chars[idx] == '('
-}
-
-/// Returns `true` if a bare token should be treated as an image reference.
-///
-/// This mirrors the parser's bare-identifier handling: any non-numeric token
-/// is an image reference unless it is immediately followed by `(`.
-fn is_image_reference(token: &str) -> bool {
-    // Skip numeric literals
-    token.parse::<f64>().is_err()
+    active.remove(&canonical);
+    result
 }
 
 #[cfg(test)]
@@ -700,40 +671,41 @@ mod tests {
 
     #[test]
     fn extract_quoted_names() {
-        let names = extract_image_names("'a.image' + 'b.image' * 2.0");
+        let names = expr_parser::referenced_images("'a.image' + 'b.image' * 2.0").unwrap();
         assert_eq!(names, vec!["a.image", "b.image"]);
     }
 
     #[test]
     fn extract_double_quoted_names() {
-        let names = extract_image_names("\"my/path.img\" + 'other.img'");
+        let names = expr_parser::referenced_images("\"my/path.img\" + 'other.img'").unwrap();
         assert_eq!(names, vec!["my/path.img", "other.img"]);
     }
 
     #[test]
     fn extract_bare_path_names() {
-        let names = extract_image_names("dir/img.image + sin(dir/img.image)");
+        let names = expr_parser::referenced_images("dir/img.image + sin(dir/img.image)").unwrap();
         // sin is a function, but dir/img.image is extracted once
         assert_eq!(names, vec!["dir/img.image"]);
     }
 
     #[test]
     fn does_not_treat_divide_operator_as_image_name() {
-        let names = extract_image_names(
+        let names = expr_parser::referenced_images(
             "sqrt(abs('/tmp/lhs.image' * 1.5 - '/tmp/rhs.image' / 2.0)) + max('/tmp/lhs.image', '/tmp/rhs.image')",
-        );
+        )
+        .unwrap();
         assert_eq!(names, vec!["/tmp/lhs.image", "/tmp/rhs.image"]);
     }
 
     #[test]
     fn no_false_positives_for_numbers() {
-        let names = extract_image_names("2.0 + 3.5e10");
+        let names = expr_parser::referenced_images("2.0 + 3.5e10 + 1.5d2 + 1.e3").unwrap();
         assert!(names.is_empty());
     }
 
     #[test]
     fn no_false_positives_for_functions() {
-        let names = extract_image_names("sin(1.0) + cos(2.0)");
+        let names = expr_parser::referenced_images("sin(1.0) + cos(2.0)").unwrap();
         assert!(names.is_empty());
     }
 
@@ -745,8 +717,9 @@ mod tests {
             PrimitiveType::Complex32,
             PrimitiveType::Complex64,
         ] {
-            assert_eq!(parse_data_type(data_type_str(pt)).unwrap(), pt);
+            assert_eq!(parse_data_type(data_type_str(pt).unwrap()).unwrap(), pt);
         }
+        assert!(data_type_str(PrimitiveType::Int32).is_err());
     }
 
     #[test]
@@ -817,19 +790,19 @@ mod tests {
     #[test]
     fn extract_bare_identifier_names() {
         // Bare identifiers (no dot or slash) should be extracted as image names
-        let names = extract_image_names("myimg + 1.0");
+        let names = expr_parser::referenced_images("myimg + 1.0").unwrap();
         assert_eq!(names, vec!["myimg"]);
     }
 
     #[test]
     fn extract_bare_identifier_named_like_function() {
-        let names = extract_image_names("sin + 1.0");
+        let names = expr_parser::referenced_images("sin + 1.0").unwrap();
         assert_eq!(names, vec!["sin"]);
     }
 
     #[test]
     fn no_false_positives_for_unknown_function_calls() {
-        let names = extract_image_names("future_func('a.image') + 1.0");
+        let names = expr_parser::referenced_images("future_func('a.image') + 1.0").unwrap();
         assert_eq!(names, vec!["a.image"]);
     }
 
@@ -1011,5 +984,275 @@ mod tests {
 
         let expr = open::<f64>(&outer_path).unwrap();
         assert_eq!(expr.get_at(&[0, 0]).unwrap(), 16.0);
+    }
+
+    #[test]
+    fn open_rejects_self_and_mutual_cycles_and_deep_nesting_but_allows_diamonds() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let src_path = dir.path().join("src.image");
+        let mut src =
+            PagedImage::<f32>::create(vec![2, 2], CoordinateSystem::new(), &src_path).unwrap();
+        src.set(3.0).unwrap();
+        src.save().unwrap();
+
+        // Direct self-cycle.
+        let self_path = dir.path().join("self.imgexpr");
+        save(
+            &self_path,
+            "'self.imgexpr' + 1.0",
+            PrimitiveType::Float32,
+            &RecordValue::default(),
+        )
+        .unwrap();
+        let err = open::<f32>(&self_path).unwrap_err();
+        assert!(
+            err.to_string().contains("cyclic"),
+            "expected cyclic error, got: {err}"
+        );
+
+        // Mutual cycle a -> b -> a.
+        let a_path = dir.path().join("a.imgexpr");
+        let b_path = dir.path().join("b.imgexpr");
+        save(
+            &a_path,
+            "'b.imgexpr' + 1.0",
+            PrimitiveType::Float32,
+            &RecordValue::default(),
+        )
+        .unwrap();
+        save(
+            &b_path,
+            "'a.imgexpr' + 1.0",
+            PrimitiveType::Float32,
+            &RecordValue::default(),
+        )
+        .unwrap();
+        let err = open::<f32>(&a_path).unwrap_err();
+        assert!(
+            err.to_string().contains("cyclic"),
+            "expected cyclic error, got: {err}"
+        );
+
+        // Valid diamond DAG: top -> left + right, both referencing shared -> src.
+        let shared = dir.path().join("shared.imgexpr");
+        let left = dir.path().join("left.imgexpr");
+        let right = dir.path().join("right.imgexpr");
+        let top = dir.path().join("top.imgexpr");
+        save(
+            &shared,
+            "'src.image' + 1.0",
+            PrimitiveType::Float32,
+            &RecordValue::default(),
+        )
+        .unwrap();
+        save(
+            &left,
+            "'shared.imgexpr' * 2.0",
+            PrimitiveType::Float32,
+            &RecordValue::default(),
+        )
+        .unwrap();
+        save(
+            &right,
+            "'shared.imgexpr' * 3.0",
+            PrimitiveType::Float32,
+            &RecordValue::default(),
+        )
+        .unwrap();
+        save(
+            &top,
+            "'left.imgexpr' + 'right.imgexpr'",
+            PrimitiveType::Float32,
+            &RecordValue::default(),
+        )
+        .unwrap();
+        let diamond = open::<f32>(&top).unwrap();
+        assert_eq!(diamond.get_at(&[0, 0]).unwrap(), 20.0);
+
+        // Depth limit exceeded.
+        let mut prev = "src.image".to_string();
+        for idx in 0..=(MAX_NESTED_EXPR_DEPTH + 1) {
+            let name = format!("chain_{idx}.imgexpr");
+            save(
+                dir.path().join(&name),
+                &format!("'{prev}' + 1.0"),
+                PrimitiveType::Float32,
+                &RecordValue::default(),
+            )
+            .unwrap();
+            prev = name;
+        }
+        let err = open::<f32>(dir.path().join(&prev)).unwrap_err();
+        assert!(
+            err.to_string().contains("recursion depth"),
+            "expected recursion depth error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn open_preserves_source_pixel_masks_for_native_converted_and_nested_sources() {
+        use ndarray::{ArrayD, IxDyn};
+
+        let dir = tempfile::tempdir().unwrap();
+        let img_path = dir.path().join("masked.image");
+        let mut img =
+            PagedImage::<f32>::create(vec![4], CoordinateSystem::new(), &img_path).unwrap();
+        img.put_slice(
+            &ArrayD::from_shape_vec(IxDyn(&[4]), vec![2.0, 100.0, 4.0, 6.0]).unwrap(),
+            &[0],
+        )
+        .unwrap();
+        img.make_mask("quality", true, true).unwrap();
+        let mask = ArrayD::from_shape_vec(IxDyn(&[4]), vec![true, false, true, true]).unwrap();
+        img.put_mask("quality", &mask).unwrap();
+        img.set_default_mask("quality").unwrap();
+        img.save().unwrap();
+
+        // Native f32 expression: replace() and source_mask() must see the mask.
+        let native_path = dir.path().join("native.imgexpr");
+        save(
+            &native_path,
+            "replace('masked.image', 0.0)",
+            PrimitiveType::Float32,
+            &RecordValue::default(),
+        )
+        .unwrap();
+        let native = open::<f32>(&native_path).unwrap();
+        assert_eq!(
+            native.get().unwrap().as_slice().unwrap(),
+            &[2.0, 0.0, 4.0, 6.0]
+        );
+        assert_eq!(native.default_mask().unwrap().unwrap(), mask);
+
+        // Converted f64 expression over f32 source: mask must survive conversion.
+        let converted_path = dir.path().join("converted.imgexpr");
+        save(
+            &converted_path,
+            "replace('masked.image', -1.0)",
+            PrimitiveType::Float64,
+            &RecordValue::default(),
+        )
+        .unwrap();
+        let converted = open::<f64>(&converted_path).unwrap();
+        assert_eq!(
+            converted.get().unwrap().as_slice().unwrap(),
+            &[2.0, -1.0, 4.0, 6.0]
+        );
+        assert_eq!(converted.default_mask().unwrap().unwrap(), mask);
+
+        // Nested expression over masked expression: mask must propagate.
+        let nested_path = dir.path().join("nested.imgexpr");
+        save(
+            &nested_path,
+            "'native.imgexpr' + 1.0",
+            PrimitiveType::Float32,
+            &RecordValue::default(),
+        )
+        .unwrap();
+        let nested = open::<f32>(&nested_path).unwrap();
+        assert_eq!(nested.default_mask().unwrap().unwrap(), mask);
+    }
+
+    #[test]
+    fn open_handles_shape_changing_and_boolean_or_d_exponent_expressions() {
+        let dir = tempfile::tempdir().unwrap();
+        let img_path = dir.path().join("src.image");
+        let mut img =
+            PagedImage::<f32>::create(vec![4, 4], CoordinateSystem::new(), &img_path).unwrap();
+        img.set(2.0).unwrap();
+        img.save().unwrap();
+
+        // 0-D reduction (previously panicked in debug_assert_eq!(compiled.shape(), shape)).
+        let sum_path = dir.path().join("sum.imgexpr");
+        save(
+            &sum_path,
+            "sum('src.image')",
+            PrimitiveType::Float32,
+            &RecordValue::default(),
+        )
+        .unwrap();
+        let sum_expr = open::<f32>(&sum_path).unwrap();
+        assert!(sum_expr.shape().is_empty());
+        assert_eq!(sum_expr.get_at(&[]).unwrap(), 32.0);
+
+        // Rebin changes shape from [4, 4] to [2, 2].
+        let rebin_path = dir.path().join("rebin.imgexpr");
+        save(
+            &rebin_path,
+            "rebin('src.image', [2, 2])",
+            PrimitiveType::Float32,
+            &RecordValue::default(),
+        )
+        .unwrap();
+        let rebin_expr = open::<f32>(&rebin_path).unwrap();
+        assert_eq!(rebin_expr.shape(), &[2, 2]);
+
+        // Boolean literal T + d-exponent literal 1.5d2 + trailing-dot 1.e1.
+        let lit_path = dir.path().join("lit.imgexpr");
+        save(
+            &lit_path,
+            "iif(T, 'src.image' + 1.5d2 + 1.e1, 0.0)",
+            PrimitiveType::Float32,
+            &RecordValue::default(),
+        )
+        .unwrap();
+        let lit_expr = open::<f32>(&lit_path).unwrap();
+        assert_eq!(lit_expr.get_at(&[0, 0]).unwrap(), 162.0);
+    }
+
+    #[test]
+    fn manifest_validation_rejects_bad_version_or_type_and_skips_non_finite_misc() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Unsupported pixel type rejected by save and encode_tool_manifest.
+        assert!(
+            save(
+                dir.path().join("badtype.imgexpr"),
+                "'a'",
+                PrimitiveType::Int32,
+                &RecordValue::default()
+            )
+            .is_err()
+        );
+        assert!(
+            encode_tool_manifest("'a'", PrimitiveType::Int32, &RecordValue::default()).is_err()
+        );
+
+        // Invalid / unsupported / overflowing Version values rejected by read_info.
+        for bad_version in ["2", "0", "4294967297", "\"1\"", "-1"] {
+            let expr_dir = dir
+                .path()
+                .join(format!("ver_{}", bad_version.replace('"', "s")));
+            fs::create_dir_all(&expr_dir).unwrap();
+            fs::write(
+                expr_dir.join("imageexpr.json"),
+                format!(r#"{{"Version": {bad_version}, "DataType": "float", "ImageExpr": "'a'"}}"#),
+            )
+            .unwrap();
+            assert!(
+                read_info(&expr_dir).is_err(),
+                "expected error for Version={bad_version}"
+            );
+        }
+
+        // Non-finite floats in MiscInfo are omitted rather than emitted as JSON null.
+        let mut misc = RecordValue::default();
+        misc.push(RecordField::new(
+            "finite",
+            Value::Scalar(ScalarValue::Float64(1.5)),
+        ));
+        misc.push(RecordField::new(
+            "nan",
+            Value::Scalar(ScalarValue::Float64(f64::NAN)),
+        ));
+        misc.push(RecordField::new(
+            "inf",
+            Value::Scalar(ScalarValue::Float32(f32::INFINITY)),
+        ));
+        let json = misc_info_to_json(&misc);
+        let obj = json.as_object().unwrap();
+        assert_eq!(obj.len(), 1);
+        assert_eq!(obj.get("finite"), Some(&serde_json::json!(1.5)));
     }
 }

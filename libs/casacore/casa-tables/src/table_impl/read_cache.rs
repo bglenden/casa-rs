@@ -12,9 +12,6 @@ impl TableImpl {
         for cells in self.loaded_scalar_columns.values_mut() {
             *cells = OnceLock::new();
         }
-        for cells in self.loaded_array_columns.values_mut() {
-            *cells = OnceLock::new();
-        }
         for cells in self.buffered_array_cells.values_mut() {
             *cells = OnceLock::new();
         }

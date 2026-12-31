@@ -47,9 +47,27 @@ impl DataFile {
     }
 
     pub(super) fn read_all(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
-        let mut file = Self::open(path)?;
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
+        match Self::open(path)? {
+            Self::Separate(mut file) => {
+                file.read_to_end(&mut bytes)?;
+            }
+            Self::Packed(mut entry) => {
+                let len = usize::try_from(entry.len()).map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "MultiFile member exceeds address space",
+                    )
+                })?;
+                bytes.try_reserve_exact(len).map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::OutOfMemory,
+                        "failed to allocate MultiFile member buffer",
+                    )
+                })?;
+                entry.read_to_end(&mut bytes)?;
+            }
+        }
         Ok(bytes)
     }
 
@@ -173,6 +191,9 @@ impl DataFileStamp {
 
         let seconds = u64::try_from(self.changed.0).ok()?;
         let nanos = u32::try_from(self.changed.1).ok()?;
+        if nanos >= 1_000_000_000 {
+            return None;
+        }
         let changed = UNIX_EPOCH.checked_add(Duration::new(seconds, nanos))?;
         // A recent external write may share the same ctime on a filesystem
         // with coarse timestamps. Leave that handle on fresh layout reads.
@@ -293,5 +314,66 @@ impl Write for BufferedDataFile {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separate_data_file_reads_positioned_slices_and_rejects_short_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("payload.bin");
+        fs::write(&path, b"0123456789abcdef").unwrap();
+
+        assert!(DataFile::is_file(&path));
+        assert!(!DataFile::is_file(dir.path()));
+        assert_eq!(DataFile::read_all(&path).unwrap(), b"0123456789abcdef");
+
+        let mut file = DataFile::open(&path).unwrap();
+        assert_eq!(file.len().unwrap(), 16);
+
+        let mut buf = [0u8; 4];
+        file.read_exact_at_or_seek(&mut buf, 10).unwrap();
+        assert_eq!(&buf, b"abcd");
+
+        let mut empty = [];
+        file.read_exact_at_or_seek(&mut empty, 16).unwrap();
+
+        let err = file.read_exact_at_or_seek(&mut buf, 14).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+
+        let write_err = file.write(b"x").unwrap_err();
+        assert_eq!(write_err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn data_file_stamp_when_stable_rejects_invalid_and_fresh_timestamps() {
+        let base = DataFileStamp {
+            device: 1,
+            inode: 2,
+            changed: (1_000, 500),
+            length: 16,
+        };
+        assert_eq!(base.when_stable(), Some(base));
+
+        let invalid_nanos = DataFileStamp {
+            changed: (i64::MAX, 1_000_000_000),
+            ..base
+        };
+        assert_eq!(invalid_nanos.when_stable(), None);
+
+        let negative_ctime = DataFileStamp {
+            changed: (-1, 0),
+            ..base
+        };
+        assert_eq!(negative_ctime.when_stable(), None);
+
+        let future_ctime = DataFileStamp {
+            changed: (i64::MAX / 2, 0),
+            ..base
+        };
+        assert_eq!(future_ctime.when_stable(), None);
     }
 }

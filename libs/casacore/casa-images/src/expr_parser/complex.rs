@@ -44,6 +44,12 @@ pub(super) fn complex_constructor<'a, T: ImageExprValue + PartialOrd + ExprValue
     imaginary: ExprNode<'a, T>,
     position: usize,
 ) -> Result<ExprNode<'a, T>, ExprParseError> {
+    if T::is_complex() {
+        return Err(ExprParseError {
+            message: "complex() requires real pixel arguments".into(),
+            position,
+        });
+    }
     let single = real.single_precision() && imaginary.single_precision();
     let real = real.into_numeric_or_constant(position)?;
     let imaginary = imaginary.into_numeric_or_constant(position)?;

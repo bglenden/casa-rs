@@ -363,11 +363,14 @@ impl TableImpl {
     }
 
     /// Lays over freshly loaded rows the cells written while the table was
-    /// read lazily: those of the scalar and array columns read so far (a
-    /// write updates a column read in place) and the sparse ones written to
-    /// the rest. The disk has not these writes, so the rows loaded from it
-    /// would lose them; and a cell written is defined, whatever the disk had.
+    /// read lazily: those of the scalar columns read so far (a write updates
+    /// a warm scalar column in place) and the sparse ones written to the rest.
+    /// The disk has not these writes, so the rows loaded from it would lose
+    /// them; and a cell written is defined, whatever the disk had.
     pub(super) fn overlay_lazy_writes(&self, loaded: &mut LoadedRows) {
+        if self.generation() == 0 {
+            return;
+        }
         let mut defined = |column: &str, row_index: usize| {
             if let Some(undefined) = loaded.undefined_cells.get_mut(row_index) {
                 undefined.remove(column);
@@ -376,16 +379,6 @@ impl TableImpl {
         for (column, cached) in &self.loaded_scalar_columns {
             if let Some(values) = cached.get() {
                 apply_prepared_scalar_column(&mut loaded.rows, column, values);
-                for (row_index, value) in values.iter().enumerate() {
-                    if value.is_some() {
-                        defined(column, row_index);
-                    }
-                }
-            }
-        }
-        for (column, cached) in &self.loaded_array_columns {
-            if let Some(values) = cached.get() {
-                apply_prepared_array_column(&mut loaded.rows, column, values);
                 for (row_index, value) in values.iter().enumerate() {
                     if value.is_some() {
                         defined(column, row_index);
@@ -422,9 +415,7 @@ impl TableImpl {
             },
         };
         self.overlay_lazy_writes(&mut loaded);
-        self.loaded_rows
-            .set(loaded)
-            .expect("initialize immutable row store");
+        let _ = self.loaded_rows.set(loaded);
         Ok(self
             .loaded_rows
             .get()
@@ -445,20 +436,10 @@ impl TableImpl {
                 .set(loaded)
                 .expect("initialize mutable row store");
         }
-        if !self.pending_array_cells.by_column.is_empty() {
-            let pending = std::mem::take(&mut self.pending_array_cells.by_column);
-            if let Some(loaded) = self.loaded_rows.get_mut() {
-                for (column, rows) in pending {
-                    for (row_index, value) in rows.rows {
-                        if let Some(row) = loaded.rows.get_mut(row_index) {
-                            row.upsert(column.clone(), Value::Array(value));
-                        }
-                    }
-                }
-            }
-        }
-        // Both row initialization paths already overlaid the latest scalar
-        // writes. Reapplying earlier sparse values would undo cached edits.
+        // Both row initialization paths already overlaid the latest scalar and
+        // array writes. Clear sparse pending maps now that `loaded_rows` owns
+        // all cell values.
+        self.pending_array_cells.by_column.clear();
         self.pending_scalar_cells.by_column.clear();
         Ok(self
             .loaded_rows
@@ -500,6 +481,9 @@ impl TableImpl {
         {
             return Ok(LazyScalarLookup::Hit(value));
         }
+        if self.is_unpersisted_added_column(column) {
+            return Ok(LazyScalarLookup::Missing);
+        }
 
         let Some(cached_column) = cached_column else {
             return Ok(LazyScalarLookup::Unknown);
@@ -523,12 +507,20 @@ impl TableImpl {
         &self,
         column: &str,
     ) -> Result<Option<ScalarColumnView<'_>>, TableError> {
+        if self.loaded_rows.get().is_some() {
+            return Ok(None);
+        }
         let (Some(source), Some(cache)) = (&self.lazy_rows, self.loaded_scalar_columns.get(column))
         else {
             return Ok(None);
         };
         if let Some(values) = cache.get() {
             return Ok(Some(ScalarColumnView::Borrowed(values)));
+        }
+        if self.is_unpersisted_added_column(column) {
+            return Ok(Some(ScalarColumnView::Owned(
+                self.unpersisted_scalar_column_values(column),
+            )));
         }
         let values = self.load_scalar_column_now(source, column)?;
         const CACHE_BYTES_PER_KEY: usize = 4096;
@@ -555,6 +547,9 @@ impl TableImpl {
         let Some(source) = &self.lazy_rows else {
             return Ok(None);
         };
+        if self.is_unpersisted_added_column(column) {
+            return Ok(None);
+        }
 
         let Some(cached_column) = self.loaded_scalar_columns.get(column) else {
             return Ok(None);
@@ -592,6 +587,9 @@ impl TableImpl {
         let Some(source) = &self.lazy_rows else {
             return Ok(None);
         };
+        if self.is_unpersisted_added_column(column) {
+            return Ok(Some(self.unpersisted_scalar_column_values(column)));
+        }
 
         let values = self.load_scalar_column_now(source, column)?;
         if let Some(cached_column) = self.loaded_scalar_columns.get(column)
@@ -600,5 +598,140 @@ impl TableImpl {
             let _ = cached_column.set(values.clone());
         }
         Ok(Some(values))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+
+    use crate::{
+        ColumnOptions, ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema,
+        table_impl::{LazyScalarLookup, TableImpl},
+    };
+
+    #[test]
+    fn scalar_column_view_returns_none_after_rows_materialized() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("view_loaded");
+        let schema =
+            TableSchema::new(vec![ColumnSchema::scalar("id", PrimitiveType::Int32)]).unwrap();
+        let mut src = Table::with_schema(schema.clone());
+        for id in [10, 20] {
+            src.add_row(RecordValue::new(vec![RecordField::new(
+                "id",
+                Value::Scalar(ScalarValue::Int32(id)),
+            )]))
+            .unwrap();
+        }
+        src.save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+
+        let mut inner = TableImpl::with_lazy_rows_keywords_and_schema(
+            2,
+            RecordValue::default(),
+            HashMap::new(),
+            Some(schema),
+            path,
+            None,
+        );
+        assert!(inner.scalar_column_view("id").unwrap().is_some());
+        let row = inner.editable_cell_row(0, "id").unwrap();
+        row.upsert("id".to_string(), Value::Scalar(ScalarValue::Int32(99)));
+        assert!(inner.scalar_column_view("id").unwrap().is_none());
+    }
+
+    #[test]
+    fn unpersisted_added_scalar_column_reads_lazily() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("added_scalar");
+        let schema =
+            TableSchema::new(vec![ColumnSchema::scalar("id", PrimitiveType::Int32)]).unwrap();
+        let mut src = Table::with_schema(schema.clone());
+        for id in [1, 2] {
+            src.add_row(RecordValue::new(vec![RecordField::new(
+                "id",
+                Value::Scalar(ScalarValue::Int32(id)),
+            )]))
+            .unwrap();
+        }
+        src.save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+
+        let mut inner = TableImpl::with_lazy_rows_keywords_and_schema(
+            2,
+            RecordValue::default(),
+            HashMap::new(),
+            Some(schema.clone()),
+            path,
+            None,
+        );
+        inner.track_dirty_changes();
+        let mut extended = schema;
+        extended
+            .add_column(
+                ColumnSchema::scalar("opt", PrimitiveType::Int32)
+                    .with_options(ColumnOptions {
+                        undefined: true,
+                        ..ColumnOptions::default()
+                    })
+                    .unwrap(),
+            )
+            .unwrap();
+        inner.install_added_column(extended, "opt", None).unwrap();
+        assert!(
+            inner
+                .set_cached_scalar_cell(1, "opt", ScalarValue::Int32(77))
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            inner.scalar_cell(0, "opt").unwrap(),
+            LazyScalarLookup::Missing
+        ));
+        assert!(matches!(
+            inner.scalar_cell(1, "opt").unwrap(),
+            LazyScalarLookup::Hit(ScalarValue::Int32(77))
+        ));
+        assert_eq!(
+            inner.scalar_cells_owned("opt").unwrap(),
+            Some(vec![None, Some(ScalarValue::Int32(77))])
+        );
+        assert_eq!(
+            inner.scalar_column_view("opt").unwrap().as_deref(),
+            Some(&[None, Some(ScalarValue::Int32(77))][..])
+        );
+        assert!(inner.scalar_column_values("opt").unwrap().is_none());
+        assert!(!inner.has_loaded_rows());
+    }
+
+    #[test]
+    fn concurrent_ensure_loaded_does_not_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("concurrent_rows");
+        let schema =
+            TableSchema::new(vec![ColumnSchema::scalar("id", PrimitiveType::Int32)]).unwrap();
+        let mut src = Table::with_schema(schema);
+        for id in 0..8 {
+            src.add_row(RecordValue::new(vec![RecordField::new(
+                "id",
+                Value::Scalar(ScalarValue::Int32(id)),
+            )]))
+            .unwrap();
+        }
+        src.save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+
+        let table = Table::open(TableOptions::new(&path)).unwrap();
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| table.rows().unwrap().len()))
+                .collect();
+            for handle in handles {
+                assert_eq!(handle.join().unwrap(), 8);
+            }
+        });
     }
 }

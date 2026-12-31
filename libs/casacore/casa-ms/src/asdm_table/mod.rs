@@ -98,8 +98,7 @@ fn parse_table(
             }
             Event::Start(tag) => {
                 let tag = tag.name().into_inner().to_owned();
-                let mut skip = Vec::new();
-                reader.read_to_end_into(quick_xml::name::QName(&tag), &mut skip)?;
+                reader.read_to_end_into(quick_xml::name::QName(&tag), buffer)?;
             }
             Event::End(name) if name.local_name().as_ref() == root => return Ok(table),
             Event::Eof => return Err(invalid(format!("unclosed {root}"))),
@@ -128,8 +127,16 @@ fn parse_row(
                     values.push(RecordField::new(name, field.value(&text)?));
                 } else {
                     let tag = tag.name().into_inner().to_owned();
-                    let mut skip = Vec::new();
-                    reader.read_to_end_into(quick_xml::name::QName(&tag), &mut skip)?;
+                    reader.read_to_end_into(quick_xml::name::QName(&tag), buffer)?;
+                }
+            }
+            Event::Empty(tag) => {
+                let name = name_of(&tag);
+                if let Some(field) = fields.iter().find(|field| field.name == name) {
+                    if values.iter().any(|v: &RecordField| v.name == name) {
+                        return Err(invalid(format!("duplicate column {name} in row")));
+                    }
+                    values.push(RecordField::new(name, field.value("")?));
                 }
             }
             Event::End(_) => return Ok(complete_row(fields, values)),
@@ -157,18 +164,31 @@ pub(crate) fn read_field(
     buffer: &mut Vec<u8>,
 ) -> Result<String> {
     let mut value = String::new();
+    let mut in_entity_ref = false;
     loop {
         buffer.clear();
         match reader.read_event_into(buffer)? {
-            Event::Text(text) => value.push_str(&text.xml_content(XmlVersion::Implicit1_0)),
-            Event::CData(text) => value.push_str(&text.xml_content(XmlVersion::Implicit1_0)),
-            Event::GeneralRef(reference) => entity(&reference, &mut value)?,
-            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == "EntityRef" => {
+            Event::Text(text) if !in_entity_ref => {
+                value.push_str(&text.xml_content(XmlVersion::Implicit1_0))
+            }
+            Event::Text(text) if text.as_ref().trim().is_empty() => {}
+            Event::CData(text) if !in_entity_ref => {
+                value.push_str(&text.xml_content(XmlVersion::Implicit1_0))
+            }
+            Event::GeneralRef(reference) if !in_entity_ref => entity(&reference, &mut value)?,
+            Event::Start(tag) if !in_entity_ref && tag.local_name().as_ref() == "EntityRef" => {
+                value.push_str(&entity_ref(&tag)?);
+                in_entity_ref = true;
+            }
+            Event::Empty(tag) if !in_entity_ref && tag.local_name().as_ref() == "EntityRef" => {
                 value.push_str(&entity_ref(&tag)?);
             }
-            Event::End(tag) if tag.local_name().as_ref() == "EntityRef" => {}
-            Event::End(_) => return Ok(value),
+            Event::End(tag) if in_entity_ref && tag.local_name().as_ref() == "EntityRef" => {
+                in_entity_ref = false;
+            }
+            Event::End(_) if !in_entity_ref => return Ok(value),
             Event::Comment(_) => {}
+            Event::Eof => return Err(invalid("unclosed field")),
             _ => return Err(invalid("unexpected nested XML in field")),
         }
     }
@@ -209,4 +229,93 @@ fn name_of(tag: &BytesStart<'_>) -> String {
 
 fn invalid(message: impl Into<String>) -> AsdmTableError {
     AsdmTableError::Format(message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::{ScalarValue, Value};
+
+    fn parse_xml(xml: &str) -> Result<Table> {
+        import(&mut Reader::from_reader(xml.as_bytes()))
+    }
+
+    #[test]
+    fn self_closing_field_elements_match_empty_start_end_semantics() {
+        let table = parse_xml("<ScanTable><row><sourceName/></row></ScanTable>").unwrap();
+        assert_eq!(
+            table
+                .cell_accessor(0, "sourceName")
+                .unwrap()
+                .value()
+                .unwrap(),
+            Some(&Value::Scalar(ScalarValue::String(String::new())))
+        );
+
+        assert!(parse_xml("<ScanTable><row><scanNumber/></row></ScanTable>").is_err());
+        assert!(parse_xml("<ScanTable><row><scanIntent/></row></ScanTable>").is_err());
+        let dup_after = parse_xml(
+            "<ScanTable><row><sourceName>Alpha</sourceName><sourceName/></row></ScanTable>",
+        )
+        .unwrap_err();
+        assert!(dup_after.to_string().contains("duplicate column"));
+        let dup_before = parse_xml(
+            "<ScanTable><row><sourceName/><sourceName>Alpha</sourceName></row></ScanTable>",
+        )
+        .unwrap_err();
+        assert!(dup_before.to_string().contains("duplicate column"));
+    }
+
+    #[test]
+    fn read_field_validates_entity_ref_nesting_and_reports_unclosed_eof() {
+        let empty = parse_xml(
+            r#"<MainTable><row><dataOid><EntityRef entityId="uid://1" entityTypeName="Main"/></dataOid></row></MainTable>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            empty.cell_accessor(0, "dataOid").unwrap().value().unwrap(),
+            Some(&Value::Scalar(ScalarValue::String(
+                "uid://1      Main".into()
+            )))
+        );
+
+        let paired = parse_xml(
+            r#"<MainTable><row><dataOid><EntityRef entityId="uid://1"></EntityRef></dataOid></row></MainTable>"#,
+        )
+        .unwrap();
+        assert_eq!(paired.row_count(), 1);
+
+        assert!(
+            parse_xml(
+                r#"<MainTable><row><dataOid><EntityRef entityId="a"><EntityRef entityId="b"/></EntityRef></dataOid></row></MainTable>"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_xml(
+                r#"<MainTable><row><dataOid><EntityRef entityId="a">garbage</EntityRef></dataOid></row></MainTable>"#
+            )
+            .is_err()
+        );
+
+        let mut reader = Reader::from_reader(b"<EntityRef></EntityRef><next/>".as_slice());
+        let mut buf = Vec::new();
+        assert!(matches!(
+            reader.read_event_into(&mut buf).unwrap(),
+            Event::Start(_)
+        ));
+        assert_eq!(read_field(&mut reader, &mut buf).unwrap(), "");
+        assert!(matches!(
+            reader.read_event_into(&mut buf).unwrap(),
+            Event::Empty(_)
+        ));
+
+        let mut eof_reader = Reader::from_reader(b"<sourceName>abc".as_slice());
+        assert!(matches!(
+            eof_reader.read_event_into(&mut buf).unwrap(),
+            Event::Start(_)
+        ));
+        let err = read_field(&mut eof_reader, &mut buf).unwrap_err();
+        assert!(err.to_string().contains("unclosed field"), "{err}");
+    }
 }
