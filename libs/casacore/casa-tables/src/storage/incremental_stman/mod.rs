@@ -53,11 +53,13 @@ mod write_columns;
 pub(super) use append_records::stage_scalar_append;
 pub(super) use replace_ints::stage_int32_replacement;
 pub(crate) use write_columns::write_ism_file_column_sources;
+#[allow(dead_code, unused_imports)] // Wire-up follow-up for storage/save.rs (#3394 F3)
+pub(crate) use write_columns::write_ism_file_column_sources_named;
 
 pub use check_layout::IncrementalCorruption;
 pub(crate) use check_layout::check_incremental_layout;
 
-use cells::{decode_array_cell, encode_cell, flatten_array_cells};
+use cells::{check_string_array_max_length, decode_array_cell, encode_cell, flatten_array_cells};
 
 const ISM_HEADER_SIZE: u64 = 512;
 
@@ -146,17 +148,20 @@ struct IsmBucket {
 }
 
 // ---------------------------------------------------------------------------
-// ISM-specific canonical element size (Bool = 1 byte, not bit-packed)
+// ISM-specific canonical element size (scalar Bool = 1 byte; Bool arrays are
+// bit-packed into nrelem.div_ceil(8) bytes via Conversion::boolToBit)
 // ---------------------------------------------------------------------------
 
-/// Returns the canonical byte size for one element in the ISM data area.
+/// Returns the canonical byte size for one scalar element in the ISM data area.
 ///
-/// Unlike SSM (which bit-packs bools), ISM stores each Bool as 1 byte.
-/// Returns 0 for variable-length types (String).
+/// A scalar `TpBool` occupies 1 byte (`1usize.div_ceil(8)`), whereas Direct
+/// fixed-shape `TpBool` arrays are bit-packed into `nrelem.div_ceil(8)` bytes
+/// (`ISMColumn::init()`). Returns 0 for variable-length (`TpString`) and
+/// unsupported types.
 fn ism_element_size(dt: CasacoreDataType) -> usize {
     match dt {
         CasacoreDataType::TpBool => 1,
-        CasacoreDataType::TpUChar | CasacoreDataType::TpChar => 1,
+        CasacoreDataType::TpUChar => 1,
         CasacoreDataType::TpShort | CasacoreDataType::TpUShort => 2,
         CasacoreDataType::TpInt | CasacoreDataType::TpUInt | CasacoreDataType::TpFloat => 4,
         CasacoreDataType::TpDouble | CasacoreDataType::TpInt64 | CasacoreDataType::TpComplex => 8,
@@ -185,6 +190,8 @@ pub(crate) use write::refuse_ism_indirect_fixed_arrays;
 pub(crate) use write::save_ism_file_scalar_columns_sparse_rows_in_place;
 pub(crate) use write::write_ism_file_indexed;
 pub(crate) use write::write_ism_file_scalar_columns;
+#[allow(dead_code, unused_imports)] // Wire-up follow-up for table/io/group_write.rs (#3394 F3)
+pub(crate) use write::write_ism_file_scalar_columns_named;
 pub(super) use write::write_ism_scalar_columns_with_layout;
 pub(super) use write::write_ism_with_layout;
 use write::*;
@@ -194,9 +201,19 @@ thread_local! {
     static INDEX_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+fn validate_bucket_size(bucket_size: u32) -> Result<usize, StorageError> {
+    let size = bucket_size as usize;
+    if !(4..ISM_MAX_BUCKET_SIZE).contains(&size) {
+        return Err(StorageError::FormatMismatch(format!(
+            "invalid ISM bucket size {bucket_size} (must be in 4..{ISM_MAX_BUCKET_SIZE})"
+        )));
+    }
+    Ok(size)
+}
+
 fn parse_ism_header(file: &mut (impl Read + Seek)) -> Result<IsmHeader, StorageError> {
     file.seek(SeekFrom::Start(0))?;
-    let mut header_buf = vec![0u8; ISM_HEADER_SIZE as usize];
+    let mut header_buf = [0u8; ISM_HEADER_SIZE as usize];
     file.read_exact(&mut header_buf)?;
 
     let io_order = detect_aipsio_byte_order(&header_buf)?;
@@ -204,17 +221,27 @@ fn parse_ism_header(file: &mut (impl Read + Seek)) -> Result<IsmHeader, StorageE
     let version = buf.getstart("IncrementalStMan")?;
 
     let big_endian = if version >= 5 {
-        buf.read_bool()?
+        let flag = buf.read_bool()?;
+        if flag != (io_order == ByteOrder::BigEndian) {
+            return Err(StorageError::FormatMismatch(format!(
+                "ISM header endian flag ({flag}) disagrees with AipsIO byte order ({io_order:?})"
+            )));
+        }
+        flag
     } else {
-        true // v4 is always big-endian
+        true // v1..v4 are always big-endian
     };
 
     let bucket_size = buf.read_u32()?;
+    validate_bucket_size(bucket_size)?;
     let nr_buckets = buf.read_u32()?;
     let pers_cache_size = buf.read_u32()?;
     let uniq_nr = buf.read_u32()?;
-    let nr_free_buckets = buf.read_u32()?;
-    let first_free_bucket = buf.read_i32()?;
+    let (nr_free_buckets, first_free_bucket) = if version > 1 {
+        (buf.read_u32()?, buf.read_i32()?)
+    } else {
+        (0, -1)
+    };
     buf.getend()?;
 
     Ok(IsmHeader {
@@ -287,18 +314,17 @@ fn parse_ism_index(
 ) -> Result<IsmIndex, StorageError> {
     #[cfg(all(test, unix))]
     INDEX_READS.set(INDEX_READS.get() + 1);
-    let index_offset = ISM_HEADER_SIZE + (header.nr_buckets as u64) * (header.bucket_size as u64);
+    let index_offset =
+        ISM_HEADER_SIZE + u64::from(header.nr_buckets) * u64::from(header.bucket_size);
     file.seek(SeekFrom::Start(index_offset))?;
 
     let mut index_data = Vec::new();
     file.read_to_end(&mut index_data)?;
 
     if index_data.is_empty() {
-        return Ok(IsmIndex {
-            used: 0,
-            rows: vec![0],
-            bucket_nrs: vec![],
-        });
+        return Err(StorageError::FormatMismatch(
+            "truncated ISM file: missing trailing ISMIndex".to_string(),
+        ));
     }
 
     let mut buf = AipsIoSliceReader::new(&index_data, header.io_order)?;
@@ -307,16 +333,21 @@ fn parse_ism_index(
     let used = buf.read_u32()? as usize;
 
     let rows = if version == 1 {
-        buf.read_block_u32()?
-            .into_iter()
-            .map(|v| v as u64)
-            .collect()
+        buf.read_block_u32()?.into_iter().map(u64::from).collect()
     } else {
         buf.read_block_u64()?
     };
 
     let bucket_nrs = buf.read_block_u32()?;
     buf.getend()?;
+
+    if used > bucket_nrs.len() || used >= rows.len() {
+        return Err(StorageError::FormatMismatch(format!(
+            "invalid ISMIndex counts: used={used}, rows={}, bucket_nrs={}",
+            rows.len(),
+            bucket_nrs.len()
+        )));
+    }
 
     Ok(IsmIndex {
         used,
@@ -331,12 +362,21 @@ pub(super) fn appended_ism_index(
     old_rows: u64,
     new_rows: u64,
 ) -> Result<(u64, Vec<u8>), StorageError> {
+    if new_rows < old_rows {
+        return Err(StorageError::FormatMismatch(format!(
+            "IncrementalStMan append shrinks row count from {old_rows} to {new_rows}"
+        )));
+    }
     let mut file = File::open(path)?;
     let header = parse_ism_header(&mut file)?;
     let mut index = parse_ism_index(&mut file, &header)?;
     if index.used == 0
+        || index.rows.first() != Some(&0)
         || index.rows.get(index.used).copied() != Some(old_rows)
         || index.bucket_nrs.len() < index.used
+        || index.rows[..=index.used]
+            .windows(2)
+            .any(|pair| pair[0] >= pair[1])
     {
         return Err(StorageError::FormatMismatch(format!(
             "IncrementalStMan {} index does not cover {old_rows} rows",
@@ -344,10 +384,10 @@ pub(super) fn appended_ism_index(
         )));
     }
     index.rows[index.used] = new_rows;
-    let bytes = serialize_ism_index(
+    let bytes = encode_ism_index(
         &index.rows[..=index.used],
         &index.bucket_nrs[..index.used],
-        header.big_endian,
+        header.io_order,
     )?;
     let offset = ISM_HEADER_SIZE + u64::from(header.nr_buckets) * u64::from(header.bucket_size);
     Ok((offset, bytes))
@@ -362,9 +402,16 @@ fn read_ism_bucket(
     header: &IsmHeader,
     bucket_nr: u32,
 ) -> Result<Vec<u8>, StorageError> {
-    let offset = ISM_HEADER_SIZE + (bucket_nr as u64) * (header.bucket_size as u64);
+    let bucket_size = validate_bucket_size(header.bucket_size)?;
+    if bucket_nr >= header.nr_buckets {
+        return Err(StorageError::FormatMismatch(format!(
+            "ISM bucket number {bucket_nr} exceeds nr_buckets {}",
+            header.nr_buckets
+        )));
+    }
+    let offset = ISM_HEADER_SIZE + u64::from(bucket_nr) * u64::from(header.bucket_size);
     file.seek(SeekFrom::Start(offset))?;
-    let mut buf = vec![0u8; header.bucket_size as usize];
+    let mut buf = vec![0u8; bucket_size];
     file.read_exact(&mut buf)?;
     Ok(buf)
 }
@@ -380,33 +427,40 @@ fn parse_ism_bucket(
         ));
     }
 
-    // Read index_offset from byte 0..3 in table byte order
+    // Read index_offset from bytes 0..4 in table byte order.
     let raw_offset = if big_endian {
         read_u32_be(raw)
     } else {
         read_u32_le(raw)
     };
 
-    // Bit 31 = 64-bit row numbers flag
-    if raw_offset & 0x80000000 != 0 {
+    // High 4 bits encode row-number width / version (ISMBucket::read).
+    if raw_offset & 0xf000_0000 != 0 {
         return Err(StorageError::FormatMismatch(
             "ISM 64-bit row numbers not supported".to_string(),
         ));
     }
 
-    let index_offset = (raw_offset & 0x7fffffff) as usize;
+    let index_offset = (raw_offset & 0x0fff_ffff) as usize;
+    if index_offset < 4 || index_offset > raw.len() {
+        return Err(StorageError::FormatMismatch(format!(
+            "invalid ISM bucket index offset {index_offset} for {}-byte bucket",
+            raw.len()
+        )));
+    }
 
     // Data area: bytes 4..index_offset
-    let data_end = index_offset.min(raw.len());
-    let data = raw[4..data_end].to_vec();
+    let data = raw[4..index_offset].to_vec();
 
     // Per-column index: bytes index_offset..end
     let mut pos = index_offset;
-    let mut col_indices = Vec::with_capacity(n_cols);
+    let mut col_indices = Vec::with_capacity(n_cols.min((raw.len() - pos) / 4));
 
-    for _ in 0..n_cols {
-        if pos + 4 > raw.len() {
-            break;
+    for col in 0..n_cols {
+        if raw.len() - pos < 4 {
+            return Err(StorageError::FormatMismatch(format!(
+                "ISM bucket index truncated at column {col} of {n_cols}"
+            )));
         }
         let n_values = if big_endian {
             read_u32_be(&raw[pos..])
@@ -416,15 +470,19 @@ fn parse_ism_bucket(
         pos += 4;
 
         let n = n_values as usize;
+        let needed = n
+            .checked_mul(8)
+            .ok_or_else(|| StorageError::FormatMismatch("ISM bucket index size overflow".into()))?;
+        if needed > raw.len() - pos {
+            return Err(StorageError::FormatMismatch(format!(
+                "ISM bucket index overrun for column {col}: {n} entries exceed {} remaining bytes",
+                raw.len() - pos
+            )));
+        }
 
         // Row numbers (u32 each)
         let mut row_nrs = Vec::with_capacity(n);
         for _ in 0..n {
-            if pos + 4 > raw.len() {
-                return Err(StorageError::FormatMismatch(
-                    "ISM bucket index overrun reading row_nrs".to_string(),
-                ));
-            }
             row_nrs.push(if big_endian {
                 read_u32_be(&raw[pos..])
             } else {
@@ -436,11 +494,6 @@ fn parse_ism_bucket(
         // Offsets (u32 each)
         let mut offsets = Vec::with_capacity(n);
         for _ in 0..n {
-            if pos + 4 > raw.len() {
-                return Err(StorageError::FormatMismatch(
-                    "ISM bucket index overrun reading offsets".to_string(),
-                ));
-            }
             offsets.push(if big_endian {
                 read_u32_be(&raw[pos..])
             } else {
@@ -483,58 +536,94 @@ fn read_scalar_at(
 ) -> Result<casa_core::Value, StorageError> {
     use casa_core::{ScalarValue, Value};
 
-    let d = &data[offset..];
+    let d = data.get(offset..).ok_or_else(|| {
+        StorageError::FormatMismatch(format!(
+            "ISM scalar offset {offset} exceeds bucket data length {}",
+            data.len()
+        ))
+    })?;
+    let need = |n: usize| -> Result<&[u8], StorageError> {
+        d.get(..n).ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "ISM scalar cell ({dt:?}) truncated at offset {offset}: need {n} bytes, have {}",
+                d.len()
+            ))
+        })
+    };
     let val = match dt {
-        CasacoreDataType::TpBool => Value::Scalar(ScalarValue::Bool(d[0] != 0)),
-        CasacoreDataType::TpUChar => Value::Scalar(ScalarValue::UInt8(d[0])),
-        CasacoreDataType::TpShort => Value::Scalar(ScalarValue::Int16(if big_endian {
-            read_i16_be(d)
-        } else {
-            read_i16_le(d)
-        })),
-        CasacoreDataType::TpUShort => Value::Scalar(ScalarValue::UInt16(if big_endian {
-            read_u16_be(d)
-        } else {
-            read_u16_le(d)
-        })),
-        CasacoreDataType::TpInt => Value::Scalar(ScalarValue::Int32(if big_endian {
-            read_i32_be(d)
-        } else {
-            read_i32_le(d)
-        })),
-        CasacoreDataType::TpUInt => Value::Scalar(ScalarValue::UInt32(if big_endian {
-            read_u32_be(d)
-        } else {
-            read_u32_le(d)
-        })),
-        CasacoreDataType::TpFloat => Value::Scalar(ScalarValue::Float32(if big_endian {
-            read_f32_be(d)
-        } else {
-            read_f32_le(d)
-        })),
-        CasacoreDataType::TpDouble => Value::Scalar(ScalarValue::Float64(if big_endian {
-            read_f64_be(d)
-        } else {
-            read_f64_le(d)
-        })),
-        CasacoreDataType::TpInt64 => Value::Scalar(ScalarValue::Int64(if big_endian {
-            read_i64_be(d)
-        } else {
-            read_i64_le(d)
-        })),
-        CasacoreDataType::TpComplex => {
-            let (re, im) = if big_endian {
-                (read_f32_be(d), read_f32_be(&d[4..]))
+        CasacoreDataType::TpBool => Value::Scalar(ScalarValue::Bool(need(1)?[0] != 0)),
+        CasacoreDataType::TpUChar => Value::Scalar(ScalarValue::UInt8(need(1)?[0])),
+        CasacoreDataType::TpShort => {
+            let b = need(2)?;
+            Value::Scalar(ScalarValue::Int16(if big_endian {
+                read_i16_be(b)
             } else {
-                (read_f32_le(d), read_f32_le(&d[4..]))
+                read_i16_le(b)
+            }))
+        }
+        CasacoreDataType::TpUShort => {
+            let b = need(2)?;
+            Value::Scalar(ScalarValue::UInt16(if big_endian {
+                read_u16_be(b)
+            } else {
+                read_u16_le(b)
+            }))
+        }
+        CasacoreDataType::TpInt => {
+            let b = need(4)?;
+            Value::Scalar(ScalarValue::Int32(if big_endian {
+                read_i32_be(b)
+            } else {
+                read_i32_le(b)
+            }))
+        }
+        CasacoreDataType::TpUInt => {
+            let b = need(4)?;
+            Value::Scalar(ScalarValue::UInt32(if big_endian {
+                read_u32_be(b)
+            } else {
+                read_u32_le(b)
+            }))
+        }
+        CasacoreDataType::TpFloat => {
+            let b = need(4)?;
+            Value::Scalar(ScalarValue::Float32(if big_endian {
+                read_f32_be(b)
+            } else {
+                read_f32_le(b)
+            }))
+        }
+        CasacoreDataType::TpDouble => {
+            let b = need(8)?;
+            Value::Scalar(ScalarValue::Float64(if big_endian {
+                read_f64_be(b)
+            } else {
+                read_f64_le(b)
+            }))
+        }
+        CasacoreDataType::TpInt64 => {
+            let b = need(8)?;
+            Value::Scalar(ScalarValue::Int64(if big_endian {
+                read_i64_be(b)
+            } else {
+                read_i64_le(b)
+            }))
+        }
+        CasacoreDataType::TpComplex => {
+            let b = need(8)?;
+            let (re, im) = if big_endian {
+                (read_f32_be(b), read_f32_be(&b[4..]))
+            } else {
+                (read_f32_le(b), read_f32_le(&b[4..]))
             };
             Value::Scalar(ScalarValue::Complex32(casa_core::Complex32::new(re, im)))
         }
         CasacoreDataType::TpDComplex => {
+            let b = need(16)?;
             let (re, im) = if big_endian {
-                (read_f64_be(d), read_f64_be(&d[8..]))
+                (read_f64_be(b), read_f64_be(&b[8..]))
             } else {
-                (read_f64_le(d), read_f64_le(&d[8..]))
+                (read_f64_le(b), read_f64_le(&b[8..]))
             };
             Value::Scalar(ScalarValue::Complex64(casa_core::Complex64::new(re, im)))
         }
@@ -569,39 +658,71 @@ fn read_ism_string(
     nvalues: usize,
     big_endian: bool,
 ) -> Result<Vec<String>, StorageError> {
+    if data.len() < 4 {
+        return Err(StorageError::FormatMismatch(format!(
+            "ISM string cell truncated: need 4-byte length prefix, have {}",
+            data.len()
+        )));
+    }
     let total_length = if big_endian {
         read_u32_be(data)
     } else {
         read_u32_le(data)
     } as usize;
 
+    if total_length < 4 || total_length > data.len() {
+        return Err(StorageError::FormatMismatch(format!(
+            "invalid ISM string total_length {total_length} for {}-byte slice",
+            data.len()
+        )));
+    }
+
     let mut pos = 4usize; // skip total_length field
-    let mut strings = Vec::with_capacity(nvalues);
-
+    if nvalues == 0 {
+        return Ok(Vec::new());
+    }
     if nvalues == 1 {
-        // Scalar: total_length includes itself, remaining bytes are the string.
-        let str_len = total_length.saturating_sub(4);
-        let s = String::from_utf8(data[pos..pos + str_len].to_vec())
+        let s = String::from_utf8(data[pos..total_length].to_vec())
             .map_err(|e| StorageError::FormatMismatch(format!("ISM string not UTF-8: {e}")))?;
-        strings.push(s);
-    } else {
-        // Array: each string has its own u32 length prefix.
-        for _ in 0..nvalues {
-            if pos + 4 > total_length {
-                break;
-            }
-            let str_len = if big_endian {
-                read_u32_be(&data[pos..])
-            } else {
-                read_u32_le(&data[pos..])
-            } as usize;
-            pos += 4;
+        return Ok(vec![s]);
+    }
 
-            let s = String::from_utf8(data[pos..pos + str_len].to_vec())
-                .map_err(|e| StorageError::FormatMismatch(format!("ISM string not UTF-8: {e}")))?;
-            pos += str_len;
-            strings.push(s);
+    let min_bytes = nvalues
+        .checked_mul(4)
+        .ok_or_else(|| StorageError::FormatMismatch("ISM string array count overflow".into()))?;
+    if min_bytes > total_length - pos {
+        return Err(StorageError::FormatMismatch(format!(
+            "ISM string array truncated: {nvalues} elements need >= {min_bytes} bytes, have {}",
+            total_length - pos
+        )));
+    }
+
+    let mut strings = Vec::with_capacity(nvalues);
+    for idx in 0..nvalues {
+        if total_length - pos < 4 {
+            return Err(StorageError::FormatMismatch(format!(
+                "ISM string array truncated at element {idx} of {nvalues}"
+            )));
         }
+        let str_len = if big_endian {
+            read_u32_be(&data[pos..])
+        } else {
+            read_u32_le(&data[pos..])
+        } as usize;
+        pos += 4;
+
+        let end = pos
+            .checked_add(str_len)
+            .filter(|&end| end <= total_length)
+            .ok_or_else(|| {
+                StorageError::FormatMismatch(format!(
+                    "ISM string element {idx} length {str_len} exceeds total_length {total_length}"
+                ))
+            })?;
+        let s = String::from_utf8(data[pos..end].to_vec())
+            .map_err(|e| StorageError::FormatMismatch(format!("ISM string not UTF-8: {e}")))?;
+        pos = end;
+        strings.push(s);
     }
 
     Ok(strings)
@@ -642,7 +763,19 @@ pub(crate) fn write_ism_file(
     rows: &[casa_core::RecordValue],
     big_endian: bool,
 ) -> Result<Vec<u8>, StorageError> {
-    write_ism_file_impl(file_path, col_descs, rows, None, big_endian)
+    write_ism_file_impl(file_path, col_descs, rows, None, big_endian, "ISM")
+}
+
+/// Write an ISM data file with an explicit data-manager name (`dataManName_p`).
+#[allow(dead_code)] // Wire-up follow-up for storage/save.rs & table/io/group_write.rs (#3394 F3)
+pub(crate) fn write_ism_file_named(
+    file_path: &Path,
+    col_descs: &[ColumnDescContents],
+    rows: &[casa_core::RecordValue],
+    big_endian: bool,
+    dm_name: &str,
+) -> Result<Vec<u8>, StorageError> {
+    write_ism_file_impl(file_path, col_descs, rows, None, big_endian, dm_name)
 }
 
 pub(super) fn ism_layout(path: &Path) -> Result<(bool, u32, u32), StorageError> {
@@ -669,3 +802,5 @@ pub(super) fn serialize_ism_dm_blob(name: &str) -> Result<Vec<u8>, StorageError>
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_safety_tests;

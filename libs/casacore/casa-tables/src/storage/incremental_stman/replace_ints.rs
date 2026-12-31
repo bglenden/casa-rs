@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Replace values without repacking the buckets when existing runs suffice.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 
 use casa_core::Value;
@@ -18,7 +18,7 @@ pub(in crate::storage) fn stage_int32_replacement(
     let mut selected = Vec::with_capacity(columns.len());
     for column in columns {
         let values = replacements.get(&column.col_name).map(Vec::as_slice);
-        if values.is_some() && column.data_type != CasacoreDataType::TpInt {
+        if values.is_some() && (column.is_array || column.data_type != CasacoreDataType::TpInt) {
             return Ok(false);
         }
         selected.push(values);
@@ -27,9 +27,6 @@ pub(in crate::storage) fn stage_int32_replacement(
     let mut input = File::open(original)?;
     let header = parse_ism_header(&mut input)?;
     let index = parse_ism_index(&mut input, &header)?;
-    if index.used == 0 {
-        return Ok(false);
-    }
     if index.rows.first() != Some(&0)
         || index.rows.get(index.used) != Some(&rows)
         || index.bucket_nrs.len() < index.used
@@ -38,8 +35,14 @@ pub(in crate::storage) fn stage_int32_replacement(
             "IncrementalStMan interval index does not cover the table",
         ));
     }
+    // 0-row tables (both empty used=0 and casacore's default-bucket used=1,
+    // rows=[0, 0]) have no row payloads to patch; fall back cleanly.
+    if index.used == 0 || rows == 0 {
+        return Ok(false);
+    }
+
     let mut changed = BTreeMap::new();
-    let mut preserved = BTreeSet::new();
+    let mut preserved = Vec::new();
     for interval in 0..index.used {
         let start =
             usize::try_from(index.rows[interval]).map_err(|_| invalid("ISM row overflow"))?;
@@ -54,6 +57,7 @@ pub(in crate::storage) fn stage_int32_replacement(
         let origin = ISM_HEADER_SIZE + u64::from(bucket_number) * u64::from(header.bucket_size) + 4;
         if !record_offsets(
             &bucket,
+            columns,
             &selected,
             start..end,
             origin,
@@ -64,7 +68,12 @@ pub(in crate::storage) fn stage_int32_replacement(
             return Ok(false);
         }
     }
-    if changed.keys().any(|address| preserved.contains(address)) {
+    if changed.keys().any(|&address| {
+        let end = address.saturating_add(4);
+        preserved
+            .iter()
+            .any(|&(p_start, p_end)| address < p_end && p_start < end)
+    }) {
         return Ok(false);
     }
 
@@ -82,26 +91,64 @@ pub(in crate::storage) fn stage_int32_replacement(
     Ok(true)
 }
 
+fn cell_byte_len(
+    data: &[u8],
+    offset: usize,
+    desc: &ColumnDescContents,
+    big_endian: bool,
+) -> Option<u64> {
+    if is_ism_indirect_array(desc) {
+        return Some(8);
+    }
+    let dt = CasacoreDataType::from_primitive_type(desc.primitive_type?, false);
+    if dt == CasacoreDataType::TpString {
+        let prefix = data.get(offset..offset.checked_add(4)?)?;
+        let total = if big_endian {
+            read_u32_be(prefix)
+        } else {
+            read_u32_le(prefix)
+        };
+        return (total >= 4).then_some(u64::from(total));
+    }
+    let nrelem = if desc.is_array && !desc.shape.is_empty() {
+        desc.shape
+            .iter()
+            .try_fold(1usize, |acc, &d| acc.checked_mul(usize::try_from(d).ok()?))?
+    } else {
+        1
+    };
+    let bytes = if dt == CasacoreDataType::TpBool {
+        nrelem.div_ceil(8)
+    } else {
+        ism_element_size(dt).checked_mul(nrelem)?
+    };
+    u64::try_from(bytes).ok()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn record_offsets(
     bucket: &IsmBucket,
+    columns: &[ColumnDescContents],
     selected: &[Option<&[Option<Value>]>],
     rows: std::ops::Range<usize>,
     origin: u64,
     big_endian: bool,
     changed: &mut BTreeMap<u64, i32>,
-    preserved: &mut BTreeSet<u64>,
+    preserved: &mut Vec<(u64, u64)>,
 ) -> Result<bool, StorageError> {
-    if bucket.col_indices.len() != selected.len() {
+    if bucket.col_indices.len() != selected.len() || columns.len() != selected.len() {
         return Ok(false);
     }
-    for (index, column) in bucket.col_indices.iter().zip(selected) {
+    for ((index, desc), column) in bucket.col_indices.iter().zip(columns).zip(selected) {
         let Some(column) = column else {
-            preserved.extend(
-                index
-                    .offsets
-                    .iter()
-                    .map(|&offset| origin + u64::from(offset)),
-            );
+            for &offset in &index.offsets {
+                let Some(len) = cell_byte_len(&bucket.data, offset as usize, desc, big_endian)
+                else {
+                    return Ok(false);
+                };
+                let start = origin + u64::from(offset);
+                preserved.push((start, start.saturating_add(len)));
+            }
             continue;
         };
         if index.row_nrs.first() != Some(&0) {
@@ -128,9 +175,12 @@ fn record_offsets(
             if rest.iter().any(|other| other != first) {
                 return Ok(false);
             }
+            let offset_end = (offset as usize)
+                .checked_add(4)
+                .ok_or_else(|| invalid("ISM replacement value offset overflow"))?;
             let bytes = bucket
                 .data
-                .get(offset as usize..offset as usize + 4)
+                .get(offset as usize..offset_end)
                 .ok_or_else(|| invalid("ISM replacement value offset is out of bounds"))?;
             let old = if big_endian {
                 read_i32_be(bytes)
@@ -139,7 +189,7 @@ fn record_offsets(
             };
             let address = origin + u64::from(offset);
             if *value == old {
-                preserved.insert(address);
+                preserved.push((address, address.saturating_add(4)));
             } else if changed
                 .insert(address, *value)
                 .is_some_and(|prior| prior != *value)

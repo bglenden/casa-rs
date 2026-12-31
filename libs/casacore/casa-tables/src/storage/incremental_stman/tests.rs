@@ -100,7 +100,14 @@ fn parse_header_le() {
 fn string_encoding_round_trip() {
     for big_endian in [true, false] {
         let val = ScalarValue::String("hello".to_string());
-        let encoded = encode_cell(Some(&val).into(), CasacoreDataType::TpString, 1, big_endian);
+        let encoded = encode_cell(
+            Some(&val).into(),
+            CasacoreDataType::TpString,
+            1,
+            0,
+            big_endian,
+        )
+        .unwrap();
         let decoded = read_ism_string(&encoded, 1, big_endian).unwrap();
         assert_eq!(decoded, vec!["hello"]);
     }
@@ -110,7 +117,14 @@ fn string_encoding_round_trip() {
 fn string_encoding_empty() {
     for big_endian in [true, false] {
         let val = ScalarValue::String(String::new());
-        let encoded = encode_cell(Some(&val).into(), CasacoreDataType::TpString, 1, big_endian);
+        let encoded = encode_cell(
+            Some(&val).into(),
+            CasacoreDataType::TpString,
+            1,
+            0,
+            big_endian,
+        )
+        .unwrap();
         let decoded = read_ism_string(&encoded, 1, big_endian).unwrap();
         assert_eq!(decoded, vec![""]);
     }
@@ -125,14 +139,18 @@ fn bool_encoding_round_trip() {
             Some(&val_true).into(),
             CasacoreDataType::TpBool,
             1,
+            0,
             big_endian,
-        );
+        )
+        .unwrap();
         let enc_false = encode_cell(
             Some(&val_false).into(),
             CasacoreDataType::TpBool,
             1,
+            0,
             big_endian,
-        );
+        )
+        .unwrap();
         assert_eq!(enc_true.len(), 1);
         assert_eq!(enc_false.len(), 1);
         assert_eq!(enc_true[0], 1);
