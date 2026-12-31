@@ -9,5 +9,7 @@ mod image_tool_contract;
 mod immoments_moment2;
 #[path = "cases/linear_mosaic.rs"]
 mod linear_mosaic;
+#[path = "cases/miscinfo_refusal.rs"]
+mod miscinfo_refusal;
 #[path = "cases/new_modules.rs"]
 mod new_modules;
