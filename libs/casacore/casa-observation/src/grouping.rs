@@ -271,6 +271,14 @@ impl Joins {
 
     /// As [`GroupCompletion::finish`].
     pub(crate) fn finish(&mut self, mut token: WorkToken) -> Result<bool, ObservationError> {
+        let issued_by_self = token
+            .abandoned
+            .as_ref()
+            .is_some_and(|abandoned| Arc::ptr_eq(abandoned, &self.abandoned));
+        assert!(
+            issued_by_self,
+            "work token was issued by another completion"
+        );
         token.abandoned = None;
         let key = token.key;
         self.release(key);
@@ -289,6 +297,13 @@ impl Joins {
         if self.is_closed(traversal, key) {
             return Err(ObservationError::InvalidBatch {
                 reason: format!("{key:?} closed twice, or after a later group of its series"),
+            });
+        }
+        if let Some(open) = self.open_parts.get(&key)
+            && !open.contains(&traversal)
+        {
+            return Err(ObservationError::InvalidBatch {
+                reason: format!("{key:?} does not belong to slice {traversal}"),
             });
         }
         self.closed_through
@@ -461,5 +476,46 @@ mod tests {
             "its group never becomes ready"
         );
         assert!(completion.begin(key(1)).is_err());
+    }
+
+    #[test]
+    fn foreign_work_token_panics_and_marks_owning_completion_abandoned() {
+        let mut first = GroupCompletion::default();
+        let mut second = GroupCompletion::default();
+        let first_token = first.begin(key(0)).expect("first begin");
+        let second_token = second.begin(key(0)).expect("second begin");
+
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = first.finish(second_token);
+        }));
+        assert!(panic.is_err(), "foreign token must panic");
+        assert_eq!(
+            first.pending(key(0)),
+            1,
+            "target completion state must remain intact"
+        );
+        assert!(matches!(
+            second.is_idle(),
+            Err(ObservationError::WorkAbandoned { group }) if group == key(0)
+        ));
+        assert!(!first.close(key(0)).expect("first close"));
+        assert!(first.finish(first_token).expect("first finish"));
+        assert!(first.is_idle().expect("first idle"));
+    }
+
+    #[test]
+    fn closing_divided_group_from_non_member_slice_is_refused() {
+        let mut parts = BTreeMap::new();
+        parts.insert(key(1), BTreeSet::from([0, 1]));
+        let mut joins = Joins::divided(parts);
+        assert!(matches!(
+            joins.close(2, key(1)),
+            Err(ObservationError::InvalidBatch { .. })
+        ));
+        // Slice 2's series was not advanced past bin 1 by the refused close.
+        assert!(joins.close(2, key(0)).expect("slice 2 whole group 0"));
+        assert!(!joins.close(0, key(1)).expect("slice 0 part"));
+        assert!(joins.close(1, key(1)).expect("slice 1 part completes"));
+        assert!(joins.is_idle().expect("idle"));
     }
 }

@@ -64,6 +64,14 @@ impl TimeSplit {
         let (first, rest) = cuts
             .split_first()
             .ok_or_else(|| invalid("a time split needs at least one slice".to_string()))?;
+        for cut in cuts {
+            if cut.start_s.is_nan() || cut.end_s.is_nan() || cut.start_s > cut.end_s {
+                return Err(invalid(format!(
+                    "time split slice [{}, {}) s is not an interval",
+                    cut.start_s, cut.end_s
+                )));
+            }
+        }
         for (earlier, later) in cuts.iter().zip(rest) {
             if !later.same_frame(first) || earlier.end_s != later.start_s {
                 return Err(invalid(format!(
@@ -87,7 +95,7 @@ impl TimeSplit {
             .iter()
             .map(|slice| observation.estimate(slice))
             .collect::<Result<Vec<_>, _>>()?;
-        check_tiling(&whole, &parts)?;
+        check_tiling(request.partitions.len(), &whole, &parts)?;
         let divided = if request.grouping == Grouping::None {
             BTreeMap::new()
         } else {
@@ -126,6 +134,14 @@ fn within(times: TimeSelection, cut: TimeRange) -> Result<TimeRange, Observation
     let TimeSelection::Within(range) = times else {
         return Ok(cut);
     };
+    if range.start_s.is_nan() || range.end_s.is_nan() || range.start_s > range.end_s {
+        return Err(ObservationError::InvalidRequest {
+            reason: format!(
+                "the time range [{}, {}) s is not an interval",
+                range.start_s, range.end_s
+            ),
+        });
+    }
     if !range.same_frame(&cut) {
         return Err(ObservationError::InvalidRequest {
             reason: "a time split's slices are stated in another origin or scale than the \
@@ -143,7 +159,20 @@ fn within(times: TimeSelection, cut: TimeRange) -> Result<TimeRange, Observation
 
 /// Refuse slices whose selected times, taken in order, are not the
 /// request's in every partition: each held once, none missing.
-fn check_tiling(whole: &Estimate, parts: &[Estimate]) -> Result<(), ObservationError> {
+fn check_tiling(
+    requested_partitions: usize,
+    whole: &Estimate,
+    parts: &[Estimate],
+) -> Result<(), ObservationError> {
+    if whole.partitions.len() != requested_partitions
+        || parts
+            .iter()
+            .any(|part| part.partitions.len() != whole.partitions.len())
+    {
+        return Err(ObservationError::InvalidStore {
+            reason: "observation estimate partition count disagrees with request".to_string(),
+        });
+    }
     for (index, partition) in whole.partitions.iter().enumerate() {
         // The slices' runs in order, a run a cut divides joined again.
         let mut joined: Vec<Range<usize>> = Vec::new();
@@ -480,5 +509,158 @@ mod tests {
         let completion = split(&[]);
         let _first = completion.slice(0);
         let _again = completion.slice(0);
+    }
+
+    struct StubObservation {
+        catalogue: Arc<crate::Catalogue>,
+        times_s: Vec<f64>,
+        groups: Vec<Option<GroupKey>>,
+    }
+
+    impl Observation for StubObservation {
+        fn catalogue(&self) -> &Arc<crate::Catalogue> {
+            &self.catalogue
+        }
+
+        fn estimate(&self, request: &AccessRequest) -> Result<Estimate, ObservationError> {
+            let mut partitions = Vec::with_capacity(request.partitions.len());
+            for &id in &request.partitions {
+                let entry = self.catalogue.partition(id);
+                let indices = request.times.indices(entry, &self.times_s)?;
+                let fields = vec![crate::FieldId(0); self.times_s.len()];
+                let time_runs = crate::TimeRuns::selected(indices, &fields, &request.fields);
+                partitions.push(crate::PartitionEstimate {
+                    partition: id,
+                    times: time_runs.len(),
+                    time_runs,
+                    weights: None,
+                    baselines: entry.baselines.len(),
+                    bytes_per_sample: 0,
+                    bytes_per_time: 0,
+                    scratch_bytes_per_sample: 0,
+                    chunk_row_cache_bytes: 0,
+                    io_staging_bytes: 0,
+                    decode_lane_bytes: 0,
+                    times_per_batch: 1,
+                    batches: 1,
+                    decode_units: 0,
+                    decoded_elements: 0,
+                    selected_elements: 0,
+                    natural_blocks: crate::NaturalBlocks::default(),
+                    padded_fraction: 0.0,
+                });
+            }
+            Ok(Estimate { partitions })
+        }
+
+        fn bind_read(&self, _: &AccessRequest) -> Result<crate::Traversal<'_>, ObservationError> {
+            unimplemented!()
+        }
+
+        fn grid(
+            &self,
+            _: PartitionId,
+            _: &str,
+        ) -> Result<crate::TimeBaselineGrid, ObservationError> {
+            unimplemented!()
+        }
+
+        fn group_keys(
+            &self,
+            _: PartitionId,
+            _: &str,
+            grouping: Grouping,
+            _: &crate::FieldSelection,
+        ) -> Result<Option<Vec<Option<GroupKey>>>, ObservationError> {
+            Ok((grouping != Grouping::None).then(|| self.groups.clone()))
+        }
+
+        fn pointing(
+            &self,
+            _: &crate::PointingRequest,
+        ) -> Result<crate::PointingSeries, ObservationError> {
+            unimplemented!()
+        }
+
+        fn pointing_bytes(&self) -> Result<usize, ObservationError> {
+            Ok(0)
+        }
+    }
+
+    fn range(entry: &crate::PartitionEntry, start_s: f64, end_s: f64) -> TimeRange {
+        TimeRange {
+            scale: entry.time_scale,
+            origin: entry.time_origin,
+            start_s,
+            end_s,
+        }
+    }
+
+    fn stub_request(times: TimeSelection) -> AccessRequest {
+        AccessRequest {
+            partitions: vec![PartitionId(0)],
+            data_group: "base".to_string(),
+            roles: crate::Roles::PAYLOAD,
+            weights: crate::WeightRequest::Stored,
+            channels: 0..2,
+            times,
+            fields: crate::FieldSelection::All,
+            correlations: crate::CorrelationRequest::ALL,
+            grouping: Grouping::PerScan {
+                combine_fields: true,
+            },
+            batch_bytes: 1024,
+        }
+    }
+
+    #[test]
+    fn plan_splits_divided_groups_and_refuses_nan_and_inverted_cuts() {
+        let catalogue = crate::buffers::tests::catalogue();
+        let entry = catalogue.partition(PartitionId(0));
+        let obs = StubObservation {
+            catalogue: Arc::clone(&catalogue),
+            times_s: vec![10.0, 20.0, 30.0, 40.0],
+            groups: vec![Some(key(0)), Some(key(1)), Some(key(1)), Some(key(2))],
+        };
+        let within_req = stub_request(TimeSelection::Within(range(entry, 0.0, 50.0)));
+        let planned = TimeSplit::plan(
+            &obs,
+            &within_req,
+            &[range(entry, 0.0, 25.0), range(entry, 25.0, 50.0)],
+        )
+        .expect("valid split");
+        assert_eq!(planned.slices().len(), 2);
+        assert_eq!(
+            planned.divided().get(&key(1)),
+            Some(&BTreeSet::from([0, 1]))
+        );
+        assert!(!planned.divided().contains_key(&key(0)));
+
+        // NaN and inverted cuts must be refused even under TimeSelection::Within
+        // or empty partitions.
+        let bad_cases = [
+            vec![range(entry, f64::NAN, f64::NAN)],
+            vec![range(entry, f64::NAN, 25.0), range(entry, 25.0, f64::NAN)],
+            vec![range(entry, 0.0, 50.0), range(entry, 50.0, 20.0)],
+            vec![range(entry, 0.0, 20.0), range(entry, 30.0, 50.0)],
+            vec![],
+        ];
+        for cuts in &bad_cases {
+            assert!(
+                TimeSplit::plan(&obs, &within_req, cuts).is_err(),
+                "expected refusal for {cuts:?}"
+            );
+        }
+        let mut empty_parts = stub_request(TimeSelection::All);
+        empty_parts.partitions.clear();
+        assert!(
+            TimeSplit::plan(&obs, &empty_parts, &[range(entry, 20.0, 10.0)]).is_err(),
+            "inverted cut refused even with empty partitions"
+        );
+        let bad_req = stub_request(TimeSelection::Within(range(entry, 30.0, 10.0)));
+        assert!(
+            TimeSplit::plan(&obs, &bad_req, &[range(entry, 0.0, 50.0)]).is_err(),
+            "inverted request time range refused"
+        );
     }
 }

@@ -107,12 +107,23 @@ impl AwCoverage {
         let split = self
             .nonpositive
             .partition_point(|&sample| times[sample] < time);
-        let before = split.checked_sub(1).map(|last| {
+        let before = split.checked_sub(1).and_then(|last| {
             let epoch = times[self.nonpositive[last]];
-            self.nonpositive
-                [self.nonpositive[..split].partition_point(|&sample| times[sample] < epoch)]
+            let start = self.nonpositive[..split].partition_point(|&sample| times[sample] < epoch);
+            self.nonpositive[start..split]
+                .iter()
+                .copied()
+                .min_by_key(|&sample| self.rows[sample].0)
         });
-        let after = self.nonpositive.get(split).copied();
+        let after = self.nonpositive.get(split).and_then(|&first_after| {
+            let epoch = times[first_after];
+            let end =
+                split + self.nonpositive[split..].partition_point(|&sample| times[sample] == epoch);
+            self.nonpositive[split..end]
+                .iter()
+                .copied()
+                .min_by_key(|&sample| self.rows[sample].0)
+        });
         let distance = |sample: usize| (times[sample] - time).abs();
         let closest = [before, after].into_iter().flatten().min_by(|&a, &b| {
             distance(a)
@@ -156,8 +167,9 @@ impl AntennaPointing {
         if terms == 0 {
             return Err(invalid("no polynomial terms"));
         }
+        let expected_coefficients = samples.checked_mul(2).and_then(|n| n.checked_mul(terms));
         if origins_s.len() != samples
-            || coefficients.len() != samples * 2 * terms
+            || expected_coefficients != Some(coefficients.len())
             || intervals_s
                 .as_ref()
                 .is_some_and(|intervals| intervals.len() != samples)
@@ -264,10 +276,14 @@ impl AntennaPointing {
         let offset = time_s - self.origins_s[sample];
         let start = sample * 2 * self.terms;
         [0, 1].map(|axis| {
-            self.coefficients[start + axis * self.terms..start + (axis + 1) * self.terms]
+            let mut coeffs = self.coefficients
+                [start + axis * self.terms..start + (axis + 1) * self.terms]
                 .iter()
-                .rev()
-                .fold(0.0, |value, term| value * offset + term)
+                .rev();
+            let lead = *coeffs
+                .next()
+                .expect("pointing sample has at least one polynomial term");
+            coeffs.fold(lead, |value, &term| value * offset + term)
         })
     }
 }
@@ -317,6 +333,7 @@ impl PointingSeries {
     ///
     /// # Errors
     ///
+    /// [`ObservationError::InvalidRequest`] when `time_s` is not finite;
     /// [`ObservationError::InvalidStore`] when a sample evaluates to a
     /// non-finite direction.
     pub fn bracket(
@@ -324,6 +341,11 @@ impl PointingSeries {
         antenna: AntennaId,
         time_s: f64,
     ) -> Result<PointingBracket, ObservationError> {
+        if !time_s.is_finite() {
+            return Err(ObservationError::InvalidRequest {
+                reason: format!("pointing query time {time_s} s is not finite"),
+            });
+        }
         let Some(series) = self.antennas.get(&antenna) else {
             return Ok(PointingBracket::default());
         };
@@ -338,8 +360,8 @@ impl PointingSeries {
             coverage.covering(times, time_s)
         } else {
             series.intervals_s.as_ref().and_then(|intervals| {
-                let near = times.partition_point(|time| *time < time_s - series.reach_s)
-                    ..times.partition_point(|time| *time <= time_s + series.reach_s);
+                let near = times.partition_point(|time| time_s - *time > series.reach_s)
+                    ..times.partition_point(|time| *time - time_s <= series.reach_s);
                 near.filter(|sample| {
                     intervals[*sample] > 0.0
                         && (times[*sample] - time_s).abs() <= 0.5 * intervals[*sample]
@@ -387,33 +409,36 @@ impl PointingSeries {
     }
 
     /// At most the bytes the series holds on the heap: every antenna's
-    /// samples, by their capacities, and the map's nodes. A B-tree node has
-    /// room for 11 entries and, but for the root, holds at least 5, so the
-    /// nodes number at most one more than a fifth of the entries; each is
-    /// counted with its edges.
+    /// samples, by their capacities, and the map's nodes.
     #[must_use]
     pub fn held_bytes(&self) -> usize {
-        const NODE_ENTRIES: usize = 11;
-        let node = NODE_ENTRIES * size_of::<(AntennaId, AntennaPointing)>()
-            + (NODE_ENTRIES + 1) * size_of::<usize>()
-            + 2 * size_of::<usize>();
-        let samples: usize = self
-            .antennas
-            .values()
-            .map(|series| {
-                (series.times_s.capacity()
-                    + series.intervals_s.as_ref().map_or(0, Vec::capacity)
-                    + series.origins_s.capacity()
-                    + series.coefficients.capacity())
-                    * size_of::<f64>()
-                    + series.aw_coverage.as_ref().map_or(0, |coverage| {
-                        size_of::<AwCoverage>()
-                            + coverage.rows.capacity() * size_of::<(usize, f64)>()
-                            + coverage.nonpositive.capacity() * size_of::<usize>()
-                    })
-            })
-            .sum();
-        samples + (self.antennas.len() / 5 + 1) * node
+        let samples = self.antennas.values().fold(0usize, |total, series| {
+            let arrays = (series.times_s.capacity()
+                + series.intervals_s.as_ref().map_or(0, Vec::capacity)
+                + series.origins_s.capacity()
+                + series.coefficients.capacity())
+            .saturating_mul(size_of::<f64>());
+            let aw = series.aw_coverage.as_ref().map_or(0, |coverage| {
+                size_of::<AwCoverage>()
+                    .saturating_add(
+                        coverage
+                            .rows
+                            .capacity()
+                            .saturating_mul(size_of::<(usize, f64)>()),
+                    )
+                    .saturating_add(
+                        coverage
+                            .nonpositive
+                            .capacity()
+                            .saturating_mul(size_of::<usize>()),
+                    )
+            });
+            total.saturating_add(arrays).saturating_add(aw)
+        });
+        samples.saturating_add(casa_core::memory::btree_node_bytes::<
+            AntennaId,
+            AntennaPointing,
+        >(self.antennas.len()))
     }
 }
 
@@ -508,5 +533,77 @@ mod tests {
         assert!(new(vec![2.0, 1.0], 4).is_err());
         assert!(new(vec![1.0, 2.0], 3).is_err());
         assert!(new(vec![1.0, f64::NAN], 4).is_err());
+        assert!(
+            AntennaPointing::new(vec![1.0], None, vec![1.0], usize::MAX / 2 + 1, vec![]).is_err(),
+            "coefficient length overflow must be rejected"
+        );
+    }
+
+    #[test]
+    fn bracket_rejects_nonfinite_times_and_handles_constant_rounding_and_aw_ties() {
+        assert_eq!(PointingSeries::empty(DirectionRef::J2000).held_bytes(), 0);
+        let with = series(Some(vec![4.0, 6.0, 30.0, 0.0]));
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(
+                with.bracket(AntennaId(0), bad),
+                Err(ObservationError::InvalidRequest { .. })
+            ));
+        }
+
+        // Degree-0 polynomial is constant even if TIME_ORIGIN is NaN.
+        let constant = AntennaPointing::new(vec![10.0], None, vec![f64::NAN], 1, vec![0.5, -0.25])
+            .expect("constant pointing");
+        assert_eq!(constant.direction_at(0, 100.0), [0.5, -0.25]);
+
+        // Near-window binary search must match (t - time_s).abs() <= 0.5 * interval
+        // even at 1-ULP rounding boundaries.
+        let t_edge = 9_007_199_254_740_994.0_f64; // 2^53 + 2
+        let interval = 18_014_398_509_481_984.0_f64; // 2^54 -> half = 2^53
+        let mut edge_series = PointingSeries::empty(DirectionRef::J2000);
+        edge_series.antennas.insert(
+            AntennaId(0),
+            AntennaPointing::new(
+                vec![t_edge],
+                Some(vec![interval]),
+                vec![t_edge],
+                1,
+                vec![0.1, 0.2],
+            )
+            .expect("edge"),
+        );
+        let edge_bracket = edge_series
+            .bracket(AntennaId(0), 1.0)
+            .expect("edge bracket");
+        assert_eq!(edge_bracket.covering.map(|c| c.sample), Some(0));
+
+        // AW nonpositive equal-epoch tie-break picks the lowest physical row.
+        let aw = AntennaPointing::new(
+            vec![10.0, 10.0, 30.0, 30.0],
+            Some(vec![0.0, 0.0, 0.0, 0.0]),
+            vec![10.0, 10.0, 30.0, 30.0],
+            1,
+            vec![1.0, 0.0, 2.0, 0.0, 3.0, 0.0, 4.0, 0.0],
+        )
+        .expect("aw")
+        .with_aw_coverage(vec![(10, 20.0), (2, 20.0), (9, 20.0), (1, 20.0)])
+        .expect("aw coverage");
+        let mut aw_series = PointingSeries::empty(DirectionRef::J2000);
+        aw_series.antennas.insert(AntennaId(0), aw);
+        assert_eq!(
+            aw_series
+                .bracket(AntennaId(0), 15.0)
+                .expect("before tie")
+                .covering
+                .map(|c| c.sample),
+            Some(1)
+        );
+        assert_eq!(
+            aw_series
+                .bracket(AntennaId(0), 25.0)
+                .expect("after tie")
+                .covering
+                .map(|c| c.sample),
+            Some(3)
+        );
     }
 }

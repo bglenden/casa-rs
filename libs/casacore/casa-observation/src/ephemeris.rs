@@ -174,26 +174,47 @@ impl FieldEphemeris {
     /// distance at one.
     pub fn extrapolated_to(&self, times_mjd: &[f64]) -> Result<Self, ObservationError> {
         let last = self.times_mjd.len() - 1;
+        let mut prev = self.times_mjd[last];
+        for (offset, &time) in times_mjd.iter().enumerate() {
+            if !time.is_finite() || time <= prev {
+                return Err(ObservationError::InvalidRequest {
+                    reason: format!(
+                        "the ephemeris of {}: sample {}'s time is not finite and after the one before",
+                        self.name,
+                        self.times_mjd.len() + offset
+                    ),
+                });
+            }
+            prev = time;
+        }
         let span = self.times_mjd[last] - self.times_mjd[last - 1];
-        let mut disk = self.sub_observer_rad.clone();
-        let (mut times, mut directions, mut distances, mut velocities) = (
-            self.times_mjd.clone(),
-            self.directions_rad.clone(),
-            self.distances_m.clone(),
-            self.radial_velocities_m_s.clone(),
-        );
-        for time in times_mjd {
-            let factor = (time - self.times_mjd[last - 1]) / span;
-            let along =
-                |series: &[f64]| series[last - 1] + factor * (series[last] - series[last - 1]);
-            times.push(*time);
-            directions.push(along_angles(
+        let total = self.times_mjd.len() + times_mjd.len();
+        let copy_with_room = |src: &[f64]| {
+            let mut out = Vec::with_capacity(total);
+            out.extend_from_slice(src);
+            out
+        };
+        let mut times = copy_with_room(&self.times_mjd);
+        let mut directions = Vec::with_capacity(total);
+        directions.extend_from_slice(&self.directions_rad);
+        let mut distances = copy_with_room(&self.distances_m);
+        let mut velocities = copy_with_room(&self.radial_velocities_m_s);
+        let mut disk = self.sub_observer_rad.as_ref().map(|src| {
+            let mut out = Vec::with_capacity(total);
+            out.extend_from_slice(src);
+            out
+        });
+        for &time in times_mjd {
+            let step = (time - self.times_mjd[last]) / span;
+            let along = |series: &[f64]| series[last] + step * (series[last] - series[last - 1]);
+            times.push(time);
+            directions.push(extrapolate_angles(
                 self.directions_rad[last - 1],
                 self.directions_rad[last],
-                factor,
+                step,
             ));
             if let Some(angles) = &mut disk {
-                angles.push(along_angles(angles[last - 1], angles[last], factor));
+                angles.push(extrapolate_angles(angles[last - 1], angles[last], step));
             }
             distances.push(along(&self.distances_m));
             velocities.push(along(&self.radial_velocities_m_s));
@@ -334,6 +355,11 @@ fn along_angles([lon0, lat0]: [f64; 2], [lon1, lat1]: [f64; 2], factor: f64) -> 
     [lon1 + (factor - 1.0) * turn, lat0 + factor * (lat1 - lat0)]
 }
 
+fn extrapolate_angles([lon0, lat0]: [f64; 2], [lon1, lat1]: [f64; 2], step: f64) -> [f64; 2] {
+    let turn = (lon1 - lon0 + PI).rem_euclid(TAU) - PI;
+    [lon1 + step * turn, lat1 + step * (lat1 - lat0)]
+}
+
 fn interpolate(before: f64, after: f64, factor: f64) -> f64 {
     before + factor * (after - before)
 }
@@ -461,5 +487,50 @@ mod tests {
         let extended = disk.extrapolated_to(&[60001.5]).unwrap();
         assert!((extended.sub_observer_rad().unwrap()[3][0] - 0.3).abs() < 1e-12);
         assert!(extended.sub_observer_at(60002.0).is_none());
+        assert!(extended.sub_observer_at(59999.0).is_none());
+        assert!(extended.sub_observer_at(f64::NAN).is_none());
+        assert!(extended.sub_observer_at(f64::INFINITY).is_none());
+        assert!(extended.sub_observer_at(f64::NEG_INFINITY).is_none());
+        assert_eq!(extended.sub_observer_at(60000.0), Some([6.0, 0.1]));
+        assert_eq!(
+            extended.sub_observer_at(60001.5),
+            extended.sub_observer_rad().map(|angles| angles[3])
+        );
+    }
+
+    #[test]
+    fn extrapolated_to_prevalidates_and_keeps_exact_capacity() {
+        let base = ephemeris();
+        assert!(base.extrapolated_to(&[60_001.0]).is_err());
+        assert!(base.extrapolated_to(&[f64::NAN]).is_err());
+        assert!(base.extrapolated_to(&[f64::INFINITY]).is_err());
+        let same = base.extrapolated_to(&[]).expect("empty");
+        assert_eq!(same, base);
+
+        let added: Vec<f64> = (1..=10).map(|i| 60_001.0 + i as f64 * 0.5).collect();
+        let extended = base.extrapolated_to(&added).expect("extend");
+        let expected_bytes =
+            extended.name.capacity() + 13 * (3 * size_of::<f64>() + size_of::<[f64; 2]>());
+        assert_eq!(
+            extended.held_bytes(),
+            expected_bytes,
+            "extrapolated_to must not retain geometric excess capacity"
+        );
+
+        // Decreasing distance that crosses zero must be refused.
+        let approaching = FieldEphemeris::new(
+            "Comet",
+            vec![60_000.0, 60_001.0],
+            vec![[0.1, 0.0], [TAU - 0.1, 0.0]],
+            DirectionRef::ICRS,
+            vec![2.0e8, 1.0e8],
+            (vec![-10.0, -10.0], RadialVelocityRef::GEO),
+        )
+        .expect("approaching")
+        .with_sub_observer_rad(vec![[0.1, 0.0], [TAU - 0.1, 0.0]])
+        .expect("disk");
+        let retrograde = approaching.sub_observer_at(60_000.5).expect("midpoint");
+        assert!((retrograde[0] - TAU).abs() < 1e-12);
+        assert!(approaching.extrapolated_to(&[60_002.0]).is_err());
     }
 }

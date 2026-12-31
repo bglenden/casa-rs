@@ -108,7 +108,9 @@ impl BufferPool {
     /// Bytes the free buffers keep, from their capacities.
     #[must_use]
     pub fn free_bytes(&self) -> usize {
-        self.lock().iter().map(BatchBuffers::capacity_bytes).sum()
+        self.lock().iter().fold(0usize, |total, buffers| {
+            total.saturating_add(buffers.capacity_bytes())
+        })
     }
 
     /// Fill a free buffer, waiting for one, through `fill`; the buffer goes
@@ -119,8 +121,10 @@ impl BufferPool {
     /// [`ObservationError::PoolExhausted`] when the handle's wait limit
     /// passed with no buffer free (`fill` is then not called); as `fill`
     /// (which refuses a batch over the envelope through
-    /// [`BatchBuffers::begin`]); or [`ObservationError::InvalidBatch`] when
-    /// it returned without finishing a batch.
+    /// [`BatchBuffers::begin`]); [`ObservationError::OverBudget`] if the
+    /// buffer retained more than the pool's envelope; or
+    /// [`ObservationError::InvalidBatch`] when it returned without finishing
+    /// a batch.
     pub fn fill(
         &self,
         fill: impl FnOnce(&mut BatchBuffers) -> Result<(), ObservationError>,
@@ -135,6 +139,14 @@ impl BufferPool {
                 reason: "the cursor reported a batch it did not finish".to_string(),
             });
         }
+        let retained = filled.buffers.capacity_bytes();
+        if retained > self.shared.envelope {
+            return Err(ObservationError::OverBudget {
+                what: "pool buffer",
+                required: retained,
+                budget: self.shared.envelope,
+            });
+        }
         Ok(filled)
     }
 
@@ -144,7 +156,8 @@ impl BufferPool {
     ///
     /// # Errors
     ///
-    /// As [`BatchBuffers::pack`].
+    /// As [`BatchBuffers::pack`], or [`ObservationError::PoolExhausted`] if
+    /// the handle's wait limit passed.
     pub fn pack(
         &self,
         batch: &VisibilityBatch<'_>,
@@ -166,7 +179,9 @@ impl BufferPool {
     }
 
     fn take(&self) -> Result<BatchBuffers, ObservationError> {
-        let deadline = self.wait.map(|limit| Instant::now() + limit);
+        let deadline = self
+            .wait
+            .and_then(|limit| Instant::now().checked_add(limit));
         let mut free = self.lock();
         loop {
             if let Some(buffers) = free.pop() {
@@ -197,8 +212,11 @@ impl BufferPool {
 
     fn give(&self, mut buffers: BatchBuffers) {
         buffers.clear();
-        if buffers.capacity_bytes() > self.shared.envelope {
-            // Only a fill that failed after growing an array gets here.
+        if buffers.envelope() != Some(self.shared.envelope)
+            || buffers.capacity_bytes() > self.shared.envelope
+        {
+            // Restore the envelope if a fill replaced the buffer or grew an
+            // array past the pool's bound.
             buffers = BatchBuffers::with_envelope(self.shared.envelope);
         }
         self.lock().push(buffers);
@@ -447,5 +465,74 @@ mod tests {
         };
         assert_eq!(packed, 8);
         assert_eq!(pool.free(), 1);
+    }
+
+    #[test]
+    fn envelope_survives_replaced_buffers_and_rejects_oversized_fills() {
+        let small = {
+            let mut buffers = BatchBuffers::default();
+            fill(&mut buffers, |_, _| {}).expect("fill");
+            buffers.capacity_bytes()
+        };
+        let pool = BufferPool::new(1, small);
+
+        // Replacing the buffer with an un-enveloped small buffer must not strip
+        // the pool's envelope on return.
+        let lent = pool
+            .fill(|buffers| {
+                let mut fresh = BatchBuffers::default();
+                fill(&mut fresh, |_, _| {}).expect("fill");
+                *buffers = fresh;
+                Ok(())
+            })
+            .expect("within envelope");
+        assert!(lent.capacity_bytes() <= small);
+        drop(lent);
+        assert!(matches!(
+            pool.fill(|buffers| shaped(
+                buffers,
+                64,
+                Roles {
+                    values: true,
+                    ..NO_ROLES
+                }
+            )),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        // Growing past the envelope after begin must be refused before lending.
+        let over = pool.fill(|buffers| {
+            let mut huge = BatchBuffers::default();
+            shaped(
+                &mut huge,
+                64,
+                Roles {
+                    values: true,
+                    ..NO_ROLES
+                },
+            )?;
+            *buffers = huge;
+            Ok(())
+        });
+        assert!(matches!(over, Err(ObservationError::OverBudget { .. })));
+        assert_eq!(pool.free(), 1);
+        assert!(pool.free_bytes() <= small);
+    }
+
+    #[test]
+    fn max_duration_wait_and_panicking_fill_do_not_corrupt_pool() {
+        let pool = BufferPool::new(1, usize::MAX);
+        let limited = pool.waiting_at_most(Duration::MAX);
+        let batch = limited
+            .fill(|buffers| fill(buffers, |_, _| {}))
+            .expect("Duration::MAX must not panic");
+        drop(batch);
+
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = pool.fill(|_| panic!("boom during fill"));
+        }));
+        assert!(panic.is_err());
+        assert_eq!(pool.free(), 1, "panicking fill returns buffer to pool");
+        assert!(pool.fill(|buffers| fill(buffers, |_, _| {})).is_ok());
     }
 }

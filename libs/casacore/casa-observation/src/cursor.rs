@@ -190,18 +190,7 @@ impl<'o> Traversal<'o> {
         &'b mut self,
         buffers: &'b mut BatchBuffers,
     ) -> Result<Option<ReadEvent<'b>>, ObservationError> {
-        match self.turn() {
-            Turn::End => Ok(None),
-            Turn::GroupEnd(key) => Ok(Some(ReadEvent::GroupEnd(key))),
-            Turn::Batch(index) => {
-                self.cursors[index].fill(buffers)?;
-                let buffers: &'b BatchBuffers = buffers;
-                buffers
-                    .batch()
-                    .map(|batch| Some(ReadEvent::Batch(batch)))
-                    .ok_or_else(unfinished)
-            }
-        }
+        self.next_with(buffers, None)
     }
 
     /// The next event of the partitions in order, borrowing `buffers`,
@@ -219,6 +208,7 @@ impl<'o> Traversal<'o> {
             Turn::End => Ok(None),
             Turn::GroupEnd(key) => Ok(Some(ReadEvent::GroupEnd(key))),
             Turn::Batch(index) => {
+                buffers.clear();
                 self.cursors[index].fill_with(buffers, executor)?;
                 let buffers: &'b BatchBuffers = buffers;
                 buffers
@@ -379,6 +369,7 @@ pub trait VisibilityCursor {
             Step::End => Ok(None),
             Step::GroupEnd(key) => Ok(Some(ReadEvent::GroupEnd(key))),
             Step::Batch => {
+                buffers.clear();
                 self.fill_with(buffers, executor)?;
                 let buffers: &'b BatchBuffers = buffers;
                 buffers
@@ -440,5 +431,186 @@ impl<C: VisibilityCursor + ?Sized> VisibilityCursor for Box<C> {
 
     fn counters(&self) -> IoCounters {
         (**self).counters()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::buffers::tests::{catalogue, fill};
+    use crate::request::{NaturalBlocks, PartitionEstimate};
+    use crate::selection::TimeRuns;
+
+    enum Action {
+        Batch { finish: bool },
+        GroupEnd(GroupKey),
+    }
+
+    struct StubCursor {
+        catalogue: Arc<Catalogue>,
+        estimate: PartitionEstimate,
+        actions: VecDeque<Action>,
+        counters: IoCounters,
+    }
+
+    impl StubCursor {
+        fn new(actions: Vec<Action>, batches_read: usize) -> Self {
+            Self {
+                catalogue: catalogue(),
+                estimate: PartitionEstimate {
+                    partition: PartitionId(0),
+                    times: 2,
+                    time_runs: TimeRuns::whole(0..2),
+                    weights: None,
+                    baselines: 2,
+                    bytes_per_sample: 0,
+                    bytes_per_time: 0,
+                    scratch_bytes_per_sample: 0,
+                    chunk_row_cache_bytes: 0,
+                    io_staging_bytes: 0,
+                    decode_lane_bytes: 0,
+                    times_per_batch: 2,
+                    batches: 1,
+                    decode_units: 0,
+                    decoded_elements: 0,
+                    selected_elements: 0,
+                    natural_blocks: NaturalBlocks::default(),
+                    padded_fraction: 0.0,
+                },
+                actions: actions.into(),
+                counters: IoCounters {
+                    batches: batches_read,
+                    ..IoCounters::default()
+                },
+            }
+        }
+    }
+
+    impl VisibilityCursor for StubCursor {
+        fn catalogue(&self) -> &Arc<Catalogue> {
+            &self.catalogue
+        }
+
+        fn estimate(&self) -> &PartitionEstimate {
+            &self.estimate
+        }
+
+        fn step(&mut self) -> Step {
+            match self.actions.front() {
+                None => Step::End,
+                Some(Action::Batch { .. }) => Step::Batch,
+                Some(Action::GroupEnd(_)) => {
+                    let Some(Action::GroupEnd(key)) = self.actions.pop_front() else {
+                        unreachable!()
+                    };
+                    Step::GroupEnd(key)
+                }
+            }
+        }
+
+        fn fill(&mut self, buffers: &mut BatchBuffers) -> Result<(), ObservationError> {
+            let Some(Action::Batch { finish }) = self.actions.pop_front() else {
+                panic!("fill without Step::Batch");
+            };
+            self.counters.batches += 1;
+            if finish {
+                fill(buffers, |_, _| {})
+            } else {
+                Ok(())
+            }
+        }
+
+        fn counters(&self) -> IoCounters {
+            self.counters
+        }
+    }
+
+    #[test]
+    fn next_clears_stale_buffers_and_rejects_unfinished_fill() {
+        let mut cursor = StubCursor::new(
+            vec![
+                Action::Batch { finish: true },
+                Action::Batch { finish: false },
+            ],
+            0,
+        );
+        let mut buffers = BatchBuffers::default();
+        assert!(matches!(
+            cursor.next(&mut buffers).expect("first batch"),
+            Some(ReadEvent::Batch(_))
+        ));
+        assert!(matches!(
+            cursor.next(&mut buffers),
+            Err(ObservationError::InvalidBatch { .. })
+        ));
+        assert!(buffers.batch().is_none(), "stale batch must not linger");
+
+        let mut traversal = Traversal::new(
+            vec![Box::new(StubCursor::new(
+                vec![
+                    Action::Batch { finish: true },
+                    Action::Batch { finish: false },
+                ],
+                0,
+            ))],
+            Estimate::default(),
+        );
+        assert!(matches!(
+            traversal.next(&mut buffers).expect("first batch"),
+            Some(ReadEvent::Batch(_))
+        ));
+        assert!(matches!(
+            traversal.next(&mut buffers),
+            Err(ObservationError::InvalidBatch { .. })
+        ));
+    }
+
+    #[test]
+    fn traversal_advances_cursors_retries_after_pool_exhausted_and_sums_counters() {
+        let key = GroupKey {
+            partition: PartitionId(0),
+            field: None,
+            scan: None,
+            bin: 7,
+        };
+        let mut traversal = Traversal::new(
+            vec![
+                Box::new(StubCursor::new(
+                    vec![Action::Batch { finish: true }, Action::GroupEnd(key)],
+                    1,
+                )),
+                Box::new(StubCursor::new(vec![Action::Batch { finish: true }], 2)),
+            ],
+            Estimate::default(),
+        );
+        let pool = BufferPool::new(1, usize::MAX);
+        let limited = pool.waiting_at_most(Duration::ZERO);
+        let first = match traversal.next_owned(&limited).expect("first") {
+            OwnedEvent::Batch(batch) => batch,
+            other => panic!("expected batch, got {other:?}"),
+        };
+        // GroupEnd does not require a pool buffer.
+        assert!(matches!(
+            traversal.next_owned(&limited).expect("group end"),
+            OwnedEvent::GroupEnd(seen) if seen == key
+        ));
+        // Second cursor's batch hits PoolExhausted without consuming Step::Batch.
+        assert!(matches!(
+            traversal.next_owned(&limited),
+            Err(ObservationError::PoolExhausted { capacity: 1 })
+        ));
+        drop(first);
+        assert!(matches!(
+            traversal.next_owned(&limited).expect("retry second"),
+            OwnedEvent::Batch(_)
+        ));
+        assert!(matches!(
+            traversal.next_owned(&limited).expect("end"),
+            OwnedEvent::End
+        ));
+        assert_eq!(traversal.counters().batches, 5);
     }
 }

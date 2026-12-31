@@ -444,16 +444,22 @@ pub fn check_values(
                 value.role()
             ));
         }
-        let shapes: Vec<&[usize]> = match value {
-            PatchValues::Visibilities { values, written } => std::iter::once(values.shape())
-                .chain(written.iter().map(|mask| mask.shape()))
-                .collect(),
-            PatchValues::Flags { set, clear } => {
-                set.iter().chain(clear).map(|mask| mask.shape()).collect()
-            }
-            PatchValues::Weights { values, .. } => vec![values.shape()],
+        let shapes: [Option<&[usize]>; 2] = match value {
+            PatchValues::Visibilities { values, written } => [
+                Some(values.shape()),
+                written.as_ref().map(|mask| mask.shape()),
+            ],
+            PatchValues::Flags { set, clear } => [
+                set.as_ref().map(|mask| mask.shape()),
+                clear.as_ref().map(|mask| mask.shape()),
+            ],
+            PatchValues::Weights { values, .. } => [Some(values.shape()), None],
         };
-        if let Some(wrong) = shapes.iter().find(|actual| **actual != shape.as_slice()) {
+        if let Some(wrong) = shapes
+            .into_iter()
+            .flatten()
+            .find(|actual| *actual != shape.as_slice())
+        {
             return refuse(format!(
                 "patch value {index} has shape {wrong:?}; the batch's is {shape:?}"
             ));
@@ -493,13 +499,94 @@ pub fn check_values(
 /// Whether every sample and product has one value across channels.
 #[must_use]
 pub fn uniform_over_channels(values: &ArrayView3<'_, f32>) -> bool {
+    if values.shape()[1] <= 1 {
+        return true;
+    }
     values.axis_iter(Axis(0)).all(|sample| {
         let first = sample.index_axis(Axis(0), 0);
-        sample.axis_iter(Axis(0)).all(|channel| {
+        sample.axis_iter(Axis(0)).skip(1).all(|channel| {
             channel
                 .iter()
                 .zip(&first)
                 .all(|(a, b)| a.to_bits() == b.to_bits())
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use ndarray::Array3;
+
+    use super::*;
+    use crate::BatchBuffers;
+    use crate::buffers::tests::fill;
+
+    fn address(rule: WeightRule) -> BatchAddress {
+        let mut buffers = BatchBuffers::default();
+        fill(&mut buffers, |header, _| header.weight_rule = rule).expect("fill");
+        buffers.batch().expect("batch").address()
+    }
+
+    #[test]
+    fn uniform_over_channels_handles_empty_single_and_nan_cubes() {
+        let zero_ch = Array3::<f32>::zeros([4, 0, 2]);
+        assert!(uniform_over_channels(&zero_ch.view()));
+        let one_ch = Array3::from_elem([2, 1, 2], 3.0_f32);
+        assert!(uniform_over_channels(&one_ch.view()));
+        let nan_uniform = Array3::from_elem([2, 3, 2], f32::NAN);
+        assert!(uniform_over_channels(&nan_uniform.view()));
+        let mut diff = Array3::from_elem([2, 3, 1], 1.0_f32);
+        diff[[1, 2, 0]] = 2.0;
+        assert!(!uniform_over_channels(&diff.view()));
+    }
+
+    #[test]
+    fn check_values_and_refuse_payload_checks_enforce_patch_invariants() {
+        let addr = address(WeightRule::Stored);
+        assert_eq!(addr.shape(), [4, 2, 1]);
+        assert_eq!(addr.channels(), 0..2);
+        assert_eq!(addr.time().len(), 2);
+
+        let vis = Array3::from_elem([4, 2, 1], Complex32::new(1.0, 0.0));
+        let mut written = Array3::from_elem([4, 2, 1], false);
+        written[[2, 1, 0]] = true;
+        let vis_patch = PatchValues::Visibilities {
+            values: vis.view(),
+            written: Some(written.view()),
+        };
+        assert!(!vis_patch.writes_sample(0));
+        assert!(vis_patch.writes_sample(2));
+        assert!(!vis_patch.needs_payload());
+        check_values(&addr, &[WritableRole::Visibilities], &[vis_patch]).expect("valid vis");
+        refuse_payload_checks(&[vis_patch]).expect("vis allowed via address");
+
+        let set = Array3::from_elem([4, 2, 1], true);
+        let clear = Array3::from_elem([4, 2, 1], true);
+        let conflict_flags = PatchValues::Flags {
+            set: Some(set.view()),
+            clear: Some(clear.view()),
+        };
+        assert!(refuse_payload_checks(&[conflict_flags]).is_err());
+        assert!(check_values(&addr, &[WritableRole::Flags], &[conflict_flags]).is_err());
+
+        let mut weights = Array3::from_elem([4, 2, 1], 1.0_f32);
+        weights[[0, 1, 0]] = 2.0;
+        let non_uniform = PatchValues::Weights {
+            values: weights.view(),
+            channels: WeightChannels::All,
+        };
+        assert!(refuse_payload_checks(&[non_uniform]).is_err());
+        assert!(check_values(&addr, &[WritableRole::Weights], &[non_uniform]).is_err());
+
+        let uniform_w = Array3::from_elem([4, 2, 1], 1.0_f32);
+        let w_patch = PatchValues::Weights {
+            values: uniform_w.view(),
+            channels: WeightChannels::All,
+        };
+        check_values(&addr, &[WritableRole::Weights], &[w_patch]).expect("uniform stored");
+        let sigma_addr = address(WeightRule::InverseSigmaSquared);
+        assert!(check_values(&sigma_addr, &[WritableRole::Weights], &[w_patch]).is_err());
+        assert!(check_values(&addr, &[WritableRole::Flags], &[w_patch]).is_err());
+        assert!(check_values(&addr, &[], &[w_patch]).is_err());
+    }
 }

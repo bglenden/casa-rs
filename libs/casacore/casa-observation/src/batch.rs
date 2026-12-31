@@ -182,20 +182,44 @@ impl Validity<'_> {
     /// contents: `[sample, channel, correlation]` in standard order, true
     /// where excluded. For a consumer that reads the batch more than once
     /// and would otherwise evaluate the rule each time.
+    ///
+    /// # Panics
+    ///
+    /// If `shape`'s element count overflows `usize`, or disagrees with the
+    /// shape of any present payload view.
     pub fn mask_into(&self, mask: &mut Vec<bool>, shape: [usize; 3]) {
+        let len = shape[0]
+            .checked_mul(shape[1])
+            .and_then(|n| n.checked_mul(shape[2]))
+            .expect("validity mask size overflows");
         mask.clear();
-        mask.resize(shape.iter().product(), false);
+        mask.resize(len, false);
         if let Some(flags) = self.flags {
+            assert_eq!(
+                flags.shape(),
+                shape,
+                "flags shape disagrees with mask shape"
+            );
             for (slot, flag) in mask.iter_mut().zip(flags.iter()) {
                 *slot = *flag;
             }
         }
         if let Some(values) = self.values {
+            assert_eq!(
+                values.shape(),
+                shape,
+                "values shape disagrees with mask shape"
+            );
             for (slot, value) in mask.iter_mut().zip(values.iter()) {
                 *slot |= !value.is_finite();
             }
         }
         if let Some(weights) = self.weights {
+            assert_eq!(
+                weights.shape(),
+                shape,
+                "weights shape disagrees with mask shape"
+            );
             for (slot, weight) in mask.iter_mut().zip(weights.iter()) {
                 *slot |= !weight.is_finite();
             }
@@ -407,12 +431,116 @@ impl<'a> VisibilityBatch<'a> {
     ///
     /// If `range` is outside the batch or splits a time.
     pub fn sample_window(&self, range: Range<usize>) -> Result<Self, ObservationError> {
-        let per_time = self.samples_per_time().max(1);
+        let per_time = self.samples_per_time();
+        if per_time == 0 {
+            if range.start == 0 && range.end == 0 {
+                return self.time_window(0..0);
+            }
+            return Err(ObservationError::InvalidRequest {
+                reason: format!("sample window {range:?} outside the batch's 0 samples"),
+            });
+        }
         if !range.start.is_multiple_of(per_time) || !range.end.is_multiple_of(per_time) {
             return Err(ObservationError::InvalidRequest {
                 reason: format!("sample window {range:?} splits a time of {per_time} samples"),
             });
         }
         self.time_window(range.start / per_time..range.end / per_time)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ndarray::Array3;
+
+    use super::*;
+    use crate::BatchBuffers;
+    use crate::buffers::tests::fill;
+    use crate::catalogue::AntennaId;
+    use crate::request::Roles;
+
+    #[test]
+    fn shared_and_validity_evaluate_broadcast_and_nonfinite_cells() {
+        let mut buffers = BatchBuffers::default();
+        fill(&mut buffers, |header, arrays| {
+            header.roles = Roles::ALL;
+            arrays.values = vec![Complex32::new(1.0, 0.0); 8];
+            arrays.values[1] = Complex32::new(f32::NAN, 0.0);
+            arrays.flags[0] = true;
+            arrays.weights[2] = f32::INFINITY;
+            arrays.uvw = vec![0.0; 12];
+        })
+        .expect("fill");
+        let batch = buffers.batch().expect("batch");
+        assert_eq!(batch.channels(), 0..2);
+        assert_eq!(
+            batch.sample(3),
+            SampleCoordinate {
+                time_offset_s: 10.0,
+                baseline: OrderedBaseline {
+                    antenna1: AntennaId(1),
+                    antenna2: AntennaId(2),
+                },
+                field: FieldId(0),
+            }
+        );
+        assert_eq!(batch.interval_s(2), Some(10.0));
+        assert_eq!(batch.exposure_s(2), Some(10.0));
+        assert_eq!(batch.scan(2), Some(ScanId(0)));
+
+        let validity = batch.validity();
+        let mut mask = vec![true; 99];
+        validity.mask_into(&mut mask, batch.shape());
+        // Sample 0 ch 0 flagged, sample 0 ch 1 NaN value, sample 2 ch 0 & 1 Inf broadcast weight.
+        assert_eq!(
+            mask,
+            vec![true, true, false, false, true, true, false, false]
+        );
+        for s in 0..4 {
+            for c in 0..2 {
+                assert_eq!(validity.excluded(s, c, 0), mask[s * 2 + c]);
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "flags shape disagrees with mask shape")]
+    fn mask_into_panics_on_shape_mismatch() {
+        let flags = Array3::from_elem([2, 2, 1], true);
+        let validity = Validity {
+            flags: Some(flags.view()),
+            values: None,
+            weights: None,
+        };
+        let mut mask = Vec::new();
+        validity.mask_into(&mut mask, [4, 2, 1]);
+    }
+
+    #[test]
+    fn windows_validate_bounds_and_zero_baseline_edges() {
+        let mut buffers = BatchBuffers::default();
+        fill(&mut buffers, |_, _| {}).expect("fill");
+        let batch = buffers.batch().expect("batch");
+        let inverted = Range { start: 2, end: 1 };
+        assert!(batch.channel_window(inverted.clone()).is_err());
+        assert!(batch.channel_window(0..3).is_err());
+        assert!(batch.time_window(inverted).is_err());
+        assert!(batch.time_window(0..3).is_err());
+        assert!(batch.sample_window(1..3).is_err());
+        let empty_ch = batch.channel_window(1..1).expect("empty channel window");
+        assert_eq!(empty_ch.channels(), 1..1);
+        assert!(empty_ch.fragments.is_empty());
+        let empty_t = batch.sample_window(0..0).expect("empty sample window");
+        assert_eq!(empty_t.samples(), 0);
+
+        let zero_baselines = VisibilityBatch {
+            baselines: &[],
+            ..batch
+        };
+        assert!(zero_baselines.sample_window(0..1).is_err());
+        assert_eq!(
+            zero_baselines.sample_window(0..0).expect("0..0").samples(),
+            0
+        );
     }
 }
