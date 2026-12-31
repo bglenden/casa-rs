@@ -6,6 +6,7 @@ use crate::storage::table_control::{ColumnDescContents, DataManagerEntry};
 use crate::{ColumnSchema, DataManagerKind, EndianFormat, Table, TableOptions, TableSchema};
 use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
 
+#[allow(clippy::too_many_arguments)]
 fn write_minimal_ssm_file(
     path: &Path,
     bucket_size: u32,
@@ -362,7 +363,7 @@ fn f5_replace_scalars_guards_against_aliasing_cycles_and_preserves_valid_edits()
             &data_alias_path,
             &staged,
             &dm_entry,
-            &[str_desc.clone()],
+            std::slice::from_ref(&str_desc),
             &repl,
             1
         )
@@ -405,7 +406,7 @@ fn f5_replace_scalars_guards_against_aliasing_cycles_and_preserves_valid_edits()
             &new_alias_path,
             &staged2,
             &dm_entry,
-            &[str_desc.clone()],
+            std::slice::from_ref(&str_desc),
             &repl2,
             2
         )
@@ -426,7 +427,7 @@ fn f5_replace_scalars_guards_against_aliasing_cycles_and_preserves_valid_edits()
             &data_alias_path,
             &staged,
             &dm_entry,
-            &[str_desc.clone()],
+            std::slice::from_ref(&str_desc),
             &repl_extra,
             1,
         )
@@ -499,7 +500,7 @@ fn f5_replace_scalars_guards_against_aliasing_cycles_and_preserves_valid_edits()
                 &orig_f0,
                 &staged_f0,
                 &dm_entry,
-                &[str_desc.clone()],
+                std::slice::from_ref(&str_desc),
                 &map,
                 updated.len() as u64,
             )
