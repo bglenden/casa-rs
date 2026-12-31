@@ -170,22 +170,22 @@ impl From<casa_tables::TableError> for MeasuresDataError {
 }
 
 #[derive(Debug)]
-struct RuntimeTable {
+pub(crate) struct RuntimeTable {
     table: Table,
 }
 
 impl RuntimeTable {
-    fn open(path: &Path) -> Result<Self, MeasuresDataError> {
+    pub(crate) fn open(path: &Path) -> Result<Self, MeasuresDataError> {
         Ok(Self {
             table: Table::open(TableOptions::new(path))?,
         })
     }
 
-    fn row_count(&self) -> usize {
+    pub(crate) fn row_count(&self) -> usize {
         self.table.row_count()
     }
 
-    fn scalar_f64(&self, name: &str) -> Result<Vec<f64>, MeasuresDataError> {
+    pub(crate) fn scalar_f64(&self, name: &str) -> Result<Vec<f64>, MeasuresDataError> {
         self.table
             .column_accessor(name)?
             .scalar_cells_owned()?
@@ -343,6 +343,7 @@ impl fmt::Display for EopSummary {
 #[derive(Debug, Clone)]
 pub struct EopTable {
     entries: Vec<EopEntry>,
+    predicted_handoff: interp::PredictedHandoff,
     mjd_start: f64,
     mjd_end: f64,
 }
@@ -355,6 +356,7 @@ impl EopTable {
         let mjd_end = entries[entries.len() - 1].mjd;
         Ok(Self {
             entries,
+            predicted_handoff: interp::PredictedHandoff::SingleSeries,
             mjd_start,
             mjd_end,
         })
@@ -367,7 +369,10 @@ impl EopTable {
         Self::from_finals2000a(&content)
     }
 
-    fn from_entries(entries: Vec<EopEntry>) -> Result<Self, MeasuresDataError> {
+    fn from_entries(
+        entries: Vec<EopEntry>,
+        predicted_handoff: interp::PredictedHandoff,
+    ) -> Result<Self, MeasuresDataError> {
         if entries.is_empty() {
             return Err(MeasuresDataError::MissingData(
                 "EOP runtime tables produced no rows".to_string(),
@@ -377,14 +382,25 @@ impl EopTable {
         let mjd_end = entries[entries.len() - 1].mjd;
         Ok(Self {
             entries,
+            predicted_handoff,
             mjd_start,
             mjd_end,
         })
     }
 
-    /// Interpolate EOP values. An out-of-range MJD or NaN returns `None`.
+    /// Interpolate EOP values, using the overlapping predicted entry on the last
+    /// measured UTC day of a two-table snapshot. An out-of-range MJD, NaN, or
+    /// missing predicted handoff returns `None`.
     pub fn interpolate(&self, mjd: f64) -> Option<EopValues> {
-        interp::interpolate(self.entries(), mjd)
+        interp::interpolate(self.entries(), &self.predicted_handoff, mjd)
+    }
+
+    /// Return the overlapping predicted entry used on the last measured UTC day, if retained.
+    pub fn predicted_handoff(&self) -> Option<EopEntry> {
+        match self.predicted_handoff {
+            interp::PredictedHandoff::Entry(entry) => Some(entry),
+            interp::PredictedHandoff::SingleSeries | interp::PredictedHandoff::Missing => None,
+        }
     }
 
     /// Returns the covered MJD range.
@@ -512,6 +528,10 @@ impl MeasuresRuntime {
     ) -> Result<Self, MeasuresDataError> {
         let root = root.into();
         validate_measures_tree(&root)?;
+        Self::open_validated(root, policy)
+    }
+
+    fn open_validated(root: PathBuf, policy: RuntimePolicy) -> Result<Self, MeasuresDataError> {
         let provenance_path = root.join(INSTALLED_PROVENANCE_FILE);
         let provenance = if provenance_path.is_file() {
             let bytes = std::fs::read(&provenance_path).map_err(|error| {
@@ -586,21 +606,7 @@ impl MeasuresRuntime {
 
     /// Open the first complete discovered candidate using an explicit policy.
     pub fn open_discovered(policy: RuntimePolicy) -> Result<Self, MeasuresDataError> {
-        let candidates = Self::discover_candidates()?;
-        let candidate = candidates
-            .iter()
-            .find(|candidate| candidate.complete)
-            .ok_or_else(|| {
-                MeasuresDataError::RuntimePath(format!(
-                    "no complete measures runtime found; checked {}. Run `casars-update-measures` or set CASA_RS_MEASURESPATH to an existing CASA data directory",
-                    candidates
-                        .iter()
-                        .map(|candidate| candidate.path.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ))
-            })?;
-        Self::open(candidate.path.clone(), policy)
+        Self::open_validated(discover_complete_root()?, policy)
     }
 
     /// Directory backing this runtime and its lazily opened catalogues.
@@ -677,7 +683,7 @@ impl MeasuresRuntime {
     ///
     /// Returns a table-read error if the required measured or predicted data cannot be read.
     pub fn eop(&self) -> Result<&EopTable, MeasuresDataError> {
-        cached(&self.eop, || load_eop_from(&self.root))
+        cached(&self.eop, || interp::load_eop_from(&self.root))
     }
 
     /// Borrow the cached observatory catalogue, loading it on first access.
@@ -764,8 +770,7 @@ fn scientific_state_identity(
         }
     }
 
-    state.sequence_len(eop.entries.len())?;
-    for entry in &eop.entries {
+    let hash_eop = |state: &mut ScientificStateHasher, entry: &EopEntry| {
         state.float(entry.mjd);
         state.float(entry.x_arcsec);
         state.float(entry.y_arcsec);
@@ -774,6 +779,18 @@ fn scientific_state_identity(
         state.float(entry.dx_mas);
         state.float(entry.dy_mas);
         state.boolean(entry.is_predicted);
+    };
+    state.sequence_len(eop.entries.len())?;
+    for entry in &eop.entries {
+        hash_eop(&mut state, entry);
+    }
+    match &eop.predicted_handoff {
+        interp::PredictedHandoff::SingleSeries => state.raw(&[0]),
+        interp::PredictedHandoff::Missing => state.raw(&[1]),
+        interp::PredictedHandoff::Entry(entry) => {
+            state.raw(&[2]);
+            hash_eop(&mut state, entry);
+        }
     }
 
     state.sequence_len(observatories.entries().len())?;
@@ -1041,67 +1058,29 @@ fn validate_measures_tree(root: &Path) -> Result<(), MeasuresDataError> {
     }
 }
 
-fn load_eop_from(root: &Path) -> Result<EopTable, MeasuresDataError> {
-    let measured = RuntimeTable::open(&root.join("geodetic/IERSeop97"))?;
-    let predicted = RuntimeTable::open(&root.join("geodetic/IERSpredict"))?;
-    let measured_corrections = RuntimeTable::open(&root.join("geodetic/IERSeop2000"))?;
-    let predicted_corrections = RuntimeTable::open(&root.join("geodetic/IERSpredict2000"))?;
-
-    let measured_rows = eop_entries_from_table(&measured, &measured_corrections, false)?;
-    let mut combined = measured_rows;
-    let last_measured = combined
-        .last()
-        .map(|entry| entry.mjd)
-        .unwrap_or(f64::NEG_INFINITY);
-    for entry in eop_entries_from_table(&predicted, &predicted_corrections, true)? {
-        if entry.mjd > last_measured {
-            combined.push(entry);
+pub(crate) fn discover_complete_root() -> Result<PathBuf, MeasuresDataError> {
+    let mut checked = Vec::new();
+    if let Some(path) = configured_measures_path() {
+        if measures_tree_complete(&path) {
+            return Ok(path);
         }
+        checked.push(path);
     }
-
-    EopTable::from_entries(combined)
-}
-
-fn eop_entries_from_table(
-    table: &RuntimeTable,
-    correction_table: &RuntimeTable,
-    is_predicted: bool,
-) -> Result<Vec<EopEntry>, MeasuresDataError> {
-    let mjd = table.scalar_f64("MJD")?;
-    let x = table.scalar_f64("x")?;
-    let y = table.scalar_f64("y")?;
-    let dut1 = table.scalar_f64("dUT1")?;
-    let lod = table.scalar_f64("LOD")?;
-    let correction_mjd = correction_table.scalar_f64("MJD")?;
-    let dx = correction_table.scalar_f64("dX")?;
-    let dy = correction_table.scalar_f64("dY")?;
-    if correction_mjd != mjd {
-        return Err(MeasuresDataError::TableRead(
-            "legacy and IAU-2000 EOP tables have different MJD rows".to_string(),
-        ));
+    let path = default_measures_path()?;
+    if !checked.contains(&path) {
+        if measures_tree_complete(&path) {
+            return Ok(path);
+        }
+        checked.push(path);
     }
-    // MeasIERS::initMeas checks the span before using day offsets as row indices.
-    if let [first, .., last] = mjd.as_slice()
-        && last - first != (mjd.len() - 1) as f64
-    {
-        return Err(MeasuresDataError::TableRead(
-            "EOP MJD span does not match the daily row count".to_string(),
-        ));
-    }
-    let mut entries = Vec::with_capacity(table.row_count());
-    for row in 0..table.row_count() {
-        entries.push(EopEntry {
-            mjd: mjd[row],
-            x_arcsec: x[row],
-            y_arcsec: y[row],
-            dut1_seconds: dut1[row],
-            lod_seconds: lod[row],
-            dx_mas: dx[row] * 1000.0,
-            dy_mas: dy[row] * 1000.0,
-            is_predicted,
-        });
-    }
-    Ok(entries)
+    Err(MeasuresDataError::RuntimePath(format!(
+        "no complete measures runtime found; checked {}. Run `casars-update-measures` or set CASA_RS_MEASURESPATH to an existing CASA data directory",
+        checked
+            .iter()
+            .map(|candidate| candidate.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    )))
 }
 
 fn load_observatories_from(root: &Path) -> Result<ObservatoryCatalog, MeasuresDataError> {

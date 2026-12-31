@@ -4,9 +4,12 @@
 use casa_core::measures::direction::{DirectionRef, MDirection};
 use casa_core::measures::{EpochRef, MeasFrame};
 use casa_core::{ArrayValue, RecordValue, ScalarValue, Value};
-use casa_tables::{Table, TableColumn, TableOptions};
+use casa_tables::{
+    RequiredScalarColumnDestination, RequiredScalarColumnValuesMut, Table, TableColumn,
+    TableOptions,
+};
 
-use super::{MeasuresDataError, MeasuresRuntime};
+use super::MeasuresDataError;
 
 /// Casacore's default DE200 coefficients, read one time block at a time.
 pub struct PlanetaryEphemeris {
@@ -93,20 +96,31 @@ fn body_index(name: &str) -> Result<usize, MeasuresDataError> {
 impl PlanetaryTable {
     /// Open the DE200 table in the configured measures runtime.
     pub fn open_discovered() -> Result<Self, MeasuresDataError> {
-        let runtime = MeasuresRuntime::open_discovered(Default::default())?;
-        let table = Table::open(TableOptions::new(runtime.root().join("ephemerides/DE200")))?;
+        let root = crate::discover_complete_root()?;
+        let table = Table::open(TableOptions::new(root.join("ephemerides/DE200")))?;
         let keys = table.keywords();
-        let first_mjd = positive(keys, "MJD0")?;
-        let step_days = positive(keys, "dMJD")?;
-        let au_km = positive(keys, "AU")?;
-        let light_speed = 86400. * positive(keys, "CLIGHT")? / au_km;
-        let sun_mass = positive(keys, "GMS")? / light_speed.powi(2);
-        let sun_radius = positive(keys, "RADS").or_else(|_| positive(keys, "ASUN"))? / au_km;
-        let earth_moon_ratio = 1. + positive(keys, "EMRAT")?;
-        let Some(Value::Array(ArrayValue::Int32(layout))) = table
-            .column_keywords("x")
-            .and_then(|keys| keys.get("Description"))
-        else {
+        let first_mjd = keyword_min(keys, "MJD0", 10_000.0, false)?;
+        let step_days = keyword_min(keys, "dMJD", 8.0, false)?;
+        let au_km = keyword_min(keys, "AU", 1e8, false)?;
+        let light_speed = 86400. * keyword_min(keys, "CLIGHT", 2e5, false)? / au_km;
+        let sun_mass = keyword_min(keys, "GMS", 2e-4, false)? / light_speed.powi(2);
+        let sun_radius = keyword_min(keys, "RADS", 6e5, true)
+            .or_else(|_| keyword_min(keys, "ASUN", 6e5, true))?
+            / au_km;
+        let earth_moon_ratio = 1. + keyword_min(keys, "EMRAT", 10.0, false)?;
+        let Some(x_keywords) = table.column_keywords("x") else {
+            return Err(invalid("missing JPL coefficient description"));
+        };
+        if !matches!(
+            x_keywords.get("Rows"),
+            Some(Value::Scalar(ScalarValue::Int32(3)))
+        ) || !matches!(
+            x_keywords.get("Columns"),
+            Some(Value::Scalar(ScalarValue::Int32(13)))
+        ) {
+            return Err(invalid("invalid JPL coefficient layout"));
+        }
+        let Some(Value::Array(ArrayValue::Int32(layout))) = x_keywords.get("Description") else {
             return Err(invalid("missing JPL coefficient description"));
         };
         let layout = layout
@@ -120,6 +134,7 @@ impl PlanetaryTable {
                     .map_err(|_| invalid("negative JPL coefficient index"))?;
             }
         }
+        validate_endpoint(&table, first_mjd, step_days)?;
         Ok(Self {
             table,
             coefficients,
@@ -344,9 +359,69 @@ fn norm(a: [f64; 3]) -> f64 {
     a[0].hypot(a[1]).hypot(a[2])
 }
 
-fn positive(record: &RecordValue, key: &str) -> Result<f64, MeasuresDataError> {
+/// Check the terminal `MJD` row against `MJD0 + row_count * dMJD`, matching
+/// casacore's `MeasJPL::doInitMeas`. This stays O(1) (one bucket read in
+/// `IncrementalStMan`, no full-column scan or cache retention). It catches
+/// missing/extra rows and corrupted `MJD0`, `dMJD`, or terminal `MJD` labels;
+/// arbitrary edits to interior `MJD` labels with row count and endpoint
+/// intact are not detected without scanning every row (matching `MeasJPL.cc`).
+fn validate_endpoint(
+    table: &Table,
+    first_mjd: f64,
+    step_days: f64,
+) -> Result<(), MeasuresDataError> {
+    let row_count = table.row_count();
+    if row_count == 0 {
+        return Err(invalid("empty JPL table"));
+    }
+    let (Some(mjd0), Some(dmjd)) = (exact_i32(first_mjd), exact_i32(step_days)) else {
+        return Err(invalid("non-integer JPL grid keywords"));
+    };
+    let rows = i64::try_from(row_count).map_err(|_| invalid("JPL row count overflow"))?;
+    let expected = i64::from(mjd0)
+        .checked_add(
+            rows.checked_mul(i64::from(dmjd))
+                .ok_or_else(|| invalid("JPL date grid overflow"))?,
+        )
+        .filter(|value| value.unsigned_abs() <= (1u64 << 53))
+        .ok_or_else(|| invalid("JPL date grid overflow"))? as f64;
+    let mut terminal = Vec::with_capacity(1);
+    table.required_scalar_columns_for_rows_into(
+        &[row_count - 1],
+        &mut [RequiredScalarColumnDestination::new(
+            "MJD",
+            RequiredScalarColumnValuesMut::Float64(&mut terminal),
+        )],
+    )?;
+    let Some(&actual) = terminal.first() else {
+        return Err(invalid("missing terminal JPL MJD"));
+    };
+    if !actual.is_finite() || actual != expected {
+        return Err(invalid(format!(
+            "inconsistent JPL date grid: terminal MJD {actual} != expected {expected}"
+        )));
+    }
+    Ok(())
+}
+
+fn exact_i32(value: f64) -> Option<i32> {
+    (value.is_finite()
+        && value.fract() == 0.0
+        && value >= f64::from(i32::MIN)
+        && value <= f64::from(i32::MAX))
+    .then_some(value as i32)
+}
+
+fn keyword_min(
+    record: &RecordValue,
+    key: &str,
+    min: f64,
+    strict: bool,
+) -> Result<f64, MeasuresDataError> {
     match record.get(key) {
-        Some(Value::Scalar(ScalarValue::Float64(value))) if value.is_finite() && *value > 0. => {
+        Some(Value::Scalar(ScalarValue::Float64(value)))
+            if value.is_finite() && if strict { *value > min } else { *value >= min } =>
+        {
             Ok(*value)
         }
         _ => Err(invalid(format!("invalid JPL keyword {key}"))),
