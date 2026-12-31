@@ -62,6 +62,13 @@ pub(super) fn original_type_refusal(
         ParameterValue::ScalarArray(_) if name == "gaintable" && surface == "applycal" => {
             return type_refusal(surface, name, value);
         }
+        _ if matches!(
+            (surface, name),
+            ("uvcontsub", "fitspec") | ("phaseshift", "phasecenter")
+        ) =>
+        {
+            return type_refusal(surface, name, value);
+        }
         Float(_) | Array(_) => {}
         _ => return None,
     }

@@ -55,12 +55,24 @@ def _to_vishead_tuple(entry: Any) -> Any:
     return entry
 
 
+def _check_text_or_dict(
+    name: str,
+    value: Any,
+    schema_type_error: Callable[..., AssertionError],
+) -> None:
+    if value is None:
+        raise AssertionError(str({name: ["null value not allowed"] * 3}))
+    if not isinstance(value, (str, Mapping)):
+        raise schema_type_error(name, "cStr", "cDict")
+
+
 def call_wave2(
     name: str,
     values: dict[str, Any],
     arguments: Mapping[str, Any],
     run: Callable[..., Any],
 ) -> Any:
+    from ._errors import schema_type_error
     from ._runner import TaskExecutionError, TaskParameterError, _validate_required_path
 
     if name in _REQ_VIS_TASKS:
@@ -88,6 +100,7 @@ def call_wave2(
             _validate_required_path(values, "fitsidifile", raw, search_data=True)
 
     if name == "uvcontsub":
+        _check_text_or_dict("fitspec", arguments["fitspec"], schema_type_error)
         datacol = str(arguments["datacolumn"]).strip().lower()
         assert datacol in ("data", "corrected", "model", "float_data", "lag_data"), (
             f"Unsupported uvcontsub datacolumn: {arguments['datacolumn']}"
@@ -104,6 +117,7 @@ def call_wave2(
             raise ValueError("fitorder must be nonnegative")
     elif name == "phaseshift":
         pc = arguments["phasecenter"]
+        _check_text_or_dict("phasecenter", pc, schema_type_error)
         if not pc:
             raise ValueError("phasecenter parameter must be specified")
         outputvis = arguments["outputvis"]
