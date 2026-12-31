@@ -132,8 +132,10 @@ impl Quantity {
         if let Some(degrees) = read_angle(&mut angle, true) {
             return Quantity::new(degrees, "deg").map_err(|_| error());
         }
-        if let Some(days) = read_time(cursor, now_mjd) {
-            return Quantity::new(days, "d").map_err(|_| error());
+        match read_time(cursor, now_mjd) {
+            TimeRead::Days(days) => return Quantity::new(days, "d").map_err(|_| error()),
+            TimeRead::Overflow => return Err(error()),
+            TimeRead::NoMatch => {}
         }
         let value = cursor.get_double();
         let unit_text = cursor.rest();
@@ -236,20 +238,26 @@ pub fn casacore_unit_name(text: &str) -> String {
 }
 
 /// casacore's `MVTime(yy, mm, dd)`: the MJD of a calendar date, Julian before
-/// 1582-10-15 and Gregorian from then on, with no range checks.
-fn calendar_mjd(year: i32, month: i32, day: f64) -> f64 {
+/// 1582-10-15 and Gregorian from then on, with no calendar range checks.
+/// Returns `None` when signed calendar arithmetic overflows or produces a
+/// non-finite MJD.
+fn calendar_mjd(year: i32, month: i32, day: f64) -> Option<f64> {
     let (year, month) = if month < 3 {
-        (year - 1, month + 12)
+        (year.checked_sub(1)?, month.checked_add(12)?)
     } else {
         (year, month)
     };
-    let mut gregorian = 0;
+    let mut gregorian = 0_i32;
     if year > 1582 || (year == 1582 && (month > 10 || (month == 10 && day >= 15.0))) {
         let century = (f64::from(year) / 100.0).floor() as i32;
-        gregorian = 2 - century + century / 4;
+        gregorian = 2_i32.checked_sub(century)?.checked_add(century / 4)?;
     }
-    (365.25 * f64::from(year)).floor() + (30.6001 * f64::from(month + 1)).floor() + day - 679_006.0
-        + f64::from(gregorian)
+    let mjd = (365.25 * f64::from(year)).floor()
+        + (30.6001 * f64::from(month.checked_add(1)?)).floor()
+        + day
+        - 679_006.0
+        + f64::from(gregorian);
+    mjd.is_finite().then_some(mjd)
 }
 
 /// casacore's `MVAngle::read` in degrees. Only ISO timestamps can have
@@ -321,29 +329,43 @@ fn read_day_fraction(cursor: &mut Cursor<'_>, check_end: bool) -> Option<f64> {
     read_angle(cursor, check_end).map(|degrees| degrees / 360.0)
 }
 
+enum TimeRead {
+    Days(f64),
+    Overflow,
+    NoMatch,
+}
+
 /// casacore's `MVTime::read` in days.
-fn read_time(mut cursor: Cursor<'_>, now_mjd: f64) -> Option<f64> {
+fn read_time(mut cursor: Cursor<'_>, now_mjd: f64) -> TimeRead {
     let sign = cursor.get_sign();
     let days = if cursor.t_skip_string_nc("today")
         || cursor.t_skip_string_nc("now")
         || cursor.test_char(b'/')
     {
         if cursor.t_skip_all(b'/') || cursor.t_skip_all(b'-') || cursor.t_skip_all(b' ') {
-            read_day_fraction(&mut cursor, true)? + f64::from(now_mjd as i32)
+            let Some(fraction) = read_day_fraction(&mut cursor, true) else {
+                return TimeRead::NoMatch;
+            };
+            fraction + f64::from(now_mjd as i32)
         } else {
             now_mjd
         }
     } else {
-        read_calendar(&mut cursor)?
+        return read_calendar(&mut cursor, sign);
     };
-    cursor.at_end().then_some(days * sign)
+    if cursor.at_end() {
+        TimeRead::Days(days * sign)
+    } else {
+        TimeRead::NoMatch
+    }
 }
 
 /// The date (and optional time) part of `MVTime::read`, after the sign.
-fn read_calendar(cursor: &mut Cursor<'_>) -> Option<f64> {
-    let mut year = cursor.get_uint() as i32;
-    let mut month = 0;
-    let mut day = 0.0;
+fn read_calendar(cursor: &mut Cursor<'_>, sign: f64) -> TimeRead {
+    let year_raw = cursor.get_uint_checked();
+    let month_raw;
+    let mut last_raw = None;
+    let mut slash_day = 0.0;
     // Whether the leading number is an MJD day rather than a year.
     let mut mjd_day = false;
     if cursor.test_char(b'-') || cursor.test_alpha() {
@@ -351,60 +373,62 @@ fn read_calendar(cursor: &mut Cursor<'_>) -> Option<f64> {
             cursor.skip_one();
         }
         if cursor.test_alpha() {
-            let name = cursor.get_alpha()?;
+            let Some(name) = cursor.get_alpha() else {
+                return TimeRead::NoMatch;
+            };
             if name.len() < 3 {
-                return None;
+                return TimeRead::NoMatch;
             }
-            month = unique_prefix_index(name, &MONTHS)? as i32 + 1;
+            let Some(index) = unique_prefix_index(name, &MONTHS) else {
+                return TimeRead::NoMatch;
+            };
+            month_raw = Some(index as u32 + 1);
         } else {
-            month = if cursor.test_char(b'-') {
-                1
+            month_raw = if cursor.test_char(b'-') {
+                Some(1)
             } else {
-                cursor.get_uint() as i32
+                cursor.get_uint_checked()
             };
             if !cursor.test_char(b'-') {
-                return None;
+                return TimeRead::NoMatch;
             }
         }
         cursor.skip_all(b'-');
-        let mut last = cursor.get_uint() as i32;
-        if year > 1000 {
-            // FITS order: year-month-day.
-            day = f64::from(last);
-        } else {
-            // Day-month-year, with two-digit years in 1950-2049.
-            if last < 50 {
-                last += 2000;
-            } else if last < 100 {
-                last += 1900;
-            }
-            day = f64::from(year);
-            year = last;
-        }
+        last_raw = Some(cursor.get_uint_checked());
     } else if cursor.test_char(b'/') {
         if cursor.freq_char(b'/') > 1 {
             cursor.skip_one();
             if cursor.test_char(b'/') {
                 cursor.skip_one();
-                month = 1;
+                month_raw = Some(1);
             } else {
-                month = cursor.get_uint() as i32;
+                month_raw = cursor.get_uint_checked();
                 if !cursor.t_skip_all(b'/') {
-                    return None;
+                    return TimeRead::NoMatch;
                 }
             }
-            day = cursor.get_double();
+            slash_day = cursor.get_double();
         } else {
+            month_raw = Some(0);
             mjd_day = true;
         }
     } else {
-        return None;
+        return TimeRead::NoMatch;
     }
     let mut fraction = 0.0;
-    if cursor.t_skip_all(b'/') || cursor.t_skip_all(b'-') || cursor.t_skip_all(b' ') {
-        fraction = read_day_fraction(cursor, true)?;
+    if cursor.t_skip_all(b'/')
+        || cursor.t_skip_all(b'-')
+        || (cursor.t_skip_all(b' ') && !cursor.at_end())
+    {
+        let Some(day_fraction) = read_day_fraction(cursor, true) else {
+            return TimeRead::NoMatch;
+        };
+        fraction = day_fraction;
     } else if cursor.t_skip_all(b'T') {
-        fraction = read_day_fraction(cursor, false)?;
+        let Some(day_fraction) = read_day_fraction(cursor, false) else {
+            return TimeRead::NoMatch;
+        };
+        fraction = day_fraction;
         // An ISO 8601 zone offset, or a UTC `Z`.
         if cursor.test_char(b'+') || cursor.test_char(b'-') {
             let zone_sign = cursor.get_sign();
@@ -417,11 +441,52 @@ fn read_calendar(cursor: &mut Cursor<'_>) -> Option<f64> {
             cursor.t_skip_all(b'Z');
         }
     }
-    Some(if mjd_day {
-        fraction + f64::from(year)
+    if !cursor.at_end() {
+        return TimeRead::NoMatch;
+    }
+    // Check signed calendar bounds only after the input matches a date-time
+    // form, so large numeric quantities such as `5000000000Hz` still fall back.
+    let (Some(year_u), Some(month_u)) = (year_raw, month_raw) else {
+        return TimeRead::Overflow;
+    };
+    let (Ok(mut year), Ok(month)) = (i32::try_from(year_u), i32::try_from(month_u)) else {
+        return TimeRead::Overflow;
+    };
+    let day = if let Some(last_raw) = last_raw {
+        let Some(Ok(mut last)) = last_raw.map(i32::try_from) else {
+            return TimeRead::Overflow;
+        };
+        if year > 1000 {
+            // FITS order: year-month-day.
+            f64::from(last)
+        } else {
+            // Day-month-year, with two-digit years in 1950-2049.
+            if last < 50 {
+                last += 2000;
+            } else if last < 100 {
+                last += 1900;
+            }
+            let day = f64::from(year);
+            year = last;
+            day
+        }
     } else {
-        fraction + calendar_mjd(year, month, day)
-    })
+        slash_day
+    };
+    let base = if mjd_day {
+        f64::from(year)
+    } else {
+        let Some(mjd) = calendar_mjd(year, month, day) else {
+            return TimeRead::Overflow;
+        };
+        mjd
+    };
+    let days = (fraction + base) * sign;
+    if days.is_finite() {
+        TimeRead::Days(days)
+    } else {
+        TimeRead::Overflow
+    }
 }
 
 /// A byte cursor over the input, following casacore's `MUString`.
@@ -547,6 +612,18 @@ impl<'a> Cursor<'a> {
             value = value
                 .wrapping_mul(10)
                 .wrapping_add(u32::from(self.text[self.position] - b'0'));
+            self.position += 1;
+        }
+        value
+    }
+
+    /// Consumes all leading digits like [`get_uint`](Self::get_uint), returning
+    /// `None` if they overflow `u32`.
+    fn get_uint_checked(&mut self) -> Option<u32> {
+        let mut value: Option<u32> = Some(0);
+        while self.test_num() {
+            let digit = u32::from(self.text[self.position] - b'0');
+            value = value.and_then(|v| v.checked_mul(10)?.checked_add(digit));
             self.position += 1;
         }
         value

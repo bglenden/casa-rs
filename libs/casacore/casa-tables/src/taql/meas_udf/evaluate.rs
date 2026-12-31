@@ -684,7 +684,17 @@ pub(super) fn meas_doppler(args: &[ExprValue], fn_name: &str) -> Result<ExprValu
         })?;
         MDoppler::new(ms / c.value(), DopplerRef::BETA)
     } else {
-        let value = args[1].to_float()?;
+        let value = match &args[1] {
+            ExprValue::Int(_) | ExprValue::Float(_) => args[1].to_float()?,
+            other => {
+                return Err(TaqlError::TypeError {
+                    message: format!(
+                        "{fn_name}: expected a numeric doppler value, got {}",
+                        other.type_name()
+                    ),
+                });
+            }
+        };
         let src = if args.len() == 3 {
             parse_ref(&args[2], fn_name)?
         } else {
