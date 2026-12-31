@@ -322,3 +322,116 @@ fn corrupt_second_tile_checksum(path: &Path) {
     bytes[28..32].copy_from_slice(&header_crc.to_be_bytes());
     fs::write(path, bytes).unwrap();
 }
+
+#[test]
+fn pack_members_preserves_sources_and_cleans_up_on_copy_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let good = dir.join("table.f0");
+    fs::write(&good, b"hello multifile").unwrap();
+    let bad_dir = dir.join("table.f1");
+    fs::create_dir(&bad_dir).unwrap();
+
+    // Reading a directory triggers an I/O error after table.mf is created.
+    let err = write::pack_members(
+        dir,
+        64,
+        1,
+        [
+            (Some(good.clone()), "table.f0".into()),
+            (Some(bad_dir), "table.f1".into()),
+        ],
+    )
+    .unwrap_err();
+    let _ = err;
+    assert!(
+        !dir.join("table.mf").exists(),
+        "failed pack_members must remove partial table.mf"
+    );
+    assert!(
+        good.exists(),
+        "pack_members must not delete source manager files"
+    );
+
+    // Succeeding pack_members also leaves source files intact for caller cleanup after table.dat publish.
+    write::pack_members(dir, 64, 1, [(Some(good.clone()), "table.f0".into())]).unwrap();
+    assert!(dir.join("table.mf").is_file());
+    assert!(good.exists());
+}
+
+#[test]
+fn rejects_deleted_slot_with_nonzero_length_and_mismatched_continuation_used_count() {
+    use casa_aipsio::AipsIo;
+    use std::io::Cursor;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let block_size = 96usize;
+    let payload = block_size - CONTINUATION_POINTER;
+    let build_image = |name: &str, cont_blocks: &[i64], used1: u32, block_count: usize| {
+        let mut stream = Cursor::new(vec![0u8; LEAD_V2]);
+        stream.set_position(LEAD_V2 as u64);
+        let mut io = AipsIo::new_write_only(stream);
+        io.putstart("MultiFile", 2).unwrap();
+        io.putstart("Block", 1).unwrap();
+        io.put_u32(1).unwrap();
+        io.put_string(name).unwrap();
+        io.put_i64(16).unwrap();
+        io.put_bool(false).unwrap();
+        io.putend().unwrap();
+        io.putend().unwrap();
+        let mut hdr = io
+            .into_inner_typed::<Cursor<Vec<u8>>>()
+            .unwrap()
+            .into_inner();
+        let append = |buf: &mut Vec<u8>, vals: &[i64]| {
+            for &v in vals {
+                buf.extend_from_slice(&v.to_be_bytes());
+            }
+        };
+        append(&mut hdr, &[1, 1, 0, 0]);
+        append(&mut hdr, &[cont_blocks.len() as i64]);
+        append(&mut hdr, cont_blocks);
+        append(&mut hdr, &[0]);
+        hdr.extend_from_slice(&used1.to_be_bytes());
+        hdr.extend_from_slice(&0u32.to_be_bytes());
+        let len = hdr.len();
+        assert!(len > block_size + payload && len <= block_size + 2 * payload);
+        hdr[8..16].copy_from_slice(&2u64.to_be_bytes());
+        hdr[16..24].copy_from_slice(&1u64.to_be_bytes());
+        hdr[24..28].copy_from_slice(&2u32.to_be_bytes());
+        hdr[32..40].copy_from_slice(&(len as u64).to_be_bytes());
+        hdr[40..48].copy_from_slice(&(block_size as u64).to_be_bytes());
+        hdr[48..56].copy_from_slice(&(block_count as u64).to_be_bytes());
+
+        let mut img = vec![0u8; block_count * block_size];
+        img[..block_size].copy_from_slice(&hdr[..block_size]);
+        // Continuation block 2 -> next=3
+        img[2 * block_size..2 * block_size + 8].copy_from_slice(&3u64.to_be_bytes());
+        img[2 * block_size + 8..3 * block_size]
+            .copy_from_slice(&hdr[block_size..block_size + payload]);
+        // Continuation block 3 -> next=0
+        let rest = &hdr[block_size + payload..];
+        img[3 * block_size + 8..3 * block_size + 8 + rest.len()].copy_from_slice(rest);
+        img
+    };
+
+    // Case 1 (F9): Deleted slot ("") claiming byte_count = 16 and block 1.
+    let mf_deleted = path.join("deleted_nonzero.mf");
+    fs::write(&mf_deleted, build_image("", &[2, 3], 2, 4)).unwrap();
+    let err = MultiFile::open(&mf_deleted)
+        .err()
+        .expect("must reject deleted slot with non-zero length");
+    assert!(
+        err.to_string().contains("deleted MultiFile slot"),
+        "got {err}"
+    );
+
+    // Case 2 (F10): Actual continuation chain is [2, 3], but directory claims used=3 ([2, 3, 4]).
+    let mf_cont = path.join("bad_cont_used.mf");
+    fs::write(&mf_cont, build_image("table.f0", &[2, 3, 4], 3, 5)).unwrap();
+    let err = MultiFile::open(&mf_cont)
+        .err()
+        .expect("must reject continuation directory with mismatched used count");
+    assert!(err.to_string().contains("continuation chain"), "got {err}");
+}

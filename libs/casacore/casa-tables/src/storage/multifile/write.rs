@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Cursor, Seek, SeekFrom, Write};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use casa_aipsio::AipsIo;
@@ -51,21 +51,36 @@ pub(crate) fn pack_staged_manager_files(
         .map(|manager| manager.seq_nr)
         .collect::<BTreeSet<_>>();
     let control = StagedTableDat::for_existing_table(root)?;
-    if !managers.is_empty() {
+    let member_files = if managers.is_empty() {
+        Vec::new()
+    } else {
+        member_paths(root, &managers)?
+    };
+    let created_archive = !managers.is_empty();
+    if created_archive {
         pack_members(
             root,
             block_size,
             1,
-            member_paths(root, &managers)?
-                .into_iter()
-                .map(|(path, name)| (Some(path), name)),
+            member_files
+                .iter()
+                .map(|(path, name)| (Some(path.clone()), name.clone())),
         )?;
     }
     descriptor.column_set.storage = Some(ColumnSetStorage {
         kind: ColumnSetStorage::MULTI_FILE,
         block_size: block_size as i32,
     });
-    control.publish(&descriptor)
+    if let Err(error) = control.publish(&descriptor) {
+        if created_archive {
+            let _ = fs::remove_file(root.join("table.mf"));
+        }
+        return Err(error);
+    }
+    for (path, _) in member_files {
+        fs::remove_file(path)?;
+    }
+    Ok(())
 }
 
 pub(super) fn pack_members(
@@ -98,25 +113,33 @@ pub(super) fn pack_members(
         .checked_mul(block_size as u64)
         .ok_or_else(|| format_error("MultiFile output extent overflow"))?;
     let path = root.join("table.mf");
-    let mut output = OpenOptions::new().write(true).create_new(true).open(path)?;
-    output.set_len(extent)?;
-    for member in &members {
-        let Some(path) = &member.path else {
-            continue;
-        };
-        let mut source = File::open(path)?;
-        output.seek(SeekFrom::Start(member.first_block * block_size as u64))?;
-        let written = io::copy(&mut source, &mut output)?;
-        if written != member.size {
-            return Err(format_error(
-                "staged manager file changed during MultiFile packing",
-            ));
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    let write_result = (|| -> Result<(), StorageError> {
+        output.set_len(extent)?;
+        for member in &members {
+            let Some(source_path) = &member.path else {
+                continue;
+            };
+            let source = File::open(source_path)?;
+            output.seek(SeekFrom::Start(member.first_block * block_size as u64))?;
+            let written = io::copy(&mut source.take(member.size.saturating_add(1)), &mut output)?;
+            if written != member.size {
+                return Err(format_error(
+                    "staged manager file changed during MultiFile packing",
+                ));
+            }
         }
-    }
-    write_header(&mut output, &header, block_size, next_block, block_count)?;
-    output.sync_all()?;
-    for path in members.into_iter().filter_map(|member| member.path) {
-        fs::remove_file(path)?;
+        write_header(&mut output, &header, block_size, next_block, block_count)?;
+        output.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        drop(output);
+        let _ = fs::remove_file(&path);
+        return Err(error);
     }
     Ok(())
 }

@@ -120,7 +120,10 @@ impl Index {
         };
         let bdfs = header.bdfs;
         let count = checked_count(&mut io, size, 56)?;
-        let mut descriptors = Vec::with_capacity(count);
+        let mut descriptors = Vec::new();
+        descriptors
+            .try_reserve_exact(count)
+            .map_err(|_| invalid("ASDM descriptor table exceeds available memory"))?;
         let mut previous_end = 0;
         for _ in 0..count {
             let descriptor = Descriptor::read(&mut io, size, bdfs.len())?;
@@ -251,7 +254,10 @@ fn checked_count(io: &mut AipsIo, size: u64, min_bytes: u64) -> Result<usize, St
 
 fn read_bdf_name(io: &mut AipsIo, size: u64) -> Result<PathBuf, StorageError> {
     let length = checked_count(io, size, 1)?;
-    let mut name = vec![0; length];
+    let mut name = Vec::new();
+    name.try_reserve_exact(length)
+        .map_err(|_| invalid("ASDM BDF path exceeds available memory"))?;
+    name.resize(length, 0);
     io.get_u8_into(&mut name)?;
     let name = String::from_utf8(name).map_err(|_| invalid("non-UTF-8 BDF path"))?;
     Ok(PathBuf::from(name))
@@ -505,7 +511,20 @@ impl Reader<'_> {
         let shape = descriptor.shape(column)?;
         let layout = IxDyn(&shape).f();
         match column {
-            Column::Flag => return Ok(ArrayValue::Bool(ArrayD::from_elem(layout, false))),
+            Column::Flag => {
+                let count = shape
+                    .iter()
+                    .try_fold(1usize, |n, &d| n.checked_mul(d))
+                    .ok_or_else(|| invalid("ASDM FLAG array shape overflows"))?;
+                let mut flags = Vec::new();
+                flags
+                    .try_reserve_exact(count)
+                    .map_err(|_| invalid("ASDM FLAG allocation exceeds available memory"))?;
+                flags.resize(count, false);
+                return Ok(ArrayValue::Bool(
+                    ArrayD::from_shape_vec(layout, flags).map_err(shape_error)?,
+                ));
+            }
             Column::Weight => return Ok(ArrayValue::Float32(ArrayD::from_elem(layout, 1.))),
             Column::Data | Column::FloatData => {}
         }
@@ -525,12 +544,12 @@ impl Reader<'_> {
             &self.bytes
         };
         let value = if matches!(column, Column::FloatData) {
-            let values = bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|bytes| float32(bytes, order))
-                .collect();
+            let chunks = bytes.as_chunks::<4>().0;
+            let mut values = Vec::new();
+            values
+                .try_reserve_exact(chunks.len())
+                .map_err(|_| invalid("ASDM FLOAT_DATA allocation exceeds available memory"))?;
+            values.extend(chunks.iter().map(|bytes| float32(bytes, order)));
             ArrayValue::Float32(ArrayD::from_shape_vec(layout, values).map_err(shape_error)?)
         } else {
             let mut values = Vec::new();
@@ -587,6 +606,10 @@ impl Reader<'_> {
     fn read_payload(&mut self, offset: u64, bytes: u64) -> Result<(), StorageError> {
         let bytes = usize::try_from(bytes).map_err(|_| invalid("payload size overflows"))?;
         self.cached_block = None;
+        self.bytes.clear();
+        self.bytes
+            .try_reserve_exact(bytes)
+            .map_err(|_| invalid("ASDM payload allocation exceeds available memory"))?;
         self.bytes.resize(bytes, 0);
         let bdf = self.open.as_mut().expect("opened BDF");
         bdf.file.seek(SeekFrom::Start(offset))?;
