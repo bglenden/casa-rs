@@ -815,52 +815,58 @@ pub(super) fn resident_array_cells_owned(
 ) -> Result<Vec<Option<ArrayValue>>, TableError> {
     let rows = table.rows()?;
     let undefined = table.inner.undefined_cells()?;
-    row_indices
-        .iter()
-        .map(|&row_index| {
-            let row = rows.get(row_index).ok_or(TableError::RowOutOfBounds {
-                row_index,
-                row_count: rows.len(),
-            })?;
-            if undefined
-                .get(row_index)
-                .is_some_and(|set| set.contains(column))
-            {
-                return Ok(None);
-            }
-            match row.get(column) {
-                Some(Value::Array(array)) => Ok(Some(array.clone())),
-                Some(value) => Err(TableError::ColumnTypeMismatch {
+    let mut values = Vec::with_capacity(row_indices.len());
+    for &row_index in row_indices {
+        let row = rows.get(row_index).ok_or(TableError::RowOutOfBounds {
+            row_index,
+            row_count: rows.len(),
+        })?;
+        if undefined
+            .get(row_index)
+            .is_some_and(|set| set.contains(column))
+        {
+            values.push(None);
+            continue;
+        }
+        let cell = match row.get(column) {
+            Some(Value::Array(array)) => Some(array.clone()),
+            Some(value) => {
+                return Err(TableError::ColumnTypeMismatch {
                     row_index,
                     column: column.to_string(),
                     expected: "array",
                     found: value.kind(),
-                }),
-                None => Ok(None),
+                });
             }
-        })
-        .collect()
+            None => None,
+        };
+        values.push(cell);
+    }
+    Ok(values)
 }
 
 pub(super) fn resident_scalar_cells_owned(
     table: &Table,
     column: &str,
 ) -> Result<Vec<Option<ScalarValue>>, TableError> {
-    table
-        .rows()?
-        .iter()
-        .enumerate()
-        .map(|(row_index, row)| match row.get(column) {
-            Some(Value::Scalar(scalar)) => Ok(Some(scalar.clone())),
-            Some(value) => Err(TableError::ColumnTypeMismatch {
-                row_index,
-                column: column.to_string(),
-                expected: "scalar",
-                found: value.kind(),
-            }),
-            None => Ok(None),
-        })
-        .collect()
+    let rows = table.rows()?;
+    let mut values = Vec::with_capacity(rows.len());
+    for (row_index, row) in rows.iter().enumerate() {
+        let cell = match row.get(column) {
+            Some(Value::Scalar(scalar)) => Some(scalar.clone()),
+            Some(value) => {
+                return Err(TableError::ColumnTypeMismatch {
+                    row_index,
+                    column: column.to_string(),
+                    expected: "scalar",
+                    found: value.kind(),
+                });
+            }
+            None => None,
+        };
+        values.push(cell);
+    }
+    Ok(values)
 }
 
 pub(super) fn resident_scalar_cells_owned_for_rows(
@@ -869,25 +875,27 @@ pub(super) fn resident_scalar_cells_owned_for_rows(
     row_indices: &[usize],
 ) -> Result<Vec<Option<ScalarValue>>, TableError> {
     let rows = table.rows()?;
-    row_indices
-        .iter()
-        .map(|&row_index| {
-            let row = rows.get(row_index).ok_or(TableError::RowOutOfBounds {
-                row_index,
-                row_count: rows.len(),
-            })?;
-            match row.get(column) {
-                Some(Value::Scalar(scalar)) => Ok(Some(scalar.clone())),
-                Some(value) => Err(TableError::ColumnTypeMismatch {
+    let mut values = Vec::with_capacity(row_indices.len());
+    for &row_index in row_indices {
+        let row = rows.get(row_index).ok_or(TableError::RowOutOfBounds {
+            row_index,
+            row_count: rows.len(),
+        })?;
+        let cell = match row.get(column) {
+            Some(Value::Scalar(scalar)) => Some(scalar.clone()),
+            Some(value) => {
+                return Err(TableError::ColumnTypeMismatch {
                     row_index,
                     column: column.to_string(),
                     expected: "scalar",
                     found: value.kind(),
-                }),
-                None => Ok(None),
+                });
             }
-        })
-        .collect()
+            None => None,
+        };
+        values.push(cell);
+    }
+    Ok(values)
 }
 
 #[cfg(test)]
@@ -1216,5 +1224,51 @@ mod tests {
             Err(TableError::Schema(message)) if message.contains("duplicate column")
         ));
         assert_eq!(table.row_count(), 0);
+    }
+
+    #[test]
+    fn resident_owned_cell_reads_preserve_exact_vec_capacity() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::array_fixed("dir", PrimitiveType::Float64, vec![2]),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        for i in 0..19i32 {
+            table
+                .add_row(RecordValue::new(vec![
+                    RecordField::new("id", Value::Scalar(ScalarValue::Int32(i))),
+                    RecordField::new(
+                        "dir",
+                        Value::Array(ArrayValue::from_f64_vec(vec![f64::from(i), 0.0])),
+                    ),
+                ]))
+                .unwrap();
+        }
+        let rows: Vec<usize> = (0..19).collect();
+        let arrays_cached = table
+            .column_accessor("dir")
+            .unwrap()
+            .array_cells_owned(&rows)
+            .unwrap();
+        let arrays_uncached = table
+            .column_accessor("dir")
+            .unwrap()
+            .array_cells_owned_uncached(&rows)
+            .unwrap();
+        let scalars_all = table
+            .column_accessor("id")
+            .unwrap()
+            .scalar_cells_owned()
+            .unwrap();
+        let scalars_rows = table
+            .column_accessor("id")
+            .unwrap()
+            .scalar_cells_owned_for_rows(&rows)
+            .unwrap();
+        assert_eq!(arrays_cached.capacity(), 19);
+        assert_eq!(arrays_uncached.capacity(), 19);
+        assert_eq!(scalars_all.capacity(), 19);
+        assert_eq!(scalars_rows.capacity(), 19);
     }
 }
