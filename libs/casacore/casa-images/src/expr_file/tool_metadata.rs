@@ -21,7 +21,11 @@ fn decode_value(value: &Json) -> Result<Value, ImageError> {
         Json::Bool(value) => ScalarValue::Bool(*value),
         Json::Number(value) => match value.as_i64() {
             Some(integer) => ScalarValue::Int64(integer),
-            None => ScalarValue::Float64(value.as_f64().expect("JSON number")),
+            None => ScalarValue::Float64(value.as_f64().ok_or_else(|| {
+                ImageError::CasaSelection(
+                    "Json error: JsonValue::getDouble - invalid data type".into(),
+                )
+            })?),
         },
         Json::String(value) => ScalarValue::String(value.clone()),
         Json::Object(_) => match decode_complex(value) {

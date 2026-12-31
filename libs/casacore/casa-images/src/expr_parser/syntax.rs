@@ -3,10 +3,56 @@
 use super::*;
 use crate::image_expr_lel::IndexSelection;
 
+/// Maximum nesting depth for recursive-descent expression parsing.
+const MAX_PARSE_DEPTH: usize = 256;
+
+/// Maximum number of elements materialized by a non-`indexin` integer range literal.
+const MAX_INT_ARRAY_ELEMENTS: usize = 1_048_576;
+
+/// Exact 64-bit integer provenance for numeric literals, preserved across unary
+/// signs and parentheses so `indexin()` never loses precision above `2^24`/`2^53`.
+#[derive(Clone, Copy)]
+enum ExactInt {
+    None,
+    Signed(i64),
+    /// Positive literal `9223372036854775808` (`1 << 63`), valid only if negated to `i64::MIN`.
+    PosMinI64,
+    Overflow,
+}
+
+impl ExactInt {
+    fn from_unsigned_digits(text: &str) -> Self {
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return Self::None;
+        }
+        match text.parse::<u64>() {
+            Ok(n) => match i64::try_from(n) {
+                Ok(signed) => Self::Signed(signed),
+                Err(_) if n == (i64::MAX as u64) + 1 => Self::PosMinI64,
+                Err(_) => Self::Overflow,
+            },
+            Err(_) => Self::Overflow,
+        }
+    }
+
+    fn negated(self) -> Self {
+        match self {
+            Self::None => Self::None,
+            Self::Signed(n) => match n.checked_neg() {
+                Some(neg) => Self::Signed(neg),
+                None => Self::PosMinI64,
+            },
+            Self::PosMinI64 => Self::Signed(i64::MIN),
+            Self::Overflow => Self::Overflow,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ScalarLiteral {
     pub(super) value: f64,
     pub(super) single_precision: bool,
+    exact_int: ExactInt,
 }
 
 impl ScalarLiteral {
@@ -14,6 +60,7 @@ impl ScalarLiteral {
         Self {
             value,
             single_precision: false,
+            exact_int: ExactInt::None,
         }
     }
 
@@ -21,6 +68,42 @@ impl ScalarLiteral {
         Self {
             value: f64::from(value),
             single_precision: true,
+            exact_int: ExactInt::None,
+        }
+    }
+
+    fn with_exact_int(mut self, exact_int: ExactInt) -> Self {
+        self.exact_int = exact_int;
+        self
+    }
+
+    fn negated(mut self) -> Self {
+        self.value = -self.value;
+        self.exact_int = self.exact_int.negated();
+        self
+    }
+
+    fn into_exact_i64(self, position: usize) -> Result<i64, ExprParseError> {
+        const DOUBLE_LIMIT: f64 = (1_u64 << f64::MANTISSA_DIGITS) as f64;
+        match self.exact_int {
+            ExactInt::Signed(n) => Ok(n),
+            ExactInt::PosMinI64 | ExactInt::Overflow => Err(ExprParseError {
+                message: "expected an exact integer literal in the i64 range".into(),
+                position,
+            }),
+            ExactInt::None => {
+                if self.value.is_finite()
+                    && self.value.abs() < DOUBLE_LIMIT
+                    && (self.value - self.value.round()).abs() < 1e-9
+                {
+                    Ok(self.value.round() as i64)
+                } else {
+                    Err(ExprParseError {
+                        message: "expected an exact integer literal in the i64 range".into(),
+                        position,
+                    })
+                }
+            }
         }
     }
 }
@@ -134,6 +217,7 @@ pub(super) struct Parser<
     pub(super) check_lattice_geometry: bool,
     pub(super) integer_array_argument: bool,
     pub(super) single_precision_sources: Option<&'s dyn Fn(&str) -> bool>,
+    depth: usize,
     pub(super) _marker: std::marker::PhantomData<&'a T>,
 }
 
@@ -156,8 +240,26 @@ where
             check_lattice_geometry: false,
             integer_array_argument: false,
             single_precision_sources: None,
+            depth: 0,
             _marker: std::marker::PhantomData,
         })
+    }
+
+    fn with_depth<U>(
+        &mut self,
+        position: usize,
+        parse: impl FnOnce(&mut Self) -> Result<U, ExprParseError>,
+    ) -> Result<U, ExprParseError> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(ExprParseError {
+                message: format!("expression nesting exceeds maximum depth of {MAX_PARSE_DEPTH}"),
+                position,
+            });
+        }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
     }
 
     fn advance(&mut self) -> Result<(), ExprParseError> {
@@ -180,6 +282,15 @@ where
 
     fn convert_f64_to_t(value: f64) -> T {
         T::from_f64(value)
+    }
+
+    fn folded_scalar_node(value: T) -> ExprNode<'a, T> {
+        let imag = value.imag_to_f64();
+        if T::is_complex() && (imag != 0.0 || imag.is_nan()) {
+            ExprNode::numeric(ImageExprBuilder::scalar(value), false)
+        } else {
+            ExprNode::Scalar(ScalarLiteral::double(value.to_f64()))
+        }
     }
 
     // Combine two nodes with a binary arithmetic op, handling scalar promotion.
@@ -214,17 +325,20 @@ where
                     position: pos,
                 });
         }
-        match (&lhs, &rhs) {
+        match (lhs, rhs) {
             (ExprNode::Scalar(a), ExprNode::Scalar(b)) => {
                 // Both scalars: compute at parse time
-                let result = if a.single_precision && b.single_precision {
-                    ScalarLiteral::single(apply_binary(op, a.value as f32, b.value as f32))
+                if a.single_precision && b.single_precision {
+                    Ok(ExprNode::Scalar(ScalarLiteral::single(apply_binary(
+                        op,
+                        a.value as f32,
+                        b.value as f32,
+                    ))))
                 } else {
                     let a = Self::convert_f64_to_t(a.value);
                     let b = Self::convert_f64_to_t(b.value);
-                    ScalarLiteral::double(apply_binary(op, a, b).to_f64())
-                };
-                Ok(ExprNode::Scalar(result))
+                    Ok(Self::folded_scalar_node(apply_binary(op, a, b)))
+                }
             }
             (ExprNode::Scalar(s), ExprNode::Numeric(img, _)) => {
                 // scalar op image
@@ -234,16 +348,14 @@ where
                     | ImageExprBinaryOp::Multiply
                     | ImageExprBinaryOp::Min
                     | ImageExprBinaryOp::Max => Ok(ExprNode::numeric(
-                        (**img)
-                            .clone()
-                            .binary_scalar(Self::convert_f64_to_t(s.value), op),
+                        (*img).binary_scalar(Self::convert_f64_to_t(s.value), op),
                         false,
                     )),
                     // Non-commutative: use scalar_left_binary for correct Inf/NaN handling
                     _ => Ok(ExprNode::numeric(
                         ImageExprBuilder::scalar_left_binary(
                             Self::convert_f64_to_t(s.value),
-                            (**img).clone(),
+                            *img,
                             op,
                         ),
                         false,
@@ -251,17 +363,13 @@ where
                 }
             }
             (ExprNode::Numeric(img, _), ExprNode::Scalar(s)) => Ok(ExprNode::numeric(
-                (**img)
-                    .clone()
-                    .binary_scalar(Self::convert_f64_to_t(s.value), op),
+                (*img).binary_scalar(Self::convert_f64_to_t(s.value), op),
                 false,
             )),
-            (ExprNode::Numeric(_, _), ExprNode::Numeric(_, _)) => {
-                let lhs_expr = lhs.into_numeric(pos)?;
-                let rhs_expr = rhs.into_numeric(pos)?;
+            (ExprNode::Numeric(lhs_expr, _), ExprNode::Numeric(rhs_expr, _)) => {
                 Ok(ExprNode::numeric(
-                    lhs_expr
-                        .binary_expr(rhs_expr, op)
+                    (*lhs_expr)
+                        .binary_expr(*rhs_expr, op)
                         .map_err(|e| ExprParseError {
                             message: e.to_string(),
                             position: pos,
@@ -281,7 +389,8 @@ where
     // -----------------------------------------------------------------------
 
     pub(super) fn parse_expression(&mut self) -> Result<ExprNode<'a, T>, ExprParseError> {
-        self.parse_or_expr()
+        let pos = self.current_pos;
+        self.with_depth(pos, Self::parse_or_expr)
     }
 
     fn parse_or_expr(&mut self) -> Result<ExprNode<'a, T>, ExprParseError> {
@@ -322,7 +431,7 @@ where
         if self.current == Token::Bang {
             let pos = self.current_pos;
             self.advance()?;
-            let inner = self.parse_not_expr()?;
+            let inner = self.with_depth(pos, Self::parse_not_expr)?;
             let mask = inner.into_mask(pos)?;
             return Ok(ExprNode::Mask(mask.logical_not()));
         }
@@ -349,7 +458,7 @@ where
             if matches!(&left, ExprNode::Complex(..)) || matches!(&right, ExprNode::Complex(..)) {
                 return compare_complex(left, right, op, pos);
             }
-            match (&left, &right) {
+            return match (left, right) {
                 (ExprNode::Scalar(lhs), ExprNode::Scalar(rhs)) => {
                     let (lhs, rhs) = (lhs.value, rhs.value);
                     let value = match op {
@@ -360,41 +469,32 @@ where
                         ImageExprCompareOp::Equal => lhs == rhs,
                         ImageExprCompareOp::NotEqual => lhs != rhs,
                     };
-                    return Ok(ExprNode::Mask(MaskExprBuilder::from_constant(
+                    Ok(ExprNode::Mask(MaskExprBuilder::from_constant(
                         ndarray::arr0(value).into_dyn(),
-                    )));
+                    )))
                 }
-                (ExprNode::Numeric(img, _), ExprNode::Scalar(s)) => {
-                    let mask = (**img)
-                        .clone()
-                        .compare_scalar(Self::convert_f64_to_t(s.value), op);
-                    return Ok(ExprNode::Mask(mask));
-                }
+                (ExprNode::Numeric(img, _), ExprNode::Scalar(s)) => Ok(ExprNode::Mask(
+                    (*img).compare_scalar(Self::convert_f64_to_t(s.value), op),
+                )),
                 (ExprNode::Scalar(s), ExprNode::Numeric(img, _)) => {
                     // Flip the comparison: scalar op image => image flipped_op scalar
                     let flipped = flip_compare_op(op);
-                    let mask = (**img)
-                        .clone()
-                        .compare_scalar(Self::convert_f64_to_t(s.value), flipped);
-                    return Ok(ExprNode::Mask(mask));
+                    Ok(ExprNode::Mask(
+                        (*img).compare_scalar(Self::convert_f64_to_t(s.value), flipped),
+                    ))
                 }
                 (ExprNode::Numeric(lhs, _), ExprNode::Numeric(rhs, _)) => {
-                    let mask = (**lhs)
-                        .clone()
-                        .compare_expr((**rhs).clone(), op)
-                        .map_err(|e| ExprParseError {
-                            message: e.to_string(),
-                            position: pos,
-                        })?;
-                    return Ok(ExprNode::Mask(mask));
-                }
-                _ => {
-                    return Err(ExprParseError {
-                        message: "cannot compare boolean mask expressions".into(),
+                    let mask = (*lhs).compare_expr(*rhs, op).map_err(|e| ExprParseError {
+                        message: e.to_string(),
                         position: pos,
-                    });
+                    })?;
+                    Ok(ExprNode::Mask(mask))
                 }
-            }
+                _ => Err(ExprParseError {
+                    message: "cannot compare boolean mask expressions".into(),
+                    position: pos,
+                }),
+            };
         }
         Ok(left)
     }
@@ -416,7 +516,7 @@ where
     }
 
     fn parse_mul_expr(&mut self) -> Result<ExprNode<'a, T>, ExprParseError> {
-        let mut left = self.parse_power_expr()?;
+        let mut left = self.parse_unary_expr()?;
         loop {
             let op = match &self.current {
                 Token::Star => ImageExprBinaryOp::Multiply,
@@ -426,22 +526,10 @@ where
             };
             let pos = self.current_pos;
             self.advance()?;
-            let right = self.parse_power_expr()?;
+            let right = self.parse_unary_expr()?;
             left = self.combine_binary(left, right, op, pos)?;
         }
         Ok(left)
-    }
-
-    fn parse_power_expr(&mut self) -> Result<ExprNode<'a, T>, ExprParseError> {
-        let base = self.parse_unary_expr()?;
-        if self.current == Token::Caret {
-            let pos = self.current_pos;
-            self.advance()?;
-            // Right-associative: recurse into power_expr
-            let exponent = self.parse_power_expr()?;
-            return self.combine_binary(base, exponent, ImageExprBinaryOp::Pow, pos);
-        }
-        Ok(base)
     }
 
     fn parse_unary_expr(&mut self) -> Result<ExprNode<'a, T>, ExprParseError> {
@@ -449,12 +537,9 @@ where
             Token::Minus => {
                 let pos = self.current_pos;
                 self.advance()?;
-                let inner = self.parse_unary_expr()?;
+                let inner = self.with_depth(pos, Self::parse_unary_expr)?;
                 match inner {
-                    ExprNode::Scalar(mut literal) => {
-                        literal.value = -literal.value;
-                        Ok(ExprNode::Scalar(literal))
-                    }
+                    ExprNode::Scalar(literal) => Ok(ExprNode::Scalar(literal.negated())),
                     ExprNode::Numeric(expr, single) => {
                         Ok(ExprNode::numeric((*expr).negate(), single))
                     }
@@ -468,11 +553,25 @@ where
                 }
             }
             Token::Plus => {
+                let pos = self.current_pos;
                 self.advance()?;
-                self.parse_unary_expr()
+                self.with_depth(pos, Self::parse_unary_expr)
             }
-            _ => self.parse_masked_expr(),
+            _ => self.parse_power_expr(),
         }
+    }
+
+    fn parse_power_expr(&mut self) -> Result<ExprNode<'a, T>, ExprParseError> {
+        let base = self.parse_masked_expr()?;
+        if self.current == Token::Caret {
+            let pos = self.current_pos;
+            self.advance()?;
+            // Right-associative and binds tighter than unary on the base (-2^2 == -(2^2)),
+            // while allowing unary signs on the exponent (2^-3 == 2^(-3)).
+            let exponent = self.with_depth(pos, Self::parse_unary_expr)?;
+            return self.combine_binary(base, exponent, ImageExprBinaryOp::Pow, pos);
+        }
+        Ok(base)
     }
 
     fn parse_masked_expr(&mut self) -> Result<ExprNode<'a, T>, ExprParseError> {
@@ -563,15 +662,14 @@ where
         self.expect(&Token::Comma)?;
         let arg3 = self.parse_expression()?;
 
-        if self.current == Token::RParen {
-            self.advance()?;
-            return self.eval_function_3(name, arg1, arg2, arg3, pos);
+        if self.current == Token::Comma {
+            return Err(ExprParseError {
+                message: format!("function '{name}' takes at most 3 arguments"),
+                position: pos,
+            });
         }
-
-        Err(ExprParseError {
-            message: format!("function '{name}' takes at most 3 arguments"),
-            position: pos,
-        })
+        self.expect(&Token::RParen)?;
+        self.eval_function_3(name, arg1, arg2, arg3, pos)
     }
 
     fn eval_function_0(&self, name: &str, pos: usize) -> Result<ExprNode<'a, T>, ExprParseError> {
@@ -639,13 +737,15 @@ where
         if let Some(op) = unary_op {
             match arg {
                 ExprNode::Scalar(literal) => {
-                    let result = if literal.single_precision {
-                        ScalarLiteral::single(apply_unary(op, literal.value as f32))
+                    if literal.single_precision {
+                        Ok(ExprNode::Scalar(ScalarLiteral::single(apply_unary(
+                            op,
+                            literal.value as f32,
+                        ))))
                     } else {
                         let value = Self::convert_f64_to_t(literal.value);
-                        ScalarLiteral::double(apply_unary(op, value).to_f64())
-                    };
-                    Ok(ExprNode::Scalar(result))
+                        Ok(Self::folded_scalar_node(apply_unary(op, value)))
+                    }
                 }
                 ExprNode::Numeric(expr, true) => Ok(ExprNode::numeric(
                     expr.custom_unary("float arithmetic", move |value: T| {
@@ -842,10 +942,21 @@ where
             "length" => {
                 let expr = arg1.into_numeric(pos)?;
                 let axis = match arg2 {
-                    ExprNode::Scalar(v) => v.value as usize,
+                    ExprNode::Scalar(v) => v
+                        .into_exact_i64(pos)
+                        .ok()
+                        .and_then(|axis| usize::try_from(axis).ok())
+                        .ok_or_else(|| ExprParseError {
+                            message:
+                                "length() second argument must be a non-negative integer axis index"
+                                    .into(),
+                            position: pos,
+                        })?,
                     _ => {
                         return Err(ExprParseError {
-                            message: "length() second argument must be a scalar axis index".into(),
+                            message:
+                                "length() second argument must be a non-negative integer axis index"
+                                    .into(),
                             position: pos,
                         });
                     }
@@ -952,8 +1063,12 @@ where
                 let expr = arg1.into_numeric(pos)?;
                 let raw_factors = match arg2 {
                     ExprNode::IntArray(vals) => vals,
-                    ExprNode::Scalar(v) if (v.value - v.value.round()).abs() < 1e-9 => {
-                        vec![v.value.round() as i64]
+                    ExprNode::Scalar(v) => {
+                        vec![v.into_exact_i64(pos).map_err(|_| ExprParseError {
+                            message:
+                                "rebin() second argument must be an integer factor vector".into(),
+                            position: pos,
+                        })?]
                     }
                     _ => {
                         return Err(ExprParseError {
@@ -1070,38 +1185,6 @@ where
         Ok(ExprNode::numeric(expr, single))
     }
 
-    // Above the consecutive-integer limit a rounded float can select a different
-    // pixel. Recover the integer from the source, including a separated sign.
-    fn integer_value(
-        &self,
-        position: usize,
-        literal: ScalarLiteral,
-    ) -> Result<i64, ExprParseError> {
-        const SINGLE_LIMIT: f64 = (1_u64 << f32::MANTISSA_DIGITS) as f64;
-        const DOUBLE_LIMIT: f64 = (1_u64 << f64::MANTISSA_DIGITS) as f64;
-        let limit = if literal.single_precision {
-            SINGLE_LIMIT
-        } else {
-            DOUBLE_LIMIT
-        };
-        if literal.value.abs() < limit {
-            return Ok(literal.value.round() as i64);
-        }
-        let text = self.lexer.src[position..self.current_pos].trim_end();
-        let digits = text.strip_prefix(['+', '-']).unwrap_or(text).trim_start();
-        // Keep the ordinary scalar expression rules for non-integer spellings.
-        if literal.value.abs() < DOUBLE_LIMIT && !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return Ok(literal.value.round() as i64);
-        }
-        let magnitude = digits.parse::<u64>().ok().map(i128::from);
-        magnitude
-            .and_then(|n| i64::try_from(if text.starts_with('-') { -n } else { n }).ok())
-            .ok_or_else(|| ExprParseError {
-                message: "expected an exact integer literal in the i64 range".into(),
-                position,
-            })
-    }
-
     fn parse_array_element(&mut self) -> Result<i64, ExprParseError> {
         let position = self.current_pos;
         let neg = if self.current == Token::Minus {
@@ -1115,11 +1198,14 @@ where
         };
         match self.current {
             Token::Number(value) if (value - value.round()).abs() < 1e-9 => {
+                let text = &self.lexer.src[self.current_pos..self.lexer.pos];
+                let exact_int = ExactInt::from_unsigned_digits(text);
+                let mut literal = ScalarLiteral::double(value).with_exact_int(exact_int);
+                if neg {
+                    literal = literal.negated();
+                }
                 self.advance()?;
-                self.integer_value(
-                    position,
-                    ScalarLiteral::double(if neg { -value } else { value }),
-                )
+                literal.into_exact_i64(position)
             }
             _ => Err(ExprParseError {
                 message: format!(
@@ -1143,7 +1229,7 @@ where
             let points = match self.parse_expression()? {
                 ExprNode::IntArray(values) => values,
                 ExprNode::Scalar(v) if (v.value - v.value.round()).abs() < 1e-9 => {
-                    vec![self.integer_value(position, v)?]
+                    vec![v.into_exact_i64(position)?]
                 }
                 _ => {
                     return Err(ExprParseError {
@@ -1160,9 +1246,10 @@ where
         };
         self.expect(&Token::RParen)?;
         let axis = match axis {
-            ExprNode::Scalar(v) if (v.value - v.value.round()).abs() < 1e-9 => {
-                v.value.round() as i64
-            }
+            ExprNode::Scalar(v) => v.into_exact_i64(pos).map_err(|_| ExprParseError {
+                message: "indexin() first argument must be an integer axis".into(),
+                position: pos,
+            })?,
             _ => {
                 return Err(ExprParseError {
                     message: "indexin() first argument must be an integer axis".into(),
@@ -1215,6 +1302,16 @@ where
                         values.ranges.push((start.max(0) as u64, end as u64, step));
                     }
                 } else {
+                    let span = end.abs_diff(start);
+                    let remaining = MAX_INT_ARRAY_ELEMENTS.saturating_sub(values.points.len());
+                    if span >= remaining as u64 {
+                        return Err(ExprParseError {
+                            message: format!(
+                                "integer range {start}:{end} exceeds maximum array literal length of {MAX_INT_ARRAY_ELEMENTS}"
+                            ),
+                            position: self.current_pos,
+                        });
+                    }
                     values.points.extend(start..=end);
                 }
             } else {
@@ -1334,6 +1431,7 @@ where
             Token::LBracket => Ok(ExprNode::IntArray(self.parse_integer_list(false)?.points)),
             Token::Number(value) => {
                 let text = &self.lexer.src[self.current_pos..self.lexer.pos];
+                let exact_int = ExactInt::from_unsigned_digits(text);
                 let literal = if self.casa_scalar_literals {
                     if let Some((mantissa, _)) = text.split_once(['d', 'D']) {
                         // CASA recognizes a D exponent as a Double literal but its
@@ -1346,7 +1444,8 @@ where
                     }
                 } else {
                     ScalarLiteral::double(value)
-                };
+                }
+                .with_exact_int(exact_int);
                 self.advance()?;
                 Ok(ExprNode::Scalar(literal))
             }
