@@ -252,15 +252,35 @@ fn bind_entry(metadata: &ArchiveMetadata, entry: &MainEntry, file: &BdfPlan) -> 
             "an ASDM array with nonascending output antenna IDs",
         ));
     }
+    if entry.field >= metadata.fields.len()
+        || entry
+            .antennas
+            .last()
+            .is_none_or(|&antenna| antenna >= metadata.antennas.len())
+    {
+        return Err(invalid(
+            "ASDM Main references an out-of-range field or antenna",
+        ));
+    }
     if entry.feeds.len() != entry.antennas.len() {
         return Err(invalid(
             "ASDM ConfigDescription requires one feed per antenna",
         ));
     }
     for (&description, physical) in entry.descriptions.iter().zip(&file.header.windows) {
-        let binding = metadata.descriptions[description];
-        let window = &metadata.windows[binding.window];
-        let products = &metadata.polarizations[binding.polarization].products;
+        let binding = metadata
+            .descriptions
+            .get(description)
+            .ok_or_else(|| invalid("ASDM Main references an unknown data description"))?;
+        let window = metadata
+            .windows
+            .get(binding.window)
+            .ok_or_else(|| invalid("ASDM DataDescription references an unknown spectral window"))?;
+        let products = &metadata
+            .polarizations
+            .get(binding.polarization)
+            .ok_or_else(|| invalid("ASDM DataDescription references an unknown polarization"))?
+            .products;
         let products_match = if entry.processor_kind == ProcessorKind::Radiometer {
             physical.products.len() == products.len()
                 && (physical.products == *products || physical.products.as_slice() == ["I"])
@@ -315,6 +335,16 @@ pub(super) struct Acquisition<'a> {
     pub(super) mask: Mask,
 }
 
+fn weight_and_sigma(weight: f64) -> (f32, f32) {
+    let weight = weight as f32;
+    let weight = if !weight.is_finite() || weight <= 0. {
+        1.
+    } else {
+        weight
+    };
+    (weight, weight.sqrt().recip())
+}
+
 impl Integration<'_, '_> {
     pub(super) fn visit(
         &self,
@@ -322,10 +352,6 @@ impl Integration<'_, '_> {
         mut write: impl FnMut(Acquisition<'_>) -> Result<()>,
     ) -> Result<()> {
         let auto_weight = self.interval_s * self.weight_bandwidth;
-        let weight_and_sigma = |weight: f64| {
-            let weight = if weight == 0. { 1. } else { weight as f32 };
-            (weight, weight.sqrt().recip())
-        };
         let auto = weight_and_sigma(auto_weight);
         let cross = weight_and_sigma(2. * auto_weight);
         let all_products = if self.products >= 8 {
@@ -451,5 +477,63 @@ mod tests {
             );
             assert_eq!(interval_s.to_bits(), 1.008_f64.to_bits());
         }
+    }
+
+    #[test]
+    fn weight_and_sigma_handles_zero_subnormal_underflow_and_overflow() {
+        assert_eq!(weight_and_sigma(0.0), (1.0, 1.0));
+        assert_eq!(weight_and_sigma(1e-50), (1.0, 1.0));
+        assert_eq!(weight_and_sigma(1e100), (1.0, 1.0));
+        assert_eq!(weight_and_sigma(4.0), (4.0, 0.5));
+    }
+
+    #[test]
+    fn bind_entry_rejects_out_of_range_metadata_indices_without_panicking() {
+        use std::io::Write;
+
+        let mut raw = Vec::new();
+        raw.extend_from_slice(
+            b"MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"outer\"\n\n\
+              --outer\nContent-Type: text/xml\nContent-Location: 1/1/1/desc.xml\n\n\
+              <sdmDataHeader byteOrder=\"Little_Endian\" projectPath=\"1/1/1/\">\
+              <dataOID href=\"uid://wvr\"/><numTime>1</numTime><numAntenna>1</numAntenna>\
+              <correlationMode>AUTO_ONLY</correlationMode><processorType>RADIOMETER</processorType>\
+              <dataStruct type=\"true\"><baseband name=\"NOBB\">\
+              <spectralWindow sw=\"1\" swbb=\"NOBB\" sdPolProducts=\"I\" numSpectralPoint=\"1\" numBin=\"1\"/>\
+              </baseband><autoData size=\"1\" axes=\"TIM ANT SPP\" normalized=\"true\"/>\
+              </dataStruct></sdmDataHeader>\n\
+              --outer\nContent-Type: multipart/related; boundary=\"inner\"\n\
+              --inner\nContent-Type: text/xml\nContent-Location: 1/1/1/desc.xml\n\n\
+              <sdmDataSubsetHeader projectPath=\"1/1/1/\">\
+              <schedulePeriodTime><time>1000</time><interval>200</interval></schedulePeriodTime>\
+              <dataStruct ref=\"true\"/><autoData href=\"1/1/1/autoData.bin\"/></sdmDataSubsetHeader>\n\
+              --inner\nContent-Type: application/octet-stream\nContent-Location: 1/1/1/autoData.bin\n\n",
+        );
+        raw.extend_from_slice(&1.0f32.to_le_bytes());
+        raw.extend_from_slice(b"\n--inner--\n--outer--\n");
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(&raw).unwrap();
+        let file = BdfPlan::open(f.path(), 8192, false).unwrap();
+
+        let metadata = ArchiveMetadata::default();
+        let entry = MainEntry {
+            bdf: f.path().to_path_buf(),
+            uid: "uid://wvr".into(),
+            telescope: "ALMA".into(),
+            config_id: 0,
+            processor_kind: ProcessorKind::Radiometer,
+            correlation_mode: CorrelationMode::AutoOnly,
+            scan: 1,
+            subscan: 1,
+            field: 0,
+            observation: 0,
+            processor: 0,
+            state: 0,
+            antennas: vec![0],
+            feeds: vec![0],
+            descriptions: vec![0],
+            num_integrations: 1,
+        };
+        assert!(bind_entry(&metadata, &entry, &file).is_err());
     }
 }

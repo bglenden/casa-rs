@@ -112,7 +112,11 @@ impl BdfPlan {
     /// integration before opening a destination. No attachment is allocated.
     pub(crate) fn open(path: &Path, budget: usize, read_flags: bool) -> Result<Self> {
         let file = File::open(path)?;
-        let stamp = FileStamp::new(file.metadata()?)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(invalid("ASDM BDF path is not a regular file"));
+        }
+        let stamp = FileStamp::new(meta)?;
         let path = path.to_owned();
         let base = add(size_of::<Self>(), path.capacity())?;
         let (header, integrations) = mime::index(file, stamp.bytes, base, budget, read_flags)?;
@@ -302,6 +306,9 @@ impl BdfBatch<'_> {
                 w.auto_products.len() == 3 && w.products.len() == 4,
             )
         } else {
+            if self.integration.cross.is_none() {
+                return Err(invalid("cross baseline requested for AUTO_ONLY BDF"));
+            }
             let bl = usize::try_from(physical_cross_baseline(antenna1 as u32, antenna2 as u32))
                 .map_err(invalid)?;
             let start = bl * self.header.flags_cross_stride + w.flag_cross_offset;
@@ -339,5 +346,61 @@ fn read_u32(bytes: &[u8], order: ByteOrder) -> u32 {
     match order {
         ByteOrder::BigEndian => u32::from_be_bytes(raw),
         ByteOrder::LittleEndian => u32::from_le_bytes(raw),
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use std::io::Write;
+
+    use super::*;
+
+    #[test]
+    fn open_rejects_directory_and_auto_only_flag_mask_rejects_cross_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            BdfPlan::open(dir.path(), 8192, false),
+            Err(BdfError::Malformed(_))
+        ));
+
+        let mut raw = Vec::new();
+        raw.extend_from_slice(
+            b"MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"outer\"\n\n\
+              --outer\nContent-Type: text/xml\nContent-Location: 1/1/1/desc.xml\n\n\
+              <sdmDataHeader byteOrder=\"Little_Endian\" projectPath=\"1/1/1/\">\
+              <dataOID href=\"uid://wvr\"/><numTime>1</numTime><numAntenna>2</numAntenna>\
+              <correlationMode>AUTO_ONLY</correlationMode><processorType>RADIOMETER</processorType>\
+              <dataStruct type=\"true\"><baseband name=\"NOBB\">\
+              <spectralWindow sw=\"1\" swbb=\"NOBB\" sdPolProducts=\"I\" numSpectralPoint=\"1\" numBin=\"1\"/>\
+              </baseband><flags size=\"2\" axes=\"TIM ANT\"/>\
+              <autoData size=\"2\" axes=\"TIM ANT SPP\" normalized=\"true\"/>\
+              </dataStruct></sdmDataHeader>\n\
+              --outer\nContent-Type: multipart/related; boundary=\"inner\"\n\
+              --inner\nContent-Type: text/xml\nContent-Location: 1/1/1/desc.xml\n\n\
+              <sdmDataSubsetHeader projectPath=\"1/1/1/\">\
+              <schedulePeriodTime><time>1000</time><interval>200</interval></schedulePeriodTime>\
+              <dataStruct ref=\"true\"/><flags href=\"1/1/1/flags.bin\"/>\
+              <autoData href=\"1/1/1/autoData.bin\"/></sdmDataSubsetHeader>\n\
+              --inner\nContent-Type: application/octet-stream\nContent-Location: 1/1/1/flags.bin\n\n",
+        );
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(
+            b"\n--inner\nContent-Type: application/octet-stream\nContent-Location: 1/1/1/autoData.bin\n\n",
+        );
+        raw.extend_from_slice(&1.0f32.to_le_bytes());
+        raw.extend_from_slice(&2.0f32.to_le_bytes());
+        raw.extend_from_slice(b"\n--inner--\n--outer--");
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(&raw).unwrap();
+
+        let plan = BdfPlan::open(f.path(), 8192, true).unwrap();
+        let mut reader = plan.replay().unwrap();
+        let batch = reader.read(0).unwrap();
+        assert_eq!(batch.bdf_flag_mask(0, 0, 0).unwrap(), 1);
+        assert!(matches!(
+            batch.bdf_flag_mask(0, 0, 1),
+            Err(BdfError::Malformed(msg)) if msg.contains("AUTO_ONLY")
+        ));
     }
 }

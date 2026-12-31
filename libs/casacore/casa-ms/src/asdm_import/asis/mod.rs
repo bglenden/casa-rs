@@ -109,18 +109,73 @@ impl TableSpec<'_> {
         let schema = TableSchema::new(cols).map_err(storage)?;
         Ok(Table::with_schema(schema))
     }
+
+    pub(super) fn row_overhead(&self) -> usize {
+        size_of::<RecordValue>()
+            .saturating_add(self.fields.len().saturating_mul(size_of::<RecordField>()))
+    }
 }
 
-pub(super) fn complete_row(fields: &[FieldSpec<'_>], values: Vec<RecordField>) -> RecordValue {
-    let mut row = RecordValue::new(values);
-    for field in fields {
-        if row.get(field.name).is_none()
-            && let Some(default) = field.scalar_default()
-        {
-            row.push(RecordField::new(field.name, default));
+pub(super) fn try_vec<T>(cap: usize) -> Result<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(cap)
+        .map_err(|_| invalid("ASDM asis allocation failed"))?;
+    Ok(v)
+}
+
+pub(super) struct Budget {
+    total: usize,
+    remaining: usize,
+}
+
+impl Budget {
+    pub(super) fn new(total: usize) -> Self {
+        Self {
+            total,
+            remaining: total,
         }
     }
-    row
+
+    pub(super) fn remaining(&self) -> usize {
+        self.remaining
+    }
+
+    pub(super) fn charge(&mut self, bytes: usize) -> Result<()> {
+        match self.remaining.checked_sub(bytes) {
+            Some(left) => {
+                self.remaining = left;
+                Ok(())
+            }
+            None => {
+                let required = (self.total - self.remaining).saturating_add(bytes);
+                Err(crate::asdm_import::archive::over_budget(
+                    "ASDM asis table",
+                    required,
+                    self.total,
+                ))
+            }
+        }
+    }
+
+    pub(super) fn charge_mul(&mut self, count: usize, elem_bytes: usize) -> Result<()> {
+        let bytes = count
+            .checked_mul(elem_bytes)
+            .ok_or_else(|| invalid("ASDM asis allocation size overflows"))?;
+        self.charge(bytes)
+    }
+}
+
+pub(super) fn complete_row(
+    fields: &[FieldSpec<'_>],
+    mut values: Vec<RecordField>,
+    seen: &[bool],
+) -> RecordValue {
+    for (field, &present) in fields.iter().zip(seen) {
+        if !present && let Some(default) = field.scalar_default() {
+            values.push(RecordField::new(field.name, default));
+        }
+    }
+    RecordValue::new(values)
 }
 
 pub(super) fn format_entity_ref(
@@ -142,9 +197,9 @@ pub(super) fn format_entity_ref(
 
 pub(super) fn interval_to_seconds(first: i64, duration: i64, start_duration: bool) -> [f64; 2] {
     let start = if start_duration {
-        first
+        i128::from(first)
     } else {
-        first - duration / 2
+        i128::from(first) - i128::from(duration / 2)
     };
     [start as f64 / 1e9, duration as f64 / 1e9]
 }
@@ -256,18 +311,32 @@ pub(super) fn read_asis_tables(
     budget: usize,
 ) -> Result<Vec<(String, Table)>> {
     let specs = select_tables(spec)?;
+    let mut remaining = Budget::new(budget);
     let mut out = Vec::with_capacity(specs.len());
     for table_spec in &specs {
         let bin_path = root.join(format!("{}.bin", table_spec.name));
         let xml_path = root.join(format!("{}.xml", table_spec.name));
         let table = if bin_path.is_file() {
-            binary::read_binary_table(&bin_path, table_spec, budget)?
+            binary::read_binary_table(&bin_path, table_spec, &mut remaining)?
         } else if xml_path.is_file() {
-            xml::read_xml_table(&xml_path, table_spec)?
+            xml::read_xml_table(&xml_path, table_spec, &mut remaining)?
         } else {
             table_spec.empty_table()?
         };
         out.push((table_spec.casacore_name(), table));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn interval_to_seconds_handles_extreme_i64_without_overflow() {
+        let [start, dur] = interval_to_seconds(i64::MIN, 10, false);
+        assert!(start.is_finite() && dur.is_finite());
+        let [start, dur] = interval_to_seconds(i64::MAX, -10, false);
+        assert!(start.is_finite() && dur.is_finite());
+    }
 }

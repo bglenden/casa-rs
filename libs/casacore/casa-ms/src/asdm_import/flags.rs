@@ -42,16 +42,30 @@ impl Mask {
 
 pub(super) struct OnlineFlags {
     commands: Vec<Command>,
+    min_start_s: f64,
+    max_end_s: f64,
 }
 
 impl OnlineFlags {
     pub(super) fn new(metadata: &ArchiveMetadata, padding_s: f64) -> Result<Self> {
-        let commands = metadata
+        if !padding_s.is_finite() || padding_s < 0.0 {
+            return Err(invalid("invalid ASDM online flag time padding"));
+        }
+        let seconds = Unit::new("s").map_err(storage)?;
+        let commands: Vec<Command> = metadata
             .flags
             .iter()
-            .map(|raw| Command::from_raw(raw, padding_s, metadata))
+            .map(|raw| Command::from_raw(raw, padding_s, metadata, &seconds))
             .collect::<Result<_>>()?;
-        Ok(Self { commands })
+        let (min_start_s, max_end_s) = commands.iter().fold(
+            (f64::INFINITY, f64::NEG_INFINITY),
+            |(min_s, max_e), command| (min_s.min(command.start_s), max_e.max(command.end_s)),
+        );
+        Ok(Self {
+            commands,
+            min_start_s,
+            max_end_s,
+        })
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -66,11 +80,17 @@ impl OnlineFlags {
         antennas: &mut [Mask],
     ) {
         antennas.fill(Mask::default());
-        let all_products = (1_u8 << products.len()) - 1;
+        if self.commands.is_empty() || !(self.min_start_s..=self.max_end_s).contains(&time_s) {
+            return;
+        }
+        let all_products = if products.len() >= 8 {
+            u8::MAX
+        } else {
+            (1_u8 << products.len()) - 1
+        };
         let mut everyone = Mask::default();
         for command in &self.commands {
-            if time_s < command.start_s
-                || time_s > command.end_s
+            if !(command.start_s..=command.end_s).contains(&time_s)
                 || (!command.windows.is_empty()
                     && !command.windows.iter().any(|name| name == window))
             {
@@ -80,6 +100,7 @@ impl OnlineFlags {
                 products
                     .iter()
                     .enumerate()
+                    .take(8)
                     .fold(0, |mask, (index, product)| {
                         mask | (u8::from(selected.contains(&product.as_str())) << index)
                     })
@@ -109,7 +130,12 @@ impl OnlineFlags {
 }
 
 impl Command {
-    fn from_raw(raw: &FlagCommand, padding_s: f64, metadata: &ArchiveMetadata) -> Result<Self> {
+    fn from_raw(
+        raw: &FlagCommand,
+        padding_s: f64,
+        metadata: &ArchiveMetadata,
+        seconds: &Unit,
+    ) -> Result<Self> {
         let antenna = match raw.antennas.as_slice() {
             [] => None,
             [antenna] if *antenna < metadata.antennas.len() => Some(*antenna),
@@ -159,16 +185,15 @@ impl Command {
         };
         let start = raw.start_ns as f64 * 1e-9 - padding_s;
         let end = raw.end_ns as f64 * 1e-9 + padding_s;
-        if raw.start_ns > raw.end_ns || !start.is_finite() || !end.is_finite() {
+        if raw.start_ns > raw.end_ns || !start.is_finite() || !end.is_finite() || start > end {
             return Err(invalid("invalid ASDM online flag time interval"));
         }
         // CASA builds the timerange string before applying the command. Use
         // those same millisecond bounds to select numeric integrations.
-        let seconds = Unit::new("s").map_err(storage)?;
         let serialize = |time: f64| format_time(time / DAY_S, YMD, 9);
         let parse = |bound: &str| {
             let value = Quantity::read_at(bound, 0.).map_err(storage)?;
-            let time = value.get_value_in(&seconds).map_err(storage)?;
+            let time = value.get_value_in(seconds).map_err(storage)?;
             Ok::<_, casa_observation::ObservationError>((time * 1_000.).round() * 0.001)
         };
         let start = serialize(start);
@@ -233,6 +258,7 @@ mod tests {
                 station_position: [0.; 3],
             });
         }
+        let seconds = Unit::new("s").unwrap();
         for (start_ns, end_ns, antenna, pol, expected) in [
             (
                 4_891_197_465_666_518_000,
@@ -257,7 +283,7 @@ mod tests {
                 windows: Vec::new(),
                 polarization_types: pol.into_iter().map(str::to_owned).collect(),
             };
-            let row = Command::from_raw(&raw, 0., &metadata)
+            let row = Command::from_raw(&raw, 0., &metadata, &seconds)
                 .unwrap()
                 .table_row(&metadata, false);
             let s = |value: &str| Value::Scalar(ScalarValue::String(value.to_owned()));
@@ -304,6 +330,8 @@ mod tests {
                 unrestricted,
                 all_products,
             ],
+            min_start_s: 10.,
+            max_end_s: 15.,
         };
         let pol = ["XX".to_owned(), "YY".to_owned()];
         let mut antennas = [Mask::default(); 5];
@@ -345,6 +373,61 @@ mod tests {
             Mask {
                 products: 3,
                 row: true
+            }
+        );
+    }
+
+    #[test]
+    fn masks_reject_nan_time_handle_eight_plus_products_and_new_rejects_bad_padding() {
+        let metadata = ArchiveMetadata::default();
+        assert!(OnlineFlags::new(&metadata, -1.0).is_err());
+        assert!(OnlineFlags::new(&metadata, f64::NAN).is_err());
+        assert!(OnlineFlags::new(&metadata, f64::INFINITY).is_err());
+
+        let flags = OnlineFlags {
+            commands: vec![
+                Command {
+                    antenna: Some(0),
+                    windows: Vec::new(),
+                    products: None,
+                    start_s: 10.,
+                    end_s: 20.,
+                    timerange: String::new(),
+                    reason: String::new(),
+                },
+                Command {
+                    antenna: Some(1),
+                    windows: Vec::new(),
+                    products: Some(vec!["XX"]),
+                    start_s: 10.,
+                    end_s: 20.,
+                    timerange: String::new(),
+                    reason: String::new(),
+                },
+            ],
+            min_start_s: 10.,
+            max_end_s: 20.,
+        };
+        let nine_products: Vec<String> = (0..9)
+            .map(|i| if i == 0 { "XX".into() } else { format!("P{i}") })
+            .collect();
+        let mut antennas = [Mask::default(); 2];
+        flags.masks(f64::NAN, "w", &nine_products, &mut antennas);
+        assert_eq!(antennas, [Mask::default(); 2]);
+
+        flags.masks(15., "w", &nine_products, &mut antennas);
+        assert_eq!(
+            antennas[0],
+            Mask {
+                products: u8::MAX,
+                row: true
+            }
+        );
+        assert_eq!(
+            antennas[1],
+            Mask {
+                products: 1,
+                row: false
             }
         );
     }
