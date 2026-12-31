@@ -81,10 +81,7 @@ fn selected_image_info(
     original: &ImageHandle,
     selection: &Selection,
 ) -> ImageToolResult<RecordValue> {
-    let mut info = image_info(original)?;
-    if info.image_type == casa_images::ImageType::Undefined {
-        info.image_type = casa_images::ImageType::Intensity;
-    }
+    let info = image_info(original)?;
     let stored = image_info_record(original);
     let mut record = stored.cloned().unwrap_or_else(|| info.to_record());
     let beams = &info.beam_set;

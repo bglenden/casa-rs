@@ -11,7 +11,7 @@ use casa_coordinates::CoordinateSystem;
 use casa_coordinates::display::format_stream_value;
 use casa_core::RecordValue;
 use casa_core::measures::doppler::DopplerRef;
-use casa_images::{ImageInterface, ImageType};
+use casa_images::ImageInterface;
 
 use super::attachment::AttachedImage;
 use super::beams::{image_info, restoring_beam_record};
@@ -169,11 +169,7 @@ pub fn summarize_image(
     if let Ok(parsed) = casa_images::ImageInfo::from_record(&info_record) {
         info = parsed;
     }
-    let imagetype = match info.image_type {
-        ImageType::Undefined => ImageType::Intensity,
-        other => other,
-    }
-    .to_string();
+    let imagetype = info.image_type.to_string();
     let masks_text = mask_description(&masks, &defaultmask, hasmask);
     let regions_text = if regions.is_empty() {
         "None".into()

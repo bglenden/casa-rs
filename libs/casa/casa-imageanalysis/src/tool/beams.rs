@@ -8,7 +8,7 @@ use casa_coordinates::{CoordinateSystem, CoordinateType};
 use casa_core::quanta::{Unit, casacore};
 use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
 use casa_images::{
-    BeamComponent, GaussianBeam, ImageBeamSet, ImageError, ImageInfo, ImageType, StoredGaussianBeam,
+    BeamComponent, GaussianBeam, ImageBeamSet, ImageError, ImageInfo, StoredGaussianBeam,
 };
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 
@@ -43,9 +43,6 @@ pub fn image_info_with_beams(
 ) -> Result<ImageInfo, ImageError> {
     let mut info = image_info(image)?;
     info.beam_set = beam_set;
-    if info.image_type == ImageType::Undefined {
-        info.image_type = ImageInfo::default_image_type();
-    }
     Ok(info)
 }
 

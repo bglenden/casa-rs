@@ -5,7 +5,7 @@
 use casa_coordinates::{CoordinateError, CoordinateSystem, ObsInfo};
 use casa_core::measures::{EpochRef, MEpoch};
 use casa_core::{ArrayValue, RecordValue, ScalarValue, Value};
-use casa_images::{ImageInfo, ImageType};
+use casa_images::ImageInfo;
 use ndarray::{ArrayD, Axis};
 use num_complex::Complex32;
 
@@ -15,10 +15,7 @@ use super::error::{ImageToolError, ImageToolResult};
 use super::handle::{ImageHandle, Storage, with_pixels, with_storage};
 use super::publish::publish_image;
 
-fn record_info(mut info: ImageInfo, original: Option<&RecordValue>) -> RecordValue {
-    if info.image_type == ImageType::Undefined {
-        info.image_type = ImageType::Intensity;
-    }
+fn record_info(info: ImageInfo, original: Option<&RecordValue>) -> RecordValue {
     let mut record = info.to_record();
     for beam_field in ["restoringbeam", "perplanebeams"] {
         if record.get(beam_field).is_some()
