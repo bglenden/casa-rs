@@ -147,9 +147,7 @@ impl<'a> TableColumn<'a> {
         &self,
         row_indices: &[usize],
     ) -> Result<Option<PackedBoolBits2D>, TableError> {
-        for &row in row_indices {
-            self.table.require_row_index_without_loading_rows(row)?;
-        }
+        self.table.require_rows(row_indices)?;
         self.table
             .inner
             .read_packed_bool_bits_uncached(&self.column, row_indices)
@@ -169,9 +167,7 @@ impl<'a> TableColumn<'a> {
         row_indices: &[usize],
         session: &mut crate::TileReadSession,
     ) -> Result<Option<PackedBoolBits2D>, TableError> {
-        for &row in row_indices {
-            self.table.require_row_index_without_loading_rows(row)?;
-        }
+        self.table.require_rows(row_indices)?;
         self.table
             .inner
             .read_packed_bool_bits_uncached_with_session(&self.column, row_indices, session)
@@ -194,9 +190,7 @@ impl<'a> TableColumn<'a> {
         channel_count: usize,
         session: &mut crate::TileReadSession,
     ) -> Result<Option<PackedBoolBits2D>, TableError> {
-        for &row in row_indices {
-            self.table.require_row_index_without_loading_rows(row)?;
-        }
+        self.table.require_rows(row_indices)?;
         self.table
             .inner
             .read_packed_bool_bits_channel_range_uncached_with_session(
@@ -225,9 +219,7 @@ impl<'a> TableColumn<'a> {
         destination: &mut [u8],
         session: &mut crate::TileReadSession,
     ) -> Result<Option<SelectedArray2DShape>, TableError> {
-        for &row in row_indices {
-            self.table.require_row_index_without_loading_rows(row)?;
-        }
+        self.table.require_rows(row_indices)?;
         self.table
             .inner
             .fill_packed_bool_bits_channel_range_uncached_with_session(
@@ -258,9 +250,7 @@ impl<'a> TableColumn<'a> {
         row_indices: &[usize],
         widen_complex: bool,
     ) -> Result<Option<ArrayValue>, TableError> {
-        for &row in row_indices {
-            self.table.require_row_index_without_loading_rows(row)?;
-        }
+        self.table.require_rows(row_indices)?;
         self.table
             .inner
             .packed_2d_cells_uncached(&self.column, row_indices, widen_complex)
@@ -281,10 +271,7 @@ impl<'a> TableColumn<'a> {
         shape: [usize; 2],
     ) -> Result<Option<SelectedArray2DCells>, TableError> {
         self.table.require_column(&self.column)?;
-        for &row_index in row_indices {
-            self.table
-                .require_row_index_without_loading_rows(row_index)?;
-        }
+        self.table.require_rows(row_indices)?;
         self.table
             .inner
             .fixed_2d_cells_uncached(&self.column, row_indices, shape)
@@ -604,15 +591,31 @@ pub(crate) fn validate_row_against_schema(
     row: &RecordValue,
     schema: &TableSchema,
 ) -> Result<(), TableError> {
+    let mut matched = 0usize;
     for column in schema.columns() {
-        validate_cell_against_schema_column(row_index, column, row.get(column.name()))?;
+        let value = row.get(column.name());
+        if value.is_some() {
+            matched += 1;
+        }
+        validate_cell_against_schema_column(row_index, column, value)?;
     }
-    for field in row.fields() {
-        if !schema.contains_column(&field.name) {
-            return Err(TableError::RowContainsUnknownColumn {
-                row_index,
-                column: field.name.clone(),
-            });
+    if matched != row.fields().len() {
+        for field in row.fields() {
+            if !schema.contains_column(&field.name) {
+                return Err(TableError::RowContainsUnknownColumn {
+                    row_index,
+                    column: field.name.clone(),
+                });
+            }
+        }
+        let mut seen = HashSet::with_capacity(row.fields().len());
+        for field in row.fields() {
+            if !seen.insert(field.name.as_str()) {
+                return Err(TableError::Schema(format!(
+                    "row {row_index} contains duplicate column \"{}\"",
+                    field.name
+                )));
+            }
         }
     }
     Ok(())
@@ -731,15 +734,14 @@ pub(super) fn validate_array_contract(
 ) -> Result<(), TableError> {
     match contract {
         ArrayShapeContract::Fixed { shape } => {
-            let found = array.shape().to_vec();
-            if found == *shape {
+            if array.shape() == shape.as_slice() {
                 Ok(())
             } else {
                 Err(TableError::ArrayShapeMismatch {
                     row_index,
                     column: column_name.to_string(),
                     expected: shape.clone(),
-                    found,
+                    found: array.shape().to_vec(),
                 })
             }
         }
@@ -759,5 +761,460 @@ pub(super) fn validate_array_contract(
             }
         }
         ArrayShapeContract::Variable { ndim: None } => Ok(()),
+    }
+}
+
+fn column_type_value_kind(column_type: &ColumnType) -> ValueKind {
+    match column_type {
+        ColumnType::Scalar => ValueKind::Scalar,
+        ColumnType::Array(_) => ValueKind::Array,
+        ColumnType::Record => ValueKind::Record,
+    }
+}
+
+pub(super) fn require_column_is_array(
+    row_index: usize,
+    column: &str,
+    definition: Option<&ColumnSchema>,
+) -> Result<(), TableError> {
+    if let Some(def) = definition
+        && !matches!(def.column_type(), ColumnType::Array(_))
+    {
+        return Err(TableError::ColumnTypeMismatch {
+            row_index,
+            column: column.to_string(),
+            expected: "array",
+            found: column_type_value_kind(def.column_type()),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn require_column_is_scalar(
+    row_index: usize,
+    column: &str,
+    definition: Option<&ColumnSchema>,
+) -> Result<(), TableError> {
+    if let Some(def) = definition
+        && !matches!(def.column_type(), ColumnType::Scalar)
+    {
+        return Err(TableError::ColumnTypeMismatch {
+            row_index,
+            column: column.to_string(),
+            expected: "scalar",
+            found: column_type_value_kind(def.column_type()),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn resident_array_cells_owned(
+    table: &Table,
+    column: &str,
+    row_indices: &[usize],
+) -> Result<Vec<Option<ArrayValue>>, TableError> {
+    let rows = table.rows()?;
+    let undefined = table.inner.undefined_cells()?;
+    row_indices
+        .iter()
+        .map(|&row_index| {
+            let row = rows.get(row_index).ok_or(TableError::RowOutOfBounds {
+                row_index,
+                row_count: rows.len(),
+            })?;
+            if undefined
+                .get(row_index)
+                .is_some_and(|set| set.contains(column))
+            {
+                return Ok(None);
+            }
+            match row.get(column) {
+                Some(Value::Array(array)) => Ok(Some(array.clone())),
+                Some(value) => Err(TableError::ColumnTypeMismatch {
+                    row_index,
+                    column: column.to_string(),
+                    expected: "array",
+                    found: value.kind(),
+                }),
+                None => Ok(None),
+            }
+        })
+        .collect()
+}
+
+pub(super) fn resident_scalar_cells_owned(
+    table: &Table,
+    column: &str,
+) -> Result<Vec<Option<ScalarValue>>, TableError> {
+    table
+        .rows()?
+        .iter()
+        .enumerate()
+        .map(|(row_index, row)| match row.get(column) {
+            Some(Value::Scalar(scalar)) => Ok(Some(scalar.clone())),
+            Some(value) => Err(TableError::ColumnTypeMismatch {
+                row_index,
+                column: column.to_string(),
+                expected: "scalar",
+                found: value.kind(),
+            }),
+            None => Ok(None),
+        })
+        .collect()
+}
+
+pub(super) fn resident_scalar_cells_owned_for_rows(
+    table: &Table,
+    column: &str,
+    row_indices: &[usize],
+) -> Result<Vec<Option<ScalarValue>>, TableError> {
+    let rows = table.rows()?;
+    row_indices
+        .iter()
+        .map(|&row_index| {
+            let row = rows.get(row_index).ok_or(TableError::RowOutOfBounds {
+                row_index,
+                row_count: rows.len(),
+            })?;
+            match row.get(column) {
+                Some(Value::Scalar(scalar)) => Ok(Some(scalar.clone())),
+                Some(value) => Err(TableError::ColumnTypeMismatch {
+                    row_index,
+                    column: column.to_string(),
+                    expected: "scalar",
+                    found: value.kind(),
+                }),
+                None => Ok(None),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ColumnSchema, DataManagerKind, RowRange, TableOptions, TableSchema};
+    use casa_core::{
+        ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue, Value, ValueKind,
+    };
+
+    #[test]
+    fn schema_free_set_cell_missing_column_leaves_dirty_and_generation_clean() {
+        let mut table = Table::from_rows(vec![RecordValue::new(vec![RecordField::new(
+            "id",
+            Value::Scalar(ScalarValue::Int32(1)),
+        )])]);
+        table.inner.track_dirty_changes();
+        let gen_before = table.inner.generation();
+
+        assert_eq!(
+            table.set_cell(0, "missing", Value::Scalar(ScalarValue::Int32(9))),
+            Err(TableError::ColumnNotFound {
+                row_index: 0,
+                column: "missing".to_string(),
+            })
+        );
+        assert_eq!(table.inner.generation(), gen_before);
+        assert_eq!(table.inner.has_dirty_changes(), Some(false));
+
+        // Schema-free unloaded construction descriptor fails cleanly without dropping row_count.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("schema_free_construction");
+        let mut src = Table::with_schema(
+            TableSchema::new(vec![ColumnSchema::scalar("id", PrimitiveType::Int32)]).unwrap(),
+        );
+        src.add_row(RecordValue::new(vec![RecordField::new(
+            "id",
+            Value::Scalar(ScalarValue::Int32(1)),
+        )]))
+        .unwrap();
+        src.save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+
+        let mut construction =
+            Table::open_metadata_for_construction(TableOptions::new(&path), 5).unwrap();
+        construction.clear_schema();
+        construction.inner.track_dirty_changes();
+        let construction_gen = construction.inner.generation();
+        assert_eq!(
+            construction.set_cell(0, "id", Value::Scalar(ScalarValue::Int32(2))),
+            Err(TableError::RowOutOfBounds {
+                row_index: 0,
+                row_count: 0,
+            })
+        );
+        assert_eq!(construction.row_count(), 5);
+        assert_eq!(construction.inner.generation(), construction_gen);
+        assert_eq!(construction.inner.has_dirty_changes(), Some(false));
+    }
+
+    #[test]
+    fn column_type_checks_match_between_lazy_and_resident_including_empty_selections() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("type_parity");
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("TIME", PrimitiveType::Float64),
+            ColumnSchema::array_fixed("UVW", PrimitiveType::Float64, vec![3]),
+            ColumnSchema::record("META"),
+        ])
+        .unwrap();
+        let mut src = Table::with_schema(schema);
+        src.add_row(RecordValue::new(vec![
+            RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(10.0))),
+            RecordField::new(
+                "UVW",
+                Value::Array(ArrayValue::from_f64_vec(vec![1.0, 2.0, 3.0])),
+            ),
+        ]))
+        .unwrap();
+        src.save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+
+        let lazy = Table::open(TableOptions::new(&path)).unwrap();
+        let resident = Table::open(TableOptions::new(&path)).unwrap();
+        let _ = resident.rows().unwrap();
+
+        for (label, table) in [("lazy", &lazy), ("resident", &resident), ("mem", &src)] {
+            assert!(
+                matches!(
+                    table.array_shape(0, "TIME"),
+                    Err(TableError::ColumnTypeMismatch {
+                        expected: "array",
+                        found: ValueKind::Scalar,
+                        ..
+                    })
+                ),
+                "{label}: array_shape on scalar"
+            );
+            assert!(
+                matches!(
+                    table.array_shape_uncached(0, "TIME"),
+                    Err(TableError::ColumnTypeMismatch {
+                        expected: "array",
+                        found: ValueKind::Scalar,
+                        ..
+                    })
+                ),
+                "{label}: array_shape_uncached on scalar"
+            );
+            assert!(
+                matches!(
+                    table.get_array_cell(0, "TIME"),
+                    Err(TableError::ColumnTypeMismatch {
+                        expected: "array",
+                        found: ValueKind::Scalar,
+                        ..
+                    })
+                ),
+                "{label}: get_array_cell on scalar"
+            );
+            assert!(
+                matches!(
+                    table.get_scalar_cell(0, "UVW"),
+                    Err(TableError::ColumnTypeMismatch {
+                        expected: "scalar",
+                        found: ValueKind::Array,
+                        ..
+                    })
+                ),
+                "{label}: get_scalar_cell on array"
+            );
+            for rows in [&[0][..], &[]] {
+                assert!(
+                    matches!(
+                        table
+                            .column_accessor("TIME")
+                            .unwrap()
+                            .array_cells_owned(rows),
+                        Err(TableError::ColumnTypeMismatch {
+                            expected: "array",
+                            found: ValueKind::Scalar,
+                            ..
+                        })
+                    ),
+                    "{label}: array_cells_owned({rows:?}) on scalar"
+                );
+                assert!(
+                    matches!(
+                        table
+                            .column_accessor("TIME")
+                            .unwrap()
+                            .array_cells_owned_uncached(rows),
+                        Err(TableError::ColumnTypeMismatch {
+                            expected: "array",
+                            found: ValueKind::Scalar,
+                            ..
+                        })
+                    ),
+                    "{label}: array_cells_owned_uncached({rows:?}) on scalar"
+                );
+                assert!(
+                    matches!(
+                        table
+                            .column_accessor("UVW")
+                            .unwrap()
+                            .scalar_cells_owned_for_rows(rows),
+                        Err(TableError::ColumnTypeMismatch {
+                            expected: "scalar",
+                            found: ValueKind::Array,
+                            ..
+                        })
+                    ),
+                    "{label}: scalar_cells_owned_for_rows({rows:?}) on array"
+                );
+            }
+            assert!(
+                matches!(
+                    table.column_accessor("UVW").unwrap().scalar_cells_owned(),
+                    Err(TableError::ColumnTypeMismatch {
+                        expected: "scalar",
+                        found: ValueKind::Array,
+                        ..
+                    })
+                ),
+                "{label}: scalar_cells_owned on array"
+            );
+            assert!(
+                matches!(
+                    table.scalar_columns_owned(&["UVW"]),
+                    Err(TableError::ColumnTypeMismatch {
+                        expected: "scalar",
+                        found: ValueKind::Array,
+                        ..
+                    })
+                ),
+                "{label}: scalar_columns_owned on array"
+            );
+        }
+        assert!(
+            !lazy.inner.has_loaded_rows(),
+            "type-mismatch rejections on lazy tables must not materialize rows"
+        );
+    }
+
+    #[test]
+    fn column_range_iterators_guard_unloaded_construction_descriptors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("iter_construction");
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::record("meta"),
+        ])
+        .unwrap();
+        let mut src = Table::with_schema(schema);
+        src.add_row(RecordValue::new(vec![RecordField::new(
+            "id",
+            Value::Scalar(ScalarValue::Int32(1)),
+        )]))
+        .unwrap();
+        src.save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+
+        let construction =
+            Table::open_metadata_for_construction(TableOptions::new(&path), 5).unwrap();
+        assert_eq!(
+            construction
+                .column_accessor("id")
+                .unwrap()
+                .iter()
+                .map(Iterator::count),
+            Err(TableError::InvalidRowRange {
+                start: 0,
+                end: 5,
+                row_count: 0,
+            })
+        );
+        assert_eq!(
+            construction
+                .column_accessor("meta")
+                .unwrap()
+                .record_iter()
+                .map(Iterator::count),
+            Err(TableError::InvalidRowRange {
+                start: 0,
+                end: 5,
+                row_count: 0,
+            })
+        );
+        assert_eq!(
+            construction
+                .column_accessor("id")
+                .unwrap()
+                .iter_range(RowRange::new(0, 0))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(
+            construction
+                .column_accessor("meta")
+                .unwrap()
+                .record_iter_range(RowRange::new(0, 0))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(construction.row_count(), 5);
+    }
+
+    #[test]
+    fn resident_undefined_cells_respected_in_is_cell_defined_and_array_shape() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::array_variable("vis", PrimitiveType::Float32, Some(1)),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("id", Value::Scalar(ScalarValue::Int32(1))),
+                RecordField::new(
+                    "vis",
+                    Value::Array(ArrayValue::from_f32_vec(vec![1.0, 2.0])),
+                ),
+            ]))
+            .unwrap();
+        table.inner.undefined_cells_mut().unwrap()[0].insert("vis".to_string());
+        assert_eq!(table.is_cell_defined(0, "vis"), Ok(false));
+        assert_eq!(table.array_shape(0, "vis"), Ok(None));
+        assert_eq!(table.array_shape_uncached(0, "vis"), Ok(None));
+        assert!(matches!(
+            table.get_array_cell(0, "vis"),
+            Err(TableError::ColumnNotFound { row_index: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn validate_row_against_schema_rejects_duplicate_field_names() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::scalar("opt", PrimitiveType::Int32)
+                .with_options(crate::ColumnOptions {
+                    undefined: true,
+                    ..crate::ColumnOptions::default()
+                })
+                .unwrap(),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+
+        let dup_invalid_second = RecordValue::new(vec![
+            RecordField::new("id", Value::Scalar(ScalarValue::Int32(1))),
+            RecordField::new("id", Value::Scalar(ScalarValue::Float64(2.0))),
+        ]);
+        assert!(matches!(
+            table.add_row(dup_invalid_second),
+            Err(TableError::Schema(message)) if message.contains("duplicate column")
+        ));
+
+        let dup_same_type = RecordValue::new(vec![
+            RecordField::new("id", Value::Scalar(ScalarValue::Int32(1))),
+            RecordField::new("id", Value::Scalar(ScalarValue::Int32(2))),
+        ]);
+        assert!(matches!(
+            table.add_row(dup_same_type),
+            Err(TableError::Schema(message)) if message.contains("duplicate column")
+        ));
+        assert_eq!(table.row_count(), 0);
     }
 }
