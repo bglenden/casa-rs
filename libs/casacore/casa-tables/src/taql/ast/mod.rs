@@ -13,10 +13,11 @@
 use std::fmt;
 use std::sync::Arc;
 
-use casa_core::quanta::Unit;
+use logos::Logos;
 use num_complex::Complex64;
 
 use super::eval::ExprValue;
+use super::token::Token;
 
 /// Index and axis style for array subscripts and `ROWNUMBER()`.
 ///
@@ -777,7 +778,16 @@ pub enum AggregateFunc {
 /// Accepts both standard SQL names and TaQL `g`-prefixed aliases
 /// (e.g. `"gmin"` → `Some(AggregateFunc::Min)`).
 pub fn aggregate_from_name(name: &str) -> Option<AggregateFunc> {
-    match name.to_lowercase().as_str() {
+    let bytes = name.as_bytes();
+    if bytes.len() > 16 || !bytes.is_ascii() {
+        return None;
+    }
+    let mut buf = [0u8; 16];
+    for (dst, &src) in buf.iter_mut().zip(bytes) {
+        *dst = src.to_ascii_lowercase();
+    }
+    let lower = std::str::from_utf8(&buf[..bytes.len()]).ok()?;
+    match lower {
         "count" | "gcount" | "countall" => Some(AggregateFunc::Count),
         "sum" | "gsum" => Some(AggregateFunc::Sum),
         "avg" | "mean" | "gmean" | "gavg" => Some(AggregateFunc::Avg),
@@ -816,10 +826,18 @@ impl fmt::Display for Statement {
             Self::Delete(s) => write!(f, "{s}"),
             Self::Calc(s) => write!(f, "{s}"),
             Self::AlterTable(s) => write!(f, "{s}"),
-            Self::CountSelect(s) => write!(f, "COUNT {s}"),
+            Self::CountSelect(s) => {
+                if s.style != IndexStyle::Glish {
+                    write!(f, "USING STYLE {} ", s.style)?;
+                }
+                write!(f, "COUNT ")?;
+                s.fmt_body(f)
+            }
             Self::Count(c) => write!(f, "{c}"),
             Self::CreateTable(s) => {
-                write!(f, "CREATE TABLE {} (", s.table_name)?;
+                write!(f, "CREATE TABLE ")?;
+                fmt_table_name(f, &s.table_name)?;
+                write!(f, " (")?;
                 for (i, col) in s.columns.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
@@ -828,17 +846,39 @@ impl fmt::Display for Statement {
                 }
                 write!(f, ")")
             }
-            Self::DropTable(s) => write!(f, "DROP TABLE {}", s.table_name),
+            Self::DropTable(s) => {
+                write!(f, "DROP TABLE ")?;
+                fmt_table_name(f, &s.table_name)
+            }
         }
     }
 }
 
+fn is_single_ident_token(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    let mut lex = Token::lexer(s);
+    matches!(lex.next(), Some(Ok(Token::Ident))) && lex.next().is_none()
+}
+
+fn fmt_quoted_string(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result {
+    if !s.contains('\'') {
+        write!(f, "'{s}'")
+    } else if !s.contains('"') {
+        write!(f, "\"{s}\"")
+    } else {
+        write!(f, "'{s}'")
+    }
+}
+
 fn fmt_table_name(f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
-    let bare = !name.is_empty()
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && !name.as_bytes()[0].is_ascii_digit();
-    if bare {
+    if is_single_ident_token(name) {
         write!(f, "{name}")
+    } else if !name.contains('"') {
+        write!(f, "\"{name}\"")
+    } else if !name.contains('\'') {
+        write!(f, "'{name}'")
     } else {
         write!(f, "\"{name}\"")
     }
@@ -913,11 +953,8 @@ impl fmt::Display for AlterOperation {
     }
 }
 
-impl fmt::Display for SelectStatement {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.style != IndexStyle::Glish {
-            write!(f, "USING STYLE {} ", self.style)?;
-        }
+impl SelectStatement {
+    fn fmt_body(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "SELECT ")?;
         if self.distinct {
             write!(f, "DISTINCT ")?;
@@ -996,6 +1033,15 @@ impl fmt::Display for SelectStatement {
             write!(f, " GIVING [{expr}]")?;
         }
         Ok(())
+    }
+}
+
+impl fmt::Display for SelectStatement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.style != IndexStyle::Glish {
+            write!(f, "USING STYLE {} ", self.style)?;
+        }
+        self.fmt_body(f)
     }
 }
 
@@ -1323,21 +1369,19 @@ impl fmt::Display for Literal {
                 }
             }
             Self::Quantity { value, unit } => {
-                let numeric = if value.fract() == 0.0 && value.is_finite() {
-                    format!("{value:.1}")
+                if value.fract() == 0.0 && value.is_finite() {
+                    write!(f, "{value:.1}")?;
                 } else {
-                    value.to_string()
-                };
-                if Unit::new(unit)
-                    .map(|u| u.name().contains('/'))
-                    .unwrap_or(false)
-                {
-                    write!(f, "{numeric} '{unit}'")
+                    write!(f, "{value}")?;
+                }
+                if is_single_ident_token(unit) && !matches!(unit.as_str(), "i" | "j") {
+                    write!(f, "{unit}")
                 } else {
-                    write!(f, "{numeric}{unit}")
+                    write!(f, " ")?;
+                    fmt_quoted_string(f, unit)
                 }
             }
-            Self::String(s) => write!(f, "'{s}'"),
+            Self::String(s) => fmt_quoted_string(f, s),
             Self::Bool(b) => {
                 if *b {
                     write!(f, "TRUE")
@@ -1345,8 +1389,24 @@ impl fmt::Display for Literal {
                     write!(f, "FALSE")
                 }
             }
-            Self::Complex(c) => write!(f, "({} + {}i)", c.re, c.im),
-            Self::Regex { pattern, flags } => write!(f, "p/{pattern}/{flags}"),
+            Self::Complex(c) => {
+                if c.re == 0.0 && c.im.is_finite() && c.im >= 0.0 {
+                    write!(f, "{}i", c.im)
+                } else {
+                    write!(f, "({} + {}i)", c.re, c.im)
+                }
+            }
+            Self::Regex { pattern, flags } => {
+                write!(f, "p/")?;
+                for ch in pattern.chars() {
+                    if ch == '/' {
+                        write!(f, "\\/")?;
+                    } else {
+                        write!(f, "{ch}")?;
+                    }
+                }
+                write!(f, "/{flags}")
+            }
             Self::Null => write!(f, "NULL"),
         }
     }
