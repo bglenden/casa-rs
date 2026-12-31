@@ -1156,3 +1156,7 @@ mod observation_date_tests;
 #[cfg(test)]
 #[path = "slice_validation_tests.rs"]
 mod slice_validation_tests;
+
+#[cfg(test)]
+#[path = "mask_rename_tests.rs"]
+mod mask_rename_tests;
