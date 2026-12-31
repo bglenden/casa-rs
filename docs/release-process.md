@@ -207,7 +207,10 @@ workflows when qualifying a final release or patch.
   [the CASA reference binary policy](../TESTING.md#casa-reference-binaries-for-performance-measurements)
   for all comparative timings. Preserve exact release artifact provenance with
   the archived evidence; locally built or instrumented CASA timings are
-  diagnostic only, not release baseline values.
+  diagnostic only, not release baseline values. Do **not** automatically re-run
+  CASA when the pinned official CASA binary version, hardware platform, and
+  benchmark inputs/configuration have not changed — reuse verified frozen CASA
+  outputs and timings with their provenance and re-run only `casa-rs`.
 - **Run CASA Guide tutorial parity and preserve golden CASA oracle caches.**
   Follow the [CASA Guide tutorial parity workflow](https://github.com/bglenden/casa-rs/blob/main/TESTING.md#casa-guide-tutorial-parity)
   using the single shared entry point
@@ -233,11 +236,12 @@ workflows when qualifying a final release or patch.
     recording the CASA version (`6.7.6-14`), `tutorials/<id>.py` SHA-256, and
     capture timestamp.
   - Never delete preserved `<tutorial-id>/casa/` directories during routine
-    build or runtime artifact cleanup unless the pinned CASA version, input
-    data, or tutorial task sequence changes; reuse them via
+    build or runtime artifact cleanup, and do **not** automatically re-run CASA
+    when the pinned CASA version, input data, tutorial task sequence, and
+    hardware platform have not changed; reuse them read-only via
     `--casa-reference-root <oracle-root>` with a fresh `--work-root` (or direct
     `compare_products.py`) so subsequent RC checks run only `casa-rs` against
-    the validated read-only reference without overwriting the archive.
+    the validated reference without overwriting the archive.
   - Before disconnecting from home/NAS storage (e.g., before travel), ensure
     required `casatestdata` (`CASA_RS_TESTDATA_ROOT`), tutorial datasets,
     offline VLA baseline tables (`CASA_RS_VLA_ANTPOS_DIR`), and golden CASA

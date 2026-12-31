@@ -337,7 +337,13 @@ noise simulations. Documented causes in
 [docs/CASA (C++) bugs.md](<docs/CASA (C++) bugs.md>) never convert a failed raw
 comparison into a silent pass.
 
-**Reusing a verified CASA reference without overwriting it.** Point
+**Reusing a verified CASA reference without overwriting it.** Do **not**
+automatically re-run CASA when the pinned CASA version, tutorial
+script/inputs, and hardware platform have not changed: default to reusing
+preserved verified CASA outputs and timings read-only via
+`--casa-reference-root` and running only `casa-rs`. Reserve live CASA reruns
+for a new CASA version, a different hardware platform, changed tutorial
+inputs/scripts, or targeted discrepancy investigation. Point
 `--casa-reference-root` at a preserved read-only CASA 6.7.6.14 oracle tree
 (`<ref>/<id>/casa/` plus optional `<ref>/<id>/casa.log`) while writing the
 native run and reports into a fresh `--work-root`:
@@ -680,9 +686,13 @@ and the host and relevant runtime configuration. Before timing, verify the
 installed modules are from the intended official release, with no local
 library or source-tree override. If an official binary is unavailable
 for the host, report the measurement as unavailable instead of substituting
-a source build or a different CASA version. Reuse frozen timing evidence only
-when its official-binary provenance and other comparison conditions are
-established. Preserve historical measurements with their original provenance;
+a source build or a different CASA version. Do **not** automatically re-run
+CASA for performance baselines when the pinned official CASA binary version,
+hardware platform, and benchmark inputs/configuration have not changed; reuse
+verified frozen CASA outputs and timings with their provenance and re-run only
+`casa-rs`. Reserve live CASA reruns for a new CASA version, a different
+hardware platform, changed inputs/configuration, or targeted discrepancy
+investigation. Preserve historical measurements with their original provenance;
 do not present unknown or diagnostic timings as release-binary comparisons.
 
 Keep version-matched upstream source revisions and reproducible local build
