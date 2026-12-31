@@ -508,7 +508,7 @@ impl Table {
             table.set_column_keywords(base_name(&chain, column), keywords);
         }
         self.note_persisted_write(&root);
-        table.save_metadata_only(TableOptions::new(&root))?;
+        table.save_metadata_under_lock(TableOptions::new(&root))?;
         std::fs::write(destination.join(TABLE_INFO_FILE), self.info().to_string())
             .map_err(crate::storage::StorageError::from)?;
         self.inner.note_metadata_saved();

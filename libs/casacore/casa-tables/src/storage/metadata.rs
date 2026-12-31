@@ -14,7 +14,7 @@ pub(super) fn load_table_info(table_path: &Path) -> TableInfo {
 }
 
 /// Build [`DataManagerInfo`] from the parsed table.dat contents.
-pub(super) fn extract_dm_info(
+pub(crate) fn extract_dm_info(
     table_path: &Path,
     table_dat: &table_control::TableDatContents,
 ) -> Vec<DataManagerInfo> {
@@ -67,11 +67,42 @@ pub(super) fn extract_dm_info(
         .collect()
 }
 
+const MAX_VIRTUAL_TABLE_NESTING: usize = 64;
+
+fn enter_virtual_table(
+    table_path: &Path,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<PathBuf, StorageError> {
+    let real = fs::canonicalize(table_path)?;
+    if visited.len() >= MAX_VIRTUAL_TABLE_NESTING || !visited.insert(real.clone()) {
+        return Err(StorageError::FormatMismatch(
+            "concatenation or reference table is cyclic or exceeds maximum nesting depth".into(),
+        ));
+    }
+    Ok(real)
+}
+
 impl CompositeStorage {
+    pub(crate) fn extract_dm_info(
+        table_path: &Path,
+        table_dat: &table_control::TableDatContents,
+    ) -> Vec<DataManagerInfo> {
+        extract_dm_info(table_path, table_dat)
+    }
+
     pub(crate) fn load_with_row_hint(
         &self,
         table_path: &Path,
         row_hint: Option<u64>,
+    ) -> Result<StorageSnapshot, StorageError> {
+        self.load_with_row_hint_visited(table_path, row_hint, &mut HashSet::new())
+    }
+
+    pub(super) fn load_with_row_hint_visited(
+        &self,
+        table_path: &Path,
+        row_hint: Option<u64>,
+        visited: &mut HashSet<PathBuf>,
     ) -> Result<StorageSnapshot, StorageError> {
         if !table_path.exists() {
             return Err(StorageError::MissingPath(table_path.to_path_buf()));
@@ -86,8 +117,19 @@ impl CompositeStorage {
             TableDatResult::Plain(table_dat) => {
                 self.load_plain_table_filtered(table_path, &table_dat, row_hint, None)
             }
-            TableDatResult::Ref(ref_dat) => self.load_ref_table(table_path, &ref_dat),
-            TableDatResult::Concat(concat_dat) => self.load_concat_table(table_path, &concat_dat),
+            TableDatResult::Ref(ref_dat) => {
+                let real = enter_virtual_table(table_path, visited)?;
+                let result =
+                    self.load_ref_table_projected_visited(table_path, &ref_dat, false, visited);
+                visited.remove(&real);
+                result
+            }
+            TableDatResult::Concat(concat_dat) => {
+                let real = enter_virtual_table(table_path, visited)?;
+                let result = self.load_concat_table_with_visited(table_path, &concat_dat, visited);
+                visited.remove(&real);
+                result
+            }
         }
     }
 
@@ -167,6 +209,15 @@ impl CompositeStorage {
         table_path: &Path,
         row_hint: Option<u64>,
     ) -> Result<StorageSnapshot, StorageError> {
+        self.load_metadata_only_with_visited(table_path, row_hint, &mut HashSet::new())
+    }
+
+    pub(super) fn load_metadata_only_with_visited(
+        &self,
+        table_path: &Path,
+        row_hint: Option<u64>,
+        visited: &mut HashSet<PathBuf>,
+    ) -> Result<StorageSnapshot, StorageError> {
         let profile_open = table_open_profile_enabled();
         let load_started_at = std::time::Instant::now();
         if profile_open {
@@ -213,9 +264,18 @@ impl CompositeStorage {
                 Ok(snapshot)
             }
             TableDatResult::Ref(reference) => {
-                self.load_ref_table_projected(table_path, &reference, true)
+                let real = enter_virtual_table(table_path, visited)?;
+                let result =
+                    self.load_ref_table_projected_visited(table_path, &reference, true, visited);
+                visited.remove(&real);
+                result
             }
-            TableDatResult::Concat(concat) => self.load_concat_metadata(table_path, &concat),
+            TableDatResult::Concat(concat) => {
+                let real = enter_virtual_table(table_path, visited)?;
+                let result = self.load_concat_metadata_with_visited(table_path, &concat, visited);
+                visited.remove(&real);
+                result
+            }
         }
     }
 }
@@ -590,26 +650,18 @@ impl CompositeStorage {
         })
     }
 
-    /// Load a RefTable by opening the parent and extracting referenced rows.
-    pub(super) fn load_ref_table(
-        &self,
-        table_path: &Path,
-        ref_dat: &RefTableDatContents,
-    ) -> Result<StorageSnapshot, StorageError> {
-        self.load_ref_table_projected(table_path, ref_dat, false)
-    }
-
-    pub(super) fn load_ref_table_projected(
+    pub(super) fn load_ref_table_projected_visited(
         &self,
         path: &Path,
         reference: &RefTableDatContents,
         metadata_only: bool,
+        visited: &mut HashSet<PathBuf>,
     ) -> Result<StorageSnapshot, StorageError> {
         let parent_path = add_directory_for_link(&reference.parent_relative_path, path);
         let mut parent = if metadata_only {
-            self.load_metadata_only(&parent_path)?
+            self.load_metadata_only_with_visited(&parent_path, None, visited)?
         } else {
-            self.load_with_row_hint(&parent_path, None)?
+            self.load_with_row_hint_visited(&parent_path, None, visited)?
         };
         let names: Vec<_> = reference
             .column_names
@@ -624,13 +676,7 @@ impl CompositeStorage {
             })
             .collect();
         let parent_rows = parent.row_count as u64;
-        let descriptor_rows = parent
-            .retained_read_metadata
-            .as_ref()
-            .map_or(parent_rows, |metadata| metadata.table_dat.nrrow);
-        if reference.parent_nrrow > parent_rows.min(descriptor_rows)
-            && reference.row_map.iter().any(|&row| row >= parent_rows)
-        {
+        if reference.row_map.iter().any(|&row| row >= parent_rows) {
             return Err(StorageError::FormatMismatch(format!(
                 "RefTable references a row beyond its parent ({parent_rows} rows)"
             )));
@@ -771,18 +817,27 @@ impl CompositeStorage {
         })
     }
 
-    /// Save a RefTable to disk (table.dat only, no data files).
+    /// Save a RefTable to disk (table.dat + table.info only, no data files).
     pub(crate) fn save_ref_table(
         &self,
         table_path: &Path,
         contents: &RefTableDatContents,
         table_info: &TableInfo,
     ) -> Result<(), StorageError> {
-        fs::create_dir_all(table_path)?;
         let control_path = table_path.join(TABLE_CONTROL_FILE);
+        if control_path.exists()
+            && !matches!(
+                table_control::read_table_link(&control_path)?,
+                table_control::TableLink::Reference { .. }
+            )
+        {
+            return Err(StorageError::FormatMismatch(
+                "cannot overwrite an existing plain or concatenated table with a RefTable".into(),
+            ));
+        }
+        fs::create_dir_all(table_path)?;
         write_ref_table_dat(&control_path, contents)?;
-        let info_path = table_path.join(TABLE_INFO_FILE);
-        fs::write(&info_path, table_info.to_string())?;
+        write_table_info_atomically(table_path, table_info)?;
         Ok(())
     }
 
@@ -791,10 +846,11 @@ impl CompositeStorage {
     /// Materializes the concatenation: all rows from all constituent tables
     /// are collected into a single `StorageSnapshot`. Keywords and schema
     /// come from the first constituent table.
-    pub(super) fn load_concat_table(
+    pub(super) fn load_concat_table_with_visited(
         &self,
         table_path: &Path,
         concat_dat: &table_control::ConcatTableDatContents,
+        visited: &mut HashSet<PathBuf>,
     ) -> Result<StorageSnapshot, StorageError> {
         let mut all_rows = Vec::new();
         let mut schema = None;
@@ -804,7 +860,7 @@ impl CompositeStorage {
 
         for (i, rel_path) in concat_dat.table_paths.iter().enumerate() {
             let abs_path = add_directory_for_link(rel_path, table_path);
-            let sub_snapshot = self.load(&abs_path)?;
+            let sub_snapshot = self.load_with_row_hint_visited(&abs_path, None, visited)?;
 
             if i == 0 {
                 schema = sub_snapshot.schema;
@@ -846,11 +902,48 @@ impl CompositeStorage {
         contents: &table_control::ConcatTableDatContents,
         table_info: &TableInfo,
     ) -> Result<(), StorageError> {
-        fs::create_dir_all(table_path)?;
         let control_path = table_path.join(TABLE_CONTROL_FILE);
-        write_concat_table_dat(&control_path, contents)?;
-        let info_path = table_path.join(TABLE_INFO_FILE);
-        fs::write(&info_path, table_info.to_string())?;
+        if control_path.exists()
+            && !matches!(
+                table_control::read_table_link(&control_path)?,
+                table_control::TableLink::Concatenation
+            )
+        {
+            return Err(StorageError::FormatMismatch(
+                "cannot overwrite an existing plain or reference table with a ConcatTable".into(),
+            ));
+        }
+        fs::create_dir_all(table_path)?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("table.dat_tmp.");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o666));
+        }
+        let staged = builder.tempfile_in(table_path)?;
+        write_concat_table_dat(staged.path(), contents)?;
+        staged.persist(&control_path).map_err(|error| error.error)?;
+        write_table_info_atomically(table_path, table_info)?;
         Ok(())
     }
+}
+
+fn write_table_info_atomically(
+    table_path: &Path,
+    table_info: &TableInfo,
+) -> Result<(), StorageError> {
+    use std::io::Write;
+    let info_path = table_path.join(TABLE_INFO_FILE);
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("table.info_tmp.");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut staged = builder.tempfile_in(table_path)?;
+    staged.write_all(table_info.to_string().as_bytes())?;
+    staged.persist(&info_path).map_err(|error| error.error)?;
+    Ok(())
 }

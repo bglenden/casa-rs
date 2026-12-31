@@ -5,24 +5,36 @@ use super::table_control::ConcatTableDatContents;
 use super::*;
 
 impl CompositeStorage {
-    pub(super) fn load_concat_metadata(
+    pub(super) fn load_concat_metadata_with_visited(
         &self,
         path: &Path,
         concat: &ConcatTableDatContents,
+        visited: &mut HashSet<PathBuf>,
     ) -> Result<StorageSnapshot, StorageError> {
         let Some((first, parts)) = concat.table_paths.split_first() else {
-            return self.load_concat_table(path, concat);
+            return self.load_concat_table_with_visited(path, concat, visited);
         };
         let first_path = add_directory_for_link(first, path);
-        let mut output = self.load_metadata_only(&first_path)?;
+        let mut output = self.load_metadata_only_with_visited(&first_path, None, visited)?;
         rebase_table_keywords(&mut output.keywords, &first_path, path);
         for keywords in output.column_keywords.values_mut() {
             rebase_table_keywords(keywords, &first_path, path);
         }
         for part in parts {
-            let part = self.load_metadata_only(&add_directory_for_link(part, path))?;
+            let part = self.load_metadata_only_with_visited(
+                &add_directory_for_link(part, path),
+                None,
+                visited,
+            )?;
             merge_member_schema(&mut output.schema, part.schema)?;
-            output.row_count += part.row_count;
+            output.row_count = output
+                .row_count
+                .checked_add(part.row_count)
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch(
+                        "concat table row count overflows usize".to_string(),
+                    )
+                })?;
         }
         output.table_info = load_table_info(path);
         output.private_keywords = RecordValue::default();

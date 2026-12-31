@@ -563,6 +563,20 @@ impl TableSchema {
             {
                 column.column_type = ColumnType::Array(ArrayShapeContract::Variable { ndim: None });
                 column.options = ColumnOptions::default();
+            } else if let ColumnType::Array(ArrayShapeContract::Variable {
+                ndim: Some(expected),
+            }) = column.column_type
+                && let Some(other_by_name) = member.column(column.name())
+            {
+                let other_ndim = match &other_by_name.column_type {
+                    ColumnType::Array(ArrayShapeContract::Variable { ndim }) => *ndim,
+                    ColumnType::Array(ArrayShapeContract::Fixed { shape }) => Some(shape.len()),
+                    _ => None,
+                };
+                if other_ndim != Some(expected) {
+                    column.column_type =
+                        ColumnType::Array(ArrayShapeContract::Variable { ndim: None });
+                }
             }
         }
         true

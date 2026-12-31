@@ -59,6 +59,9 @@ impl TablePatch<'_> {
         allow_standard_rewrite: bool,
     ) -> Result<(), TableError> {
         self.validate_selection(columns, rows)?;
+        if columns.is_empty() || rows.is_empty() {
+            return Ok(());
+        }
         let auto_unlock = self
             .table
             .begin_plan_write("save selected rows", self.write_lock)?;
@@ -116,8 +119,8 @@ impl Table {
     /// behavior for large persistent tables such as MeasurementSets.
     ///
     /// If the on-disk table is a reference table (`RefTable` type marker), the
-    /// parent table is opened automatically and the referenced rows are
-    /// materialized into this table.
+    /// parent metadata is resolved automatically and referenced rows are
+    /// materialized lazily on row access.
     pub fn open(options: TableOptions) -> Result<Self, TableError> {
         #[cfg(unix)]
         return Self::open_automatic(options, None);
@@ -418,7 +421,7 @@ impl Table {
         table.table_info = snapshot.table_info;
         table.virtual_columns = snapshot.virtual_columns;
         table.virtual_bindings = snapshot.virtual_bindings;
-        table.persist_all(options, None, false)
+        table.persist_all(options, None, true)
     }
 
     fn require_full_save_destination(&self, target: &Path) -> Result<(), TableError> {
@@ -448,30 +451,34 @@ impl Table {
     /// tables on disk.
     pub fn save_metadata_only(&self, options: TableOptions) -> Result<(), TableError> {
         #[cfg(unix)]
-        if let Some(state) = &self.lock_state {
+        {
             let root = super::reference_writes::reference_lock_path(&options.path)?;
-            let own_table = super::locking::same_directory(&state.path, &root);
-            if own_table {
+            let state = self
+                .lock_state
+                .as_ref()
+                .filter(|state| super::locking::same_directory(&state.path, &root));
+            if let Some(state) = state {
                 state.admit_full_save(&root)?;
                 if state.lock_file.has_lock(LockType::Write) {
                     return self.save_metadata_under_lock(options);
                 }
             }
-            let mut guard = crate::TableWriteLock::acquire(&root, 0)?;
-            if own_table {
+            let attempts = if state.is_some() { 0 } else { 1 };
+            let mut guard = crate::TableWriteLock::acquire(&root, attempts)?;
+            if let Some(state) = state {
                 state.validate_snapshot(guard.modify_counter()?)?;
             }
-            guard.record_write();
-            let result = self.save_metadata_under_lock(options);
+            let result = self.save_metadata_under_lock_with_guard(options, Some(&mut guard));
             let sync = guard.sync_recorded_write();
-            if own_table
+            if let Some(state) = state
                 && sync.is_ok()
                 && let Ok(counter) = guard.modify_counter()
             {
                 state.observe_modify_counter(counter.unwrap_or(0));
             }
-            return result.and(sync).and(guard.release());
+            result.and(sync).and(guard.release())
         }
+        #[cfg(not(unix))]
         self.save_metadata_under_lock(options)
     }
 
@@ -493,6 +500,18 @@ impl Table {
                 message: "metadata destination does not match the supplied write lock".into(),
             });
         }
+        #[cfg(unix)]
+        if let Some(state) = self
+            .lock_state
+            .as_ref()
+            .filter(|state| super::locking::same_directory(&state.path, &root))
+            && state.options.read_only
+        {
+            return Err(TableError::LockFailed {
+                path: root.display().to_string(),
+                message: "cannot save through a read-only table handle".into(),
+            });
+        }
         self.validate_write_snapshot(guard)?;
         self.save_metadata_under_lock(options)?;
         self.observe_guard_publication(Some(guard));
@@ -500,27 +519,50 @@ impl Table {
     }
 
     pub(super) fn save_metadata_under_lock(&self, options: TableOptions) -> Result<(), TableError> {
+        self.save_metadata_under_lock_with_guard(options, None)
+    }
+
+    fn save_metadata_under_lock_with_guard(
+        &self,
+        options: TableOptions,
+        guard: Option<&mut crate::TableWriteLock>,
+    ) -> Result<(), TableError> {
         if self.try_save_reference_metadata(&options.path)? {
+            if let Some(guard) = guard {
+                guard.record_write();
+            }
             return Ok(());
         }
+        let control_path = options.path.join(crate::storage::TABLE_CONTROL_FILE);
+        if !matches!(
+            crate::storage::table_control::read_table_link(&control_path)?,
+            crate::storage::table_control::TableLink::Plain
+        ) {
+            return Err(crate::storage::StorageError::FormatMismatch(
+                "metadata-only save is only supported for PlainTable storage".to_string(),
+            )
+            .into());
+        }
+        let control = StagedTableDat::for_existing_table(&options.path)?;
         let snapshot = StorageSnapshot {
             row_count: 0,
             rows: Vec::new(),
             undefined_cells: Vec::new(),
             keywords: self.inner.keywords().clone(),
-            private_keywords: self.inner.private_keywords().clone(),
+            private_keywords: RecordValue::default(),
             column_keywords: self.inner.all_column_keywords().clone(),
-            schema: self.inner.schema().cloned(),
+            schema: None,
             table_info: self.table_info.clone(),
-            virtual_columns: self.virtual_columns.clone(),
-            virtual_bindings: self.virtual_bindings.clone(),
-            dm_info: self.dm_info.clone(),
+            virtual_columns: std::collections::HashSet::new(),
+            virtual_bindings: Vec::new(),
+            dm_info: Vec::new(),
             retained_read_metadata: None,
         };
-        let control = StagedTableDat::for_existing_table(&options.path)?;
+        if let Some(guard) = guard {
+            guard.record_write();
+        }
         self.note_persisted_write(&options.path);
-        let storage = CompositeStorage;
-        storage.save_metadata_only(control, &snapshot)?;
+        CompositeStorage.save_metadata_only(control, &snapshot)?;
         if self
             .source_path
             .as_deref()
@@ -577,19 +619,10 @@ impl Table {
         options: TableOptions,
         bindings: &std::collections::HashMap<String, ColumnBinding>,
     ) -> Result<(), TableError> {
-        self.save_bindings_with_write_lock(options, bindings, None)
+        self.persist_with_bindings(options, bindings, None)
     }
 
-    fn save_bindings_with_write_lock(
-        &self,
-        options: TableOptions,
-        bindings: &std::collections::HashMap<String, ColumnBinding>,
-        lock: Option<&crate::TableWriteLock>,
-    ) -> Result<(), TableError> {
-        self.persist_with_bindings(options, bindings, lock)
-    }
-
-    fn persist_with_bindings(
+    pub(super) fn persist_with_bindings(
         &self,
         options: TableOptions,
         bindings: &std::collections::HashMap<String, ColumnBinding>,
@@ -604,7 +637,7 @@ impl Table {
             profiler.mark_with_detail(
                 "validate",
                 Some(format!(
-                    "rows={} bindings={} skipped=true",
+                    "rows={} bindings={} skipped=false",
                     self.inner.row_count(),
                     bindings.len()
                 )),
@@ -746,18 +779,17 @@ impl Table {
         Ok(())
     }
 
-    /// Returns the filesystem path this table was opened from or saved to,
-    /// if any. In-memory tables that have never been persisted return `None`.
+    /// Returns the filesystem path this table was opened from or assigned via
+    /// [`set_path`](Table::set_path), if any.
     pub fn path(&self) -> Option<&Path> {
         self.source_path.as_deref()
     }
 
     /// Sets the source path for this table.
     ///
-    /// Normally set automatically by [`open`](Table::open) and
-    /// [`save`](Table::save). You can call this explicitly before creating
-    /// a [`RefTable`](crate::RefTable) that saves to disk, if the table
-    /// was constructed in-memory but you want to establish a parent path.
+    /// Set automatically by [`open`](Table::open). Call this explicitly before
+    /// creating a [`RefTable`](crate::RefTable) that saves to disk if the table
+    /// was constructed in-memory and saved via [`save`](Table::save).
     pub fn set_path(&mut self, path: impl AsRef<Path>) {
         self.source_path = Some(path.as_ref().to_path_buf());
     }
@@ -784,6 +816,10 @@ impl Table {
     pub fn set_info(&mut self, info: TableInfo) {
         self.inner.note_metadata_change();
         self.table_info = info;
+    }
+
+    pub(crate) fn private_keywords(&self) -> &RecordValue {
+        self.inner.private_keywords()
     }
 
     /// Returns data manager information for this table.
@@ -1024,14 +1060,18 @@ impl Table {
             .ok_or_else(|| TableError::Storage("cannot flush: table has no source path".into()))?
             .clone();
         self.require_full_save_destination(&path)?;
+        if self.kind == TableKind::Plain && !self.is_reference_table()? {
+            self.refresh_dm_metadata_if_own(&path)?;
+        }
         self.flush_source(&path)
     }
 
     /// Discards all in-memory changes and reloads the table from disk.
     ///
     /// The table must have a source path (set by [`open`](Table::open) or
-    /// [`save`](Table::save)). After resync the in-memory state matches the
-    /// on-disk state exactly.
+    /// [`set_path`](Table::set_path)). After resync the in-memory state matches
+    /// the on-disk state and the lock handle observes the reloaded modification
+    /// counter.
     ///
     /// A table opened with locking keeps any write it made to the disk under
     /// the write lock it holds: releasing the lock still publishes it, so
@@ -1047,7 +1087,27 @@ impl Table {
             .as_ref()
             .ok_or_else(|| TableError::Storage("cannot resync: table has no source path".into()))?
             .clone();
-        self.reload_disk_state_at(&path)
+        #[cfg(unix)]
+        let observed = self
+            .lock_state
+            .as_ref()
+            .map(|state| {
+                state
+                    .lock_file
+                    .read_sync_data()
+                    .map_err(|error| TableError::LockIo {
+                        path: state.path.display().to_string(),
+                        message: error.to_string(),
+                    })
+                    .map(|sync| sync.map_or(0, |sync| sync.modify_counter))
+            })
+            .transpose()?;
+        self.reload_disk_state_at(&path)?;
+        #[cfg(unix)]
+        if let (Some(state), Some(counter)) = (self.lock_state.as_ref(), observed) {
+            state.observe_modify_counter(counter);
+        }
+        Ok(())
     }
 
     pub(super) fn reload_disk_state_at(&mut self, path: &Path) -> Result<(), TableError> {
@@ -1059,6 +1119,7 @@ impl Table {
     pub(super) fn replace_disk_snapshot(&mut self, mut reloaded: Table) {
         self.inner = std::mem::take(&mut reloaded.inner);
         self.inner.track_dirty_changes();
+        self.kind = reloaded.kind;
         self.virtual_columns = std::mem::take(&mut reloaded.virtual_columns);
         self.virtual_bindings = std::mem::take(&mut reloaded.virtual_bindings);
         self.table_info = std::mem::take(&mut reloaded.table_info);
@@ -1234,14 +1295,26 @@ impl Table {
     /// `TableCopy::makeEmptyTable(name, ..., noRows=True)`.
     pub fn shallow_copy(&self, opts: TableOptions) -> Result<(), TableError> {
         self.require_full_save_destination(&opts.path)?;
-        self.write_full_table(&opts.path, None, true, |control| {
+        let rebase = self
+            .source_path
+            .as_deref()
+            .filter(|src| !super::locking::same_directory(src, &opts.path));
+        let mut keywords = self.inner.keywords().clone();
+        let mut column_keywords = self.inner.all_column_keywords().clone();
+        if let Some(src) = rebase {
+            crate::table_path::rebase_table_keywords(&mut keywords, src, &opts.path);
+            for record in column_keywords.values_mut() {
+                crate::table_path::rebase_table_keywords(record, src, &opts.path);
+            }
+        }
+        self.write_full_table(&opts.path, None, false, |control| {
             CompositeStorage.save_borrowed(
                 control,
                 &[],
                 &[],
-                self.inner.keywords(),
+                &keywords,
                 self.inner.private_keywords(),
-                self.inner.all_column_keywords(),
+                &column_keywords,
                 self.inner.schema(),
                 &self.table_info,
                 &std::collections::HashSet::new(),
@@ -1255,243 +1328,26 @@ impl Table {
             Ok(())
         })?;
         crate::storage::tiled_stman::invalidate_shared_tile_cache_for_table(&opts.path);
+        self.note_full_save(&opts.path);
         Ok(())
     }
 }
 
-fn build_group_rows_from_current_cells(
-    table: &Table,
-    row_count: usize,
-    col_descs: &[crate::storage::table_control::ColumnDescContents],
-) -> Result<Vec<RecordValue>, TableError> {
-    let mut rows: Vec<_> = (0..row_count)
-        .map(|_| RecordValue::new(Vec::with_capacity(col_descs.len())))
-        .collect();
-    let indices = (0..row_count).collect::<Vec<_>>();
-    for col_desc in col_descs {
-        let name = &col_desc.col_name;
-        if col_desc.is_array && !col_desc.is_record() {
-            // Managers such as IncrementalStMan scan array storage even for
-            // a single row. Read the column once while rebuilding the group.
-            let values = table.get_array_cells_owned_uncached(name, &indices)?;
-            for (row, value) in rows.iter_mut().zip(values) {
-                if let Some(value) = value {
-                    row.push(RecordField::new(name.clone(), Value::Array(value)));
-                }
-            }
-        } else if !col_desc.is_record()
-            && !table.inner.has_pending_scalar_cells(name)
-            && let Some(values) = table.inner.scalar_column_values(name)?
-            && values.len() == row_count
-        {
-            // A full manager rewrite reads every row. Borrow one decoded
-            // scalar column, preserving undefined cells and row order.
-            for (row, value) in rows.iter_mut().zip(values) {
-                if let Some(value) = value {
-                    row.push(RecordField::new(name.clone(), Value::Scalar(value.clone())));
-                }
-            }
-        } else {
-            for (index, row) in rows.iter_mut().enumerate() {
-                if let Some(value) = current_value_for_column(table, index, col_desc)? {
-                    row.push(RecordField::new(name.clone(), value));
-                }
-            }
-        }
-    }
-    Ok(rows)
-}
-
-fn collect_column_values_from_current_cells(
-    table: &Table,
-    row_count: usize,
-    col_desc: &crate::storage::table_control::ColumnDescContents,
-) -> Result<Vec<Option<Value>>, TableError> {
-    (0..row_count)
-        .map(|row_index| current_value_for_column(table, row_index, col_desc))
-        .collect()
-}
-
-type SparseCurrentColumnValues<'a> =
-    std::collections::HashMap<&'a str, Vec<(usize, Option<Value>)>>;
-
-fn collect_sparse_column_values_from_current_cells<'a>(
-    table: &Table,
-    row_indices: &[usize],
-    col_descs: &'a [crate::storage::table_control::ColumnDescContents],
-    changed_columns: &std::collections::HashSet<&str>,
-) -> Result<SparseCurrentColumnValues<'a>, TableError> {
-    let mut patches =
-        std::collections::HashMap::with_capacity(changed_columns.len().min(col_descs.len()));
-    for col_desc in col_descs {
-        let column = col_desc.col_name.as_str();
-        if !changed_columns.contains(column) {
-            continue;
-        }
-        let mut values = Vec::with_capacity(row_indices.len());
-        for &row_index in row_indices {
-            values.push((
-                row_index,
-                current_value_for_column(table, row_index, col_desc)?,
-            ));
-        }
-        patches.insert(column, values);
-    }
-    Ok(patches)
-}
-
-fn borrow_scalar_group_columns_from_current_cells<'a>(
-    table: &'a Table,
-    col_descs: &[crate::storage::table_control::ColumnDescContents],
-) -> Result<Option<Vec<&'a [Option<ScalarValue>]>>, TableError> {
-    let mut values = Vec::with_capacity(col_descs.len());
-    for col_desc in col_descs {
-        if col_desc.is_array || col_desc.is_record() {
-            return Ok(None);
-        }
-        if table.inner.has_pending_scalar_cells(&col_desc.col_name) {
-            return Ok(None);
-        }
-        let Some(column_values) = table.inner.scalar_column_values(&col_desc.col_name)? else {
-            return Ok(None);
-        };
-        values.push(column_values);
-    }
-    Ok(Some(values))
-}
-
-fn collect_sparse_scalar_group_values_from_current_cells(
-    table: &Table,
-    row_indices: &[usize],
-    col_descs: &[crate::storage::table_control::ColumnDescContents],
-    changed_columns: &std::collections::HashSet<&str>,
-) -> Result<Option<SparseScalarColumns>, TableError> {
-    let mut columns = Vec::with_capacity(col_descs.len());
-    for col_desc in col_descs {
-        if !changed_columns.contains(col_desc.col_name.as_str()) {
-            columns.push(None);
-            continue;
-        }
-        if col_desc.is_array || col_desc.is_record() {
-            return Ok(None);
-        }
-        let Some(pending_values) = table.inner.pending_scalar_cells(&col_desc.col_name) else {
-            return Ok(None);
-        };
-        let mut values = Vec::with_capacity(row_indices.len());
-        for &row_index in row_indices {
-            if let Some(value) = pending_values(row_index) {
-                values.push((row_index, Some(value.clone())));
-            }
-        }
-        columns.push(Some(values));
-    }
-    Ok(Some(columns))
-}
-
-fn collect_sparse_array_group_values_from_current_cells<'a>(
-    table: &'a Table,
-    row_indices: &[usize],
-    col_descs: &[crate::storage::table_control::ColumnDescContents],
-    changed_columns: &std::collections::HashSet<&str>,
-    unchanged_scalars_allowed: bool,
-) -> Result<Option<SparseArrayColumns<'a>>, TableError> {
-    let mut columns = Vec::with_capacity(col_descs.len());
-    for col_desc in col_descs {
-        let unchanged = !changed_columns.contains(col_desc.col_name.as_str());
-        if !col_desc.is_array || col_desc.is_record() {
-            if unchanged_scalars_allowed && unchanged && !col_desc.is_record() {
-                columns.push(None);
-                continue;
-            }
-            return Ok(None);
-        }
-        if unchanged {
-            columns.push(None);
-            continue;
-        }
-        let Some(pending_values) = table.inner.pending_array_cells(&col_desc.col_name) else {
-            return Ok(None);
-        };
-        let mut values = Vec::with_capacity(row_indices.len());
-        if row_indices.windows(2).all(|pair| pair[0] < pair[1])
-            && pending_values.windows(2).all(|pair| pair[0].0 < pair[1].0)
-        {
-            let mut slot = 0;
-            for &row_index in row_indices {
-                while slot < pending_values.len() && pending_values[slot].0 < row_index {
-                    slot += 1;
-                }
-                if slot < pending_values.len() && pending_values[slot].0 == row_index {
-                    values.push((row_index, Some(&pending_values[slot].1)));
-                }
-            }
-        } else {
-            // Unsorted pending updates can repeat a row: the last value wins.
-            let pending_by_row: std::collections::HashMap<usize, &ArrayValue> = pending_values
-                .iter()
-                .map(|(row_index, value)| (*row_index, value))
-                .collect();
-            for &row_index in row_indices {
-                if let Some(&value) = pending_by_row.get(&row_index) {
-                    values.push((row_index, Some(value)));
-                }
-            }
-        }
-        columns.push(Some(values));
-    }
-    Ok(Some(columns))
-}
-
-fn current_value_for_column(
-    table: &Table,
-    row_index: usize,
-    col_desc: &crate::storage::table_control::ColumnDescContents,
-) -> Result<Option<Value>, TableError> {
-    if col_desc.is_record() {
-        return match table
-            .column_accessor(&col_desc.col_name)
-            .and_then(|column| column.record_cell(row_index))
-        {
-            Ok(value) => Ok(Some(Value::Record(value))),
-            Err(TableError::ColumnNotFound { .. }) => Ok(None),
-            Err(err) => Err(err),
-        };
-    }
-    if col_desc.is_array {
-        match table
-            .column_accessor(&col_desc.col_name)
-            .and_then(|column| column.array_cell(row_index))
-        {
-            Ok(value) => Ok(Some(Value::Array(value.clone()))),
-            Err(TableError::ColumnNotFound { .. }) => Ok(None),
-            Err(err) => Err(err),
-        }
-    } else {
-        match table
-            .column_accessor(&col_desc.col_name)
-            .and_then(|column| column.scalar_cell(row_index))
-        {
-            Ok(value) => Ok(Some(Value::Scalar(value.clone()))),
-            Err(TableError::ColumnNotFound { .. }) => Ok(None),
-            Err(err) => Err(err),
-        }
-    }
-}
+use group_write::current_value_for_column;
 
 /// The byte order of the table at `path`, following reference tables to the
 /// table they refer to (`depth` bounds a chain that loops).
 fn stored_endian_format_of(path: &Path, depth: usize) -> Option<EndianFormat> {
-    use crate::storage::table_control::{TableDatResult, read_table_dat_dispatch};
+    use crate::storage::table_control::{TableEndianLink, read_table_endian_or_ref};
     let control_path = path.join(crate::storage::TABLE_CONTROL_FILE);
-    match read_table_dat_dispatch(&control_path).ok()? {
-        TableDatResult::Plain(table_dat) => Some(if table_dat.big_endian {
+    match read_table_endian_or_ref(&control_path).ok()? {
+        TableEndianLink::Plain { big_endian } => Some(if big_endian {
             EndianFormat::BigEndian
         } else {
             EndianFormat::LittleEndian
         }),
-        TableDatResult::Ref(reference) if depth < 32 => stored_endian_format_of(
-            &crate::table_path::add_directory_for_link(&reference.parent_relative_path, path),
+        TableEndianLink::Reference { parent } if depth < 32 => stored_endian_format_of(
+            &crate::table_path::add_directory_for_link(&parent, path),
             depth + 1,
         ),
         _ => None,

@@ -35,14 +35,17 @@ struct ConcatRows {
 
 impl ConcatRows {
     /// Creates a new `ConcatRows` from a slice of tables.
-    fn new(tables: &[Table]) -> Self {
+    fn new(tables: &[Table]) -> Result<Self, TableError> {
         let mut offsets = Vec::with_capacity(tables.len() + 1);
-        offsets.push(0);
+        offsets.push(0usize);
         for table in tables {
             let prev = *offsets.last().unwrap();
-            offsets.push(prev + table.row_count());
+            let next = prev.checked_add(table.row_count()).ok_or_else(|| {
+                TableError::Storage("concat table row count overflows usize".into())
+            })?;
+            offsets.push(next);
         }
-        Self { offsets }
+        Ok(Self { offsets })
     }
 
     /// Returns the total number of rows across all tables.
@@ -134,12 +137,17 @@ impl ConcatTable {
                 message: format!("table {i} has no schema"),
             })?;
             if !schema.merge_concatenation(other) {
-                return Err(TableError::SchemaMismatch {
-                    message: format!(
-                        "table {i} schema differs from table 0 ({} columns vs {})",
+                let detail = if other.columns().len() != schema.columns().len() {
+                    format!(
+                        "{} columns vs {}",
                         other.columns().len(),
                         schema.columns().len()
-                    ),
+                    )
+                } else {
+                    "incompatible column names or types".to_string()
+                };
+                return Err(TableError::SchemaMismatch {
+                    message: format!("table {i} schema differs from table 0 ({detail})"),
                 });
             }
         }
@@ -156,7 +164,7 @@ impl ConcatTable {
             })
             .collect();
 
-        let rows = ConcatRows::new(&tables);
+        let rows = ConcatRows::new(&tables)?;
 
         Ok(Self {
             tables,
@@ -228,13 +236,13 @@ impl ConcatTable {
     /// Each constituent table must have a disk path (i.e. must have been
     /// saved or opened from disk). The `table.dat` file stores relative
     /// paths to each constituent table, plus an empty list of subtable
-    /// names to concatenate.
+    /// names to concatenate, inheriting the first constituent's [`TableInfo`](crate::TableInfo).
     ///
     /// # C++ equivalent
     ///
     /// `ConcatTable::writeConcatTable`.
     pub fn save(&self, opts: TableOptions) -> Result<(), TableError> {
-        self.save_with_info(opts, &crate::storage::TableInfo::default())
+        self.save_with_info(opts, self.tables[0].info())
     }
 
     /// Save the concatenation with caller-supplied table type and descriptive
@@ -259,13 +267,36 @@ impl ConcatTable {
     ) -> Result<(), TableError> {
         let concat_path = opts.path();
 
-        // Compute relative paths for each constituent table.
+        // Compute relative paths for each constituent table and reject self-overwrite.
         let mut table_paths = Vec::with_capacity(self.tables.len());
         for (i, table) in self.tables.iter().enumerate() {
             let src_path = table
                 .path()
                 .ok_or(TableError::ConstituentNotSaved { index: i })?;
+            if same_table_path(src_path, concat_path) {
+                return Err(TableError::Storage(format!(
+                    "cannot save ConcatTable over constituent table {i} ({})",
+                    src_path.display()
+                )));
+            }
             table_paths.push(strip_directory(src_path, concat_path));
+        }
+
+        // Validate that each named subtable exists as a table keyword in every constituent.
+        let mut seen_subtables = std::collections::HashSet::with_capacity(subtable_names.len());
+        for name in subtable_names {
+            if name.is_empty() || !seen_subtables.insert(name.as_str()) {
+                return Err(TableError::Storage(format!(
+                    "invalid or duplicate concatenated subtable name '{name}'"
+                )));
+            }
+            for (i, table) in self.tables.iter().enumerate() {
+                if !matches!(table.keywords().get(name), Some(Value::TableRef(_))) {
+                    return Err(TableError::Storage(format!(
+                        "concatenated subtable keyword '{name}' is missing or not a table reference in constituent {i}"
+                    )));
+                }
+            }
         }
 
         let contents = ConcatTableDatContents {
@@ -299,15 +330,24 @@ impl ConcatTable {
             all_undef.extend(table.undefined_cells()?.iter().cloned());
         }
 
+        let mut keywords = self.keywords.clone();
+        let mut column_keywords = self.column_keywords.clone();
+        if let Some(src_path) = self.tables[0].path() {
+            crate::table_path::rebase_table_keywords(&mut keywords, src_path, opts.path());
+            for record in column_keywords.values_mut() {
+                crate::table_path::rebase_table_keywords(record, src_path, opts.path());
+            }
+        }
+
         let snapshot = StorageSnapshot {
             row_count: all_rows.len(),
             rows: all_rows,
             undefined_cells: all_undef,
-            keywords: self.keywords.clone(),
-            private_keywords: RecordValue::default(),
-            column_keywords: self.column_keywords.clone(),
+            keywords,
+            private_keywords: self.tables[0].private_keywords().clone(),
+            column_keywords,
             schema: Some(self.schema.clone()),
-            table_info: crate::storage::TableInfo::default(),
+            table_info: self.tables[0].info().clone(),
             virtual_columns: std::collections::HashSet::new(),
             virtual_bindings: Vec::new(),
             dm_info: vec![],
@@ -316,6 +356,14 @@ impl ConcatTable {
 
         Table::save_materialized_snapshot(snapshot, opts)
     }
+}
+
+fn same_table_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    crate::table_path::lexical_absolute(a) == crate::table_path::lexical_absolute(b)
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
 }
 
 #[cfg(test)]
@@ -680,5 +728,199 @@ mod tests {
             &Value::Scalar(ScalarValue::Int32(42)),
             "keywords preserved"
         );
+    }
+
+    #[test]
+    fn concat_rows_rejects_usize_overflow() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("template.tbl");
+        build_table(0..1).save(TableOptions::new(&p)).unwrap();
+        let t0 = Table::open_metadata_for_construction(TableOptions::new(&p), usize::MAX / 2 + 1)
+            .unwrap();
+        let t1 = Table::open_metadata_for_construction(TableOptions::new(&p), usize::MAX / 2 + 1)
+            .unwrap();
+        let err = Table::concat(vec![t0, t1]).err().expect("overflow error");
+        assert!(err.to_string().contains("overflows usize"), "{err}");
+    }
+
+    #[test]
+    fn concat_save_rejects_self_overwrite_plain_overwrite_invalid_subtables_and_cycles() {
+        let dir = tempfile::tempdir().unwrap();
+        let p0 = dir.path().join("p0.tbl");
+        let p1 = dir.path().join("p1.tbl");
+        let other = dir.path().join("other.tbl");
+        let sub0 = p0.join("SUB");
+        let sub1 = p1.join("SUB");
+        build_table(0..2).save(TableOptions::new(&sub0)).unwrap();
+        build_table(0..3).save(TableOptions::new(&sub1)).unwrap();
+
+        let mut t0 = build_table(0..2);
+        t0.set_info(crate::TableInfo {
+            table_type: "Measurement Set".into(),
+            sub_type: "VLA".into(),
+            readme: vec![],
+        });
+        t0.keywords_mut()
+            .upsert("SUB", Value::table_ref(sub0.to_string_lossy().into_owned()));
+        t0.save(TableOptions::new(&p0)).unwrap();
+
+        let mut t1 = build_table(2..4);
+        t1.keywords_mut()
+            .upsert("SUB", Value::table_ref(sub1.to_string_lossy().into_owned()));
+        t1.save(TableOptions::new(&p1)).unwrap();
+        build_table(0..1).save(TableOptions::new(&other)).unwrap();
+
+        let o0 = Table::open(TableOptions::new(&p0)).unwrap();
+        let o1 = Table::open(TableOptions::new(&p1)).unwrap();
+        let concat = Table::concat(vec![o0, o1]).unwrap();
+
+        // Self-overwrite and overwriting an existing PlainTable are refused.
+        assert!(concat.save(TableOptions::new(&p0)).is_err());
+        assert!(concat.save(TableOptions::new(&other)).is_err());
+
+        // Missing or duplicate subtable names are refused.
+        let bad_sub = dir.path().join("bad_sub.tbl");
+        assert!(
+            concat
+                .save_with_subtables(
+                    TableOptions::new(&bad_sub),
+                    &crate::TableInfo::default(),
+                    &["MISSING_SUB".to_string()],
+                )
+                .is_err()
+        );
+        assert!(
+            concat
+                .save_with_subtables(
+                    TableOptions::new(&bad_sub),
+                    &crate::TableInfo::default(),
+                    &["SUB".to_string(), "SUB".to_string()],
+                )
+                .is_err()
+        );
+
+        // Default save inherits tables[0].info().
+        let good = dir.path().join("good.tbl");
+        concat.save(TableOptions::new(&good)).unwrap();
+        let reopened = Table::open(TableOptions::new(&good)).unwrap();
+        assert_eq!(reopened.info().table_type, "Measurement Set");
+        assert_eq!(reopened.info().sub_type, "VLA");
+
+        // Hand-crafted self-cyclic ConcatTable is rejected cleanly even by open_metadata_only.
+        let cyclic = dir.path().join("cyclic.tbl");
+        std::fs::create_dir_all(&cyclic).unwrap();
+        crate::storage::table_control::write_concat_table_dat(
+            &cyclic.join("table.dat"),
+            &crate::storage::table_control::ConcatTableDatContents {
+                nrrow: 2,
+                big_endian: false,
+                table_paths: vec!["./cyclic.tbl".into()],
+                sub_table_names: vec![],
+            },
+        )
+        .unwrap();
+        let err = Table::open_metadata_only(TableOptions::new(&cyclic)).unwrap_err();
+        assert!(err.to_string().contains("cyclic"), "{err}");
+    }
+
+    #[test]
+    fn concat_deep_copy_widens_variable_ndim_preserves_info_and_rebases_subtables() {
+        let dir = tempfile::tempdir().unwrap();
+        let p0 = dir.path().join("p0.tbl");
+        let p1 = dir.path().join("p1.tbl");
+        let sub0 = p0.join("SUB");
+        let dc = dir.path().join("deep.tbl");
+        build_table(0..2).save(TableOptions::new(&sub0)).unwrap();
+
+        let s2 = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::array_variable("arr", PrimitiveType::Float32, Some(2)),
+        ])
+        .unwrap();
+        let s3 = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::array_variable("arr", PrimitiveType::Float32, Some(3)),
+        ])
+        .unwrap();
+        let mut t0 = Table::with_schema(s2);
+        t0.set_info(crate::TableInfo {
+            table_type: "Measurement Set".into(),
+            sub_type: "ALMA".into(),
+            readme: vec![],
+        });
+        t0.keywords_mut()
+            .upsert("SUB", Value::table_ref(sub0.to_string_lossy().into_owned()));
+        t0.add_row(RecordValue::new(vec![
+            RecordField::new("id", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new(
+                "arr",
+                Value::Array(casa_core::ArrayValue::Float32(
+                    ndarray::Array2::<f32>::zeros((2, 2)).into_dyn(),
+                )),
+            ),
+        ]))
+        .unwrap();
+        t0.save(TableOptions::new(&p0)).unwrap();
+
+        let mut t1 = Table::with_schema(s3);
+        t1.add_row(RecordValue::new(vec![
+            RecordField::new("id", Value::Scalar(ScalarValue::Int32(1))),
+            RecordField::new(
+                "arr",
+                Value::Array(casa_core::ArrayValue::Float32(
+                    ndarray::Array3::<f32>::zeros((2, 2, 2)).into_dyn(),
+                )),
+            ),
+        ]))
+        .unwrap();
+        t1.save(TableOptions::new(&p1)).unwrap();
+
+        let o0 = Table::open(TableOptions::new(&p0)).unwrap();
+        let o1 = Table::open(TableOptions::new(&p1)).unwrap();
+        let concat = Table::concat(vec![o0, o1]).unwrap();
+        concat.deep_copy(TableOptions::new(&dc)).unwrap();
+
+        let reopened = Table::open(TableOptions::new(&dc)).unwrap();
+        reopened.validate().unwrap();
+        assert_eq!(reopened.info().table_type, "Measurement Set");
+        assert_eq!(reopened.info().sub_type, "ALMA");
+        let Some(Value::TableRef(rel)) = reopened.keywords().get("SUB") else {
+            panic!("expected SUB TableRef");
+        };
+        let resolved = crate::add_directory(rel, &dc);
+        assert!(resolved.exists(), "rebased SUB should exist: {resolved:?}");
+    }
+
+    #[test]
+    fn concat_table_rejects_forged_ntable_without_oom() {
+        let dir = tempfile::tempdir().unwrap();
+        let p0 = dir.path().join("p0.tbl");
+        let forged = dir.path().join("forged.tbl");
+        build_table(0..1).save(TableOptions::new(&p0)).unwrap();
+        let o0 = Table::open(TableOptions::new(&p0)).unwrap();
+        Table::concat(vec![o0])
+            .unwrap()
+            .save(TableOptions::new(&forged))
+            .unwrap();
+        let dat_path = forged.join("table.dat");
+        let mut bytes = std::fs::read(&dat_path).unwrap();
+        let needle = b"ConcatTable";
+        let first = bytes
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .unwrap();
+        let second = first
+            + 1
+            + bytes[first + 1..]
+                .windows(needle.len())
+                .position(|w| w == needle)
+                .unwrap();
+        let ntable_pos = second + needle.len() + 4;
+        assert_eq!(&bytes[ntable_pos..ntable_pos + 4], &1u32.to_be_bytes());
+        bytes[ntable_pos..ntable_pos + 4].copy_from_slice(&0x1000_0000u32.to_be_bytes());
+        std::fs::write(&dat_path, &bytes).unwrap();
+
+        let err = Table::open(TableOptions::new(&forged)).unwrap_err();
+        assert!(err.to_string().contains("exceeds remaining"), "{err}");
     }
 }

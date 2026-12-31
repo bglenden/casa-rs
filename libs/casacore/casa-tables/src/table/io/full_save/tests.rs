@@ -344,3 +344,388 @@ fn full_save_overwrites_24_tiled_shapes_with_64_file_descriptors() {
     assert_eq!(identities(), previous);
     assert_cells(2);
 }
+
+fn two_col_table(n: i32) -> Table {
+    let schema = TableSchema::new(vec![
+        ColumnSchema::scalar("id", PrimitiveType::Int32),
+        ColumnSchema::scalar("name", PrimitiveType::String),
+    ])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    for i in 0..n {
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("id", Value::Scalar(ScalarValue::Int32(i))),
+                RecordField::new("name", Value::Scalar(ScalarValue::String(format!("r{i}")))),
+            ]))
+            .unwrap();
+    }
+    table
+}
+
+fn ism_and_ssm_table(path: &Path) -> Table {
+    let schema = TableSchema::new(vec![
+        ColumnSchema::scalar("s", PrimitiveType::String),
+        ColumnSchema::scalar("b", PrimitiveType::Int32),
+        ColumnSchema::scalar("c", PrimitiveType::String),
+    ])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    for i in 0..4 {
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("s", Value::Scalar(ScalarValue::String(format!("a{i}")))),
+                RecordField::new("b", Value::Scalar(ScalarValue::Int32(i))),
+                RecordField::new("c", Value::Scalar(ScalarValue::String(format!("c{i}")))),
+            ]))
+            .unwrap();
+    }
+    let bindings = HashMap::from([
+        (
+            "s".to_string(),
+            ColumnBinding {
+                data_manager: DataManagerKind::IncrementalStMan,
+                tile_shape: None,
+            },
+        ),
+        (
+            "b".to_string(),
+            ColumnBinding {
+                data_manager: DataManagerKind::IncrementalStMan,
+                tile_shape: None,
+            },
+        ),
+        (
+            "c".to_string(),
+            ColumnBinding {
+                data_manager: DataManagerKind::StandardStMan,
+                tile_shape: None,
+            },
+        ),
+    ]);
+    table
+        .save_with_bindings(TableOptions::new(path), &bindings)
+        .unwrap();
+    Table::open(TableOptions::new(path)).unwrap()
+}
+
+#[test]
+fn group_write_ism_failure_preserves_live_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ism_fail.tbl");
+    let mut opened = ism_and_ssm_table(&path);
+    let dms = opened.data_manager_info().to_vec();
+    let f_ism = path.join(format!("table.f{}", dms[0].seq_nr));
+    let f_ssm = path.join(format!("table.f{}", dms[1].seq_nr));
+    let before = (
+        fs::read(&f_ism).unwrap(),
+        fs::read(&f_ssm).unwrap(),
+        fs::read(path.join("table.dat")).unwrap(),
+    );
+
+    opened
+        .cell_accessor_mut(0, "s")
+        .unwrap()
+        .set(Value::Scalar(ScalarValue::String("x".repeat(40_000))))
+        .unwrap();
+    opened
+        .cell_accessor_mut(0, "c")
+        .unwrap()
+        .set(Value::Scalar(ScalarValue::String("y".repeat(500))))
+        .unwrap();
+
+    let err = opened
+        .prepare_patch()
+        .unwrap()
+        .save_selected_rows_without_standard_rewrite(&["s", "c"], &[0])
+        .unwrap_err();
+    assert!(err.to_string().contains("ISM bucket"), "{err}");
+    assert_eq!(
+        (
+            fs::read(&f_ism).unwrap(),
+            fs::read(&f_ssm).unwrap(),
+            fs::read(path.join("table.dat")).unwrap(),
+        ),
+        before
+    );
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    assert_eq!(reopened.rows().unwrap().len(), 4);
+    assert_eq!(
+        reopened.cell_accessor(0, "s").unwrap().scalar().unwrap(),
+        &ScalarValue::String("a0".into())
+    );
+}
+
+#[test]
+fn group_write_multi_group_failure_leaves_no_torn_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("two_group_fail.tbl");
+    let mut opened = ism_and_ssm_table(&path);
+    opened
+        .cell_accessor_mut(0, "s")
+        .unwrap()
+        .set(Value::Scalar(ScalarValue::String(
+            "CHANGED_IN_GROUP0".into(),
+        )))
+        .unwrap();
+    opened
+        .cell_accessor_mut(0, "c")
+        .unwrap()
+        .set(Value::Scalar(ScalarValue::String(
+            "CHANGED_IN_GROUP1".into(),
+        )))
+        .unwrap();
+
+    let err = opened
+        .prepare_patch()
+        .unwrap()
+        .save_selected_rows_without_standard_rewrite(&["s", "c"], &[0])
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("does not support a sparse write"),
+        "{err}"
+    );
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    assert_eq!(
+        reopened.cell_accessor(0, "s").unwrap().scalar().unwrap(),
+        &ScalarValue::String("a0".into())
+    );
+    assert_eq!(
+        reopened.cell_accessor(0, "c").unwrap().scalar().unwrap(),
+        &ScalarValue::String("c0".into())
+    );
+}
+
+#[test]
+fn full_save_same_path_refreshes_dm_info_for_patch_and_flush() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("same_path_dm.tbl");
+    two_col_table(3)
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+
+    let mut opened = Table::open(TableOptions::new(&path)).unwrap();
+    assert_eq!(opened.data_manager_info()[0].dm_type, "StandardStMan");
+
+    // Full save via &self switches on-disk manager to StManAipsIO.
+    opened.save(TableOptions::new(&path)).unwrap();
+    opened
+        .cell_accessor_mut(0, "id")
+        .unwrap()
+        .set(Value::Scalar(ScalarValue::Int32(111)))
+        .unwrap();
+    opened
+        .prepare_patch()
+        .unwrap()
+        .save_selected_rows(&["id"], &[0])
+        .unwrap();
+    assert_eq!(opened.data_manager_info()[0].dm_type, "StManAipsIO");
+
+    // Save again with split bindings via TableWritePlan, then mutate and flush.
+    let bindings = HashMap::from([
+        (
+            "id".to_string(),
+            ColumnBinding {
+                data_manager: DataManagerKind::StandardStMan,
+                tile_shape: None,
+            },
+        ),
+        (
+            "name".to_string(),
+            ColumnBinding {
+                data_manager: DataManagerKind::IncrementalStMan,
+                tile_shape: None,
+            },
+        ),
+    ]);
+    opened
+        .prepare_write()
+        .save_with_bindings(TableOptions::new(&path), &bindings)
+        .unwrap();
+    assert_eq!(opened.data_manager_info().len(), 2);
+
+    opened
+        .cell_accessor_mut(1, "id")
+        .unwrap()
+        .set(Value::Scalar(ScalarValue::Int32(222)))
+        .unwrap();
+    opened.flush().unwrap();
+
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    assert_eq!(
+        reopened.cell_accessor(0, "id").unwrap().scalar().unwrap(),
+        &ScalarValue::Int32(111)
+    );
+    assert_eq!(
+        reopened.cell_accessor(1, "id").unwrap().scalar().unwrap(),
+        &ScalarValue::Int32(222)
+    );
+}
+
+#[test]
+fn save_metadata_only_unlocked_respects_write_lock_and_publishes_sync() {
+    use crate::{LockMode, LockOptions, LockType};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meta_lock.tbl");
+    let mut table = two_col_table(2);
+    table
+        .keywords_mut()
+        .upsert("K", Value::Scalar(ScalarValue::Int32(1)));
+    table
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+
+    let mut reader = Table::open_with_lock(
+        TableOptions::new(&path),
+        LockOptions::new(LockMode::UserLocking),
+    )
+    .unwrap();
+    assert!(reader.lock(LockType::Read, 1).unwrap());
+    assert_eq!(
+        reader.keywords().get("K"),
+        Some(&Value::Scalar(ScalarValue::Int32(1)))
+    );
+    reader.unlock().unwrap();
+
+    let mut holder = Table::open_with_lock(
+        TableOptions::new(&path),
+        LockOptions::new(LockMode::UserLocking),
+    )
+    .unwrap();
+    assert!(holder.lock(LockType::Write, 1).unwrap());
+
+    let mut meta = Table::open_metadata_only(TableOptions::new(&path)).unwrap();
+    meta.keywords_mut()
+        .upsert("K", Value::Scalar(ScalarValue::Int32(2)));
+    assert!(matches!(
+        meta.save_metadata_only(TableOptions::new(&path)),
+        Err(TableError::LockFailed { .. })
+    ));
+
+    holder.unlock().unwrap();
+    meta.save_metadata_only(TableOptions::new(&path)).unwrap();
+
+    assert!(reader.lock(LockType::Read, 1).unwrap());
+    assert_eq!(
+        reader.keywords().get("K"),
+        Some(&Value::Scalar(ScalarValue::Int32(2)))
+    );
+    reader.unlock().unwrap();
+}
+
+#[test]
+fn save_metadata_only_failed_preflight_does_not_bump_counter() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meta_preflight.tbl");
+    two_col_table(2)
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    let mut handle = Table::open(TableOptions::new(&path)).unwrap();
+    handle
+        .keywords_mut()
+        .upsert("A", Value::Scalar(ScalarValue::Int32(1)));
+    handle.save_metadata_only(TableOptions::new(&path)).unwrap();
+    let before = generation(&path);
+
+    let dat_path = path.join("table.dat");
+    let orig_perms = fs::metadata(&dat_path).unwrap().permissions();
+    let mut ro = orig_perms.clone();
+    ro.set_readonly(true);
+    fs::set_permissions(&dat_path, ro).unwrap();
+    let result = handle.save_metadata_only(TableOptions::new(&path));
+    fs::set_permissions(&dat_path, orig_perms).unwrap();
+
+    assert!(result.is_err());
+    assert_eq!(generation(&path), before);
+}
+
+#[test]
+fn resync_updates_observed_modify_counter_for_subsequent_save() {
+    use crate::{LockMode, LockOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resync_counter.tbl");
+    two_col_table(2)
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+
+    let mut handle = Table::open_with_lock(
+        TableOptions::new(&path),
+        LockOptions::new(LockMode::AutoLocking),
+    )
+    .unwrap();
+    handle.unlock().unwrap();
+
+    let mut writer = Table::open(TableOptions::new(&path)).unwrap();
+    writer
+        .cell_accessor_mut(0, "id")
+        .unwrap()
+        .set(Value::Scalar(ScalarValue::Int32(42)))
+        .unwrap();
+    writer.flush().unwrap();
+    drop(writer);
+
+    handle.resync().unwrap();
+    assert_eq!(read_id(&handle), 42);
+    handle.save(TableOptions::new(&path)).unwrap();
+}
+
+#[test]
+fn save_selected_rows_empty_is_noop() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty_rows_noop.tbl");
+    two_col_table(3)
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    let mut opened = Table::open(TableOptions::new(&path)).unwrap();
+    opened
+        .cell_accessor_mut(0, "id")
+        .unwrap()
+        .set(Value::Scalar(ScalarValue::Int32(999)))
+        .unwrap();
+
+    opened
+        .prepare_patch()
+        .unwrap()
+        .save_selected_rows_without_standard_rewrite(&["id"], &[])
+        .unwrap();
+    opened
+        .prepare_patch()
+        .unwrap()
+        .save_selected_rows(&["id"], &[])
+        .unwrap();
+
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    assert_eq!(read_id(&reopened), 0);
+}
+
+#[test]
+fn shallow_copy_rebases_subtable_keywords_and_writes_zero_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let orig = dir.path().join("orig.tbl");
+    let sub = orig.join("SUB");
+    let copy = dir.path().join("copy.tbl");
+    two_col_table(2).save(TableOptions::new(&sub)).unwrap();
+    let mut t = two_col_table(3);
+    t.keywords_mut()
+        .upsert("SUB", Value::table_ref(sub.to_string_lossy().into_owned()));
+    t.save(TableOptions::new(&orig)).unwrap();
+
+    let opened = Table::open(TableOptions::new(&orig)).unwrap();
+    opened.shallow_copy(TableOptions::new(&copy)).unwrap();
+    let reopened = Table::open(TableOptions::new(&copy)).unwrap();
+    assert_eq!(reopened.row_count(), 0);
+    let Some(Value::TableRef(rel)) = reopened.keywords().get("SUB") else {
+        panic!("expected rebased SUB TableRef");
+    };
+    let resolved = crate::add_directory(rel, &copy);
+    assert!(
+        resolved.exists(),
+        "rebased SUB must resolve to original: {resolved:?}"
+    );
+    assert_eq!(
+        Table::open(TableOptions::new(&resolved))
+            .unwrap()
+            .row_count(),
+        2
+    );
+}

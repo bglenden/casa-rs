@@ -153,6 +153,49 @@ pub(crate) fn read_plain_table_shape_from_bytes(
     Ok((nrrow, ncol as u32, column_set.data_managers.len()))
 }
 
+pub(crate) enum TableEndianLink {
+    Plain { big_endian: bool },
+    Reference { parent: String },
+    Concatenation,
+}
+
+/// Read only the `Table` header endianness flag (and `RefTable` parent path)
+/// without parsing the full descriptor or row map.
+pub(crate) fn read_table_endian_or_ref(path: &Path) -> Result<TableEndianLink, StorageError> {
+    let mut io = AipsIo::open(path, AipsOpenOption::Old)?;
+    let (_, _, big_endian, kind) = read_table_header(&mut io)?;
+    match kind.as_str() {
+        "PlainTable" => Ok(TableEndianLink::Plain { big_endian }),
+        "RefTable" => {
+            read_ref_parent(&mut io).map(|(_, parent)| TableEndianLink::Reference { parent })
+        }
+        "ConcatTable" => Ok(TableEndianLink::Concatenation),
+        other => Err(StorageError::FormatMismatch(format!(
+            "unsupported table type: {other}"
+        ))),
+    }
+}
+
+fn check_remaining_elements(
+    io: &AipsIo,
+    count: u64,
+    min_elem_bytes: u64,
+    label: &str,
+) -> Result<usize, StorageError> {
+    let count_usize = usize::try_from(count).map_err(|_| {
+        StorageError::FormatMismatch(format!("{label} count {count} exceeds platform capacity"))
+    })?;
+    if let Some(remaining) = io.remaining_object_bytes()? {
+        let max_items = u64::from(remaining) / min_elem_bytes.max(1);
+        if count > max_items {
+            return Err(StorageError::FormatMismatch(format!(
+                "{label} count {count} exceeds remaining AipsIO object bytes ({remaining})"
+            )));
+        }
+    }
+    Ok(count_usize)
+}
+
 fn read_ref_parent(io: &mut AipsIo) -> Result<(u32, String), StorageError> {
     let version = io.getstart("RefTable")?;
     if version > 3 {
@@ -169,22 +212,25 @@ pub(super) fn read_ref_table_payload(
     big_endian: bool,
 ) -> Result<RefTableDatContents, StorageError> {
     let (mut contents, ref_nrrow, wide) = read_ref_table_fields(io, nrrow, big_endian)?;
+    let elem_width = if wide { 8u64 } else { 4u64 };
+    let total = check_remaining_elements(io, ref_nrrow, elem_width, "RefTable row_map")?;
     // Row number vector (chunked at 2^20 per read, no count prefix).
-    let max_chunk: u64 = 1 << 20;
-    let mut row_map = vec![0u64; ref_nrrow as usize];
-    let mut done: u64 = 0;
-    while done < ref_nrrow {
-        let todo = std::cmp::min(ref_nrrow - done, max_chunk) as usize;
+    // Allocate incrementally in chunks so forged lengths still fail at EOF without OOM.
+    let max_chunk: usize = 1 << 20;
+    let mut row_map = Vec::with_capacity(total.min(max_chunk));
+    let mut done: usize = 0;
+    while done < total {
+        let todo = (total - done).min(max_chunk);
         if wide {
-            io.get_u64_into(&mut row_map[done as usize..done as usize + todo])?;
+            let mut buf64 = vec![0u64; todo];
+            io.get_u64_into(&mut buf64)?;
+            row_map.extend_from_slice(&buf64);
         } else {
             let mut buf32 = vec![0u32; todo];
             io.get_u32_into(&mut buf32)?;
-            for (i, &v) in buf32.iter().enumerate() {
-                row_map[done as usize + i] = v as u64;
-            }
+            row_map.extend(buf32.into_iter().map(u64::from));
         }
-        done += todo as u64;
+        done += todo;
     }
 
     io.getend()?;
@@ -204,9 +250,11 @@ fn read_ref_table_fields(
     // then (key, value) pairs.
     let _som_version = io.getstart("SimpleOrderedMap")?;
     let _default_value = io.get_string()?; // old default value (unused)
-    let map_count = io.get_u32()? as usize;
+    let raw_map_count = io.get_u32()?;
+    let map_count =
+        check_remaining_elements(io, u64::from(raw_map_count), 8, "RefTable column_name_map")?;
     let _old_incr = io.get_u32()?; // old increment (unused)
-    let mut column_name_map = Vec::with_capacity(map_count);
+    let mut column_name_map = Vec::with_capacity(map_count.min(4096));
     for _ in 0..map_count {
         let view_name = io.get_string()?;
         let parent_name = io.get_string()?;
@@ -219,13 +267,14 @@ fn read_ref_table_fields(
     //   ndim(u32), shape[ndim](u32...), count(u32), then strings.
     let column_names = if version > 1 {
         let _array_version = io.getstart("Array")?;
-        let ndim = io.get_u32()?;
-        let mut _shape = Vec::with_capacity(ndim as usize);
+        let raw_ndim = io.get_u32()?;
+        let ndim = check_remaining_elements(io, u64::from(raw_ndim), 4, "RefTable ndim")?;
         for _ in 0..ndim {
-            _shape.push(io.get_u32()?);
+            let _dim = io.get_u32()?;
         }
-        let n = io.get_u32()? as usize;
-        let mut names = Vec::with_capacity(n);
+        let raw_n = io.get_u32()?;
+        let n = check_remaining_elements(io, u64::from(raw_n), 4, "RefTable column_names")?;
+        let mut names = Vec::with_capacity(n.min(4096));
         for _ in 0..n {
             names.push(io.get_string()?);
         }
@@ -354,8 +403,9 @@ pub(super) fn read_concat_table_payload(
     }
 
     // Number of constituent tables.
-    let ntable = io.get_u32()? as usize;
-    let mut table_paths = Vec::with_capacity(ntable);
+    let raw_ntable = io.get_u32()?;
+    let ntable = check_remaining_elements(io, u64::from(raw_ntable), 4, "ConcatTable table_paths")?;
+    let mut table_paths = Vec::with_capacity(ntable.min(4096));
     for _ in 0..ntable {
         table_paths.push(io.get_string()?);
     }
@@ -363,8 +413,9 @@ pub(super) fn read_concat_table_payload(
     // Block<String> subtable names: C++ serializes via operator<<(AipsIO, Block<String>)
     // which wraps in an AipsIO "Block" object envelope (version 1).
     let _block_version = io.getstart("Block")?;
-    let nsub = io.get_u32()? as usize;
-    let mut sub_table_names = Vec::with_capacity(nsub);
+    let raw_nsub = io.get_u32()?;
+    let nsub = check_remaining_elements(io, u64::from(raw_nsub), 4, "ConcatTable sub_table_names")?;
+    let mut sub_table_names = Vec::with_capacity(nsub.min(4096));
     for _ in 0..nsub {
         sub_table_names.push(io.get_string()?);
     }
