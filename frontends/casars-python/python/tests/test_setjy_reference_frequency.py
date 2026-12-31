@@ -135,3 +135,158 @@ def test_polarized_virtual_spectrum_uses_channel_frame(tmp_path, window_frame, r
         "refer": frame,
         "m0": {"unit": "GHz", "value": 44.0},
     }
+
+
+def _history_rows(ms_path):
+    with opened(ms_path / "HISTORY") as history:
+        return history.nrows()
+
+
+@pytest.mark.parametrize(
+    ("reference", "match"),
+    [
+        ("bad", "Empty QuantumHolder argument for asQuantumDouble"),
+        ("TOPO bad", "Empty QuantumHolder argument for asQuantumDouble"),
+        ("NaNGHz", "Empty QuantumHolder argument for asQuantumDouble"),
+        ("infGHz", "Empty QuantumHolder argument for asQuantumDouble"),
+        ("LSRK", "Empty QuantumHolder argument for asQuantumDouble"),
+        ("1GHz foo", "Empty QuantumHolder argument for asQuantumDouble"),
+        ("1Jy", r"Quantum::assure non-conforming unit type 'Jy'"),
+        ("TOPO 1Jy", r"Quantum::assure non-conforming unit type 'Jy'"),
+        ("1e9", r"Quantum::assure non-conforming unit type ''"),
+        ("0m", "non-finite"),
+        ("0s", "non-finite"),
+        ("0GHz", "invalid manual flux"),
+        ("-1GHz", "invalid manual flux"),
+    ],
+)
+def test_setjy_refuses_invalid_reffreq_before_creating_model_or_history(tmp_path, reference, match):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    history_before = _history_rows(source)
+
+    with pytest.raises(RuntimeError, match=match):
+        tasks.setjy(
+            vis=source,
+            field="0",
+            standard="manual",
+            usescratch=True,
+            fluxdensity=[2.5],
+            spix=-0.8,
+            reffreq=reference,
+        )
+
+    with opened(source) as table:
+        assert "MODEL_DATA" not in table.colnames()
+    assert _history_rows(source) == history_before
+
+
+@pytest.mark.parametrize(
+    ("reference", "match"),
+    [
+        ("bad", "Empty QuantumHolder argument for asQuantumDouble"),
+        ("1Jy", r"Quantum::assure non-conforming unit type 'Jy'"),
+    ],
+)
+def test_setjy_preserves_existing_model_sentinel_and_msv4_on_bad_reffreq(tmp_path, reference, match):
+    msv2 = trial_store(tmp_path, "ms_trial.ms")
+    tasks.clearcal(vis=msv2, addmodel=True)
+    with opened(msv2, writable=True) as table:
+        sentinel = np.full(table.getcol("MODEL_DATA").shape, 7 + 8j, dtype=np.complex64)
+        assert table.putcol("MODEL_DATA", sentinel)
+    history_before = _history_rows(msv2)
+
+    with pytest.raises(RuntimeError, match=match):
+        tasks.setjy(
+            vis=msv2,
+            field="0",
+            standard="manual",
+            usescratch=True,
+            fluxdensity=[2.5],
+            spix=-0.8,
+            reffreq=reference,
+        )
+    with opened(msv2) as table:
+        np.testing.assert_array_equal(table.getcol("MODEL_DATA"), sentinel)
+    assert _history_rows(msv2) == history_before
+
+    msv2_virtual = tmp_path / "virtual"
+    msv2_virtual.mkdir()
+    virt = trial_store(msv2_virtual, "ms_trial.ms")
+    history_before_virt = _history_rows(virt)
+    with pytest.raises(RuntimeError, match=match):
+        tasks.setjy(
+            vis=virt,
+            field="0",
+            standard="manual",
+            usescratch=False,
+            fluxdensity=[2.5],
+            spix=-0.8,
+            reffreq=reference,
+        )
+    with opened(virt) as table:
+        assert "MODEL_DATA" not in table.colnames()
+        assert "definedmodel_field_0" not in table.keywordnames()
+    assert _history_rows(virt) == history_before_virt
+
+    msv4 = trial_store(tmp_path, "ms_trial.ps.zarr")
+    snapshot_before = {
+        path.relative_to(msv4): path.read_bytes() for path in msv4.rglob("*") if path.is_file()
+    }
+    with pytest.raises(RuntimeError, match=match):
+        tasks.setjy(
+            vis=msv4,
+            field="0",
+            standard="manual",
+            usescratch=True,
+            fluxdensity=[2.5],
+            spix=-0.8,
+            reffreq=reference,
+        )
+    snapshot_after = {
+        path.relative_to(msv4): path.read_bytes() for path in msv4.rglob("*") if path.is_file()
+    }
+    assert snapshot_after == snapshot_before
+
+
+def test_setjy_reffreq_precedence_unknown_prefix_and_empty(tmp_path):
+    source = trial_store(tmp_path, "ms_trial.ms")
+
+    with pytest.raises(RuntimeError, match="Empty QuantumHolder"):
+        tasks.setjy(
+            vis=source, field="0", standard="manual", usescratch=True,
+            fluxdensity=[2.5], spix=0, reffreq="bad",
+        )
+    with pytest.raises(RuntimeError, match="Empty QuantumHolder"):
+        tasks.setjy(
+            vis=source, field="999", standard="manual", usescratch=True,
+            fluxdensity=[2.5], spix=-0.8, reffreq="bad",
+        )
+    with pytest.raises(ValueError, match="greater than 10"):
+        tasks.setjy(
+            vis=source, field="0", standard="manual", usescratch=True,
+            fluxdensity=[2.5], spix=11, reffreq="bad",
+        )
+    with pytest.raises(RuntimeError, match="fluxdict"):
+        tasks.setjy(
+            vis=source, field="0", standard="fluxscale", fluxdict={},
+            usescratch=True, reffreq="bad",
+        )
+    with pytest.raises(RuntimeError, match="No componentlist is generated"):
+        tasks.setjy(
+            vis=source, field="0", standard="Butler-JPL-Horizons 2012",
+            fluxdensity=[1.0], usescratch=True, reffreq="bad",
+        )
+
+    accepted = tasks.setjy(
+        vis=source, field="0", standard="manual", usescratch=True,
+        fluxdensity=[2.5], spix=-0.8, reffreq="invalid 40GHz",
+    )
+    np.testing.assert_allclose(accepted["0"]["0"]["fluxd"][0], 2.5 * (44 / 40) ** -0.8, rtol=1e-10)
+
+    empty_src = tmp_path / "empty"
+    empty_src.mkdir()
+    empty_ms = trial_store(empty_src, "ms_trial.ms")
+    assert tasks.setjy(
+        vis=empty_ms, field="0", standard="manual", usescratch=True,
+        fluxdensity=[2.5], spix=-0.8, reffreq="",
+    ) == {}

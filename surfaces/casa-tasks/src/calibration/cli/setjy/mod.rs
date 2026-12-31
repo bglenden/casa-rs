@@ -208,6 +208,14 @@ fn run_ms_holding(
         record_history(task, path, partition);
         return Ok(result);
     }
+    // Check spix and reffreq before row selection so malformed references
+    // fail even on unmatched selections while fluxscale and 2012 solar keep
+    // ignoring the manual reference.
+    let flux = if solar_2012 {
+        None
+    } else {
+        flux_parameters(task)?
+    };
     // The task first checks field, SPW and intent for virtual models.
     // The imager then applies time, scan and observation to the model selection.
     let time_filtered = ["timerange", "scan", "observation"].into_iter().any(
@@ -235,7 +243,7 @@ fn run_ms_holding(
     if solar_2012 {
         return solar2012::run(task, path, opened, &selection, &selected, partition);
     }
-    let Some(flux) = flux_parameters(task)? else {
+    let Some(flux) = flux else {
         if scratch {
             opened = opened
                 .initialize(VisibilityDataColumn::ModelData)
@@ -460,7 +468,7 @@ fn flux_parameters(task: &TaskInvocation<'_>) -> Result<Option<FluxParameters>, 
         .at("spix"));
     }
     let reference = task.text("reffreq")?.unwrap_or_else(|| "1GHz".into());
-    let Some(reference) = reference_frequency(&reference) else {
+    let Some(reference) = reference_frequency(&reference)? else {
         return Ok(None);
     };
     let input = task.numbers("fluxdensity")?;
@@ -516,18 +524,45 @@ fn flux_parameters(task: &TaskInvocation<'_>) -> Result<Option<FluxParameters>, 
     .map_err(execution)
 }
 
-fn reference_frequency(text: &str) -> Option<MFrequency> {
+fn reference_frequency(text: &str) -> Result<Option<MFrequency>, TaskFailure> {
     let text = text.trim();
-    let mut frame = FrequencyRef::LSRK;
-    let mut quantity = text;
-    if let Some((prefix, rest)) = text.split_once(char::is_whitespace)
-        && let Ok(CasaFrequencyFrame::Defined(parsed)) = prefix.parse()
-    {
-        frame = parsed;
-        quantity = rest.trim();
+    if text.is_empty() {
+        return Ok(None);
     }
-    let quantity = quantity.parse::<Quantity>().ok()?;
-    Some(MFrequency::new(frequency_hz(&quantity)?, frame))
+    let mut frame = FrequencyRef::LSRK;
+    let mut quantity_text = text;
+    if let Some((prefix, rest)) = text.split_once(char::is_whitespace) {
+        let rest = rest.trim();
+        if let Ok(CasaFrequencyFrame::Defined(parsed)) = prefix.parse() {
+            frame = parsed;
+            quantity_text = rest;
+        } else if text.parse::<Quantity>().is_err() && !rest.contains(char::is_whitespace) {
+            // Match CASA's casaMFrequency two-token rule: default an unknown
+            // frame to LSRK and read the second token when the whole string is
+            // not a spaced quantity (e.g. "invalid 40GHz").
+            quantity_text = rest;
+        }
+    }
+    let quantity = quantity_text.parse::<Quantity>().map_err(|_| {
+        execution(format!(
+            "Empty QuantumHolder argument for asQuantumDouble (reffreq {text:?})"
+        ))
+        .at("reffreq")
+    })?;
+    let hz = frequency_hz(&quantity).ok_or_else(|| {
+        execution(format!(
+            "Quantum::assure non-conforming unit type '{}'",
+            quantity.unit().name()
+        ))
+        .at("reffreq")
+    })?;
+    if !hz.is_finite() {
+        return Err(execution(format!(
+            "Empty QuantumHolder argument for asQuantumDouble (non-finite reffreq {text:?})"
+        ))
+        .at("reffreq"));
+    }
+    Ok(Some(MFrequency::new(hz, frame)))
 }
 
 fn selection(task: &TaskInvocation<'_>) -> Result<MsSelection, TaskFailure> {
@@ -1082,3 +1117,6 @@ fn run_msv4(
 fn execution(error: impl std::fmt::Display) -> TaskFailure {
     TaskFailure::execution(error.to_string())
 }
+
+#[cfg(test)]
+mod tests;

@@ -77,3 +77,98 @@ def test_phaseshift_accepts_unambiguous_field_alias(tmp_path):
     # CASA 6.7.6.14 on ms_trial.ms, first XX channel of the first row.
     with opened(output) as table:
         assert table.getcell("DATA", 0)[0, 0] == pytest.approx(-1.32661986 + 0.03488138j, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "fitspec",
+    [
+        [],
+        0,
+        0.0,
+        [0],
+        ["0"],
+        np.int64(0),
+        np.float64(0.0),
+        np.bool_(False),
+        np.array("0"),
+        np.array(["0"]),
+        np.array([], dtype=str),
+        np.array([["0"]]),
+        True,
+        False,
+    ],
+)
+def test_uvcontsub_rejects_non_text_top_level_fitspec(tmp_path, fitspec):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    output = tmp_path / "residual.ms"
+
+    with pytest.raises(
+        AssertionError,
+        match=r"\{'fitspec': \['must be of cStr type', 'must be of cDict type'\]\}",
+    ):
+        tasks.uvcontsub(vis=source, outputvis=output, fitspec=fitspec)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "phasecenter",
+    [
+        [],
+        0,
+        0.0,
+        [CENTER],
+        np.int64(0),
+        np.float64(0.0),
+        np.bool_(False),
+        np.array(CENTER),
+        np.array([CENTER]),
+        np.array([CENTER, CENTER]),
+        np.array([], dtype=str),
+        np.array([[CENTER]]),
+        True,
+        False,
+    ],
+)
+def test_phaseshift_rejects_non_text_top_level_phasecenter(tmp_path, phasecenter):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    output = tmp_path / "shifted.ms"
+
+    with pytest.raises(
+        AssertionError,
+        match=r"\{'phasecenter': \['must be of cStr type', 'must be of cDict type'\]\}",
+    ):
+        tasks.phaseshift(vis=source, outputvis=output, datacolumn="data", phasecenter=phasecenter)
+    assert not output.exists()
+
+
+def test_wave2_selector_null_precedence_and_numpy_str(tmp_path):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    missing = tmp_path / "no_such.ms"
+    output = tmp_path / "out.ms"
+
+    with pytest.raises(AssertionError, match="does not exist"):
+        tasks.uvcontsub(vis=missing, outputvis=output, fitspec=[])
+    with pytest.raises(AssertionError, match="does not exist"):
+        tasks.phaseshift(vis=missing, outputvis=output, datacolumn="data", phasecenter=[])
+
+    for bad_out in ("", source):
+        with pytest.raises(AssertionError, match="'fitspec'"):
+            tasks.uvcontsub(vis=source, outputvis=bad_out, fitspec=[])
+        with pytest.raises(AssertionError, match="'phasecenter'"):
+            tasks.phaseshift(vis=source, outputvis=bad_out, datacolumn="data", phasecenter=[])
+
+    with pytest.raises(AssertionError, match="'fitspec': \\['null value not allowed'"):
+        tasks.uvcontsub(vis=source, outputvis=output, fitspec=None)
+    with pytest.raises(AssertionError, match="'phasecenter': \\['null value not allowed'"):
+        tasks.phaseshift(vis=source, outputvis=output, datacolumn="data", phasecenter=None)
+    with pytest.raises(ValueError, match="phasecenter parameter must be specified"):
+        tasks.phaseshift(vis=source, outputvis=output, datacolumn="data", phasecenter="")
+
+    uv_out = tmp_path / "uv_np.ms"
+    tasks.uvcontsub(vis=source, outputvis=uv_out, fitspec=np.str_("0"))
+    assert uv_out.exists()
+
+    ps_out = tmp_path / "ps_np.ms"
+    tasks.phaseshift(vis=source, outputvis=ps_out, datacolumn="data", phasecenter=np.str_(CENTER))
+    assert ps_out.exists()
+

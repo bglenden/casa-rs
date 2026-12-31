@@ -10,8 +10,8 @@ use casa_mstransform::{
 use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 
 use super::contract::{
-    MsWave2TaskResult, casacore_to_casa_checked, map_mt_err, ms_wave2_success,
-    param_value_to_string, wave2_cancel, wave2_param_text, wave2_task_history,
+    MsWave2TaskResult, casacore_to_casa_checked, map_mt_err, ms_wave2_success, wave2_cancel,
+    wave2_param_text, wave2_task_history,
 };
 
 pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
@@ -130,6 +130,104 @@ fn parse_fitspec(value: Option<&ParameterValue>) -> Result<FitSpec, TaskFailure>
             }
             Ok(FitSpec::PerField(rules))
         }
-        other => Ok(FitSpec::Simple(param_value_to_string("fitspec", other)?)),
+        _ => Err(TaskFailure::validation(
+            "{'fitspec': ['must be of cStr type', 'must be of cDict type']}",
+        )
+        .at("fitspec")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use casa_contracts::{EmptyArrayType, NumpyScalarType, ParameterValue};
+
+    use super::*;
+    use crate::runtime::parse_parameter_cli_overrides;
+    use crate::{OpenSessionRequest, ParameterRuntime};
+
+    fn open_with_value(fitspec: ParameterValue) -> Result<crate::ParameterSession, String> {
+        let bundle = casa_contracts::builtin_surface_bundle("uvcontsub").unwrap();
+        let mut request = OpenSessionRequest::defaults(bundle, ".");
+        request.managed_save = false;
+        request
+            .override_patch
+            .values
+            .insert("vis".into(), ParameterValue::String("input.ms".into()));
+        request
+            .override_patch
+            .values
+            .insert("fitspec".into(), fitspec);
+        ParameterRuntime::default()
+            .open_session(request)
+            .map_err(|error| match error {
+                crate::ParameterRuntimeError::Session(error) => crate::format_session_error(error),
+                other => other.to_string(),
+            })
+    }
+
+    #[test]
+    fn rejects_non_text_non_dict_top_level_fitspec() {
+        let expected = "{'fitspec': ['must be of cStr type', 'must be of cDict type']}";
+        let cases = [
+            ParameterValue::Array(vec![]),
+            ParameterValue::Integer(0),
+            ParameterValue::Float(0.0),
+            ParameterValue::Bool(false),
+            ParameterValue::Array(vec![ParameterValue::Integer(0)]),
+            ParameterValue::Array(vec![ParameterValue::String("0".into())]),
+            ParameterValue::Array(vec![ParameterValue::Array(vec![ParameterValue::String(
+                "0".into(),
+            )])]),
+            ParameterValue::NumpyScalar {
+                dtype: NumpyScalarType::Int64,
+                value: Box::new(ParameterValue::Integer(0)),
+            },
+            ParameterValue::ScalarArray(Box::new(ParameterValue::String("0".into()))),
+            ParameterValue::EmptyArray {
+                dtype: EmptyArrayType::String,
+                shape: vec![0],
+            },
+        ];
+        for case in cases {
+            let direct = parse_fitspec(Some(&case)).expect_err("must reject non-text");
+            assert_eq!(direct.message, expected, "{case:?}");
+            assert_eq!(direct.parameter.as_deref(), Some("fitspec"));
+            let session_err = open_with_value(case.clone()).expect_err("schema must reject");
+            assert_eq!(session_err, expected, "{case:?}");
+        }
+    }
+
+    #[test]
+    fn accepts_cli_zero_string_and_dict_top_level_fitspec() {
+        use std::ffi::OsString;
+
+        let bundle = casa_contracts::builtin_surface_bundle("uvcontsub").unwrap();
+        let patch = parse_parameter_cli_overrides(
+            &bundle,
+            &[OsString::from("--fitspec"), OsString::from("0")],
+        )
+        .unwrap();
+        let parsed = patch.values.get("fitspec").unwrap().clone();
+        assert_eq!(parsed, ParameterValue::String("0".into()));
+
+        let session = open_with_value(parsed).unwrap();
+        let inv = TaskInvocation::new(&session, Path::new("."));
+        assert!(matches!(
+            parse_fitspec(inv.value("fitspec")).unwrap(),
+            FitSpec::Simple(ref text) if text == "0"
+        ));
+
+        let mapping = ParameterValue::Table(BTreeMap::from([(
+            "0".into(),
+            ParameterValue::String("NONE".into()),
+        )]));
+        assert!(open_with_value(mapping.clone()).is_ok());
+        assert!(matches!(
+            parse_fitspec(Some(&mapping)).unwrap(),
+            FitSpec::PerField(_)
+        ));
     }
 }
