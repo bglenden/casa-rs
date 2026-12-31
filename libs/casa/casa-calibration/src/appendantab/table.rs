@@ -76,9 +76,9 @@ pub(super) fn write(
                 Value::table_ref(strip_directory(tsys_path, destination)),
             );
         }
-        lock.record_write();
-        main.save_metadata_only(TableOptions::new(destination))
+        main.save_metadata_with_write_lock(TableOptions::new(destination), &lock)
             .map_err(message)?;
+        lock.record_write();
         lock.release().map_err(message)?;
     }
     Ok(())

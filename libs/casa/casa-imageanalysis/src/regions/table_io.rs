@@ -134,8 +134,8 @@ pub fn from_record_to_table(
     table
         .keywords_mut()
         .upsert("regions", Value::Record(regions));
+    table.save_metadata_with_write_lock(options, &lock)?;
     lock.record_write();
-    table.save_metadata_only(options)?;
     lock.release()?;
     Ok(resolved_name)
 }
@@ -234,8 +234,8 @@ pub fn delete_from_table(tablename: &Path, region_name: &str) -> Result<bool, Im
         }
     }
     if removed {
+        table.save_metadata_with_write_lock(options, &lock)?;
         lock.record_write();
-        table.save_metadata_only(options)?;
     }
     lock.release()?;
     if !removed {
