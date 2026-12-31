@@ -30,10 +30,11 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
             for line in &listed.info_lines {
                 tracing::info!("{line}");
             }
-            let mut entries = Vec::with_capacity(listed.entries.len());
-            for (key, entry) in &listed.entries {
+            let keywords = listed.entries.len();
+            let mut entries = Vec::with_capacity(keywords);
+            for (key, entry) in listed.entries {
                 entries.push(CasaEntry {
-                    key: CasaKey::String(key.clone()),
+                    key: CasaKey::String(key),
                     value: entry_to_casa(entry)?,
                 });
             }
@@ -41,7 +42,7 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
             let success = ms_wave2_success(
                 value,
                 MsWave2TaskResult::Vishead,
-                serde_json::json!({ "mode": "list", "keywords": listed.entries.len() }),
+                serde_json::json!({ "mode": "list", "keywords": keywords }),
             )?;
             if listed.info_lines.is_empty() {
                 Ok(success)
@@ -65,8 +66,8 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
             let hdkey = task.required_text("hdkey")?;
             let hdindex = parse_hdindex(task.text("hdindex")?.as_deref())?;
             let entry = vishead_get_path(&vis, &hdkey, hdindex).map_err(map_ms_err)?;
-            let value = entry_to_casa(&entry)?;
             tracing::info!("{hdkey}: {}", entry.display);
+            let value = entry_to_casa(entry)?;
             ms_wave2_success(
                 value,
                 MsWave2TaskResult::Vishead,
@@ -136,16 +137,24 @@ fn parameter_to_put_value(val: &ParameterValue) -> Result<VisHeadPutValue, TaskF
     }
 }
 
-fn entry_to_casa(entry: &VisHeadEntry) -> Result<CasaValue, TaskFailure> {
-    let val_casa = match &entry.value {
-        VisHeadValue::Cell(val) => casacore_to_casa_checked(val)?,
-        VisHeadValue::ScalarColumn(scalars) => scalar_column_to_casa(scalars)?,
+fn entry_to_casa(entry: VisHeadEntry) -> Result<CasaValue, TaskFailure> {
+    let val_casa = match entry.value {
+        VisHeadValue::Cell(val) => casacore_to_casa_checked(&val)?,
+        VisHeadValue::ScalarColumn(scalars) => scalar_column_to_casa(&scalars)?,
         VisHeadValue::VarRows(rows) => {
             let mut entries = Vec::with_capacity(rows.len());
-            for (k, arr) in rows {
+            for (k, cell) in rows {
+                let value = match cell {
+                    Some(arr) => {
+                        let mut value = casacore_to_casa_checked(&Value::Array(arr))?;
+                        append_singleton_axis(&mut value);
+                        value
+                    }
+                    None => CasaValue::Bool { value: false },
+                };
                 entries.push(CasaEntry {
-                    key: CasaKey::String(k.clone()),
-                    value: casacore_to_casa_checked(&Value::Array(arr.clone()))?,
+                    key: CasaKey::String(k),
+                    value,
                 });
             }
             CasaValue::Dict { entries }
@@ -153,15 +162,27 @@ fn entry_to_casa(entry: &VisHeadEntry) -> Result<CasaValue, TaskFailure> {
         VisHeadValue::ArrayColumn(arrays) => {
             let mut items = Vec::with_capacity(arrays.len());
             for arr in arrays {
-                items.push(casacore_to_casa_checked(&Value::Array(arr.clone()))?);
+                items.push(casacore_to_casa_checked(&Value::Array(arr))?);
             }
             CasaValue::List { items }
         }
     };
-    let kw_casa = casacore_to_casa_checked(&Value::Record(entry.column_keywords.clone()))?;
+    let kw_casa = casacore_to_casa_checked(&Value::Record(entry.column_keywords))?;
     Ok(CasaValue::List {
         items: vec![val_casa, kw_casa],
     })
+}
+
+fn append_singleton_axis(value: &mut CasaValue) {
+    match value {
+        CasaValue::BoolArray { shape, .. }
+        | CasaValue::IntArray { shape, .. }
+        | CasaValue::UInt64Array { shape, .. }
+        | CasaValue::FloatArray { shape, .. }
+        | CasaValue::ComplexArray { shape, .. }
+        | CasaValue::StrArray { shape, .. } => shape.push(1),
+        _ => unreachable!("casacore array converts to a CasaValue array"),
+    }
 }
 
 fn scalar_column_to_casa(scalars: &[ScalarValue]) -> Result<CasaValue, TaskFailure> {
@@ -209,4 +230,315 @@ fn scalar_column_to_casa(scalars: &[ScalarValue]) -> Result<CasaValue, TaskFailu
         }
     };
     casacore_to_casa_checked(&Value::Array(arr))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use casa_contracts::TaskReply;
+    use casa_core::RecordValue;
+    use casa_ms::measurement_set_table_options;
+    use casa_tables::{TableOptions, TableWriteLock};
+
+    use super::*;
+    use crate::{NativeTaskOptions, run_task_in_process};
+
+    fn unpack_fixture(root: &Path, rel_archive: &str, flags: &str, name: &str) -> PathBuf {
+        let archive = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel_archive);
+        let status = Command::new("tar")
+            .arg(flags)
+            .arg(&archive)
+            .arg("-C")
+            .arg(root)
+            .status()
+            .expect("run tar");
+        assert!(status.success(), "tar failed for {}", archive.display());
+        root.join(name)
+    }
+
+    fn run_vishead(vis: &Path, params: &[(&str, ParameterValue)]) -> (TaskReply, Vec<String>) {
+        let mut values = BTreeMap::new();
+        values.insert(
+            "vis".to_string(),
+            ParameterValue::String(vis.to_string_lossy().into_owned()),
+        );
+        for (key, value) in params {
+            values.insert((*key).to_string(), value.clone());
+        }
+        run_task_in_process(
+            "vishead",
+            values,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            vis.parent().unwrap(),
+            &NativeTaskOptions::default(),
+        )
+    }
+
+    fn expect_succeeded(reply: TaskReply) -> CasaValue {
+        match reply {
+            TaskReply::Succeeded { value, .. } => value,
+            other => panic!("expected TaskReply::Succeeded, got {other:?}"),
+        }
+    }
+
+    fn dict_entry<'a>(dict: &'a CasaValue, key: &str) -> &'a CasaValue {
+        let CasaValue::Dict { entries } = dict else {
+            panic!("expected CasaValue::Dict, got {dict:?}");
+        };
+        &entries
+            .iter()
+            .find(|entry| entry.key == CasaKey::String(key.to_string()))
+            .unwrap_or_else(|| panic!("missing key {key}"))
+            .value
+    }
+
+    fn first_tuple_item(value: &CasaValue) -> &CasaValue {
+        let CasaValue::List { items } = value else {
+            panic!("expected (value, colkeywords) list, got {value:?}");
+        };
+        assert_eq!(items.len(), 2);
+        &items[0]
+    }
+
+    fn entry_for(value: VisHeadValue) -> VisHeadEntry {
+        VisHeadEntry {
+            keyword: "test".into(),
+            value,
+            column_keywords: RecordValue::default(),
+            display: String::new(),
+        }
+    }
+
+    #[test]
+    fn var_rows_append_row_axis_preserve_order_and_separate_undefined() {
+        // Non-trivial [2, 2] cell preserves Fortran order when appending trailing row axis.
+        let mat = ArrayD::from_shape_vec(IxDyn(&[2, 2]), vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
+        let converted = entry_to_casa(entry_for(VisHeadValue::VarRows(vec![
+            ("r1".into(), Some(ArrayValue::Float64(mat))),
+            ("r2".into(), Some(ArrayValue::from_string_vec(vec![]))),
+            ("r3".into(), None),
+        ])))
+        .unwrap();
+        let dict = first_tuple_item(&converted);
+        let CasaValue::FloatArray { shape, data, .. } = dict_entry(dict, "r1") else {
+            panic!("expected FloatArray for r1");
+        };
+        assert_eq!(shape, &[2, 2, 1]);
+        let vals: Vec<f64> = data.iter().map(|v| v.0).collect();
+        assert_eq!(vals, vec![1.0, 3.0, 2.0, 4.0]);
+
+        let CasaValue::StrArray { shape, data } = dict_entry(dict, "r2") else {
+            panic!("expected StrArray for r2");
+        };
+        assert_eq!(shape, &[0, 1]);
+        assert!(data.is_empty());
+
+        assert_eq!(dict_entry(dict, "r3"), &CasaValue::Bool { value: false });
+
+        let empty_dict = entry_to_casa(entry_for(VisHeadValue::VarRows(vec![]))).unwrap();
+        assert_eq!(
+            first_tuple_item(&empty_dict),
+            &CasaValue::Dict { entries: vec![] }
+        );
+
+        let ptc_cell = ArrayD::from_shape_vec(IxDyn(&[2, 1]), vec![1.0_f64, 2.0]).unwrap();
+        let cell_out = entry_to_casa(entry_for(VisHeadValue::Cell(Value::Array(
+            ArrayValue::Float64(ptc_cell),
+        ))))
+        .unwrap();
+        let CasaValue::FloatArray { shape, .. } = first_tuple_item(&cell_out) else {
+            panic!("expected FloatArray cell");
+        };
+        assert_eq!(shape, &[2, 1]);
+    }
+
+    #[test]
+    fn vishead_task_trial_shapes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trial = unpack_fixture(
+            tmp.path(),
+            "../../libs/casacore/casa-ms/tests/fixtures/ms_trial/ms_trial.ms.tgz",
+            "-xzf",
+            "ms_trial.ms",
+        );
+
+        let ptcs = expect_succeeded(
+            run_vishead(
+                &trial,
+                &[
+                    ("mode", ParameterValue::String("get".into())),
+                    ("hdkey", ParameterValue::String("ptcs".into())),
+                ],
+            )
+            .0,
+        );
+        let CasaValue::FloatArray { shape, .. } = dict_entry(first_tuple_item(&ptcs), "r1") else {
+            panic!("expected FloatArray for trial ptcs r1");
+        };
+        assert_eq!(shape, &[2, 1, 1]);
+
+        let ptcs0 = expect_succeeded(
+            run_vishead(
+                &trial,
+                &[
+                    ("mode", ParameterValue::String("get".into())),
+                    ("hdkey", ParameterValue::String("ptcs".into())),
+                    ("hdindex", ParameterValue::String("0".into())),
+                ],
+            )
+            .0,
+        );
+        let CasaValue::FloatArray { shape, .. } = first_tuple_item(&ptcs0) else {
+            panic!("expected FloatArray for trial ptcs[0]");
+        };
+        assert_eq!(shape, &[2, 1]);
+
+        let sched = expect_succeeded(
+            run_vishead(
+                &trial,
+                &[
+                    ("mode", ParameterValue::String("get".into())),
+                    ("hdkey", ParameterValue::String("schedule".into())),
+                ],
+            )
+            .0,
+        );
+        let CasaValue::StrArray { shape, data } = dict_entry(first_tuple_item(&sched), "r1") else {
+            panic!("expected StrArray for trial schedule r1");
+        };
+        assert_eq!(shape, &[1, 1]);
+        assert_eq!(data, &["synthetic".to_string()]);
+    }
+
+    #[test]
+    fn vishead_task_multifield_undefined_and_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let multi = unpack_fixture(
+            tmp.path(),
+            "../../libs/casacore/casa-ms/tests/fixtures/mssel_test_small_multifield_spw.ms.tgz",
+            "-xzf",
+            "mssel_test_small_multifield_spw.ms",
+        );
+        let (reply, lines) = run_vishead(
+            &multi,
+            &[
+                ("mode", ParameterValue::String("list".into())),
+                (
+                    "listitems",
+                    ParameterValue::Array(vec![
+                        ParameterValue::String("ptcs".into()),
+                        ParameterValue::String("schedule".into()),
+                    ]),
+                ),
+            ],
+        );
+        let listed = expect_succeeded(reply);
+        let ptcs_dict = first_tuple_item(dict_entry(&listed, "ptcs"));
+        let CasaValue::Dict { entries } = ptcs_dict else {
+            panic!("expected dict for multifield ptcs");
+        };
+        assert_eq!(entries.len(), 9);
+        let sched_dict = first_tuple_item(dict_entry(&listed, "schedule"));
+        assert_eq!(
+            dict_entry(sched_dict, "r1"),
+            &CasaValue::Bool { value: false }
+        );
+        for row in 2..=5 {
+            let CasaValue::StrArray { shape, data } = dict_entry(sched_dict, &format!("r{row}"))
+            else {
+                panic!("expected StrArray for r{row}");
+            };
+            assert_eq!(shape, &[0, 1]);
+            assert!(data.is_empty());
+        }
+        assert!(lines.iter().any(|l| l.contains("schedule: False")));
+        assert!(!matches!(
+            run_vishead(
+                &multi,
+                &[
+                    ("mode", ParameterValue::String("get".into())),
+                    ("hdkey", ParameterValue::String("schedule".into())),
+                    ("hdindex", ParameterValue::String("0".into())),
+                ],
+            )
+            .0,
+            TaskReply::Succeeded { .. }
+        ));
+    }
+
+    #[test]
+    fn vishead_task_baseline2_schedule_undefined_then_defined_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ms_path = unpack_fixture(
+            tmp.path(),
+            "../../frontends/casars-python/python/tests/data/casa_blcal.tar.xz",
+            "-xJf",
+            "baseline-2.ms",
+        );
+        let undef = expect_succeeded(
+            run_vishead(
+                &ms_path,
+                &[
+                    ("mode", ParameterValue::String("get".into())),
+                    ("hdkey", ParameterValue::String("schedule".into())),
+                ],
+            )
+            .0,
+        );
+        assert_eq!(
+            dict_entry(first_tuple_item(&undef), "r1"),
+            &CasaValue::Bool { value: false }
+        );
+
+        let obs_path = ms_path.join("OBSERVATION");
+        let mut lock = TableWriteLock::acquire_to_reread(&obs_path, 0).unwrap();
+        let mut obs = lock.open_table(TableOptions::new(&obs_path)).unwrap();
+        obs.cell_accessor_mut(0, "SCHEDULE")
+            .unwrap()
+            .set(Value::Array(ArrayValue::from_string_vec(vec![])))
+            .unwrap();
+        lock.record_write();
+        obs.prepare_write()
+            .using_write_lock(Some(&lock))
+            .save(measurement_set_table_options(&obs_path))
+            .unwrap();
+        lock.release().unwrap();
+
+        let empty = expect_succeeded(
+            run_vishead(
+                &ms_path,
+                &[
+                    ("mode", ParameterValue::String("get".into())),
+                    ("hdkey", ParameterValue::String("schedule".into())),
+                ],
+            )
+            .0,
+        );
+        let CasaValue::StrArray { shape, data } = dict_entry(first_tuple_item(&empty), "r1") else {
+            panic!("expected StrArray for defined-empty schedule r1");
+        };
+        assert_eq!(shape, &[0, 1]);
+        assert!(data.is_empty());
+
+        let empty0 = expect_succeeded(
+            run_vishead(
+                &ms_path,
+                &[
+                    ("mode", ParameterValue::String("get".into())),
+                    ("hdkey", ParameterValue::String("schedule".into())),
+                    ("hdindex", ParameterValue::String("0".into())),
+                ],
+            )
+            .0,
+        );
+        let CasaValue::StrArray { shape, data } = first_tuple_item(&empty0) else {
+            panic!("expected StrArray for defined-empty schedule[0]");
+        };
+        assert_eq!(shape, &[0]);
+        assert!(data.is_empty());
+    }
 }

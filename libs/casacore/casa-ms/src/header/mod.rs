@@ -115,7 +115,10 @@ pub enum VisHeadValue {
     /// A full fixed-shape array column (returned as `[shape..., nrows]` rows).
     ArrayColumn(Vec<ArrayValue>),
     /// A variable-shaped array column keyed `"r1"`, `"r2"`, ..., `"rN"`.
-    VarRows(Vec<(String, ArrayValue)>),
+    ///
+    /// Defined cells hold their cell-shaped array (without a trailing row
+    /// axis); undefined cells are `None`.
+    VarRows(Vec<(String, Option<ArrayValue>)>),
 }
 
 /// One `(value, colkeywords)` tuple returned by `vishead(mode='get'|'list')`.
@@ -528,16 +531,18 @@ fn read_keyword_entry(
         }
         VisHeadValue::ScalarColumn(scalars)
     } else if is_variable_array_column(col_schema) {
-        let dtype = col_schema.data_type().unwrap_or(PrimitiveType::Float64);
-        let mut rows = Vec::with_capacity(row_count);
-        for row in 0..row_count {
-            let arr = if table.is_cell_defined(row, spec.column)? {
-                table.cell_accessor(row, spec.column)?.array()?.clone()
-            } else {
-                empty_array_of_type(dtype)
-            };
-            rows.push((format!("r{}", row + 1), arr));
-        }
+        let rows = if row_count == 0 {
+            Vec::new()
+        } else {
+            let row_indices: Vec<usize> = (0..row_count).collect();
+            table
+                .column_accessor(spec.column)?
+                .array_cells_owned_uncached(&row_indices)?
+                .into_iter()
+                .enumerate()
+                .map(|(row, arr)| (format!("r{}", row + 1), arr))
+                .collect()
+        };
         VisHeadValue::VarRows(rows)
     } else {
         let mut arrays = Vec::with_capacity(row_count);
@@ -562,24 +567,6 @@ fn is_variable_array_column(col: &casa_tables::ColumnSchema) -> bool {
         col.column_type(),
         ColumnType::Array(ArrayShapeContract::Variable { .. })
     )
-}
-
-fn empty_array_of_type(dtype: PrimitiveType) -> ArrayValue {
-    use ndarray::ArrayD;
-    match dtype {
-        PrimitiveType::Bool => ArrayValue::Bool(ArrayD::from_shape_vec(vec![0], vec![]).unwrap()),
-        PrimitiveType::Int32 => ArrayValue::Int32(ArrayD::from_shape_vec(vec![0], vec![]).unwrap()),
-        PrimitiveType::Float32 => {
-            ArrayValue::Float32(ArrayD::from_shape_vec(vec![0], vec![]).unwrap())
-        }
-        PrimitiveType::Float64 => {
-            ArrayValue::Float64(ArrayD::from_shape_vec(vec![0], vec![]).unwrap())
-        }
-        PrimitiveType::String => {
-            ArrayValue::String(ArrayD::from_shape_vec(vec![0], vec![]).unwrap())
-        }
-        _ => ArrayValue::Float64(ArrayD::from_shape_vec(vec![0], vec![]).unwrap()),
-    }
 }
 
 fn coerce_scalar(value: &ScalarValue, target: PrimitiveType) -> MsResult<ScalarValue> {
@@ -616,8 +603,8 @@ fn format_digest(keyword: &str, value: &VisHeadValue, colkw: &RecordValue) -> St
         let (u0, u1) = angle_units(colkw);
         let formatted: Vec<String> = rows
             .iter()
-            .filter_map(|(_, arr)| match arr {
-                ArrayValue::Float64(a) if a.len() >= 2 => {
+            .filter_map(|(_, cell)| match cell {
+                Some(ArrayValue::Float64(a)) if a.len() >= 2 => {
                     let mut iter = a.iter().copied();
                     let ra = to_radians(iter.next()?, u0).unwrap_or(0.0);
                     let dec = to_radians(iter.next()?, u1).unwrap_or(0.0);
@@ -650,13 +637,11 @@ fn format_digest(keyword: &str, value: &VisHeadValue, colkw: &RecordValue) -> St
                 .join(", ")
         ),
         VisHeadValue::ArrayColumn(v) => format!("{v:?}"),
-        VisHeadValue::VarRows(rows) => {
-            if let Some((_, first)) = rows.iter().find(|(k, _)| k == "r1") {
-                format!("{first:?}")
-            } else {
-                "{}".to_string()
-            }
-        }
+        VisHeadValue::VarRows(rows) => match rows.iter().find(|(k, _)| k == "r1") {
+            Some((_, Some(first))) => format!("{first:?}"),
+            Some((_, None)) => "False".to_string(),
+            None => "{}".to_string(),
+        },
     };
     if colkw.is_empty() {
         body
@@ -758,13 +743,14 @@ mod tests {
         assert!(listed.entries.contains_key("telescope"));
         assert!(listed.entries.contains_key("ptcs"));
 
-        // Variable-shape column returns VarRows keyed r1, r2, ...
+        // Variable-shape column returns VarRows keyed r1, r2, ... without populating row cache
         let ptcs = vishead_get(&ms, "ptcs", None).unwrap();
         let VisHeadValue::VarRows(rows) = ptcs.value else {
             panic!("expected VarRows for ptcs");
         };
         assert!(!rows.is_empty());
         assert_eq!(rows[0].0, "r1");
+        assert!(matches!(rows[0].1, Some(ArrayValue::Float64(_))));
 
         // Cell get
         let cell = vishead_get(&ms, "field", Some(0)).unwrap();
@@ -818,6 +804,175 @@ mod tests {
                 &VisHeadPutValue::Scalar(ScalarValue::Float64(0.0)),
             )
             .is_err()
+        );
+    }
+
+    fn extract_tgz(dir: &Path, rel_archive: &str, name: &str) -> PathBuf {
+        let archive = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel_archive);
+        tar::Archive::new(flate2::read::GzDecoder::new(
+            std::fs::File::open(archive).unwrap(),
+        ))
+        .unpack(dir)
+        .unwrap();
+        dir.join(name)
+    }
+
+    #[test]
+    fn ms_trial_var_rows_preserve_cell_shapes_and_skip_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ms_path = extract_tgz(
+            tmp.path(),
+            "tests/fixtures/ms_trial/ms_trial.ms.tgz",
+            "ms_trial.ms",
+        );
+        let field = Table::open(TableOptions::new(ms_path.join("FIELD"))).unwrap();
+        let ptcs = read_keyword_entry(&field, lookup_vishead_spec("ptcs").unwrap(), None).unwrap();
+        assert_eq!(field.retained_cell_cache_bytes(), Some(0));
+        let VisHeadValue::VarRows(rows) = ptcs.value else {
+            panic!("expected VarRows for ptcs");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "r1");
+        let Some(ArrayValue::Float64(arr)) = &rows[0].1 else {
+            panic!("expected defined Float64 cell");
+        };
+        assert_eq!(arr.shape(), &[2, 1]);
+
+        let obs = Table::open(TableOptions::new(ms_path.join("OBSERVATION"))).unwrap();
+        let sched =
+            read_keyword_entry(&obs, lookup_vishead_spec("schedule").unwrap(), None).unwrap();
+        assert_eq!(obs.retained_cell_cache_bytes(), Some(0));
+        let VisHeadValue::VarRows(srows) = sched.value else {
+            panic!("expected VarRows for schedule");
+        };
+        assert_eq!(srows.len(), 1);
+        let Some(ArrayValue::String(sarr)) = &srows[0].1 else {
+            panic!("expected defined String cell");
+        };
+        assert_eq!(sarr.shape(), &[1]);
+        assert_eq!(
+            sarr.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["synthetic"]
+        );
+    }
+
+    #[test]
+    fn multifield_var_rows_distinguish_undefined_from_defined_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ms_path = extract_tgz(
+            tmp.path(),
+            "tests/fixtures/mssel_test_small_multifield_spw.ms.tgz",
+            "mssel_test_small_multifield_spw.ms",
+        );
+        let ms = MeasurementSet::open(&ms_path).unwrap();
+
+        let ptcs = vishead_get(&ms, "ptcs", None).unwrap();
+        let VisHeadValue::VarRows(prows) = ptcs.value else {
+            panic!("expected VarRows for ptcs");
+        };
+        assert_eq!(prows.len(), 9);
+        for (idx, (key, cell)) in prows.iter().enumerate() {
+            assert_eq!(key, &format!("r{}", idx + 1));
+            let Some(ArrayValue::Float64(arr)) = cell else {
+                panic!("expected defined Float64 at {key}");
+            };
+            assert_eq!(arr.shape(), &[2, 1]);
+        }
+
+        let sched = vishead_get(&ms, "schedule", None).unwrap();
+        assert_eq!(sched.display, "False");
+        let VisHeadValue::VarRows(srows) = sched.value else {
+            panic!("expected VarRows for schedule");
+        };
+        assert_eq!(srows.len(), 5);
+        assert_eq!(srows[0], ("r1".to_string(), None));
+        for (idx, (key, cell)) in srows.iter().enumerate().skip(1) {
+            assert_eq!(key, &format!("r{}", idx + 1));
+            let Some(ArrayValue::String(arr)) = cell else {
+                panic!("expected defined empty String array at {key}");
+            };
+            assert_eq!(arr.shape(), &[0]);
+        }
+
+        assert!(vishead_get(&ms, "schedule", Some(0)).is_err());
+        let cell1 = vishead_get(&ms, "schedule", Some(1)).unwrap();
+        let VisHeadValue::Cell(Value::Array(ArrayValue::String(arr1))) = cell1.value else {
+            panic!("expected empty String cell at row 1");
+        };
+        assert_eq!(arr1.shape(), &[0]);
+
+        let listed = vishead_list(&ms, &["schedule".to_string()]).unwrap();
+        assert_eq!(listed.info_lines, vec!["schedule: False"]);
+    }
+
+    #[test]
+    fn baseline2_schedule_undefined_then_defined_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../frontends/casars-python/python/tests/data/casa_blcal.tar.xz");
+        let status = std::process::Command::new("tar")
+            .args(["-xJf"])
+            .arg(&archive)
+            .arg("-C")
+            .arg(tmp.path())
+            .status()
+            .expect("run tar");
+        assert!(status.success(), "tar failed for {}", archive.display());
+        let ms_path = tmp.path().join("baseline-2.ms");
+
+        let ms = MeasurementSet::open(&ms_path).unwrap();
+        let undef = vishead_get(&ms, "schedule", None).unwrap();
+        assert_eq!(undef.display, "False");
+        assert_eq!(
+            undef.value,
+            VisHeadValue::VarRows(vec![("r1".into(), None)])
+        );
+        assert!(vishead_get(&ms, "schedule", Some(0)).is_err());
+        drop(ms);
+
+        let obs_path = ms_path.join("OBSERVATION");
+        let mut lock = TableWriteLock::acquire_to_reread(&obs_path, 0).unwrap();
+        let mut obs = lock.open_table(TableOptions::new(&obs_path)).unwrap();
+        obs.cell_accessor_mut(0, "SCHEDULE")
+            .unwrap()
+            .set(Value::Array(ArrayValue::from_string_vec(vec![])))
+            .unwrap();
+        lock.record_write();
+        obs.prepare_write()
+            .using_write_lock(Some(&lock))
+            .save(measurement_set_table_options(&obs_path))
+            .unwrap();
+        lock.release().unwrap();
+
+        let ms_after = MeasurementSet::open(&ms_path).unwrap();
+        let empty = vishead_get(&ms_after, "schedule", None).unwrap();
+        let VisHeadValue::VarRows(rows) = empty.value else {
+            panic!("expected VarRows for schedule");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "r1");
+        let Some(ArrayValue::String(arr)) = &rows[0].1 else {
+            panic!("expected defined empty String array");
+        };
+        assert_eq!(arr.shape(), &[0]);
+        let cell0 = vishead_get(&ms_after, "schedule", Some(0)).unwrap();
+        let VisHeadValue::Cell(Value::Array(ArrayValue::String(carr))) = cell0.value else {
+            panic!("expected String cell");
+        };
+        assert_eq!(carr.shape(), &[0]);
+    }
+
+    #[test]
+    fn digest_handles_empty_var_rows_and_skips_undefined_ptcs() {
+        let empty_rows = VisHeadValue::VarRows(vec![]);
+        assert_eq!(
+            format_digest("schedule", &empty_rows, &RecordValue::default()),
+            "{}"
+        );
+        let ptcs_with_none = VisHeadValue::VarRows(vec![("r1".into(), None)]);
+        assert_eq!(
+            format_digest("ptcs", &ptcs_with_none, &RecordValue::default()),
+            "[]"
         );
     }
 }
