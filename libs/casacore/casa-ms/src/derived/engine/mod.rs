@@ -15,7 +15,6 @@ use casa_core::measures::epoch::{EpochRef, MEpoch};
 use casa_core::measures::frame::MeasFrame;
 use casa_core::measures::position::MPosition;
 use casa_core::{ArrayD, ArrayValue, ScalarValue, Value};
-use casa_measures::table_measures::{MeasRefDesc, TableMeasDesc};
 use casa_tables::Table;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -70,7 +69,7 @@ pub struct MsCalEngine {
     antenna_mount_alt_az: Box<[bool]>,
     /// How each antenna's mount turns its feed ([`Self::feed_parallactic_angle`]).
     antenna_feed_mounts: Box<[FeedMount]>,
-    /// Field phase directions (constant term, J2000).
+    /// Field phase directions (constant term, J2000; dynamical refs kept raw if unresolved).
     field_directions: Box<[MDirection]>,
     /// Raw FIELD phase values, used as true-angle offsets for attached ephemerides.
     field_phase_offsets: Box<[[f64; 2]]>,
@@ -102,12 +101,39 @@ struct GeometryCacheKey {
 
 impl GeometryCacheKey {
     fn new(time_mjd_sec: f64, field_id: usize, antenna_id: usize) -> Self {
+        let time_bits = if time_mjd_sec == 0.0 {
+            0.0_f64.to_bits()
+        } else {
+            time_mjd_sec.to_bits()
+        };
         Self {
-            time_bits: time_mjd_sec.to_bits(),
+            time_bits,
             field_id,
             antenna_id,
         }
     }
+}
+
+pub(super) fn ensure_finite_time(time_mjd_sec: f64) -> MsResult<()> {
+    if !time_mjd_sec.is_finite() {
+        return Err(MsError::InvalidInput(format!(
+            "non-finite epoch time {time_mjd_sec}"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn ensure_finite_vec3(values: [f64; 3], context: &str) -> MsResult<()> {
+    if !values.iter().all(|value| value.is_finite()) {
+        return Err(MsError::InvalidInput(format!(
+            "non-finite {context}: {values:?}"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn ensure_finite_direction(direction: &MDirection, context: &str) -> MsResult<()> {
+    ensure_finite_vec3(direction.cosines(), context)
 }
 
 fn cached_geometry_value<T: Copy>(
@@ -173,12 +199,13 @@ impl MsCalEngine {
             resolve_observatory_position(ms, &antenna_positions, measures.as_ref());
         let field = ms.field()?;
         let n_field = field.row_count();
+        let field_time_ref = detect_epoch_reference(field.table(), "TIME", EpochRef::UTC);
         let mut field_directions = Vec::with_capacity(n_field);
         let mut field_phase_offsets = Vec::with_capacity(n_field);
         let mut field_phase_references = Vec::with_capacity(n_field);
         let mut field_reference_epochs = Vec::with_capacity(n_field);
         for row in 0..n_field {
-            let (longitude, latitude) = phase_dir_constant(field.phase_dir(row)?)?;
+            let (longitude, latitude) = phase_dir_constant(field.phase_dir(row)?, "PHASE_DIR")?;
             let reference = resolve_direction_reference(field.table(), "FIELD", "PHASE_DIR", row)?;
             field_phase_offsets.push([longitude, latitude]);
             field_phase_references.push(reference);
@@ -186,10 +213,17 @@ impl MsCalEngine {
                 MDirection::from_angles(longitude, latitude, reference),
                 &field,
                 row,
+                field_time_ref,
                 &observatory_position,
                 Arc::clone(&measures),
             )?);
-            field_reference_epochs.push(field_reference_epoch(ms, row).ok());
+            field_reference_epochs.push(
+                field
+                    .time(row)
+                    .ok()
+                    .filter(|t| t.is_finite())
+                    .map(|t| MEpoch::from_mjd_seconds(t, field_time_ref)),
+            );
         }
         let time_reference = detect_time_reference(ms);
 
@@ -216,18 +250,23 @@ impl MsCalEngine {
     /// (`FIELD/EPHEM<id>_*.tab`, named by `EPHEMERIS_ID`), each table read
     /// once. A field that follows one is then observed, at each time,
     /// towards the body offset by its `PHASE_DIR`, whatever the imaging
-    /// phase centre ([`Self::observation_direction_j2000`]); a field whose
-    /// `NUM_POLY` is above zero follows its polynomial, as casacore reads
-    /// it. A field whose table cannot be read is refused only where its
-    /// direction is asked for. Imaging attaches them; an engine without
-    /// them reads every field's `PHASE_DIR` as its direction, as it always
-    /// has.
+    /// phase centre ([`Self::observation_direction_j2000`]). Rows with
+    /// `NUM_POLY > 0` do not attach an ephemeris (matching casacore's
+    /// precedence of polynomials over `EPHEMERIS_ID`); this engine evaluates
+    /// their constant term (`PHASE_DIR[*, 0]`), while callers needing full
+    /// polynomial evaluation read `MsField::phase_direction_polynomial`. A
+    /// field whose table cannot be read is refused only where its direction
+    /// is asked for. Any cached geometry entries are cleared so subsequent
+    /// queries reflect the newly attached ephemerides.
     ///
     /// # Errors
     ///
     /// FIELD cannot be read.
     pub fn with_field_ephemerides(mut self, ms: &MeasurementSet) -> MsResult<Self> {
         self.field_motions = crate::ephemeris::field_motions(ms, false)?;
+        self.azel_cache = RwLock::new(HashMap::new());
+        self.hadec_cache = RwLock::new(HashMap::new());
+        self.parallactic_angle_cache = RwLock::new(HashMap::new());
         Ok(self)
     }
 
@@ -238,7 +277,14 @@ impl MsCalEngine {
     ///
     /// Returns an error if the antenna or field metadata cannot be opened.
     pub fn for_calibration(ms: &MeasurementSet) -> MsResult<Self> {
-        let mut engine = Self::new(ms)?;
+        Self::for_calibration_with_measures(ms, crate::open_measures_runtime()?)
+    }
+
+    pub(super) fn for_calibration_with_measures(
+        ms: &MeasurementSet,
+        measures: Arc<dyn MeasuresProvider>,
+    ) -> MsResult<Self> {
+        let mut engine = Self::with_measures(ms, measures)?;
         engine.field_motions = crate::ephemeris::field_motions(ms, true)?;
         engine.calibration_field_directions = true;
         Ok(engine)
@@ -325,9 +371,9 @@ impl MsCalEngine {
 
     /// Build a measures frame at the specified visibility epoch and antenna.
     /// # Errors
-    /// The antenna is outside the MeasurementSet antenna table.
+    /// The antenna is outside the MeasurementSet antenna table or `time_mjd_sec` is non-finite.
     pub fn antenna_frame(&self, time_mjd_sec: f64, antenna_id: usize) -> MsResult<MeasFrame> {
-        let epoch = MEpoch::from_mjd_seconds(time_mjd_sec, self.time_reference);
+        ensure_finite_time(time_mjd_sec)?;
         let position = self
             .antenna_positions
             .get(antenna_id)
@@ -337,11 +383,7 @@ impl MsCalEngine {
                 context: "antenna_id".to_string(),
             })?
             .clone();
-        let frame = MeasFrame::new().with_epoch(epoch).with_position(position);
-        Ok(match &self.measures {
-            Some(measures) => frame.with_measures(Arc::clone(measures)),
-            None => frame,
-        })
+        self.make_frame_with_position(time_mjd_sec, position)
     }
 
     /// Build a MeasFrame for the given time and explicit position.
@@ -350,6 +392,8 @@ impl MsCalEngine {
         time_mjd_sec: f64,
         position: MPosition,
     ) -> MsResult<MeasFrame> {
+        ensure_finite_time(time_mjd_sec)?;
+        ensure_finite_vec3(position.as_itrf(), "position")?;
         let epoch = MEpoch::from_mjd_seconds(time_mjd_sec, self.time_reference);
         let frame = MeasFrame::new().with_epoch(epoch).with_position(position);
         Ok(match &self.measures {
@@ -504,6 +548,7 @@ impl MsCalEngine {
     }
 
     fn field_ephemeris_mjd_utc(&self, field_id: usize, time_mjd_sec: f64) -> MsResult<f64> {
+        ensure_finite_time(time_mjd_sec)?;
         let origin = self
             .field_reference_epochs
             .get(field_id)
@@ -516,8 +561,13 @@ impl MsCalEngine {
         } else {
             MEpoch::from_mjd_seconds(time_mjd_sec, reference)
         };
-        let frame =
-            self.make_frame_with_position(time_mjd_sec, self.observatory_position.clone())?;
+        let frame = MeasFrame::new()
+            .with_epoch(epoch.clone())
+            .with_position(self.observatory_position.clone());
+        let frame = match &self.measures {
+            Some(measures) => frame.with_measures(Arc::clone(measures)),
+            None => frame,
+        };
         Ok(epoch.convert_to(EpochRef::UTC, &frame)?.value().as_mjd())
     }
 
@@ -583,7 +633,14 @@ impl MsCalEngine {
     /// [`Self::observation_direction_j2000`], borrowed for a fixed field.
     fn direction_at(&self, time_mjd_sec: f64, field_id: usize) -> MsResult<Cow<'_, MDirection>> {
         let Some((ephemeris, offset)) = self.field_series(field_id)? else {
-            return Ok(Cow::Borrowed(self.field_dir(field_id)?));
+            let stored = self.field_dir(field_id)?;
+            if self.field_phase_references[field_id].casacore_code() >= 32 {
+                let raw = self.field_raw_direction(field_id)?;
+                let frame =
+                    self.make_frame_with_position(time_mjd_sec, self.observatory_position.clone())?;
+                return Ok(Cow::Owned(raw.convert_to(DirectionRef::J2000, &frame)?));
+            }
+            return Ok(Cow::Borrowed(stored));
         };
         if self.calibration_field_directions {
             let mjd = self.ephemeris_mjd_utc(time_mjd_sec)?;
@@ -736,7 +793,14 @@ impl MsCalEngine {
     /// origin and the observatory position when a dynamic reference frame
     /// needs a conversion context.
     pub fn field_direction_j2000(&self, field_id: usize) -> MsResult<&MDirection> {
-        self.field_dir(field_id)
+        let dir = self.field_dir(field_id)?;
+        if dir.refer().casacore_code() >= 32 {
+            return Err(MsError::InvalidInput(format!(
+                "FIELD_ID {field_id} uses dynamical reference {} without a static J2000 direction",
+                dir.refer()
+            )));
+        }
+        Ok(dir)
     }
 
     /// Compute the hour angle (radians) for a given time, field, and antenna.
@@ -771,6 +835,8 @@ impl MsCalEngine {
         field_id: usize,
         antenna_id: usize,
     ) -> MsResult<f64> {
+        ensure_finite_time(time_mjd_sec)?;
+        self.field_dir(field_id)?;
         if !self.antenna_is_alt_az(antenna_id)? {
             return Ok(0.0);
         }
@@ -784,6 +850,7 @@ impl MsCalEngine {
         field_id: usize,
         antenna_id: usize,
     ) -> MsResult<f64> {
+        ensure_finite_time(time_mjd_sec)?;
         let key = GeometryCacheKey::new(time_mjd_sec, field_id, antenna_id);
         if let Some(value) = cached_geometry_value(&self.parallactic_angle_cache, key) {
             return Ok(value);
@@ -861,6 +928,7 @@ impl MsCalEngine {
         field_id: usize,
         antenna_id: usize,
     ) -> MsResult<(f64, f64)> {
+        ensure_finite_time(time_mjd_sec)?;
         let key = GeometryCacheKey::new(time_mjd_sec, field_id, antenna_id);
         if let Some(value) = cached_geometry_value(&self.azel_cache, key) {
             return Ok(value);
@@ -891,31 +959,27 @@ impl MsCalEngine {
         Ok(azel.as_angles())
     }
 
+    fn last_in_frame(&self, time_mjd_sec: f64, frame: &MeasFrame) -> MsResult<f64> {
+        let epoch = MEpoch::from_mjd_seconds(time_mjd_sec, self.time_reference);
+        let last_epoch = epoch.convert_to(EpochRef::LAST, frame)?;
+        Ok(last_epoch.value().frac() * std::f64::consts::TAU)
+    }
+
     /// Compute the local apparent sidereal time (radians) for a given time and antenna.
     ///
-    /// Converts the epoch from UTC to LAST using the antenna position.
+    /// Converts the epoch from `self.time_reference` to LAST using the antenna position.
     ///
     /// Cf. C++ `MSCalEngine::getLAST`.
     pub fn last(&self, time_mjd_sec: f64, antenna_id: usize) -> MsResult<f64> {
         let frame = self.antenna_frame(time_mjd_sec, antenna_id)?;
-        let epoch = MEpoch::from_mjd_seconds(time_mjd_sec, EpochRef::UTC);
-        let last_epoch = epoch.convert_to(EpochRef::LAST, &frame)?;
-        // LAST is stored as fraction of a day; convert to radians (1 day = 2π)
-        let last_days = last_epoch.value().as_mjd();
-        // Take fractional part of day and convert to radians
-        let frac = last_days - last_days.floor();
-        Ok(frac * 2.0 * std::f64::consts::PI)
+        self.last_in_frame(time_mjd_sec, &frame)
     }
 
     /// Compute the array-fiducial LAST (radians) using the observatory position.
     pub fn last_observatory(&self, time_mjd_sec: f64) -> MsResult<f64> {
         let frame =
             self.make_frame_with_position(time_mjd_sec, self.observatory_position.clone())?;
-        let epoch = MEpoch::from_mjd_seconds(time_mjd_sec, EpochRef::UTC);
-        let last_epoch = epoch.convert_to(EpochRef::LAST, &frame)?;
-        let last_days = last_epoch.value().as_mjd();
-        let frac = last_days - last_days.floor();
-        Ok(frac * 2.0 * std::f64::consts::PI)
+        self.last_in_frame(time_mjd_sec, &frame)
     }
 
     /// Compute hour angle and declination (radians) for a given time, field, and antenna.
@@ -931,6 +995,7 @@ impl MsCalEngine {
         field_id: usize,
         antenna_id: usize,
     ) -> MsResult<(f64, f64)> {
+        ensure_finite_time(time_mjd_sec)?;
         let key = GeometryCacheKey::new(time_mjd_sec, field_id, antenna_id);
         if let Some(value) = cached_geometry_value(&self.hadec_cache, key) {
             return Ok(value);
@@ -945,8 +1010,9 @@ impl MsCalEngine {
 
     /// Compute UVW in J2000 frame for a baseline (ant1, ant2) at a given time and field.
     ///
-    /// UVW = R · (pos2 − pos1), where R is the rotation matrix from ITRF to
-    /// the J2000 frame aligned with the field direction.
+    /// UVW = R · (pos2 − pos1), where R is the full casacore `MBaseline::ITRF -> J2000`
+    /// and right-handed `MVuvw` projection aligned with the field direction at the
+    /// observatory position and `MAIN.TIME`'s epoch reference.
     ///
     /// Cf. C++ `MSCalEngine::getNewUVW`.
     pub fn uvw_j2000(
@@ -956,7 +1022,8 @@ impl MsCalEngine {
         ant1: usize,
         ant2: usize,
     ) -> MsResult<[f64; 3]> {
-        let frame = self.antenna_frame(time_mjd_sec, ant1)?;
+        ensure_finite_time(time_mjd_sec)?;
+        ensure_finite_vec3(self.observatory_position.as_itrf(), "observatory position")?;
 
         let pos1 = self
             .antenna_positions
@@ -974,54 +1041,38 @@ impl MsCalEngine {
                 max: self.antenna_positions.len(),
                 context: "ant2".to_string(),
             })?;
+        let p1 = pos1.as_itrf();
+        let p2 = pos2.as_itrf();
+        ensure_finite_vec3(p1, "ant1 position")?;
+        ensure_finite_vec3(p2, "ant2 position")?;
 
-        // Baseline in ITRF (meters)
-        let dx = pos2.as_itrf()[0] - pos1.as_itrf()[0];
-        let dy = pos2.as_itrf()[1] - pos1.as_itrf()[1];
-        let dz = pos2.as_itrf()[2] - pos1.as_itrf()[2];
-
-        // Get the field direction in J2000
+        // Resolve and validate the field direction in J2000.
         let dir = self.direction_at(time_mjd_sec, field_id)?;
-        if self.field_moves(field_id) {
-            // MSCalEngine::getNewUVW forms the baseline from antenna 1 to 2
-            // and projects it in an observatory frame at this row's epoch.
-            let epoch = MEpoch::from_mjd_seconds(time_mjd_sec, self.time_reference);
-            let measures = self
-                .measures
-                .clone()
-                .map_or_else(crate::open_measures_runtime, Ok)?;
-            let projection = UvwFrame::new(
-                dir.as_angles().into(),
-                epoch,
-                &self.observatory_position,
-                measures,
-            )?;
-            return Ok(projection.baseline_uvw([dx, dy, dz]));
+        let j2000_dir = if dir.refer() == DirectionRef::J2000 {
+            dir
+        } else {
+            Cow::Owned(self.convert_direction(time_mjd_sec, &dir, DirectionRef::J2000)?)
+        };
+        ensure_finite_direction(&j2000_dir, "phase direction")?;
+        if ant1 == ant2 {
+            return Ok([0.0, 0.0, 0.0]);
         }
-        let (ra, dec) = dir.as_angles();
 
-        let (sin_dec, cos_dec) = dec.sin_cos();
-
-        // Rotate baseline from ITRF to equatorial using GMST, then to UVW using RA/Dec.
-        let epoch = MEpoch::from_mjd_seconds(time_mjd_sec, EpochRef::UTC);
-        let gmst_epoch = epoch.convert_to(EpochRef::GMST1, &frame)?;
-        let gmst_frac = gmst_epoch.value().as_mjd();
-        let gmst_rad = (gmst_frac - gmst_frac.floor()) * 2.0 * std::f64::consts::PI;
-
-        // Rotate baseline from ITRF to equatorial using GMST
-        let (sin_g, cos_g) = gmst_rad.sin_cos();
-        let ex = cos_g * dx - sin_g * dy;
-        let ey = sin_g * dx + cos_g * dy;
-        let ez = dz;
-
-        // Now rotate from equatorial to UVW using RA and Dec
-        let (sin_ra, cos_ra) = ra.sin_cos();
-
-        let u = sin_ra * ex - cos_ra * ey;
-        let v = -sin_dec * cos_ra * ex - sin_dec * sin_ra * ey + cos_dec * ez;
-        let w = cos_dec * cos_ra * ex + cos_dec * sin_ra * ey + sin_dec * ez;
-
-        Ok([u, v, w])
+        // MSCalEngine::getNewUVW forms the baseline from antenna 1 to 2 (pos2 - pos1)
+        // and projects it in the observatory frame at this row's epoch.
+        let baseline = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
+        let epoch = MEpoch::from_mjd_seconds(time_mjd_sec, self.time_reference);
+        let measures = self
+            .measures
+            .clone()
+            .map_or_else(crate::open_measures_runtime, Ok)?;
+        let projection = UvwFrame::new(
+            j2000_dir.as_angles().into(),
+            epoch,
+            &self.observatory_position,
+            measures,
+        )?;
+        Ok(projection.baseline_uvw(baseline))
     }
 
     /// Project an ITRF antenna-position offset into source-frame UVW meters.
@@ -1036,6 +1087,8 @@ impl MsCalEngine {
         _antenna_id: usize,
         offset_m: [f64; 3],
     ) -> MsResult<[f64; 3]> {
+        ensure_finite_time(time_mjd_sec)?;
+        ensure_finite_vec3(offset_m, "antenna position offset")?;
         let antenna = self
             .antenna_positions
             .first()
@@ -1044,6 +1097,8 @@ impl MsCalEngine {
                 max: 0,
                 context: "antenna position correction reference".to_owned(),
             })?;
+        ensure_finite_vec3(antenna.as_itrf(), "antenna position")?;
+        self.field_dir(field_id)?;
         if offset_m == [0.0; 3] {
             return Ok([0.0; 3]);
         }
@@ -1064,6 +1119,7 @@ impl MsCalEngine {
                 .with_measures(Arc::clone(&measures));
             direction.convert_to(DirectionRef::J2000, &frame)?
         };
+        ensure_finite_direction(&direction, "phase direction")?;
         let projection = UvwFrame::new(direction.as_angles().into(), epoch, antenna, measures)?;
         let w = projection.baseline_uvw(offset_m)[2];
         Ok([0.0, 0.0, w])
@@ -1086,11 +1142,11 @@ impl MsCalEngine {
         source_field_id: usize,
         target_field_id: usize,
     ) -> MsResult<([f64; 3], f64)> {
+        let source_dir = self.field_dir(source_field_id)?;
         if source_field_id == target_field_id {
             return Ok((raw_uvw_m, 0.0));
         }
 
-        let source_dir = self.field_dir(source_field_id)?;
         let target_dir = self.field_dir(target_field_id)?;
         // CASA's direct fixvis transform drives UVWMachine on the stored
         // MAIN.UVW row vector. Matching that path therefore
@@ -1152,6 +1208,7 @@ impl MsCalEngine {
         direction: &MDirection,
         target_ref: DirectionRef,
     ) -> MsResult<MDirection> {
+        ensure_finite_time(time_mjd_sec)?;
         if direction.refer() == target_ref {
             return Ok(direction.clone());
         }
@@ -1206,6 +1263,7 @@ impl MsCalEngine {
         direction: &MDirection,
         target_ref: DirectionRef,
     ) -> MsResult<IntegrationUvwProjection> {
+        ensure_finite_time(time_mjd_sec)?;
         let epoch = MEpoch::from_mjd_seconds(time_mjd_sec, self.time_reference);
         let measures = self
             .measures
@@ -1230,6 +1288,7 @@ impl MsCalEngine {
         from_ref: DirectionRef,
         to_ref: DirectionRef,
     ) -> MsResult<UvwFrameRotation> {
+        ensure_finite_time(time_mjd_sec)?;
         let epoch = MEpoch::from_mjd_seconds(time_mjd_sec, self.time_reference);
         let measures = self
             .measures
