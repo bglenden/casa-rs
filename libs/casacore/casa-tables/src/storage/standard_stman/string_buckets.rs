@@ -25,7 +25,7 @@ const SPLIT_FREE_BYTES: usize = 50;
 /// are final. A writer that streams its file writes each one out as the
 /// next one starts and drops it ([`Self::stream`]), so it holds one bucket
 /// whatever the row count and however many buckets a string spans; a writer
-/// that assembles the file in memory keeps them all ([`Self::allocate`]).
+/// that assembles the file in memory keeps them all (`Self::allocate`).
 /// Bucket numbers count the released buckets too.
 #[derive(Debug, Default)]
 pub(super) struct StringBuckets {
