@@ -104,25 +104,40 @@ impl<'a> VisibilityWriteDestination<'a> {
                 MeasurementSetMutationColumnValues::Arrays(values),
             )]);
         };
-        let packed = if channels.is_some_and(|ranges| ranges.iter().any(Option::is_some)) {
-            table
-                .column_accessor(&compression.stored)?
-                .array_cells_owned_uncached(rows)?
-        } else {
-            vec![None; rows.len()]
-        };
-        let (scales, offsets) = match &compression.scale {
-            ComplexScale::Fixed { scale, offset } => {
-                (vec![*scale; rows.len()], vec![*offset; rows.len()])
+        if rows.is_empty() {
+            let mut columns = vec![column_batch(
+                &compression.stored,
+                MeasurementSetMutationColumnValues::Arrays(Vec::new()),
+            )];
+            if let Some((scale, offset)) = self.automatic_scale_columns() {
+                columns.extend([
+                    column_batch(
+                        scale,
+                        MeasurementSetMutationColumnValues::Scalars(Vec::new()),
+                    ),
+                    column_batch(
+                        offset,
+                        MeasurementSetMutationColumnValues::Scalars(Vec::new()),
+                    ),
+                ]);
             }
-            ComplexScale::PerRow { scale, offset, .. } => (
-                scalar_column(table, scale, rows)?,
-                scalar_column(table, offset, rows)?,
-            ),
+            return Ok(columns);
+        }
+        let partial_indices: Vec<usize> = match channels {
+            Some(ranges) => ranges
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, range)| range.is_some().then_some(idx))
+                .collect(),
+            None => Vec::new(),
         };
+        let packed = read_partial_packed(table, &compression.stored, rows, &partial_indices)?;
+        let (scales, offsets) =
+            read_previous_scales(table, &compression.scale, rows, &partial_indices)?;
+        let auto_columns = self.automatic_scale_columns();
         let mut encoded = Vec::with_capacity(rows.len());
-        let mut new_scale = Vec::with_capacity(rows.len());
-        let mut new_offset = Vec::with_capacity(rows.len());
+        let mut new_scale = auto_columns.map(|_| Vec::with_capacity(rows.len()));
+        let mut new_offset = auto_columns.map(|_| Vec::with_capacity(rows.len()));
         for (index, ((value, original), previous)) in values
             .into_iter()
             .zip(packed)
@@ -141,14 +156,19 @@ impl<'a> VisibilityWriteDestination<'a> {
             let (packed, (scale, offset)) =
                 compression.encode_visibility_cell(&value, original, previous, range)?;
             encoded.push(ArrayValue::Int32(packed));
-            new_scale.push(ScalarValue::Float32(scale));
-            new_offset.push(ScalarValue::Float32(offset));
+            if let (Some(scales_out), Some(offsets_out)) = (new_scale.as_mut(), new_offset.as_mut())
+            {
+                scales_out.push(ScalarValue::Float32(scale));
+                offsets_out.push(ScalarValue::Float32(offset));
+            }
         }
         let mut columns = vec![column_batch(
             &compression.stored,
             MeasurementSetMutationColumnValues::Arrays(encoded),
         )];
-        if let Some((scale, offset)) = self.automatic_scale_columns() {
+        if let (Some((scale, offset)), Some(new_scale), Some(new_offset)) =
+            (auto_columns, new_scale, new_offset)
+        {
             columns.extend([
                 column_batch(
                     scale,
@@ -172,6 +192,73 @@ impl<'a> VisibilityWriteDestination<'a> {
             } => Some((scale, offset)),
             _ => None,
         }
+    }
+}
+
+fn read_partial_packed(
+    table: &Table,
+    stored: &str,
+    rows: &[usize],
+    partial_indices: &[usize],
+) -> MsResult<Vec<Option<ArrayValue>>> {
+    if partial_indices.is_empty() {
+        return Ok(vec![None; rows.len()]);
+    }
+    if partial_indices.len() == rows.len() {
+        return Ok(table
+            .column_accessor(stored)?
+            .array_cells_owned_uncached(rows)?);
+    }
+    let partial_rows: Vec<usize> = partial_indices.iter().map(|&idx| rows[idx]).collect();
+    let partial_cells = table
+        .column_accessor(stored)?
+        .array_cells_owned_uncached(&partial_rows)?;
+    let mut out = vec![None; rows.len()];
+    for (&idx, cell) in partial_indices.iter().zip(partial_cells) {
+        out[idx] = cell;
+    }
+    Ok(out)
+}
+
+fn read_previous_scales(
+    table: &Table,
+    scale: &ComplexScale,
+    rows: &[usize],
+    partial_indices: &[usize],
+) -> MsResult<(Vec<f32>, Vec<f32>)> {
+    match scale {
+        ComplexScale::Fixed { scale, offset } => {
+            Ok((vec![*scale; rows.len()], vec![*offset; rows.len()]))
+        }
+        ComplexScale::PerRow {
+            scale,
+            offset,
+            automatic: true,
+        } if partial_indices.is_empty() => Ok((vec![0.0; rows.len()], vec![0.0; rows.len()])),
+        ComplexScale::PerRow {
+            scale,
+            offset,
+            automatic: true,
+        } if partial_indices.len() < rows.len() => {
+            let partial_rows: Vec<usize> = partial_indices.iter().map(|&idx| rows[idx]).collect();
+            let partial_scales = scalar_column(table, scale, &partial_rows)?;
+            let partial_offsets = scalar_column(table, offset, &partial_rows)?;
+            let mut scales = vec![0.0; rows.len()];
+            let mut offsets = vec![0.0; rows.len()];
+            for ((&idx, s), o) in partial_indices
+                .iter()
+                .zip(partial_scales)
+                .zip(partial_offsets)
+            {
+                scales[idx] = s;
+                offsets[idx] = o;
+            }
+            Ok((scales, offsets))
+        }
+        ComplexScale::PerRow { scale, offset, .. } => Ok((
+            scalar_column(table, scale, rows)?,
+            scalar_column(table, offset, rows)?,
+        )),
     }
 }
 
@@ -223,4 +310,140 @@ fn column_batch(
 
 fn invalid(error: impl std::fmt::Display) -> MsError {
     MsError::InvalidInput(error.to_string())
+}
+
+#[cfg(test)]
+mod review_tests {
+    use casa_core::{PrimitiveType, RecordValue};
+    use casa_tables::streamed_tiled::{
+        StreamedTiledShapeCubeLayout, StreamedTiledShapeValueType, StreamingTiledShapeWriter,
+    };
+    use casa_tables::{
+        ColumnSchema, ComplexCompression, CompressedComplexArray, DataManagerKind, TableOptions,
+        TableSchema,
+    };
+    use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+
+    use super::*;
+
+    fn compressed_table_with_undefined_row0() -> (tempfile::TempDir, Table) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("compressed.tab");
+        let schema = TableSchema::new(vec![ColumnSchema::scalar("ID", PrimitiveType::Int32)])
+            .expect("schema");
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "ID",
+                Value::Scalar(ScalarValue::Int32(0)),
+            )]))
+            .expect("row 0");
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "ID",
+                Value::Scalar(ScalarValue::Int32(1)),
+            )]))
+            .expect("row 1");
+        table
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .expect("save");
+        let mut table = Table::open(TableOptions::new(&path)).expect("open");
+
+        let comp = ComplexCompression::automatic_standard("DATA");
+        let cell1 = ArrayD::from_shape_vec(
+            IxDyn(&[1, 4]).f(),
+            vec![
+                Complex32::new(1.0, 2.0),
+                Complex32::new(3.0, 4.0),
+                Complex32::new(5.0, 6.0),
+                Complex32::new(7.0, 8.0),
+            ],
+        )
+        .expect("cell1");
+        let (packed1, (scale1, offset1)) = comp.encode_new_visibility_cell(&cell1).expect("encode");
+        let mut writer = StreamingTiledShapeWriter::create(
+            dir.path().join("packed.tmp"),
+            StreamedTiledShapeValueType::Int32,
+            vec![StreamedTiledShapeCubeLayout::new(
+                vec![1, 4],
+                2,
+                vec![1, 4, 2],
+            )],
+            1024 * 1024,
+            false,
+        )
+        .expect("packed writer");
+        writer.push_undefined_row().expect("row 0 undefined");
+        writer
+            .push_i32_row(
+                &[1, 4],
+                packed1.as_slice_memory_order().expect("contiguous"),
+            )
+            .expect("row 1 packed");
+        let packed = writer.finish().expect("finish packed");
+        table
+            .add_compressed_complex_arrays_in_place(&[CompressedComplexArray {
+                schema: ColumnSchema::array_variable("DATA", PrimitiveType::Complex32, Some(2)),
+                scalar_manager: "DataScale",
+                tiled_manager: "TiledDataCompressed",
+                packed,
+                // Row 0 intentionally leaves DATA_SCALE/DATA_OFFSET undefined.
+                scales: vec![None, Some(ScalarValue::Float32(scale1))],
+                offsets: vec![None, Some(ScalarValue::Float32(offset1))],
+            }])
+            .expect("install compressed column");
+        let reopened = Table::open(TableOptions::new(&path)).expect("reopen");
+        (dir, reopened)
+    }
+
+    #[test]
+    fn automatic_full_and_mixed_batch_skips_undefined_full_overwrite_scales() {
+        let (_dir, table) = compressed_table_with_undefined_row0();
+        let dest = VisibilityWriteDestination::new(&table, "DATA").expect("dest");
+
+        // Empty batch must short-circuit without touching scale columns.
+        let empty = dest.batch(&table, &[], Vec::new(), None).expect("empty");
+        assert_eq!(empty.len(), 3);
+
+        // Full-cell overwrite of row 0 succeeds even though row 0's DATA_SCALE/DATA_OFFSET are undefined.
+        let cell0 = ArrayD::from_shape_vec(IxDyn(&[1, 4]).f(), vec![Complex32::new(10.0, -5.0); 4])
+            .expect("cell0");
+        let full = dest
+            .batch(
+                &table,
+                &[0],
+                vec![ArrayValue::Complex32(cell0.clone())],
+                None,
+            )
+            .expect("full overwrite");
+        assert_eq!(full.len(), 3);
+
+        // Mixed batch: row 0 full overwrite (None range, undefined scale), row 1 partial [1..3].
+        let cell1_updated = ArrayD::from_shape_vec(
+            IxDyn(&[1, 4]).f(),
+            vec![
+                Complex32::new(1.0, 2.0),
+                Complex32::new(30.0, 40.0),
+                Complex32::new(50.0, 60.0),
+                Complex32::new(7.0, 8.0),
+            ],
+        )
+        .expect("cell1");
+        let mixed = dest
+            .batch(
+                &table,
+                &[0, 1],
+                vec![
+                    ArrayValue::Complex32(cell0),
+                    ArrayValue::Complex32(cell1_updated),
+                ],
+                Some(&[None, Some(1..3)]),
+            )
+            .expect("mixed batch");
+        assert_eq!(mixed.len(), 3);
+        let MeasurementSetMutationColumnValues::Arrays(packed) = &mixed[0].values else {
+            panic!("expected Arrays");
+        };
+        assert_eq!(packed.len(), 2);
+    }
 }

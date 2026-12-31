@@ -12,12 +12,14 @@
 
 use std::sync::mpsc;
 
-use casa_tables::streamed_tiled::StreamingTiledPrimitiveWriter;
+use casa_tables::streamed_tiled::{
+    StreamingTiledPrimitiveWriter, StreamingTiledShapeComplex32Writer,
+};
 use num_complex::Complex32;
 
 use super::{
     MeasurementSetWriteBatch, MeasurementSetWriteError, MeasurementSetWriteSession,
-    MeasurementSetWriteSessionState,
+    MeasurementSetWriteSessionState, StreamedVisibilityColumns,
 };
 
 /// One batch of standard visibility rows, column by column, for
@@ -85,7 +87,7 @@ impl VisibilityColumns {
                 self.weight.len(),
                 self.sigma.len(),
                 self.data.len(),
-                rows.saturating_mul(samples)
+                (rows as u128) * (samples as u128)
             )));
         }
         Ok(())
@@ -127,11 +129,12 @@ impl MeasurementSetWriteSession<'_> {
 
 /// Write `row_count` WEIGHT or SIGMA cells: each row's value in every
 /// correlation, or `unit` (every correlation 1) in every row when `per_row`
-/// is empty.
+/// is empty. Reuses `scratch` (length `unit.len()`) and collapses equal runs.
 pub(super) fn push_per_row_cells(
     writer: &mut StreamingTiledPrimitiveWriter,
     per_row: &[f32],
     unit: &[f32],
+    scratch: &mut [f32],
     row_count: usize,
 ) -> Result<(), MeasurementSetWriteError> {
     let column_error =
@@ -141,17 +144,173 @@ pub(super) fn push_per_row_cells(
             .push_repeated_f32_row(unit, row_count)
             .map_err(column_error);
     }
-    let mut cell = vec![0.0f32; unit.len()];
-    for &value in per_row {
-        cell.fill(value);
-        writer.push_f32_row(&cell).map_err(column_error)?;
+    let mut index = 0usize;
+    while index < per_row.len() {
+        let value = per_row[index];
+        let bits = value.to_bits();
+        let mut end = index + 1;
+        while end < per_row.len() && per_row[end].to_bits() == bits {
+            end += 1;
+        }
+        let run = end - index;
+        scratch.fill(value);
+        if run == 1 {
+            writer.push_f32_row(scratch).map_err(column_error)?;
+        } else {
+            writer
+                .push_repeated_f32_row(scratch, run)
+                .map_err(column_error)?;
+        }
+        index = end;
     }
     Ok(())
 }
 
 /// Hand a written batch's buffers back to the producer, unless one is
 /// already waiting there or the producer has gone; then they are freed.
-pub(super) fn recycle(returns: &mpsc::SyncSender<VisibilityColumns>, mut batch: VisibilityColumns) {
+fn recycle(returns: &mpsc::SyncSender<VisibilityColumns>, mut batch: VisibilityColumns) {
     batch.clear();
     let _ = returns.try_send(batch);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_visibility_batches(
+    receiver: mpsc::Receiver<MeasurementSetWriteBatch>,
+    returns: &mpsc::SyncSender<VisibilityColumns>,
+    mut data_writer: StreamingTiledShapeComplex32Writer,
+    mut flag_writer: StreamingTiledPrimitiveWriter,
+    mut uvw_writer: StreamingTiledPrimitiveWriter,
+    mut weight_writer: StreamingTiledPrimitiveWriter,
+    mut sigma_writer: StreamingTiledPrimitiveWriter,
+    correlation_count: usize,
+) -> Result<StreamedVisibilityColumns, MeasurementSetWriteError> {
+    let unit_row = vec![1.0f32; correlation_count];
+    let mut cell_scratch = vec![0.0f32; correlation_count];
+    for batch in receiver {
+        match batch {
+            MeasurementSetWriteBatch::Columns(columns) => {
+                let row_count = columns.row_count();
+                data_writer
+                    .push_rows(&columns.data)
+                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                flag_writer
+                    .push_bool_fill_rows(&columns.flag_row)
+                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                uvw_writer
+                    .push_f64_rows(&columns.uvw)
+                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                push_per_row_cells(
+                    &mut weight_writer,
+                    &columns.weight,
+                    &unit_row,
+                    &mut cell_scratch,
+                    row_count,
+                )?;
+                push_per_row_cells(
+                    &mut sigma_writer,
+                    &columns.sigma,
+                    &unit_row,
+                    &mut cell_scratch,
+                    row_count,
+                )?;
+                recycle(returns, columns);
+            }
+            #[cfg(test)]
+            MeasurementSetWriteBatch::Repeated {
+                data_row,
+                flag_row,
+                uvw_row,
+                row_count,
+            } => {
+                data_writer
+                    .push_repeated_row(&data_row, row_count)
+                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                flag_writer
+                    .push_repeated_bool_fill_row(flag_row, row_count)
+                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                uvw_writer
+                    .push_repeated_f64_row(&uvw_row, row_count)
+                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                weight_writer
+                    .push_repeated_f32_row(&unit_row, row_count)
+                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                sigma_writer
+                    .push_repeated_f32_row(&unit_row, row_count)
+                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+            }
+        }
+    }
+    Ok(StreamedVisibilityColumns {
+        data: data_writer
+            .finish()
+            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?,
+        flag: flag_writer
+            .finish()
+            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?,
+        uvw: uvw_writer
+            .finish()
+            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?,
+        weight: weight_writer
+            .finish()
+            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?,
+        sigma: sigma_writer
+            .finish()
+            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?,
+    })
+}
+
+#[cfg(test)]
+mod review_tests {
+    use casa_tables::streamed_tiled::{
+        StreamedTiledPrimitiveType, install_streamed_tiled_shape_primitive_column,
+    };
+
+    use super::*;
+
+    #[test]
+    fn validate_reports_exact_product_on_overflow() {
+        let batch = VisibilityColumns {
+            flag_row: vec![false; 2],
+            uvw: vec![[0.0; 3]; 2],
+            ..VisibilityColumns::default()
+        };
+        let err = batch.validate(usize::MAX).expect_err("overflow must fail");
+        let expected = (2u128 * usize::MAX as u128).to_string();
+        assert!(err.to_string().contains(&expected), "{err}");
+    }
+
+    #[test]
+    fn push_per_row_cells_collapses_runs_and_preserves_distinct_bits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tmp = dir.path().join(".casa-rs.WEIGHT.table.f.tmp");
+        let per_row = [2.0f32, 2.0, 2.0, -0.0, 0.0, 5.0];
+        let mut writer = StreamingTiledPrimitiveWriter::create_shape(
+            &tmp,
+            per_row.len(),
+            vec![2],
+            vec![2, 4],
+            StreamedTiledPrimitiveType::Float32,
+            4096,
+            false,
+        )
+        .expect("writer");
+        let unit = [1.0f32; 2];
+        let mut scratch = [0.0f32; 2];
+        push_per_row_cells(&mut writer, &per_row, &unit, &mut scratch, per_row.len())
+            .expect("push runs");
+        let streamed = writer.finish().expect("finish");
+        assert_eq!(streamed.row_count(), per_row.len());
+        install_streamed_tiled_shape_primitive_column(dir.path(), 0, "WEIGHT", streamed)
+            .expect("install");
+        let raw = std::fs::read(dir.path().join("table.f0_TSM0")).expect("read tsm");
+        let floats: Vec<u32> = raw
+            .chunks_exact(4)
+            .map(|chunk| u32::from_le_bytes(chunk.try_into().expect("4 bytes")))
+            .collect();
+        // Tile 0 holds rows 0..4 (2 correlations each); tile 1 holds rows 4..6 (padded to 4 rows).
+        assert_eq!(floats[0..6], [2.0f32.to_bits(); 6]);
+        assert_eq!(floats[6..8], [(-0.0f32).to_bits(); 2]);
+        assert_eq!(floats[8..10], [0.0f32.to_bits(); 2]);
+        assert_eq!(floats[10..12], [5.0f32.to_bits(); 2]);
+    }
 }

@@ -39,8 +39,9 @@ mod visibility_destination;
 pub use arrays::ArrayColumnId;
 use arrays::ArrayWriters;
 pub use scalars::ScalarColumnId;
-use scalars::ScalarWriters;
+use scalars::{ScalarColumnFinalization, ScalarWriters, complete_scalar_finalization};
 pub use visibility_columns::VisibilityColumns;
+use visibility_columns::write_visibility_batches;
 pub use visibility_destination::VisibilityWriteDestination;
 
 mod plan;
@@ -541,7 +542,9 @@ impl MeasurementSetMutationColumnValues {
             Self::Scalars(values) => values.into_iter().map(Value::Scalar).collect(),
             Self::Arrays(values) => values.into_iter().map(Value::Array).collect(),
             Self::Complex32Grid { cell_shape, values } => {
-                let samples = cell_shape[0].saturating_mul(cell_shape[1]);
+                let Some(samples) = cell_shape[0].checked_mul(cell_shape[1]) else {
+                    return Vec::new();
+                };
                 if samples == 0 {
                     return Vec::new();
                 }
@@ -561,7 +564,9 @@ impl MeasurementSetMutationColumnValues {
                 value,
                 row_count,
             } => {
-                let samples = cell_shape[0].saturating_mul(cell_shape[1]);
+                let Some(samples) = cell_shape[0].checked_mul(cell_shape[1]) else {
+                    return Vec::new();
+                };
                 let cell = Value::Array(ArrayValue::Complex32(
                     ArrayD::from_shape_vec(IxDyn(&cell_shape).f(), vec![value; samples])
                         .expect("Complex32Constant shape"),
@@ -569,7 +574,9 @@ impl MeasurementSetMutationColumnValues {
                 vec![cell; row_count]
             }
             Self::Float32Grid { cell_shape, values } => {
-                let samples = cell_shape[0].saturating_mul(cell_shape[1]);
+                let Some(samples) = cell_shape[0].checked_mul(cell_shape[1]) else {
+                    return Vec::new();
+                };
                 if samples == 0 {
                     return Vec::new();
                 }
@@ -585,7 +592,9 @@ impl MeasurementSetMutationColumnValues {
                     .collect()
             }
             Self::BoolGrid { cell_shape, values } => {
-                let samples = cell_shape[0].saturating_mul(cell_shape[1]);
+                let Some(samples) = cell_shape[0].checked_mul(cell_shape[1]) else {
+                    return Vec::new();
+                };
                 if samples == 0 {
                     return Vec::new();
                 }
@@ -605,7 +614,9 @@ impl MeasurementSetMutationColumnValues {
                 value,
                 row_count,
             } => {
-                let samples = cell_shape[0].saturating_mul(cell_shape[1]);
+                let Some(samples) = cell_shape[0].checked_mul(cell_shape[1]) else {
+                    return Vec::new();
+                };
                 let cell = Value::Array(ArrayValue::Bool(
                     ArrayD::from_shape_vec(IxDyn(&cell_shape).f(), vec![value; samples])
                         .expect("BoolConstant shape"),
@@ -616,7 +627,9 @@ impl MeasurementSetMutationColumnValues {
                 cell_shape,
                 row_values,
             } => {
-                let samples = cell_shape[0].saturating_mul(cell_shape[1]);
+                let Some(samples) = cell_shape[0].checked_mul(cell_shape[1]) else {
+                    return Vec::new();
+                };
                 let shape = IxDyn(&cell_shape).f();
                 row_values
                     .iter()
@@ -633,8 +646,10 @@ impl MeasurementSetMutationColumnValues {
                 row_bytes,
                 bytes,
             } => {
-                let samples = cell_shape[0].saturating_mul(cell_shape[1]);
-                if samples == 0 {
+                let Some(samples) = cell_shape[0].checked_mul(cell_shape[1]) else {
+                    return Vec::new();
+                };
+                if samples == 0 || row_bytes < samples.div_ceil(8) {
                     return Vec::new();
                 }
                 let shape = IxDyn(&cell_shape).f();
@@ -693,26 +708,24 @@ impl MeasurementSetMutationColumnValues {
                 }
             }
             Self::Complex32Grid { cell_shape, values } => {
-                let expected = (cell_shape[0] > 0 && cell_shape[1] > 0)
-                    .then(|| {
-                        cell_shape[0]
-                            .checked_mul(cell_shape[1])
-                            .and_then(|cell| cell.checked_mul(expected_rows))
-                    })
-                    .flatten();
-                if expected != Some(values.len()) {
-                    return Err(MeasurementSetWriteError::InvalidPlan(format!(
-                        "mutation column {column} Complex32Grid shape {cell_shape:?} for {expected_rows} rows does not match {} samples",
-                        values.len()
-                    )));
-                }
+                validate_grid_len(
+                    column,
+                    "Complex32Grid",
+                    *cell_shape,
+                    expected_rows,
+                    values.len(),
+                )?;
             }
             Self::Complex32Constant {
                 cell_shape,
                 row_count,
                 ..
             } => {
-                if cell_shape[0] == 0 || cell_shape[1] == 0 || *row_count != expected_rows {
+                if cell_shape[0] == 0
+                    || cell_shape[1] == 0
+                    || cell_shape[0].checked_mul(cell_shape[1]).is_none()
+                    || *row_count != expected_rows
+                {
                     return Err(MeasurementSetWriteError::InvalidPlan(format!(
                         "mutation column {column} Complex32Constant shape {cell_shape:?} row_count={row_count} does not match {expected_rows} rows",
                     )));
@@ -735,7 +748,11 @@ impl MeasurementSetMutationColumnValues {
                 row_count,
                 ..
             } => {
-                if cell_shape[0] == 0 || cell_shape[1] == 0 || *row_count != expected_rows {
+                if cell_shape[0] == 0
+                    || cell_shape[1] == 0
+                    || cell_shape[0].checked_mul(cell_shape[1]).is_none()
+                    || *row_count != expected_rows
+                {
                     return Err(MeasurementSetWriteError::InvalidPlan(format!(
                         "mutation column {column} BoolConstant shape {cell_shape:?} row_count={row_count} does not match {expected_rows} rows",
                     )));
@@ -745,7 +762,11 @@ impl MeasurementSetMutationColumnValues {
                 cell_shape,
                 row_values,
             } => {
-                if cell_shape[0] == 0 || cell_shape[1] == 0 || row_values.len() != expected_rows {
+                if cell_shape[0] == 0
+                    || cell_shape[1] == 0
+                    || cell_shape[0].checked_mul(cell_shape[1]).is_none()
+                    || row_values.len() != expected_rows
+                {
                     return Err(MeasurementSetWriteError::InvalidPlan(format!(
                         "mutation column {column} BoolRowConstants shape {cell_shape:?} for {expected_rows} rows does not match {} rows",
                         row_values.len()
@@ -757,13 +778,15 @@ impl MeasurementSetMutationColumnValues {
                 row_bytes,
                 bytes,
             } => {
-                let expected_row_bytes = cell_shape[0].saturating_mul(cell_shape[1]).div_ceil(8);
-                let expected_len = expected_row_bytes.checked_mul(expected_rows);
-                if cell_shape[0] == 0
-                    || cell_shape[1] == 0
-                    || *row_bytes != expected_row_bytes
-                    || expected_len != Some(bytes.len())
-                {
+                let expected_row_bytes = (cell_shape[0] > 0 && cell_shape[1] > 0)
+                    .then(|| {
+                        cell_shape[0]
+                            .checked_mul(cell_shape[1])
+                            .map(|bits| bits.div_ceil(8))
+                    })
+                    .flatten();
+                let expected_len = expected_row_bytes.and_then(|rb| rb.checked_mul(expected_rows));
+                if expected_row_bytes != Some(*row_bytes) || expected_len != Some(bytes.len()) {
                     return Err(MeasurementSetWriteError::InvalidPlan(format!(
                         "mutation column {column} BoolPackedGrid shape {cell_shape:?} row_bytes={row_bytes} for {expected_rows} rows does not match {} bytes",
                         bytes.len()
@@ -929,14 +952,46 @@ pub enum MeasurementSetWriteError {
     },
 }
 
+static CREATE_TARGET_NONCE: AtomicU64 = AtomicU64::new(0);
+
+fn unique_sibling_path(
+    final_path: &Path,
+    file_name: &str,
+    tag: &str,
+) -> Result<PathBuf, MeasurementSetWriteError> {
+    let pid = std::process::id();
+    for _ in 0..1024 {
+        let nonce = CREATE_TARGET_NONCE.fetch_add(1, Ordering::Relaxed);
+        let candidate = final_path.with_file_name(format!(".{file_name}.{tag}-{pid}-{nonce}"));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return Ok(candidate);
+        }
+    }
+    Err(MeasurementSetWriteError::Output {
+        path: final_path.display().to_string(),
+        reason: format!("unable to allocate unique {tag} sibling path"),
+    })
+}
+
+fn remove_entry_if_exists(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Commit-last target for a newly created MeasurementSet.
 ///
 /// The staging directory is not a snapshot or recovery generation. It is the
 /// sole new output, renamed into place only after every casacore file is complete.
+/// Dropping an uncommitted target removes its incomplete staging path.
 pub struct MeasurementSetCreateTarget {
     final_path: PathBuf,
     staging_path: PathBuf,
     overwrite: bool,
+    armed: bool,
 }
 
 impl MeasurementSetCreateTarget {
@@ -946,7 +1001,7 @@ impl MeasurementSetCreateTarget {
         overwrite: bool,
     ) -> Result<Self, MeasurementSetWriteError> {
         let final_path = final_path.as_ref().to_path_buf();
-        if final_path.exists() && !overwrite {
+        if fs::symlink_metadata(&final_path).is_ok() && !overwrite {
             return Err(MeasurementSetWriteError::Output {
                 path: final_path.display().to_string(),
                 reason: "output already exists".to_string(),
@@ -959,23 +1014,12 @@ impl MeasurementSetCreateTarget {
                 path: final_path.display().to_string(),
                 reason: "output must have a UTF-8 file name".to_string(),
             })?;
-        let staging_path = final_path.with_file_name(format!(
-            ".{file_name}.casa-rs-incomplete-{}",
-            std::process::id()
-        ));
-        if staging_path.exists() {
-            return Err(MeasurementSetWriteError::Output {
-                path: final_path.display().to_string(),
-                reason: format!(
-                    "incomplete staging output already exists at {}",
-                    staging_path.display()
-                ),
-            });
-        }
+        let staging_path = unique_sibling_path(&final_path, file_name, "casa-rs-incomplete")?;
         Ok(Self {
             final_path,
             staging_path,
             overwrite,
+            armed: true,
         })
     }
 
@@ -985,28 +1029,98 @@ impl MeasurementSetCreateTarget {
     }
 
     /// Publish the one completed output with a same-directory rename.
-    pub fn commit(self) -> Result<(), MeasurementSetWriteError> {
-        if self.final_path.exists() {
+    pub fn commit(mut self) -> Result<(), MeasurementSetWriteError> {
+        if let Err(error) = fs::symlink_metadata(&self.staging_path) {
+            return Err(MeasurementSetWriteError::Output {
+                path: self.final_path.display().to_string(),
+                reason: format!("publish completed staging output: {error}"),
+            });
+        }
+        let mut backup_path = None;
+        if fs::symlink_metadata(&self.final_path).is_ok() {
             if !self.overwrite {
                 return Err(MeasurementSetWriteError::Output {
                     path: self.final_path.display().to_string(),
                     reason: "output appeared before publish".to_string(),
                 });
             }
-            fs::remove_dir_all(&self.final_path)
-                .or_else(|_| fs::remove_file(&self.final_path))
-                .map_err(|error| MeasurementSetWriteError::Output {
+            let file_name = self
+                .final_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("output");
+            let backup = unique_sibling_path(&self.final_path, file_name, "casa-rs-replacing")?;
+            fs::rename(&self.final_path, &backup).map_err(|error| {
+                MeasurementSetWriteError::Output {
                     path: self.final_path.display().to_string(),
-                    reason: format!("remove existing output before publish: {error}"),
-                })?;
+                    reason: format!("move existing output aside before publish: {error}"),
+                }
+            })?;
+            backup_path = Some(backup);
         }
-        fs::rename(&self.staging_path, &self.final_path).map_err(|error| {
-            MeasurementSetWriteError::Output {
+        if let Err(error) = fs::rename(&self.staging_path, &self.final_path) {
+            if let Some(backup) = backup_path {
+                let _ = fs::rename(&backup, &self.final_path);
+            }
+            return Err(MeasurementSetWriteError::Output {
                 path: self.final_path.display().to_string(),
                 reason: format!("publish completed staging output: {error}"),
-            }
-        })
+            });
+        }
+        self.armed = false;
+        if let Some(backup) = backup_path {
+            remove_entry_if_exists(&backup).map_err(|error| MeasurementSetWriteError::Output {
+                path: self.final_path.display().to_string(),
+                reason: format!("remove replaced output backup: {error}"),
+            })?;
+        }
+        Ok(())
     }
+}
+
+impl Drop for MeasurementSetCreateTarget {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = remove_entry_if_exists(&self.staging_path);
+        }
+    }
+}
+
+/// Best-effort cleanup guard for temporary construction files.
+pub(super) struct TempFilesGuard {
+    paths: Vec<PathBuf>,
+}
+
+impl TempFilesGuard {
+    pub(super) fn new(paths: Vec<PathBuf>) -> Self {
+        Self { paths }
+    }
+
+    pub(super) fn disarm(&mut self) {
+        self.paths.clear();
+    }
+
+    pub(super) fn take_paths(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.paths)
+    }
+}
+
+impl Drop for TempFilesGuard {
+    fn drop(&mut self) {
+        for path in self.paths.drain(..) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn visibility_temp_paths(output: &Path) -> Vec<PathBuf> {
+    if output.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    ["DATA", "FLAG", "UVW", "WEIGHT", "SIGMA"]
+        .into_iter()
+        .map(|name| output.join(format!(".casa-rs.{name}.table.f.tmp")))
+        .collect()
 }
 
 struct StreamedVisibilityColumns {
@@ -1074,52 +1188,6 @@ enum MeasurementSetWriteSessionState<'lock> {
 pub struct MeasurementSetWriteSession<'lock> {
     plan: MeasurementSetWritePlan,
     state: MeasurementSetWriteSessionState<'lock>,
-}
-
-struct ScalarColumnFinalization {
-    overrides: ColumnOverrides,
-    paths: Vec<PathBuf>,
-    telemetry: Vec<MeasurementSetColumnWriteTelemetry>,
-    bytes_written: usize,
-}
-
-impl ScalarColumnFinalization {
-    fn empty(overrides: ColumnOverrides) -> Self {
-        Self {
-            overrides,
-            paths: Vec::new(),
-            telemetry: Vec::new(),
-            bytes_written: 0,
-        }
-    }
-}
-
-fn complete_scalar_finalization(
-    mut telemetry: MeasurementSetWriteTelemetry,
-    scalar_columns: ScalarColumnFinalization,
-    scalar_finalize_seconds: f64,
-    save_seconds: f64,
-) -> Result<MeasurementSetWriteTelemetry, MeasurementSetWriteError> {
-    telemetry.bytes_written = telemetry
-        .bytes_written
-        .checked_add(scalar_columns.bytes_written)
-        .ok_or(MeasurementSetWriteError::ByteOverflow)?;
-    telemetry.columns.extend(scalar_columns.telemetry);
-    telemetry.write_seconds += save_seconds;
-    telemetry.finalize_seconds += scalar_finalize_seconds + save_seconds;
-    telemetry.producer_seconds =
-        (telemetry.producer_seconds - scalar_finalize_seconds - save_seconds).max(0.0);
-    let cleanup_started = Instant::now();
-    for path in scalar_columns.paths {
-        fs::remove_file(&path).map_err(|error| {
-            MeasurementSetWriteError::Column(format!(
-                "remove scalar construction file {}: {error}",
-                path.display()
-            ))
-        })?;
-    }
-    telemetry.finalize_seconds += cleanup_started.elapsed().as_secs_f64();
-    Ok(telemetry)
 }
 
 /// The canonical path of a MeasurementSet directory, which identifies the
@@ -1221,90 +1289,6 @@ fn mutation_values_bytes(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write_visibility_batches(
-    receiver: mpsc::Receiver<MeasurementSetWriteBatch>,
-    returns: &mpsc::SyncSender<VisibilityColumns>,
-    mut data_writer: StreamingTiledShapeComplex32Writer,
-    mut flag_writer: StreamingTiledPrimitiveWriter,
-    mut uvw_writer: StreamingTiledPrimitiveWriter,
-    mut weight_writer: StreamingTiledPrimitiveWriter,
-    mut sigma_writer: StreamingTiledPrimitiveWriter,
-    correlation_count: usize,
-) -> Result<StreamedVisibilityColumns, MeasurementSetWriteError> {
-    let weight_row = vec![1.0f32; correlation_count];
-    let sigma_row = vec![1.0f32; correlation_count];
-    for batch in receiver {
-        match batch {
-            MeasurementSetWriteBatch::Columns(columns) => {
-                let row_count = columns.row_count();
-                data_writer
-                    .push_rows(&columns.data)
-                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                flag_writer
-                    .push_bool_fill_rows(&columns.flag_row)
-                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                uvw_writer
-                    .push_f64_rows(&columns.uvw)
-                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                visibility_columns::push_per_row_cells(
-                    &mut weight_writer,
-                    &columns.weight,
-                    &weight_row,
-                    row_count,
-                )?;
-                visibility_columns::push_per_row_cells(
-                    &mut sigma_writer,
-                    &columns.sigma,
-                    &sigma_row,
-                    row_count,
-                )?;
-                visibility_columns::recycle(returns, columns);
-            }
-            #[cfg(test)]
-            MeasurementSetWriteBatch::Repeated {
-                data_row,
-                flag_row,
-                uvw_row,
-                row_count,
-            } => {
-                data_writer
-                    .push_repeated_row(&data_row, row_count)
-                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                flag_writer
-                    .push_repeated_bool_fill_row(flag_row, row_count)
-                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                uvw_writer
-                    .push_repeated_f64_row(&uvw_row, row_count)
-                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                weight_writer
-                    .push_repeated_f32_row(&weight_row, row_count)
-                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                sigma_writer
-                    .push_repeated_f32_row(&sigma_row, row_count)
-                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-            }
-        }
-    }
-    Ok(StreamedVisibilityColumns {
-        data: data_writer
-            .finish()
-            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?,
-        flag: flag_writer
-            .finish()
-            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?,
-        uvw: uvw_writer
-            .finish()
-            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?,
-        weight: weight_writer
-            .finish()
-            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?,
-        sigma: sigma_writer
-            .finish()
-            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?,
-    })
-}
-
 fn telemetry(streamed: &StreamedVisibilityColumns) -> MeasurementSetWriteTelemetry {
     let columns = vec![
         column_telemetry(
@@ -1343,7 +1327,9 @@ fn telemetry(streamed: &StreamedVisibilityColumns) -> MeasurementSetWriteTelemet
     MeasurementSetWriteTelemetry {
         assemble_seconds: columns.iter().map(|column| column.assemble_seconds).sum(),
         write_seconds: columns.iter().map(|column| column.write_seconds).sum(),
-        bytes_written: columns.iter().map(|column| column.bytes_written).sum(),
+        bytes_written: columns.iter().fold(0usize, |total, column| {
+            total.saturating_add(column.bytes_written)
+        }),
         columns,
         rows_written: 0,
         maximum_resident_bytes: 0,
@@ -1400,44 +1386,41 @@ fn install_streamed_columns(
             }
         })
     };
-    install_streamed_tiled_shape_complex32_column(output, sequence("DATA")?, "DATA", streamed.data)
+    let [corr_tile, chan_tile, row_tile] = plan.visibility_tile_shape.as_slice() else {
+        return Err(MeasurementSetWriteError::InvalidPlan(format!(
+            "visibility tile shape {:?} must have 3 extents",
+            plan.visibility_tile_shape
+        )));
+    };
+    // Resolve every sequence up front so a missing schema column never leaves partial installs.
+    let data_seq = sequence("DATA")?;
+    let flag_seq = sequence("FLAG")?;
+    let flag_category_seq = sequence("FLAG_CATEGORY")?;
+    let uvw_seq = sequence("UVW")?;
+    let weight_seq = sequence("WEIGHT")?;
+    let sigma_seq = sequence("SIGMA")?;
+    install_streamed_tiled_shape_complex32_column(output, data_seq, "DATA", streamed.data)
         .map_err(|error| install_error("DATA", error))?;
-    install_streamed_tiled_shape_primitive_column(output, sequence("FLAG")?, "FLAG", streamed.flag)
+    install_streamed_tiled_shape_primitive_column(output, flag_seq, "FLAG", streamed.flag)
         .map_err(|error| install_error("FLAG", error))?;
     // Undefined cells, laid out as casacore leaves a column no row has
     // written; the default tile is the one a later hypercube would get.
-    let visibility_tile = &plan.visibility_tile_shape;
     install_undefined_tiled_shape_column(
         output,
-        sequence("FLAG_CATEGORY")?,
+        flag_category_seq,
         "FLAG_CATEGORY",
         plan.row_count,
         StreamedTiledPrimitiveType::Bool,
         3,
-        &[
-            visibility_tile[0],
-            visibility_tile[1],
-            1,
-            visibility_tile[2],
-        ],
+        &[*corr_tile, *chan_tile, 1, *row_tile],
     )
     .map_err(|error| install_error("FLAG_CATEGORY", error))?;
-    install_streamed_tiled_column_primitive_column(output, sequence("UVW")?, "UVW", streamed.uvw)
+    install_streamed_tiled_column_primitive_column(output, uvw_seq, "UVW", streamed.uvw)
         .map_err(|error| install_error("UVW", error))?;
-    install_streamed_tiled_shape_primitive_column(
-        output,
-        sequence("WEIGHT")?,
-        "WEIGHT",
-        streamed.weight,
-    )
-    .map_err(|error| install_error("WEIGHT", error))?;
-    install_streamed_tiled_shape_primitive_column(
-        output,
-        sequence("SIGMA")?,
-        "SIGMA",
-        streamed.sigma,
-    )
-    .map_err(|error| install_error("SIGMA", error))?;
+    install_streamed_tiled_shape_primitive_column(output, weight_seq, "WEIGHT", streamed.weight)
+        .map_err(|error| install_error("WEIGHT", error))?;
+    install_streamed_tiled_shape_primitive_column(output, sigma_seq, "SIGMA", streamed.sigma)
+        .map_err(|error| install_error("SIGMA", error))?;
     Ok(())
 }
 

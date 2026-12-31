@@ -34,6 +34,8 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
         let correlation_count = plan.correlation_count;
         let channel_count = plan.channel_count;
         let visibility_tile_shape = plan.visibility_tile_shape.clone();
+        // Declared before writers so partial startup errors close file handles before unlinking.
+        let mut temp_guard = TempFilesGuard::new(visibility_temp_paths(&output));
         let create_data_writer = if plan.data_bands > 1 {
             StreamingTiledShapeComplex32Writer::create_overlapped
         } else {
@@ -88,6 +90,7 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
             false,
         )
         .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+        let scalar_writers = ScalarWriters::create(&output, plan.row_count, &plan.scalar_columns)?;
         let (sender, receiver) = mpsc::sync_channel(plan.queue_capacity);
         let (returns, recycled) = mpsc::sync_channel(1);
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
@@ -105,7 +108,7 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 )
             })
         });
-        let scalar_writers = ScalarWriters::create(&output, plan.row_count, &plan.scalar_columns)?;
+        temp_guard.disarm();
         Ok(Self {
             plan,
             state: MeasurementSetWriteSessionState::Creation {
@@ -238,7 +241,10 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
             duration_nanos_u64(queue_wait_started.elapsed()),
             Ordering::Relaxed,
         );
-        result.map_err(|error| MeasurementSetWriteError::Background(error.to_string()))
+        result.map_err(|error| {
+            sent_rows.fetch_sub(batch_rows, Ordering::AcqRel);
+            MeasurementSetWriteError::Background(error.to_string())
+        })
     }
 
     /// Finalize and install all columns into an already-saved MAIN descriptor.
@@ -246,6 +252,24 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
         mut self,
         main: &casa_tables::Table,
     ) -> Result<MeasurementSetWriteTelemetry, MeasurementSetWriteError> {
+        match &self.state {
+            MeasurementSetWriteSessionState::Creation { scalar_writers, .. }
+            | MeasurementSetWriteSessionState::VariableArrayCreation { scalar_writers, .. }
+                if !scalar_writers.is_empty() =>
+            {
+                return Err(MeasurementSetWriteError::InvalidPlan(
+                    "scalar creation columns must be finalized with the MAIN descriptor"
+                        .to_string(),
+                ));
+            }
+            MeasurementSetWriteSessionState::Mutation { .. }
+            | MeasurementSetWriteSessionState::Finalized => {
+                return Err(MeasurementSetWriteError::InvalidPlan(
+                    "creation finalization requires a creation session".to_string(),
+                ));
+            }
+            _ => {}
+        }
         let state = std::mem::replace(&mut self.state, MeasurementSetWriteSessionState::Finalized);
         let plan = &self.plan;
         match state {
@@ -254,17 +278,12 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 sender,
                 handle,
                 sent_rows,
-                scalar_writers,
+                scalar_writers: _,
                 queue_wait_nanos,
                 started_at,
                 recycled: _,
             } => {
-                if !scalar_writers.is_empty() {
-                    return Err(MeasurementSetWriteError::InvalidPlan(
-                        "scalar creation columns must be finalized with the MAIN descriptor"
-                            .to_string(),
-                    ));
-                }
+                let mut temp_guard = TempFilesGuard::new(visibility_temp_paths(&output));
                 let producer_window_seconds = started_at.elapsed().as_secs_f64();
                 let finalize_started = Instant::now();
                 drop(sender);
@@ -280,6 +299,7 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 }
                 let telemetry = telemetry(&streamed);
                 install_streamed_columns(main, &output, plan, streamed)?;
+                temp_guard.disarm();
                 Ok(complete_telemetry(
                     telemetry,
                     plan,
@@ -291,34 +311,47 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
             MeasurementSetWriteSessionState::VariableArrayCreation {
                 output,
                 mut writers,
-                scalar_writers,
+                scalar_writers: _,
                 started_at,
             } => {
-                if !scalar_writers.is_empty() {
-                    return Err(MeasurementSetWriteError::InvalidPlan(
-                        "scalar creation columns must be finalized with the MAIN descriptor"
-                            .to_string(),
-                    ));
-                }
                 let producer_window_seconds = started_at.elapsed().as_secs_f64();
                 let finalize_started = Instant::now();
-                let mut columns = Vec::with_capacity(plan.array_columns.len());
+                // Pre-resolve every sequence and storage manager before finishing or moving files.
+                let mut planned_installs = Vec::with_capacity(plan.array_columns.len());
                 for column in &plan.array_columns {
-                    let writer = writers.take(&column.name).ok_or_else(|| {
-                        MeasurementSetWriteError::InvalidPlan(format!(
-                            "missing variable-array writer for {}",
-                            column.name
-                        ))
-                    })?;
-                    let streamed = writer
-                        .finish()
-                        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                    if !matches!(
+                        column.storage_manager,
+                        MeasurementSetColumnStorage::TiledColumn
+                            | MeasurementSetColumnStorage::TiledShape
+                    ) {
+                        return Err(install_error(
+                            &column.name,
+                            casa_tables::StorageError::FormatMismatch(format!(
+                                "array creation column {} has unsupported storage manager {:?}",
+                                column.name, column.storage_manager
+                            )),
+                        ));
+                    }
                     let sequence =
                         crate::ms::measurement_set_main_data_manager_sequence(main, &column.name)
                             .ok_or_else(|| MeasurementSetWriteError::Install {
                             column: column.name.clone(),
                             reason: "data-manager sequence is absent".to_string(),
                         })?;
+                    planned_installs.push((column, sequence));
+                }
+                let mut columns = Vec::with_capacity(plan.array_columns.len());
+                for (column, sequence) in planned_installs {
+                    let (writer, temp_paths) = writers.take(&column.name).ok_or_else(|| {
+                        MeasurementSetWriteError::InvalidPlan(format!(
+                            "missing variable-array writer for {}",
+                            column.name
+                        ))
+                    })?;
+                    let mut col_guard = TempFilesGuard::new(temp_paths);
+                    let streamed = writer
+                        .finish()
+                        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
                     let column_telemetry = column_telemetry(
                         &column.name,
                         streamed.assemble_seconds(),
@@ -343,6 +376,7 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                         ))),
                     }
                     .map_err(|error| install_error(&column.name, error))?;
+                    col_guard.disarm();
                     columns.push(column_telemetry);
                 }
                 Ok(complete_telemetry(
@@ -352,7 +386,9 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                             .map(|column| column.assemble_seconds)
                             .sum(),
                         write_seconds: columns.iter().map(|column| column.write_seconds).sum(),
-                        bytes_written: columns.iter().map(|column| column.bytes_written).sum(),
+                        bytes_written: columns.iter().fold(0usize, |total, column| {
+                            total.saturating_add(column.bytes_written)
+                        }),
                         columns,
                         rows_written: 0,
                         maximum_resident_bytes: 0,
@@ -368,9 +404,7 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
             }
             MeasurementSetWriteSessionState::Mutation { .. }
             | MeasurementSetWriteSessionState::Finalized => {
-                Err(MeasurementSetWriteError::InvalidPlan(
-                    "creation finalization requires a creation session".to_string(),
-                ))
+                unreachable!("validated creation state above")
             }
         }
     }
@@ -447,43 +481,39 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
         &mut self,
         column_overrides: &ColumnOverrides,
     ) -> Result<ScalarColumnFinalization, MeasurementSetWriteError> {
-        let mut overrides = column_overrides.clone();
         let scalar_writers = match &mut self.state {
             MeasurementSetWriteSessionState::Creation { scalar_writers, .. }
             | MeasurementSetWriteSessionState::VariableArrayCreation { scalar_writers, .. } => {
                 scalar_writers
             }
             MeasurementSetWriteSessionState::Mutation { .. }
-            | MeasurementSetWriteSessionState::Finalized
-                if self.plan.scalar_columns.is_empty() =>
-            {
-                return Ok(ScalarColumnFinalization::empty(overrides));
-            }
-            MeasurementSetWriteSessionState::Mutation { .. }
             | MeasurementSetWriteSessionState::Finalized => {
                 return Err(MeasurementSetWriteError::InvalidPlan(
-                    "scalar columns require a creation session".to_string(),
+                    "creation finalization requires a creation session".to_string(),
                 ));
             }
         };
         let mut writers = std::mem::take(scalar_writers);
-        let mut paths = Vec::with_capacity(self.plan.scalar_columns.len());
-        let mut telemetry = Vec::with_capacity(self.plan.scalar_columns.len());
-        let mut bytes_written = 0usize;
+        let mut finalization = ScalarColumnFinalization::empty(column_overrides.clone());
+        finalization.paths.reserve(self.plan.scalar_columns.len());
+        finalization
+            .telemetry
+            .reserve(self.plan.scalar_columns.len());
         for column in &self.plan.scalar_columns {
-            if overrides.contains_key(&column.name) {
+            if finalization.overrides.contains_key(&column.name) {
                 return Err(MeasurementSetWriteError::InvalidPlan(format!(
                     "scalar creation column {} also has an external override",
                     column.name
                 )));
             }
-            let streamed = writers.take(&column.name).ok_or_else(|| {
+            let (writer, path) = writers.take(&column.name).ok_or_else(|| {
                 MeasurementSetWriteError::InvalidPlan(format!(
                     "missing scalar writer for {}",
                     column.name
                 ))
             })?;
-            let streamed = streamed
+            let mut file_guard = TempFilesGuard::new(vec![path]);
+            let streamed = writer
                 .finish()
                 .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
             let column_bytes = self
@@ -491,32 +521,27 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 .row_count
                 .checked_mul(column.bytes_per_row())
                 .ok_or(MeasurementSetWriteError::ByteOverflow)?;
-            bytes_written = bytes_written
+            finalization.bytes_written = finalization
+                .bytes_written
                 .checked_add(column_bytes)
                 .ok_or(MeasurementSetWriteError::ByteOverflow)?;
-            paths.push(streamed.path().to_path_buf());
-            overrides.insert_streamed_scalar(&column.name, streamed);
-            telemetry.push(column_telemetry(&column.name, 0.0, 0.0, column_bytes));
+            finalization.paths.push(streamed.path().to_path_buf());
+            file_guard.disarm();
+            finalization
+                .overrides
+                .insert_streamed_scalar(&column.name, streamed);
+            finalization
+                .telemetry
+                .push(column_telemetry(&column.name, 0.0, 0.0, column_bytes));
         }
-        Ok(ScalarColumnFinalization {
-            overrides,
-            paths,
-            telemetry,
-            bytes_written,
-        })
+        Ok(finalization)
     }
 
     fn variable_array_writer_mut(
         &mut self,
         column: &str,
     ) -> Result<&mut StreamingTiledShapeWriter, MeasurementSetWriteError> {
-        let MeasurementSetWriteSessionState::VariableArrayCreation { writers, .. } =
-            &mut self.state
-        else {
-            return Err(MeasurementSetWriteError::InvalidPlan(
-                "variable-array cells require a variable-array creation session".to_string(),
-            ));
-        };
+        let writers = self.array_writers_mut()?;
         let id = writers.id(column)?;
         writers.writer_mut(id)
     }
@@ -652,6 +677,11 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 "selected-row mapping does not match planned row count".to_string(),
             ));
         }
+        if plan::has_duplicate_rows(&plan.selected_rows) {
+            return Err(MeasurementSetWriteError::InvalidPlan(
+                "selected-row mutation contains duplicate rows".to_string(),
+            ));
+        }
         if plan
             .selected_rows
             .iter()
@@ -679,18 +709,27 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
             ));
         }
         // Check what can be checked before the lock is taken, so that a plan
-        // whose columns cannot be installed publishes nothing.
+        // whose columns cannot be installed or replaced publishes nothing.
         let main = measurement_set.main_table();
         let in_schema = |name: &str| {
             main.schema()
                 .is_some_and(|schema| schema.contains_column(name))
         };
         for column in &plan.columns {
+            if column.mode == MeasurementSetColumnWriteMode::Replace {
+                if !in_schema(&column.name) {
+                    return Err(MeasurementSetWriteError::Install {
+                        column: column.name.clone(),
+                        reason: format!("column \"{}\" does not exist in schema", column.name),
+                    });
+                }
+                continue;
+            }
             let persisted = main
                 .data_manager_info()
                 .iter()
                 .any(|manager| manager.columns.iter().any(|name| name == &column.name));
-            if column.mode != MeasurementSetColumnWriteMode::Create || persisted {
+            if persisted {
                 continue;
             }
             let missing = std::iter::once(column.name.as_str())
@@ -731,80 +770,8 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 path: target.display().to_string(),
                 source,
             })?;
-        let mut staged_sparse_columns: Vec<casa_tables::StagedTiledColumnClone> = Vec::new();
-        for column in &plan.columns {
-            if column.mode == MeasurementSetColumnWriteMode::Create {
-                let already_persisted = measurement_set
-                    .main_table()
-                    .data_manager_info()
-                    .iter()
-                    .any(|manager| manager.columns.iter().any(|name| name == &column.name));
-                if !already_persisted {
-                    let full_overwrite = plan.skip_create_source_copy
-                        && plan.selected_rows.len() == measurement_set.row_count();
-                    let install_res: Result<(), MeasurementSetWriteError> =
-                        if full_overwrite && let Some(source) = &column.create_source_column {
-                            // Stage same-sized sparse `.tsm` files without publishing in
-                            // `table.dat` until all planned rows complete; Drop rolls back
-                            // the staged files on error or unfinished termination.
-                            measurement_set
-                                .main_table_mut()
-                                .prepare_patch()
-                                .and_then(|patch| {
-                                    patch
-                                        .using_write_lock(Some(active_lock))
-                                        .stage_tiled_column_clone_sparse(
-                                            source,
-                                            &column.name,
-                                            &format!("Tiled{}", column.name),
-                                        )
-                                })
-                                .map(|staged| staged_sparse_columns.push(staged))
-                                .map_err(|error| MeasurementSetWriteError::Install {
-                                    column: column.name.clone(),
-                                    reason: error.to_string(),
-                                })
-                        } else {
-                            // Each non-sparse installation is persisted at once. Recording a
-                            // write before each one means that when an installation fails, the
-                            // lock still publishes the columns installed before it.
-                            active_lock.record_write();
-                            measurement_set
-                                .main_table_mut()
-                                .prepare_patch()
-                                .and_then(|patch| {
-                                    let mut patch = patch.using_write_lock(Some(active_lock));
-                                    if let Some(source) = &column.create_source_column {
-                                        patch.add_tiled_column_clone(
-                                            source,
-                                            &column.name,
-                                            &format!("Tiled{}", column.name),
-                                        )
-                                    } else {
-                                        patch.add_tiled_shape_column(
-                                            &column.name,
-                                            &[],
-                                            column.tile_shape.as_deref(),
-                                        )
-                                    }
-                                })
-                                .map_err(|error| MeasurementSetWriteError::Install {
-                                    column: column.name.clone(),
-                                    reason: error.to_string(),
-                                })
-                        };
-                    if let Err(error) = install_res {
-                        if !staged_sparse_columns.is_empty() {
-                            for staged in staged_sparse_columns.iter_mut().rev() {
-                                let _ = staged.rollback();
-                            }
-                            let _ = measurement_set.main_table_mut().resync_or_discard();
-                        }
-                        return Err(error);
-                    }
-                }
-            }
-        }
+        let staged_sparse_columns =
+            install_mutation_create_columns(measurement_set, &plan, active_lock)?;
         let write_lock = match borrowed {
             Some(guard) => MutationWriteLock::Borrowed(guard),
             None => MutationWriteLock::Owned(write_lock.expect("mutation owns MAIN")),
@@ -913,35 +880,39 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
             )));
         }
 
-        let plan_columns = self
-            .plan
-            .columns
-            .iter()
-            .map(|column| (column.name.as_str(), column))
-            .collect::<HashMap<_, _>>();
-        let mut seen = HashSet::with_capacity(batch.columns.len());
+        let mut seen = vec![false; self.plan.columns.len()];
         let mut batch_bytes = 0usize;
         let mut columns_bytes = Vec::with_capacity(batch.columns.len());
+        let mut any_changed = false;
         for column in &batch.columns {
-            if !seen.insert(column.name.as_str()) {
+            let plan_index = self
+                .plan
+                .columns
+                .iter()
+                .position(|planned| planned.name == column.name)
+                .ok_or_else(|| {
+                    MeasurementSetWriteError::InvalidPlan(format!(
+                        "mutation batch column {} is absent from the plan",
+                        column.name
+                    ))
+                })?;
+            if seen[plan_index] {
                 return Err(MeasurementSetWriteError::InvalidPlan(format!(
                     "mutation batch repeats column {}",
                     column.name
                 )));
             }
-            let plan_column = plan_columns.get(column.name.as_str()).ok_or_else(|| {
-                MeasurementSetWriteError::InvalidPlan(format!(
-                    "mutation batch column {} is absent from the plan",
-                    column.name
-                ))
-            })?;
-            if matches!(column.values, MeasurementSetMutationColumnValues::Unchanged)
-                && plan_column.mode != MeasurementSetColumnWriteMode::Replace
-            {
-                return Err(MeasurementSetWriteError::InvalidPlan(format!(
-                    "mutation column {} cannot skip writing a newly created column",
-                    column.name
-                )));
+            seen[plan_index] = true;
+            let plan_column = &self.plan.columns[plan_index];
+            if matches!(column.values, MeasurementSetMutationColumnValues::Unchanged) {
+                if plan_column.mode != MeasurementSetColumnWriteMode::Replace {
+                    return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                        "mutation column {} cannot skip writing a newly created column",
+                        column.name
+                    )));
+                }
+            } else {
+                any_changed = true;
             }
             column
                 .values
@@ -960,7 +931,13 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
             batch_bytes = batch_bytes
                 .checked_add(column_bytes)
                 .ok_or(MeasurementSetWriteError::ByteOverflow)?;
-            columns_bytes.push((column.name.clone(), column_bytes));
+            let next_col_total = column_bytes_written
+                .get(&plan_column.name)
+                .copied()
+                .unwrap_or(0)
+                .checked_add(column_bytes)
+                .ok_or(MeasurementSetWriteError::ByteOverflow)?;
+            columns_bytes.push((plan_index, next_col_total));
         }
         if batch_bytes > self.plan.batch_bytes {
             return Err(MeasurementSetWriteError::InvalidPlan(format!(
@@ -968,52 +945,57 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 self.plan.batch_bytes
             )));
         }
-
-        let write_started = Instant::now();
-        let guard = write_lock.guard();
-        guard.record_write();
-        let fallback_columns = write_direct_tiled_mutation_columns(
-            measurement_set,
-            &*guard,
-            &batch.row_indices,
-            batch.columns,
-            self.plan.tiled_column_buffer_bytes(),
-            column_file_caches,
-        )?;
-        if !fallback_columns.is_empty() {
-            for col in &fallback_columns {
-                column_file_caches.remove(&col.name);
-                if let Some(staged) = staged_sparse_columns
-                    .iter_mut()
-                    .find(|s| s.column_name() == col.name)
-                {
-                    staged
-                        .publish(guard)
-                        .map_err(|error| install_error(&col.name, error))?;
-                }
-            }
-            write_fallback_mutation_columns(
-                measurement_set,
-                &*guard,
-                &batch.row_indices,
-                fallback_columns,
-                allow_standard_rewrite,
-            )?;
-            casa_tables::StagedTiledColumnClone::attach_all_to_table_metadata(
-                staged_sparse_columns,
-                measurement_set.main_table_mut(),
-            )
-            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-        }
-        *write_seconds += write_started.elapsed().as_secs_f64();
-        *bytes_written = bytes_written
+        let next_bytes_written = bytes_written
             .checked_add(batch_bytes)
             .ok_or(MeasurementSetWriteError::ByteOverflow)?;
-        for (name, column_bytes) in columns_bytes {
-            let total = column_bytes_written.entry(name).or_default();
-            *total = total
-                .checked_add(column_bytes)
-                .ok_or(MeasurementSetWriteError::ByteOverflow)?;
+
+        if any_changed {
+            let write_started = Instant::now();
+            let guard = write_lock.guard();
+            let fallback_columns = write_direct_tiled_mutation_columns(
+                measurement_set,
+                guard,
+                &batch.row_indices,
+                batch.columns,
+                self.plan.tiled_column_buffer_bytes(),
+                column_file_caches,
+            )?;
+            if !fallback_columns.is_empty() {
+                for col in &fallback_columns {
+                    column_file_caches.remove(&col.name);
+                    if let Some(staged) = staged_sparse_columns
+                        .iter_mut()
+                        .find(|s| s.column_name() == col.name)
+                    {
+                        guard.record_write();
+                        staged
+                            .publish(guard)
+                            .map_err(|error| install_error(&col.name, error))?;
+                    }
+                }
+                write_fallback_mutation_columns(
+                    measurement_set,
+                    guard,
+                    &batch.row_indices,
+                    fallback_columns,
+                    allow_standard_rewrite,
+                )?;
+                casa_tables::StagedTiledColumnClone::attach_all_to_table_metadata(
+                    staged_sparse_columns,
+                    measurement_set.main_table_mut(),
+                )
+                .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+            }
+            *write_seconds += write_started.elapsed().as_secs_f64();
+        }
+        *bytes_written = next_bytes_written;
+        for (plan_index, next_col_total) in columns_bytes {
+            let name = &self.plan.columns[plan_index].name;
+            if let Some(total) = column_bytes_written.get_mut(name) {
+                *total = next_col_total;
+            } else {
+                column_bytes_written.insert(name.clone(), next_col_total);
+            }
         }
         *next_selected_row = end;
         Ok(())
@@ -1149,19 +1131,126 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
     }
 }
 
+/// Install newly created mutation columns in two passes:
+/// 1) Non-sparse columns first (persisted directly into `table.dat` with increasing `seq_nr`),
+/// 2) Full-overwrite sparse clones second (reading updated `table.dat` so `seq_nr` never collides
+///    and staged in-memory metadata is never clobbered by a subsequent `table.dat` refresh).
+fn install_mutation_create_columns(
+    measurement_set: &mut MeasurementSet,
+    plan: &MeasurementSetWritePlan,
+    active_lock: &mut TableWriteLock,
+) -> Result<Vec<casa_tables::StagedTiledColumnClone>, MeasurementSetWriteError> {
+    let full_overwrite =
+        plan.skip_create_source_copy && plan.selected_rows.len() == measurement_set.row_count();
+    let is_persisted = |ms: &MeasurementSet, name: &str| {
+        ms.main_table()
+            .data_manager_info()
+            .iter()
+            .any(|manager| manager.columns.iter().any(|col| col == name))
+    };
+    let mut sparse_to_stage = Vec::new();
+    for column in &plan.columns {
+        if column.mode != MeasurementSetColumnWriteMode::Create
+            || is_persisted(measurement_set, &column.name)
+        {
+            continue;
+        }
+        if full_overwrite && let Some(source) = &column.create_source_column {
+            sparse_to_stage.push((column, source.as_str()));
+            continue;
+        }
+        // Each non-sparse installation is persisted at once. Recording a write
+        // before each one ensures the lock publishes prior installations on error.
+        active_lock.record_write();
+        measurement_set
+            .main_table_mut()
+            .prepare_patch()
+            .and_then(|patch| {
+                let mut patch = patch.using_write_lock(Some(active_lock));
+                if let Some(source) = &column.create_source_column {
+                    patch.add_tiled_column_clone(
+                        source,
+                        &column.name,
+                        &format!("Tiled{}", column.name),
+                    )
+                } else {
+                    patch.add_tiled_shape_column(&column.name, &[], column.tile_shape.as_deref())
+                }
+            })
+            .map_err(|error| MeasurementSetWriteError::Install {
+                column: column.name.clone(),
+                reason: error.to_string(),
+            })?;
+    }
+    let mut staged_sparse_columns = Vec::with_capacity(sparse_to_stage.len());
+    for (column, source) in sparse_to_stage {
+        let stage_res = measurement_set
+            .main_table_mut()
+            .prepare_patch()
+            .and_then(|patch| {
+                patch
+                    .using_write_lock(Some(active_lock))
+                    .stage_tiled_column_clone_sparse(
+                        source,
+                        &column.name,
+                        &format!("Tiled{}", column.name),
+                    )
+            })
+            .map_err(|error| MeasurementSetWriteError::Install {
+                column: column.name.clone(),
+                reason: error.to_string(),
+            });
+        match stage_res {
+            Ok(staged) => staged_sparse_columns.push(staged),
+            Err(error) => {
+                for staged in staged_sparse_columns.iter_mut().rev() {
+                    let _ = staged.rollback();
+                }
+                let _ = measurement_set.main_table_mut().resync_or_discard();
+                return Err(error);
+            }
+        }
+    }
+    Ok(staged_sparse_columns)
+}
+
 impl Drop for MeasurementSetWriteSession<'_> {
     fn drop(&mut self) {
-        if let MeasurementSetWriteSessionState::Mutation {
-            staged_sparse_columns,
-            column_file_caches,
-            ..
-        } = &mut self.state
-        {
-            column_file_caches.clear();
-            for staged in staged_sparse_columns.iter_mut().rev() {
-                let _ = staged.rollback();
+        match std::mem::replace(&mut self.state, MeasurementSetWriteSessionState::Finalized) {
+            MeasurementSetWriteSessionState::Creation {
+                output,
+                sender,
+                handle,
+                scalar_writers,
+                ..
+            } => {
+                drop(sender);
+                let _ = handle.join();
+                for path in visibility_temp_paths(&output) {
+                    let _ = fs::remove_file(path);
+                }
+                drop(scalar_writers);
             }
-            staged_sparse_columns.clear();
+            MeasurementSetWriteSessionState::VariableArrayCreation {
+                writers,
+                scalar_writers,
+                ..
+            } => {
+                drop(writers);
+                drop(scalar_writers);
+            }
+            MeasurementSetWriteSessionState::Mutation {
+                mut staged_sparse_columns,
+                mut column_file_caches,
+                ..
+            } => {
+                column_file_caches.clear();
+                for staged in staged_sparse_columns.iter_mut().rev() {
+                    let _ = staged.rollback();
+                }
+                staged_sparse_columns.clear();
+            }
+            MeasurementSetWriteSessionState::Finalized => {}
         }
     }
 }
@@ -1262,7 +1351,7 @@ fn direct_patch_values(
 
 fn write_direct_tiled_mutation_columns(
     measurement_set: &mut MeasurementSet,
-    guard: &TableWriteLock,
+    guard: &mut TableWriteLock,
     row_indices: &[usize],
     columns: Vec<MeasurementSetMutationColumnBatch>,
     tiled_column_buffer_bytes: usize,
@@ -1288,14 +1377,22 @@ fn write_direct_tiled_mutation_columns(
             values: direct_patch_values(&column.values).expect("direct tiled column"),
         })
         .collect();
+    guard.record_write();
     let applied = measurement_set
         .main_table_mut()
         .prepare_patch()
         .and_then(|patch| {
-            configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
+            configure_direct_patch(patch, &*guard, tiled_column_buffer_bytes)
                 .patch_tiled_columns_batch(row_indices, &specs, column_file_caches)
         })
         .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+    if applied.len() != direct_candidates.len() {
+        return Err(MeasurementSetWriteError::Column(format!(
+            "direct tiled patch returned {} statuses for {} columns",
+            applied.len(),
+            direct_candidates.len()
+        )));
+    }
     for (column, was_applied) in direct_candidates.into_iter().zip(applied) {
         if !was_applied {
             push_fallback_arrays(&mut fallback, column.name, column.values);
@@ -1306,79 +1403,82 @@ fn write_direct_tiled_mutation_columns(
 
 fn write_fallback_mutation_columns(
     measurement_set: &mut MeasurementSet,
-    guard: &TableWriteLock,
+    guard: &mut TableWriteLock,
     row_indices: &[usize],
     fallback: Vec<MeasurementSetMutationColumnBatch>,
     allow_standard_rewrite: bool,
 ) -> Result<(), MeasurementSetWriteError> {
     let column_names: Vec<String> = fallback.iter().map(|col| col.name.clone()).collect();
     let column_refs: Vec<&str> = column_names.iter().map(String::as_str).collect();
-    for column in &fallback {
-        if matches!(column.values, MeasurementSetMutationColumnValues::Arrays(_)) {
-            measurement_set
-                .main_table_mut()
-                .reserve_array_cell_updates(&column.name, row_indices.len());
-        }
-    }
-    let mut writer = measurement_set
-        .main_table_mut()
-        .row_accessor_mut()
-        .prepare(&column_refs)
-        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-    for column in fallback {
-        let slot = writer.column_index(&column.name).ok_or_else(|| {
-            MeasurementSetWriteError::Column(format!(
-                "prepared mutation slot missing for {}",
-                column.name
-            ))
-        })?;
-        match column.values {
-            MeasurementSetMutationColumnValues::Scalars(values) => {
-                for (&row, value) in row_indices.iter().zip(values) {
-                    writer
-                        .seek(row)
-                        .and_then(|()| writer.set_value_at(slot, Value::Scalar(value)))
-                        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                }
-            }
-            MeasurementSetMutationColumnValues::Arrays(values) => {
-                for (&row, value) in row_indices.iter().zip(values) {
-                    writer
-                        .seek(row)
-                        .and_then(|()| writer.set_value_at(slot, Value::Array(value)))
-                        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                }
-            }
-            MeasurementSetMutationColumnValues::Complex32Grid { .. }
-            | MeasurementSetMutationColumnValues::Complex32Constant { .. }
-            | MeasurementSetMutationColumnValues::Float32Grid { .. }
-            | MeasurementSetMutationColumnValues::BoolGrid { .. }
-            | MeasurementSetMutationColumnValues::BoolConstant { .. }
-            | MeasurementSetMutationColumnValues::BoolRowConstants { .. }
-            | MeasurementSetMutationColumnValues::BoolPackedGrid { .. }
-            | MeasurementSetMutationColumnValues::Float32Vec1D { .. }
-            | MeasurementSetMutationColumnValues::Unchanged => {
-                unreachable!("direct packed tiled columns already resolved")
+    let result = (|| {
+        for column in &fallback {
+            if matches!(column.values, MeasurementSetMutationColumnValues::Arrays(_)) {
+                measurement_set
+                    .main_table_mut()
+                    .reserve_array_cell_updates(&column.name, row_indices.len());
             }
         }
-    }
-    writer
-        .flush()
-        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-    drop(writer);
-    let mut writer = measurement_set
-        .main_table_mut()
-        .prepare_patch()
-        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?
-        .using_write_lock(Some(guard));
-    let saved = if allow_standard_rewrite {
-        writer.save_selected_rows(&column_refs, row_indices)
-    } else {
-        writer.save_selected_rows_without_standard_rewrite(&column_refs, row_indices)
-    };
-    saved.map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+        let mut writer = measurement_set
+            .main_table_mut()
+            .row_accessor_mut()
+            .prepare(&column_refs)
+            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+        for column in fallback {
+            let slot = writer.column_index(&column.name).ok_or_else(|| {
+                MeasurementSetWriteError::Column(format!(
+                    "prepared mutation slot missing for {}",
+                    column.name
+                ))
+            })?;
+            match column.values {
+                MeasurementSetMutationColumnValues::Scalars(values) => {
+                    for (&row, value) in row_indices.iter().zip(values) {
+                        writer
+                            .seek(row)
+                            .and_then(|()| writer.set_value_at(slot, Value::Scalar(value)))
+                            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                    }
+                }
+                MeasurementSetMutationColumnValues::Arrays(values) => {
+                    for (&row, value) in row_indices.iter().zip(values) {
+                        writer
+                            .seek(row)
+                            .and_then(|()| writer.set_value_at(slot, Value::Array(value)))
+                            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                    }
+                }
+                MeasurementSetMutationColumnValues::Complex32Grid { .. }
+                | MeasurementSetMutationColumnValues::Complex32Constant { .. }
+                | MeasurementSetMutationColumnValues::Float32Grid { .. }
+                | MeasurementSetMutationColumnValues::BoolGrid { .. }
+                | MeasurementSetMutationColumnValues::BoolConstant { .. }
+                | MeasurementSetMutationColumnValues::BoolRowConstants { .. }
+                | MeasurementSetMutationColumnValues::BoolPackedGrid { .. }
+                | MeasurementSetMutationColumnValues::Float32Vec1D { .. }
+                | MeasurementSetMutationColumnValues::Unchanged => {
+                    unreachable!("direct packed tiled columns already resolved")
+                }
+            }
+        }
+        writer
+            .flush()
+            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+        drop(writer);
+        guard.record_write();
+        let mut writer = measurement_set
+            .main_table_mut()
+            .prepare_patch()
+            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?
+            .using_write_lock(Some(&*guard));
+        let saved = if allow_standard_rewrite {
+            writer.save_selected_rows(&column_refs, row_indices)
+        } else {
+            writer.save_selected_rows_without_standard_rewrite(&column_refs, row_indices)
+        };
+        saved.map_err(|error| MeasurementSetWriteError::Column(error.to_string()))
+    })();
     measurement_set
         .main_table_mut()
         .discard_persisted_cell_updates(&column_refs, row_indices);
-    Ok(())
+    result
 }
