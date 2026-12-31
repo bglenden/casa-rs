@@ -20,7 +20,8 @@ impl LastBucket {
         number: u32,
     ) -> Result<&[u8], StorageError> {
         if self.number != Some(number) {
-            self.data = read_bucket(file, header, number)?;
+            self.number = None;
+            read_bucket_into(file, header, number, &mut self.data)?;
             self.number = Some(number);
         }
         Ok(&self.data)
@@ -47,6 +48,11 @@ impl<F: DataRead> ReadBuckets<F> {
     }
 
     pub(super) fn read(&mut self, header: &SsmHeader, number: u32) -> Result<&[u8], StorageError> {
+        if header.bucket_size == 0 {
+            return Err(StorageError::FormatMismatch(
+                "SSM header has zero bucket_size".to_string(),
+            ));
+        }
         let offset = SSM_HEADER_SIZE + u64::from(number) * u64::from(header.bucket_size);
         let end = offset + u64::from(header.bucket_size);
         if end > self.length {

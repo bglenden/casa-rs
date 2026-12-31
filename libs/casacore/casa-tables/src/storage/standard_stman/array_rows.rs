@@ -71,7 +71,7 @@ impl ReadCell for Shapes {
         desc: &ColumnDescContents,
         _value: ArrayValue,
     ) -> Result<Option<Self::Cell>, StorageError> {
-        Ok(Some(desc.shape.iter().map(|&size| size as usize).collect()))
+        checked_ssm_fixed_shape(&desc.shape).map(Some)
     }
 }
 
@@ -173,17 +173,17 @@ pub(crate) fn read_ssm_array_rows_with_shape(
     let desc = col_descs.get(target_col_idx).ok_or_else(|| {
         StorageError::FormatMismatch("SSM array column binding is missing".into())
     })?;
-    if !is_ssm_array_file_indirect(desc)
-        && !desc
-            .shape
-            .iter()
-            .map(|&extent| extent as usize)
-            .eq(expected.iter().copied())
-    {
-        return Err(StorageError::FormatMismatch(format!(
-            "SSM column '{}' has shape {:?}, expected {expected:?}",
-            desc.col_name, desc.shape
-        )));
+    if !desc.is_array || is_ssm_variable_string(desc) {
+        return Ok(None);
+    }
+    if !is_ssm_array_file_indirect(desc) {
+        let shape = checked_ssm_fixed_shape(&desc.shape)?;
+        if shape.as_slice() != expected {
+            return Err(StorageError::FormatMismatch(format!(
+                "SSM column '{}' has shape {:?}, expected {expected:?}",
+                desc.col_name, desc.shape
+            )));
+        }
     }
     read(
         file_path,
@@ -287,7 +287,9 @@ fn read_string_array_rows(
         let end =
             start + requests[start..].partition_point(|&(_, row)| row as u64 <= bucket_last_row);
         let selected = &requests[start..end];
-        let rows = selected[selected.len() - 1].1 - first_row + 1;
+        let rows = (selected[selected.len() - 1].1 - first_row)
+            .checked_add(1)
+            .ok_or_else(|| StorageError::FormatMismatch("SSM row span overflow".into()))?;
         let ColumnRawData::Int32(locators) = read_column_from_buckets(
             &mut file,
             header,
@@ -346,11 +348,7 @@ pub(crate) fn read_ssm_array_column_shapes(
     }
     // Direct fixed-shape arrays are always defined and need no payload read.
     if !desc.shape.is_empty() && !is_ssm_array_file_indirect(desc) {
-        let shape = desc
-            .shape
-            .iter()
-            .map(|&size| size as usize)
-            .collect::<Vec<_>>();
+        let shape = checked_ssm_fixed_shape(&desc.shape)?;
         return Ok(Some(vec![Some(shape); selected_rows.len()]));
     }
     read(
@@ -429,7 +427,7 @@ pub(super) fn read<R: ReadCell>(
     let nrelem = if indirect {
         1
     } else if col_desc.nrdim > 0 && !col_desc.shape.is_empty() {
-        col_desc.shape.iter().map(|&s| s as usize).product()
+        checked_ssm_element_count(&col_desc.shape)?
     } else {
         return Ok(None);
     };
@@ -459,13 +457,11 @@ pub(super) fn read<R: ReadCell>(
     }
     // A packed Bool bucket can expand to eight times its size. Keep it
     // packed until we can decode each requested row into its final array.
-    let bool_shape = (col_desc.data_type == CasacoreDataType::TpBool).then(|| {
-        col_desc
-            .shape
-            .iter()
-            .map(|&n| n as usize)
-            .collect::<Vec<_>>()
-    });
+    let bool_shape = if col_desc.data_type == CasacoreDataType::TpBool {
+        Some(checked_ssm_fixed_shape(&col_desc.shape)?)
+    } else {
+        None
+    };
     let mut packed = Vec::new();
     let mut values = vec![None; selected_rows.len()];
     let mut start = 0;
@@ -478,9 +474,16 @@ pub(super) fn read<R: ReadCell>(
         let end =
             start + requests[start..].partition_point(|(row, _)| *row as u64 <= bucket_last_row);
         let group = &requests[start..end];
-        let nrrow = group[group.len() - 1].0 - first_row + 1;
+        let nrrow = (group[group.len() - 1].0 - first_row)
+            .checked_add(1)
+            .ok_or_else(|| StorageError::FormatMismatch("SSM row span overflow".into()))?;
         if let Some(shape) = &bool_shape {
-            let first = first_row - bucket_first_row as usize;
+            let first = usize::try_from(bucket_first_row)
+                .ok()
+                .and_then(|start| first_row.checked_sub(start))
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch("SSM bool row outside bucket".into())
+                })?;
             let bits = bucket_bool_bits(header, column_offset, first, nrrow, nrelem)?;
             let byte = bits.start / 8;
             packed.resize(bits.end.div_ceil(8) - byte, 0);
@@ -573,6 +576,7 @@ fn open_indirect_array(
 /// the manager stable until the replacement has been staged.
 pub(crate) struct IndirectRewriteReader<'a> {
     file: DataFile,
+    buckets: LastBucket,
     layout: Cow<'a, SelectedScalarLayout>,
     array_file: Option<StManArrayFileReader>,
     desc: &'a ColumnDescContents,
@@ -616,6 +620,7 @@ impl<'a> IndirectRewriteReader<'a> {
         let (column_offset, index_nr) = selected_binding(&layout.dm_info, desc, slot)?;
         Ok(Some(Self {
             file,
+            buckets: LastBucket::default(),
             array_file: open_indirect_array(path, &layout.header)?,
             data_type: CasacoreDataType::from_primitive_type(desc.require_primitive_type()?, false),
             layout,
@@ -628,11 +633,15 @@ impl<'a> IndirectRewriteReader<'a> {
     pub(crate) fn read(&mut self, row: usize) -> Result<Option<Value>, StorageError> {
         let header = &self.layout.header;
         let index = selected_index(&self.layout.indices, self.index_nr, self.desc)?;
-        let (bucket, first, _) = index.find_bucket(row as u64).ok_or_else(|| {
+        let (bucket_nr, first, _) = index.find_bucket(row as u64).ok_or_else(|| {
             StorageError::FormatMismatch(format!("SSM index has no bucket for row {row}"))
         })?;
         let position = indirect_offset_position(header, self.column_offset, self.desc, row, first)?;
-        let offset = read_indirect_offset(&mut self.file, header, bucket, position)?;
+        let bucket = self.buckets.read(&mut self.file, header, bucket_nr)?;
+        let bytes = bucket[position..position + 8]
+            .try_into()
+            .expect("checked eight-byte offset");
+        let offset = decode_offset(header, bytes);
         Ok(read_ssm_indirect_cell(
             self.array_file.as_mut(),
             offset,
@@ -662,7 +671,9 @@ fn indirect_offset_position(
     row: usize,
     bucket_start: u64,
 ) -> Result<usize, StorageError> {
-    row.checked_sub(bucket_start as usize)
+    usize::try_from(bucket_start)
+        .ok()
+        .and_then(|start| row.checked_sub(start))
         .and_then(|relative| relative.checked_mul(8))
         .and_then(|at| column_offset.checked_add(at))
         .filter(|&at| {
