@@ -372,6 +372,11 @@ pub fn casa_spectral(record: &RecordValue) -> RecordValue {
                     ordered.push(RecordField::new(name, value.clone()));
                 }
             }
+            for field in conversion.fields() {
+                if ordered.get(&field.name).is_none() {
+                    ordered.push(field.clone());
+                }
+            }
             ordered
         }
         _ => {
@@ -472,6 +477,11 @@ fn quantity(value: f64, unit: &str, unit_first: bool) -> Value {
 fn direction([longitude, latitude]: [f64; 2], frame: &str) -> Value {
     let cosine = latitude.cos();
     let longitude = (cosine * longitude.sin()).atan2(cosine * longitude.cos());
+    let latitude = if cosine < 0.0 {
+        latitude.sin().asin()
+    } else {
+        latitude
+    };
     Value::Record(RecordValue::new(vec![
         RecordField::new("type", text("direction")),
         RecordField::new("refer", text(frame)),
@@ -495,3 +505,57 @@ fn position([longitude, latitude, radius]: [f64; 3]) -> Value {
 #[cfg(test)]
 #[path = "ft_record_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    fn scalar_f64(record: &RecordValue, axis: &str) -> f64 {
+        let Some(Value::Record(q)) = record.get(axis) else {
+            panic!("missing {axis}");
+        };
+        let Some(Value::Scalar(ScalarValue::Float64(v))) = q.get("value") else {
+            panic!("missing value on {axis}");
+        };
+        *v
+    }
+
+    #[test]
+    fn direction_over_pole_preserves_unit_vector() {
+        let raw_lon = 0.7_f64;
+        let raw_lat = 2.0_f64; // > pi/2, so cos(lat) < 0
+        let Value::Record(rec) = direction([raw_lon, raw_lat], "J2000") else {
+            panic!("expected record");
+        };
+        let lon = scalar_f64(&rec, "m0");
+        let lat = scalar_f64(&rec, "m1");
+        let expected = [
+            raw_lat.cos() * raw_lon.cos(),
+            raw_lat.cos() * raw_lon.sin(),
+            raw_lat.sin(),
+        ];
+        let actual = [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()];
+        for (a, e) in actual.into_iter().zip(expected) {
+            assert!((a - e).abs() < 1e-14, "{actual:?} != {expected:?}");
+        }
+    }
+
+    #[test]
+    fn casa_spectral_preserves_extra_conversion_fields() {
+        let input = RecordValue::new(vec![RecordField::new(
+            "conversion",
+            Value::Record(RecordValue::new(vec![
+                RecordField::new("custom_tag", text("keep_me")),
+                RecordField::new("system", text("LSRK")),
+                RecordField::new("direction", direction([0.0, 0.0], "J2000")),
+            ])),
+        )]);
+        let out = casa_spectral(&input);
+        let Some(Value::Record(conv)) = out.get("conversion") else {
+            panic!("expected conversion record");
+        };
+        let names: Vec<&str> = conv.fields().iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["direction", "system", "custom_tag"]);
+        assert_eq!(conv.get("custom_tag"), Some(&text("keep_me")));
+    }
+}
