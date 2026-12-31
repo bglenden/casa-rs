@@ -467,6 +467,8 @@ impl Drop for TiledFileIO {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+mod read_safety_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod write_safety_tests;

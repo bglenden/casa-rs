@@ -179,7 +179,7 @@ impl TiledFileIO {
             dm_seq_nr: layout.dm_seq_nr,
             storage_data_type: dt,
             cache,
-            needs_swap: layout.big_endian != cfg!(target_endian = "big"),
+            needs_swap: layout.big_endian != cfg!(target_endian = "big") && swap_size > 1,
             swap_size,
             tile_on_disk: vec![false; layout.tile_count],
             read_file: None,
@@ -242,19 +242,41 @@ impl TiledFileIO {
             .map(|d| cube.cube_shape[d].div_ceil(cube.tile_shape[d]))
             .collect();
         let nr_tiles = checked_storage_product(&tiles_per_dim, "tile count")?;
+        let file_seq_nr = u32::try_from(cube.file_seq_nr).map_err(|_| {
+            StorageError::FormatMismatch("TiledFileIO: invalid file_seq_nr".to_string())
+        })?;
+        let file_offset = u64::try_from(cube.file_offset).map_err(|_| {
+            StorageError::FormatMismatch("TiledFileIO: negative file_offset".to_string())
+        })?;
 
-        let tsm_path =
-            tsm_data_path(table_path, dm_seq_nr, cube.file_seq_nr as u32).into_boxed_path();
+        let tsm_path = tsm_data_path(table_path, dm_seq_nr, file_seq_nr).into_boxed_path();
+        if nr_tiles > 0 {
+            let required_end = (nr_tiles as u64)
+                .checked_mul(file_tile_bytes as u64)
+                .and_then(|bytes| file_offset.checked_add(bytes))
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch("TiledFileIO: tile file extent overflow".into())
+                })?;
+            if let Ok(meta) = std::fs::metadata(&tsm_path)
+                && meta.len() < required_end
+            {
+                return Err(StorageError::FormatMismatch(format!(
+                    "TiledFileIO: data file {} has {} bytes, expected at least {required_end}",
+                    tsm_path.display(),
+                    meta.len()
+                )));
+            }
+        }
 
         let tile_strides = fortran_order_strides(&cube.tile_shape);
         let tiles_per_dim_strides = fortran_order_strides(&tiles_per_dim);
-        let needs_swap = header.big_endian != cfg!(target_endian = "big");
 
         let swap_size = match dt {
             CasacoreDataType::TpComplex => 4,
             CasacoreDataType::TpDComplex => 8,
             _ => elem_size,
         };
+        let needs_swap = header.big_endian != cfg!(target_endian = "big") && swap_size > 1;
 
         let total_data_bytes = nr_tiles.checked_mul(tile_bytes).ok_or_else(|| {
             StorageError::FormatMismatch("resident tile data size overflows usize".to_string())
@@ -262,6 +284,11 @@ impl TiledFileIO {
         let use_lru = max_cache_bytes > 0 && max_cache_bytes < total_data_bytes;
         let (cache, read_file) = if use_lru {
             let max_slots = (max_cache_bytes / tile_bytes).max(1);
+            if max_slots > i32::MAX as usize {
+                return Err(StorageError::FormatMismatch(
+                    "tile cache slot count exceeds i32 index".into(),
+                ));
+            }
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -273,9 +300,12 @@ impl TiledFileIO {
                     }
                     _ => Err(error),
                 })?;
+            let cache_bytes = max_slots.checked_mul(tile_bytes).ok_or_else(|| {
+                StorageError::FormatMismatch("LRU cache byte size overflows usize".into())
+            })?;
             (
                 TileCache::Lru(LruTileCache {
-                    data: vec![0u8; max_slots * tile_bytes],
+                    data: vec![0u8; cache_bytes],
                     slot_tile: vec![usize::MAX; max_slots],
                     slot_dirty: vec![false; max_slots],
                     tile_to_slot: vec![-1i32; nr_tiles],
@@ -315,7 +345,7 @@ impl TiledFileIO {
             file_tile_bytes,
             tile_nelem,
             big_endian: header.big_endian,
-            file_offset: cube.file_offset as usize,
+            file_offset,
             dm_seq_nr,
             storage_data_type: dt,
             tile_strides,
@@ -332,18 +362,34 @@ impl TiledFileIO {
 
     pub(super) fn read_array_header(path: &Path) -> Result<TiledStManHeader, StorageError> {
         let (_, header) = read_tiled_header(path)?;
-        let cube = header.cubes.first().ok_or_else(|| {
-            StorageError::FormatMismatch("TiledFileIO: no cubes in header".to_string())
-        })?;
+        if header.cubes.len() != 1 {
+            return Err(StorageError::FormatMismatch(format!(
+                "TiledFileIO: expected 1 cube in header, found {}",
+                header.cubes.len()
+            )));
+        }
+        if header.col_data_types.len() != 1 {
+            return Err(StorageError::FormatMismatch(format!(
+                "TiledFileIO: expected 1 column data type, found {}",
+                header.col_data_types.len()
+            )));
+        }
+        let cube = &header.cubes[0];
         if cube.file_seq_nr < 0 {
             return Err(StorageError::FormatMismatch(
                 "TiledFileIO: invalid file_seq_nr".to_string(),
             ));
         }
-        if header.col_data_types.is_empty() {
+        if cube.file_offset < 0 {
             return Err(StorageError::FormatMismatch(
-                "TiledFileIO: no column data types".to_string(),
+                "TiledFileIO: negative file_offset".to_string(),
             ));
+        }
+        if cube.cube_shape.len() > MAX_NDIM {
+            return Err(StorageError::FormatMismatch(format!(
+                "TiledFileIO: cube rank {} exceeds maximum supported rank {MAX_NDIM}",
+                cube.cube_shape.len()
+            )));
         }
         Ok(header)
     }
@@ -391,6 +437,49 @@ impl TiledFileIO {
 }
 
 impl TiledFileIO {
+    fn validate_slice_request<T: TilePixel>(
+        &self,
+        start: &[usize],
+        shape: &[usize],
+        slice_len: Option<usize>,
+        allow_empty: bool,
+    ) -> Result<usize, StorageError> {
+        if T::STORAGE_TYPE != self.pixel_type {
+            return Err(StorageError::FormatMismatch(format!(
+                "tiled array pixel type mismatch: requested {:?}, found {:?}",
+                T::STORAGE_TYPE,
+                self.pixel_type
+            )));
+        }
+        let ndim = self.cube_shape.len();
+        if ndim == 0
+            || ndim > MAX_NDIM
+            || start.len() != ndim
+            || shape.len() != ndim
+            || (!allow_empty && shape.contains(&0))
+            || start
+                .iter()
+                .zip(shape)
+                .zip(&self.cube_shape)
+                .any(|((&offset, &len), &extent)| {
+                    offset.checked_add(len).is_none_or(|end| end > extent)
+                })
+        {
+            return Err(StorageError::FormatMismatch(
+                "invalid tiled slice bounds or destination".into(),
+            ));
+        }
+        let nelem = checked_storage_product(shape, "slice size")?;
+        if let Some(len) = slice_len
+            && len != nelem
+        {
+            return Err(StorageError::FormatMismatch(format!(
+                "tiled slice buffer length {len} does not match shape {shape:?} ({nelem} elements)"
+            )));
+        }
+        Ok(nelem)
+    }
+
     /// Writes a rectangular slice from an ndarray into the tile file.
     ///
     /// Accepts any ndarray layout (C-order or Fortran-order).
@@ -400,12 +489,18 @@ impl TiledFileIO {
         start: &[usize],
     ) -> Result<(), StorageError> {
         let shape: Vec<usize> = data.shape().to_vec();
+        let nelem = self.validate_slice_request::<T>(start, &shape, None, true)?;
+        if nelem == 0 {
+            return Ok(());
+        }
         let fortran_view = data.t();
-        let maybe_fortran_slice = fortran_view.as_slice();
-        if let Some(f_data) = maybe_fortran_slice {
+        if let Some(f_data) = fortran_view.as_slice() {
             return self.put_slice_fortran::<T>(f_data, start, &shape);
         }
-        // Fallback: array is C-order. Use per-element scatter.
+        if let Some(c_data) = data.as_slice() {
+            return self.put_slice_c_order::<T>(c_data, start, &shape);
+        }
+        // Fallback: non-contiguous ndarray view. Scatter per element.
         let ndim = self.cube_shape.len();
         let tile_strides = self.tile_strides.clone();
         let tiles_per_dim_strides = self.tiles_per_dim_strides.clone();
@@ -420,6 +515,9 @@ impl TiledFileIO {
         }
 
         let mut tile_pos = tile_start.clone();
+        let mut nd_idx = vec![0usize; ndim];
+        let mut tile_visits = 0usize;
+        let mut copied_elements = 0usize;
         loop {
             let tile_index = dot_product(&tile_pos, &tiles_per_dim_strides);
             let tile_origin: Vec<usize> = (0..ndim).map(|d| tile_pos[d] * tile_shape[d]).collect();
@@ -438,6 +536,7 @@ impl TiledFileIO {
             }
 
             if valid {
+                tile_visits = tile_visits.saturating_add(1);
                 let tile_bytes = self.get_cached_tile_mut(tile_index)?;
                 let tile_data = tile_as_typed_mut::<T>(tile_bytes);
                 let inner_count = overlap_hi[0] - overlap_lo[0];
@@ -445,11 +544,12 @@ impl TiledFileIO {
                 let outer_dims: Vec<usize> =
                     (1..ndim).map(|d| overlap_hi[d] - overlap_lo[d]).collect();
                 let outer_total: usize = outer_dims.iter().product();
+                copied_elements =
+                    copied_elements.saturating_add(inner_count.saturating_mul(outer_total));
 
                 for outer_lin in 0..outer_total {
                     let mut tile_off = (overlap_lo[0] - tile_origin[0]) * tile_strides[0];
                     let mut remaining = outer_lin;
-                    let mut nd_idx = vec![0usize; ndim];
                     for d in 1..ndim {
                         let ext = overlap_hi[d] - overlap_lo[d];
                         let coord = remaining % ext;
@@ -481,6 +581,12 @@ impl TiledFileIO {
                 break;
             }
         }
+        self.stats.put_slice_tile_visits =
+            self.stats.put_slice_tile_visits.saturating_add(tile_visits);
+        self.stats.put_slice_copied_elements = self
+            .stats
+            .put_slice_copied_elements
+            .saturating_add(copied_elements);
         Ok(())
     }
 
@@ -518,8 +624,9 @@ impl TiledFileIO {
             || shape[..3] != self.cube_shape[..3]
             || channels == 0
             || first.saturating_add(channels) > self.cube_shape[3]
+            || self.storage_data_type == CasacoreDataType::TpBool
             || self.file_tile_bytes != self.tile_bytes
-            || T::ELEM_SIZE != self.elem_size
+            || T::STORAGE_TYPE != self.pixel_type
             || self.tile_shape[2..] != [1, 1]
             || self.tiles_per_dim[2] != 1
             || !width.is_multiple_of(self.tile_shape[0])
@@ -527,7 +634,8 @@ impl TiledFileIO {
         {
             return Ok(false);
         }
-        if data.len() != shape.iter().product::<usize>() {
+        let expected_len = checked_storage_product(shape, "aligned tile write shape")?;
+        if data.len() != expected_len {
             return Err(StorageError::FormatMismatch(format!(
                 "aligned tile write data length {} does not match shape {:?}",
                 data.len(),
@@ -584,7 +692,7 @@ impl TiledFileIO {
             buffer.as_slice()
         };
 
-        let file_pos = (self.file_offset + base_tile * self.file_tile_bytes) as u64;
+        let file_pos = checked_tile_file_pos(self.file_offset, base_tile, self.file_tile_bytes)?;
         let write_started = Instant::now();
         lru.file.seek(SeekFrom::Start(file_pos))?;
         lru.file.write_all(bytes)?;
@@ -603,6 +711,7 @@ impl TiledFileIO {
             .stats
             .direct_tile_write_bytes
             .saturating_add(total_bytes);
+        self.notify_disk_write();
         Ok(true)
     }
 
@@ -613,9 +722,12 @@ impl TiledFileIO {
         start: &[usize],
         shape: &[usize],
     ) -> Result<(), StorageError> {
+        let nelem = self.validate_slice_request::<T>(start, shape, Some(data.len()), true)?;
         self.stats.put_slice_c_order_calls = self.stats.put_slice_c_order_calls.saturating_add(1);
+        if nelem == 0 {
+            return Ok(());
+        }
         let ndim = self.cube_shape.len();
-        assert!(ndim <= MAX_NDIM, "ndim exceeds MAX_NDIM");
         let c_strides = c_order_strides(shape);
 
         // Pick inner axis: axis 0 gives contiguous tile writes (Fortran order),
@@ -623,7 +735,10 @@ impl TiledFileIO {
         // Use axis 0 when the read footprint fits in L1 (~64KB); otherwise
         // fall back to the first non-singleton axis from the end (C-contiguous).
         let l1_threshold = 64 * 1024 / T::ELEM_SIZE; // ~64KB in elements
-        let inner_axis = if c_strides[0] * self.tile_shape[0] <= l1_threshold {
+        let inner_axis = if c_strides[0]
+            .checked_mul(self.tile_shape[0])
+            .is_some_and(|footprint| footprint <= l1_threshold)
+        {
             0
         } else {
             // Find the C-contiguous non-singleton axis (walk from end).
@@ -715,20 +830,17 @@ impl TiledFileIO {
                         tile_data[tile_off..tile_off + inner_count]
                             .copy_from_slice(&data[c_off..c_off + inner_count]);
                     } else if inner_t_stride == 1 {
-                        unsafe {
-                            let tp = tile_data.as_mut_ptr().add(tile_off);
-                            let dp = data.as_ptr().add(c_off);
-                            for i in 0..inner_count {
-                                *tp.add(i) = *dp.add(i * inner_c_stride);
-                            }
+                        let dst = &mut tile_data[tile_off..tile_off + inner_count];
+                        let src = &data[c_off..=c_off + (inner_count - 1) * inner_c_stride];
+                        for (slot, &val) in dst.iter_mut().zip(src.iter().step_by(inner_c_stride)) {
+                            *slot = val;
                         }
                     } else if inner_c_stride == 1 {
-                        unsafe {
-                            let tp = tile_data.as_mut_ptr().add(tile_off);
-                            let dp = data.as_ptr().add(c_off);
-                            for i in 0..inner_count {
-                                *tp.add(i * inner_t_stride) = *dp.add(i);
-                            }
+                        let dst = &mut tile_data
+                            [tile_off..=tile_off + (inner_count - 1) * inner_t_stride];
+                        let src = &data[c_off..c_off + inner_count];
+                        for (slot, &val) in dst.iter_mut().step_by(inner_t_stride).zip(src.iter()) {
+                            *slot = val;
                         }
                     } else {
                         for i in 0..inner_count {
@@ -782,9 +894,12 @@ impl TiledFileIO {
         start: &[usize],
         shape: &[usize],
     ) -> Result<(), StorageError> {
+        let nelem = self.validate_slice_request::<T>(start, shape, Some(data.len()), true)?;
         self.stats.put_slice_fortran_calls = self.stats.put_slice_fortran_calls.saturating_add(1);
+        if nelem == 0 {
+            return Ok(());
+        }
         let ndim = self.cube_shape.len();
-        assert!(ndim <= MAX_NDIM, "ndim exceeds MAX_NDIM");
         let input_strides = fortran_order_strides(shape);
 
         // Copy self fields to stack arrays to avoid borrow conflicts.
@@ -915,10 +1030,7 @@ impl TiledFileIO {
         shape: &[usize],
         after_tile: impl FnMut() -> bool,
     ) -> Result<ArrayD<T>, StorageError> {
-        let nelem = shape
-            .iter()
-            .try_fold(1usize, |n, &dim| n.checked_mul(dim))
-            .ok_or_else(|| StorageError::FormatMismatch("slice size overflow".into()))?;
+        let nelem = self.validate_slice_request::<T>(start, shape, None, false)?;
         let mut result = vec![T::default(); nelem];
         self.get_slice_into_checked(start, shape, &mut result, after_tile)?;
         ArrayD::from_shape_vec(IxDyn(shape).f(), result)
@@ -943,24 +1055,8 @@ impl TiledFileIO {
         result: &mut [T],
         mut after_tile: impl FnMut() -> bool,
     ) -> Result<(), StorageError> {
+        self.validate_slice_request::<T>(start, shape, Some(result.len()), false)?;
         let ndim = self.cube_shape.len();
-        assert!(ndim <= MAX_NDIM, "ndim exceeds MAX_NDIM");
-        if start.len() != ndim
-            || shape.len() != ndim
-            || shape.contains(&0)
-            || start
-                .iter()
-                .zip(shape)
-                .zip(&self.cube_shape)
-                .any(|((&offset, &len), &extent)| {
-                    offset.checked_add(len).is_none_or(|end| end > extent)
-                })
-            || shape.iter().try_fold(1usize, |n, &dim| n.checked_mul(dim)) != Some(result.len())
-        {
-            return Err(StorageError::FormatMismatch(
-                "invalid tiled slice bounds or destination".into(),
-            ));
-        }
         let result_strides = fortran_order_strides(shape);
 
         let inner_axis = {
@@ -968,7 +1064,7 @@ impl TiledFileIO {
                 .iter()
                 .enumerate()
                 .max_by_key(|&(_, &ext)| ext)
-                .unwrap();
+                .expect("validated non-empty rank");
             if shape[best] > shape[0] { best } else { 0 }
         };
         let inner_t_stride = self.tile_strides[inner_axis];
@@ -1047,12 +1143,16 @@ impl TiledFileIO {
                         result[result_off..result_off + inner_count]
                             .copy_from_slice(&tile_data[tile_off..tile_off + inner_count]);
                     } else {
-                        unsafe {
-                            let rp = result.as_mut_ptr().add(result_off);
-                            let tp = tile_data.as_ptr().add(tile_off);
-                            for i in 0..inner_count {
-                                *rp.add(i * inner_r_stride) = *tp.add(i * inner_t_stride);
-                            }
+                        let dst = &mut result
+                            [result_off..=result_off + (inner_count - 1) * inner_r_stride];
+                        let src =
+                            &tile_data[tile_off..=tile_off + (inner_count - 1) * inner_t_stride];
+                        for (slot, &val) in dst
+                            .iter_mut()
+                            .step_by(inner_r_stride)
+                            .zip(src.iter().step_by(inner_t_stride))
+                        {
+                            *slot = val;
                         }
                     }
 
