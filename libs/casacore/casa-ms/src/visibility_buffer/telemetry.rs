@@ -782,7 +782,7 @@ mod unit_tests {
             for chan in 0..channel_count {
                 let value = row_id as f32 * 100.0 + chan as f32 * 10.0 + corr as f32;
                 complex_vals.push(Complex32::new(value, -value));
-                flag_vals.push((row_id as usize + chan + corr) % 2 == 0);
+                flag_vals.push((row_id as usize + chan + corr).is_multiple_of(2));
                 ws_vals.push(value + 0.5);
             }
         }
