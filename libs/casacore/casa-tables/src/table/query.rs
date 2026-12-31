@@ -234,7 +234,20 @@ impl Table {
     ///
     /// Loads the full cell, replaces the slice region with `data`, and writes
     /// the updated array back. Both the existing cell and `data` must be
-    /// arrays.
+    /// arrays with the same primitive type and exact selected slice shape.
+    ///
+    /// # Errors
+    ///
+    /// - [`TableError::RowOutOfBounds`] if `row >= self.row_count()`
+    /// - [`TableError::ColumnNotFound`] if `column` or the cell is absent
+    /// - [`TableError::CellNotArray`] if the cell is not an array
+    /// - [`TableError::SlicerDimensionMismatch`] if `slicer.ndim()` != cell ndim
+    /// - [`TableError::SlicerOutOfBounds`] if `slicer` exceeds the cell shape
+    /// - [`TableError::PrimitiveTypeMismatch`] if `data` has a different element type
+    /// - [`TableError::ArrayNdimMismatch`] if `data.ndim()` != `slicer.ndim()`
+    /// - [`TableError::ArrayShapeMismatch`] if `data.shape()` != selected slice shape
+    ///
+    /// Validation completes before cloning or mutating the cell.
     ///
     /// # C++ equivalent
     ///
@@ -246,8 +259,10 @@ impl Table {
         slicer: &Slicer,
         data: &ArrayValue,
     ) -> Result<(), TableError> {
-        let mut array = self.array_cell_to_slice(column, row)?.clone();
-        validate_slicer_bounds(slicer, array.shape())?;
+        let cell = self.array_cell_to_slice(column, row)?;
+        validate_slicer_bounds(slicer, cell.shape())?;
+        validate_slice_patch(slicer, cell, data, row, column)?;
+        let mut array = cell.clone();
         put_slice_array_value(&mut array, slicer, data);
         // As a cell write does: the new cell replaces the old one without
         // loading the table's other rows.
@@ -297,6 +312,10 @@ impl Table {
     /// - [`TableError::ColumnNotFound`] if `column` does not exist
     /// - [`TableError::ColumnSliceLengthMismatch`] if `data` does not contain
     ///   one slice per selected in-bounds row
+    /// - [`TableError::PrimitiveTypeMismatch`], [`TableError::ArrayNdimMismatch`],
+    ///   or [`TableError::ArrayShapeMismatch`] if a patch does not match its
+    ///   affected cell's element type, rank, or selected shape (checked before
+    ///   mutating that cell)
     ///
     /// # C++ equivalent
     ///
@@ -309,14 +328,14 @@ impl Table {
         data: &[ArrayValue],
     ) -> Result<(), TableError> {
         row_range.validate(self.row_count())?;
-        let rows: Vec<usize> = row_range.iter().collect();
-        if rows.len() != data.len() {
+        let rows = row_range.len();
+        if rows != data.len() {
             return Err(TableError::ColumnSliceLengthMismatch {
-                rows: rows.len(),
+                rows,
                 data_len: data.len(),
             });
         }
-        for (row, patch) in rows.into_iter().zip(data.iter()) {
+        for (row, patch) in row_range.iter().zip(data.iter()) {
             self.put_cell_slice(column, row, slicer, patch)?;
         }
         Ok(())
@@ -728,10 +747,97 @@ fn validate_slicer_bounds(slicer: &Slicer, shape: &[usize]) -> Result<(), TableE
     Ok(())
 }
 
+#[inline]
+fn axis_selected_len(start: usize, end: usize, stride: usize) -> usize {
+    if start == end {
+        0
+    } else {
+        (end - start - 1) / stride + 1
+    }
+}
+
+#[inline]
+fn axis_len_matches(start: usize, end: usize, stride: usize, found: usize) -> bool {
+    if start == end {
+        return found == 0;
+    }
+    if found == 0 {
+        return false;
+    }
+    let span = end - start - 1;
+    match (found - 1).checked_mul(stride) {
+        Some(last_offset) => last_offset <= span && span - last_offset < stride,
+        None => false,
+    }
+}
+
+#[cold]
+fn slice_patch_shape_error(
+    row: usize,
+    column: &str,
+    slicer: &Slicer,
+    found: &[usize],
+) -> TableError {
+    let expected = slicer
+        .start()
+        .iter()
+        .zip(slicer.end())
+        .zip(slicer.stride())
+        .map(|((&start, &end), &stride)| axis_selected_len(start, end, stride))
+        .collect();
+    TableError::ArrayShapeMismatch {
+        row_index: row,
+        column: column.to_string(),
+        expected,
+        found: found.to_vec(),
+    }
+}
+
+#[inline]
+fn validate_slice_patch(
+    slicer: &Slicer,
+    target: &ArrayValue,
+    data: &ArrayValue,
+    row: usize,
+    column: &str,
+) -> Result<(), TableError> {
+    let expected_type = target.primitive_type();
+    let found_type = data.primitive_type();
+    if found_type != expected_type {
+        return Err(TableError::PrimitiveTypeMismatch {
+            row_index: row,
+            column: column.to_string(),
+            expected: expected_type,
+            found: found_type,
+        });
+    }
+    let found = data.shape();
+    if found.len() != slicer.ndim() {
+        return Err(TableError::ArrayNdimMismatch {
+            row_index: row,
+            column: column.to_string(),
+            expected: slicer.ndim(),
+            found: found.len(),
+        });
+    }
+    for (((&start, &end), &stride), &len) in slicer
+        .start()
+        .iter()
+        .zip(slicer.end())
+        .zip(slicer.stride())
+        .zip(found)
+    {
+        if !axis_len_matches(start, end, stride, len) {
+            return Err(slice_patch_shape_error(row, column, slicer, found));
+        }
+    }
+    Ok(())
+}
+
 fn axis_slice(slicer: &Slicer, axis: usize) -> ndarray::Slice {
-    // The bounds fit the validated ndarray axis. A positive stride larger
-    // than isize::MAX can only select the start of a nonempty range, and
-    // casting it directly would reverse the slice.
+    // The bounds fit the validated non-ZST ndarray axis, so both are <= isize::MAX.
+    // A positive stride larger than isize::MAX can only select the start of a
+    // nonempty range, and casting it directly would reverse the slice.
     ndarray::Slice::new(
         slicer.start()[axis] as isize,
         Some(slicer.end()[axis] as isize),
@@ -765,6 +871,9 @@ fn slice_array_value(av: &ArrayValue, slicer: &Slicer) -> ArrayValue {
 }
 
 /// Write `data` into a sub-region of `target` specified by `slicer`.
+///
+/// Callers must validate slicer bounds, matching primitive types, and exact
+/// patch shape before calling.
 fn put_slice_array_value(target: &mut ArrayValue, slicer: &Slicer, data: &ArrayValue) {
     macro_rules! do_put {
         ($dst:expr, $src:expr) => {
@@ -786,7 +895,7 @@ fn put_slice_array_value(target: &mut ArrayValue, slicer: &Slicer, data: &ArrayV
         (ArrayValue::Complex32(t), ArrayValue::Complex32(s)) => do_put!(t, s),
         (ArrayValue::Complex64(t), ArrayValue::Complex64(s)) => do_put!(t, s),
         (ArrayValue::String(t), ArrayValue::String(s)) => do_put!(t, s),
-        _ => {} // type mismatch silently ignored (validated at higher level)
+        _ => unreachable!("slice patch primitive type must be validated before writing"),
     }
 }
 
@@ -909,5 +1018,40 @@ mod tests {
                     .into_dyn(),
             )
         );
+    }
+
+    #[test]
+    fn slice_axis_len_matches_avoids_overflow() {
+        let half_plus_one = usize::MAX / 2 + 1;
+        let cases = [
+            (0, usize::MAX, 1, usize::MAX),
+            (0, usize::MAX, 2, (usize::MAX - 1) / 2 + 1),
+            (0, usize::MAX, usize::MAX, 1),
+            (usize::MAX, usize::MAX, usize::MAX, 0),
+            (1, 4, usize::MAX, 1),
+            (1, 4, isize::MAX as usize, 1),
+            (1, 4, isize::MAX as usize + 1, 1),
+            (0, 10, half_plus_one, 1),
+            (4, 4, usize::MAX, 0),
+        ];
+        for (start, end, stride, expected) in cases {
+            assert_eq!(
+                axis_selected_len(start, end, stride),
+                expected,
+                "start={start} end={end} stride={stride}"
+            );
+            assert!(
+                axis_len_matches(start, end, stride, expected),
+                "expected match start={start} end={end} stride={stride} expected={expected}"
+            );
+            if expected > 0 {
+                assert!(!axis_len_matches(start, end, stride, expected - 1));
+            }
+            if expected < usize::MAX {
+                assert!(!axis_len_matches(start, end, stride, expected + 1));
+            }
+        }
+        // Explicitly cover `(found - 1).checked_mul(stride)` overflowing usize.
+        assert!(!axis_len_matches(0, 10, half_plus_one, 3));
     }
 }
