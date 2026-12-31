@@ -142,6 +142,21 @@ impl StreamingTiledShapeComplex32Writer {
                 "streamed TiledShape dimensions must be positive".to_string(),
             ));
         }
+        if cell_shape
+            .iter()
+            .chain(tile_shape.iter())
+            .any(|&extent| i32::try_from(extent).is_err())
+        {
+            return Err(StorageError::FormatMismatch(
+                "streamed TiledShape dimensions exceed casacore i32 limit".to_string(),
+            ));
+        }
+        if row_count > 0 && u32::try_from(row_count - 1).is_err() {
+            return Err(StorageError::FormatMismatch(format!(
+                "streamed TiledShape row count {row_count} exceeds casacore u32 row-map limit"
+            )));
+        }
+        checked_storage_product(&cell_shape, "streamed Complex32 cell elements")?;
 
         let mut cube_shape = cell_shape.clone();
         cube_shape.push(row_count);
@@ -153,7 +168,8 @@ impl StreamingTiledShapeComplex32Writer {
         let rows_per_tile = *tile_shape.last().expect("validated non-empty tile shape");
         let cell_rank = cell_shape.len();
         let cell_tiles_per_dim = &tiles_per_dim[..cell_rank];
-        let non_row_tile_count: usize = cell_tiles_per_dim.iter().product();
+        let non_row_tile_count =
+            checked_storage_product(cell_tiles_per_dim, "streamed Complex32 cell tile count")?;
         let tile_plans = (0..non_row_tile_count)
             .map(|tile_index| {
                 let tile_pos = linear_to_nd(tile_index, cell_tiles_per_dim);
@@ -174,7 +190,10 @@ impl StreamingTiledShapeComplex32Writer {
             })
             .collect();
         let (bucket_size, _offsets) =
-            compute_tile_layout(&[CasacoreDataType::TpComplex], &tile_shape);
+            checked_tile_layout(&[CasacoreDataType::TpComplex], &tile_shape)?;
+        non_row_tile_count.checked_mul(bucket_size).ok_or_else(|| {
+            StorageError::FormatMismatch("streamed Complex32 tile band byte size overflow".into())
+        })?;
         let tile_buffers: Vec<Vec<u8>> = (0..non_row_tile_count)
             .map(|_| vec![0u8; bucket_size])
             .collect();
@@ -208,6 +227,25 @@ impl StreamingTiledShapeComplex32Writer {
         })
     }
 
+    fn ensure_additional_rows(&self, additional: usize) -> Result<(), StorageError> {
+        if additional > self.row_count - self.rows_written {
+            return Err(StorageError::FormatMismatch(format!(
+                "streamed TiledShape writer received too many rows: {} + {additional}, expected {}",
+                self.rows_written, self.row_count
+            )));
+        }
+        Ok(())
+    }
+
+    fn ensure_tile_buffers_ready(&self) -> Result<(), StorageError> {
+        if self.tile_buffers.len() != self.tile_plans.len() {
+            return Err(StorageError::FormatMismatch(
+                "streamed TiledShape writer failed during a previous flush".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Append one row cell in table-row order.
     pub fn push_row(&mut self, values: &[Complex32]) -> Result<(), StorageError> {
         let assemble_started = Instant::now();
@@ -226,6 +264,7 @@ impl StreamingTiledShapeComplex32Writer {
                 rows.len()
             )));
         }
+        self.ensure_additional_rows(rows.len() / cell_values)?;
         let assemble_started = Instant::now();
         for row in rows.chunks_exact(cell_values) {
             self.push_row_untimed(row)?;
@@ -240,12 +279,7 @@ impl StreamingTiledShapeComplex32Writer {
         values: &[Complex32],
         row_count: usize,
     ) -> Result<(), StorageError> {
-        if self.rows_written.saturating_add(row_count) > self.row_count {
-            return Err(StorageError::FormatMismatch(format!(
-                "streamed TiledShape writer received too many rows: {} + {row_count}, expected {}",
-                self.rows_written, self.row_count
-            )));
-        }
+        self.ensure_additional_rows(row_count)?;
         let expected_values: usize = self.cell_shape.iter().product();
         if values.len() != expected_values {
             return Err(StorageError::FormatMismatch(format!(
@@ -254,6 +288,7 @@ impl StreamingTiledShapeComplex32Writer {
                 self.cell_shape
             )));
         }
+        self.ensure_tile_buffers_ready()?;
         let assemble_started = Instant::now();
         let row_bytes = self.bucket_size / self.rows_per_tile;
         let mut remaining = row_count;
@@ -354,6 +389,7 @@ impl StreamingTiledShapeComplex32Writer {
         row_in_tile: usize,
         values: &[Complex32],
     ) -> Result<(), StorageError> {
+        self.ensure_tile_buffers_ready()?;
         let corr_count = self.cell_shape[0];
         let chan_count = self.cell_shape[1];
         let tile_corr = self.tile_shape[0];
@@ -370,7 +406,10 @@ impl StreamingTiledShapeComplex32Writer {
             let chan_extent = plan.actual_extent[1];
             let tile = &mut self.tile_buffers[tile_index];
 
-            if !self.big_endian && tile_corr == corr_count && corr_start == 0 {
+            if self.big_endian == cfg!(target_endian = "big")
+                && tile_corr == corr_count
+                && corr_start == 0
+            {
                 let src_start = chan_start * corr_count;
                 let src_end = (chan_start + chan_extent) * corr_count;
                 let dst_start = row_in_tile * tile_row_stride * std::mem::size_of::<Complex32>();
@@ -454,13 +493,57 @@ pub fn install_streamed_tiled_shape_complex32_column(
     dm_name: &str,
     streamed: StreamedTiledShapeComplex32Column,
 ) -> Result<(), StorageError> {
+    let nrrow = u64::try_from(streamed.row_count).map_err(|_| {
+        StorageError::FormatMismatch("streamed Complex32 row count exceeds u64".into())
+    })?;
+    let nrdim = streamed
+        .cell_shape
+        .len()
+        .checked_add(1)
+        .and_then(|rank| u32::try_from(rank).ok())
+        .ok_or_else(|| {
+            StorageError::FormatMismatch("streamed Complex32 rank exceeds u32".into())
+        })?;
+    let default_tile_shape = streamed
+        .tile_shape
+        .iter()
+        .map(|&value| {
+            i32::try_from(value).map_err(|_| {
+                StorageError::FormatMismatch(format!(
+                    "streamed Complex32 tile extent {value} exceeds casacore i32 limit"
+                ))
+            })
+        })
+        .collect::<Result<Vec<i32>, _>>()?;
+    let last_row_u32 = if streamed.row_count == 0 {
+        None
+    } else {
+        Some(u32::try_from(streamed.row_count - 1).map_err(|_| {
+            StorageError::FormatMismatch(format!(
+                "streamed Complex32 row count {} exceeds casacore u32 row-map limit",
+                streamed.row_count
+            ))
+        })?)
+    };
+    let file_length = i64::try_from(streamed.bytes_written).map_err(|_| {
+        StorageError::FormatMismatch("streamed Complex32 data length exceeds i64".into())
+    })?;
+
     std::fs::create_dir_all(table_path)?;
-    let tsm_path = tsm_data_path(table_path, dm_seq_nr, 0);
-    match std::fs::rename(&streamed.temp_data_path, &tsm_path) {
-        Ok(()) => {}
-        Err(_) => {
-            std::fs::copy(&streamed.temp_data_path, &tsm_path)?;
-            std::fs::remove_file(&streamed.temp_data_path)?;
+    if streamed.row_count == 0 {
+        if let Err(err) = std::fs::remove_file(&streamed.temp_data_path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(err.into());
+        }
+    } else {
+        let tsm_path = tsm_data_path(table_path, dm_seq_nr, 0);
+        match std::fs::rename(&streamed.temp_data_path, &tsm_path) {
+            Ok(()) => {}
+            Err(_) => {
+                std::fs::copy(&streamed.temp_data_path, &tsm_path)?;
+                std::fs::remove_file(&streamed.temp_data_path)?;
+            }
         }
     }
 
@@ -469,17 +552,17 @@ pub fn install_streamed_tiled_shape_complex32_column(
     let header = TiledStManHeader {
         big_endian: streamed.big_endian,
         seq_nr: dm_seq_nr,
-        nrrow: streamed.row_count as u64,
+        nrrow,
         col_data_types: vec![CasacoreDataType::TpComplex],
         hypercolumn_name: dm_name.to_string(),
         max_cache_size: 0,
-        nrdim: (streamed.cell_shape.len() + 1) as u32,
+        nrdim,
         files: if streamed.row_count == 0 {
             vec![]
         } else {
             vec![Some(TsmFileInfo {
                 seq_nr: 0,
-                length: streamed.bytes_written as i64,
+                length: file_length,
             })]
         },
         cubes: if streamed.row_count == 0 {
@@ -513,30 +596,138 @@ pub fn install_streamed_tiled_shape_complex32_column(
         },
     };
     let variant = TiledVariant::Shape {
-        default_tile_shape: streamed
-            .tile_shape
-            .iter()
-            .map(|&value| value as i32)
-            .collect(),
+        default_tile_shape,
         nr_used_row_map: if streamed.row_count == 0 { 0 } else { 1 },
-        row_map: if streamed.row_count == 0 {
-            vec![]
-        } else {
-            vec![(streamed.row_count - 1) as u32]
-        },
+        row_map: last_row_u32.into_iter().collect(),
         cube_map: if streamed.row_count == 0 {
             vec![]
         } else {
             vec![1]
         },
-        pos_map: if streamed.row_count == 0 {
-            vec![]
-        } else {
-            vec![(streamed.row_count - 1) as u32]
-        },
+        pos_map: last_row_u32.into_iter().collect(),
     };
     let header_path = table_path.join(format!("table.f{dm_seq_nr}"));
     write_tiled_header(&header_path, &variant, &header)?;
     invalidate_shared_tile_cache_for_table(table_path);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn zero_row_complex32_install_leaves_no_orphaned_data_file() {
+        let dir = tempdir().expect("tempdir");
+        let table_path = dir.path().join("empty.table");
+        let temp_data = dir.path().join("DATA.tmp");
+        let writer = StreamingTiledShapeComplex32Writer::create(
+            &temp_data,
+            0,
+            vec![2, 4],
+            vec![2, 4, 2],
+            STREAMING_TILED_COLUMN_BUFFER_BYTES,
+            false,
+        )
+        .expect("create");
+        let streamed = writer.finish().expect("finish");
+        assert_eq!(streamed.bytes_written(), 0);
+        install_streamed_tiled_shape_complex32_column(&table_path, 0, "DATA", streamed)
+            .expect("install");
+        assert!(!tsm_data_path(&table_path, 0, 0).exists());
+        assert!(!temp_data.exists());
+        let (_, header) = read_tiled_header(&table_path.join("table.f0")).expect("header");
+        assert!(header.files.is_empty());
+        assert_eq!(header.nrrow, 0);
+    }
+
+    #[test]
+    fn complex32_writer_rejects_overflow_and_oversized_push_rows() {
+        let dir = tempdir().expect("tempdir");
+        assert!(
+            StreamingTiledShapeComplex32Writer::create(
+                dir.path().join("overflow.tmp"),
+                1,
+                vec![2, 2],
+                vec![(i32::MAX as usize) + 1, 2, 1],
+                4096,
+                false,
+            )
+            .is_err()
+        );
+        #[cfg(target_pointer_width = "64")]
+        assert!(
+            StreamingTiledShapeComplex32Writer::create(
+                dir.path().join("rowmap.tmp"),
+                (u32::MAX as usize) + 2,
+                vec![2, 2],
+                vec![2, 2, 1],
+                4096,
+                false,
+            )
+            .is_err()
+        );
+
+        let mut writer = StreamingTiledShapeComplex32Writer::create(
+            dir.path().join("cap.tmp"),
+            2,
+            vec![2, 2],
+            vec![2, 2, 1],
+            4096,
+            false,
+        )
+        .expect("create");
+        let three_rows = vec![Complex32::new(1.0, 2.0); 12];
+        assert!(writer.push_rows(&three_rows).is_err());
+        assert_eq!(writer.rows_written, 0);
+        writer.push_rows(&three_rows[..8]).expect("exact rows");
+        writer.finish().expect("finish");
+    }
+
+    #[test]
+    fn complex32_writer_round_trips_big_and_little_endian_with_split_corr() {
+        for big_endian in [false, true] {
+            for tile_shape in [vec![2, 2, 2], vec![1, 2, 2]] {
+                let dir = tempdir().expect("tempdir");
+                let table_path = dir.path().join("table");
+                let mut writer = StreamingTiledShapeComplex32Writer::create(
+                    dir.path().join("DATA.tmp"),
+                    3,
+                    vec![2, 3],
+                    tile_shape.clone(),
+                    4096,
+                    big_endian,
+                )
+                .expect("create");
+                let expected: Vec<Complex32> = (0..18)
+                    .map(|i| Complex32::new(i as f32 + 0.25, -(i as f32) - 0.5))
+                    .collect();
+                writer.push_rows(&expected).expect("push_rows");
+                let streamed = writer.finish().expect("finish");
+                install_streamed_tiled_shape_complex32_column(&table_path, 0, "DATA", streamed)
+                    .expect("install");
+
+                let (_, header) = read_tiled_header(&table_path.join("table.f0")).expect("header");
+                assert_eq!(header.big_endian, big_endian);
+                let data = std::fs::read(tsm_data_path(&table_path, 0, 0)).expect("tsm");
+                let (bucket_size, offsets) =
+                    checked_tile_layout(&header.col_data_types, &header.cubes[1].tile_shape)
+                        .expect("layout");
+                let raw = reconstruct_cube_column(
+                    &data,
+                    0,
+                    &header.cubes[1].cube_shape,
+                    &header.cubes[1].tile_shape,
+                    offsets[0],
+                    bucket_size,
+                    CasacoreDataType::TpComplex,
+                    8,
+                )
+                .expect("reconstruct");
+                let decoded = decode_complex32_values(&raw, 18, big_endian);
+                assert_eq!(decoded, expected);
+            }
+        }
+    }
 }

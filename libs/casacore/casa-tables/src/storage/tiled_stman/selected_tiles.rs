@@ -25,8 +25,8 @@ use std::sync::Arc;
 
 use super::{
     CasacoreDataType, SelectedCubeRow, StorageError, TilePixel, TileReadSession, TiledStManHeader,
-    TsmCubeInfo, compute_tile_layout, dot_product, fortran_order_strides, load_shared_column_tile,
-    load_streamed_column_tile,
+    TsmCubeInfo, checked_fortran_order_strides, checked_storage_product, checked_tile_layout,
+    dot_product, load_shared_column_tile, load_streamed_column_tile,
 };
 
 /// The part of a cell's axis 0 that one tile along axis 0 holds.
@@ -114,8 +114,16 @@ impl<'a> SelectedTiles<'a> {
             .zip(&cube.tile_shape)
             .map(|(&shape, &tile)| shape.div_ceil(tile))
             .collect();
+        checked_storage_product(&tiles_per_dim, "selected read tile count")?;
+        let tile_grid_strides = checked_fortran_order_strides(&tiles_per_dim)?;
         let (bucket_size, col_offsets) =
-            compute_tile_layout(&header.col_data_types, &cube.tile_shape);
+            checked_tile_layout(&header.col_data_types, &cube.tile_shape)?;
+        let col_offset = *col_offsets.get(target_col_idx).ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "selected read target column index {target_col_idx} out of bounds for {} columns",
+                col_offsets.len()
+            ))
+        })?;
         Ok(Self {
             table_path,
             dm_seq_nr,
@@ -125,13 +133,13 @@ impl<'a> SelectedTiles<'a> {
             target_col_idx,
             dt,
             bucket_size,
-            col_offset: col_offsets[target_col_idx],
-            tile_grid_strides: fortran_order_strides(&tiles_per_dim),
+            col_offset,
+            tile_grid_strides,
             row_tile_size: cube.tile_shape[cell_ndim],
             row_tile_nelem: cube.tile_shape[..cell_ndim].iter().product(),
             axis0_count,
             tile_axis0_count,
-            axis0_tiles: axis0_count.div_ceil(tile_axis0_count).max(1),
+            axis0_tiles: axis0_count.div_ceil(tile_axis0_count),
         })
     }
 
@@ -176,6 +184,7 @@ impl<'a> SelectedTiles<'a> {
     /// The index of the tile at `position` in the tile grid: the tile along
     /// axis 0 first, the row tile last.
     pub(super) fn tile_index(&self, position: &[usize]) -> usize {
+        debug_assert_eq!(position.len(), self.tile_grid_strides.len());
         dot_product(position, &self.tile_grid_strides)
     }
 
@@ -184,7 +193,9 @@ impl<'a> SelectedTiles<'a> {
     /// one row tile: a run of consecutive buckets in the file, since the
     /// spans of each channel tile come before the next channel tile's.
     pub(super) fn run_from(&self, span: Axis0Span, channel_tiles_after: usize) -> usize {
-        channel_tiles_after * self.axis0_tiles + (self.axis0_tiles - span.tile)
+        channel_tiles_after
+            .saturating_mul(self.axis0_tiles)
+            .saturating_add(self.axis0_tiles.saturating_sub(span.tile))
     }
 
     /// Tile `tile_index` of the target column, through the shared cache.
@@ -250,6 +261,9 @@ pub(super) fn copy_pixels<T: TilePixel>(
     src: usize,
     len: usize,
 ) {
+    if len == 0 {
+        return;
+    }
     if len == 1 {
         values[dst..dst + T::ELEM_SIZE].copy_from_slice(&tile[src..src + T::ELEM_SIZE]);
     } else {
@@ -428,5 +442,81 @@ mod tests {
         assert_eq!(read_ahead_span(9, bucket, flags), Some(flags));
         assert_eq!(read_ahead_span(9, 3 * flags, flags), Some(25 * flags));
         assert_eq!(read_ahead_span(0, bucket, flags), None);
+    }
+
+    #[test]
+    fn overflowing_shapes_and_oob_column_are_refused() {
+        let header = header();
+        for (cube_shape, tile_shape) in [
+            (vec![1usize << 35, 1usize << 35], vec![1, 1]),
+            (vec![4, 4], vec![1usize << 35, 1usize << 35]),
+        ] {
+            let cube = cube(cube_shape, tile_shape);
+            assert!(
+                SelectedTiles::new(
+                    Path::new(""),
+                    0,
+                    &header,
+                    0,
+                    CasacoreDataType::TpFloat,
+                    0,
+                    &cube,
+                )
+                .is_err()
+            );
+        }
+        let valid_cube = cube(vec![4, 10], vec![4, 5]);
+        assert!(
+            SelectedTiles::new(
+                Path::new(""),
+                0,
+                &header,
+                1,
+                CasacoreDataType::TpFloat,
+                0,
+                &valid_cube,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn empty_axis0_has_no_spans_and_run_from_saturates() {
+        let (header, empty_cube) = (header(), cube(vec![0, 10], vec![4, 5]));
+        let tiles = SelectedTiles::new(
+            Path::new(""),
+            0,
+            &header,
+            0,
+            CasacoreDataType::TpFloat,
+            0,
+            &empty_cube,
+        )
+        .expect("empty axis 0 cube");
+        assert_eq!(tiles.axis0_tiles(), 0);
+        assert_eq!(tiles.axis0_spans().count(), 0);
+
+        let non_empty = cube(vec![4, 10], vec![2, 5]);
+        let non_empty_tiles = SelectedTiles::new(
+            Path::new(""),
+            0,
+            &header,
+            0,
+            CasacoreDataType::TpFloat,
+            0,
+            &non_empty,
+        )
+        .expect("non-empty");
+        let span = Axis0Span {
+            tile: 0,
+            start: 0,
+            len: 2,
+        };
+        assert_eq!(non_empty_tiles.run_from(span, usize::MAX), usize::MAX);
+
+        let mut dst = [0u8; 4];
+        let src = [1u8; 4];
+        copy_pixels::<f32>(&mut dst, 4, &src, 4, 0);
+        assert_eq!(dst, [0u8; 4]);
     }
 }

@@ -110,7 +110,9 @@ pub struct StreamingTiledPrimitiveWriter {
     pub(super) max_logical_write_bytes: usize,
     pub(super) tile_row_blocks_flushed: usize,
     pub(super) writer_buffer_bytes: usize,
+    pub(super) row_bytes: usize,
     pub(super) encoded_row: Vec<u8>,
+    pub(super) bool_bucket: Vec<u8>,
 }
 
 impl StreamingTiledPrimitiveWriter {
@@ -169,9 +171,19 @@ impl StreamingTiledPrimitiveWriter {
         writer_buffer_bytes: usize,
         big_endian: bool,
     ) -> Result<Self, StorageError> {
-        if tile_shape.len() != cell_shape.len() + 1 {
+        let Some(expected_rank) = cell_shape.len().checked_add(1) else {
+            return Err(StorageError::FormatMismatch(
+                "streamed primitive cell rank overflow".to_string(),
+            ));
+        };
+        if tile_shape.len() != expected_rank {
             return Err(StorageError::FormatMismatch(format!(
                 "streamed primitive tile rank must be cell rank + row axis; cell={cell_shape:?} tile={tile_shape:?}"
+            )));
+        }
+        if u32::try_from(expected_rank).is_err() {
+            return Err(StorageError::FormatMismatch(format!(
+                "streamed primitive tile rank {expected_rank} exceeds u32"
             )));
         }
         if tile_shape.contains(&0) {
@@ -184,6 +196,23 @@ impl StreamingTiledPrimitiveWriter {
                 "streamed primitive TiledColumnStMan cell dimensions must be positive".to_string(),
             ));
         }
+        if cell_shape
+            .iter()
+            .chain(tile_shape.iter())
+            .any(|&extent| i32::try_from(extent).is_err())
+        {
+            return Err(StorageError::FormatMismatch(
+                "streamed primitive dimensions exceed casacore i32 limit".to_string(),
+            ));
+        }
+        if variant == StreamedTiledPrimitiveVariant::Shape
+            && row_count > 0
+            && u32::try_from(row_count - 1).is_err()
+        {
+            return Err(StorageError::FormatMismatch(format!(
+                "streamed primitive TiledShapeStMan row count {row_count} exceeds casacore u32 row-map limit"
+            )));
+        }
 
         let mut cube_shape = cell_shape.clone();
         cube_shape.push(row_count);
@@ -194,7 +223,8 @@ impl StreamingTiledPrimitiveWriter {
             .collect();
         let cell_rank = cell_shape.len();
         let cell_tiles_per_dim = &tiles_per_dim[..cell_rank];
-        let non_row_tile_count: usize = cell_tiles_per_dim.iter().product();
+        let non_row_tile_count =
+            checked_storage_product(cell_tiles_per_dim, "streamed primitive cell tile count")?;
         let elem_size = primitive_type.elem_size();
         let rows_per_tile = *tile_shape.last().expect("validated non-empty tile shape");
         let tile_plans = (0..non_row_tile_count)
@@ -218,10 +248,24 @@ impl StreamingTiledPrimitiveWriter {
             .collect();
 
         let (bucket_size, _offsets) =
-            compute_tile_layout(&[primitive_type.casacore_type()], &tile_shape);
-        let tile_nelem: usize = tile_shape.iter().product();
+            checked_tile_layout(&[primitive_type.casacore_type()], &tile_shape)?;
+        let tile_nelem = checked_storage_product(&tile_shape, "streamed primitive tile elements")?;
+        let tile_buf_bytes = tile_nelem.checked_mul(elem_size).ok_or_else(|| {
+            StorageError::FormatMismatch("streamed primitive tile buffer byte size overflow".into())
+        })?;
+        non_row_tile_count
+            .checked_mul(tile_buf_bytes)
+            .ok_or_else(|| {
+                StorageError::FormatMismatch(
+                    "streamed primitive tile band byte size overflow".into(),
+                )
+            })?;
+        let cell_nelem = checked_storage_product(&cell_shape, "streamed primitive cell elements")?;
+        let row_bytes = cell_nelem.checked_mul(elem_size).ok_or_else(|| {
+            StorageError::FormatMismatch("streamed primitive row byte size overflow".into())
+        })?;
         let tile_buffers = (0..non_row_tile_count)
-            .map(|_| vec![0u8; tile_nelem * elem_size])
+            .map(|_| vec![0u8; tile_buf_bytes])
             .collect();
 
         let temp_data_path = temp_data_path.into();
@@ -230,7 +274,12 @@ impl StreamingTiledPrimitiveWriter {
         }
         let writer =
             BufWriter::with_capacity(writer_buffer_bytes, CountingFile::create(&temp_data_path)?);
-        let encoded_row = vec![0u8; cell_shape.iter().product::<usize>() * elem_size];
+        let encoded_row = vec![0u8; row_bytes];
+        let bool_bucket = if primitive_type == StreamedTiledPrimitiveType::Bool {
+            vec![0u8; bucket_size]
+        } else {
+            Vec::new()
+        };
 
         Ok(Self {
             temp_data_path,
@@ -254,8 +303,28 @@ impl StreamingTiledPrimitiveWriter {
             max_logical_write_bytes: 0,
             tile_row_blocks_flushed: 0,
             writer_buffer_bytes,
+            row_bytes,
             encoded_row,
+            bool_bucket,
         })
+    }
+
+    fn has_unpadded_single_cell_tile(&self) -> bool {
+        self.tile_plans.len() == 1
+            && self.tile_shape[..self.cell_shape.len()] == self.cell_shape[..]
+    }
+
+    fn ensure_primitive_type(
+        &self,
+        expected: StreamedTiledPrimitiveType,
+        label: &str,
+    ) -> Result<(), StorageError> {
+        if self.primitive_type != expected {
+            return Err(StorageError::FormatMismatch(format!(
+                "streamed primitive writer was not configured for {label} rows"
+            )));
+        }
+        Ok(())
     }
 
     /// Append one zero-valued row. This avoids touching tile buffers that are
@@ -282,25 +351,23 @@ impl StreamingTiledPrimitiveWriter {
 
     /// Append one bool row.
     pub fn push_bool_row(&mut self, values: &[bool]) -> Result<(), StorageError> {
-        if self.primitive_type != StreamedTiledPrimitiveType::Bool {
-            return Err(StorageError::FormatMismatch(
-                "streamed primitive writer was not configured for bool rows".to_string(),
-            ));
+        self.ensure_primitive_type(StreamedTiledPrimitiveType::Bool, "bool")?;
+        if values.len() != self.row_bytes {
+            return Err(StorageError::FormatMismatch(format!(
+                "streamed primitive row has {} bytes, expected {}",
+                values.len(),
+                self.row_bytes
+            )));
         }
-        let mut encoded = vec![0u8; values.len()];
-        for (dst, value) in encoded.iter_mut().zip(values.iter()) {
-            *dst = u8::from(*value);
+        for (dst, &value) in self.encoded_row.iter_mut().zip(values.iter()) {
+            *dst = u8::from(value);
         }
-        self.push_encoded_row(&encoded)
+        self.push_current_encoded_row()
     }
 
     /// Append one bool row with every logical value set to `value`.
     pub fn push_bool_fill_row(&mut self, value: bool) -> Result<(), StorageError> {
-        if self.primitive_type != StreamedTiledPrimitiveType::Bool {
-            return Err(StorageError::FormatMismatch(
-                "streamed primitive writer was not configured for bool rows".to_string(),
-            ));
-        }
+        self.ensure_primitive_type(StreamedTiledPrimitiveType::Bool, "bool")?;
         if !value {
             return self.push_zero_row();
         }
@@ -319,6 +386,8 @@ impl StreamingTiledPrimitiveWriter {
 
     /// Append rows whose cells are each filled from the corresponding value.
     pub fn push_bool_fill_rows(&mut self, values: &[bool]) -> Result<(), StorageError> {
+        self.ensure_primitive_type(StreamedTiledPrimitiveType::Bool, "bool")?;
+        self.ensure_additional_rows(values.len())?;
         let assemble_started = Instant::now();
         for &value in values {
             self.push_bool_fill_row_untimed(value)?;
@@ -333,6 +402,7 @@ impl StreamingTiledPrimitiveWriter {
         value: bool,
         row_count: usize,
     ) -> Result<(), StorageError> {
+        self.ensure_primitive_type(StreamedTiledPrimitiveType::Bool, "bool")?;
         if !value {
             return self.push_zero_rows(row_count);
         }
@@ -355,11 +425,7 @@ impl StreamingTiledPrimitiveWriter {
 
     /// Append one float row.
     pub fn push_f32_row(&mut self, values: &[f32]) -> Result<(), StorageError> {
-        if self.primitive_type != StreamedTiledPrimitiveType::Float32 {
-            return Err(StorageError::FormatMismatch(
-                "streamed primitive writer was not configured for f32 rows".to_string(),
-            ));
-        }
+        self.ensure_primitive_type(StreamedTiledPrimitiveType::Float32, "f32")?;
         self.encode_f32_row(values)?;
         self.push_current_encoded_row()
     }
@@ -379,27 +445,28 @@ impl StreamingTiledPrimitiveWriter {
 
     /// Append one double row.
     pub fn push_f64_row(&mut self, values: &[f64]) -> Result<(), StorageError> {
-        if self.primitive_type != StreamedTiledPrimitiveType::Float64 {
-            return Err(StorageError::FormatMismatch(
-                "streamed primitive writer was not configured for f64 rows".to_string(),
-            ));
-        }
+        self.ensure_primitive_type(StreamedTiledPrimitiveType::Float64, "f64")?;
         self.encode_f64_row(values)?;
         self.push_current_encoded_row()
     }
 
     /// Append a batch of f64 rows without per-row encoding allocations.
     pub fn push_f64_rows<T: AsRef<[f64]>>(&mut self, rows: &[T]) -> Result<(), StorageError> {
+        self.ensure_primitive_type(StreamedTiledPrimitiveType::Float64, "f64")?;
+        self.ensure_additional_rows(rows.len())?;
+        let row_bytes = self.row_bytes;
+        for row in rows {
+            let source = row.as_ref();
+            if source.len() * 8 != row_bytes {
+                return Err(StorageError::FormatMismatch(format!(
+                    "streamed primitive f64 row has {} values for {row_bytes} encoded bytes",
+                    source.len()
+                )));
+            }
+        }
         let assemble_started = Instant::now();
-        if self.tile_plans.len() == 1
-            && self.tile_plans[0]
-                .cell_start
-                .iter()
-                .all(|&start| start == 0)
-            && self.tile_plans[0].actual_extent == self.cell_shape
-        {
-            self.ensure_additional_rows(rows.len())?;
-            let row_bytes = self.encoded_row.len();
+        if self.has_unpadded_single_cell_tile() {
+            let native_endian = self.big_endian == cfg!(target_endian = "big");
             let mut source_start = 0usize;
             while source_start < rows.len() {
                 let row_in_tile = self.rows_written % self.rows_per_tile;
@@ -409,21 +476,19 @@ impl StreamingTiledPrimitiveWriter {
                     .enumerate()
                 {
                     let source = source.as_ref();
-                    if source.len() * 8 != row_bytes {
-                        return Err(StorageError::FormatMismatch(format!(
-                            "streamed primitive f64 row has {} values for {row_bytes} encoded bytes",
-                            source.len()
-                        )));
-                    }
                     let destination_start = (row_in_tile + batch_row) * row_bytes;
                     let destination =
                         &mut self.tile_buffers[0][destination_start..destination_start + row_bytes];
-                    if self.big_endian {
+                    if native_endian {
+                        destination.copy_from_slice(tile_values_as_bytes(source));
+                    } else if self.big_endian {
                         for (idx, &value) in source.iter().enumerate() {
                             write_f64_be(&mut destination[idx * 8..], value);
                         }
                     } else {
-                        destination.copy_from_slice(tile_values_as_bytes(source));
+                        for (idx, &value) in source.iter().enumerate() {
+                            write_f64_le(&mut destination[idx * 8..], value);
+                        }
                     }
                 }
                 self.rows_written += batch_rows;
@@ -456,11 +521,7 @@ impl StreamingTiledPrimitiveWriter {
     }
 
     fn push_bool_fill_row_untimed(&mut self, value: bool) -> Result<(), StorageError> {
-        if self.primitive_type != StreamedTiledPrimitiveType::Bool {
-            return Err(StorageError::FormatMismatch(
-                "streamed primitive writer was not configured for bool rows".to_string(),
-            ));
-        }
+        self.ensure_primitive_type(StreamedTiledPrimitiveType::Bool, "bool")?;
         if !value {
             return self.advance_row_after_copy();
         }
@@ -524,13 +585,7 @@ impl StreamingTiledPrimitiveWriter {
 
     fn push_repeated_encoded_rows(&mut self, row_count: usize) -> Result<(), StorageError> {
         self.ensure_additional_rows(row_count)?;
-        if self.tile_plans.len() != 1
-            || self.tile_plans[0]
-                .cell_start
-                .iter()
-                .any(|&start| start != 0)
-            || self.tile_plans[0].actual_extent != self.cell_shape
-        {
+        if !self.has_unpadded_single_cell_tile() {
             for _ in 0..row_count {
                 self.push_current_encoded_row()?;
             }
@@ -565,7 +620,7 @@ impl StreamingTiledPrimitiveWriter {
     }
 
     fn ensure_additional_rows(&self, row_count: usize) -> Result<(), StorageError> {
-        if self.rows_written.saturating_add(row_count) > self.row_count {
+        if row_count > self.row_count - self.rows_written {
             return Err(StorageError::FormatMismatch(format!(
                 "streamed primitive writer received too many rows: {} + {row_count}, expected {}",
                 self.rows_written, self.row_count
@@ -581,12 +636,11 @@ impl StreamingTiledPrimitiveWriter {
                 self.row_count
             )));
         }
-        let expected_len =
-            self.cell_shape.iter().product::<usize>() * self.primitive_type.elem_size();
-        if row_bytes.len() != expected_len {
+        if row_bytes.len() != self.row_bytes {
             return Err(StorageError::FormatMismatch(format!(
-                "streamed primitive row has {} bytes, expected {expected_len}",
-                row_bytes.len()
+                "streamed primitive row has {} bytes, expected {}",
+                row_bytes.len(),
+                self.row_bytes
             )));
         }
 
@@ -660,11 +714,32 @@ impl StreamingTiledPrimitiveWriter {
         let cell_rank = self.cell_shape.len();
         let tile_cell_shape = &self.tile_shape[..cell_rank];
         let tile_cell_nelem: usize = tile_cell_shape.iter().product();
-        let row_block_bytes = tile_cell_nelem * self.primitive_type.elem_size();
-        for tile in &mut self.tile_buffers {
+        let elem_size = self.primitive_type.elem_size();
+        let row_block_bytes = tile_cell_nelem * elem_size;
+        for (tile_index, plan) in self.tile_plans.iter().enumerate() {
+            let tile = &mut self.tile_buffers[tile_index];
             let start = row_in_tile * row_block_bytes;
-            let end = start + row_count * row_block_bytes;
-            tile[start..end].fill(value);
+            if plan.actual_extent.as_slice() == tile_cell_shape {
+                let end = start + row_count * row_block_bytes;
+                tile[start..end].fill(value);
+                continue;
+            }
+            fill_cube_tile_region(
+                &mut tile[start..start + row_block_bytes],
+                tile_cell_shape,
+                &plan.actual_extent,
+                elem_size,
+                value,
+            );
+            let mut filled_rows = 1usize;
+            while filled_rows < row_count {
+                let copy_rows = filled_rows.min(row_count - filled_rows);
+                tile.copy_within(
+                    start..start + copy_rows * row_block_bytes,
+                    start + filled_rows * row_block_bytes,
+                );
+                filled_rows += copy_rows;
+            }
         }
     }
 
@@ -704,22 +779,22 @@ impl StreamingTiledPrimitiveWriter {
         let write_started = Instant::now();
         self.tile_row_blocks_flushed += 1;
         if self.primitive_type == StreamedTiledPrimitiveType::Bool {
-            let mut bucket = vec![0u8; self.bucket_size];
+            let bucket = &mut self.bool_bucket;
             for tile in &self.tile_buffers {
                 bucket.fill(0);
                 if tile.iter().all(|&value| value == 0) {
                     // Already zero-filled.
                 } else if tile.iter().all(|&value| value != 0) {
-                    write_bool_bits_fill(&mut bucket, self.tile_nelem);
+                    write_bool_bits_fill(bucket, self.tile_nelem);
                 } else {
                     write_tile_storage(
-                        &mut bucket,
+                        bucket,
                         self.primitive_type.casacore_type(),
                         tile,
                         self.tile_nelem,
                     );
                 }
-                self.writer.write_all(&bucket)?;
+                self.writer.write_all(bucket)?;
                 self.logical_write_calls += 1;
                 self.max_logical_write_bytes = self.max_logical_write_bytes.max(bucket.len());
                 self.bytes_written += bucket.len();
@@ -807,13 +882,59 @@ pub(super) fn install_streamed_tiled_primitive_column(
     dm_name: &str,
     streamed: StreamedTiledPrimitiveColumn,
 ) -> Result<(), StorageError> {
+    let nrrow = u64::try_from(streamed.row_count).map_err(|_| {
+        StorageError::FormatMismatch("streamed primitive row count exceeds u64".into())
+    })?;
+    let nrdim = streamed
+        .cell_shape
+        .len()
+        .checked_add(1)
+        .and_then(|rank| u32::try_from(rank).ok())
+        .ok_or_else(|| {
+            StorageError::FormatMismatch("streamed primitive rank exceeds u32".into())
+        })?;
+    let default_tile_shape = streamed
+        .tile_shape
+        .iter()
+        .map(|&value| {
+            i32::try_from(value).map_err(|_| {
+                StorageError::FormatMismatch(format!(
+                    "streamed primitive tile extent {value} exceeds casacore i32 limit"
+                ))
+            })
+        })
+        .collect::<Result<Vec<i32>, _>>()?;
+    let file_length = i64::try_from(streamed.bytes_written).map_err(|_| {
+        StorageError::FormatMismatch("streamed primitive data length exceeds i64".into())
+    })?;
+    let last_row_u32 = if streamed.variant == StreamedTiledPrimitiveVariant::Shape
+        && streamed.row_count > 0
+    {
+        Some(u32::try_from(streamed.row_count - 1).map_err(|_| {
+                StorageError::FormatMismatch(format!(
+                    "streamed primitive TiledShapeStMan row count {} exceeds casacore u32 row-map limit",
+                    streamed.row_count
+                ))
+            })?)
+    } else {
+        None
+    };
+
     std::fs::create_dir_all(table_path)?;
-    let tsm_path = tsm_data_path(table_path, dm_seq_nr, 0);
-    match std::fs::rename(&streamed.temp_data_path, &tsm_path) {
-        Ok(()) => {}
-        Err(_) => {
-            std::fs::copy(&streamed.temp_data_path, &tsm_path)?;
-            std::fs::remove_file(&streamed.temp_data_path)?;
+    if streamed.row_count == 0 {
+        if let Err(err) = std::fs::remove_file(&streamed.temp_data_path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(err.into());
+        }
+    } else {
+        let tsm_path = tsm_data_path(table_path, dm_seq_nr, 0);
+        match std::fs::rename(&streamed.temp_data_path, &tsm_path) {
+            Ok(()) => {}
+            Err(_) => {
+                std::fs::copy(&streamed.temp_data_path, &tsm_path)?;
+                std::fs::remove_file(&streamed.temp_data_path)?;
+            }
         }
     }
 
@@ -825,14 +946,14 @@ pub(super) fn install_streamed_tiled_primitive_column(
     } else {
         vec![Some(TsmFileInfo {
             seq_nr: 0,
-            length: streamed.bytes_written as i64,
+            length: file_length,
         })]
     };
     let real_cube = TsmCubeInfo {
         values: RecordValue::default(),
         extensible: true,
-        cube_shape: cube_shape.clone(),
-        tile_shape: streamed.tile_shape.clone(),
+        cube_shape,
+        tile_shape: streamed.tile_shape,
         file_seq_nr: if streamed.row_count == 0 { -1 } else { 0 },
         file_offset: 0,
     };
@@ -843,11 +964,11 @@ pub(super) fn install_streamed_tiled_primitive_column(
             let header = TiledStManHeader {
                 big_endian: streamed.big_endian,
                 seq_nr: dm_seq_nr,
-                nrrow: streamed.row_count as u64,
+                nrrow,
                 col_data_types: vec![data_type],
                 hypercolumn_name: dm_name.to_string(),
                 max_cache_size: 0,
-                nrdim: (streamed.cell_shape.len() + 1) as u32,
+                nrdim,
                 files,
                 cubes: if streamed.row_count == 0 {
                     vec![]
@@ -855,24 +976,18 @@ pub(super) fn install_streamed_tiled_primitive_column(
                     vec![real_cube]
                 },
             };
-            let variant = TiledVariant::Column {
-                default_tile_shape: streamed
-                    .tile_shape
-                    .iter()
-                    .map(|&value| value as i32)
-                    .collect(),
-            };
+            let variant = TiledVariant::Column { default_tile_shape };
             write_tiled_header(&header_path, &variant, &header)?;
         }
         StreamedTiledPrimitiveVariant::Shape => {
             let header = TiledStManHeader {
                 big_endian: streamed.big_endian,
                 seq_nr: dm_seq_nr,
-                nrrow: streamed.row_count as u64,
+                nrrow,
                 col_data_types: vec![data_type],
                 hypercolumn_name: dm_name.to_string(),
                 max_cache_size: 0,
-                nrdim: (streamed.cell_shape.len() + 1) as u32,
+                nrdim,
                 files,
                 cubes: if streamed.row_count == 0 {
                     vec![TsmCubeInfo {
@@ -898,27 +1013,15 @@ pub(super) fn install_streamed_tiled_primitive_column(
                 },
             };
             let variant = TiledVariant::Shape {
-                default_tile_shape: streamed
-                    .tile_shape
-                    .iter()
-                    .map(|&value| value as i32)
-                    .collect(),
+                default_tile_shape,
                 nr_used_row_map: if streamed.row_count == 0 { 0 } else { 1 },
-                row_map: if streamed.row_count == 0 {
-                    vec![]
-                } else {
-                    vec![(streamed.row_count - 1) as u32]
-                },
+                row_map: last_row_u32.into_iter().collect(),
                 cube_map: if streamed.row_count == 0 {
                     vec![]
                 } else {
                     vec![1]
                 },
-                pos_map: if streamed.row_count == 0 {
-                    vec![]
-                } else {
-                    vec![(streamed.row_count - 1) as u32]
-                },
+                pos_map: last_row_u32.into_iter().collect(),
             };
             write_tiled_header(&header_path, &variant, &header)?;
         }
@@ -926,4 +1029,241 @@ pub(super) fn install_streamed_tiled_primitive_column(
 
     invalidate_shared_tile_cache_for_table(table_path);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn padded_single_tile_push_f64_rows_and_repeated_rows_do_not_misalign() {
+        for big_endian in [false, true] {
+            let dir = tempdir().expect("tempdir");
+            let table_path = dir.path().join("f64.table");
+            let mut writer = StreamingTiledPrimitiveWriter::create_column(
+                dir.path().join("UVW.tmp"),
+                3,
+                vec![3],
+                vec![4, 2],
+                StreamedTiledPrimitiveType::Float64,
+                4096,
+                big_endian,
+            )
+            .expect("create f64 writer");
+            let rows = [[1.0_f64, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]];
+            writer.push_f64_rows(&rows).expect("push_f64_rows");
+            let streamed = writer.finish().expect("finish");
+            install_streamed_tiled_column_primitive_column(&table_path, 0, "UVW", streamed)
+                .expect("install");
+
+            let (_, header) = read_tiled_header(&table_path.join("table.f0")).expect("header");
+            let file_data = std::fs::read(tsm_data_path(&table_path, 0, 0)).expect("tsm");
+            let (bucket_size, offsets) =
+                checked_tile_layout(&header.col_data_types, &header.cubes[0].tile_shape)
+                    .expect("layout");
+            let raw = reconstruct_cube_column(
+                &file_data,
+                0,
+                &header.cubes[0].cube_shape,
+                &header.cubes[0].tile_shape,
+                offsets[0],
+                bucket_size,
+                CasacoreDataType::TpDouble,
+                8,
+            )
+            .expect("reconstruct");
+            let expected: Vec<f64> = rows.into_iter().flatten().collect();
+            let actual: Vec<f64> = raw
+                .chunks_exact(8)
+                .map(|b| decode_f64_scalar(b, big_endian))
+                .collect();
+            assert_eq!(actual, expected);
+
+            // Repeated 2-D f32 rows into a padded single tile [4, 3, 2] for cell [2, 3].
+            let f32_path = dir.path().join("f32.table");
+            let mut f32_writer = StreamingTiledPrimitiveWriter::create_shape(
+                dir.path().join("WEIGHT.tmp"),
+                3,
+                vec![2, 3],
+                vec![4, 3, 2],
+                StreamedTiledPrimitiveType::Float32,
+                4096,
+                big_endian,
+            )
+            .expect("create f32 writer");
+            let cell = [1.5_f32, 2.5, 3.5, 4.5, 5.5, 6.5];
+            f32_writer
+                .push_repeated_f32_row(&cell, 3)
+                .expect("push_repeated_f32_row");
+            let streamed_f32 = f32_writer.finish().expect("finish f32");
+            install_streamed_tiled_shape_primitive_column(&f32_path, 0, "WEIGHT", streamed_f32)
+                .expect("install f32");
+            let (_, header) = read_tiled_header(&f32_path.join("table.f0")).expect("header");
+            let file_data = std::fs::read(tsm_data_path(&f32_path, 0, 0)).expect("tsm");
+            let (bucket_size, offsets) =
+                checked_tile_layout(&header.col_data_types, &header.cubes[1].tile_shape)
+                    .expect("layout");
+            let raw = reconstruct_cube_column(
+                &file_data,
+                0,
+                &header.cubes[1].cube_shape,
+                &header.cubes[1].tile_shape,
+                offsets[0],
+                bucket_size,
+                CasacoreDataType::TpFloat,
+                4,
+            )
+            .expect("reconstruct f32");
+            let actual_f32: Vec<f32> = raw
+                .chunks_exact(4)
+                .map(|b| decode_f32_scalar(b, big_endian))
+                .collect();
+            let expected_f32: Vec<f32> = std::iter::repeat_n(cell, 3).flatten().collect();
+            assert_eq!(actual_f32, expected_f32);
+        }
+    }
+
+    #[test]
+    fn type_checks_partial_bool_padding_zero_row_install_and_0d_scalars() {
+        let dir = tempdir().expect("tempdir");
+
+        // Type mismatches must be rejected on all paths, including empty and fast paths.
+        let mut f32_writer = StreamingTiledPrimitiveWriter::create_column(
+            dir.path().join("f32_type.tmp"),
+            2,
+            vec![2],
+            vec![2, 2],
+            StreamedTiledPrimitiveType::Float32,
+            4096,
+            false,
+        )
+        .expect("create f32");
+        assert!(f32_writer.push_repeated_bool_fill_row(true, 1).is_err());
+        assert!(f32_writer.push_repeated_bool_fill_row(false, 1).is_err());
+        assert!(f32_writer.push_bool_fill_rows(&[]).is_err());
+        assert!(f32_writer.push_f64_rows(&[[1.0_f64]]).is_err());
+        assert_eq!(f32_writer.rows_written, 0);
+
+        // Mid-batch bad row length in push_f64_rows must fail without mutating rows_written.
+        let mut f64_writer = StreamingTiledPrimitiveWriter::create_column(
+            dir.path().join("f64_atomic.tmp"),
+            2,
+            vec![2],
+            vec![2, 2],
+            StreamedTiledPrimitiveType::Float64,
+            4096,
+            false,
+        )
+        .expect("create f64");
+        assert!(
+            f64_writer
+                .push_f64_rows(&[vec![1.0, 2.0], vec![3.0]])
+                .is_err()
+        );
+        assert_eq!(f64_writer.rows_written, 0);
+
+        // Repeated bool fill matches per-row bool fill byte-for-byte on partial edge tiles.
+        let repeated_path = dir.path().join("flag_rep.tmp");
+        let per_row_path = dir.path().join("flag_row.tmp");
+        let mut rep_writer = StreamingTiledPrimitiveWriter::create_shape(
+            &repeated_path,
+            3,
+            vec![2, 3],
+            vec![2, 2, 2],
+            StreamedTiledPrimitiveType::Bool,
+            4096,
+            false,
+        )
+        .expect("rep");
+        rep_writer
+            .push_repeated_bool_fill_row(true, 3)
+            .expect("rep fill");
+        rep_writer.finish().expect("finish rep");
+        let mut row_writer = StreamingTiledPrimitiveWriter::create_shape(
+            &per_row_path,
+            3,
+            vec![2, 3],
+            vec![2, 2, 2],
+            StreamedTiledPrimitiveType::Bool,
+            4096,
+            false,
+        )
+        .expect("row");
+        for _ in 0..3 {
+            row_writer.push_bool_fill_row(true).expect("row fill");
+        }
+        row_writer.finish().expect("finish row");
+        assert_eq!(
+            std::fs::read(&repeated_path).expect("rep bytes"),
+            std::fs::read(&per_row_path).expect("row bytes")
+        );
+
+        // Zero-row install leaves no orphaned TSM0 file.
+        let empty_table = dir.path().join("empty.table");
+        let empty_tmp = dir.path().join("empty.tmp");
+        let empty_writer = StreamingTiledPrimitiveWriter::create_shape(
+            &empty_tmp,
+            0,
+            vec![2],
+            vec![2, 2],
+            StreamedTiledPrimitiveType::Float32,
+            4096,
+            false,
+        )
+        .expect("empty");
+        let streamed_empty = empty_writer.finish().expect("finish empty");
+        install_streamed_tiled_shape_primitive_column(&empty_table, 0, "W", streamed_empty)
+            .expect("install empty");
+        assert!(!tsm_data_path(&empty_table, 0, 0).exists());
+        assert!(!empty_tmp.exists());
+
+        // 0-D scalar cells must preserve pushed values rather than dropping them.
+        let scalar_table = dir.path().join("scalar.table");
+        let mut scalar_writer = StreamingTiledPrimitiveWriter::create_column(
+            dir.path().join("scalar.tmp"),
+            2,
+            vec![],
+            vec![2],
+            StreamedTiledPrimitiveType::Float32,
+            4096,
+            false,
+        )
+        .expect("scalar");
+        scalar_writer.push_f32_row(&[42.5]).expect("row 0");
+        scalar_writer.push_f32_row(&[-7.25]).expect("row 1");
+        let streamed_scalar = scalar_writer.finish().expect("finish scalar");
+        install_streamed_tiled_column_primitive_column(&scalar_table, 0, "S", streamed_scalar)
+            .expect("install scalar");
+        let bytes = std::fs::read(tsm_data_path(&scalar_table, 0, 0)).expect("scalar tsm");
+        assert_eq!(decode_f32_scalar(&bytes[0..4], false), 42.5);
+        assert_eq!(decode_f32_scalar(&bytes[4..8], false), -7.25);
+
+        // Bounds checks reject > i32::MAX tile extents and > u32::MAX + 1 Shape rows.
+        assert!(
+            StreamingTiledPrimitiveWriter::create_column(
+                dir.path().join("bad_i32.tmp"),
+                1,
+                vec![2],
+                vec![(i32::MAX as usize) + 1, 1],
+                StreamedTiledPrimitiveType::Float32,
+                4096,
+                false,
+            )
+            .is_err()
+        );
+        #[cfg(target_pointer_width = "64")]
+        assert!(
+            StreamingTiledPrimitiveWriter::create_shape(
+                dir.path().join("bad_u32.tmp"),
+                (u32::MAX as usize) + 2,
+                vec![2],
+                vec![2, 1],
+                StreamedTiledPrimitiveType::Float32,
+                4096,
+                false,
+            )
+            .is_err()
+        );
+    }
 }

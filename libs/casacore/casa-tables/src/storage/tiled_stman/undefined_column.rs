@@ -37,20 +37,45 @@ pub fn install_undefined_tiled_shape_column(
     cell_rank: usize,
     default_tile_shape: &[usize],
 ) -> Result<(), StorageError> {
-    if default_tile_shape.len() != cell_rank + 1 {
+    let Some(expected_rank) = cell_rank.checked_add(1) else {
+        return Err(StorageError::FormatMismatch(format!(
+            "cell rank {cell_rank} overflows tile rank"
+        )));
+    };
+    if default_tile_shape.len() != expected_rank {
         return Err(StorageError::FormatMismatch(format!(
             "default tile shape {default_tile_shape:?} does not fit cells of rank {cell_rank}"
         )));
     }
+    let nrdim = u32::try_from(expected_rank).map_err(|_| {
+        StorageError::FormatMismatch(format!("tile rank {expected_rank} exceeds u32"))
+    })?;
+    let nrrow = u64::try_from(row_count)
+        .map_err(|_| StorageError::FormatMismatch(format!("row count {row_count} exceeds u64")))?;
+    let default_tile_shape_i32 = default_tile_shape
+        .iter()
+        .map(|&extent| {
+            if extent == 0 {
+                return Err(StorageError::FormatMismatch(format!(
+                    "default tile shape {default_tile_shape:?} must have positive extents"
+                )));
+            }
+            i32::try_from(extent).map_err(|_| {
+                StorageError::FormatMismatch(format!(
+                    "default tile extent {extent} exceeds casacore i32 limit"
+                ))
+            })
+        })
+        .collect::<Result<Vec<i32>, _>>()?;
     std::fs::create_dir_all(table_path)?;
     let header = TiledStManHeader {
         big_endian: cfg!(target_endian = "big"),
         seq_nr: dm_seq_nr,
-        nrrow: row_count as u64,
+        nrrow,
         col_data_types: vec![value_type.casacore_type()],
         hypercolumn_name: dm_name.to_string(),
         max_cache_size: 0,
-        nrdim: (cell_rank + 1) as u32,
+        nrdim,
         files: Vec::new(),
         cubes: vec![TsmCubeInfo {
             values: RecordValue::default(),
@@ -62,10 +87,7 @@ pub fn install_undefined_tiled_shape_column(
         }],
     };
     let variant = TiledVariant::Shape {
-        default_tile_shape: default_tile_shape
-            .iter()
-            .map(|&extent| extent as i32)
-            .collect(),
+        default_tile_shape: default_tile_shape_i32,
         nr_used_row_map: 0,
         row_map: Vec::new(),
         cube_map: Vec::new(),
@@ -138,5 +160,46 @@ mod tests {
         )
         .expect_err("rank mismatch");
         assert!(error.to_string().contains("rank 3"), "{error}");
+    }
+
+    #[test]
+    fn invalid_rank_zero_extent_and_i32_overflow_are_refused() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        assert!(
+            install_undefined_tiled_shape_column(
+                directory.path(),
+                0,
+                "FLAG_CATEGORY",
+                1,
+                StreamedTiledPrimitiveType::Bool,
+                usize::MAX,
+                &[],
+            )
+            .is_err()
+        );
+        assert!(
+            install_undefined_tiled_shape_column(
+                directory.path(),
+                0,
+                "FLAG_CATEGORY",
+                1,
+                StreamedTiledPrimitiveType::Bool,
+                2,
+                &[2, 0, 4],
+            )
+            .is_err()
+        );
+        assert!(
+            install_undefined_tiled_shape_column(
+                directory.path(),
+                0,
+                "FLAG_CATEGORY",
+                1,
+                StreamedTiledPrimitiveType::Bool,
+                1,
+                &[(i32::MAX as usize) + 1, 4],
+            )
+            .is_err()
+        );
     }
 }
