@@ -23,7 +23,10 @@ pub fn first_matching_row(
     super::mscal_lookup::bind(&mut predicate, table, sel.style)?;
     super::mscal_help::fold_filter(&mut predicate, table, sel.style)?;
     let mut indices = Vec::new();
-    let scalar_guard = super::type_check::check_guard(&predicate, table, |i| indices.push(i))?;
+    let scalar_guard =
+        super::type_check::check_guard_with_style(&predicate, table, Some(sel.style), |i| {
+            indices.push(i)
+        })?;
     let columns = table.schema().map(|schema| {
         if !scalar_guard {
             indices.clear();
@@ -139,6 +142,122 @@ pub(super) fn matches_where(
             op: BinaryOp::And,
             right,
         } => Ok(matches(left)? && matches(right)?),
+        _ if scalar_guard => super::eval::eval_expr_guarded(expr, context)?.to_bool(),
         _ => eval_expr(expr, context)?.to_bool(),
+    }
+}
+
+pub(super) fn has_and_or(expr: &Expr) -> bool {
+    use super::ast::{InSetElement, IndexElement};
+    match expr {
+        Expr::Binary {
+            op: BinaryOp::And | BinaryOp::Or,
+            ..
+        } => true,
+        Expr::Unary { operand, .. } | Expr::IsNull { expr: operand, .. } => has_and_or(operand),
+        Expr::Binary { left, right, .. }
+        | Expr::Like {
+            expr: left,
+            pattern: right,
+            ..
+        }
+        | Expr::RegexMatch {
+            expr: left,
+            pattern: right,
+            ..
+        } => has_and_or(left) || has_and_or(right),
+        Expr::Between {
+            expr, low, high, ..
+        } => has_and_or(expr) || has_and_or(low) || has_and_or(high),
+        Expr::In { expr, values, .. } => has_and_or(expr) || values.iter().any(has_and_or),
+        Expr::InSet { expr, elements, .. } => {
+            has_and_or(expr)
+                || elements.iter().any(|elem| match elem {
+                    InSetElement::Value(v) => has_and_or(v),
+                    InSetElement::Range { start, end, step } => {
+                        [start, end, step].into_iter().flatten().any(has_and_or)
+                    }
+                })
+        }
+        Expr::FunctionCall { args, .. } | Expr::ArrayLiteral(args) => args.iter().any(has_and_or),
+        Expr::ArrayIndex { array, indices } => {
+            has_and_or(array)
+                || indices.iter().any(|elem| match elem {
+                    IndexElement::Single(idx) => has_and_or(idx),
+                    IndexElement::Slice { start, end, step } => {
+                        [start, end, step].into_iter().flatten().any(has_and_or)
+                    }
+                })
+        }
+        _ => false,
+    }
+}
+
+// Guards may only skip a right operand that cannot broadcast into an array.
+pub(super) fn is_scalar_expr(expr: &Expr, row: &RecordValue) -> bool {
+    use super::ast::{InSetElement, IndexElement, Literal};
+    use super::eval::ExprValue;
+    match expr {
+        Expr::Literal(Literal::Null)
+        | Expr::ArrayLiteral(_)
+        | Expr::Star
+        | Expr::Subquery(_)
+        | Expr::Aggregate { .. }
+        | Expr::BoundRowLookup { .. }
+        | Expr::BoundRowFunction(_) => false,
+        Expr::Literal(_) | Expr::RowNumber => true,
+        Expr::PreparedConstant(value) => !matches!(
+            value.as_ref(),
+            ExprValue::Array(_) | ExprValue::MaskedArray(..) | ExprValue::Null
+        ),
+        Expr::ColumnRef(column) => matches!(row.get(&column.column), Some(Value::Scalar(_))),
+        Expr::ArrayIndex { array, indices } => {
+            matches!(
+                array.as_ref(),
+                Expr::ColumnRef(column)
+                    if matches!(row.get(&column.column), Some(Value::Array(arr)) if arr.ndim() == indices.len())
+            ) && indices.iter().all(
+                |index| matches!(index, IndexElement::Single(expr) if is_scalar_expr(expr, row)),
+            )
+        }
+        Expr::Unary { operand, .. } | Expr::IsNull { expr: operand, .. } => {
+            is_scalar_expr(operand, row)
+        }
+        Expr::Binary { left, right, .. }
+        | Expr::Like {
+            expr: left,
+            pattern: right,
+            ..
+        }
+        | Expr::RegexMatch {
+            expr: left,
+            pattern: right,
+            ..
+        } => is_scalar_expr(left, row) && is_scalar_expr(right, row),
+        Expr::Between {
+            expr, low, high, ..
+        } => is_scalar_expr(expr, row) && is_scalar_expr(low, row) && is_scalar_expr(high, row),
+        Expr::In { expr, values, .. } => {
+            is_scalar_expr(expr, row) && values.iter().all(|v| is_scalar_expr(v, row))
+        }
+        Expr::InSet { expr, elements, .. } => {
+            is_scalar_expr(expr, row)
+                && elements.iter().all(|elem| match elem {
+                    InSetElement::Value(v) => is_scalar_expr(v, row),
+                    InSetElement::Range { start, end, step } => [start, end, step]
+                        .into_iter()
+                        .flatten()
+                        .all(|v| is_scalar_expr(v, row)),
+                })
+        }
+        Expr::FunctionCall { name, args } => {
+            if super::functions::has_udf(name) {
+                return false;
+            }
+            let lower = name.to_ascii_lowercase();
+            super::type_check::is_always_scalar_builtin(&lower)
+                || (super::type_check::is_scalar_preserving_builtin(&lower)
+                    && args.iter().all(|arg| is_scalar_expr(arg, row)))
+        }
     }
 }

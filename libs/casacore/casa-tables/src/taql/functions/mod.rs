@@ -429,46 +429,76 @@ fn radians_to_dms(rad: f64) -> String {
 /// - `YYYY-MM-DDThh:mm:ss[.sss]`
 /// - `YYYY/MM/DD/hh:mm:ss[.sss]`
 fn parse_datetime_to_mjd(s: &str) -> Result<f64, TaqlError> {
-    // Normalise separators
-    let s = s.replace('T', " ").replace('/', "-");
-    let parts: Vec<&str> = s.splitn(2, ' ').collect();
-    let date_part = parts[0];
-    let time_part = parts.get(1).unwrap_or(&"00:00:00");
-
-    let date_fields: Vec<&str> = date_part.split('-').collect();
-    if date_fields.len() < 3 {
+    let trimmed = s.trim();
+    let (date_raw, mut time_part) = match trimmed.split_once(['T', ' ']) {
+        Some((date, time)) => (date, Some(time.trim())),
+        None => (trimmed, None),
+    };
+    let date_fields: Vec<&str> = if date_raw.contains('/') {
+        let mut fields: Vec<&str> = date_raw.split('/').collect();
+        if fields.len() == 4 && time_part.is_none() {
+            time_part = fields.pop();
+        }
+        fields
+    } else if date_raw.contains('-') {
+        date_raw.split('-').collect()
+    } else {
         return Err(TaqlError::TypeError {
-            message: format!("cannot parse date from '{}'", parts[0]),
+            message: format!("cannot parse date from '{s}'"),
+        });
+    };
+    if date_fields.len() != 3 {
+        return Err(TaqlError::TypeError {
+            message: format!("cannot parse date from '{s}'"),
         });
     }
     let y: i32 = date_fields[0].parse().map_err(|_| TaqlError::TypeError {
-        message: format!("invalid year in '{date_part}'"),
+        message: format!("invalid year in '{s}'"),
     })?;
     let m: u32 = date_fields[1].parse().map_err(|_| TaqlError::TypeError {
-        message: format!("invalid month in '{date_part}'"),
+        message: format!("invalid month in '{s}'"),
     })?;
     let d: u32 = date_fields[2].parse().map_err(|_| TaqlError::TypeError {
-        message: format!("invalid day in '{date_part}'"),
+        message: format!("invalid day in '{s}'"),
     })?;
 
     let mjd_date = ymd_to_mjd(y, m, d);
 
-    // Parse time
-    let time_fields: Vec<&str> = time_part.split(':').collect();
-    let h: f64 = time_fields
-        .first()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0.0);
-    let min: f64 = time_fields
-        .get(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0.0);
-    let sec: f64 = time_fields
-        .get(2)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0.0);
-
-    let frac_day = (h * 3600.0 + min * 60.0 + sec) / 86400.0;
+    let frac_day = if let Some(time_str) = time_part {
+        let time_fields: Vec<&str> = time_str.split(':').collect();
+        if time_fields.is_empty() || time_fields.len() > 3 {
+            return Err(TaqlError::TypeError {
+                message: format!("invalid time in '{s}'"),
+            });
+        }
+        let h: u32 = time_fields[0].parse().map_err(|_| TaqlError::TypeError {
+            message: format!("invalid hour in '{s}'"),
+        })?;
+        let min: u32 = match time_fields.get(1) {
+            Some(field) => field.parse().map_err(|_| TaqlError::TypeError {
+                message: format!("invalid minute in '{s}'"),
+            })?,
+            None => 0,
+        };
+        let sec: f64 = match time_fields.get(2) {
+            Some(field) => {
+                let starts_digit = field.bytes().next().is_some_and(|b| b.is_ascii_digit());
+                let parsed: f64 = field.parse().map_err(|_| TaqlError::TypeError {
+                    message: format!("invalid second in '{s}'"),
+                })?;
+                if !starts_digit || !parsed.is_finite() {
+                    return Err(TaqlError::TypeError {
+                        message: format!("invalid second in '{s}'"),
+                    });
+                }
+                parsed
+            }
+            None => 0.0,
+        };
+        (f64::from(h) * 3600.0 + f64::from(min) * 60.0 + sec) / 86400.0
+    } else {
+        0.0
+    };
     Ok(mjd_date + frac_day)
 }
 

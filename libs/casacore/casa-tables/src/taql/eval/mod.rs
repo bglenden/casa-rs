@@ -541,10 +541,37 @@ pub(super) fn reads_current_row(expr: &Expr) -> bool {
 
 /// Evaluate an expression against a row context.
 pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlError> {
+    eval_expr_inner::<false>(expr, ctx)
+}
+
+/// Evaluate a statically validated scalar WHERE expression while
+/// short-circuiting scalar Boolean `AND` and `OR` subexpressions left to right.
+pub(super) fn eval_expr_guarded(
+    expr: &Expr,
+    ctx: &EvalContext<'_>,
+) -> Result<ExprValue, TaqlError> {
+    eval_expr_inner::<true>(expr, ctx)
+}
+
+fn eval_expr_inner<const GUARDED: bool>(
+    expr: &Expr,
+    ctx: &EvalContext<'_>,
+) -> Result<ExprValue, TaqlError> {
+    let eval = |child| eval_expr_inner::<GUARDED>(child, ctx);
     match expr {
         Expr::Literal(lit) => Ok(eval_literal(lit)),
         Expr::PreparedConstant(value) => Ok((**value).clone()),
-        Expr::ArrayLiteral(values) => arrays::literal(values, ctx),
+        Expr::ArrayLiteral(values) => {
+            if GUARDED && values.iter().any(super::selection_filter::has_and_or) {
+                let mut evaluated = Vec::with_capacity(values.len());
+                for value in values {
+                    evaluated.push(Expr::PreparedConstant(std::sync::Arc::new(eval(value)?)));
+                }
+                arrays::literal(&evaluated, ctx)
+            } else {
+                arrays::literal(values, ctx)
+            }
+        }
         Expr::ColumnRef(col_ref) => column_value(col_ref, ctx).map(ExprValue::from),
         Expr::BoundRowLookup {
             original,
@@ -552,7 +579,7 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlEr
             values,
             missing,
         } => {
-            let ExprValue::Int(row) = eval_expr(index, ctx)? else {
+            let ExprValue::Int(row) = eval(index)? else {
                 return Err(TaqlError::TypeError {
                     message: format!("{original} requires an integer row ID"),
                 });
@@ -566,12 +593,23 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlEr
         }
         Expr::BoundRowFunction(function) => function.evaluate(ctx),
         Expr::Unary { op, operand } => {
-            let val = eval_expr(operand, ctx)?;
+            let val = eval(operand)?;
             eval_unary(*op, val)
         }
         Expr::Binary { left, op, right } => {
-            let lval = eval_expr(left, ctx)?;
-            let rval = eval_expr(right, ctx)?;
+            if GUARDED && matches!(op, BinaryOp::And | BinaryOp::Or) {
+                let lval = eval(left)?;
+                if let ExprValue::Bool(b) = lval {
+                    let short_val = *op == BinaryOp::Or;
+                    if b == short_val && super::selection_filter::is_scalar_expr(right, ctx.row) {
+                        return Ok(ExprValue::Bool(short_val));
+                    }
+                }
+                let rval = eval(right)?;
+                return eval_binary(*op, lval, rval);
+            }
+            let lval = eval(left)?;
+            let rval = eval(right)?;
             eval_binary(*op, lval, rval)
         }
         Expr::Between {
@@ -580,9 +618,9 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlEr
             high,
             negated,
         } => {
-            let val = eval_expr(expr, ctx)?;
-            let lo = eval_expr(low, ctx)?;
-            let hi = eval_expr(high, ctx)?;
+            let val = eval(expr)?;
+            let lo = eval(low)?;
+            let hi = eval(high)?;
             // NULL propagation
             if val.is_null() || lo.is_null() || hi.is_null() {
                 return Ok(ExprValue::Null);
@@ -597,13 +635,13 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlEr
             values,
             negated,
         } => {
-            let val = eval_expr(expr, ctx)?;
+            let val = eval(expr)?;
             if val.is_null() {
                 return Ok(ExprValue::Null);
             }
             let mut found = false;
             for v in values {
-                let item = eval_expr(v, ctx)?;
+                let item = eval(v)?;
                 match item {
                     ExprValue::Array(arr) => {
                         if contains_equal(&val, &arr.data)? {
@@ -626,8 +664,8 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlEr
             negated,
             case_insensitive,
         } => {
-            let val = eval_expr(expr, ctx)?;
-            let pat = eval_expr(pattern, ctx)?;
+            let val = eval(expr)?;
+            let pat = eval(pattern)?;
             if val.is_null() || pat.is_null() {
                 return Ok(ExprValue::Null);
             }
@@ -650,7 +688,7 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlEr
             }
         }
         Expr::IsNull { expr, negated } => {
-            let val = eval_expr(expr, ctx)?;
+            let val = eval(expr)?;
             let is_null = val.is_null();
             Ok(ExprValue::Bool(if *negated { !is_null } else { is_null }))
         }
@@ -659,48 +697,16 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlEr
             pattern,
             negated,
         } => {
-            let val = eval_expr(expr, ctx)?;
-            let pat = eval_expr(pattern, ctx)?;
-            if val.is_null() || pat.is_null() {
-                return Ok(ExprValue::Null);
-            }
-            let s = match &val {
-                ExprValue::String(s) => s.as_str(),
-                _ => {
-                    return Err(TaqlError::TypeError {
-                        message: format!("regex match requires String, got {}", val.type_name()),
-                    });
-                }
-            };
-            let (re_pattern, case_insensitive) = match &pat {
-                ExprValue::String(p) => (p.as_str(), false),
-                ExprValue::Regex { pattern, flags } => (pattern.as_str(), flags.contains('i')),
-                _ => {
-                    return Err(TaqlError::TypeError {
-                        message: format!(
-                            "regex pattern must be String or Regex, got {}",
-                            pat.type_name()
-                        ),
-                    });
-                }
-            };
-            let re_str = if case_insensitive {
-                format!("(?i){re_pattern}")
-            } else {
-                re_pattern.to_string()
-            };
-            let re = regex::Regex::new(&re_str).map_err(|e| TaqlError::TypeError {
-                message: format!("invalid regex: {e}"),
-            })?;
-            let matched = re.is_match(s);
-            Ok(ExprValue::Bool(if *negated { !matched } else { matched }))
+            let val = eval(expr)?;
+            let pat = eval(pattern)?;
+            eval_regex_match(&val, &pat, *negated)
         }
         Expr::InSet {
             expr,
             elements,
             negated,
         } => {
-            let val = eval_expr(expr, ctx)?;
+            let val = eval(expr)?;
             if val.is_null() {
                 return Ok(ExprValue::Null);
             }
@@ -711,7 +717,7 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlEr
             if let Some(sample) = indices::column_sample(array, indices, ctx)? {
                 return Ok(sample);
             }
-            let arr_val = eval_expr(array, ctx)?;
+            let arr_val = eval(array)?;
             let Some((values, mask)) = arr_val.array_with_mask() else {
                 return Err(TaqlError::TypeError {
                     message: format!("array indexing requires Array, got {}", arr_val.type_name()),
@@ -726,7 +732,14 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlEr
             // we return Null. Full subquery support needs the executor.
             Ok(ExprValue::Null)
         }
-        Expr::FunctionCall { name, args } => super::functions::eval_call(name, args, ctx),
+        Expr::FunctionCall { name, args } => {
+            if GUARDED && args.iter().any(super::selection_filter::has_and_or) {
+                let values = args.iter().map(eval).collect::<Result<Vec<_>, _>>()?;
+                super::functions::call_function(name, &values, ctx)
+            } else {
+                super::functions::eval_call(name, args, ctx)
+            }
+        }
         Expr::Aggregate { .. } => {
             // Aggregates are handled at the execution level, not per-row evaluation.
             Err(TaqlError::TypeError {
@@ -734,6 +747,46 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<ExprValue, TaqlEr
             })
         }
     }
+}
+
+fn eval_regex_match(
+    val: &ExprValue,
+    pat: &ExprValue,
+    negated: bool,
+) -> Result<ExprValue, TaqlError> {
+    if val.is_null() || pat.is_null() {
+        return Ok(ExprValue::Null);
+    }
+    let s = match val {
+        ExprValue::String(s) => s.as_str(),
+        _ => {
+            return Err(TaqlError::TypeError {
+                message: format!("regex match requires String, got {}", val.type_name()),
+            });
+        }
+    };
+    let (re_pattern, case_insensitive) = match pat {
+        ExprValue::String(p) => (p.as_str(), false),
+        ExprValue::Regex { pattern, flags } => (pattern.as_str(), flags.contains('i')),
+        _ => {
+            return Err(TaqlError::TypeError {
+                message: format!(
+                    "regex pattern must be String or Regex, got {}",
+                    pat.type_name()
+                ),
+            });
+        }
+    };
+    let re_str = if case_insensitive {
+        format!("(?i){re_pattern}")
+    } else {
+        re_pattern.to_string()
+    };
+    let re = regex::Regex::new(&re_str).map_err(|e| TaqlError::TypeError {
+        message: format!("invalid regex: {e}"),
+    })?;
+    let matched = re.is_match(s);
+    Ok(ExprValue::Bool(if negated { !matched } else { matched }))
 }
 
 /// Test `val` (non-NULL) for membership in the elements of an `IN [...]`
@@ -1323,5 +1376,7 @@ pub(super) fn eval_array_index(
     ))
 }
 
+#[cfg(test)]
+mod guard_tests;
 #[cfg(test)]
 mod tests;
