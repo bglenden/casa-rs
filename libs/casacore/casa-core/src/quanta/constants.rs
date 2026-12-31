@@ -85,35 +85,35 @@ define_constant!(
 
 define_constant!(
     vacuum_permeability,
-    1.256_637_061_435_917_3e-6,
+    4.0e-7 * std::f64::consts::PI,
     "H/m",
     "Permeability of vacuum μ₀ = 4π × 10⁻⁷ (H/m)."
 );
 
 define_constant!(
     vacuum_permittivity,
-    8.854_187_817_620_39e-12,
+    1.0 / (4.0e-7 * std::f64::consts::PI * 2.997_924_58e8 * 2.997_924_58e8),
     "F/m",
     "Permittivity of vacuum ε₀ = 1/(μ₀ c²) (F/m)."
 );
 
 define_constant!(
     boltzmann,
-    1.380_657_4e-23,
+    8.314_510 / 6.022_136_7e23,
     "J/K",
     "Boltzmann constant k = R/Nₐ (J/K)."
 );
 
 define_constant!(
     faraday,
-    96_485.309,
+    6.022_136_7e23 * 1.602_177_33e-19,
     "C/mol",
     "Faraday constant F = Nₐ e (C/mol)."
 );
 
 define_constant!(
     electron_mass,
-    9.109_389_7e-31,
+    1.672_623_1e-27 / 1_836.152_701,
     "kg",
     "Electron mass mₑ = mₚ / (mₚ/mₑ) (kg)."
 );
@@ -131,7 +131,7 @@ define_constant!(solar_radius, 6.9599e8, "m", "Solar radius R₀ (m).");
 
 define_constant!(
     iau_k2,
-    2.959_122_082_855_911e-4,
+    0.017_202_098_95 * 0.017_202_098_95,
     "AU3/d2/S0",
     "IAU Gaussian gravitational constant squared k² (AU³ d⁻² S₀⁻¹)."
 );
@@ -155,22 +155,30 @@ mod tests {
     #[test]
     fn speed_of_light() {
         let val = c();
-        assert!(close(val.value(), 2.997_924_58e8, 1e-12));
+        assert!(close(val.value(), 2.997_924_58e8, 1e-15));
         assert_eq!(val.unit().name(), "m/s");
     }
 
     #[test]
     fn planck() {
         let val = h();
-        assert!(close(val.value(), 6.626_075_5e-34, 1e-12));
+        assert!(close(val.value(), 6.626_075_5e-34, 1e-15));
     }
 
     #[test]
-    fn boltzmann_from_r_na() {
-        let k_val = boltzmann();
-        // k = R / NA
-        let expected = 8.314_510 / 6.022_136_7e23;
-        assert!(close(k_val.value(), expected, 1e-6));
+    fn derived_constants_match_casacore_qc_formulas() {
+        assert_eq!(boltzmann().value(), 8.314_510_f64 / 6.022_136_7e23);
+        assert_eq!(electron_mass().value(), 1.672_623_1e-27_f64 / 1_836.152_701);
+        assert_eq!(faraday().value(), 6.022_136_7e23_f64 * 1.602_177_33e-19);
+        assert_eq!(vacuum_permeability().value(), 4.0e-7 * std::f64::consts::PI);
+        assert_eq!(
+            vacuum_permittivity().value(),
+            1.0 / (4.0e-7 * std::f64::consts::PI * 2.997_924_58e8 * 2.997_924_58e8)
+        );
+        assert_eq!(
+            iau_k2().value(),
+            0.017_202_098_95_f64 * 0.017_202_098_95_f64
+        );
     }
 
     #[test]
@@ -185,6 +193,6 @@ mod tests {
         let ft = full_turn();
         let rad_unit = crate::quanta::unit::Unit::new("rad").unwrap();
         let in_rad = ft.get_value_in(&rad_unit).unwrap();
-        assert!(close(in_rad, 2.0 * std::f64::consts::PI, 1e-12));
+        assert!(close(in_rad, 2.0 * std::f64::consts::PI, 1e-15));
     }
 }

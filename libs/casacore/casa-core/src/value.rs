@@ -71,7 +71,7 @@ pub use ndarray::{Array2, Array3, ArrayD};
 /// (element kind plus scalar/array rank) see [`TypeTag`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PrimitiveType {
-    /// Boolean (`Bool` in C++ casacore). On-disk width: 1 byte.
+    /// Boolean (`Bool` in C++ casacore). On-disk width: 1 byte for scalars (bit-packed for casacore arrays).
     Bool,
     /// Unsigned 8-bit integer (`uChar` in C++ casacore). On-disk width: 1 byte.
     UInt8,
@@ -139,7 +139,7 @@ impl PrimitiveType {
 pub enum ValueRank {
     /// A single element with no array dimensions.
     Scalar,
-    /// An N-dimensional array of one or more elements.
+    /// An N-dimensional array of zero or more elements.
     Array,
 }
 
@@ -502,85 +502,92 @@ impl ArrayValue {
     /// assert_eq!(arr.shape(), &[3]);
     /// ```
     pub fn from_bool_vec(values: Vec<bool>) -> Self {
-        Self::Bool(Array1::from_vec(values).into_dyn())
+        Self::Bool(vec_to_arrayd(values))
     }
 
     /// Constructs a 1-D [`ArrayValue::UInt8`] from a `Vec<u8>`.
     ///
     /// See [`from_bool_vec`](Self::from_bool_vec) for details.
     pub fn from_u8_vec(values: Vec<u8>) -> Self {
-        Self::UInt8(Array1::from_vec(values).into_dyn())
+        Self::UInt8(vec_to_arrayd(values))
     }
 
     /// Constructs a 1-D [`ArrayValue::UInt16`] from a `Vec<u16>`.
     ///
     /// See [`from_bool_vec`](Self::from_bool_vec) for details.
     pub fn from_u16_vec(values: Vec<u16>) -> Self {
-        Self::UInt16(Array1::from_vec(values).into_dyn())
+        Self::UInt16(vec_to_arrayd(values))
     }
 
     /// Constructs a 1-D [`ArrayValue::UInt32`] from a `Vec<u32>`.
     ///
     /// See [`from_bool_vec`](Self::from_bool_vec) for details.
     pub fn from_u32_vec(values: Vec<u32>) -> Self {
-        Self::UInt32(Array1::from_vec(values).into_dyn())
+        Self::UInt32(vec_to_arrayd(values))
     }
 
     /// Constructs a 1-D [`ArrayValue::Int16`] from a `Vec<i16>`.
     ///
     /// See [`from_bool_vec`](Self::from_bool_vec) for details.
     pub fn from_i16_vec(values: Vec<i16>) -> Self {
-        Self::Int16(Array1::from_vec(values).into_dyn())
+        Self::Int16(vec_to_arrayd(values))
     }
 
     /// Constructs a 1-D [`ArrayValue::Int32`] from a `Vec<i32>`.
     ///
     /// See [`from_bool_vec`](Self::from_bool_vec) for details.
     pub fn from_i32_vec(values: Vec<i32>) -> Self {
-        Self::Int32(Array1::from_vec(values).into_dyn())
+        Self::Int32(vec_to_arrayd(values))
     }
 
     /// Constructs a 1-D [`ArrayValue::Int64`] from a `Vec<i64>`.
     ///
     /// See [`from_bool_vec`](Self::from_bool_vec) for details.
     pub fn from_i64_vec(values: Vec<i64>) -> Self {
-        Self::Int64(Array1::from_vec(values).into_dyn())
+        Self::Int64(vec_to_arrayd(values))
     }
 
     /// Constructs a 1-D [`ArrayValue::Float32`] from a `Vec<f32>`.
     ///
     /// See [`from_bool_vec`](Self::from_bool_vec) for details.
     pub fn from_f32_vec(values: Vec<f32>) -> Self {
-        Self::Float32(Array1::from_vec(values).into_dyn())
+        Self::Float32(vec_to_arrayd(values))
     }
 
     /// Constructs a 1-D [`ArrayValue::Float64`] from a `Vec<f64>`.
     ///
     /// See [`from_bool_vec`](Self::from_bool_vec) for details.
     pub fn from_f64_vec(values: Vec<f64>) -> Self {
-        Self::Float64(Array1::from_vec(values).into_dyn())
+        Self::Float64(vec_to_arrayd(values))
     }
 
     /// Constructs a 1-D [`ArrayValue::Complex32`] from a `Vec<Complex32>`.
     ///
     /// See [`from_bool_vec`](Self::from_bool_vec) for details.
     pub fn from_complex32_vec(values: Vec<Complex32>) -> Self {
-        Self::Complex32(Array1::from_vec(values).into_dyn())
+        Self::Complex32(vec_to_arrayd(values))
     }
 
     /// Constructs a 1-D [`ArrayValue::Complex64`] from a `Vec<Complex64>`.
     ///
     /// See [`from_bool_vec`](Self::from_bool_vec) for details.
     pub fn from_complex64_vec(values: Vec<Complex64>) -> Self {
-        Self::Complex64(Array1::from_vec(values).into_dyn())
+        Self::Complex64(vec_to_arrayd(values))
     }
 
     /// Constructs a 1-D [`ArrayValue::String`] from a `Vec<String>`.
     ///
     /// See [`from_bool_vec`](Self::from_bool_vec) for details.
     pub fn from_string_vec(values: Vec<String>) -> Self {
-        Self::String(Array1::from_vec(values).into_dyn())
+        Self::String(vec_to_arrayd(values))
     }
+}
+
+fn vec_to_arrayd<T>(mut values: Vec<T>) -> ArrayD<T> {
+    if values.capacity() > values.len() {
+        values.shrink_to_fit();
+    }
+    Array1::from_vec(values).into_dyn()
 }
 
 /// A single named field within a [`RecordValue`].
@@ -743,9 +750,9 @@ impl RecordValue {
     /// assert_eq!(record.len(), 1);
     /// assert_eq!(record.get("n"), Some(&Value::Scalar(ScalarValue::Int32(2))));
     /// ```
-    pub fn upsert(&mut self, name: impl Into<String>, value: Value) {
-        let name = name.into();
-        if let Some(existing) = self.fields.iter_mut().find(|field| field.name == name) {
+    pub fn upsert(&mut self, name: impl Into<String> + AsRef<str>, value: Value) {
+        let key = name.as_ref();
+        if let Some(existing) = self.fields.iter_mut().find(|field| field.name == key) {
             existing.value = value;
             return;
         }
@@ -763,15 +770,19 @@ impl RecordValue {
 
     /// Rename the first field named `old_name` to `new_name`.
     ///
-    /// Returns `true` if the field was found and renamed, `false` if no
-    /// field with `old_name` exists. Cf. C++ `RecordInterface::renameField`.
+    /// Returns `true` if the field was found and renamed, or `false` if no
+    /// field with `old_name` exists or if a distinct field named `new_name`
+    /// already exists. Cf. C++ `RecordInterface::renameField`.
     pub fn rename_field(&mut self, old_name: &str, new_name: impl Into<String>) -> bool {
-        if let Some(field) = self.fields.iter_mut().find(|f| f.name == old_name) {
-            field.name = new_name.into();
-            true
-        } else {
-            false
+        let Some(pos) = self.fields.iter().position(|f| f.name == old_name) else {
+            return false;
+        };
+        let new_name = new_name.into();
+        if new_name != old_name && self.fields.iter().any(|f| f.name == new_name) {
+            return false;
         }
+        self.fields[pos].name = new_name;
+        true
     }
 }
 
@@ -791,7 +802,8 @@ impl From<Vec<RecordField>> for RecordValue {
 /// references between tables.
 ///
 /// `From` implementations allow `ScalarValue`, `ArrayValue`, and `RecordValue`
-/// to be converted into `Value` with `.into()`.
+/// to be converted into `Value` with `.into()`. Use [`Value::table_ref`] to
+/// construct a [`Value::TableRef`] explicitly.
 ///
 /// # Examples
 ///
@@ -923,20 +935,6 @@ impl From<RecordValue> for Value {
     }
 }
 
-impl From<String> for Value {
-    /// Wraps a table path in the `Value::TableRef` variant.
-    fn from(value: String) -> Self {
-        Self::TableRef(value)
-    }
-}
-
-impl From<&str> for Value {
-    /// Wraps a table path in the `Value::TableRef` variant.
-    fn from(value: &str) -> Self {
-        Self::TableRef(value.to_string())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1054,7 +1052,30 @@ mod tests {
             record.get("new"),
             Some(&Value::Scalar(ScalarValue::Int32(7)))
         );
+        // Self-rename succeeds; colliding with another existing field is rejected.
+        assert!(record.rename_field("new", "new"));
+        assert!(!record.rename_field("new", "other"));
+        assert_eq!(record.len(), 2);
+        assert_eq!(
+            record.get("new"),
+            Some(&Value::Scalar(ScalarValue::Int32(7)))
+        );
+        assert_eq!(
+            record.get("other"),
+            Some(&Value::Scalar(ScalarValue::Int32(8)))
+        );
         assert!(!record.rename_field("missing", "x"));
+    }
+
+    #[test]
+    fn array_from_vec_releases_spare_capacity_for_retained_heap_bytes() {
+        let mut buf: Vec<f64> = Vec::with_capacity(1024);
+        buf.push(1.0);
+        let arr = ArrayValue::from_f64_vec(buf);
+        assert_eq!(
+            arr.retained_heap_bytes(),
+            Some(size_of::<f64>() + 2 * size_of::<usize>())
+        );
     }
 
     #[test]
