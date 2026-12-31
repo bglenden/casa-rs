@@ -100,15 +100,22 @@ impl MeasurementSet {
         let path = path.as_ref().to_path_buf();
         let target = crate::write_session::MeasurementSetCreateTarget::prepare(&path, false)
             .map_err(|error| MsError::InvalidInput(error.to_string()))?;
-        let schemas = builder.build_schemas()?;
-        let mut ms = Self::from_schemas(schemas, Some(target.staging_path().to_path_buf()))?;
-        ms.save()?;
-        target
-            .commit()
-            .map_err(|error| MsError::InvalidInput(error.to_string()))?;
-        ms.path = Some(path.clone());
-        ms.rebase_subtable_paths(&path);
-        Ok(ms)
+        let staging_path = target.staging_path().to_path_buf();
+        let result = (|| {
+            let schemas = builder.build_schemas()?;
+            let mut ms = Self::from_schemas(schemas, Some(staging_path.clone()))?;
+            ms.save()?;
+            target
+                .commit()
+                .map_err(|error| MsError::InvalidInput(error.to_string()))?;
+            ms.path = Some(path.clone());
+            ms.rebase_subtable_paths(&path);
+            Ok(ms)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(&staging_path);
+        }
+        result
     }
 
     /// Open an existing MS from disk.
@@ -197,7 +204,7 @@ impl MeasurementSet {
 
         let path = main
             .path()
-            .expect("captured MeasurementSet root")
+            .ok_or_else(|| MsError::InvalidInput("concatenation MAIN table has no path".into()))?
             .to_path_buf();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let tables = links
@@ -276,13 +283,7 @@ impl MeasurementSet {
         let mut subtable_paths = HashMap::new();
 
         // Try to open each known subtable
-        let all_ids: Vec<SubtableId> = SubtableId::ALL_REQUIRED
-            .iter()
-            .chain(SubtableId::ALL_OPTIONAL.iter())
-            .copied()
-            .collect();
-
-        for id in all_ids {
+        for id in canonical_subtable_ids() {
             let subtable_path = match linked {
                 Some(links) => links.get(&id).cloned(),
                 None => subtable_path_from_main(&main, &path, id),
@@ -357,7 +358,10 @@ impl MeasurementSet {
         let result = (|| {
             save_main(&mut self.main, &path, locks.for_table(None))?;
 
-            for id in self.subtables.keys().copied().collect::<Vec<_>>() {
+            for id in canonical_subtable_ids() {
+                if !self.subtables.contains_key(&id) {
+                    continue;
+                }
                 let subtable_path = self.subtable_path(&path, id);
                 self.subtables
                     .get_mut(&id)
@@ -365,6 +369,9 @@ impl MeasurementSet {
                     .prepare_write()
                     .using_write_lock(locks.for_table(Some(id)))
                     .save(measurement_set_table_options(&subtable_path))?;
+            }
+            for (relative, table) in &self.detached_keyword_tables {
+                table.save(measurement_set_table_options(&path.join(relative)))?;
             }
             Ok(())
         })();
@@ -408,14 +415,13 @@ impl MeasurementSet {
         let mut tables = vec![(None, path.to_path_buf())];
         if subtables {
             tables.extend(
-                SubtableId::ALL_REQUIRED
-                    .iter()
-                    .chain(SubtableId::ALL_OPTIONAL.iter())
+                canonical_subtable_ids()
                     .filter(|id| self.subtables.contains_key(id))
-                    .map(|id| (Some(*id), self.subtable_path(path, *id))),
+                    .map(|id| (Some(id), self.subtable_path(path, id))),
             );
         }
         tables.retain(|(_, table_path)| table_path.join("table.dat").is_file());
+        ensure_distinct_table_paths(&tables)?;
         let mut held: Vec<Option<TableWriteLock>> = tables.iter().map(|_| None).collect();
         // The modify counter of each table whose lock was released to wait
         // for another, read while it was still held.
@@ -486,7 +492,7 @@ impl MeasurementSet {
         if let Err(error) = acquired {
             drop(held);
             #[cfg(unix)]
-            restore_table_reads(self, &yielded_reads)?;
+            let _ = restore_table_reads(self, &yielded_reads);
             return Err(error);
         }
         Ok(InPlaceSaveLocks {
@@ -577,17 +583,17 @@ impl MeasurementSet {
                 locks.for_table(None),
             )?;
 
-            let subtable_paths = self
-                .subtables
-                .keys()
-                .map(|id| (*id, self.subtable_path(&path, *id)))
-                .collect::<HashMap<_, _>>();
-            for (id, table) in &mut self.subtables {
-                let options = measurement_set_table_options(&subtable_paths[id]);
+            for id in canonical_subtable_ids() {
+                if !self.subtables.contains_key(&id) {
+                    continue;
+                }
+                let subtable_path = self.subtable_path(&path, id);
+                let options = measurement_set_table_options(&subtable_path);
+                let table = self.subtables.get_mut(&id).expect("known subtable");
                 let mut plan = table
                     .prepare_write()
-                    .using_write_lock(locks.for_table(Some(*id)));
-                match subtables.get(*id) {
+                    .using_write_lock(locks.for_table(Some(id)));
+                match subtables.get(id) {
                     Some(overrides) => {
                         plan.save_with_column_overrides(options, &HashMap::new(), overrides)?
                     }
@@ -658,12 +664,29 @@ impl MeasurementSet {
         let path = path.to_path_buf();
         let target = crate::write_session::MeasurementSetCreateTarget::prepare(&path, true)
             .map_err(|error| MsError::InvalidInput(error.to_string()))?;
-        self.path = Some(target.staging_path().to_path_buf());
-        self.rebase_subtable_paths(target.staging_path());
-        self.save_using(save_main)?;
-        target
-            .commit()
-            .map_err(|error| MsError::InvalidInput(error.to_string()))?;
+        let staging_path = target.staging_path().to_path_buf();
+        let previous_path = self.path.clone();
+        let previous_subtable_paths = self.subtable_paths.clone();
+        let previous_main_keywords = self.main.keywords().clone();
+        let previous_main_info = self.main.info().clone();
+
+        self.path = Some(staging_path.clone());
+        self.rebase_subtable_paths(&staging_path);
+        let result = (|| {
+            self.save_using(save_main)?;
+            target
+                .commit()
+                .map_err(|error| MsError::InvalidInput(error.to_string()))?;
+            Ok(())
+        })();
+        if result.is_err() {
+            self.path = previous_path;
+            self.subtable_paths = previous_subtable_paths;
+            *self.main.keywords_mut() = previous_main_keywords;
+            self.main.set_info(previous_main_info);
+            let _ = std::fs::remove_dir_all(&staging_path);
+            return result;
+        }
         self.path = Some(path.clone());
         self.rebase_subtable_paths(&path);
         Ok(())
@@ -727,6 +750,7 @@ impl MeasurementSet {
     pub fn retained_cell_cache_bytes(&self) -> Option<usize> {
         self.subtables
             .values()
+            .chain(self.detached_keyword_tables.values())
             .chain(std::iter::once(&self.main))
             .try_fold(0usize, |bytes, table| {
                 bytes.checked_add(table.retained_cell_cache_bytes()?)
@@ -1023,7 +1047,7 @@ impl MeasurementSet {
             Value::Scalar(ScalarValue::Float32(MS_VERSION)),
         ));
 
-        // Set subtable reference keywords (as string paths)
+        // Set subtable reference keywords
         let mut subtables = HashMap::new();
         let mut subtable_paths = HashMap::new();
         for (id, schema) in schemas.subtables {
@@ -1031,8 +1055,7 @@ impl MeasurementSet {
             main.keywords_mut()
                 .push(RecordField::new(id.name(), Value::table_ref(subtable_ref)));
 
-            let table = Table::with_schema(schema);
-            let mut table = table;
+            let mut table = Table::with_schema(schema);
             apply_column_metadata(&mut table, crate::schema::required_columns(id));
             apply_column_metadata(&mut table, crate::schema::optional_columns(id));
             if id == SubtableId::SpectralWindow {
@@ -1097,11 +1120,8 @@ impl MeasurementSet {
             Value::Scalar(ScalarValue::Float32(MS_VERSION)),
         );
 
-        for id in SubtableId::ALL_REQUIRED
-            .iter()
-            .chain(SubtableId::ALL_OPTIONAL.iter())
-        {
-            if let Some(subtable_path) = self.subtable_paths.get(id) {
+        for id in canonical_subtable_ids() {
+            if let Some(subtable_path) = self.subtable_paths.get(&id) {
                 let keyword_path = casa_tables::strip_directory(subtable_path, base_path);
                 self.main
                     .keywords_mut()
@@ -1111,6 +1131,36 @@ impl MeasurementSet {
             }
         }
     }
+}
+
+pub(super) fn canonical_subtable_ids() -> impl Iterator<Item = SubtableId> {
+    SubtableId::ALL_REQUIRED
+        .iter()
+        .chain(SubtableId::ALL_OPTIONAL.iter())
+        .copied()
+}
+
+pub(super) fn same_table_path(a: &Path, b: &Path) -> bool {
+    if casa_tables::lexical_absolute(a) == casa_tables::lexical_absolute(b) {
+        return true;
+    }
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(ca), Ok(cb)) if ca == cb)
+}
+
+fn ensure_distinct_table_paths(tables: &[(Option<SubtableId>, PathBuf)]) -> MsResult<()> {
+    let mut seen = HashSet::with_capacity(tables.len());
+    for (_, table_path) in tables {
+        let key = table_path
+            .canonicalize()
+            .unwrap_or_else(|_| casa_tables::lexical_absolute(table_path));
+        if !seen.insert(key) {
+            return Err(MsError::InvalidInput(format!(
+                "multiple MeasurementSet tables resolve to the same directory {}",
+                table_path.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[doc(hidden)]
@@ -1124,14 +1174,20 @@ pub fn apply_column_metadata(table: &mut Table, defs: &[ColumnDef]) {
             continue;
         }
 
+        let units = quantum_units_for(def);
+        let measinfo = measinfo_for(def);
+        if units.is_none() && measinfo.is_none() {
+            continue;
+        }
+
         let mut keywords = table.column_keywords(def.name).cloned().unwrap_or_default();
-        if let Some(units) = quantum_units_for(def) {
+        if let Some(units) = units {
             keywords.upsert(
                 "QuantumUnits",
                 Value::Array(ArrayValue::from_string_vec(units)),
             );
         }
-        if let Some(measinfo) = measinfo_for(def) {
+        if let Some(measinfo) = measinfo {
             let merged = merge_measinfo_keywords(
                 match keywords.get("MEASINFO") {
                     Some(Value::Record(existing)) => Some(existing),
@@ -1174,6 +1230,13 @@ fn merge_measinfo_keywords(existing: Option<&RecordValue>, defaults: &RecordValu
 }
 
 fn ensure_main_column_keywords(main: &mut Table) {
+    let has_flag_category = main
+        .schema()
+        .and_then(|schema| schema.column("FLAG_CATEGORY"))
+        .is_some();
+    if !has_flag_category {
+        return;
+    }
     let mut keywords = main
         .column_keywords("FLAG_CATEGORY")
         .cloned()
@@ -1204,9 +1267,11 @@ fn subtable_path_from_keywords(
             Value::Scalar(ScalarValue::String(path)) => Some(path.as_str()),
             _ => None,
         };
-        if let Some(keyword_path) = keyword_path {
+        if let Some(keyword_path) = keyword_path
+            && !keyword_path.trim().is_empty()
+        {
             let candidate = casa_tables::add_directory(keyword_path, base_path);
-            if candidate.exists() {
+            if !same_table_path(&candidate, base_path) && candidate.exists() {
                 return Some(candidate);
             }
         }

@@ -73,8 +73,10 @@ impl MeasurementSet {
         self.main
             .prepare_write()
             .save_with_bindings(options, &bindings)?;
-        for (&id, table) in &self.subtables {
-            table.save(measurement_set_table_options(&path.join(id.name())))?;
+        for id in canonical_subtable_ids() {
+            if let Some(table) = self.subtables.get(&id) {
+                table.save(measurement_set_table_options(&path.join(id.name())))?;
+            }
         }
         for (relative, table) in &self.detached_keyword_tables {
             table.save(measurement_set_table_options(&path.join(relative)))?;
@@ -109,8 +111,8 @@ impl MeasurementSet {
             active: Vec::new(),
             held,
         };
-        for (&id, source) in &self.subtables {
-            if let Some(source_path) = source.path() {
+        for id in canonical_subtable_ids() {
+            if let Some(source_path) = self.subtables.get(&id).and_then(Table::path) {
                 let relative = PathBuf::from(id.name());
                 links.sources.insert(relative, canonical(source_path)?);
             }
@@ -118,12 +120,27 @@ impl MeasurementSet {
         links.rewrite_keywords(main, path, Path::new(""), &|name| {
             subtables.keys().any(|id| id.name() == name)
         })?;
-        for (&id, copy) in subtables.iter_mut() {
+        // Keep MAIN on the active stack while rewriting subtables so a
+        // subtable linking back to MAIN fails immediately instead of copying
+        // the full MAIN table into memory before discovering the cycle.
+        let pushed_main_owner = if let Ok(main_owner) = Table::keyword_descriptor_path(path) {
+            links.active.push(main_owner);
+            true
+        } else {
+            false
+        };
+        for id in canonical_subtable_ids() {
+            let Some(copy) = subtables.get_mut(&id) else {
+                continue;
+            };
             main.keywords_mut()
                 .upsert(id.name(), Value::table_ref(format!("././{}", id.name())));
             if let Some(source) = self.subtables.get(&id).and_then(Table::path) {
                 links.rewrite_keywords(copy, source, Path::new(id.name()), &|_| false)?;
             }
+        }
+        if pushed_main_owner {
+            links.active.pop();
         }
         Ok(links.tables)
     }
@@ -210,6 +227,7 @@ impl KeywordTableCopies<'_> {
             }
             let name = declared
                 .file_name()
+                .or_else(|| linked.file_name())
                 .ok_or_else(|| MsError::InvalidInput("linked table has no name".into()))?;
             let output = relative.join(name);
             if let Some(previous) = self.sources.get(&output) {
@@ -237,7 +255,7 @@ impl KeywordTableCopies<'_> {
                 linked.display()
             )));
         }
-        let table = open_snapshot_path(linked, self.held)?;
+        let table = open_snapshot_path(linked, linked, self.held)?;
         let mut copy = table.to_memory()?;
         self.rewrite_keywords(&mut copy, linked, output, &|_| false)?;
         self.sources.insert(output.to_owned(), linked.to_owned());
@@ -265,12 +283,16 @@ fn open_snapshot_source(table: &Table, held: &BTreeSet<PathBuf>) -> MsResult<Opt
     if held.contains(&canonical) {
         return Ok(None);
     }
-    open_snapshot_path(path, held).map(Some)
+    open_snapshot_path(path, &canonical, held).map(Some)
 }
 
-fn open_snapshot_path(path: &Path, held: &BTreeSet<PathBuf>) -> MsResult<Table> {
+fn open_snapshot_path(
+    path: &Path,
+    canonical_path: &Path,
+    held: &BTreeSet<PathBuf>,
+) -> MsResult<Table> {
     #[cfg(unix)]
-    if !held.contains(&canonical(path)?) {
+    if !held.contains(canonical_path) {
         return Ok(Table::open_with_lock(
             TableOptions::new(path),
             casa_tables::LockOptions::new(casa_tables::LockMode::PermanentLockingWait)
@@ -278,11 +300,88 @@ fn open_snapshot_path(path: &Path, held: &BTreeSet<PathBuf>) -> MsResult<Table> 
         )?);
     }
     #[cfg(not(unix))]
-    let _ = held;
+    let _ = (canonical_path, held);
     Ok(Table::open(TableOptions::new(path))?)
 }
 
 fn canonical(path: &Path) -> MsResult<PathBuf> {
     path.canonicalize()
         .map_err(|error| MsError::InvalidInput(format!("linked table {}: {error}", path.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::MeasurementSetBuilder;
+    use casa_core::PrimitiveType;
+    use casa_tables::{ColumnSchema, TableSchema};
+
+    #[test]
+    fn detach_keyword_tables_rejects_subtable_cycle_back_to_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let ms_path = dir.path().join("cycle.ms");
+        let mut ms = MeasurementSet::create(&ms_path, MeasurementSetBuilder::new()).unwrap();
+        ms.subtable_mut(SubtableId::Antenna)
+            .unwrap()
+            .keywords_mut()
+            .upsert("PARENT_MS", Value::table_ref(ms_path.display().to_string()));
+        ms.save().unwrap();
+
+        let opened = MeasurementSet::open(&ms_path).unwrap();
+        let err = opened
+            .to_memory_rows(&[])
+            .err()
+            .expect("subtable linking back to MAIN must fail as cyclic");
+        assert!(
+            err.to_string().contains("cyclic table keyword"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn detach_keyword_tables_resolves_parent_dir_tail_and_save_as_persists_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ms_path = dir.path().join("source.ms");
+        let aux_path = ms_path.join("AUX_TABLE");
+        let sub_dir = aux_path.join("nested");
+        let out_path = dir.path().join("saved.ms");
+
+        let mut ms = MeasurementSet::create(&ms_path, MeasurementSetBuilder::new()).unwrap();
+        let mut aux = Table::with_schema(
+            TableSchema::new(vec![ColumnSchema::scalar("LABEL", PrimitiveType::String)]).unwrap(),
+        );
+        aux.add_row(RecordValue::new(vec![RecordField::new(
+            "LABEL",
+            Value::Scalar(ScalarValue::String("kept".into())),
+        )]))
+        .unwrap();
+        aux.save(measurement_set_table_options(&aux_path)).unwrap();
+        std::fs::create_dir_all(&sub_dir).unwrap();
+
+        // Point AUX via a relative path ending in `..`, where `declared.file_name()` is None.
+        ms.main_table_mut()
+            .keywords_mut()
+            .upsert("AUX", Value::table_ref("././AUX_TABLE/nested/.."));
+        ms.save().unwrap();
+
+        let opened = MeasurementSet::open(&ms_path).unwrap();
+        let mut detached = opened.to_memory_rows(&[]).unwrap();
+        assert!(
+            detached
+                .detached_keyword_table(Path::new("AUX_TABLE"))
+                .is_some()
+        );
+
+        detached.save_as(&out_path).unwrap();
+        let reopened_aux = Table::open(TableOptions::new(out_path.join("AUX_TABLE"))).unwrap();
+        assert_eq!(reopened_aux.row_count(), 1);
+        assert_eq!(
+            reopened_aux
+                .cell_accessor(0, "LABEL")
+                .unwrap()
+                .scalar()
+                .unwrap(),
+            &ScalarValue::String("kept".into())
+        );
+    }
 }

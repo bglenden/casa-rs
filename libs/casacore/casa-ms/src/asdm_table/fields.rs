@@ -18,6 +18,7 @@ pub(super) struct Field<'a> {
 pub(super) fn read_schema(name: &str) -> Result<Vec<Field<'static>>> {
     let row = SCHEMAS
         .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
         .filter_map(|line| line.split_once(' '))
         .find_map(|(root, columns)| (root == name).then_some(columns))
         .ok_or_else(|| invalid(format!("unsupported table {name}")))?;
@@ -26,20 +27,21 @@ pub(super) fn read_schema(name: &str) -> Result<Vec<Field<'static>>> {
             let (name, ty) = spec
                 .split_once(':')
                 .ok_or_else(|| invalid("incorrect built-in field schema"))?;
-            let kind = match ty.to_ascii_uppercase().as_str() {
-                "B" => PrimitiveType::Bool,
-                "I" => PrimitiveType::Int32,
-                "R" => PrimitiveType::Float32,
-                "D" => PrimitiveType::Float64,
-                "X" => PrimitiveType::Complex32,
-                "A" => PrimitiveType::String,
+            let (kind, array) = match ty {
+                "B" => (PrimitiveType::Bool, false),
+                "I" => (PrimitiveType::Int32, false),
+                "R" => (PrimitiveType::Float32, false),
+                "D" => (PrimitiveType::Float64, false),
+                "A" => (PrimitiveType::String, false),
+                "b" => (PrimitiveType::Bool, true),
+                "i" => (PrimitiveType::Int32, true),
+                "r" => (PrimitiveType::Float32, true),
+                "d" => (PrimitiveType::Float64, true),
+                "x" => (PrimitiveType::Complex32, true),
+                "a" => (PrimitiveType::String, true),
                 _ => return Err(invalid(format!("incorrect built-in type {ty}"))),
             };
-            Ok(Field {
-                name,
-                kind,
-                array: ty.as_bytes()[0].is_ascii_lowercase(),
-            })
+            Ok(Field { name, kind, array })
         })
         .collect()
 }
@@ -103,12 +105,25 @@ impl Field<'_> {
                 self.name
             ))
         };
-        if count > text.len() {
+        let tokens_per_element = if self.kind == PrimitiveType::Complex32 {
+            2_usize
+        } else {
+            1_usize
+        };
+        let required_tokens = count
+            .checked_mul(tokens_per_element)
+            .ok_or_else(|| invalid(format!("{}: array shape overflows", self.name)))?;
+        let remaining_bytes = tokens.0.trim().len();
+        if required_tokens > remaining_bytes.div_ceil(2) {
             return Err(malformed());
         }
+        const MAX_PREALLOC: usize = 4096;
         macro_rules! build {
             ($variant:ident, $read:expr) => {{
-                let values = (0..count).map(|_| $read).collect::<Result<Vec<_>>>()?;
+                let mut values = Vec::with_capacity(count.min(MAX_PREALLOC));
+                for _ in 0..count {
+                    values.push($read?);
+                }
                 ArrayValue::$variant(
                     ArrayD::from_shape_vec(IxDyn(&shape), values).map_err(|_| malformed())?,
                 )
@@ -117,11 +132,15 @@ impl Field<'_> {
         let data = match self.kind {
             PrimitiveType::Bool => build!(Bool, self.parse_boolean(tokens.next()?)),
             PrimitiveType::Int32 => build!(Int32, self.parse(tokens.next()?)),
+            PrimitiveType::Float32 => build!(Float32, self.parse(tokens.next()?)),
             PrimitiveType::Float64 => build!(Float64, self.parse(tokens.next()?)),
-            PrimitiveType::String => build!(String, Ok(tokens.next()?.into())),
+            PrimitiveType::String => build!(
+                String,
+                Ok::<String, super::AsdmTableError>(tokens.next()?.into())
+            ),
             PrimitiveType::Complex32 => build!(
                 Complex32,
-                Ok(Complex32::new(
+                Ok::<Complex32, super::AsdmTableError>(Complex32::new(
                     self.parse(tokens.next()?)?,
                     self.parse(tokens.next()?)?
                 ))
@@ -158,6 +177,11 @@ impl<'a> Tokens<'a> {
             let (token, remainder) = quoted
                 .split_once('"')
                 .ok_or_else(|| invalid("unclosed quoted array element"))?;
+            if !remainder.is_empty() && !remainder.starts_with(char::is_whitespace) {
+                return Err(invalid(
+                    "unexpected character after closing quote in array element",
+                ));
+            }
             self.0 = remainder;
             return Ok(token);
         }
@@ -168,5 +192,54 @@ impl<'a> Tokens<'a> {
         let (token, remainder) = rest.split_at(end);
         self.0 = remainder;
         Ok(token)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_schema_ignores_comment_lines() {
+        assert!(read_schema("#").is_err());
+        assert!(read_schema("ScanTable").is_ok());
+    }
+
+    #[test]
+    fn array_value_rejects_oversized_padded_and_glued_quoted_inputs() {
+        let str_arr = Field {
+            name: "fieldName",
+            kind: PrimitiveType::String,
+            array: true,
+        };
+        let padded = format!("1 50000 {}", " ".repeat(100_000));
+        assert!(str_arr.value(&padded).is_err());
+        assert!(str_arr.value(r#"1 2 "target one"garbage"#).is_err());
+        assert!(str_arr.value(r#"1 2 "a""b""#).is_err());
+        assert_eq!(
+            str_arr.value(r#"1 2 "" """#).unwrap(),
+            Value::Array(ArrayValue::from_string_vec(vec![
+                String::new(),
+                String::new()
+            ]))
+        );
+        assert_eq!(
+            str_arr.value("1 0").unwrap(),
+            Value::Array(ArrayValue::from_string_vec(Vec::new()))
+        );
+        assert!(str_arr.value("1 0 extra").is_err());
+
+        let cpx_arr = Field {
+            name: "polResponse",
+            kind: PrimitiveType::Complex32,
+            array: true,
+        };
+        assert!(cpx_arr.value("1 1 1.0").is_err());
+        assert_eq!(
+            cpx_arr.value("1 1 1.5 -2.5").unwrap(),
+            Value::Array(ArrayValue::Complex32(
+                ArrayD::from_shape_vec(IxDyn(&[1]), vec![Complex32::new(1.5, -2.5)]).unwrap()
+            ))
+        );
     }
 }
