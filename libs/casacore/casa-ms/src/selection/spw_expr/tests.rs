@@ -358,3 +358,75 @@ fn memory_accounting_counts_every_list() {
     assert_eq!(selection.allocated_bytes(), expected);
     assert_eq!(SpwSelection::all().allocated_bytes(), 0);
 }
+
+#[test]
+fn channel_frequency_list_rejects_empty_channel_widths() {
+    let freqs = [1.0e9, 2.0e9];
+    let windows = [SpectralWindowRow {
+        name: "no_widths",
+        chan_freq_hz: &freqs,
+        chan_width_hz: &[],
+        ref_frequency_hz: freqs[0],
+        total_bandwidth_hz: 2.0e9,
+        flag_row: false,
+    }];
+    let selection = resolve_spw_selector(&windows, &one_each(1), "0").unwrap();
+    let err = selection.channel_frequency_list(&windows).unwrap_err();
+    assert!(
+        err.to_string().contains("has no channel widths"),
+        "expected empty-widths error, got {err}"
+    );
+}
+
+#[test]
+fn stepped_frequency_match_rejects_non_finite_window_midpoint_promptly() {
+    for bad_freq in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let freqs = [bad_freq];
+        let widths = [-2.0e6, 2.0e6];
+        let windows = [SpectralWindowRow {
+            name: "bad_freq",
+            chan_freq_hz: &freqs,
+            chan_width_hz: &widths,
+            ref_frequency_hz: 4.5e9,
+            total_bandwidth_hz: 4.0e6,
+            flag_row: false,
+        }];
+        let err = resolve_spw_selector(&windows, &one_each(1), "4GHz~5GHz^-1MHz")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("never ends"),
+            "bad_freq={bad_freq}: expected never_returns error, got {err}"
+        );
+        let err = resolve_spw_selector(&windows, &one_each(1), "4GHz~5GHz^1MHz")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("No matching SPW found"),
+            "bad_freq={bad_freq}: expected no-match error, got {err}"
+        );
+    }
+}
+
+#[test]
+fn frequency_channel_selection_rejects_non_finite_first_width() {
+    let freqs = [4.488e9, 4.550e9];
+    for bad_width in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let widths = [bad_width, 2.0e6];
+        let windows = [SpectralWindowRow {
+            name: "bad_width",
+            chan_freq_hz: &freqs,
+            chan_width_hz: &widths,
+            ref_frequency_hz: freqs[0],
+            total_bandwidth_hz: 4.0e6,
+            flag_row: false,
+        }];
+        let err = resolve_spw_selector(&windows, &one_each(1), "0:4.5GHz~4.55GHz")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("non-finite channel width"),
+            "bad_width={bad_width}: expected non-finite width error, got {err}"
+        );
+    }
+}

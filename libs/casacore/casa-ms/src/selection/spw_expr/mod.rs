@@ -361,6 +361,12 @@ impl SpwSelection {
                         "spw selection: channel range {range:?} is outside its window"
                     )));
                 };
+                if window.chan_width_hz.is_empty() {
+                    return Err(MsError::InvalidInput(format!(
+                        "spw selection: SPECTRAL_WINDOW row {} has no channel widths",
+                        range.spw_id
+                    )));
+                }
                 let sum: f64 = window.chan_width_hz.iter().sum();
                 Ok(ChannelFrequencyRange {
                     spw_id: range.spw_id,
@@ -465,6 +471,12 @@ impl MeasurementSet {
     }
 
     /// Resolve the spectral windows and channel ranges selected by a flag-agent expression.
+    ///
+    /// # Errors
+    ///
+    /// An unreadable subtable, or a syntax, reversed-range, or empty-selection refusal
+    /// (individual missing window terms are recorded in [`SpwSelection::warnings`] when
+    /// other terms match).
     pub fn resolve_flagdata_spw_selector(&self, text: &str) -> MsResult<SpwSelection> {
         self.resolve_spw(text, true)
     }

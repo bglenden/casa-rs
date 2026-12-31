@@ -434,10 +434,15 @@ fn frequency_triple(
     let Some(&first_width) = widths.first() else {
         return Err(no_channels(spw));
     };
-    if first_width.abs() == 0.0 {
+    if !first_width.is_finite() {
+        return Err(
+            "Error in the MS SPECTRAL_WINDOW sub-table (non-finite channel width).".to_string(),
+        );
+    }
+    if first_width == 0.0 {
         return Err("Error in the MS SPECTRAL_WINDOW sub-table (channel width==0).".to_string());
     }
-    let ascending = first_width / first_width.abs() > 0.0;
+    let ascending = first_width > 0.0;
     let mut start = find_channel(element.start, frequencies, true, ascending);
     let mut stop = find_channel(element.stop, frequencies, false, ascending);
     let max_width = widths.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -493,7 +498,7 @@ fn stepped_match(
 ) -> Result<bool, String> {
     let near = |frequency: f32| f64::from((frequency - reference).abs()) < max_width;
     if step > 0.0 {
-        if max_width > 0.0 {
+        if reference.is_finite() && max_width > 0.0 {
             let mut frequency = f0;
             let mut count = 0;
             while frequency <= f1 {
@@ -539,7 +544,7 @@ fn stepped_match(
         if near(frequency) {
             return Ok(true);
         }
-        let unreachable = max_width.is_nan() || max_width <= 0.0;
+        let unreachable = !reference.is_finite() || max_width.is_nan() || max_width <= 0.0;
         if unreachable || f64::from(reference - frequency) >= max_width {
             return Err(never_returns());
         }

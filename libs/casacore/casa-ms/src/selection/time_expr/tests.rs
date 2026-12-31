@@ -503,3 +503,102 @@ fn the_first_logical_row_follows_msselections_default_path() {
         msselection_first_logical_row(0, LogicalRowFilter::FlagRow(&mut unused)).unwrap_err();
     assert!(error.to_string().contains("No logical \"row zero\""));
 }
+
+#[test]
+fn time_bounds_covers_edge_inclusive_with_negative_or_nan_exposure() {
+    for exposure_s in [-10.0, f64::NAN] {
+        let defaults = TimeDefaults {
+            time_mjd_s: T0,
+            exposure_s,
+        };
+        let selection = resolve_time_selector("[09:00:00~09:00:08]", defaults).unwrap();
+        let interior = DAY + 32_404.0;
+        assert!(selection.holds(interior), "exposure={exposure_s}");
+        let (lo, hi) = selection
+            .time_bounds()
+            .expect("finite open interval should produce conservative bounds");
+        assert!(
+            lo <= hi && lo <= interior && interior <= hi,
+            "exposure={exposure_s}: bounds ({lo}, {hi}) must cover matching interior {interior}"
+        );
+        assert!(lo < DAY + 32_400.0 && hi > DAY + 32_408.0);
+    }
+}
+
+#[test]
+fn time_bounds_handles_negative_near_tolerance_one_sided_and_large_epochs() {
+    // Negative exposure makes a single `Near` term match nothing: never return inverted bounds.
+    let neg = TimeDefaults {
+        time_mjd_s: T0,
+        exposure_s: -10.0,
+    };
+    let dead_only = resolve_time_selector("09:00:00", neg).unwrap();
+    assert!(!dead_only.holds(DAY + 32_400.0));
+    assert_eq!(dead_only.time_bounds(), None);
+
+    // Dead first term combined with a valid later term must bound only the valid term.
+    let mixed = resolve_time_selector(
+        "09:00:00,09:05:00",
+        TimeSelectorDefaults {
+            first_term: neg,
+            later_terms: first_row(),
+        },
+    )
+    .unwrap();
+    let (lo, hi) = mixed.time_bounds().unwrap();
+    assert!(lo <= hi);
+    assert!((lo - (DAY + 32_699.0)).abs() < 1e-4, "lo={lo}");
+    assert!((hi - (DAY + 32_701.0)).abs() < 1e-4, "hi={hi}");
+
+    // One-sided bounds retain ±inf on the open side; both-sided unbounded returns None.
+    let (lo, hi) = resolve(">09:00:00").time_bounds().unwrap();
+    assert!(lo < DAY + 32_400.0 && hi == f64::INFINITY);
+    let (lo, hi) = resolve("<09:00:00").time_bounds().unwrap();
+    assert!(lo == f64::NEG_INFINITY && hi > DAY + 32_400.0);
+    assert_eq!(resolve(">09:00:00,<09:00:00").time_bounds(), None);
+
+    // At large epochs (> 2^34 s, where 1e-6 < 0.5 ULP), padding must still step outward by >= 1 ULP.
+    let far_future = TimeDefaults {
+        time_mjd_s: 36_000_000_000.0,
+        exposure_s: 2.0,
+    };
+    let far = resolve_time_selector("3000/01/01/00:00:00~3000/01/01/00:00:10", far_future).unwrap();
+    let TimeCondition::Within { lower_s, upper_s } = far.terms()[0].condition else {
+        panic!("expected Within");
+    };
+    let (lo, hi) = far.time_bounds().unwrap();
+    assert!(
+        lo < lower_s && hi > upper_s,
+        "large epoch bounds ({lo}, {hi}) must strictly enclose ({lower_s}, {upper_s})"
+    );
+}
+
+#[test]
+fn later_terms_cached_defaults_apply_uniformly_after_first_term() {
+    let field_one = TimeDefaults {
+        time_mjd_s: DAY + 86_400.0 + 36_000.0,
+        exposure_s: 6.0,
+    };
+    let defaults = TimeSelectorDefaults {
+        first_term: field_one,
+        later_terms: first_row(),
+    };
+    let sel = resolve_time_selector("*,10:00:00,10:01:00,10:02:00,10:03:00", defaults).unwrap();
+    assert_eq!(sel.terms().len(), 5);
+    assert_eq!(
+        sel.terms()[0].condition,
+        TimeCondition::Near {
+            time_s: DAY + 86_400.0 + 36_000.0,
+            tolerance_s: 3.0,
+        }
+    );
+    for (idx, minute) in [0, 1, 2, 3].into_iter().enumerate() {
+        assert_eq!(
+            sel.terms()[idx + 1].condition,
+            TimeCondition::Near {
+                time_s: DAY + 36_000.0 + f64::from(minute) * 60.0,
+                tolerance_s: 1.0,
+            }
+        );
+    }
+}

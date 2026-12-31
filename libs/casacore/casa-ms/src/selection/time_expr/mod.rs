@@ -299,8 +299,10 @@ impl TimeSelection {
         self.terms.is_empty()
     }
 
-    /// Conservative inclusive `(min_s, max_s)` envelope covering every term, or
-    /// `None` if unbounded or non-finite. Used to skip non-overlapping row blocks.
+    /// Conservative inclusive `(min_s, max_s)` envelope covering every term,
+    /// using `f64::NEG_INFINITY` / `f64::INFINITY` for one-sided bounds, or
+    /// `None` if empty, unbounded on both sides, or non-finite. Used to skip
+    /// non-overlapping row blocks.
     #[must_use]
     pub fn time_bounds(&self) -> Option<(f64, f64)> {
         if self.terms.is_empty() {
@@ -313,7 +315,15 @@ impl TimeSelection {
                 TimeCondition::Near {
                     time_s,
                     tolerance_s,
-                } => (time_s - tolerance_s, time_s + tolerance_s),
+                } => {
+                    if time_s.is_nan() {
+                        return None;
+                    }
+                    if tolerance_s < 0.0 || tolerance_s.is_nan() {
+                        continue;
+                    }
+                    (time_s - tolerance_s, time_s + tolerance_s)
+                }
                 TimeCondition::AtOrAfter { time_s } => (time_s, f64::INFINITY),
                 TimeCondition::AtOrBefore { time_s } => (f64::NEG_INFINITY, time_s),
                 TimeCondition::Within { lower_s, upper_s } => (lower_s, upper_s),
@@ -322,7 +332,9 @@ impl TimeSelection {
                     upper_s,
                     edge_s,
                 } => {
-                    let edge = f64::from(edge_s);
+                    // Non-positive or NaN `edge_s` disables the edge tolerance so
+                    // `holds` reduces to `(lower_s, upper_s)`; never shrink inside it.
+                    let edge = if edge_s > 0.0 { f64::from(edge_s) } else { 0.0 };
                     (lower_s - edge, upper_s + edge)
                 }
             };
@@ -332,10 +344,20 @@ impl TimeSelection {
             lo = lo.min(t_lo);
             hi = hi.max(t_hi);
         }
-        if lo.is_infinite() && hi.is_infinite() {
+        if lo > hi || (lo.is_infinite() && hi.is_infinite()) {
             return None;
         }
-        Some((lo - 1e-6, hi + 1e-6))
+        let pad_lo = if lo.is_finite() {
+            (lo - 1e-6).min(lo.next_down())
+        } else {
+            lo
+        };
+        let pad_hi = if hi.is_finite() {
+            (hi + 1e-6).max(hi.next_up())
+        } else {
+            hi
+        };
+        Some((pad_lo, pad_hi))
     }
 
     /// Whether a row whose `TIME` is `time_s` is selected: any term holds,
@@ -432,23 +454,30 @@ impl TimeSelector {
     /// defines.
     pub fn resolve(&self, defaults: impl Into<TimeSelectorDefaults>) -> MsResult<TimeSelection> {
         let defaults = defaults.into();
+        let row_defaults = |row: TimeDefaults| {
+            clock::row_defaults(row.time_mjd_s, row.exposure_s).ok_or_else(|| {
+                MsError::InvalidInput(format!(
+                    "MSTimeParse: default row TIME {} s is outside the days casacore's \
+                     Time converts",
+                    row.time_mjd_s
+                ))
+            })
+        };
+        let mut later_row = None;
         let terms = self
             .terms
             .iter()
             .enumerate()
             .map(|(index, syntax)| {
                 let row = if index == 0 {
-                    defaults.first_term
+                    row_defaults(defaults.first_term)?
+                } else if let Some(cached) = later_row {
+                    cached
                 } else {
-                    defaults.later_terms
+                    let computed = row_defaults(defaults.later_terms)?;
+                    later_row = Some(computed);
+                    computed
                 };
-                let row = clock::row_defaults(row.time_mjd_s, row.exposure_s).ok_or_else(|| {
-                    MsError::InvalidInput(format!(
-                        "MSTimeParse: default row TIME {} s is outside the days casacore's \
-                         Time converts",
-                        row.time_mjd_s
-                    ))
-                })?;
                 resolve_term(*syntax, &row, index + 1)
             })
             .collect::<MsResult<Box<[TimeTerm]>>>()?;
