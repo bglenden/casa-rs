@@ -52,14 +52,18 @@ impl SelectedPointingQueryDomain {
         self.antennas.iter().map(|antenna| antenna.antenna_id)
     }
 
+    fn lookup(&self, antenna_id: i32) -> Option<(usize, [f64; 2])> {
+        let index = self
+            .antennas
+            .binary_search_by_key(&antenna_id, |antenna| antenna.antenna_id)
+            .ok()?;
+        Some((index, self.antennas[index].time_bounds))
+    }
+
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn time_bounds_mjd_seconds(&self, antenna_id: i32) -> Option<[f64; 2]> {
-        let antenna = self.antennas.get(
-            self.antennas
-                .binary_search_by_key(&antenna_id, |antenna| antenna.antenna_id)
-                .ok()?,
-        )?;
-        Some(antenna.time_bounds)
+        self.lookup(antenna_id).map(|(_, bounds)| bounds)
     }
 }
 
@@ -88,25 +92,25 @@ impl SelectedPointingQueryDomainBuilder {
     }
 
     fn observe_antenna(&mut self, antenna_id: i32, time_mjd_seconds: f64) {
-        if let Some(antenna) = self
+        match self
             .antennas
-            .iter_mut()
-            .find(|antenna| antenna.antenna_id == antenna_id)
+            .binary_search_by_key(&antenna_id, |antenna| antenna.antenna_id)
         {
-            extend_bounds(&mut antenna.time_bounds, time_mjd_seconds);
-        } else {
-            self.antennas.push(AntennaPointingQueryDomain {
-                antenna_id,
-                time_bounds: [time_mjd_seconds; 2],
-            });
+            Ok(index) => extend_bounds(&mut self.antennas[index].time_bounds, time_mjd_seconds),
+            Err(index) => self.antennas.insert(
+                index,
+                AntennaPointingQueryDomain {
+                    antenna_id,
+                    time_bounds: [time_mjd_seconds; 2],
+                },
+            ),
         }
     }
 
-    pub(crate) fn finish(mut self) -> MsResult<Option<SelectedPointingQueryDomain>> {
+    pub(crate) fn finish(self) -> MsResult<Option<SelectedPointingQueryDomain>> {
         if self.antennas.is_empty() {
             return Ok(None);
         }
-        self.antennas.sort_by_key(|antenna| antenna.antenna_id);
         Ok(Some(SelectedPointingQueryDomain {
             antennas: self.antennas.into_boxed_slice(),
         }))
@@ -129,6 +133,11 @@ pub struct PointingReadPlan {
 
 impl PointingReadPlan {
     /// Construct a bounded `POINTING` read plan, validating positive limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MsError::InvalidInput`] if any of `scan_rows_per_block`,
+    /// `maximum_polynomial_terms`, or `maximum_catalog_bytes` is zero.
     pub fn new(
         scan_rows_per_block: usize,
         maximum_polynomial_terms: usize,
@@ -358,136 +367,146 @@ fn scan_pointing_metadata(
     let mut candidate_growths = 0usize;
 
     let candidate_bytes = catalog_upper_bound_bytes(1, plan.maximum_polynomial_terms)?;
-    for block_start in (0..row_count).step_by(plan.scan_rows_per_block) {
-        let block_end = (block_start + plan.scan_rows_per_block).min(row_count);
-        let rows = (block_start..block_end).collect::<Vec<_>>();
-        let antennas = table
-            .column_accessor("ANTENNA_ID")?
-            .scalar_cells_owned_for_rows(&rows)?;
-        let times = table
-            .column_accessor("TIME")?
-            .scalar_cells_owned_for_rows(&rows)?;
-        let intervals = table
-            .column_accessor("INTERVAL")?
-            .scalar_cells_owned_for_rows(&rows)?;
-        let time_origins = table
-            .column_accessor("TIME_ORIGIN")?
-            .scalar_cells_owned_for_rows(&rows)?;
-        let orders = table
-            .column_accessor("NUM_POLY")?
-            .scalar_cells_owned_for_rows(&rows)?;
-        let scan_bytes = rows.capacity() * size_of::<usize>()
-            + (antennas.capacity()
-                + times.capacity()
-                + intervals.capacity()
-                + time_origins.capacity()
-                + orders.capacity())
-                * size_of::<Option<ScalarValue>>();
-        let fixed_bytes = scan_bytes
-            .checked_add(endpoint_bytes)
-            .ok_or_else(byte_overflow)?;
+    if row_count > 0 {
+        let antenna_col = table.column_accessor("ANTENNA_ID")?;
+        let time_col = table.column_accessor("TIME")?;
+        let interval_col = table.column_accessor("INTERVAL")?;
+        let time_origin_col = table.column_accessor("TIME_ORIGIN")?;
+        let order_col = table.column_accessor("NUM_POLY")?;
+        for block_start in (0..row_count).step_by(plan.scan_rows_per_block) {
+            let block_end = block_start
+                .saturating_add(plan.scan_rows_per_block)
+                .min(row_count);
+            let rows = (block_start..block_end).collect::<Vec<_>>();
+            let antennas = antenna_col.scalar_cells_owned_for_rows(&rows)?;
+            let times = time_col.scalar_cells_owned_for_rows(&rows)?;
+            let intervals = interval_col.scalar_cells_owned_for_rows(&rows)?;
+            let time_origins = time_origin_col.scalar_cells_owned_for_rows(&rows)?;
+            let orders = order_col.scalar_cells_owned_for_rows(&rows)?;
+            let scalar_slots = antennas
+                .capacity()
+                .checked_add(times.capacity())
+                .and_then(|n| n.checked_add(intervals.capacity()))
+                .and_then(|n| n.checked_add(time_origins.capacity()))
+                .and_then(|n| n.checked_add(orders.capacity()))
+                .ok_or_else(byte_overflow)?;
+            let scan_bytes = rows
+                .capacity()
+                .checked_mul(size_of::<usize>())
+                .and_then(|bytes| {
+                    bytes.checked_add(scalar_slots.checked_mul(size_of::<Option<ScalarValue>>())?)
+                })
+                .ok_or_else(byte_overflow)?;
+            let fixed_bytes = scan_bytes
+                .checked_add(endpoint_bytes)
+                .ok_or_else(byte_overflow)?;
 
-        for (slot, row_index) in rows.into_iter().enumerate() {
-            let antenna_id = required_i32(&antennas, slot, "ANTENNA_ID", row_index)?;
-            let Some([first_query_time, last_query_time]) =
-                domain.time_bounds_mjd_seconds(antenna_id)
-            else {
-                continue;
-            };
-            let time_mjd_seconds = required_f64(&times, slot, "TIME", row_index)?;
-            let interval_seconds = required_f64(&intervals, slot, "INTERVAL", row_index)?;
-            let time_origin_mjd_seconds =
-                required_f64(&time_origins, slot, "TIME_ORIGIN", row_index)?;
-            let order = required_i32(&orders, slot, "NUM_POLY", row_index)?;
-            let polynomial_terms = usize::try_from(order).ok()
-                .and_then(|order| order.checked_add(1))
-                .filter(|terms| *terms <= plan.maximum_polynomial_terms)
-                .ok_or_else(|| MsError::InvalidInput(format!(
-                    "POINTING row {row_index} polynomial order {order} exceeds the planned bound"
-                )))?;
-            if !time_mjd_seconds.is_finite()
-                || !interval_seconds.is_finite()
-                || !time_origin_mjd_seconds.is_finite()
-            {
-                return Err(MsError::InvalidInput(format!(
-                    "POINTING row {row_index} has non-finite time metadata"
-                )));
-            }
-            let half_interval = 0.5 * interval_seconds;
-            let candidate = CandidateMetadata {
-                row_index,
-                antenna_id,
-                time_mjd_seconds,
-                interval_seconds,
-                half_interval,
-                time_origin_mjd_seconds,
-                polynomial_terms,
-            };
-            let time_inside =
-                time_mjd_seconds >= first_query_time && time_mjd_seconds <= last_query_time;
-            let interval_intersects = interval_seconds > 0.0
-                && time_mjd_seconds + half_interval >= first_query_time
-                && time_mjd_seconds - half_interval <= last_query_time;
-            if plan.aw_coverage || time_inside || interval_intersects {
-                if retained.len() == retained.capacity() {
-                    let next = retained.len() + 1;
-                    let required = catalog_upper_bound_bytes(
-                        next.checked_add(endpoint_slots).ok_or_else(byte_overflow)?,
-                        plan.maximum_polynomial_terms,
-                    )?
-                    .checked_add(fixed_bytes)
-                    .ok_or_else(byte_overflow)?;
-                    ensure_budget(required, plan.maximum_catalog_bytes)?;
-                    let capacity = if plan.aw_coverage {
-                        let admitted = (plan.maximum_catalog_bytes - fixed_bytes) / candidate_bytes;
-                        let limit = row_count.min(admitted - endpoint_slots);
-                        // Grow geometrically within the row bound and the charge
-                        // remaining after this scalar block and its endpoints.
-                        retained.capacity().saturating_mul(2).max(next).min(limit)
-                    } else {
-                        next
-                    };
-                    retained
-                        .try_reserve_exact(capacity - retained.len())
-                        .map_err(|_| {
-                            MsError::InvalidInput(
-                                "POINTING candidate metadata allocation failed".to_string(),
-                            )
-                        })?;
-                    #[cfg(test)]
-                    {
-                        candidate_growths += 1;
+            for (slot, row_index) in rows.into_iter().enumerate() {
+                let antenna_id = required_i32(&antennas, slot, "ANTENNA_ID", row_index)?;
+                let Some((endpoint_index, [first_query_time, last_query_time])) =
+                    domain.lookup(antenna_id)
+                else {
+                    continue;
+                };
+                let time_mjd_seconds = required_f64(&times, slot, "TIME", row_index)?;
+                let interval_seconds = required_f64(&intervals, slot, "INTERVAL", row_index)?;
+                let time_origin_mjd_seconds =
+                    required_f64(&time_origins, slot, "TIME_ORIGIN", row_index)?;
+                let order = required_i32(&orders, slot, "NUM_POLY", row_index)?;
+                let polynomial_terms = usize::try_from(order)
+                    .ok()
+                    .and_then(|order| order.checked_add(1))
+                    .filter(|terms| *terms <= plan.maximum_polynomial_terms)
+                    .ok_or_else(|| {
+                        MsError::InvalidInput(format!(
+                            "POINTING row {row_index} polynomial order {order} exceeds the planned bound"
+                        ))
+                    })?;
+                if !time_mjd_seconds.is_finite()
+                    || !interval_seconds.is_finite()
+                    || !time_origin_mjd_seconds.is_finite()
+                {
+                    return Err(MsError::InvalidInput(format!(
+                        "POINTING row {row_index} has non-finite time metadata"
+                    )));
+                }
+                let half_interval = 0.5 * interval_seconds;
+                let candidate = CandidateMetadata {
+                    row_index,
+                    antenna_id,
+                    time_mjd_seconds,
+                    interval_seconds,
+                    half_interval,
+                    time_origin_mjd_seconds,
+                    polynomial_terms,
+                };
+                let time_inside =
+                    time_mjd_seconds >= first_query_time && time_mjd_seconds <= last_query_time;
+                let interval_intersects = interval_seconds > 0.0
+                    && time_mjd_seconds + half_interval >= first_query_time
+                    && time_mjd_seconds - half_interval <= last_query_time;
+                if plan.aw_coverage || time_inside || interval_intersects {
+                    if retained.len() == retained.capacity() {
+                        let next = retained.len() + 1;
+                        let required = catalog_upper_bound_bytes(
+                            next.checked_add(endpoint_slots).ok_or_else(byte_overflow)?,
+                            plan.maximum_polynomial_terms,
+                        )?
+                        .checked_add(fixed_bytes)
+                        .ok_or_else(byte_overflow)?;
+                        ensure_budget(required, plan.maximum_catalog_bytes)?;
+                        let capacity = if plan.aw_coverage {
+                            let admitted =
+                                (plan.maximum_catalog_bytes - fixed_bytes) / candidate_bytes;
+                            let limit = row_count.min(admitted - endpoint_slots);
+                            // Grow geometrically within the row bound and the charge
+                            // remaining after this scalar block and its endpoints.
+                            retained.capacity().saturating_mul(2).max(next).min(limit)
+                        } else {
+                            next
+                        };
+                        retained
+                            .try_reserve_exact(capacity - retained.len())
+                            .map_err(|_| {
+                                MsError::InvalidInput(
+                                    "POINTING candidate metadata allocation failed".to_string(),
+                                )
+                            })?;
+                        #[cfg(test)]
+                        {
+                            candidate_growths += 1;
+                        }
+                    }
+                    retained.push(candidate);
+                } else {
+                    let endpoint = &mut endpoints[endpoint_index];
+                    if time_mjd_seconds < first_query_time {
+                        retain_later(&mut endpoint[0], candidate);
+                    }
+                    if time_mjd_seconds > last_query_time {
+                        retain_earlier(&mut endpoint[1], candidate);
                     }
                 }
-                retained.push(candidate);
-            } else {
-                let endpoint_index = domain
-                    .antenna_ids()
-                    .position(|selected| selected == antenna_id)
-                    .expect("selected antenna was already found");
-                let endpoint = &mut endpoints[endpoint_index];
-                if time_mjd_seconds < first_query_time {
-                    retain_later(&mut endpoint[0], candidate);
-                }
-                if time_mjd_seconds > last_query_time {
-                    retain_earlier(&mut endpoint[1], candidate);
-                }
             }
+            ensure_budget(
+                catalog_upper_bound_bytes(
+                    retained
+                        .capacity()
+                        .checked_add(endpoint_slots)
+                        .ok_or_else(byte_overflow)?,
+                    plan.maximum_polynomial_terms,
+                )?
+                .checked_add(if plan.aw_coverage { fixed_bytes } else { 0 })
+                .ok_or_else(byte_overflow)?,
+                plan.maximum_catalog_bytes,
+            )?;
+            let block_peak = retained
+                .capacity()
+                .checked_mul(size_of::<CandidateMetadata>())
+                .and_then(|bytes| bytes.checked_add(fixed_bytes))
+                .ok_or_else(byte_overflow)?;
+            construction_peak_bytes = construction_peak_bytes.max(block_peak);
         }
-        ensure_budget(
-            catalog_upper_bound_bytes(
-                retained
-                    .capacity()
-                    .checked_add(endpoint_slots)
-                    .ok_or_else(byte_overflow)?,
-                plan.maximum_polynomial_terms,
-            )?
-            .checked_add(if plan.aw_coverage { fixed_bytes } else { 0 })
-            .ok_or_else(byte_overflow)?,
-            plan.maximum_catalog_bytes,
-        )?;
-        construction_peak_bytes = construction_peak_bytes
-            .max(retained.capacity() * size_of::<CandidateMetadata>() + fixed_bytes);
     }
 
     if plan.aw_coverage {
@@ -627,8 +646,12 @@ impl MeasurementSet {
             .len()
             .checked_mul(size_of::<usize>())
             .ok_or_else(byte_overflow)?;
+        let retained_meta_bytes = retained
+            .capacity()
+            .checked_mul(size_of::<CandidateMetadata>())
+            .ok_or_else(byte_overflow)?;
         let index_peak = catalog_upper_bound_bytes(retained.len(), plan.maximum_polynomial_terms)?
-            .checked_add(retained.capacity() * size_of::<CandidateMetadata>())
+            .checked_add(retained_meta_bytes)
             .and_then(|bytes| bytes.checked_add(index_bytes))
             .ok_or_else(byte_overflow)?;
         ensure_budget(index_peak, plan.maximum_catalog_bytes)?;
@@ -651,29 +674,38 @@ impl MeasurementSet {
                 bytes.checked_add(array_heap_bytes(value)?)
             })
             .ok_or_else(byte_overflow)?;
-        construction_peak_bytes = construction_peak_bytes.max(
-            retained.capacity() * size_of::<CandidateMetadata>()
-                + row_indices.capacity() * size_of::<usize>()
-                + direction_cells.capacity() * size_of::<Option<ArrayValue>>()
-                + direction_heap_bytes,
-        );
+        let row_index_bytes = row_indices
+            .capacity()
+            .checked_mul(size_of::<usize>())
+            .ok_or_else(byte_overflow)?;
+        let direction_cell_bytes = direction_cells
+            .capacity()
+            .checked_mul(size_of::<Option<ArrayValue>>())
+            .ok_or_else(byte_overflow)?;
+        let read_peak = retained_meta_bytes
+            .checked_add(row_index_bytes)
+            .and_then(|bytes| bytes.checked_add(direction_cell_bytes))
+            .and_then(|bytes| bytes.checked_add(direction_heap_bytes))
+            .ok_or_else(byte_overflow)?;
+        construction_peak_bytes = construction_peak_bytes.max(read_peak);
 
         let total_coefficients = retained
             .iter()
             .try_fold(0usize, |total, metadata| {
-                total.checked_add(2 * metadata.polynomial_terms)
+                metadata
+                    .polynomial_terms
+                    .checked_mul(2)
+                    .and_then(|terms| total.checked_add(terms))
             })
             .ok_or_else(byte_overflow)?;
-        let copy_peak = retained
-            .capacity()
-            .checked_mul(size_of::<CandidateMetadata>())
-            .and_then(|bytes| bytes.checked_add(row_indices.capacity() * size_of::<usize>()))
-            .and_then(|bytes| {
-                bytes.checked_add(direction_cells.capacity() * size_of::<Option<ArrayValue>>())
-            })
-            .and_then(|bytes| bytes.checked_add(direction_heap_bytes))
-            .and_then(|bytes| bytes.checked_add(retained.len() * size_of::<CatalogRow>()))
-            .and_then(|bytes| bytes.checked_add(total_coefficients * size_of::<f64>()))
+        let copy_peak = read_peak
+            .checked_add(
+                retained
+                    .len()
+                    .checked_mul(size_of::<CatalogRow>())
+                    .ok_or_else(byte_overflow)?,
+            )
+            .and_then(|bytes| bytes.checked_add(total_coefficients.checked_mul(size_of::<f64>())?))
             .ok_or_else(byte_overflow)?;
         ensure_budget(copy_peak, plan.maximum_catalog_bytes)?;
         construction_peak_bytes = construction_peak_bytes.max(copy_peak);
@@ -734,7 +766,7 @@ impl MeasurementSet {
         ensure_budget(retained_bytes, plan.maximum_catalog_bytes)?;
         construction_peak_bytes = construction_peak_bytes.max(
             retained_bytes
-                .checked_add(row_indices.capacity() * size_of::<usize>())
+                .checked_add(row_index_bytes)
                 .ok_or_else(byte_overflow)?,
         );
         let measurements = SelectedPointingCatalogMeasurements {
@@ -841,7 +873,7 @@ fn infer_aw_intervals(mut rows: &mut [CandidateMetadata]) {
             .count();
         let (group, rest) = rows.split_at_mut(group_len);
         let neighbour = rest.first().map(|row| row.time_mjd_seconds).or(previous);
-        let half = neighbour.map_or(f64::INFINITY, |other| 0.5 * (epoch - other).abs());
+        let half = neighbour.map_or(f64::INFINITY, |other| (0.5 * epoch - 0.5 * other).abs());
         for row in group.iter_mut().filter(|row| row.interval_seconds <= 0.0) {
             row.half_interval = half;
         }
@@ -864,11 +896,9 @@ fn select_aw_rows(
         infer_aw_intervals(own);
     }
     rows.retain(|&row| {
-        let index = domain
-            .antennas
-            .binary_search_by_key(&row.antenna_id, |antenna| antenna.antenna_id)
+        let (index, span) = domain
+            .lookup(row.antenna_id)
             .expect("scanned a requested antenna");
-        let span = domain.antennas[index].time_bounds;
         let end = &mut endpoints[index];
         let reaches = row.reaches(span);
         let time = row.time_mjd_seconds;
@@ -907,16 +937,29 @@ fn construction_upper_bound(
     maximum_polynomial_terms: usize,
 ) -> MsResult<usize> {
     catalog_upper_bound_bytes(metadata.len(), maximum_polynomial_terms)?
-        .checked_add(metadata.capacity() * size_of::<CandidateMetadata>())
-        .and_then(|bytes| bytes.checked_add(row_indices.capacity() * size_of::<usize>()))
-        .and_then(|bytes| bytes.checked_add(metadata.len() * size_of::<Option<ArrayValue>>()))
+        .checked_add(
+            metadata
+                .capacity()
+                .checked_mul(size_of::<CandidateMetadata>())
+                .ok_or_else(byte_overflow)?,
+        )
+        .and_then(|bytes| {
+            bytes.checked_add(row_indices.capacity().checked_mul(size_of::<usize>())?)
+        })
+        .and_then(|bytes| {
+            bytes.checked_add(
+                metadata
+                    .len()
+                    .checked_mul(size_of::<Option<ArrayValue>>())?,
+            )
+        })
         .ok_or_else(byte_overflow)
 }
 
 fn catalog_retained_bytes(rows: &Vec<CatalogRow>, coefficients: &Vec<f64>) -> MsResult<usize> {
     rows.capacity()
         .checked_mul(size_of::<CatalogRow>())
-        .and_then(|bytes| bytes.checked_add(coefficients.capacity() * size_of::<f64>()))
+        .and_then(|bytes| bytes.checked_add(coefficients.capacity().checked_mul(size_of::<f64>())?))
         .ok_or_else(byte_overflow)
 }
 
@@ -966,18 +1009,18 @@ pub(crate) fn catalog_peak_bytes(
     maximum_polynomial_terms: usize,
 ) -> Option<usize> {
     let rows = rows.checked_add(antennas.checked_mul(ENDPOINTS_PER_SET)?)?;
-    let coefficients = 2 * maximum_polynomial_terms * size_of::<f64>();
+    let coefficients = maximum_polynomial_terms
+        .checked_mul(2)?
+        .checked_mul(size_of::<f64>())?;
+    let fixed_per_row = size_of::<CandidateMetadata>()
+        .checked_add(size_of::<usize>())?
+        .checked_add(size_of::<Option<ArrayValue>>())?
+        .checked_add(4 * size_of::<usize>())?
+        .checked_add(size_of::<CatalogRow>())?
+        .checked_add(3 * size_of::<f64>())?;
     // Metadata, row index, direction cell and its heap, catalog row and its
     // coefficients, and the series' time, interval, origin and coefficients.
-    let per_row = size_of::<CandidateMetadata>()
-        + size_of::<usize>()
-        + size_of::<Option<ArrayValue>>()
-        + coefficients
-        + 4 * size_of::<usize>()
-        + size_of::<CatalogRow>()
-        + coefficients
-        + 3 * size_of::<f64>()
-        + coefficients;
+    let per_row = fixed_per_row.checked_add(coefficients.checked_mul(3)?)?;
     catalog_upper_bound_bytes(rows, maximum_polynomial_terms)
         .ok()?
         .checked_add(rows.checked_mul(per_row)?)?
@@ -1239,5 +1282,41 @@ mod tests {
         retain_earlier(&mut after, second);
         assert_eq!(before.unwrap().row_index, 3);
         assert_eq!(after.unwrap().row_index, 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn catalog_peak_bytes_returns_none_on_polynomial_term_overflow() {
+        for terms in [usize::MAX, usize::MAX / 2, usize::MAX / 16, usize::MAX / 48] {
+            assert_eq!(catalog_peak_bytes(1, 1, 1, terms), None);
+        }
+    }
+
+    #[test]
+    fn infer_aw_intervals_avoids_float_overflow_on_extreme_epochs() {
+        let mut rows = [
+            CandidateMetadata {
+                row_index: 0,
+                antenna_id: 0,
+                time_mjd_seconds: -1.0e308,
+                interval_seconds: 0.0,
+                half_interval: 0.0,
+                time_origin_mjd_seconds: -1.0e308,
+                polynomial_terms: 1,
+            },
+            CandidateMetadata {
+                row_index: 1,
+                antenna_id: 0,
+                time_mjd_seconds: 1.0e308,
+                interval_seconds: 0.0,
+                half_interval: 0.0,
+                time_origin_mjd_seconds: 1.0e308,
+                polynomial_terms: 1,
+            },
+        ];
+        infer_aw_intervals(&mut rows);
+        assert!(rows[0].half_interval.is_finite());
+        assert_eq!(rows[0].half_interval, 1.0e308);
+        assert_eq!(rows[1].half_interval, 1.0e308);
     }
 }

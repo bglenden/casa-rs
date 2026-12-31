@@ -98,6 +98,12 @@ pub struct PhaseCentreEphemeris {
 impl PhaseCentreEphemeris {
     /// Bind a named CASA/casacore moving target, evaluated with the bound
     /// Measures provider.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PhaseCentreEphemerisError::InvalidTarget`] for an empty name
+    /// or [`PhaseCentreEphemerisError::InsufficientReferenceDataBudget`] when
+    /// the retained allocation exceeds `budget`.
     pub fn named(
         target: impl AsRef<str>,
         budget: EphemerisBudget,
@@ -118,6 +124,12 @@ impl PhaseCentreEphemeris {
     }
 
     /// Bind one external CASA ephemeris table.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the table cannot be opened, lacks required columns
+    /// or valid keywords, exceeds `budget`, or contains invalid or unordered
+    /// rows.
     pub fn external(
         path: impl AsRef<Path>,
         budget: EphemerisBudget,
@@ -251,13 +263,17 @@ fn read_field_ephemeris_ids(
 ) -> Result<Vec<Option<i32>>, MsError> {
     let field = measurement_set.field()?;
     let table = field.table();
-    let rows = (0..table.row_count()).collect::<Vec<_>>();
+    let row_count = table.row_count();
+    if row_count == 0 {
+        return Ok(Vec::new());
+    }
     if !table
         .schema()
         .is_some_and(|schema| schema.contains_column("EPHEMERIS_ID"))
     {
-        return Ok(vec![None; rows.len()]);
+        return Ok(vec![None; row_count]);
     }
+    let rows = (0..row_count).collect::<Vec<_>>();
     let mut ids = table
         .column_accessor("EPHEMERIS_ID")?
         .scalar_cells_owned_for_rows(&rows)?
@@ -314,6 +330,11 @@ pub enum AttachedFieldEphemeris {
 
 impl AttachedFieldEphemeris {
     /// Interpolated distance in metres at the requested UTC MJD.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MsError::InvalidInput`] if `mjd` is non-finite or outside
+    /// the ephemeris coverage, or if the underlying comet table cannot be read.
     pub fn distance_metres(&self, mjd: f64) -> MsResult<f64> {
         let casacore_au = Unit::new("AU").expect("astronomical unit").val().factor;
         match self {
@@ -338,6 +359,11 @@ impl AttachedFieldEphemeris {
     }
 
     /// Interpolated radial velocity at the requested UTC MJD.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MsError::InvalidInput`] if `mjd` is non-finite or outside
+    /// the ephemeris coverage, or if the underlying comet table cannot be read.
     pub fn radial_velocity(
         &self,
         mjd: f64,
@@ -469,26 +495,49 @@ fn load_field_motions(
     ids: Vec<Option<i32>>,
     load: impl Fn(&Path) -> FieldMotion,
 ) -> Box<[FieldMotion]> {
-    let mut read: BTreeMap<i32, FieldMotion> = BTreeMap::new();
+    let mut read: BTreeMap<PathBuf, FieldMotion> = BTreeMap::new();
+    let field_table = measurement_set.subtable(crate::SubtableId::Field);
+    let default_field_dir = field_table
+        .and_then(Table::path)
+        .map(Path::to_path_buf)
+        .or_else(|| measurement_set.path().map(|root| root.join("FIELD")));
     ids.iter()
-        .map(|id| {
+        .enumerate()
+        .map(|(row, id)| {
             let Some(id) = *id else {
                 return FieldMotion::Fixed;
             };
-            read.entry(id)
-                .or_insert_with(|| {
-                    let path = measurement_set
-                        .path()
-                        .ok_or(PhaseCentreEphemerisError::UnbackedMeasurementSet)
-                        .and_then(|root| find_field_ephemeris(root, id));
-                    match path {
-                        Ok(path) => load(&path),
-                        Err(error) => FieldMotion::Unreadable(Arc::from(error.to_string())),
-                    }
-                })
-                .clone()
+            let path =
+                resolve_field_ephemeris_path(default_field_dir.as_deref(), field_table, row, id);
+            match path {
+                Ok(path) => read
+                    .entry(path.clone())
+                    .or_insert_with(|| load(&path))
+                    .clone(),
+                Err(error) => FieldMotion::Unreadable(Arc::from(error.to_string())),
+            }
         })
         .collect()
+}
+
+fn resolve_field_ephemeris_path(
+    field_dir: Option<&Path>,
+    field_table: Option<&Table>,
+    row: usize,
+    ephemeris_id: i32,
+) -> Result<PathBuf, PhaseCentreEphemerisError> {
+    let field_dir = field_dir.ok_or(PhaseCentreEphemerisError::UnbackedMeasurementSet)?;
+    let result = find_ephemeris_in_field(field_dir, ephemeris_id);
+    if matches!(
+        result,
+        Err(PhaseCentreEphemerisError::MissingEphemerisTable { .. })
+    ) && let Some(table) = field_table
+        && let Some(source) = table.physical_row_path(row)?
+        && source != field_dir
+    {
+        return find_ephemeris_in_field(&source, ephemeris_id);
+    }
+    result
 }
 
 fn read_field_motion(path: &Path, allow_apparent: bool, allow_topocentric: bool) -> FieldMotion {
@@ -614,10 +663,12 @@ impl EphemerisSeriesPreflight {
                 return Err(PhaseCentreEphemerisError::InvalidRow { row });
             }
             if let Some(angles) = &mut disk {
-                angles.push([
-                    scalar_f64(&self.table, row, "DiskLong")?.to_radians(),
-                    scalar_f64(&self.table, row, "DiskLat")?.to_radians(),
-                ]);
+                let disk_long = scalar_f64(&self.table, row, "DiskLong")?.to_radians();
+                let disk_lat = scalar_f64(&self.table, row, "DiskLat")?.to_radians();
+                if !disk_long.is_finite() || !disk_lat.is_finite() {
+                    return Err(PhaseCentreEphemerisError::InvalidRow { row });
+                }
+                angles.push([disk_long, disk_lat]);
             }
             times.push(mjd_days);
             directions.push([longitude_rad, latitude_rad]);
@@ -650,20 +701,34 @@ pub(crate) fn find_field_ephemeris(
 }
 
 /// Find the ephemeris table identified by the given ID in a FIELD subtable directory.
+///
+/// # Errors
+///
+/// Returns [`PhaseCentreEphemerisError::MissingEphemerisTable`] if `ephemeris_id`
+/// is negative or no matching table directory exists,
+/// [`PhaseCentreEphemerisError::AmbiguousEphemerisTable`] if more than one
+/// directory matches, or [`PhaseCentreEphemerisError::Io`] if reading
+/// `field_path` fails.
 pub fn find_ephemeris_in_field(
     field_path: &Path,
     ephemeris_id: i32,
 ) -> Result<PathBuf, PhaseCentreEphemerisError> {
+    if ephemeris_id < 0 {
+        return Err(PhaseCentreEphemerisError::MissingEphemerisTable { ephemeris_id });
+    }
     let prefix = format!("EPHEM{ephemeris_id}_");
-    let mut matches = fs::read_dir(field_path)?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
+    let mut matches = Vec::new();
+    for entry in fs::read_dir(field_path)? {
+        let path = entry?.path();
+        if path.is_dir()
+            && path
+                .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".tab"))
-        })
-        .collect::<Vec<_>>();
+        {
+            matches.push(path);
+        }
+    }
     matches.sort();
     match matches.as_slice() {
         [path] => Ok(path.clone()),
@@ -708,8 +773,18 @@ fn admit_reference_data(
 }
 
 fn keyword_f64(table: &Table, name: &str) -> Result<f64, PhaseCentreEphemerisError> {
-    match table.keywords().get(name) {
-        Some(Value::Scalar(ScalarValue::Float64(value))) if value.is_finite() => Ok(*value),
+    let number = match table.keywords().get(name) {
+        Some(Value::Scalar(ScalarValue::UInt8(value))) => Some(f64::from(*value)),
+        Some(Value::Scalar(ScalarValue::Int16(value))) => Some(f64::from(*value)),
+        Some(Value::Scalar(ScalarValue::Int32(value))) => Some(f64::from(*value)),
+        Some(Value::Scalar(ScalarValue::UInt32(value))) => Some(f64::from(*value)),
+        Some(Value::Scalar(ScalarValue::Int64(value))) => Some(*value as f64),
+        Some(Value::Scalar(ScalarValue::Float32(value))) => Some(f64::from(*value)),
+        Some(Value::Scalar(ScalarValue::Float64(value))) => Some(*value),
+        _ => None,
+    };
+    match number {
+        Some(value) if value.is_finite() => Ok(value),
         _ => Err(PhaseCentreEphemerisError::InvalidKeyword {
             keyword: name.to_string(),
         }),
@@ -1029,5 +1104,146 @@ mod tests {
                 other => panic!("expected exact OutsideCoverage error, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn find_ephemeris_rejects_negative_ids_and_ignores_regular_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("EPHEM0_stray.tab"), b"not a table").expect("write stray file");
+        fs::create_dir_all(dir.path().join("EPHEM0_Mars.tab")).expect("create table dir");
+        fs::create_dir_all(dir.path().join("EPHEM-1_bad.tab")).expect("create negative dir");
+
+        assert!(matches!(
+            find_ephemeris_in_field(dir.path(), -1),
+            Err(PhaseCentreEphemerisError::MissingEphemerisTable { ephemeris_id: -1 })
+        ));
+        assert_eq!(
+            find_ephemeris_in_field(dir.path(), 0).expect("unique dir"),
+            dir.path().join("EPHEM0_Mars.tab")
+        );
+    }
+
+    #[test]
+    fn non_finite_disk_angles_report_invalid_row_and_numeric_geodist_is_accepted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bad_disk = dir.path().join("bad_disk.tab");
+        let schema = TableSchema::new(
+            ["MJD", "RA", "DEC", "Rho", "RadVel", "DiskLong", "DiskLat"]
+                .into_iter()
+                .map(|name| ColumnSchema::scalar(name, PrimitiveType::Float64))
+                .collect(),
+        )
+        .expect("schema");
+        let mut table = Table::with_schema(schema);
+        for (mjd, dlong) in [(60_000.0, 1.0), (60_001.0, f64::NAN)] {
+            table
+                .add_row(RecordValue::new(vec![
+                    scalar_field("MJD", mjd),
+                    scalar_field("RA", 10.0),
+                    scalar_field("DEC", -20.0),
+                    scalar_field("Rho", 1.5),
+                    scalar_field("RadVel", 0.001),
+                    scalar_field("DiskLong", dlong),
+                    scalar_field("DiskLat", 2.0),
+                ]))
+                .expect("row");
+        }
+        for (name, value) in [
+            ("NAME", TARGET),
+            ("posrefsys", "ICRF/ICRS"),
+            ("obsloc", "GEOCENTRIC"),
+        ] {
+            table.keywords_mut().push(RecordField::new(
+                name,
+                Value::Scalar(ScalarValue::String(value.to_string())),
+            ));
+        }
+        // Integer GeoDist keyword promoted like casacore's RecordInterface::asDouble.
+        table.keywords_mut().push(RecordField::new(
+            "GeoDist",
+            Value::Scalar(ScalarValue::Int32(0)),
+        ));
+        table.save(TableOptions::new(&bad_disk)).expect("save");
+
+        assert!(matches!(
+            PhaseCentreEphemeris::external(&bad_disk, reference_budget(1 << 20)),
+            Err(PhaseCentreEphemerisError::InvalidRow { row: 1 })
+        ));
+
+        // Fix row 1's DiskLong and verify integer GeoDist opens cleanly as GEO.
+        let mut reopen = Table::open(TableOptions::new(&bad_disk)).expect("reopen");
+        reopen
+            .cell_accessor_mut(1, "DiskLong")
+            .expect("cell")
+            .set(Value::Scalar(ScalarValue::Float64(3.0)))
+            .expect("set");
+        reopen.save(TableOptions::new(&bad_disk)).expect("resave");
+        let bound = PhaseCentreEphemeris::external(&bad_disk, reference_budget(1 << 20))
+            .expect("integer GeoDist accepted");
+        assert_eq!(
+            bound
+                .sample(0, 60_000.5)
+                .expect("sample")
+                .velocity_reference,
+            RadialVelocityRef::GEO
+        );
+    }
+
+    #[test]
+    fn load_field_motions_resolves_redirected_field_subtable_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let external_field_dir = dir.path().join("SHARED_FIELD");
+        let ms_path = dir.path().join("redirected.ms");
+        let mut ms =
+            MeasurementSet::create_memory(crate::MeasurementSetBuilder::new()).expect("ms");
+        {
+            let mut field = ms.field_mut().expect("FIELD");
+            let field_table = field.table_mut();
+            field_table
+                .add_column(
+                    ColumnSchema::scalar("EPHEMERIS_ID", PrimitiveType::Int32),
+                    Some(Value::Scalar(ScalarValue::Int32(-1))),
+                )
+                .expect("add EPHEMERIS_ID");
+            let mut row = RecordValue::new(
+                crate::schema::field::REQUIRED_COLUMNS
+                    .iter()
+                    .map(|c| {
+                        RecordField::new(c.name, crate::test_helpers::default_value_for_def(c))
+                    })
+                    .collect(),
+            );
+            row.upsert("EPHEMERIS_ID", Value::Scalar(ScalarValue::Int32(0)));
+            field_table.add_row(row).expect("add field row");
+            field_table
+                .save(TableOptions::new(&external_field_dir))
+                .expect("save external FIELD");
+        }
+        save_ephemeris_table(
+            &external_field_dir.join("EPHEM0_Redirected.tab"),
+            &[
+                [60_000.0, 10.0, -30.0, 2.0, 0.001],
+                [60_001.0, 11.0, -29.0, 2.1, 0.002],
+            ],
+        );
+        ms.save_as(&ms_path).expect("save ms");
+        // Point MAIN's FIELD keyword to the external FIELD directory and remove local FIELD.
+        let mut persisted = MeasurementSet::open(&ms_path).expect("open");
+        persisted
+            .main_table_mut()
+            .keywords_mut()
+            .upsert("FIELD", Value::table_ref("../SHARED_FIELD"));
+        persisted
+            .main_table()
+            .save_metadata_only(TableOptions::new(&ms_path))
+            .expect("save metadata");
+        fs::remove_dir_all(ms_path.join("FIELD")).expect("remove local FIELD");
+
+        let reopened = MeasurementSet::open(&ms_path).expect("reopen redirected MS");
+        let motions = field_motions(&reopened, false).expect("load redirected field motions");
+        assert!(matches!(
+            motions.as_ref(),
+            [FieldMotion::Ephemeris(AttachedFieldEphemeris::Inertial(_))]
+        ));
     }
 }

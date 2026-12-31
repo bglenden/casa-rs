@@ -251,19 +251,17 @@ impl Clearing {
             .is_some_and(|schema| schema.contains_column("SOURCE_MODEL"));
         for field in fields {
             let pointer = format!("definedmodel_field_{field}");
-            let in_source = source_rows > 0
-                && source_keywords.is_some_and(|keywords| keywords.get(&pointer).is_some());
-            let model = if in_source {
-                source_keywords.and_then(|keywords| string(keywords, &pointer))
-            } else {
-                string(main, &pointer)
-            };
-            if let Some(model) = model {
-                if let Some(Value::Scalar(ScalarValue::Int32(row))) =
-                    source_keywords.and_then(|keywords| keywords.get(&model))
+            let models = [
+                source_keywords.and_then(|keywords| string(keywords, &pointer)),
+                string(main, &pointer),
+            ];
+            for model in models.into_iter().flatten() {
+                if source_rows > 0
+                    && source_model
+                    && let Some(Value::Scalar(ScalarValue::Int32(row))) =
+                        source_keywords.and_then(|keywords| keywords.get(&model))
                     && let Ok(row) = usize::try_from(*row)
                     && row < source_rows
-                    && source_model
                 {
                     self.source_cells.push(row);
                 }
@@ -332,7 +330,8 @@ fn fields_with_models(ms: &MeasurementSet) -> MsResult<BTreeSet<i32>> {
     let column = main.column_accessor("FIELD_ID")?;
     let mut start = 0;
     while start < main.row_count() && found.len() < wanted.len() {
-        let rows: Vec<usize> = (start..main.row_count().min(start + FIELD_SCAN_ROWS)).collect();
+        let end = main.row_count().min(start.saturating_add(FIELD_SCAN_ROWS));
+        let rows: Vec<usize> = (start..end).collect();
         for cell in column.scalar_cells_owned_for_rows(&rows)? {
             if let Some(ScalarValue::Int32(field)) = cell
                 && wanted.contains(&field)
@@ -340,7 +339,7 @@ fn fields_with_models(ms: &MeasurementSet) -> MsResult<BTreeSet<i32>> {
                 found.insert(field);
             }
         }
-        start += FIELD_SCAN_ROWS;
+        start = end;
     }
     Ok(found)
 }
@@ -423,7 +422,11 @@ pub(crate) fn change_in_place(
     if table.lock_options().is_some() {
         if holds_write_lock(table) {
             // Published when the caller releases its lock.
-            return written(table, None);
+            let result = written(table, None);
+            if result.is_err() {
+                let _ = table.resync_or_discard();
+            }
+            return result;
         }
         if !table.lock(casa_tables::LockType::Write, attempts)? {
             return Err(lock_refused(&path));
@@ -486,7 +489,8 @@ fn delete_model_images(ms: &MeasurementSet) {
         };
         for entry in entries.flatten() {
             let image = entry.path();
-            if !entry.file_name().to_string_lossy().starts_with("FT_MODEL")
+            if !entry.file_type().is_ok_and(|ft| ft.is_dir())
+                || !entry.file_name().to_string_lossy().starts_with("FT_MODEL")
                 || !image.join("table.dat").is_file()
             {
                 continue;
@@ -1054,5 +1058,94 @@ mod tests {
                 "model_7"
             ]
         );
+    }
+
+    #[test]
+    fn distinct_model_keys_in_source_and_main_are_both_cleared() {
+        let root = tempfile::tempdir().expect("root");
+        let path = with_model_under_source(root.path());
+        let mut ms = MeasurementSet::open(&path).expect("open");
+        let keywords = ms.main_table_mut().keywords_mut();
+        keywords.upsert("definedmodel_field_0", text("model_in_main"));
+        keywords.upsert("model_in_main", Value::Record(model()));
+        ms.save().expect("save");
+
+        let mut ms = MeasurementSet::open(&path).expect("reopen");
+        prepare_write(&mut ms, VisibilityDataColumn::ModelData, false).expect("clear");
+        drop(ms);
+
+        assert_source_cleared(&path);
+        let reopened = MeasurementSet::open(&path).expect("reopen");
+        assert!(
+            reopened
+                .main_table()
+                .keywords()
+                .get("definedmodel_field_0")
+                .is_none()
+        );
+        assert!(
+            reopened
+                .main_table()
+                .keywords()
+                .get("model_in_main")
+                .is_none(),
+            "MAIN model key must not be orphaned when SOURCE also had a pointer"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clearing_ignores_ft_model_symlinks_to_external_tables() {
+        let root = tempfile::tempdir().expect("root");
+        let path = trial(root.path());
+        let external = root.path().join("external_table");
+        table_at(&external);
+        std::os::unix::fs::symlink(&external, path.join("FT_MODEL_link")).expect("symlink");
+
+        let mut ms = MeasurementSet::open(&path).expect("open");
+        prepare_write(&mut ms, VisibilityDataColumn::ModelData, false).expect("clear");
+        assert!(
+            external.join("table.dat").is_file(),
+            "external target stays"
+        );
+        assert!(
+            std::fs::symlink_metadata(path.join("FT_MODEL_link")).is_ok(),
+            "symlink itself is not deleted"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_write_under_held_table_write_lock_reloads_keywords() {
+        let root = tempfile::tempdir().expect("root");
+        let path = trial(root.path());
+        as_casa_left_it(&path);
+        let mut table = Table::open_with_lock(
+            TableOptions::new(&path),
+            casa_tables::LockOptions::new(casa_tables::LockMode::UserLocking),
+        )
+        .expect("open locked");
+        assert!(
+            table
+                .lock(casa_tables::LockType::Write, 1)
+                .expect("acquire write lock")
+        );
+        let Some(read_only) = read_only_table_dat(&path) else {
+            return;
+        };
+        let err = super::change_in_place(&mut table, 0, super::Write::Metadata, None, |table| {
+            table.keywords_mut().remove("SORTED_TABLE");
+            Ok(())
+        });
+        drop(read_only);
+        assert!(
+            err.is_err(),
+            "metadata write must fail on read-only table.dat"
+        );
+        assert!(
+            table.keywords().get("SORTED_TABLE").is_some(),
+            "in-memory keywords must reload from disk after failed write"
+        );
+        table.unlock().expect("unlock");
     }
 }

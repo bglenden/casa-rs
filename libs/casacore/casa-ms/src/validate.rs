@@ -9,10 +9,10 @@
 use std::collections::HashMap;
 
 use casa_core::{ArrayValue, ScalarValue, Value};
-use casa_tables::Table;
+use casa_tables::{ColumnType, Table};
 
 use crate::MeasurementSet;
-use crate::column_def::ColumnDef;
+use crate::column_def::{ColumnDef, ColumnKind};
 use crate::error::{MsError, MsResult};
 use crate::metadata::{measure_type_name_for, quantum_units_for};
 use crate::schema::{self, SubtableId};
@@ -33,7 +33,6 @@ pub(crate) fn check_referential_integrity(ms: &MeasurementSet) -> MsResult<()> {
             .ok_or_else(|| MsError::MissingSubtable(name.to_owned()))?
             .row_count();
         let reader = main.column_accessor(column)?;
-        let mut largest = -1;
         for start in (0..main.row_count()).step_by(65_536) {
             let rows: Vec<_> =
                 (start..main.row_count().min(start.saturating_add(65_536))).collect();
@@ -43,13 +42,12 @@ pub(crate) fn check_referential_integrity(ms: &MeasurementSet) -> MsResult<()> {
                         "MAIN {column} is not a defined Int32"
                     )));
                 };
-                largest = largest.max(id);
+                if id < 0 || usize::try_from(id).is_ok_and(|idx| idx >= limit) {
+                    return Err(MsError::InvalidInput(format!(
+                        "Illegal {column} value {id} found in MAIN. {name} only has {limit} rows (IDs)"
+                    )));
+                }
             }
-        }
-        if usize::try_from(largest).is_ok_and(|id| id >= limit) {
-            return Err(MsError::InvalidInput(format!(
-                "Illegal {column} value {largest} found in MAIN. {name} only has {limit} rows (IDs)"
-            )));
         }
     }
     Ok(())
@@ -182,7 +180,7 @@ pub fn validate_subtable_keywords(
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     for id in SubtableId::ALL_REQUIRED {
-        if !subtables.contains_key(id) {
+        if !subtables.contains_key(id) || main_table.keywords().get(id.name()).is_none() {
             issues.push(ValidationIssue::MissingSubtable(*id));
         }
     }
@@ -200,13 +198,14 @@ pub fn validate_columns(
     required_columns: &[ColumnDef],
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
-    let schema = match table.schema() {
-        Some(s) => s,
-        None => {
-            // No schema means we can't validate column types — just check by
-            // attempting to access rows (if any exist).
-            return issues;
+    let Some(schema) = table.schema() else {
+        for col_def in required_columns {
+            issues.push(ValidationIssue::MissingColumn {
+                table_name: table_name.to_string(),
+                column_name: col_def.name.to_string(),
+            });
         }
+        return issues;
     };
 
     for col_def in required_columns {
@@ -218,16 +217,51 @@ pub fn validate_columns(
                 });
             }
             Some(col_schema) => {
-                // Check data type
-                if let Some(expected_type) = col_schema.data_type()
-                    && expected_type != col_def.data_type
-                {
-                    issues.push(ValidationIssue::WrongColumnType {
-                        table_name: table_name.to_string(),
-                        column_name: col_def.name.to_string(),
-                        expected: format!("{:?}", col_def.data_type),
-                        found: format!("{expected_type:?}"),
-                    });
+                let kind_matches = matches!(
+                    (col_def.column_kind, col_schema.column_type()),
+                    (ColumnKind::Scalar, ColumnType::Scalar)
+                        | (
+                            ColumnKind::FixedArray { .. } | ColumnKind::VariableArray { .. },
+                            ColumnType::Array(_),
+                        )
+                );
+                match col_schema.data_type() {
+                    None => {
+                        issues.push(ValidationIssue::WrongColumnType {
+                            table_name: table_name.to_string(),
+                            column_name: col_def.name.to_string(),
+                            expected: format!("{:?}", col_def.data_type),
+                            found: "Record".to_string(),
+                        });
+                    }
+                    Some(found_type) if !kind_matches => {
+                        let expected_kind = match col_def.column_kind {
+                            ColumnKind::Scalar => "Scalar",
+                            ColumnKind::FixedArray { .. } | ColumnKind::VariableArray { .. } => {
+                                "Array"
+                            }
+                        };
+                        let found_kind = match col_schema.column_type() {
+                            ColumnType::Scalar => "Scalar",
+                            ColumnType::Array(_) => "Array",
+                            ColumnType::Record => "Record",
+                        };
+                        issues.push(ValidationIssue::WrongColumnType {
+                            table_name: table_name.to_string(),
+                            column_name: col_def.name.to_string(),
+                            expected: format!("{expected_kind}({:?})", col_def.data_type),
+                            found: format!("{found_kind}({found_type:?})"),
+                        });
+                    }
+                    Some(found_type) if found_type != col_def.data_type => {
+                        issues.push(ValidationIssue::WrongColumnType {
+                            table_name: table_name.to_string(),
+                            column_name: col_def.name.to_string(),
+                            expected: format!("{:?}", col_def.data_type),
+                            found: format!("{found_type:?}"),
+                        });
+                    }
+                    Some(_) => {}
                 }
             }
         }
@@ -242,8 +276,14 @@ pub fn validate_column_metadata(
     required_columns: &[ColumnDef],
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
+    let Some(schema) = table.schema() else {
+        return issues;
+    };
 
     for col_def in required_columns {
+        if !schema.contains_column(col_def.name) {
+            continue;
+        }
         let col_keywords = table.column_keywords(col_def.name);
 
         if let Some(expected_units) = quantum_units_for(col_def) {
@@ -296,6 +336,10 @@ pub fn validate_column_metadata(
 }
 
 /// Full validation of an MS: checks main table + all present subtables.
+///
+/// # Errors
+///
+/// Currently infallible; structural problems are returned in the issue list.
 pub fn validate_ms(
     main_table: &Table,
     subtables: &HashMap<SubtableId, Table>,
@@ -317,12 +361,154 @@ pub fn validate_ms(
         schema::main_table::REQUIRED_COLUMNS,
     ));
 
-    // Check each subtable's required columns
-    for (id, table) in subtables {
-        let required = schema::required_columns(*id);
+    // Check each subtable's required columns in deterministic order
+    let mut ids: Vec<SubtableId> = subtables.keys().copied().collect();
+    ids.sort();
+    for id in ids {
+        let table = &subtables[&id];
+        let required = schema::required_columns(id);
         all_issues.extend(validate_columns(table, id.name(), required));
         all_issues.extend(validate_column_metadata(table, id.name(), required));
     }
 
     Ok(all_issues)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MeasurementSetBuilder;
+    use casa_core::{PrimitiveType, RecordField, RecordValue};
+    use casa_tables::{ColumnSchema, TableSchema};
+
+    fn make_record(columns: &[ColumnDef]) -> RecordValue {
+        RecordValue::new(
+            columns
+                .iter()
+                .map(|c| RecordField::new(c.name, crate::test_helpers::default_value_for_def(c)))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn check_referential_integrity_rejects_negative_and_out_of_range_ids() {
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        // Empty MAIN passes even with empty subtables.
+        assert!(check_referential_integrity(&ms).is_ok());
+
+        ms.subtable_mut(SubtableId::Antenna)
+            .unwrap()
+            .add_row(make_record(schema::antenna::REQUIRED_COLUMNS))
+            .unwrap();
+        ms.data_description_mut()
+            .unwrap()
+            .table_mut()
+            .add_row(make_record(schema::data_description::REQUIRED_COLUMNS))
+            .unwrap();
+        ms.field_mut()
+            .unwrap()
+            .table_mut()
+            .add_row(make_record(schema::field::REQUIRED_COLUMNS))
+            .unwrap();
+        let mut obs = make_record(schema::observation::REQUIRED_COLUMNS);
+        for col in ["LOG", "SCHEDULE"] {
+            obs.upsert(
+                col,
+                Value::Array(ArrayValue::String(
+                    ndarray::ArrayD::from_shape_vec(vec![0], vec![]).unwrap(),
+                )),
+            );
+        }
+        ms.observation_mut()
+            .unwrap()
+            .table_mut()
+            .add_row(obs)
+            .unwrap();
+
+        let mut row = make_record(schema::main_table::REQUIRED_COLUMNS);
+        row.upsert("ANTENNA1", Value::Scalar(ScalarValue::Int32(0)));
+        row.upsert("ANTENNA2", Value::Scalar(ScalarValue::Int32(0)));
+        row.upsert("DATA_DESC_ID", Value::Scalar(ScalarValue::Int32(0)));
+        row.upsert("FIELD_ID", Value::Scalar(ScalarValue::Int32(0)));
+        row.upsert("OBSERVATION_ID", Value::Scalar(ScalarValue::Int32(0)));
+        ms.main_table_mut().add_row(row).unwrap();
+        assert!(check_referential_integrity(&ms).is_ok());
+
+        // Negative ID must be rejected.
+        ms.main_table_mut()
+            .cell_accessor_mut(0, "ANTENNA1")
+            .unwrap()
+            .set(Value::Scalar(ScalarValue::Int32(-1)))
+            .unwrap();
+        assert!(matches!(
+            check_referential_integrity(&ms),
+            Err(MsError::InvalidInput(msg)) if msg.contains("ANTENNA1") && msg.contains("-1")
+        ));
+
+        // Out-of-range positive ID must be rejected.
+        ms.main_table_mut()
+            .cell_accessor_mut(0, "ANTENNA1")
+            .unwrap()
+            .set(Value::Scalar(ScalarValue::Int32(0)))
+            .unwrap();
+        ms.main_table_mut()
+            .cell_accessor_mut(0, "FIELD_ID")
+            .unwrap()
+            .set(Value::Scalar(ScalarValue::Int32(1)))
+            .unwrap();
+        assert!(matches!(
+            check_referential_integrity(&ms),
+            Err(MsError::InvalidInput(msg)) if msg.contains("FIELD_ID")
+        ));
+    }
+
+    #[test]
+    fn validate_columns_catches_schemaless_record_and_kind_mismatches() {
+        let schemaless = Table::new();
+        let issues = validate_columns(&schemaless, "MAIN", schema::main_table::REQUIRED_COLUMNS);
+        assert_eq!(issues.len(), schema::main_table::REQUIRED_COLUMNS.len());
+        assert!(
+            issues
+                .iter()
+                .all(|i| matches!(i, ValidationIssue::MissingColumn { .. }))
+        );
+        // Metadata check does not duplicate issues for absent columns.
+        assert!(
+            validate_column_metadata(&schemaless, "MAIN", schema::main_table::REQUIRED_COLUMNS)
+                .is_empty()
+        );
+
+        let bad_schema = TableSchema::new(vec![
+            ColumnSchema::record("TIME"),
+            ColumnSchema::scalar("UVW", PrimitiveType::Float64),
+            ColumnSchema::array_fixed("ANTENNA1", PrimitiveType::Int32, vec![1]),
+        ])
+        .unwrap();
+        let table = Table::with_schema(bad_schema);
+        let defs = [
+            ColumnDef::scalar("TIME", PrimitiveType::Float64, ""),
+            ColumnDef::fixed("UVW", PrimitiveType::Float64, &[3], ""),
+            ColumnDef::scalar("ANTENNA1", PrimitiveType::Int32, ""),
+        ];
+        let issues = validate_columns(&table, "MAIN", &defs);
+        assert_eq!(issues.len(), 3);
+        assert!(
+            issues
+                .iter()
+                .all(|issue| matches!(issue, ValidationIssue::WrongColumnType { .. }))
+        );
+    }
+
+    #[test]
+    fn validate_subtable_keywords_requires_main_keyword_even_if_subtable_loaded() {
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        ms.main_table_mut().keywords_mut().remove("ANTENNA");
+        let issues = ms.validate().unwrap();
+        assert!(
+            issues.iter().any(|issue| matches!(
+                issue,
+                ValidationIssue::MissingSubtable(SubtableId::Antenna)
+            ))
+        );
+    }
 }
