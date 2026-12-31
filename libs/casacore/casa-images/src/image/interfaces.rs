@@ -111,7 +111,10 @@ impl<T: ImagePixel> MutableImageInterface<T> for PagedImage<T> {
         let Some(mut mask) = self.open_mask_writer(name)? else {
             return edit(&mut |data, start| self.put_mask_slice(name, data, start));
         };
-        let edited = edit(&mut |data, start| mask.put_slice(data, start).map_err(Into::into));
+        let edited = edit(&mut |data, start| {
+            validate_mask_slice_write(mask.shape(), data.shape(), start)?;
+            mask.put_slice(data, start).map_err(Into::into)
+        });
         let flushed = mask.flush().map_err(Into::into);
         edited.and(flushed)
     }
