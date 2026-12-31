@@ -130,8 +130,7 @@ pub(super) fn call_builtin(
         "variance" | "samplevariance" | "stddev" | "samplestddev" | "avdev" => {
             stats::dispersion(name, args, lower)
         }
-        "median" => stats::median(name, args),
-        "fractile" => stats::fractile(name, args),
+        "median" | "fractile" => stats::order_statistic(name, args, lower),
 
         "any" | "all" | "ntrue" | "nfalse" => stats::boolean_reduction(name, args, lower),
 

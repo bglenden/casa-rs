@@ -38,6 +38,8 @@ mod lifecycle;
 mod lock_tests;
 mod memory;
 mod mutation;
+#[cfg(unix)]
+mod ref_table_3056;
 mod slicing;
 mod virtual_columns;
 

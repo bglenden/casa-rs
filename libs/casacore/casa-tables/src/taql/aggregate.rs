@@ -5,8 +5,192 @@
 //!
 //! `ExprGroupAggrFunc.cc`.
 
+use casa_core::{ArrayValue as CoreArrayValue, Value};
+use num_complex::Complex64;
+
 use super::ast::AggregateFunc;
+use super::error::TaqlError;
 use super::eval::{ArrayValue, ExprValue};
+use crate::casacore_order;
+
+/// Shared numeric mean state for per-cell `MEAN`/`AVG(array)`, SQL `AVG`, and `GMEAN`/`GAVG`.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct MeanAccum {
+    re: f64,
+    im: f64,
+    count: i64,
+    saw_numeric: bool,
+    has_complex: bool,
+}
+
+impl MeanAccum {
+    #[inline]
+    fn add_real(&mut self, value: f64, masked: bool) {
+        self.saw_numeric = true;
+        if !masked {
+            self.re += value;
+            self.count += 1;
+        }
+    }
+
+    #[inline]
+    fn add_complex(&mut self, re: f64, im: f64, masked: bool) {
+        self.saw_numeric = true;
+        self.has_complex = true;
+        if !masked {
+            self.re += re;
+            self.im += im;
+            self.count += 1;
+        }
+    }
+
+    /// Validate and accumulate a single numeric scalar (`Int`, `Float`, or `Complex`).
+    pub(crate) fn add_expr(
+        &mut self,
+        name: &str,
+        value: &ExprValue,
+        masked: bool,
+    ) -> Result<(), TaqlError> {
+        match value {
+            ExprValue::Int(n) => self.add_real(*n as f64, masked),
+            ExprValue::Float(x) => self.add_real(*x, masked),
+            ExprValue::Complex(c) => self.add_complex(c.re, c.im, masked),
+            _ => {
+                return Err(TaqlError::TypeError {
+                    message: format!(
+                        "{name}() requires numeric elements, got {}",
+                        value.type_name()
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate every element (including masked entries) and accumulate unmasked samples.
+    pub(crate) fn add_array_expr(
+        &mut self,
+        name: &str,
+        array: &ArrayValue,
+        mask: Option<&[bool]>,
+    ) -> Result<(), TaqlError> {
+        if let Some(flags) = mask {
+            if flags.len() != array.data.len() {
+                return Err(TaqlError::TypeError {
+                    message: format!("{name}() data and mask lengths differ"),
+                });
+            }
+            for (elem, &flag) in array.data.iter().zip(flags) {
+                self.add_expr(name, elem, flag)?;
+            }
+        } else {
+            for elem in &array.data {
+                self.add_expr(name, elem, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Stream a typed numeric table array cell (optionally paired with a Boolean `FLAG` mask)
+    /// without constructing intermediate `ExprValue` buffers.
+    ///
+    /// Returns `Ok(false)` if `value` is not a numeric `Value::Array` so callers can fall back
+    /// to standard evaluation and diagnostics.
+    pub(crate) fn add_table_array(
+        &mut self,
+        value: &Value,
+        flags: Option<&ndarray::ArrayD<bool>>,
+    ) -> Result<bool, TaqlError> {
+        let Value::Array(arr) = value else {
+            return Ok(false);
+        };
+        if let Some(mask) = flags
+            && arr.shape() != mask.shape()
+        {
+            return Err(TaqlError::TypeError {
+                message: "marray() data and mask shapes differ".into(),
+            });
+        }
+        macro_rules! accum_typed {
+            ($data:expr, $add:expr) => {{
+                match flags {
+                    Some(mask) => {
+                        if $data.strides() == mask.strides()
+                            && $data.t().is_standard_layout()
+                            && let (Some(ds), Some(ms)) =
+                                ($data.as_slice_memory_order(), mask.as_slice_memory_order())
+                        {
+                            for (v, &m) in ds.iter().zip(ms) {
+                                $add(self, *v, m);
+                            }
+                        } else {
+                            for (v, &m) in casacore_order($data).zip(casacore_order(mask)) {
+                                $add(self, *v, m);
+                            }
+                        }
+                    }
+                    None => {
+                        for v in casacore_order($data) {
+                            $add(self, *v, false);
+                        }
+                    }
+                }
+            }};
+        }
+        match arr {
+            CoreArrayValue::UInt8(a) => {
+                accum_typed!(a, |s: &mut Self, v, m| s.add_real(f64::from(v), m))
+            }
+            CoreArrayValue::UInt16(a) => {
+                accum_typed!(a, |s: &mut Self, v, m| s.add_real(f64::from(v), m))
+            }
+            CoreArrayValue::UInt32(a) => {
+                accum_typed!(a, |s: &mut Self, v, m| s.add_real(f64::from(v), m))
+            }
+            CoreArrayValue::Int16(a) => {
+                accum_typed!(a, |s: &mut Self, v, m| s.add_real(f64::from(v), m))
+            }
+            CoreArrayValue::Int32(a) => {
+                accum_typed!(a, |s: &mut Self, v, m| s.add_real(f64::from(v), m))
+            }
+            CoreArrayValue::Int64(a) => {
+                accum_typed!(a, |s: &mut Self, v, m| s.add_real(v as f64, m))
+            }
+            CoreArrayValue::Float32(a) => {
+                accum_typed!(a, |s: &mut Self, v, m| s.add_real(f64::from(v), m))
+            }
+            CoreArrayValue::Float64(a) => accum_typed!(a, Self::add_real),
+            CoreArrayValue::Complex32(a) => {
+                accum_typed!(a, |s: &mut Self, v: num_complex::Complex32, m| {
+                    s.add_complex(f64::from(v.re), f64::from(v.im), m)
+                })
+            }
+            CoreArrayValue::Complex64(a) => accum_typed!(a, |s: &mut Self, v: Complex64, m| {
+                s.add_complex(v.re, v.im, m)
+            }),
+            CoreArrayValue::Bool(_) | CoreArrayValue::String(_) => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Return `Null` if no numeric element was seen, typed zero if all were masked, or the mean.
+    pub(crate) fn finish(self) -> ExprValue {
+        if !self.saw_numeric {
+            ExprValue::Null
+        } else if self.has_complex {
+            if self.count == 0 {
+                ExprValue::Complex(Complex64::new(0.0, 0.0))
+            } else {
+                let n = self.count as f64;
+                ExprValue::Complex(Complex64::new(self.re / n, self.im / n))
+            }
+        } else if self.count == 0 {
+            ExprValue::Float(0.0)
+        } else {
+            ExprValue::Float(self.re / self.count as f64)
+        }
+    }
+}
 
 /// An accumulator for computing aggregate function results over a group of rows.
 ///
@@ -17,6 +201,7 @@ pub struct Accumulator {
     func: AggregateFunc,
     count: i64,
     sum: f64,
+    mean_acc: MeanAccum,
     mean: f64,
     m2: f64,
     min: Option<ExprValue>,
@@ -48,6 +233,7 @@ impl Accumulator {
             func,
             count: 0,
             sum: 0.0,
+            mean_acc: MeanAccum::default(),
             mean: 0.0,
             m2: 0.0,
             min: None,
@@ -87,8 +273,53 @@ impl Accumulator {
         self.row_ids.push(row_id);
     }
 
+    /// Feed a value into the accumulator, reporting type/mask errors for `Avg` and `GroupMean`.
+    pub(crate) fn try_accumulate(&mut self, val: &ExprValue) -> Result<(), TaqlError> {
+        match self.func {
+            AggregateFunc::Avg => {
+                if !val.is_null() {
+                    self.mean_acc.add_expr("avg", val, false)?;
+                }
+                Ok(())
+            }
+            AggregateFunc::GroupMean => {
+                if val.is_null() {
+                    return Ok(());
+                }
+                if let Some((arr, mask)) = val.array_with_mask() {
+                    self.mean_acc.add_array_expr("gmean", arr, mask)
+                } else {
+                    self.mean_acc.add_expr("gmean", val, false)
+                }
+            }
+            _ => {
+                self.accumulate(val);
+                Ok(())
+            }
+        }
+    }
+
+    /// Stream a typed numeric table array directly into a `GroupMean` accumulator.
+    pub(crate) fn try_accumulate_table_array(
+        &mut self,
+        val: &Value,
+        flags: Option<&ndarray::ArrayD<bool>>,
+    ) -> Result<bool, TaqlError> {
+        if self.func != AggregateFunc::GroupMean {
+            return Ok(false);
+        }
+        self.mean_acc.add_table_array(val, flags)
+    }
+
     /// Feed a value into the accumulator.
+    ///
+    /// Invalid values are ignored without advancing the sample count for `Avg`/`GroupMean`.
+    /// Query execution uses fallible validation to report type and mask errors.
     pub fn accumulate(&mut self, val: &ExprValue) {
+        if matches!(self.func, AggregateFunc::Avg | AggregateFunc::GroupMean) {
+            let _ = self.try_accumulate(val);
+            return;
+        }
         if val.is_null() {
             // NULL values are ignored by aggregates (except COUNT(*))
             if self.func == AggregateFunc::Count {
@@ -100,8 +331,8 @@ impl Accumulator {
         self.count += 1;
 
         match self.func {
-            AggregateFunc::Count => {}
-            AggregateFunc::Sum | AggregateFunc::Avg => {
+            AggregateFunc::Count | AggregateFunc::Avg | AggregateFunc::GroupMean => {}
+            AggregateFunc::Sum => {
                 if let Ok(f) = val.to_float() {
                     self.sum += f;
                 }
@@ -212,13 +443,7 @@ impl Accumulator {
         match self.func {
             AggregateFunc::Count => ExprValue::Int(n),
             AggregateFunc::Sum => ExprValue::Float(self.sum),
-            AggregateFunc::Avg => {
-                if n == 0 {
-                    ExprValue::Null
-                } else {
-                    ExprValue::Float(self.sum / n as f64)
-                }
-            }
+            AggregateFunc::Avg | AggregateFunc::GroupMean => self.mean_acc.finish(),
             AggregateFunc::Min => self.min.clone().unwrap_or(ExprValue::Null),
             AggregateFunc::Max => self.max.clone().unwrap_or(ExprValue::Null),
             AggregateFunc::First => self.first.clone().unwrap_or(ExprValue::Null),

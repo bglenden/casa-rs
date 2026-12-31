@@ -18,9 +18,18 @@ use super::ast::{self, *};
 use super::error::TaqlError;
 use super::eval::{EvalContext, ExprValue, eval_expr};
 
+mod convert;
+mod group;
 mod mutate;
 mod projection_order;
 
+use convert::{col_schema_from_value, expr_value_to_table_value, expr_value_to_value_untyped};
+pub(crate) use convert::{expr_array_to_typed_value, expr_scalar_to_type};
+pub(super) use group::has_group_aggregates;
+use group::{
+    eval_aggregate_expr, execute_group_by, expr_has_avg, group_rows, has_aggregates_in_columns,
+    resolve_array_avg, resolve_columns_array_avg, resolve_select_array_avg,
+};
 use mutate::*;
 
 /// The result of executing a TaQL statement.
@@ -209,6 +218,9 @@ fn select_rows_impl(
     // 1. WHERE filter
     let mut row_indices: Vec<usize> = if let Some(ref where_clause) = sel.where_clause {
         let mut where_clause = where_clause.clone();
+        if expr_has_avg(&where_clause) {
+            resolve_array_avg(&mut where_clause, table);
+        }
         super::mscal_lookup::bind(&mut where_clause, table, style)?;
         super::mscal_help::fold_filter(&mut where_clause, table, style)?;
         let scalar_guard = super::type_check::can_short_circuit(&where_clause, table)?;
@@ -244,10 +256,19 @@ fn select_rows_impl(
     }
 
     if project_groups && !sel.group_by.is_empty() {
+        let resolved_having = sel.having.as_ref().map(|having| {
+            if expr_has_avg(having) {
+                let mut cloned = having.clone();
+                resolve_array_avg(&mut cloned, table);
+                std::borrow::Cow::Owned(cloned)
+            } else {
+                std::borrow::Cow::Borrowed(having)
+            }
+        });
         let groups = group_rows(&row_indices, &sel.group_by, table, style)?;
         row_indices.clear();
         for (ordinal, group) in groups.into_iter().enumerate() {
-            if let Some(having) = &sel.having
+            if let Some(having) = &resolved_having
                 && !eval_aggregate_expr(having, group.iter().copied(), ordinal, table, style)?
                     .to_bool()?
             {
@@ -390,12 +411,13 @@ fn execute_select(sel: &SelectStatement, table: &crate::Table) -> Result<TaqlRes
                     .to_string(),
         });
     }
-    // Check for GROUP BY / aggregates
+    // Check for GROUP BY / aggregates (after resolving per-cell AVG(array))
+    let sel = resolve_select_array_avg(sel, table);
     if !sel.group_by.is_empty() || has_aggregates_in_columns(&sel.columns) {
-        return execute_group_by(sel, table);
+        return execute_group_by(&sel, table);
     }
 
-    let row_indices = select_row_indices(sel, table)?;
+    let row_indices = select_row_indices(&sel, table)?;
 
     // 6. Column projection
     let columns = extract_column_names(&sel.columns, table)?;
@@ -554,6 +576,8 @@ fn materialize_select(
         });
     }
 
+    let resolved_columns = resolve_columns_array_avg(&sel.columns, table);
+
     // Build result rows by evaluating each expression per row
     let mut result_rows: Vec<RecordValue> = Vec::with_capacity(row_indices.len());
     for &row_idx in row_indices {
@@ -567,8 +591,8 @@ fn materialize_select(
             style,
             measures: table.measures_provider(),
         };
-        let mut fields = Vec::with_capacity(sel.columns.len());
-        for (ci, col) in sel.columns.iter().enumerate() {
+        let mut fields = Vec::with_capacity(resolved_columns.len());
+        for (ci, col) in resolved_columns.iter().enumerate() {
             let val = eval_expr(&col.expr, &ctx)?;
             let value = expr_value_to_value_untyped(&val);
             fields.push(RecordField::new(&col_names[ci], value));
@@ -603,36 +627,6 @@ fn materialize_select(
     Ok(TaqlResult::Materialized {
         table: Box::new(mat_table),
     })
-}
-
-/// Infer a ColumnSchema from a Value.
-fn col_schema_from_value(name: &str, val: Option<&Value>) -> crate::schema::ColumnSchema {
-    use casa_core::PrimitiveType as PT;
-    match val {
-        Some(Value::Scalar(s)) => {
-            let pt = match s {
-                ScalarValue::Bool(_) => PT::Bool,
-                ScalarValue::UInt8(_) => PT::UInt8,
-                ScalarValue::UInt16(_) => PT::UInt16,
-                ScalarValue::UInt32(_) => PT::UInt32,
-                ScalarValue::Int16(_) => PT::Int16,
-                ScalarValue::Int32(_) => PT::Int32,
-                ScalarValue::Int64(_) => PT::Int64,
-                ScalarValue::Float32(_) => PT::Float32,
-                ScalarValue::Float64(_) => PT::Float64,
-                ScalarValue::Complex32(_) => PT::Complex32,
-                ScalarValue::Complex64(_) => PT::Complex64,
-                ScalarValue::String(_) => PT::String,
-            };
-            crate::schema::ColumnSchema::scalar(name, pt)
-        }
-        Some(Value::Array(arr)) => {
-            let pt = arr.primitive_type();
-            let shape: Vec<usize> = arr.shape().to_vec();
-            crate::schema::ColumnSchema::array_fixed(name, pt, shape)
-        }
-        _ => crate::schema::ColumnSchema::scalar(name, PT::String),
-    }
 }
 
 /// Execute a COUNT SELECT statement — returns the count of matching rows.
@@ -753,155 +747,6 @@ fn merge_rows<'a>(
     RecordValue::new(fields)
 }
 
-/// Execute a SELECT with GROUP BY or aggregates.
-fn execute_group_by(sel: &SelectStatement, table: &crate::Table) -> Result<TaqlResult, TaqlError> {
-    let row_count = table.row_count();
-    let style = sel.style;
-
-    let row_indices: Vec<usize> = if let Some(ref where_clause) = sel.where_clause {
-        let mut indices = Vec::new();
-        for i in 0..row_count {
-            let row = table
-                .row_accessor()
-                .row(i)
-                .map_err(|err| TaqlError::Table(err.to_string()))?;
-            let ctx = EvalContext {
-                row,
-                row_index: i,
-                style,
-                measures: table.measures_provider(),
-            };
-            let val = eval_expr(where_clause, &ctx)?;
-            if val.to_bool()? {
-                indices.push(i);
-            }
-        }
-        indices
-    } else if sel.group_by.is_empty() {
-        // No selection or keys: the entire table forms one implicit group.
-        return materialize_groups(sel, table, std::iter::once(0..row_count));
-    } else {
-        (0..row_count).collect()
-    };
-
-    if sel.group_by.is_empty() {
-        return materialize_groups(sel, table, std::iter::once(row_indices.iter().copied()));
-    }
-    let groups = group_rows(&row_indices, &sel.group_by, table, style)?;
-    materialize_groups(sel, table, groups.iter().map(|rows| rows.iter().copied()))
-}
-
-fn materialize_groups<I>(
-    sel: &SelectStatement,
-    table: &crate::Table,
-    groups: impl IntoIterator<Item = I>,
-) -> Result<TaqlResult, TaqlError>
-where
-    I: ExactSizeIterator<Item = usize> + DoubleEndedIterator + Clone,
-{
-    let style = sel.style;
-    let col_names = extract_column_names(&sel.columns, table)?;
-
-    let mut record_rows: Vec<RecordValue> = Vec::new();
-    for (ordinal, group) in groups.into_iter().enumerate() {
-        if group.len() == 0 {
-            continue;
-        }
-        // Compute aggregate values for this group
-        let mut col_values: Vec<ExprValue> = Vec::new();
-        for col in &sel.columns {
-            let val = eval_aggregate_column(&col.expr, group.clone(), ordinal, table, style)?;
-            col_values.push(val);
-        }
-
-        // HAVING filter
-        if let Some(ref having) = sel.having {
-            let having_val = eval_aggregate_expr(having, group, ordinal, table, style)?;
-            if !having_val.to_bool()? {
-                continue;
-            }
-        }
-
-        // Convert ExprValue row to RecordValue
-        let fields: Vec<RecordField> = col_names
-            .iter()
-            .zip(&col_values)
-            .map(|(name, val)| RecordField::new(name, expr_value_to_value_untyped(val)))
-            .collect();
-        record_rows.push(RecordValue::new(fields));
-    }
-
-    // Build materialized table
-    use crate::schema::{ColumnSchema, TableSchema};
-
-    let mut mat_table = if let Some(first_row) = record_rows.first() {
-        let schema_cols: Vec<ColumnSchema> = col_names
-            .iter()
-            .map(|name| col_schema_from_value(name, first_row.get(name)))
-            .collect();
-        if let Ok(schema) = TableSchema::new(schema_cols) {
-            crate::Table::with_schema_memory(schema)
-        } else {
-            crate::Table::new_memory()
-        }
-    } else {
-        crate::Table::new_memory()
-    };
-
-    for row in record_rows {
-        mat_table
-            .add_row(row)
-            .map_err(|e| TaqlError::Table(format!("group-by materialization error: {e}")))?;
-    }
-
-    Ok(TaqlResult::Materialized {
-        table: Box::new(mat_table),
-    })
-}
-
-/// Group rows by GROUP BY expressions, returning groups of row indices.
-fn group_rows(
-    row_indices: &[usize],
-    group_by: &[Expr],
-    table: &crate::Table,
-    style: ast::IndexStyle,
-) -> Result<Vec<Vec<usize>>, TaqlError> {
-    use std::collections::HashMap;
-
-    let mut groups: HashMap<GroupKey, Vec<usize>> = HashMap::new();
-    let mut key_order: Vec<GroupKey> = Vec::new();
-
-    for &row_idx in row_indices {
-        let row = table
-            .row_accessor()
-            .row(row_idx)
-            .map_err(|err| TaqlError::Table(err.to_string()))?;
-        let ctx = EvalContext {
-            row,
-            row_index: row_idx,
-            style,
-            measures: table.measures_provider(),
-        };
-        let key = GroupKey(
-            group_by
-                .iter()
-                .map(|expr| eval_expr(expr, &ctx).map(ExprValueKey))
-                .collect::<Result<_, _>>()?,
-        );
-
-        if !groups.contains_key(&key) {
-            key_order.push(key.clone());
-        }
-        groups.entry(key).or_default().push(row_idx);
-    }
-
-    // Return groups in insertion order
-    Ok(key_order
-        .into_iter()
-        .filter_map(|k| groups.remove(&k))
-        .collect())
-}
-
 /// A wrapper around ExprValue that implements Hash+Eq for use as HashMap keys.
 #[derive(Debug, Clone)]
 struct ExprValueKey(ExprValue);
@@ -960,182 +805,6 @@ impl std::hash::Hash for ExprValueKey {
             }
             ExprValue::Null => {}
         }
-    }
-}
-
-/// Evaluate an aggregate column expression for a group of rows.
-fn eval_aggregate_column(
-    expr: &Expr,
-    mut group: impl ExactSizeIterator<Item = usize> + DoubleEndedIterator,
-    ordinal: usize,
-    table: &crate::Table,
-    style: ast::IndexStyle,
-) -> Result<ExprValue, TaqlError> {
-    match expr {
-        Expr::Aggregate {
-            func: AggregateFunc::Count,
-            arg,
-        } if matches!(**arg, Expr::Star) => {
-            // GCOUNT() and GCOUNT(*) count selected rows without fetching their values.
-            i64::try_from(group.len())
-                .map(ExprValue::Int)
-                .map_err(|_| TaqlError::Table("group count exceeds Int64".into()))
-        }
-        Expr::Aggregate { func, arg } => {
-            use super::aggregate::Accumulator;
-            let mut acc = Accumulator::new(*func);
-            for row_idx in group {
-                let row = table
-                    .row(row_idx)
-                    .map_err(|err| TaqlError::Table(err.to_string()))?;
-                let ctx = EvalContext {
-                    row,
-                    row_index: row_idx,
-                    style,
-                    measures: table.measures_provider(),
-                };
-                // GROWID collects row indices; others evaluate the expression.
-                if *func == AggregateFunc::RowId {
-                    acc.accumulate_row_id(row_idx as i64);
-                } else {
-                    let val = if matches!(**arg, Expr::Star) {
-                        ExprValue::Int(1)
-                    } else {
-                        eval_expr(arg, &ctx)?
-                    };
-                    acc.accumulate(&val);
-                }
-            }
-            Ok(acc.finish())
-        }
-        _ => {
-            // Non-aggregate expressions read the final selected source row.
-            let Some(row_idx) = group.next_back() else {
-                return Ok(ExprValue::Null);
-            };
-            let row = table
-                .row_accessor()
-                .row(row_idx)
-                .map_err(|err| TaqlError::Table(err.to_string()))?;
-            let ctx = EvalContext {
-                row,
-                row_index: row_idx,
-                style,
-                measures: table.measures_provider(),
-            };
-            eval_group_scalar(expr, &ctx, ordinal)
-        }
-    }
-}
-
-/// ROWID() and registered functions see the source row. Only the built-in
-/// ROWNUMBER()/ROWNR() use the group position before HAVING, even when
-/// both identifiers occur inside the same scalar expression.
-fn eval_group_scalar(
-    expr: &Expr,
-    ctx: &EvalContext<'_>,
-    ordinal: usize,
-) -> Result<ExprValue, TaqlError> {
-    // Ordinary arithmetic and calls on source columns need no expression
-    // copy per group. Unclassified nodes go through the full operand walk.
-    fn source_only(expr: &Expr) -> bool {
-        match expr {
-            Expr::ColumnRef(_) | Expr::Literal(_) | Expr::RowNumber => true,
-            Expr::Unary { operand, .. } => source_only(operand),
-            Expr::Binary { left, right, .. } => source_only(left) && source_only(right),
-            Expr::FunctionCall { args, .. } => !args.is_empty() && args.iter().all(source_only),
-            _ => false,
-        }
-    }
-    if ctx.row_index == ordinal || source_only(expr) {
-        return eval_expr(expr, ctx);
-    }
-
-    fn bind(expr: &mut Expr, number: i64) -> Result<(), TaqlError> {
-        if let Expr::FunctionCall { name, args } = expr
-            && args.is_empty()
-            && (name.eq_ignore_ascii_case("rownumber") || name.eq_ignore_ascii_case("rownr"))
-            && !super::functions::has_udf(name)
-        {
-            *expr = Expr::Literal(Literal::Int(number));
-            return Ok(());
-        }
-        expr.try_for_each_child_mut(&mut |child| bind(child, number))
-    }
-
-    let mut bound = expr.clone();
-    bind(
-        &mut bound,
-        (ordinal + usize::from(ctx.style.is_one_based())) as i64,
-    )?;
-    eval_expr(&bound, ctx)
-}
-
-/// Evaluate an aggregate expression (used for HAVING).
-fn eval_aggregate_expr(
-    expr: &Expr,
-    group: impl ExactSizeIterator<Item = usize> + DoubleEndedIterator + Clone,
-    ordinal: usize,
-    table: &crate::Table,
-    style: ast::IndexStyle,
-) -> Result<ExprValue, TaqlError> {
-    match expr {
-        Expr::Binary { left, op, right } => {
-            let lval = eval_aggregate_expr(left, group.clone(), ordinal, table, style)?;
-            let rval = eval_aggregate_expr(right, group, ordinal, table, style)?;
-            super::eval::eval_expr(
-                &Expr::Binary {
-                    left: Box::new(Expr::Literal(expr_value_to_literal(&lval))),
-                    op: *op,
-                    right: Box::new(Expr::Literal(expr_value_to_literal(&rval))),
-                },
-                &EvalContext {
-                    row: &RecordValue::new(vec![]),
-                    row_index: 0,
-                    style,
-                    measures: table.measures_provider(),
-                },
-            )
-        }
-        _ => eval_aggregate_column(expr, group, ordinal, table, style),
-    }
-}
-
-fn expr_value_to_literal(val: &ExprValue) -> Literal {
-    match val {
-        ExprValue::Bool(b) => Literal::Bool(*b),
-        ExprValue::Int(n) => Literal::Int(*n),
-        ExprValue::Float(v) => Literal::Float(*v),
-        ExprValue::Quantity(q) => Literal::Quantity {
-            value: q.value(),
-            unit: q.unit().name().to_string(),
-        },
-        ExprValue::Complex(c) => Literal::Complex(*c),
-        ExprValue::String(s) => Literal::String(s.clone()),
-        ExprValue::DateTime(v) => Literal::Float(*v),
-        ExprValue::Array(_) | ExprValue::MaskedArray(..) => Literal::Null, // arrays have no literal form
-        ExprValue::Regex { pattern, flags } => Literal::Regex {
-            pattern: pattern.clone(),
-            flags: flags.clone(),
-        },
-        ExprValue::Null => Literal::Null,
-    }
-}
-
-// ── Helper functions ──
-
-/// Check if any column in the SELECT list contains aggregate functions.
-pub(super) fn has_aggregates_in_columns(columns: &[SelectColumn]) -> bool {
-    columns.iter().any(|c| expr_has_aggregate(&c.expr))
-}
-
-fn expr_has_aggregate(expr: &Expr) -> bool {
-    match expr {
-        Expr::Aggregate { .. } => true,
-        Expr::Binary { left, right, .. } => expr_has_aggregate(left) || expr_has_aggregate(right),
-        Expr::Unary { operand, .. } => expr_has_aggregate(operand),
-        Expr::FunctionCall { args, .. } => args.iter().any(expr_has_aggregate),
-        _ => false,
     }
 }
 
@@ -1314,169 +983,6 @@ fn eval_bound(expr: &Expr, style: ast::IndexStyle) -> Result<ExprValue, TaqlErro
         measures: None,
     };
     eval_expr(expr, &ctx)
-}
-
-/// Convert an ExprValue back to a table Value, matching the column's schema type.
-fn expr_value_to_table_value(
-    val: &ExprValue,
-    table: &crate::Table,
-    column: &str,
-) -> Result<Value, TaqlError> {
-    use crate::schema::ColumnType;
-
-    if let Some(schema) = table.schema()
-        && let Some(col_schema) = schema.columns().iter().find(|c| c.name() == column)
-        && let Some(ptype) = col_schema.data_type()
-    {
-        match (col_schema.column_type(), val) {
-            (ColumnType::Array(_), ExprValue::Array(arr)) => {
-                return Ok(expr_array_to_typed_value(arr, ptype));
-            }
-            (ColumnType::Scalar, _) => {
-                if let Some(scalar) = expr_scalar_to_type(val, ptype) {
-                    return Ok(Value::Scalar(scalar));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(expr_value_to_value_untyped(val))
-}
-
-fn expr_scalar_as_i64(val: &ExprValue) -> Option<i64> {
-    match val {
-        ExprValue::Int(n) => Some(*n),
-        ExprValue::Float(v) | ExprValue::DateTime(v) => Some(*v as i64),
-        ExprValue::Quantity(q) => Some(q.value() as i64),
-        ExprValue::Bool(b) => Some(i64::from(*b)),
-        _ => None,
-    }
-}
-
-fn expr_scalar_as_f64(val: &ExprValue) -> Option<f64> {
-    match val {
-        ExprValue::Float(v) | ExprValue::DateTime(v) => Some(*v),
-        ExprValue::Quantity(q) => Some(q.value()),
-        ExprValue::Int(n) => Some(*n as f64),
-        ExprValue::Bool(b) => Some(f64::from(*b)),
-        _ => None,
-    }
-}
-
-fn expr_scalar_as_c64(val: &ExprValue) -> Option<num_complex::Complex64> {
-    match val {
-        ExprValue::Complex(c) => Some(*c),
-        _ => expr_scalar_as_f64(val).map(|v| num_complex::Complex64::new(v, 0.0)),
-    }
-}
-
-pub(crate) fn expr_scalar_to_type(
-    val: &ExprValue,
-    ptype: casa_core::PrimitiveType,
-) -> Option<ScalarValue> {
-    use casa_core::PrimitiveType as PT;
-    let as_i64 = expr_scalar_as_i64(val);
-    let as_f64 = expr_scalar_as_f64(val);
-    let as_c64 = expr_scalar_as_c64(val);
-    match ptype {
-        PT::Bool => match val {
-            ExprValue::Bool(b) => Some(ScalarValue::Bool(*b)),
-            ExprValue::Int(n) => Some(ScalarValue::Bool(*n != 0)),
-            _ => None,
-        },
-        PT::UInt8 => as_i64.map(|n| ScalarValue::UInt8(n as u8)),
-        PT::UInt16 => as_i64.map(|n| ScalarValue::UInt16(n as u16)),
-        PT::UInt32 => as_i64.map(|n| ScalarValue::UInt32(n as u32)),
-        PT::Int16 => as_i64.map(|n| ScalarValue::Int16(n as i16)),
-        PT::Int32 => as_i64.map(|n| ScalarValue::Int32(n as i32)),
-        PT::Int64 => as_i64.map(ScalarValue::Int64),
-        PT::Float32 => as_f64.map(|v| ScalarValue::Float32(v as f32)),
-        PT::Float64 => as_f64.map(ScalarValue::Float64),
-        PT::Complex32 => as_c64
-            .map(|c| ScalarValue::Complex32(num_complex::Complex32::new(c.re as f32, c.im as f32))),
-        PT::Complex64 => as_c64.map(ScalarValue::Complex64),
-        PT::String => match val {
-            ExprValue::String(s) => Some(ScalarValue::String(s.clone())),
-            _ => None,
-        },
-    }
-}
-
-/// Convert an ExprValue to a Value without schema type information.
-fn expr_value_to_value_untyped(val: &ExprValue) -> Value {
-    match val {
-        ExprValue::Bool(b) => Value::Scalar(ScalarValue::Bool(*b)),
-        ExprValue::Int(n) => Value::Scalar(ScalarValue::Int64(*n)),
-        ExprValue::Float(v) => Value::Scalar(ScalarValue::Float64(*v)),
-        ExprValue::Quantity(q) => Value::Scalar(ScalarValue::Float64(q.value())),
-        ExprValue::Complex(c) => Value::Scalar(ScalarValue::Complex64(*c)),
-        ExprValue::String(s) => Value::Scalar(ScalarValue::String(s.clone())),
-        ExprValue::DateTime(v) => Value::Scalar(ScalarValue::Float64(*v)),
-        ExprValue::Array(arr) => expr_array_to_value(arr),
-        ExprValue::MaskedArray(arr, _) => expr_array_to_value(arr),
-        ExprValue::Regex { pattern, .. } => Value::Scalar(ScalarValue::String(pattern.clone())),
-        ExprValue::Null => Value::Scalar(ScalarValue::Bool(false)), // fallback
-    }
-}
-
-/// Convert an `eval::ArrayValue` to a `casa_core::Value::Array` matching `ptype`.
-pub(crate) fn expr_array_to_typed_value(
-    arr: &super::eval::ArrayValue,
-    ptype: casa_core::PrimitiveType,
-) -> Value {
-    use casa_core::{ArrayValue as AV, PrimitiveType as PT};
-    use ndarray::{ArrayD, IxDyn, ShapeBuilder};
-
-    let shape = IxDyn(&arr.shape).f();
-    let to_i64 = |e: &ExprValue| expr_scalar_as_i64(e).unwrap_or(0);
-    let to_f64 = |e: &ExprValue| expr_scalar_as_f64(e).unwrap_or(0.0);
-    let to_c64 = |e: &ExprValue| {
-        expr_scalar_as_c64(e).unwrap_or_else(|| num_complex::Complex64::new(0.0, 0.0))
-    };
-    macro_rules! map_array {
-        ($variant:ident, $map:expr) => {{
-            let data: Vec<_> = arr.data.iter().map($map).collect();
-            Value::Array(AV::$variant(
-                ArrayD::from_shape_vec(shape, data).unwrap_or_default(),
-            ))
-        }};
-    }
-    match ptype {
-        PT::Bool => map_array!(Bool, |e| matches!(e, ExprValue::Bool(true))),
-        PT::UInt8 => map_array!(UInt8, |e| to_i64(e) as u8),
-        PT::UInt16 => map_array!(UInt16, |e| to_i64(e) as u16),
-        PT::UInt32 => map_array!(UInt32, |e| to_i64(e) as u32),
-        PT::Int16 => map_array!(Int16, |e| to_i64(e) as i16),
-        PT::Int32 => map_array!(Int32, |e| to_i64(e) as i32),
-        PT::Int64 => map_array!(Int64, to_i64),
-        PT::Float32 => map_array!(Float32, |e| to_f64(e) as f32),
-        PT::Float64 => map_array!(Float64, to_f64),
-        PT::Complex32 => map_array!(Complex32, |e| {
-            let c = to_c64(e);
-            num_complex::Complex32::new(c.re as f32, c.im as f32)
-        }),
-        PT::Complex64 => map_array!(Complex64, to_c64),
-        PT::String => map_array!(String, |e| match e {
-            ExprValue::String(s) => s.clone(),
-            _ => String::new(),
-        }),
-    }
-}
-
-/// Convert an `eval::ArrayValue` to a `casa_core::Value::Array`.
-///
-/// Determines the element type from the first element and builds an
-/// `ndarray::ArrayD` with Fortran (column-major) layout, matching casacore conventions.
-fn expr_array_to_value(arr: &super::eval::ArrayValue) -> Value {
-    use casa_core::PrimitiveType as PT;
-    let inferred = match arr.data.first() {
-        Some(ExprValue::Bool(_)) => PT::Bool,
-        Some(ExprValue::Int(_)) => PT::Int64,
-        Some(ExprValue::Complex(_)) => PT::Complex64,
-        Some(ExprValue::String(_)) => PT::String,
-        _ => PT::Float64,
-    };
-    expr_array_to_typed_value(arr, inferred)
 }
 
 #[cfg(test)]

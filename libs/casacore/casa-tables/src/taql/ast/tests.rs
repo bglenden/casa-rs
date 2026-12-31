@@ -6,7 +6,7 @@ fn aggregate_from_name_basic() {
     assert_eq!(aggregate_from_name("gcount"), Some(AggregateFunc::Count));
     assert_eq!(aggregate_from_name("GMIN"), Some(AggregateFunc::Min));
     assert_eq!(aggregate_from_name("gmax"), Some(AggregateFunc::Max));
-    assert_eq!(aggregate_from_name("gmean"), Some(AggregateFunc::Avg));
+    assert_eq!(aggregate_from_name("gmean"), Some(AggregateFunc::GroupMean));
     assert_eq!(aggregate_from_name("gfirst"), Some(AggregateFunc::First));
     assert_eq!(aggregate_from_name("glast"), Some(AggregateFunc::Last));
     assert_eq!(
@@ -28,7 +28,7 @@ fn aggregate_from_name_basic() {
 
 #[test]
 fn aggregate_from_name_aliases() {
-    assert_eq!(aggregate_from_name("gavg"), Some(AggregateFunc::Avg));
+    assert_eq!(aggregate_from_name("gavg"), Some(AggregateFunc::GroupMean));
     assert_eq!(
         aggregate_from_name("gvariance"),
         Some(AggregateFunc::Variance)
@@ -51,6 +51,7 @@ fn aggregate_from_name_rejects_non_aggregates() {
     assert_eq!(aggregate_from_name(""), None);
     assert_eq!(aggregate_from_name("gfoo"), None);
     assert_eq!(aggregate_from_name("gabcdef"), None);
+    assert_eq!(aggregate_from_name("mean"), None);
 }
 
 #[test]
@@ -69,6 +70,7 @@ fn aggregate_display_roundtrip() {
         AggregateFunc::Count,
         AggregateFunc::Sum,
         AggregateFunc::Avg,
+        AggregateFunc::GroupMean,
         AggregateFunc::Min,
         AggregateFunc::Max,
         AggregateFunc::First,

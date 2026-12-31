@@ -147,31 +147,39 @@ impl RefLayout {
         link_owner: &Path,
     ) -> Result<(), TableError> {
         let parent_path = parent.path().ok_or(TableError::ParentNotSaved)?;
-        let ref_path = opts.path();
-        if same_table_path(parent_path, ref_path) || same_table_path(parent_path, link_owner) {
-            return Err(TableError::Storage(
-                "cannot save RefTable over its own parent table".into(),
-            ));
-        }
-        let parent_relative = strip_directory(parent_path, link_owner);
-
         let ref_dat = RefTableDatContents {
             nrrow: self.row_map.len() as u64,
             big_endian: opts.endian_format().is_big_endian(),
-            parent_relative_path: parent_relative,
+            parent_relative_path: String::new(),
             column_name_map: self.column_name_map.clone(),
             column_names: self.column_names.clone(),
             parent_nrrow: parent.row_count() as u64,
             row_order: self.row_order,
             row_map: self.row_map.iter().map(|&r| r as u64).collect(),
         };
-
-        let storage = CompositeStorage;
-        storage
-            .save_ref_table(ref_path, &ref_dat, parent.info())
-            .map_err(|e| TableError::Storage(e.to_string()))?;
-        Ok(())
+        save_ref_dat(parent_path, parent.info(), ref_dat, opts, link_owner)
     }
+}
+
+fn save_ref_dat(
+    parent_path: &Path,
+    parent_info: &crate::TableInfo,
+    mut ref_dat: RefTableDatContents,
+    opts: &crate::table::TableOptions,
+    link_owner: &Path,
+) -> Result<(), TableError> {
+    let ref_path = opts.path();
+    if same_table_path(parent_path, ref_path) || same_table_path(parent_path, link_owner) {
+        return Err(TableError::Storage(
+            "cannot save RefTable over its own parent table".into(),
+        ));
+    }
+    ref_dat.parent_relative_path = strip_directory(parent_path, link_owner);
+
+    CompositeStorage
+        .save_ref_table(ref_path, &ref_dat, parent_info)
+        .map_err(|e| TableError::Storage(e.to_string()))?;
+    Ok(())
 }
 
 fn same_table_path(a: &Path, b: &Path) -> bool {
@@ -349,30 +357,24 @@ impl<'a> RefTable<'a> {
         staging: crate::table::TableOptions,
         destination: &Path,
     ) -> Result<(), TableError> {
-        if self.parent.is_reference_table()? {
-            let names = self
-                .layout
-                .column_names
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>();
-            let projection = self
+        if !self.parent.has_retained_plain_table_dat()
+            && let Some(root) = self
                 .parent
-                .reference_root_projection(&self.layout.row_map, &names)?
-                .ok_or_else(|| {
-                    TableError::Storage("reference parent changed while staging".into())
-                })?;
-            let root = Table::open_without_lock(crate::table::TableOptions::new(projection.path))?;
-            let mut layout =
-                RefLayout::from_rows_and_columns(&root, projection.rows, &projection.columns)?;
-            layout.column_names = self.layout.column_names.clone();
-            layout.column_name_map = layout
-                .column_names
-                .iter()
-                .cloned()
-                .zip(projection.columns)
-                .collect();
-            return layout.save(&root, &staging, destination);
+                .resolve_reference_root_for_save(&self.layout.row_map, &self.layout.column_names)?
+        {
+            let column_names = self.layout.column_names.clone();
+            let column_name_map = column_names.iter().cloned().zip(root.columns).collect();
+            let ref_dat = RefTableDatContents {
+                nrrow: root.rows.len() as u64,
+                big_endian: staging.endian_format().is_big_endian(),
+                parent_relative_path: String::new(),
+                column_name_map,
+                column_names,
+                parent_nrrow: root.root_nrrow,
+                row_order: root.row_order,
+                row_map: root.rows,
+            };
+            return save_ref_dat(&root.path, &root.info, ref_dat, &staging, destination);
         }
         self.save_relative_to(staging, destination)
     }
