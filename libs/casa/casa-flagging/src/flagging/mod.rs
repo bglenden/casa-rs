@@ -116,6 +116,9 @@ mod extend_tile_scan;
 mod flag_parity_tests;
 pub(crate) mod rflag;
 mod rflag_fast;
+mod rflag_plan;
+#[cfg(test)]
+mod rflag_plan_tests;
 mod rflag_stream;
 mod rflag_tile_scan;
 mod samples;
@@ -132,7 +135,6 @@ mod write_flags;
 use autoflag_stream::*;
 use clip_quack::*;
 use rflag::*;
-use rflag_stream::stream_rflag_batches;
 use samples::*;
 use selection::*;
 pub use tfcrop::TfcropFit;
