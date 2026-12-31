@@ -35,25 +35,21 @@ impl TableImpl {
         {
             return Ok(Some(Some(value.shape().to_vec())));
         }
+        if self.is_unpersisted_added_column(column) {
+            return Ok(Some(None));
+        }
         if computed.unwrap_or(true)
-            && (!self.pending_array_cells.by_column.is_empty()
-                || !self.pending_scalar_cells.by_column.is_empty())
+            && (self.has_any_pending_array_cells() || self.has_unpersisted_scalar_edits())
         {
             // Any of the changed columns could feed a computed expression.
             return Ok(None);
         }
         if let Some(cell) = self
-            .loaded_array_columns
+            .buffered_array_cells
             .get(column)
             .and_then(OnceLock::get)
             .and_then(|cells| cells.get(row))
-            .or_else(|| {
-                self.buffered_array_cells
-                    .get(column)?
-                    .get()?
-                    .get(row)?
-                    .get()
-            })
+            .and_then(OnceLock::get)
         {
             return Ok(Some(cell.as_ref().map(|value| value.shape().to_vec())));
         }
@@ -79,8 +75,8 @@ impl TableImpl {
     pub(crate) fn can_probe_persisted_expression(&self) -> bool {
         self.loaded_rows.get().is_none()
             && !self.rows_reshaped()
-            && self.pending_array_cells.by_column.is_empty()
-            && self.pending_scalar_cells.by_column.is_empty()
+            && !self.has_any_pending_array_cells()
+            && !self.has_unpersisted_scalar_edits()
     }
 
     fn metadata_source(&self, column: &str) -> Result<&LazyRowsSource, TableError> {
@@ -89,7 +85,7 @@ impl TableImpl {
                 "{column} metadata-only inspection requires a lazy disk-backed table"
             )));
         }
-        if self.pending_array_cells.by_column.contains_key(column) {
+        if self.has_pending_array_cells(column) {
             return Err(TableError::Storage(format!(
                 "{column} metadata-only inspection does not support pending array-cell overrides"
             )));
@@ -118,9 +114,6 @@ impl TableImpl {
     }
 
     pub(crate) fn invalidate_cached_array_column(&mut self, column: &str) {
-        if let Some(values) = self.loaded_array_columns.get_mut(column) {
-            *values = OnceLock::new();
-        }
         if let Some(values) = self.buffered_array_cells.get_mut(column) {
             *values = OnceLock::new();
         }
@@ -218,6 +211,13 @@ impl TableImpl {
     ) -> Result<bool, TableError> {
         let nonempty = |shape: &[usize]| !shape.is_empty() && !shape.contains(&0);
         if let Some(loaded) = self.loaded_rows.get() {
+            if loaded
+                .undefined_cells
+                .get(row)
+                .is_some_and(|undefined| undefined.contains(column))
+            {
+                return Ok(false);
+            }
             return Ok(matches!(
                 loaded.rows.get(row).and_then(|row| row.get(column)),
                 Some(Value::Array(array)) if nonempty(array.shape())
@@ -230,6 +230,9 @@ impl TableImpl {
             .and_then(|edits| edits.get(row))
         {
             return Ok(nonempty(value.shape()));
+        }
+        if self.is_unpersisted_added_column(column) {
+            return Ok(false);
         }
         let source = self.lazy_rows.as_ref().ok_or_else(|| {
             TableError::Storage(format!("{column} has no resident rows or metadata source"))
@@ -272,5 +275,174 @@ impl TableImpl {
         CompositeStorage
             .plain_array_cell_shapes_uncached(&source.path, metadata, column, rows)
             .map_err(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+    use ndarray::ArrayD;
+
+    use crate::{
+        ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema,
+        storage::{RetainedTableReadMetadata, table_control},
+        table_impl::TableImpl,
+    };
+
+    #[test]
+    fn warm_scalar_edit_invalidates_computed_shape_and_expression_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("computed_warm_scalar");
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("WIDTH", PrimitiveType::Int32),
+            ColumnSchema::array_variable("DATA", PrimitiveType::Float32, Some(2)),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("WIDTH", Value::Scalar(ScalarValue::Int32(4))),
+                RecordField::new(
+                    "DATA",
+                    Value::Array(ArrayValue::Float32(
+                        ArrayD::from_shape_vec(vec![2, 6], vec![1.0; 12]).unwrap(),
+                    )),
+                ),
+            ]))
+            .unwrap();
+        table
+            .add_column(
+                ColumnSchema::array_variable("derived", PrimitiveType::Float32, Some(2)),
+                None,
+            )
+            .unwrap();
+        table
+            .bind_taql_column("derived", "array(1.0, 2, WIDTH * 2)")
+            .unwrap();
+        table
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+
+        let reopened_schema = Table::open(TableOptions::new(&path))
+            .unwrap()
+            .schema()
+            .cloned()
+            .unwrap();
+        let table_dat = table_control::read_table_dat(&path.join("table.dat")).unwrap();
+        let retained = RetainedTableReadMetadata::open(&path, table_dat).unwrap();
+        let mut inner = TableImpl::with_lazy_rows_keywords_and_schema(
+            1,
+            RecordValue::default(),
+            HashMap::new(),
+            Some(reopened_schema),
+            path.clone(),
+            Some(retained),
+        );
+        inner.track_dirty_changes();
+
+        assert!(inner.can_probe_persisted_expression());
+        assert_eq!(
+            inner
+                .try_retained_array_shape(0, "derived", Some(true))
+                .unwrap(),
+            Some(Some(vec![2, 8]))
+        );
+
+        // Warm WIDTH, verify read-only warm cache keeps probes valid.
+        let _ = inner.scalar_cell(0, "WIDTH").unwrap();
+        assert!(inner.has_loaded_scalar_column("WIDTH"));
+        assert!(inner.can_probe_persisted_expression());
+
+        // Edit WIDTH in-place inside loaded_scalar_columns (pending_scalar_cells stays empty).
+        assert!(
+            inner
+                .set_cached_scalar_cell(0, "WIDTH", ScalarValue::Int32(2))
+                .unwrap()
+                .is_none()
+        );
+        assert!(!inner.has_pending_scalar_cells("WIDTH"));
+        assert!(!inner.can_probe_persisted_expression());
+        assert_eq!(
+            inner
+                .try_retained_array_shape(0, "derived", Some(true))
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn reserve_and_unpersisted_added_column_work_with_shape_probes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shape_reserve");
+        let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+            "vis",
+            PrimitiveType::Float32,
+            Some(2),
+        )])
+        .unwrap();
+        let mut src = Table::with_schema(schema);
+        for _ in 0..2 {
+            src.add_row(RecordValue::new(vec![RecordField::new(
+                "vis",
+                Value::Array(ArrayValue::Float32(
+                    ArrayD::from_shape_vec(vec![2, 3], vec![1.0; 6]).unwrap(),
+                )),
+            )]))
+            .unwrap();
+        }
+        src.save(TableOptions::new(&path).with_data_manager(DataManagerKind::TiledShapeStMan))
+            .unwrap();
+
+        let mut table = Table::open(TableOptions::new(&path)).unwrap();
+        table.reserve_array_cell_updates("vis", 0);
+        table.reserve_array_cell_updates("vis", 8);
+        assert_eq!(
+            table
+                .column_accessor("vis")
+                .unwrap()
+                .array_shapes_uncached(&[0])
+                .unwrap(),
+            vec![Some(vec![2, 3])]
+        );
+        assert!(
+            table
+                .column_accessor("vis")
+                .unwrap()
+                .array_cell_is_defined_uncached(0)
+                .unwrap()
+        );
+
+        table
+            .add_column(
+                ColumnSchema::array_variable("extra", PrimitiveType::Float32, Some(1)),
+                None,
+            )
+            .unwrap();
+        let arr = ArrayValue::Float32(ArrayD::from_shape_vec(vec![2], vec![5.0, 6.0]).unwrap());
+        {
+            let mut row = table.row_accessor_mut().prepare(&["extra"]).unwrap();
+            row.seek(1).unwrap();
+            row.set_value_at(0, Value::Array(arr)).unwrap();
+            row.flush().unwrap();
+        }
+        assert_eq!(table.array_shape(0, "extra").unwrap(), None);
+        assert_eq!(table.array_shape(1, "extra").unwrap(), Some(vec![2]));
+        assert!(
+            !table
+                .column_accessor("extra")
+                .unwrap()
+                .array_cell_has_content_uncached(0)
+                .unwrap()
+        );
+        assert!(
+            table
+                .column_accessor("extra")
+                .unwrap()
+                .array_cell_has_content_uncached(1)
+                .unwrap()
+        );
+        assert!(table.retained_cell_cache_bytes().is_some());
     }
 }
