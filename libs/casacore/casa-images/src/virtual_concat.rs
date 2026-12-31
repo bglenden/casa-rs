@@ -139,6 +139,16 @@ impl<T: ImagePixel> ConcatImage<T> {
         units: String,
         temp_close: bool,
     ) -> Result<Self, ImageError> {
+        if members.is_empty() {
+            return Err(ImageError::CasaSelection(
+                "No lattices set in imageconcat.json".into(),
+            ));
+        }
+        if plan.axis >= plan.shape.len() {
+            return Err(ImageError::CasaSelection(
+                "Concatenation axis exceeds number of dimensions".into(),
+            ));
+        }
         let mut boundaries = vec![0usize];
         for member in &members {
             let shape = member.shape();
@@ -347,21 +357,29 @@ impl<T: ImagePixel> ConcatImage<T> {
     /// Returns an error if a member's access lock cannot be used.
     pub fn lock(&self, kind: LockType, attempts: u32) -> Result<bool, ImageError> {
         let mut seen = std::collections::HashSet::new();
-        let mut acquired = Vec::new();
+        let mut acquired: Vec<(&Arc<dyn ConcatMember<T>>, ConcatLockState)> = Vec::new();
         for member in &self.members {
             if !seen.insert(member.path()) {
                 continue;
             }
             let before = member.lock_state();
-            let result = member.lock(kind, attempts);
-            if self.temp_close {
-                member.close_after_lock()?;
-            }
-            match result {
-                Ok(true) => acquired.push((member, before)),
+            match member.lock(kind, attempts) {
+                Ok(true) => {
+                    if self.temp_close
+                        && let Err(error) = member.close_after_lock()
+                    {
+                        let _ = member.restore_locks(before);
+                        for (acquired_member, state) in acquired.into_iter().rev() {
+                            let _ = acquired_member.restore_locks(state);
+                        }
+                        return Err(error);
+                    }
+                    acquired.push((member, before));
+                }
                 refused => {
-                    for (member, state) in acquired.into_iter().rev() {
-                        member.restore_locks(state)?;
+                    let _ = member.restore_locks(before);
+                    for (acquired_member, state) in acquired.into_iter().rev() {
+                        acquired_member.restore_locks(state)?;
                     }
                     return refused;
                 }
@@ -408,6 +426,13 @@ impl<T: ImagePixel> ConcatImage<T> {
     /// # Errors
     /// Returns an error if an original lock cannot be restored.
     pub fn restore_locks(&self, states: Vec<ConcatLockState>) -> Result<(), ImageError> {
+        if states.len() != self.members.len() {
+            return Err(ImageError::InvalidMetadata(format!(
+                "lock state count {} does not match member count {}",
+                states.len(),
+                self.members.len(),
+            )));
+        }
         self.members
             .iter()
             .zip(states)
@@ -452,6 +477,12 @@ impl<T: ImagePixel> Lattice<T> for ConcatImage<T> {
     }
 
     fn get_at(&self, position: &[usize]) -> Result<T, LatticeError> {
+        if position.len() != self.ndim() {
+            return Err(LatticeError::NdimMismatch {
+                expected: self.ndim(),
+                got: position.len(),
+            });
+        }
         let one = vec![1; self.ndim()];
         let section = self.get_slice(position, &one, &one)?;
         Ok(section[IxDyn(&vec![0; self.ndim()])])
@@ -497,12 +528,24 @@ impl<T: ImagePixel> ImageInterface<T> for ConcatImage<T> {
     }
     fn store_misc_info(&self, misc: &RecordValue) -> Result<(), ImageError> {
         self.check_directory()?;
-        if self.temp_close && !self.members[0].lock(LockType::Read, 0)? {
-            return Err(ImageError::CasaSelection(
-                "Could not acquire the image Read lock".into(),
-            ));
+        let prior_lock = if self.temp_close {
+            let before = self.members[0].lock_state();
+            if !self.members[0].lock(LockType::Read, 0)? {
+                return Err(ImageError::CasaSelection(
+                    "Could not acquire the image Read lock".into(),
+                ));
+            }
+            Some(before)
+        } else {
+            None
+        };
+        let result = crate::concat_file::update_misc_info(&self.path, misc);
+        if result.is_err()
+            && let Some(before) = prior_lock
+        {
+            let _ = self.members[0].restore_locks(before);
         }
-        crate::concat_file::update_misc_info(&self.path, misc)
+        result
     }
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
@@ -554,10 +597,213 @@ impl<T: ImagePixel> ImageInterface<T> for ConcatImage<T> {
 }
 
 fn lattice_error(error: ImageError) -> LatticeError {
-    LatticeError::Table(error.to_string())
+    match error {
+        ImageError::Interrupted => LatticeError::Interrupted,
+        other => LatticeError::Table(other.to_string()),
+    }
 }
 
 fn member_samples(member: Range<usize>, start: usize, count: usize, step: usize) -> Range<usize> {
     let index = |coordinate: usize| coordinate.saturating_sub(start).div_ceil(step).min(count);
     index(member.start)..index(member.end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct MockMember {
+        path: PathBuf,
+        shape: Vec<usize>,
+        lock: Mutex<Option<LockType>>,
+        fail_close: bool,
+        interrupt_read: bool,
+    }
+
+    impl MockMember {
+        fn new(path: &str, shape: Vec<usize>) -> Arc<Self> {
+            Arc::new(Self {
+                path: PathBuf::from(path),
+                shape,
+                lock: Mutex::new(None),
+                fail_close: false,
+                interrupt_read: false,
+            })
+        }
+    }
+
+    impl ConcatMember<f32> for MockMember {
+        fn path(&self) -> &Path {
+            &self.path
+        }
+        fn shape(&self) -> &[usize] {
+            &self.shape
+        }
+        fn is_writable(&self) -> bool {
+            true
+        }
+        fn has_mask(&self) -> bool {
+            false
+        }
+        fn mask_writable(&self) -> bool {
+            false
+        }
+        fn read(
+            &self,
+            _start: &[usize],
+            count: &[usize],
+            _stride: &[usize],
+        ) -> Result<ArrayD<f32>, ImageError> {
+            if self.interrupt_read {
+                return Err(ImageError::Interrupted);
+            }
+            Ok(ArrayD::zeros(IxDyn(count)))
+        }
+        fn read_mask(
+            &self,
+            _start: &[usize],
+            _count: &[usize],
+            _stride: &[usize],
+        ) -> Result<Option<ArrayD<bool>>, ImageError> {
+            Ok(None)
+        }
+        fn write(&self, _values: &ArrayD<f32>, _start: &[usize]) -> Result<(), ImageError> {
+            Ok(())
+        }
+        fn write_mask(&self, _values: &ArrayD<bool>, _start: &[usize]) -> Result<(), ImageError> {
+            Ok(())
+        }
+        fn write_image_info(
+            &self,
+            _info: &ImageInfo,
+            _record: &RecordValue,
+            _axis: usize,
+            _offset: usize,
+        ) -> Result<(), ImageError> {
+            Ok(())
+        }
+        fn lock(&self, kind: LockType, _attempts: u32) -> Result<bool, ImageError> {
+            *self.lock.lock().unwrap() = Some(kind);
+            Ok(true)
+        }
+        fn close_after_lock(&self) -> Result<(), ImageError> {
+            if self.fail_close {
+                return Err(ImageError::Io("close failed".into()));
+            }
+            *self.lock.lock().unwrap() = None;
+            Ok(())
+        }
+        fn has_lock(&self, kind: LockType) -> bool {
+            *self.lock.lock().unwrap() == Some(kind)
+        }
+        fn lock_state(&self) -> ConcatLockState {
+            ConcatLockState::Leaf(*self.lock.lock().unwrap())
+        }
+        fn restore_locks(&self, state: ConcatLockState) -> Result<(), ImageError> {
+            if let ConcatLockState::Leaf(kind) = state {
+                *self.lock.lock().unwrap() = kind;
+            }
+            Ok(())
+        }
+        fn unlock(&self) -> Result<(), ImageError> {
+            *self.lock.lock().unwrap() = None;
+            Ok(())
+        }
+        fn release_requested_lock(&self) -> Result<(), ImageError> {
+            Ok(())
+        }
+    }
+
+    fn dummy_plan(axis: usize, shape: Vec<usize>) -> ConcatenationPlan {
+        ConcatenationPlan {
+            axis,
+            order: vec![0, 1],
+            shape,
+            coordinates: CoordinateSystem::new(),
+            changed_coordinate: None,
+            image_info: ImageInfo::default(),
+            beam_sources: vec![0, 1],
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn concat_image_rejects_empty_members_and_invalid_axis() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = ConcatImage::<f32>::new(
+            dir.path().to_path_buf(),
+            dummy_plan(0, vec![0]),
+            vec![],
+            vec![],
+            RecordValue::default(),
+            String::new(),
+            false,
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(err, ImageError::CasaSelection(_)));
+
+        let m = MockMember::new("a", vec![2]);
+        let err = ConcatImage::<f32>::new(
+            dir.path().to_path_buf(),
+            dummy_plan(3, vec![2]),
+            vec![m],
+            vec![],
+            RecordValue::default(),
+            String::new(),
+            false,
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(err, ImageError::CasaSelection(_)));
+    }
+
+    #[test]
+    fn concat_image_lock_rollback_interrupt_and_ndim_checks_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let m0 = MockMember::new("m0", vec![2, 2]);
+        let m1 = Arc::new(MockMember {
+            path: PathBuf::from("m1"),
+            shape: vec![2, 2],
+            lock: Mutex::new(None),
+            fail_close: true,
+            interrupt_read: true,
+        });
+        let concat = ConcatImage::<f32>::new(
+            dir.path().to_path_buf(),
+            dummy_plan(0, vec![4, 2]),
+            vec![m0.clone(), m1.clone()],
+            vec![],
+            RecordValue::default(),
+            String::new(),
+            true,
+        )
+        .unwrap();
+
+        assert!(concat.lock(LockType::Write, 1).is_err());
+        assert!(!m0.has_lock(LockType::Write));
+        assert!(!m1.has_lock(LockType::Write));
+
+        assert!(matches!(
+            concat.restore_locks(vec![ConcatLockState::Leaf(None)]),
+            Err(ImageError::InvalidMetadata(_))
+        ));
+
+        assert!(matches!(
+            concat.get_at(&[0]),
+            Err(LatticeError::NdimMismatch {
+                expected: 2,
+                got: 1,
+            })
+        ));
+        assert!(matches!(
+            concat.get_at(&[2, 0]),
+            Err(LatticeError::Interrupted)
+        ));
+
+        // Failed update_misc_info (missing imageconcat.json) restores m0's lock state.
+        assert!(concat.store_misc_info(&RecordValue::default()).is_err());
+        assert!(!m0.has_lock(LockType::Read));
+    }
 }

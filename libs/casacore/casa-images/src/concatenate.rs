@@ -58,7 +58,7 @@ struct Axis {
     increment: f64,
 }
 
-fn axes(coordinates: &CoordinateSystem) -> Vec<Axis> {
+fn axes(coordinates: &CoordinateSystem) -> Result<Vec<Axis>, ImageError> {
     let mut output = Vec::new();
     for index in 0..coordinates.n_coordinates() {
         let coordinate = coordinates.coordinate(index);
@@ -77,22 +77,50 @@ fn axes(coordinates: &CoordinateSystem) -> Vec<Axis> {
             let Some(axis) = axis else {
                 continue;
             };
+            let (
+                Some(name),
+                Some(unit),
+                Some(&reference_pixel),
+                Some(&reference_value),
+                Some(&increment),
+            ) = (
+                names.get(i),
+                units.get(i),
+                pixels.get(i),
+                values.get(i),
+                increments.get(i),
+            )
+            else {
+                return Err(ImageError::InvalidMetadata(
+                    "coordinate pixel axis metadata is incomplete".into(),
+                ));
+            };
             output.push((
                 axis,
                 Axis {
                     coordinate: index,
                     kind,
-                    name: names[i].clone(),
-                    unit: units[i].clone(),
-                    reference_pixel: pixels[i],
-                    reference_value: values[i],
-                    increment: increments[i],
+                    name: name.clone(),
+                    unit: unit.clone(),
+                    reference_pixel,
+                    reference_value,
+                    increment,
                 },
             ));
         }
     }
     output.sort_unstable_by_key(|(axis, _)| *axis);
-    output.into_iter().map(|(_, axis)| axis).collect()
+    if output.len() != coordinates.n_pixel_axes()
+        || output
+            .iter()
+            .enumerate()
+            .any(|(expected, (axis, _))| *axis != expected)
+    {
+        return Err(ImageError::InvalidMetadata(
+            "coordinate pixel axes are not contiguous".into(),
+        ));
+    }
+    Ok(output.into_iter().map(|(_, axis)| axis).collect())
 }
 
 /// Sample one public pixel axis while keeping the other axes at their
@@ -244,7 +272,10 @@ impl ConcatenationPlan {
         relax: bool,
         reorder: bool,
     ) -> Result<Self, ImageError> {
-        let bases: Vec<_> = inputs.iter().map(|input| axes(input.coordinates)).collect();
+        let bases: Vec<_> = inputs
+            .iter()
+            .map(|input| axes(input.coordinates))
+            .collect::<Result<_, _>>()?;
         let axis = resolve_axis(inputs, &bases, axis)?;
         let mut order: Vec<_> = (0..inputs.len()).collect();
         let increasing = bases[0][axis].increment > 0.0;
@@ -323,6 +354,11 @@ impl ConcatenationPlan {
                     "Coordinate types for concatenation axis are inconsistent".into(),
                 ));
             }
+            let next_len = output.shape[axis]
+                .checked_add(input.shape[axis])
+                .ok_or_else(|| {
+                    ImageError::InvalidMetadata("concatenated axis length overflows".into())
+                })?;
             let combined = combine_beams(
                 &output.image_info.beam_set,
                 &input.image_info.beam_set,
@@ -419,14 +455,12 @@ impl ConcatenationPlan {
                     }
                 }
             }
-            output.shape[axis] = output.shape[axis]
-                .checked_add(input.shape[axis])
-                .ok_or_else(|| {
-                    ImageError::InvalidMetadata("concatenated axis length overflows".into())
-                })?;
+            output.shape[axis] = next_len;
             previous = index;
         }
-        if let CoordinateModel::Stokes(original) = first.coordinates.coordinate(selected.coordinate)
+        if first_gap.is_none()
+            && let CoordinateModel::Stokes(original) =
+                first.coordinates.coordinate(selected.coordinate)
             && stokes.len() > original.stokes().len()
         {
             output
@@ -460,6 +494,11 @@ impl ConcatenationPlan {
             let mut sampler = AxisSampler::new(&inputs[index], &bases[index], self.axis)?;
             for pixel in 0..inputs[index].shape[self.axis] {
                 let value = sampler.world_at(pixel as f64)?;
+                if !value.is_finite() {
+                    self.warnings
+                        .push("CoordinateSystem set to that of first image".into());
+                    break 'inputs;
+                }
                 if let Some(&previous) = world.last() {
                     let step = value - previous;
                     let first = *increment.get_or_insert(step);
@@ -622,13 +661,25 @@ pub fn copy_concatenated_input<T: ImagePixel>(
     offset: usize,
     mask: Option<&str>,
 ) -> Result<(), ImageError> {
-    if axis >= input.ndim() || input.ndim() != output.ndim() {
+    let input_shape = input.shape();
+    let output_shape = output.shape();
+    if axis >= input_shape.len()
+        || input_shape.len() != output_shape.len()
+        || input_shape
+            .iter()
+            .zip(output_shape)
+            .enumerate()
+            .any(|(i, (a, b))| i != axis && a != b)
+        || offset
+            .checked_add(input_shape[axis])
+            .is_none_or(|end| end > output_shape[axis])
+    {
         return Err(ImageError::ShapeMismatch {
-            expected: output.shape().to_vec(),
-            got: input.shape().to_vec(),
+            expected: output_shape.to_vec(),
+            got: input_shape.to_vec(),
         });
     }
-    let steps = vec![1; input.ndim()];
+    let steps = vec![1; input_shape.len()];
     for chunk in TraversalIter::new(input, TraversalSpec::tiles()) {
         let chunk = chunk?;
         let mut destination = chunk.cursor.position.clone();
@@ -647,6 +698,8 @@ pub fn copy_concatenated_input<T: ImagePixel>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{GaussianBeam, TempImage, TempStoragePolicy};
+    use casa_coordinates::StokesType;
     use casa_core::measures::frequency::FrequencyRef;
 
     #[test]
@@ -682,5 +735,128 @@ mod tests {
                 assert_eq!(cs.coordinate(0).increment(), [-1_375_000. / 7.]);
             }
         }
+    }
+
+    #[test]
+    fn spectral_concat_merges_unequal_per_plane_beam_counts_without_panicking() {
+        let b0 = GaussianBeam::new(1e-4, 5e-5, 0.0);
+        let b1 = GaussianBeam::new(2e-4, 1e-4, 0.2);
+        let b2 = GaussianBeam::new(3e-4, 1.5e-4, 0.4);
+        let info_a = ImageInfo {
+            beam_set: ImageBeamSet::from_grid(vec![vec![b0], vec![b1]]),
+            ..ImageInfo::default()
+        };
+        let info_b = ImageInfo {
+            beam_set: ImageBeamSet::from_grid(vec![vec![b0], vec![b1], vec![b2]]),
+            ..ImageInfo::default()
+        };
+        let mut cs_a = CoordinateSystem::new();
+        cs_a.add_coordinate(SpectralCoordinate::new(
+            FrequencyRef::LSRK,
+            1.0e9,
+            1.0e6,
+            0.0,
+            1.0e9,
+        ));
+        let mut cs_b = CoordinateSystem::new();
+        cs_b.add_coordinate(SpectralCoordinate::new(
+            FrequencyRef::LSRK,
+            1.002e9,
+            1.0e6,
+            0.0,
+            1.0e9,
+        ));
+        let inputs = [
+            ConcatInput {
+                path: Path::new("a"),
+                shape: &[2],
+                coordinates: &cs_a,
+                image_info: &info_a,
+                brightness_unit: "Jy/beam",
+            },
+            ConcatInput {
+                path: Path::new("b"),
+                shape: &[3],
+                coordinates: &cs_b,
+                image_info: &info_b,
+                brightness_unit: "Jy/beam",
+            },
+        ];
+        let plan = ConcatenationPlan::new(&inputs, -1, false, false).unwrap();
+        assert_eq!(plan.shape, [5]);
+        assert_eq!(plan.image_info.beam_set.shape(), (5, 1));
+        assert_eq!(*plan.image_info.beam_set.beam(0, 0), b0);
+        assert_eq!(*plan.image_info.beam_set.beam(1, 0), b1);
+        assert_eq!(*plan.image_info.beam_set.beam(2, 0), b0);
+        assert_eq!(*plan.image_info.beam_set.beam(3, 0), b1);
+        assert_eq!(*plan.image_info.beam_set.beam(4, 0), b2);
+    }
+
+    #[test]
+    fn duplicate_stokes_with_relax_keeps_first_image_coordinate_system() {
+        let info = ImageInfo::default();
+        let coords = [StokesType::I, StokesType::Q, StokesType::Q].map(|stokes| {
+            let mut cs = CoordinateSystem::new();
+            cs.add_coordinate(StokesCoordinate::new(vec![stokes]));
+            cs
+        });
+        let inputs = coords.each_ref().map(|coordinates| ConcatInput {
+            path: Path::new("stokes"),
+            shape: &[1],
+            coordinates,
+            image_info: &info,
+            brightness_unit: "",
+        });
+        let plan = ConcatenationPlan::new(&inputs, 0, true, false).unwrap();
+        assert_eq!(plan.shape, [3]);
+        assert_eq!(plan.changed_coordinate, None);
+        let CoordinateModel::Stokes(stokes) = plan.coordinates.coordinate(0) else {
+            panic!("expected Stokes coordinate");
+        };
+        assert_eq!(stokes.stokes(), &[StokesType::I]);
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w == "CoordinateSystem set to that of first image")
+        );
+    }
+
+    #[test]
+    fn copy_concatenated_input_rejects_mismatched_shape_or_offset_before_writing() {
+        let mut input = TempImage::<f32>::new(
+            vec![2, 3],
+            CoordinateSystem::new(),
+            TempStoragePolicy::Memory,
+        )
+        .unwrap();
+        input.set(5.0).unwrap();
+        let mut output = TempImage::<f32>::new(
+            vec![4, 4],
+            CoordinateSystem::new(),
+            TempStoragePolicy::Memory,
+        )
+        .unwrap();
+        output.set(1.0).unwrap();
+
+        assert!(matches!(
+            copy_concatenated_input(&input, &mut output, 0, 0, None),
+            Err(ImageError::ShapeMismatch { .. })
+        ));
+        let mut valid_out = TempImage::<f32>::new(
+            vec![3, 3],
+            CoordinateSystem::new(),
+            TempStoragePolicy::Memory,
+        )
+        .unwrap();
+        valid_out.set(1.0).unwrap();
+        assert!(matches!(
+            copy_concatenated_input(&input, &mut valid_out, 0, 2, None),
+            Err(ImageError::ShapeMismatch { .. })
+        ));
+        assert!(matches!(
+            copy_concatenated_input(&input, &mut valid_out, 0, usize::MAX, None),
+            Err(ImageError::ShapeMismatch { .. })
+        ));
+        assert_eq!(valid_out.get_at(&[0, 0]).unwrap(), 1.0);
     }
 }

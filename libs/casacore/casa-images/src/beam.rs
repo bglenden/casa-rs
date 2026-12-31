@@ -72,16 +72,27 @@ pub fn wrap_position_angle(pa: &Quantity) -> Result<Quantity, ImageError> {
         .value();
     if pa.value() > threshold || pa.value() <= -threshold {
         let mut degrees = casa_core::quanta::casacore::get_conformant_value(pa, &degree)
-            .map_err(|error| ImageError::InvalidMetadata(error.to_string()))?
-            % 180.0;
+            .map_err(|error| ImageError::InvalidMetadata(error.to_string()))?;
+        if !degrees.is_finite() {
+            return Err(ImageError::InvalidMetadata(
+                "position angle overflows degree conversion".into(),
+            ));
+        }
+        degrees %= 180.0;
         if degrees > 90.0 {
             degrees -= 180.0;
         } else if degrees <= -90.0 {
             degrees += 180.0;
         }
         let wrapped = Quantity::with_unit(degrees, degree);
-        casa_core::quanta::casacore::convert(&wrapped, Some(pa.unit()))
-            .map_err(|error| ImageError::InvalidMetadata(error.to_string()))
+        let converted = casa_core::quanta::casacore::convert(&wrapped, Some(pa.unit()))
+            .map_err(|error| ImageError::InvalidMetadata(error.to_string()))?;
+        if !converted.value().is_finite() {
+            return Err(ImageError::InvalidMetadata(
+                "position angle overflows unit conversion".into(),
+            ));
+        }
+        Ok(converted)
     } else {
         Ok(pa.clone())
     }
@@ -118,6 +129,11 @@ impl StoredGaussianBeam {
         }
         let minor_in_major = casa_core::quanta::casacore::convert(&minor, Some(major.unit()))
             .map_err(|error| ImageError::InvalidMetadata(error.to_string()))?;
+        if !minor_in_major.value().is_finite() {
+            return Err(ImageError::InvalidMetadata(
+                "beam minor axis overflows major-axis unit conversion".into(),
+            ));
+        }
         if major.value() < minor_in_major.value() {
             return Err(ImageError::InvalidMetadata(
                 "major axis must be greater or equal to minor axis".into(),
@@ -363,6 +379,15 @@ impl GaussianBeam {
     /// the source as unresolved and returned the restoring beam's size.
     /// Returns `None` when the source cannot be resolved in one direction.
     pub fn fitted_deconvolution(self, beam: Self) -> Option<(Self, bool)> {
+        if !self.major.is_finite()
+            || !self.minor.is_finite()
+            || !self.position_angle.is_finite()
+            || !beam.major.is_finite()
+            || !beam.minor.is_finite()
+            || !beam.position_angle.is_finite()
+        {
+            return None;
+        }
         let (source_sin, source_cos) = (self.position_angle.sin(), self.position_angle.cos());
         let (beam_sin, beam_cos) = (beam.position_angle.sin(), beam.position_angle.cos());
         let alpha = (self.major * source_cos).powi(2) + (self.minor * source_sin).powi(2)
@@ -375,7 +400,10 @@ impl GaussianBeam {
             * ((self.minor.powi(2) - self.major.powi(2)) * source_sin * source_cos
                 - (beam.minor.powi(2) - beam.major.powi(2)) * beam_sin * beam_cos);
         let sum = alpha + beta;
-        let separation = ((alpha - beta).powi(2) + gamma.powi(2)).sqrt();
+        let separation = (alpha - beta).hypot(gamma);
+        if !sum.is_finite() || !separation.is_finite() {
+            return None;
+        }
         if alpha < 0.0 || beta < 0.0 || sum < separation {
             let smallest = self.minor.min(beam.minor);
             let limit = 0.1 * smallest * smallest;
@@ -449,6 +477,9 @@ impl ImageBeamSet {
             beams.iter().all(|row| row.len() == nstokes),
             "all beam rows must have the same stokes length"
         );
+        if nstokes == 0 {
+            return Self::empty();
+        }
         Self { beams }
     }
 
@@ -595,22 +626,29 @@ impl ImageBeamSet {
                 "cannot set a beam on an empty beam set".to_string(),
             ));
         }
-        let chan_range: Vec<usize> = match chan {
-            Some(c) => vec![c],
-            None => (0..self.n_channels()).collect(),
+        let nchan = self.n_channels();
+        let nstokes = self.n_stokes();
+        let chan_range = match chan {
+            Some(c) if c < nchan => c..c + 1,
+            Some(_) => {
+                return Err(ImageError::InvalidMetadata(
+                    "beam index out of range".into(),
+                ));
+            }
+            None => 0..nchan,
         };
-        let stokes_range: Vec<usize> = match stokes {
-            Some(s) => vec![s],
-            None => (0..self.n_stokes()).collect(),
+        let stokes_range = match stokes {
+            Some(s) if s < nstokes => s..s + 1,
+            Some(_) => {
+                return Err(ImageError::InvalidMetadata(
+                    "beam index out of range".into(),
+                ));
+            }
+            None => 0..nstokes,
         };
         for c in chan_range {
-            for s in &stokes_range {
-                if c >= self.n_channels() || *s >= self.n_stokes() {
-                    return Err(ImageError::InvalidMetadata(
-                        "beam index out of range".to_string(),
-                    ));
-                }
-                self.beams[c][*s] = beam;
+            for s in stokes_range.clone() {
+                self.beams[c][s] = beam;
             }
         }
         Ok(())
@@ -618,8 +656,17 @@ impl ImageBeamSet {
 
     /// Returns a subset of the beam grid using explicit channel and stokes selections.
     pub fn subset(&self, channels: &[usize], stokes: &[usize]) -> Result<Self, ImageError> {
-        if self.is_empty() {
+        if self.is_empty() || channels.is_empty() || stokes.is_empty() {
             return Ok(Self::empty());
+        }
+        let nchan = self.n_channels();
+        let nstokes = self.n_stokes();
+        if (nchan > 1 && channels.iter().any(|&c| c >= nchan))
+            || (nstokes > 1 && stokes.iter().any(|&s| s >= nstokes))
+        {
+            return Err(ImageError::InvalidMetadata(
+                "beam index out of range".into(),
+            ));
         }
         let mut rows = Vec::with_capacity(channels.len());
         for &chan in channels {
@@ -637,6 +684,12 @@ impl ImageBeamSet {
         if self.is_empty() || other.is_empty() {
             return self.is_empty() && other.is_empty();
         }
+        let compatible = |a: usize, b: usize| a == b || a == 1 || b == 1;
+        if !compatible(self.n_channels(), other.n_channels())
+            || !compatible(self.n_stokes(), other.n_stokes())
+        {
+            return false;
+        }
         let nchan = self.n_channels().max(other.n_channels());
         let nstokes = self.n_stokes().max(other.n_stokes());
         for chan in 0..nchan {
@@ -652,13 +705,13 @@ impl ImageBeamSet {
     /// Returns the beam with the minimum area, if any.
     pub fn min_area_beam(&self) -> Option<&GaussianBeam> {
         self.iter_beams()
-            .min_by(|a, b| a.area().partial_cmp(&b.area()).unwrap())
+            .min_by(|a, b| a.area().total_cmp(&b.area()))
     }
 
     /// Returns the beam with the maximum area, if any.
     pub fn max_area_beam(&self) -> Option<&GaussianBeam> {
         self.iter_beams()
-            .max_by(|a, b| a.area().partial_cmp(&b.area()).unwrap())
+            .max_by(|a, b| a.area().total_cmp(&b.area()))
     }
 
     /// Returns the beam with the median area, if any.
@@ -667,7 +720,7 @@ impl ImageBeamSet {
         if beams.is_empty() {
             return None;
         }
-        beams.sort_by(|a, b| a.area().partial_cmp(&b.area()).unwrap());
+        beams.sort_by(|a, b| a.area().total_cmp(&b.area()));
         Some(beams[beams.len() / 2])
     }
 
@@ -684,26 +737,21 @@ impl ImageBeamSet {
         }
         // CASA traverses the channel-by-Stokes matrix with channel varying
         // fastest, while the stored grid groups Stokes by channel.
-        let non_null: Vec<GaussianBeam> = (0..self.n_stokes())
+        let non_null: Vec<EllipticalGaussian> = (0..self.n_stokes())
             .flat_map(|stokes| {
                 (0..self.n_channels()).map(move |channel| self.beams[channel][stokes])
             })
             .filter(|beam| !beam.is_null())
+            .map(numeric_beam)
             .collect();
         if non_null.is_empty() {
             return Err(ImageError::InvalidMetadata(
                 "cannot determine a common beam because all beams are null".to_string(),
             ));
         }
-        if non_null.iter().all(|beam| *beam == non_null[0]) {
-            return Ok(non_null[0]);
-        }
-        common_enclosing_gaussian(
-            &non_null.into_iter().map(numeric_beam).collect::<Vec<_>>(),
-            1.0,
-        )
-        .map(gaussian_beam)
-        .map_err(|error| ImageError::InvalidMetadata(error.to_string()))
+        common_enclosing_gaussian(&non_null, 1.0)
+            .map(gaussian_beam)
+            .map_err(|error| ImageError::InvalidMetadata(error.to_string()))
     }
 
     fn iter_beams(&self) -> impl Iterator<Item = &GaussianBeam> {
@@ -712,68 +760,94 @@ impl ImageBeamSet {
 
     /// Serializes the beam set using the casacore `ImageBeamSet::toRecord()` layout.
     pub fn to_record(&self) -> RecordValue {
-        let mut rec = RecordValue::default();
-        rec.upsert(
+        let nchan = self.n_channels();
+        let nstokes = self.n_stokes();
+        let mut fields = Vec::with_capacity(2 + self.nelements());
+        fields.push(RecordField::new(
             "nChannels",
-            Value::Scalar(ScalarValue::Int32(self.n_channels() as i32)),
-        );
-        rec.upsert(
+            Value::Scalar(ScalarValue::Int32(i32::try_from(nchan).unwrap_or(i32::MAX))),
+        ));
+        fields.push(RecordField::new(
             "nStokes",
-            Value::Scalar(ScalarValue::Int32(self.n_stokes() as i32)),
-        );
+            Value::Scalar(ScalarValue::Int32(
+                i32::try_from(nstokes).unwrap_or(i32::MAX),
+            )),
+        ));
         let mut count = 0usize;
-        for stokes in 0..self.n_stokes() {
-            for chan in 0..self.n_channels() {
-                rec.upsert(
+        for stokes in 0..nstokes {
+            for chan in 0..nchan {
+                fields.push(RecordField::new(
                     format!("*{count}"),
                     Value::Record(self.beam(chan, stokes).to_record()),
-                );
+                ));
                 count += 1;
             }
         }
-        rec
+        RecordValue::new(fields)
     }
 
     /// Reads the number of channels and polarization planes in a CASA beam record.
     pub fn record_shape(rec: &RecordValue) -> Result<[usize; 2], ImageError> {
-        let nchan = read_record_usize(rec, "nChannels")
-            .ok_or_else(|| ImageError::InvalidMetadata("no valid nChannels field found".into()))?
-            .max(1);
-        let nstokes = read_record_usize(rec, "nStokes")
-            .ok_or_else(|| ImageError::InvalidMetadata("no valid nStokes field found".into()))?
-            .max(1);
-        Ok([nchan, nstokes])
+        let [nchan, nstokes] = raw_record_shape(rec)?;
+        Ok([nchan.max(1), nstokes.max(1)])
     }
 
     /// Deserializes a beam set from the casacore `ImageBeamSet::fromRecord()` layout.
     pub fn from_record(rec: &RecordValue) -> Result<Self, ImageError> {
-        let [nchan, nstokes] = Self::record_shape(rec)?;
+        let [raw_nchan, raw_nstokes] = raw_record_shape(rec)?;
+        let mut indexed = std::collections::HashMap::with_capacity(rec.len());
+        for field in rec.fields() {
+            indexed.entry(field.name.as_str()).or_insert(&field.value);
+        }
+        if raw_nchan == 0
+            && raw_nstokes == 0
+            && !indexed.contains_key("*0")
+            && !indexed.contains_key("*0_0")
+        {
+            return Ok(Self::empty());
+        }
+        let nchan = raw_nchan.max(1);
+        let nstokes = raw_nstokes.max(1);
+        let total = nchan
+            .checked_mul(nstokes)
+            .ok_or_else(|| ImageError::InvalidMetadata("beam record index overflow".into()))?;
+        if total > indexed.len() {
+            return Err(ImageError::InvalidMetadata(format!(
+                "beam set declares {total} beams but record only contains {} fields",
+                indexed.len(),
+            )));
+        }
         let mut rows = vec![vec![GaussianBeam::default(); nstokes]; nchan];
-        for count in 0..(nchan * nstokes) {
-            let key = format!("*{count}");
-            let beam = if let Some(Value::Record(beam_rec)) = rec.get(&key) {
-                GaussianBeam::from_record(beam_rec)?
-            } else if let Some((chan, stokes)) = count_to_pair(nchan, nstokes, count) {
-                let legacy_key = format!("*{chan}_{stokes}");
-                match rec.get(&legacy_key) {
-                    Some(Value::Record(beam_rec)) => GaussianBeam::from_record(beam_rec)?,
-                    _ => {
-                        return Err(ImageError::InvalidMetadata(format!(
-                            "beam set: missing beam record '{key}'"
-                        )));
-                    }
-                }
-            } else {
-                return Err(ImageError::InvalidMetadata(
-                    "beam record index overflow".to_string(),
-                ));
-            };
+        for count in 0..total {
             let chan = count % nchan;
             let stokes = count / nchan;
+            let key = format!("*{count}");
+            let beam = match indexed.get(key.as_str()) {
+                Some(Value::Record(beam_rec)) => GaussianBeam::from_record(beam_rec)?,
+                _ => {
+                    let legacy_key = format!("*{chan}_{stokes}");
+                    match indexed.get(legacy_key.as_str()) {
+                        Some(Value::Record(beam_rec)) => GaussianBeam::from_record(beam_rec)?,
+                        _ => {
+                            return Err(ImageError::InvalidMetadata(format!(
+                                "beam set: missing beam record '{key}'"
+                            )));
+                        }
+                    }
+                }
+            };
             rows[chan][stokes] = beam;
         }
         Ok(Self::from_grid(rows))
     }
+}
+
+fn raw_record_shape(rec: &RecordValue) -> Result<[usize; 2], ImageError> {
+    let nchan = read_record_usize(rec, "nChannels")
+        .ok_or_else(|| ImageError::InvalidMetadata("no valid nChannels field found".into()))?;
+    let nstokes = read_record_usize(rec, "nStokes")
+        .ok_or_else(|| ImageError::InvalidMetadata("no valid nStokes field found".into()))?;
+    Ok([nchan, nstokes])
 }
 
 fn read_record_usize(rec: &RecordValue, key: &str) -> Option<usize> {
@@ -805,14 +879,6 @@ fn gaussian_beam(beam: EllipticalGaussian) -> GaussianBeam {
 #[cfg(test)]
 fn arcsec_to_rad(arcsec: f64) -> f64 {
     arcsec * std::f64::consts::PI / (180.0 * 3600.0)
-}
-
-fn count_to_pair(nchan: usize, _nstokes: usize, count: usize) -> Option<(usize, usize)> {
-    if nchan == 0 {
-        None
-    } else {
-        Some((count % nchan, count / nchan))
-    }
 }
 
 #[cfg(test)]
@@ -1209,5 +1275,83 @@ mod tests {
                 assert!((recombined[row][col] - expected[row][col]).abs() < 1.0e-12);
             }
         }
+    }
+
+    #[test]
+    fn equivalent_and_subset_handle_mismatched_shapes_empty_rows_and_oob() {
+        let b0 = GaussianBeam::new(1.0, 0.5, 0.0);
+        let b1 = GaussianBeam::new(2.0, 1.0, 0.1);
+        let two = ImageBeamSet::from_grid(vec![vec![b0], vec![b1]]);
+        let three = ImageBeamSet::from_grid(vec![vec![b0], vec![b1], vec![b0]]);
+        assert!(!two.equivalent(&three));
+        assert!(!three.equivalent(&two));
+
+        let empty_rows = ImageBeamSet::from_grid(vec![vec![], vec![]]);
+        assert!(empty_rows.is_empty());
+        assert_eq!(empty_rows.shape(), (0, 0));
+
+        assert!(two.subset(&[0], &[]).unwrap().is_empty());
+        assert!(two.subset(&[], &[0]).unwrap().is_empty());
+        assert!(matches!(
+            two.subset(&[0, 2], &[0]),
+            Err(ImageError::InvalidMetadata(_))
+        ));
+    }
+
+    #[test]
+    fn record_round_trip_handles_empty_and_rejects_oom_or_overflow_shapes() {
+        let empty = ImageBeamSet::empty();
+        let restored = ImageBeamSet::from_record(&empty.to_record()).unwrap();
+        assert!(restored.is_empty());
+
+        let mut huge = RecordValue::default();
+        huge.upsert(
+            "nChannels",
+            Value::Scalar(ScalarValue::Int32(1_000_000_000)),
+        );
+        huge.upsert("nStokes", Value::Scalar(ScalarValue::Int32(1)));
+        assert!(matches!(
+            ImageBeamSet::from_record(&huge),
+            Err(ImageError::InvalidMetadata(_))
+        ));
+
+        let mut overflow = RecordValue::default();
+        overflow.upsert("nChannels", Value::Scalar(ScalarValue::Int64(i64::MAX)));
+        overflow.upsert("nStokes", Value::Scalar(ScalarValue::Int64(2)));
+        assert!(matches!(
+            ImageBeamSet::from_record(&overflow),
+            Err(ImageError::InvalidMetadata(_))
+        ));
+    }
+
+    #[test]
+    fn common_beam_area_queries_wrap_and_deconvolution_guard_invalid_inputs() {
+        let inverted = ImageBeamSet::new(GaussianBeam::new(0.5, 1.0, 0.0));
+        assert!(inverted.common_beam().is_err());
+        let negative = ImageBeamSet::new(GaussianBeam::new(-1.0, -2.0, 0.0));
+        assert!(negative.common_beam().is_err());
+
+        let with_nan = ImageBeamSet::from_grid(vec![vec![
+            GaussianBeam::new(1.0, 0.5, 0.0),
+            GaussianBeam::new(f64::NAN, 0.5, 0.0),
+        ]]);
+        assert!(with_nan.min_area_beam().is_some());
+        assert!(with_nan.max_area_beam().is_some());
+        assert!(with_nan.median_area_beam().is_some());
+
+        let huge_rad = Quantity::new(1.0e308, "rad").unwrap();
+        assert!(wrap_position_angle(&huge_rad).is_err());
+
+        let valid = GaussianBeam::new(2.0, 1.0, 0.0);
+        assert!(
+            GaussianBeam::new(f64::NAN, 1.0, 0.0)
+                .fitted_deconvolution(valid)
+                .is_none()
+        );
+        assert!(
+            valid
+                .fitted_deconvolution(GaussianBeam::new(f64::INFINITY, 1.0, 0.0))
+                .is_none()
+        );
     }
 }

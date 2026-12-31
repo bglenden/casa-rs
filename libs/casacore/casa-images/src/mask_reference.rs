@@ -15,7 +15,7 @@
 
 use std::path::Path;
 
-use casa_core::{RecordValue, ScalarValue, Value};
+use casa_core::{PrimitiveType, RecordValue, ScalarValue, Value};
 use casa_lattices::PagedArray;
 use casa_tables::{Table, TableOptions};
 
@@ -27,9 +27,12 @@ pub fn is_paged_mask_table(path: &Path) -> bool {
     Table::open_metadata_only(TableOptions::new(path))
         .ok()
         .and_then(|table| {
-            table
-                .schema()
-                .map(|schema| schema.columns().len() == 1 && schema.column("PagedArray").is_some())
+            table.schema().map(|schema| {
+                schema.columns().len() == 1
+                    && schema
+                        .column("PagedArray")
+                        .is_some_and(|column| column.data_type() == Some(PrimitiveType::Bool))
+            })
         })
         .unwrap_or(false)
         && PagedArray::<bool>::open(path).is_ok()
@@ -53,15 +56,18 @@ pub(crate) fn point_mask_references_inside(masks: &mut RecordValue) -> bool {
         let Value::Record(region) = &mut field.value else {
             continue;
         };
+        let Some(slot) = region.get_mut(MASK_TABLE_FIELD) else {
+            continue;
+        };
         if !matches!(
-            region.get(MASK_TABLE_FIELD),
-            Some(Value::TableRef(_)) | Some(Value::Scalar(ScalarValue::String(_)))
+            slot,
+            Value::TableRef(_) | Value::Scalar(ScalarValue::String(_))
         ) {
             continue;
         }
         let reference = Value::TableRef(subtable_reference(&field.name));
-        if region.get(MASK_TABLE_FIELD) != Some(&reference) {
-            region.upsert(MASK_TABLE_FIELD, reference);
+        if *slot != reference {
+            *slot = reference;
             changed = true;
         }
     }
@@ -130,5 +136,16 @@ mod tests {
         std::fs::rename(dir.path().join("temp.image"), &moved).unwrap();
         let reopened = PagedImage::<f32>::open(&moved).unwrap();
         assert_eq!(reopened.get_mask().unwrap(), Some(mask));
+        assert!(is_paged_mask_table(&moved.join("mask0")));
+        assert!(!is_paged_mask_table(&moved));
+    }
+
+    #[test]
+    fn is_paged_mask_table_rejects_float_paged_array() {
+        let dir = tempfile::tempdir().unwrap();
+        let float_path = dir.path().join("float_array");
+        let shape = casa_lattices::TiledShape::new(vec![2, 2], std::mem::size_of::<f32>()).unwrap();
+        let _array = PagedArray::<f32>::create(shape, &float_path).unwrap();
+        assert!(!is_paged_mask_table(&float_path));
     }
 }

@@ -4,13 +4,15 @@
 use std::any::Any;
 use std::path::Path;
 
-use casa_coordinates::CoordinateSystem;
+use casa_coordinates::{CoordinateSystem, CoordinateType};
 use casa_core::ArrayD;
-use casa_lattices::{Lattice, LatticeError, LatticeMut};
+use casa_lattices::{Lattice, LatticeError, LatticeMut, TraversalCursorIter, TraversalSpec};
 use ndarray::{Dimension, IxDyn};
 
 use crate::error::ImageError;
 use crate::image::{ImageInterface, ImagePixel};
+use crate::image_expr::bounded_read_cursor;
+use crate::image_info::ImageInfo;
 
 fn validate_subimage_args(
     parent_shape: &[usize],
@@ -26,10 +28,28 @@ fn validate_subimage_args(
         });
     }
     for axis in 0..ndim {
-        let stop = start[axis]
-            .checked_add(shape[axis].saturating_sub(1).saturating_mul(stride[axis]))
+        if stride[axis] == 0 {
+            return Err(ImageError::ShapeMismatch {
+                expected: parent_shape.to_vec(),
+                got: stride.to_vec(),
+            });
+        }
+        if shape[axis] == 0 {
+            if start[axis] > parent_shape[axis] {
+                return Err(ImageError::ShapeMismatch {
+                    expected: parent_shape.to_vec(),
+                    got: start.to_vec(),
+                });
+            }
+            continue;
+        }
+        let span = (shape[axis] - 1)
+            .checked_mul(stride[axis])
             .ok_or_else(|| ImageError::InvalidMetadata("subimage bounds overflow".to_string()))?;
-        if shape[axis] > 0 && stop >= parent_shape[axis] {
+        let stop = start[axis]
+            .checked_add(span)
+            .ok_or_else(|| ImageError::InvalidMetadata("subimage bounds overflow".to_string()))?;
+        if stop >= parent_shape[axis] {
             return Err(ImageError::ShapeMismatch {
                 expected: parent_shape.to_vec(),
                 got: shape.to_vec(),
@@ -51,12 +71,38 @@ fn map_subimage_position(
             got: position.len(),
         });
     }
-    Ok(position
-        .iter()
-        .zip(outer_start.iter())
-        .zip(outer_stride.iter())
-        .map(|((&p, &s), &st)| s + p * st)
-        .collect())
+    let mut parent = Vec::with_capacity(sub_shape.len());
+    for axis in 0..sub_shape.len() {
+        if position[axis] >= sub_shape[axis] {
+            return Err(LatticeError::IndexOutOfBounds {
+                index: position.to_vec(),
+                shape: sub_shape.to_vec(),
+            });
+        }
+        let offset = position[axis]
+            .checked_mul(outer_stride[axis])
+            .and_then(|step| outer_start[axis].checked_add(step))
+            .ok_or_else(|| LatticeError::IndexOutOfBounds {
+                index: position.to_vec(),
+                shape: sub_shape.to_vec(),
+            })?;
+        parent.push(offset);
+    }
+    Ok(parent)
+}
+
+fn slice_out_of_bounds(
+    start: &[usize],
+    shape: &[usize],
+    stride: &[usize],
+    sub_shape: &[usize],
+) -> LatticeError {
+    LatticeError::SliceOutOfBounds {
+        start: start.to_vec(),
+        slice_shape: shape.to_vec(),
+        stride: stride.to_vec(),
+        lattice_shape: sub_shape.to_vec(),
+    }
 }
 
 fn map_subimage_slice(
@@ -67,35 +113,152 @@ fn map_subimage_slice(
     shape: &[usize],
     stride: &[usize],
 ) -> Result<(Vec<usize>, Vec<usize>), LatticeError> {
-    if start.len() != sub_shape.len()
-        || shape.len() != sub_shape.len()
-        || stride.len() != sub_shape.len()
+    let ndim = sub_shape.len();
+    for candidate in [start.len(), shape.len(), stride.len()] {
+        if candidate != ndim {
+            return Err(LatticeError::NdimMismatch {
+                expected: ndim,
+                got: candidate,
+            });
+        }
+    }
+    let mut parent_start = Vec::with_capacity(ndim);
+    let mut parent_stride = Vec::with_capacity(ndim);
+    for axis in 0..ndim {
+        let inner = stride[axis];
+        if inner == 0 {
+            return Err(slice_out_of_bounds(start, shape, stride, sub_shape));
+        }
+        let count = shape[axis];
+        if count == 0 {
+            if start[axis] > sub_shape[axis] {
+                return Err(slice_out_of_bounds(start, shape, stride, sub_shape));
+            }
+            parent_start.push(outer_start[axis]);
+            parent_stride.push(1);
+            continue;
+        }
+        let last = (count - 1)
+            .checked_mul(inner)
+            .and_then(|span| start[axis].checked_add(span))
+            .ok_or_else(|| slice_out_of_bounds(start, shape, stride, sub_shape))?;
+        if last >= sub_shape[axis] {
+            return Err(slice_out_of_bounds(start, shape, stride, sub_shape));
+        }
+        let mapped_start = start[axis]
+            .checked_mul(outer_stride[axis])
+            .and_then(|offset| outer_start[axis].checked_add(offset))
+            .ok_or_else(|| slice_out_of_bounds(start, shape, stride, sub_shape))?;
+        // A single sample needs no step and two valid strides can overflow when composed.
+        let mapped_stride = if count == 1 {
+            1
+        } else {
+            inner
+                .checked_mul(outer_stride[axis])
+                .ok_or_else(|| slice_out_of_bounds(start, shape, stride, sub_shape))?
+        };
+        parent_start.push(mapped_start);
+        parent_stride.push(mapped_stride);
+    }
+    Ok((parent_start, parent_stride))
+}
+
+fn find_system_axis(coords: &CoordinateSystem, kind: CoordinateType, ndim: usize) -> Option<usize> {
+    coords
+        .coordinate_pixel_axes(coords.find_coordinate(kind)?)?
+        .into_iter()
+        .flatten()
+        .find(|&axis| axis < ndim)
+}
+
+fn subimage_image_info(
+    mut info: ImageInfo,
+    coords: &CoordinateSystem,
+    start: &[usize],
+    shape: &[usize],
+    stride: &[usize],
+) -> Result<ImageInfo, ImageError> {
+    if !info.beam_set.is_multi() {
+        return Ok(info);
+    }
+    let axis_indices = |kind: CoordinateType, length: usize| -> Vec<usize> {
+        if length == 1 {
+            return vec![0];
+        }
+        match find_system_axis(coords, kind, shape.len()) {
+            Some(axis) => (0..shape[axis])
+                .map(|i| start[axis] + i * stride[axis])
+                .collect(),
+            None => (0..length).collect(),
+        }
+    };
+    let channels = axis_indices(CoordinateType::Spectral, info.beam_set.n_channels());
+    let stokes = axis_indices(CoordinateType::Stokes, info.beam_set.n_stokes());
+    info.beam_set = info.beam_set.subset(&channels, &stokes)?;
+    Ok(info)
+}
+
+#[derive(Clone, Copy)]
+struct SliceBounds<'a> {
+    start: &'a [usize],
+    shape: &'a [usize],
+    stride: &'a [usize],
+}
+
+fn subimage_mask_slice<T: ImagePixel, I: ImageInterface<T>>(
+    parent: &I,
+    view: SliceBounds<'_>,
+    request: SliceBounds<'_>,
+) -> Result<Option<ArrayD<bool>>, ImageError> {
+    // Check the view bounds before mapping. A request outside the view
+    // can still be inside the parent.
+    if request.shape.contains(&0)
+        || request.stride.contains(&0)
+        || validate_subimage_args(view.shape, request.start, request.shape, request.stride).is_err()
     {
-        return Err(LatticeError::NdimMismatch {
-            expected: sub_shape.len(),
-            got: start.len().max(shape.len()).max(stride.len()),
+        if !parent.has_pixel_mask() {
+            return Ok(None);
+        }
+        return Err(ImageError::ShapeMismatch {
+            expected: view.shape.to_vec(),
+            got: request.start.to_vec(),
         });
     }
-    let parent_start: Vec<usize> = start
-        .iter()
-        .zip(outer_start.iter())
-        .zip(outer_stride.iter())
-        .map(|((&p, &s), &st)| s + p * st)
-        .collect();
-    let parent_stride: Vec<usize> = stride
-        .iter()
-        .zip(outer_stride.iter())
-        .zip(shape)
-        // A single sample needs no step and two valid strides can overflow when composed.
-        .map(|((&inner, &outer), &n)| {
-            if n == 1 && inner != 0 && outer != 0 {
-                1
-            } else {
-                inner * outer
-            }
-        })
-        .collect();
-    Ok((parent_start, parent_stride))
+    let (parent_start, parent_stride) = map_subimage_slice(
+        view.shape,
+        view.start,
+        view.stride,
+        request.start,
+        request.shape,
+        request.stride,
+    )?;
+    parent.get_mask_slice(&parent_start, request.shape, &parent_stride)
+}
+
+fn subimage_named_mask_slice<T: ImagePixel, I: ImageInterface<T>>(
+    parent: &I,
+    name: &str,
+    view: SliceBounds<'_>,
+    request: SliceBounds<'_>,
+) -> Result<ArrayD<bool>, ImageError> {
+    if request.shape.contains(&0)
+        || request.stride.contains(&0)
+        || validate_subimage_args(view.shape, request.start, request.shape, request.stride).is_err()
+    {
+        return Err(ImageError::ShapeMismatch {
+            expected: view.shape.to_vec(),
+            got: request.start.to_vec(),
+        });
+    }
+    let (parent_start, parent_stride) = map_subimage_slice(
+        view.shape,
+        view.start,
+        view.stride,
+        request.start,
+        request.shape,
+        request.stride,
+    )?;
+    parent.get_named_mask_slice(name, &parent_start, request.shape, &parent_stride)
 }
 
 /// Read-only image subview over a parent image or image-like lattice.
@@ -174,6 +337,9 @@ impl<'a, T: ImagePixel, I: ImageInterface<T>> Lattice<T> for SubImage<'a, T, I> 
     ) -> Result<ArrayD<T>, LatticeError> {
         let (parent_start, parent_stride) =
             map_subimage_slice(&self.shape, &self.start, &self.stride, start, shape, stride)?;
+        if shape.contains(&0) {
+            return Ok(ArrayD::from_elem(IxDyn(shape), T::default()));
+        }
         self.parent.get_slice(&parent_start, shape, &parent_stride)
     }
 }
@@ -195,12 +361,22 @@ impl<'a, T: ImagePixel, I: ImageInterface<T>> ImageInterface<T> for SubImage<'a,
         self.parent.misc_info()
     }
 
-    fn image_info(&self) -> Result<crate::image_info::ImageInfo, ImageError> {
-        self.parent.image_info()
+    fn image_info(&self) -> Result<ImageInfo, ImageError> {
+        subimage_image_info(
+            self.parent.image_info()?,
+            &self.coords,
+            &self.start,
+            &self.shape,
+            &self.stride,
+        )
     }
 
     fn name(&self) -> Option<&Path> {
         self.parent.name()
+    }
+
+    fn has_pixel_mask(&self) -> bool {
+        self.parent.has_pixel_mask()
     }
 
     fn default_mask(&self) -> Result<Option<ArrayD<bool>>, ImageError> {
@@ -210,6 +386,63 @@ impl<'a, T: ImagePixel, I: ImageInterface<T>> ImageInterface<T> for SubImage<'a,
 
     fn default_mask_name(&self) -> Option<String> {
         self.parent.default_mask_name()
+    }
+
+    fn mask_names(&self) -> Vec<String> {
+        self.parent.mask_names()
+    }
+
+    fn get_named_mask(&self, name: &str) -> Result<ArrayD<bool>, ImageError> {
+        self.parent
+            .get_named_mask_slice(name, &self.start, &self.shape, &self.stride)
+    }
+
+    fn get_named_mask_slice(
+        &self,
+        name: &str,
+        start: &[usize],
+        shape: &[usize],
+        stride: &[usize],
+    ) -> Result<ArrayD<bool>, ImageError> {
+        subimage_named_mask_slice(
+            self.parent,
+            name,
+            SliceBounds {
+                start: &self.start,
+                shape: &self.shape,
+                stride: &self.stride,
+            },
+            SliceBounds {
+                start,
+                shape,
+                stride,
+            },
+        )
+    }
+
+    fn get_mask_slice(
+        &self,
+        start: &[usize],
+        shape: &[usize],
+        stride: &[usize],
+    ) -> Result<Option<ArrayD<bool>>, ImageError> {
+        subimage_mask_slice(
+            self.parent,
+            SliceBounds {
+                start: &self.start,
+                shape: &self.shape,
+                stride: &self.stride,
+            },
+            SliceBounds {
+                start,
+                shape,
+                stride,
+            },
+        )
+    }
+
+    fn history(&self) -> Result<Vec<String>, ImageError> {
+        self.parent.history()
     }
 }
 
@@ -252,6 +485,16 @@ impl<'a, T: ImagePixel, I: ImageInterface<T> + LatticeMut<T>> SubImageMut<'a, T,
             _pixel: std::marker::PhantomData,
         })
     }
+
+    /// Returns the subimage origin in parent-pixel coordinates.
+    pub fn start(&self) -> &[usize] {
+        &self.start
+    }
+
+    /// Returns the subimage stride.
+    pub fn stride(&self) -> &[usize] {
+        &self.stride
+    }
 }
 
 impl<'a, T: ImagePixel, I: ImageInterface<T> + LatticeMut<T>> Lattice<T> for SubImageMut<'a, T, I> {
@@ -267,6 +510,10 @@ impl<'a, T: ImagePixel, I: ImageInterface<T> + LatticeMut<T>> Lattice<T> for Sub
         self.parent.is_paged()
     }
 
+    fn is_writable(&self) -> bool {
+        self.parent.is_writable()
+    }
+
     fn get_at(&self, position: &[usize]) -> Result<T, LatticeError> {
         let parent_pos = map_subimage_position(&self.shape, &self.start, &self.stride, position)?;
         self.parent.get_at(&parent_pos)
@@ -280,6 +527,9 @@ impl<'a, T: ImagePixel, I: ImageInterface<T> + LatticeMut<T>> Lattice<T> for Sub
     ) -> Result<ArrayD<T>, LatticeError> {
         let (parent_start, parent_stride) =
             map_subimage_slice(&self.shape, &self.start, &self.stride, start, shape, stride)?;
+        if shape.contains(&0) {
+            return Ok(ArrayD::from_elem(IxDyn(shape), T::default()));
+        }
         self.parent.get_slice(&parent_start, shape, &parent_stride)
     }
 }
@@ -293,39 +543,58 @@ impl<'a, T: ImagePixel, I: ImageInterface<T> + LatticeMut<T>> LatticeMut<T>
     }
 
     fn put_slice(&mut self, data: &ArrayD<T>, start: &[usize]) -> Result<(), LatticeError> {
-        if start.len() != self.shape.len() {
+        let ndim = self.shape.len();
+        if start.len() != ndim {
             return Err(LatticeError::NdimMismatch {
-                expected: self.shape.len(),
+                expected: ndim,
                 got: start.len(),
             });
         }
+        if data.ndim() != ndim {
+            return Err(LatticeError::NdimMismatch {
+                expected: ndim,
+                got: data.ndim(),
+            });
+        }
+        let ones = vec![1; ndim];
+        let (parent_start, _) = map_subimage_slice(
+            &self.shape,
+            &self.start,
+            &self.stride,
+            start,
+            data.shape(),
+            &ones,
+        )?;
+        if data.is_empty() {
+            return Ok(());
+        }
         if self.stride.iter().all(|&step| step == 1) {
-            let parent_start: Vec<usize> = start
-                .iter()
-                .zip(self.start.iter())
-                .map(|(&inner, &outer)| inner + outer)
-                .collect();
             return self.parent.put_slice(data, &parent_start);
         }
+        let mut parent_pos = vec![0; ndim];
         for (idx, value) in data.indexed_iter() {
-            let parent_pos: Vec<usize> = idx
-                .slice()
-                .iter()
-                .zip(start.iter())
-                .zip(self.start.iter())
-                .zip(self.stride.iter())
-                .map(|(((&i, &inner_start), &outer_start), &step)| {
-                    outer_start + (inner_start + i) * step
-                })
-                .collect();
+            for (axis, &i) in idx.slice().iter().enumerate() {
+                parent_pos[axis] = self.start[axis] + (start[axis] + i) * self.stride[axis];
+            }
             self.parent.put_at(*value, &parent_pos)?;
         }
         Ok(())
     }
 
     fn set(&mut self, value: T) -> Result<(), LatticeError> {
-        let fill = ArrayD::from_elem(IxDyn(&self.shape), value);
-        self.put_slice(&fill, &vec![0; self.shape.len()])
+        if self.shape.contains(&0) {
+            return Ok(());
+        }
+        let cursor_shape = bounded_read_cursor(self.shape.clone())
+            .map_err(|error| LatticeError::Table(error.to_string()))?;
+        for cursor in
+            TraversalCursorIter::new(self.shape.clone(), cursor_shape, TraversalSpec::tiles())
+        {
+            let cursor = cursor?;
+            let fill = ArrayD::from_elem(IxDyn(&cursor.shape), value);
+            self.put_slice(&fill, &cursor.position)?;
+        }
+        Ok(())
     }
 }
 
@@ -348,8 +617,14 @@ impl<'a, T: ImagePixel, I: ImageInterface<T> + LatticeMut<T>> ImageInterface<T>
         self.parent.misc_info()
     }
 
-    fn image_info(&self) -> Result<crate::image_info::ImageInfo, ImageError> {
-        self.parent.image_info()
+    fn image_info(&self) -> Result<ImageInfo, ImageError> {
+        subimage_image_info(
+            self.parent.image_info()?,
+            &self.coords,
+            &self.start,
+            &self.shape,
+            &self.stride,
+        )
     }
 
     fn name(&self) -> Option<&Path> {
@@ -358,6 +633,10 @@ impl<'a, T: ImagePixel, I: ImageInterface<T> + LatticeMut<T>> ImageInterface<T>
 
     fn default_mask_name(&self) -> Option<String> {
         self.parent.default_mask_name()
+    }
+
+    fn mask_names(&self) -> Vec<String> {
+        self.parent.mask_names()
     }
 
     fn has_pixel_mask(&self) -> bool {
@@ -369,30 +648,57 @@ impl<'a, T: ImagePixel, I: ImageInterface<T> + LatticeMut<T>> ImageInterface<T>
             .get_mask_slice(&self.start, &self.shape, &self.stride)
     }
 
+    fn get_named_mask(&self, name: &str) -> Result<ArrayD<bool>, ImageError> {
+        self.parent
+            .get_named_mask_slice(name, &self.start, &self.shape, &self.stride)
+    }
+
+    fn get_named_mask_slice(
+        &self,
+        name: &str,
+        start: &[usize],
+        shape: &[usize],
+        stride: &[usize],
+    ) -> Result<ArrayD<bool>, ImageError> {
+        subimage_named_mask_slice(
+            self.parent,
+            name,
+            SliceBounds {
+                start: &self.start,
+                shape: &self.shape,
+                stride: &self.stride,
+            },
+            SliceBounds {
+                start,
+                shape,
+                stride,
+            },
+        )
+    }
+
     fn get_mask_slice(
         &self,
         start: &[usize],
         shape: &[usize],
         stride: &[usize],
     ) -> Result<Option<ArrayD<bool>>, ImageError> {
-        // Check the view bounds before mapping. A request outside the view
-        // can still be inside the parent.
-        if shape.contains(&0)
-            || stride.contains(&0)
-            || validate_subimage_args(&self.shape, start, shape, stride).is_err()
-        {
-            if !self.has_pixel_mask() {
-                return Ok(None);
-            }
-            return Err(ImageError::ShapeMismatch {
-                expected: self.shape.clone(),
-                got: start.to_vec(),
-            });
-        }
-        let (parent_start, parent_stride) =
-            map_subimage_slice(&self.shape, &self.start, &self.stride, start, shape, stride)?;
-        self.parent
-            .get_mask_slice(&parent_start, shape, &parent_stride)
+        subimage_mask_slice(
+            self.parent,
+            SliceBounds {
+                start: &self.start,
+                shape: &self.shape,
+                stride: &self.stride,
+            },
+            SliceBounds {
+                start,
+                shape,
+                stride,
+            },
+        )
+    }
+
+    fn history(&self) -> Result<Vec<String>, ImageError> {
+        self.parent.history()
     }
 }
 
@@ -639,5 +945,126 @@ mod tests {
             sub.put_slice(&ArrayD::from_elem(IxDyn(&[1, 1]), 1.0), &[0, 0, 0]),
             Err(LatticeError::NdimMismatch { .. })
         ));
+    }
+
+    #[test]
+    fn subimage_enforces_view_bounds_zero_stride_overflow_and_ndim_got() {
+        let mut image = TempImage::<f32>::new(
+            vec![6, 6],
+            CoordinateSystem::new(),
+            casa_lattices::TempStoragePolicy::Memory,
+        )
+        .unwrap();
+        image.set(1.0).unwrap();
+        image.put_at(9.0, &[4, 4]).unwrap();
+
+        assert!(SubImage::with_stride(&image, vec![0, 0], vec![2, 2], vec![0, 1]).is_err());
+        assert!(SubImage::with_stride(&image, vec![7, 0], vec![0, 2], vec![1, 1]).is_err());
+
+        let sub = SubImage::new(&image, vec![1, 1], vec![2, 2]).unwrap();
+        assert!(matches!(
+            sub.get_at(&[3, 3]),
+            Err(LatticeError::IndexOutOfBounds { .. })
+        ));
+        assert!(matches!(
+            sub.get_slice(&[0, 0], &[3, 2], &[1, 1]),
+            Err(LatticeError::SliceOutOfBounds { .. })
+        ));
+        assert!(matches!(
+            sub.get_slice(&[0], &[1, 1], &[1, 1]),
+            Err(LatticeError::NdimMismatch {
+                expected: 2,
+                got: 1,
+            })
+        ));
+
+        let mut sub_mut = SubImageMut::new(&mut image, vec![1, 1], vec![2, 2]).unwrap();
+        assert!(sub_mut.is_writable());
+        assert_eq!(sub_mut.start(), &[1, 1]);
+        assert_eq!(sub_mut.stride(), &[1, 1]);
+        assert!(matches!(
+            sub_mut.put_at(42.0, &[3, 3]),
+            Err(LatticeError::IndexOutOfBounds { .. })
+        ));
+        assert!(matches!(
+            sub_mut.put_slice(&ArrayD::from_elem(IxDyn(&[3, 2]), 42.0), &[0, 0]),
+            Err(LatticeError::SliceOutOfBounds { .. })
+        ));
+        assert!(matches!(
+            sub_mut.put_slice(&ArrayD::from_elem(IxDyn(&[2]), 42.0), &[0, 0]),
+            Err(LatticeError::NdimMismatch {
+                expected: 2,
+                got: 1,
+            })
+        ));
+        drop(sub_mut);
+        // Parent pixel outside the [1..3, 1..3] subimage must remain untouched.
+        assert_eq!(image.get_at(&[4, 4]).unwrap(), 9.0);
+    }
+
+    #[test]
+    fn readonly_subimage_delegates_masks_and_subsets_per_plane_beams() {
+        use crate::{GaussianBeam, ImageBeamSet, ImageInfo};
+        use casa_coordinates::{SpectralCoordinate, StokesCoordinate, StokesType};
+        use casa_core::measures::frequency::FrequencyRef;
+
+        let mut coords = CoordinateSystem::new();
+        coords.add_coordinate(SpectralCoordinate::new(
+            FrequencyRef::LSRK,
+            1.4e9,
+            1.0e6,
+            0.0,
+            1.4e9,
+        ));
+        coords.add_coordinate(StokesCoordinate::new(vec![StokesType::I, StokesType::Q]));
+
+        let mut image =
+            TempImage::<f32>::new(vec![4, 2], coords, casa_lattices::TempStoragePolicy::Memory)
+                .unwrap();
+        let grid = vec![
+            vec![
+                GaussianBeam::new(1e-4, 5e-5, 0.0),
+                GaussianBeam::new(1.1e-4, 5e-5, 0.1),
+            ],
+            vec![
+                GaussianBeam::new(2e-4, 5e-5, 0.2),
+                GaussianBeam::new(2.1e-4, 5e-5, 0.3),
+            ],
+            vec![
+                GaussianBeam::new(3e-4, 5e-5, 0.4),
+                GaussianBeam::new(3.1e-4, 5e-5, 0.5),
+            ],
+            vec![
+                GaussianBeam::new(4e-4, 5e-5, 0.6),
+                GaussianBeam::new(4.1e-4, 5e-5, 0.7),
+            ],
+        ];
+        image
+            .set_image_info(&ImageInfo {
+                beam_set: ImageBeamSet::from_grid(grid.clone()),
+                ..ImageInfo::default()
+            })
+            .unwrap();
+        let valid = ArrayD::from_shape_fn(IxDyn(&[4, 2]), |p| (p[0] + p[1]) % 2 == 0);
+        image.make_mask("m0", true, true).unwrap();
+        image.put_mask("m0", &valid).unwrap();
+        image.make_mask("alt", false, false).unwrap();
+
+        let sub = SubImage::with_stride(&image, vec![1, 1], vec![2, 1], vec![2, 1]).unwrap();
+        assert!(sub.has_pixel_mask());
+        assert_eq!(sub.mask_names(), image.mask_names());
+        assert_eq!(
+            sub.get_mask_slice(&[0, 0], &[2, 1], &[1, 1]).unwrap(),
+            Some(ndarray::array![[true], [true]].into_dyn())
+        );
+        assert!(sub.get_mask_slice(&[2, 0], &[1, 1], &[1, 1]).is_err());
+        assert_eq!(
+            sub.get_named_mask("alt").unwrap(),
+            ndarray::array![[false], [false]].into_dyn()
+        );
+        let sub_info = sub.image_info().unwrap();
+        assert_eq!(sub_info.beam_set.shape(), (2, 1));
+        assert_eq!(*sub_info.beam_set.beam(0, 0), grid[1][1]);
+        assert_eq!(*sub_info.beam_set.beam(1, 0), grid[3][1]);
     }
 }
