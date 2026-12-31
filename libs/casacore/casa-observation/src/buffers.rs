@@ -117,13 +117,14 @@ pub struct BatchHeader {
 
 /// A batch being filled: the arrays and the header
 /// they must match. Dropping it without [`Self::finish`] leaves the buffers
-/// empty.
+/// empty and within their byte limit.
 #[derive(Debug)]
 pub struct BatchFill<'b> {
     buffers: &'b mut BatchBuffers,
-    header: BatchHeader,
-    catalogue: Arc<Catalogue>,
+    header: Option<BatchHeader>,
+    catalogue: Option<Arc<Catalogue>>,
     lengths: Lengths,
+    limit: usize,
 }
 
 /// The length of every array of the batch a header describes.
@@ -182,10 +183,11 @@ impl Lengths {
 
     /// Bytes the arrays hold at these lengths
     /// ([`PartitionEstimate::buffer_bytes`](crate::PartitionEstimate::buffer_bytes)
-    /// for a full batch).
-    fn bytes(&self) -> usize {
-        // Saturating: a header too large to allocate exceeds any envelope.
-        [
+    /// for a full batch), refusing allocations exceeding Rust's `isize::MAX`
+    /// allocation ceiling or overflowing `usize`.
+    fn checked_bytes(&self) -> Result<usize, ObservationError> {
+        let mut total = 0usize;
+        for (length, size) in [
             (self.values, size_of::<Complex32>()),
             (self.flags, size_of::<bool>()),
             (self.weights, size_of::<f32>()),
@@ -194,16 +196,19 @@ impl Lengths {
             (self.centroid, size_of::<f64>()),
             (self.interval, size_of::<f64>()),
             (self.exposure, size_of::<f64>()),
-            (
-                self.times,
-                size_of::<FieldId>() + size_of::<GroupFragment>(),
-            ),
+            (self.times, size_of::<FieldId>()),
             (self.scan, size_of::<ScanId>()),
-        ]
-        .into_iter()
-        .fold(0, |total: usize, (length, size)| {
-            total.saturating_add(length.saturating_mul(size))
-        })
+            (self.times, size_of::<GroupFragment>()),
+        ] {
+            let bytes = length
+                .checked_mul(size)
+                .filter(|&bytes| bytes <= isize::MAX as usize)
+                .ok_or_else(|| invalid("batch byte size overflows"))?;
+            total = total
+                .checked_add(bytes)
+                .ok_or_else(|| invalid("batch byte size overflows"))?;
+        }
+        Ok(total)
     }
 
     /// Bytes `arrays` would hold once reserved to these lengths, keeping
@@ -321,22 +326,24 @@ impl BatchBuffers {
     ) -> Result<BatchFill<'_>, ObservationError> {
         self.clear();
         let envelope = self.envelope.map_or(limit, |envelope| envelope.min(limit));
-        let fill = self.checked_fill(header, catalogue)?;
-        let lengths = fill.lengths;
-        if lengths.bytes() > envelope {
+        let lengths = checked_lengths(&header, catalogue)?;
+        let bytes = lengths.checked_bytes()?;
+        if bytes > envelope {
             return Err(ObservationError::InvalidRequest {
-                reason: format!(
-                    "a batch of {} B exceeds its buffer's {envelope} B envelope",
-                    lengths.bytes()
-                ),
+                reason: format!("a batch of {bytes} B exceeds its buffer's {envelope} B envelope"),
             });
         }
-        let arrays = &mut fill.buffers.arrays;
-        if lengths.retained(arrays) > envelope {
-            *arrays = BatchArrays::default();
+        if lengths.retained(&self.arrays) > envelope {
+            self.arrays = BatchArrays::default();
         }
-        lengths.reserve(arrays);
-        Ok(fill)
+        lengths.reserve(&mut self.arrays);
+        Ok(BatchFill {
+            buffers: self,
+            header: Some(header),
+            catalogue: Some(Arc::clone(catalogue)),
+            lengths,
+            limit: envelope,
+        })
     }
 
     /// Take ownership of an already materialized batch without reserving or
@@ -350,30 +357,14 @@ impl BatchBuffers {
         catalogue: &Arc<Catalogue>,
         arrays: BatchArrays,
     ) -> Result<Self, ObservationError> {
-        let mut buffers = Self {
+        let lengths = checked_lengths(&header, catalogue)?;
+        lengths.checked_bytes()?;
+        check(&arrays, &header, catalogue, lengths)?;
+        Ok(Self {
             arrays,
-            ..Self::default()
-        };
-        buffers.checked_fill(header, catalogue)?.finish()?;
-        Ok(buffers)
-    }
-
-    fn checked_fill(
-        &mut self,
-        header: BatchHeader,
-        catalogue: &Arc<Catalogue>,
-    ) -> Result<BatchFill<'_>, ObservationError> {
-        let entry = context(&header, catalogue)?;
-        let lengths = Lengths::of(
-            &header,
-            entry.baselines.len(),
-            header.correlations.products(entry).len(),
-        )?;
-        Ok(BatchFill {
-            buffers: self,
-            header,
-            catalogue: Arc::clone(catalogue),
-            lengths,
+            header: Some(header),
+            catalogue: Some(Arc::clone(catalogue)),
+            envelope: None,
         })
     }
 
@@ -393,18 +384,23 @@ impl BatchBuffers {
     #[must_use]
     pub fn capacity_bytes(&self) -> usize {
         let arrays = &self.arrays;
-        arrays.values.capacity() * size_of::<Complex32>()
-            + arrays.flags.capacity() * size_of::<bool>()
-            + arrays.weights.capacity() * size_of::<f32>()
-            + (arrays.uvw.capacity()
-                + arrays.time_offsets_s.capacity()
-                + arrays.centroid_offsets_s.capacity()
-                + arrays.interval_s.capacity()
-                + arrays.exposure_s.capacity())
-                * size_of::<f64>()
-            + arrays.field.capacity() * size_of::<FieldId>()
-            + arrays.scan.capacity() * size_of::<ScanId>()
-            + arrays.fragments.capacity() * size_of::<GroupFragment>()
+        [
+            (arrays.values.capacity(), size_of::<Complex32>()),
+            (arrays.flags.capacity(), size_of::<bool>()),
+            (arrays.weights.capacity(), size_of::<f32>()),
+            (arrays.uvw.capacity(), size_of::<f64>()),
+            (arrays.time_offsets_s.capacity(), size_of::<f64>()),
+            (arrays.centroid_offsets_s.capacity(), size_of::<f64>()),
+            (arrays.interval_s.capacity(), size_of::<f64>()),
+            (arrays.exposure_s.capacity(), size_of::<f64>()),
+            (arrays.field.capacity(), size_of::<FieldId>()),
+            (arrays.scan.capacity(), size_of::<ScanId>()),
+            (arrays.fragments.capacity(), size_of::<GroupFragment>()),
+        ]
+        .into_iter()
+        .fold(0usize, |total, (capacity, size)| {
+            total.saturating_add(capacity.saturating_mul(size))
+        })
     }
 
     /// The batch the buffers hold, if a fill finished: views of the arrays
@@ -511,31 +507,60 @@ impl BatchFill<'_> {
     /// The header the arrays must match.
     #[must_use]
     pub fn header(&self) -> &BatchHeader {
-        &self.header
+        self.header.as_ref().expect("unfinished batch fill")
     }
 
     /// Check every array against the header, once, and keep the header and
     /// the catalogue: the lengths [`BatchBuffers::begin`] reserved; field
-    /// and scan identities against the catalogue's counts; and the
-    /// fragments, which must tile the samples in order by whole times.
+    /// and scan identities against the catalogue's counts; the fragments,
+    /// which must tile the samples in order by whole times; and the buffers'
+    /// byte envelope or temporary fill limit.
     ///
     /// # Errors
     ///
-    /// [`ObservationError::Shape`] or [`ObservationError::InvalidBatch`]: a
-    /// cursor bug or a store the adapter should have refused, never a
-    /// property a consumer must handle. The buffers then hold no batch.
-    pub fn finish(self) -> Result<(), ObservationError> {
-        let Self {
-            buffers,
-            header,
-            catalogue,
-            lengths,
-        } = self;
-        check(&buffers.arrays, &header, &catalogue, lengths)?;
-        buffers.header = Some(header);
-        buffers.catalogue = Some(catalogue);
+    /// [`ObservationError::Shape`], [`ObservationError::InvalidBatch`], or
+    /// [`ObservationError::OverBudget`]: a cursor bug or a store the adapter
+    /// should have refused, never a property a consumer must handle. The
+    /// buffers then hold no batch and stay within their byte bound.
+    pub fn finish(mut self) -> Result<(), ObservationError> {
+        let header = self.header.as_ref().expect("unfinished batch fill");
+        let catalogue = self.catalogue.as_ref().expect("unfinished batch fill");
+        check(&self.buffers.arrays, header, catalogue, self.lengths)?;
+        let retained = self.buffers.capacity_bytes();
+        if retained > self.limit {
+            return Err(ObservationError::OverBudget {
+                what: "batch buffers",
+                required: retained,
+                budget: self.limit,
+            });
+        }
+        self.buffers.header = self.header.take();
+        self.buffers.catalogue = self.catalogue.take();
         Ok(())
     }
+}
+
+impl Drop for BatchFill<'_> {
+    fn drop(&mut self) {
+        if self.header.is_some() {
+            self.buffers.clear();
+            if self.buffers.capacity_bytes() > self.limit {
+                self.buffers.arrays = BatchArrays::default();
+            }
+        }
+    }
+}
+
+fn checked_lengths(
+    header: &BatchHeader,
+    catalogue: &Catalogue,
+) -> Result<Lengths, ObservationError> {
+    let entry = context(header, catalogue)?;
+    Lengths::of(
+        header,
+        entry.baselines.len(),
+        header.correlations.products(entry).len(),
+    )
 }
 
 fn invalid(reason: impl Into<String>) -> ObservationError {
@@ -649,6 +674,22 @@ fn check(
         arrays.scan.iter().map(|scan| scan.0),
         catalogue.scans.len(),
     )?;
+    identities(
+        "fragment field",
+        arrays
+            .fragments
+            .iter()
+            .filter_map(|fragment| fragment.key.field.map(|field| field.0)),
+        catalogue.fields.len(),
+    )?;
+    identities(
+        "fragment scan",
+        arrays
+            .fragments
+            .iter()
+            .filter_map(|fragment| fragment.key.scan.map(|scan| scan.0)),
+        catalogue.scans.len(),
+    )?;
     let per_time = catalogue.partition(header.partition).baselines.len();
     fragments(arrays, header, per_time, lengths.times * per_time)
 }
@@ -698,13 +739,16 @@ impl BatchBuffers {
     ///
     /// # Errors
     ///
-    /// When the batch's data group is not in the catalogue's partition, or
-    /// the piece needs more than the buffers' envelope.
+    /// When the batch's partition or data group is not in the catalogue,
+    /// its views disagree with its header, or the piece needs more than
+    /// the buffers' envelope.
     pub fn pack(&mut self, batch: &VisibilityBatch<'_>) -> Result<usize, ObservationError> {
         let catalogue = batch.catalogue;
         let group = &batch.group;
         let data_group = catalogue
-            .partition(batch.partition)
+            .partitions
+            .get(batch.partition.0 as usize)
+            .ok_or_else(|| invalid(format!("no partition {:?}", batch.partition)))?
             .data_group(&group.entry.name)
             .map(|(index, _)| index)
             .ok_or_else(|| invalid(format!("no data group {}", group.entry.name)))?;
@@ -739,6 +783,13 @@ impl BatchBuffers {
             exposure: sharing(batch.timing.exposure_s),
         };
         let mut fill = self.begin(header, catalogue)?;
+        let entry = catalogue.partition(batch.partition);
+        let expected_cube = [
+            fill.lengths.times * entry.baselines.len(),
+            fill.header().channels,
+            fill.header().correlations.products(entry).len(),
+        ];
+        check_pack_lengths(batch, weights_per_channel, expected_cube, fill.lengths)?;
         let arrays = fill.arrays();
         arrays.fragments.extend_from_slice(batch.fragments);
         arrays.time_offsets_s.extend(batch.time.offsets_s().iter());
@@ -785,6 +836,93 @@ impl BatchBuffers {
         fill.finish()?;
         Ok(copied)
     }
+}
+
+fn check_pack_lengths(
+    batch: &VisibilityBatch<'_>,
+    weights_per_channel: bool,
+    expected_cube: [usize; 3],
+    lengths: Lengths,
+) -> Result<(), ObservationError> {
+    for (array, actual) in [
+        ("values", batch.group.values.as_ref().map(ArrayView3::shape)),
+        ("flags", batch.group.flags.as_ref().map(ArrayView3::shape)),
+        (
+            "weights",
+            batch.group.weights.as_ref().map(ArrayView3::shape),
+        ),
+    ] {
+        if let Some(shape) = actual
+            && shape != expected_cube
+        {
+            return Err(invalid(format!(
+                "{array} shape {shape:?} disagrees with batch shape {expected_cube:?}"
+            )));
+        }
+    }
+    if let Some(weights) = batch.group.weights
+        && !weights_per_channel
+        && weights.shape()[1] == 0
+    {
+        return Err(invalid("broadcast weights view has zero channels"));
+    }
+    let shared_len = |shared: Option<Shared<'_, f64>>| match shared {
+        Some(Shared::PerSample(values) | Shared::PerTime(values)) => values.len(),
+        Some(Shared::Constant(_)) | None => 0,
+    };
+    let weights_len = batch.group.weights.map_or(0, |weights| {
+        if weights_per_channel {
+            weights.len()
+        } else {
+            weights.index_axis(Axis(1), 0).len()
+        }
+    });
+    for (array, actual, expected) in [
+        ("time", batch.time.offsets_s().len(), lengths.times),
+        ("field", batch.field.len(), lengths.times),
+        ("scan", batch.scan.map_or(0, |s| s.len()), lengths.scan),
+        (
+            "values",
+            batch.group.values.map_or(0, |v| v.len()),
+            lengths.values,
+        ),
+        (
+            "flags",
+            batch.group.flags.map_or(0, |f| f.len()),
+            lengths.flags,
+        ),
+        ("weights", weights_len, lengths.weights),
+        (
+            "uvw",
+            batch.group.uvw.map_or(0, |u| u.metres().len()),
+            lengths.uvw,
+        ),
+        (
+            "time centroid",
+            batch.timing.centroid.map_or(0, |c| c.offsets_s().len()),
+            lengths.centroid,
+        ),
+        (
+            "interval",
+            shared_len(batch.timing.interval_s),
+            lengths.interval,
+        ),
+        (
+            "exposure",
+            shared_len(batch.timing.exposure_s),
+            lengths.exposure,
+        ),
+    ] {
+        length(array, actual, expected)?;
+    }
+    if batch.fragments.len() > lengths.times {
+        return Err(invalid(format!(
+            "batch has {} fragments for {} times",
+            batch.fragments.len(),
+            lengths.times
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1051,5 +1189,167 @@ pub(crate) mod tests {
             Some(Shared::Constant(10.0))
         ));
         assert!(piece.fragments.is_empty());
+    }
+
+    #[test]
+    fn unfinished_or_over_budget_fill_cleans_up_and_enforces_envelope() {
+        let cat = catalogue();
+        let hdr = header(2);
+        let exact_bytes = {
+            let mut probe = BatchBuffers::default();
+            let fill = probe.begin(hdr.clone(), &cat).expect("begin");
+            drop(fill);
+            probe.capacity_bytes()
+        };
+
+        // Dropping an unfinished BatchFill empties partial data and enforces the envelope.
+        let mut bounded = BatchBuffers::with_envelope(exact_bytes);
+        {
+            let mut fill = bounded.begin(hdr.clone(), &cat).expect("begin");
+            fill.arrays().time_offsets_s.extend([0.0, 10.0]);
+            fill.arrays().values.resize(128, Complex32::default());
+        }
+        assert!(bounded.header().is_none());
+        assert!(bounded.arrays().time_offsets_s.is_empty());
+        assert!(bounded.arrays().values.is_empty());
+        assert!(bounded.capacity_bytes() <= exact_bytes);
+
+        // Growing arrays past the envelope before finish() is refused with OverBudget.
+        let mut fill = bounded.begin(hdr.clone(), &cat).expect("begin");
+        fill.arrays().time_offsets_s.extend([0.0, 10.0]);
+        fill.arrays().field.extend([FieldId(0), FieldId(0)]);
+        fill.arrays().flags.extend([false; 8]);
+        fill.arrays().weights.extend([1.0, 2.0, 3.0, 4.0]);
+        fill.arrays()
+            .centroid_offsets_s
+            .extend([0.0, 0.0, 10.0, 10.0]);
+        fill.arrays().exposure_s.extend([10.0; 4]);
+        fill.arrays().scan.extend([ScanId(0), ScanId(0)]);
+        fill.arrays().values.reserve_exact(64);
+        assert!(matches!(
+            fill.finish(),
+            Err(ObservationError::OverBudget {
+                what: "batch buffers",
+                ..
+            })
+        ));
+        assert!(bounded.batch().is_none());
+        assert!(bounded.arrays().time_offsets_s.is_empty());
+        assert!(bounded.capacity_bytes() <= exact_bytes);
+
+        // Temporary begin_with_limit bound is also enforced at finish().
+        let mut unbounded = BatchBuffers::default();
+        let mut fill = unbounded
+            .begin_with_limit(hdr.clone(), &cat, exact_bytes)
+            .expect("limited begin");
+        fill.arrays().time_offsets_s.extend([0.0, 10.0]);
+        fill.arrays().field.extend([FieldId(0), FieldId(0)]);
+        fill.arrays().flags.extend([false; 8]);
+        fill.arrays().weights.extend([1.0, 2.0, 3.0, 4.0]);
+        fill.arrays()
+            .centroid_offsets_s
+            .extend([0.0, 0.0, 10.0, 10.0]);
+        fill.arrays().exposure_s.extend([10.0; 4]);
+        fill.arrays().scan.extend([ScanId(0), ScanId(0)]);
+        fill.arrays().values.reserve_exact(64);
+        assert!(matches!(
+            fill.finish(),
+            Err(ObservationError::OverBudget { .. })
+        ));
+        assert!(unbounded.capacity_bytes() <= exact_bytes);
+
+        // Huge header.times overflows byte ceiling cleanly instead of panicking in reserve_exact.
+        let huge = BatchHeader {
+            times: usize::MAX / 2,
+            roles: Roles {
+                values: false,
+                flags: false,
+                weights: false,
+                uvw: false,
+                time_centroid: false,
+                interval: false,
+                exposure: false,
+                scan: false,
+            },
+            ..hdr
+        };
+        assert!(matches!(
+            unbounded.begin(huge, &cat),
+            Err(ObservationError::InvalidBatch { .. })
+        ));
+    }
+
+    #[test]
+    fn check_and_pack_reject_invalid_fragment_identities_and_malformed_batches() {
+        let mut buffers = BatchBuffers::default();
+        assert!(matches!(
+            fill(&mut buffers, |_, a| a.fragments[0].key.field =
+                Some(FieldId(99))),
+            Err(ObservationError::InvalidBatch { .. })
+        ));
+        assert!(matches!(
+            fill(&mut buffers, |h, a| {
+                h.roles.scan = false;
+                a.scan.clear();
+                a.fragments[0].key.scan = Some(ScanId(99));
+            }),
+            Err(ObservationError::InvalidBatch { .. })
+        ));
+
+        fill(&mut buffers, |_, _| {}).expect("valid fill");
+        let valid_batch = buffers.batch().expect("batch");
+        let mut bad_partition = valid_batch;
+        bad_partition.partition = PartitionId(99);
+        let mut target = BatchBuffers::with_envelope(1024);
+        assert!(matches!(
+            target.pack(&bad_partition),
+            Err(ObservationError::InvalidBatch { .. })
+        ));
+
+        let extra_fragments = [
+            valid_batch.fragments[0].clone(),
+            valid_batch.fragments[0].clone(),
+            valid_batch.fragments[0].clone(),
+        ];
+        let mut too_many_fragments = valid_batch;
+        too_many_fragments.fragments = &extra_fragments;
+        assert!(matches!(
+            target.pack(&too_many_fragments),
+            Err(ObservationError::InvalidBatch { .. })
+        ));
+        assert!(target.batch().is_none());
+        assert!(target.capacity_bytes() <= 1024);
+
+        // Zero-channel and shape-mismatched broadcast weights views must be refused, never panic.
+        let backing = [1.0_f32; 4];
+        let empty_weights = ArrayView3::<f32>::from_shape([4, 0, 1].strides([1, 0, 1]), &backing)
+            .expect("empty broadcast weights");
+        let mut zero_chan_weights = valid_batch;
+        zero_chan_weights.group.weights = Some(empty_weights);
+        assert!(matches!(
+            target.pack(&zero_chan_weights),
+            Err(ObservationError::InvalidBatch { .. })
+        ));
+
+        let zero_both_weights = ArrayView3::<f32>::from_shape([0, 0, 1].strides([0, 0, 1]), &[])
+            .expect("zero-sample zero-channel weights");
+        let mut zero_both_batch = valid_batch;
+        zero_both_batch.group.weights = Some(zero_both_weights);
+        assert!(matches!(
+            target.pack(&zero_both_batch),
+            Err(ObservationError::InvalidBatch { .. })
+        ));
+
+        let short_chan_weights =
+            ArrayView3::<f32>::from_shape([4, 1, 1].strides([1, 0, 1]), &backing)
+                .expect("1-channel broadcast weights");
+        let mut wrong_chan_weights = valid_batch;
+        wrong_chan_weights.group.weights = Some(short_chan_weights);
+        assert!(matches!(
+            target.pack(&wrong_chan_weights),
+            Err(ObservationError::InvalidBatch { .. })
+        ));
+        assert!(target.batch().is_none());
+        assert!(target.capacity_bytes() <= 1024);
     }
 }

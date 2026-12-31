@@ -213,44 +213,63 @@ pub fn deconvolving_gaussian(
     target: EllipticalGaussian,
     source: EllipticalGaussian,
 ) -> Result<Option<EllipticalGaussian>, EllipticalGaussianError> {
+    // Harmonized with covers_covariances' 64 * EPSILON certificate (with
+    // headroom for unit round trips) while remaining scale-invariant from
+    // sub-arcsecond/VLBI radians to arbitrary angular units.
+    const ROUNDING: f64 = 128.0 * f64::EPSILON;
+
     if !valid(target) || !valid(source) {
         return Err(EllipticalGaussianError::InvalidGaussian);
     }
-    let lhs = gaussian_covariance(target);
-    let rhs = gaussian_covariance(source);
-    let delta = [
-        [lhs[0][0] - rhs[0][0], lhs[0][1] - rhs[0][1]],
-        [lhs[1][0] - rhs[1][0], lhs[1][1] - rhs[1][1]],
-    ];
-    let trace = delta[0][0] + delta[1][1];
-    let determinant = delta[0][0] * delta[1][1] - delta[0][1] * delta[1][0];
-    let discriminant = ((trace * trace) / 4.0 - determinant).max(0.0).sqrt();
-    let lambda_major = trace / 2.0 + discriminant;
-    let lambda_minor = trace / 2.0 - discriminant;
+    let scale = target.major.max(source.major);
+    let (t_maj, t_min) = (target.major / scale, target.minor / scale);
+    let (s_maj, s_min) = (source.major / scale, source.minor / scale);
+    let target_pa = normalize_position_angle(target.position_angle);
+    let source_pa = normalize_position_angle(source.position_angle);
+    let (sin, cos) = (source_pa - target_pa).sin_cos();
+    let sin2 = sin * sin;
 
-    // These are the existing CASA-compatible absolute covariance tolerances
-    // for radian beam axes: one treats numerical zero as a point source and
-    // the other rejects a genuinely negative covariance eigenvalue.
-    if lambda_minor < -1.0e-12 || lambda_major < -1.0e-12 {
+    let p = (t_maj - s_maj) * (t_maj + s_maj);
+    let q = (t_min - s_min) * (t_min + s_min);
+    let d_target = (t_maj - t_min) * (t_maj + t_min);
+    let d_source = (s_maj - s_min) * (s_maj + s_min);
+
+    let delta_uu = p + d_source * sin2;
+    let delta_vv = q - d_source * sin2;
+    let off2 = -2.0 * d_source * sin * cos;
+
+    let half_trace = 0.5 * (p + q);
+    let discriminant = 0.5 * (delta_uu - delta_vv).hypot(off2);
+    let det = p * q - d_target * d_source * sin2;
+    let (lambda_major, lambda_minor) = if half_trace > 0.0 {
+        let major = half_trace + discriminant;
+        (major, (det / major).min(major))
+    } else if half_trace < 0.0 {
+        let minor = half_trace - discriminant;
+        (det / minor, minor)
+    } else {
+        (discriminant, -discriminant)
+    };
+
+    if lambda_minor < -ROUNDING || lambda_major < -ROUNDING {
         return Err(EllipticalGaussianError::TargetSmallerThanSource);
     }
-    if lambda_major <= 1.0e-24 && lambda_minor <= 1.0e-24 {
+    if lambda_major <= ROUNDING {
         return Ok(None);
     }
-    // Only a circular difference has no preferred axis. Measure roundoff
-    // relative to its covariance so changing angular units preserves the PA.
-    let tolerance = 8.0 * f64::EPSILON * lambda_major;
-    let x_axis_angle =
-        if delta[0][1].abs() <= tolerance && (delta[0][0] - delta[1][1]).abs() <= tolerance {
-            0.0
-        } else {
-            0.5 * (2.0 * delta[0][1]).atan2(delta[0][0] - delta[1][1])
-        };
-    Ok(Some(from_x_axis(
-        lambda_major.max(0.0).sqrt(),
-        lambda_minor.max(0.0).sqrt(),
-        x_axis_angle,
-    )))
+
+    // Only a circular difference has no preferred axis.
+    let angle_tolerance = 8.0 * f64::EPSILON * lambda_major;
+    let position_angle = if (0.5 * off2).abs() <= angle_tolerance
+        && (delta_uu - delta_vv).abs() <= angle_tolerance
+    {
+        0.0
+    } else {
+        normalize_position_angle(target_pa + 0.5 * off2.atan2(delta_uu - delta_vv))
+    };
+    let major = scale * lambda_major.clamp(0.0, 1.0).sqrt();
+    let minor = (scale * lambda_minor.clamp(0.0, 1.0).sqrt()).min(major);
+    Ok(Some(EllipticalGaussian::new(major, minor, position_angle)))
 }
 
 fn valid(gaussian: EllipticalGaussian) -> bool {
@@ -325,64 +344,14 @@ fn common_enclosing_iterative(
             ));
         }
 
-        // CASA constructs the enclosing ellipse in arcseconds before its
-        // Gaussian deconvolution checks convert those axes back to radians.
-        let arcseconds_per_radian = 180.0 * 3_600.0 / std::f64::consts::PI;
-        let radians_per_arcsecond = std::f64::consts::PI / (180.0 * 3_600.0);
-        // Quantum::getValue divides by the ratio of destination and source
-        // unit factors. Multiplying by the reciprocal can round differently
-        // at an enclosure boundary and change the next beam chosen.
-        let max_major = max_gaussian.major / radians_per_arcsecond;
-        let max_minor = max_gaussian.minor / radians_per_arcsecond;
-        let equal_area_axis = (max_major * max_minor).sqrt();
-        let x_scale = equal_area_axis / max_major;
-        let y_scale = equal_area_axis / max_minor;
-        let (problem_major, _, problem_angle) = transform_ellipse_by_scaling(
-            problem.major / radians_per_arcsecond,
-            problem.minor / radians_per_arcsecond,
-            relative_angle,
-            x_scale,
-            y_scale,
-        );
-        let (mut major, mut minor, common_angle) = transform_ellipse_by_scaling(
-            problem_major,
-            equal_area_axis,
-            problem_angle,
-            1.0 / x_scale,
-            1.0 / y_scale,
-        );
-        let position_angle = common_angle + normalize_position_angle(max_gaussian.position_angle);
-        // Growth cannot repair a degenerate construction.
-        if !(major.is_finite() && minor.is_finite() && position_angle.is_finite())
-            || major <= 0.0
-            || minor <= 0.0
-        {
-            return Err(EllipticalGaussianError::NoEnclosure);
-        }
-        let gaussian = |major, minor| {
-            EllipticalGaussian::new(
-                major / arcseconds_per_radian,
-                minor / arcseconds_per_radian,
-                normalize_position_angle(position_angle),
-            )
+        let wrapped_angle = normalize_position_angle(relative_angle);
+        let enclosing = match enclose_pair(max_gaussian, problem, relative_angle) {
+            Ok(enclosing) => enclosing,
+            Err(_) if wrapped_angle != relative_angle => {
+                enclose_pair(max_gaussian, problem, wrapped_angle)?
+            }
+            Err(error) => return Err(error),
         };
-        let mut enclosing = gaussian(major, minor);
-        // The analytical pair needs at most rounding correction. Limit
-        // CASA's 0.1% expansion to avoid unbounded growth on a failed solve.
-        let mut growth_left = 8;
-        loop {
-            let covers = enclosure_test(enclosing);
-            if covers(max_gaussian) && covers(problem) {
-                break;
-            }
-            if growth_left == 0 || !valid(enclosing) {
-                return Err(EllipticalGaussianError::NoEnclosure);
-            }
-            growth_left -= 1;
-            major *= 1.001;
-            minor *= 1.001;
-            enclosing = gaussian(major, minor);
-        }
 
         if !valid(enclosing) || enclosing.area() <= max_gaussian.area() {
             break;
@@ -393,12 +362,69 @@ fn common_enclosing_iterative(
     Err(EllipticalGaussianError::NoEnclosure)
 }
 
-fn from_x_axis(major: f64, minor: f64, x_axis_angle: f64) -> EllipticalGaussian {
-    EllipticalGaussian::new(
-        major,
-        minor,
-        normalize_position_angle(x_axis_angle - std::f64::consts::FRAC_PI_2),
-    )
+fn enclose_pair(
+    max_gaussian: EllipticalGaussian,
+    problem: EllipticalGaussian,
+    relative_angle: f64,
+) -> Result<EllipticalGaussian, EllipticalGaussianError> {
+    // CASA constructs the enclosing ellipse in arcseconds before its
+    // Gaussian deconvolution checks convert those axes back to radians.
+    let arcseconds_per_radian = 180.0 * 3_600.0 / std::f64::consts::PI;
+    let radians_per_arcsecond = std::f64::consts::PI / (180.0 * 3_600.0);
+    // Quantum::getValue divides by the ratio of destination and source
+    // unit factors. Multiplying by the reciprocal can round differently
+    // at an enclosure boundary and change the next beam chosen.
+    let max_major = max_gaussian.major / radians_per_arcsecond;
+    let max_minor = max_gaussian.minor / radians_per_arcsecond;
+    let equal_area_axis = (max_major * max_minor).sqrt();
+    let x_scale = equal_area_axis / max_major;
+    let y_scale = equal_area_axis / max_minor;
+    let (problem_major, _, problem_angle) = transform_ellipse_by_scaling(
+        problem.major / radians_per_arcsecond,
+        problem.minor / radians_per_arcsecond,
+        relative_angle,
+        x_scale,
+        y_scale,
+    );
+    let (mut major, mut minor, common_angle) = transform_ellipse_by_scaling(
+        problem_major,
+        equal_area_axis,
+        problem_angle,
+        1.0 / x_scale,
+        1.0 / y_scale,
+    );
+    let position_angle = common_angle + normalize_position_angle(max_gaussian.position_angle);
+    // Growth cannot repair a degenerate construction.
+    if !(major.is_finite() && minor.is_finite() && position_angle.is_finite())
+        || major <= 0.0
+        || minor <= 0.0
+    {
+        return Err(EllipticalGaussianError::NoEnclosure);
+    }
+    let gaussian = |major, minor| {
+        EllipticalGaussian::new(
+            major / arcseconds_per_radian,
+            minor / arcseconds_per_radian,
+            normalize_position_angle(position_angle),
+        )
+    };
+    let mut enclosing = gaussian(major, minor);
+    // The analytical pair needs at most rounding correction. Limit
+    // CASA's 0.1% expansion to avoid unbounded growth on a failed solve.
+    let mut growth_left = 8;
+    loop {
+        let covers = enclosure_test(enclosing);
+        if covers(max_gaussian) && covers(problem) {
+            return Ok(enclosing);
+        }
+        if growth_left == 0 || !valid(enclosing) {
+            return Err(EllipticalGaussianError::NoEnclosure);
+        }
+        growth_left -= 1;
+        major *= 1.001;
+        minor *= 1.001;
+        enclosing = gaussian(major, minor);
+    }
 }
 
 fn normalize_angle_pi(angle: f64) -> f64 {
@@ -445,20 +471,14 @@ fn enclosure_test(enclosing: EllipticalGaussian) -> impl Fn(EllipticalGaussian) 
 /// it cancels in enclosure and deconvolution and preserves CASA arithmetic.
 #[must_use]
 pub fn gaussian_covariance(gaussian: EllipticalGaussian) -> [[f64; 2]; 2] {
-    let angle = normalize_position_angle(gaussian.position_angle) + std::f64::consts::FRAC_PI_2;
-    let cos = angle.cos();
-    let sin = angle.sin();
+    let (sin, cos) = normalize_position_angle(gaussian.position_angle).sin_cos();
     let major2 = gaussian.major * gaussian.major;
     let minor2 = gaussian.minor * gaussian.minor;
+    let off = sin * cos * (minor2 - major2);
+    let off = if off == 0.0 { 0.0 } else { off };
     [
-        [
-            cos * cos * major2 + sin * sin * minor2,
-            cos * sin * (major2 - minor2),
-        ],
-        [
-            cos * sin * (major2 - minor2),
-            sin * sin * major2 + cos * cos * minor2,
-        ],
+        [sin * sin * major2 + cos * cos * minor2, off],
+        [off, cos * cos * major2 + sin * sin * minor2],
     ]
 }
 
@@ -488,10 +508,23 @@ fn transform_ellipse_by_scaling(
     let signed = discriminant.sqrt() * difference.abs();
     let j1 = (signed + discriminant) / discriminant / 2.0;
     let j2 = (-signed + discriminant) / discriminant / 2.0;
-    let k1 = (j1 * r + j1 * t - t) / (2.0 * j1 - 1.0);
-    let k2 = (j2 * r + j2 * t - t) / (2.0 * j2 - 1.0);
+    let d1 = 2.0 * j1 - 1.0;
+    let d2 = 2.0 * j2 - 1.0;
+    let k1 = (j1 * r + j1 * t - t) / d1;
+    let k2 = (j2 * r + j2 * t - t) / d2;
     let axis1 = (1.0 / k1).sqrt();
     let axis2 = (1.0 / k2).sqrt();
+
+    // CASA's quadratic formula divides 0/0 when r == t (e.g. a 45 deg beam
+    // scaled by a circle) or discriminant == 0 (exact circle), and cancels
+    // severely when |2*j - 1| is tiny. Fall back to exact eigen-decomposition.
+    if !(discriminant.is_finite() && discriminant > 0.0)
+        || d1.abs() <= 1.0e-8
+        || d2.abs() <= 1.0e-8
+        || !(axis1.is_finite() && axis2.is_finite() && axis1 > 0.0 && axis2 > 0.0)
+    {
+        return transform_ellipse_by_scaling_eigen(major, minor, position_angle, x_scale, y_scale);
+    }
 
     // CASA's `_transformEllipseByScaling` takes the ellipse for a circle
     // only when its axes are exactly equal, whatever their unit. (Its circle
@@ -521,6 +554,56 @@ fn transform_ellipse_by_scaling(
             },
         )
     }
+}
+
+fn transform_ellipse_by_scaling_eigen(
+    major: f64,
+    minor: f64,
+    position_angle: f64,
+    x_scale: f64,
+    y_scale: f64,
+) -> (f64, f64, f64) {
+    if !(major.is_finite()
+        && minor.is_finite()
+        && position_angle.is_finite()
+        && x_scale.is_finite()
+        && y_scale.is_finite())
+        || major <= 0.0
+        || minor <= 0.0
+        || x_scale <= 0.0
+        || y_scale <= 0.0
+    {
+        return (f64::NAN, f64::NAN, f64::NAN);
+    }
+    let axis_scale = major.max(minor);
+    let scale = x_scale.max(y_scale);
+    let (m, n) = (major / axis_scale, minor / axis_scale);
+    let (sx, sy) = (x_scale / scale, y_scale / scale);
+    let (sin, cos) = position_angle.sin_cos();
+    let (m2, n2) = (m * m, n * n);
+    let cxx = (m2 * cos * cos + n2 * sin * sin) * sx * sx;
+    let cyy = (m2 * sin * sin + n2 * cos * cos) * sy * sy;
+    let cxy = (m2 - n2) * cos * sin * sx * sy;
+    let half_trace = 0.5 * (cxx + cyy);
+    let discriminant = 0.5 * (cxx - cyy).hypot(2.0 * cxy);
+    let lambda_major = half_trace + discriminant;
+    let det_sqrt = m * n * sx * sy;
+    let lambda_minor = if lambda_major > 0.0 {
+        (det_sqrt * det_sqrt / lambda_major).min(lambda_major)
+    } else {
+        0.0
+    };
+    let factor = axis_scale * scale;
+    let axis1 = factor * lambda_major.sqrt();
+    let axis2 = (factor * lambda_minor.sqrt()).min(axis1);
+    if axis1 == axis2 {
+        return (axis1, axis1, 0.0);
+    }
+    (
+        axis1,
+        axis2,
+        normalize_position_angle(0.5 * (2.0 * cxy).atan2(cxx - cyy)),
+    )
 }
 
 #[cfg(test)]
@@ -1028,5 +1111,157 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn deconvolving_gaussian_is_scale_invariant_and_rejects_smaller_subarcsecond_targets() {
+        let arcsec = std::f64::consts::PI / 648_000.0;
+        let alma_source = EllipticalGaussian::new(0.09 * arcsec, 0.05 * arcsec, 0.2);
+        let smaller = EllipticalGaussian::new(0.04 * arcsec, 0.02 * arcsec, 0.2);
+        let crossed = EllipticalGaussian::new(0.20 * arcsec, 0.02 * arcsec, 0.2);
+        assert_eq!(
+            deconvolving_gaussian(smaller, alma_source),
+            Err(EllipticalGaussianError::TargetSmallerThanSource)
+        );
+        assert_eq!(
+            deconvolving_gaussian(crossed, alma_source),
+            Err(EllipticalGaussianError::TargetSmallerThanSource)
+        );
+
+        // Extreme scales from 1e-250 through 1e+250 must neither underflow nor overflow to NaN.
+        for scale in [1.0e-250, 1.0e-13, 1.0, 1.0e3, 1.0e250] {
+            let src = EllipticalGaussian::new(4.0 * scale, 2.0 * scale, 0.3);
+            let tgt = EllipticalGaussian::new(5.0 * scale, 3.0 * scale, 0.3);
+            let k = deconvolving_gaussian(tgt, src)
+                .expect("valid deconvolution")
+                .expect("distinct beams");
+            assert!((k.major / scale - 3.0).abs() < 1.0e-13, "{scale:e}: {k:?}");
+            assert!(
+                (k.minor / scale - 5.0_f64.sqrt()).abs() < 1.0e-13,
+                "{scale:e}: {k:?}"
+            );
+            assert!((k.position_angle - 0.3).abs() < 1.0e-13, "{scale:e}: {k:?}");
+            assert_eq!(
+                deconvolving_gaussian(
+                    EllipticalGaussian::new(4.0 * scale, 2.0 * scale, 0.3 + std::f64::consts::PI),
+                    src,
+                ),
+                Ok(None)
+            );
+        }
+
+        // Nearly circular difference avoids trace^2/4 - det cancellation.
+        let near_circ_src = EllipticalGaussian::new(1.0, 1.0, 0.0);
+        let near_circ_tgt =
+            EllipticalGaussian::new((2.0 + 1.0e-9_f64).sqrt(), 2.0_f64.sqrt(), 0.37);
+        let k = deconvolving_gaussian(near_circ_tgt, near_circ_src)
+            .expect("valid")
+            .expect("nonzero");
+        assert!((k.major - (1.0 + 1.0e-9_f64).sqrt()).abs() < 1.0e-14);
+        assert!((k.minor - 1.0).abs() < 1.0e-14);
+        assert!((k.position_angle - 0.37).abs() < 1.0e-6);
+
+        // Circular difference takes canonical PA = 0.0, not +pi/2.
+        let circ = deconvolving_gaussian(
+            EllipticalGaussian::new(5.0, 5.0, 0.4),
+            EllipticalGaussian::new(3.0, 3.0, -0.2),
+        )
+        .expect("valid")
+        .expect("nonzero");
+        assert!((circ.major - 4.0).abs() < 1.0e-14);
+        assert!((circ.minor - 4.0).abs() < 1.0e-14);
+        assert_eq!(circ.position_angle, 0.0);
+
+        for invalid in [
+            EllipticalGaussian::new(0.0, 1.0, 0.0),
+            EllipticalGaussian::new(1.0, 2.0, 0.0),
+            EllipticalGaussian::new(f64::NAN, 1.0, 0.0),
+            EllipticalGaussian::new(f64::INFINITY, 1.0, 0.0),
+            EllipticalGaussian::new(2.0, 1.0, f64::NAN),
+        ] {
+            assert_eq!(
+                deconvolving_gaussian(invalid, near_circ_src),
+                Err(EllipticalGaussianError::InvalidGaussian)
+            );
+            assert_eq!(
+                deconvolving_gaussian(near_circ_src, invalid),
+                Err(EllipticalGaussianError::InvalidGaussian)
+            );
+        }
+    }
+
+    #[test]
+    fn common_enclosing_handles_r_equals_t_exact_circle_and_branch_cut_pairs() {
+        let arcsec = std::f64::consts::PI / 648_000.0;
+        // 45 deg (and 45 deg + 1e-16) against a circular largest beam hits r == t in CASA's formula.
+        for offset in [0.0, 1.0e-16, 1.0e-12] {
+            let beams = [
+                EllipticalGaussian::new(10.0 * arcsec, 10.0 * arcsec, 0.0),
+                EllipticalGaussian::new(
+                    12.0 * arcsec,
+                    6.0 * arcsec,
+                    std::f64::consts::FRAC_PI_4 + offset,
+                ),
+                EllipticalGaussian::new(4.0 * arcsec, 2.0 * arcsec, 10.0_f64.to_radians()),
+            ];
+            let common = common_enclosing_gaussian(&beams, 1.0).expect("encloses 45 deg beam");
+            assert!((common.major / arcsec - 12.0).abs() < 0.02, "{common:?}");
+            assert!((common.minor / arcsec - 10.0).abs() < 0.02, "{common:?}");
+            for beam in beams {
+                assert!(deconvolving_gaussian(common, beam).is_ok());
+            }
+        }
+
+        // Exact circle scaling (r == t, s == 0) must return finite equal axes, not NaN.
+        let (a1, a2, ang) = transform_ellipse_by_scaling(
+            12.0,
+            6.0,
+            0.0,
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::SQRT_2,
+        );
+        let expected = 72.0_f64.sqrt();
+        assert!((a1 - expected).abs() < 1.0e-12 && (a2 - expected).abs() < 1.0e-12);
+        assert!(ang.is_finite());
+
+        // Pairs straddling the +/-90 deg branch cut must succeed with rotational invariance.
+        for deg in [60.0_f64, 70.0, 85.0] {
+            for sign in [1.0_f64, -1.0] {
+                let pair = [
+                    EllipticalGaussian::new(
+                        10.0 * arcsec,
+                        5.0 * arcsec,
+                        (-sign * deg).to_radians(),
+                    ),
+                    EllipticalGaussian::new(12.0 * arcsec, 3.0 * arcsec, (sign * deg).to_radians()),
+                ];
+                let rotated = pair.map(|beam| {
+                    EllipticalGaussian::new(
+                        beam.major,
+                        beam.minor,
+                        normalize_position_angle(beam.position_angle + 20.0_f64.to_radians()),
+                    )
+                });
+                let common = common_enclosing_gaussian(&pair, 1.0).expect("encloses across +/-90");
+                let rot_common = common_enclosing_gaussian(&rotated, 1.0).expect("rotated pair");
+                assert!(
+                    (common.major / rot_common.major - 1.0).abs() < 2.0e-3
+                        && (common.minor / rot_common.minor - 1.0).abs() < 2.0e-3,
+                    "deg={deg}, sign={sign}: {common:?} vs {rot_common:?}"
+                );
+                for beam in pair {
+                    assert!(deconvolving_gaussian(common, beam).is_ok());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gaussian_covariance_is_exact_at_zero_position_angle() {
+        let cov = gaussian_covariance(EllipticalGaussian::new(1.0e10, 1.0e-6, 0.0));
+        assert_eq!(cov[0][0], 1.0e-12);
+        assert_eq!(cov[0][1].to_bits(), 0.0_f64.to_bits());
+        assert_eq!(cov[1][0].to_bits(), 0.0_f64.to_bits());
+        assert_eq!(cov[1][1], 1.0e20);
     }
 }

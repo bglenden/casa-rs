@@ -213,10 +213,18 @@ pub fn solve_least_squares<const N: usize>(rows: &[([f64; N], f64)]) -> Option<[
         DMatrix::from_row_iterator(rows.len(), N, rows.iter().flat_map(|(basis, _)| *basis));
     let observations = DVector::from_iterator(rows.len(), rows.iter().map(|(_, value)| *value));
     let decomposition = design.svd(true, true);
-    let largest = decomposition.singular_values.max();
+    let largest = decomposition.singular_values.amax();
+    if !largest.is_finite() {
+        return None;
+    }
     let tolerance = largest * rows.len().max(N) as f64 * f64::EPSILON;
     let fit = decomposition.solve(&observations, tolerance).ok()?;
-    fit.as_slice().try_into().ok()
+    let values = fit.as_slice();
+    values
+        .iter()
+        .all(|v| v.is_finite())
+        .then(|| values.try_into().ok())
+        .flatten()
 }
 
 /// Solve Hermitian normal equations and report the number of independent pivots.
@@ -229,7 +237,11 @@ pub fn solve_complex_normal_equations(
     use num_complex::Complex64;
 
     let size = observations.len();
-    if size == 0 || coefficients.len() != size.checked_mul(size)? {
+    if size == 0
+        || coefficients.len() != size.checked_mul(size)?
+        || !coefficients.iter().all(|value| value.is_finite())
+        || !observations.iter().all(|value| value.is_finite())
+    {
         return None;
     }
     let diagonal = (0..size)
@@ -245,7 +257,7 @@ pub fn solve_complex_normal_equations(
         if !pivot.is_finite() || !original.is_finite() {
             return None;
         }
-        if pivot <= original.sqrt() * 1.0e-6 {
+        if original <= 0.0 || pivot <= 0.0 || pivot <= original.sqrt() * 1.0e-6 {
             continue;
         }
         independent.push(index);
@@ -269,7 +281,10 @@ pub fn solve_complex_normal_equations(
                 .sum::<Complex64>();
         solution[index] = residual / row[index].re;
     }
-    Some((solution, independent.len()))
+    solution
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some((solution, independent.len()))
 }
 
 /// Solve a symmetric system with casacore `LSQFit` ordering.
@@ -325,14 +340,14 @@ impl<'a> CasacoreLdlt<'a> {
             let (prior_rows, current_and_after) = normal.split_at_mut(row * size);
             let current_row = &mut current_and_after[..size];
             let original_diagonal = current_row[row];
-            if original_diagonal == 0.0 {
+            if !original_diagonal.is_finite() || original_diagonal == 0.0 {
                 return None;
             }
             let mut diagonal = original_diagonal;
             for (prior, prior_row) in prior_rows.chunks_exact(size).enumerate() {
                 diagonal -= prior_row[row] * prior_row[row] / prior_row[prior];
             }
-            if !diagonal.is_finite() || diagonal * diagonal / original_diagonal <= precision {
+            if !diagonal.is_finite() || diagonal * (diagonal / original_diagonal) <= precision {
                 return None;
             }
             current_row[row] = diagonal;
@@ -370,7 +385,7 @@ impl<'a> CasacoreLdlt<'a> {
             }
             solution[row] /= self.normal[offset + row];
         }
-        Some(())
+        solution.iter().all(|v| v.is_finite()).then_some(())
     }
 }
 
@@ -386,7 +401,11 @@ pub fn pseudoinvert_normal_matrix(normal: &[f64], size: usize) -> Option<Vec<f64
         return None;
     }
     let decomposition = DMatrix::from_row_slice(size, size, normal).svd(true, true);
-    let threshold = size as f64 * f64::EPSILON * decomposition.singular_values.amax();
+    let largest = decomposition.singular_values.amax();
+    if !largest.is_finite() {
+        return None;
+    }
+    let threshold = size as f64 * f64::EPSILON * largest;
     let inverse = decomposition.pseudo_inverse(threshold).ok()?;
     let mut entries = Vec::with_capacity(normal.len());
     for row in inverse.row_iter() {
@@ -400,7 +419,11 @@ pub fn pseudoinvert_normal_matrix(normal: &[f64], size: usize) -> Option<Vec<f64
 #[must_use]
 pub fn solve_symmetric_positive_definite(normal: &[f64], known: &[f64]) -> Option<Vec<f64>> {
     let size = known.len();
-    if size == 0 || normal.len() != size.checked_mul(size)? {
+    if size == 0
+        || normal.len() != size.checked_mul(size)?
+        || !normal.iter().all(|v| v.is_finite())
+        || !known.iter().all(|v| v.is_finite())
+    {
         return None;
     }
     let factor = DMatrix::from_row_slice(size, size, normal).cholesky()?;
@@ -419,7 +442,8 @@ pub fn solve_symmetric_positive_definite(normal: &[f64], known: &[f64]) -> Optio
 /// pivot remains valid even when its physical scale is small.
 #[must_use]
 pub fn invert_symmetric_positive_definite(normal: &[f64], size: usize) -> Option<Vec<f64>> {
-    if size == 0 || normal.len() != size.checked_mul(size)? {
+    if size == 0 || normal.len() != size.checked_mul(size)? || !normal.iter().all(|v| v.is_finite())
+    {
         return None;
     }
     let inverse = DMatrix::from_row_slice(size, size, normal)
@@ -503,5 +527,74 @@ mod tests {
         for normal in [[1.0, 1.0, 1.0, 1.0], [1.0, 2.0, 2.0, 1.0]] {
             assert!(invert_symmetric_positive_definite(&normal, 2).is_none());
         }
+    }
+
+    #[test]
+    fn linear_solvers_reject_nonfinite_inputs_and_overflowing_outputs() {
+        use super::{
+            pseudoinvert_normal_matrix, solve_complex_normal_equations, solve_least_squares,
+            solve_symmetric_ldlt_casacore_with_precision, solve_symmetric_positive_definite,
+        };
+        use num_complex::Complex64;
+
+        // solve_least_squares rejects output overflow to Inf.
+        assert!(solve_least_squares(&[([1.0e-10], 1.0e305)]).is_none());
+
+        // solve_complex_normal_equations skips negative diagonal instead of sqrt(neg)=NaN,
+        // and rejects non-finite off-diagonals, RHS, and overflowing solutions.
+        let (sol, rank) = solve_complex_normal_equations(
+            vec![Complex64::new(-1.0, 0.0)],
+            vec![Complex64::new(1.0, 0.0)],
+        )
+        .expect("dependent negative diagonal yields rank 0");
+        assert_eq!(rank, 0);
+        assert_eq!(sol, vec![Complex64::ZERO]);
+        assert!(
+            solve_complex_normal_equations(
+                vec![
+                    Complex64::new(1.0, 0.0),
+                    Complex64::new(f64::NAN, 0.0),
+                    Complex64::new(0.0, 0.0),
+                    Complex64::new(1.0, 0.0),
+                ],
+                vec![Complex64::new(1.0, 0.0), Complex64::new(1.0, 0.0)],
+            )
+            .is_none()
+        );
+        assert!(
+            solve_complex_normal_equations(
+                vec![Complex64::new(1.0, 0.0)],
+                vec![Complex64::new(f64::NAN, 0.0)],
+            )
+            .is_none()
+        );
+        assert!(
+            solve_complex_normal_equations(
+                vec![Complex64::new(1.0e-10, 0.0)],
+                vec![Complex64::new(1.0e305, 0.0)],
+            )
+            .is_none()
+        );
+
+        // CasacoreLdlt rejects NaN/overflowing solves and avoids squaring underflow at 1e-200.
+        assert!(solve_symmetric_ldlt_casacore([[1.0]], [f64::NAN]).is_none());
+        assert!(
+            solve_symmetric_ldlt_casacore_with_precision([[1.0e-10]], [1.0e305], 0.0).is_none()
+        );
+        let tiny = solve_symmetric_ldlt_casacore_with_precision([[1.0e-200]], [3.0e-200], 0.0)
+            .expect("well-conditioned tiny diagonal");
+        assert!((tiny[0] - 3.0).abs() < 1.0e-12);
+
+        // pseudoinvert_normal_matrix rejects overflowing singular values instead of returning zeros.
+        assert!(pseudoinvert_normal_matrix(&[1.0e308; 4], 2).is_none());
+
+        // Cholesky helpers reject +Inf diagonals and upper-triangle NaN/Inf.
+        assert!(solve_symmetric_positive_definite(&[f64::INFINITY], &[1.0]).is_none());
+        assert!(invert_symmetric_positive_definite(&[f64::INFINITY], 1).is_none());
+        assert!(
+            solve_symmetric_positive_definite(&[1.0, f64::NAN, 0.0, 1.0], &[1.0, 1.0]).is_none()
+        );
+        assert!(invert_symmetric_positive_definite(&[1.0, f64::INFINITY, 0.0, 1.0], 2).is_none());
+        assert!(solve_symmetric_positive_definite(&[1.0], &[f64::NAN]).is_none());
     }
 }
