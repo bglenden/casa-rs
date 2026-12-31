@@ -21,6 +21,7 @@ pub(in crate::measures) fn nutation(value: Vector, mjd: f64, inverse: bool) -> V
     let t = (mjd - 15_019.5) / 36_525.;
     let fundamental = FUNDAMENTAL.map(|[a, b, c, d]| (a + t * (b + t * (c + t * d))) * ARCSEC_RAD);
     let (mut longitude, mut obliquity) = (0., 0.);
+    let mut td_idx = 0;
     for (index, args) in ARGUMENTS.iter().enumerate() {
         let phase: f64 = args
             .iter()
@@ -31,12 +32,12 @@ pub(in crate::measures) fn nutation(value: Vector, mjd: f64, inverse: bool) -> V
             f64::from(COEFFICIENTS[index][0]) * 1e-4,
             f64::from(COEFFICIENTS[index][1]) * 1e-4,
         );
-        if let Some(&[_, a0, a1, b0, b1]) = TIME_COEFFICIENTS
-            .iter()
-            .find(|row| row[0] as usize == index)
+        if let Some(&[row, a0, a1, b0, b1]) = TIME_COEFFICIENTS.get(td_idx)
+            && row as usize == index
         {
             a = f64::from(a0) * 1e-4 + t * f64::from(a1) * 1e-5;
             b = f64::from(b0) * 1e-4 + t * f64::from(b1) * 1e-5;
+            td_idx += 1;
         }
         longitude += a * ARCSEC_RAD * phase.sin();
         obliquity += b * ARCSEC_RAD * phase.cos();
@@ -230,3 +231,55 @@ const COEFFICIENTS: [[i16; 2]; 69] = [
     [2, 0],
     [-2, 0],
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn norm(v: Vector) -> f64 {
+        v[0].hypot(v[1]).hypot(v[2])
+    }
+
+    fn separation(a: Vector, b: Vector) -> f64 {
+        let cross = [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ];
+        let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        norm(cross).atan2(dot)
+    }
+
+    #[test]
+    fn precession_is_identity_at_b1950_and_orthogonal_across_epochs() {
+        const MJD_B1950: f64 = 33_281.923_459_05;
+        let v = [0.6, -0.48, 0.64];
+        assert!(separation(precession(v, MJD_B1950, false), v) < 1e-15);
+        assert!(separation(precession(v, MJD_B1950, true), v) < 1e-15);
+
+        for mjd in [15_019.5, 51_544.5, 60_000.0] {
+            let fwd = precession(v, mjd, false);
+            assert!((norm(fwd) - 1.0).abs() < 1e-15);
+            let back = precession(fwd, mjd, true);
+            assert!(separation(back, v) < 1e-15, "mjd={mjd}");
+        }
+        // 50 years of precession (~0.7 deg) moves a mid-latitude star noticeably.
+        let shifted = precession(v, 51_544.5, false);
+        let sep = separation(shifted, v);
+        assert!(sep > 0.005 && sep < 0.02, "50yr precession={sep} rad");
+    }
+
+    #[test]
+    fn nutation_round_trips_and_has_expected_arcsecond_amplitude() {
+        let v = [0.6, -0.48, 0.64];
+        for mjd in [33_281.923_459_05, 51_544.5, 59_000.0] {
+            let fwd = nutation(v, mjd, false);
+            assert!((norm(fwd) - 1.0).abs() < 1e-15);
+            let back = nutation(fwd, mjd, true);
+            assert!(separation(back, v) < 1e-15, "mjd={mjd}");
+            // Total nutation is ~10-20 arcseconds (<= 1.2e-4 rad).
+            let amp = separation(fwd, v);
+            assert!(amp > 1e-6 && amp < 1.5e-4, "mjd={mjd} amp={amp} rad");
+        }
+    }
+}

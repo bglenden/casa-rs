@@ -29,7 +29,10 @@ pub(in crate::measures) fn velocity(mjd: f64) -> [f64; 3] {
                     + f64::from(coefficients[2 * axis + 1]) * cos);
         }
     }
-    const AU_PER_DAY_OVER_C: f64 = 149_597_870_659.0 / 86_400.0 / 299_792_458.0;
+    // Casacore's `UnitVal(1e-8, "AU/d")` uses the legacy IAU light-time
+    // definition `C::c * 499.0047837 s`.
+    const AU_M: f64 = 299_792_458.0 * 499.004_783_7;
+    const AU_PER_DAY_OVER_C: f64 = AU_M / 86_400.0 / 299_792_458.0;
     value.map(|v| v * 1e-8 * AU_PER_DAY_OVER_C)
 }
 
@@ -299,3 +302,48 @@ const SERIES: [([i8; 12], [i32; 6]); 132] = [
         [28809, 0, 0, -26429, 0, -11466],
     ),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn speed_c(v: [f64; 3]) -> f64 {
+        v[0].hypot(v[1]).hypot(v[2])
+    }
+
+    #[test]
+    fn orbital_speed_and_seasonal_opposition_are_physical() {
+        const C_MS: f64 = 299_792_458.0;
+        for mjd in [33_281.923_459_05, 51_544.5, 59_000.0] {
+            let v = velocity(mjd);
+            let speed_kms = speed_c(v) * C_MS / 1_000.0;
+            // Earth orbital speed ranges ~29.29 to ~30.29 km/s.
+            assert!(
+                (29.0..=30.6).contains(&speed_kms),
+                "mjd={mjd}: speed={speed_kms} km/s"
+            );
+        }
+        // Half a tropical year apart, Earth moves nearly opposite (eccentricity ~0.0167).
+        let v0 = velocity(51_544.5);
+        let v_half = velocity(51_544.5 + 182.625);
+        let residual = [v0[0] + v_half[0], v0[1] + v_half[1], v0[2] + v_half[2]];
+        assert!(speed_c(residual) < 4.0e-6, "residual={residual:?}");
+    }
+
+    #[test]
+    fn b1950_aberration_agrees_with_j2000_aberration_after_b1950_precession() {
+        const C_MS: f64 = 299_792_458.0;
+        let mjd = 51_544.5;
+        let v_fk4_mean = velocity(mjd);
+        // Aberration::B1950 velocity is in true/mean equator of date; compare magnitude
+        // against J2000 Aberration::STANDARD (invariant under frame rotation).
+        let v_j2000 = crate::measures::casacore_aberration::earth_barycentric_velocity_ms(mjd)
+            .map(|c| c / C_MS);
+        assert!(
+            (speed_c(v_fk4_mean) - speed_c(v_j2000)).abs() < 2.0e-6,
+            "fk4={} j2000={}",
+            speed_c(v_fk4_mean),
+            speed_c(v_j2000)
+        );
+    }
+}

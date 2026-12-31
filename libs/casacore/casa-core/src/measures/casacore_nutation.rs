@@ -2,7 +2,7 @@
 //! Casacore `Nutation::STANDARD` (IAU 1980) series: the equation of the
 //! equinoxes and the true obliquity.
 
-const ARCSEC_RAD: f64 = 0.000_004_848_136_811_095_36;
+const ARCSEC_RAD: f64 = std::f64::consts::PI / (180.0 * 3600.0);
 const MJD_J2000: f64 = 51_544.5;
 const JD_CENTURY_DAYS: f64 = 36_525.0;
 
@@ -27,6 +27,7 @@ fn standard_nutation_rad(mjd: f64) -> (f64, f64) {
         .map(|coeff| (coeff[0] + t * (coeff[1] + t * (coeff[2] + t * coeff[3]))) * ARCSEC_RAD);
     let mut longitude = 0.0;
     let mut obliquity = 0.0;
+    let mut td_idx = 0;
     for (index, args) in MULTIPLIER_ARGUMENTS.iter().enumerate() {
         let phase = args
             .iter()
@@ -38,14 +39,14 @@ fn standard_nutation_rad(mjd: f64) -> (f64, f64) {
             f64::from(MULTIPLIER_COEFFICIENTS[index][0]) * ARCSEC_RAD * 1.0e-4;
         let mut obliquity_coeff =
             f64::from(MULTIPLIER_COEFFICIENTS[index][1]) * ARCSEC_RAD * 1.0e-4;
-        if let Some(time_coeff) = TIME_DEPENDENT_COEFFICIENTS
-            .iter()
-            .find(|coeff| coeff[0] as usize == index)
+        if let Some(time_coeff) = TIME_DEPENDENT_COEFFICIENTS.get(td_idx)
+            && time_coeff[0] as usize == index
         {
             longitude_coeff =
                 (time_coeff[1] as f64 * 1.0e-4 + t * time_coeff[2] as f64 * 1.0e-5) * ARCSEC_RAD;
             obliquity_coeff =
                 (time_coeff[3] as f64 * 1.0e-4 + t * time_coeff[4] as f64 * 1.0e-5) * ARCSEC_RAD;
+            td_idx += 1;
         }
         longitude += longitude_coeff * sin_phase;
         obliquity += obliquity_coeff * cos_phase;
@@ -310,6 +311,29 @@ mod tests {
         assert!(
             (value - 0.000_049_311_094_065_197_63).abs() < 1.0e-15,
             "value={value:.17e}"
+        );
+    }
+
+    #[test]
+    fn standard_true_obliquity_matches_sofa_iau1980_at_j2000_and_modern_epoch() {
+        // At J2000 (t = 0), casacore's -0.0059 T^2 typo vanishes, so true
+        // obliquity matches SOFA's IAU 1980 (obl80 + nut80.1) to ~1e-12 rad.
+        const MJD_OFFSET: f64 = 2_400_000.5;
+        let eps_j2000 = standard_true_obliquity_rad(MJD_J2000);
+        let (_, deps_sofa) = sofars::pnp::nut80(MJD_OFFSET, MJD_J2000);
+        let expected_j2000 = sofars::pnp::obl80(MJD_OFFSET, MJD_J2000) + deps_sofa;
+        assert!(
+            (eps_j2000 - expected_j2000).abs() < 1.0e-11,
+            "j2000 eps={eps_j2000} sofa={expected_j2000}"
+        );
+        // At MJD 59000 (~2020), t ≈ 0.204, casacore's T^2 term differs by ~1e-9 rad.
+        let mjd = 59_000.0;
+        let eps_2020 = standard_true_obliquity_rad(mjd);
+        let (_, deps_2020) = sofars::pnp::nut80(MJD_OFFSET, mjd);
+        let expected_2020 = sofars::pnp::obl80(MJD_OFFSET, mjd) + deps_2020;
+        assert!(
+            (eps_2020 - expected_2020).abs() < 2.0e-9,
+            "2020 eps={eps_2020} sofa={expected_2020}"
         );
     }
 }

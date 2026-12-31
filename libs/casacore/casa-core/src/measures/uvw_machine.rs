@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! casacore's `UVWMachine` between two J2000 directions: the rotation of
+//! casacore's `UVWMachine` between two sky directions: the rotation of
 //! UVW coordinates from one phase centre to another, and the phase change
 //! that goes with it.
 //!
@@ -9,11 +9,12 @@
 //! as a separate statement, and its machine rotates even between two equal
 //! directions, which leaves a rounding residue CASA's gridders depend on.
 
+use std::borrow::Cow;
+
 use super::direction::{DirectionRef, MDirection};
 use super::{MeasFrame, MeasureError};
 
-/// casacore `UVWMachine` for an explicit output direction, both directions
-/// in J2000.
+/// casacore `UVWMachine` for an explicit output direction.
 ///
 /// [`Self::convert`] is `UVWMachine::convertUVW(Double&, Vector<Double>&)`
 /// with `project=false`: the rotated UVW and the phase change in metres
@@ -38,9 +39,9 @@ enum Phase<'a> {
 }
 
 impl UvwMachine {
-    /// The machine from UVW phased on `input` to UVW phased on `output`,
-    /// both J2000 (the reference-frame conversion of casacore's machine is
-    /// then the identity, and is not formed).
+    /// The machine from UVW phased on `input` to UVW phased on `output` in the
+    /// same coordinate reference (the reference-frame conversion of casacore's
+    /// machine is then the identity, and is not formed).
     #[must_use]
     pub fn new(output: &MDirection, input: &MDirection) -> Self {
         Self::from_frame_rotation(output, input, Phase::ConvertedInput(input), IDENTITY)
@@ -48,10 +49,12 @@ impl UvwMachine {
 
     /// Build casacore's explicit-output machine with reference conversion.
     ///
-    /// Convert the input XYZ unit directions and phase centre into the
-    /// output reference, as `UVWMachine::init` forms `rot2` and `outin`.
-    /// `frame` supplies any epoch or position required by those references.
-    /// Equal references retain the original rotation arithmetic.
+    /// Resolves any dynamical solar-system reference (`SUN`, `MOON`, planets)
+    /// to J2000 as `UVWMachine::planetinit` does, then converts the input XYZ
+    /// unit directions and phase centre into the output reference, as
+    /// `UVWMachine::init` forms `rot2` and `outin`. `frame` supplies any epoch
+    /// or position required by those references. Equal references retain the
+    /// original rotation arithmetic.
     ///
     /// # Errors
     ///
@@ -61,10 +64,12 @@ impl UvwMachine {
         input: &MDirection,
         frame: &MeasFrame,
     ) -> Result<Self, MeasureError> {
+        let output = resolve_dynamical(output, frame)?;
+        let input = resolve_dynamical(input, frame)?;
         let converted_input = input.convert_to(output.refer(), frame)?;
         Ok(Self::from_frame_rotation(
-            output,
-            input,
+            &output,
+            &input,
             Phase::ConvertedInput(&converted_input),
             frame_rotation(input.refer(), output.refer(), frame)?,
         ))
@@ -84,8 +89,11 @@ impl UvwMachine {
         input: &MDirection,
         frame: &MeasFrame,
     ) -> Result<(), MeasureError> {
+        let output = resolve_dynamical(output, frame)?;
+        let input = resolve_dynamical(input, frame)?;
         let axes = frame_rotation(input.refer(), output.refer(), frame)?;
-        *self = Self::from_frame_rotation(output, input, Phase::Retain(self.phase_rotation), axes);
+        *self =
+            Self::from_frame_rotation(&output, &input, Phase::Retain(self.phase_rotation), axes);
         Ok(())
     }
 
@@ -149,6 +157,10 @@ impl UvwMachine {
     /// As [`Self::convert`], the rotated UV plane then reprojected onto the
     /// input direction's tangent plane (`project=true`); the phase change
     /// is that of the rotation alone.
+    ///
+    /// As in casacore's `UVWMachine`, tangent-plane reprojection scales by
+    /// `1 / cos(separation)` and becomes singular when `input` and `output`
+    /// are 90° apart.
     #[must_use]
     pub fn convert_projected(&self, uvw_m: [f64; 3]) -> ([f64; 3], f64) {
         let rotated = vector_matrix(uvw_m, self.rotation);
@@ -172,6 +184,22 @@ impl UvwMachine {
 
 const IDENTITY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
+/// Resolve dynamical solar-system references to J2000 as `UVWMachine::planetinit`
+/// does, so basis-axis rotation and phase-centre angles use the body's sky
+/// direction rather than placeholder cosines.
+fn resolve_dynamical<'a>(
+    direction: &'a MDirection,
+    frame: &MeasFrame,
+) -> Result<Cow<'a, MDirection>, MeasureError> {
+    if direction.refer().casacore_code() >= 32 {
+        Ok(Cow::Owned(
+            direction.convert_to(DirectionRef::J2000, frame)?,
+        ))
+    } else {
+        Ok(Cow::Borrowed(direction))
+    }
+}
+
 fn frame_rotation(
     input: DirectionRef,
     output: DirectionRef,
@@ -189,11 +217,17 @@ fn frame_rotation(
     Ok(transpose(axes))
 }
 
-/// A direction's longitude and latitude as casacore's `MVDirection` forms
-/// them from its cosines.
+/// A direction's longitude and latitude as casacore's `MVDirection::get` forms
+/// them from its cosines, guarding the poles against signed-zero `atan2` flips
+/// and 1-ULP `|z| > 1` rounding.
 fn angles(direction: &MDirection) -> [f64; 2] {
     let cosines = direction.cosines();
-    [cosines[1].atan2(cosines[0]), cosines[2].asin()]
+    let longitude = if cosines[0] != 0.0 || cosines[1] != 0.0 {
+        cosines[1].atan2(cosines[0])
+    } else {
+        0.0
+    };
+    [longitude, cosines[2].clamp(-1.0, 1.0).asin()]
 }
 
 #[derive(Clone, Copy)]
@@ -354,5 +388,65 @@ mod tests {
             assert!((got - want).abs() < 1e-9, "{got} against {want}");
         }
         assert!((phase - 25.446_560_678_109_03).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dynamical_planet_references_resolve_to_j2000_before_rotation() {
+        use crate::measures::{EpochRef, MEpoch, MeasFrame, MeasureError};
+
+        let frame = MeasFrame::new().with_epoch(MEpoch::from_mjd(59_000.0, EpochRef::TDB));
+        let sun = MDirection::from_angles(0.0, 0.0, DirectionRef::SUN);
+        let sun_j2000 = sun.convert_to(DirectionRef::J2000, &frame).unwrap();
+        let fixed = MDirection::from_angles(1.1, 0.25, DirectionRef::J2000);
+        let uvw = [300.0, -400.0, 1200.0];
+        let norm = |v: [f64; 3]| v[0].hypot(v[1]).hypot(v[2]);
+
+        // Dynamical input: must match pre-resolved J2000 and preserve length.
+        let from_sun = UvwMachine::with_frame(&fixed, &sun, &frame).unwrap();
+        let from_resolved = UvwMachine::with_frame(&fixed, &sun_j2000, &frame).unwrap();
+        assert_eq!(from_sun, from_resolved);
+        let (rotated, _) = from_sun.convert(uvw);
+        assert!((norm(rotated) - norm(uvw)).abs() < 1e-9);
+
+        // Dynamical output: must match pre-resolved J2000 and preserve length.
+        let to_sun = UvwMachine::with_frame(&sun, &fixed, &frame).unwrap();
+        let to_resolved = UvwMachine::with_frame(&sun_j2000, &fixed, &frame).unwrap();
+        assert_eq!(to_sun, to_resolved);
+        let (rotated_to, _) = to_sun.convert(uvw);
+        assert!((norm(rotated_to) - norm(uvw)).abs() < 1e-9);
+
+        // Unattached COMET reference reports missing comet data cleanly.
+        let comet = MDirection::from_angles(0.0, 0.0, DirectionRef::COMET);
+        let err = UvwMachine::with_frame(&fixed, &comet, &frame).unwrap_err();
+        assert!(matches!(err, MeasureError::MissingFrameData { .. }));
+    }
+
+    #[test]
+    fn poles_avoid_nan_and_signed_zero_uv_flips() {
+        let north_pos = MDirection::from_cosines([0.0, 0.0, 1.0], DirectionRef::J2000);
+        let north_neg_zero = MDirection::from_cosines([-0.0, -0.0, 1.0], DirectionRef::J2000);
+        let target = MDirection::from_angles(0.7, 0.4, DirectionRef::J2000);
+        let uvw = [150.0, -80.0, 40.0];
+
+        let m_pos = UvwMachine::new(&target, &north_pos);
+        let m_neg = UvwMachine::new(&target, &north_neg_zero);
+        let (out_pos, phase_pos) = m_pos.convert(uvw);
+        let (out_neg, phase_neg) = m_neg.convert(uvw);
+        assert_eq!(out_pos, out_neg);
+        assert_eq!(phase_pos, phase_neg);
+        assert!(out_pos.iter().all(|v| v.is_finite()) && phase_pos.is_finite());
+
+        // Cross-frame ICRS pole converted to J2000 must stay finite.
+        let icrs_pole =
+            MDirection::from_angles(0.0, std::f64::consts::FRAC_PI_2, DirectionRef::ICRS);
+        let frame = crate::measures::MeasFrame::new();
+        let pole_machine = UvwMachine::with_frame(&north_pos, &icrs_pole, &frame).unwrap();
+        let (rot, dphase) = pole_machine.convert(uvw);
+        assert!(rot.iter().all(|v| v.is_finite()) && dphase.is_finite());
+
+        // Zero baseline produces zero UVW and zero phase shift.
+        let (zero_uvw, zero_phase) = m_pos.convert([0.0, 0.0, 0.0]);
+        assert_eq!(zero_uvw, [0.0, 0.0, 0.0]);
+        assert_eq!(zero_phase, 0.0);
     }
 }

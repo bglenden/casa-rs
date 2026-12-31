@@ -116,7 +116,7 @@ impl<'a> EpochView<'a> {
     #[must_use]
     pub fn get(&self, index: usize) -> MEpoch {
         let offset = self.offsets_s[index];
-        let days = (offset / SECONDS_PER_DAY).floor();
+        let days = (offset / SECONDS_PER_DAY).trunc();
         let seconds = offset - days * SECONDS_PER_DAY;
         MEpoch::new(
             MjdHighPrec::new(
@@ -151,7 +151,7 @@ impl<'a> EpochView<'a> {
     pub fn seconds_since(&self, index: usize, origin: MjdHighPrec) -> f64 {
         let days = self.origin.day() - origin.day();
         let fraction = self.origin.frac() - origin.frac();
-        (days + fraction) * SECONDS_PER_DAY + self.offsets_s[index]
+        (days * SECONDS_PER_DAY + self.offsets_s[index]) + fraction * SECONDS_PER_DAY
     }
 }
 
@@ -329,5 +329,36 @@ mod tests {
         let view = UvwView::new(DirectionRef::J2000, uvw.view());
         assert_eq!(view.slice(1..2).metres_at(0), [4.0, 5.0, 6.0]);
         assert_eq!(view.get(1), MUvw::new([4.0, 5.0, 6.0], DirectionRef::J2000));
+    }
+
+    #[test]
+    fn epoch_view_preserves_subday_precision_for_cancelling_origins_and_negative_offsets() {
+        // Whole-day difference cancels against offset without rounding tiny origin fraction.
+        let origin = MjdHighPrec::new(60_000.0, 1.0e-10);
+        let offsets = array![-60_000.0 * SECONDS_PER_DAY];
+        let view = EpochView::new(EpochRef::UTC, origin, offsets.view());
+        let elapsed = view.seconds_since(0, MjdHighPrec::new(0.0, 0.0));
+        let expected = 1.0e-10 * SECONDS_PER_DAY;
+        assert!(
+            (elapsed - expected).abs() < 1.0e-15,
+            "elapsed={elapsed:.17e} expected={expected:.17e}"
+        );
+
+        // Small negative offsets do not lose precision by adding +86_400 s.
+        let base = MjdHighPrec::new(50_000.0, 1.0e-3);
+        let neg_offsets = array![-1.0e-9, -90_000.5];
+        let neg_view = EpochView::new(EpochRef::TAI, base, neg_offsets.view());
+        let tiny = neg_view.get(0).value();
+        assert_eq!(tiny.day(), 50_000.0);
+        let expected_frac = 1.0e-3 - 1.0e-9 / SECONDS_PER_DAY;
+        assert!(
+            (tiny.frac() - expected_frac).abs() * SECONDS_PER_DAY < 1.0e-12,
+            "error_s={:.3e}",
+            (tiny.frac() - expected_frac).abs() * SECONDS_PER_DAY
+        );
+        let multi = neg_view.get(1).value();
+        assert_eq!(multi.day(), 49_998.0);
+        let expected_multi_frac = 1.0 + 1.0e-3 - 3_600.5 / SECONDS_PER_DAY;
+        assert!((multi.frac() - expected_multi_frac).abs() < 1.0e-15);
     }
 }
