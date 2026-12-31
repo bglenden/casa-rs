@@ -44,6 +44,7 @@ pub(super) struct FastArrayConfig<'a> {
     pub(super) splitting: bool,
     pub(super) legacy: bool,
     pub(super) grammar: RowGrammar,
+    pub(super) recompute_flag_row: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -76,6 +77,7 @@ pub(super) struct FastVisCol {
 #[derive(Clone, Copy)]
 pub(super) struct FastWriteColumns {
     pub(super) flag_id: ArrayColumnId,
+    pub(super) flag_row_id: Option<ScalarColumnId>,
     pub(super) flag_category_id: ArrayColumnId,
     pub(super) uvw_id: ArrayColumnId,
     pub(super) weight_id: ArrayColumnId,
@@ -100,6 +102,7 @@ pub(super) struct FastArrayPath {
     pub(super) front: StripInputBuffers,
     back: Option<StripInputBuffers>,
     pub(super) flag_out: Vec<bool>,
+    flag_row_out: Vec<bool>,
     pub(super) weight_out: Vec<f32>,
     pub(super) sigma_out: Vec<f32>,
     pub(super) w_scalar_out: Vec<f32>,
@@ -172,6 +175,13 @@ fn rejection_reason(config: &FastArrayConfig<'_>) -> Option<&'static str> {
         Some("task_average_and_legacy_channel_averaging")
     } else if config.task_average && config.splitting {
         Some("task_average_and_splitting")
+    } else if config.recompute_flag_row
+        && (config.hanning
+            || config.task_average
+            || config.legacy_channel_averaging
+            || config.packed_baseline)
+    {
+        Some("recompute_flag_row_unsupported_mode")
     } else {
         None
     }
@@ -208,6 +218,11 @@ impl FastArrayPath {
         }
         let write_cols = if config.writes_rows {
             let flag_id = write_session.array_column("FLAG").ok()?;
+            let flag_row_id = if config.recompute_flag_row {
+                Some(write_session.scalar_column("FLAG_ROW").ok()?)
+            } else {
+                None
+            };
             let flag_category_id = write_session.array_column("FLAG_CATEGORY").ok()?;
             let uvw_id = write_session.array_column("UVW").ok()?;
             let weight_id = write_session.array_column("WEIGHT").ok()?;
@@ -230,6 +245,7 @@ impl FastArrayPath {
             }
             Some(FastWriteColumns {
                 flag_id,
+                flag_row_id,
                 flag_category_id,
                 uvw_id,
                 weight_id,
@@ -319,6 +335,7 @@ impl FastArrayPath {
             front: StripInputBuffers::new(&vis_kinds),
             back: Some(StripInputBuffers::new(&vis_kinds)),
             flag_out: Vec::new(),
+            flag_row_out: Vec::new(),
             weight_out: Vec::new(),
             sigma_out: Vec::new(),
             w_scalar_out: Vec::new(),
@@ -1222,6 +1239,23 @@ impl FastArrayPath {
         write_session
             .push_bool_rows(write_cols.flag_id, &[out_corr, out_chans], n, flags)
             .map_err(|source| write_err(output_path, source))?;
+        if let Some(flag_row_id) = write_cols.flag_row_id {
+            let row_len = out_corr * out_chans;
+            debug_assert_eq!(flags.len(), n * row_len);
+            self.flag_row_out.clear();
+            if row_len == 0 {
+                self.flag_row_out.resize(n, true);
+            } else {
+                self.flag_row_out.extend(
+                    flags
+                        .chunks_exact(row_len)
+                        .map(|row| row.iter().all(|&flagged| flagged)),
+                );
+            }
+            write_session
+                .push_scalar_column(flag_row_id, StreamedScalarValues::Bool(&self.flag_row_out))
+                .map_err(|source| write_err(output_path, source))?;
+        }
         write_session
             .push_undefined_rows(write_cols.flag_category_id, n)
             .map_err(|source| write_err(output_path, source))?;

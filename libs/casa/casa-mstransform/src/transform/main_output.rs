@@ -138,7 +138,7 @@ pub(super) fn gather_selected_main_column_overrides(
     batch_rows: usize,
     write_session: &mut MeasurementSetWriteSession,
     row_id_maps: &selection_metadata::RowIdMaps,
-    (averaging_time, averaging_polarization, combining): (bool, bool, bool),
+    (averaging_time, skip_flag_row, combining): (bool, bool, bool),
 ) -> Result<ColumnOverrides, MsTransformError> {
     let schema = output
         .schema()
@@ -157,7 +157,7 @@ pub(super) fn gather_selected_main_column_overrides(
             continue;
         }
         if (averaging_time && TIME_OUTPUT_SCALARS.contains(&name))
-            || (averaging_polarization && name == "FLAG_ROW")
+            || (skip_flag_row && name == "FLAG_ROW")
             || (combining && matches!(name, "EXPOSURE" | "FLAG_ROW"))
         {
             continue;

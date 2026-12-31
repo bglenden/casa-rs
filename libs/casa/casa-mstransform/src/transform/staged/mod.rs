@@ -744,6 +744,7 @@ fn prepare_write(input: WritePreparation<'_, '_>) -> Result<PreparedWrite, MsTra
             splitting: split,
             legacy,
             grammar,
+            recompute_flag_row: options.recompute_flag_row,
         },
         visibility,
         &write_session,
@@ -771,7 +772,7 @@ fn prepare_write(input: WritePreparation<'_, '_>) -> Result<PreparedWrite, MsTra
         row_id_maps,
         (
             averaging_time,
-            polarization.is_some() || continuum.is_some(),
+            polarization.is_some() || continuum.is_some() || options.recompute_flag_row,
             combination.is_some(),
         ),
     )?;

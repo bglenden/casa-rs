@@ -5859,7 +5859,7 @@ def uvcontsub(
         fitmethod: Continuum polynomial fitting solver
         fitorder: Polynomial fit order.
             Example value: 0
-        writemodel: Write fitted continuum model into MODEL_DATA column of input MS
+        writemodel: Write fitted continuum model into MODEL_DATA column of output MS
     """
     return _call_casa(uvcontsub, locals())
 

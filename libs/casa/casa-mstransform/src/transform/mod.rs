@@ -251,6 +251,9 @@ pub struct MsTransformTaskOptions {
     pub input_view: Option<Arc<dyn TransformInputView>>,
     /// Requested output MeasurementSet format (`msv2` or `msv4`).
     pub output_format: TransformOutputFormat,
+    /// Recompute each output row's `FLAG_ROW` as true iff every sample in its
+    /// output `FLAG` cell is true (matching CASA `phaseshift`).
+    pub recompute_flag_row: bool,
 }
 
 impl MsTransformTaskOptions {

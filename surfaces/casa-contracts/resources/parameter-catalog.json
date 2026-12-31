@@ -26112,7 +26112,7 @@
       "unit_dimension": null,
       "semantic_role": "output_policy",
       "documentation": {
-        "summary": "Write fitted continuum model into MODEL_DATA column of input MS",
+        "summary": "Write fitted continuum model into MODEL_DATA column of output MS",
         "details": null,
         "examples": []
       },
