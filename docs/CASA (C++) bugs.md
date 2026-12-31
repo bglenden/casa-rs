@@ -15325,3 +15325,14 @@ In CASA 6.7.6.14 `ms.cvelfreqs`, requesting `veltype="optical"` with `start="-29
 When determining default `start` / `nchan` channel cuts from a selected frequency band, `buildCoordinateSystemCore` compares `diff_fmin <= dataChanWidth[ichan] / 2.` with zero rounding tolerance and uses the signed `dataChanWidth`. At high frequencies where `w / 2` has bits below `ulp(freq)` (for example `100 GHz` with `w = 1e5 / 3 Hz`), `freq - (freq - w / 2) > w / 2` by 1 ULP, causing CASA 6.7.6.14 `tclean` with `spw="0:1~6"` to miss the cut on every channel and output all 20 channels instead of 6. For negative-width LSB SPWs, `dataChanWidth / 2 < 0` makes the positive-distance test fail on every channel.
 
 `casa-rs` adds a `2 * |freq| * f64::EPSILON` tolerance for positive channel widths so high-frequency `spw` cuts succeed cleanly, while preserving CASA's signed-width LSB parity as pinned by `default_start::tests`.
+
+## `HingesFencesStatistics::_setRange` silently disables filtering for `NaN` fence (#3100)
+
+- Status: intentional divergence in `casa-rs` (`casa_lattices::robust_statistics::compute_robust_stats_with_cancellation`, `casa_imageanalysis::tool::statistics::parse_statistics_algorithm`, `casa_imageanalysis::analysis::parse_imstat_algorithm`)
+- Affected code: `casatools/casacore/scimath/StatsFramework/HingesFencesStatistics.tcc:552` (`HingesFencesStatistics<CASA_STATP>::_setRange`, verified in `casa-6.7.5.18-source`; runtime verified on pinned CASA 6.7.6.14)
+
+In `HingesFencesStatistics::_setRange`, casacore sets `_hasRange = _f >= 0;`. When `fence` is `NaN`, `_f >= 0` evaluates to `false`, so CASA skips hinges-fences filtering and falls back to unfiltered classical statistics. On `np.array([10,31,0,20,-11,-10,3,30,1,7,8,9], np.float32)[:, None]` with `ia.statistics(algorithm="hinges-fences", fence=float("nan"), robust=True, force=True)`, CASA 6.7.6.14 keeps all 12 points with sum `98.0` (matching `fence=-1.0`, `-inf`, and `+inf`; `fence=0.0` keeps 7 points with sum `38.0`; `fence=1.0` keeps 9 points with sum `48.0`), and empty selections (`mask="F"` or `includepix=[100.0, 200.0]`) return empty arrays without error.
+
+`casa-rs` previously checked `if *fence < 0.0` (also `false` for `NaN`), which computed `NaN` bounds and returned 0 points / empty vectors. `casa-rs` now explicitly rejects `NaN` `fence` multipliers with `RobustStatsError::InvalidHingesFence` (`"hinges-fences fence must not be NaN"`) in the native reducer, the Rust image tool parser, and the `imstat` parser — including on empty selections — while preserving cancellation priority (`check(cancellation)` runs first) and all existing ordered-fence (`fence < 0.0`, `fence == 0.0`, `fence > 0.0`, `-inf`, `+inf`), sample, and clipping semantics.
+
+Rationale: `NaN` is not a valid fence multiplier; silently falling back to classical statistics masks invalid caller input (and the Python `imstat` task already rejects nonfinite parameter values).

@@ -10,7 +10,7 @@ use casa_coordinates::{
 use casa_core::cancellation::Cancellation;
 use casa_core::{ArrayD, RecordValue, ScalarValue, Value};
 use casa_lattices::{
-    LatticeStatistics, RobustStats, SamplePoint, Statistic, StatisticsAlgorithm,
+    LatticeStatistics, RobustStats, RobustStatsError, SamplePoint, Statistic, StatisticsAlgorithm,
     StatisticsAlgorithmKind, StatsElement, TiledShape, compute_robust_stats_with_cancellation,
     parse_algorithm, parse_center, parse_clmethod,
 };
@@ -201,9 +201,14 @@ pub fn parse_imstat_algorithm(request: &ImstatRequest) -> Result<StatisticsAlgor
     parse_clmethod(&request.clmethod)?;
     Ok(match kind {
         StatisticsAlgorithmKind::Classic => StatisticsAlgorithm::Classic,
-        StatisticsAlgorithmKind::HingesFences => StatisticsAlgorithm::HingesFences {
-            fence: request.fence,
-        },
+        StatisticsAlgorithmKind::HingesFences => {
+            if request.fence.is_nan() {
+                return Err(RobustStatsError::InvalidHingesFence.to_string());
+            }
+            StatisticsAlgorithm::HingesFences {
+                fence: request.fence,
+            }
+        }
         StatisticsAlgorithmKind::Chauvenet => StatisticsAlgorithm::Chauvenet {
             zscore: request.zscore,
             maxiter: request.maxiter,

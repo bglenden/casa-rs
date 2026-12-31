@@ -1367,3 +1367,77 @@ fn imstat_uses_the_original_stokes_and_channel_for_selected_planes() {
     };
     assert!(planes.flux.is_none());
 }
+
+#[test]
+fn imstat_rejects_nan_hinges_fence_and_preserves_cancellation_priority() {
+    let mut request = ImstatRequest {
+        algorithm: "hinges-fences".into(),
+        fence: f64::NAN,
+        ..ImstatRequest::default()
+    };
+    assert_eq!(
+        parse_imstat_algorithm(&request).unwrap_err(),
+        "hinges-fences fence must not be NaN"
+    );
+    request.algorithm = "h".into();
+    request.fence = -f64::NAN;
+    assert_eq!(
+        parse_imstat_algorithm(&request).unwrap_err(),
+        "hinges-fences fence must not be NaN"
+    );
+    request.algorithm = "classic".into();
+    assert_eq!(
+        parse_imstat_algorithm(&request),
+        Ok(StatisticsAlgorithm::Classic)
+    );
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("hinges.im");
+    let values = [
+        10.0_f32, 31.0, 0.0, 20.0, -11.0, -10.0, 3.0, 30.0, 1.0, 7.0, 8.0, 9.0,
+    ];
+    let data = ArrayD::from_shape_vec(IxDyn(&[values.len(), 1]).f(), values.to_vec()).unwrap();
+    let mut coords = CoordinateSystem::new();
+    coords.add_coordinate(DirectionCoordinate::new(
+        DirectionRef::J2000,
+        Projection::new(ProjectionType::SIN),
+        [0.0, 0.0],
+        [-1.0e-5, 1.0e-5],
+        [0.0, 0.0],
+    ));
+    let mut image = PagedImage::<f32>::create(vec![values.len(), 1], coords, &path).unwrap();
+    image.put_slice(&data, &[0, 0]).unwrap();
+    image.save().unwrap();
+    drop(image);
+
+    let mut nan_req = imstat_request(&path, None, None);
+    nan_req.algorithm = "hinges-fences".into();
+    nan_req.fence = f64::NAN;
+    assert!(
+        imstat(&nan_req)
+            .unwrap_err()
+            .to_string()
+            .contains("hinges-fences fence must not be NaN")
+    );
+    nan_req.includepix = Some([100.0, 200.0]);
+    assert!(
+        imstat(&nan_req)
+            .unwrap_err()
+            .to_string()
+            .contains("hinges-fences fence must not be NaN")
+    );
+
+    let cancelled = Cancellation::new();
+    cancelled.cancel();
+    assert!(matches!(
+        imstat_with_cancellation(&nan_req, Some(&cancelled)),
+        Err(ImageError::Interrupted)
+    ));
+
+    let mut unit_req = imstat_request(&path, None, None);
+    unit_req.algorithm = "hinges-fences".into();
+    unit_req.fence = 1.0;
+    let summary = imstat_global(&unit_req);
+    assert_eq!(summary.npts, 9.0);
+    assert_eq!(summary.sum, 48.0);
+}

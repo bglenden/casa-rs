@@ -99,9 +99,83 @@ impl PyImageTool {
                 verbose,
             };
             let result = image_statistics(attachment, &request).map_err(raised)?;
-            Ok((CasaValue::from_record(&result.record), result.logs))
+            // Preserve Int64 pixel-position arrays (blc, trc, minpos, maxpos)
+            // as np.int64; CasaValue::from_record casts integer arrays to float64.
+            Ok((CasaValue::parameter_record(&result.record), result.logs))
         })?;
         emit_tool_logs(py, &logs)?;
         value.into_python(py)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
+
+    use crate::convert::value::CasaValue;
+
+    #[test]
+    fn statistics_record_preserves_int64_positions_and_float_stats() {
+        let record = RecordValue::new(vec![
+            RecordField::new("blc", Value::Array(ArrayValue::from_i64_vec(vec![0, 0]))),
+            RecordField::new(
+                "blcf",
+                Value::Scalar(ScalarValue::String("00:00:00, +00.00.00".to_owned())),
+            ),
+            RecordField::new("trc", Value::Array(ArrayValue::from_i64_vec(vec![1, 2]))),
+            RecordField::new(
+                "trcf",
+                Value::Scalar(ScalarValue::String("00:00:01, +00.00.02".to_owned())),
+            ),
+            RecordField::new("minpos", Value::Array(ArrayValue::from_i64_vec(vec![0, 0]))),
+            RecordField::new(
+                "minposf",
+                Value::Scalar(ScalarValue::String("00:00:00, +00.00.00".to_owned())),
+            ),
+            RecordField::new("maxpos", Value::Array(ArrayValue::from_i64_vec(vec![1, 2]))),
+            RecordField::new(
+                "maxposf",
+                Value::Scalar(ScalarValue::String("00:00:01, +00.00.02".to_owned())),
+            ),
+            RecordField::new("npts", Value::Array(ArrayValue::from_f64_vec(vec![6.0]))),
+            RecordField::new("sum", Value::Array(ArrayValue::from_f64_vec(Vec::new()))),
+        ]);
+        let CasaValue::Record(fields) = CasaValue::parameter_record(&record) else {
+            panic!("expected record");
+        };
+        let lookup = |name: &str| &fields.iter().find(|(k, _)| k == name).unwrap().1;
+        for (key, expected) in [
+            ("blc", vec![0_i64, 0]),
+            ("trc", vec![1_i64, 2]),
+            ("minpos", vec![0_i64, 0]),
+            ("maxpos", vec![1_i64, 2]),
+        ] {
+            assert_eq!(
+                lookup(key),
+                &CasaValue::Ints {
+                    shape: vec![2],
+                    values: expected,
+                },
+                "{key}"
+            );
+        }
+        assert!(matches!(lookup("blcf"), CasaValue::Text(_)));
+        assert!(matches!(lookup("trcf"), CasaValue::Text(_)));
+        assert!(matches!(lookup("minposf"), CasaValue::Text(_)));
+        assert!(matches!(lookup("maxposf"), CasaValue::Text(_)));
+        assert_eq!(
+            lookup("npts"),
+            &CasaValue::Floats {
+                shape: vec![1],
+                values: vec![6.0],
+            }
+        );
+        assert_eq!(
+            lookup("sum"),
+            &CasaValue::Floats {
+                shape: vec![0],
+                values: Vec::new(),
+            }
+        );
     }
 }

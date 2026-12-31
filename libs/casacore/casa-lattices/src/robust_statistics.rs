@@ -57,9 +57,10 @@ pub enum StatisticsAlgorithm {
     /// Data outside `[q1 - fence * d, q3 + fence * d]`, for the first
     /// and third quartiles of the full sample and their difference `d`,
     /// is excluded. A negative fence keeps every value, exactly as
-    /// `classic`.
+    /// `classic`. A `NaN` fence returns
+    /// [`RobustStatsError::InvalidHingesFence`].
     HingesFences {
-        /// The fence multiplier; negative keeps the whole sample.
+        /// The fence multiplier; negative keeps the whole sample, `NaN` is rejected.
         fence: f64,
     },
     /// Data is excluded iteratively beyond `zscore` standard deviations
@@ -198,6 +199,9 @@ pub enum RobustStatsError {
     /// `fit-half`'s center excluded every point.
     #[error("No data included using current configuration, cannot compute min and max")]
     FitHalfEmpty,
+    /// The `hinges-fences` multiplier must not be `NaN`.
+    #[error("hinges-fences fence must not be NaN")]
+    InvalidHingesFence,
 }
 
 impl From<StatisticsInterrupted> for RobustStatsError {
@@ -272,8 +276,8 @@ pub fn parse_clmethod(token: &str) -> Result<(), String> {
 ///
 /// # Errors
 ///
-/// The biweight with fewer than two points, or a `fit-half` whose center
-/// excludes every point, with CASA's wording.
+/// The biweight with fewer than two points, a `fit-half` whose center
+/// excludes every point, or a `hinges-fences` call with a `NaN` fence.
 pub fn compute_robust_stats(
     sample: &[SamplePoint],
     algorithm: &StatisticsAlgorithm,
@@ -283,7 +287,9 @@ pub fn compute_robust_stats(
 
 /// Compute sample statistics with cooperative checks between batches of
 /// samples and before order-statistic selection. The sample and arithmetic
-/// order are preserved. Cancellation returns [RobustStatsError::Interrupted].
+/// order are preserved. Cancellation returns [`RobustStatsError::Interrupted`];
+/// a `NaN` `hinges-fences` multiplier returns
+/// [`RobustStatsError::InvalidHingesFence`] after checking cancellation.
 pub fn compute_robust_stats_with_cancellation(
     sample: &[SamplePoint],
     algorithm: &StatisticsAlgorithm,
@@ -295,6 +301,9 @@ pub fn compute_robust_stats_with_cancellation(
             Ok(RobustStats::Sample(classical_stats(sample, cancellation)?))
         }
         StatisticsAlgorithm::HingesFences { fence } => {
+            if fence.is_nan() {
+                return Err(RobustStatsError::InvalidHingesFence);
+            }
             if *fence < 0.0 {
                 return Ok(RobustStats::Sample(classical_stats(sample, cancellation)?));
             }
@@ -1049,6 +1058,69 @@ mod tests {
             };
         assert_eq!(stats.npts, 101.0);
         assert_eq!(stats.max, 1000.0);
+    }
+
+    #[test]
+    fn hinges_fences_rejects_nan_and_preserves_ordered_fences_and_cancellation() {
+        let reproducer = sample(&[
+            10.0, 31.0, 0.0, 20.0, -11.0, -10.0, 3.0, 30.0, 1.0, 7.0, 8.0, 9.0,
+        ]);
+        let single = sample(&[5.0]);
+        let nan_fences = [f64::NAN, -f64::NAN, f64::from_bits(0x7ff8_0000_0000_0001)];
+        for points in [&[][..], &single[..], &reproducer[..]] {
+            for fence in nan_fences {
+                let error =
+                    compute_robust_stats(points, &StatisticsAlgorithm::HingesFences { fence })
+                        .unwrap_err();
+                assert_eq!(error, RobustStatsError::InvalidHingesFence);
+                assert_eq!(error.to_string(), "hinges-fences fence must not be NaN");
+            }
+        }
+
+        // Cancellation must win over NaN fence validation.
+        let cancelled = Cancellation::new();
+        cancelled.cancel();
+        let error = compute_robust_stats_with_cancellation(
+            &reproducer,
+            &StatisticsAlgorithm::HingesFences { fence: f64::NAN },
+            Some(&cancelled),
+        )
+        .unwrap_err();
+        assert_eq!(error, RobustStatsError::Interrupted);
+
+        for (fence, expected_npts, expected_sum) in [
+            (-1.0, 12.0, 98.0),
+            (f64::NEG_INFINITY, 12.0, 98.0),
+            (0.0, 7.0, 38.0),
+            (-0.0, 7.0, 38.0),
+            (1.0, 9.0, 48.0),
+            (f64::INFINITY, 12.0, 98.0),
+        ] {
+            let RobustStats::Sample(stats) =
+                compute_robust_stats(&reproducer, &StatisticsAlgorithm::HingesFences { fence })
+                    .unwrap()
+            else {
+                panic!("hinges-fences reports sample statistics");
+            };
+            assert_eq!(
+                (stats.npts, stats.sum),
+                (expected_npts, expected_sum),
+                "fence {fence}"
+            );
+        }
+
+        // Preserve existing `inf * 0.0 == NaN` behavior for a zero-span sample.
+        let constant = sample(&[4.0, 4.0, 4.0]);
+        let RobustStats::Sample(stats) = compute_robust_stats(
+            &constant,
+            &StatisticsAlgorithm::HingesFences {
+                fence: f64::INFINITY,
+            },
+        )
+        .unwrap() else {
+            panic!("hinges-fences reports sample statistics");
+        };
+        assert_eq!(stats.npts, 0.0);
     }
 
     #[test]

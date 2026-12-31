@@ -315,7 +315,7 @@ pub fn image_info_from_fits_header(header: &FitsHeader) -> ImageInfo {
         image_type: header
             .get_int("IMTYPE")
             .map(|value| ImageType::from_fits_value(value as i32))
-            .unwrap_or(ImageType::Undefined),
+            .unwrap_or_else(ImageInfo::default_image_type),
         object_name,
     }
 }

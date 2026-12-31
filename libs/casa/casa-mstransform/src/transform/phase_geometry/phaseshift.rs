@@ -169,6 +169,7 @@ pub fn phase_shift(options: &PhaseShiftOptions) -> Result<MsTransformReport, MsT
         preserve_ids: true,
         corrected_or_data: true,
         keep_mms: Some(options.keep_mms),
+        recompute_flag_row: true,
         ..Default::default()
     };
 

@@ -154,7 +154,7 @@ impl Default for ImageInfo {
     fn default() -> Self {
         Self {
             beam_set: ImageBeamSet::default(),
-            image_type: ImageType::Undefined,
+            image_type: Self::default_image_type(),
             object_name: String::new(),
         }
     }
@@ -163,7 +163,7 @@ impl Default for ImageInfo {
 impl ImageInfo {
     /// Returns the default image type used by casacore.
     pub fn default_image_type() -> ImageType {
-        ImageType::Undefined
+        ImageType::Intensity
     }
 
     /// Returns the default object name used by casacore.

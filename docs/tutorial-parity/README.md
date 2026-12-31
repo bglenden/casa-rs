@@ -32,7 +32,9 @@ for the Milestone 1.2 performance and parity release record, and
   `compare.log`, `comparison.json`, and side-by-side PNG composites.
 - Preserved golden CASA outputs (`<oracle-root>/<id>/casa/`) are reused
   read-only via `--casa-reference-root` with a fresh `--work-root`, never
-  overwritten in place.
+  overwritten in place. Do **not** automatically re-run CASA when the pinned
+  CASA version, tutorial script/inputs, and hardware platform have not changed;
+  run only `casa-rs` against the preserved reference.
 
 ## Commands
 

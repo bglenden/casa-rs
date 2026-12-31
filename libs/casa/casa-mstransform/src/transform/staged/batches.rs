@@ -483,7 +483,9 @@ fn process_fallback_row<'op, 'lock>(
     )?;
     if let Some(original) = flag_state.input.as_mut().and_then(Iterator::next) {
         let flag_row = match &spectral.transformed_flags {
-            ArrayValue::Bool(flags) if setup.averaged_polarization => {
+            ArrayValue::Bool(flags)
+                if setup.averaged_polarization || context.options.recompute_flag_row =>
+            {
                 Some(ScalarValue::Bool(flags.iter().all(|&flag| flag)))
             }
             _ => original,
@@ -494,6 +496,26 @@ fn process_fallback_row<'op, 'lock>(
                 path: context.request.output_ms.display().to_string(),
                 reason: source.to_string(),
             })?;
+    } else if context.writes_rows
+        && context.options.recompute_flag_row
+        && !context.averaging_time
+        && context.combination.is_none()
+        && context.continuum.is_none()
+    {
+        let ArrayValue::Bool(flags) = &spectral.transformed_flags else {
+            return Err(MsTransformError::Spectrum(
+                "recomputing FLAG_ROW requires boolean FLAG array".into(),
+            ));
+        };
+        let flagged = flags.iter().all(|&flag| flag);
+        for _ in 0..context.copies_per_row {
+            write_session
+                .push_scalar_row("FLAG_ROW", Some(ScalarValue::Bool(flagged)))
+                .map_err(|source| MsTransformError::WriteMeasurementSet {
+                    path: context.request.output_ms.display().to_string(),
+                    reason: source.to_string(),
+                })?;
+        }
     }
     let baseline_weights = transform_row_data(
         (context, batch, &setup),

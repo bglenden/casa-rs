@@ -12,6 +12,8 @@ mod correlation_axis;
 mod flag_version_locks;
 #[cfg(feature = "msv4")]
 mod observation_io;
+#[path = "api_cases/phaseshift_flag_row.rs"]
+mod phaseshift_flag_row;
 #[cfg(feature = "transform-test-hooks")]
 #[path = "api_cases/transform_cancellation.rs"]
 mod transform_cancellation;
