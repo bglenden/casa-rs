@@ -625,6 +625,55 @@ impl RecordField {
     }
 }
 
+/// Side-car casacore `RecordDesc` / `RecordType` metadata allocated only when
+/// a [`RecordValue`] uses non-default layout (`Fixed`), field comments, or
+/// non-default (`!= [-1]`) array descriptor shapes.
+///
+/// Entries in `comments` and `fixed_array_shapes` are kept sorted by field
+/// name (with no duplicates and no empty comment strings) so lookups are
+/// `O(log k)`, equality is independent of insertion order, and field reordering
+/// via [`RecordValue::fields_mut`] keeps metadata attached to its field.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct RecordMetadata {
+    /// `true` for casacore `RecordInterface::Fixed` (`0`), `false` for `Variable` (`1`).
+    is_fixed: bool,
+    /// Non-empty per-field descriptor comments, sorted by field name.
+    comments: Vec<(String, String)>,
+    /// Non-default `RecordDesc` array shapes (anything other than `[-1]`), sorted by field name.
+    fixed_array_shapes: Vec<(String, Vec<i32>)>,
+}
+
+impl RecordMetadata {
+    fn is_default(&self) -> bool {
+        !self.is_fixed && self.comments.is_empty() && self.fixed_array_shapes.is_empty()
+    }
+
+    fn retained_heap_bytes(&self) -> Option<usize> {
+        let mut bytes = size_of::<Self>()
+            .checked_add(
+                self.comments
+                    .capacity()
+                    .checked_mul(size_of::<(String, String)>())?,
+            )?
+            .checked_add(
+                self.fixed_array_shapes
+                    .capacity()
+                    .checked_mul(size_of::<(String, Vec<i32>)>())?,
+            )?;
+        for (name, comment) in &self.comments {
+            bytes = bytes
+                .checked_add(name.capacity())?
+                .checked_add(comment.capacity())?;
+        }
+        for (name, shape) in &self.fixed_array_shapes {
+            bytes = bytes
+                .checked_add(name.capacity())?
+                .checked_add(shape.capacity().checked_mul(size_of::<i32>())?)?;
+        }
+        Some(bytes)
+    }
+}
+
 /// An ordered collection of named [`Value`] fields.
 ///
 /// `RecordValue` is the Rust equivalent of C++ casacore's `TableRecord` and
@@ -636,6 +685,24 @@ impl RecordField {
 ///
 /// Fields are stored in insertion order. Lookup by name is O(n); for typical
 /// casacore keyword sets this is not a performance concern.
+///
+/// ## Descriptor metadata and retained storage
+///
+/// Optional casacore `RecordType` (`Fixed` vs `Variable`), per-field
+/// descriptor comments, and non-default (`!= [-1]`) fixed array shapes are
+/// stored in a boxed side-car (`Option<Box<RecordMetadata>>`, 8 bytes inline
+/// on 64-bit targets) rather than on [`RecordField`]. Standard `Variable`
+/// records with no comments and no fixed array shapes perform **zero** extra
+/// heap allocations and retain `0` extra bytes. When present, metadata is
+/// canonically cleared back to `None` whenever the last non-default attribute
+/// is removed.
+///
+/// [`PartialEq`] compares both `fields` and descriptor metadata (layout flag,
+/// field comments, and fixed array shapes) so metadata loss is never hidden
+/// by equality assertions.
+///
+/// Field comments are stored separately from application fields named
+/// `"comment"`.
 ///
 /// # Examples
 ///
@@ -651,15 +718,20 @@ impl RecordField {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RecordValue {
     fields: Vec<RecordField>,
+    metadata: Option<Box<RecordMetadata>>,
 }
 
 impl RecordValue {
     /// Creates a `RecordValue` from an existing vector of [`RecordField`]s.
     ///
-    /// Field order is preserved. If you need an empty record, prefer
-    /// `RecordValue::default()`.
+    /// Field order is preserved. The record starts with `Variable` layout,
+    /// no field comments, and no fixed array shapes (`0` metadata heap
+    /// allocations). If you need an empty record, prefer `RecordValue::default()`.
     pub fn new(fields: Vec<RecordField>) -> Self {
-        Self { fields }
+        Self {
+            fields,
+            metadata: None,
+        }
     }
 
     /// Returns a slice of all fields in insertion order.
@@ -669,14 +741,25 @@ impl RecordValue {
 
     /// Returns a mutable slice of all fields in insertion order.
     ///
-    /// This allows in-place mutation of existing field values but does not
-    /// allow adding or removing fields. Use [`push`](Self::push) or
-    /// [`upsert`](Self::upsert) to add fields.
+    /// This allows in-place mutation or reordering of existing fields but does
+    /// not allow adding or removing fields. Use [`push`](Self::push) or
+    /// [`upsert`](Self::upsert) to add fields, and [`rename_field`](Self::rename_field)
+    /// to rename a field so any attached comment or fixed array shape moves
+    /// with it.
+    ///
+    /// Field comments and fixed array shapes are keyed by field name, so
+    /// reordering via `swap`, `reverse`, or `sort_*` preserves metadata on
+    /// the matching fields. Mutating [`RecordField::name`] directly detaches
+    /// metadata under the old name, and replacing a fixed-shape array with a
+    /// non-conforming shape is rejected when encoding to casacore format.
     pub fn fields_mut(&mut self) -> &mut [RecordField] {
         &mut self.fields
     }
 
     /// Consumes the `RecordValue` and returns the underlying field vector.
+    ///
+    /// Any descriptor metadata (`Fixed` layout, field comments, and fixed
+    /// array shapes) is dropped.
     pub fn into_fields(self) -> Vec<RecordField> {
         self.fields
     }
@@ -699,13 +782,140 @@ impl RecordValue {
         self.fields.is_empty()
     }
 
+    /// Returns `true` if this record uses casacore's `Fixed` layout
+    /// (`RecordInterface::Fixed = 0`); returns `false` for `Variable` (`1`).
+    pub fn is_fixed(&self) -> bool {
+        self.metadata.as_deref().is_some_and(|meta| meta.is_fixed)
+    }
+
+    /// Sets whether this record uses casacore's `Fixed` layout.
+    ///
+    /// Setting `false` clears the flag and frees the metadata side-car if no
+    /// comments or fixed array shapes remain.
+    pub fn set_fixed(&mut self, fixed: bool) {
+        if fixed {
+            self.metadata_mut().is_fixed = true;
+        } else if let Some(meta) = self.metadata.as_deref_mut() {
+            meta.is_fixed = false;
+            self.prune_empty_metadata();
+        }
+    }
+
+    /// Returns the casacore `RecordDesc` comment attached to field `name`, if any.
+    ///
+    /// Descriptor comments are independent of any application field literally
+    /// named `"comment"`.
+    pub fn field_comment(&self, name: &str) -> Option<&str> {
+        let meta = self.metadata.as_deref()?;
+        let idx = find_sorted_key(&meta.comments, name)?;
+        Some(meta.comments[idx].1.as_str())
+    }
+
+    /// Sets or clears the casacore `RecordDesc` comment for the field named `name`.
+    ///
+    /// Returns `true` if a field named `name` exists and its comment was updated,
+    /// or `false` if no such field exists (leaving metadata unchanged). Passing
+    /// an empty string removes any stored comment and frees the metadata side-car
+    /// if no non-default metadata remains.
+    pub fn set_field_comment(&mut self, name: &str, comment: impl Into<String>) -> bool {
+        if !self.fields.iter().any(|field| field.name == name) {
+            return false;
+        }
+        let comment = comment.into();
+        if comment.is_empty() {
+            if let Some(meta) = self.metadata.as_deref_mut() {
+                remove_sorted_key(&mut meta.comments, name);
+                self.prune_empty_metadata();
+            }
+        } else {
+            let meta = self.metadata_mut();
+            set_sorted_key(&mut meta.comments, name, comment);
+        }
+        true
+    }
+
+    /// Returns the non-default casacore `RecordDesc` array shape stored for
+    /// field `name`, if any (`None` means the standard variable shape `[-1]`).
+    pub fn fixed_array_shape(&self, name: &str) -> Option<&[i32]> {
+        let meta = self.metadata.as_deref()?;
+        let idx = find_sorted_key(&meta.fixed_array_shapes, name)?;
+        Some(meta.fixed_array_shapes[idx].1.as_slice())
+    }
+
+    /// Sets or clears the casacore `RecordDesc` array shape for the array field
+    /// named `name`.
+    ///
+    /// Returns `true` if a [`Value::Array`] field named `name` exists and its
+    /// descriptor shape was updated, or `false` otherwise. Passing `None` or
+    /// `Some(vec![-1])` restores the standard variable shape and frees the
+    /// metadata side-car if no non-default metadata remains.
+    pub fn set_fixed_array_shape(&mut self, name: &str, shape: Option<Vec<i32>>) -> bool {
+        if !self
+            .fields
+            .iter()
+            .any(|field| field.name == name && matches!(field.value, Value::Array(_)))
+        {
+            return false;
+        }
+        match shape {
+            Some(dims) if dims.as_slice() != [-1] => {
+                let meta = self.metadata_mut();
+                set_sorted_key(&mut meta.fixed_array_shapes, name, dims);
+            }
+            None | Some(_) => {
+                if let Some(meta) = self.metadata.as_deref_mut() {
+                    remove_sorted_key(&mut meta.fixed_array_shapes, name);
+                    self.prune_empty_metadata();
+                }
+            }
+        }
+        true
+    }
+
+    /// Iterates over `(field_name, comment)` pairs for non-empty field comments
+    /// in sorted field-name order.
+    pub fn field_comments(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.metadata
+            .as_deref()
+            .into_iter()
+            .flat_map(|meta| meta.comments.iter())
+            .map(|(name, comment)| (name.as_str(), comment.as_str()))
+    }
+
+    /// Iterates over `(field_name, shape)` pairs for non-default `RecordDesc`
+    /// array shapes in sorted field-name order.
+    pub fn fixed_array_shapes(&self) -> impl Iterator<Item = (&str, &[i32])> {
+        self.metadata
+            .as_deref()
+            .into_iter()
+            .flat_map(|meta| meta.fixed_array_shapes.iter())
+            .map(|(name, shape)| (name.as_str(), shape.as_slice()))
+    }
+
+    fn metadata_mut(&mut self) -> &mut RecordMetadata {
+        self.metadata.get_or_insert_with(Box::default)
+    }
+
+    fn prune_empty_metadata(&mut self) {
+        if self
+            .metadata
+            .as_deref()
+            .is_some_and(RecordMetadata::is_default)
+        {
+            self.metadata = None;
+        }
+    }
+
     /// Return the checked logical heap bytes owned by this record.
     ///
     /// This hidden support API is used by bounded resource owners that retain
     /// parsed casacore metadata. It charges vector capacity, string capacity,
-    /// ndarray element storage, and dynamic shape/stride words exactly once;
-    /// allocator headers and implementation-specific collection control bytes
-    /// are outside the projection.
+    /// ndarray element storage, dynamic shape/stride words, and (when present)
+    /// the boxed `RecordMetadata` side-car and its vector/string/shape
+    /// capacities exactly once; allocator headers and implementation-specific
+    /// collection control bytes are outside the projection. Standard
+    /// `Variable` records without comments or fixed array shapes incur zero
+    /// metadata heap bytes.
     #[doc(hidden)]
     pub fn retained_heap_bytes(&self) -> Option<usize> {
         record_retained_heap_bytes(self)
@@ -735,9 +945,11 @@ impl RecordValue {
 
     /// Updates the value of an existing field, or inserts a new field if none exists.
     ///
-    /// If a field named `name` already exists, its value is replaced in place.
-    /// Otherwise a new [`RecordField`] is appended. This matches the semantics
-    /// of C++ `TableRecord::define`.
+    /// If a field named `name` already exists, its value is replaced in place
+    /// and any attached field comment is preserved (matching C++
+    /// `TableRecord::define`). A stored fixed array shape is kept only when the
+    /// replacement is a conforming [`Value::Array`]. Otherwise a new
+    /// [`RecordField`] is appended.
     ///
     /// # Examples
     ///
@@ -753,6 +965,22 @@ impl RecordValue {
     pub fn upsert(&mut self, name: impl Into<String> + AsRef<str>, value: Value) {
         let key = name.as_ref();
         if let Some(existing) = self.fields.iter_mut().find(|field| field.name == key) {
+            let mut prune = false;
+            if let Some(meta) = self.metadata.as_deref_mut()
+                && let Some(idx) = find_sorted_key(&meta.fixed_array_shapes, key)
+            {
+                let keep = matches!(
+                    &value,
+                    Value::Array(av) if array_matches_fixed_shape(&meta.fixed_array_shapes[idx].1, av)
+                );
+                if !keep {
+                    meta.fixed_array_shapes.remove(idx);
+                    prune = meta.is_default();
+                }
+            }
+            if prune {
+                self.metadata = None;
+            }
             existing.value = value;
             return;
         }
@@ -761,27 +989,52 @@ impl RecordValue {
 
     /// Remove the first field named `name`, returning its value.
     ///
-    /// Returns `None` if no field with that name exists. Cf. C++
+    /// Also removes any attached comment or fixed array shape if no remaining
+    /// field shares `name`, freeing the metadata side-car when it becomes
+    /// empty. Returns `None` if no field with that name exists. Cf. C++
     /// `RecordInterface::removeField`.
     pub fn remove(&mut self, name: &str) -> Option<Value> {
         let pos = self.fields.iter().position(|f| f.name == name)?;
-        Some(self.fields.remove(pos).value)
+        let removed = self.fields.remove(pos).value;
+        let mut prune = false;
+        if let Some(meta) = self.metadata.as_deref_mut()
+            && !self.fields.iter().any(|field| field.name == name)
+        {
+            remove_sorted_key(&mut meta.comments, name);
+            remove_sorted_key(&mut meta.fixed_array_shapes, name);
+            prune = meta.is_default();
+        }
+        if prune {
+            self.metadata = None;
+        }
+        Some(removed)
     }
 
     /// Rename the first field named `old_name` to `new_name`.
     ///
-    /// Returns `true` if the field was found and renamed, or `false` if no
-    /// field with `old_name` exists or if a distinct field named `new_name`
-    /// already exists. Cf. C++ `RecordInterface::renameField`.
+    /// Moves any attached comment or fixed array shape with the field when no
+    /// other field still has `old_name` (matching C++
+    /// `RecordDescRep::renameField`). Returns `true` if the field was found
+    /// and renamed, or `false` if no field with `old_name` exists or if a
+    /// distinct field named `new_name` already exists.
     pub fn rename_field(&mut self, old_name: &str, new_name: impl Into<String>) -> bool {
         let Some(pos) = self.fields.iter().position(|f| f.name == old_name) else {
             return false;
         };
         let new_name = new_name.into();
-        if new_name != old_name && self.fields.iter().any(|f| f.name == new_name) {
-            return false;
+        if old_name != new_name {
+            if self.fields.iter().any(|f| f.name == new_name) {
+                return false;
+            }
+            self.fields[pos].name = new_name;
+            if self.metadata.is_some() && !self.fields.iter().any(|f| f.name == old_name) {
+                let target = self.fields[pos].name.as_str();
+                if let Some(meta) = self.metadata.as_deref_mut() {
+                    rename_sorted_key(&mut meta.comments, old_name, target);
+                    rename_sorted_key(&mut meta.fixed_array_shapes, old_name, target);
+                }
+            }
         }
-        self.fields[pos].name = new_name;
         true
     }
 }
@@ -789,7 +1042,10 @@ impl RecordValue {
 impl From<Vec<RecordField>> for RecordValue {
     /// Converts a `Vec<RecordField>` into a `RecordValue`, preserving field order.
     fn from(fields: Vec<RecordField>) -> Self {
-        Self { fields }
+        Self {
+            fields,
+            metadata: None,
+        }
     }
 }
 
@@ -876,7 +1132,54 @@ fn record_retained_heap_bytes(record: &RecordValue) -> Option<usize> {
             .checked_add(field.name.capacity())?
             .checked_add(value_retained_heap_bytes(&field.value)?)?;
     }
+    if let Some(meta) = record.metadata.as_deref() {
+        bytes = bytes.checked_add(meta.retained_heap_bytes()?)?;
+    }
     Some(bytes)
+}
+
+fn find_sorted_key<V>(entries: &[(String, V)], key: &str) -> Option<usize> {
+    entries
+        .binary_search_by(|(name, _)| name.as_str().cmp(key))
+        .ok()
+}
+
+fn set_sorted_key<V>(entries: &mut Vec<(String, V)>, key: &str, value: V) {
+    match entries.binary_search_by(|(name, _)| name.as_str().cmp(key)) {
+        Ok(idx) => entries[idx].1 = value,
+        Err(idx) => entries.insert(idx, (key.to_string(), value)),
+    }
+}
+
+fn remove_sorted_key<V>(entries: &mut Vec<(String, V)>, key: &str) {
+    if let Some(idx) = find_sorted_key(entries, key) {
+        entries.remove(idx);
+    }
+}
+
+fn rename_sorted_key<V>(entries: &mut Vec<(String, V)>, old_key: &str, new_key: &str) {
+    if let Some(old_idx) = find_sorted_key(entries, old_key) {
+        let (_, value) = entries.remove(old_idx);
+        if find_sorted_key(entries, new_key).is_none() {
+            set_sorted_key(entries, new_key, value);
+        }
+    }
+}
+
+fn array_matches_fixed_shape(desc_shape: &[i32], array: &ArrayValue) -> bool {
+    if desc_shape.is_empty() || desc_shape.iter().any(|&dim| dim <= 0) {
+        return true;
+    }
+    let actual = if array.shape().is_empty() {
+        &[1]
+    } else {
+        array.shape()
+    };
+    actual.len() == desc_shape.len()
+        && actual
+            .iter()
+            .zip(desc_shape)
+            .all(|(&got, &expected)| got == expected as usize)
 }
 
 fn value_retained_heap_bytes(value: &Value) -> Option<usize> {
@@ -1180,3 +1483,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "value_tests.rs"]
+mod metadata_tests;

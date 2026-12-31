@@ -290,12 +290,53 @@ pub(crate) fn is_reference_descriptor(path: &Path) -> Result<bool, StorageError>
 mod decode_records;
 mod encode_records;
 
+/// Maximum nested record depth accepted when decoding or encoding casacore
+/// `TableRecord`/`Record` trees (matches `casa-aipsio::MAX_VALUE_NESTING_DEPTH`).
+pub(super) const MAX_RECORD_DEPTH: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RecordEnvelope {
+    TableRecord,
+    Record,
+    RecordRep,
+}
+
+impl RecordEnvelope {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::TableRecord => "TableRecord",
+            Self::Record => "Record",
+            Self::RecordRep => "RecordRep",
+        }
+    }
+
+    pub(super) fn allows_tables(self) -> bool {
+        matches!(self, Self::TableRecord)
+    }
+
+    /// Envelope used for nested variable (`sub_desc.is_empty()`) child records.
+    pub(super) fn child(self) -> Self {
+        match self {
+            Self::TableRecord => Self::TableRecord,
+            Self::Record | Self::RecordRep => Self::Record,
+        }
+    }
+}
+
+pub(super) fn check_record_depth(depth: usize) -> Result<(), StorageError> {
+    if depth >= MAX_RECORD_DEPTH {
+        return Err(StorageError::FormatMismatch(format!(
+            "record nesting exceeds maximum depth {MAX_RECORD_DEPTH}"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) use decode_records::read_iposition;
 pub(crate) use decode_records::read_record;
 pub(crate) use decode_records::read_table_dat;
 pub(crate) use decode_records::read_table_dat_dispatch;
 pub use decode_records::read_table_record_file;
-pub(crate) use decode_records::write_record;
 use decode_records::*;
 pub(crate) use decode_records::{
     TableEndianLink, TableLink, read_plain_table_keywords, read_plain_table_shape_from_bytes,
@@ -306,6 +347,7 @@ pub(crate) use encode_records::deserialize_record_from_uchar;
 pub(crate) use encode_records::serialize_record_to_uchar;
 pub(crate) use encode_records::write_concat_table_dat;
 pub(crate) use encode_records::write_iposition;
+pub(crate) use encode_records::write_record;
 pub(crate) use encode_records::write_ref_table_stream;
 pub use encode_records::write_table_record_file;
 use encode_records::*;
