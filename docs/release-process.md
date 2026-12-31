@@ -1,7 +1,7 @@
 # Release process
 
 Truth class: normative
-Last reality check: 2026-12-23
+Last reality check: 2026-12-30
 Verification: just docs-check
 
 ## Define the release scope and milestone
@@ -370,6 +370,12 @@ guide in a clean virtual environment and verify the Python package version
 and download source. If publishing to PyPI, also test a clean wheel-only
 install of the published release. Record the
 published checks in the release PR or milestone.
+
+After publishing a final release or patch from a `release/<major>.<minor>`
+branch, sync the release-facing documentation (`README.md`, `CHANGELOG.md`,
+`docs/install.md`, and `frontends/casars-python/README.md`) back to `main`
+(keeping `main`'s workspace version and adapting branch-specific links as
+needed) so the default GitHub view reflects the latest release.
 
 ## Retire superseded release candidates
 

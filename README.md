@@ -2,17 +2,7 @@
 
 <!-- Truth class: current descriptive -->
 
-Last updated: 2026-12-23 · [Changelog](CHANGELOG.md)
-
-> [!WARNING]
-> **Check older Direct Boolean arrays before editing a table.** Releases
-> before 1.1.1 and the 1.2 RC1 build (1.2.0-rc1) can write fixed-shape Direct
-> Boolean arrays in `StManAipsIO` that CASA reads differently. Some 2–7-row
-> tables can silently yield different flags. Rewriting them can permanently
-> erase the original flags. **Keep the originals, avoid in-place edits and
-> recreate affected tables from source.** Ordinary tiled and indirect
-> MeasurementSet flags are unaffected. See the
-> [affected cell sizes and row counts](libs/casacore/casa-tables/README.md#legacy-direct-boolean-arrays).
+Last updated: 2026-12-30 · [Changelog](CHANGELOG.md)
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
@@ -50,10 +40,10 @@ might be of interest if:
 ## CASA coverage
 
 The [complete CASA task and tool tables](docs/casa-coverage.md) describe
-the 1.2 development branch. Check the status of individual methods and
-parameters before porting a script. An available entry point can still
-have unreviewed modes. For a published wheel, use the documentation for
-its [release](https://github.com/bglenden/casa-rs/releases).
+the [1.2.0 release](https://github.com/bglenden/casa-rs/releases/tag/v1.2.0).
+Check the status of individual methods and parameters before porting a
+script. An available entry point can still have unreviewed modes. For a
+published wheel, use the documentation for its [release](https://github.com/bglenden/casa-rs/releases).
 
 ## 1.2 scope
 
@@ -89,8 +79,8 @@ its [release](https://github.com/bglenden/casa-rs/releases).
 The [1.2 tutorial index](tutorials/README.md) links all 27 executable Python
 scripts with notebook cells (20 from 1.0 plus 7 Phase-1.1 guides), from the
 first ALMA image to VLA calibration, spectral-line imaging, polarization,
-and ALMA total-power single-dish reduction. All 27 scripts now execute
-end-to-end with zero failures and zero deferred guides. See the
+and ALMA total-power single-dish reduction. The RC1 qualification runs completed
+all 27 scripts with zero failures and zero deferred guides. See the
 [1.2 comparison notes](docs/tutorial-parity/1.2.md) for accepted
 differences from CASA, and the
 [1.2 tutorial comparison report](docs/tutorial-parity/artifacts/1.2/comparison.md)
@@ -217,7 +207,7 @@ hadn't suggested it. [WSClean](https://arxiv.org/abs/1407.1943) has used
 W-stacking for years. I don't know whether the agent worked it out
 independently, saw it in training, or looked it up.
 
-On my M2 Mac mini, the 26 guides I could time with both packages took
+In the RC1 measurements on my M2 Mac mini, the 26 guides took
 **21 h 47 min** in CASA 6.7.6-14 and **1 h 55 min** in `casa-rs` 1.2.
 Overall, that's **5.54×** faster than the `casa-rs` 1.1 baseline and
 **11.33×** faster than CASA. The median speedup over CASA was **9.05×**.
@@ -245,3 +235,15 @@ Independently authored source is [LGPL-3.0-or-later](COPYING.LESSER).
 FFTW-linked executables and Python extensions are distributed under
 [GPL-3.0-or-later](COPYING). See the
 [third-party notices](THIRD_PARTY_NOTICES.md) for the corresponding source.
+
+## Legacy Direct Boolean arrays
+
+> [!WARNING]
+> **Check older Direct Boolean arrays before editing a table.** Releases
+> before 1.1.1 and the 1.2 RC1 build (1.2.0-rc1) can write fixed-shape Direct
+> Boolean arrays in `StManAipsIO` that CASA reads differently. Some 2–7-row
+> tables can silently yield different flags. Rewriting them can permanently
+> erase the original flags. **Keep the originals, avoid in-place edits and
+> recreate affected tables from source.** Ordinary tiled and indirect
+> MeasurementSet flags are unaffected. See the
+> [affected cell sizes and row counts](libs/casacore/casa-tables/README.md#legacy-direct-boolean-arrays).
