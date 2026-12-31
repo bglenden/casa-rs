@@ -443,22 +443,30 @@ impl<T: ImagePixel> PagedImage<T> {
                 got: data.shape().to_vec(),
             });
         }
-        let record = make_paged_mask_record(&subtable_reference(name), &self.shape);
         let mut masks = match self.table.keywords().get(MASKS_KEYWORD) {
             Some(Value::Record(rec)) => rec.clone(),
             _ => RecordValue::default(),
         };
+        let reference = match masks.get(name) {
+            Some(Value::Record(record)) => Self::persistent_mask_relative_path(record).ok(),
+            _ => None,
+        }
+        .unwrap_or_else(|| subtable_reference(name));
+        let record = make_paged_mask_record(&reference, &self.shape);
         masks.upsert(name, Value::Record(record));
         self.table
             .keywords_mut()
             .upsert(MASKS_KEYWORD, Value::Record(masks));
 
         if let Some(path) = &self.path {
-            let mask_path = path.join(name);
+            let mask_path = casa_tables::add_directory(&reference, path);
             Self::write_mask_table(&mask_path, data)?;
+            let normalized = casa_tables::lexical_absolute(&mask_path);
             // Other region names may still have the replaced table open.
             self.persistent_masks.get_mut().retain(|region, cached| {
-                region != name && cached.path() != Some(mask_path.as_path())
+                region != name
+                    && cached.path().map(casa_tables::lexical_absolute).as_ref()
+                        != Some(&normalized)
             });
         } else {
             self.temp_masks.insert(name.to_string(), data.clone());
@@ -600,6 +608,12 @@ impl<T: ImagePixel> PagedImage<T> {
 
     /// Renames a mask while preserving its contents, order, and default status.
     ///
+    /// When `from` refers to the `<image>/<from>` subtable and that directory
+    /// exists, the subtable is moved to `<image>/<to>` and every mask entry
+    /// referencing the moved table is updated. When `from` is an alias pointing
+    /// to another table, only the keyword name changes and its table reference
+    /// is preserved.
+    ///
     /// # Errors
     /// Returns an error for invalid names, a missing source, an occupied
     /// destination, or an unsuccessful subtable rename.
@@ -620,28 +634,44 @@ impl<T: ImagePixel> PagedImage<T> {
                 "Mask {to} already exists"
             )));
         }
-        if !masks.rename_field(from, to) {
+        let Some(from_entry) = masks.get(from) else {
             return Err(ImageError::MaskNotFound(from.into()));
-        }
-        if let Some(path) = &self.path {
+        };
+        let moved_from = if let Some(path) = &self.path {
             let source = path.join(from);
-            if source.exists() {
+            let expected_source = casa_tables::lexical_absolute(&source);
+            let points_to_own_subtable = matches!(from_entry, Value::Record(region)
+                if mask_table_path(region, path).as_ref() == Some(&expected_source));
+            if points_to_own_subtable && source.exists() {
                 casa_tables::publication::rename_without_replacing(&source, &path.join(to))
                     .map_err(|error| ImageError::Io(error.to_string()))?;
+                Some(expected_source)
+            } else {
+                None
             }
-            if let Some(Value::Record(region)) = masks.get_mut(to)
-                && matches!(
-                    region.get("mask"),
-                    Some(Value::TableRef(_) | Value::Scalar(ScalarValue::String(_)))
-                )
-            {
-                region.upsert("mask", Value::TableRef(subtable_reference(to)));
+        } else {
+            None
+        };
+        masks.rename_field(from, to);
+        if let (Some(path), Some(moved)) = (&self.path, &moved_from) {
+            let target_ref = Value::TableRef(subtable_reference(to));
+            for field in masks.fields_mut() {
+                if let Value::Record(region) = &mut field.value
+                    && mask_table_path(region, path).as_ref() == Some(moved)
+                {
+                    region.upsert("mask", target_ref.clone());
+                }
             }
         }
         if let Some(mask) = self.temp_masks.remove(from) {
             self.temp_masks.insert(to.into(), mask);
         }
-        self.persistent_masks.borrow_mut().remove(from);
+        self.persistent_masks.get_mut().retain(|region, cached| {
+            region != from
+                && moved_from.as_ref().is_none_or(|moved| {
+                    cached.path().map(casa_tables::lexical_absolute).as_ref() != Some(moved)
+                })
+        });
         self.table
             .keywords_mut()
             .upsert(MASKS_KEYWORD, Value::Record(masks));
@@ -650,6 +680,16 @@ impl<T: ImagePixel> PagedImage<T> {
         }
         Ok(())
     }
+}
+
+fn mask_table_path(region: &RecordValue, image_path: &Path) -> Option<PathBuf> {
+    let relative = match region.get("mask") {
+        Some(Value::TableRef(path)) | Some(Value::Scalar(ScalarValue::String(path))) => path,
+        _ => return None,
+    };
+    Some(casa_tables::lexical_absolute(&casa_tables::add_directory(
+        relative, image_path,
+    )))
 }
 
 impl<T: ImagePixel> PagedImage<T> {
