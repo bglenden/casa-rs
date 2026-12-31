@@ -17,19 +17,33 @@ pub fn casa_selected_band_hz<'a>(
 ) -> Option<[f64; 2]> {
     let mut band_hz: Option<[f64; 2]> = None;
     for (frequencies_hz, widths_hz, selected) in windows {
-        let (first, last) = match selected {
-            Some(selected) => (*selected.iter().min()?, *selected.iter().max()?),
-            None => (0, frequencies_hz.len().checked_sub(1)?),
+        let Some((first, last)) = (match selected {
+            Some(selected) => selected
+                .iter()
+                .copied()
+                .min()
+                .zip(selected.iter().copied().max()),
+            None => frequencies_hz.len().checked_sub(1).map(|last| (0, last)),
+        }) else {
+            continue;
         };
-        for channel in first..=last {
-            let half_width_hz = widths_hz.get(channel)?.abs() / 2.0;
-            let centre_hz = *frequencies_hz.get(channel)?;
-            let [lower_hz, upper_hz] = band_hz.get_or_insert([f64::MAX, 0.0]);
+        let (Some(selected_freqs), Some(selected_widths)) = (
+            frequencies_hz.get(first..=last),
+            widths_hz.get(first..=last),
+        ) else {
+            continue;
+        };
+        for (&centre_hz, &width_hz) in selected_freqs.iter().zip(selected_widths) {
+            if !centre_hz.is_finite() || !width_hz.is_finite() {
+                return None;
+            }
+            let half_width_hz = width_hz.abs() / 2.0;
+            let [lower_hz, upper_hz] = band_hz.get_or_insert([f64::INFINITY, f64::NEG_INFINITY]);
             *lower_hz = lower_hz.min(centre_hz - half_width_hz);
             *upper_hz = upper_hz.max(centre_hz + half_width_hz);
         }
     }
-    band_hz
+    band_hz.filter(|[low, high]| low.is_finite() && high.is_finite() && low <= high)
 }
 
 /// The data channels `SynthesisParamsImage::buildCoordinateSystemCore`
@@ -40,16 +54,24 @@ pub fn casa_selected_band_hz<'a>(
 /// ([`casa_selected_band_hz`]), begins above their lowest channel centre,
 /// so that the default start is the first selected channel. The cut runs
 /// from the channel whose centre lies within half its width above the
-/// band's lower edge to the one within half its width below the upper
-/// edge, the rest of the channels where none does. As in CASA, one channel
-/// cannot bound both ends, and the test reads the signed `CHAN_WIDTH`, so a
-/// window stored with negative widths is never cut.
+/// band's lower edge (with a 2-ULP floating-point tolerance for positive
+/// widths so high-frequency IEEE-754 rounding does not miss the selected
+/// edge) to the one within half its width below the upper edge, the rest
+/// of the channels where none does. As in CASA, one channel cannot bound
+/// both ends, and the test reads the signed `CHAN_WIDTH`, so a window
+/// stored with negative widths is never cut.
 pub fn casa_default_start_channels(
     frequencies_hz: &[f64],
     widths_hz: &[f64],
     [band_start_hz, band_end_hz]: [f64; 2],
 ) -> Option<RangeInclusive<usize>> {
-    if frequencies_hz.is_empty() || widths_hz.len() != frequencies_hz.len() {
+    if frequencies_hz.is_empty()
+        || widths_hz.len() != frequencies_hz.len()
+        || !band_start_hz.is_finite()
+        || !band_end_hz.is_finite()
+        || frequencies_hz.iter().any(|f| !f.is_finite())
+        || widths_hz.iter().any(|w| !w.is_finite())
+    {
         return None;
     }
     let lowest_hz = frequencies_hz.iter().copied().fold(f64::INFINITY, f64::min);
@@ -62,8 +84,13 @@ pub fn casa_default_start_channels(
     for (channel, (&frequency_hz, &width_hz)) in frequencies_hz.iter().zip(widths_hz).enumerate() {
         let above_start_hz = frequency_hz - band_start_hz;
         let below_end_hz = band_end_hz - frequency_hz;
-        let bounds_start = above_start_hz > 0.0 && above_start_hz <= width_hz / 2.0;
-        let bounds_end = below_end_hz > 0.0 && below_end_hz <= width_hz / 2.0;
+        let half_width_limit = if width_hz > 0.0 {
+            width_hz / 2.0 + 2.0 * frequency_hz.abs() * f64::EPSILON
+        } else {
+            width_hz / 2.0
+        };
+        let bounds_start = above_start_hz > 0.0 && above_start_hz <= half_width_limit;
+        let bounds_end = below_end_hz > 0.0 && below_end_hz <= half_width_limit;
         if ascending {
             if bounds_start {
                 low = channel;
@@ -150,5 +177,37 @@ mod tests {
             Some(1..=4)
         );
         assert_eq!(casa_selected_band_hz([]), None);
+    }
+
+    #[test]
+    fn selected_band_skips_empty_windows_and_rejects_non_finite_channels() {
+        let w0 = ([1.0e9, 1.1e9], [1.0e8; 2]);
+        let w1 = ([2.0e9, 2.1e9], [1.0e8; 2]);
+        assert_eq!(
+            casa_selected_band_hz([
+                (&w0.0[..], &w0.1[..], Some(&[][..])),
+                (&w1.0[..], &w1.1[..], Some(&[0, 1][..])),
+            ]),
+            Some([1.95e9, 2.15e9])
+        );
+        assert_eq!(
+            casa_selected_band_hz([(&[f64::NAN, f64::NAN][..], &[1.0e8; 2][..], None)]),
+            None
+        );
+        assert_eq!(
+            casa_selected_band_hz([(&[-2.0, -1.0][..], &[0.5, 0.5][..], None)]),
+            Some([-2.25, -0.75])
+        );
+    }
+
+    #[test]
+    fn default_start_tolerates_high_frequency_ulp_rounding() {
+        let width = 1.0e5 / 3.0;
+        let freqs: Vec<f64> = (0..20).map(|i| 100.0e9 + i as f64 * width).collect();
+        let widths = vec![width; 20];
+        for ch in 1..15 {
+            let selected: Vec<usize> = (ch..=ch + 4).collect();
+            assert_eq!(cut(&freqs, &widths, &selected), Some(ch..=ch + 4));
+        }
     }
 }

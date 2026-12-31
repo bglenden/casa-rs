@@ -146,8 +146,9 @@ pub use selection::{
 };
 pub use spectral_selection::{
     CasaChannelFrequencies, CombinedChannel, CubeAxisConfig, CubeAxisValue,
-    CubeChannelContribution, CubeInterpolation, CubeSpecMode, CubeSpectralSetup,
-    LegacyRegridQuantity, RegridQuantity, RegridRequest, ResolvedChannelSelection,
+    CubeChannelContribution, CubeGridChannelContributions, CubeInterpolation,
+    CubeRowSpectralContributions, CubeSpecMode, CubeSpectralSetup, LegacyRegridQuantity,
+    RegridQuantity, RegridRequest, ResolvedChannelSelection, WindowContribution,
     casa_data_channel_frequencies, casa_default_start_channels, casa_selected_band_hz,
     centered_numeric_frequencies, combine_spectral_windows, combine_windows,
     convert_frequency_to_frame, convert_frequency_to_frame_with_frame, parse_rest_frequency_hz,

@@ -19,7 +19,7 @@ use casa_core::{Complex32, Complex64};
 use casa_ms::observation_io::creation::default_memory_bytes;
 use casa_ms::observation_io::selection::ObservationSelection;
 use casa_ms::observation_io::summarize_plain;
-use casa_ms::{ListObsOptions, ListObsSummary, parse_rest_frequency_hz};
+use casa_ms::{ListObsOptions, ListObsSummary};
 use casa_observation::{
     AccessRequest, BatchBuffers, Catalogue, CorrelationRequest, FieldId, FieldSelection, Grouping,
     Observation, OrderedBaseline, PartitionEntry, PartitionId, ReadEvent, Roles, SourceWindow,
@@ -38,8 +38,8 @@ use super::{
     ChannelBin, MsAxis, MsColorAxis, MsDataColumn, MsExploreSpec, MsIterationAxis, MsPlotPayload,
     MsPlotPreset, MsPlotSpec, MsScatterPageItemPayload, MsScatterPagePayload,
     MsScatterPlotMsMetadata, MsScatterPlotPayload, MsScatterPointRef, PointBudget,
-    RawSymbolVisibility, build_plot_page, resolve_page_header_lines_from_summary,
-    uses_extended_averaging,
+    RawSymbolVisibility, build_plot_page, parse_plotms_rest_frequency_hz,
+    resolve_page_header_lines_from_summary, uses_extended_averaging,
 };
 use crate::plot::{ListObsPlotKind, ListObsPlotSpec, build_listobs_plot_payload_from_summary};
 
@@ -551,7 +551,7 @@ fn resolve_partition_rest_freq_hz(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        return parse_rest_frequency_hz(raw).map_err(|error| error.to_string());
+        return parse_plotms_rest_frequency_hz(raw);
     }
     for source in &catalogue.sources {
         if let Some(record) = source.records.iter().find(|record| {

@@ -26,7 +26,7 @@ pub(super) use super::time_spectra_wave::{
 };
 use super::{
     ChannelBin, MsAxis, MsColorAxis, MsPlotSpec, PlotMsInput, VisibilityColumnProjection,
-    parse_rest_frequency_hz, selected_f64_values, selected_i32_values,
+    parse_plotms_rest_frequency_hz, selected_f64_values, selected_i32_values,
     velocity_ms_from_frequency_hz,
 };
 
@@ -254,9 +254,8 @@ impl SpectralConfig {
             .transforms
             .restfreq
             .as_deref()
-            .map(parse_rest_frequency_hz)
-            .transpose()
-            .map_err(|e| e.to_string())?;
+            .map(parse_plotms_rest_frequency_hz)
+            .transpose()?;
         let doppler_ref = (plot.x_axis == MsAxis::Velocity)
             .then(|| parse_velocity_definition(&plot.transforms.veldef))
             .transpose()?;

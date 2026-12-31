@@ -319,9 +319,8 @@ impl AveragedScatterOutput<'_> {
             spec.transforms
                 .restfreq
                 .as_deref()
-                .map(parse_rest_frequency_hz)
-                .transpose()
-                .map_err(|error| error.to_string())?
+                .map(parse_plotms_rest_frequency_hz)
+                .transpose()?
         } else {
             None
         };

@@ -91,10 +91,9 @@ impl RegridRequest {
     }
 
     /// `getImFreq`'s `descendingfreq`: whether the image axis runs down in
-    /// frequency. It reads the sign of the `width` text: a frequency width
-    /// starting with `-`, or a velocity width not starting with `-`.
+    /// frequency. Uses strict `< 0.0` so `-0.0` agrees with `start_is_end()`.
     fn descending_axis(&self) -> bool {
-        let negative = self.width.is_some_and(|width| width.is_sign_negative());
+        let negative = self.width.is_some_and(|width| width < 0.0);
         match self.quantity {
             RegridQuantity::Frequency => negative,
             _ => !negative,
@@ -106,6 +105,10 @@ impl RegridRequest {
         self.width.map_or(-1.0, f64::abs)
     }
 }
+
+/// Default safety ceiling on output channels for cube axis builders that do
+/// not take an explicit memory budget, preventing OOM on pathological widths.
+pub(super) const MAX_REGRID_CHANNELS: usize = 10_000_000;
 
 /// CASA's `chanFreq` and `chanFreqStep` vectors as `getImFreq` leaves
 /// them for `buildCoordinateSystemCore`.
@@ -128,7 +131,8 @@ pub(super) fn casa_channel_frequencies(
     frequencies_hz: &[f64],
     widths_hz: &[f64],
 ) -> MsResult<CasaChannelFrequencies> {
-    let mut axis = casa_data_channel_frequencies(request, frequencies_hz, widths_hz, usize::MAX)?;
+    let mut axis =
+        casa_data_channel_frequencies(request, frequencies_hz, widths_hz, MAX_REGRID_CHANNELS)?;
     // `getImFreq` reverses `chanFreq` when the order it wants differs from
     // the order the regridder returned, and negates `chanFreqStep`.
     let descending_out = axis.centres_hz.first() > axis.centres_hz.last();
@@ -174,6 +178,11 @@ pub fn centered_numeric_frequencies(
     use LegacyRegridQuantity::{Frequency, OpticalVelocity, RadioVelocity, Wavelength};
 
     let (band, descending) = ascending_band(frequencies_hz, widths_hz)?;
+    if !centre.is_finite() || !bandwidth.is_finite() || !width.is_finite() || !rest_hz.is_finite() {
+        return Err(MsError::InvalidInput(
+            "Regridding parameters must be finite".into(),
+        ));
+    }
     if matches!(quantity, RadioVelocity | OpticalVelocity) && !(rest_hz > 0.0 && rest_hz <= 1e30) {
         return Err(MsError::InvalidInput(
             "Regridding needs a valid rest frequency".into(),
@@ -197,6 +206,11 @@ pub fn centered_numeric_frequencies(
             -C
         };
         let (centre_hz, centre) = if centre > minimum_centre {
+            if matches!(quantity, RadioVelocity) && centre >= C {
+                return Err(MsError::InvalidInput(format!(
+                    "Radio velocity centre {centre} m/s must be less than c"
+                )));
+            }
             (to_hz(centre), centre)
         } else {
             let centre_hz = if matches!(quantity, OpticalVelocity) {
@@ -206,14 +220,29 @@ pub fn centered_numeric_frequencies(
             };
             (centre_hz, to_unit(centre_hz))
         };
-        let interval_hz = |width: f64| {
-            if width > 0.0 && (!matches!(quantity, Wavelength) || width / 2.0 < centre) {
-                2.0 * (to_hz(centre - width / 2.0) - to_hz(centre))
-            } else {
-                -1.0
+        let interval_hz = |span_width: f64| -> MsResult<f64> {
+            if span_width <= 0.0 {
+                return Ok(-1.0);
             }
+            let upper_edge_unit = centre - span_width / 2.0;
+            if matches!(quantity, Wavelength) && upper_edge_unit <= 0.0 {
+                return Ok(-1.0);
+            }
+            if matches!(quantity, OpticalVelocity) && upper_edge_unit <= -C {
+                return Err(MsError::InvalidInput(format!(
+                    "Optical velocity edge {upper_edge_unit} m/s must exceed -c"
+                )));
+            }
+            let converted = 2.0 * (to_hz(upper_edge_unit) - to_hz(centre));
+            if !converted.is_finite() || converted <= 0.0 {
+                return Err(MsError::InvalidInput(
+                    "Requested velocity/wavelength span produced a non-positive frequency width"
+                        .into(),
+                ));
+            }
+            Ok(converted)
         };
-        (centre_hz, interval_hz(bandwidth), interval_hz(width))
+        (centre_hz, interval_hz(bandwidth)?, interval_hz(width)?)
     } else {
         (centre, bandwidth, width)
     };
@@ -319,20 +348,28 @@ fn regrid_chan_bounds(
 ) -> MsResult<Vec<(f64, f64)>> {
     let (band, descending) = ascending_band(frequencies_hz, widths_hz)?;
     if request.nchan == Some(0) {
-        return Err(MsError::VersionError(
+        return Err(MsError::InvalidInput(
             "cube output channel count must be positive".to_string(),
+        ));
+    }
+    if request.start.is_some_and(|start| !start.is_finite())
+        || request.width.is_some_and(|width| !width.is_finite())
+        || !request.rest_frequency_hz.is_finite()
+    {
+        return Err(MsError::InvalidInput(
+            "cube regridding parameters must be finite".to_string(),
         ));
     }
     let rest_hz = request.rest_frequency_hz;
     if request.quantity.is_velocity() && !(rest_hz > 0.0 && rest_hz <= 1e30) {
-        return Err(MsError::VersionError(format!(
+        return Err(MsError::InvalidInput(format!(
             "a velocity cube axis needs a valid rest frequency, got {rest_hz} Hz"
         )));
     }
     let grid = match request.quantity {
         RegridQuantity::Frequency => frequency_grid(request, &band),
-        RegridQuantity::RadioVelocity => radio_velocity_grid(request, &band),
-        RegridQuantity::OpticalVelocity => optical_velocity_grid(request, &band),
+        RegridQuantity::RadioVelocity => radio_velocity_grid(request, &band)?,
+        RegridQuantity::OpticalVelocity => optical_velocity_grid(request, &band)?,
     };
     let wavelength_spacing = request.quantity == RegridQuantity::OpticalVelocity;
     let (centre_hz, bandwidth_hz) = possible_centre_and_bandwidth(wavelength_spacing, &grid, &band);
@@ -372,7 +409,7 @@ fn channel_bounds(
     maximum_channels: usize,
 ) -> MsResult<Vec<(f64, f64)>> {
     if !(span.central_width_hz.is_finite() && span.central_width_hz > 0.0) {
-        return Err(MsError::VersionError(format!(
+        return Err(MsError::InvalidInput(format!(
             "Output channel width must be positive, got {} Hz",
             span.central_width_hz
         )));
@@ -395,36 +432,30 @@ fn channel_bounds(
 }
 
 /// The data channels in ascending order and whether they were descending;
-/// `regridChanBounds` refuses channels in neither order.
+/// refuses non-finite values and channels in neither monotonic order.
 fn ascending_band(frequencies_hz: &[f64], widths_hz: &[f64]) -> MsResult<(Band, bool)> {
     if frequencies_hz.is_empty() || frequencies_hz.len() != widths_hz.len() {
-        return Err(MsError::VersionError(format!(
+        return Err(MsError::InvalidInput(format!(
             "CASA cube regridding needs matching non-empty frequency/width arrays, got {} and {}",
             frequencies_hz.len(),
             widths_hz.len()
         )));
     }
-    let mut descending = false;
-    for pair in frequencies_hz.windows(2) {
-        if pair[1] < pair[0] {
-            descending = true;
-        } else if descending {
-            return Err(MsError::VersionError(
-                "Channel frequencies are neither in ascending nor in descending order. \
-                 Cannot process."
-                    .to_string(),
-            ));
-        }
+    if frequencies_hz.iter().any(|f| !f.is_finite()) || widths_hz.iter().any(|w| !w.is_finite()) {
+        return Err(MsError::InvalidInput(
+            "CASA cube regridding requires finite channel frequencies and widths".to_string(),
+        ));
     }
+    let saw_descending = super::validate_monotonic_channel_order(frequencies_hz)?;
     let mut band = Band {
         frequencies_hz: frequencies_hz.to_vec(),
         widths_hz: widths_hz.iter().map(|width_hz| width_hz.abs()).collect(),
     };
-    if descending {
+    if saw_descending {
         band.frequencies_hz.reverse();
         band.widths_hz.reverse();
     }
-    Ok((band, descending))
+    Ok((band, saw_descending))
 }
 
 /// The `"freq"` branch: `start` moves from the first channel's centre to
@@ -479,13 +510,18 @@ fn velocity_width_hz(
 
 /// The `"vrad"` branch: a radio-velocity start and width become a band
 /// centre and channel width in frequency.
-fn radio_velocity_grid(request: &RegridRequest, band: &Band) -> FrequencyGrid {
+fn radio_velocity_grid(request: &RegridRequest, band: &Band) -> MsResult<FrequencyGrid> {
     let rest_hz = request.rest_frequency_hz;
     let start_is_end = request.start_is_end();
     let channel_width = request.channel_width();
     let mut start = request.start.unwrap_or(UNSET_START);
     let mut centre_is_start = true;
-    let (mut centre_hz, centre_velocity) = if start > -C {
+    let (mut centre_hz, centre_velocity) = if let Some(requested_start) = request.start {
+        if requested_start >= C {
+            return Err(MsError::InvalidInput(format!(
+                "Radio velocity start {requested_start} m/s must be less than c"
+            )));
+        }
         let (frequency_hz, width_hz) = band.first();
         let half_width = if channel_width > 0.0 {
             channel_width
@@ -498,6 +534,11 @@ fn radio_velocity_grid(request: &RegridRequest, band: &Band) -> FrequencyGrid {
         } else {
             start += half_width;
         }
+        if start >= C {
+            return Err(MsError::InvalidInput(format!(
+                "Radio velocity channel edge {start} m/s must be less than c"
+            )));
+        }
         (freq_from_vrad(start, rest_hz), start)
     } else {
         centre_is_start = false;
@@ -505,7 +546,7 @@ fn radio_velocity_grid(request: &RegridRequest, band: &Band) -> FrequencyGrid {
         (centre_hz, vrad(centre_hz, rest_hz))
     };
     let Some(nchan) = request.nchan else {
-        return FrequencyGrid {
+        return Ok(FrequencyGrid {
             centre_hz,
             bandwidth_hz: -1.0,
             channel_width_hz: velocity_width_hz(channel_width, centre_velocity, |velocity| {
@@ -515,7 +556,7 @@ fn radio_velocity_grid(request: &RegridRequest, band: &Band) -> FrequencyGrid {
             start_is_end,
             nchan: ChannelCount::Derived,
             start,
-        };
+        });
     };
     let channel_width_hz = if channel_width > 0.0 {
         2.0 * (freq_from_vrad(centre_velocity - channel_width / 2.0, rest_hz) - centre_hz)
@@ -531,7 +572,7 @@ fn radio_velocity_grid(request: &RegridRequest, band: &Band) -> FrequencyGrid {
         }
         centre_is_start = false;
     }
-    FrequencyGrid {
+    Ok(FrequencyGrid {
         centre_hz,
         bandwidth_hz,
         channel_width_hz,
@@ -539,19 +580,24 @@ fn radio_velocity_grid(request: &RegridRequest, band: &Band) -> FrequencyGrid {
         start_is_end,
         nchan: ChannelCount::Given(nchan),
         start,
-    }
+    })
 }
 
 /// The `"vopt"` branch: an optical-velocity start and width become a band
 /// centre, bandwidth and channel width in frequency, and `nchan` is spent.
-fn optical_velocity_grid(request: &RegridRequest, band: &Band) -> FrequencyGrid {
+fn optical_velocity_grid(request: &RegridRequest, band: &Band) -> MsResult<FrequencyGrid> {
     let rest_hz = request.rest_frequency_hz;
     let start_is_end = request.start_is_end();
     let channel_width = request.channel_width();
     let mut start = request.start.unwrap_or(UNSET_START);
     let mut centre_is_start = true;
     let (frequency_hz, width_hz) = band.first();
-    let (mut centre_hz, mut centre_velocity) = if start > -C {
+    let (mut centre_hz, mut centre_velocity) = if let Some(requested_start) = request.start {
+        if requested_start <= -C {
+            return Err(MsError::InvalidInput(format!(
+                "Optical velocity start {requested_start} m/s must exceed -c"
+            )));
+        }
         let half_width = if channel_width > 0.0 {
             channel_width
         } else {
@@ -563,6 +609,11 @@ fn optical_velocity_grid(request: &RegridRequest, band: &Band) -> FrequencyGrid 
         } else {
             start += half_width;
         }
+        if start <= -C {
+            return Err(MsError::InvalidInput(format!(
+                "Optical velocity channel edge {start} m/s must exceed -c"
+            )));
+        }
         (freq_from_vopt(start, rest_hz), start)
     } else {
         centre_is_start = false;
@@ -571,7 +622,12 @@ fn optical_velocity_grid(request: &RegridRequest, band: &Band) -> FrequencyGrid 
         (centre_hz, vopt(centre_hz, rest_hz))
     };
     let Some(nchan) = request.nchan else {
-        return FrequencyGrid {
+        if channel_width > 0.0 && centre_velocity - channel_width / 2.0 <= -C {
+            return Err(MsError::InvalidInput(
+                "Optical velocity channel width crosses the v = -c pole".to_string(),
+            ));
+        }
+        return Ok(FrequencyGrid {
             centre_hz,
             bandwidth_hz: -1.0,
             channel_width_hz: velocity_width_hz(channel_width, centre_velocity, |velocity| {
@@ -581,27 +637,47 @@ fn optical_velocity_grid(request: &RegridRequest, band: &Band) -> FrequencyGrid 
             start_is_end,
             nchan: ChannelCount::Derived,
             start,
-        };
+        });
     };
     let nchan = nchan as f64;
     let divide_by_two = if centre_is_start { 1.0 } else { 0.5 };
     let velocity_width = if channel_width > 0.0 {
         channel_width
     } else {
-        (vopt(frequency_hz - width_hz, rest_hz) - vopt(frequency_hz + width_hz, rest_hz)).abs()
+        // Measure the default native channel width (±width_hz/2) near the
+        // grid's midpoint frequency so `nchan` channels of `default_width_hz`
+        // fit the span (fixing CASA `MSTransformRegridder.cc:1703`'s missing
+        // `/ 2.` and band-bottom frequency evaluation).
+        let est_mid_hz = if centre_is_start {
+            if start_is_end {
+                centre_hz - nchan * width_hz / 2.0
+            } else {
+                centre_hz + nchan * width_hz / 2.0
+            }
+        } else {
+            centre_hz
+        };
+        let ref_hz = if est_mid_hz > width_hz / 2.0 {
+            est_mid_hz
+        } else if centre_hz > width_hz / 2.0 {
+            centre_hz
+        } else {
+            frequency_hz
+        };
+        (vopt(ref_hz - width_hz / 2.0, rest_hz) - vopt(ref_hz + width_hz / 2.0, rest_hz)).abs()
     };
     // "Start is end in velocity".
-    let bandwidth_upper_end_hz = if centre_is_start && !start_is_end {
-        freq_from_vopt(
-            centre_velocity - nchan * velocity_width * divide_by_two,
-            rest_hz,
-        )
+    let bandwidth_end_velocity = if centre_is_start && !start_is_end {
+        centre_velocity - nchan * velocity_width * divide_by_two
     } else {
-        freq_from_vopt(
-            centre_velocity + nchan * velocity_width * divide_by_two,
-            rest_hz,
-        )
+        centre_velocity + nchan * velocity_width * divide_by_two
     };
+    if bandwidth_end_velocity <= -C {
+        return Err(MsError::InvalidInput(format!(
+            "Optical velocity band edge {bandwidth_end_velocity} m/s must exceed -c"
+        )));
+    }
+    let bandwidth_upper_end_hz = freq_from_vopt(bandwidth_end_velocity, rest_hz);
     let bandwidth_hz = (bandwidth_upper_end_hz - centre_hz).abs() / divide_by_two;
     if centre_is_start {
         if start_is_end {
@@ -609,16 +685,26 @@ fn optical_velocity_grid(request: &RegridRequest, band: &Band) -> FrequencyGrid 
         } else {
             centre_velocity -= nchan * velocity_width / 2.0;
         }
+        if centre_velocity <= -C {
+            return Err(MsError::InvalidInput(format!(
+                "Optical velocity centre {centre_velocity} m/s must exceed -c"
+            )));
+        }
         centre_hz = freq_from_vopt(centre_velocity, rest_hz);
         centre_is_start = false;
     }
     let channel_width_hz = if channel_width > 0.0 {
+        if centre_velocity - channel_width / 2.0 <= -C {
+            return Err(MsError::InvalidInput(
+                "Optical velocity channel width crosses the v = -c pole".to_string(),
+            ));
+        }
         2.0 * (freq_from_vopt(centre_velocity - channel_width / 2.0, rest_hz)
             - freq_from_vopt(centre_velocity, rest_hz))
     } else {
         -1.0
     };
-    FrequencyGrid {
+    Ok(FrequencyGrid {
         centre_hz,
         bandwidth_hz,
         channel_width_hz,
@@ -626,7 +712,7 @@ fn optical_velocity_grid(request: &RegridRequest, band: &Band) -> FrequencyGrid 
         start_is_end,
         nchan: ChannelCount::Spent,
         start,
-    }
+    })
 }
 
 /// `theRegridCenterF` and `theRegridBWF`: the band centre kept within the
@@ -690,8 +776,8 @@ fn possible_centre_and_bandwidth(
                 // centre that is a centre with whole channel widths.
                 bandwidth_hz = if !centre_is_start {
                     2.0 * f64::min(
-                        centre_hz - first_hz - first_width_hz,
-                        last_hz + last_width_hz - centre_hz,
+                        centre_hz - (first_hz - first_width_hz / 2.0),
+                        (last_hz + last_width_hz / 2.0) - centre_hz,
                     )
                 } else if grid.start_is_end {
                     whole_channels(centre_hz - band.lower_edge_hz())
@@ -715,18 +801,19 @@ fn possible_centre_and_bandwidth(
     } else {
         1.0
     };
-    // CASA's truncation measures the lower margin from `transNewXin[0]`
-    // plus (not minus) half its width, and its fallback adds the last
-    // channel's width where it means its frequency; both are kept.
+    // Truncate symmetrically around `centre_hz` to the data edges
+    // (`[first_hz - first_width_hz / 2, last_hz + last_width_hz / 2]`).
+    // When less than one channel fits, fall back to the full data band
+    // (fixing CASA `MSTransformRegridder.cc:2137`'s `transCHAN_WIDTH` typo
+    // where it meant `transNewXin[oldNUM_CHAN - 1]`).
     let truncate = |centre_hz: &mut f64, bandwidth_hz: &mut f64| {
         *bandwidth_hz = f64::min(
             (last_hz + last_width_hz / 2.0 - *centre_hz).abs(),
-            (*centre_hz - first_hz + first_width_hz / 2.0).abs(),
+            (*centre_hz - (first_hz - first_width_hz / 2.0)).abs(),
         ) * 2.0;
         if *bandwidth_hz < first_width_hz {
-            *centre_hz =
-                (first_hz + last_width_hz + last_width_hz / 2.0 - first_width_hz / 2.0) / 2.0;
-            *bandwidth_hz = last_width_hz - first_hz + last_width_hz / 2.0 + first_width_hz / 2.0;
+            *centre_hz = (first_hz - first_width_hz / 2.0 + last_hz + last_width_hz / 2.0) / 2.0;
+            *bandwidth_hz = last_hz - first_hz + last_width_hz / 2.0 + first_width_hz / 2.0;
         }
     };
     if (centre_hz + bandwidth_hz / 2.0) - band.upper_edge_hz() > range_tolerance_hz {
@@ -767,7 +854,7 @@ fn central_channel_width(
             |smallest, width| if width < smallest { width } else { smallest },
         );
     if width_hz < smallest_hz - 1.0 {
-        return Err(MsError::VersionError(format!(
+        return Err(MsError::InvalidInput(format!(
             "Requested new channel width ({width_hz} Hz) is smaller than smallest original \
              channel width which is {smallest_hz} Hz"
         )));
@@ -918,7 +1005,7 @@ fn velocity_bounds(
         velocity_width
     };
     if !(width.is_finite() && width > 0.0) {
-        return Err(MsError::VersionError(format!(
+        return Err(MsError::InvalidInput(format!(
             "cube output channel velocity width must be positive, got {width} m/s"
         )));
     }

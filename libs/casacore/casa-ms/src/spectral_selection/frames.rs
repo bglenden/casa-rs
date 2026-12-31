@@ -4,15 +4,11 @@ use super::*;
 
 pub(super) fn uses_native_source_interpolation(axis_config: &CubeAxisConfig) -> bool {
     axis_config.start.is_none()
-        && matches!(
-            axis_config.width,
-            Some(CubeAxisValue::VelocityMs { ms, .. }) if ms < 0.0
-        )
-        || axis_config.start.is_none()
-            && matches!(
-                axis_config.width,
-                Some(CubeAxisValue::Doppler { value, .. }) if value < 0.0
-            )
+        && match axis_config.width {
+            Some(CubeAxisValue::VelocityMs { ms, .. }) => ms < 0.0,
+            Some(CubeAxisValue::Doppler { value, .. }) => value < 0.0,
+            _ => false,
+        }
 }
 
 pub(super) fn spectral_frame_observatory(
@@ -38,7 +34,7 @@ pub(super) fn effective_output_frequency_ref(
     let start_frame = cube_axis_explicit_frame(axis_config.start.as_ref());
     let width_frame = cube_axis_explicit_frame(axis_config.width.as_ref());
     match (start_frame, width_frame) {
-        (Some(left), Some(right)) if left != right => Err(MsError::VersionError(format!(
+        (Some(left), Some(right)) if left != right => Err(MsError::InvalidInput(format!(
             "cube axis start frame {left} and width frame {right} disagree"
         ))),
         (Some(frame), _) | (_, Some(frame)) => Ok(frame),
@@ -59,7 +55,7 @@ pub(super) fn required_rest_frequency_hz(
     value: &impl std::fmt::Debug,
 ) -> MsResult<f64> {
     rest_frequency_hz.ok_or_else(|| {
-        MsError::VersionError(format!(
+        MsError::InvalidInput(format!(
             "cube axis value {value:?} requires a rest frequency"
         ))
     })
@@ -81,7 +77,7 @@ pub fn convert_frequency_to_frame(
     let frame = derived_engine
         .spectral_frame_observatory(row_time_mjd_sec, field_id)
         .map_err(|error| {
-            MsError::VersionError(format!(
+            MsError::InvalidInput(format!(
                 "build spectral frame for field {field_id}: {error}"
             ))
         })?;
@@ -124,6 +120,26 @@ pub(crate) fn convert_frequency_to_frame_with_frames(
         .map(|conversion| conversion.convert_hz(frequency_hz))
 }
 
+/// Convert a slice of frequencies between spectral frames, preparing the
+/// conversion once for the entire channel vector.
+pub(super) fn convert_frequencies_to_frame_with_frames(
+    source_freq_ref: FrequencyRef,
+    target_freq_ref: FrequencyRef,
+    frequencies_hz: &[f64],
+    source_frame: Option<&MeasFrame>,
+    target_frame: Option<&MeasFrame>,
+) -> MsResult<Vec<f64>> {
+    if source_freq_ref == target_freq_ref {
+        return Ok(frequencies_hz.to_vec());
+    }
+    let conversion =
+        prepare_frequency_conversion(source_freq_ref, target_freq_ref, source_frame, target_frame)?;
+    Ok(frequencies_hz
+        .iter()
+        .map(|&frequency_hz| conversion.convert_hz(frequency_hz))
+        .collect())
+}
+
 /// [`PreparedFrequencyConversion::new`], its error as the MS's.
 pub(super) fn prepare_frequency_conversion(
     source_freq_ref: FrequencyRef,
@@ -133,27 +149,52 @@ pub(super) fn prepare_frequency_conversion(
 ) -> MsResult<PreparedFrequencyConversion> {
     PreparedFrequencyConversion::new(source_freq_ref, target_freq_ref, source_frame, target_frame)
         .map_err(|error| {
-            MsError::VersionError(format!(
+            MsError::InvalidInput(format!(
                 "prepare frequency conversion from {source_freq_ref} to {target_freq_ref}: {error}"
             ))
         })
 }
 
 /// Convert one scalar frequency into a doppler velocity in m/s using the given
-/// rest frequency and velocity definition.
+/// rest frequency and velocity definition (`RADIO`, `Z`, or `BETA`).
 pub fn velocity_ms_from_frequency_hz(
     frequency_hz: f64,
     rest_frequency_hz: f64,
     doppler_ref: DopplerRef,
 ) -> MsResult<f64> {
-    MDoppler::new(frequency_hz / rest_frequency_hz, DopplerRef::RATIO)
+    if !frequency_hz.is_finite() || frequency_hz <= 0.0 {
+        return Err(MsError::InvalidInput(format!(
+            "frequency must be finite and positive, got {frequency_hz} Hz"
+        )));
+    }
+    if !rest_frequency_hz.is_finite() || rest_frequency_hz <= 0.0 {
+        return Err(MsError::InvalidInput(format!(
+            "rest frequency must be finite and positive, got {rest_frequency_hz} Hz"
+        )));
+    }
+    if !matches!(
+        doppler_ref,
+        DopplerRef::RADIO | DopplerRef::Z | DopplerRef::BETA
+    ) {
+        return Err(MsError::InvalidInput(format!(
+            "doppler definition {doppler_ref} does not represent a velocity in m/s"
+        )));
+    }
+    let velocity_ms = MDoppler::new(frequency_hz / rest_frequency_hz, DopplerRef::RATIO)
         .convert_to(doppler_ref, &MeasFrame::new())
         .map(|doppler| doppler.value() * SPEED_OF_LIGHT_M_S)
         .map_err(|error| {
-            MsError::VersionError(format!(
+            MsError::InvalidInput(format!(
                 "convert frequency {frequency_hz} Hz to {doppler_ref} velocity: {error}"
             ))
-        })
+        })?;
+    if !velocity_ms.is_finite() {
+        return Err(MsError::InvalidInput(format!(
+            "velocity conversion for {frequency_hz} Hz / {rest_frequency_hz} Hz ({doppler_ref}) \
+             was not finite"
+        )));
+    }
+    Ok(velocity_ms)
 }
 
 pub(super) fn convert_channel_widths_to_frame_with_frame(
@@ -182,7 +223,7 @@ pub(super) fn convert_channel_widths_to_frame_with_frames(
     target_frame: &MeasFrame,
 ) -> MsResult<Vec<f64>> {
     if source_channel_frequencies_hz.len() != source_channel_widths_hz.len() {
-        return Err(MsError::VersionError(format!(
+        return Err(MsError::InvalidInput(format!(
             "frequency/width arrays must match for frame conversion, got {} and {}",
             source_channel_frequencies_hz.len(),
             source_channel_widths_hz.len()
@@ -194,27 +235,21 @@ pub(super) fn convert_channel_widths_to_frame_with_frames(
             .map(|width_hz| width_hz.abs())
             .collect());
     }
-    source_channel_frequencies_hz
+    let conversion = prepare_frequency_conversion(
+        source_freq_ref,
+        target_freq_ref,
+        Some(source_frame),
+        Some(target_frame),
+    )?;
+    Ok(source_channel_frequencies_hz
         .iter()
         .copied()
         .zip(source_channel_widths_hz.iter().copied())
         .map(|(frequency_hz, width_hz)| {
             let half_width_hz = width_hz.abs() / 2.0;
-            let upper_hz = convert_frequency_to_frame_with_frames(
-                source_freq_ref,
-                target_freq_ref,
-                frequency_hz + half_width_hz,
-                Some(source_frame),
-                Some(target_frame),
-            )?;
-            let lower_hz = convert_frequency_to_frame_with_frames(
-                source_freq_ref,
-                target_freq_ref,
-                frequency_hz - half_width_hz,
-                Some(source_frame),
-                Some(target_frame),
-            )?;
-            Ok((upper_hz - lower_hz).abs())
+            let upper_hz = conversion.convert_hz(frequency_hz + half_width_hz);
+            let lower_hz = conversion.convert_hz(frequency_hz - half_width_hz);
+            (upper_hz - lower_hz).abs()
         })
-        .collect()
+        .collect())
 }

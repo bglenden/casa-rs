@@ -158,39 +158,37 @@ fn output_selection_helpers_cover_nearest_and_interpolation_cases() {
 #[test]
 fn casa_grid_frequency_channel_map_uses_casa_intermediate_grid_thresholds() {
     let source = (0..12).map(|index| index as f64 * 10.0).collect::<Vec<_>>();
-    let linear_direct = vec![5.0, 20.0, 35.0];
+    // CASA FTMachine.cc:729 enters the intermediate grid for any `width > 1.0`.
+    let linear_direct = vec![5.0, 15.0, 25.0];
     let (grid, channel_map) =
         casa_grid_frequency_channel_map(&source, &linear_direct, &[], CubeInterpolation::Linear);
     assert_eq!(grid, linear_direct);
     assert_eq!(channel_map, vec![Some(0), Some(1), Some(2)]);
 
-    let linear_threshold = vec![0.0, 20.0, 40.0];
+    let linear_1_5x = vec![5.0, 20.0, 35.0];
     let (grid, channel_map) =
-        casa_grid_frequency_channel_map(&source, &linear_threshold, &[], CubeInterpolation::Linear);
-    assert_eq!(grid, linear_threshold);
-    assert_eq!(channel_map, vec![Some(0), Some(1), Some(2)]);
-
-    let linear_wide = vec![0.0, 25.0, 50.0];
-    let (grid, channel_map) =
-        casa_grid_frequency_channel_map(&source, &linear_wide, &[], CubeInterpolation::Linear);
-    assert_ne!(grid, linear_wide);
-    assert!(grid.len() > linear_wide.len());
+        casa_grid_frequency_channel_map(&source, &linear_1_5x, &[], CubeInterpolation::Linear);
+    assert!(grid.len() > linear_1_5x.len());
     assert!(channel_map.iter().any(Option::is_some));
 
-    let cubic_direct = vec![0.0, 40.0, 80.0];
+    let cubic_3x = vec![0.0, 30.0, 60.0];
     let (grid, channel_map) =
-        casa_grid_frequency_channel_map(&source, &cubic_direct, &[], CubeInterpolation::Cubic);
-    assert_eq!(grid, cubic_direct);
-    assert_eq!(channel_map, vec![Some(0), Some(1), Some(2)]);
+        casa_grid_frequency_channel_map(&source, &cubic_3x, &[], CubeInterpolation::Cubic);
+    assert!(grid.len() > cubic_3x.len());
+    assert!(channel_map.iter().any(Option::is_some));
 }
 
 #[test]
-fn parse_rest_frequency_supports_bare_mhz_and_frequency_units() {
+fn parse_rest_frequency_supports_bare_hz_and_frequency_units() {
     assert_eq!(
-        parse_rest_frequency_hz("1420.405752").unwrap(),
-        1.420405752e9
+        parse_rest_frequency_hz("1420405752").unwrap(),
+        1.420_405_752e9
     );
     assert_eq!(parse_rest_frequency_hz("1.25GHz").unwrap(), 1.25e9);
+    assert_eq!(
+        parse_rest_frequency_hz("1420.405752MHz").unwrap(),
+        1.420_405_752e9
+    );
 }
 
 #[test]
@@ -357,7 +355,7 @@ fn linear_contributions_do_not_extrapolate_below_first_channel_center() {
 }
 
 #[test]
-fn linear_contributions_tolerate_sub_hz_roundoff_at_low_edge() {
+fn linear_contributions_reject_sub_hz_below_low_edge() {
     let contributions = linear_channel_contributions(
         &[
             999_988_750.387_0,
@@ -459,20 +457,26 @@ fn cubedata_axis_lands_on_casa_frequencies_for_inexact_source_channels() {
 }
 
 #[test]
-fn channel_mode_single_output_width_uses_selected_channel_bin() {
+fn channel_mode_single_output_width_preserves_signed_casa_step() {
     let all: Vec<_> = (0..20).map(|index| 1.0e9 + index as f64 * 50.0e6).collect();
     let widths = vec![50.0e6; all.len()];
     assert_eq!(
-        channel_mode_single_output_width_hz(&all, &widths, 0, 1).unwrap(),
-        50.0e6
+        casa_transformed_channel_mode_output_channels(&all, &widths, 0, 1, Some(1))
+            .unwrap()
+            .steps_hz,
+        vec![50.0e6]
     );
     assert_eq!(
-        channel_mode_single_output_width_hz(&all, &widths, 0, 2).unwrap(),
-        100.0e6
+        casa_transformed_channel_mode_output_channels(&all, &widths, 0, 2, Some(1))
+            .unwrap()
+            .steps_hz,
+        vec![100.0e6]
     );
     assert_eq!(
-        channel_mode_single_output_width_hz(&all, &widths, 9, -2).unwrap(),
-        100.0e6
+        casa_transformed_channel_mode_output_channels(&all, &widths, 9, -2, Some(1))
+            .unwrap()
+            .steps_hz,
+        vec![-100.0e6]
     );
 }
 
@@ -1118,6 +1122,7 @@ fn row_output_channel_contributions_batch_rejects_width_mismatch() {
         interpolation_uses_native_source_frequencies: false,
         output_frame_reference_time_mjd_sec: 59_000.0 * 86_400.0,
         output_frame_field_id: 0,
+        output_phase_center: None,
         output_channel_frequencies_hz: vec![1.0e9],
         output_channel_table_hz: None,
         output_channel_widths_hz: vec![5.0e7],
@@ -1143,6 +1148,7 @@ fn row_output_channel_contributions_batch_uses_native_interpolation_when_request
         interpolation_uses_native_source_frequencies: true,
         output_frame_reference_time_mjd_sec: 59_000.0 * 86_400.0,
         output_frame_field_id: 0,
+        output_phase_center: None,
         output_channel_frequencies_hz: vec![1.05e9],
         output_channel_table_hz: None,
         output_channel_widths_hz: vec![5.0e7],
@@ -1178,6 +1184,7 @@ fn cube_source_support_is_empty_for_output_planes_outside_the_source_axis() {
         interpolation_uses_native_source_frequencies: false,
         output_frame_reference_time_mjd_sec: 59_000.0 * 86_400.0,
         output_frame_field_id: 0,
+        output_phase_center: None,
         output_channel_frequencies_hz: vec![2.0e9],
         output_channel_table_hz: None,
         output_channel_widths_hz: vec![1.0e6],
@@ -1209,14 +1216,16 @@ fn spectral_interpolation_contributions_cover_nearest_and_cubic_paths() {
     assert_eq!(nearest[0].source_channel, 1);
 
     let cubic = spectral_interpolation_contributions(
-        &[10.0, 20.0, 30.0],
-        &[10.0, 20.0, 30.0],
-        &[10.0, 10.0, 10.0],
+        &[10.0, 20.0, 30.0, 40.0],
+        &[10.0, 20.0, 30.0, 40.0],
+        &[10.0; 4],
         CubeInterpolation::Cubic,
-        15.0,
+        25.0,
     );
-    assert_eq!(cubic.len(), 2);
-    assert!((cubic[0].factor + cubic[1].factor - 1.0).abs() < 1.0e-6);
+    assert_eq!(cubic.len(), 4);
+    let weights: Vec<f32> = cubic.iter().map(|c| c.factor).collect();
+    assert_eq!(weights, vec![-0.0625, 0.5625, 0.5625, -0.0625]);
+    assert!((weights.iter().sum::<f32>() - 1.0).abs() < 1.0e-6);
 }
 
 #[test]
