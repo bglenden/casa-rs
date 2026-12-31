@@ -7,8 +7,9 @@ pub(super) type DataReadResult = (
     VisibilityComplexSamples,
     usize,
     VisibilityBufferColumnReport,
+    u64,
 );
-pub(super) type BoolChannelReadResult = (Vec<bool>, usize, VisibilityBufferColumnReport);
+pub(super) type BoolChannelReadResult = (Vec<bool>, usize, VisibilityBufferColumnReport, u64);
 pub(super) type FloatReadResult = (
     VisibilityFloatSamples,
     usize,
@@ -16,6 +17,15 @@ pub(super) type FloatReadResult = (
     u64,
 );
 pub(super) type UvwReadResult = (Vec<f64>, VisibilityBufferColumnReport);
+
+#[derive(Clone, Copy)]
+pub(super) struct ChannelReadSpec<'a> {
+    pub(super) column_name: &'a str,
+    pub(super) row_indices: &'a [usize],
+    pub(super) channel_start: usize,
+    pub(super) channel_count: usize,
+    pub(super) full_channel_hint: Option<usize>,
+}
 
 pub(super) struct ParallelVisibilityReads {
     pub(super) data: TimedRead<DataReadResult>,
@@ -39,6 +49,61 @@ pub(super) struct ScalarColumnExistingBuffers {
     pub(super) observation_ids: Option<Vec<i32>>,
     pub(super) scan_numbers: Option<Vec<i32>>,
     pub(super) state_ids: Option<Vec<i32>>,
+}
+
+impl ScalarColumnExistingBuffers {
+    pub(super) fn take_for_request(
+        request: &VisibilityBufferRequest,
+        buffer: &mut VisibilityBuffer,
+    ) -> Self {
+        Self {
+            antenna1: request
+                .include_antenna_ids
+                .then(|| buffer.antenna1.take())
+                .flatten(),
+            antenna2: request
+                .include_antenna_ids
+                .then(|| buffer.antenna2.take())
+                .flatten(),
+            data_desc_ids: request
+                .include_data_desc_ids
+                .then(|| buffer.data_desc_ids.take())
+                .flatten(),
+            field_ids: request
+                .include_field_ids
+                .then(|| buffer.field_ids.take())
+                .flatten(),
+            flag_row: request
+                .include_flag_row
+                .then(|| buffer.flag_row.take())
+                .flatten(),
+            time: request.include_time.then(|| buffer.time.take()).flatten(),
+            interval: request
+                .include_interval
+                .then(|| buffer.interval.take())
+                .flatten(),
+            exposure: request
+                .include_exposure
+                .then(|| buffer.exposure.take())
+                .flatten(),
+            array_ids: request
+                .include_array_ids
+                .then(|| buffer.array_ids.take())
+                .flatten(),
+            observation_ids: request
+                .include_observation_ids
+                .then(|| buffer.observation_ids.take())
+                .flatten(),
+            scan_numbers: request
+                .include_scan_numbers
+                .then(|| buffer.scan_numbers.take())
+                .flatten(),
+            state_ids: request
+                .include_state_ids
+                .then(|| buffer.state_ids.take())
+                .flatten(),
+        }
+    }
 }
 
 pub(super) struct ScalarColumnReadResult {
@@ -67,6 +132,18 @@ pub(super) fn join_visibility_buffer_worker<T>(
                 .map_err(|_| invalid_input("visibility buffer read worker panicked".to_string()))?
         })
         .transpose()
+}
+
+pub(super) fn is_typed_fast_path_unsupported(error: &casa_tables::TableError) -> bool {
+    let casa_tables::TableError::Storage(message) = error else {
+        return false;
+    };
+    message.contains("require a lazy disk-backed table")
+        || message.contains("do not support pending array-cell overrides")
+        || message.contains("do not support virtual columns")
+        || message.contains("require a plain table")
+        || message.contains("only as a whole column")
+        || message.contains("require an f64 destination")
 }
 
 pub(super) fn read_scalar_columns(
@@ -126,20 +203,21 @@ pub(super) fn read_scalar_columns(
     let mut columns = ms
         .main_table()
         .required_scalar_columns_owned_for_rows(&column_names, &request.row_indices)?;
+    let row_count = request.row_indices.len();
 
     if request.include_antenna_ids {
         let (antenna1, report) = take_i32_scalar_column(
             ms,
             "ANTENNA1",
             &mut columns,
-            request.row_indices.len(),
+            row_count,
             existing.antenna1.take(),
         )?;
         let (antenna2, report2) = take_i32_scalar_column(
             ms,
             "ANTENNA2",
             &mut columns,
-            request.row_indices.len(),
+            row_count,
             existing.antenna2.take(),
         )?;
         result.antenna1 = Some(antenna1);
@@ -152,7 +230,7 @@ pub(super) fn read_scalar_columns(
             ms,
             "DATA_DESC_ID",
             &mut columns,
-            request.row_indices.len(),
+            row_count,
             existing.data_desc_ids.take(),
         )?;
         result.data_desc_ids = Some(data_desc_ids);
@@ -163,7 +241,7 @@ pub(super) fn read_scalar_columns(
             ms,
             "FIELD_ID",
             &mut columns,
-            request.row_indices.len(),
+            row_count,
             existing.field_ids.take(),
         )?;
         result.field_ids = Some(field_ids);
@@ -174,20 +252,15 @@ pub(super) fn read_scalar_columns(
             ms,
             "FLAG_ROW",
             &mut columns,
-            request.row_indices.len(),
+            row_count,
             existing.flag_row.take(),
         )?;
         result.flag_row = Some(flag_row);
         result.reports.push(report);
     }
     if request.include_time {
-        let (time, report) = take_f64_scalar_column(
-            ms,
-            "TIME",
-            &mut columns,
-            request.row_indices.len(),
-            existing.time.take(),
-        )?;
+        let (time, report) =
+            take_f64_scalar_column(ms, "TIME", &mut columns, row_count, existing.time.take())?;
         result.time = Some(time);
         result.reports.push(report);
     }
@@ -196,7 +269,7 @@ pub(super) fn read_scalar_columns(
             ms,
             "INTERVAL",
             &mut columns,
-            request.row_indices.len(),
+            row_count,
             existing.interval.take(),
         )?;
         result.interval = Some(interval);
@@ -207,7 +280,7 @@ pub(super) fn read_scalar_columns(
             ms,
             "EXPOSURE",
             &mut columns,
-            request.row_indices.len(),
+            row_count,
             existing.exposure.take(),
         )?;
         result.exposure = Some(exposure);
@@ -218,7 +291,7 @@ pub(super) fn read_scalar_columns(
             ms,
             "ARRAY_ID",
             &mut columns,
-            request.row_indices.len(),
+            row_count,
             existing.array_ids.take(),
         )?;
         result.array_ids = Some(array_ids);
@@ -229,7 +302,7 @@ pub(super) fn read_scalar_columns(
             ms,
             "OBSERVATION_ID",
             &mut columns,
-            request.row_indices.len(),
+            row_count,
             existing.observation_ids.take(),
         )?;
         result.observation_ids = Some(observation_ids);
@@ -240,7 +313,7 @@ pub(super) fn read_scalar_columns(
             ms,
             "SCAN_NUMBER",
             &mut columns,
-            request.row_indices.len(),
+            row_count,
             existing.scan_numbers.take(),
         )?;
         result.scan_numbers = Some(scan_numbers);
@@ -251,7 +324,7 @@ pub(super) fn read_scalar_columns(
             ms,
             "STATE_ID",
             &mut columns,
-            request.row_indices.len(),
+            row_count,
             existing.state_ids.take(),
         )?;
         result.state_ids = Some(state_ids);
@@ -260,23 +333,34 @@ pub(super) fn read_scalar_columns(
     Ok(result)
 }
 
-pub(super) fn validate_source_partition(
+pub(super) fn validate_request_channel_bounds(request: &VisibilityBufferRequest) -> MsResult<()> {
+    if request.channel_count == 0 {
+        return Err(invalid_input(
+            "channel_count must be greater than zero".to_string(),
+        ));
+    }
+    let requested_end = request
+        .channel_start
+        .checked_add(request.channel_count)
+        .ok_or_else(|| invalid_input("visibility buffer channel range overflow".to_string()))?;
+    if let Some(source_partition) = &request.source_partition
+        && requested_end > source_partition.shape.channel_count
+    {
+        return Err(invalid_input(format!(
+            "requested channel range {}..{} exceeds source partition channel count {}",
+            request.channel_start, requested_end, source_partition.shape.channel_count
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_source_partition_corr_count(
     request: &VisibilityBufferRequest,
     corr_count: usize,
 ) -> MsResult<()> {
     let Some(source_partition) = &request.source_partition else {
         return Ok(());
     };
-    let requested_end = request
-        .channel_start
-        .checked_add(request.channel_count)
-        .ok_or_else(|| invalid_input("visibility buffer channel range overflow".to_string()))?;
-    if requested_end > source_partition.shape.channel_count {
-        return Err(invalid_input(format!(
-            "requested channel range {}..{} exceeds source partition channel count {}",
-            request.channel_start, requested_end, source_partition.shape.channel_count
-        )));
-    }
     if corr_count != 0 && corr_count != source_partition.shape.corr_count {
         return Err(invalid_input(format!(
             "visibility buffer correlation count {corr_count} does not match source partition correlation count {}",
@@ -314,222 +398,410 @@ pub(super) fn ensure_typed_channel_block_shape(
 
 pub(super) fn channel_block_report(
     ms: &MeasurementSet,
-    column_name: &str,
+    spec: ChannelReadSpec<'_>,
     primitive: PrimitiveType,
-    channel_start: usize,
-    channel_count: usize,
     corr_count: usize,
-    row_count: usize,
+    full_channel_count: Option<usize>,
 ) -> MsResult<VisibilityBufferColumnReport> {
     column_report(ColumnReportInput {
         table: ms.main_table(),
-        column_name,
+        column_name: spec.column_name,
         primitive,
         channelized: true,
-        channel_start,
-        requested_channels: channel_count,
+        channel_start: spec.channel_start,
+        requested_channels: spec.channel_count,
+        full_channel_count: full_channel_count.or(spec.full_channel_hint),
         elements_per_channel_or_row: corr_count,
-        row_count,
+        row_count: spec.row_indices.len(),
     })
+}
+
+fn pack_2d_channel_cells_fallback<T: Copy>(
+    spec: ChannelReadSpec<'_>,
+    cells: &[Option<ArrayValue>],
+    optional_undefined: bool,
+    expected_type: &str,
+    extract: fn(&ArrayValue) -> Option<&ndarray::ArrayD<T>>,
+    out: &mut Vec<T>,
+) -> MsResult<Option<(usize, usize, u64)>> {
+    let channel_end = spec
+        .channel_start
+        .checked_add(spec.channel_count)
+        .ok_or_else(|| invalid_input("visibility buffer channel range overflow".to_string()))?;
+    if cells.len() != spec.row_indices.len() {
+        return Err(invalid_input(format!(
+            "{} fallback read returned {} rows, expected {}",
+            spec.column_name,
+            cells.len(),
+            spec.row_indices.len()
+        )));
+    }
+    let mut typed_cells = Vec::with_capacity(cells.len());
+    let mut corr_count = None::<usize>;
+    let mut max_full_channels = 0usize;
+    for (row_slot, cell) in cells.iter().enumerate() {
+        let Some(cell) = cell else {
+            if optional_undefined {
+                return Ok(None);
+            }
+            return Err(invalid_input(format!(
+                "required visibility column {} is undefined for the selected rows",
+                spec.column_name
+            )));
+        };
+        let typed = extract(cell).ok_or_else(|| {
+            column_type_error(spec.column_name, expected_type, cell.primitive_type())
+        })?;
+        let shape = typed.shape();
+        if shape.len() != 2 {
+            return Err(invalid_input(format!(
+                "{} row {row_slot} must be rank-2, found rank {}",
+                spec.column_name,
+                shape.len()
+            )));
+        }
+        if shape[0] == 0 {
+            return Err(invalid_input(format!(
+                "{} row {row_slot} has empty axis 0",
+                spec.column_name
+            )));
+        }
+        if *corr_count.get_or_insert(shape[0]) != shape[0] {
+            return Err(invalid_input(format!(
+                "{} row {row_slot} correlation count {} does not match expected {}",
+                spec.column_name,
+                shape[0],
+                corr_count.unwrap_or(0)
+            )));
+        }
+        if channel_end > shape[1] {
+            return Err(invalid_input(format!(
+                "{} row {row_slot} channel range {}..{channel_end} exceeds stored channel count {}",
+                spec.column_name, spec.channel_start, shape[1]
+            )));
+        }
+        max_full_channels = max_full_channels.max(shape[1]);
+        typed_cells.push(typed);
+    }
+    let corr_count = corr_count.ok_or_else(|| {
+        invalid_input(format!("{} has no defined selected rows", spec.column_name))
+    })?;
+    let sample_count = spec
+        .channel_count
+        .checked_mul(cells.len())
+        .and_then(|count| count.checked_mul(corr_count))
+        .ok_or_else(|| invalid_input(format!("{} sample count overflow", spec.column_name)))?;
+    out.clear();
+    out.reserve(sample_count);
+    for channel in spec.channel_start..channel_end {
+        for cell in &typed_cells {
+            for corr in 0..corr_count {
+                out.push(cell[[corr, channel]]);
+            }
+        }
+    }
+    let copied_bytes = (sample_count as u64).saturating_mul(size_of::<T>() as u64);
+    Ok(Some((corr_count, max_full_channels, copied_bytes)))
+}
+
+fn fill_2d_channel_vec<T: Copy>(
+    ms: &MeasurementSet,
+    spec: ChannelReadSpec<'_>,
+    optional_undefined: bool,
+    expected_type: &str,
+    extract: fn(&ArrayValue) -> Option<&ndarray::ArrayD<T>>,
+    dest: fn(&mut Vec<T>) -> SelectedArray2DCellsMut<'_>,
+    values: &mut Vec<T>,
+) -> MsResult<Option<(usize, Option<usize>, u64)>> {
+    let accessor = ms.main_table().column_accessor(spec.column_name)?;
+    match accessor.fill_array_cells_2d_channel_range_typed_uncached(
+        spec.row_indices,
+        spec.channel_start,
+        spec.channel_count,
+        dest(values),
+    ) {
+        Ok(Some(shape)) => {
+            let corr_count = ensure_typed_channel_block_shape(
+                spec.column_name,
+                shape.row_count,
+                shape.axis0_count,
+                shape.channel_count,
+                spec.row_indices.len(),
+                spec.channel_count,
+            )?;
+            let expected_len = spec
+                .channel_count
+                .checked_mul(spec.row_indices.len())
+                .and_then(|count| count.checked_mul(corr_count))
+                .ok_or_else(|| {
+                    invalid_input(format!("{} sample count overflow", spec.column_name))
+                })?;
+            if values.len() != expected_len {
+                return Err(invalid_input(format!(
+                    "{} typed selected-row block has {} samples, expected {expected_len}",
+                    spec.column_name,
+                    values.len()
+                )));
+            }
+            Ok(Some((corr_count, None, 0)))
+        }
+        Ok(None) => {
+            if optional_undefined {
+                Ok(None)
+            } else {
+                Err(invalid_input(format!(
+                    "required visibility column {} is undefined for the selected rows",
+                    spec.column_name
+                )))
+            }
+        }
+        Err(error) if is_typed_fast_path_unsupported(&error) => {
+            let cells = accessor.array_cells_owned_uncached(spec.row_indices)?;
+            let Some((corr_count, observed_channels, copied_bytes)) =
+                pack_2d_channel_cells_fallback(
+                    spec,
+                    &cells,
+                    optional_undefined,
+                    expected_type,
+                    extract,
+                    values,
+                )?
+            else {
+                return Ok(None);
+            };
+            Ok(Some((corr_count, Some(observed_channels), copied_bytes)))
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub(super) fn read_complex_channel_column(
     ms: &MeasurementSet,
-    column_name: &str,
-    row_indices: &[usize],
-    channel_start: usize,
-    channel_count: usize,
+    spec: ChannelReadSpec<'_>,
     existing: Option<VisibilityComplexSamples>,
-) -> MsResult<(
-    VisibilityComplexSamples,
-    usize,
-    VisibilityBufferColumnReport,
-)> {
-    let primitive = main_column_primitive_type(ms.main_table(), column_name)?;
-    let accessor = ms.main_table().column_accessor(column_name)?;
-    let (samples, shape) = match primitive {
+) -> MsResult<DataReadResult> {
+    let primitive = main_column_primitive_type(ms.main_table(), spec.column_name)?;
+    let (samples, corr_count, observed_channels, copied_bytes) = match primitive {
         PrimitiveType::Complex32 => {
             let mut values = match existing {
                 Some(VisibilityComplexSamples::Complex32(values)) => values,
                 _ => Vec::new(),
             };
-            let shape = accessor
-                .fill_array_cells_2d_channel_range_typed_uncached(
-                    row_indices,
-                    channel_start,
-                    channel_count,
-                    SelectedArray2DCellsMut::Complex32(&mut values),
-                )?
-                .ok_or_else(|| {
-                    invalid_input(format!(
-                        "required visibility column {column_name} is undefined for the selected rows"
-                    ))
-                })?;
-            (VisibilityComplexSamples::Complex32(values), shape)
+            let (corr_count, observed_channels, copied_bytes) = fill_2d_channel_vec(
+                ms,
+                spec,
+                false,
+                "Complex32 array",
+                |value| match value {
+                    ArrayValue::Complex32(array) => Some(array),
+                    _ => None,
+                },
+                |values| SelectedArray2DCellsMut::Complex32(values),
+                &mut values,
+            )?
+            .expect("required complex column never returns Ok(None)");
+            (
+                VisibilityComplexSamples::Complex32(values),
+                corr_count,
+                observed_channels,
+                copied_bytes,
+            )
         }
         PrimitiveType::Complex64 => {
             let mut values = match existing {
                 Some(VisibilityComplexSamples::Complex64(values)) => values,
                 _ => Vec::new(),
             };
-            let shape = accessor
-                .fill_array_cells_2d_channel_range_typed_uncached(
-                    row_indices,
-                    channel_start,
-                    channel_count,
-                    SelectedArray2DCellsMut::Complex64(&mut values),
-                )?
-                .ok_or_else(|| {
-                    invalid_input(format!(
-                        "required visibility column {column_name} is undefined for the selected rows"
-                    ))
-                })?;
-            (VisibilityComplexSamples::Complex64(values), shape)
+            let (corr_count, observed_channels, copied_bytes) = fill_2d_channel_vec(
+                ms,
+                spec,
+                false,
+                "Complex64 array",
+                |value| match value {
+                    ArrayValue::Complex64(array) => Some(array),
+                    _ => None,
+                },
+                |values| SelectedArray2DCellsMut::Complex64(values),
+                &mut values,
+            )?
+            .expect("required complex column never returns Ok(None)");
+            (
+                VisibilityComplexSamples::Complex64(values),
+                corr_count,
+                observed_channels,
+                copied_bytes,
+            )
         }
         other => {
             return Err(column_type_error(
-                column_name,
+                spec.column_name,
                 "Complex32 or Complex64 array",
                 other,
             ));
         }
     };
-    let corr_count = ensure_typed_channel_block_shape(
-        column_name,
-        shape.row_count,
-        shape.axis0_count,
-        shape.channel_count,
-        row_indices.len(),
-        channel_count,
-    )?;
-    let report = channel_block_report(
-        ms,
-        column_name,
-        primitive,
-        channel_start,
-        channel_count,
-        corr_count,
-        row_indices.len(),
-    )?;
-    Ok((samples, corr_count, report))
+    let report = channel_block_report(ms, spec, primitive, corr_count, observed_channels)?;
+    Ok((samples, corr_count, report, copied_bytes))
 }
 
 pub(super) fn read_bool_channel_column(
     ms: &MeasurementSet,
-    column_name: &str,
-    row_indices: &[usize],
-    channel_start: usize,
-    channel_count: usize,
+    spec: ChannelReadSpec<'_>,
     existing: Option<Vec<bool>>,
-) -> MsResult<(Vec<bool>, usize, VisibilityBufferColumnReport)> {
-    let primitive = main_column_primitive_type(ms.main_table(), column_name)?;
+) -> MsResult<BoolChannelReadResult> {
+    let primitive = main_column_primitive_type(ms.main_table(), spec.column_name)?;
     if primitive != PrimitiveType::Bool {
-        return Err(column_type_error(column_name, "Bool array", primitive));
+        return Err(column_type_error(spec.column_name, "Bool array", primitive));
     }
     let mut out = existing.unwrap_or_default();
-    let shape = ms
-        .main_table()
-        .column_accessor(column_name)?
-        .fill_array_cells_2d_channel_range_typed_uncached(
-            row_indices,
-            channel_start,
-            channel_count,
-            SelectedArray2DCellsMut::Bool(&mut out),
-        )?
-        .ok_or_else(|| {
-            invalid_input(format!(
-                "required visibility column {column_name} is undefined for the selected rows"
-            ))
-        })?;
-    let corr_count = ensure_typed_channel_block_shape(
-        column_name,
-        shape.row_count,
-        shape.axis0_count,
-        shape.channel_count,
-        row_indices.len(),
-        channel_count,
-    )?;
-    let report = channel_block_report(
+    let (corr_count, observed_channels, copied_bytes) = fill_2d_channel_vec(
         ms,
-        column_name,
-        primitive,
-        channel_start,
-        channel_count,
-        corr_count,
-        row_indices.len(),
-    )?;
-    Ok((out, corr_count, report))
+        spec,
+        false,
+        "Bool array",
+        |value| match value {
+            ArrayValue::Bool(array) => Some(array),
+            _ => None,
+        },
+        |values| SelectedArray2DCellsMut::Bool(values),
+        &mut out,
+    )?
+    .expect("required bool column never returns Ok(None)");
+    let report = channel_block_report(ms, spec, primitive, corr_count, observed_channels)?;
+    Ok((out, corr_count, report, copied_bytes))
 }
 
 pub(super) fn read_float_channel_column(
     ms: &MeasurementSet,
-    column_name: &str,
-    row_indices: &[usize],
-    channel_start: usize,
-    channel_count: usize,
+    spec: ChannelReadSpec<'_>,
     existing: Option<VisibilityFloatSamples>,
 ) -> MsResult<Option<FloatReadResult>> {
-    let primitive = main_column_primitive_type(ms.main_table(), column_name)?;
-    let accessor = ms.main_table().column_accessor(column_name)?;
-    let (samples, shape) = match primitive {
+    let primitive = main_column_primitive_type(ms.main_table(), spec.column_name)?;
+    let (samples, corr_count, observed_channels, copied_bytes) = match primitive {
         PrimitiveType::Float32 => {
             let mut values = match existing {
                 Some(VisibilityFloatSamples::Float32(values)) => values,
                 _ => Vec::new(),
             };
-            let Some(shape) = accessor.fill_array_cells_2d_channel_range_typed_uncached(
-                row_indices,
-                channel_start,
-                channel_count,
-                SelectedArray2DCellsMut::Float32(&mut values),
+            let Some((corr_count, observed_channels, copied_bytes)) = fill_2d_channel_vec(
+                ms,
+                spec,
+                true,
+                "Float32 array",
+                |value| match value {
+                    ArrayValue::Float32(array) => Some(array),
+                    _ => None,
+                },
+                |values| SelectedArray2DCellsMut::Float32(values),
+                &mut values,
             )?
             else {
                 return Ok(None);
             };
-            (VisibilityFloatSamples::Float32(values), shape)
+            (
+                VisibilityFloatSamples::Float32(values),
+                corr_count,
+                observed_channels,
+                copied_bytes,
+            )
         }
         PrimitiveType::Float64 => {
             let mut values = match existing {
                 Some(VisibilityFloatSamples::Float64(values)) => values,
                 _ => Vec::new(),
             };
-            let Some(shape) = accessor.fill_array_cells_2d_channel_range_typed_uncached(
-                row_indices,
-                channel_start,
-                channel_count,
-                SelectedArray2DCellsMut::Float64(&mut values),
+            let Some((corr_count, observed_channels, copied_bytes)) = fill_2d_channel_vec(
+                ms,
+                spec,
+                true,
+                "Float64 array",
+                |value| match value {
+                    ArrayValue::Float64(array) => Some(array),
+                    _ => None,
+                },
+                |values| SelectedArray2DCellsMut::Float64(values),
+                &mut values,
             )?
             else {
                 return Ok(None);
             };
-            (VisibilityFloatSamples::Float64(values), shape)
+            (
+                VisibilityFloatSamples::Float64(values),
+                corr_count,
+                observed_channels,
+                copied_bytes,
+            )
         }
         other => {
             return Err(column_type_error(
-                column_name,
+                spec.column_name,
                 "Float32 or Float64 array",
                 other,
             ));
         }
     };
-    let corr_count = ensure_typed_channel_block_shape(
-        column_name,
-        shape.row_count,
-        shape.axis0_count,
-        shape.channel_count,
-        row_indices.len(),
-        channel_count,
-    )?;
-    let report = channel_block_report(
-        ms,
-        column_name,
-        primitive,
-        channel_start,
-        channel_count,
-        corr_count,
-        row_indices.len(),
-    )?;
-    Ok(Some((samples, corr_count, report, 0)))
+    let report = channel_block_report(ms, spec, primitive, corr_count, observed_channels)?;
+    Ok(Some((samples, corr_count, report, copied_bytes)))
+}
+
+fn ensure_typed_1d_block_shape(
+    column_name: &str,
+    actual_rows: usize,
+    axis0_count: usize,
+    actual_len: usize,
+    expected_rows: usize,
+) -> MsResult<usize> {
+    if actual_rows != expected_rows {
+        return Err(invalid_input(format!(
+            "{column_name} typed selected 1-D block has {actual_rows} rows, expected {expected_rows}"
+        )));
+    }
+    if axis0_count == 0 {
+        return Err(invalid_input(format!(
+            "{column_name} typed selected 1-D block has empty axis 0"
+        )));
+    }
+    let expected_len = expected_rows
+        .checked_mul(axis0_count)
+        .ok_or_else(|| invalid_input(format!("{column_name} sample count overflow")))?;
+    if actual_len != expected_len {
+        return Err(invalid_input(format!(
+            "{column_name} typed selected 1-D block has {actual_len} samples, expected {expected_len}"
+        )));
+    }
+    Ok(axis0_count)
+}
+
+fn pack_1d_float_rows<T: Copy>(
+    column_name: &str,
+    values: Vec<Option<ArrayValue>>,
+    corr_count: usize,
+    zero: T,
+    expected_type: &str,
+    extract: fn(ArrayValue) -> Result<ndarray::ArrayD<T>, PrimitiveType>,
+    existing: Option<Vec<T>>,
+) -> MsResult<Vec<T>> {
+    let sample_count = values
+        .len()
+        .checked_mul(corr_count)
+        .ok_or_else(|| invalid_input(format!("{column_name} sample count overflow")))?;
+    let mut out = existing.unwrap_or_else(|| Vec::with_capacity(sample_count));
+    out.clear();
+    out.resize(sample_count, zero);
+    for (row_slot, value) in values.into_iter().enumerate() {
+        let row = require_array(value, column_name, row_slot)?;
+        let array =
+            extract(row).map_err(|found| column_type_error(column_name, expected_type, found))?;
+        let array = array.into_dimensionality::<Ix1>().map_err(|error| {
+            invalid_input(format!("{column_name} row {row_slot} rank: {error}"))
+        })?;
+        ensure_row_shape(column_name, row_slot, array.shape(), corr_count)?;
+        let base = row_slot * corr_count;
+        for corr in 0..corr_count {
+            out[base + corr] = array[corr];
+        }
+    }
+    Ok(out)
 }
 
 pub(super) fn read_float_row_column(
@@ -538,107 +810,114 @@ pub(super) fn read_float_row_column(
     row_indices: &[usize],
     existing: Option<VisibilityFloatSamples>,
 ) -> MsResult<FloatReadResult> {
-    if let Ok(cells) = ms
-        .main_table()
-        .column_accessor(column_name)?
-        .array_cells_1d_typed_uncached(row_indices)
-    {
-        let primitive = cells.primitive_type();
-        let corr_count = cells.axis0_count();
-        let (samples, copied_bytes) = match cells {
-            SelectedArray1DCells::Float32(values) => {
-                let (values, copied_bytes) = reuse_or_replace_f32(existing, values.into_values());
-                (VisibilityFloatSamples::Float32(values), copied_bytes)
-            }
-            SelectedArray1DCells::Float64(values) => {
-                let (values, copied_bytes) = reuse_or_replace_f64(existing, values.into_values());
-                (VisibilityFloatSamples::Float64(values), copied_bytes)
-            }
-            other => {
-                return Err(column_type_error(
-                    column_name,
-                    "Float32 or Float64 array",
-                    other.primitive_type(),
-                ));
-            }
-        };
-        let report = column_report(ColumnReportInput {
-            table: ms.main_table(),
-            column_name,
-            primitive,
-            channelized: false,
-            channel_start: 0,
-            requested_channels: 1,
-            elements_per_channel_or_row: corr_count,
-            row_count: row_indices.len(),
-        })?;
-        return Ok((samples, corr_count, report, copied_bytes));
-    }
-
-    let values = ms
-        .main_table()
-        .column_accessor(column_name)?
-        .array_cells_owned_uncached(row_indices)?;
-    let primitive = main_column_primitive_type(ms.main_table(), column_name)?;
-    let corr_count = first_1d_count(&values, column_name)?;
-    let sample_count = row_indices.len().saturating_mul(corr_count);
-    let samples = match primitive {
-        PrimitiveType::Float32 => {
-            let mut out = match existing {
-                Some(VisibilityFloatSamples::Float32(mut values)) => {
-                    values.clear();
-                    values.reserve(sample_count.saturating_sub(values.capacity()));
-                    values
+    let accessor = ms.main_table().column_accessor(column_name)?;
+    match accessor.array_cells_1d_typed_uncached(row_indices) {
+        Ok(cells) => {
+            let primitive = cells.primitive_type();
+            let corr_count = cells.axis0_count();
+            let actual_rows = cells.row_count();
+            let (samples, copied_bytes) = match cells {
+                SelectedArray1DCells::Float32(values) => {
+                    let replacement = values.into_values();
+                    ensure_typed_1d_block_shape(
+                        column_name,
+                        actual_rows,
+                        corr_count,
+                        replacement.len(),
+                        row_indices.len(),
+                    )?;
+                    let existing = match existing {
+                        Some(VisibilityFloatSamples::Float32(values)) => Some(values),
+                        _ => None,
+                    };
+                    let (values, copied_bytes) = reuse_or_replace_float_vec(existing, replacement);
+                    (VisibilityFloatSamples::Float32(values), copied_bytes)
                 }
-                _ => Vec::with_capacity(sample_count),
-            };
-            out.resize(sample_count, 0.0);
-            for (row_slot, value) in values.into_iter().enumerate() {
-                let row = require_array(value, column_name, row_slot)?;
-                let ArrayValue::Float32(array) = row else {
+                SelectedArray1DCells::Float64(values) => {
+                    let replacement = values.into_values();
+                    ensure_typed_1d_block_shape(
+                        column_name,
+                        actual_rows,
+                        corr_count,
+                        replacement.len(),
+                        row_indices.len(),
+                    )?;
+                    let existing = match existing {
+                        Some(VisibilityFloatSamples::Float64(values)) => Some(values),
+                        _ => None,
+                    };
+                    let (values, copied_bytes) = reuse_or_replace_float_vec(existing, replacement);
+                    (VisibilityFloatSamples::Float64(values), copied_bytes)
+                }
+                other => {
                     return Err(column_type_error(
                         column_name,
-                        "Float32 array",
-                        row.primitive_type(),
+                        "Float32 or Float64 array",
+                        other.primitive_type(),
                     ));
-                };
-                let array = array.into_dimensionality::<Ix1>().map_err(|error| {
-                    invalid_input(format!("{column_name} row {row_slot} rank: {error}"))
-                })?;
-                ensure_row_shape(column_name, row_slot, array.shape(), corr_count)?;
-                for corr in 0..corr_count {
-                    out[row_slot * corr_count + corr] = array[corr];
                 }
-            }
+            };
+            let report = column_report(ColumnReportInput {
+                table: ms.main_table(),
+                column_name,
+                primitive,
+                channelized: false,
+                channel_start: 0,
+                requested_channels: 1,
+                full_channel_count: None,
+                elements_per_channel_or_row: corr_count,
+                row_count: row_indices.len(),
+            })?;
+            return Ok((samples, corr_count, report, copied_bytes));
+        }
+        Err(error) if is_typed_fast_path_unsupported(&error) => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    let values = accessor.array_cells_owned_uncached(row_indices)?;
+    let primitive = main_column_primitive_type(ms.main_table(), column_name)?;
+    let corr_count = first_1d_count(&values, column_name)?;
+    let sample_count = row_indices
+        .len()
+        .checked_mul(corr_count)
+        .ok_or_else(|| invalid_input(format!("{column_name} sample count overflow")))?;
+    let samples = match primitive {
+        PrimitiveType::Float32 => {
+            let existing = match existing {
+                Some(VisibilityFloatSamples::Float32(values)) => Some(values),
+                _ => None,
+            };
+            let out = pack_1d_float_rows(
+                column_name,
+                values,
+                corr_count,
+                0.0f32,
+                "Float32 array",
+                |row| match row {
+                    ArrayValue::Float32(array) => Ok(array),
+                    other => Err(other.primitive_type()),
+                },
+                existing,
+            )?;
             VisibilityFloatSamples::Float32(out)
         }
         PrimitiveType::Float64 => {
-            let mut out = match existing {
-                Some(VisibilityFloatSamples::Float64(mut values)) => {
-                    values.clear();
-                    values.reserve(sample_count.saturating_sub(values.capacity()));
-                    values
-                }
-                _ => Vec::with_capacity(sample_count),
+            let existing = match existing {
+                Some(VisibilityFloatSamples::Float64(values)) => Some(values),
+                _ => None,
             };
-            out.resize(sample_count, 0.0);
-            for (row_slot, value) in values.into_iter().enumerate() {
-                let row = require_array(value, column_name, row_slot)?;
-                let ArrayValue::Float64(array) = row else {
-                    return Err(column_type_error(
-                        column_name,
-                        "Float64 array",
-                        row.primitive_type(),
-                    ));
-                };
-                let array = array.into_dimensionality::<Ix1>().map_err(|error| {
-                    invalid_input(format!("{column_name} row {row_slot} rank: {error}"))
-                })?;
-                ensure_row_shape(column_name, row_slot, array.shape(), corr_count)?;
-                for corr in 0..corr_count {
-                    out[row_slot * corr_count + corr] = array[corr];
-                }
-            }
+            let out = pack_1d_float_rows(
+                column_name,
+                values,
+                corr_count,
+                0.0f64,
+                "Float64 array",
+                |row| match row {
+                    ArrayValue::Float64(array) => Ok(array),
+                    other => Err(other.primitive_type()),
+                },
+                existing,
+            )?;
             VisibilityFloatSamples::Float64(out)
         }
         other => {
@@ -656,113 +935,95 @@ pub(super) fn read_float_row_column(
         channelized: false,
         channel_start: 0,
         requested_channels: 1,
+        full_channel_count: None,
         elements_per_channel_or_row: corr_count,
         row_count: row_indices.len(),
     })?;
     let copied_bytes =
-        u64::try_from(sample_count.saturating_mul(primitive.fixed_width_bytes().unwrap_or(0)))
-            .unwrap_or(u64::MAX);
+        (sample_count as u64).saturating_mul(primitive.fixed_width_bytes().unwrap_or(0) as u64);
     Ok((samples, corr_count, report, copied_bytes))
 }
 
-pub(super) fn reuse_or_replace_f32(
-    existing: Option<VisibilityFloatSamples>,
-    replacement: Vec<f32>,
-) -> (Vec<f32>, u64) {
-    if let Some(VisibilityFloatSamples::Float32(mut values)) = existing {
-        let copied_bytes = (replacement.len() as u64).saturating_mul(size_of::<f32>() as u64);
-        values.clear();
-        values.extend_from_slice(&replacement);
-        (values, copied_bytes)
-    } else {
-        (replacement, 0)
-    }
-}
-
-pub(super) fn reuse_or_replace_f64(
-    existing: Option<VisibilityFloatSamples>,
-    replacement: Vec<f64>,
-) -> (Vec<f64>, u64) {
-    if let Some(VisibilityFloatSamples::Float64(mut values)) = existing {
-        let copied_bytes = (replacement.len() as u64).saturating_mul(size_of::<f64>() as u64);
-        values.clear();
-        values.extend_from_slice(&replacement);
-        (values, copied_bytes)
-    } else {
-        (replacement, 0)
-    }
+pub(super) fn reuse_or_replace_float_vec<T: Copy>(
+    existing: Option<Vec<T>>,
+    replacement: Vec<T>,
+) -> (Vec<T>, u64) {
+    let Some(mut values) = existing.filter(|values| values.capacity() >= replacement.len()) else {
+        return (replacement, 0);
+    };
+    let copied_bytes = (replacement.len() as u64).saturating_mul(size_of::<T>() as u64);
+    values.clear();
+    values.extend_from_slice(&replacement);
+    (values, copied_bytes)
 }
 
 pub(super) fn read_uvw_column(
     ms: &MeasurementSet,
     row_indices: &[usize],
     existing: Option<Vec<f64>>,
-) -> MsResult<(Vec<f64>, VisibilityBufferColumnReport)> {
-    if let Ok(cells) = ms
-        .main_table()
-        .column_accessor("UVW")?
-        .array_cells_1d_typed_uncached(row_indices)
-    {
-        let primitive = cells.primitive_type();
-        if primitive != PrimitiveType::Float64 {
-            return Err(column_type_error("UVW", "Float64 array", primitive));
+) -> MsResult<UvwReadResult> {
+    let accessor = ms.main_table().column_accessor("UVW")?;
+    match accessor.array_cells_1d_typed_uncached(row_indices) {
+        Ok(cells) => {
+            let primitive = cells.primitive_type();
+            if primitive != PrimitiveType::Float64 {
+                return Err(column_type_error("UVW", "Float64 array", primitive));
+            }
+            let SelectedArray1DCells::Float64(values) = cells else {
+                return Err(column_type_error("UVW", "Float64 array", primitive));
+            };
+            if values.axis0_count() != 3 {
+                return Err(invalid_input(format!(
+                    "UVW typed selected 1-D rows have axis length {}, expected 3",
+                    values.axis0_count()
+                )));
+            }
+            let actual_rows = values.row_count();
+            let replacement = values.into_values();
+            ensure_typed_1d_block_shape(
+                "UVW",
+                actual_rows,
+                3,
+                replacement.len(),
+                row_indices.len(),
+            )?;
+            let mut out = existing.unwrap_or_else(|| Vec::with_capacity(replacement.len()));
+            out.clear();
+            out.extend_from_slice(&replacement);
+            let report = column_report(ColumnReportInput {
+                table: ms.main_table(),
+                column_name: "UVW",
+                primitive,
+                channelized: false,
+                channel_start: 0,
+                requested_channels: 1,
+                full_channel_count: None,
+                elements_per_channel_or_row: 3,
+                row_count: row_indices.len(),
+            })?;
+            return Ok((out, report));
         }
-        let SelectedArray1DCells::Float64(values) = cells else {
-            return Err(column_type_error("UVW", "Float64 array", primitive));
-        };
-        if values.axis0_count() != 3 {
-            return Err(invalid_input(format!(
-                "UVW typed selected 1-D rows have axis length {}, expected 3",
-                values.axis0_count()
-            )));
-        }
-        let replacement = values.into_values();
-        let mut out = existing.unwrap_or_else(|| Vec::with_capacity(replacement.len()));
-        out.clear();
-        out.extend_from_slice(&replacement);
-        let report = column_report(ColumnReportInput {
-            table: ms.main_table(),
-            column_name: "UVW",
-            primitive,
-            channelized: false,
-            channel_start: 0,
-            requested_channels: 1,
-            elements_per_channel_or_row: 3,
-            row_count: row_indices.len(),
-        })?;
-        return Ok((out, report));
+        Err(error) if is_typed_fast_path_unsupported(&error) => {}
+        Err(error) => return Err(error.into()),
     }
 
-    let values = ms
-        .main_table()
-        .column_accessor("UVW")?
-        .array_cells_owned_uncached(row_indices)?;
+    let values = accessor.array_cells_owned_uncached(row_indices)?;
     let primitive = main_column_primitive_type(ms.main_table(), "UVW")?;
     if primitive != PrimitiveType::Float64 {
         return Err(column_type_error("UVW", "Float64 array", primitive));
     }
-    let sample_count = row_indices.len().saturating_mul(3);
-    let mut out = existing.unwrap_or_else(|| Vec::with_capacity(sample_count));
-    out.clear();
-    out.reserve(sample_count.saturating_sub(out.capacity()));
-    out.resize(sample_count, 0.0);
-    for (row_slot, value) in values.into_iter().enumerate() {
-        let row = require_array(value, "UVW", row_slot)?;
-        let ArrayValue::Float64(array) = row else {
-            return Err(column_type_error(
-                "UVW",
-                "Float64 array",
-                row.primitive_type(),
-            ));
-        };
-        let array = array
-            .into_dimensionality::<Ix1>()
-            .map_err(|error| invalid_input(format!("UVW row {row_slot} rank: {error}")))?;
-        ensure_row_shape("UVW", row_slot, array.shape(), 3)?;
-        for axis in 0..3 {
-            out[row_slot * 3 + axis] = array[axis];
-        }
-    }
+    let out = pack_1d_float_rows(
+        "UVW",
+        values,
+        3,
+        0.0f64,
+        "Float64 array",
+        |row| match row {
+            ArrayValue::Float64(array) => Ok(array),
+            other => Err(other.primitive_type()),
+        },
+        existing,
+    )?;
     let report = column_report(ColumnReportInput {
         table: ms.main_table(),
         column_name: "UVW",
@@ -770,8 +1031,48 @@ pub(super) fn read_uvw_column(
         channelized: false,
         channel_start: 0,
         requested_channels: 1,
+        full_channel_count: None,
         elements_per_channel_or_row: 3,
         row_count: row_indices.len(),
+    })?;
+    Ok((out, report))
+}
+
+fn take_scalar_column<T: Clone>(
+    ms: &MeasurementSet,
+    column_name: &str,
+    expected_primitive: PrimitiveType,
+    expected_label: &str,
+    values: Option<Vec<T>>,
+    row_count: usize,
+    existing: Option<Vec<T>>,
+) -> MsResult<(Vec<T>, VisibilityBufferColumnReport)> {
+    let primitive = main_column_primitive_type(ms.main_table(), column_name)?;
+    if primitive != expected_primitive {
+        return Err(column_type_error(column_name, expected_label, primitive));
+    }
+    let Some(values) = values else {
+        return Err(invalid_input(format!(
+            "required {expected_label} column {column_name} was not loaded"
+        )));
+    };
+    if values.len() != row_count {
+        return Err(invalid_input(format!(
+            "required {expected_label} column {column_name} returned {} rows, expected {row_count}",
+            values.len()
+        )));
+    }
+    let out = reuse_or_replace_vec(existing, values);
+    let report = column_report(ColumnReportInput {
+        table: ms.main_table(),
+        column_name,
+        primitive,
+        channelized: false,
+        channel_start: 0,
+        requested_channels: 1,
+        full_channel_count: None,
+        elements_per_channel_or_row: 1,
+        row_count,
     })?;
     Ok((out, report))
 }
@@ -783,27 +1084,19 @@ pub(super) fn take_i32_scalar_column(
     row_count: usize,
     existing: Option<Vec<i32>>,
 ) -> MsResult<(Vec<i32>, VisibilityBufferColumnReport)> {
-    let primitive = main_column_primitive_type(ms.main_table(), column_name)?;
-    if primitive != PrimitiveType::Int32 {
-        return Err(column_type_error(column_name, "Int32 scalar", primitive));
-    }
-    let Some(RequiredScalarColumnValues::Int32(values)) = columns.remove(column_name) else {
-        return Err(invalid_input(format!(
-            "required Int32 scalar column {column_name} was not loaded"
-        )));
+    let values = match columns.remove(column_name) {
+        Some(RequiredScalarColumnValues::Int32(values)) => Some(values),
+        _ => None,
     };
-    let out = reuse_or_replace_vec(existing, values);
-    let report = column_report(ColumnReportInput {
-        table: ms.main_table(),
+    take_scalar_column(
+        ms,
         column_name,
-        primitive,
-        channelized: false,
-        channel_start: 0,
-        requested_channels: 1,
-        elements_per_channel_or_row: 1,
+        PrimitiveType::Int32,
+        "Int32 scalar",
+        values,
         row_count,
-    })?;
-    Ok((out, report))
+        existing,
+    )
 }
 
 pub(super) fn take_f64_scalar_column(
@@ -813,27 +1106,19 @@ pub(super) fn take_f64_scalar_column(
     row_count: usize,
     existing: Option<Vec<f64>>,
 ) -> MsResult<(Vec<f64>, VisibilityBufferColumnReport)> {
-    let primitive = main_column_primitive_type(ms.main_table(), column_name)?;
-    if primitive != PrimitiveType::Float64 {
-        return Err(column_type_error(column_name, "Float64 scalar", primitive));
-    }
-    let Some(RequiredScalarColumnValues::Float64(values)) = columns.remove(column_name) else {
-        return Err(invalid_input(format!(
-            "required Float64 scalar column {column_name} was not loaded"
-        )));
+    let values = match columns.remove(column_name) {
+        Some(RequiredScalarColumnValues::Float64(values)) => Some(values),
+        _ => None,
     };
-    let out = reuse_or_replace_vec(existing, values);
-    let report = column_report(ColumnReportInput {
-        table: ms.main_table(),
+    take_scalar_column(
+        ms,
         column_name,
-        primitive,
-        channelized: false,
-        channel_start: 0,
-        requested_channels: 1,
-        elements_per_channel_or_row: 1,
+        PrimitiveType::Float64,
+        "Float64 scalar",
+        values,
         row_count,
-    })?;
-    Ok((out, report))
+        existing,
+    )
 }
 
 pub(super) fn take_bool_scalar_column(
@@ -843,27 +1128,19 @@ pub(super) fn take_bool_scalar_column(
     row_count: usize,
     existing: Option<Vec<bool>>,
 ) -> MsResult<(Vec<bool>, VisibilityBufferColumnReport)> {
-    let primitive = main_column_primitive_type(ms.main_table(), column_name)?;
-    if primitive != PrimitiveType::Bool {
-        return Err(column_type_error(column_name, "Bool scalar", primitive));
-    }
-    let Some(RequiredScalarColumnValues::Bool(values)) = columns.remove(column_name) else {
-        return Err(invalid_input(format!(
-            "required Bool scalar column {column_name} was not loaded"
-        )));
+    let values = match columns.remove(column_name) {
+        Some(RequiredScalarColumnValues::Bool(values)) => Some(values),
+        _ => None,
     };
-    let out = reuse_or_replace_vec(existing, values);
-    let report = column_report(ColumnReportInput {
-        table: ms.main_table(),
+    take_scalar_column(
+        ms,
         column_name,
-        primitive,
-        channelized: false,
-        channel_start: 0,
-        requested_channels: 1,
-        elements_per_channel_or_row: 1,
+        PrimitiveType::Bool,
+        "Bool scalar",
+        values,
         row_count,
-    })?;
-    Ok((out, report))
+        existing,
+    )
 }
 
 pub(super) fn reuse_or_replace_vec<T: Clone>(
@@ -877,4 +1154,39 @@ pub(super) fn reuse_or_replace_vec<T: Clone>(
     existing.clear();
     existing.extend_from_slice(&replacement);
     existing
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn reuse_or_replace_float_vec_moves_without_copy_when_growing() {
+        let existing = Vec::<f32>::with_capacity(2);
+        let replacement = vec![1.0f32, 2.0, 3.0, 4.0];
+        let replacement_ptr = replacement.as_ptr();
+        let (out, copied_bytes) = reuse_or_replace_float_vec(Some(existing), replacement);
+        assert_eq!(copied_bytes, 0);
+        assert_eq!(out.as_ptr(), replacement_ptr);
+        assert_eq!(out, vec![1.0, 2.0, 3.0, 4.0]);
+
+        let mut retained = Vec::<f32>::with_capacity(8);
+        retained.extend_from_slice(&[9.0, 9.0]);
+        let retained_ptr = retained.as_ptr();
+        let (out, copied_bytes) = reuse_or_replace_float_vec(Some(retained), vec![5.0, 6.0]);
+        assert_eq!(copied_bytes, 8);
+        assert_eq!(out.as_ptr(), retained_ptr);
+        assert_eq!(out, vec![5.0, 6.0]);
+    }
+
+    #[test]
+    fn ensure_typed_1d_block_shape_rejects_empty_and_mismatched_counts() {
+        assert!(ensure_typed_1d_block_shape("WEIGHT", 2, 0, 0, 2).is_err());
+        assert!(ensure_typed_1d_block_shape("WEIGHT", 1, 2, 2, 2).is_err());
+        assert!(ensure_typed_1d_block_shape("WEIGHT", 2, 2, 3, 2).is_err());
+        assert_eq!(
+            ensure_typed_1d_block_shape("WEIGHT", 2, 4, 8, 2).unwrap(),
+            4
+        );
+    }
 }

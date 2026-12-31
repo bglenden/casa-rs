@@ -151,7 +151,7 @@ impl VisibilityChannelReadRange {
         indices
             .iter()
             .enumerate()
-            .all(|(offset, &channel)| channel == start + offset)
+            .all(|(offset, &channel)| start.checked_add(offset) == Some(channel))
             .then_some(Self {
                 start,
                 count: indices.len(),
@@ -171,10 +171,8 @@ impl VisibilityChannelReadRange {
         }
         let start = first_index?;
         let end = last_index.expect("first_index implies last_index");
-        Some(Self {
-            start,
-            count: end - start + 1,
-        })
+        let count = (end - start).checked_add(1)?;
+        Some(Self { start, count })
     }
 }
 
@@ -331,12 +329,37 @@ impl VisibilityBuffer {
         self.row_indices.len()
     }
 
-    fn clear_for_request(&mut self, request: &VisibilityBufferRequest) {
+    fn clear_empty(&mut self) {
+        self.row_indices.clear();
+        self.channel_start = 0;
+        self.channel_count = 0;
+        self.corr_count = 0;
+        self.source_partition = None;
+        self.data = None;
+        self.flags = None;
+        self.weights = None;
+        self.weight_spectrum = None;
+        self.uvw = None;
+        self.antenna1 = None;
+        self.antenna2 = None;
+        self.data_desc_ids = None;
+        self.field_ids = None;
+        self.flag_row = None;
+        self.time = None;
+        self.interval = None;
+        self.exposure = None;
+        self.array_ids = None;
+        self.observation_ids = None;
+        self.scan_numbers = None;
+        self.state_ids = None;
+    }
+
+    fn apply_request_metadata(&mut self, request: &VisibilityBufferRequest, corr_count: usize) {
         self.row_indices.clear();
         self.row_indices.extend_from_slice(&request.row_indices);
         self.channel_start = request.channel_start;
         self.channel_count = request.channel_count;
-        self.corr_count = 0;
+        self.corr_count = corr_count;
         self.source_partition = request.source_partition.clone();
         if !request.include_data {
             self.data = None;
@@ -447,6 +470,22 @@ impl VisibilityComplexSamples {
             Self::Complex64(_) => PrimitiveType::Complex64,
         }
     }
+
+    fn clear_for_primitive(existing: Option<Self>, primitive: PrimitiveType) -> Self {
+        match (existing, primitive) {
+            (Some(Self::Complex32(mut values)), PrimitiveType::Complex32) => {
+                values.clear();
+                Self::Complex32(values)
+            }
+            (Some(Self::Complex64(mut values)), PrimitiveType::Complex64) => {
+                values.clear();
+                Self::Complex64(values)
+            }
+            (_, PrimitiveType::Complex32) => Self::Complex32(Vec::new()),
+            (_, PrimitiveType::Complex64) => Self::Complex64(Vec::new()),
+            _ => unreachable!("validated complex primitive"),
+        }
+    }
 }
 
 /// Typed real-valued sample storage for weights.
@@ -483,6 +522,22 @@ impl VisibilityFloatSamples {
         match self {
             Self::Float32(_) => PrimitiveType::Float32,
             Self::Float64(_) => PrimitiveType::Float64,
+        }
+    }
+
+    fn clear_for_primitive(existing: Option<Self>, primitive: PrimitiveType) -> Self {
+        match (existing, primitive) {
+            (Some(Self::Float32(mut values)), PrimitiveType::Float32) => {
+                values.clear();
+                Self::Float32(values)
+            }
+            (Some(Self::Float64(mut values)), PrimitiveType::Float64) => {
+                values.clear();
+                Self::Float64(values)
+            }
+            (_, PrimitiveType::Float32) => Self::Float32(Vec::new()),
+            (_, PrimitiveType::Float64) => Self::Float64(Vec::new()),
+            _ => unreachable!("validated float primitive"),
         }
     }
 }
@@ -580,135 +635,127 @@ pub struct VisibilityBufferAllocationReport {
     pub capacity_after: BTreeMap<String, usize>,
 }
 
+fn check_adaptation_bytes_add(total: u64, added: u64) -> MsResult<u64> {
+    total
+        .checked_add(added)
+        .ok_or_else(|| invalid_input("visibility adaptation copy bytes overflow".to_string()))
+}
+
 impl MeasurementSet {
     fn read_visibility_columns(
         &self,
         request: &VisibilityBufferRequest,
+        schemas: &RequestedColumnSchemas,
         buffer: &mut VisibilityBuffer,
     ) -> MsResult<ParallelVisibilityReads> {
-        let data_existing = buffer.data.take();
-        let flags_existing = buffer.flags.take();
-        let weight_spectrum_existing = buffer.weight_spectrum.take();
-        let uvw_existing = buffer.uvw.take();
-        let scalar_existing = ScalarColumnExistingBuffers {
-            antenna1: buffer.antenna1.take(),
-            antenna2: buffer.antenna2.take(),
-            data_desc_ids: buffer.data_desc_ids.take(),
-            field_ids: buffer.field_ids.take(),
-            flag_row: buffer.flag_row.take(),
-            time: buffer.time.take(),
-            interval: buffer.interval.take(),
-            exposure: buffer.exposure.take(),
-            array_ids: buffer.array_ids.take(),
-            observation_ids: buffer.observation_ids.take(),
-            scan_numbers: buffer.scan_numbers.take(),
-            state_ids: buffer.state_ids.take(),
+        let data_existing = request.include_data.then(|| buffer.data.take()).flatten();
+        let flags_existing = request.include_flags.then(|| buffer.flags.take()).flatten();
+        let weights_existing = request
+            .include_weights
+            .then(|| buffer.weights.take())
+            .flatten();
+        let read_weight_spectrum = schemas.weight_spectrum.is_some();
+        let weight_spectrum_existing = read_weight_spectrum
+            .then(|| buffer.weight_spectrum.take())
+            .flatten();
+        let uvw_existing = request.include_uvw.then(|| buffer.uvw.take()).flatten();
+        let read_scalars = schemas.read_scalars;
+        let scalar_existing = ScalarColumnExistingBuffers::take_for_request(request, buffer);
+
+        let full_channel_hint = request
+            .source_partition
+            .as_ref()
+            .map(|partition| partition.shape.channel_count);
+        let data_spec = ChannelReadSpec {
+            column_name: request.data_column.name(),
+            row_indices: &request.row_indices,
+            channel_start: request.channel_start,
+            channel_count: request.channel_count,
+            full_channel_hint,
         };
-        let weights_existing = buffer.weights.take();
-        let read_weight_spectrum = request.include_weight_spectrum
-            && main_table_has_column(self.main_table(), "WEIGHT_SPECTRUM");
-        if request.include_weight_spectrum && !read_weight_spectrum {
-            buffer.weight_spectrum = None;
+        let flag_spec = ChannelReadSpec {
+            column_name: "FLAG",
+            ..data_spec
+        };
+        let weight_spectrum_spec = ChannelReadSpec {
+            column_name: "WEIGHT_SPECTRUM",
+            ..data_spec
+        };
+
+        let active_groups = usize::from(request.include_data)
+            + usize::from(request.include_flags)
+            + usize::from(request.include_weights)
+            + usize::from(read_weight_spectrum)
+            + usize::from(request.include_uvw)
+            + usize::from(read_scalars);
+
+        let read_data = move || {
+            let started = Instant::now();
+            read_complex_channel_column(self, data_spec, data_existing)
+                .map(|result| (result, started.elapsed()))
+        };
+        let read_flags = move || {
+            let started = Instant::now();
+            read_bool_channel_column(self, flag_spec, flags_existing)
+                .map(|result| (result, started.elapsed()))
+        };
+        let read_weights = move || {
+            let started = Instant::now();
+            read_float_row_column(self, "WEIGHT", &request.row_indices, weights_existing)
+                .map(|result| (result, started.elapsed()))
+        };
+        let read_ws = move || {
+            let started = Instant::now();
+            read_float_channel_column(self, weight_spectrum_spec, weight_spectrum_existing)
+                .map(|result| (result, started.elapsed()))
+        };
+        let read_uvw = move || {
+            let started = Instant::now();
+            read_uvw_column(self, &request.row_indices, uvw_existing)
+                .map(|result| (result, started.elapsed()))
+        };
+        let read_scalar = move || {
+            let started = Instant::now();
+            read_scalar_columns(self, request, scalar_existing)
+                .map(|result| (result, started.elapsed()))
+        };
+
+        if active_groups <= 1 {
+            return Ok(ParallelVisibilityReads {
+                data: request.include_data.then(read_data).transpose()?,
+                flags: request.include_flags.then(read_flags).transpose()?,
+                weights: request.include_weights.then(read_weights).transpose()?,
+                weight_spectrum: read_weight_spectrum.then(read_ws).transpose()?,
+                uvw: request.include_uvw.then(read_uvw).transpose()?,
+                scalars: read_scalars.then(read_scalar).transpose()?,
+            });
         }
-        let read_scalars = request.include_antenna_ids
-            || request.include_data_desc_ids
-            || request.include_field_ids
-            || request.include_flag_row
-            || request.include_time
-            || request.include_interval
-            || request.include_exposure
-            || request.include_array_ids
-            || request.include_observation_ids
-            || request.include_scan_numbers
-            || request.include_state_ids;
 
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         thread::scope(|scope| {
             let data_handle = request.include_data.then(|| {
                 let dispatch = &dispatch;
-                scope.spawn(move || {
-                    tracing::dispatcher::with_default(dispatch, || {
-                        let started = Instant::now();
-                        read_complex_channel_column(
-                            self,
-                            request.data_column.name(),
-                            &request.row_indices,
-                            request.channel_start,
-                            request.channel_count,
-                            data_existing,
-                        )
-                        .map(|result| (result, started.elapsed()))
-                    })
-                })
+                scope.spawn(move || tracing::dispatcher::with_default(dispatch, read_data))
             });
             let flags_handle = request.include_flags.then(|| {
                 let dispatch = &dispatch;
-                scope.spawn(move || {
-                    tracing::dispatcher::with_default(dispatch, || {
-                        let started = Instant::now();
-                        read_bool_channel_column(
-                            self,
-                            "FLAG",
-                            &request.row_indices,
-                            request.channel_start,
-                            request.channel_count,
-                            flags_existing,
-                        )
-                        .map(|result| (result, started.elapsed()))
-                    })
-                })
+                scope.spawn(move || tracing::dispatcher::with_default(dispatch, read_flags))
             });
             let weights_handle = request.include_weights.then(|| {
                 let dispatch = &dispatch;
-                scope.spawn(move || {
-                    tracing::dispatcher::with_default(dispatch, || {
-                        let started = Instant::now();
-                        read_float_row_column(
-                            self,
-                            "WEIGHT",
-                            &request.row_indices,
-                            weights_existing,
-                        )
-                        .map(|result| (result, started.elapsed()))
-                    })
-                })
+                scope.spawn(move || tracing::dispatcher::with_default(dispatch, read_weights))
             });
             let weight_spectrum_handle = read_weight_spectrum.then(|| {
                 let dispatch = &dispatch;
-                scope.spawn(move || {
-                    tracing::dispatcher::with_default(dispatch, || {
-                        let started = Instant::now();
-                        read_float_channel_column(
-                            self,
-                            "WEIGHT_SPECTRUM",
-                            &request.row_indices,
-                            request.channel_start,
-                            request.channel_count,
-                            weight_spectrum_existing,
-                        )
-                        .map(|result| (result, started.elapsed()))
-                    })
-                })
+                scope.spawn(move || tracing::dispatcher::with_default(dispatch, read_ws))
             });
             let uvw_handle = request.include_uvw.then(|| {
                 let dispatch = &dispatch;
-                scope.spawn(move || {
-                    tracing::dispatcher::with_default(dispatch, || {
-                        let started = Instant::now();
-                        read_uvw_column(self, &request.row_indices, uvw_existing)
-                            .map(|result| (result, started.elapsed()))
-                    })
-                })
+                scope.spawn(move || tracing::dispatcher::with_default(dispatch, read_uvw))
             });
             let scalar_handle = read_scalars.then(|| {
                 let dispatch = &dispatch;
-                scope.spawn(move || {
-                    tracing::dispatcher::with_default(dispatch, || {
-                        let started = Instant::now();
-                        read_scalar_columns(self, request, scalar_existing)
-                            .map(|result| (result, started.elapsed()))
-                    })
-                })
+                scope.spawn(move || tracing::dispatcher::with_default(dispatch, read_scalar))
             });
             Ok::<_, MsError>(ParallelVisibilityReads {
                 data: join_visibility_buffer_worker(data_handle)?,
@@ -721,23 +768,76 @@ impl MeasurementSet {
         })
     }
 
+    fn validate_and_measure_reads(
+        request: &VisibilityBufferRequest,
+        reads: &ParallelVisibilityReads,
+        capacity_before: &BTreeMap<String, usize>,
+    ) -> MsResult<(usize, u64)> {
+        let mut corr_count = 0usize;
+        let mut explicit_adaptation_copy_bytes =
+            (request.row_indices.len() as u64).saturating_mul(size_of::<usize>() as u64);
+
+        if let Some(((_, row_corr_count, _, copied_bytes), _)) = &reads.data {
+            corr_count = merge_corr_count(corr_count, *row_corr_count)?;
+            explicit_adaptation_copy_bytes =
+                check_adaptation_bytes_add(explicit_adaptation_copy_bytes, *copied_bytes)?;
+        }
+        if let Some(((_, row_corr_count, _, copied_bytes), _)) = &reads.flags {
+            corr_count = merge_corr_count(corr_count, *row_corr_count)?;
+            explicit_adaptation_copy_bytes =
+                check_adaptation_bytes_add(explicit_adaptation_copy_bytes, *copied_bytes)?;
+        }
+        if let Some(((_, row_corr_count, _, copied_bytes), _)) = &reads.weights {
+            corr_count = merge_corr_count(corr_count, *row_corr_count)?;
+            explicit_adaptation_copy_bytes =
+                check_adaptation_bytes_add(explicit_adaptation_copy_bytes, *copied_bytes)?;
+        }
+        if let Some((Some((_, row_corr_count, _, copied_bytes)), _)) = &reads.weight_spectrum {
+            corr_count = merge_corr_count(corr_count, *row_corr_count)?;
+            explicit_adaptation_copy_bytes =
+                check_adaptation_bytes_add(explicit_adaptation_copy_bytes, *copied_bytes)?;
+        }
+        if let Some(((_, report), _)) = &reads.uvw {
+            explicit_adaptation_copy_bytes = check_adaptation_bytes_add(
+                explicit_adaptation_copy_bytes,
+                report.logical_output_bytes,
+            )?;
+        }
+        if let Some((scalars, _)) = &reads.scalars {
+            explicit_adaptation_copy_bytes = scalars.reports.iter().try_fold(
+                explicit_adaptation_copy_bytes,
+                |total, report| {
+                    if scalar_output_reuses_retained_buffer(
+                        report.column.as_str(),
+                        request.row_indices.len(),
+                        capacity_before,
+                    ) {
+                        check_adaptation_bytes_add(total, report.logical_output_bytes)
+                    } else {
+                        Ok(total)
+                    }
+                },
+            )?;
+        }
+        validate_source_partition_corr_count(request, corr_count)?;
+        Ok((corr_count, explicit_adaptation_copy_bytes))
+    }
+
     /// Fill caller-owned columnar visibility buffers for selected rows/channels.
     ///
     /// Channelized arrays (`DATA`, `FLAG`, and `WEIGHT_SPECTRUM`) use the
-    /// table layer's typed selected-channel API. Complex visibility samples and
-    /// per-channel flags/weights are laid out as `[channel][row][corr]` so
-    /// plane-oriented imaging code can scan one output channel group without a
-    /// per-row structure penalty.
+    /// table layer's typed selected-channel API when available and fall back to
+    /// cell-by-cell reads on in-memory, materialized, edited, virtual, or
+    /// non-plain tables. Complex visibility samples and per-channel
+    /// flags/weights are laid out as `[channel][row][corr]` so plane-oriented
+    /// imaging code can scan one output channel group without a per-row
+    /// structure penalty.
     pub fn fill_visibility_buffer(
         &self,
         request: &VisibilityBufferRequest,
         buffer: &mut VisibilityBuffer,
     ) -> MsResult<VisibilityBufferFillReport> {
-        if request.channel_count == 0 {
-            return Err(MsError::InvalidInput(
-                "channel_count must be greater than zero".to_string(),
-            ));
-        }
+        validate_request_channel_bounds(request)?;
         for &row_index in &request.row_indices {
             if row_index >= self.row_count() {
                 return Err(MsError::InvalidIndex {
@@ -747,85 +847,74 @@ impl MeasurementSet {
                 });
             }
         }
+        let schemas = validate_requested_column_schemas(self.main_table(), request)?;
 
         let total_started = Instant::now();
+        if request.row_indices.is_empty() {
+            return fill_empty_visibility_buffer(
+                self.main_table(),
+                request,
+                &schemas,
+                buffer,
+                total_started,
+            );
+        }
+
         let capacity_before = collect_capacities(buffer);
-        let mut explicit_adaptation_copy_bytes =
-            u64::try_from(request.row_indices.len().saturating_mul(size_of::<usize>()))
-                .unwrap_or(u64::MAX);
+        let parallel_reads = match self.read_visibility_columns(request, &schemas, buffer) {
+            Ok(reads) => reads,
+            Err(error) => {
+                buffer.clear_empty();
+                return Err(error);
+            }
+        };
+
+        let (corr_count, explicit_adaptation_copy_bytes) =
+            match Self::validate_and_measure_reads(request, &parallel_reads, &capacity_before) {
+                Ok(validated) => validated,
+                Err(error) => {
+                    buffer.clear_empty();
+                    return Err(error);
+                }
+            };
+
         let mut timings = VisibilityBufferTimings::default();
         let mut columns = Vec::new();
-        buffer.clear_for_request(request);
+        buffer.apply_request_metadata(request, corr_count);
 
-        let parallel_reads = self.read_visibility_columns(request, buffer)?;
-
-        let mut corr_count = 0usize;
-        if let Some(((data, row_corr_count, report), elapsed)) = parallel_reads.data {
+        if let Some(((data, _, report, _), elapsed)) = parallel_reads.data {
             timings.data_ns = elapsed_ns(elapsed);
-            corr_count = merge_corr_count(corr_count, row_corr_count)?;
             buffer.data = Some(data);
             columns.push(report);
         }
-        if let Some(((flags, row_corr_count, report), elapsed)) = parallel_reads.flags {
+        if let Some(((flags, _, report, _), elapsed)) = parallel_reads.flags {
             timings.flags_ns = elapsed_ns(elapsed);
-            corr_count = merge_corr_count(corr_count, row_corr_count)?;
             buffer.flags = Some(flags);
             columns.push(report);
         }
-        if let Some(((weights, row_corr_count, report, copied_bytes), elapsed)) =
-            parallel_reads.weights
-        {
+        if let Some(((weights, _, report, _), elapsed)) = parallel_reads.weights {
             timings.weights_ns = elapsed_ns(elapsed);
-            corr_count = merge_corr_count(corr_count, row_corr_count)?;
             buffer.weights = Some(weights);
-            explicit_adaptation_copy_bytes = explicit_adaptation_copy_bytes
-                .checked_add(copied_bytes)
-                .ok_or_else(|| {
-                    invalid_input("visibility adaptation copy bytes overflow".to_string())
-                })?;
             columns.push(report);
         }
         if let Some((weights, elapsed)) = parallel_reads.weight_spectrum {
             timings.weight_spectrum_ns = elapsed_ns(elapsed);
-            if let Some((weights, row_corr_count, report, copied_bytes)) = weights {
-                debug_assert_eq!(copied_bytes, 0);
-                corr_count = merge_corr_count(corr_count, row_corr_count)?;
+            if let Some((weights, _, report, _)) = weights {
                 buffer.weight_spectrum = Some(weights);
                 columns.push(report);
+            } else {
+                buffer.weight_spectrum = None;
             }
+        } else if request.include_weight_spectrum {
+            buffer.weight_spectrum = None;
         }
         if let Some(((uvw, report), elapsed)) = parallel_reads.uvw {
             timings.uvw_ns = elapsed_ns(elapsed);
-            explicit_adaptation_copy_bytes = explicit_adaptation_copy_bytes
-                .checked_add(report.logical_output_bytes)
-                .ok_or_else(|| {
-                    invalid_input("visibility adaptation copy bytes overflow".to_string())
-                })?;
             buffer.uvw = Some(uvw);
             columns.push(report);
         }
         if let Some((scalars, elapsed)) = parallel_reads.scalars {
             timings.scalar_ns = elapsed_ns(elapsed);
-            explicit_adaptation_copy_bytes = scalars.reports.iter().try_fold(
-                explicit_adaptation_copy_bytes,
-                |total, report| {
-                    if scalar_output_reuses_retained_buffer(
-                        report.column.as_str(),
-                        request.row_indices.len(),
-                        &capacity_before,
-                    ) {
-                        total
-                            .checked_add(report.logical_output_bytes)
-                            .ok_or_else(|| {
-                                invalid_input(
-                                    "visibility adaptation copy bytes overflow".to_string(),
-                                )
-                            })
-                    } else {
-                        Ok(total)
-                    }
-                },
-            )?;
             buffer.antenna1 = scalars.antenna1;
             buffer.antenna2 = scalars.antenna2;
             buffer.data_desc_ids = scalars.data_desc_ids;
@@ -841,16 +930,12 @@ impl MeasurementSet {
             columns.extend(scalars.reports);
         }
 
-        validate_source_partition(request, corr_count)?;
-        buffer.corr_count = corr_count;
-        let logical_output_bytes = columns
-            .iter()
-            .map(|column| column.logical_output_bytes)
-            .sum::<u64>();
-        let modeled_physical_read_bytes = columns
-            .iter()
-            .map(|column| column.modeled_physical_read_bytes)
-            .sum::<u64>();
+        let logical_output_bytes = columns.iter().fold(0u64, |acc, column| {
+            acc.saturating_add(column.logical_output_bytes)
+        });
+        let modeled_physical_read_bytes = columns.iter().fold(0u64, |acc, column| {
+            acc.saturating_add(column.modeled_physical_read_bytes)
+        });
         let capacity_after = collect_capacities(buffer);
         let allocation = allocation_report(capacity_before, capacity_after);
         timings.total_ns = elapsed_ns(total_started.elapsed());
