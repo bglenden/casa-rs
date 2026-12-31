@@ -296,7 +296,11 @@ impl<'a> StagedEdit<'a> {
                     cache,
                 )?;
             }
-            "StandardStMan" if !override_values && matches!(rows, Rows::AppendRecords { .. }) => {
+            "StandardStMan"
+                if !override_values
+                    && old_rows > 0
+                    && matches!(rows, Rows::AppendRecords { .. }) =>
+            {
                 let Rows::AppendRecords {
                     records, defaults, ..
                 } = rows
