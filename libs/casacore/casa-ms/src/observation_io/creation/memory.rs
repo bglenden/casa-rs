@@ -202,7 +202,7 @@ pub fn default_memory_bytes() -> Result<usize, ObservationError> {
 /// The bytes an owned copy of a partition's grid of `times` times and
 /// `baselines` baselines holds while it is made: its times, fields and
 /// scans and its baselines, and the MSv2 adapter's chunk of row numbers
-/// and intervals ([`GRID_READ_ROWS`] at most).
+/// and intervals (`GRID_READ_ROWS` at most).
 #[must_use]
 pub fn grid_bytes(times: usize, baselines: usize) -> usize {
     let per_time = size_of::<f64>() + size_of::<FieldId>() + size_of::<ScanId>();
