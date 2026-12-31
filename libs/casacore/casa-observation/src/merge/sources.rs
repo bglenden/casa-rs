@@ -15,9 +15,10 @@
 //!    window and source, compared on direction but not lines (which differ
 //!    by window), or is removed if there is none.
 //!
-//! As in CASA, steps 1 and 2 send fields by source while records keep
-//! theirs: a source whose fields went elsewhere keeps its other records,
-//! which step 3 then joins to an equivalent source or removes.
+//! Steps 1 and 2 redirect fields and remaining non-redundant records of
+//! merged sources together so multi-window sources never lose other windows'
+//! records; step 3 then joins remaining unreferenced records to a matching
+//! named source or removes them.
 //!
 //! Equivalence compares every member but the source, window, time and
 //! validity, each stated member equal; CASA's `sourceRowsEquivalent`
@@ -28,7 +29,7 @@
 //! several records, and every field, not only those appended, names its
 //! merged source. Each is recorded in `docs/CASA (C++) bugs.md`.
 
-use casa_core::measures::MEpoch;
+use casa_core::measures::{MEpoch, MjdHighPrec};
 
 use super::Merged;
 use crate::{Catalogue, ObservationError, SourceEntry, SourceId, SourceRecord, SourceWindow};
@@ -46,7 +47,7 @@ struct Row {
 struct Compared {
     /// The direction and position.
     direction: bool,
-    /// The transitions and rest frequencies.
+    /// The spectral-line count, systemic velocities, transitions and rest frequencies.
     lines: bool,
 }
 
@@ -77,7 +78,6 @@ fn equivalent(a: &Row, b: &Row, compared: Compared) -> bool {
     a.name == b.name
         && equal_stated(&x.calibration_group, &y.calibration_group, PartialEq::eq)
         && equal_stated(&x.code, &y.code, PartialEq::eq)
-        && x.num_lines == y.num_lines
         && equal_stated(
             &x.proper_motion_rad_s,
             &y.proper_motion_rad_s,
@@ -89,13 +89,14 @@ fn equivalent(a: &Row, b: &Row, compared: Compared) -> bool {
                     p.refer() == q.refer() && p.values() == q.values()
                 })))
         && equal_options(&x.pulsar_id, &y.pulsar_id, PartialEq::eq)
-        && equal_options(
-            &x.systemic_velocities,
-            &y.systemic_velocities,
-            PartialEq::eq,
-        )
         && (!compared.lines
-            || (equal_options(&x.transitions, &y.transitions, PartialEq::eq)
+            || (x.num_lines == y.num_lines
+                && equal_options(
+                    &x.systemic_velocities,
+                    &y.systemic_velocities,
+                    PartialEq::eq,
+                )
+                && equal_options(&x.transitions, &y.transitions, PartialEq::eq)
                 && equal_options(&x.rest_frequencies, &y.rest_frequencies, |p, q| {
                     p.len() == q.len()
                         && p.iter()
@@ -105,14 +106,14 @@ fn equivalent(a: &Row, b: &Row, compared: Compared) -> bool {
 }
 
 /// Widen `kept`'s validity to span `removed`'s too, centred on the union.
-/// Records that do not state both are left as they are.
+/// Records that do not state both, have differing epoch scales, or carry
+/// negative/NaN intervals are left as they are; infinite intervals preserve
+/// `kept.time` rather than turning it into `NaN`.
 fn widen(kept: &mut SourceRecord, removed: &SourceRecord) {
     let span = |record: &SourceRecord| {
         let time = record.time.as_ref()?;
         let interval = record.interval_s?;
-        let value = time.value();
-        let centre = value.day() * 86_400.0 + value.frac() * 86_400.0;
-        Some((centre, interval, time.refer()))
+        Some((time.value(), interval, time.refer()))
     };
     let (Some(a), Some(b)) = (span(kept), span(removed)) else {
         return;
@@ -120,17 +121,28 @@ fn widen(kept: &mut SourceRecord, removed: &SourceRecord) {
     if a.2 != b.2 {
         return;
     }
+    let offset = (b.0.day() - a.0.day()) * 86_400.0 + (b.0.frac() - a.0.frac()) * 86_400.0;
+    if !offset.is_finite() || a.1.is_nan() || b.1.is_nan() || a.1 < 0.0 || b.1 < 0.0 {
+        return;
+    }
+    if a.1.is_infinite() || b.1.is_infinite() {
+        kept.interval_s = Some(f64::INFINITY);
+        return;
+    }
     // Work relative to the retained centre. SOURCE commonly uses f64::MAX
     // as an effectively unlimited interval; absolute endpoints erase its
     // finite centre when added and subtracted.
-    let offset = b.0 - a.0;
     let low = (-a.1 / 2.0).min(offset - b.1 / 2.0);
     let high = (a.1 / 2.0).max(offset + b.1 / 2.0);
-    kept.time = Some(MEpoch::from_mjd_seconds(
-        a.0 + (low / 2.0 + high / 2.0),
-        a.2,
-    ));
-    kept.interval_s = Some(high - low);
+    let shift = low / 2.0 + high / 2.0;
+    let width = high - low;
+    if shift != 0.0 {
+        kept.time = Some(MEpoch::new(
+            MjdHighPrec::new(a.0.day(), a.0.frac() + shift / 86_400.0),
+            a.2,
+        ));
+    }
+    kept.interval_s = Some(width);
 }
 
 /// Merge `catalogue`'s sources into `merged`, whose fields from `before` on
@@ -142,28 +154,45 @@ pub(super) fn append(
     catalogue: &Catalogue,
     (before, matched): (usize, bool),
 ) -> Result<(), ObservationError> {
+    let existing = merged.sources.len();
+    for (index, field) in merged.fields.iter().enumerate() {
+        let Some(id) = field.source else { continue };
+        let limit = if index < before {
+            existing
+        } else {
+            catalogue.sources.len()
+        };
+        if (id.0 as usize) >= limit {
+            return Err(ObservationError::InvalidRequest {
+                reason: format!(
+                    "field {} names source {}, outside the catalogue's {} sources",
+                    field.name, id.0, limit
+                ),
+            });
+        }
+    }
+    let mut rows = rows(&merged.sources, 0, Some);
     let windows = merged
         .inputs
         .last()
-        .map(|map| map.windows.clone())
-        .unwrap_or_default();
-    let existing = merged.sources.len();
-    let mut rows = rows(&merged.sources, 0, Some);
+        .map(|map| map.windows.as_slice())
+        .unwrap_or(&[]);
     rows.extend(self::rows(&catalogue.sources, existing, |window| {
         windows.get(window.0 as usize).copied()
     }));
     let count = existing + catalogue.sources.len();
-    for (index, field) in merged.fields.iter_mut().enumerate() {
-        if index >= before {
-            field.source = field
-                .source
-                .map(|id| SourceId((existing + id.0 as usize) as u32));
-        }
+    for field in &mut merged.fields[before..] {
+        field.source = field
+            .source
+            .map(|id| SourceId(super::id_u32(existing + id.0 as usize)));
     }
     // Where the fields of each source (existing, then incoming) go.
     let mut sent: Vec<usize> = (0..count).collect();
     redundant(&mut rows, &mut sent);
     unify(&mut rows, &mut sent);
+    for row in &mut rows {
+        row.source = sent[row.source];
+    }
     if matched {
         let mut named = vec![false; count];
         for source in merged.fields.iter().filter_map(|field| field.source) {
@@ -202,9 +231,24 @@ fn rows(
     rows
 }
 
-/// Step 1: a record equivalent to an earlier one of its window removed, the
-/// fields of its source sent to the earlier one's (the last such record
-/// deciding, as CASA's map is overwritten).
+/// Point every source currently mapped to `sent[from]` at `sent[to]` and
+/// return the destination.
+fn redirect(sent: &mut [usize], from: usize, to: usize) -> usize {
+    let (from, to) = (sent[from], sent[to]);
+    if from != to {
+        for target in sent.iter_mut() {
+            if *target == from {
+                *target = to;
+            }
+        }
+    }
+    to
+}
+
+/// Step 1: a record equivalent to an earlier one of its window (and compatible
+/// validity epoch scale) is removed, the earlier record's validity widened to
+/// span both, and every source redirected to `row.source` follows to the
+/// earlier record's current target.
 fn redundant(rows: &mut Vec<Row>, sent: &mut [usize]) {
     let every = Compared {
         direction: true,
@@ -213,12 +257,22 @@ fn redundant(rows: &mut Vec<Row>, sent: &mut [usize]) {
     let mut kept: Vec<Row> = Vec::with_capacity(rows.len());
     for row in rows.drain(..) {
         let earlier = kept.iter().position(|known| {
-            known.record.window == row.record.window && equivalent(known, &row, every)
+            let scales_compatible = match (&known.record.time, &row.record.time) {
+                (Some(a), Some(b))
+                    if known.record.interval_s.is_some() && row.record.interval_s.is_some() =>
+                {
+                    a.refer() == b.refer()
+                }
+                _ => true,
+            };
+            known.record.window == row.record.window
+                && scales_compatible
+                && equivalent(known, &row, every)
         });
         match earlier {
             Some(index) => {
                 widen(&mut kept[index].record, &row.record);
-                sent[row.source] = kept[index].source;
+                redirect(sent, row.source, kept[index].source);
             }
             None => kept.push(row),
         }
@@ -237,19 +291,13 @@ fn unify(rows: &mut [Row], sent: &mut [usize]) {
         let earlier = (0..k)
             .find(|j| rows[*j].source != rows[k].source && equivalent(&rows[*j], &rows[k], every));
         if let Some(j) = earlier {
-            let (from, to) = (rows[k].source, rows[j].source);
-            for target in sent.iter_mut() {
-                if *target == from {
-                    *target = to;
-                }
-            }
-            rows[k].source = to;
+            rows[k].source = redirect(sent, rows[k].source, rows[j].source);
         }
     }
 }
 
 /// Step 3: a record of a source no field names (`named`, by source) takes
-/// the source of an equivalent record of another window and source,
+/// the source of an equivalent named record of another window and source,
 /// compared on direction but not lines, or is removed.
 fn stray(rows: &mut Vec<Row>, named: &[bool]) {
     let on_direction = Compared {
@@ -263,7 +311,8 @@ fn stray(rows: &mut Vec<Row>, named: &[bool]) {
             continue;
         }
         let other = (0..rows.len()).find(|k| {
-            rows[*k].record.window != rows[index].record.window
+            named[rows[*k].source]
+                && rows[*k].record.window != rows[index].record.window
                 && rows[*k].source != rows[index].source
                 && equivalent(&rows[*k], &rows[index], on_direction)
         });
@@ -296,7 +345,7 @@ fn regroup(merged: &mut Merged, rows: Vec<Row>, sent: &[usize], existing: usize)
         });
         sources[number].records.push(row.record);
     }
-    let to = |source: usize| numbered[sent[source]].map(|number| SourceId(number as u32));
+    let to = |source: usize| numbered[sent[source]].map(|number| SourceId(super::id_u32(number)));
     for field in &mut merged.fields {
         field.source = field.source.and_then(|id| to(id.0 as usize));
     }

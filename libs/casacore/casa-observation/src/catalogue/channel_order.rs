@@ -80,45 +80,47 @@ impl PartitionEntry {
         if self.frequency_frame != other.frequency_frame
             || self.correlations != other.correlations
             || self.intents != other.intents
+            || self.frequencies_hz.len() != self.channel_widths_hz.len()
+            || other.frequencies_hz.len() != other.channel_widths_hz.len()
         {
             return None;
         }
-        // Whether `theirs` is `ours` (or `ours` reversed) by `bits`.
-        let matches = |ours: &[f64], theirs: &[f64], reversed: bool, bits: fn(f64) -> u64| {
+        let matches = |ours: &[f64], theirs: &[f64], reversed: bool, eq: fn(f64, f64) -> bool| {
             ours.len() == theirs.len()
                 && if reversed {
-                    ours.iter()
-                        .rev()
-                        .zip(theirs)
-                        .all(|(a, b)| bits(*a) == bits(*b))
+                    ours.iter().rev().zip(theirs).all(|(&a, &b)| eq(a, b))
                 } else {
-                    ours.iter().zip(theirs).all(|(a, b)| bits(*a) == bits(*b))
+                    ours.iter().zip(theirs).all(|(&a, &b)| eq(a, b))
                 }
         };
-        let magnitude = |width: f64| width.abs().to_bits();
-        if matches(
-            &self.frequencies_hz,
-            &other.frequencies_hz,
-            false,
-            f64::to_bits,
-        ) && matches(
-            &self.channel_widths_hz,
-            &other.channel_widths_hz,
-            false,
-            f64::to_bits,
-        ) {
-            Some(ChannelOrder::Same)
-        } else if matches(
-            &self.frequencies_hz,
-            &other.frequencies_hz,
-            true,
-            f64::to_bits,
-        ) && matches(
-            &self.channel_widths_hz,
-            &other.channel_widths_hz,
-            true,
-            magnitude,
-        ) {
+        let exact = |a: f64, b: f64| a.is_finite() && b.is_finite() && a == b;
+        let magnitude = |a: f64, b: f64| a.is_finite() && b.is_finite() && a.abs() == b.abs();
+        if matches(&self.frequencies_hz, &other.frequencies_hz, false, exact) {
+            if matches(
+                &self.channel_widths_hz,
+                &other.channel_widths_hz,
+                false,
+                exact,
+            ) || (self.frequencies_hz.len() <= 1
+                && matches(
+                    &self.channel_widths_hz,
+                    &other.channel_widths_hz,
+                    false,
+                    magnitude,
+                ))
+            {
+                return Some(ChannelOrder::Same);
+            }
+            return None;
+        }
+        if matches(&self.frequencies_hz, &other.frequencies_hz, true, exact)
+            && matches(
+                &self.channel_widths_hz,
+                &other.channel_widths_hz,
+                true,
+                magnitude,
+            )
+        {
             Some(ChannelOrder::Reversed)
         } else {
             None
@@ -175,11 +177,26 @@ mod tests {
         assert_eq!(differs(|p| p.correlations.reverse()), None);
         assert_eq!(differs(|p| p.intents.push("CAL".to_string())), None);
         assert_eq!(differs(|p| p.frequencies_hz.truncate(2)), None);
-        // One channel is the same channel either way: never reversed.
-        let mut one = descending.clone();
-        one.frequencies_hz.truncate(1);
-        one.channel_widths_hz.truncate(1);
-        assert_eq!(one.channel_order(&one), Some(ChannelOrder::Same));
+        // One channel is the same channel either way: never reversed, even
+        // when XRADIO flips a negative width positive.
+        let mut one_neg = descending.clone();
+        one_neg.frequencies_hz.truncate(1);
+        one_neg.channel_widths_hz.truncate(1);
+        let mut one_pos = one_neg.clone();
+        one_pos.channel_widths_hz[0] = 1.0e6;
+        assert_eq!(one_neg.channel_order(&one_neg), Some(ChannelOrder::Same));
+        assert_eq!(one_neg.channel_order(&one_pos), Some(ChannelOrder::Same));
+        // Equal-frequency multi-channel windows with opposite width signs do
+        // not falsely report Reversed, and NaN never matches NaN.
+        let mut equal_neg = partition(0, &[0], &[0]);
+        equal_neg.frequencies_hz = vec![1.0e9, 1.0e9];
+        equal_neg.channel_widths_hz = vec![-1.0e6, -1.0e6];
+        let mut equal_pos = equal_neg.clone();
+        equal_pos.channel_widths_hz = vec![1.0e6, 1.0e6];
+        assert_eq!(equal_neg.channel_order(&equal_pos), None);
+        let mut nan = one_pos.clone();
+        nan.frequencies_hz[0] = f64::NAN;
+        assert_eq!(nan.channel_order(&nan), None);
     }
 
     /// A catalogue binds to another holding its descending window
