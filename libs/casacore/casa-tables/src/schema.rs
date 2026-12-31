@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::storage::{data_type::CasacoreDataType, stman_array_file::make_empty_array};
 use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
@@ -493,10 +493,9 @@ impl TableSchema {
     /// throws `TableError` on the first duplicate encountered.
     pub fn new(columns: Vec<ColumnSchema>) -> Result<Self, SchemaError> {
         let mut column_lookup = HashMap::with_capacity(columns.len());
-        let mut seen = HashSet::with_capacity(columns.len());
         for (index, column) in columns.iter().enumerate() {
             column.validate_options()?;
-            if !seen.insert(column.name.clone()) {
+            if column_lookup.contains_key(&column.name) {
                 return Err(SchemaError::DuplicateColumn(column.name.clone()));
             }
             column_lookup.insert(column.name.clone(), index);
@@ -644,9 +643,7 @@ impl TableSchema {
     /// name exists. Cf. C++ `TableDesc::removeColumn`.
     pub fn remove_column(&mut self, name: &str) -> Result<ColumnSchema, SchemaError> {
         let pos = self
-            .columns
-            .iter()
-            .position(|c| c.name == name)
+            .column_index(name)
             .ok_or_else(|| SchemaError::ColumnNotFound(name.to_string()))?;
         let removed = self.columns.remove(pos);
         self.rebuild_lookup();
@@ -659,16 +656,16 @@ impl TableSchema {
     /// [`SchemaError::DuplicateColumn`] if `new` already exists.
     /// Cf. C++ `TableDesc::renameColumn`.
     pub fn rename_column(&mut self, old: &str, new: &str) -> Result<(), SchemaError> {
+        let idx = self
+            .column_index(old)
+            .ok_or_else(|| SchemaError::ColumnNotFound(old.to_string()))?;
         if self.contains_column(new) {
             return Err(SchemaError::DuplicateColumn(new.to_string()));
         }
-        let col = self
-            .columns
-            .iter_mut()
-            .find(|c| c.name == old)
-            .ok_or_else(|| SchemaError::ColumnNotFound(old.to_string()))?;
-        col.name = new.to_string();
-        self.rebuild_lookup();
+        let new_name = new.to_string();
+        self.column_lookup.remove(old);
+        self.columns[idx].name = new_name.clone();
+        self.column_lookup.insert(new_name, idx);
         Ok(())
     }
 
@@ -889,5 +886,14 @@ mod tests {
         .expect("valid schema");
         let result = schema.rename_column("a", "b");
         assert_eq!(result, Err(SchemaError::DuplicateColumn("b".to_string())));
+        assert_eq!(
+            schema.rename_column("a", "a"),
+            Err(SchemaError::DuplicateColumn("a".to_string()))
+        );
+        // Missing old column must report ColumnNotFound even when new already exists.
+        assert_eq!(
+            schema.rename_column("missing", "b"),
+            Err(SchemaError::ColumnNotFound("missing".to_string()))
+        );
     }
 }

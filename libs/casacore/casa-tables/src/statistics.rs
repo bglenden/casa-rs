@@ -177,7 +177,10 @@ fn scalar(value: &ScalarValue, mode: &str) -> Result<f64, ColumnStatisticsError>
 fn array(value: &ArrayValue, mode: &str) -> Result<(Vec<usize>, Vec<f64>), ColumnStatisticsError> {
     macro_rules! values {
         ($a:expr, $convert:expr) => {
-            ($a.shape().to_vec(), $a.t().iter().map($convert).collect())
+            (
+                $a.shape().to_vec(),
+                crate::casacore_order($a).map($convert).collect(),
+            )
         };
     }
     Ok(match value {
@@ -393,14 +396,6 @@ fn array_samples(
                 groups.resize_with(streams, Vec::new);
                 next_shape.clone()
             });
-            if target.contains(&0) {
-                if indexed {
-                    return Ok(Vec::new());
-                }
-                return Err(ColumnStatisticsError::Invalid(
-                    "All selected rows are flagged.".into(),
-                ));
-            }
             if *target != next_shape
                 && let Some(message) = mismatch_error
             {
@@ -429,6 +424,8 @@ fn missing_cell(row_index: usize, column: &str) -> TableError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ColumnSchema, TableSchema};
+    use casa_core::{ArrayD, RecordField, RecordValue, Value};
 
     fn sorted_median(sorted: &[f64]) -> f64 {
         let n = sorted.len();
@@ -469,5 +466,59 @@ mod tests {
                 "n={n}"
             );
         }
+    }
+
+    #[test]
+    fn zero_extent_first_row_still_validates_later_rows() {
+        let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+            "arr",
+            PrimitiveType::Float32,
+            Some(2),
+        )])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        // Row 0 has a zero-extent shape [0, 2]; row 1 is larger [1, 2].
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "arr",
+                Value::Array(ArrayValue::Float32(ArrayD::zeros(vec![0, 2]))),
+            )]))
+            .unwrap();
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "arr",
+                Value::Array(ArrayValue::Float32(ArrayD::from_elem(vec![1, 2], 5.0))),
+            )]))
+            .unwrap();
+
+        let err = column_statistics(&table, None, "arr", "", |_| {}).unwrap_err();
+        assert!(
+            matches!(err, ColumnStatisticsError::Unsupported(_)),
+            "expected Unsupported for larger later cell, got {err:?}"
+        );
+        // With row selection (RefTable / view path), mismatch error triggers.
+        let view_err = column_statistics(&table, Some(&[0, 1]), "arr", "", |_| {}).unwrap_err();
+        assert!(
+            matches!(view_err, ColumnStatisticsError::Invalid(ref m) if m.contains("shape mismatch")),
+            "expected shape mismatch error, got {view_err:?}"
+        );
+
+        // When all rows have zero-extent shapes, ND returns "All selected rows are flagged."
+        let empty_only_err = column_statistics(&table, Some(&[0]), "arr", "", |_| {}).unwrap_err();
+        assert!(
+            matches!(empty_only_err, ColumnStatisticsError::Invalid(ref m) if m.contains("All selected rows are flagged")),
+            "got {empty_only_err:?}"
+        );
+    }
+
+    #[test]
+    fn pad_cell_preserves_fortran_order_and_handles_empty_source() {
+        // 2x1 Fortran order [10, 20] padded to 3x2 -> positions (0,0)=10, (1,0)=20, rest 0.
+        let padded = pad_cell(vec![10.0, 20.0], &[2, 1], &[3, 2]).unwrap();
+        assert_eq!(padded, vec![10.0, 20.0, 0.0, 0.0, 0.0, 0.0]);
+
+        // Empty source [0, 2] padded into [2, 2] must not divide by zero.
+        let empty = pad_cell(vec![], &[0, 2], &[2, 2]).unwrap();
+        assert_eq!(empty, vec![0.0; 4]);
     }
 }

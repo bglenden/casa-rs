@@ -33,7 +33,7 @@
 use crate::schema::ColumnType;
 use crate::table::{Table, TableError};
 use casa_core::quanta::{Quantity, Unit};
-use casa_core::{ArrayValue, ScalarValue, Value};
+use casa_core::{ArrayValue, PrimitiveType, ScalarValue, Value};
 
 // ─── Keyword names (matching C++ casacore) ──────────────────────────────────
 
@@ -106,26 +106,25 @@ impl TableQuantumDesc {
         }
     }
 
-    /// Returns `true` if the column `column` in `table` has quantum keywords.
+    /// Returns `true` if the column `column` in `table` has valid quantum keywords.
     ///
-    /// Checks for the presence of either `QuantumUnits` or `VariableUnits`
-    /// in the column's keyword record.
+    /// Matches [`TableQuantumDesc::reconstruct`]: returns `true` iff a valid
+    /// `QuantumUnits` (`Array<String>`) or non-empty `VariableUnits` (`String`)
+    /// keyword is present.
     pub fn has_quanta(table: &Table, column: &str) -> bool {
-        if let Some(kw) = table.column_keywords(column) {
-            kw.get(QUANTUM_UNITS_KW).is_some() || kw.get(VARIABLE_UNITS_KW).is_some()
-        } else {
-            false
-        }
+        Self::reconstruct(table, column).is_some()
     }
 
     /// Reconstructs a descriptor from a column's persisted keywords.
     ///
-    /// Returns `None` if the column has no quantum keywords.
+    /// Returns `None` if the column has no valid quantum keywords.
     pub fn reconstruct(table: &Table, column: &str) -> Option<Self> {
         let kw = table.column_keywords(column)?;
 
-        // Check for variable units first.
-        if let Some(Value::Scalar(ScalarValue::String(units_col))) = kw.get(VARIABLE_UNITS_KW) {
+        // Check for variable units first (ignore empty companion column names).
+        if let Some(Value::Scalar(ScalarValue::String(units_col))) = kw.get(VARIABLE_UNITS_KW)
+            && !units_col.is_empty()
+        {
             return Some(Self {
                 column_name: column.to_owned(),
                 units: Vec::new(),
@@ -156,8 +155,12 @@ impl TableQuantumDesc {
             .cloned()
             .unwrap_or_default();
 
-        if self.is_unit_variable() {
-            let col_name = self.units_column_name.as_ref().unwrap();
+        if let Some(col_name) = &self.units_column_name {
+            if col_name.is_empty() {
+                return Err(TableError::Storage(
+                    "VariableUnits column name cannot be empty".into(),
+                ));
+            }
             kw.upsert(
                 VARIABLE_UNITS_KW,
                 Value::Scalar(ScalarValue::String(col_name.clone())),
@@ -225,15 +228,7 @@ impl<'a> ScalarQuantColumn<'a> {
         let desc = TableQuantumDesc::reconstruct(table, column).ok_or_else(|| {
             TableError::Storage(format!("column '{column}' has no quantum keywords"))
         })?;
-        let fixed_unit = if !desc.is_unit_variable() && !desc.units.is_empty() {
-            let unit_name = &desc.units[0];
-            Some(
-                Unit::new(unit_name)
-                    .map_err(|e| TableError::Storage(format!("invalid unit '{unit_name}': {e}")))?,
-            )
-        } else {
-            None
-        };
+        let fixed_unit = parse_scalar_fixed_unit(&desc)?;
         Ok(Self {
             table,
             column_name: column.to_owned(),
@@ -293,7 +288,12 @@ impl<'a> ScalarQuantColumn<'a> {
     }
 
     fn read_variable_unit(&self, row: usize) -> Result<Unit, TableError> {
-        let units_col = self.desc.unit_column_name().unwrap();
+        let units_col = self.desc.unit_column_name().ok_or_else(|| {
+            TableError::Storage(format!(
+                "column '{}' has no variable units column",
+                self.column_name
+            ))
+        })?;
         let scalar = self.table.cell_accessor(row, units_col)?.scalar()?;
         match scalar {
             ScalarValue::String(s) => Unit::new(s)
@@ -314,6 +314,8 @@ pub struct ScalarQuantColumnMut<'a> {
     table: &'a mut Table,
     column_name: String,
     desc: TableQuantumDesc,
+    fixed_unit: Option<Unit>,
+    is_float32: bool,
 }
 
 impl<'a> ScalarQuantColumnMut<'a> {
@@ -322,10 +324,14 @@ impl<'a> ScalarQuantColumnMut<'a> {
         let desc = TableQuantumDesc::reconstruct(table, column).ok_or_else(|| {
             TableError::Storage(format!("column '{column}' has no quantum keywords"))
         })?;
+        let fixed_unit = parse_scalar_fixed_unit(&desc)?;
+        let is_float32 = column_is_float32(table, column);
         Ok(Self {
             table,
             column_name: column.to_owned(),
             desc,
+            fixed_unit,
+            is_float32,
         })
     }
 
@@ -335,30 +341,33 @@ impl<'a> ScalarQuantColumnMut<'a> {
     /// column's unit before writing. For variable-unit columns, both the
     /// value and unit string are written to their respective columns.
     pub fn put(&mut self, row: usize, q: &Quantity) -> Result<(), TableError> {
-        if self.desc.is_unit_variable() {
-            // Write value as-is.
+        if let Some(col_unit) = &self.fixed_unit {
+            let converted = q
+                .get_value_in(col_unit)
+                .map_err(|e| TableError::Storage(format!("unit conversion failed: {e}")))?;
             self.table
                 .cell_accessor_mut(row, &self.column_name)?
-                .set(Value::Scalar(ScalarValue::Float64(q.value())))?;
-            // Write unit string.
-            let units_col = self.desc.unit_column_name().unwrap().to_owned();
+                .set(encode_scalar_value(converted, self.is_float32))?;
+        } else {
+            let units_col = self
+                .desc
+                .unit_column_name()
+                .ok_or_else(|| {
+                    TableError::Storage(format!(
+                        "column '{}' has no variable units column",
+                        self.column_name
+                    ))
+                })?
+                .to_owned();
+            // Write value as-is and record its unit string.
+            self.table
+                .cell_accessor_mut(row, &self.column_name)?
+                .set(encode_scalar_value(q.value(), self.is_float32))?;
             self.table
                 .cell_accessor_mut(row, &units_col)?
                 .set(Value::Scalar(ScalarValue::String(
                     q.unit().name().to_owned(),
                 )))?;
-        } else {
-            // Convert to column's fixed unit.
-            let col_unit_str = &self.desc.units[0];
-            let col_unit = Unit::new(col_unit_str).map_err(|e| {
-                TableError::Storage(format!("invalid column unit '{col_unit_str}': {e}"))
-            })?;
-            let converted = q
-                .get_value_in(&col_unit)
-                .map_err(|e| TableError::Storage(format!("unit conversion failed: {e}")))?;
-            self.table
-                .cell_accessor_mut(row, &self.column_name)?
-                .set(Value::Scalar(ScalarValue::Float64(converted)))?;
         }
         Ok(())
     }
@@ -389,13 +398,7 @@ impl<'a> ArrayQuantColumn<'a> {
         let desc = TableQuantumDesc::reconstruct(table, column).ok_or_else(|| {
             TableError::Storage(format!("column '{column}' has no quantum keywords"))
         })?;
-        let fixed_units = desc
-            .units
-            .iter()
-            .map(|u| {
-                Unit::new(u).map_err(|e| TableError::Storage(format!("invalid unit '{u}': {e}")))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let fixed_units = parse_array_fixed_units(&desc)?;
         Ok(Self {
             table,
             desc,
@@ -467,11 +470,11 @@ impl<'a> ArrayQuantColumn<'a> {
             };
             match self.table.cell_accessor(row, units_col)?.value()? {
                 Some(Value::Array(ArrayValue::String(units))) => {
-                    if units.len() != values.len() {
+                    if units.shape() != shape {
                         return Err(TableError::Storage(format!(
-                            "unit array length {} != value array length {} at row {row}",
-                            units.len(),
-                            values.len()
+                            "unit array shape {:?} != value array shape {:?} at row {row}",
+                            units.shape(),
+                            shape
                         )));
                     }
                     for (value, name) in values.zip(units) {
@@ -492,7 +495,11 @@ impl<'a> ArrayQuantColumn<'a> {
             }
         } else {
             match self.fixed_units.as_slice() {
-                [] => result.extend(values.map(Quantity::dimensionless)),
+                [] => {
+                    for value in values {
+                        push(value, Unit::dimensionless())?;
+                    }
+                }
                 [unit] => {
                     for value in values {
                         push(value, unit.clone())?;
@@ -533,10 +540,12 @@ pub struct ArrayQuantColumnMut<'a> {
     table: &'a mut Table,
     column_name: String,
     desc: TableQuantumDesc,
+    fixed_units: Vec<Unit>,
     /// Whether the units companion column is scalar (per-row) vs array (per-element).
     /// Determined once at construction from the column descriptor, matching C++
     /// `ArrayQuantColumn::init` which inspects the column desc, not cell contents.
     units_col_is_scalar: Option<bool>,
+    is_float32: bool,
 }
 
 impl<'a> ArrayQuantColumnMut<'a> {
@@ -545,6 +554,7 @@ impl<'a> ArrayQuantColumnMut<'a> {
         let desc = TableQuantumDesc::reconstruct(table, column).ok_or_else(|| {
             TableError::Storage(format!("column '{column}' has no quantum keywords"))
         })?;
+        let fixed_units = parse_array_fixed_units(&desc)?;
         let units_col_is_scalar = if let Some(units_col_name) = desc.unit_column_name() {
             table
                 .schema()
@@ -553,91 +563,136 @@ impl<'a> ArrayQuantColumnMut<'a> {
         } else {
             None
         };
+        let is_float32 = column_is_float32(table, column);
         Ok(Self {
             table,
             column_name: column.to_owned(),
             desc,
+            fixed_units,
             units_col_is_scalar,
+            is_float32,
         })
     }
 
     /// Writes an array of quantities at `row`.
     ///
-    /// For fixed-unit columns, values are converted to the column's unit.
-    /// For variable-unit columns, each quantity's unit string is written to
-    /// the companion column.
+    /// For fixed-unit columns, values are converted to the column's unit(s).
+    /// For variable-unit columns with an array companion column, each
+    /// quantity's value and unit string are written directly. For variable-unit
+    /// columns with a scalar companion column (per-row unit), all elements are
+    /// converted to the first element's unit before writing.
     pub fn put(&mut self, row: usize, quanta: &[Quantity]) -> Result<(), TableError> {
-        if self.desc.is_unit_variable() {
-            let values: Vec<f64> = quanta.iter().map(|q| q.value()).collect();
-            let units: Vec<String> = quanta.iter().map(|q| q.unit().name().to_owned()).collect();
-
-            self.table
-                .cell_accessor_mut(row, &self.column_name)?
-                .set(Value::Array(ArrayValue::from_f64_vec(values)))?;
-
-            let units_col = self.desc.unit_column_name().unwrap().to_owned();
-            // Determine if units column is scalar or array from schema,
-            // matching C++ ArrayQuantColumn::init which inspects the column
-            // descriptor once at construction (not per-cell contents).
+        if let Some(units_col) = self.desc.unit_column_name().map(str::to_owned) {
             let is_scalar = self.units_col_is_scalar.unwrap_or(true);
-
-            if is_scalar && quanta.len() == 1 {
-                self.table
-                    .cell_accessor_mut(row, &units_col)?
-                    .set(Value::Scalar(ScalarValue::String(units[0].clone())))?;
-            } else {
-                // Check if the existing cell at this position is scalar
-                // (per-row mode: all elements share one unit).
-                // If so, write the first unit as the per-row unit.
-                if is_scalar {
-                    self.table
-                        .cell_accessor_mut(row, &units_col)?
-                        .set(Value::Scalar(ScalarValue::String(units[0].clone())))?;
+            if is_scalar {
+                let (values, row_unit_name) = if let Some(first) = quanta.first() {
+                    let row_unit = first.unit();
+                    let converted: Result<Vec<f64>, _> = quanta
+                        .iter()
+                        .map(|q| {
+                            q.get_value_in(row_unit).map_err(|e| {
+                                TableError::Storage(format!("unit conversion failed: {e}"))
+                            })
+                        })
+                        .collect();
+                    (converted?, row_unit.name().to_owned())
                 } else {
-                    self.table
-                        .cell_accessor_mut(row, &units_col)?
-                        .set(Value::Array(ArrayValue::from_string_vec(units)))?;
-                }
-            }
-        } else {
-            let col_units = self
-                .desc
-                .units
-                .iter()
-                .map(|unit| {
-                    Unit::new(unit).map_err(|e| {
-                        TableError::Storage(format!("invalid column unit '{unit}': {e}"))
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            if col_units.is_empty() {
+                    (Vec::new(), String::new())
+                };
                 self.table
                     .cell_accessor_mut(row, &self.column_name)?
-                    .set(Value::Array(ArrayValue::from_f64_vec(
-                        quanta.iter().map(|q| q.value()).collect(),
-                    )))?;
-                return Ok(());
+                    .set(encode_array_values(values, self.is_float32))?;
+                self.table
+                    .cell_accessor_mut(row, &units_col)?
+                    .set(Value::Scalar(ScalarValue::String(row_unit_name)))?;
+            } else {
+                let values: Vec<f64> = quanta.iter().map(|q| q.value()).collect();
+                let units: Vec<String> =
+                    quanta.iter().map(|q| q.unit().name().to_owned()).collect();
+                self.table
+                    .cell_accessor_mut(row, &self.column_name)?
+                    .set(encode_array_values(values, self.is_float32))?;
+                self.table
+                    .cell_accessor_mut(row, &units_col)?
+                    .set(Value::Array(ArrayValue::from_string_vec(units)))?;
             }
-            let unit_count = col_units.len();
-
+        } else if self.fixed_units.is_empty() {
+            let dimensionless = Unit::dimensionless();
+            let values: Result<Vec<f64>, _> = quanta
+                .iter()
+                .map(|q| {
+                    q.get_value_in(&dimensionless)
+                        .map_err(|e| TableError::Storage(format!("unit conversion failed: {e}")))
+                })
+                .collect();
+            self.table
+                .cell_accessor_mut(row, &self.column_name)?
+                .set(encode_array_values(values?, self.is_float32))?;
+        } else {
+            let unit_count = self.fixed_units.len();
             let values: Result<Vec<f64>, _> = quanta
                 .iter()
                 .enumerate()
                 .map(|(i, q)| {
-                    q.get_value_in(&col_units[i % unit_count])
+                    q.get_value_in(&self.fixed_units[i % unit_count])
                         .map_err(|e| TableError::Storage(format!("unit conversion failed: {e}")))
                 })
                 .collect();
-
             self.table
                 .cell_accessor_mut(row, &self.column_name)?
-                .set(Value::Array(ArrayValue::from_f64_vec(values?)))?;
+                .set(encode_array_values(values?, self.is_float32))?;
         }
         Ok(())
     }
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
+
+fn parse_scalar_fixed_unit(desc: &TableQuantumDesc) -> Result<Option<Unit>, TableError> {
+    if desc.is_unit_variable() {
+        return Ok(None);
+    }
+    if let Some(unit_name) = desc.units.first() {
+        Unit::new(unit_name)
+            .map(Some)
+            .map_err(|e| TableError::Storage(format!("invalid unit '{unit_name}': {e}")))
+    } else {
+        Ok(Some(Unit::dimensionless()))
+    }
+}
+
+fn parse_array_fixed_units(desc: &TableQuantumDesc) -> Result<Vec<Unit>, TableError> {
+    desc.units
+        .iter()
+        .map(|u| Unit::new(u).map_err(|e| TableError::Storage(format!("invalid unit '{u}': {e}"))))
+        .collect()
+}
+
+fn column_is_float32(table: &Table, column: &str) -> bool {
+    table
+        .schema()
+        .and_then(|schema| schema.column(column))
+        .and_then(|col| col.data_type())
+        == Some(PrimitiveType::Float32)
+}
+
+fn encode_scalar_value(value: f64, is_float32: bool) -> Value {
+    if is_float32 {
+        Value::Scalar(ScalarValue::Float32(value as f32))
+    } else {
+        Value::Scalar(ScalarValue::Float64(value))
+    }
+}
+
+fn encode_array_values(values: Vec<f64>, is_float32: bool) -> Value {
+    if is_float32 {
+        Value::Array(ArrayValue::from_f32_vec(
+            values.into_iter().map(|v| v as f32).collect(),
+        ))
+    } else {
+        Value::Array(ArrayValue::from_f64_vec(values))
+    }
+}
 
 fn scalar_to_f64(sv: &ScalarValue, row: usize, column: &str) -> Result<f64, TableError> {
     match sv {
@@ -740,5 +795,165 @@ mod tests {
 
         assert_eq!(got_units, vec!["MHz", "GHz", "MHz", "GHz"]);
         assert_eq!(got_values, vec![1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn array_quant_scalar_variable_units_converts_heterogeneous_and_handles_empty() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::array_variable("DIST", PrimitiveType::Float64, Some(1)),
+            ColumnSchema::scalar("DIST_UNIT", PrimitiveType::String),
+        ])
+        .unwrap();
+        let mut table = crate::Table::with_schema(schema);
+        TableQuantumDesc::with_variable_units("DIST", "DIST_UNIT")
+            .write(&mut table)
+            .unwrap();
+        let default_row = table.schema().unwrap().default_row();
+        table.add_row(default_row.clone()).unwrap();
+        table.add_row(default_row).unwrap();
+
+        {
+            let mut col = ArrayQuantColumnMut::new(&mut table, "DIST").unwrap();
+            // Empty slice must not panic.
+            col.put(0, &[]).unwrap();
+            // Heterogeneous conformant units must convert to the row unit ("km").
+            let mixed = vec![
+                Quantity::with_unit(1.0, Unit::new("km").unwrap()),
+                Quantity::with_unit(500.0, Unit::new("m").unwrap()),
+            ];
+            col.put(1, &mixed).unwrap();
+            // Non-conformant units must fail without corrupting row 1.
+            let bad = vec![
+                Quantity::with_unit(1.0, Unit::new("km").unwrap()),
+                Quantity::with_unit(2.0, Unit::new("Jy").unwrap()),
+            ];
+            assert!(col.put(1, &bad).is_err());
+        }
+
+        let reader = ArrayQuantColumn::new(&table, "DIST").unwrap();
+        assert!(reader.get(0).unwrap().is_empty());
+        let row1 = reader.get(1).unwrap();
+        assert_eq!(row1.len(), 2);
+        assert_eq!(row1[0].unit().name(), "km");
+        assert_eq!(row1[1].unit().name(), "km");
+        assert!((row1[0].value() - 1.0).abs() < 1e-12);
+        assert!((row1[1].value() - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn empty_fixed_quantum_units_behave_as_dimensionless_without_panicking() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("S", PrimitiveType::Float64),
+            ColumnSchema::array_fixed("A", PrimitiveType::Float64, vec![2]),
+        ])
+        .unwrap();
+        let mut table = crate::Table::with_schema(schema);
+        TableQuantumDesc::with_units("S", &[])
+            .write(&mut table)
+            .unwrap();
+        TableQuantumDesc::with_units("A", &[])
+            .write(&mut table)
+            .unwrap();
+        let default_row = table.schema().unwrap().default_row();
+        table.add_row(default_row).unwrap();
+
+        {
+            let mut sm = ScalarQuantColumnMut::new(&mut table, "S").unwrap();
+            sm.put(0, &Quantity::dimensionless(3.5)).unwrap();
+            assert!(
+                sm.put(0, &Quantity::with_unit(1.0, Unit::new("Hz").unwrap()))
+                    .is_err()
+            );
+            let mut am = ArrayQuantColumnMut::new(&mut table, "A").unwrap();
+            am.put(
+                0,
+                &[Quantity::dimensionless(1.0), Quantity::dimensionless(2.0)],
+            )
+            .unwrap();
+            assert!(
+                am.put(
+                    0,
+                    &[
+                        Quantity::with_unit(1.0, Unit::new("Hz").unwrap()),
+                        Quantity::dimensionless(2.0),
+                    ]
+                )
+                .is_err()
+            );
+        }
+
+        let s = ScalarQuantColumn::new(&table, "S").unwrap();
+        assert_eq!(s.get(0).unwrap().value(), 3.5);
+        // ArrayQuantColumn::with_unit must enforce target unit compatibility on empty fixed_units.
+        let a_bad = ArrayQuantColumn::with_unit(&table, "A", "Hz").unwrap();
+        assert!(a_bad.get(0).is_err());
+    }
+
+    #[test]
+    fn has_quanta_matches_reconstruct_and_rejects_empty_variable_units() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("X", PrimitiveType::Float32),
+            ColumnSchema::array_variable("V", PrimitiveType::Float32, Some(2)),
+            ColumnSchema::array_variable("VU", PrimitiveType::String, Some(2)),
+        ])
+        .unwrap();
+        let mut table = crate::Table::with_schema(schema);
+
+        // Writing empty VariableUnits must error.
+        assert!(
+            TableQuantumDesc::with_variable_units("X", "")
+                .write(&mut table)
+                .is_err()
+        );
+
+        // Wrong-type QuantumUnits keyword: has_quanta must match reconstruct (false/None).
+        let mut kw = casa_core::RecordValue::default();
+        kw.upsert("QuantumUnits", Value::Scalar(ScalarValue::Int32(42)));
+        table.set_column_keywords("X", kw);
+        assert!(!TableQuantumDesc::has_quanta(&table, "X"));
+        assert!(TableQuantumDesc::reconstruct(&table, "X").is_none());
+
+        // Float32 scalar and array writes succeed via QuantColumnMut.
+        TableQuantumDesc::with_unit("X", "m")
+            .write(&mut table)
+            .unwrap();
+        TableQuantumDesc::with_variable_units("V", "VU")
+            .write(&mut table)
+            .unwrap();
+        table
+            .add_row(casa_core::RecordValue::new(vec![
+                casa_core::RecordField::new("X", Value::Scalar(ScalarValue::Float32(0.0))),
+                casa_core::RecordField::new(
+                    "V",
+                    Value::Array(ArrayValue::Float32(casa_core::ArrayD::zeros(vec![2, 3]))),
+                ),
+                casa_core::RecordField::new(
+                    "VU",
+                    Value::Array(ArrayValue::String(casa_core::ArrayD::from_elem(
+                        vec![3, 2],
+                        "m".to_string(),
+                    ))),
+                ),
+            ]))
+            .unwrap();
+
+        {
+            let mut sm = ScalarQuantColumnMut::new(&mut table, "X").unwrap();
+            sm.put(0, &Quantity::with_unit(2.0, Unit::new("km").unwrap()))
+                .unwrap();
+        }
+        assert!(
+            (ScalarQuantColumn::new(&table, "X")
+                .unwrap()
+                .get(0)
+                .unwrap()
+                .value()
+                - 2000.0)
+                .abs()
+                < 1e-3
+        );
+        // Transposed variable unit array shape [3, 2] vs [2, 3] must be rejected.
+        let reader = ArrayQuantColumn::new(&table, "V").unwrap();
+        assert!(reader.get(0).is_err());
     }
 }

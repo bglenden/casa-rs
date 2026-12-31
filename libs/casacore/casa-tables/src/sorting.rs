@@ -59,13 +59,60 @@ pub struct TableIterator<'a> {
     cursor: usize,
 }
 
-enum KeyValues<'a> {
+pub(crate) enum KeyValues<'a> {
     Rows(&'a [RecordValue]),
     Columns(Vec<crate::table_impl::ScalarColumnView<'a>>),
 }
 
-impl KeyValues<'_> {
-    fn scalar(&self, row: usize, column: usize, name: &str) -> Option<&ScalarValue> {
+/// Total order over non-complex scalar values, falling back to variant rank
+/// on heterogeneous schemaless columns so `slice::sort_by` never observes a
+/// non-transitive comparator.
+pub(crate) fn scalar_total_cmp(a: &ScalarValue, b: &ScalarValue) -> Ordering {
+    a.sort_cmp(b).unwrap_or_else(|| {
+        primitive_type_rank(a.primitive_type()).cmp(&primitive_type_rank(b.primitive_type()))
+    })
+}
+
+fn primitive_type_rank(ty: PrimitiveType) -> u8 {
+    match ty {
+        PrimitiveType::Bool => 0,
+        PrimitiveType::UInt8 => 1,
+        PrimitiveType::UInt16 => 2,
+        PrimitiveType::UInt32 => 3,
+        PrimitiveType::Int16 => 4,
+        PrimitiveType::Int32 => 5,
+        PrimitiveType::Int64 => 6,
+        PrimitiveType::Float32 => 7,
+        PrimitiveType::Float64 => 8,
+        PrimitiveType::Complex32 => 9,
+        PrimitiveType::Complex64 => 10,
+        PrimitiveType::String => 11,
+    }
+}
+
+impl<'a> KeyValues<'a> {
+    pub(crate) fn load(table: &'a Table, key_columns: &[String]) -> Result<Self, TableError> {
+        let row_count = table.row_count();
+        if let Some(columns) = table.group_key_columns(key_columns)? {
+            if let Some(short) = columns.iter().find(|col| col.len() < row_count) {
+                return Err(TableError::RowOutOfBounds {
+                    row_index: short.len(),
+                    row_count: short.len(),
+                });
+            }
+            return Ok(Self::Columns(columns));
+        }
+        let rows = table.rows()?;
+        if rows.len() < row_count {
+            return Err(TableError::RowOutOfBounds {
+                row_index: rows.len(),
+                row_count: rows.len(),
+            });
+        }
+        Ok(Self::Rows(rows))
+    }
+
+    pub(crate) fn scalar(&self, row: usize, column: usize, name: &str) -> Option<&ScalarValue> {
         match self {
             Self::Columns(values) => values[column].get(row)?.as_ref(),
             Self::Rows(rows) => match rows[row].get(name)? {
@@ -75,13 +122,13 @@ impl KeyValues<'_> {
         }
     }
 
-    fn sort(&self, indices: &mut [usize], keys: &[(&str, SortOrder)]) {
+    pub(crate) fn sort(&self, indices: &mut [usize], keys: &[(&str, SortOrder)]) {
         indices.sort_by(|&a, &b| {
             for (column, &(name, order)) in keys.iter().enumerate() {
                 let left = self.scalar(a, column, name);
                 let right = self.scalar(b, column, name);
                 let cmp = match (left, right) {
-                    (Some(a), Some(b)) => a.sort_cmp(b).unwrap_or(Ordering::Equal),
+                    (Some(a), Some(b)) => scalar_total_cmp(a, b),
                     (Some(_), None) => Ordering::Less,
                     (None, Some(_)) => Ordering::Greater,
                     (None, None) => Ordering::Equal,
@@ -97,9 +144,20 @@ impl KeyValues<'_> {
         });
     }
 
-    // Preserve the original value even in schemaless rows. Group equality
-    // differs from sort order for missing keys, signed zero and NaNs.
-    fn group_value(&self, row: usize, column: usize, name: &str) -> Value {
+    // Group equality differs from sort order for signed zero (-0.0 == +0.0)
+    // and NaNs (NaN != NaN), while keeping missing cells distinct from Bool(false).
+    fn group_eq(&self, row_a: usize, row_b: usize, column: usize, name: &str) -> bool {
+        match self {
+            Self::Rows(rows) => rows[row_a].get(name) == rows[row_b].get(name),
+            Self::Columns(values) => {
+                values[column].get(row_a).and_then(Option::as_ref)
+                    == values[column].get(row_b).and_then(Option::as_ref)
+            }
+        }
+    }
+
+    // Preserve the original value even in schemaless rows; omit missing keys.
+    fn group_field(&self, row: usize, column: usize, name: &str) -> Option<Value> {
         match self {
             Self::Rows(rows) => rows[row].get(name).cloned(),
             Self::Columns(values) => values[column]
@@ -108,7 +166,6 @@ impl KeyValues<'_> {
                 .cloned()
                 .map(Value::Scalar),
         }
-        .unwrap_or(Value::Scalar(ScalarValue::Bool(false)))
     }
 }
 
@@ -136,10 +193,7 @@ impl<'a> TableIterator<'a> {
                 Ok(name.to_owned())
             })
             .collect::<Result<Vec<_>, TableError>>()?;
-        let values = match table.group_key_columns(&key_columns)? {
-            Some(columns) => KeyValues::Columns(columns),
-            None => KeyValues::Rows(table.rows()?),
-        };
+        let values = KeyValues::load(table, &key_columns)?;
         Ok(Self {
             values,
             sorted_indices: (0..table.row_count()).collect(),
@@ -159,16 +213,20 @@ impl Iterator for TableIterator<'_> {
             self.key_columns
                 .iter()
                 .enumerate()
-                .map(|(i, name)| RecordField::new(name, self.values.group_value(first, i, name)))
+                .filter_map(|(i, name)| {
+                    self.values
+                        .group_field(first, i, name)
+                        .map(|value| RecordField::new(name, value))
+                })
                 .collect(),
         );
         self.cursor += 1;
         while let Some(&row) = self.sorted_indices.get(self.cursor) {
-            if keys
-                .fields()
+            if self
+                .key_columns
                 .iter()
                 .enumerate()
-                .any(|(i, field)| self.values.group_value(row, i, &field.name) != field.value)
+                .any(|(i, name)| !self.values.group_eq(first, row, i, name))
             {
                 break;
             }
@@ -186,19 +244,17 @@ pub(crate) fn argsort(table: &Table, keys: &[(&str, SortOrder)]) -> Result<Vec<u
     if keys.is_empty() {
         return Err(TableError::SortNoKeys);
     }
-    for &(name, _) in keys {
-        validate_sort_column(table, name)?;
-    }
+    let key_columns = keys
+        .iter()
+        .map(|&(name, _)| {
+            validate_sort_column(table, name)?;
+            Ok(name.to_owned())
+        })
+        .collect::<Result<Vec<_>, TableError>>()?;
     let mut indices: Vec<_> = (0..table.row_count()).collect();
     if indices.len() > 1 {
-        let rows = table.rows()?;
-        if rows.len() < indices.len() {
-            return Err(TableError::RowOutOfBounds {
-                row_index: rows.len(),
-                row_count: rows.len(),
-            });
-        }
-        KeyValues::Rows(rows).sort(&mut indices, keys);
+        let values = KeyValues::load(table, &key_columns)?;
+        values.sort(&mut indices, keys);
     }
     Ok(indices)
 }
@@ -232,21 +288,23 @@ pub(crate) fn validate_sort_column(table: &Table, col_name: &str) -> Result<(), 
         return Ok(());
     }
 
-    // Without schema, check the first row dynamically.
+    // Without schema, scan all rows so non-scalar or Complex values after row 0
+    // cannot bypass validation.
     if table.row_count() > 0 {
-        match table.cell_accessor(0, col_name)?.value()? {
-            Some(Value::Scalar(sv)) if sv.sort_cmp(sv).is_none() => {
-                return Err(TableError::SortKeyUnsortable {
-                    column: col_name.to_string(),
-                });
+        for row in table.rows()? {
+            match row.get(col_name) {
+                Some(Value::Scalar(sv)) if sv.sort_cmp(sv).is_none() => {
+                    return Err(TableError::SortKeyUnsortable {
+                        column: col_name.to_string(),
+                    });
+                }
+                Some(Value::Scalar(_)) | None => {}
+                Some(_) => {
+                    return Err(TableError::SortKeyNotScalar {
+                        column: col_name.to_string(),
+                    });
+                }
             }
-            Some(Value::Scalar(_)) => {}
-            Some(_) => {
-                return Err(TableError::SortKeyNotScalar {
-                    column: col_name.to_string(),
-                });
-            }
-            None => {} // Column not in this row; allow (may exist in other rows).
         }
     }
 
@@ -674,5 +732,87 @@ mod tests {
             let val = ids.scalar_cell(i).unwrap();
             assert_eq!(val, &ScalarValue::Int32((4 - i) as i32));
         }
+    }
+
+    #[test]
+    fn iter_groups_does_not_merge_missing_cells_with_bool_false() {
+        let mut table = Table::new();
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "flag",
+                Value::Scalar(ScalarValue::Bool(false)),
+            )]))
+            .unwrap();
+        table.add_row(RecordValue::default()).unwrap();
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "flag",
+                Value::Scalar(ScalarValue::Bool(false)),
+            )]))
+            .unwrap();
+        table.add_row(RecordValue::default()).unwrap();
+
+        let groups: Vec<_> = table
+            .iter_groups(&[("flag", SortOrder::Ascending)])
+            .unwrap()
+            .collect();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(
+            groups[0].keys.get("flag"),
+            Some(&Value::Scalar(ScalarValue::Bool(false)))
+        );
+        assert_eq!(groups[0].row_indices, vec![0, 2]);
+        assert_eq!(groups[1].keys, RecordValue::default());
+        assert_eq!(groups[1].row_indices, vec![1, 3]);
+
+        // Also check nosort keeps adjacent Bool(false) and missing cell separate.
+        let nosort: Vec<_> = table.iter_groups_nosort(&["flag"]).unwrap().collect();
+        assert_eq!(nosort.len(), 4);
+    }
+
+    #[test]
+    fn schemaless_mixed_scalar_types_sort_without_panic_and_rejects_later_invalid_rows() {
+        let mut mixed = Table::new();
+        for v in [
+            ScalarValue::Int32(2),
+            ScalarValue::String("a".into()),
+            ScalarValue::Int32(1),
+            ScalarValue::String("b".into()),
+        ] {
+            mixed
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "k",
+                    Value::Scalar(v),
+                )]))
+                .unwrap();
+        }
+        let sorted = mixed.sort(&[("k", SortOrder::Ascending)]).unwrap();
+        assert_eq!(sorted.row_count(), 4);
+        assert_eq!(
+            sorted.row(0).unwrap().get("k"),
+            Some(&Value::Scalar(ScalarValue::Int32(1)))
+        );
+        assert_eq!(
+            sorted.row(1).unwrap().get("k"),
+            Some(&Value::Scalar(ScalarValue::Int32(2)))
+        );
+        assert_eq!(
+            sorted.row(2).unwrap().get("k"),
+            Some(&Value::Scalar(ScalarValue::String("a".into())))
+        );
+
+        // Complex value in row 1 when row 0 is missing must be rejected.
+        let mut complex_later = Table::new();
+        complex_later.add_row(RecordValue::default()).unwrap();
+        complex_later
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "k",
+                Value::Scalar(ScalarValue::Complex64(casa_core::Complex64::new(1.0, 2.0))),
+            )]))
+            .unwrap();
+        assert!(matches!(
+            complex_later.sort(&[("k", SortOrder::Ascending)]),
+            Err(TableError::SortKeyUnsortable { .. })
+        ));
     }
 }
