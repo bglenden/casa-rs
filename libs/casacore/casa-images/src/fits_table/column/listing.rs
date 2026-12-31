@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use fitsio::sys;
 
-use super::{Column, Header, Reader, Result, fits_status, invalid_column};
+use super::{Column, Header, Reader, Result, fits_status, invalid_column, probe_extent, try_vec};
 use crate::fits_table::listing::real;
 
 impl Column {
@@ -71,17 +71,21 @@ impl Column {
         out: &mut String,
     ) -> Result<()> {
         let (len, value_offset) = if self.heap {
-            let (len, offset) = self.descriptor(fits, row)?;
-            let value_offset = heap.start.saturating_add(offset);
-            if offset < 0 || value_offset.saturating_add(self.value_bytes(len)?) > heap.end {
-                return Err(invalid_column(
-                    &self.name,
-                    "descriptor extends beyond the FITS heap",
-                ));
-            }
+            let (len, offset, value_offset) = self.validated_heap(fits, row, heap)?;
             let _ = write!(out, "[{len},{offset}]  VA: ");
             (len, value_offset)
         } else {
+            let disk_bytes = if fits.ascii_table {
+                self.ascii_width
+            } else {
+                self.value_bytes(self.repeat)?
+            };
+            let cell_end = row_offset
+                .checked_add(disk_bytes)
+                .ok_or_else(|| invalid_column(&self.name, "row offset out of bounds"))?;
+            if disk_bytes > 0 {
+                probe_extent(fits.ptr, cell_end)?;
+            }
             (self.repeat, row_offset)
         };
         if len == 0 {
@@ -91,7 +95,9 @@ impl Column {
             sys::TSTRING => {
                 // The string readers trim spaces. The listing shows the
                 // stored bytes up to the first NUL, as casacore does.
-                let mut bytes = vec![0u8; len];
+                let count = i64::try_from(len)
+                    .map_err(|_| invalid_column(&self.name, "column length out of bounds"))?;
+                let mut bytes = try_vec::<u8>(len)?;
                 let mut status = 0;
                 // SAFETY: This HDU-relative offset is within the table row or
                 // its validated heap, and bytes holds the requested length.
@@ -99,7 +105,7 @@ impl Column {
                     sys::ffgextn(
                         fits.ptr,
                         value_offset,
-                        len as i64,
+                        count,
                         bytes.as_mut_ptr().cast(),
                         &mut status,
                     );
@@ -141,16 +147,7 @@ impl Column {
         ascii: bool,
     ) -> Result<i64> {
         if ascii {
-            let format = header.text(&format!("TFORM{}", self.number)).unwrap_or("");
-            let format_width = format
-                .get(1..)
-                .unwrap_or("")
-                .split('.')
-                .next()
-                .unwrap_or("");
-            return format_width
-                .parse::<i64>()
-                .map_err(|_| invalid_column(&self.name, "invalid ASCII field width"));
+            return Ok(self.ascii_width);
         }
         self.binary_row_bytes(header)
     }
@@ -175,6 +172,7 @@ impl Column {
         }
         Ok(())
     }
+
     fn listing_logicals(
         &self,
         fits: &mut Reader,
@@ -182,8 +180,10 @@ impl Column {
         len: usize,
         out: &mut String,
     ) -> Result<()> {
-        let mut values: Vec<c_char> = vec![0; len];
-        let mut undefined: Vec<c_char> = vec![0; len];
+        let count = i64::try_from(len)
+            .map_err(|_| invalid_column(&self.name, "column length out of bounds"))?;
+        let mut values: Vec<c_char> = try_vec(len)?;
+        let mut undefined: Vec<c_char> = try_vec(len)?;
         let (mut any_null, mut status) = (0, 0);
         // SAFETY: Each output buffer can hold len values. CFITSIO records
         // undefined values separately so they retain their displayed type.
@@ -193,7 +193,7 @@ impl Column {
                 self.number,
                 row,
                 1,
-                len as i64,
+                count,
                 values.as_mut_ptr(),
                 undefined.as_mut_ptr(),
                 &mut any_null,
