@@ -26,9 +26,82 @@ fn recorded_axis(
         .ok_or(CoordinateError::AxisOutOfRange { index: axis, naxes })
 }
 
+fn count_coordinate_type(system: &CoordinateSystem, kind: CoordinateType) -> usize {
+    (0..system.n_coordinates())
+        .filter(|&index| system.coordinate(index).coordinate_type() == kind)
+        .count()
+}
+
+fn is_empty_float_array(value: Option<&Value>) -> bool {
+    matches!(value, Some(Value::Array(ArrayValue::Float64(values))) if values.is_empty())
+}
+
+fn has_spectral_samples(record: &RecordValue) -> bool {
+    if record.get("wcs").is_some() {
+        return false;
+    }
+    let Some(Value::Record(tabular)) = record.get("tabular") else {
+        return false;
+    };
+    let pixels =
+        crate::record_utils::get_optional_vec_f64(tabular, "pixelvalues").unwrap_or_default();
+    let worlds =
+        crate::record_utils::get_optional_vec_f64(tabular, "worldvalues").unwrap_or_default();
+    !pixels.is_empty() || !worlds.is_empty()
+}
+
+fn set_units_array_entry(
+    target: &mut RecordValue,
+    local_axis: usize,
+    unit: &str,
+) -> Result<(), CoordinateError> {
+    let Some(Value::Array(ArrayValue::String(units))) = target.get_mut("units") else {
+        return Err(CoordinateError::InvalidRecord(
+            "coordinate units are missing".into(),
+        ));
+    };
+    let axis_unit = units.iter_mut().nth(local_axis).ok_or_else(|| {
+        CoordinateError::InvalidRecord("coordinate units are missing an axis".into())
+    })?;
+    *axis_unit = unit.into();
+    Ok(())
+}
+
+fn linear_spectral_table_scale(
+    coordinate_record: &RecordValue,
+    tabular: &RecordValue,
+) -> Result<f64, CoordinateError> {
+    use casa_core::quanta::casacore::casacore_unit;
+    let table_unit = crate::record_utils::get_optional_vec_string(tabular, "units")
+        .and_then(|units| units.into_iter().next())
+        .unwrap_or_else(|| "Hz".into());
+    let displayed_unit = crate::record_utils::get_optional_string(coordinate_record, "unit")
+        .unwrap_or_else(|| table_unit.clone());
+    if displayed_unit == table_unit {
+        return Ok(1.0);
+    }
+    let displayed = casacore_unit(&displayed_unit)
+        .map_err(|error| CoordinateError::InvalidRecord(error.to_string()))?;
+    let stored = casacore_unit(&table_unit)
+        .map_err(|error| CoordinateError::InvalidRecord(error.to_string()))?;
+    if !displayed.conformant(&stored) {
+        return Err(CoordinateError::InvalidRecord(
+            "invalid tabular frequency unit".into(),
+        ));
+    }
+    let factor = displayed.val().factor / stored.val().factor;
+    if !factor.is_normal() {
+        return Err(CoordinateError::InvalidRecord(
+            "unit scale is not supported (#977)".into(),
+        ));
+    }
+    Ok(factor)
+}
+
 fn edit_nested_axis<T>(
     record: &mut RecordValue,
     field: &str,
+    direction_fields: &[String],
     edit: impl FnOnce(&mut RecordValue) -> Result<(CoordinateSystem, T), CoordinateError>,
 ) -> Result<(CoordinateSystem, T), CoordinateError> {
     let mut updated = record.clone();
@@ -38,6 +111,7 @@ fn edit_nested_axis<T>(
         ));
     };
     let (_, previous) = edit(nested)?;
+    rebuild_directions(&mut updated, direction_fields)?;
     let system = CoordinateSystem::from_record(&updated)?;
     *record = updated;
     Ok((system, previous))
@@ -50,6 +124,9 @@ fn apply_casa_projection_defaults(kind: ProjectionType, parameters: &mut Vec<f64
         ProjectionType::AZP | ProjectionType::SIN => &[0.0, 0.0],
         ProjectionType::SZP => &[0.0, 0.0, 90.0],
         ProjectionType::AIR => &[90.0],
+        ProjectionType::CYP => &[1.0, 1.0],
+        ProjectionType::CEA => &[1.0],
+        ProjectionType::HPX => &[4.0, 3.0],
         _ => &[],
     };
     if parameters.len() < defaults.len() {
@@ -172,18 +249,30 @@ fn normalize_direction_matrix(record: &mut RecordValue) -> Result<(), Coordinate
         ));
     }
     for axis in 0..2 {
-        let norm_squared = matrix[[0, axis]].powi(2) + matrix[[1, axis]].powi(2);
-        if norm_squared != 0.0 && norm_squared != 1.0 {
+        let first = matrix[[0, axis]];
+        let second = matrix[[1, axis]];
+        let norm_mag = first.hypot(second);
+        if !first.is_finite() || !second.is_finite() || !norm_mag.is_finite() {
+            return Err(CoordinateError::InvalidRecord(
+                "unsupported direction PC normalization (#977)".into(),
+            ));
+        }
+        if norm_mag != 0.0 && norm_mag != 1.0 {
             let diagonal = matrix[[axis, axis]];
-            if diagonal == 0.0 || !norm_squared.is_finite() {
+            if diagonal == 0.0 {
                 return Err(CoordinateError::InvalidRecord(
                     "unsupported direction PC normalization (#977)".into(),
                 ));
             }
-            let norm = norm_squared.sqrt().copysign(diagonal);
-            matrix[[0, axis]] /= norm;
-            matrix[[1, axis]] /= norm;
+            let norm = norm_mag.copysign(diagonal);
+            matrix[[0, axis]] = first / norm;
+            matrix[[1, axis]] = second / norm;
             increments[[axis]] *= norm;
+            if !increments[[axis]].is_finite() || increments[[axis]] == 0.0 {
+                return Err(CoordinateError::InvalidRecord(
+                    "direction increments must be finite and nonzero".into(),
+                ));
+            }
         }
     }
     record.upsert("pc", Value::Array(ArrayValue::Float64(matrix)));
@@ -378,13 +467,7 @@ impl CoordinateSystem {
         use casa_core::measures::direction::{DirectionRef, MDirection, casa_direction_frame_name};
         use std::str::FromStr;
         let system = Self::from_record(record)?;
-        if system
-            .coordinates_in_record(record)?
-            .iter()
-            .filter(|coordinate| coordinate.field.starts_with("direction"))
-            .count()
-            > 1
-        {
+        if count_coordinate_type(&system, CoordinateType::Direction) > 1 {
             return Err(CoordinateError::InvalidRecord(
                 "multiple direction coordinates are unsupported (#977)".into(),
             ));
@@ -478,19 +561,15 @@ impl CoordinateSystem {
     ) -> Result<(Self, Vec<String>), CoordinateError> {
         let system = Self::from_record(record)?;
         let coordinates = system.coordinates_in_record(record)?;
-        if coordinates
-            .iter()
-            .filter(|coordinate| coordinate.field.starts_with("stokes"))
-            .count()
-            > 1
-        {
+        if count_coordinate_type(&system, CoordinateType::Stokes) > 1 {
             return Err(CoordinateError::InvalidRecord(
                 "multiple polarization coordinates are unsupported (#977)".into(),
             ));
         }
-        let coordinate = coordinates
+        let (index, coordinate) = coordinates
             .iter()
-            .find(|coordinate| {
+            .enumerate()
+            .find(|(_, coordinate)| {
                 let axes = if pixel {
                     &coordinate.pixel_axes
                 } else {
@@ -508,7 +587,7 @@ impl CoordinateSystem {
                     .into(),
                 )
             })?;
-        if !coordinate.field.starts_with("stokes") {
+        if system.coordinate(index).coordinate_type() != CoordinateType::Stokes {
             return Err(CoordinateError::InvalidRecord(
                 "axis is not a polarization coordinate".into(),
             ));
@@ -550,9 +629,20 @@ impl CoordinateSystem {
             .map(|value| value.name().to_string())
             .collect();
         let mut updated = record.clone();
-        updated.upsert(
-            &coordinate.field,
-            Value::Record(crate::StokesCoordinate::new(types).to_record()),
+        let Some(Value::Record(target)) = updated.get_mut(&coordinate.field) else {
+            return Err(CoordinateError::InvalidRecord(
+                "missing polarization record".into(),
+            ));
+        };
+        target.upsert(
+            "stokes",
+            Value::Array(ArrayValue::from_string_vec(
+                types.iter().map(|value| value.name().to_string()).collect(),
+            )),
+        );
+        target.upsert(
+            "crval",
+            Value::Array(ArrayValue::from_f64_vec(vec![f64::from(types[0].code())])),
         );
         let system = Self::from_record(&updated)?;
         *record = updated;
@@ -574,13 +664,7 @@ impl CoordinateSystem {
         projection: &str,
     ) -> Result<(Self, Option<String>), CoordinateError> {
         let system = Self::from_record(record)?;
-        if system
-            .coordinates_in_record(record)?
-            .iter()
-            .filter(|coordinate| coordinate.field.starts_with("direction"))
-            .count()
-            > 1
-        {
+        if count_coordinate_type(&system, CoordinateType::Direction) > 1 {
             return Err(CoordinateError::InvalidRecord(
                 "projection changes with multiple direction coordinates are not implemented (#977)"
                     .into(),
@@ -653,7 +737,18 @@ impl CoordinateSystem {
                 ))
             })?
             .as_str();
-        if old == canonical {
+        let conversion_needs_reset = match record.get(&field) {
+            Some(Value::Record(stored)) => match stored.get("conversion") {
+                Some(Value::Record(conversion)) => {
+                    crate::record_utils::get_optional_string(conversion, "system").as_deref()
+                        != Some(canonical)
+                }
+                Some(_) => true,
+                None => false,
+            },
+            _ => false,
+        };
+        if old == canonical && !conversion_needs_reset {
             return Ok((system, None));
         }
         let mut updated = record.clone();
@@ -685,7 +780,7 @@ impl CoordinateSystem {
         }
         let system = Self::from_record(&updated)?;
         *record = updated;
-        Ok((system, Some(old)))
+        Ok((system, (old != canonical).then_some(old)))
     }
     /// Change an axis's world unit and rescale its stored coordinate values.
     ///
@@ -741,8 +836,9 @@ impl CoordinateSystem {
         let model = system.coordinate(index);
         let coordinates = system.coordinates_in_record(record)?;
         let (coordinate, local_axis) = recorded_axis(&coordinates, axis, pixel, naxes)?;
-        if model.coordinate_type() == CoordinateType::System {
-            return edit_nested_axis(record, &coordinate.field, |nested| {
+        let kind = model.coordinate_type();
+        if kind == CoordinateType::System {
+            return edit_nested_axis(record, &coordinate.field, &[], |nested| {
                 Self::set_axis_unit(nested, local_axis, unit, pixel)
             });
         }
@@ -751,10 +847,7 @@ impl CoordinateSystem {
             _ => model.axis_units(),
         }[local]
             .clone();
-        if matches!(
-            model.coordinate_type(),
-            CoordinateType::Stokes | CoordinateType::Quality
-        ) {
+        if matches!(kind, CoordinateType::Stokes | CoordinateType::Quality) {
             return Ok((system, old));
         }
         let before = casacore_unit(&old)
@@ -790,7 +883,7 @@ impl CoordinateSystem {
                 "missing coordinate record".into(),
             ));
         };
-        if coordinate.field.starts_with("spectral") {
+        if kind == CoordinateType::Spectral {
             select_active_rest_frequency(target)?;
             for field in ["restfreq", "restfreqs"] {
                 if target.get(field).is_some() {
@@ -816,10 +909,19 @@ impl CoordinateSystem {
                     ));
                 }
                 let to_hz = unit.val().factor / hz.val().factor;
+                if !to_hz.is_normal() {
+                    return Err(CoordinateError::InvalidRecord(
+                        "unit scale is not supported (#977)".into(),
+                    ));
+                }
                 for field in ["crval", "cdelt"] {
                     scale_axis_field(tabular, field, Some(0), to_hz)?;
                 }
-                scale_axis_field(tabular, "worldvalues", None, to_hz)?;
+                if tabular.get("worldvalues").is_some()
+                    && !is_empty_float_array(tabular.get("worldvalues"))
+                {
+                    scale_axis_field(tabular, "worldvalues", None, to_hz)?;
+                }
                 tabular.upsert(
                     "units",
                     Value::Array(ArrayValue::from_string_vec(vec!["Hz".into()])),
@@ -837,24 +939,26 @@ impl CoordinateSystem {
             for field in ["crval", "cdelt"] {
                 scale_axis_field(target, field, Some(local_axis), factor)?;
             }
-            if coordinate.field.starts_with("tabular") {
-                if !matches!(target.get("worldvalues"), Some(Value::Array(ArrayValue::Float64(values))) if values.is_empty())
-                {
+            if kind == CoordinateType::Tabular {
+                if !is_empty_float_array(target.get("worldvalues")) {
                     scale_axis_field(target, "worldvalues", None, factor)?;
                 }
-                if target.get("unit").is_some() {
+                let has_unit = target.get("unit").is_some();
+                let has_units = target.get("units").is_some();
+                if !has_unit && !has_units {
+                    return Err(CoordinateError::InvalidRecord(
+                        "coordinate units are missing".into(),
+                    ));
+                }
+                if has_unit {
                     target.upsert("unit", Value::Scalar(ScalarValue::String(unit.into())));
                 }
+                if has_units {
+                    set_units_array_entry(target, local_axis, unit)?;
+                }
+            } else {
+                set_units_array_entry(target, local_axis, unit)?;
             }
-            let Some(Value::Array(ArrayValue::String(units))) = target.get_mut("units") else {
-                return Err(CoordinateError::InvalidRecord(
-                    "coordinate units are missing".into(),
-                ));
-            };
-            let axis_unit = units.iter_mut().nth(local_axis).ok_or_else(|| {
-                CoordinateError::InvalidRecord("coordinate units are missing an axis".into())
-            })?;
-            *axis_unit = unit.into();
         }
         let system = Self::from_record(&updated)?;
         for index in 0..system.n_coordinates() {
@@ -964,8 +1068,9 @@ impl CoordinateSystem {
         let model = system.coordinate(index);
         let coordinates = system.coordinates_in_record(record)?;
         let (coordinate, local_axis) = recorded_axis(&coordinates, axis, pixel, naxes)?;
-        if model.coordinate_type() == CoordinateType::System {
-            return edit_nested_axis(record, &coordinate.field, |nested| {
+        let kind = model.coordinate_type();
+        if kind == CoordinateType::System {
+            return edit_nested_axis(record, &coordinate.field, &[], |nested| {
                 Self::set_axis_name(nested, local_axis, name, pixel)
             });
         }
@@ -976,7 +1081,7 @@ impl CoordinateSystem {
                 "missing coordinate record".into(),
             ));
         };
-        if coordinate.field.starts_with("spectral") {
+        if kind == CoordinateType::Spectral {
             target.upsert("name", Value::Scalar(ScalarValue::String(name.into())));
             if let Some(Value::Record(tabular)) = target.get_mut("tabular")
                 && let Some(Value::Array(ArrayValue::String(names))) = tabular.get_mut("axes")
@@ -984,7 +1089,7 @@ impl CoordinateSystem {
             {
                 *first = name.into();
             }
-        } else if coordinate.field.starts_with("tabular") {
+        } else if kind == CoordinateType::Tabular {
             target.upsert("name", Value::Scalar(ScalarValue::String(name.into())));
             if let Some(Value::Array(ArrayValue::String(names))) = target.get_mut("axes")
                 && let Some(first) = names.iter_mut().next()
@@ -1097,8 +1202,8 @@ impl CoordinateSystem {
         store_spectral_table(&mut changed, &spectral)?;
         let mut directions = Vec::new();
         if matches!(edit, crate::TabularEdit::ReferenceValue(_)) {
-            for axis in &placements {
-                if !axis.field.starts_with("direction") {
+            for (coord_index, axis) in placements.iter().enumerate() {
+                if self.coordinate(coord_index).coordinate_type() != CoordinateType::Direction {
                     continue;
                 }
                 let Some(Value::Record(mut direction)) = record.get(&axis.field).cloned() else {
@@ -1163,8 +1268,9 @@ impl CoordinateSystem {
         let (coordinate, local_axis) = recorded_axis(&coordinates, axis, pixel, naxes)?;
         let direction_fields: Vec<String> = coordinates
             .iter()
-            .filter(|entry| entry.field.starts_with("direction"))
-            .map(|entry| entry.field.clone())
+            .enumerate()
+            .filter(|(i, _)| system.coordinate(*i).coordinate_type() == CoordinateType::Direction)
+            .map(|(_, entry)| entry.field.clone())
             .collect();
         let owner = if pixel {
             system.pixel_axis_owner(axis)
@@ -1173,15 +1279,18 @@ impl CoordinateSystem {
         };
         let (index, local) = owner.expect("validated public coordinate axis");
         let model = system.coordinate(index);
-        if model.coordinate_type() == CoordinateType::System {
-            return edit_nested_axis(record, &coordinate.field, |nested| {
+        let kind = model.coordinate_type();
+        if kind == CoordinateType::System {
+            let rebuild = if field == "crval" {
+                direction_fields.as_slice()
+            } else {
+                &[]
+            };
+            return edit_nested_axis(record, &coordinate.field, rebuild, |nested| {
                 Self::set_axis_scalar_in_record(nested, local_axis, field, value, pixel)
             });
         }
-        if matches!(
-            model.coordinate_type(),
-            CoordinateType::Stokes | CoordinateType::Quality
-        ) {
+        if matches!(kind, CoordinateType::Stokes | CoordinateType::Quality) {
             let values = match field {
                 "crpix" => model.reference_pixel(),
                 "cdelt" => model.increment(),
@@ -1194,8 +1303,8 @@ impl CoordinateSystem {
                 "axis increment cannot be zero".into(),
             ));
         }
-        if coordinate.field.starts_with("spectral")
-            && matches!(record.get(&coordinate.field), Some(Value::Record(inner)) if inner.get("tabular").is_some())
+        if kind == CoordinateType::Spectral
+            && matches!(record.get(&coordinate.field), Some(Value::Record(inner)) if has_spectral_samples(inner))
         {
             let mut updated = record.clone();
             let Some(Value::Record(target)) = updated.get_mut(&coordinate.field) else {
@@ -1209,7 +1318,7 @@ impl CoordinateSystem {
             *record = updated;
             return Ok((system, old));
         }
-        if coordinate.field.starts_with("tabular") {
+        if kind == CoordinateType::Tabular {
             let mut updated = record.clone();
             let Some(Value::Record(target)) = updated.get_mut(&coordinate.field) else {
                 unreachable!()
@@ -1228,7 +1337,7 @@ impl CoordinateSystem {
                 "missing coordinate record".into(),
             ));
         };
-        let nested = if coordinate.field.starts_with("spectral") {
+        let nested = if kind == CoordinateType::Spectral {
             if coordinate_record.get("wcs").is_some() {
                 Some("wcs")
             } else if coordinate_record.get("tabular").is_some() {
@@ -1239,6 +1348,22 @@ impl CoordinateSystem {
         } else {
             None
         };
+        let scale = if nested == Some("tabular") && matches!(field, "crval" | "cdelt") {
+            let Some(Value::Record(tabular)) = coordinate_record.get("tabular") else {
+                return Err(CoordinateError::InvalidRecord(
+                    "invalid tabular coordinate record".into(),
+                ));
+            };
+            linear_spectral_table_scale(coordinate_record, tabular)?
+        } else {
+            1.0
+        };
+        let stored_value = value * scale;
+        if !stored_value.is_finite() || (field == "cdelt" && stored_value == 0.0) {
+            return Err(CoordinateError::InvalidRecord(
+                "coordinate value is out of range for stored unit".into(),
+            ));
+        }
         let target = if let Some(name) = nested {
             match coordinate_record.get_mut(name) {
                 Some(Value::Record(record)) => record,
@@ -1253,20 +1378,20 @@ impl CoordinateSystem {
         };
         let old = match target.get_mut(field) {
             Some(Value::Scalar(ScalarValue::Float64(old))) if local_axis == 0 => {
-                std::mem::replace(old, value)
+                std::mem::replace(old, stored_value)
             }
             Some(Value::Array(ArrayValue::Float64(values))) if values.ndim() == 1 => {
                 let old = values.iter_mut().nth(local_axis).ok_or_else(|| {
                     CoordinateError::InvalidRecord(format!("{field} is missing an axis"))
                 })?;
-                std::mem::replace(old, value)
+                std::mem::replace(old, stored_value)
             }
             _ => {
                 return Err(CoordinateError::InvalidRecord(format!(
                     "invalid {field} record"
                 )));
             }
-        };
+        } / scale;
         if field == "crval" {
             rebuild_directions(&mut updated, &direction_fields)?;
         }

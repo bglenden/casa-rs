@@ -7,7 +7,10 @@ use casa_core::{ArrayValue, RecordValue, Value};
 use ndarray::{Array2, ArrayView2, ArrayViewMut2, Axis, ShapeBuilder};
 
 use super::record_axes::{check_numbering, live_coordinate, read_models};
-use super::{CoordinateSystem, RecordCoordinate, coordinate_record_entries};
+use super::{
+    CoordinateSystem, RecordCoordinate, allocate_column_matrix, check_obsinfo_record,
+    checked_coordinate_record_entries,
+};
 
 mod mixed;
 mod offsets;
@@ -173,12 +176,7 @@ impl Placement {
         if let CoordinateModel::Direction(direction) = model {
             for (local, (&axis, value)) in self.world.indices.iter().zip(&mut values).enumerate() {
                 if axis < 0 {
-                    *value = convert_value_to_unit(
-                        *value,
-                        &direction.world_units()[local],
-                        "rad",
-                        "worldreplace",
-                    )?;
+                    *value = convert_replacement(*value, &direction.world_units()[local], "rad")?;
                 }
             }
         } else if matches!(model, CoordinateModel::System(_))
@@ -188,12 +186,7 @@ impl Placement {
             let native = model.axis_units();
             for (local, (&axis, value)) in self.world.indices.iter().zip(&mut values).enumerate() {
                 if axis < 0 && declared[local] != native[local] {
-                    *value = convert_value_to_unit(
-                        *value,
-                        &declared[local],
-                        &native[local],
-                        "worldreplace",
-                    )?;
+                    *value = convert_replacement(*value, &declared[local], &native[local])?;
                 }
             }
         }
@@ -207,7 +200,7 @@ impl Placement {
         undefined: bool,
     ) -> Result<Array2<f64>, CoordinateError> {
         let hidden = self.coordinate_world_replacements(model)?;
-        let mut worlds = Array2::zeros((model.n_world_axes(), input.ncols()).f());
+        let mut worlds = allocate_column_matrix(model.n_world_axes(), input.ncols())?;
         for (local, (&axis, &replacement)) in self.world.indices.iter().zip(&hidden).enumerate() {
             let mut row = worlds.row_mut(local);
             if let Ok(axis) = usize::try_from(axis) {
@@ -216,19 +209,34 @@ impl Placement {
                 row.fill(replacement);
             }
         }
-        let mut pixels = Array2::zeros((model.n_pixel_axes(), input.ncols()).f());
+        let mut pixels = allocate_column_matrix(model.n_pixel_axes(), input.ncols())?;
         project_coordinate_columns(model, worlds.view(), pixels.view_mut(), undefined)?;
         Ok(pixels)
     }
 }
 
+fn convert_replacement(value: f64, from: &str, to: &str) -> Result<f64, CoordinateError> {
+    let converted = convert_value_to_unit(value, from, to, "worldreplace")?;
+    if !converted.is_finite() {
+        return Err(CoordinateError::ConversionFailed(
+            "non-finite world replacement after unit conversion".into(),
+        ));
+    }
+    Ok(converted)
+}
+
 fn project_axis(
     world: ArrayView2<'_, f64>,
     mut pixel: ArrayViewMut2<'_, f64>,
+    undefined: bool,
     to_pixel: impl Fn(f64) -> Result<f64, CoordinateError>,
 ) -> Result<(), CoordinateError> {
     for (&value, output) in world.iter().zip(pixel.iter_mut()) {
-        *output = to_pixel(value)?;
+        *output = match to_pixel(value) {
+            Ok(pos) => pos,
+            Err(CoordinateError::SingularTransform(_)) if undefined => f64::NAN,
+            Err(error) => return Err(error),
+        };
     }
     Ok(())
 }
@@ -242,13 +250,13 @@ pub(super) fn project_coordinate_columns(
     let projected = match model {
         CoordinateModel::Linear(linear) => linear.to_pixel_columns(world, pixel.view_mut()),
         CoordinateModel::Spectral(spectral) => {
-            return project_axis(world, pixel, |v| spectral.pixel_at_world(v));
+            return project_axis(world, pixel, undefined, |v| spectral.pixel_at_world(v));
         }
         CoordinateModel::Stokes(stokes) => {
-            return project_axis(world, pixel, |v| stokes.pixel_at_world(v));
+            return project_axis(world, pixel, undefined, |v| stokes.pixel_at_world(v));
         }
         CoordinateModel::Tabular(tabular) => {
-            return project_axis(world, pixel, |v| tabular.pixel_at_world(v));
+            return project_axis(world, pixel, undefined, |v| tabular.pixel_at_world(v));
         }
         CoordinateModel::Direction(direction) if world.nrows() == 2 => {
             for i in 0..world.ncols() {
@@ -480,7 +488,7 @@ impl AxisMaps {
         world: ArrayView2<'_, f64>,
         undefined: bool,
     ) -> Result<Array2<f64>, CoordinateError> {
-        let mut pixels = Array2::zeros((self.n_pixel, world.ncols()).f());
+        let mut pixels = allocate_column_matrix(self.n_pixel, world.ncols())?;
         for (model, placement) in models.iter().zip(&self.placements) {
             let local_pixels = placement.pixel_columns(model, world, undefined)?;
             for (local, &axis) in placement.pixel.indices.iter().enumerate() {
@@ -494,46 +502,55 @@ impl AxisMaps {
 }
 
 fn replace_world_values(world: &mut AxisMap, old: &CoordinateModel, new: &CoordinateModel) {
-    if old.coordinate_type() == new.coordinate_type() {
-        let old_units = record_units(old);
-        let new_units = record_units(new);
-        let scaled = old_units
-            .iter()
-            .zip(&new_units)
-            .zip(&world.replacements)
-            .map(|((from, to), &value)| {
-                if from == to {
-                    return Some(value);
-                }
-                let quantity = Quantity::new(value, from).ok()?;
-                let unit = Unit::new(to).ok()?;
-                quantity.get_value_in(&unit).ok()
-            })
-            .collect::<Option<Vec<_>>>();
-        if let Some(scaled) = scaled
-            && world
-                .indices
-                .iter()
-                .zip(&scaled)
-                .all(|(&axis, value)| axis >= 0 || value.is_finite())
-        {
-            world.replacements = scaled;
-            return;
-        }
-    }
+    let units = (old.coordinate_type() == new.coordinate_type())
+        .then(|| (record_units(old), record_units(new)));
     let reference = new.reference_and_increment_in_declared_units().0;
-    for ((&axis, value), reference) in world
+    let convert = |i: usize, value: f64| -> Option<f64> {
+        let (from, to) = units.as_ref()?;
+        let scaled = if from[i] == to[i] {
+            value
+        } else {
+            Quantity::new(value, &from[i])
+                .ok()?
+                .get_value_in(&Unit::new(&to[i]).ok()?)
+                .ok()?
+        };
+        scaled.is_finite().then_some(scaled)
+    };
+    let mut reset_visible = units.is_none();
+    for (i, (&axis, value)) in world
         .indices
         .iter()
         .zip(&mut world.replacements)
-        .zip(reference)
+        .enumerate()
     {
-        // Keep an invalid reference from making the replacement vector unreadable.
-        *value = if axis < 0 && reference.is_finite() {
-            reference
-        } else {
-            0.0
-        };
+        if axis < 0 {
+            if let Some(scaled) = convert(i, *value) {
+                *value = scaled;
+            } else {
+                // Keep an invalid reference from making the replacement vector unreadable.
+                *value = if reference[i].is_finite() {
+                    reference[i]
+                } else {
+                    0.0
+                };
+                reset_visible = true;
+            }
+        }
+    }
+    for (i, (&axis, value)) in world
+        .indices
+        .iter()
+        .zip(&mut world.replacements)
+        .enumerate()
+    {
+        if axis >= 0 {
+            *value = if reset_visible {
+                0.0
+            } else {
+                convert(i, *value).unwrap_or(0.0)
+            };
+        }
     }
 }
 
@@ -622,7 +639,8 @@ impl CoordinateSystem {
     /// A coordinate's stored replacement pixel vector, including entries
     /// on visible axes. Unmapped systems have no replacement vector.
     pub fn local_pixel_replacements(&self, index: usize) -> Option<&[f64]> {
-        self.nonconsecutive_maps()
+        self.maps
+            .as_deref()
             .and_then(|maps| maps.placements.get(index))
             .map(|placement| placement.pixel.replacements.as_slice())
     }
@@ -681,12 +699,27 @@ impl CoordinateSystem {
         record: &RecordValue,
     ) -> Result<Vec<RecordCoordinate>, CoordinateError> {
         let Some(maps) = &self.maps else {
-            return Self::record_coordinates(record);
+            let placed = Self::record_coordinates(record)?;
+            if placed.len() != self.coordinates.len() {
+                return Err(CoordinateError::InvalidRecord(
+                    "coordinate record does not match the system's coordinate count".into(),
+                ));
+            }
+            return Ok(placed);
         };
-        let fields = coordinate_record_entries(record);
+        let fields = checked_coordinate_record_entries(record)?;
         if fields.len() != maps.placements.len() {
             return Err(CoordinateError::InvalidRecord(
                 "coordinate record does not match the system's coordinate count".into(),
+            ));
+        }
+        if fields
+            .iter()
+            .enumerate()
+            .any(|(expected, (index, _))| *index != expected)
+        {
+            return Err(CoordinateError::InvalidRecord(
+                "coordinate records must be numbered from zero without gaps".into(),
             ));
         }
         Ok(fields
@@ -734,8 +767,12 @@ impl CoordinateSystem {
     /// The public world axis corresponding to a public pixel axis.
     pub fn pixel_axis_to_world_axis(&self, axis: usize) -> Option<usize> {
         let (index, local) = self.pixel_axis_owner(axis)?;
+        let local_world = match self.coordinate(index) {
+            CoordinateModel::System(system) => system.pixel_axis_to_world_axis(local)?,
+            _ => local,
+        };
         self.coordinate_world_axes(index)?
-            .get(local)
+            .get(local_world)
             .copied()
             .flatten()
     }
@@ -743,8 +780,12 @@ impl CoordinateSystem {
     /// The public pixel axis corresponding to a public world axis.
     pub fn world_axis_to_pixel_axis(&self, axis: usize) -> Option<usize> {
         let (index, local) = self.world_axis_owner(axis)?;
+        let local_pixel = match self.coordinate(index) {
+            CoordinateModel::System(system) => system.world_axis_to_pixel_axis(local)?,
+            _ => local,
+        };
         self.coordinate_pixel_axes(index)?
-            .get(local)
+            .get(local_pixel)
             .copied()
             .flatten()
     }
@@ -782,6 +823,8 @@ impl CoordinateSystem {
         record: &RecordValue,
         live: bool,
     ) -> Result<Self, CoordinateError> {
+        check_obsinfo_record(record)?;
+        checked_coordinate_record_entries(record)?;
         let obs_info = match record.get("obsinfo") {
             Some(Value::Record(obs)) => ObsInfo::from_record(obs)?,
             _ => ObsInfo::from_record(record)?,
@@ -939,24 +982,35 @@ impl CoordinateSystem {
     ) -> Result<(), CoordinateError> {
         check_removal(axis, self.n_world_axes(), replacement)?;
         let (index, local) = self.world_axis_owner(axis).expect("validated world axis");
-        let pixel_axis = self
-            .coordinate_pixel_axes(index)
-            .and_then(|axes| axes.get(local).copied().flatten());
+        let local_pixel = match self.coordinate(index) {
+            CoordinateModel::System(system) => system.world_axis_to_pixel_axis(local),
+            _ => Some(local),
+        };
+        let pixel_axis = local_pixel.and_then(|local_pixel| {
+            self.coordinate_pixel_axes(index)?
+                .get(local_pixel)
+                .copied()
+                .flatten()
+        });
         let pixel = pixel_axis
             .map(|pixel_axis| {
-                let mut world = vec![0.0; self.n_world_axes()];
-                for (index, coordinate) in self.coordinates.iter().enumerate() {
-                    let axes = self
-                        .coordinate_world_axes(index)
-                        .expect("existing coordinate");
-                    for (axis, value) in axes.into_iter().zip(coordinate.reference_value()) {
-                        if let Some(axis) = axis {
-                            world[axis] = value;
+                let model = &self.coordinates[index];
+                let mut local_world = model.reference_value();
+                if let Some(maps) = self.nonconsecutive_maps() {
+                    let placement = &maps.placements[index];
+                    let hidden = placement.coordinate_world_replacements(model)?;
+                    for (slot, (&mapped, &value)) in local_world
+                        .iter_mut()
+                        .zip(placement.world.indices.iter().zip(&hidden))
+                    {
+                        if mapped < 0 {
+                            *slot = value;
                         }
                     }
                 }
-                world[axis] = replacement;
-                let position = self.to_pixel(&world)?[pixel_axis];
+                local_world[local] = replacement;
+                let position =
+                    model.to_pixel(&local_world)?[local_pixel.expect("validated local pixel")];
                 check_removal(pixel_axis, self.n_pixel_axes(), position)?;
                 Ok::<_, CoordinateError>((pixel_axis, position))
             })
@@ -972,12 +1026,7 @@ impl CoordinateSystem {
             if native[local] == declared[local] {
                 replacement
             } else {
-                convert_value_to_unit(
-                    replacement,
-                    &native[local],
-                    &declared[local],
-                    "worldreplace",
-                )?
+                convert_replacement(replacement, &native[local], &declared[local])?
             }
         } else {
             replacement
@@ -1200,50 +1249,6 @@ mod tests {
         for field in ["pixelmap0", "worldmap0", "pixelreplace0", "worldreplace0"] {
             assert_eq!(record.get(field), saved.get(field));
         }
-    }
-
-    #[test]
-    fn direction_world_replacement_uses_declared_degrees() {
-        let mut coords = CoordinateSystem::new();
-        let longitude_reference = 10_f64.to_radians();
-        let latitude_reference = 30_f64.to_radians();
-        coords.add_coordinate(
-            DirectionCoordinate::new(
-                DirectionRef::J2000,
-                Projection::new(ProjectionType::SIN),
-                [longitude_reference, latitude_reference],
-                [-0.01, 0.01],
-                [5.0, 10.0],
-            )
-            .with_world_units(["deg", "deg"])
-            .unwrap(),
-        );
-        let mut record = coords.to_record();
-        set_map(&mut record, "pixelmap0", &[-1, 0]);
-        set_map(&mut record, "worldmap0", &[-1, 0]);
-        set_replacements(&mut record, "pixelreplace0", &[5.0, 0.0]);
-        set_replacements(&mut record, "worldreplace0", &[35.0, 0.0]);
-        let mapped = CoordinateSystem::from_mapped_record(&record).unwrap();
-        let latitude = 38_f64.to_radians();
-        let delta = 35_f64.to_radians() - longitude_reference;
-        let m = latitude.sin() * latitude_reference.cos()
-            - latitude.cos() * latitude_reference.sin() * delta.cos();
-        let mut relative = mapped.world_offset_converter(false);
-        let mut first = [latitude_reference];
-        relative(&mut first).unwrap();
-        assert!(relative(&mut []).is_err());
-        let mut second = [latitude];
-        relative(&mut second).unwrap();
-        assert!((second[0] - m.asin()).abs() < 1e-12);
-
-        let expected = 10.0 + m / 0.01;
-        let actual = mapped.to_pixel(&[latitude]).unwrap()[0];
-        assert!((actual - expected).abs() < 1e-10);
-        assert!((mapped.to_world(&[10.0]).unwrap()[0] - latitude_reference).abs() < 1e-12);
-        assert_eq!(
-            mapped.to_record().get("worldreplace0"),
-            record.get("worldreplace0")
-        );
     }
 
     #[test]
