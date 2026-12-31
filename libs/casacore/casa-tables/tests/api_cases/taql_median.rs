@@ -110,3 +110,96 @@ fn repeated_skewed_partitions_preserve_the_sign_of_zero() {
     }
     check(&spectra(&[(&data, &[false; 63])]), "X", &[0.]);
 }
+
+fn check_expr(table: &Table, expr: &str, expected: &[f64]) {
+    let result = table.query_result(&format!("SELECT {expr} AS v")).unwrap();
+    assert_eq!(result.row_count(), expected.len());
+    for (i, target) in expected.iter().enumerate() {
+        let row = result.row(i).unwrap();
+        let Some(Value::Scalar(ScalarValue::Float64(actual))) = row.get("v") else {
+            panic!("row {i} expected Float64 for {expr}");
+        };
+        assert_eq!(
+            actual.to_bits(),
+            target.to_bits(),
+            "{expr} row {i} expected {target}, got {actual}"
+        );
+    }
+}
+
+#[test]
+fn fractile_excludes_flags_supports_per_row_fractions_and_filters() {
+    let mut table = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("X", PrimitiveType::Float64, Some(1)),
+            ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, Some(1)),
+            ColumnSchema::scalar("FRAC", PrimitiveType::Float64),
+        ])
+        .unwrap(),
+    );
+    let rows: &[(&[f64], &[bool], f64)] = &[
+        (&[10., 2., 100.], &[false, false, true], 0.5),
+        (&[10., 2., 100.], &[true, false, true], 0.33),
+        (&[10., 2., 100.], &[true, true, true], 0.5),
+        (&[4., 3., 1., 2.], &[false, false, false, false], 0.32),
+        (&[], &[], 1.5),
+    ];
+    for &(x, flag, f) in rows {
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new(
+                    "X",
+                    Value::Array(ArrayValue::Float64(Array1::from_vec(x.to_vec()).into_dyn())),
+                ),
+                RecordField::new(
+                    "FLAG",
+                    Value::Array(ArrayValue::Bool(Array1::from_vec(flag.to_vec()).into_dyn())),
+                ),
+                RecordField::new("FRAC", Value::Scalar(ScalarValue::Float64(f))),
+            ]))
+            .unwrap();
+    }
+    check_expr(&table, "median(marray(X,FLAG))", &[6., 2., 0., 2.5, 0.]);
+    check_expr(
+        &table,
+        "FRACTILE(marray(X,FLAG),0.5)",
+        &[2., 2., 0., 2., 0.],
+    );
+    check_expr(
+        &table,
+        "fractile(marray(X,FLAG),FRAC)",
+        &[2., 2., 0., 1., 0.],
+    );
+    check_expr(&table, "median(3)", &[3.; 5]);
+    check_expr(&table, "fractile(3, 1.5)", &[3.; 5]);
+    let selected = table
+        .query("SELECT * WHERE median(marray(X,FLAG)) > fractile(marray(X,FLAG),0.5)")
+        .unwrap();
+    assert_eq!(selected.row_numbers(), &[0, 3]);
+    for bad in [
+        "fractile(marray([true,false],[true,true]),0.5)",
+        "fractile([1,2],true)",
+        "fractile([1,2],1.01)",
+        "fractile([1,2],-0.000000001)",
+        "fractile([1,2],[0.5,0.6])",
+    ] {
+        let result = table.query(&format!("SELECT * WHERE {bad} > 0"));
+        assert!(matches!(result, Err(TableError::Taql(_))), "{bad}");
+    }
+}
+
+#[test]
+fn fractile_always_takes_lower_rank_regardless_of_cell_size() {
+    let table = spectra(&[
+        (&[1., 3.].repeat(50), &[false; 100]),
+        (&[1., 3.].repeat(51), &[false; 102]),
+        (&[1., 3.].repeat(52), &[true, false, false, true].repeat(26)),
+    ]);
+    check_expr(&table, "fractile(X,0.5)", &[1., 1., 1.]);
+    check_expr(&table, "fractile(marray(X,FLAG),0.5)", &[1., 1., 1.]);
+    check_expr(
+        &table,
+        "fractile(marray(X,FLAG),1.000000001)",
+        &[3., 3., 3.],
+    );
+}

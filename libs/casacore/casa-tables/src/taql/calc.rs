@@ -18,7 +18,7 @@ use super::eval::{
     ArrayValue, EvalContext, ExprValue, eval_array_index, eval_binary, eval_expr, eval_unary,
 };
 use super::exec::{
-    TaqlResult, execute_readonly, has_aggregates_in_columns, select_columns_expr_list,
+    TaqlResult, execute_readonly, has_group_aggregates, select_columns_expr_list,
     select_row_indices,
 };
 use super::functions::call_function;
@@ -807,7 +807,7 @@ fn eval_calc_aggregate(
 ) -> Result<ExprValue, TaqlError> {
     let fn_name = match func {
         AggregateFunc::Sum => "sum",
-        AggregateFunc::Avg => "mean",
+        AggregateFunc::Avg => "avg",
         AggregateFunc::Min => "min",
         AggregateFunc::Max => "max",
         AggregateFunc::Median => "median",
@@ -856,7 +856,7 @@ fn eval_subquery(
     };
     let table = resolved.as_ref();
     if sel.giving_expr.is_none()
-        && (!sel.group_by.is_empty() || has_aggregates_in_columns(&sel.columns))
+        && (!sel.group_by.is_empty() || has_group_aggregates(&sel.columns, table))
     {
         match execute_readonly(&Statement::Select(sel.clone()), table)? {
             TaqlResult::Materialized { table: out } => {

@@ -244,6 +244,81 @@ pub(super) fn resize(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlEr
     ))
 }
 
+fn numeric_rank(value: &ExprValue) -> Result<Option<u8>, TaqlError> {
+    match value {
+        ExprValue::Int(_) => Ok(Some(1)),
+        ExprValue::Float(_) => Ok(Some(2)),
+        ExprValue::Complex(_) => Ok(Some(3)),
+        ExprValue::Null | ExprValue::Quantity(_) => Ok(None),
+        other => Err(TaqlError::TypeError {
+            message: format!(
+                "incompatible operand type {} in function IIF",
+                other.type_name()
+            ),
+        }),
+    }
+}
+
+fn branch_numeric_rank(branch: &ExprValue) -> Option<Result<u8, TaqlError>> {
+    let Some((array, _)) = branch.array_with_mask() else {
+        return match numeric_rank(branch) {
+            Ok(rank) => rank.map(Ok),
+            Err(err) => Some(Err(err)),
+        };
+    };
+    let mut best: Option<u8> = None;
+    for elem in &array.data {
+        match numeric_rank(elem) {
+            Ok(Some(3)) => return Some(Ok(3)),
+            Ok(Some(rank)) => best = Some(best.map_or(rank, |prev| prev.max(rank))),
+            Ok(None) => {}
+            Err(err) => return Some(Err(err)),
+        }
+    }
+    best.map(Ok)
+}
+
+fn common_numeric_rank(yes: &ExprValue, no: &ExprValue) -> Result<Option<u8>, TaqlError> {
+    match (branch_numeric_rank(yes), branch_numeric_rank(no)) {
+        (Some(Err(err)), Some(Ok(_))) | (Some(Ok(_)), Some(Err(err))) => Err(err),
+        (Some(Ok(a)), Some(Ok(b))) => Ok(Some(a.max(b))),
+        _ => Ok(None),
+    }
+}
+
+fn promote_numeric_scalar(value: &ExprValue, target: u8) -> ExprValue {
+    use num_complex::Complex64;
+    match (target, value) {
+        (2, ExprValue::Int(n)) => ExprValue::Float(*n as f64),
+        (2, ExprValue::Float(x)) => ExprValue::Float(*x),
+        (3, ExprValue::Int(n)) => ExprValue::Complex(Complex64::new(*n as f64, 0.0)),
+        (3, ExprValue::Float(x)) => ExprValue::Complex(Complex64::new(*x, 0.0)),
+        (3, ExprValue::Complex(c)) => ExprValue::Complex(*c),
+        (_, other) => other.clone(),
+    }
+}
+
+fn promote_branch(value: &ExprValue, target: Option<u8>) -> ExprValue {
+    let Some(rank) = target.filter(|&r| r > 1) else {
+        return value.clone();
+    };
+    if let Some((array, mask)) = value.array_with_mask() {
+        let data = array
+            .data
+            .iter()
+            .map(|elem| promote_numeric_scalar(elem, rank))
+            .collect();
+        return ExprValue::from_array_with_mask(
+            ArrayValue {
+                shape: array.shape.clone(),
+                data,
+            },
+            mask.map(<[bool]>::to_vec),
+        );
+    }
+    promote_numeric_scalar(value, rank)
+}
+
 /// Match ExprFuncNodeArray.cc TEFNAiif. A scalar predicate can choose
 /// between different shapes. An array predicate fixes the output shape.
 pub(super) fn conditional(
@@ -252,20 +327,19 @@ pub(super) fn conditional(
     no: &ExprValue,
 ) -> Result<ExprValue, TaqlError> {
     let Some((flags, condition_mask)) = condition.array_with_mask() else {
-        let (chosen, other) = if condition.to_bool()? {
-            (yes, no)
-        } else {
-            (no, yes)
-        };
+        let is_true = condition.to_bool()?;
+        let target = common_numeric_rank(yes, no)?;
+        let (chosen, other) = if is_true { (yes, no) } else { (no, yes) };
         if chosen.array_with_mask().is_none()
             && let Some((array, _)) = other.array_with_mask()
         {
+            let fill = promote_branch(chosen, target);
             return Ok(ExprValue::Array(ArrayValue {
                 shape: array.shape.clone(),
-                data: vec![chosen.clone(); array.data.len()],
+                data: vec![fill; array.data.len()],
             }));
         }
-        return Ok(chosen.clone());
+        return Ok(promote_branch(chosen, target));
     };
     let branches = [no, yes];
     let arrays = branches.map(ExprValue::array_with_mask);
@@ -278,6 +352,7 @@ pub(super) fn conditional(
         }
         masked |= mask.is_some();
     }
+    let promote = common_numeric_rank(yes, no)?.filter(|&r| r > 1);
     let mut mask = masked.then(|| Vec::with_capacity(flags.data.len()));
     let mut data = Vec::with_capacity(flags.data.len());
     for (i, flag) in flags.data.iter().enumerate() {
@@ -286,7 +361,10 @@ pub(super) fn conditional(
             Some((array, bits)) => (&array.data[i], bits),
             None => (branches[branch], None),
         };
-        data.push(value.clone());
+        data.push(match promote {
+            Some(rank) => promote_numeric_scalar(value, rank),
+            None => value.clone(),
+        });
         if let Some(output) = &mut mask {
             output.push(
                 condition_mask.is_some_and(|bits| bits[i])

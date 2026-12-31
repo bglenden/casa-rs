@@ -122,6 +122,16 @@ pub struct ReferenceWriteProjection {
     pub columns: Vec<String>,
 }
 
+/// Root descriptor and resolved physical row/column mapping for staging a `RefTable`.
+pub(crate) struct ResolvedReferenceRoot {
+    pub path: PathBuf,
+    pub rows: Vec<u64>,
+    pub columns: Vec<String>,
+    pub root_nrrow: u64,
+    pub row_order: bool,
+    pub info: crate::TableInfo,
+}
+
 /// Prepared additions to a saved reference's column projection.
 #[doc(hidden)]
 pub struct ReferenceColumnPublication {
@@ -370,6 +380,101 @@ impl Table {
             path: root,
             rows,
             columns,
+        }))
+    }
+
+    /// Whether this handle already retains a parsed plain-table descriptor.
+    pub(crate) fn has_retained_plain_table_dat(&self) -> bool {
+        self.inner.retained_plain_table_dat().is_some()
+    }
+
+    /// Resolve saved reference row and column maps directly to the root
+    /// (`PlainTable` or `ConcatTable`) without loading full intermediate row
+    /// maps or opening the root `Table`.
+    /// Returns `Ok(None)` when `self` is not backed by a saved `RefTable`.
+    pub(crate) fn resolve_reference_root_for_save(
+        &self,
+        rows: &[usize],
+        columns: &[String],
+    ) -> Result<Option<ResolvedReferenceRoot>, TableError> {
+        let Some(mut path) = self.source_path.clone() else {
+            return Ok(None);
+        };
+        let Some(first) = crate::storage::table_control::read_first_ref_chain_step(
+            &path.join(TABLE_CONTROL_FILE),
+            rows,
+            columns,
+        )?
+        else {
+            return Ok(None);
+        };
+        let (parent_relative_path, mut mapped_rows, mut mapped_columns) =
+            (first.parent_relative_path, first.rows, first.columns);
+        let mut seen = HashSet::new();
+        seen.insert(std::fs::canonicalize(&path).map_err(crate::storage::StorageError::from)?);
+        path = crate::table_path::add_directory_for_link(&parent_relative_path, &path);
+        let (is_plain, header_nrrow) = loop {
+            let real = std::fs::canonicalize(&path).map_err(crate::storage::StorageError::from)?;
+            if !seen.insert(real) {
+                return Err(TableError::Storage("reference table cycle".into()));
+            }
+            let control = path.join(TABLE_CONTROL_FILE);
+            match crate::storage::table_control::read_ref_chain_step(
+                &control,
+                &mut mapped_rows,
+                &mut mapped_columns,
+            )? {
+                crate::storage::table_control::RefChainStep::Ref {
+                    parent_relative_path,
+                } => {
+                    path = crate::table_path::add_directory_for_link(&parent_relative_path, &path);
+                }
+                crate::storage::table_control::RefChainStep::Plain { nrrow } => {
+                    break (true, nrrow);
+                }
+                crate::storage::table_control::RefChainStep::Concat { nrrow } => {
+                    break (false, nrrow);
+                }
+            }
+        };
+        #[cfg(unix)]
+        let root_nrrow = if is_plain {
+            crate::lock::read_sync_data_from_table_dir(&path)
+                .ok()
+                .flatten()
+                .map(|sync| sync.nrrow)
+                .filter(|&n| n != 0)
+                .unwrap_or(header_nrrow)
+        } else {
+            header_nrrow
+        };
+        #[cfg(not(unix))]
+        let root_nrrow = {
+            let _ = is_plain;
+            header_nrrow
+        };
+        let mut row_order = true;
+        let mut prev = 0u64;
+        for (i, &row) in mapped_rows.iter().enumerate() {
+            if row >= root_nrrow {
+                return Err(TableError::RowIndexOutOfRange {
+                    index: usize::try_from(row).unwrap_or(usize::MAX),
+                    count: usize::try_from(root_nrrow).unwrap_or(usize::MAX),
+                });
+            }
+            if i > 0 && row <= prev {
+                row_order = false;
+            }
+            prev = row;
+        }
+        let info = crate::storage::load_table_info(&path);
+        Ok(Some(ResolvedReferenceRoot {
+            path,
+            rows: mapped_rows,
+            columns: mapped_columns,
+            root_nrrow,
+            row_order,
+            info,
         }))
     }
 
