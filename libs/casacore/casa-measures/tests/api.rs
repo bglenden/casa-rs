@@ -194,6 +194,304 @@ fn a_missing_day_in_both_prediction_tables_is_rejected() {
     ));
 }
 
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct MeasuresEnvGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl MeasuresEnvGuard {
+    fn set(path: &std::path::Path) -> Self {
+        let lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("CASA_RS_MEASURESPATH");
+        unsafe {
+            std::env::set_var("CASA_RS_MEASURESPATH", path);
+        }
+        Self {
+            _lock: lock,
+            previous,
+        }
+    }
+}
+
+impl Drop for MeasuresEnvGuard {
+    fn drop(&mut self) {
+        unsafe {
+            match self.previous.take() {
+                Some(value) => std::env::set_var("CASA_RS_MEASURESPATH", value),
+                None => std::env::remove_var("CASA_RS_MEASURESPATH"),
+            }
+        }
+    }
+}
+
+fn rewrite_table(path: &std::path::Path, mutate: impl FnOnce(&mut casa_tables::Table)) {
+    use casa_tables::{Table, TableOptions};
+
+    let original = path.with_extension("original");
+    std::fs::rename(path, &original).unwrap();
+    let mut table = Table::open(TableOptions::new(&original)).unwrap();
+    mutate(&mut table);
+    table.save(TableOptions::new(path)).unwrap();
+    std::fs::remove_dir_all(original).unwrap();
+}
+
+fn remove_rows_through_mjd(table: &mut casa_tables::Table, max_mjd: f64) {
+    use casa_core::ScalarValue;
+
+    let mjd_col = table.column_accessor("MJD").unwrap();
+    let drop_rows: Vec<usize> = mjd_col
+        .scalar_cells_owned()
+        .unwrap()
+        .into_iter()
+        .enumerate()
+        .filter_map(|(row, value)| match value {
+            Some(ScalarValue::Float64(mjd)) if mjd <= max_mjd => Some(row),
+            _ => None,
+        })
+        .collect();
+    drop(mjd_col);
+    table.remove_rows(&drop_rows).unwrap();
+}
+
+#[test]
+fn de200_rejects_six_damaged_grid_and_layout_controls_then_recovers() {
+    use casa_core::measures::direction::{DirectionRef, MDirection};
+    use casa_core::measures::{EpochRef, MEpoch, MeasFrame};
+    use casa_core::{ScalarValue, Value};
+    use casa_measures::PlanetaryTable;
+    use casa_tables::{Table, TableOptions};
+
+    let directory = tempfile::tempdir().unwrap();
+    install_packaged_snapshot(&release_snapshot_path(), directory.path()).unwrap();
+    let _env = MeasuresEnvGuard::set(directory.path());
+
+    let de200 = directory.path().join("ephemerides/DE200");
+    let healthy = directory.path().join("ephemerides/DE200.healthy");
+    std::fs::rename(&de200, &healthy).unwrap();
+
+    type Case = (&'static str, &'static str, fn(&mut Table));
+    let cases: [Case; 6] = [
+        ("missing_row", "inconsistent JPL date grid", |table| {
+            table.remove_rows(&[659]).unwrap();
+        }),
+        ("mjd0", "inconsistent JPL date grid", |table| {
+            table
+                .keywords_mut()
+                .upsert("MJD0", Value::Scalar(ScalarValue::Float64(36_848.0)));
+        }),
+        ("terminal_mjd", "inconsistent JPL date grid", |table| {
+            let last = table.row_count() - 1;
+            table
+                .cell_accessor_mut(last, "MJD")
+                .unwrap()
+                .set(Value::Scalar(ScalarValue::Float64(73_488.0)))
+                .unwrap();
+        }),
+        ("dmjd", "inconsistent JPL date grid", |table| {
+            table
+                .keywords_mut()
+                .upsert("dMJD", Value::Scalar(ScalarValue::Float64(31.0)));
+        }),
+        ("rows", "invalid JPL coefficient layout", |table| {
+            let mut keywords = table.column_keywords("x").unwrap().clone();
+            keywords.upsert("Rows", Value::Scalar(ScalarValue::Int32(2)));
+            table.set_column_keywords("x", keywords);
+        }),
+        ("columns", "invalid JPL coefficient layout", |table| {
+            let mut keywords = table.column_keywords("x").unwrap().clone();
+            keywords.upsert("Columns", Value::Scalar(ScalarValue::Int32(12)));
+            table.set_column_keywords("x", keywords);
+        }),
+    ];
+
+    for (label, expected_err, mutate) in cases {
+        let mut table = Table::open(TableOptions::new(&healthy)).unwrap();
+        mutate(&mut table);
+        table.save(TableOptions::new(&de200)).unwrap();
+        drop(table);
+
+        let err = PlanetaryTable::open_discovered().unwrap_err();
+        assert!(
+            err.to_string().contains(expected_err),
+            "{label}: expected {expected_err:?}, got {err}"
+        );
+        std::fs::remove_dir_all(&de200).unwrap();
+    }
+
+    // Recovery after pointing back to the healthy DE200 table (#3065).
+    std::fs::rename(&healthy, &de200).unwrap();
+    let planets = PlanetaryTable::open_discovered().unwrap();
+    let frame = MeasFrame::new().with_epoch(MEpoch::from_mjd(58_001.0, EpochRef::TDB));
+    let mars = MDirection::from_angles(0.0, std::f64::consts::FRAC_PI_2, DirectionRef::MARS);
+    let (direction, _distance_m) = planets.geocentric_direction(&mars, &frame).unwrap();
+    let (lon, lat) = direction.as_angles();
+    assert!((lon - 2.653_545_997_917_850_4).abs() < 1e-12, "lon={lon}");
+    assert!((lat - 0.222_313_238_023_807_73).abs() < 1e-12, "lat={lat}");
+}
+
+#[test]
+fn iers_handoff_uses_predicted_bracket_on_last_measured_day() {
+    use std::sync::Arc;
+
+    use casa_core::measures::{EpochRef, MEpoch, MeasFrame};
+
+    let directory = tempfile::tempdir().unwrap();
+    install_packaged_snapshot(&release_snapshot_path(), directory.path()).unwrap();
+    let runtime =
+        Arc::new(MeasuresRuntime::open(directory.path(), RuntimePolicy::default()).unwrap());
+    let eop = runtime.eop().unwrap();
+    let summary = eop.summary();
+    assert_eq!(summary.last_measured_mjd, 61_040.0);
+
+    let handoff = eop.predicted_handoff().expect("overlapping predicted row");
+    assert_eq!(handoff.mjd, 61_040.0);
+    assert!(handoff.is_predicted);
+    assert!((handoff.dut1_seconds - 0.076_827_8).abs() < 1e-6);
+
+    let entries = eop.entries();
+    let idx_61039 = entries
+        .iter()
+        .position(|entry| entry.mjd == 61_039.0)
+        .unwrap();
+    let m_61039 = entries[idx_61039];
+    let m_61040 = entries[idx_61039 + 1];
+    let p_61041 = entries[idx_61039 + 2];
+    assert!(!m_61039.is_predicted && !m_61040.is_predicted && p_61041.is_predicted);
+    assert!((m_61040.dut1_seconds - 0.074_166_3).abs() < 1e-6);
+    assert!((p_61041.dut1_seconds - 0.077_543_4).abs() < 1e-6);
+    assert!((handoff.dut1_seconds - m_61040.dut1_seconds).abs() > 2.6e-3);
+
+    // Preceding UTC day keeps measured interpolation and provenance.
+    for frac in [0.0, 0.25, 0.5, 0.75] {
+        let value = eop.interpolate(61_039.0 + frac).unwrap();
+        let expected = m_61039.dut1_seconds + frac * (m_61040.dut1_seconds - m_61039.dut1_seconds);
+        assert!(!value.is_predicted, "61039+{frac}");
+        assert!((value.dut1_seconds - expected).abs() < 1e-12);
+    }
+    let before_midnight = eop.interpolate(61_040.0_f64.next_down()).unwrap();
+    assert!(!before_midnight.is_predicted);
+    assert!((before_midnight.dut1_seconds - m_61040.dut1_seconds).abs() < 1e-10);
+
+    // Last measured UTC day uses the predicted bracket with predicted provenance.
+    for frac in [0.0, 0.25, 0.5, 0.75] {
+        let value = eop.interpolate(61_040.0 + frac).unwrap();
+        let expected = handoff.dut1_seconds + frac * (p_61041.dut1_seconds - handoff.dut1_seconds);
+        assert!(value.is_predicted, "61040+{frac}");
+        assert!((value.dut1_seconds - expected).abs() < 1e-12);
+    }
+
+    // Public UTC -> UT1 conversion matches CASA 6.7.6.14 (#3070).
+    let frame = MeasFrame::new().with_measures(runtime.clone());
+    for (utc_mjd, expected_dut1) in [(61_040.0, 0.076_827_686_3), (61_040.5, 0.077_185_384_0)] {
+        let ut1 = MEpoch::from_mjd(utc_mjd, EpochRef::UTC)
+            .convert_to(EpochRef::UT1, &frame)
+            .unwrap()
+            .value()
+            .as_mjd();
+        let dut1 = (ut1 - utc_mjd) * 86_400.0;
+        assert!(
+            (dut1 - expected_dut1).abs() < 1e-6,
+            "MJD {utc_mjd}: dut1={dut1}, expected={expected_dut1}"
+        );
+    }
+
+    // Last predicted row and out-of-range missing data.
+    let (first_mjd, last_mjd) = eop.mjd_range();
+    let prev_last = entries[entries.len() - 2];
+    let last_entry = entries[entries.len() - 1];
+    let before_last = eop.interpolate(last_mjd - 0.5).unwrap();
+    assert!(before_last.is_predicted);
+    assert!(
+        (before_last.dut1_seconds - 0.5 * (prev_last.dut1_seconds + last_entry.dut1_seconds)).abs()
+            < 1e-12
+    );
+    let at_last = eop.interpolate(last_mjd).unwrap();
+    assert!(at_last.is_predicted);
+    assert_eq!(at_last.dut1_seconds, last_entry.dut1_seconds);
+    assert!(eop.interpolate(last_mjd + 0.5).is_none());
+    assert!(eop.interpolate(last_mjd + 1.0).is_none());
+    assert!(eop.interpolate(first_mjd - 1.0).is_none());
+    assert!(eop.interpolate(first_mjd.next_down()).is_none());
+}
+
+#[test]
+fn iers_missing_overlap_row_returns_none_and_gap_is_rejected() {
+    use casa_measures::MeasuresDataError;
+
+    let directory = tempfile::tempdir().unwrap();
+    install_packaged_snapshot(&release_snapshot_path(), directory.path()).unwrap();
+    for name in ["IERSpredict", "IERSpredict2000"] {
+        rewrite_table(&directory.path().join("geodetic").join(name), |table| {
+            remove_rows_through_mjd(table, 61_040.0);
+        });
+    }
+    let runtime = MeasuresRuntime::open(directory.path(), RuntimePolicy::default()).unwrap();
+    let eop = runtime.eop().unwrap();
+    assert!(eop.predicted_handoff().is_none());
+    assert!(!eop.interpolate(61_039.5).unwrap().is_predicted);
+    assert!(eop.interpolate(61_040.0).is_none());
+    assert!(eop.interpolate(61_040.5).is_none());
+    assert!(eop.interpolate(61_041.5).unwrap().is_predicted);
+
+    for name in ["IERSpredict", "IERSpredict2000"] {
+        rewrite_table(&directory.path().join("geodetic").join(name), |table| {
+            remove_rows_through_mjd(table, 61_041.0);
+        });
+    }
+    let runtime = MeasuresRuntime::open(directory.path(), RuntimePolicy::default()).unwrap();
+    assert!(matches!(
+        runtime.eop(),
+        Err(MeasuresDataError::TableRead(reason)) if reason.contains("gap")
+    ));
+}
+
+#[test]
+fn iers_bounded_state_identity_changes_with_predicted_handoff() {
+    use casa_core::{ScalarValue, Value};
+
+    let directory = tempfile::tempdir().unwrap();
+    install_packaged_snapshot(&release_snapshot_path(), directory.path()).unwrap();
+    let before = MeasuresRuntime::open(directory.path(), RuntimePolicy::default())
+        .unwrap()
+        .prepare_bounded_state()
+        .unwrap();
+
+    rewrite_table(&directory.path().join("geodetic/IERSpredict"), |table| {
+        let mjd_col = table.column_accessor("MJD").unwrap();
+        let row = mjd_col
+            .scalar_cells_owned()
+            .unwrap()
+            .into_iter()
+            .position(|value| value == Some(ScalarValue::Float64(61_040.0)))
+            .unwrap();
+        drop(mjd_col);
+        let original = match table
+            .column_accessor("dUT1")
+            .unwrap()
+            .scalar_cell(row)
+            .unwrap()
+        {
+            ScalarValue::Float64(value) => *value,
+            other => panic!("unexpected dUT1 scalar: {other:?}"),
+        };
+        table
+            .cell_accessor_mut(row, "dUT1")
+            .unwrap()
+            .set(Value::Scalar(ScalarValue::Float64(original + 0.001)))
+            .unwrap();
+    });
+
+    let after = MeasuresRuntime::open(directory.path(), RuntimePolicy::default())
+        .unwrap()
+        .prepare_bounded_state()
+        .unwrap();
+    assert_ne!(before.identity_sha256(), after.identity_sha256());
+}
+
 #[test]
 fn mismatched_snapshot_bytes_leave_the_destination_unmodified() {
     let directory = tempfile::tempdir().unwrap();

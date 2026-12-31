@@ -8,6 +8,8 @@
 use std::str::FromStr;
 
 mod channel_samples;
+#[cfg(test)]
+mod record_tests;
 mod subimage;
 
 pub use channel_samples::SpectralNativeType;
@@ -17,7 +19,8 @@ use casa_core::measures::doppler::DopplerRef;
 use casa_core::measures::epoch_to_record;
 use casa_core::measures::frequency::{FrequencyRef, MFrequency};
 use casa_core::measures::{
-    MeasFrame, direction_from_record, epoch_from_record, position_from_record, position_to_record,
+    MeasFrame, direction_from_record, epoch_from_record, position_from_record_preserving_offset,
+    position_to_record,
 };
 use casa_core::quanta::Unit;
 use casa_core::{ArrayValue, RecordValue, ScalarValue, Value};
@@ -74,6 +77,10 @@ pub(super) fn frequency_unit_scale(unit: &str) -> Option<f64> {
 struct SpectralConversion {
     frequency_ref: FrequencyRef,
     frame: MeasFrame,
+    /// Canonicalized input position record when it carried a reference `offset`,
+    /// so `to_record` keeps both primary components and origin while `frame`
+    /// holds the resolved absolute position.
+    position_record: Option<RecordValue>,
 }
 
 /// A one-axis spectral coordinate with linear or tabulated pixel-to-world mapping.
@@ -429,6 +436,7 @@ impl SpectralCoordinate {
         self.conversion = Some(SpectralConversion {
             frequency_ref,
             frame,
+            position_record: None,
         });
         self
     }
@@ -722,7 +730,7 @@ impl SpectralCoordinate {
             coord = coord.with_unit(unit);
         }
         if let Some(conversion) = parse_conversion(rec)? {
-            coord = coord.with_conversion(conversion.frequency_ref, conversion.frame);
+            coord.conversion = Some(conversion);
         }
         coord.undefined_frame = undefined_frame;
         if let Some(code) = get_optional_i32(rec, "nativeType") {
@@ -972,7 +980,11 @@ impl SpectralCoordinate {
                 )),
             );
             conversion_record.upsert("direction", Value::Record(direction_to_record(direction)));
-            conversion_record.upsert("position", Value::Record(position_to_record(position)));
+            let position_rec = conversion
+                .position_record
+                .clone()
+                .unwrap_or_else(|| position_to_record(position));
+            conversion_record.upsert("position", Value::Record(position_rec));
             conversion_record.upsert("epoch", Value::Record(epoch_to_record(epoch)));
             rec.upsert("conversion", Value::Record(conversion_record));
         }
@@ -1024,16 +1036,10 @@ fn parse_conversion(rec: &RecordValue) -> Result<Option<SpectralConversion>, Coo
     let Some(Value::Record(position_rec)) = conversion.get("position") else {
         return Ok(None);
     };
-    // The conversion record must retain its original position and origin.
-    // MeasFrame alone can only serialize the resolved absolute site.
-    if position_rec.get("offset").is_some() {
-        return Err(CoordinateError::InvalidRecord(
-            "spectral conversion position with a reference offset is unsupported (#3195)".into(),
-        ));
-    }
-    let position = position_from_record(position_rec).map_err(|err| {
-        CoordinateError::InvalidRecord(format!("invalid spectral conversion position: {err}"))
-    })?;
+    let (position, position_record) = position_from_record_preserving_offset(position_rec)
+        .map_err(|err| {
+            CoordinateError::InvalidRecord(format!("invalid spectral conversion position: {err}"))
+        })?;
     let Some(Value::Scalar(ScalarValue::String(system))) = conversion.get("system") else {
         return Ok(None);
     };
@@ -1061,6 +1067,7 @@ fn parse_conversion(rec: &RecordValue) -> Result<Option<SpectralConversion>, Coo
             .with_direction(direction)
             .with_position(position)
             .with_epoch(epoch),
+        position_record,
     }))
 }
 
@@ -1422,79 +1429,5 @@ mod tests {
         assert_eq!(restored.frequency_ref(), FrequencyRef::LSRK);
         assert_eq!(restored.to_world(&[3.0]).unwrap(), [1.416e9]);
         assert_eq!(restored.to_record(), axis.to_record());
-    }
-
-    #[test]
-    fn from_record_accepts_casa_cubedata_undefined_system() {
-        let wcs = RecordValue::new(vec![
-            casa_core::RecordField::new(
-                "crval",
-                Value::Array(ArrayValue::from_f64_vec(vec![6.66740920955153e9])),
-            ),
-            casa_core::RecordField::new("crpix", Value::Array(ArrayValue::from_f64_vec(vec![0.0]))),
-            casa_core::RecordField::new(
-                "cdelt",
-                Value::Array(ArrayValue::from_f64_vec(vec![976.5625])),
-            ),
-            casa_core::RecordField::new(
-                "ctype",
-                Value::Array(ArrayValue::from_string_vec(vec!["FREQ".into()])),
-            ),
-        ]);
-        let record = RecordValue::new(vec![
-            casa_core::RecordField::new(
-                "system",
-                Value::Scalar(ScalarValue::String("Undefined".into())),
-            ),
-            casa_core::RecordField::new(
-                "restfreq",
-                Value::Scalar(ScalarValue::Float64(6.668518e9)),
-            ),
-            casa_core::RecordField::new(
-                "name",
-                Value::Scalar(ScalarValue::String("Frequency".into())),
-            ),
-            casa_core::RecordField::new("unit", Value::Scalar(ScalarValue::String("Hz".into()))),
-            casa_core::RecordField::new("wcs", Value::Record(wcs)),
-        ]);
-
-        let coord = SpectralCoordinate::from_record(&record).unwrap();
-        assert_eq!(coord.frequency_ref(), FrequencyRef::TOPO);
-        assert_eq!(coord.axis_names(), vec!["Frequency"]);
-        // The axis keeps declaring no frame when written back.
-        assert!(coord.has_undefined_frame());
-        assert!(matches!(
-            coord.to_record().get("system"),
-            Some(Value::Scalar(ScalarValue::String(system))) if system == "Undefined"
-        ));
-        let mut numeric = record.clone();
-        numeric.remove("system");
-        numeric.upsert("frequency_ref", Value::Scalar(ScalarValue::Int32(64)));
-        let numeric = SpectralCoordinate::from_record(&numeric).unwrap();
-        assert_eq!(numeric.frequency_ref(), FrequencyRef::Undefined);
-        assert!(numeric.has_undefined_frame());
-        assert!(matches!(
-            numeric.to_record().get("system"),
-            Some(Value::Scalar(ScalarValue::String(system))) if system == "Undefined"
-        ));
-        let explicit = SpectralCoordinate::new(FrequencyRef::Undefined, 1.0e9, 1.0e6, 0.0, 0.0);
-        assert!(explicit.has_undefined_frame());
-        let tabulated = SpectralCoordinate::from_tabular(
-            FrequencyRef::Undefined,
-            vec![0.0, 1.0],
-            vec![1.0e9, 1.1e9],
-            1.0e9,
-            1.0e6,
-            0.0,
-            0.0,
-        )
-        .unwrap();
-        assert!(tabulated.has_undefined_frame());
-        let declared = SpectralCoordinate::new(FrequencyRef::TOPO, 1.0e9, 1.0e6, 0.0, 0.0);
-        assert!(!declared.has_undefined_frame());
-        assert!(matches!(
-            declared.with_undefined_frame().to_record().get("system"),
-            Some(Value::Scalar(ScalarValue::String(system))) if system == "Undefined"
-        ));
     }
 }

@@ -125,8 +125,11 @@ pub fn epoch_from_record(rec: &RecordValue) -> Result<MEpoch, MeasureError> {
     read_epoch_record(rec, 0)
 }
 
+/// Guard against cyclic or excessively nested measure offset chains.
+const MAX_OFFSET_DEPTH: usize = 128;
+
 fn read_epoch_record(rec: &RecordValue, depth: usize) -> Result<MEpoch, MeasureError> {
-    if depth > 128 {
+    if depth > MAX_OFFSET_DEPTH {
         return Err(MeasureError::InvalidRecord {
             reason: "epoch offsets are too deeply nested".into(),
         });
@@ -196,17 +199,7 @@ fn epoch_record_value(rec: &RecordValue) -> Result<MjdHighPrec, MeasureError> {
 // MPosition
 // ---------------------------------------------------------------------------
 
-/// Serializes an [`MPosition`] to a [`RecordValue`] compatible with C++ `MeasureHolder`.
-///
-/// C++ `MVPosition::getRecordValue()` always stores positions in geocentric
-/// spherical form (lon, lat, radius) for ITRF. For WGS84, we store the
-/// geodetic coordinates (lon, lat, height) as-is.
-pub fn position_to_record(pos: &MPosition) -> RecordValue {
-    let [v0, v1, v2] = match pos.refer() {
-        PositionRef::ITRF => pos.as_spherical().into(),
-        PositionRef::WGS84 => pos.values(),
-    };
-
+fn position_record_fields(refer: PositionRef, [v0, v1, v2]: [f64; 3]) -> RecordValue {
     RecordValue::new(vec![
         RecordField::new(
             "type",
@@ -214,7 +207,7 @@ pub fn position_to_record(pos: &MPosition) -> RecordValue {
         ),
         RecordField::new(
             "refer",
-            Value::Scalar(ScalarValue::String(pos.refer().as_str().to_owned())),
+            Value::Scalar(ScalarValue::String(refer.as_str().to_owned())),
         ),
         RecordField::new("m0", Value::Record(quantity_record(v0, "rad"))),
         RecordField::new("m1", Value::Record(quantity_record(v1, "rad"))),
@@ -222,38 +215,117 @@ pub fn position_to_record(pos: &MPosition) -> RecordValue {
     ])
 }
 
+fn position_node_to_record(refer: PositionRef, components: PositionComponents) -> RecordValue {
+    match (refer, components) {
+        (PositionRef::ITRF, PositionComponents::Cartesian([x, y, z])) => {
+            position_to_record(&MPosition::new_itrf(x, y, z))
+        }
+        (PositionRef::WGS84, PositionComponents::Cartesian(xyz)) => {
+            position_to_record(&MPosition::from_wgs84_vector(xyz))
+        }
+        (_, PositionComponents::Spherical(values)) => position_record_fields(refer, values),
+    }
+}
+
+/// Serializes an [`MPosition`] to a [`RecordValue`] compatible with C++ `MeasureHolder`.
+///
+/// C++ `MVPosition::getRecordValue()` always stores positions in geocentric
+/// spherical form (lon, lat, radius) for ITRF. For WGS84, we store the
+/// geodetic coordinates (lon, lat, height) as-is.
+pub fn position_to_record(pos: &MPosition) -> RecordValue {
+    let values = match pos.refer() {
+        PositionRef::ITRF => pos.as_spherical().into(),
+        PositionRef::WGS84 => pos.values(),
+    };
+    position_record_fields(pos.refer(), values)
+}
+
 /// Deserializes an [`MPosition`] from a [`RecordValue`] in C++ `MeasureHolder` format.
 ///
 /// Three lengths are Cartesian components. Two angles and a length, in
-/// either order, are spherical coordinates in the declared frame.
-/// Resolves nested ITRF origins to an absolute site. A relative WGS84
-/// position still requires signed-height handling (#3195). Keep the input
-/// record for serialization when the distinction matters.
+/// either order, are spherical coordinates in the declared frame. Nested
+/// `offset` origins are resolved from the innermost reference outward,
+/// converted into the parent reference as an `MVPosition` vector, and added
+/// as 3D Cartesian vectors, matching casacore's `MeasConvert`. Keep the
+/// returned record from [`position_from_record_preserving_offset`] when
+/// serializing relative records.
 pub fn position_from_record(rec: &RecordValue) -> Result<MPosition, MeasureError> {
+    position_from_record_inner(rec, false).map(|(position, _)| position)
+}
+
+/// Deserializes an [`MPosition`] and, when `rec` carries an `offset`, returns
+/// a canonicalized copy of `rec` preserving every level's reference frame,
+/// components (in `rad`, `rad`, `m`), and nested `offset`.
+///
+/// Returns `None` for the retained record on ordinary absolute records so the
+/// common path performs no extra allocation.
+pub fn position_from_record_preserving_offset(
+    rec: &RecordValue,
+) -> Result<(MPosition, Option<RecordValue>), MeasureError> {
+    position_from_record_inner(rec, true)
+}
+
+fn position_from_record_inner(
+    rec: &RecordValue,
+    keep_record: bool,
+) -> Result<(MPosition, Option<RecordValue>), MeasureError> {
     use PositionComponents::{Cartesian, Spherical};
 
     if rec.get("offset").is_some() {
-        let [x, y, z] = itrf_site_vector(rec)?;
-        return Ok(MPosition::new_itrf(x, y, z));
+        let (refer, vector, record) = resolve_position_record(rec, 0, keep_record)?;
+        let position = match refer {
+            PositionRef::ITRF => MPosition::new_itrf(vector[0], vector[1], vector[2]),
+            PositionRef::WGS84 => MPosition::from_wgs84_vector(vector),
+        };
+        return Ok((position, record));
     }
     let (refer, components) = position_components(rec)?;
-    Ok(match (refer, components) {
+    let position = match (refer, components) {
         (PositionRef::ITRF, Cartesian([x, y, z])) => MPosition::new_itrf(x, y, z),
         (PositionRef::ITRF, Spherical([lon, lat, radius])) => {
-            let (sin_lat, cos_lat) = lat.sin_cos();
-            let (sin_lon, cos_lon) = lon.sin_cos();
-            MPosition::new_itrf(
-                radius * cos_lat * cos_lon,
-                radius * cos_lat * sin_lon,
-                radius * sin_lat,
-            )
+            let [x, y, z] = spherical_vector(lon, lat, radius);
+            MPosition::new_itrf(x, y, z)
         }
         (PositionRef::WGS84, Spherical([lon, lat, height])) => {
             // The native representation stores the signed height directly.
             MPosition::new_wgs84(lon, lat, height)
         }
         (PositionRef::WGS84, Cartesian(vector)) => MPosition::from_wgs84_vector(vector),
-    })
+    };
+    Ok((position, None))
+}
+
+fn spherical_vector(lon: f64, lat: f64, scale: f64) -> [f64; 3] {
+    let (sin_lat, cos_lat) = lat.sin_cos();
+    let (sin_lon, cos_lon) = lon.sin_cos();
+    [
+        scale * cos_lat * cos_lon,
+        scale * cos_lat * sin_lon,
+        scale * sin_lat,
+    ]
+}
+
+fn convert_position_vector(
+    from: PositionRef,
+    vector: [f64; 3],
+    to: PositionRef,
+) -> Result<[f64; 3], MeasureError> {
+    match (from, to) {
+        (PositionRef::WGS84, PositionRef::ITRF) => {
+            Ok(MPosition::from_wgs84_vector(vector).as_itrf())
+        }
+        (PositionRef::ITRF, PositionRef::WGS84) => {
+            let [lon, lat, height] = MPosition::new_itrf(vector[0], vector[1], vector[2])
+                .convert_to(PositionRef::WGS84)?
+                .values();
+            Ok(spherical_vector(
+                lon,
+                lat,
+                super::position::encode_position_length(height),
+            ))
+        }
+        _ => Ok(vector),
+    }
 }
 
 // Keep the common absolute path free of a separate tuple return and call.
@@ -279,33 +351,44 @@ fn position_components(
     Ok((refer, components))
 }
 
-// MeasConvert resolves the origin before adding the parent's MVPosition.
-// Keep the raw Cartesian lengths throughout the addition.
-fn itrf_site_vector(rec: &RecordValue) -> Result<[f64; 3], MeasureError> {
-    let (refer, components) = position_components(rec)?;
-    if refer != PositionRef::ITRF {
+// Match MeasConvert.tcc + MCPosition.cc + MVPosition.cc: resolve the origin
+// recursively in its own frame, convert that MVPosition vector into the
+// parent's frame, and sum the raw 3D Cartesian vectors.
+fn resolve_position_record(
+    rec: &RecordValue,
+    depth: usize,
+    keep_record: bool,
+) -> Result<(PositionRef, [f64; 3], Option<RecordValue>), MeasureError> {
+    if depth > MAX_OFFSET_DEPTH {
         return Err(MeasureError::InvalidRecord {
-            reason: "WGS84 position in a reference offset is unsupported (#3195)".into(),
+            reason: "position offsets are too deeply nested".into(),
         });
     }
-    let vector = match components {
+    let (refer, components) = position_components(rec)?;
+    let mut vector = match components {
         PositionComponents::Cartesian(xyz) => xyz,
         PositionComponents::Spherical([lon, lat, length]) => {
-            let scale = super::position::encode_position_length(length);
-            let (sin_lat, cos_lat) = lat.sin_cos();
-            let (sin_lon, cos_lon) = lon.sin_cos();
-            [
-                cos_lon * cos_lat * scale,
-                sin_lon * cos_lat * scale,
-                sin_lat * scale,
-            ]
+            spherical_vector(lon, lat, super::position::encode_position_length(length))
         }
     };
+    let mut record = keep_record.then(|| position_node_to_record(refer, components));
     match rec.get("offset") {
-        None => Ok(vector),
+        None => Ok((refer, vector, record)),
         Some(Value::Record(origin)) => {
-            let offset = itrf_site_vector(origin)?;
-            Ok(std::array::from_fn(|i| vector[i] + offset[i]))
+            let (origin_ref, origin_vec, origin_record) =
+                resolve_position_record(origin, depth + 1, keep_record)?;
+            let origin_in_refer = if origin_ref == refer {
+                origin_vec
+            } else {
+                convert_position_vector(origin_ref, origin_vec, refer)?
+            };
+            for (component, delta) in vector.iter_mut().zip(origin_in_refer) {
+                *component += delta;
+            }
+            if let (Some(record), Some(origin_record)) = (&mut record, origin_record) {
+                record.push(RecordField::new("offset", Value::Record(origin_record)));
+            }
+            Ok((refer, vector, record))
         }
         Some(_) => Err(MeasureError::InvalidRecord {
             reason: "position offset must be a record".into(),
@@ -522,12 +605,35 @@ pub fn doppler_to_record(doppler: &MDoppler) -> RecordValue {
     spectral_record("doppler", doppler.refer().as_str(), doppler.value(), "")
 }
 
-/// Reads a dimensionless Doppler value or a velocity in the given convention.
+/// Reads a dimensionless Doppler value or a velocity in the given convention,
+/// recursively converting and adding any `offset` in the parent convention.
 /// C++ `MVDoppler::makeD` scales velocity units by the speed of light.
-/// Returns the `m0` value without applying a reference offset.
 pub fn doppler_from_record(rec: &RecordValue) -> Result<MDoppler, MeasureError> {
+    read_doppler_record(rec, 0)
+}
+
+fn read_doppler_record(rec: &RecordValue, depth: usize) -> Result<MDoppler, MeasureError> {
+    if depth > MAX_OFFSET_DEPTH {
+        return Err(MeasureError::InvalidRecord {
+            reason: "doppler offsets are too deeply nested".into(),
+        });
+    }
     let (refer, m0) = spectral_m0(rec, "doppler")?;
-    Ok(MDoppler::new(velocity_value(m0, true)?, refer))
+    let mut value = velocity_value(m0, true)?;
+    if let Some(offset) = rec.get("offset") {
+        let Value::Record(offset) = offset else {
+            return Err(MeasureError::InvalidRecord {
+                reason: "doppler offset must be a record".into(),
+            });
+        };
+        let offset = read_doppler_record(offset, depth + 1)?;
+        value += if offset.refer() == refer {
+            offset.value()
+        } else {
+            offset.convert_to(refer, &super::MeasFrame::new())?.value()
+        };
+    }
+    Ok(MDoppler::new(value, refer))
 }
 
 /// Serializes an [`MRadialVelocity`] in m/s in C++ `MeasureHolder` format.
@@ -535,11 +641,60 @@ pub fn radial_velocity_to_record(rv: &MRadialVelocity) -> RecordValue {
     spectral_record("radialvelocity", rv.refer().as_str(), rv.ms(), "m/s")
 }
 
-/// Reads a radial velocity in any velocity unit and converts it to m/s.
-/// Returns the `m0` value without applying a reference offset.
+/// Reads a radial velocity in any velocity unit, converting to m/s and
+/// recursively adding any same-frame `offset` linearly (matching casacore's
+/// `MeasConvert`). Cross-frame offsets return
+/// [`MeasureError::MissingFrameData`] because no frame is available; use
+/// [`radial_velocity_from_record_in_frame`] when context is supplied.
 pub fn radial_velocity_from_record(rec: &RecordValue) -> Result<MRadialVelocity, MeasureError> {
+    read_radial_velocity_record(rec, None, 0)
+}
+
+/// Reads a radial velocity like [`radial_velocity_from_record`], converting
+/// cross-frame `offset` records using `frame`. Fails with
+/// [`MeasureError::MissingFrameData`] if `frame` lacks a required direction,
+/// epoch or position.
+pub fn radial_velocity_from_record_in_frame(
+    rec: &RecordValue,
+    frame: &super::MeasFrame,
+) -> Result<MRadialVelocity, MeasureError> {
+    read_radial_velocity_record(rec, Some(frame), 0)
+}
+
+fn read_radial_velocity_record(
+    rec: &RecordValue,
+    frame: Option<&super::MeasFrame>,
+    depth: usize,
+) -> Result<MRadialVelocity, MeasureError> {
+    if depth > MAX_OFFSET_DEPTH {
+        return Err(MeasureError::InvalidRecord {
+            reason: "radialvelocity offsets are too deeply nested".into(),
+        });
+    }
     let (refer, m0) = spectral_m0(rec, "radialvelocity")?;
-    Ok(MRadialVelocity::new(velocity_value(m0, false)?, refer))
+    let mut ms = velocity_value(m0, false)?;
+    if let Some(offset) = rec.get("offset") {
+        let Value::Record(offset) = offset else {
+            return Err(MeasureError::InvalidRecord {
+                reason: "radialvelocity offset must be a record".into(),
+            });
+        };
+        let offset = read_radial_velocity_record(offset, frame, depth + 1)?;
+        ms += if offset.refer() == refer {
+            offset.ms()
+        } else {
+            let empty;
+            let context = match frame {
+                Some(frame) => frame,
+                None => {
+                    empty = super::MeasFrame::new();
+                    &empty
+                }
+            };
+            offset.convert_to(refer, context)?.ms()
+        };
+    }
+    Ok(MRadialVelocity::new(ms, refer))
 }
 
 fn scalar_quantity(record: &RecordValue) -> Result<Quantity, MeasureError> {
@@ -697,10 +852,15 @@ mod tests {
             position_from_record(&rec).unwrap().values(),
             [6_371_000., 1000., 0.]
         );
+        // CASA 6.7.6.14: WGS84(0, 0, -89 m) -> ITRF(6378048, 0, 0), summed with 6371000 m.
         let geodetic = position_to_record(&MPosition::new_wgs84(0., 0., -89.));
         rec.upsert("offset", Value::Record(geodetic));
-        let error = position_from_record(&rec).unwrap_err();
-        assert!(error.to_string().contains("#3195"));
+        let (resolved, retained) = position_from_record_preserving_offset(&rec).unwrap();
+        assert_eq!(resolved.refer(), PositionRef::ITRF);
+        let [x, y, z] = resolved.values();
+        assert!((x - 12_749_048.).abs() < 1e-6, "x={x}");
+        assert_eq!([y, z], [0., 0.]);
+        assert!(retained.unwrap().get("offset").is_some());
     }
 
     #[test]

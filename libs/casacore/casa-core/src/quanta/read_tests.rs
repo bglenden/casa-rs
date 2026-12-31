@@ -191,14 +191,50 @@ fn today_and_now_use_the_given_clock() {
 
 #[test]
 fn casacore_calendar_switches_at_the_gregorian_reform() {
-    assert_eq!(calendar_mjd(1858, 11, 17.0), 0.0);
-    assert_eq!(calendar_mjd(2020, 1, 1.0), 58849.0);
+    assert_eq!(calendar_mjd(1858, 11, 17.0), Some(0.0));
+    assert_eq!(calendar_mjd(2020, 1, 1.0), Some(58849.0));
     // Julian 1582-10-04 is the day before Gregorian 1582-10-15.
     assert_eq!(
-        calendar_mjd(1582, 10, 15.0) - calendar_mjd(1582, 10, 4.0),
+        calendar_mjd(1582, 10, 15.0).unwrap() - calendar_mjd(1582, 10, 4.0).unwrap(),
         1.0
     );
     assert_eq!(calendar_mjd(2020, 2, 30.0), calendar_mjd(2020, 3, 1.0));
+    assert_eq!(calendar_mjd(i32::MIN, 1, 1.0), None);
+    assert_eq!(calendar_mjd(2020, i32::MAX, 1.0), None);
+    assert_eq!(calendar_mjd(2020, 1, f64::INFINITY), None);
+}
+
+#[test]
+fn overflowing_calendar_fields_and_incomplete_iso_are_rejected() {
+    for text in [
+        "2147483648/01/01",
+        "2147483648-01-01",
+        "2147483648/12:00:00",
+        "4294967296/01/01",
+        "2020/2147483647/01",
+        "2020-2147483647-01",
+        "2020/2147483648/01",
+        "2020/4294967296/01",
+        "01-Jan-2147483648",
+        "2020/01/1e309",
+        "2147483648/01/01 ",
+        "-2147483648/01/01",
+        "2020-01-01T",
+    ] {
+        let error = Quantity::read_at(text, 60_000.25).expect_err(text);
+        assert_eq!(error.input(), text);
+    }
+    // Large numeric quantities with unit suffixes still take the fallback.
+    for (text, value, unit) in [
+        ("5000000000", 5.0e9, ""),
+        ("5000000000Hz", 5.0e9, "Hz"),
+        ("5000000000deg", 5.0e9, "deg"),
+        ("5000000000/s", 5.0e9, "/s"),
+    ] {
+        let quantity = Quantity::read_at(text, 60_000.25).unwrap();
+        assert_eq!(quantity.value(), value, "{text}");
+        assert_eq!(quantity.unit().name(), unit, "{text}");
+    }
 }
 
 #[test]
