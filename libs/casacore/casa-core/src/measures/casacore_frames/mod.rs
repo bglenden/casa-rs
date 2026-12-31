@@ -282,7 +282,10 @@ pub(super) fn j2000_to_b1950(j2000: Vector, epoch_centuries: f64) -> Vector {
     let mut b1950 = normalized(std::array::from_fn(|k| {
         rotated[k] + e_terms[k] - projection * rotated[k]
     }));
-    loop {
+    // Astronomical epochs converge in 2-19 iterations; cap the loop so
+    // extreme out-of-range epochs cannot stall in a limit cycle.
+    const MAX_ITERATIONS: usize = 64;
+    for _ in 0..MAX_ITERATIONS {
         let predicted = b1950_to_j2000_with(b1950, epoch_centuries, false);
         let residual: Vector = std::array::from_fn(|k| predicted[k] - j2000[k]);
         let correction = rotate(&J2000_TO_B1950, &residual);
@@ -362,5 +365,17 @@ mod tests {
         let century = MJD2000 + JULIAN_CENTURY_DAYS;
         let expected = (84_381.448 - 46.8150 - 0.0059 + 0.001813) * ARCSEC_RAD;
         assert!((mean_obliquity_rad(century) - expected).abs() < 1e-15);
+    }
+
+    #[test]
+    fn fk4_conversion_terminates_on_extreme_epochs_and_inverts_over_millennia() {
+        let j2000 = normalized([0.3, 0.5, 0.8]);
+        let back = b1950_to_j2000(j2000_to_b1950(j2000, 100.0), 100.0);
+        assert!(separation(back, j2000) < 2e-12);
+
+        // Previously entered a permanent limit cycle and hung indefinitely.
+        let extreme = j2000_to_b1950(j2000, 420_000.0);
+        assert!(extreme.iter().all(|c| c.is_finite()));
+        assert!((norm(&extreme) - 1.0).abs() < 1e-14);
     }
 }

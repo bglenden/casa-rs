@@ -263,6 +263,13 @@ fn axis_maps(
         }
         (Some(_), Some(_)) => {}
     }
+    for key in [&pixel_field, &world_field] {
+        if matches!(rec.get(key), Some(Value::Array(array)) if array.shape().len() != 1) {
+            return Err(CoordinateError::InvalidRecord(format!(
+                "{key} must be a vector"
+            )));
+        }
+    }
     let pixel = get_required_vec_i32(rec, &pixel_field)?;
     let world = get_required_vec_i32(rec, &world_field)?;
     for (field, map, count) in [
@@ -302,7 +309,19 @@ fn axis_maps(
             let removed = 1 - kept[0];
             let replacement = |kind| {
                 let field = format!("{kind}replace{index}");
+                if matches!(rec.get(&field), Some(Value::Array(array)) if array.shape().len() != 1)
+                {
+                    return Err(CoordinateError::InvalidRecord(format!(
+                        "{field} must be a vector"
+                    )));
+                }
                 let values = get_required_vec_f64(rec, &field)?;
+                if values.len() != 2 {
+                    return Err(CoordinateError::InvalidRecord(format!(
+                        "{field} has {} entries, expected 2",
+                        values.len()
+                    )));
+                }
                 values
                     .get(removed)
                     .copied()
@@ -735,5 +754,22 @@ mod tests {
         let mut rec = creation_order().to_record();
         rec.remove("worldmap2");
         assert!(invalid(&rec));
+
+        // 2D pixelmap array and wrong-length Direction slice replacement.
+        let mut rec_2d = creation_order().to_record();
+        rec_2d.upsert(
+            "pixelmap0",
+            Value::Array(ArrayValue::Int32(
+                ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[2, 1]), vec![0, 1]).unwrap(),
+            )),
+        );
+        assert!(invalid(&rec_2d));
+
+        let mut bad_replace = record_with_maps([&[-1, 0], &[1], &[2]]);
+        bad_replace.upsert(
+            "pixelreplace0",
+            Value::Array(ArrayValue::from_f64_vec(vec![13.0])),
+        );
+        assert!(invalid(&bad_replace));
     }
 }

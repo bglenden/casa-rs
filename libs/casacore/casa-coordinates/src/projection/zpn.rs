@@ -20,8 +20,9 @@ impl<'a> ZenithalPolynomial<'a> {
             .rposition(|value| *value != 0.0)
             .ok_or_else(bad)?;
         let coefficients = &coefficients[..=degree];
-        if coefficients.iter().any(|value| !value.is_finite())
-            || (degree >= 2 && coefficients[1] <= 0.0)
+        if degree == 0
+            || coefficients.iter().any(|value| !value.is_finite())
+            || coefficients[1] <= 0.0
         {
             return Err(bad());
         }
@@ -59,19 +60,26 @@ impl<'a> ZenithalPolynomial<'a> {
 
     fn first_stationary_distance(&self) -> f64 {
         let mut lower = 0.0_f64;
-        // WCSLIB brackets the first stationary point in one-degree steps.
-        for degree in 1..180 {
-            let mut upper = f64::from(degree).to_radians();
+        // Bracket the first stationary point in one-degree steps through 180°.
+        for degree in 1..=180 {
+            let mut upper = if degree == 180 {
+                PI
+            } else {
+                f64::from(degree).to_radians()
+            };
             if self.slope(upper) <= 0.0 {
-                for _ in 0..45 {
-                    let middle = (lower + upper) / 2.0;
+                for _ in 0..48 {
+                    let middle = lower.midpoint(upper);
+                    if middle == lower || middle == upper {
+                        break;
+                    }
                     if self.slope(middle) > 0.0 {
                         lower = middle;
                     } else {
                         upper = middle;
                     }
                 }
-                return (lower + upper) / 2.0;
+                return lower.midpoint(upper);
             }
             lower = upper;
         }
@@ -81,7 +89,7 @@ impl<'a> ZenithalPolynomial<'a> {
     pub(super) fn project(&self, phi: f64, theta: f64) -> Result<(f64, f64), CoordinateError> {
         let distance = FRAC_PI_2 - theta;
         let radius = self.radius(distance);
-        if distance > self.limit || !radius.is_finite() {
+        if !phi.is_finite() || !theta.is_finite() || distance > self.limit || !radius.is_finite() {
             return Err(CoordinateError::ConversionFailed(
                 "Direction is outside the ZPN projection".into(),
             ));
@@ -94,6 +102,9 @@ impl<'a> ZenithalPolynomial<'a> {
         const TOLERANCE: f64 = 1.0e-13;
         let invalid =
             || CoordinateError::ConversionFailed("Pixel is outside the ZPN projection".into());
+        if !x.is_finite() || !y.is_finite() {
+            return Err(invalid());
+        }
         let dy = -y;
         let radius = x.hypot(dy);
         let distance = match self.coefficients {
@@ -119,22 +130,67 @@ impl<'a> ZenithalPolynomial<'a> {
                 if radius < self.coefficients[0] - TOLERANCE || maximum + TOLERANCE < radius {
                     return Err(invalid());
                 }
-                let (mut lower, mut upper) = (0.0, self.limit);
-                for _ in 0..52 {
-                    let middle = (lower + upper) / 2.0;
-                    if self.radius(middle) < radius {
-                        lower = middle;
-                    } else {
-                        upper = middle;
+                if (radius - self.coefficients[0]).abs() == 0.0 {
+                    0.0
+                } else {
+                    let (mut lower, mut upper) = (0.0_f64, self.limit);
+                    for _ in 0..60 {
+                        let middle = lower.midpoint(upper);
+                        if middle == lower || middle == upper {
+                            break;
+                        }
+                        if self.radius(middle) < radius {
+                            lower = middle;
+                        } else {
+                            upper = middle;
+                        }
                     }
+                    lower.midpoint(upper)
                 }
-                (lower + upper) / 2.0
             }
         };
-        if !(-TOLERANCE..=PI + TOLERANCE).contains(&distance) {
+        if !(-TOLERANCE..=self.limit + TOLERANCE).contains(&distance) {
             return Err(invalid());
         }
         let phi = if radius == 0.0 { 0.0 } else { x.atan2(dy) };
-        Ok((phi, FRAC_PI_2 - distance.clamp(0.0, PI)))
+        Ok((phi, FRAC_PI_2 - distance.clamp(0.0, self.limit)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zpn_rejects_constant_nonpositive_linear_and_nan_inputs() {
+        assert!(ZenithalPolynomial::new(&[1.0]).is_err());
+        assert!(ZenithalPolynomial::new(&[0.0, -1.0]).is_err());
+        let cubic = ZenithalPolynomial::new(&[0.0, 1.0, 0.0, 0.1]).unwrap();
+        assert!(cubic.deproject(f64::NAN, 0.0).is_err());
+        assert!(cubic.project(f64::NAN, 1.0).is_err());
+        // Exact native pole round-trip for cubic ZPN with P0 = 0.
+        assert_eq!(cubic.deproject(0.0, 0.0).unwrap(), (0.0, FRAC_PI_2));
+    }
+
+    #[test]
+    fn zpn_enforces_stationary_limit_through_180_degrees_and_in_quadratic_deproject() {
+        // Stationary point at 179.5 degrees (inside (179°, 180°]).
+        let p2 = -1.0 / (2.0 * 179.5_f64.to_radians());
+        let coeffs = [0.0, 1.0, p2];
+        let near_antipode = ZenithalPolynomial::new(&coeffs).unwrap();
+        assert!(near_antipode.project(0.0, (-89.2_f64).to_radians()).is_ok());
+        assert!(
+            near_antipode
+                .project(0.0, (-89.8_f64).to_radians())
+                .is_err()
+        );
+
+        // Quadratic with limit = 1.0 rad and R([0, 1]) = [0.5, 1.0] must reject radius 0.2.
+        let quad = ZenithalPolynomial::new(&[0.5, 1.0, -0.5]).unwrap();
+        assert!(quad.deproject(0.0, -0.2).is_err());
+        let (x, y) = quad.project(0.3, FRAC_PI_2 - 0.6).unwrap();
+        let (phi2, theta2) = quad.deproject(x, y).unwrap();
+        assert!((phi2 - 0.3).abs() < 1e-12);
+        assert!((theta2 - (FRAC_PI_2 - 0.6)).abs() < 1e-12);
     }
 }

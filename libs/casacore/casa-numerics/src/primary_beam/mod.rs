@@ -19,7 +19,6 @@ mod squint;
 mod tabulated;
 pub use defaults::DefaultRadial;
 use gaussian::GaussianVoltageTable;
-use sma::SmaVoltageTable;
 
 /// A primary-beam voltage pattern of CASA's.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -177,7 +176,7 @@ impl PrimaryBeam {
     pub const fn maximum_radius_arcmin_ghz(self) -> f64 {
         match self {
             Self::DefaultRadial(profile) => profile.maximum_radius(),
-            Self::Sma => SmaVoltageTable::MAXIMUM_RADIUS,
+            Self::Sma => sma::MAXIMUM_RADIUS,
             Self::Airy {
                 maximum_radius_arcmin_ghz,
                 ..
@@ -208,7 +207,7 @@ impl PrimaryBeam {
     pub fn pattern(self) -> BeamPattern {
         BeamPattern(match self {
             Self::DefaultRadial(profile) => return profile.pattern(),
-            Self::Sma => Lookup::Sma(SmaVoltageTable::new()),
+            Self::Sma => return sma::pattern(),
             Self::Airy {
                 dish_diameter_m,
                 blockage_diameter_m,
@@ -241,7 +240,6 @@ enum Lookup {
     Frequency(std::sync::Arc<frequency::Curve>),
     WideInverse(DefaultRadial),
     Tabulated(tabulated::VoltageTable),
-    Sma(SmaVoltageTable),
     /// An Airy pattern's voltage table.
     Airy(AnnularApertureVoltageTable),
     /// The EVLA's fits, picked per frequency.
@@ -262,7 +260,6 @@ impl BeamPattern {
             Lookup::Frequency(curve) => FrequencyLookup::Frequency(curve.at(frequency_hz)),
             Lookup::WideInverse(profile) => FrequencyLookup::WideInverse(profile.fit(frequency_hz)),
             Lookup::Tabulated(table) => FrequencyLookup::Tabulated(table),
-            Lookup::Sma(table) => FrequencyLookup::Sma(table),
             Lookup::Airy(table) => FrequencyLookup::Airy(table),
             Lookup::Evla => FrequencyLookup::Evla(EvlaPowerPattern::at(frequency_hz)),
             Lookup::Gaussian(table) => FrequencyLookup::Gaussian(table),
@@ -276,6 +273,13 @@ impl BeamPattern {
     /// `PBMath1DEVLA` takes it per channel).
     #[must_use]
     pub fn power_at(&self, separation_rad: f64, frequency_hz: f64) -> f32 {
+        if !separation_rad.is_finite()
+            || separation_rad < 0.0
+            || !frequency_hz.is_finite()
+            || frequency_hz <= 0.0
+        {
+            return 0.0;
+        }
         let radius = separation_rad.to_degrees() * 60.0 * frequency_hz / 1.0e9;
         self.at_frequency(frequency_hz).power(radius)
     }
@@ -287,6 +291,9 @@ impl BeamPattern {
     /// beam to a one-row image.
     #[must_use]
     pub fn power_on_axis(&self, offset_rad: f64, frequency_hz: f64) -> f32 {
+        if !offset_rad.is_finite() || !frequency_hz.is_finite() || frequency_hz <= 0.0 {
+            return 0.0;
+        }
         let ghz = frequency_hz / 1.0e9;
         let l_deg = offset_rad.to_degrees() as f32;
         let radius_deg = (l_deg * l_deg).sqrt();
@@ -312,7 +319,6 @@ impl BeamPattern {
             Lookup::Frequency(curve) => curve.maximum_radius,
             Lookup::WideInverse(profile) => profile.maximum_radius(),
             Lookup::Tabulated(table) => table.maximum_radius,
-            Lookup::Sma(_) => SmaVoltageTable::MAXIMUM_RADIUS,
             Lookup::Airy(table) => table.maximum_radius(),
             Lookup::Evla => EvlaPowerPattern::MAXIMUM_RADIUS_ARCMIN_GHZ,
             Lookup::Gaussian(table) => table.maximum_radius(),
@@ -324,6 +330,15 @@ impl BeamPattern {
 /// `frequency_hz` of a pattern tabulated to `maximum_arcmin_ghz`, rounded
 /// down.
 fn support_pixels(maximum_arcmin_ghz: f64, increment_x_rad: f64, frequency_hz: f64) -> usize {
+    if !maximum_arcmin_ghz.is_finite()
+        || maximum_arcmin_ghz <= 0.0
+        || !increment_x_rad.is_finite()
+        || increment_x_rad == 0.0
+        || !frequency_hz.is_finite()
+        || frequency_hz <= 0.0
+    {
+        return 0;
+    }
     let radius_rad = (maximum_arcmin_ghz / 60.0).to_radians();
     (radius_rad / increment_x_rad.abs() * 2.0 * 1.0e9 / frequency_hz).floor() as usize
 }
@@ -335,7 +350,6 @@ enum FrequencyLookup<'a> {
     Frequency(frequency::Interpolated<'a>),
     WideInverse(defaults::InverseFit),
     Tabulated(&'a tabulated::VoltageTable),
-    Sma(&'a SmaVoltageTable),
     Airy(&'a AnnularApertureVoltageTable),
     Evla(EvlaPowerPattern),
     Gaussian(&'a GaussianVoltageTable),
@@ -361,7 +375,6 @@ impl FrequencyPattern<'_> {
             FrequencyLookup::Frequency(fit) => fit.voltage(radius_arcmin_ghz),
             FrequencyLookup::WideInverse(fit) => fit.voltage(radius_arcmin_ghz),
             FrequencyLookup::Tabulated(table) => table.evaluate(radius_arcmin_ghz),
-            FrequencyLookup::Sma(table) => table.evaluate(radius_arcmin_ghz),
             FrequencyLookup::Airy(table) => table.evaluate(radius_arcmin_ghz),
             FrequencyLookup::Evla(fit) => fit.voltage(radius_arcmin_ghz),
             FrequencyLookup::Gaussian(table) => table.evaluate(radius_arcmin_ghz),
@@ -391,5 +404,31 @@ mod tests {
         for other in ["alma", "Unknown", "", "AL"] {
             assert_eq!(beam(other, 1.4), None, "{other}");
         }
+    }
+
+    #[test]
+    fn negative_and_invalid_frequencies_separations_and_support_inputs_return_zero() {
+        let alma = PrimaryBeam::ALMA.pattern();
+        assert_eq!(alma.power_at(-0.001, -1.0e9), 0.0);
+        assert_eq!(alma.power_at(0.0, -1.0e9), 0.0);
+        assert_eq!(alma.power_at(0.0, 0.0), 0.0);
+        assert_eq!(alma.power_at(-0.001, 1.0e9), 0.0);
+        assert_eq!(alma.power_at(0.0, f64::NAN), 0.0);
+        assert_eq!(alma.power_on_axis(0.0, -1.0e9), 0.0);
+        assert_eq!(alma.power_on_axis(0.0, 0.0), 0.0);
+        assert_eq!(alma.power_on_axis(f64::NAN, 1.0e9), 0.0);
+        // On-axis offset is signed and symmetric for valid positive frequency.
+        assert_eq!(
+            alma.power_on_axis(-1.0e-4, 230.0e9).to_bits(),
+            alma.power_on_axis(1.0e-4, 230.0e9).to_bits()
+        );
+        assert!(alma.power_on_axis(1.0e-4, 230.0e9) > 0.0);
+
+        // support_pixels must not return usize::MAX on zero/non-finite inputs.
+        assert_eq!(PrimaryBeam::ALMA.support_pixels(0.0, 230.0e9), 0);
+        assert_eq!(PrimaryBeam::ALMA.support_pixels(1.0e-5, 0.0), 0);
+        assert_eq!(PrimaryBeam::ALMA.support_pixels(1.0e-5, -1.0e9), 0);
+        assert_eq!(PrimaryBeam::ALMA.support_pixels(f64::NAN, 230.0e9), 0);
+        assert!(PrimaryBeam::ALMA.support_pixels(-1.0e-5, 230.0e9) > 0);
     }
 }

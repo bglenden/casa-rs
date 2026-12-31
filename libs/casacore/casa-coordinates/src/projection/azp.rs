@@ -45,7 +45,11 @@ impl ZenithalPerspective {
             return project_tan(phi, theta);
         }
         let (sin_phi, cos_phi) = phi.sin_cos();
-        let (sin_theta, cos_theta) = theta.sin_cos();
+        let (sin_theta, cos_theta) = if theta == FRAC_PI_2 {
+            (1.0, 0.0)
+        } else {
+            theta.sin_cos()
+        };
         let plane_slope = self.sin_tilt / self.cos_tilt * cos_phi;
         let denominator = self.distance + sin_theta + cos_theta * plane_slope;
         let overlap = self.distance.abs() > 1.0 && theta < (-1.0 / self.distance).asin();
@@ -87,5 +91,76 @@ impl ZenithalPerspective {
             ));
         }
         Ok((x.atan2(-plane_y), theta.max(-FRAC_PI_2)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projection::{DEG_TO_RAD, Projection, ProjectionType};
+
+    const TOL: f64 = 1e-12;
+
+    #[test]
+    fn azp_maps_native_pole_to_exact_origin_and_handles_zero_offset() {
+        let proj = ZenithalPerspective::new(&[2.0, 30.0]).unwrap();
+        let (x, y) = proj.project(0.7, FRAC_PI_2).unwrap();
+        assert_eq!((x, y), (0.0, 0.0));
+        assert_eq!(proj.deproject(0.0, 0.0).unwrap(), (0.0, FRAC_PI_2));
+
+        // Offset mu + 1 + y*sin(gamma) == 0 at y = -3.0 for mu=0.5, gamma=30 deg.
+        let zero_offset = ZenithalPerspective::new(&[0.5, 30.0]).unwrap();
+        let (phi, theta) = zero_offset.deproject(0.0, -3.0).unwrap();
+        assert!(phi.abs() < 1e-12);
+        assert!((theta - (-30.0_f64).to_radians()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn azp_matches_wcslib_for_tilted_planes() {
+        // WCSLIB through Astropy Sky2Pix_ZenithalPerspective, in degrees.
+        for (distance, tilt, phi, theta, x, y) in [
+            (
+                2.0,
+                30.0,
+                35.0,
+                55.0,
+                18.29823807694109,
+                -30.175318324704378,
+            ),
+            (
+                -2.0,
+                -35.0,
+                -52.0,
+                50.0,
+                -19.206219600866895,
+                -18.318385967910768,
+            ),
+            (0.7, 55.0, 115.0, 40.0, 76.80775157299566, 62.44336498899339),
+            (
+                0.0,
+                25.0,
+                25.0,
+                30.0,
+                24.215004766569404,
+                -57.29758261470182,
+            ),
+        ] {
+            let projection = Projection::with_parameters(ProjectionType::AZP, vec![distance, tilt]);
+            let (phi, theta) = (phi * DEG_TO_RAD, theta * DEG_TO_RAD);
+            let expected = (x * DEG_TO_RAD, y * DEG_TO_RAD);
+            let projected = projection.project(phi, theta).unwrap();
+            assert!((projected.0 - expected.0).abs() < TOL);
+            assert!((projected.1 - expected.1).abs() < TOL);
+            let actual = projection.deproject(expected.0, expected.1).unwrap();
+            assert!((actual.0 - phi).abs() < TOL);
+            assert!((actual.1 - theta).abs() < TOL);
+        }
+    }
+
+    #[test]
+    fn azp_rejects_points_beyond_the_visible_limb() {
+        let projection = Projection::with_parameters(ProjectionType::AZP, vec![2.0, 0.0]);
+        assert!(projection.project(0.0, -45.0 * DEG_TO_RAD).is_err());
+        assert!(projection.deproject(120.0 * DEG_TO_RAD, 0.0).is_err());
     }
 }

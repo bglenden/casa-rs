@@ -136,7 +136,8 @@ impl Header {
             let mut pointer = [0; CONTINUATION_POINTER];
             file.read_exact_at(&mut pointer, start)?;
             next = u64::from_be_bytes(pointer);
-            let size = (len - offset).min((block_size - CONTINUATION_POINTER as u64) as usize);
+            let size =
+                ((len - offset) as u64).min(block_size - CONTINUATION_POINTER as u64) as usize;
             file.read_exact_at(
                 &mut bytes[offset..offset + size],
                 start + CONTINUATION_POINTER as u64,
@@ -181,10 +182,13 @@ impl Header {
                 ));
             }
             extents.extend(runs.iter().map(|run| (run.first, run.first + run.count)));
-            if !name.is_empty()
-                && entries
-                    .insert(name.clone(), Arc::new(Entry { byte_count, runs }))
-                    .is_some()
+            if name.is_empty() {
+                if byte_count != 0 {
+                    return Err(format_error("deleted MultiFile slot has non-zero length"));
+                }
+            } else if entries
+                .insert(name.clone(), Arc::new(Entry { byte_count, runs }))
+                .is_some()
             {
                 return Err(format_error("duplicate MultiFile entry name"));
             }
@@ -248,7 +252,7 @@ impl Header {
                         .ok_or_else(|| format_error("invalid MultiFile continuation extent"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            matched |= reserved[..used].starts_with(&self.continuation);
+            matched |= &reserved[..used] == self.continuation.as_slice();
             extents.extend(reserved.into_iter().map(|block| (block, block + 1)));
         }
         if !matched {

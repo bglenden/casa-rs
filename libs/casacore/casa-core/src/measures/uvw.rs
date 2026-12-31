@@ -38,7 +38,7 @@ impl MUvw {
     #[must_use]
     pub fn length_m(&self) -> f64 {
         let [u, v, w] = self.metres;
-        (u * u + v * v + w * w).sqrt()
+        u.hypot(v).hypot(w)
     }
 }
 
@@ -51,5 +51,13 @@ mod tests {
         let uvw = MUvw::new([3.0, 4.0, 12.0], DirectionRef::J2000);
         assert_eq!(uvw.refer(), DirectionRef::J2000);
         assert_eq!(uvw.length_m(), 13.0);
+    }
+
+    #[test]
+    fn length_avoids_intermediate_overflow_and_underflow() {
+        let huge = MUvw::new([3.0e200, 4.0e200, 12.0e200], DirectionRef::J2000);
+        assert!((huge.length_m() - 13.0e200).abs() / 13.0e200 < 1e-15);
+        let tiny = MUvw::new([3.0e-200, 4.0e-200, 12.0e-200], DirectionRef::J2000);
+        assert!((tiny.length_m() - 13.0e-200).abs() / 13.0e-200 < 1e-15);
     }
 }

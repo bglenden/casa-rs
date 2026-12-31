@@ -2,9 +2,12 @@
 //! Astronomical measures: typed physical quantities with reference frames.
 //!
 //! This module provides the casacore *measures* system — physical quantities
-//! (epochs, positions, directions, frequencies, Doppler shifts) that carry
+//! (epochs, positions, directions, frequencies, radial velocities, Doppler
+//! shifts, Earth magnetic fields, baselines, and UVW coordinates) that carry
 //! both a numeric value and a reference frame. Reference-frame conversions
-//! use the IAU SOFA algorithms via the [`sofars`] crate.
+//! use the IAU SOFA algorithms via the [`sofars`] crate together with
+//! casacore's own IAU 1976/1980/1982 and FK4 series where CASA parity
+//! requires them.
 //!
 //! ## Key types
 //!
@@ -25,8 +28,8 @@
 //!   and UT1−UTC offset.
 //! - [`MjdHighPrec`] — high-precision Modified Julian Date (day + fraction),
 //!   equivalent to C++ `MVEpoch`.
-//! - [`UvwMachine`] — the rotation of UVW coordinates between two J2000
-//!   phase centres, equivalent to C++ `casa::UVWMachine`.
+//! - [`UvwMachine`] — the rotation of UVW coordinates between two phase
+//!   centres and reference frames, equivalent to C++ `casa::UVWMachine`.
 //!
 //! ## Record serialization
 //!

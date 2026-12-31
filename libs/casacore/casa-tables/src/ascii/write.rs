@@ -58,6 +58,10 @@ pub fn write_ascii(
         path: path.into(),
         source,
     };
+    let accessors = columns
+        .iter()
+        .map(|column| table.column_accessor(column.name()))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut out = BufWriter::new(File::create(data).map_err(|error| err(data, error))?);
     if let Some(header) = header.filter(|header| *header != data) {
         let mut header_out =
@@ -68,10 +72,6 @@ pub fn write_ascii(
     } else {
         write_header(&mut out, columns, separator).map_err(|error| err(data, error))?;
     }
-    let accessors = columns
-        .iter()
-        .map(|column| table.column_accessor(column.name()))
-        .collect::<Result<Vec<_>, _>>()?;
     for row in rows {
         for (i, (column, accessor)) in columns.iter().zip(&accessors).enumerate() {
             if i > 0 {
@@ -241,6 +241,9 @@ fn bracketed<W: Write, T>(
     separator: &str,
     mut element: impl FnMut(&mut W, T) -> io::Result<()>,
 ) -> io::Result<()> {
+    if !shape.is_empty() && shape.contains(&0) {
+        return out.write_all(b"[]");
+    }
     let mut position = vec![0; shape.len()];
     let mut openings = shape.len();
     for value in elements {
@@ -363,4 +366,61 @@ fn write_record_array<W: Write>(out: &mut W, array: &ArrayValue, indent: &str) -
         ArrayValue::String(v) => values!(v, |out: &mut W, v| write!(out, "{v}")),
     }
     out.write_all(b"]")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TableSchema;
+    use casa_core::RecordField;
+
+    #[test]
+    fn empty_array_cells_emit_empty_brackets() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("ID", PrimitiveType::Int32),
+            ColumnSchema::array_variable("ARR", PrimitiveType::Float64, None),
+            ColumnSchema::scalar("TAG", PrimitiveType::String),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema.clone());
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("ID", Value::Scalar(ScalarValue::Int32(1))),
+                RecordField::new(
+                    "ARR",
+                    Value::Array(ArrayValue::Float64(
+                        ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[0, 2]), vec![]).unwrap(),
+                    )),
+                ),
+                RecordField::new("TAG", Value::Scalar(ScalarValue::String("ok".into()))),
+            ]))
+            .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.txt");
+        let cols: Vec<_> = schema.columns().iter().collect();
+        write_ascii(&table, 0..1, &cols, &out, None, " ").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            "ID ARR TAG\nI D[] A\n1 [] \"ok\"\n"
+        );
+    }
+
+    #[test]
+    fn unknown_column_fails_before_creating_or_truncating_output_files() {
+        let schema =
+            TableSchema::new(vec![ColumnSchema::scalar("ID", PrimitiveType::Int32)]).unwrap();
+        let table = Table::with_schema(schema);
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("existing.txt");
+        let header = dir.path().join("existing.hdr");
+        std::fs::write(&data, "keep data").unwrap();
+        std::fs::write(&header, "keep header").unwrap();
+
+        let missing = ColumnSchema::scalar("MISSING", PrimitiveType::Int32);
+        let err = write_ascii(&table, 0..0, &[&missing], &data, Some(&header), " ").unwrap_err();
+        assert!(err.to_string().contains("MISSING"), "got {err}");
+        assert_eq!(std::fs::read_to_string(&data).unwrap(), "keep data");
+        assert_eq!(std::fs::read_to_string(&header).unwrap(), "keep header");
+    }
 }

@@ -15336,3 +15336,143 @@ In `HingesFencesStatistics::_setRange`, casacore sets `_hasRange = _f >= 0;`. Wh
 `casa-rs` previously checked `if *fence < 0.0` (also `false` for `NaN`), which computed `NaN` bounds and returned 0 points / empty vectors. `casa-rs` now explicitly rejects `NaN` `fence` multipliers with `RobustStatsError::InvalidHingesFence` (`"hinges-fences fence must not be NaN"`) in the native reducer, the Rust image tool parser, and the `imstat` parser — including on empty selections — while preserving cancellation priority (`check(cancellation)` runs first) and all existing ordered-fence (`fence < 0.0`, `fence == 0.0`, `fence > 0.0`, `-inf`, `+inf`), sample, and clipping semantics.
 
 Rationale: `NaN` is not a valid fence multiplier; silently falling back to classical statistics masks invalid caller input (and the Python `imstat` task already rejects nonfinite parameter values).
+
+## `MSSpwGram`/`MSSpwIndex` unchecked `sscanf`, `Float`-to-`Int` cast UB, and mixed-list heap OOB write (#3394)
+
+- Status: casacore C++ UB/OOB defects corrected in `casa-rs` (`casa_ms::selection::spw_expr`)
+- Affected code: casacore `ms/MSSel/MSSpwGram.yy:111,187,194,222,330,350,370`, `ms/MSSel/MSSpwIndex.cc:424,533-535,651,658-675` (`aaf72eb7`)
+
+In `MSSpwGram.yy:111`, `sscanf($1, "%f", &f)` ignores its return value so malformed `{FNUMBER}` tokens (such as `.`, `+`, `-`, `e5`) read uninitialized stack memory `Float f`. Multiple grammar and index sites cast out-of-range `Float` values directly to `Int` (C++ UB; x86/ARM diverge) and perform unchecked signed `Int` increments. In `MSSpwIndex::convertToSpwIndex`, mixing frequency ranges and explicit indices replaces `localFreqList` without resetting `pos`, writing past the end of the shortened heap buffer when a later index exceeds its length.
+
+`casa-rs` rejects malformed numbers, out-of-range integer conversions, and out-of-bounds mixed-list writes cleanly while preserving in-bounds CASA parity.
+
+## `MSTimeParse`/`Time` pre-MJD-0 unsigned day wrap, unchecked `Int` casts, and no-op `toTAIInSec` (#3394)
+
+- Status: unchecked casts corrected in `casa-rs`; pre-MJD-0 wrap and `toTAIInSec` no-op preserved for CASA parity (`casa_ms::selection::time_expr`)
+- Affected code: casacore `ms/MSSel/MSTimeParse.cc:339-344,390`, `ms/MSSel/MSTimeGram.yy:97-104`, `casa/OS/Time.cc:63,372,380` (`aaf72eb7`)
+
+`MSTimeParse::validate` admits dates in `1858/01/01..1858/11/16` (before MJD 0), where `uInt mJulianDay = md - 2400001` in `Time::modifiedJulianDay` wraps modulo `2^32` to `~4.29e9` days (`~11.7M` years); `MSTimeParse::toTAIInSec` leaves its `MEpoch::Convert(..., TAI)` call commented out and performs no TAI conversion. Meanwhile `MSTimeGram.yy` (`splitSec`) and `Time::Time(double)` / `Time::setDate` cast out-of-range doubles to `Int` with signed overflow UB.
+
+`casa-rs` rejects overflowing date/clock fields cleanly in `time_expr::{grammar,clock}` while preserving CASA's oracle-verified behavior for `1858/01/01..1858/11/16` and `toTAIInSec`.
+
+## WCSLIB 8.4 `szps2x` overlap check rejects valid points and accepts folded back-hemisphere points (#3394)
+
+- Status: WCSLIB 8.4 bug; currently preserved in `casa-rs` pending owner decision (`casa_coordinates::projection::szp`)
+- Affected code: WCSLIB 8.4 `prj.c` (`szps2x`), reproduced via `astropy.wcs._wcs.Prjprm`
+
+`szps2x` tests `w[3]*zp - 1 + s²` (`a² + a - 1 + t²`) instead of `a² + t²` for visibility overlap. This rejects valid near-hemisphere points such as `SZP(-2, -35, 70)` at `(-52°, 50°)` (true limb `10.975°`) and `SZP(3, 0, 30)` at `(180°, 40.8°)` (true limb `40.529°`), while failing to reject back-hemisphere overlap for `SZP(-1.5, 0, 90)` (`a*zp - 1 = -0.25 < 0`, accepting `30°` and `-10°` past limb `41.81°`) and accepting folded points such as `SZP(3, 0, 0)` at `(180°, 70.0°)`.
+
+`casa-rs` currently preserves WCSLIB's formula at `projection/szp.rs` (pinned by `szp_matches_wcslib_for_displaced_projection_points`) pending an explicit parity-vs-fix decision.
+
+## WCSLIB 8.4 `pcox2s` collapses all off-meridian pixels at `|y| = 90°` to the native pole (#3394)
+
+- Status: WCSLIB 8.4 bug corrected in `casa-rs` (`casa_coordinates::projection`)
+- Affected code: WCSLIB 8.4 `prj.c` (`pcox2s`), reproduced via `astropy.wcs._wcs.Prjprm`
+
+Separate from the WCSLIB 8.2.2 central-meridian `x = 0` NaN bug, `pcox2s` short-circuits to `(phi = 0°, theta = ±90°)` whenever `||y| - 90°| < 1e-12` without checking `x`. For example, `project_pco(124.64°, 34.38°) = (78.88°, 90°)` deprojects to `(0°, 90°)` (`124.64°` error in `phi`, `55.62°` in `theta`), and out-of-bounds pixels such as `(100 rad, pi/2)` are silently accepted as the pole.
+
+`casa-rs` restricts the pole short-circuit to `|x| < tol`, recovering exact round-trip inverse coordinates and rejecting off-axis out-of-domain pixels.
+
+## WCSLIB 8.4 `molx2s` and `mols2x` lose arcminutes/arcseconds near the native poles (#3394)
+
+- Status: WCSLIB 8.4 numerical defect corrected in `casa-rs` (`casa_coordinates::projection`)
+- Affected code: WCSLIB 8.4 `prj.c` (`mols2x`, `molx2s`), reproduced via `astropy.wcs._wcs.Prjprm`
+
+In `molx2s`, when `2 - y² <= 1e-12` the branch drops `+ y * sqrt(2 - y²)` and rejects off-meridian pixels inside the Mollweide ellipse: at `(0, sqrt(2 - 5e-13))` it returns `theta = 89.9543°` instead of `89.9993°` (`2.70 arcmin` error) and rejects `(1e-7, sqrt(2 - 5e-13))` (`phi = 12.7°`). In `mols2x`, Newton iteration in `2*gamma + sin(2*gamma) = pi*sin(theta)` suffers triple-root cancellation near the poles, losing up to `13″` at `dtheta = 1e-7 rad`.
+
+`casa-rs` checks the exact ellipse boundary `x²/4 + y² <= 2 + 1e-12` and solves the cancellation-free complementary equation `delta - sin(delta) = pi*(1 - |sin(theta)|)` near the poles.
+
+## WCSLIB 8.4 `hpxs2x` jumps by a full facet at `phi = +180°` on even-K odd-H polar caps (#3394)
+
+- Status: WCSLIB 8.4 bug corrected in `casa-rs` (`casa_coordinates::projection::healpix`)
+- Affected code: WCSLIB 8.4 `prj.c` (`hpxs2x`), reproduced via `astropy.wcs._wcs.Prjprm`
+
+Independent `floor()` rounding in the polar-cap facet selection causes `hpxs2x` for `H = 13, K = 2` at `(phi = +180°, theta = -89.9°)` to jump `27.64°` to `(152.356°, -20.745°)` (whose `hpxx2s` returns `(NaN, NaN)`), whereas `phi = 179.999999°` projects to `+180.000°`.
+
+`casa-rs` computes the facet center with a single unified `facet_offset` formula, keeping `phi = ±pi` continuous across all `(H, K)` combinations.
+
+## WCSLIB 8.4 `sinx2s` returns `(0, NaN)` in its `r² < 1e-10` branch for large slant `eta` (#3394)
+
+- Status: WCSLIB 8.4 bug corrected in `casa-rs` (`casa_coordinates::projection`)
+- Affected code: WCSLIB 8.4 `prj.c` (`sinx2s`), reproduced via `astropy.wcs._wcs.Prjprm`
+
+For slant orthographic `SIN` with `xi = 0, eta = 1e6` at `(x = 0, y = -2e-6 rad)`, `r² = 4e-12 < 1e-10` enters the small-angle branch where `1 + x*xi + y*eta = -1.0`, evaluating `sqrt(r² / (1 + xy)) = NaN` and returning `(0.0, NaN)`; even inside the visible domain at `dtheta = 1e-6`, the shortcut incurs `2.93e-7 rad` error (~30%).
+
+`casa-rs` replaces the small-angle shortcut in both `SIN` and `SZP` with a cancellation-free Citardauq + Lagrange-discriminant solver in `z = 1 - sin(theta)`.
+
+## WCSLIB 8.4 `coox2s` rejects the valid convergent north pole of `COO` (#3394)
+
+- Status: WCSLIB 8.4 bug corrected in `casa-rs` (`casa_coordinates::projection::conic`)
+- Affected code: WCSLIB 8.4 `prj.c` (`coox2s`), reproduced via `astropy.wcs._wcs.Prjprm`
+
+For `COO(45°, 15°)` (`cone > 0`), `coos2x(0°, 90°)` succeeds with `(0°, 54.6774°)` (`r = 0`), but `coox2s(0°, 54.6774°)` rejects `r = 0` and returns `(NaN, NaN)`.
+
+`casa-rs` maps `r == 0.0` directly to `FRAC_PI_2.copysign(self.cone)`, making `COO` round-trip cleanly at its convergent pole in both hemispheres.
+
+## WCSLIB 8.4 `zpnset` stops stationary-point search at `179°` and `zpnx2s` quadratic ignores `self.limit` (#3394)
+
+- Status: WCSLIB 8.4 bugs corrected in `casa-rs` (`casa_coordinates::projection::zpn`)
+- Affected code: WCSLIB 8.4 `prj.c` (`zpnset`, `zpnx2s`), reproduced via `astropy.wcs._wcs.Prjprm`
+
+`zpnset` scans `1..180` degrees and never inspects `180°`, missing stationary points in `(179°, 180°]` (for example `P1 = 1, P2 = -1/(2 * 179.5°)`). In `zpnx2s`, the quadratic branch accepts roots up to `pi` rather than the monotonic stationary limit: for `ZPN([0.5, 1, -0.5])`, `zpnx2s(0, -0.2 rad)` returns `(0°, -39.77°)` (`distance = 2.265 > limit = 1.0`), which `zpns2x` then rejects.
+
+`casa-rs` scans inclusively through `180°` (`PI`) and enforces `distance <= self.limit + TOLERANCE` in all `ZPN` inverse branches.
+
+## WCSLIB 8.4 `cypx2s` collapses all `y` to `theta = 0` when `mu = -1` (#3394)
+
+- Status: WCSLIB 8.4 bug corrected in `casa-rs` (`casa_coordinates::projection::cylindrical`)
+- Affected code: WCSLIB 8.4 `prj.c` (`cypx2s`), reproduced via `astropy.wcs._wcs.Prjprm`
+
+For `CYP(mu = -1, lambda = 2)`, `cyps2x(0°, 60°) = (0°, -99.2392°)`; however, `cypx2s` always selects the degenerate `theta = 0` root when `mu = -1`, returning `(0°, 0°)` for every finite `y`.
+
+`casa-rs` solves the non-trivial second branch `2 * atan(y / lambda)` for `mu == -1` so `CYP(-1, lambda)` round-trips accurately.
+
+## `CoordinateUtil::makeFourierCoordinate` uses `PC⁻¹` with diagonal `1/(N*cdelt)` on rotated/anisotropic grids (#3394)
+
+- Status: casacore convention preserved in `casa-rs` for CASA 6.7.6.14 parity (`casa_coordinates::coordinate_system::fourier`)
+- Affected code: casacore `coordinates/Coordinates/CoordinateUtil.cc` (`makeFourierCoordinate`)
+
+Casacore forms the Fourier coordinate transform with `PC⁻¹` and diagonal `cdelt_i' = 1 / (N_i * cdelt_i)` rather than the exact physical dual matrix `D⁻¹ (PC⁻¹)ᵀ N⁻¹` when axes are both rotated and anisotropically scaled. `casa-rs` preserves casacore's convention for CASA 6.7.6.14 parity (`test_image_fft.py`).
+
+## `MCDirection::doConvert` `R_COMET` cancels ~99.7% of topocentric parallax on geocentric `ICRS`/`J2000`/`B1950` ephemeris tables (#3394)
+
+- Status: casacore bug; `DirectionRef::APP` parallax fixed in `casa-rs`, `ICRS`/`J2000` CASA parity preserved pending owner decision (`casa_core::measures::ephemeris`)
+- Affected code: casacore `measures/Measures/MCDirection.cc:440-445`, `measures/Measures/MeasComet.cc:273-295` (`5db71fff`)
+
+`MeasComet::initMeas` sets `mtype_p` to the table's `posrefsys` (`ICRS`, `J2000`, or `B1950`) even when the table is geocentric (`GeoDist == 0`). `MCDirection::doConvert` only skips `deapplyAPPtoTOPO` when `comID == MDirection::APP`, so for geocentric `ICRS`/`J2000`/`B1950` comet tables it adds `+observer_app / distance` in `posrefsys` before converting to `APP` and subtracting `-observer_app / distance`, cancelling ~99.7% of physical topocentric parallax.
+
+`casa-rs` skips `+observer_app` when `reference == DirectionRef::APP` (matching `MCDirection.cc:441` and physical parallax) while retaining the existing `ICRS`/`J2000` route for CASA T41 oracle parity pending an owner decision.
+
+## `UVWMachine` cross-frame `rot4_p` (`project=true`) mixes raw angles across frames and omits zero-denominator guard (#3394)
+
+- Status: casacore bug; currently preserved in `casa-rs` pending owner decision (`casa_core::measures::uvw_machine`)
+- Affected code: casacore `measures/Measures/UVWMachine.cc:258-265` (`5db71fff`)
+
+When `project=true` and `in` and `out` have different reference frames, `UVWMachine::init` forms `rot4_p` from raw `out_p.ra - in_p.ra` without first converting `in_p` to `out_p`'s frame (`outin_p`), yielding `x(2, 2) = -0.054872` (~18× blowup and sign flip) instead of `1.0` for the identical sky point expressed in `J2000` vs `GALACTIC`, and divides by `x(2, 2)` without checking for `0` at 90° separation.
+
+`casa-rs` currently preserves casacore's `rot4_p` arithmetic for CASA 6.7.6.14 parity and documents the 90° singularity pending an explicit owner decision.
+
+## `MeasMath::applyJ2000toB1950` unbounded fixed-point loop hangs on extreme epochs (#3394)
+
+- Status: casacore bug corrected in `casa-rs` (`casa_core::measures::casacore_frames`)
+- Affected code: casacore `measures/Measures/MeasMath.cc:490-495` (`5db71fff`)
+
+`applyJ2000toB1950` iterates `do { ... } while (VPOS4.radius() > 1e-12);` without an iteration cap. At extreme epochs such as `epo = 420_000` Julian centuries, the iteration enters a permanent limit cycle and hangs indefinitely.
+
+`casa-rs` caps `j2000_to_b1950` at 64 iterations (astronomical epochs converge in 2–19 iterations), guaranteeing termination while keeping identical results across all physical epochs.
+
+## `MeasMath::applyETerms`/`deapplyETerms` default argument `epo = 2000.0` inflates E-terms 12× on `B1950 <-> APP` (#3394)
+
+- Status: casacore bug preserved in `casa-rs` for CASA parity (`casa_core::measures::casacore_frames`)
+- Affected code: casacore `measures/Measures/MeasMath.h:174-175` (`5db71fff`)
+
+`applyETerms` and `deapplyETerms` declare `double epo = 2000.0` even though the parameter is in Julian centuries from J2000 (`0.0`), not calendar years. Callers such as `applyPrecNutatB1950` / `deapplyPrecNutatB1950` that omit `epo` evaluate E-terms at `+200,000` years, inflating them by ~12× (`4.1″` instead of `0.34″`). `casa-rs` preserves this value where required for casacore parity.
+
+## `PBMath::WSRT`/`WSRT_LOW` evaluates `cos^4` voltage (`cos^8` power) instead of physical `cos^3` (`cos^6`), plus `IRAM30M` and `0.5 GHz` quirks (#3394)
+
+- Status: CASA 6.7.6.14 bug and dispatch quirks preserved in `casa-rs` for parity (`casa_numerics::primary_beam`)
+- Affected code: CASA `synthesis/TransformMachines/PBMath.cc` (`initByTelescope`, `whichCommonPBtoUse`), `PBMath1DCosPoly.cc` (`fillPBArray`)
+
+`PBMath.cc` constructs `WSRT` and `WSRT_LOW` with 4-element `coeff = [0, 0, 0, 1]` and `scale = [0, 0, 0, 0.01891]` (high) / `0.01830` (low) with `isThisVP = True`, while `PBMath1DCosPoly::fillPBArray` raises each cosine to power `j + 1` (1-based) instead of `j` (0-based). Index `j = 3` therefore evaluates `cos^4(scale * r)` in voltage (`cos^8` in power) rather than WSRT's physical `cos^3` voltage / `cos^6` power beam (~15% power difference at `r = 19.668 arcmin*GHz` at `1.4 GHz`, confirmed on the pinned CASA 6.7.6.14 fixture `sm_default_beams_casa.json.gz`: CASA gives `P = 0.56768`, matching quantized `cos^8 = 0.56761` vs physical `cos^6 = 0.65382`). In addition, CASA assigns `IRAM30M` the 15 m / 1 m `IRAMPDB` Airy profile and routes exact `0.5 GHz` `WSRT` to `WSRT` high while `< 0.5 GHz` and `(0.5, 0.8) GHz` route to `WSRT_LOW`.
+
+`casa-rs` reproduces all three behaviors in `primary_beam::{defaults,mod,tabulated}` for CASA 6.7.6.14 parity.

@@ -15,7 +15,7 @@ use evla_coefficients::EVLA_COEFFICIENTS;
 /// A band of the VLA's common beams (`PBMath::whichCommonPBtoUse`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VlaBand {
-    /// `VLA_4`, below 0.1 GHz.
+    /// `VLA_4`, positive frequencies below 0.1 GHz.
     FourMetre,
     /// `VLA_P`, 0.2–0.4 GHz.
     P,
@@ -52,7 +52,7 @@ impl VlaBand {
         ]
         .into_iter()
         .find_map(|(low, high, band)| within(low, high).then_some(band))
-        .or((ghz < 0.1).then_some(Self::FourMetre))
+        .or((ghz > 0.0 && ghz < 0.1).then_some(Self::FourMetre))
     }
 }
 
@@ -236,3 +236,23 @@ impl EvlaPowerPattern {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    #[test]
+    fn nonpositive_and_nonfinite_frequencies_have_no_vla_band() {
+        for frequency_hz in [
+            0.0,
+            -1.0,
+            -74.0e6,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NAN,
+        ] {
+            assert_eq!(VlaBand::of(frequency_hz), None, "{frequency_hz}");
+        }
+        assert_eq!(VlaBand::of(74.0e6), Some(VlaBand::FourMetre));
+    }
+}

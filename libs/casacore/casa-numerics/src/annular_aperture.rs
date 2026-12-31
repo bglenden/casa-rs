@@ -23,6 +23,18 @@ impl AnnularApertureVoltageTable {
     /// Tabulate an aperture with the supplied diameter, blockage, and support.
     #[must_use]
     pub fn new(aperture_diameter: f64, blockage_diameter: f64, maximum_radius: f64) -> Self {
+        if !aperture_diameter.is_finite()
+            || aperture_diameter <= 0.0
+            || !blockage_diameter.is_finite()
+            || blockage_diameter >= aperture_diameter
+            || !maximum_radius.is_finite()
+            || maximum_radius <= 0.0
+        {
+            return Self {
+                maximum_radius,
+                values: vec![0.0; SAMPLE_COUNT].into_boxed_slice(),
+            };
+        }
         let dimensionless_max_radius =
             maximum_radius * 7.016 / (1.566 * 60.0) * aperture_diameter / 24.5;
         let area_ratio = (aperture_diameter / blockage_diameter).powi(2);
@@ -51,12 +63,20 @@ impl AnnularApertureVoltageTable {
     /// than interpolation.
     #[must_use]
     pub fn evaluate(&self, radius: f64) -> f32 {
-        if !radius.is_finite() || radius < 0.0 || radius > self.maximum_radius {
+        if !self.maximum_radius.is_finite()
+            || self.maximum_radius <= 0.0
+            || !radius.is_finite()
+            || !(0.0..=self.maximum_radius).contains(&radius)
+        {
             return 0.0;
         }
-        let index = (radius * SAMPLE_COUNT_MINUS_ONE / self.maximum_radius)
-            .floor()
-            .clamp(0.0, SAMPLE_COUNT_MINUS_ONE) as usize;
+        let scaled = radius * SAMPLE_COUNT_MINUS_ONE;
+        let position = if scaled.is_finite() {
+            scaled / self.maximum_radius
+        } else {
+            radius / self.maximum_radius * SAMPLE_COUNT_MINUS_ONE
+        };
+        let index = position.floor().clamp(0.0, SAMPLE_COUNT_MINUS_ONE) as usize;
         self.values[index]
     }
 
@@ -75,7 +95,7 @@ impl AnnularApertureVoltageTable {
     /// Return the retained heap storage of one table before construction.
     #[must_use]
     pub const fn table_resident_bytes() -> usize {
-        SAMPLE_COUNT * std::mem::size_of::<f32>()
+        Self::BYTES
     }
 }
 
@@ -90,7 +110,7 @@ fn voltage_at_index(
     if x.abs() <= f64::EPSILON {
         return 1.0;
     }
-    if blockage_diameter <= 0.0 {
+    if blockage_diameter <= 0.0 || !area_ratio.is_finite() || !length_ratio.is_finite() {
         return (2.0 * j1(x) / x) as f32;
     }
     ((area_ratio * 2.0 * j1(x) / x - 2.0 * j1(x * length_ratio) / (x * length_ratio))
@@ -129,5 +149,44 @@ mod tests {
         let table = AnnularApertureVoltageTable::new(12.0, 0.0, 107.04);
         assert_eq!(table.evaluate(0.0), 1.0);
         assert!(table.evaluate(50.0).is_finite());
+    }
+
+    #[test]
+    fn degenerate_and_overflowing_parameters_never_leak_nan() {
+        for (aperture, blockage, max_r) in [
+            (10.0, 10.0, 100.0),
+            (10.0, 12.0, 100.0),
+            (0.0, 0.0, 100.0),
+            (-10.0, 0.0, 100.0),
+            (f64::NAN, 0.0, 100.0),
+            (10.0, f64::NAN, 100.0),
+            (10.0, 0.75, 0.0),
+            (10.0, 0.75, -10.0),
+            (10.0, 0.75, f64::NAN),
+            (10.0, 0.75, f64::INFINITY),
+        ] {
+            let table = AnnularApertureVoltageTable::new(aperture, blockage, max_r);
+            for r in [0.0, 1.0, 50.0, -1.0, f64::NAN, f64::INFINITY] {
+                assert_eq!(
+                    table.evaluate(r),
+                    0.0,
+                    "({aperture}, {blockage}, {max_r}) at {r}"
+                );
+            }
+        }
+
+        // Tiny positive blockage overflows area_ratio to +inf; must match the unblocked limit.
+        let unblocked = AnnularApertureVoltageTable::new(12.0, 0.0, 107.04);
+        let tiny = AnnularApertureVoltageTable::new(12.0, 1.0e-160, 107.04);
+        for r in [0.0, 1.0, 25.0, 50.0, 107.04] {
+            assert_eq!(tiny.evaluate(r).to_bits(), unblocked.evaluate(r).to_bits());
+        }
+
+        // Huge finite support must not overflow radius * 9999 before dividing by maximum_radius.
+        let huge = AnnularApertureVoltageTable::new(12.0, 0.0, 1.0e306);
+        assert_eq!(
+            huge.evaluate(0.5e306).to_bits(),
+            huge.values[4_999].to_bits()
+        );
     }
 }

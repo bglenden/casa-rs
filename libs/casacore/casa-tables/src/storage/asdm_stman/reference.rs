@@ -129,12 +129,12 @@ impl AsdmBdfIndex {
             let file = input.metadata().map_err(StorageError::from)?;
             let header = read_header(input, file.len())?.1;
             let path = header.bdfs.into_iter().next();
-            let result = reference_name(path.as_deref(), expand);
+            let result = reference_name(path.as_deref(), expand)?;
             *cached = Some(CachedName {
                 version: IndexVersion::from(&file),
                 path,
             });
-            Ok((result?, true))
+            Ok((result, true))
         }
         #[cfg(not(unix))]
         {
@@ -168,6 +168,9 @@ impl AsdmBdfIndex {
         if !self.matches_table(lock) {
             return Err(invalid("ASDM index write does not hold its physical table lock").into());
         }
+        if replacement.is_empty() {
+            return Err(invalid("an ASDM pathname cannot be empty").into());
+        }
         if replacement.contains('\0') {
             return Err(invalid("an ASDM pathname cannot contain NUL").into());
         }
@@ -200,6 +203,9 @@ impl AsdmBdfIndex {
         lock: &TableWriteLock,
     ) -> Result<bool, StorageError> {
         let parent = publication::open_directory_identity(&self.table)?;
+        if IndexVersion::from(&parent.metadata()?).identity != self.binding.identity {
+            return Err(invalid("ASDM table changed before index publication"));
+        }
         publication::check_write_access(&self.path)?;
         let name = self.path.file_name().expect("ASDM index file name");
         let verify_table = || {
@@ -359,11 +365,15 @@ fn write_index(
     let first = expanded_name(first, expand)?;
     let directory = expand_name(dirname(&first), expand)?;
     let binary_directory = basename(&directory);
+    if binary_directory.is_empty() {
+        return Err(invalid("ASDM BDF path has no binary directory"));
+    }
     expand_name(replacement, expand)?;
     let separator = if replacement.ends_with('/') { "" } else { "/" };
     let prefix = format!("{replacement}{separator}{binary_directory}/");
     // The validated prefix ends at the unchanged descriptor count. Copy
     // the suffix verbatim so no scale factors or offsets are regenerated.
+    let remaining = io.remaining_object_bytes()?;
     let mut input = io.into_inner_typed::<File>()?;
     let mut output = AipsIo::new_buffered_write_only_file(output);
     output.putstart(TYPE, header.version)?;
@@ -380,12 +390,29 @@ fn write_index(
     }
     output.putend()?;
     let mut buffer = vec![0; 64 * 1024];
-    loop {
-        let count = input.read(&mut buffer)?;
-        if count == 0 {
-            break;
+    match remaining {
+        Some(expected) => {
+            let mut left = u64::from(expected);
+            while left > 0 {
+                let chunk = usize::try_from(left.min(buffer.len() as u64)).expect("bounded chunk");
+                let count = input.read(&mut buffer[..chunk])?;
+                if count == 0 {
+                    return Err(invalid("truncated ASDM index payload"));
+                }
+                output.put_u8_slice(&buffer[..count], false)?;
+                left -= count as u64;
+            }
+            if input.read(&mut buffer[..1])? != 0 {
+                return Err(invalid("trailing bytes after ASDM index payload"));
+            }
         }
-        output.put_u8_slice(&buffer[..count], false)?;
+        None => loop {
+            let count = input.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            output.put_u8_slice(&buffer[..count], false)?;
+        },
     }
     output.putend()?;
     output.close()?;
@@ -432,4 +459,111 @@ fn dirname(name: &str) -> &str {
 fn basename(name: &str) -> &str {
     let name = name.strip_suffix('/').unwrap_or(name);
     name.rsplit('/').next().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use crate::{ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema};
+    use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+
+    fn write_asdm_table(dir: &Path, bdf_path: &str) -> PathBuf {
+        let mut table = Table::with_schema(
+            TableSchema::new(vec![ColumnSchema::scalar("ID", PrimitiveType::Int32)]).unwrap(),
+        );
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "ID",
+                Value::Scalar(ScalarValue::Int32(0)),
+            )]))
+            .unwrap();
+        table
+            .save(TableOptions::new(dir).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+        let index_path = dir.join("table.f1asdmindex");
+        let mut io = AipsIo::open(&index_path, casa_aipsio::AipsOpenOption::New).unwrap();
+        io.putstart(TYPE, 1).unwrap();
+        io.put_bool(true).unwrap();
+        io.putstart("Block", 1).unwrap();
+        io.put_u32(1).unwrap();
+        io.put_string(bdf_path).unwrap();
+        io.putend().unwrap();
+        io.put_u32(0).unwrap();
+        io.putend().unwrap();
+        io.close().unwrap();
+        index_path
+    }
+
+    #[test]
+    fn relocate_rejects_empty_replacement_and_missing_binary_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("tbl");
+        let index_path = write_asdm_table(&dir, "/old/ASDMBinary/sample.bdf");
+        let before = std::fs::read(&index_path).unwrap();
+        let index = AsdmBdfIndex::new(dir.clone(), 1).unwrap();
+        let lock = TableWriteLock::acquire(&dir, 1).unwrap();
+        let literal: PathExpansion = |p| Some(Cow::Borrowed(p));
+
+        let err = index.relocate("", &lock, literal).unwrap_err();
+        assert!(err.to_string().contains("empty"), "got {err}");
+        assert_eq!(std::fs::read(&index_path).unwrap(), before);
+        lock.release().unwrap();
+
+        let flat_dir = root.path().join("flat");
+        let flat_index = write_asdm_table(&flat_dir, "/sample.bdf");
+        let flat_before = std::fs::read(&flat_index).unwrap();
+        let index = AsdmBdfIndex::new(flat_dir.clone(), 1).unwrap();
+        let lock = TableWriteLock::acquire(&flat_dir, 1).unwrap();
+        let err = index.relocate("/new", &lock, literal).unwrap_err();
+        assert!(err.to_string().contains("binary directory"), "got {err}");
+        assert_eq!(std::fs::read(&flat_index).unwrap(), flat_before);
+        lock.release().unwrap();
+    }
+
+    #[test]
+    fn relocate_rejects_truncated_and_trailing_index_payloads() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("trunc");
+        let index_path = write_asdm_table(&dir, "/old/ASDMBinary/sample.bdf");
+        let valid = std::fs::read(&index_path).unwrap();
+        let literal: PathExpansion = |p| Some(Cow::Borrowed(p));
+
+        // Truncate 2 bytes off the descriptor count inside the outer AipsIO object.
+        std::fs::write(&index_path, &valid[..valid.len() - 2]).unwrap();
+        let index = AsdmBdfIndex::new(dir.clone(), 1).unwrap();
+        let lock = TableWriteLock::acquire(&dir, 1).unwrap();
+        let err = index.relocate("/new", &lock, literal).unwrap_err();
+        assert!(err.to_string().contains("truncated"), "got {err}");
+        assert_eq!(
+            std::fs::read(&index_path).unwrap(),
+            &valid[..valid.len() - 2]
+        );
+
+        // Append trailing bytes past the outer AipsIO object boundary.
+        let mut trailing = valid.clone();
+        trailing.extend_from_slice(b"junk");
+        std::fs::write(&index_path, &trailing).unwrap();
+        let err = index.relocate("/new", &lock, literal).unwrap_err();
+        assert!(err.to_string().contains("trailing"), "got {err}");
+        assert_eq!(std::fs::read(&index_path).unwrap(), trailing);
+        lock.release().unwrap();
+    }
+
+    #[test]
+    fn reference_does_not_poison_cache_when_expansion_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("cache");
+        write_asdm_table(&dir, "/old/ASDMBinary/sample.bdf");
+        let index = AsdmBdfIndex::new(dir, 1).unwrap();
+        let fail_expand: PathExpansion = |_| None;
+        let ok_expand: PathExpansion = |p| Some(Cow::Borrowed(p));
+
+        assert!(index.reference(fail_expand).is_err());
+        let (path, changed) = index.reference(ok_expand).unwrap();
+        assert_eq!(path.as_deref(), Some("/old"));
+        assert!(changed, "first successful read must report changed=true");
+        let (path2, changed2) = index.reference(ok_expand).unwrap();
+        assert_eq!(path2.as_deref(), Some("/old"));
+        assert!(!changed2);
+    }
 }

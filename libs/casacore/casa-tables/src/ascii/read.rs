@@ -96,28 +96,39 @@ impl Iterator for Fields<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         let (mut found, mut quoted) = (false, false);
         let mut field = String::new();
+        let mut trimmed_len = 0usize;
         for (offset, ch) in self.input.char_indices() {
             match ch {
                 '"' => {
                     quoted = !quoted;
                     found = true;
+                    trimmed_len = field.len();
                 }
-                _ if quoted => field.push(ch),
+                _ if quoted => {
+                    field.push(ch);
+                    trimmed_len = field.len();
+                }
                 _ => {
-                    let ch = if ch == '\t' { ' ' } else { ch };
-                    if ch == self.separator && (found || self.separator != ' ') {
+                    let is_ws = ch == ' ' || (ch == '\t' && self.separator != '\t');
+                    let is_sep = ch == self.separator || (self.separator == ' ' && ch == '\t');
+                    if is_sep && (found || self.separator != ' ') {
                         self.input = &self.input[offset + ch.len_utf8()..];
-                        self.pending_empty = ch != ' ';
+                        self.pending_empty = self.separator != ' ';
+                        field.truncate(trimmed_len);
                         return Some(field);
                     }
-                    if ch != ' ' {
+                    if !is_ws {
                         field.push(ch);
                         found = true;
+                        trimmed_len = field.len();
+                    } else if found && self.separator != ' ' {
+                        field.push(ch);
                     }
                 }
             }
         }
         self.input = "";
+        field.truncate(trimmed_len);
         (found | std::mem::take(&mut self.pending_empty)).then_some(field)
     }
 }
@@ -336,7 +347,7 @@ fn angle(text: &str, dms: bool) -> f64 {
             blank = true;
             continue;
         }
-        if matches!(ch, ':' | '.' | 'h' | 'd' | 'm') {
+        if matches!(ch, ':' | '.' | 'h' | 'd' | 'm' | 's') {
             if needs_value {
                 input.push('0');
             }
@@ -407,7 +418,7 @@ fn infer(line: &str, separator: char) -> (Vec<String>, Vec<String>) {
     Fields::new(line, separator)
         .enumerate()
         .map(|(i, field)| {
-            let kind = if field.parse::<i64>().is_ok() {
+            let kind = if field.parse::<i32>().is_ok() {
                 "I"
             } else if field.parse::<f64>().is_ok_and(f64::is_finite) {
                 "D"
@@ -420,14 +431,16 @@ fn infer(line: &str, separator: char) -> (Vec<String>, Vec<String>) {
 }
 
 fn keyword_sets(
-    mut line: String,
+    mut line: Option<String>,
     lines: &mut impl Iterator<Item = ReadResult<String>>,
     separator: char,
-) -> ReadResult<(String, BTreeMap<String, RecordValue>)> {
-    let mut sets = BTreeMap::new();
-    while line.starts_with(".key") {
-        let column = Fields::new(&line, ' ').nth(1).unwrap_or_default();
-        let mut record = RecordValue::default();
+) -> ReadResult<(Option<String>, BTreeMap<String, RecordValue>)> {
+    let mut sets: BTreeMap<String, RecordValue> = BTreeMap::new();
+    while let Some(current) = line.as_deref()
+        && current.starts_with(".key")
+    {
+        let column = Fields::new(current, ' ').nth(1).unwrap_or_default();
+        let record = sets.entry(column).or_default();
         loop {
             let line = lines
                 .next()
@@ -444,13 +457,15 @@ fn keyword_sets(
                 .next()
                 .ok_or_else(|| format_error("no keyword type"))?;
             if record.get(&name).is_none() {
+                fields.input = fields
+                    .input
+                    .trim_start_matches(|c| c == ' ' || (c == '\t' && separator != '\t'));
                 fields.separator = separator;
                 let value = DataType::parse(&kind)?.value(&mut fields, true)?;
                 record.push(RecordField::new(name, value));
             }
         }
-        sets.entry(column).or_insert(record);
-        line = lines.next().transpose()?.unwrap_or_default();
+        line = lines.next().transpose()?;
     }
     Ok((line, sets))
 }
@@ -519,36 +534,44 @@ pub fn read_ascii(path: &Path, options: &AsciiInput<'_>) -> ReadResult<Table> {
         (options.first_line, options.last_line)
     };
     let mut header_lines = lines(header, start, end, comment.as_ref())?;
-    let first = header_lines.next().transpose()?.ok_or_else(|| {
-        format_error(format!(
+    let first = header_lines.next().transpose()?;
+    if first.is_none() && !explicit {
+        return Err(format_error(format!(
             "cannot read first header line of {}",
             header.display()
-        ))
-    })?;
+        )));
+    }
     let (first, keys) = keyword_sets(first, &mut header_lines, separator)?;
     let (names, specs, first_data) = if explicit {
         (explicit_names.to_vec(), explicit_types.to_vec(), true)
     } else if infer_types {
-        let (names, types) = infer(&first, separator);
+        let line = first.as_deref().ok_or_else(|| {
+            format_error(format!(
+                "cannot read first header line of {}",
+                header.display()
+            ))
+        })?;
+        let (names, types) = infer(line, separator);
         (names, types, true)
     } else {
-        if first.is_empty() {
-            return Err(format_error(format!(
-                "no COLUMN NAMES line in {}",
-                header.display()
-            )));
-        }
+        let line = first
+            .as_deref()
+            .filter(|line| !line.is_empty())
+            .ok_or_else(|| format_error(format!("no COLUMN NAMES line in {}", header.display())))?;
         let second = header_lines
             .next()
             .transpose()?
             .ok_or_else(|| format_error(format!("no COLUMN TYPES line in {}", header.display())))?;
         (
-            header_fields(&first, separator),
+            header_fields(line, separator),
             header_fields(&second, separator),
             false,
         )
     };
-    if names.len() != specs.len() || names.iter().chain(&specs).any(String::is_empty) {
+    if names.is_empty()
+        || names.len() != specs.len()
+        || names.iter().chain(&specs).any(String::is_empty)
+    {
         return Err(if explicit {
             format_error("vector of columnNames and dataTypes should have equal length")
         } else {
@@ -593,7 +616,7 @@ pub fn read_ascii(path: &Path, options: &AsciiInput<'_>) -> ReadResult<Table> {
             separator,
         )
     } else {
-        let saved = (first_data && !first.is_empty()).then_some(Ok(first));
+        let saved = first.filter(|_| first_data).map(Ok);
         populate(
             table,
             &names,
@@ -602,5 +625,214 @@ pub fn read_ascii(path: &Path, options: &AsciiInput<'_>) -> ReadResult<Table> {
             saved.into_iter().chain(header_lines),
             separator,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn default_input(separator: &str) -> AsciiInput<'_> {
+        AsciiInput {
+            header: None,
+            auto_header: false,
+            separator,
+            comment_marker: "",
+            first_line: 0,
+            last_line: -1,
+            column_names: &[],
+            data_types: &[],
+        }
+    }
+
+    #[test]
+    fn tsv_separator_splits_header_data_and_keywords() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.tsv");
+        std::fs::write(
+            &path,
+            ".key\nTAGS I 10\t20\n.endkey\nID\tLABEL\tVAL\nI\tA\tD\n1\tHello World\t2.5\n2\t\t3.5\n",
+        )
+        .unwrap();
+        let table = read_ascii(&path, &default_input("\t")).unwrap();
+        assert_eq!(table.row_count(), 2);
+        assert_eq!(
+            table.keywords().get("TAGS"),
+            Some(&Value::Array(ArrayValue::Int32(
+                ndarray::array![10, 20].into_dyn()
+            )))
+        );
+        assert_eq!(
+            table
+                .column_accessor("LABEL")
+                .unwrap()
+                .scalar_cell(0)
+                .unwrap(),
+            &ScalarValue::String("Hello World".into())
+        );
+        assert_eq!(
+            table
+                .column_accessor("LABEL")
+                .unwrap()
+                .scalar_cell(1)
+                .unwrap(),
+            &ScalarValue::String(String::new())
+        );
+        assert_eq!(
+            table
+                .column_accessor("VAL")
+                .unwrap()
+                .scalar_cell(1)
+                .unwrap(),
+            &ScalarValue::Float64(3.5)
+        );
+    }
+
+    #[test]
+    fn csv_preserves_internal_spaces_and_quoted_trailing_spaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.csv");
+        std::fs::write(
+            &path,
+            "ID,MSG,RA,DEC\nI,A,HMS,DMS\n1,  Hello World  ,12 30 00,-12 30 00\n2, \"keep \"  ,12 h 30 m 45 s,-12 d 30 m 45.5 s\n",
+        )
+        .unwrap();
+        let table = read_ascii(&path, &default_input(",")).unwrap();
+        assert_eq!(
+            table
+                .column_accessor("MSG")
+                .unwrap()
+                .scalar_cell(0)
+                .unwrap(),
+            &ScalarValue::String("Hello World".into())
+        );
+        assert_eq!(
+            table
+                .column_accessor("MSG")
+                .unwrap()
+                .scalar_cell(1)
+                .unwrap(),
+            &ScalarValue::String("keep ".into())
+        );
+        let ra0 = match table.column_accessor("RA").unwrap().scalar_cell(0).unwrap() {
+            ScalarValue::Float64(v) => *v,
+            other => panic!("unexpected {other:?}"),
+        };
+        let dec0 = match table
+            .column_accessor("DEC")
+            .unwrap()
+            .scalar_cell(0)
+            .unwrap()
+        {
+            ScalarValue::Float64(v) => *v,
+            other => panic!("unexpected {other:?}"),
+        };
+        let ra1 = match table.column_accessor("RA").unwrap().scalar_cell(1).unwrap() {
+            ScalarValue::Float64(v) => *v,
+            other => panic!("unexpected {other:?}"),
+        };
+        let dec1 = match table
+            .column_accessor("DEC")
+            .unwrap()
+            .scalar_cell(1)
+            .unwrap()
+        {
+            ScalarValue::Float64(v) => *v,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!((ra0 - 187.5_f64.to_radians()).abs() < 1e-12);
+        assert!((dec0 - (-12.5_f64).to_radians()).abs() < 1e-12);
+        assert!(
+            (ra1 - ((12.0_f64 + 30.0 / 60.0 + 45.0 / 3600.0) * 15.0).to_radians()).abs() < 1e-12
+        );
+        assert!(
+            (dec1 - (-(12.0_f64 + 30.0 / 60.0 + 45.5 / 3600.0)).to_radians()).abs() < 1e-12,
+            "dec1={dec1}"
+        );
+    }
+
+    #[test]
+    fn auto_header_promotes_out_of_i32_integers_to_float64_and_rejects_blank_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("big.txt");
+        std::fs::write(&big, "3000000000 -3000000000 42\n").unwrap();
+        let mut opts = default_input(" ");
+        opts.auto_header = true;
+        let table = read_ascii(&big, &opts).unwrap();
+        assert_eq!(
+            table
+                .column_accessor("Column1")
+                .unwrap()
+                .scalar_cell(0)
+                .unwrap(),
+            &ScalarValue::Float64(3_000_000_000.0)
+        );
+        assert_eq!(
+            table
+                .column_accessor("Column2")
+                .unwrap()
+                .scalar_cell(0)
+                .unwrap(),
+            &ScalarValue::Float64(-3_000_000_000.0)
+        );
+        assert_eq!(
+            table
+                .column_accessor("Column3")
+                .unwrap()
+                .scalar_cell(0)
+                .unwrap(),
+            &ScalarValue::Int32(42)
+        );
+
+        let blank_hdr = dir.path().join("blank_hdr.txt");
+        std::fs::write(&blank_hdr, "   \n   \n").unwrap();
+        assert!(read_ascii(&blank_hdr, &default_input(" ")).is_err());
+
+        let blank_auto = dir.path().join("blank_auto.txt");
+        std::fs::write(&blank_auto, "   \n1 2\n").unwrap();
+        assert!(read_ascii(&blank_auto, &opts).is_err());
+    }
+
+    #[test]
+    fn repeated_key_blocks_merge_and_explicit_schema_handles_empty_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys_path = dir.path().join("keys.txt");
+        std::fs::write(
+            &keys_path,
+            ".key\nA I 1\n.endkey\n.key\nB I 2\n.endkey\n.key X\nU1 A m\n.endkey\n.key X\nU2 A s\n.endkey\nX\nI\n7\n",
+        )
+        .unwrap();
+        let table = read_ascii(&keys_path, &default_input(" ")).unwrap();
+        assert_eq!(
+            table.keywords().get("A"),
+            Some(&Value::Scalar(ScalarValue::Int32(1)))
+        );
+        assert_eq!(
+            table.keywords().get("B"),
+            Some(&Value::Scalar(ScalarValue::Int32(2)))
+        );
+        let col_kw = table.column_keywords("X").unwrap();
+        assert_eq!(
+            col_kw.get("U1"),
+            Some(&Value::Scalar(ScalarValue::String("m".into())))
+        );
+        assert_eq!(
+            col_kw.get("U2"),
+            Some(&Value::Scalar(ScalarValue::String("s".into())))
+        );
+
+        let empty_path = dir.path().join("empty.txt");
+        std::fs::write(&empty_path, "# only a comment\n").unwrap();
+        let names = vec!["ID".to_owned()];
+        let types = vec!["I".to_owned()];
+        let opts = AsciiInput {
+            comment_marker: "#",
+            column_names: &names,
+            data_types: &types,
+            ..default_input(" ")
+        };
+        let empty = read_ascii(&empty_path, &opts).unwrap();
+        assert_eq!(empty.row_count(), 0);
+        assert_eq!(empty.schema().unwrap().columns().len(), 1);
     }
 }

@@ -49,9 +49,17 @@ fn multiply_high_low(a: u32, b: u32) -> (u32, u32) {
 #[inline(always)]
 fn round<const LANES: usize>(counters: &Lanes<LANES>, key: Key) -> Lanes<LANES> {
     let mut next = [[0; LANES]; 4];
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
     let first_single = neon::round_fours(counters, key, &mut next);
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )))]
     let first_single = 0;
     for lane in first_single..LANES {
         round_lane(counters, key, lane, &mut next);
@@ -83,7 +91,11 @@ fn round_lane<const LANES: usize>(
 /// `umull2` form the four 64-bit products of a register, and `uzp2` and
 /// `uzp1` gather their high and low halves. It runs a round of eight lanes
 /// in about 24 instructions, against about 70 one lane at a time.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 mod neon {
     use std::arch::aarch64::{
         uint32x4_t, vdupq_n_u32, veorq_u32, vget_low_u32, vld1q_u32, vmull_high_u32, vmull_u32,
@@ -285,6 +297,38 @@ mod tests {
         assert_known_answers::<{ crate::cell_noise::LANES }>();
         for vector in KAT.iter().filter(|vector| vector.rounds == 10) {
             assert_eq!(philox4x32_10(vector.counter, vector.key), vector.expected);
+        }
+    }
+
+    fn inv_mod_2_32(odd: u32) -> u32 {
+        assert_eq!(odd & 1, 1);
+        let mut inv = 1_u32;
+        for _ in 0..5 {
+            inv = inv.wrapping_mul(2_u32.wrapping_sub(odd.wrapping_mul(inv)));
+        }
+        inv
+    }
+
+    #[test]
+    fn philox4x32_10_is_an_exact_bijection() {
+        let inv0 = inv_mod_2_32(MULTIPLIERS[0]);
+        let inv1 = inv_mod_2_32(MULTIPLIERS[1]);
+        assert_eq!(MULTIPLIERS[0].wrapping_mul(inv0), 1);
+        assert_eq!(MULTIPLIERS[1].wrapping_mul(inv1), 1);
+        for vector in KAT.iter().filter(|v| v.rounds == 10) {
+            let mut c = philox4x32_10(vector.counter, vector.key);
+            for round in (0..10_u32).rev() {
+                let k = [
+                    vector.key[0].wrapping_add(WEYL[0].wrapping_mul(round)),
+                    vector.key[1].wrapping_add(WEYL[1].wrapping_mul(round)),
+                ];
+                let c0 = c[3].wrapping_mul(inv0);
+                let c2 = c[1].wrapping_mul(inv1);
+                let (hi0, _) = multiply_high_low(MULTIPLIERS[0], c0);
+                let (hi1, _) = multiply_high_low(MULTIPLIERS[1], c2);
+                c = [c0, c[0] ^ hi1 ^ k[0], c2, c[2] ^ hi0 ^ k[1]];
+            }
+            assert_eq!(c, vector.counter);
         }
     }
 }

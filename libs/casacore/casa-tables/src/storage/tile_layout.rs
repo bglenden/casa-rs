@@ -73,7 +73,7 @@ impl TileLayoutPlan {
         self.row_extent
     }
 
-    /// Returns physical tile extents in storage order with the row axis last, when present.
+    /// Returns physical tile extents indexed by logical axis with the row axis last, when present.
     pub fn tile_shape(&self) -> &[usize] {
         &self.tile_shape
     }
@@ -93,6 +93,8 @@ impl TileLayoutPlan {
         self.target_io_bytes
     }
 }
+
+const IDENTITY_AXIS_ORDER: [usize; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 
 /// Pure byte-aware planner shared by tiled tables, lattices, and images.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,8 +129,7 @@ impl TileLayoutPlanner {
         logical_shape: &[usize],
         element_bytes: usize,
     ) -> Result<TileLayoutPlan, TileLayoutError> {
-        let order: Vec<usize> = (0..logical_shape.len()).collect();
-        self.plan(logical_shape, None, element_bytes, &order, None)
+        self.plan_identity(logical_shape, None, element_bytes, None)
     }
 
     /// Validates an explicit array tile shape and computes its byte size. Rank and extent errors
@@ -139,8 +140,7 @@ impl TileLayoutPlanner {
         element_bytes: usize,
         tile_shape: &[usize],
     ) -> Result<TileLayoutPlan, TileLayoutError> {
-        let order: Vec<usize> = (0..logical_shape.len()).collect();
-        self.plan(logical_shape, None, element_bytes, &order, Some(tile_shape))
+        self.plan_identity(logical_shape, None, element_bytes, Some(tile_shape))
     }
 
     /// Plans a tiled column with an appended row axis, preserving a logical row count of zero for
@@ -151,17 +151,36 @@ impl TileLayoutPlanner {
         row_count: usize,
         element_bytes: usize,
     ) -> Result<TileLayoutPlan, TileLayoutError> {
+        self.plan_identity(logical_cell_shape, Some(row_count), element_bytes, None)
+    }
+
+    fn plan_identity(
+        self,
+        logical_cell_shape: &[usize],
+        row_count: Option<usize>,
+        element_bytes: usize,
+        explicit_tile_shape: Option<&[usize]>,
+    ) -> Result<TileLayoutPlan, TileLayoutError> {
+        if let Some(order) = IDENTITY_AXIS_ORDER.get(..logical_cell_shape.len()) {
+            return self.plan(
+                logical_cell_shape,
+                row_count,
+                element_bytes,
+                order,
+                explicit_tile_shape,
+            );
+        }
         let order: Vec<usize> = (0..logical_cell_shape.len()).collect();
         self.plan(
             logical_cell_shape,
-            Some(row_count),
+            row_count,
             element_bytes,
             &order,
-            None,
+            explicit_tile_shape,
         )
     }
 
-    /// Plans a layout in caller-supplied storage-axis order.
+    /// Plans a layout prioritizing cell axes in caller-supplied `storage_axis_order`.
     ///
     /// A zero-row table uses physical row extent one because casacore tile
     /// shapes must be positive; its logical row count remains zero.
@@ -249,15 +268,38 @@ fn validate_inputs(
     if target_io_bytes == 0 {
         return Err(TileLayoutError::ZeroTargetBytes);
     }
-    let mut sorted = storage_axis_order.to_vec();
-    sorted.sort_unstable();
-    if sorted != (0..logical_shape.len()).collect::<Vec<_>>() {
+    let rank = logical_shape.len();
+    if storage_axis_order.len() != rank {
         return Err(TileLayoutError::InvalidAxisOrder {
             order: storage_axis_order.to_vec(),
-            rank: logical_shape.len(),
+            rank,
         });
     }
-    checked_product(logical_shape, "logical cell elements")?;
+    if !storage_axis_order.iter().copied().eq(0..rank) {
+        let mut seen = vec![false; rank];
+        for &axis in storage_axis_order {
+            let Some(slot) = seen.get_mut(axis) else {
+                return Err(TileLayoutError::InvalidAxisOrder {
+                    order: storage_axis_order.to_vec(),
+                    rank,
+                });
+            };
+            if *slot {
+                return Err(TileLayoutError::InvalidAxisOrder {
+                    order: storage_axis_order.to_vec(),
+                    rank,
+                });
+            }
+            *slot = true;
+        }
+    }
+    logical_shape.iter().try_fold(1usize, |product, &value| {
+        product
+            .checked_mul(value.max(1))
+            .ok_or(TileLayoutError::Overflow {
+                what: "logical cell elements",
+            })
+    })?;
     Ok(())
 }
 
@@ -340,5 +382,29 @@ mod tests {
             planner.plan_array(&[usize::MAX, 2], 4),
             Err(TileLayoutError::Overflow { .. })
         ));
+        assert!(matches!(
+            planner.plan_array(&[0, usize::MAX, 2], 4),
+            Err(TileLayoutError::Overflow { .. })
+        ));
+        assert!(matches!(
+            planner.plan_array(&[usize::MAX, 2, 0], 4),
+            Err(TileLayoutError::Overflow { .. })
+        ));
+        assert!(matches!(
+            planner.plan(&[4, 4], None, 4, &[0, 2], None),
+            Err(TileLayoutError::InvalidAxisOrder { .. })
+        ));
+        assert!(matches!(
+            planner.plan(&[4, 4], None, 4, &[0], None),
+            Err(TileLayoutError::InvalidAxisOrder { .. })
+        ));
+    }
+
+    #[test]
+    fn non_identity_axis_order_prioritizes_requested_axis() {
+        let planner = TileLayoutPlanner::new(64).unwrap();
+        let plan = planner.plan(&[100, 100], None, 4, &[1, 0], None).unwrap();
+        assert_eq!(plan.tile_shape(), &[1, 16]);
+        assert_eq!(plan.tile_bytes(), 64);
     }
 }

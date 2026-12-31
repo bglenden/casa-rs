@@ -98,6 +98,51 @@ impl TiledArrayStorageLayout {
         Ok(())
     }
 
+    pub(super) fn write_new_bool_true_data_file(&self, path: &Path) -> Result<(), StorageError> {
+        let rem_bits = self.tile_elements % 8;
+        if rem_bits == 0 {
+            return self.write_new_data_file(path, u8::MAX);
+        }
+        let tail_byte = (1u8 << rem_bits) - 1;
+        if self.file_tile_bytes == 1 {
+            return self.write_new_data_file(path, tail_byte);
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?;
+        const CHUNK_CAP: usize = 64 * 1024;
+        let full_bytes = self.file_tile_bytes - 1;
+        if self.file_tile_bytes <= CHUNK_CAP {
+            let tiles_per_chunk = (CHUNK_CAP / self.file_tile_bytes)
+                .min(self.tile_count)
+                .max(1);
+            let mut buffer = vec![u8::MAX; tiles_per_chunk * self.file_tile_bytes];
+            for tile_slot in 0..tiles_per_chunk {
+                buffer[tile_slot * self.file_tile_bytes + full_bytes] = tail_byte;
+            }
+            let mut remaining_tiles = self.tile_count;
+            while remaining_tiles > 0 {
+                let batch = remaining_tiles.min(tiles_per_chunk);
+                file.write_all(&buffer[..batch * self.file_tile_bytes])?;
+                remaining_tiles -= batch;
+            }
+        } else {
+            let full_chunk = vec![u8::MAX; CHUNK_CAP];
+            for _ in 0..self.tile_count {
+                let mut remaining = full_bytes;
+                while remaining > 0 {
+                    let count = remaining.min(full_chunk.len());
+                    file.write_all(&full_chunk[..count])?;
+                    remaining -= count;
+                }
+                file.write_all(&[tail_byte])?;
+            }
+        }
+        Ok(())
+    }
+
     /// Prepare an exact array shape, physical tile shape and explicit cache.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -306,7 +351,7 @@ impl TiledArrayStorageLayout {
         checked_layout_add(
             self.encoded_metadata_bytes()?,
             checked_layout_mul(
-                self.cube_shape.capacity() + self.tile_shape.capacity(),
+                checked_layout_add(self.cube_shape.capacity(), self.tile_shape.capacity())?,
                 size_of::<usize>(),
             )?,
         )
@@ -423,14 +468,13 @@ impl TiledArrayStorage {
         Self::write_new_table_metadata(table_path, layout)?;
         let data_path = tsm_data_path(table_path, layout.dm_seq_nr, 0);
         let header_path = table_path.join(format!("table.f{}", layout.dm_seq_nr));
-        // casacore packs boolean tiles LSB first, padding to a byte boundary.
-        // A one-pixel tile is also read as one unpacked Rust bool.
-        let fill = match (value, layout.tile_elements) {
-            (false, _) => 0,
-            (true, 1) => 1,
-            (true, _) => u8::MAX,
-        };
-        layout.write_new_data_file(&data_path, fill)?;
+        // casacore packs boolean tiles LSB first, zeroing unused trailing bits
+        // in the final byte of each tile when tile_elements is not a multiple of 8.
+        if value {
+            layout.write_new_bool_true_data_file(&data_path)?;
+        } else {
+            layout.write_new_data_file(&data_path, 0)?;
+        }
         std::fs::write(header_path, &layout.header)?;
         Ok(())
     }
@@ -884,33 +928,58 @@ pub(super) fn validate_typed_cache_budget(cache_budget_bytes: usize) -> Result<(
     Ok(())
 }
 
-/// Reinterpret a byte slice as a typed slice (read-only).
+/// Reinterpret an aligned byte slice as a typed slice (read-only).
 ///
-/// # Safety
-/// The caller must ensure the byte slice is aligned for `T` and that
-/// `bytes.len()` is a multiple of `T::ELEM_SIZE`.
+/// # Panics
+/// Panics if `bytes` is non-empty and its length is not a multiple of
+/// `T::ELEM_SIZE` or its pointer is not aligned for `T`.
 #[inline]
 pub(super) fn tile_as_typed<T: TilePixel>(bytes: &[u8]) -> &[T] {
-    debug_assert_eq!(bytes.len() % T::ELEM_SIZE, 0);
-    debug_assert_eq!(
-        (bytes.as_ptr() as usize) % std::mem::align_of::<T>(),
-        0,
+    if bytes.is_empty() {
+        return &[];
+    }
+    assert!(
+        bytes.len().is_multiple_of(T::ELEM_SIZE),
+        "tile buffer length {} is not a multiple of {} for {}",
+        bytes.len(),
+        T::ELEM_SIZE,
+        std::any::type_name::<T>()
+    );
+    assert!(
+        (bytes.as_ptr() as usize).is_multiple_of(std::mem::align_of::<T>()),
         "tile buffer misaligned for {}",
         std::any::type_name::<T>()
     );
+    // SAFETY: `bytes` is non-empty, properly aligned for `T`, sized to a whole
+    // multiple of `T::ELEM_SIZE == size_of::<T>()`, and all `TilePixel` types
+    // are plain data (with `bool` tiles validated/unpacked to 0/1 bytes).
     unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const T, bytes.len() / T::ELEM_SIZE) }
 }
 
-/// Reinterpret a byte slice as a typed mutable slice.
+/// Reinterpret an aligned byte slice as a typed mutable slice.
+///
+/// # Panics
+/// Panics if `bytes` is non-empty and its length is not a multiple of
+/// `T::ELEM_SIZE` or its pointer is not aligned for `T`.
 #[inline]
 pub(super) fn tile_as_typed_mut<T: TilePixel>(bytes: &mut [u8]) -> &mut [T] {
-    debug_assert_eq!(bytes.len() % T::ELEM_SIZE, 0);
-    debug_assert_eq!(
-        (bytes.as_ptr() as usize) % std::mem::align_of::<T>(),
-        0,
+    if bytes.is_empty() {
+        return &mut [];
+    }
+    assert!(
+        bytes.len().is_multiple_of(T::ELEM_SIZE),
+        "tile buffer length {} is not a multiple of {} for {}",
+        bytes.len(),
+        T::ELEM_SIZE,
+        std::any::type_name::<T>()
+    );
+    assert!(
+        (bytes.as_ptr() as usize).is_multiple_of(std::mem::align_of::<T>()),
         "tile buffer misaligned for {}",
         std::any::type_name::<T>()
     );
+    // SAFETY: `bytes` is non-empty, properly aligned for `T`, and sized to a
+    // whole multiple of `T::ELEM_SIZE == size_of::<T>()`.
     unsafe {
         std::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut T, bytes.len() / T::ELEM_SIZE)
     }
@@ -918,7 +987,14 @@ pub(super) fn tile_as_typed_mut<T: TilePixel>(bytes: &mut [u8]) -> &mut [T] {
 
 /// Byte-swap in place: reverse bytes within each `component_size`-byte chunk.
 pub(super) fn swap_bytes_inplace(data: &mut [u8], component_size: usize) {
+    debug_assert!(component_size <= 1 || data.len().is_multiple_of(component_size));
     match component_size {
+        0 | 1 => {}
+        2 => {
+            for chunk in data.as_chunks_mut::<2>().0 {
+                chunk.swap(0, 1);
+            }
+        }
         4 => {
             for chunk in data.as_chunks_mut::<4>().0 {
                 chunk.swap(0, 3);
@@ -963,7 +1039,96 @@ pub(super) fn fortran_order_strides(shape: &[usize]) -> Vec<usize> {
     strides
 }
 
+/// Checked Fortran-order (column-major) strides for untrusted shapes.
+pub(super) fn checked_fortran_order_strides(shape: &[usize]) -> Result<Vec<usize>, StorageError> {
+    let ndim = shape.len();
+    let mut strides = vec![1usize; ndim];
+    for i in 1..ndim {
+        strides[i] = strides[i - 1].checked_mul(shape[i - 1]).ok_or_else(|| {
+            StorageError::FormatMismatch("Fortran-order stride overflow".to_string())
+        })?;
+    }
+    Ok(strides)
+}
+
 /// Dot product of two equal-length slices.
 pub(super) fn dot_product(a: &[usize], b: &[usize]) -> usize {
+    debug_assert_eq!(a.len(), b.len());
     a.iter().zip(b.iter()).map(|(&x, &y)| x * y).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn tile_as_typed_handles_empty_slices_without_alignment_ub() {
+        let empty: &[u8] = &[];
+        assert!(tile_as_typed::<f32>(empty).is_empty());
+        assert!(tile_as_typed::<f64>(empty).is_empty());
+        assert!(tile_as_typed::<Complex64>(empty).is_empty());
+
+        let mut empty_mut: Vec<u8> = Vec::new();
+        assert!(tile_as_typed_mut::<f32>(&mut empty_mut).is_empty());
+        assert!(tile_as_typed_mut::<Complex64>(&mut empty_mut).is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "misaligned")]
+    fn tile_as_typed_rejects_misaligned_non_empty_slice() {
+        #[repr(align(8))]
+        struct Aligned([u8; 16]);
+        let buf = Aligned([0u8; 16]);
+        let _ = tile_as_typed::<f32>(&buf.0[1..5]);
+    }
+
+    #[test]
+    fn create_filled_bool_table_masks_unused_tail_bits() {
+        let dir = tempdir().expect("tempdir");
+        for (cube_shape, tile_shape, expected_tile) in [
+            (vec![3usize], vec![1usize], vec![0x01u8]),
+            (vec![5], vec![5], vec![0x1Fu8]),
+            (vec![8], vec![8], vec![0xFFu8]),
+            (vec![5, 7], vec![3, 5], vec![0xFFu8, 0x7Fu8]),
+        ] {
+            let path = dir.path().join(format!("t_{}", tile_shape[0]));
+            let layout = TiledArrayStorageLayout::new(
+                &cube_shape,
+                &tile_shape,
+                PrimitiveType::Bool,
+                false,
+                0,
+                "mask",
+                64,
+            )
+            .expect("layout");
+            TiledArrayStorage::create_filled_bool_table(&path, &layout, true).expect("create");
+            let raw = std::fs::read(tsm_data_path(&path, 0, 0)).expect("tsm");
+            let expected: Vec<u8> = expected_tile
+                .iter()
+                .copied()
+                .cycle()
+                .take(raw.len())
+                .collect();
+            assert_eq!(raw, expected, "tile_shape={tile_shape:?}");
+        }
+    }
+
+    #[test]
+    fn swap_bytes_inplace_and_checked_strides_handle_boundaries() {
+        let mut raw = [0x01u8, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
+        swap_bytes_inplace(&mut raw, 0);
+        assert_eq!(raw, [1, 2, 3, 4, 5, 6, 7, 8]);
+        swap_bytes_inplace(&mut raw, 1);
+        assert_eq!(raw, [1, 2, 3, 4, 5, 6, 7, 8]);
+        swap_bytes_inplace(&mut raw, 2);
+        assert_eq!(raw, [2, 1, 4, 3, 6, 5, 8, 7]);
+
+        assert_eq!(
+            checked_fortran_order_strides(&[2, 3, 4]).expect("strides"),
+            vec![1, 2, 6]
+        );
+        assert!(checked_fortran_order_strides(&[1usize << 35, 1usize << 35, 0]).is_err());
+    }
 }

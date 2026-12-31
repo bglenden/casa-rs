@@ -59,10 +59,10 @@ pub enum MeasureError {
         /// Human-readable reason for the failure.
         reason: String,
     },
-    /// The requested conversion route is not yet implemented.
+    /// The requested conversion route is not supported or not yet implemented.
     ///
-    /// Some time-scale conversions (UT2, GAST, LAST) require nutation
-    /// models that are deferred to later waves.
+    /// For example, cross-frame conversions involving `FrequencyRef::Undefined`
+    /// or baseline rotations on dynamical solar-system direction labels.
     NotYetImplemented {
         /// Description of the unimplemented conversion route.
         route: String,

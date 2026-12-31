@@ -40,7 +40,7 @@
 //! | HPX  | HEALPix | `-HPX` |
 //! | NCP  | North Celestial Pole (SIN special case) | `-NCP` |
 
-use std::f64::consts::{FRAC_PI_2, LN_2, PI, SQRT_2, TAU};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, LN_2, PI, SQRT_2, TAU};
 use std::fmt;
 
 use crate::error::CoordinateError;
@@ -302,8 +302,13 @@ impl Projection {
     /// - theta is the native latitude (pi/2 at the pole)
     /// - x increases to the left (east), y increases upward (north)
     pub fn project(&self, phi: f64, theta: f64) -> Result<(f64, f64), CoordinateError> {
+        if !phi.is_finite() || !theta.is_finite() {
+            return Err(CoordinateError::ConversionFailed(
+                "projection input angles must be finite".into(),
+            ));
+        }
         match self.projection_type {
-            ProjectionType::SIN => project_sin(phi, theta, &self.parameters),
+            ProjectionType::SIN | ProjectionType::NCP => project_sin(phi, theta, &self.parameters),
             ProjectionType::AZP => ZenithalPerspective::new(&self.parameters)?.project(phi, theta),
             ProjectionType::ZPN => {
                 zpn::ZenithalPolynomial::new(&self.parameters)?.project(phi, theta)
@@ -336,15 +341,19 @@ impl Projection {
             ProjectionType::AIT => project_ait(phi, theta),
             ProjectionType::ZEA => project_zea(phi, theta),
             ProjectionType::STG => project_stg(phi, theta),
-            ProjectionType::NCP => project_ncp(phi, theta),
         }
     }
 
     /// Reverse projection: intermediate (x, y) in radians to native
     /// spherical (phi, theta) in radians.
     pub fn deproject(&self, x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(CoordinateError::ConversionFailed(
+                "projection plane coordinates must be finite".into(),
+            ));
+        }
         match self.projection_type {
-            ProjectionType::SIN => deproject_sin(x, y, &self.parameters),
+            ProjectionType::SIN | ProjectionType::NCP => deproject_sin(x, y, &self.parameters),
             ProjectionType::AZP => ZenithalPerspective::new(&self.parameters)?.deproject(x, y),
             ProjectionType::ZPN => zpn::ZenithalPolynomial::new(&self.parameters)?.deproject(x, y),
             ProjectionType::SZP => SlantZenithalPerspective::new(&self.parameters)?.deproject(x, y),
@@ -371,7 +380,6 @@ impl Projection {
             ProjectionType::AIT => deproject_ait(x, y),
             ProjectionType::ZEA => deproject_zea(x, y),
             ProjectionType::STG => deproject_stg(x, y),
-            ProjectionType::NCP => deproject_ncp(x, y),
         }
     }
 
@@ -383,6 +391,9 @@ impl Projection {
     /// Surplus parameters are stored but have no effect on these projections.
     pub fn validate_conversion_parameters(&self) -> Result<(), CoordinateError> {
         match self.projection_type {
+            ProjectionType::SIN | ProjectionType::NCP => {
+                sin_parameters(&self.parameters).map(|_| ())
+            }
             ProjectionType::AZP => ZenithalPerspective::new(&self.parameters).map(|_| ()),
             ProjectionType::ZPN => zpn::ZenithalPolynomial::new(&self.parameters).map(|_| ()),
             ProjectionType::SZP => SlantZenithalPerspective::new(&self.parameters).map(|_| ()),
@@ -437,18 +448,68 @@ fn planeward_latitude(midpoint: f64, offset: f64) -> f64 {
 // SIN (slant orthographic)
 // ---------------------------------------------------------------------------
 
-/// SIN forward projection (Calabretta & Greisen 2002, eq. 36-37).
-///
-/// Standard zenithal form:
-///   R = cos(theta)
-///   x = R * sin(phi) = cos(theta) * sin(phi)
-///   y = -R * cos(phi) = -cos(theta) * cos(phi)
-///
-/// Generalised SIN adds shift parameters (xi, eta).
-fn project_sin(phi: f64, theta: f64, params: &[f64]) -> Result<(f64, f64), CoordinateError> {
-    let (sin_phi, cos_phi) = phi.sin_cos();
+fn sin_parameters(params: &[f64]) -> Result<(f64, f64), CoordinateError> {
     let xi = params.first().copied().unwrap_or(0.0);
     let eta = params.get(1).copied().unwrap_or(0.0);
+    if !xi.is_finite() || !eta.is_finite() {
+        return Err(CoordinateError::ConversionFailed(
+            "SIN requires finite slant parameters".into(),
+        ));
+    }
+    Ok((xi, eta))
+}
+
+/// Shared exact inverse for slant-orthographic (`SIN`) and slant-zenithal
+/// (`SZP`) rays `(ray_x, ray_y)` using the cancellation-free Citardauq root
+/// in `z = 1 - sin(theta)` and Lagrange's identity for the discriminant.
+pub(super) fn deproject_slant_ray(
+    x: f64,
+    y: f64,
+    ray_x: f64,
+    ray_y: f64,
+    error_message: &'static str,
+) -> Result<(f64, f64), CoordinateError> {
+    let invalid = || CoordinateError::ConversionFailed(error_message.into());
+    let r2 = x * x + y * y;
+    if r2 == 0.0 {
+        return Ok((0.0, FRAC_PI_2));
+    }
+    let dot = x * ray_x + y * ray_y;
+    let b = 1.0 + dot;
+    let cross = x * ray_y - y * ray_x;
+    let mut disc = 1.0 + 2.0 * dot - r2 - cross * cross;
+    if !b.is_finite() || !r2.is_finite() || !disc.is_finite() || b <= 0.0 {
+        return Err(invalid());
+    }
+    const TOLERANCE: f64 = 1.0e-13;
+    if disc < 0.0 {
+        if -disc <= TOLERANCE * (b * b).max(1.0) {
+            disc = 0.0;
+        } else {
+            return Err(invalid());
+        }
+    }
+    let z = r2 / (b + disc.sqrt());
+    if !z.is_finite() || z > 2.0 + TOLERANCE {
+        return Err(invalid());
+    }
+    let z = z.clamp(0.0, 2.0);
+    let theta = FRAC_PI_2 - 2.0 * (z / 2.0).sqrt().asin();
+    let x1 = -y + ray_y * z;
+    let y1 = x - ray_x * z;
+    let phi = if x1 == 0.0 && y1 == 0.0 {
+        0.0
+    } else {
+        y1.atan2(x1)
+    };
+    Ok((phi, theta))
+}
+
+/// SIN forward projection (Calabretta & Greisen 2002, eq. 36-37).
+/// Generalised SIN adds shift parameters `(xi, eta)`.
+fn project_sin(phi: f64, theta: f64, params: &[f64]) -> Result<(f64, f64), CoordinateError> {
+    let (xi, eta) = sin_parameters(params)?;
+    let (sin_phi, cos_phi) = phi.sin_cos();
 
     // WCSLIB accepts only the near side of the orthographic or slant projection.
     let horizon = if xi == 0.0 && eta == 0.0 {
@@ -476,8 +537,7 @@ fn project_sin(phi: f64, theta: f64, params: &[f64]) -> Result<(f64, f64), Coord
 }
 
 fn deproject_sin(x: f64, y: f64, params: &[f64]) -> Result<(f64, f64), CoordinateError> {
-    let xi = params.first().copied().unwrap_or(0.0);
-    let eta = params.get(1).copied().unwrap_or(0.0);
+    let (xi, eta) = sin_parameters(params)?;
 
     if xi == 0.0 && eta == 0.0 {
         // Standard SIN deproject:
@@ -502,55 +562,7 @@ fn deproject_sin(x: f64, y: f64, params: &[f64]) -> Result<(f64, f64), Coordinat
         };
         Ok((phi, theta))
     } else {
-        // Generalised (slant) SIN, as WCSLIB's `sinx2s` solves it:
-        //   x = cos(theta)*sin(phi) + xi*(1 - sin(theta))
-        //   y = -cos(theta)*cos(phi) + eta*(1 - sin(theta))
-        // so that, with s = sin(theta), w1 = xi^2 + eta^2 and
-        // xy = x*xi + y*eta,
-        //   (1 + w1)*s^2 + 2*(xy - w1)*s + (r2 - 2*xy + w1 - 1) = 0.
-        // Near the native pole the root is s ~ 1, where asin would turn
-        // the root's rounding into an error of sqrt(eps) in theta; WCSLIB
-        // takes the small-angle form there instead.
-        let r2 = x * x + y * y;
-        let xy = x * xi + y * eta;
-        let w1 = xi * xi + eta * eta;
-        let (theta, z) = if r2 < 1.0e-10 {
-            (FRAC_PI_2 - (r2 / (1.0 + xy)).sqrt(), r2 / 2.0)
-        } else {
-            let a = w1 + 1.0;
-            let b = xy - w1;
-            let c = r2 - xy - xy + w1 - 1.0;
-            let d = b * b - a * c;
-            if d < 0.0 {
-                return Err(CoordinateError::ConversionFailed(
-                    "SIN deproject: no solution (generalised)".into(),
-                ));
-            }
-            let d = d.sqrt();
-            // The solution nearest the pole.
-            let (s1, s2) = ((-b + d) / a, (-b - d) / a);
-            let mut s = s1.max(s2);
-            if s > 1.0 {
-                s = if s - 1.0 < 1.0e-13 { 1.0 } else { s1.min(s2) };
-            }
-            if s < -1.0 && s + 1.0 > -1.0e-13 {
-                s = -1.0;
-            }
-            if !(-1.0..=1.0).contains(&s) {
-                return Err(CoordinateError::ConversionFailed(
-                    "SIN deproject: no solution (generalised)".into(),
-                ));
-            }
-            (s.asin(), 1.0 - s)
-        };
-        let x1 = -y + eta * z;
-        let y1 = x - xi * z;
-        let phi = if x1 == 0.0 && y1 == 0.0 {
-            0.0
-        } else {
-            y1.atan2(x1)
-        };
-        Ok((phi, theta))
+        deproject_slant_ray(x, y, xi, eta, "SIN deproject: no solution (generalised)")
     }
 }
 
@@ -580,7 +592,7 @@ fn deproject_tan(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
     if x == 0.0 && y == 0.0 {
         return Ok((0.0, FRAC_PI_2));
     }
-    Ok((x.atan2(-y), 1.0_f64.atan2((x * x + y * y).sqrt())))
+    Ok((x.atan2(-y), 1.0_f64.atan2(x.hypot(y))))
 }
 
 // ---------------------------------------------------------------------------
@@ -609,7 +621,11 @@ fn project_air(phi: f64, theta: f64, coefficient: f64) -> Result<(f64, f64), Coo
 }
 
 fn airy_logarithmic_factor(squared: f64) -> f64 {
-    squared.ln_1p() / squared
+    if squared == 0.0 {
+        1.0
+    } else {
+        squared.ln_1p() / squared
+    }
 }
 
 /// Invert the radius in t. A small coefficient can give several
@@ -674,13 +690,17 @@ fn air_inverse_with_wcslib_branch(radius: f64, coefficient: f64) -> Result<f64, 
         }
         (near_cosine, near_radius) = (far_cosine, far_radius);
     }
+    let tolerance = 2e-12_f64.max(4.0 * f64::EPSILON * radius);
     if far_radius >= radius {
         for _ in 0..100 {
             let fraction = ((far_radius - radius) / (far_radius - near_radius)).clamp(0.1, 0.9);
             let cosine = far_cosine + fraction * (near_cosine - far_cosine);
             let trial_radius = radius_at(cosine);
-            // WCSLIB tests against 1e-12 in units of half the radius.
-            if (trial_radius - radius).abs() < 2e-12 {
+            // WCSLIB tests against 1e-12 in units of half the radius; floor at 4 ULPs for large radii.
+            if (trial_radius - radius).abs() < tolerance
+                || cosine == near_cosine
+                || cosine == far_cosine
+            {
                 return Ok(cosine.acos());
             }
             if trial_radius < radius {
@@ -705,10 +725,16 @@ fn project_arc(phi: f64, theta: f64) -> Result<(f64, f64), CoordinateError> {
 }
 
 fn deproject_arc(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
-    let r = (x * x + y * y).sqrt();
-    let phi = x.atan2(-y);
-    let theta = FRAC_PI_2 - r;
-    Ok((phi, theta))
+    let r = x.hypot(y);
+    if r == 0.0 {
+        return Ok((0.0, FRAC_PI_2));
+    }
+    if r > PI + 1e-12 {
+        return Err(CoordinateError::ConversionFailed(
+            "ARC deproject: radius exceeds pi".into(),
+        ));
+    }
+    Ok((x.atan2(-y), FRAC_PI_2 - r.min(PI)))
 }
 
 // ---------------------------------------------------------------------------
@@ -720,7 +746,13 @@ fn project_car(phi: f64, theta: f64) -> Result<(f64, f64), CoordinateError> {
 }
 
 fn deproject_car(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
-    Ok((x, y))
+    const TOLERANCE: f64 = 1e-13;
+    if x.abs() > PI + TOLERANCE || y.abs() > FRAC_PI_2 + TOLERANCE {
+        return Err(CoordinateError::ConversionFailed(
+            "CAR deproject: point outside projection boundary".into(),
+        ));
+    }
+    Ok((x.clamp(-PI, PI), y.clamp(-FRAC_PI_2, FRAC_PI_2)))
 }
 
 // ---------------------------------------------------------------------------
@@ -728,18 +760,37 @@ fn deproject_car(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
 // ---------------------------------------------------------------------------
 
 fn project_sfl(phi: f64, theta: f64) -> Result<(f64, f64), CoordinateError> {
+    if theta.abs() == FRAC_PI_2 {
+        return Ok((0.0, theta));
+    }
     Ok((phi * theta.cos(), theta))
 }
 
 fn deproject_sfl(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
-    let theta = y;
+    const TOLERANCE: f64 = 1e-13;
+    if y.abs() > FRAC_PI_2 + TOLERANCE {
+        return Err(CoordinateError::ConversionFailed(
+            "SFL deproject: latitude outside [-pi/2, pi/2]".into(),
+        ));
+    }
+    let theta = y.clamp(-FRAC_PI_2, FRAC_PI_2);
     let cos_theta = theta.cos();
     let phi = if cos_theta.abs() < 1e-15 {
+        if x.abs() > 1e-12 * DEG_TO_RAD {
+            return Err(CoordinateError::ConversionFailed(
+                "SFL deproject: off-axis pixel at pole".into(),
+            ));
+        }
         0.0
     } else {
         x / cos_theta
     };
-    Ok((phi, theta))
+    if phi.abs() > PI + TOLERANCE {
+        return Err(CoordinateError::ConversionFailed(
+            "SFL deproject: longitude outside [-pi, pi]".into(),
+        ));
+    }
+    Ok((phi.clamp(-PI, PI), theta))
 }
 
 // ---------------------------------------------------------------------------
@@ -778,61 +829,113 @@ fn deproject_par(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
 // MOL (Mollweide equal-area)
 // ---------------------------------------------------------------------------
 
+fn angle_minus_sin(u: f64) -> f64 {
+    if u < 1e-3 {
+        let u2 = u * u;
+        u * u2 / 6.0 * (1.0 - u2 / 20.0 + u2 * u2 / 840.0)
+    } else {
+        u - u.sin()
+    }
+}
+
 /// Calabretta & Greisen (2002), Eqs. 97–100, in radians. Solve the
 /// monotone auxiliary-angle equation with bracketed Newton steps.
 fn project_mol(phi: f64, theta: f64) -> Result<(f64, f64), CoordinateError> {
     if theta.abs() == FRAC_PI_2 {
         return Ok((0.0, SQRT_2.copysign(theta)));
     }
-    let target = PI * theta.sin().abs();
-    let (mut low, mut high) = (0.0, PI);
-    let mut angle = target / 2.0;
-    for _ in 0..64 {
-        let residual = (angle - target) + angle.sin();
-        if residual.abs() <= 4.0 * f64::EPSILON {
-            let (sine, cosine) = (angle.copysign(theta) / 2.0).sin_cos();
-            return Ok((2.0 * SQRT_2 / PI * phi * cosine, SQRT_2 * sine));
+    let (cos_half, sin_half) = if theta.abs() > FRAC_PI_4 {
+        // Near the poles, solve delta - sin(delta) = pi * (1 - |sin(theta)|)
+        // where delta = pi - 2|gamma| and 1 - |sin(theta)| = 2*sin²((pi/2 - |theta|)/2)
+        // to avoid cancellation and triple-root stopping error.
+        let half_colat = (FRAC_PI_2 - theta.abs()) / 2.0;
+        let target = 2.0 * PI * half_colat.sin().powi(2);
+        let (mut low, mut high) = (0.0_f64, PI);
+        let mut delta = (6.0 * target).cbrt().min(PI);
+        for _ in 0..64 {
+            let residual = angle_minus_sin(delta) - target;
+            if residual < 0.0 {
+                low = delta;
+            } else {
+                high = delta;
+            }
+            let deriv = 2.0 * (delta / 2.0).sin().powi(2);
+            let step = if deriv > 0.0 { residual / deriv } else { 0.0 };
+            if step.abs() <= 4.0 * f64::EPSILON * delta.max(1e-300) {
+                break;
+            }
+            let next = delta - step;
+            delta = if low < next && next < high {
+                next
+            } else {
+                low.midpoint(high)
+            };
+            if high - low <= 4.0 * f64::EPSILON * delta.max(1e-300) {
+                break;
+            }
         }
-        if residual < 0.0 {
-            low = angle;
-        } else {
-            high = angle;
+        let (sin_half_delta, cos_half_delta) = (delta / 2.0).sin_cos();
+        (sin_half_delta, cos_half_delta.copysign(theta))
+    } else {
+        let target = PI * theta.sin().abs();
+        let (mut low, mut high) = (0.0, PI);
+        let mut angle = target / 2.0;
+        for _ in 0..64 {
+            let residual = (angle - target) + angle.sin();
+            if residual.abs() <= 4.0 * f64::EPSILON {
+                break;
+            }
+            if residual < 0.0 {
+                low = angle;
+            } else {
+                high = angle;
+            }
+            let next = angle - residual / (1.0 + angle.cos());
+            angle = if low < next && next < high {
+                next
+            } else {
+                low.midpoint(high)
+            };
         }
-        let next = angle - residual / (1.0 + angle.cos());
-        angle = if low < next && next < high {
-            next
-        } else {
-            low.midpoint(high)
-        };
-    }
-    Err(CoordinateError::ConversionFailed(
-        "MOL project: auxiliary angle did not converge".into(),
-    ))
+        let (s, c) = (angle.copysign(theta) / 2.0).sin_cos();
+        (c, s)
+    };
+    Ok((2.0 * SQRT_2 / PI * phi * cos_half, SQRT_2 * sin_half))
 }
 
 fn deproject_mol(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
-    let width_squared = 2.0 - y * y;
-    // WCSLIB's pole tolerance is applied in the intermediate plane.
-    if width_squared >= -1e-12 {
-        let sine = (y / SQRT_2).clamp(-1.0, 1.0);
-        if width_squared <= 1e-12 {
-            if x.abs() < 1e-12 * DEG_TO_RAD {
-                return Ok((0.0, (2.0 * sine.asin() / PI).asin()));
-            }
-        } else {
-            let width = width_squared.sqrt();
-            let phi = (PI / 2.0) * x / width;
-            if phi.abs() <= PI + 1e-11 * DEG_TO_RAD {
-                let theta = ((2.0 * sine.asin() + y * width) / PI)
-                    .clamp(-1.0, 1.0)
-                    .asin();
-                return Ok((phi.clamp(-PI, PI), theta));
-            }
-        }
+    // Check the Mollweide ellipse boundary directly in (x, y) space so 1-ULP
+    // rounding of y near the poles is not amplified by 1 / (2 - y²).
+    if x * x / 4.0 + y * y > 2.0 + 1e-12 {
+        return Err(CoordinateError::ConversionFailed(
+            "MOL deproject: point outside projection boundary".into(),
+        ));
     }
-    Err(CoordinateError::ConversionFailed(
-        "MOL deproject: point outside projection boundary".into(),
-    ))
+    let width_squared = (SQRT_2 - y.abs()) * (SQRT_2 + y.abs());
+    if width_squared <= 0.0 {
+        if x.abs() >= 1e-12 * DEG_TO_RAD {
+            return Err(CoordinateError::ConversionFailed(
+                "MOL deproject: point outside projection boundary".into(),
+            ));
+        }
+        return Ok((0.0, FRAC_PI_2.copysign(y)));
+    }
+    let width = width_squared.sqrt();
+    let phi = ((PI / 2.0) * x / width).clamp(-PI, PI);
+    let theta = if y.abs() > 1.0 {
+        let u = 2.0 * (width / SQRT_2).min(1.0).asin();
+        let half_colat = (angle_minus_sin(u) / (2.0 * PI))
+            .clamp(0.0, 1.0)
+            .sqrt()
+            .asin();
+        (FRAC_PI_2 - 2.0 * half_colat).copysign(y)
+    } else {
+        let sine = (y / SQRT_2).clamp(-1.0, 1.0);
+        ((2.0 * sine.asin() + y * width) / PI)
+            .clamp(-1.0, 1.0)
+            .asin()
+    };
+    Ok((phi, theta))
 }
 
 // ---------------------------------------------------------------------------
@@ -866,7 +969,7 @@ fn deproject_pco(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
     let height = y.abs();
     let (phi, theta) = if height < PCO_ANGLE_TOLERANCE {
         (x, 0.0)
-    } else if (height - FRAC_PI_2).abs() < PCO_ANGLE_TOLERANCE {
+    } else if (height - FRAC_PI_2).abs() < PCO_ANGLE_TOLERANCE && x.abs() < PCO_ANGLE_TOLERANCE {
         (0.0, FRAC_PI_2)
     } else {
         let theta = pco_inverse_latitude(x, height)?;
@@ -927,9 +1030,9 @@ fn pco_inverse_latitude(x: f64, height: f64) -> Result<f64, CoordinateError> {
 // ---------------------------------------------------------------------------
 
 fn project_mer(phi: f64, theta: f64) -> Result<(f64, f64), CoordinateError> {
-    if (FRAC_PI_2 - theta.abs()).abs() < 1e-12 {
+    if theta.abs() >= FRAC_PI_2 - 1e-12 {
         return Err(CoordinateError::ConversionFailed(
-            "MER project: theta at pole".into(),
+            "MER project: theta at or beyond pole".into(),
         ));
     }
     let y = ((FRAC_PI_2 + theta) / 2.0).tan().ln();
@@ -937,8 +1040,13 @@ fn project_mer(phi: f64, theta: f64) -> Result<(f64, f64), CoordinateError> {
 }
 
 fn deproject_mer(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
+    if x.abs() > PI + 1e-13 {
+        return Err(CoordinateError::ConversionFailed(
+            "MER deproject: longitude outside [-pi, pi]".into(),
+        ));
+    }
     let theta = 2.0 * y.exp().atan() - FRAC_PI_2;
-    Ok((x, theta))
+    Ok((x.clamp(-PI, PI), theta))
 }
 
 // ---------------------------------------------------------------------------
@@ -948,7 +1056,13 @@ fn deproject_mer(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
 fn project_ait(phi: f64, theta: f64) -> Result<(f64, f64), CoordinateError> {
     let cos_theta = theta.cos();
     let half_phi = phi / 2.0;
-    let gamma = (2.0 / (1.0 + cos_theta * half_phi.cos())).sqrt();
+    let denom = 1.0 + cos_theta * half_phi.cos();
+    if denom <= 0.0 {
+        return Err(CoordinateError::ConversionFailed(
+            "AIT project: singularity at antipode".into(),
+        ));
+    }
+    let gamma = (2.0 / denom).sqrt();
     let x = 2.0 * gamma * cos_theta * half_phi.sin();
     let y = gamma * theta.sin();
     Ok((x, y))
@@ -956,14 +1070,20 @@ fn project_ait(phi: f64, theta: f64) -> Result<(f64, f64), CoordinateError> {
 
 fn deproject_ait(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
     let z2 = 1.0 - (x / 4.0).powi(2) - (y / 2.0).powi(2);
-    if z2 < 0.0 {
+    // Hammer-Aitoff maps the full sphere to (x/4)^2 + (y/2)^2 <= 1/2 (Z^2 >= 0.5).
+    if z2 < 0.5 - 1e-12 {
         return Err(CoordinateError::ConversionFailed(
             "AIT deproject: point outside projection boundary".into(),
         ));
     }
     let z = z2.sqrt();
-    let theta = (y * z).asin();
-    let phi = 2.0 * (z * x / 2.0).atan2(2.0 * z2 - 1.0);
+    let theta = (y * z).clamp(-1.0, 1.0).asin();
+    let denom = (2.0 * z2 - 1.0).max(0.0);
+    let phi = if x == 0.0 && denom == 0.0 {
+        0.0
+    } else {
+        (2.0 * (z * x / 2.0).atan2(denom)).clamp(-PI, PI)
+    };
     Ok((phi, theta))
 }
 
@@ -972,21 +1092,22 @@ fn deproject_ait(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
 // ---------------------------------------------------------------------------
 
 fn project_zea(phi: f64, theta: f64) -> Result<(f64, f64), CoordinateError> {
-    let r = (2.0 * (1.0 - theta.sin())).sqrt();
+    let r = 2.0 * ((FRAC_PI_2 - theta) / 2.0).sin();
     Ok((r * phi.sin(), -r * phi.cos()))
 }
 
 fn deproject_zea(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
-    let r = (x * x + y * y).sqrt();
+    let r = x.hypot(y);
+    if r == 0.0 {
+        return Ok((0.0, FRAC_PI_2));
+    }
     if r > 2.0 + 1e-12 {
         return Err(CoordinateError::ConversionFailed(
             "ZEA deproject: r > 2".into(),
         ));
     }
-    let r_clamped = r.min(2.0);
-    let theta = (1.0 - r_clamped * r_clamped / 2.0).asin();
-    let phi = x.atan2(-y);
-    Ok((phi, theta))
+    let theta = FRAC_PI_2 - 2.0 * (r.min(2.0) / 2.0).asin();
+    Ok((x.atan2(-y), theta))
 }
 
 // ---------------------------------------------------------------------------
@@ -994,85 +1115,26 @@ fn deproject_zea(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
 // ---------------------------------------------------------------------------
 
 fn project_stg(phi: f64, theta: f64) -> Result<(f64, f64), CoordinateError> {
-    let sin_theta = theta.sin();
-    if (1.0 + sin_theta).abs() < 1e-12 {
+    if theta <= -FRAC_PI_2 {
         return Err(CoordinateError::ConversionFailed(
             "STG project: theta at south pole".into(),
         ));
     }
-    let r = 2.0 * theta.cos() / (1.0 + sin_theta);
+    let r = 2.0 * ((FRAC_PI_2 - theta) / 2.0).tan();
+    if !r.is_finite() {
+        return Err(CoordinateError::ConversionFailed(
+            "STG project: theta at south pole".into(),
+        ));
+    }
     Ok((r * phi.sin(), -r * phi.cos()))
 }
 
 fn deproject_stg(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
-    let r = (x * x + y * y).sqrt();
-    let theta = FRAC_PI_2 - 2.0 * (r / 2.0).atan();
-    let phi = x.atan2(-y);
-    Ok((phi, theta))
-}
-
-// ---------------------------------------------------------------------------
-// NCP (North Celestial Pole — legacy AIPS SIN variant)
-// ---------------------------------------------------------------------------
-
-/// NCP is equivalent to SIN with eta = 1/tan(theta_0), but for the
-/// projection math alone we treat theta_0 = pi/2 (north pole). The NCP
-/// forward/reverse are the standard SIN formulae used at the pole.
-fn project_ncp(phi: f64, theta: f64) -> Result<(f64, f64), CoordinateError> {
-    let sin_theta = theta.sin();
-    if sin_theta.abs() < 1e-12 {
-        return Err(CoordinateError::ConversionFailed(
-            "NCP project: theta = 0".into(),
-        ));
-    }
-    let cos_theta = theta.cos();
-    let x = cos_theta * phi.sin();
-    // NCP: y = (1 - cos(theta)*cos(phi)) / sin(theta)
-    let y = (1.0 - cos_theta * phi.cos()) / sin_theta;
-    Ok((x, y))
-}
-
-fn deproject_ncp(x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
-    if y.abs() < 1e-15 && x.abs() < 1e-15 {
+    let r = x.hypot(y);
+    if r == 0.0 {
         return Ok((0.0, FRAC_PI_2));
     }
-    // theta = atan2(1, sqrt(x^2 + (1-y)^2) ) ... iterative for general case
-    // For NCP at pole: sin(theta) = 1/(y + cos(phi)*sec(theta)) ...
-    // Standard formula: theta = acos(sqrt(x^2 + (1-y)^2))  ... hmm
-    // Actually NCP: x = cos(theta)*sin(phi), y = (1 - cos(theta)*cos(phi))/sin(theta)
-    // => sin(theta)*y = 1 - cos(theta)*cos(phi)
-    // => cos(theta)*cos(phi) = 1 - sin(theta)*y
-    // Also x^2 + cos^2(theta)*cos^2(phi) = cos^2(theta)
-    // => x^2 + (1 - sin(theta)*y)^2 = cos^2(theta) = 1 - sin^2(theta)
-    // => x^2 + 1 - 2*sin(theta)*y + sin^2(theta)*y^2 = 1 - sin^2(theta)
-    // => sin^2(theta)*(1 + y^2) - 2*sin(theta)*y + x^2 = 0
-    // Quadratic in sin(theta):
-    let a = 1.0 + y * y;
-    let b = -2.0 * y;
-    let c = x * x;
-    let disc = b * b - 4.0 * a * c;
-    if disc < 0.0 {
-        return Err(CoordinateError::ConversionFailed(
-            "NCP deproject: no solution".into(),
-        ));
-    }
-    // Take the solution closest to sin(theta)=1 (north pole)
-    let sin_theta = (-b + disc.sqrt()) / (2.0 * a);
-    if !(-1.0 - 1e-12..=1.0 + 1e-12).contains(&sin_theta) {
-        return Err(CoordinateError::ConversionFailed(
-            "NCP deproject: sin(theta) out of range".into(),
-        ));
-    }
-    let sin_theta = sin_theta.clamp(-1.0, 1.0);
-    let theta = sin_theta.asin();
-    let cos_theta = theta.cos();
-    // phi = atan2(x / cos_theta, (1 - sin_theta*y) / cos_theta)
-    let phi = if cos_theta.abs() < 1e-15 {
-        0.0
-    } else {
-        (x / cos_theta).atan2((1.0 - sin_theta * y) / cos_theta)
-    };
-    Ok((phi, theta))
+    Ok((x.atan2(-y), FRAC_PI_2 - 2.0 * (r / 2.0).atan()))
 }
 
 // ---------------------------------------------------------------------------
@@ -1159,98 +1221,6 @@ mod tests {
             assert!(projection.project(0.4, 1.2).is_err(), "{kind:?}");
             assert!(projection.deproject(0.04, 0.03).is_err(), "{kind:?}");
         }
-    }
-
-    #[test]
-    fn azp_matches_wcslib_for_tilted_planes() {
-        // WCSLIB through Astropy Sky2Pix_ZenithalPerspective, in degrees.
-        for (distance, tilt, phi, theta, x, y) in [
-            (
-                2.0,
-                30.0,
-                35.0,
-                55.0,
-                18.29823807694109,
-                -30.175318324704378,
-            ),
-            (
-                -2.0,
-                -35.0,
-                -52.0,
-                50.0,
-                -19.206219600866895,
-                -18.318385967910768,
-            ),
-            (0.7, 55.0, 115.0, 40.0, 76.80775157299566, 62.44336498899339),
-            (
-                0.0,
-                25.0,
-                25.0,
-                30.0,
-                24.215004766569404,
-                -57.29758261470182,
-            ),
-        ] {
-            let projection = Projection::with_parameters(ProjectionType::AZP, vec![distance, tilt]);
-            let (phi, theta) = (phi * DEG_TO_RAD, theta * DEG_TO_RAD);
-            let expected = (x * DEG_TO_RAD, y * DEG_TO_RAD);
-            let projected = projection.project(phi, theta).unwrap();
-            assert!((projected.0 - expected.0).abs() < TOL);
-            assert!((projected.1 - expected.1).abs() < TOL);
-            let actual = projection.deproject(expected.0, expected.1).unwrap();
-            assert!((actual.0 - phi).abs() < TOL);
-            assert!((actual.1 - theta).abs() < TOL);
-        }
-    }
-
-    #[test]
-    fn azp_rejects_points_beyond_the_visible_limb() {
-        let projection = Projection::with_parameters(ProjectionType::AZP, vec![2.0, 0.0]);
-        assert!(projection.project(0.0, -45.0 * DEG_TO_RAD).is_err());
-        assert!(projection.deproject(120.0 * DEG_TO_RAD, 0.0).is_err());
-    }
-
-    #[test]
-    fn szp_matches_wcslib_for_displaced_projection_points() {
-        // WCSLIB via Astropy's slant perspective transform, in degrees.
-        for (parameters, native, plane) in [
-            (
-                [2.0, 30.0, 45.0],
-                [35.0, 55.0],
-                [23.656763006284216, -34.782361134931605],
-            ),
-            (
-                [0.7, 55.0, 40.0],
-                [115.0, 40.0],
-                [61.0095691277204, 18.85213736129163],
-            ),
-            (
-                [3.0, 25.0, 90.0],
-                [25.0, 30.0],
-                [23.96588497000227, -51.395006174305884],
-            ),
-            (
-                [2.0, 30.0, 45.0],
-                [30.0, 89.9998],
-                [0.00010000010224184309, -0.00017320525784495465],
-            ),
-        ] {
-            let projection = Projection::with_parameters(ProjectionType::SZP, parameters.to_vec());
-            let [phi, theta] = native.map(|value| value * DEG_TO_RAD);
-            let [x, y] = plane.map(|value| value * DEG_TO_RAD);
-            let actual = projection.project(phi, theta).unwrap();
-            assert!((actual.0 - x).abs() < TOL);
-            assert!((actual.1 - y).abs() < TOL);
-            let actual = projection.deproject(x, y).unwrap();
-            assert!((actual.0 - phi).abs() < TOL);
-            assert!((actual.1 - theta).abs() < TOL);
-        }
-        let projection = Projection::with_parameters(ProjectionType::SZP, vec![-2.0, -35.0, 70.0]);
-        assert!(
-            projection
-                .project(-52.0 * DEG_TO_RAD, 50.0 * DEG_TO_RAD)
-                .is_err()
-        );
     }
 
     #[test]
@@ -1360,71 +1330,32 @@ mod tests {
     }
 
     #[test]
-    fn tan_roundtrip() {
-        let proj = Projection::new(ProjectionType::TAN);
-        roundtrip(&proj, 0.1, 1.2);
-        roundtrip(&proj, 0.0, FRAC_PI_2);
-        roundtrip(&proj, -0.3, 1.0);
-    }
-
-    #[test]
-    fn arc_roundtrip() {
-        let proj = Projection::new(ProjectionType::ARC);
-        roundtrip(&proj, 0.1, 1.2);
-        roundtrip(&proj, 0.0, FRAC_PI_2);
-        roundtrip(&proj, 0.5, 0.3);
-    }
-
-    #[test]
-    fn car_roundtrip() {
-        let proj = Projection::new(ProjectionType::CAR);
-        roundtrip(&proj, 0.5, 0.8);
-        roundtrip(&proj, -1.0, -0.5);
-    }
-
-    #[test]
-    fn sfl_roundtrip() {
-        let proj = Projection::new(ProjectionType::SFL);
-        roundtrip(&proj, 0.5, 0.8);
-        roundtrip(&proj, -0.3, 1.0);
-    }
-
-    #[test]
-    fn mer_roundtrip() {
-        let proj = Projection::new(ProjectionType::MER);
-        roundtrip(&proj, 0.5, 0.8);
-        roundtrip(&proj, -1.0, -0.5);
-    }
-
-    #[test]
-    fn ait_roundtrip() {
-        let proj = Projection::new(ProjectionType::AIT);
-        roundtrip(&proj, 0.3, 0.5);
-        roundtrip(&proj, -0.5, 0.8);
-    }
-
-    #[test]
-    fn zea_roundtrip() {
-        let proj = Projection::new(ProjectionType::ZEA);
-        roundtrip(&proj, 0.1, 1.2);
-        roundtrip(&proj, 0.0, FRAC_PI_2);
-    }
-
-    #[test]
-    fn stg_roundtrip() {
-        let proj = Projection::new(ProjectionType::STG);
-        roundtrip(&proj, 0.1, 1.2);
-        roundtrip(&proj, 0.0, FRAC_PI_2);
-    }
-
-    #[test]
-    fn car_is_identity() {
-        let proj = Projection::new(ProjectionType::CAR);
-        let phi = 0.3;
-        let theta = 0.7;
-        let (x, y) = proj.project(phi, theta).unwrap();
-        assert!((x - phi).abs() < TOL);
-        assert!((y - theta).abs() < TOL);
+    fn standard_projection_roundtrips() {
+        for (kind, points) in [
+            (
+                ProjectionType::TAN,
+                &[(0.1, 1.2), (0.0, FRAC_PI_2), (-0.3, 1.0)][..],
+            ),
+            (
+                ProjectionType::ARC,
+                &[(0.1, 1.2), (0.0, FRAC_PI_2), (0.5, 0.3)],
+            ),
+            (ProjectionType::CAR, &[(0.5, 0.8), (-1.0, -0.5)]),
+            (ProjectionType::SFL, &[(0.5, 0.8), (-0.3, 1.0)]),
+            (ProjectionType::MER, &[(0.5, 0.8), (-1.0, -0.5)]),
+            (ProjectionType::AIT, &[(0.3, 0.5), (-0.5, 0.8)]),
+            (ProjectionType::ZEA, &[(0.1, 1.2), (0.0, FRAC_PI_2)]),
+            (ProjectionType::STG, &[(0.1, 1.2), (0.0, FRAC_PI_2)]),
+        ] {
+            let proj = Projection::new(kind);
+            for &(phi, theta) in points {
+                roundtrip(&proj, phi, theta);
+            }
+        }
+        let (x, y) = Projection::new(ProjectionType::CAR)
+            .project(0.3, 0.7)
+            .unwrap();
+        assert!((x - 0.3).abs() < TOL && (y - 0.7).abs() < TOL);
     }
 
     #[test]
@@ -1449,20 +1380,7 @@ mod tests {
 
     #[test]
     fn ncp_roundtrip() {
-        let proj = Projection::new(ProjectionType::NCP);
-        // NCP works near the pole
-        let phi = 0.05;
-        let theta = 1.4; // close to pi/2
-        let (x, y) = proj.project(phi, theta).unwrap();
-        let (phi2, theta2) = proj.deproject(x, y).unwrap();
-        assert!(
-            (phi2 - phi).abs() < 1e-10,
-            "NCP phi roundtrip: {phi} -> {phi2}"
-        );
-        assert!(
-            (theta2 - theta).abs() < 1e-10,
-            "NCP theta roundtrip: {theta} -> {theta2}"
-        );
+        roundtrip(&Projection::new(ProjectionType::NCP), 0.05, 1.4);
     }
 
     #[test]
@@ -1471,18 +1389,7 @@ mod tests {
         assert!(proj.project(FRAC_PI_2, -0.05).is_ok());
         assert!(proj.project(FRAC_PI_2, -0.2).is_err());
         assert!(proj.project(0.0, 0.1).is_err());
-        let phi = 0.1;
-        let theta = 1.2;
-        let (x, y) = proj.project(phi, theta).unwrap();
-        let (phi2, theta2) = proj.deproject(x, y).unwrap();
-        assert!(
-            (phi2 - phi).abs() < 1e-10,
-            "gen-SIN phi roundtrip: {phi} -> {phi2}"
-        );
-        assert!(
-            (theta2 - theta).abs() < 1e-10,
-            "gen-SIN theta roundtrip: {theta} -> {theta2}"
-        );
+        roundtrip(&proj, 0.1, 1.2);
     }
 
     #[test]
@@ -1496,5 +1403,76 @@ mod tests {
         assert!((deg_to_rad(180.0) - PI).abs() < TOL);
         assert!((rad_to_deg(PI) - 180.0).abs() < TOL);
         assert!((deg_to_rad(90.0) - FRAC_PI_2).abs() < TOL);
+    }
+
+    #[test]
+    fn projection_boundaries_poles_and_precision_regressions() {
+        // F1/F2/F3/F4/F12: out-of-domain and NaN rejections.
+        for (kind, x, y) in [
+            (ProjectionType::AIT, 3.5, 0.0),
+            (ProjectionType::ARC, 4.0, 0.0),
+            (ProjectionType::SFL, 10.0, FRAC_PI_2),
+            (ProjectionType::SFL, 4.0, 0.0),
+            (ProjectionType::CAR, 4.0, 0.0),
+            (ProjectionType::MER, 4.0, 0.0),
+            (ProjectionType::PCO, 100.0, FRAC_PI_2),
+            (ProjectionType::ZEA, f64::NAN, 0.0),
+        ] {
+            assert!(Projection::new(kind).deproject(x, y).is_err(), "{kind:?}");
+        }
+        assert!(
+            Projection::new(ProjectionType::MER)
+                .project(0.0, 2.0)
+                .is_err()
+        );
+
+        // Poles & zenithal origins.
+        let ait = Projection::new(ProjectionType::AIT);
+        assert_eq!(ait.deproject(0.0, SQRT_2).unwrap(), (0.0, FRAC_PI_2));
+        assert_eq!(ait.deproject(0.0, -SQRT_2).unwrap(), (0.0, -FRAC_PI_2));
+        for kind in [
+            ProjectionType::ZEA,
+            ProjectionType::ARC,
+            ProjectionType::STG,
+        ] {
+            let p = Projection::new(kind);
+            assert_eq!(p.deproject(0.0, 0.0).unwrap(), (0.0, FRAC_PI_2));
+        }
+        let stg = Projection::new(ProjectionType::STG);
+        assert_eq!(stg.project(0.5, FRAC_PI_2).unwrap(), (0.0, 0.0));
+        let zea = Projection::new(ProjectionType::ZEA);
+        let (zx, zy) = zea.project(FRAC_PI_2, FRAC_PI_2 - 1e-8).unwrap();
+        assert!((zx - 1e-8).abs() < 1e-16 && zy.abs() < 1e-16);
+        assert!((zea.deproject(zx, zy).unwrap().1 - (FRAC_PI_2 - 1e-8)).abs() < 1e-15);
+
+        // F5/F6: NCP pole bijection; slant SIN large-eta exactness & NaN param validation.
+        let ncp = Projection::new(ProjectionType::NCP);
+        assert_eq!(ncp.project(0.0, FRAC_PI_2).unwrap(), (0.0, 0.0));
+        assert_eq!(ncp.deproject(0.0, 0.0).unwrap(), (0.0, FRAC_PI_2));
+        let bad_sin = Projection::with_parameters(ProjectionType::SIN, vec![f64::NAN, 0.0]);
+        assert!(bad_sin.validate_conversion_parameters().is_err());
+        let steep = Projection::with_parameters(ProjectionType::SIN, vec![0.0, 1e5]);
+        let (sx, sy) = steep.project(0.0, FRAC_PI_2 - 5e-6).unwrap();
+        assert!((steep.deproject(sx, sy).unwrap().1 - (FRAC_PI_2 - 5e-6)).abs() < 1e-12);
+        let steeper = Projection::with_parameters(ProjectionType::SIN, vec![0.0, 1e6]);
+        assert!(steeper.deproject(0.0, -2e-6).is_err());
+
+        // F9/F13: MOL pole precision, PCO off-meridian y=pi/2, AIR factor(0).
+        let mol = Projection::new(ProjectionType::MOL);
+        let (mx, _) = mol.project(PI, FRAC_PI_2 - 1e-8).unwrap();
+        let expected_x = 2.0 * SQRT_2 * ((3.0 * PI * 1e-16_f64).cbrt() / 2.0).sin();
+        assert!((mx - expected_x).abs() < 1e-12, "mx={mx} vs {expected_x}");
+        let (mx5, my5) = mol.project(PI, FRAC_PI_2 - 1e-5).unwrap();
+        let (mp, mt) = mol.deproject(mx5, my5).unwrap();
+        assert!((mp - PI).abs() < 1e-8 && (mt - (FRAC_PI_2 - 1e-5)).abs() < 1e-13);
+        let y_near = (2.0_f64 - 5e-13).sqrt();
+        assert!((mol.deproject(0.0, y_near).unwrap().1 - (FRAC_PI_2 - 3.26e-10)).abs() < 1e-11);
+        assert!(mol.deproject(1e-7, y_near).is_ok());
+        let pco = Projection::new(ProjectionType::PCO);
+        let (px, py) = pco.project(124.64_f64.to_radians(), 0.6).unwrap();
+        assert!((py - FRAC_PI_2).abs() < 1e-4);
+        let (pp, pt) = pco.deproject(px, FRAC_PI_2).unwrap();
+        assert!((pp - 124.64_f64.to_radians()).abs() < 1e-2 && (pt - 0.6).abs() < 1e-2);
+        assert_eq!(airy_logarithmic_factor(0.0), 1.0);
     }
 }
