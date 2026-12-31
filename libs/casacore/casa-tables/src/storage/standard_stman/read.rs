@@ -34,9 +34,9 @@ pub(crate) fn read_ssm_file_columns(
     let mut result = Vec::with_capacity(col_descs.len());
 
     for &(col_idx, col_desc) in col_descs {
-        if col_idx >= dm_info.column_offsets.len() {
+        if col_idx >= dm_info.column_offsets.len() || col_idx >= dm_info.col_index_map.len() {
             return Err(StorageError::FormatMismatch(format!(
-                "SSM column index {col_idx} out of range for columnOffsets"
+                "SSM column index {col_idx} out of range for DM blob metadata"
             )));
         }
 
@@ -78,7 +78,12 @@ pub(crate) fn read_ssm_file_columns(
                 }
             };
 
-            let mut per_row = Vec::with_capacity(nrrow);
+            let mut per_row = Vec::new();
+            per_row.try_reserve_exact(nrrow).map_err(|error| {
+                StorageError::FormatMismatch(format!(
+                    "cannot allocate SSM string array column: {error}"
+                ))
+            })?;
             let mut payload_buckets = LastBucket::default();
             for row_idx in 0..nrrow {
                 let base = row_idx * 3;
@@ -139,7 +144,12 @@ pub(crate) fn read_ssm_file_columns(
             } else {
                 CasacoreDataType::from_primitive_type(col_desc.require_primitive_type()?, false)
             };
-            let mut per_row = Vec::with_capacity(nrrow);
+            let mut per_row = Vec::new();
+            per_row.try_reserve_exact(nrrow).map_err(|error| {
+                StorageError::FormatMismatch(format!(
+                    "cannot allocate SSM indirect column: {error}"
+                ))
+            })?;
             if let Some(reader) = array_reader.as_mut() {
                 for (row_idx, &off) in offset_values.iter().enumerate() {
                     let value = reader.read_array_at(off, dt).map_err(|err| {
@@ -180,7 +190,7 @@ pub(crate) fn read_ssm_file_columns(
             ));
         } else {
             let nrelem = if col_desc.is_array && !col_desc.shape.is_empty() {
-                col_desc.shape.iter().map(|&s| s as usize).product()
+                checked_ssm_element_count(&col_desc.shape)?
             } else {
                 1usize
             };
@@ -390,6 +400,18 @@ pub(in crate::storage) fn read_ssm_required_scalar_columns_rows_reusing(
                 col_desc.col_name
             )));
         }
+        if !matches!(
+            col_desc.data_type,
+            CasacoreDataType::TpBool
+                | CasacoreDataType::TpInt
+                | CasacoreDataType::TpFloat
+                | CasacoreDataType::TpDouble
+        ) {
+            return Err(StorageError::FormatMismatch(format!(
+                "required selected-row SSM column '{}' has unsupported type {:?}",
+                col_desc.col_name, col_desc.data_type
+            )));
+        }
         let values =
             outputs
                 .entry(col_desc.col_name.clone())
@@ -398,7 +420,7 @@ pub(in crate::storage) fn read_ssm_required_scalar_columns_rows_reusing(
                     CasacoreDataType::TpInt => RequiredScalarColumnData::Int32(Vec::new()),
                     CasacoreDataType::TpFloat => RequiredScalarColumnData::Float32(Vec::new()),
                     CasacoreDataType::TpDouble => RequiredScalarColumnData::Float64(Vec::new()),
-                    _ => RequiredScalarColumnData::Bool(Vec::new()),
+                    _ => unreachable!("validated required scalar column type"),
                 });
         match (col_desc.data_type, values) {
             (CasacoreDataType::TpBool, RequiredScalarColumnData::Bool(values)) => {
@@ -421,7 +443,7 @@ pub(in crate::storage) fn read_ssm_required_scalar_columns_rows_reusing(
             }
         }
     }
-    if selected_rows.is_empty() || outputs.is_empty() {
+    if selected_rows.is_empty() || col_descs.is_empty() {
         return Ok(());
     }
 
@@ -440,7 +462,7 @@ pub(in crate::storage) fn read_ssm_required_scalar_columns_rows_reusing(
     };
     let contiguous_rows = selected_rows
         .windows(2)
-        .all(|rows| rows[1] == rows[0].saturating_add(1));
+        .all(|rows| rows[0].checked_add(1) == Some(rows[1]));
     let index_numbers = col_descs
         .iter()
         .map(|(dm_col_idx, _)| dm_info.col_index_map.get(*dm_col_idx).copied())
@@ -471,9 +493,13 @@ pub(in crate::storage) fn read_ssm_required_scalar_columns_rows_reusing(
                     ))
                 })?;
             let bucket = buckets.read(header, bucket_nr)?;
-            let row_in_bucket = row_index - bucket_start as usize;
+            let row_in_bucket = usize::try_from(bucket_start)
+                .ok()
+                .and_then(|start| row_index.checked_sub(start))
+                .ok_or_else(invalid_range)?;
+            let remaining = selected_rows.len() - out_start;
             let row_count =
-                (bucket_end as usize - row_index + 1).min(selected_rows.len() - out_start);
+                (bucket_end - row_index as u64).min((remaining - 1) as u64) as usize + 1;
             for (dm_col_idx, col_desc) in col_descs {
                 let column_offset = *dm_info.column_offsets.get(*dm_col_idx).ok_or_else(|| {
                     StorageError::FormatMismatch(format!(
@@ -495,10 +521,12 @@ pub(in crate::storage) fn read_ssm_required_scalar_columns_rows_reusing(
                     out_start,
                     row_count,
                     header.big_endian,
-                );
+                )?;
             }
-            row_index += row_count;
             out_start += row_count;
+            if out_start < selected_rows.len() {
+                row_index = row_index.checked_add(row_count).ok_or_else(invalid_range)?;
+            }
         }
         return Ok(());
     }
@@ -518,6 +546,7 @@ pub(in crate::storage) fn read_ssm_required_scalar_columns_rows_reusing(
         .map(|(&(column, desc), index)| (index, column, desc))
         .collect::<Vec<_>>();
     columns.sort_unstable_by_key(|&(index, _, _)| index);
+    let mut bucket_cache = LastBucket::default();
     for group in columns.chunk_by(|a, b| a.0 == b.0) {
         let (index_nr, _, desc) = group[0];
         let index = indices.get(index_nr as usize).ok_or_else(|| {
@@ -534,9 +563,10 @@ pub(in crate::storage) fn read_ssm_required_scalar_columns_rows_reusing(
                         "SSM index has no bucket for row {row_index}"
                     ))
                 })?;
+            let start_row = usize::try_from(start_row).map_err(|_| invalid_range())?;
             let count = remaining.partition_point(|&(row, _)| row as u64 <= end_row);
             let (rows, rest) = remaining.split_at(count);
-            let bucket = read_bucket(&mut file, header, bucket_nr)?;
+            let bucket = bucket_cache.read(&mut file, header, bucket_nr)?;
             for &(_, column, desc) in group {
                 let column_offset = *dm_info.column_offsets.get(column).ok_or_else(|| {
                     StorageError::FormatMismatch(format!(
@@ -551,15 +581,16 @@ pub(in crate::storage) fn read_ssm_required_scalar_columns_rows_reusing(
                     ))
                 })?;
                 for &(row, slot) in rows {
+                    let row_in_bucket = row.checked_sub(start_row).ok_or_else(invalid_range)?;
                     copy_ssm_required_scalar_range(
                         output,
-                        &bucket,
+                        bucket,
                         column_offset,
-                        row - start_row as usize,
+                        row_in_bucket,
                         slot,
                         1,
                         header.big_endian,
-                    );
+                    )?;
                 }
             }
             remaining = rest;
@@ -577,35 +608,56 @@ pub(super) fn copy_ssm_required_scalar_range(
     output_row_start: usize,
     row_count: usize,
     big_endian: bool,
-) {
+) -> Result<(), StorageError> {
+    let output_end = output_row_start
+        .checked_add(row_count)
+        .ok_or_else(invalid_range)?;
     match output {
         RequiredScalarColumnData::Bool(values) => {
-            for row_offset in 0..row_count {
-                let source_row = source_row_start + row_offset;
-                values[output_row_start + row_offset] =
-                    ((bucket[column_offset + source_row / 8] >> (source_row % 8)) & 1) != 0;
+            let bucket_bytes = bucket
+                .len()
+                .checked_sub(column_offset)
+                .ok_or_else(invalid_range)?;
+            let bits = byte_range(
+                0,
+                source_row_start,
+                row_count,
+                1,
+                bucket_bytes.saturating_mul(8),
+            )?;
+            let out_slice = values
+                .get_mut(output_row_start..output_end)
+                .ok_or_else(invalid_range)?;
+            let column = &bucket[column_offset..];
+            for (row_offset, dst) in out_slice.iter_mut().enumerate() {
+                let source_row = bits.start + row_offset;
+                *dst = ((column[source_row / 8] >> (source_row % 8)) & 1) != 0;
             }
         }
         RequiredScalarColumnData::Int32(values) => {
-            let source_start = column_offset + source_row_start * 4;
-            let source = &bucket[source_start..source_start + row_count * 4];
-            let output = &mut values[output_row_start..output_row_start + row_count];
+            let range = byte_range(column_offset, source_row_start, row_count, 4, bucket.len())?;
+            let source = &bucket[range];
+            let out_slice = values
+                .get_mut(output_row_start..output_end)
+                .ok_or_else(invalid_range)?;
             if big_endian == cfg!(target_endian = "big") {
-                scalar_slice_as_bytes_mut(output).copy_from_slice(source);
+                scalar_slice_as_bytes_mut(out_slice).copy_from_slice(source);
             } else {
-                for (value, bytes) in output.iter_mut().zip(source.as_chunks::<4>().0) {
+                for (value, bytes) in out_slice.iter_mut().zip(source.as_chunks::<4>().0) {
                     *value = read_i32_canonical(bytes, big_endian);
                 }
             }
         }
         RequiredScalarColumnData::Float32(values) => {
-            let source_start = column_offset + source_row_start * 4;
-            let source = &bucket[source_start..source_start + row_count * 4];
-            let output = &mut values[output_row_start..output_row_start + row_count];
+            let range = byte_range(column_offset, source_row_start, row_count, 4, bucket.len())?;
+            let source = &bucket[range];
+            let out_slice = values
+                .get_mut(output_row_start..output_end)
+                .ok_or_else(invalid_range)?;
             if big_endian == cfg!(target_endian = "big") {
-                scalar_slice_as_bytes_mut(output).copy_from_slice(source);
+                scalar_slice_as_bytes_mut(out_slice).copy_from_slice(source);
             } else {
-                for (value, bytes) in output.iter_mut().zip(source.as_chunks::<4>().0) {
+                for (value, bytes) in out_slice.iter_mut().zip(source.as_chunks::<4>().0) {
                     *value = if big_endian {
                         read_f32_be(bytes)
                     } else {
@@ -615,13 +667,15 @@ pub(super) fn copy_ssm_required_scalar_range(
             }
         }
         RequiredScalarColumnData::Float64(values) => {
-            let source_start = column_offset + source_row_start * 8;
-            let source = &bucket[source_start..source_start + row_count * 8];
-            let output = &mut values[output_row_start..output_row_start + row_count];
+            let range = byte_range(column_offset, source_row_start, row_count, 8, bucket.len())?;
+            let source = &bucket[range];
+            let out_slice = values
+                .get_mut(output_row_start..output_end)
+                .ok_or_else(invalid_range)?;
             if big_endian == cfg!(target_endian = "big") {
-                scalar_slice_as_bytes_mut(output).copy_from_slice(source);
+                scalar_slice_as_bytes_mut(out_slice).copy_from_slice(source);
             } else {
-                for (value, bytes) in output.iter_mut().zip(source.as_chunks::<8>().0) {
+                for (value, bytes) in out_slice.iter_mut().zip(source.as_chunks::<8>().0) {
                     *value = if big_endian {
                         read_f64_be(bytes)
                     } else {
@@ -631,6 +685,7 @@ pub(super) fn copy_ssm_required_scalar_range(
             }
         }
     }
+    Ok(())
 }
 
 /// One cell of an indirect SSM array column, read at `offset` of its array
@@ -853,6 +908,34 @@ pub(super) fn bucket_bool_bits(
 }
 
 impl BucketColumn<'_> {
+    fn validate_row_capacity(&self, row_bits: usize) -> Result<usize, StorageError> {
+        let end_exclusive = self
+            .first_row
+            .checked_add(self.nrrow)
+            .ok_or_else(invalid_range)?;
+        if self.nrrow == 0 {
+            return Ok(end_exclusive);
+        }
+        if self.index.find_bucket((end_exclusive - 1) as u64).is_none() {
+            return Err(StorageError::FormatMismatch(format!(
+                "SSM index has no bucket for row {}",
+                end_exclusive - 1
+            )));
+        }
+        if row_bits > 0 {
+            let bucket_bits = u128::from(self.header.bucket_size) * 8;
+            let max_rows_per_bucket = bucket_bits / (row_bits as u128);
+            let active_buckets = (self.index.n_used as usize)
+                .min(self.index.last_row.len())
+                .min(self.index.bucket_number.len()) as u128;
+            let max_rows = active_buckets.saturating_mul(max_rows_per_bucket);
+            if (self.nrrow as u128) > max_rows {
+                return Err(invalid_range());
+            }
+        }
+        Ok(end_exclusive)
+    }
+
     fn output<T>(&self) -> Result<Vec<T>, StorageError> {
         let mut values = Vec::new();
         values
@@ -876,21 +959,26 @@ impl BucketColumn<'_> {
             index,
             column_offset,
             first_row,
-            nrrow,
             nrelem,
+            ..
         } = *self;
         let bytes_per_row = width.checked_mul(nrelem).ok_or_else(invalid_range)?;
+        let row_bits = bytes_per_row.checked_mul(8).ok_or_else(invalid_range)?;
+        let end_exclusive = self.validate_row_capacity(row_bits)?;
         let mut values = self.output()?;
         let mut buffer = Vec::new();
         let mut row = first_row;
-        let end_exclusive = first_row.checked_add(nrrow).ok_or_else(invalid_range)?;
         while row < end_exclusive {
             let (bucket_nr, start_row, end_row) =
                 index.find_bucket(row as u64).ok_or_else(|| {
                     StorageError::FormatMismatch(format!("SSM index has no bucket for row {row}"))
                 })?;
-            let row_in_bucket = (row as u64 - start_row) as usize;
-            let rows_in_chunk = (end_row.saturating_add(1) as usize).min(end_exclusive) - row;
+            let row_in_bucket = usize::try_from(start_row)
+                .ok()
+                .and_then(|start| row.checked_sub(start))
+                .ok_or_else(invalid_range)?;
+            let rows_in_chunk =
+                (end_row - row as u64).min((end_exclusive - row - 1) as u64) as usize + 1;
             let range = byte_range(
                 column_offset,
                 row_in_bucket,
@@ -912,20 +1000,25 @@ impl BucketColumn<'_> {
             index,
             column_offset,
             first_row,
-            nrrow,
             nrelem,
+            ..
         } = *self;
+        let end_exclusive = self.validate_row_capacity(nrelem)?;
         let mut values = self.output()?;
+        let mut bucket = Vec::new();
         let mut row = first_row;
-        let end_exclusive = first_row.checked_add(nrrow).ok_or_else(invalid_range)?;
         while row < end_exclusive {
             let (bucket_nr, start_row, end_row) =
                 index.find_bucket(row as u64).ok_or_else(|| {
                     StorageError::FormatMismatch(format!("SSM index has no bucket for row {row}"))
                 })?;
-            let bucket = read_bucket(file, header, bucket_nr)?;
-            let row_in_bucket = (row as u64 - start_row) as usize;
-            let rows_in_chunk = (end_row.saturating_add(1) as usize).min(end_exclusive) - row;
+            read_bucket_into(file, header, bucket_nr, &mut bucket)?;
+            let row_in_bucket = usize::try_from(start_row)
+                .ok()
+                .and_then(|start| row.checked_sub(start))
+                .ok_or_else(invalid_range)?;
+            let rows_in_chunk =
+                (end_row - row as u64).min((end_exclusive - row - 1) as u64) as usize + 1;
             let bits =
                 bucket_bool_bits(header, column_offset, row_in_bucket, rows_in_chunk, nrelem)?;
             let column = bucket.get(column_offset..).ok_or_else(invalid_range)?;
@@ -946,29 +1039,38 @@ impl BucketColumn<'_> {
             index,
             column_offset,
             first_row,
-            nrrow,
             nrelem,
+            ..
         } = *self;
         let be = header.big_endian;
         // C++ SSM stores ONE 12-byte reference per row for strings.
         // Scalars (nrelem=1): short strings (<=8 bytes) inline, long in bucket.
         // Arrays (nrelem>1): all elements serialized as [BE_i32_len][data]
         // pairs in a string bucket, one reference per row.
-        let mut values = self.output()?;
         let fixed_width = max_length as usize;
+        let row_bytes = if fixed_width > 0 {
+            fixed_width.checked_mul(nrelem).ok_or_else(invalid_range)?
+        } else {
+            12
+        };
+        let row_bits = row_bytes.checked_mul(8).ok_or_else(invalid_range)?;
+        let end_exclusive = self.validate_row_capacity(row_bits)?;
+        let mut values = self.output()?;
         let mut data_buckets = LastBucket::default();
         let mut payload_buckets = LastBucket::default();
-        for row in first_row..first_row.checked_add(nrrow).ok_or_else(invalid_range)? {
+        for row in first_row..end_exclusive {
             let (bucket_nr, start_row, _end_row) =
                 index.find_bucket(row as u64).ok_or_else(|| {
                     StorageError::FormatMismatch(format!("SSM index has no bucket for row {row}"))
                 })?;
             let bucket = data_buckets.read(file, header, bucket_nr)?;
-            let row_in_bucket = (row as u64 - start_row) as usize;
+            let row_in_bucket = usize::try_from(start_row)
+                .ok()
+                .and_then(|start| row.checked_sub(start))
+                .ok_or_else(invalid_range)?;
             if fixed_width > 0 {
-                let row_width = fixed_width.checked_mul(nrelem).ok_or_else(invalid_range)?;
                 let row_offset =
-                    byte_range(column_offset, row_in_bucket, 1, row_width, bucket.len())?.start;
+                    byte_range(column_offset, row_in_bucket, 1, row_bytes, bucket.len())?.start;
                 for elem in 0..nrelem {
                     let elem_offset = row_offset + elem * fixed_width;
                     values.push(read_fixed_ssm_string(
@@ -987,7 +1089,8 @@ impl BucketColumn<'_> {
             }
             if nrelem == 1 {
                 let s = if str_length <= 8 {
-                    String::from_utf8(bucket[ref_offset..ref_offset + str_length as usize].to_vec())
+                    std::str::from_utf8(&bucket[ref_offset..ref_offset + str_length as usize])
+                        .map(str::to_owned)
                         .map_err(|e| StorageError::FormatMismatch(format!("invalid UTF-8: {e}")))?
                 } else {
                     read_ssm_string(
@@ -1015,7 +1118,8 @@ impl BucketColumn<'_> {
                 )?;
                 let mut pos = 0usize;
                 for _ in 0..nrelem {
-                    if pos + 4 > block.len() {
+                    let len_end = pos.checked_add(4).ok_or_else(invalid_range)?;
+                    if len_end > block.len() {
                         return Err(StorageError::FormatMismatch(
                             "SSM string array: block too short for length prefix".to_string(),
                         ));
@@ -1026,15 +1130,17 @@ impl BucketColumn<'_> {
                         block[pos + 2],
                         block[pos + 3],
                     ]) as usize;
-                    pos += 4;
-                    if pos + slen > block.len() {
+                    pos = len_end;
+                    let payload_end = pos.checked_add(slen).ok_or_else(invalid_range)?;
+                    if payload_end > block.len() {
                         return Err(StorageError::FormatMismatch(
                             "SSM string array: block too short for string data".to_string(),
                         ));
                     }
-                    let s = String::from_utf8(block[pos..pos + slen].to_vec())
+                    let s = std::str::from_utf8(&block[pos..payload_end])
+                        .map(str::to_owned)
                         .map_err(|e| StorageError::FormatMismatch(format!("invalid UTF-8: {e}")))?;
-                    pos += slen;
+                    pos = payload_end;
                     values.push(s);
                 }
             }

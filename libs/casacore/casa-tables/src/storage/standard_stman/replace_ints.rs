@@ -18,17 +18,26 @@ pub(in crate::storage) fn replace_int32_columns(
     }
 
     let mut input = File::open(original)?;
+    let file_len = input.data_len()?;
     let header = parse_ssm_header(&mut input)?;
+    let bucket_bytes = header.bucket_size as usize;
     let dm_info = parse_ssm_dm_blob(&manager.data)?;
     let indices = parse_ssm_indices(&mut input, &header)?;
     let mut edits = BTreeMap::<u32, Vec<(usize, &[i32])>>::new();
     for (column, values) in selected {
+        if values.len() as u64 != rows {
+            return Err(invalid(
+                "StandardStMan Int32 replacement row count mismatch",
+            ));
+        }
         let (&offset, index) = dm_info
             .column_offsets
             .get(*column)
             .zip(dm_info.col_index_map.get(*column))
             .and_then(|(offset, &index)| Some((offset, indices.get(index as usize)?)))
             .ok_or_else(|| invalid("missing StandardStMan column layout"))?;
+        let offset = offset as usize;
+        let mut seen_buckets = HashSet::new();
         let mut start = 0;
         for (&last, &bucket) in index
             .last_row
@@ -36,6 +45,15 @@ pub(in crate::storage) fn replace_int32_columns(
             .zip(&index.bucket_number)
             .take(index.n_used as usize)
         {
+            if !seen_buckets.insert(bucket) {
+                return Err(invalid("duplicate StandardStMan data bucket in index"));
+            }
+            let bucket_end = SSM_HEADER_SIZE
+                + u64::from(bucket) * u64::from(header.bucket_size)
+                + u64::from(header.bucket_size);
+            if bucket_end > file_len {
+                return Err(invalid("StandardStMan data bucket out of file range"));
+            }
             let end = last
                 .checked_add(1)
                 .and_then(|end| usize::try_from(end).ok());
@@ -43,10 +61,13 @@ pub(in crate::storage) fn replace_int32_columns(
                 .and_then(|end| values.get(start..end))
                 .filter(|chunk| !chunk.is_empty())
                 .ok_or_else(|| invalid("invalid StandardStMan data bucket rows"))?;
-            edits
-                .entry(bucket)
-                .or_default()
-                .push((offset as usize, chunk));
+            if offset
+                .checked_add(std::mem::size_of_val(chunk))
+                .is_none_or(|col_end| col_end > bucket_bytes)
+            {
+                return Err(invalid("StandardStMan column exceeds its data bucket"));
+            }
+            edits.entry(bucket).or_default().push((offset, chunk));
             start += chunk.len();
         }
         if start as u64 != rows {
@@ -64,8 +85,11 @@ pub(in crate::storage) fn replace_int32_columns(
         bytes.clear();
         bytes.extend_from_slice(buckets.read(&header, bucket)?);
         for (offset, values) in edits {
+            let end = offset
+                .checked_add(std::mem::size_of_val(values))
+                .ok_or_else(|| invalid("StandardStMan column exceeds its data bucket"))?;
             let target = bytes
-                .get_mut(offset..offset + std::mem::size_of_val(values))
+                .get_mut(offset..end)
                 .ok_or_else(|| invalid("StandardStMan column exceeds its data bucket"))?;
             for (slot, &value) in target.as_chunks_mut::<4>().0.iter_mut().zip(values) {
                 if header.big_endian {
@@ -77,7 +101,7 @@ pub(in crate::storage) fn replace_int32_columns(
         }
         output.seek(SeekFrom::Start(bucket_offset(
             bucket as usize,
-            header.bucket_size as usize,
+            bucket_bytes,
         )))?;
         output.write_all(&bytes)?;
     }

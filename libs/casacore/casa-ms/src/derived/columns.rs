@@ -9,7 +9,7 @@
 
 use casa_tables::Table;
 
-use crate::error::MsResult;
+use crate::error::{MsError, MsResult};
 use crate::ms::MeasurementSet;
 use crate::subtables::{get_f64, get_i32};
 
@@ -70,16 +70,22 @@ impl<'a> DerivedColumns<'a> {
         get_f64(self.table, row, "TIME")
     }
 
+    fn checked_index(&self, row: usize, column: &str) -> MsResult<usize> {
+        let value = get_i32(self.table, row, column)?;
+        usize::try_from(value)
+            .map_err(|_| MsError::InvalidInput(format!("negative {column} {value}")))
+    }
+
     fn field_id(&self, row: usize) -> MsResult<usize> {
-        Ok(get_i32(self.table, row, "FIELD_ID")? as usize)
+        self.checked_index(row, "FIELD_ID")
     }
 
     fn antenna1(&self, row: usize) -> MsResult<usize> {
-        Ok(get_i32(self.table, row, "ANTENNA1")? as usize)
+        self.checked_index(row, "ANTENNA1")
     }
 
     fn antenna2(&self, row: usize) -> MsResult<usize> {
-        Ok(get_i32(self.table, row, "ANTENNA2")? as usize)
+        self.checked_index(row, "ANTENNA2")
     }
 
     // ---- Hour angle ----
@@ -104,11 +110,7 @@ impl<'a> DerivedColumns<'a> {
     pub fn ha(&self, row: usize) -> MsResult<f64> {
         let time = self.time(row)?;
         let field = self.field_id(row)?;
-        if self.engine.field_moves(field) {
-            self.engine.hour_angle_observatory(time, field)
-        } else {
-            self.engine.hour_angle(time, field, self.antenna1(row)?)
-        }
+        self.engine.hour_angle_observatory(time, field)
     }
 
     // ---- Parallactic angle ----
@@ -147,15 +149,11 @@ impl<'a> DerivedColumns<'a> {
         self.engine.azel(time, field, ant)
     }
 
-    /// Azimuth and elevation (radians) at the field's reference position.
+    /// Azimuth and elevation (radians) using the observatory position.
     pub fn azel(&self, row: usize) -> MsResult<(f64, f64)> {
         let time = self.time(row)?;
         let field = self.field_id(row)?;
-        if self.engine.field_moves(field) {
-            self.engine.azel_observatory(time, field)
-        } else {
-            self.engine.azel(time, field, self.antenna1(row)?)
-        }
+        self.engine.azel_observatory(time, field)
     }
 
     // ---- Local Apparent Sidereal Time ----
@@ -174,9 +172,10 @@ impl<'a> DerivedColumns<'a> {
         self.engine.last(time, ant)
     }
 
-    /// LAST (radians) using ANTENNA1 as reference.
+    /// LAST (radians) using the observatory position.
     pub fn last(&self, row: usize) -> MsResult<f64> {
-        self.last1(row)
+        let time = self.time(row)?;
+        self.engine.last_observatory(time)
     }
 
     // ---- UVW in J2000 ----
@@ -373,5 +372,143 @@ mod tests {
         assert!(derived.last(1).is_err());
         assert!(derived.uvw_j2000(1).is_err());
         assert!(derived.hadec2(1).is_err());
+    }
+
+    #[test]
+    fn array_center_columns_use_observatory_not_antenna1() {
+        let mut ms = make_ms_with_row();
+        // Shift ANTENNA2 ~50 km away from observatory (ANTENNA0), and add row with ANTENNA1=1.
+        {
+            let mut ant = ms.antenna_mut().unwrap();
+            ant.add_antenna(
+                "VLA_FAR",
+                "W99",
+                "GROUND-BASED",
+                "EQUATORIAL",
+                [-1_651_185.4, -5_001_977.5, 3_554_875.9],
+                [0.0; 3],
+                25.0,
+            )
+            .unwrap();
+        }
+        let time = 59_000.5 * 86_400.0;
+        let schema = ms.main_table().schema().unwrap().clone();
+        let fields: Vec<RecordField> = schema
+            .columns()
+            .iter()
+            .map(|col| match col.name() {
+                "TIME" => RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(time))),
+                "FIELD_ID" => RecordField::new("FIELD_ID", Value::Scalar(ScalarValue::Int32(0))),
+                "ANTENNA1" => RecordField::new("ANTENNA1", Value::Scalar(ScalarValue::Int32(2))),
+                "ANTENNA2" => RecordField::new("ANTENNA2", Value::Scalar(ScalarValue::Int32(0))),
+                name => RecordField::new(name, default_value(name)),
+            })
+            .collect();
+        ms.main_table_mut()
+            .add_row(RecordValue::new(fields))
+            .unwrap();
+
+        let engine =
+            MsCalEngine::with_measures(&ms, casa_test_support::deterministic_measures_provider())
+                .unwrap();
+        let derived = DerivedColumns::new(ms.main_table(), engine);
+
+        let ha_obs = derived.engine().hour_angle_observatory(time, 0).unwrap();
+        let azel_obs = derived.engine().azel_observatory(time, 0).unwrap();
+        let last_obs = derived.engine().last_observatory(time).unwrap();
+
+        assert!((derived.ha(1).unwrap() - ha_obs).abs() < 1e-12);
+        assert!((derived.ha(1).unwrap() - derived.ha1(1).unwrap()).abs() > 1e-4);
+        assert!((derived.azel(1).unwrap().0 - azel_obs.0).abs() < 1e-12);
+        assert!((derived.azel(1).unwrap().1 - azel_obs.1).abs() < 1e-12);
+        assert!((derived.azel(1).unwrap().0 - derived.azel1(1).unwrap().0).abs() > 1e-4);
+        assert!((derived.last(1).unwrap() - last_obs).abs() < 1e-12);
+        assert!((derived.last(1).unwrap() - derived.last1(1).unwrap()).abs() > 1e-4);
+
+        // Derived UVW_J2000 uses (pos2 - pos1), opposite of IntegrationUvwProjection (pos1 - pos2).
+        let uvw_derived = derived.uvw_j2000(0).unwrap();
+        let proj = derived
+            .engine()
+            .integration_uvw_projection(
+                time,
+                0,
+                casa_core::measures::direction::DirectionRef::J2000,
+            )
+            .unwrap();
+        let uvw_calcuvw = proj.baseline_uvw(0, 1).unwrap();
+        for axis in 0..3 {
+            assert!(
+                (uvw_derived[axis] + uvw_calcuvw[axis]).abs() < 1e-9,
+                "axis {axis}: derived={} calcuvw={}",
+                uvw_derived[axis],
+                uvw_calcuvw[axis]
+            );
+        }
+    }
+
+    #[test]
+    fn derived_accessors_reject_negative_field_and_antenna_ids() {
+        let mut ms = make_ms_with_row();
+        // Add an equatorial antenna so pa1/pa2 would silently return 0 if field_id were skipped.
+        ms.antenna_mut()
+            .unwrap()
+            .add_antenna(
+                "EQ01",
+                "E01",
+                "GROUND-BASED",
+                "EQUATORIAL",
+                [-1_601_185.4, -5_041_977.5, 3_554_875.9],
+                [0.0; 3],
+                25.0,
+            )
+            .unwrap();
+        let time = 59_000.5 * 86_400.0;
+        let schema = ms.main_table().schema().unwrap().clone();
+        let add_bad_row = |ms: &mut MeasurementSet, fid: i32, a1: i32, a2: i32| {
+            let fields: Vec<RecordField> = schema
+                .columns()
+                .iter()
+                .map(|col| match col.name() {
+                    "TIME" => RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(time))),
+                    "FIELD_ID" => {
+                        RecordField::new("FIELD_ID", Value::Scalar(ScalarValue::Int32(fid)))
+                    }
+                    "ANTENNA1" => {
+                        RecordField::new("ANTENNA1", Value::Scalar(ScalarValue::Int32(a1)))
+                    }
+                    "ANTENNA2" => {
+                        RecordField::new("ANTENNA2", Value::Scalar(ScalarValue::Int32(a2)))
+                    }
+                    name => RecordField::new(name, default_value(name)),
+                })
+                .collect();
+            ms.main_table_mut()
+                .add_row(RecordValue::new(fields))
+                .unwrap();
+        };
+        add_bad_row(&mut ms, -1, 2, 0);
+        add_bad_row(&mut ms, 0, -1, 0);
+        add_bad_row(&mut ms, 0, 0, -1);
+
+        let engine =
+            MsCalEngine::with_measures(&ms, casa_test_support::deterministic_measures_provider())
+                .unwrap();
+        let derived = DerivedColumns::new(ms.main_table(), engine);
+
+        assert!(matches!(derived.ha(1), Err(MsError::InvalidInput(_))));
+        assert!(matches!(derived.pa1(1), Err(MsError::InvalidInput(_))));
+        assert!(matches!(derived.azel(1), Err(MsError::InvalidInput(_))));
+        assert!(matches!(derived.ha1(2), Err(MsError::InvalidInput(_))));
+        assert!(matches!(derived.last1(2), Err(MsError::InvalidInput(_))));
+        assert!(matches!(
+            derived.uvw_j2000(2),
+            Err(MsError::InvalidInput(_))
+        ));
+        assert!(matches!(derived.ha2(3), Err(MsError::InvalidInput(_))));
+        assert!(matches!(derived.last2(3), Err(MsError::InvalidInput(_))));
+        assert!(matches!(
+            derived.uvw_j2000(3),
+            Err(MsError::InvalidInput(_))
+        ));
     }
 }

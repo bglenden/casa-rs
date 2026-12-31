@@ -480,6 +480,10 @@ fn antenna_clauses(
 
 impl MeasurementSet {
     /// CASA's antenna-1 list includes negative IDs from negated clauses.
+    ///
+    /// # Errors
+    /// Returns an error if the ANTENNA subtable cannot be read or the expression
+    /// fails to parse or resolve.
     pub fn signed_antenna1_indices(&self, text: &str) -> MsResult<Vec<i32>> {
         self.with_antenna_rows(|rows| {
             let mut seen = std::collections::BTreeSet::new();
@@ -505,6 +509,10 @@ impl MeasurementSet {
     }
 
     /// Antennas listed by `MSSelection` for reindexing a transformed MS.
+    ///
+    /// # Errors
+    /// Returns an error if the ANTENNA subtable cannot be read or the expression
+    /// fails to parse or resolve.
     pub fn transform_antenna_ids(&self, text: &str) -> MsResult<Vec<i32>> {
         self.with_antenna_rows(|rows| {
             let mut ids = std::collections::BTreeSet::new();
@@ -559,6 +567,10 @@ impl MeasurementSet {
 
     /// A local calibration agent selects the solution antenna for a single
     /// antenna list. A pair expression uses the resolved first antenna list.
+    ///
+    /// # Errors
+    /// Returns an error if the ANTENNA subtable cannot be read or the expression
+    /// fails to parse or resolve.
     pub fn resolve_calibration_agent_antenna_selector(
         &self,
         text: &str,

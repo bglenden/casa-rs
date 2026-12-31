@@ -56,6 +56,10 @@ impl<'a, T: LatticeElement, L: Lattice<T>> Lattice<T> for SubLattice<'a, T, L> {
         &self.region.shape
     }
 
+    fn is_paged(&self) -> bool {
+        self.parent.is_paged()
+    }
+
     fn is_writable(&self) -> bool {
         false
     }
@@ -103,6 +107,14 @@ impl<'a, T: LatticeElement, L: LatticeMut<T>> Lattice<T> for SubLatticeMut<'a, T
         &self.region.shape
     }
 
+    fn is_paged(&self) -> bool {
+        self.parent.is_paged()
+    }
+
+    fn is_writable(&self) -> bool {
+        self.parent.is_writable()
+    }
+
     fn get_at(&self, position: &[usize]) -> Result<T, LatticeError> {
         self.region.get_at(self.parent, position)
     }
@@ -119,7 +131,10 @@ impl<'a, T: LatticeElement, L: LatticeMut<T>> Lattice<T> for SubLatticeMut<'a, T
 
 impl<'a, T: LatticeElement, L: LatticeMut<T>> LatticeMut<T> for SubLatticeMut<'a, T, L> {
     fn put_at(&mut self, value: T, position: &[usize]) -> Result<(), LatticeError> {
-        if let Some(parent_pos) = self.region.parent_position(position) {
+        if !self.parent.is_writable() {
+            return Err(LatticeError::NotWritable);
+        }
+        if let Some(parent_pos) = self.region.checked_parent_position(position)? {
             self.parent.put_at(value, &parent_pos)
         } else {
             Ok(())
@@ -127,6 +142,9 @@ impl<'a, T: LatticeElement, L: LatticeMut<T>> LatticeMut<T> for SubLatticeMut<'a
     }
 
     fn put_slice(&mut self, data: &ArrayD<T>, start: &[usize]) -> Result<(), LatticeError> {
+        if !self.parent.is_writable() {
+            return Err(LatticeError::NotWritable);
+        }
         let ndim = self.ndim();
         let origin = &self.region.origin;
         for got in [start.len(), origin.len(), self.parent.ndim()] {
@@ -162,7 +180,7 @@ impl<'a, T: LatticeElement, L: LatticeMut<T>> LatticeMut<T> for SubLatticeMut<'a
                     lattice_shape: self.shape().to_vec(),
                 })?;
         }
-        // A complement or an ellipsoid can contain points beyond its finite box.
+        // A custom LCRegion could still accept points beyond its finite box.
         // Clip the input view before asking the mask, including on omitted axes.
         let mut clipped = None;
         for (axis, &first) in pos.slice().iter().enumerate() {
@@ -194,8 +212,11 @@ impl<'a, T: LatticeElement, L: LatticeMut<T>> LatticeMut<T> for SubLatticeMut<'a
     }
 
     fn set(&mut self, value: T) -> Result<(), LatticeError> {
+        if !self.parent.is_writable() {
+            return Err(LatticeError::NotWritable);
+        }
         for axis_sizes in IterPositions::new(&self.region.shape) {
-            if let Some(parent_pos) = self.region.parent_position(&axis_sizes) {
+            if let Some(parent_pos) = self.region.checked_parent_position(&axis_sizes)? {
                 self.parent.put_at(value.clone(), &parent_pos)?;
             }
         }
@@ -218,13 +239,29 @@ impl SubRegion {
         }
     }
 
-    fn parent_position(&self, position: &[usize]) -> Option<Vec<usize>> {
-        let parent: Vec<_> = position
-            .iter()
-            .zip(&self.origin)
-            .map(|(x, offset)| x + offset)
-            .collect();
-        self.mask.contains(&parent).then_some(parent)
+    fn checked_parent_position(
+        &self,
+        position: &[usize],
+    ) -> Result<Option<Vec<usize>>, LatticeError> {
+        crate::array_lattice::validate_position(position, &self.shape)?;
+        if self.origin.len() != self.shape.len() {
+            return Err(LatticeError::NdimMismatch {
+                expected: self.shape.len(),
+                got: self.origin.len(),
+            });
+        }
+        let mut parent = Vec::with_capacity(self.shape.len());
+        for (&coord, &offset) in position.iter().zip(self.origin.iter()) {
+            let translated =
+                coord
+                    .checked_add(offset)
+                    .ok_or_else(|| LatticeError::IndexOutOfBounds {
+                        index: position.to_vec(),
+                        shape: self.shape.clone(),
+                    })?;
+            parent.push(translated);
+        }
+        Ok(self.mask.contains(&parent).then_some(parent))
     }
 
     fn get_at<T: LatticeElement>(
@@ -232,13 +269,7 @@ impl SubRegion {
         parent: &impl Lattice<T>,
         position: &[usize],
     ) -> Result<T, LatticeError> {
-        if position.len() != self.shape.len() {
-            return Err(LatticeError::NdimMismatch {
-                expected: self.shape.len(),
-                got: position.len(),
-            });
-        }
-        match self.parent_position(position) {
+        match self.checked_parent_position(position)? {
             Some(pos) => parent.get_at(&pos),
             None => Ok(T::default()),
         }
@@ -251,21 +282,72 @@ impl SubRegion {
         shape: &[usize],
         stride: &[usize],
     ) -> Result<ArrayD<T>, LatticeError> {
+        crate::array_lattice::validate_slice(start, shape, stride, &self.shape)?;
         let ndim = self.shape.len();
-        if start.len() != ndim || shape.len() != ndim || stride.len() != ndim {
-            return Err(LatticeError::NdimMismatch {
-                expected: ndim,
-                got: start.len(),
-            });
+        for got in [self.origin.len(), parent.ndim()] {
+            if got != ndim {
+                return Err(LatticeError::NdimMismatch {
+                    expected: ndim,
+                    got,
+                });
+            }
+        }
+        if shape.contains(&0) {
+            return Ok(ArrayD::from_elem(IxDyn(shape), T::default()));
+        }
+
+        let mut parent_start = Vec::with_capacity(ndim);
+        let mut fits_parent = true;
+        let parent_shape = parent.shape();
+        for axis in 0..ndim {
+            let first = self.origin[axis].checked_add(start[axis]).ok_or_else(|| {
+                LatticeError::SliceOutOfBounds {
+                    start: start.to_vec(),
+                    slice_shape: shape.to_vec(),
+                    stride: stride.to_vec(),
+                    lattice_shape: self.shape.clone(),
+                }
+            })?;
+            let last_offset = (shape[axis] - 1)
+                .checked_mul(stride[axis])
+                .and_then(|span| first.checked_add(span))
+                .and_then(|last| last.checked_add(1));
+            if last_offset.is_none_or(|end| end > parent_shape[axis]) {
+                fits_parent = false;
+            }
+            parent_start.push(first);
+        }
+
+        let mut pos = vec![0; ndim];
+        if fits_parent {
+            let mut result = parent.get_slice(&parent_start, shape, stride)?;
+            for (idx, val) in result.indexed_iter_mut() {
+                for (axis, coordinate) in pos.iter_mut().enumerate() {
+                    *coordinate = parent_start[axis] + idx[axis] * stride[axis];
+                }
+                if !self.mask.contains(&pos) {
+                    *val = T::default();
+                }
+            }
+            return Ok(result);
         }
 
         let mut result = ArrayD::from_elem(IxDyn(shape), T::default());
-        let mut pos = vec![0; self.origin.len().min(ndim)];
         for (idx, val) in result.indexed_iter_mut() {
+            let mut valid = true;
             for (axis, coordinate) in pos.iter_mut().enumerate() {
-                *coordinate = self.origin[axis] + start[axis] + idx[axis] * stride[axis];
+                match idx[axis]
+                    .checked_mul(stride[axis])
+                    .and_then(|step| parent_start[axis].checked_add(step))
+                {
+                    Some(p) => *coordinate = p,
+                    None => {
+                        valid = false;
+                        break;
+                    }
+                }
             }
-            if self.mask.contains(&pos) {
+            if valid && self.mask.contains(&pos) {
                 *val = parent.get_at(&pos)?;
             }
         }
@@ -453,5 +535,132 @@ mod tests {
         assert_eq!(lat.get_at(&[2, 2]).unwrap(), 5.0);
         assert_eq!(lat.get_at(&[0, 0]).unwrap(), 0.0);
         assert_eq!(lat.get_at(&[3, 3]).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn sub_lattice_rejects_out_of_bounds_bad_stride_overflow_and_read_only_parent() {
+        let mut lat = ArrayLattice::new(ArrayD::from_shape_fn(IxDyn(&[10, 10]), |idx| {
+            (idx[0] * 10 + idx[1]) as i32
+        }));
+        let region = LCBox::new(vec![2, 3], vec![5, 7], vec![10, 10]);
+        let sub = SubLattice::new(&lat, Box::new(region.clone()));
+
+        assert!(matches!(
+            sub.get_at(&[4, 0]),
+            Err(LatticeError::IndexOutOfBounds { .. })
+        ));
+        assert!(matches!(
+            sub.get_at(&[usize::MAX, 0]),
+            Err(LatticeError::IndexOutOfBounds { .. })
+        ));
+        assert!(matches!(
+            sub.get_slice(&[0, 0], &[2], &[1, 1]),
+            Err(LatticeError::NdimMismatch {
+                expected: 2,
+                got: 1
+            })
+        ));
+        assert!(matches!(
+            sub.get_slice(&[0, 0], &[2, 2], &[0, 1]),
+            Err(LatticeError::InvalidTraversal(_))
+        ));
+        assert!(matches!(
+            sub.get_slice(&[3, 0], &[2, 1], &[1, 1]),
+            Err(LatticeError::SliceOutOfBounds { .. })
+        ));
+        assert!(matches!(
+            sub.get_slice(&[usize::MAX, 0], &[1, 1], &[1, 1]),
+            Err(LatticeError::SliceOutOfBounds { .. })
+        ));
+        assert_eq!(
+            sub.get_slice(&[4, 0], &[0, 2], &[1, 1]).unwrap().shape(),
+            &[0, 2]
+        );
+
+        let before = lat.array().clone();
+        {
+            let mut sub_mut = SubLatticeMut::new(&mut lat, Box::new(region));
+            assert!(matches!(
+                sub_mut.put_at(99, &[]),
+                Err(LatticeError::NdimMismatch {
+                    expected: 2,
+                    got: 0
+                })
+            ));
+            assert!(matches!(
+                sub_mut.put_at(99, &[4, 0]),
+                Err(LatticeError::IndexOutOfBounds { .. })
+            ));
+            assert!(matches!(
+                sub_mut.put_at(99, &[usize::MAX, 0]),
+                Err(LatticeError::IndexOutOfBounds { .. })
+            ));
+        }
+        assert_eq!(lat.array(), &before);
+
+        struct ReadOnlyParent(ArrayLattice<i32>);
+        impl Lattice<i32> for ReadOnlyParent {
+            fn shape(&self) -> &[usize] {
+                self.0.shape()
+            }
+            fn is_writable(&self) -> bool {
+                false
+            }
+            fn get_at(&self, p: &[usize]) -> Result<i32, LatticeError> {
+                self.0.get_at(p)
+            }
+            fn get_slice(
+                &self,
+                s: &[usize],
+                sh: &[usize],
+                st: &[usize],
+            ) -> Result<ArrayD<i32>, LatticeError> {
+                self.0.get_slice(s, sh, st)
+            }
+        }
+        impl LatticeMut<i32> for ReadOnlyParent {
+            fn put_at(&mut self, _: i32, _: &[usize]) -> Result<(), LatticeError> {
+                Err(LatticeError::NotWritable)
+            }
+            fn put_slice(&mut self, _: &ArrayD<i32>, _: &[usize]) -> Result<(), LatticeError> {
+                Err(LatticeError::NotWritable)
+            }
+            fn set(&mut self, _: i32) -> Result<(), LatticeError> {
+                Err(LatticeError::NotWritable)
+            }
+        }
+
+        let mut ro = ReadOnlyParent(ArrayLattice::zeros(vec![6, 6]));
+        let ellipse = LCEllipsoid::new(vec![3.0, 3.0], vec![1.0, 1.0], vec![6, 6]);
+        let mut ro_sub = SubLatticeMut::new(&mut ro, Box::new(ellipse));
+        assert!(!ro_sub.is_writable());
+        assert!(matches!(
+            ro_sub.put_at(1, &[0, 0]),
+            Err(LatticeError::NotWritable)
+        ));
+        assert!(matches!(
+            ro_sub.put_slice(&ndarray::array![[1]].into_dyn(), &[0, 0]),
+            Err(LatticeError::NotWritable)
+        ));
+        assert!(matches!(ro_sub.set(1), Err(LatticeError::NotWritable)));
+    }
+
+    #[test]
+    fn sub_lattice_over_paged_array_delegates_paged_and_slices_in_bulk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub_paged.table");
+        let shape = crate::TiledShape::with_tile_shape(vec![8, 8], vec![4, 4]).unwrap();
+        let mut pa = crate::PagedArray::<i32>::create(shape, &path).unwrap();
+        let data = ArrayD::from_shape_fn(IxDyn(&[8, 8]), |idx| (idx[0] * 10 + idx[1]) as i32);
+        pa.put_slice(&data, &[0, 0]).unwrap();
+        pa.flush().unwrap();
+
+        let region = LCEllipsoid::new(vec![4.0, 4.0], vec![2.0, 2.0], vec![8, 8]);
+        let sub = SubLattice::new(&pa, Box::new(region));
+        assert!(sub.is_paged());
+        let slice = sub.get_slice(&[0, 0], &[5, 5], &[1, 1]).unwrap();
+        assert_eq!(slice[[0, 0]], 0);
+        assert_eq!(slice[[2, 2]], 44);
+        assert_eq!(slice[[0, 2]], 24);
     }
 }

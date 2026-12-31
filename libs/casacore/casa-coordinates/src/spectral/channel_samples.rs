@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use casa_core::measures::frequency::FrequencyRef;
+use casa_core::measures::frequency::{FrequencyRef, MFrequency};
+use casa_core::measures::{
+    MeasFrame, direction_from_record, epoch_from_record, position_from_record,
+};
+use casa_core::{RecordValue, ScalarValue, Value};
 
 use crate::tabular::{has_reversed_pixel_interval, interpolate_samples as interpolate};
 use crate::{CoordinateError, TabularCoordinate};
 
-use super::SpectralCoordinate;
+use super::{SpectralConversion, SpectralCoordinate, parse_frequency_ref_name};
 
 /// Native spectral representation stored in casacore's `nativeType` field.
 /// Internally the coordinate continues to map pixels to frequency.
@@ -37,6 +41,55 @@ impl SpectralNativeType {
             _ => Self::Frequency,
         }
     }
+}
+
+pub(super) fn parse_conversion(
+    rec: &RecordValue,
+) -> Result<Option<SpectralConversion>, CoordinateError> {
+    let Some(Value::Record(conversion)) = rec.get("conversion") else {
+        return Ok(None);
+    };
+    let Some(Value::Record(position_rec)) = conversion.get("position") else {
+        return Ok(None);
+    };
+    // The conversion record must retain its original position and origin.
+    // MeasFrame alone can only serialize the resolved absolute site.
+    if position_rec.get("offset").is_some() {
+        return Err(CoordinateError::InvalidRecord(
+            "spectral conversion position with a reference offset is unsupported (#3195)".into(),
+        ));
+    }
+    let position = position_from_record(position_rec).map_err(|err| {
+        CoordinateError::InvalidRecord(format!("invalid spectral conversion position: {err}"))
+    })?;
+    let Some(Value::Scalar(ScalarValue::String(system))) = conversion.get("system") else {
+        return Ok(None);
+    };
+    // An undefined conversion frame is a declaration, not a physical conversion.
+    if system.eq_ignore_ascii_case("Undefined") {
+        return Ok(None);
+    }
+    let Some(target) = parse_frequency_ref_name(system) else {
+        return Ok(None);
+    };
+    let (Some(Value::Record(direction_rec)), Some(Value::Record(epoch_rec))) =
+        (conversion.get("direction"), conversion.get("epoch"))
+    else {
+        return Ok(None);
+    };
+    let direction = direction_from_record(direction_rec).map_err(|err| {
+        CoordinateError::InvalidRecord(format!("invalid spectral conversion direction: {err}"))
+    })?;
+    let Ok(epoch) = epoch_from_record(epoch_rec) else {
+        return Ok(None);
+    };
+    Ok(Some(SpectralConversion {
+        frequency_ref: target,
+        frame: MeasFrame::new()
+            .with_direction(direction)
+            .with_position(position)
+            .with_epoch(epoch),
+    }))
 }
 
 /// Casacore evaluates a validated table at its original pixels before
@@ -179,15 +232,53 @@ impl SpectralCoordinate {
         self.native_type = native_type;
         self
     }
+
+    pub(super) fn convert_native_to_world(&self, native: f64) -> Result<f64, CoordinateError> {
+        let Some(conversion) = &self.conversion else {
+            return Ok(native);
+        };
+        let native_hz = self.value_in_hz(native)?;
+        let converted_hz = MFrequency::new(native_hz, self.frequency_ref)
+            .convert_to(conversion.frequency_ref, &conversion.frame)
+            .map(|frequency| frequency.hz())
+            .map_err(|err| {
+                CoordinateError::ConversionFailed(format!(
+                    "spectral frame conversion {} -> {} failed: {err}",
+                    self.frequency_ref, conversion.frequency_ref
+                ))
+            })?;
+        self.value_from_hz(converted_hz)
+    }
+
+    pub(super) fn convert_world_to_native(&self, world: f64) -> Result<f64, CoordinateError> {
+        let Some(conversion) = &self.conversion else {
+            return Ok(world);
+        };
+        let world_hz = self.value_in_hz(world)?;
+        let converted_hz = MFrequency::new(world_hz, conversion.frequency_ref)
+            .convert_to(self.frequency_ref, &conversion.frame)
+            .map(|frequency| frequency.hz())
+            .map_err(|err| {
+                CoordinateError::ConversionFailed(format!(
+                    "spectral frame conversion {} -> {} failed: {err}",
+                    conversion.frequency_ref, self.frequency_ref
+                ))
+            })?;
+        self.value_from_hz(converted_hz)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Coordinate, TabularEdit};
+    use casa_core::ArrayValue;
+    use casa_core::measures::MPosition;
+    use casa_core::measures::direction::{DirectionRef, MDirection};
+    use casa_core::measures::epoch::{EpochRef, MEpoch};
 
     #[test]
     fn single_channel_reference_edits_keep_a_constant_and_reject_overflow() {
-        use crate::{Coordinate, TabularEdit};
         let mut axis =
             SpectralCoordinate::from_channel_frequencies(FrequencyRef::LSRK, vec![1450e6], 1420e6)
                 .unwrap();
@@ -246,5 +337,172 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn spectral_conversions_reject_non_finite_and_support_tiny_linear_increments() {
+        let linear = SpectralCoordinate::new(FrequencyRef::LSRK, 1.4e9, 1.0e6, 0.0, 1.42e9);
+        assert!(linear.to_world(&[f64::NAN]).is_err());
+        assert!(linear.to_world(&[f64::INFINITY]).is_err());
+        assert!(linear.to_pixel(&[f64::NAN]).is_err());
+        assert!(linear.to_pixel(&[f64::INFINITY]).is_err());
+
+        let nan_step = SpectralCoordinate::new(FrequencyRef::LSRK, 1.4e9, f64::NAN, 0.0, 1.42e9);
+        assert!(nan_step.to_pixel(&[1.4e9]).is_err());
+        let inf_step =
+            SpectralCoordinate::new(FrequencyRef::LSRK, 1.4e9, f64::INFINITY, 0.0, 1.42e9);
+        assert!(inf_step.to_pixel(&[1.4e9]).is_err());
+
+        let tiny = SpectralCoordinate::new(FrequencyRef::LSRK, 0.0, 1.0e-301, 0.0, 0.0);
+        assert!((tiny.to_pixel(&[5.0e-302]).unwrap()[0] - 0.5).abs() < 1e-12);
+
+        let single =
+            SpectralCoordinate::from_channel_frequencies(FrequencyRef::LSRK, vec![1.4e9], 1.4e9)
+                .unwrap();
+        assert!(single.to_world(&[f64::NAN]).is_err());
+        assert!(single.to_pixel(&[f64::NAN]).is_err());
+    }
+
+    #[test]
+    fn fits_linearized_axis_divides_by_tabular_pixel_spacing() {
+        let spaced = SpectralCoordinate::from_tabular(
+            FrequencyRef::LSRK,
+            vec![0.0, 2.0, 5.0],
+            vec![1.400e9, 1.402e9, 1.405e9],
+            1.400e9,
+            1.0e6,
+            0.0,
+            1.42e9,
+        )
+        .unwrap();
+        assert_eq!(
+            spaced.fits_linearized_axis_hz().unwrap(),
+            (0.0, 1.400e9, 1.0e6)
+        );
+
+        let descending = SpectralCoordinate::from_tabular(
+            FrequencyRef::LSRK,
+            vec![3.0, 1.0, 0.0],
+            vec![1.403e9, 1.401e9, 1.400e9],
+            1.403e9,
+            1.0e6,
+            3.0,
+            1.42e9,
+        )
+        .unwrap();
+        assert_eq!(
+            descending.fits_linearized_axis_hz().unwrap(),
+            (3.0, 1.403e9, 1.0e6)
+        );
+    }
+
+    #[test]
+    fn spectral_record_handles_legacy_lsr_conversion_legacy_linear_units_and_non_finite() {
+        let frame = MeasFrame::new()
+            .with_direction(MDirection::from_angles(1.0, 0.5, DirectionRef::J2000))
+            .with_position(MPosition::new_wgs84(-2.12, 0.71, 1021.0))
+            .with_epoch(MEpoch::from_mjd(58_000.0, EpochRef::UTC));
+        let mut record = SpectralCoordinate::new(FrequencyRef::BARY, 1.4e9, 1.0e6, 0.0, 1.42e9)
+            .with_conversion(FrequencyRef::LSRK, frame)
+            .to_record();
+        if let Some(Value::Record(conv)) = record.get_mut("conversion") {
+            conv.upsert("system", Value::Scalar(ScalarValue::String("LSR".into())));
+        }
+        let restored = SpectralCoordinate::from_record(&record).unwrap();
+        assert_eq!(
+            restored.conversion_frequency_ref(),
+            Some(FrequencyRef::LSRK)
+        );
+
+        // Non-finite linear WCS fields must be rejected.
+        let mut bad_linear =
+            SpectralCoordinate::new(FrequencyRef::LSRK, f64::NAN, 1.0e6, 0.0, 1.42e9).to_record();
+        assert!(SpectralCoordinate::from_record(&bad_linear).is_err());
+        bad_linear = SpectralCoordinate::new(FrequencyRef::LSRK, 1.4e9, f64::INFINITY, 0.0, 1.42e9)
+            .to_record();
+        assert!(SpectralCoordinate::from_record(&bad_linear).is_err());
+
+        // Legacy linear tabular record with tabular.units=["Hz"] and rec.unit="MHz" scales to MHz.
+        let mut legacy = RecordValue::default();
+        legacy.upsert("system", Value::Scalar(ScalarValue::String("LSRK".into())));
+        legacy.upsert("restfreq", Value::Scalar(ScalarValue::Float64(1420.0)));
+        legacy.upsert("unit", Value::Scalar(ScalarValue::String("MHz".into())));
+        let mut tabular = RecordValue::default();
+        tabular.upsert("crval", Value::Array(ArrayValue::from_f64_vec(vec![1.4e9])));
+        tabular.upsert("cdelt", Value::Array(ArrayValue::from_f64_vec(vec![1.0e6])));
+        tabular.upsert("crpix", Value::Array(ArrayValue::from_f64_vec(vec![0.0])));
+        tabular.upsert(
+            "units",
+            Value::Array(ArrayValue::from_string_vec(vec!["Hz".into()])),
+        );
+        tabular.upsert(
+            "pixelvalues",
+            Value::Array(ArrayValue::from_f64_vec(vec![])),
+        );
+        tabular.upsert(
+            "worldvalues",
+            Value::Array(ArrayValue::from_f64_vec(vec![])),
+        );
+        legacy.upsert("tabular", Value::Record(tabular));
+        let legacy_coord = SpectralCoordinate::from_record(&legacy).unwrap();
+        assert_eq!(legacy_coord.reference_value(), vec![1400.0]);
+        assert_eq!(legacy_coord.increment(), vec![1.0]);
+        assert_eq!(legacy_coord.world_frequency_hz(1.0).unwrap(), 1.401e9);
+
+        // Tabular record with overflowing offset (huge crpix) must fail cleanly.
+        let mut overflow_tab = SpectralCoordinate::from_tabular(
+            FrequencyRef::LSRK,
+            vec![1.0e308, 1.0e308 + 1.0e300],
+            vec![1.4e9, 1.5e9],
+            1.4e9,
+            1.0e8,
+            1.0e308,
+            1.42e9,
+        )
+        .unwrap()
+        .to_record();
+        assert!(SpectralCoordinate::from_record(&overflow_tab).is_err());
+
+        // with_live_reference rejects invalid stored unit and non-monotone samples.
+        let bad_unit = SpectralCoordinate::new(FrequencyRef::LSRK, 1.4e9, 1.0e6, 0.0, 1.42e9)
+            .with_unit("bogus");
+        let tab_rec = SpectralCoordinate::from_channel_frequencies(
+            FrequencyRef::LSRK,
+            vec![1.4e9, 1.5e9],
+            1.42e9,
+        )
+        .unwrap()
+        .to_record();
+        assert!(bad_unit.with_live_reference(&tab_rec).is_err());
+        if let Some(Value::Record(t)) = overflow_tab.get_mut("tabular") {
+            t.upsert(
+                "pixelvalues",
+                Value::Array(ArrayValue::from_f64_vec(vec![0.0, 2.0, 1.0, 3.0])),
+            );
+            t.upsert(
+                "worldvalues",
+                Value::Array(ArrayValue::from_f64_vec(vec![1.0, 2.0, 3.0, 4.0])),
+            );
+        }
+        let valid_coord =
+            SpectralCoordinate::from_channel_frequencies(FrequencyRef::LSRK, vec![1.0, 2.0], 1.0)
+                .unwrap();
+        assert!(valid_coord.with_live_reference(&overflow_tab).is_err());
+    }
+
+    #[test]
+    fn live_tabular_edit_validates_scaled_samples_under_linear_transform() {
+        let mut axis = SpectralCoordinate::from_channel_frequencies(
+            FrequencyRef::LSRK,
+            vec![1.0e9, 1.0e9 + 1.0, 1.0e9 + 2.0],
+            1.0e9,
+        )
+        .unwrap()
+        .with_linear_transform(1.0e300)
+        .unwrap();
+        assert!(
+            axis.edit_live_reference(TabularEdit::Increment(1.0e20))
+                .is_err()
+        );
     }
 }

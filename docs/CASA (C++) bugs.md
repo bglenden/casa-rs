@@ -15476,3 +15476,68 @@ When `project=true` and `in` and `out` have different reference frames, `UVWMach
 `PBMath.cc` constructs `WSRT` and `WSRT_LOW` with 4-element `coeff = [0, 0, 0, 1]` and `scale = [0, 0, 0, 0.01891]` (high) / `0.01830` (low) with `isThisVP = True`, while `PBMath1DCosPoly::fillPBArray` raises each cosine to power `j + 1` (1-based) instead of `j` (0-based). Index `j = 3` therefore evaluates `cos^4(scale * r)` in voltage (`cos^8` in power) rather than WSRT's physical `cos^3` voltage / `cos^6` power beam (~15% power difference at `r = 19.668 arcmin*GHz` at `1.4 GHz`, confirmed on the pinned CASA 6.7.6.14 fixture `sm_default_beams_casa.json.gz`: CASA gives `P = 0.56768`, matching quantized `cos^8 = 0.56761` vs physical `cos^6 = 0.65382`). In addition, CASA assigns `IRAM30M` the 15 m / 1 m `IRAMPDB` Airy profile and routes exact `0.5 GHz` `WSRT` to `WSRT` high while `< 0.5 GHz` and `(0.5, 0.8) GHz` route to `WSRT_LOW`.
 
 `casa-rs` reproduces all three behaviors in `primary_beam::{defaults,mod,tabulated}` for CASA 6.7.6.14 parity.
+
+## `CasaImageBeamSet::_transformEllipseByScaling` produces `0/0 = NaN` and severe cancellation near `r == t` (#3394)
+
+- Status: CASA 6.7.6.14 bug corrected in `casa-rs` (`casa_numerics::elliptical_gaussian`)
+- Affected code: casatools `imageanalysis/ImageAnalysis/CasaImageBeamSet.cc` (`_transformEllipseByScaling`)
+
+`_transformEllipseByScaling` computes `j1 = (signed + disc) / disc / 2` and `k1 = (j1*r + j1*t - t) / (2*j1 - 1)`. When `r == t` (for example, a `45°` beam scaled against a circular reference, or any pair with `a / x_scale² == c / y_scale²`), `2*j1 - 1 == 0` evaluates `0/0 = NaN`; when `r == t && s == 0` (exact circle), `disc == 0` yields `0/0 = NaN`; at `45° + 1e-16`, catastrophic cancellation yields `8.0 × 5.66` instead of `12.0 × 6.0`.
+
+`casa-rs` preserves CASA's exact formula where well-conditioned (`|2*j - 1| > 1e-8`) and falls back to exact scale-normalized covariance eigen-decomposition at or near the singularity.
+
+## `CasaImageBeamSet::getCommonBeam` unwrapped `relative_angle` mirrors tilt and bloats beams across the `±90°` PA branch cut (#3394)
+
+- Status: CASA 6.7.6.14 bug; fallback-wrapped in `casa-rs` (`casa_numerics::elliptical_gaussian`), unconditional wrap pending owner decision
+- Affected code: casatools `imageanalysis/ImageAnalysis/CasaImageBeamSet.cc` (`getCommonBeam`, `_transformEllipseByScaling`)
+
+`getCommonBeam` passes unwrapped `diff = pa2 - pa1 ∈ (-π, π)` to `_transformEllipseByScaling`, which chooses the sign of `acos(sqrt(j))` using `theta >= 0`. Whenever `|diff| > π/2` (such as beams at `-70°` and `+70°`, only `40°` apart across East–West), the scaled ellipse tilts the opposite way (`-45.3°` instead of `+85.3°`) and CASA's unbounded `1.001` growth loop bloats it up to 490× (`21.63" × 11.21"` vs optimal `13.27" × 6.88"`, `2.66×` excess area; confirmed on CASA 6.7.6.14 `casa_test_638` at `rel = +96.48°`).
+
+`casa-rs` retains CASA parity when `growth <= 8` succeeds and falls back to `normalize_position_angle(relative_angle)` whenever CASA's wrong-sign branch exhausts `growth_left = 8`, eliminating spurious `Err(NoEnclosure)` failures across `±90°`.
+
+## WCSLIB 8.4 `celset` polar shortcut (`fabs(cos_dp * cos_d0) < 1e-10`) causes 60°–180° RA errors near poles (#3394)
+
+- Status: WCSLIB 8.4 bug corrected in `casa-rs` (`casa_coordinates::direction`)
+- Affected code: WCSLIB 8.4 `cel.c` (`celset`), reproduced via `astropy.wcs`
+
+When `|cos(delta_p) * cos(delta_0)| < 1e-10`, WCSLIB 8.4 `celset` switches prematurely to the exact polar shortcut even when neither `delta_p` nor `delta_0` is `±90°`. For `COD(89.9995°, 0.0001°)` at `CRVAL = [45°, 89.9995°], LONPOLE = 60°, LATPOLE = 0°`, `cos_dp * cos_d0 = 7.62e-11` trips the shortcut and maps `CRPIX` to `RA = 345.0°` (60.0° error); for `CAR` at `CRVAL = [45°, 89.999999999°], LONPOLE = 0°`, `CRPIX` maps to `RA = 225.0°` (180.0° error).
+
+`casa-rs` checks exact `cos_d0 == 0.0` / `cos_dp == 0.0` and evaluates Calabretta & Greisen eq. (10) in homogeneous cancellation-free `atan2` form.
+
+## WCSLIB 8.4 `celset` ignores `LATPOLE ∈ (-90°, +90°)` when `theta_0 = 0°, delta_0 = 0°, LONPOLE = ±90°` (#3394)
+
+- Status: WCSLIB 8.4 bug avoided in `casa-rs` (`casa_coordinates::direction`)
+- Affected code: WCSLIB 8.4 `cel.c` (`celset`), reproduced via `astropy.wcs`
+
+For `CAR` with `CRVAL = [0°, 0°], LONPOLE = 90°, LATPOLE = 30°`, WCSLIB 8.4 returns `euler = [270°, 0°, 90°]` (`delta_p = +90°`, `latpreq = 1`), contradicting Calabretta & Greisen (2002) §2.3 (`delta_p = LATPOLE = 30°`, `latpreq = 2`). `casa-rs` (`compute_native_pole`) follows Paper II §2.3 directly.
+
+## casacore `DirectionCoordinate::setLinearTransform` rejects invertible 90°-rotated non-unit PC matrices (#3394)
+
+- Status: casacore bug preserved in `casa-rs` for `coordsys` parity (`casa_coordinates::direction`)
+- Affected code: casacore `coordinates/Coordinates/DirectionCoordinate.cc` (`setLinearTransform`)
+
+Because casacore normalizes PC rows using `sign(pc(i, i))`, valid invertible 90°-rotated non-unit matrices such as `[[0, 2], [1, 0]]` (`det = -2`) fail with `"Linear transformation matrix is singular"` (reproduced in CASA 6.7.6.14 `test_coordsys_linear_transform.py`). `casa-rs` preserves this check in `with_normalized_pc_matrix` for `coordsys` API parity.
+
+## `VisModelData::putModel` double-counts overlapping entries on shared `SOURCE` rows and `addToRec` uses substring/single-pass relabeling (#3394)
+
+- Status: CASA 6.7.6.14 bugs corrected in `casa-rs`; `clearModel` dangling MAIN pointer preserved for parity (`casa_ms::virtual_model`)
+- Affected code: CASA `synthesis/TransformMachines2/VisModelData.cc` (`putModel`, `addToRec`, `removeFTFromRec`, `clearModel`, `deleteDiskImage`)
+
+When `incremental = false` writes a new model key onto a `SOURCE` row shared by multiple fields, `VisModelData::putModel` (`firstSourceRowRecord`) appends without pruning overlapping entries from the shared row, causing 2× flux double-counting. In addition, `addToRec`/`removeFTFromRec` match fields by substring `contains("ft_")` / `contains("cl_")` and relabel in a single pass that can collide on out-of-order entries, and `deleteDiskImage` deletes any `diskimage` path regardless of directory. `casa-rs` prunes overlapping entries on non-incremental shared-SOURCE puts, matches exact `ft_<digits>`/`cl_<digits>` prefixes with two-pass collision-free relabeling, and restricts grid deletion to non-symlink `FT_MODEL*` tables inside MS/SOURCE directories while preserving CASA's `clearModel` dangling MAIN pointer behavior for parity.
+
+## `DerivedMC::MSCalEngine` converts dynamic non-model `FIELD.PHASE_DIR` at MJD 0 on row 0 and omits negative ID bounds checks (#3394)
+
+- Status: casacore bugs corrected in `casa-rs` (`casa_ms::derived`)
+- Affected code: casacore `derivedmscal/DerivedMC/MSCalEngine.cc:216,220,232,238-248` (`5db71fff`)
+
+For dynamic non-model direction references (`AZEL`, `HADEC`, `APP`, `TOPO`, `ITRF`), `dir.isModel()` is `false`, so `MSCalEngine::setData` converts `FIELD.PHASE_DIR` to J2000 at line 241 before calling `itsFrame.resetEpoch(epoch)` at line 254, evaluating the first row against the default `MEpoch()` = MJD 0 (1858-11-17). Separately, `AlwaysAssert(antId < int(itsAntPos[calInx].size()))` and `AlwaysAssert(fieldId < int(itsFieldDir[calInx].size()))` omit `>= 0` checks, permitting out-of-bounds negative indexing into `std::vector`.
+
+`casa-rs` converts non-model dynamic field directions using `FIELD.TIME` (in `FIELD.TIME`'s own `EpochRef`) and rejects negative `FIELD_ID`, `ANTENNA1`, and `ANTENNA2` values cleanly. Note also that `MSCalEngine::getNewUVW` (`UVW_J2000`) uses baseline sign `pos2 - pos1`, opposite to `MAIN.UVW` / `MSUVWGenerator` / `FixVis::calc_uvw` (`pos1 - pos2`); `casa-rs` preserves both conventions.
+
+## `MSDerivedValues::setRestFrequency` off-by-one OOB read and broken `operator=` (#3394)
+
+- Status: verified upstream casacore bugs (not ported to `casa-rs`)
+- Affected code: casacore `ms/MSOper/MSDerivedValues.cc:49-59,135-139` (`5db71fff`)
+
+`MSDerivedValues::setRestFrequency` checks `static_cast<unsigned int>(whichline) <= restFreqVec.nelements()` instead of `<`, allowing an out-of-bounds read at `restFreqVec[restFreqVec.nelements()]`. `MSDerivedValues::operator=` copies only `antenna_p`, `mount_p`, and `radialVelocityType_p` before calling `init()`, silently dropping antenna positions, observatory position, field center, MS handle, and rest frequency.
+

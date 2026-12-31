@@ -166,7 +166,11 @@ struct Key {
 
 impl Key {
     fn cache_bytes(&self) -> usize {
-        PLAN_PAIR_BYTES.max(long_axis_bytes(self.shape))
+        let axis_shape = match self.kind {
+            PlanKind::Complex1dMany { .. } => [self.shape[0], 1],
+            PlanKind::Complex2d | PlanKind::Real2d => self.shape,
+        };
+        PLAN_PAIR_BYTES.max(long_axis_bytes(axis_shape))
     }
 }
 
@@ -465,7 +469,7 @@ unsafe impl<T: FftScalar> Sync for Plans<T> {}
 
 impl<T: FftScalar> Drop for Plans<T> {
     fn drop(&mut self) {
-        let _guard = PLANNER.lock().expect("FFTW planner lock poisoned");
+        let _guard = PLANNER.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: these owned plans have no remaining Arc execution owners.
         unsafe {
             T::destroy(self.forward);
@@ -488,11 +492,26 @@ impl<T: FftScalar> Plans<T> {
         }
         // SAFETY: FFTW planner and global thread settings are serialized.
         unsafe { T::set_threads(threads) };
-        let mut scratch = vec![Complex::<T>::default(); elements + ALIGNMENT_SLOTS];
-        let pointer = (0..ALIGNMENT_SLOTS)
+        // Complex<T> is #[repr(C)] with size 2 * size_of::<T>() and alignment
+        // align_of::<T>(). Stepping by T visits every valid alignment class
+        // (including 8 mod 16 for f64 and 4/12 mod 16 for f32) within the exact
+        // same byte budget accounted by planning_bytes::<T>(elements).
+        const {
+            assert!(size_of::<Complex<T>>() == 2 * size_of::<T>());
+            assert!(align_of::<Complex<T>>() == align_of::<T>());
+        }
+        let scalar_slots = 2 * ALIGNMENT_SLOTS;
+        let scratch_scalars = elements
+            .checked_add(ALIGNMENT_SLOTS)
+            .and_then(|complex_count| complex_count.checked_mul(2))
+            .ok_or(FftError::InvalidShape)?;
+        let mut scratch = vec![T::default(); scratch_scalars];
+        let pointer = (0..scalar_slots)
             .map(|offset| {
-                // SAFETY: the allocation contains at least elements + ALIGNMENT_SLOTS entries.
-                unsafe { scratch.as_mut_ptr().add(offset) }
+                // SAFETY: `scratch` holds `2 * (elements + ALIGNMENT_SLOTS)` scalars
+                // of `T`, so each offset in `0..2 * ALIGNMENT_SLOTS` is aligned for
+                // `Complex<T>` and leaves at least `elements` complex values.
+                unsafe { scratch.as_mut_ptr().add(offset).cast::<Complex<T>>() }
             })
             .find(|&pointer| T::alignment(pointer) == key.alignment)
             .ok_or(FftError::PlanningFailed)?;
@@ -639,6 +658,7 @@ impl<T: FftScalar> Fft2<T> {
     /// Select heuristic planning for short-lived operators with few transforms.
     /// The backend, transform semantics, and bounded cache remain unchanged.
     #[doc(hidden)]
+    #[must_use]
     pub fn with_estimated_plan(mut self) -> Self {
         self.estimate = true;
         self.current = None;
@@ -724,6 +744,14 @@ pub struct RealFft2<T: FftScalar> {
 impl<T: FftScalar> RealFft2<T> {
     /// Validate the logical shape with an explicit native FFT thread count.
     pub fn with_threads(shape: [usize; 2], threads: usize) -> Result<Self, FftError> {
+        // FFTW's rdft2_pad computes `2 * (shape[1] / 2 + 1)` in signed `c_int`.
+        let padded_cols = (shape[1] / 2)
+            .checked_add(1)
+            .and_then(|cols| cols.checked_mul(2))
+            .ok_or(FftError::InvalidShape)?;
+        if c_int::try_from(padded_cols).is_err() {
+            return Err(FftError::InvalidShape);
+        }
         let elements = Self::spectrum_len(shape).ok_or(FftError::InvalidShape)?;
         Ok(Self {
             fft: Fft2::for_storage(shape, threads, elements)?,
@@ -731,6 +759,7 @@ impl<T: FftScalar> RealFft2<T> {
     }
 
     /// Use FFTW's inexpensive planning policy for a bounded transform sequence.
+    #[must_use]
     pub fn with_estimated_plan(mut self) -> Self {
         self.fft = self.fft.with_estimated_plan();
         self
@@ -749,6 +778,9 @@ impl<T: FftScalar> RealFft2<T> {
     /// `None` when the count overflows.
     #[must_use]
     pub const fn spectrum_len(shape: [usize; 2]) -> Option<usize> {
+        if shape[0] == 0 || shape[1] == 0 {
+            return Some(0);
+        }
         shape[0].checked_mul(shape[1] / 2 + 1)
     }
 
@@ -834,13 +866,20 @@ impl<T: FftScalar> Fft1Many<T> {
         dist: usize,
         threads: usize,
     ) -> Result<Self, FftError> {
+        // FFTW's `plan_many_dft` multiplies complex `stride` and `dist` by 2 in
+        // signed `c_int` before sign-extending to `ptrdiff_t`.
+        let fits_doubled_c_int = |v: usize| {
+            v.checked_mul(2)
+                .is_some_and(|doubled| c_int::try_from(doubled).is_ok())
+        };
         if transform_len == 0
             || howmany == 0
             || stride == 0
             || dist == 0
-            || [transform_len, howmany, stride, dist]
-                .into_iter()
-                .any(|v| c_int::try_from(v).is_err())
+            || c_int::try_from(transform_len).is_err()
+            || c_int::try_from(howmany).is_err()
+            || !fits_doubled_c_int(stride)
+            || !fits_doubled_c_int(dist)
             || has_overlapping_many_layout(transform_len, howmany, stride, dist)
         {
             return Err(FftError::InvalidShape);
@@ -1284,6 +1323,165 @@ mod tests {
                             "len={len} howmany={howmany} stride={stride} dist={dist}"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_valid_alignment_classes_plan_and_roundtrip_for_f64_and_f32() {
+        fn verify_alignments<T: FftScalar + From<i8>>(
+            offsets: usize,
+            expected_classes: &[c_int],
+            tol: f64,
+            to_f64: impl Fn(Complex<T>) -> Complex<f64>,
+        ) {
+            let mut backing = vec![T::default(); 32 * 2 + offsets];
+            let mut seen = std::collections::HashSet::new();
+            for offset in 0..offsets {
+                // SAFETY: `backing` holds >= 15 `Complex<T>` values from `offset`, aligned to `T`.
+                let slice = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        backing.as_mut_ptr().add(offset).cast::<Complex<T>>(),
+                        15,
+                    )
+                };
+                seen.insert(T::alignment(slice.as_mut_ptr()));
+                for (i, slot) in slice.iter_mut().enumerate() {
+                    *slot = Complex::new(T::from((i as i8) - 5), T::from((i % 5) as i8));
+                }
+                let orig = slice.to_vec();
+                let mut fft2 = Fft2::<T>::with_threads([3, 5], 1)
+                    .unwrap()
+                    .with_estimated_plan();
+                fft2.transform(slice, false).unwrap();
+                fft2.transform(slice, true).unwrap();
+                for (got, want) in slice.iter().zip(&orig) {
+                    assert!((to_f64(*got) / 15.0 - to_f64(*want)).norm() < tol);
+                }
+
+                let mut many = Fft1Many::<T>::with_threads(5, 3, 1, 5, 1)
+                    .unwrap()
+                    .with_estimated_plan();
+                slice.copy_from_slice(&orig);
+                many.transform(slice, false).unwrap();
+                many.transform(slice, true).unwrap();
+                for (got, want) in slice.iter().zip(&orig) {
+                    assert!((to_f64(*got) / 5.0 - to_f64(*want)).norm() < tol);
+                }
+
+                let mut rfft = RealFft2::<T>::with_threads([3, 5], 1)
+                    .unwrap()
+                    .with_estimated_plan();
+                let rslice = &mut slice[..rfft.storage_len()];
+                rslice.copy_from_slice(&orig[..rfft.storage_len()]);
+                rfft.forward(rslice).unwrap();
+                rfft.inverse(rslice).unwrap();
+            }
+            assert!(
+                expected_classes.iter().all(|a| seen.contains(a)),
+                "missing alignment classes: expected {expected_classes:?}, saw {seen:?}"
+            );
+        }
+
+        verify_alignments::<f64>(4, &[0, 8], 1e-11, |z| z);
+        verify_alignments::<f32>(8, &[0, 4, 8, 12], 1e-4, |z| {
+            Complex::new(f64::from(z.re), f64::from(z.im))
+        });
+    }
+
+    #[test]
+    fn rejects_fftw_doubled_c_int_overflows_and_handles_zero_spectrum_len() {
+        assert_eq!(RealFft2::<f64>::spectrum_len([0, 4]), Some(0));
+        assert_eq!(RealFft2::<f64>::spectrum_len([4, 0]), Some(0));
+        assert_eq!(RealFft2::<f64>::spectrum_len([0, 0]), Some(0));
+        assert_eq!(RealFft2::<f64>::spectrum_len([usize::MAX, 2]), None);
+
+        for cols in [i32::MAX as usize, (i32::MAX - 1) as usize] {
+            assert_eq!(
+                RealFft2::<f32>::with_threads([1, cols], 1).unwrap_err(),
+                FftError::InvalidShape
+            );
+        }
+        let half_max_plus_one = (i32::MAX as usize) / 2 + 1;
+        for (h, s, d) in [
+            (1, half_max_plus_one, 1),
+            (1, 1, half_max_plus_one),
+            (2, 1, half_max_plus_one),
+        ] {
+            assert_eq!(
+                Fft1Many::<f32>::with_threads(1, h, s, d, 1).unwrap_err(),
+                FftError::InvalidShape
+            );
+        }
+        assert!(Fft1Many::<f32>::with_threads(1, 1, half_max_plus_one - 1, 1, 1).is_ok());
+
+        let key = Key {
+            shape: [64, 120_000],
+            alignment: 0,
+            threads: 1,
+            kind: PlanKind::Complex1dMany {
+                stride: 1,
+                dist: 64,
+            },
+            estimate: true,
+        };
+        assert_eq!(key.cache_bytes(), PLAN_PAIR_BYTES);
+    }
+
+    #[test]
+    fn real_fft_1d_axis_edges_nyquist_symmetry_and_nan_padding_invariance() {
+        for shape in [[1, 5], [5, 1], [1, 6], [6, 1], [4, 5], [5, 6]] {
+            let mut fft = RealFft2::<f64>::with_threads(shape, 1)
+                .unwrap()
+                .with_estimated_plan();
+            let stride = fft.real_row_stride();
+            let initial: Vec<_> = (0..shape[0] * shape[1])
+                .map(|i| Complex::new(((i * 5 + 1) % 13) as f64 - 6.0, 0.0))
+                .collect();
+            let mut storage = vec![Complex::new(f64::NAN, f64::NAN); fft.storage_len()];
+            for x in 0..shape[0] {
+                for y in 0..shape[1] {
+                    let offset = x * stride + y;
+                    let value = initial[x * shape[1] + y].re;
+                    if offset.is_multiple_of(2) {
+                        storage[offset / 2].re = value;
+                    } else {
+                        storage[offset / 2].im = value;
+                    }
+                }
+            }
+            fft.forward(&mut storage).unwrap();
+            let expected = direct(&initial, shape, false);
+            let spec_cols = shape[1] / 2 + 1;
+            for x in 0..shape[0] {
+                for y in 0..spec_cols {
+                    let got = storage[x * spec_cols + y];
+                    assert!(got.re.is_finite() && got.im.is_finite());
+                    assert!((got - expected[x * shape[1] + y]).norm() < 1e-10);
+                }
+            }
+            assert!(storage[0].im.abs() < 1e-12);
+            if shape[0].is_multiple_of(2) {
+                assert!(storage[(shape[0] / 2) * spec_cols].im.abs() < 1e-12);
+            }
+            if shape[1].is_multiple_of(2) {
+                assert!(storage[shape[1] / 2].im.abs() < 1e-12);
+                if shape[0].is_multiple_of(2) {
+                    assert!(storage[(shape[0] / 2) * spec_cols + shape[1] / 2].im.abs() < 1e-12);
+                }
+            }
+            fft.inverse(&mut storage).unwrap();
+            let norm = (shape[0] * shape[1]) as f64;
+            for x in 0..shape[0] {
+                for y in 0..shape[1] {
+                    let offset = x * stride + y;
+                    let actual = if offset.is_multiple_of(2) {
+                        storage[offset / 2].re
+                    } else {
+                        storage[offset / 2].im
+                    };
+                    assert!((actual / norm - initial[x * shape[1] + y].re).abs() < 1e-11);
                 }
             }
         }

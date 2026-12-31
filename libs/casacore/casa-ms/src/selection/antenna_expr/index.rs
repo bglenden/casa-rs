@@ -89,29 +89,51 @@ impl<'r, 'a> AntennaIndex<'r, 'a> {
     /// the decimal names instead, so the work and memory do not grow with
     /// the range width (`0~2147483646` costs what `0~1` does).
     pub(super) fn integer_range(&self, start: i32, end: i32) -> Vec<usize> {
-        let mut ids = Vec::new();
-        let existing = usize::try_from(start.max(0)).unwrap_or(0)
-            ..usize::try_from(end.saturating_add(1).max(0))
-                .unwrap_or(0)
-                .min(self.rows.len());
-        for id in existing.clone() {
-            let mut digits = DecimalBuffer::default();
-            let decimal = digits.format(i64::try_from(id).unwrap_or(i64::MAX));
-            ids.push(self.first_antenna_name(decimal).unwrap_or(id));
+        let start_i64 = i64::from(start);
+        let end_i64 = i64::from(end);
+        let existing_start = usize::try_from(start_i64.max(0))
+            .unwrap_or(usize::MAX)
+            .min(self.rows.len());
+        let existing_end = if end_i64 < 0 {
+            0
+        } else {
+            usize::try_from(end_i64 + 1)
+                .unwrap_or(usize::MAX)
+                .min(self.rows.len())
         }
+        .max(existing_start);
+        let existing = existing_start..existing_end;
+
         // Integers outside the existing IDs reach an antenna only by name.
+        // Sort and deduplicate by integer value so the emitted order matches
+        // casacore's ascending `for (i = start; i <= end; ++i)` loop.
+        let mut named: Vec<(i64, usize)> = Vec::new();
         for row in self.rows {
             for text in [row.name, row.station] {
                 let Some(value) = canonical_integer(text) else {
                     continue;
                 };
-                let in_range = (i64::from(start)..=i64::from(end)).contains(&value);
                 let existing_id = usize::try_from(value).is_ok_and(|id| existing.contains(&id));
-                if in_range && !existing_id {
-                    ids.extend(self.first_antenna_name(text));
+                if (start_i64..=end_i64).contains(&value)
+                    && !existing_id
+                    && let Some(first) = self.first_antenna_name(text)
+                {
+                    named.push((value, first));
                 }
             }
         }
+        named.sort_unstable_by_key(|&(value, _)| value);
+        named.dedup_by_key(|entry| entry.0);
+
+        let split = named.partition_point(|&(value, _)| value < existing_start as i64);
+        let mut ids = Vec::with_capacity(named.len() + existing.len());
+        ids.extend(named[..split].iter().map(|&(_, id)| id));
+        for id in existing {
+            let mut digits = DecimalBuffer::default();
+            let decimal = digits.format(i64::try_from(id).unwrap_or(i64::MAX));
+            ids.push(self.first_antenna_name(decimal).unwrap_or(id));
+        }
+        ids.extend(named[split..].iter().map(|&(_, id)| id));
         ids
     }
 
@@ -183,4 +205,45 @@ pub(super) fn c_atof(lexeme: &str) -> f64 {
         .find(['D', 'd'])
         .map_or(lexeme, |exponent| &lexeme[..exponent]);
     mantissa.parse::<f64>().unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::selection::antenna_expr::resolve_reference_antennas;
+
+    fn ant(name: &'static str, station: &'static str) -> AntennaRow<'static> {
+        AntennaRow {
+            name,
+            station,
+            position_m: [0.0; 3],
+        }
+    }
+
+    #[test]
+    fn integer_range_emits_named_antennas_in_ascending_numeric_order_without_duplicates() {
+        let rows = [
+            ant("12", "S0"),
+            ant("10", "10"),
+            ant("11", "S2"),
+            ant("10", "S3"),
+        ];
+        let index = AntennaIndex::new(&rows);
+        assert_eq!(index.integer_range(10, 12), vec![1, 2, 0]);
+        assert_eq!(
+            resolve_reference_antennas(&rows, "10~12").unwrap(),
+            vec![1, 2, 0]
+        );
+    }
+
+    #[test]
+    fn integer_range_orders_negative_named_antennas_before_existing_ids() {
+        let rows = [ant("ea01", "S0"), ant("-1", "S1"), ant("10", "S2")];
+        let index = AntennaIndex::new(&rows);
+        assert_eq!(index.integer_range(-2, 10), vec![1, 0, 1, 2, 2]);
+        assert_eq!(
+            resolve_reference_antennas(&rows, "4294967295~10").unwrap(),
+            vec![1, 0, 2]
+        );
+    }
 }

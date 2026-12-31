@@ -79,17 +79,23 @@ impl Roles {
         weights_per_channel: bool,
         per_sample_scalars: usize,
     ) -> usize {
-        let cell = channels * correlations;
+        let cell = channels.saturating_mul(correlations);
         let weights = if weights_per_channel {
             cell
         } else {
             correlations
         };
-        usize::from(self.values) * cell * 8
-            + usize::from(self.flags) * cell
-            + usize::from(self.weights) * weights * 4
-            + usize::from(self.uvw) * 3 * 8
-            + per_sample_scalars * 8
+        usize::from(self.values)
+            .saturating_mul(cell)
+            .saturating_mul(8)
+            .saturating_add(usize::from(self.flags).saturating_mul(cell))
+            .saturating_add(
+                usize::from(self.weights)
+                    .saturating_mul(weights)
+                    .saturating_mul(4),
+            )
+            .saturating_add(usize::from(self.uvw).saturating_mul(3 * 8))
+            .saturating_add(per_sample_scalars.saturating_mul(8))
     }
 
     /// Bytes one time of these roles occupies in a batch besides its
@@ -99,10 +105,10 @@ impl Roles {
     #[must_use]
     pub fn time_bytes(&self, per_time_scalars: usize) -> usize {
         size_of::<f64>()
-            + size_of::<FieldId>()
-            + usize::from(self.scan) * size_of::<ScanId>()
-            + per_time_scalars * 8
-            + size_of::<GroupFragment>()
+            .saturating_add(size_of::<FieldId>())
+            .saturating_add(usize::from(self.scan).saturating_mul(size_of::<ScanId>()))
+            .saturating_add(per_time_scalars.saturating_mul(8))
+            .saturating_add(size_of::<GroupFragment>())
     }
 }
 
@@ -329,7 +335,7 @@ pub enum Grouping {
 /// index with the grid's own values, so its ends are exactly those times;
 /// one range serves every partition of a request, so a calibration solution
 /// interval selects the same epochs in each spectral window.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TimeRange {
     /// The time scale of the epochs.
     pub scale: EpochRef,
@@ -369,26 +375,13 @@ impl TimeRange {
             end_s: at(times.end),
         }
     }
-}
 
-impl TimeRange {
     /// Whether `other` counts its epochs from the same origin on the same
     /// scale, so the two compare offset for offset.
     #[must_use]
     pub fn same_frame(&self, other: &Self) -> bool {
-        self.scale == other.scale && same_origin(self.origin, other.origin)
+        self.scale == other.scale && self.origin == other.origin
     }
-}
-
-impl PartialEq for TimeRange {
-    fn eq(&self, other: &Self) -> bool {
-        self.same_frame(other) && self.start_s == other.start_s && self.end_s == other.end_s
-    }
-}
-
-/// Whether two origins are the same epoch, part for part.
-fn same_origin(a: MjdHighPrec, b: MjdHighPrec) -> bool {
-    a.day() == b.day() && a.frac() == b.frac()
 }
 
 /// The times a traversal reads.
@@ -421,7 +414,7 @@ impl TimeSelection {
             return Ok(0..times_s.len());
         };
         let invalid = |reason: String| ObservationError::InvalidRequest { reason };
-        if range.scale != entry.time_scale || !same_origin(range.origin, entry.time_origin) {
+        if range.scale != entry.time_scale || range.origin != entry.time_origin {
             return Err(invalid(format!(
                 "the time range is stated in {:?} from MJD {} + {}, the partition's times in {:?} \
                  from MJD {} + {}: a range is stated in its partitions' scale and origin",
@@ -521,9 +514,10 @@ impl AccessRequest {
     ///
     /// When the partition lacks the data group or a requested product, the
     /// channel window is empty or outside the partition, no product is
-    /// requested, or the time selection is refused
-    /// ([`TimeSelection::indices`]); [`ObservationError::InvalidStore`]
-    /// when `fields` has not one field per time.
+    /// requested, a [`Grouping::TimeBins`] width is not positive, or the
+    /// time selection is refused ([`TimeSelection::indices`]);
+    /// [`ObservationError::InvalidStore`] when `fields` has not one field
+    /// per time or the partition declares no correlation products.
     pub fn resolve(
         &self,
         entry: &PartitionEntry,
@@ -542,6 +536,18 @@ impl AccessRequest {
                     times_s.len()
                 ),
             });
+        }
+        if entry.correlations.is_empty() {
+            return Err(ObservationError::InvalidStore {
+                reason: "the partition has no correlation products".to_string(),
+            });
+        }
+        if let Grouping::TimeBins { width_s, .. } = self.grouping
+            && (width_s.is_nan() || width_s <= 0.0)
+        {
+            return Err(invalid(format!(
+                "time-bin width {width_s} s is not positive"
+            )));
         }
         if self.channels.is_empty() || self.channels.end > entry.frequencies_hz.len() {
             return Err(invalid(format!(
@@ -666,7 +672,7 @@ impl PartitionEstimate {
     /// Samples per full batch.
     #[must_use]
     pub fn samples_per_batch(&self) -> usize {
-        self.times_per_batch * self.baselines
+        self.times_per_batch.saturating_mul(self.baselines)
     }
 
     /// Bytes the arrays of a full batch hold, exactly as
@@ -675,32 +681,45 @@ impl PartitionEstimate {
     /// this traversal.
     #[must_use]
     pub fn buffer_bytes(&self) -> usize {
-        self.times_per_batch * (self.baselines * self.bytes_per_sample + self.bytes_per_time)
+        self.times_per_batch.saturating_mul(
+            self.baselines
+                .saturating_mul(self.bytes_per_sample)
+                .saturating_add(self.bytes_per_time),
+        )
     }
 
     /// Bytes per time the budget counts: the batch's, samples and time,
     /// and the cursor's scratch for it.
     #[must_use]
     pub fn held_bytes_per_time(&self) -> usize {
-        self.baselines * (self.bytes_per_sample + self.scratch_bytes_per_sample)
-            + self.bytes_per_time
+        self.baselines
+            .saturating_mul(
+                self.bytes_per_sample
+                    .saturating_add(self.scratch_bytes_per_sample),
+            )
+            .saturating_add(self.bytes_per_time)
     }
 
     /// Bytes a full batch, its scratch and any retained chunk row hold.
     /// At most the request's budget.
     #[must_use]
     pub fn held_bytes(&self) -> usize {
-        self.times_per_batch * self.held_bytes_per_time() + self.chunk_row_cache_bytes
+        self.times_per_batch
+            .saturating_mul(self.held_bytes_per_time())
+            .saturating_add(self.chunk_row_cache_bytes)
     }
 
     /// Decoded elements per selected element.
     #[must_use]
     pub fn amplification(&self) -> f64 {
-        amplification(self.decoded_elements, self.selected_elements)
+        amplification(
+            self.decoded_elements as u128,
+            self.selected_elements as u128,
+        )
     }
 }
 
-fn amplification(decoded: usize, selected: usize) -> f64 {
+fn amplification(decoded: u128, selected: u128) -> f64 {
     if selected == 0 {
         0.0
     } else {
@@ -720,7 +739,9 @@ pub fn times_per_batch(
     held_bytes_per_time: usize,
     times: usize,
 ) -> Result<usize, ObservationError> {
-    let fit = (batch_bytes / held_bytes_per_time.max(1)).min(times);
+    let fit = batch_bytes
+        .checked_div(held_bytes_per_time)
+        .map_or(times, |fit| fit.min(times));
     if fit == 0 && times > 0 {
         return Err(ObservationError::InvalidRequest {
             reason: format!(
@@ -744,13 +765,17 @@ impl Estimate {
     /// Samples over the set.
     #[must_use]
     pub fn samples(&self) -> usize {
-        self.partitions.iter().map(|p| p.times * p.baselines).sum()
+        self.partitions.iter().fold(0usize, |total, partition| {
+            total.saturating_add(partition.times.saturating_mul(partition.baselines))
+        })
     }
 
     /// Batches over the set.
     #[must_use]
     pub fn batches(&self) -> usize {
-        self.partitions.iter().map(|p| p.batches).sum()
+        self.partitions.iter().fold(0usize, |total, partition| {
+            total.saturating_add(partition.batches)
+        })
     }
 
     /// The largest full batch's arrays over the set
@@ -781,16 +806,24 @@ impl Estimate {
     /// Read units over the set.
     #[must_use]
     pub fn decode_units(&self) -> usize {
-        self.partitions.iter().map(|p| p.decode_units).sum()
+        self.partitions.iter().fold(0usize, |total, partition| {
+            total.saturating_add(partition.decode_units)
+        })
     }
 
     /// Decoded elements per selected element over the set.
     #[must_use]
     pub fn amplification(&self) -> f64 {
-        amplification(
-            self.partitions.iter().map(|p| p.decoded_elements).sum(),
-            self.partitions.iter().map(|p| p.selected_elements).sum(),
-        )
+        let (decoded, selected) =
+            self.partitions
+                .iter()
+                .fold((0u128, 0u128), |(decoded, selected), partition| {
+                    (
+                        decoded.saturating_add(partition.decoded_elements as u128),
+                        selected.saturating_add(partition.selected_elements as u128),
+                    )
+                });
+        amplification(decoded, selected)
     }
 }
 
@@ -821,15 +854,15 @@ pub struct IoCounters {
 impl IoCounters {
     /// Add `more` to these counters.
     pub fn add(&mut self, more: Self) {
-        self.batches += more.batches;
-        self.read_calls += more.read_calls;
-        self.decode_units += more.decode_units;
+        self.batches = self.batches.saturating_add(more.batches);
+        self.read_calls = self.read_calls.saturating_add(more.read_calls);
+        self.decode_units = self.decode_units.saturating_add(more.decode_units);
         self.peak_chunk_row_cache_bytes = self
             .peak_chunk_row_cache_bytes
             .max(more.peak_chunk_row_cache_bytes);
-        self.delivered_bytes += more.delivered_bytes;
-        self.copied_elements += more.copied_elements;
-        self.buffer_growths += more.buffer_growths;
+        self.delivered_bytes = self.delivered_bytes.saturating_add(more.delivered_bytes);
+        self.copied_elements = self.copied_elements.saturating_add(more.copied_elements);
+        self.buffer_growths = self.buffer_growths.saturating_add(more.buffer_growths);
     }
 }
 
@@ -942,5 +975,220 @@ mod tests {
         assert_eq!(times_per_batch(usize::MAX, time, 12).expect("fit"), 12);
         assert!(times_per_batch(time - 1, time, 12).is_err());
         assert_eq!(times_per_batch(0, time, 0).expect("empty"), 0);
+        assert_eq!(times_per_batch(0, 0, 5).expect("zero per time"), 5);
+    }
+
+    #[test]
+    fn resolve_validates_groups_channels_correlations_and_store_invariants() {
+        let origin = MjdHighPrec::new(0.0, 0.0);
+        let mut part = entry(EpochRef::UTC, origin);
+        part.frequencies_hz = vec![1.0e9, 1.1e9, 1.2e9];
+        part.correlations = vec![Correlation::XX, Correlation::XY, Correlation::YY];
+        part.data_groups.push(crate::DataGroupEntry {
+            name: "base".to_string(),
+            visibilities: "VISIBILITY".to_string(),
+            flags: "FLAG".to_string(),
+            weights: "WEIGHT".to_string(),
+            uvw: "UVW".to_string(),
+            units: crate::VisibilityUnits::Undeclared,
+            uvw_frame: crate::UvwFrame {
+                effective: casa_core::measures::direction::DirectionRef::J2000,
+                stored_label: None,
+            },
+        });
+        let times = [10.0, 20.0, 30.0];
+        let fields = [FieldId(0), FieldId(1), FieldId(0)];
+        let base_req = AccessRequest {
+            partitions: vec![PartitionId(0)],
+            data_group: "base".to_string(),
+            roles: Roles::PAYLOAD,
+            weights: WeightRequest::Stored,
+            channels: 0..3,
+            times: TimeSelection::All,
+            fields: FieldSelection::All,
+            correlations: CorrelationRequest::ALL,
+            grouping: Grouping::None,
+            batch_bytes: 1024,
+        };
+
+        // Subset deduplicates, reorders to partition order, and sets flags_from_all.
+        let subset = AccessRequest {
+            correlations: CorrelationRequest {
+                deliver: Deliver::These(vec![Correlation::YY, Correlation::XX, Correlation::YY]),
+                flags_from: FlagsFrom::All,
+            },
+            fields: FieldSelection::Only(vec![FieldId(0)]),
+            grouping: Grouping::TimeBins {
+                width_s: f64::INFINITY,
+                combine_fields: false,
+                combine_scans: false,
+            },
+            ..base_req.clone()
+        }
+        .resolve(&part, &times, &fields)
+        .expect("subset resolves");
+        assert!(subset.correlations.fits(&part));
+        assert_eq!(
+            subset.correlations.products(&part),
+            &[Correlation::XX, Correlation::YY]
+        );
+        assert_eq!(subset.correlations.indices(), Some(&[0, 2][..]));
+        assert!(subset.flags_from_all);
+        assert_eq!(subset.times.runs(), &[0..1, 2..3]);
+
+        // Requesting all products via These collapses to CorrelationAxis::All.
+        let all_via_these = AccessRequest {
+            correlations: CorrelationRequest {
+                deliver: Deliver::These(vec![Correlation::YY, Correlation::XX, Correlation::XY]),
+                flags_from: FlagsFrom::All,
+            },
+            ..base_req.clone()
+        }
+        .resolve(&part, &times, &fields)
+        .expect("all products");
+        assert_eq!(all_via_these.correlations, CorrelationAxis::All);
+        assert!(!all_via_these.flags_from_all);
+
+        // Non-positive and NaN TimeBins widths are refused at resolution time.
+        for bad_width in [0.0, -0.0, -10.0, f64::NEG_INFINITY, f64::NAN] {
+            let bad = AccessRequest {
+                grouping: Grouping::TimeBins {
+                    width_s: bad_width,
+                    combine_fields: false,
+                    combine_scans: false,
+                },
+                ..base_req.clone()
+            };
+            assert!(
+                matches!(
+                    bad.resolve(&part, &times, &fields),
+                    Err(ObservationError::InvalidRequest { .. })
+                ),
+                "width_s={bad_width}"
+            );
+        }
+
+        // Empty/inverted/OOB channels, missing data group, empty/missing correlations refused.
+        for bad_channels in [0..0, Range { start: 2, end: 1 }, 0..4] {
+            assert!(matches!(
+                AccessRequest {
+                    channels: bad_channels,
+                    ..base_req.clone()
+                }
+                .resolve(&part, &times, &fields),
+                Err(ObservationError::InvalidRequest { .. })
+            ));
+        }
+        assert!(matches!(
+            AccessRequest {
+                data_group: "missing".to_string(),
+                ..base_req.clone()
+            }
+            .resolve(&part, &times, &fields),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+        assert!(matches!(
+            AccessRequest {
+                correlations: CorrelationRequest {
+                    deliver: Deliver::These(vec![]),
+                    flags_from: FlagsFrom::Delivered,
+                },
+                ..base_req.clone()
+            }
+            .resolve(&part, &times, &fields),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+        assert!(matches!(
+            AccessRequest {
+                correlations: CorrelationRequest {
+                    deliver: Deliver::These(vec![Correlation::RR]),
+                    flags_from: FlagsFrom::Delivered,
+                },
+                ..base_req.clone()
+            }
+            .resolve(&part, &times, &fields),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        // Store errors: mismatched fields length or empty partition correlations.
+        assert!(matches!(
+            base_req.resolve(&part, &times, &fields[..2]),
+            Err(ObservationError::InvalidStore { .. })
+        ));
+        let mut empty_corr = part;
+        empty_corr.correlations.clear();
+        assert!(matches!(
+            base_req.resolve(&empty_corr, &times, &fields),
+            Err(ObservationError::InvalidStore { .. })
+        ));
+    }
+
+    #[test]
+    fn inverse_sigma_squared_and_saturating_budget_helpers_handle_boundaries() {
+        assert_eq!(inverse_sigma_squared(2.0), 0.25);
+        assert_eq!(inverse_sigma_squared(0.0), 0.0);
+        assert_eq!(inverse_sigma_squared(-0.0), 0.0);
+        assert_eq!(inverse_sigma_squared(-3.0), 0.0);
+        assert_eq!(inverse_sigma_squared(f32::NAN), 0.0);
+        assert_eq!(inverse_sigma_squared(f32::NEG_INFINITY), 0.0);
+        assert_eq!(inverse_sigma_squared(f32::INFINITY), 0.0);
+
+        assert_eq!(Roles::ALL.sample_bytes(usize::MAX, 4, true, 1), usize::MAX);
+        assert_eq!(Roles::ALL.time_bytes(usize::MAX), usize::MAX);
+
+        let huge_part = PartitionEstimate {
+            partition: PartitionId(0),
+            times: usize::MAX,
+            time_runs: TimeRuns::default(),
+            weights: None,
+            baselines: 4,
+            bytes_per_sample: usize::MAX / 2,
+            bytes_per_time: 64,
+            scratch_bytes_per_sample: usize::MAX / 2,
+            chunk_row_cache_bytes: 128,
+            io_staging_bytes: 0,
+            decode_lane_bytes: 0,
+            times_per_batch: 4,
+            batches: usize::MAX,
+            decode_units: usize::MAX,
+            decoded_elements: usize::MAX,
+            selected_elements: usize::MAX / 2,
+            natural_blocks: NaturalBlocks::default(),
+            padded_fraction: 0.0,
+        };
+        assert_eq!(huge_part.samples_per_batch(), 16);
+        assert_eq!(huge_part.buffer_bytes(), usize::MAX);
+        assert_eq!(huge_part.held_bytes_per_time(), usize::MAX);
+        assert_eq!(huge_part.held_bytes(), usize::MAX);
+
+        let estimate = Estimate {
+            partitions: vec![huge_part.clone(), huge_part],
+        };
+        assert_eq!(estimate.samples(), usize::MAX);
+        assert_eq!(estimate.batches(), usize::MAX);
+        assert_eq!(estimate.decode_units(), usize::MAX);
+        assert!((estimate.amplification() - 2.0).abs() < 1.0e-12);
+
+        let mut counters = IoCounters {
+            batches: usize::MAX,
+            read_calls: usize::MAX,
+            decode_units: usize::MAX,
+            peak_chunk_row_cache_bytes: 10,
+            delivered_bytes: usize::MAX,
+            copied_elements: usize::MAX,
+            buffer_growths: usize::MAX,
+        };
+        counters.add(IoCounters {
+            batches: 1,
+            read_calls: 1,
+            decode_units: 1,
+            peak_chunk_row_cache_bytes: 20,
+            delivered_bytes: 1,
+            copied_elements: 1,
+            buffer_growths: 1,
+        });
+        assert_eq!(counters.batches, usize::MAX);
+        assert_eq!(counters.peak_chunk_row_cache_bytes, 20);
+        assert_eq!(counters.delivered_bytes, usize::MAX);
     }
 }

@@ -913,14 +913,6 @@ impl CompiledMsSelection {
         Ok(self)
     }
 
-    /// Explicit ID output for clearModel, independent of DATA_DESCRIPTION.
-    pub(crate) fn requested_windows(&self) -> Vec<i32> {
-        syntax::window_intervals(&self.spw_ranges)
-            .into_iter()
-            .flat_map(|(lo, hi)| lo..=hi)
-            .collect()
-    }
-
     /// Select rows matching the given DATA_DESC_IDs directly.
     pub(crate) fn data_description(mut self, ids: &[i32]) -> Self {
         syntax::restrict_ids(&mut self.data_desc_ranges, ids);

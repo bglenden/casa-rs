@@ -58,6 +58,10 @@ impl<'s> IdList<'s> {
     }
 }
 
+/// Maximum nested `(` depth in antenna lists (`(antlist)@station`).
+/// Prevents stack overflow on pathological input where bison enforces `YYMAXDEPTH`.
+const MAX_PAREN_DEPTH: usize = 256;
+
 /// Parse `text` against `index` (`baseMSAntennaGramParseCommand`,
 /// `MSAntennaGram.cc:74-101`).
 pub(super) fn parse(
@@ -70,6 +74,7 @@ pub(super) fn parse(
         index,
         text,
         negate: false,
+        paren_depth: 0,
         clauses: Vec::new(),
         reports: Vec::new(),
     };
@@ -90,6 +95,7 @@ struct Parser<'s, 'i, 'r, 'a> {
     text: &'s str,
     /// `MSAntennaGramNegate`: whether the current term follows `!`.
     negate: bool,
+    paren_depth: usize,
     clauses: Vec<Clause>,
     reports: Vec<Report>,
 }
@@ -290,8 +296,15 @@ impl<'s> Parser<'s, '_, '_, '_> {
                 return Ok(stations);
             }
             Kind::LParen => {
+                if self.paren_depth >= MAX_PAREN_DEPTH {
+                    return Err(self
+                        .antenna_error("Antenna Expression: Parenthesis nesting limit exceeded"));
+                }
                 self.advance()?;
-                let list = self.antenna_list()?;
+                self.paren_depth += 1;
+                let list = self.antenna_list();
+                self.paren_depth -= 1;
+                let list = list?;
                 self.expect(Kind::RParen)?;
                 if self.peek()? != Kind::At {
                     return Err(self.syntax_error());
@@ -312,11 +325,15 @@ impl<'s> Parser<'s, '_, '_, '_> {
 
     /// `antcomp AT stationcomp` (`MSAntennaGram.yy:424-431`).
     fn antenna_at_station(&mut self, antennas: IdList<'s>, stations: &IdList<'s>) -> IdList<'s> {
+        let mut in_station = vec![false; self.index.len()];
+        for &id in &stations.ids {
+            in_station[id] = true;
+        }
         let ids: Vec<usize> = antennas
             .ids
             .iter()
             .copied()
-            .filter(|id| stations.ids.contains(id))
+            .filter(|&id| in_station[id])
             .collect();
         if ids.is_empty() {
             let token = format!(
@@ -593,4 +610,58 @@ fn baseline_length(first: [f64; 3], second: [f64; 3]) -> f64 {
     let dy = first[1] - second[1];
     let dz = first[2] - second[2];
     (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::selection::antenna_expr::{AntennaRow, resolve_antenna_selector};
+
+    fn rows(count: usize) -> Vec<AntennaRow<'static>> {
+        let names = ["ea01", "ea02", "ea03", "ea04"];
+        let stations = ["W08", "E04", "N16", "W10"];
+        (0..count)
+            .map(|i| AntennaRow {
+                name: names[i % names.len()],
+                station: stations[i % stations.len()],
+                position_m: [i as f64 * 100.0, 0.0, 0.0],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn deeply_nested_parentheses_return_error_instead_of_stack_overflow() {
+        let antennas = rows(4);
+        let unclosed = "(".repeat(20_000);
+        let err = resolve_antenna_selector(&antennas, &unclosed).unwrap_err();
+        assert!(
+            err.to_string().contains("Parenthesis nesting limit"),
+            "{err}"
+        );
+
+        let nested_valid = format!(
+            "{}ea01{}",
+            "(".repeat(super::MAX_PAREN_DEPTH),
+            ")@W08".repeat(super::MAX_PAREN_DEPTH)
+        );
+        let selection = resolve_antenna_selector(&antennas, &nested_valid).unwrap();
+        assert!(selection.holds(0, 1));
+        assert!(!selection.holds(1, 2));
+
+        let one_too_deep = format!(
+            "{}ea01{}",
+            "(".repeat(super::MAX_PAREN_DEPTH + 1),
+            ")@W08".repeat(super::MAX_PAREN_DEPTH + 1)
+        );
+        assert!(resolve_antenna_selector(&antennas, &one_too_deep).is_err());
+    }
+
+    #[test]
+    fn repeated_wildcard_station_intersection_scales_linearly() {
+        let antennas = rows(64);
+        let stars = vec!["*"; 200].join(",");
+        let expr = format!("({stars})@({stars})");
+        let selection = resolve_antenna_selector(&antennas, &expr).unwrap();
+        assert!(selection.holds(0, 1));
+        assert!(!selection.holds(0, 0));
+    }
 }

@@ -308,8 +308,11 @@ pub enum Token {
 
     /// Regex literal: `p/pattern/flags` or `m/pattern/flags`.
     ///
+    /// Scanned context-sensitively by [`super::lexer::Lexer::scan_regex_literal`]
+    /// after regex-match operators (`=~`, `!~`, infix `~`) so division expressions
+    /// such as `p/a, m/b` and paths such as `/tmp/m/obs.ms` are not hijacked.
+    ///
     /// C++ reference: `TaQLRegexNode`, `StringUtil::regex()`.
-    #[regex(r"[pm]/[^/]*/[ig]*", priority = 5)]
     RegexLiteral,
 
     /// Identifier or unquoted column/table name.

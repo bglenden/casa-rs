@@ -4,18 +4,22 @@
 //! Statement-level grammar is handled by dedicated `parse_select`,
 //! `parse_update`, `parse_insert`, `parse_delete` methods. Expressions
 //! are parsed by a Pratt parser (`parse_expr_bp`) with the following
-//! binding-power table:
+//! binding-power table (matching casacore `TableGram.yy`):
 //!
-//! | Precedence | Operators             | Assoc |
-//! |------------|-----------------------|-------|
-//! | 2/3        | OR, `\|\|`            | left  |
-//! | 4/5        | AND, `&&`             | left  |
-//! | 8/9        | NOT (prefix)          | right |
-//! | 10/11      | `=` `!=` `<` `<=` `>` `>=` | left |
-//! | 12/13      | `+` `-`               | left  |
-//! | 14/15      | `*` `/` `//` `%`           | left  |
-//! | 17/16      | `**` (power)          | right |
-//! | 19         | unary `-` `~`         | right |
+//! | Precedence | Operators | Assoc |
+//! |------------|-----------|-------|
+//! | 2/3        | `OR`, `\|\|` | left |
+//! | 4/5        | `AND`, `&&` | left |
+//! | 7 (prefix) | `NOT`, `!` | right |
+//! | 8/9        | `=` `==` `!=` `<>` `<` `<=` `>` `>=` `=~` `!~` `~` `IS` `BETWEEN` `IN` `LIKE` `ILIKE` | left |
+//! | 10/11      | `\|` (bitwise OR) | left |
+//! | 12/13      | `^` (bitwise XOR) | left |
+//! | 14/15      | `&` (bitwise AND) | left |
+//! | 16/17      | `+` `-` | left |
+//! | 18/19      | `*` `/` `//` `%` | left |
+//! | 21 (prefix)| unary `-` `+` `~` | right |
+//! | 22/21      | `**` (power) | right |
+//! | 24 (post)  | `[...]` (array index) | left |
 //!
 //! # C++ reference
 //!
@@ -24,15 +28,19 @@
 use casa_core::quanta::Unit;
 
 use super::ast::*;
-use super::error::TaqlError;
+use super::error::{SourcePos, TaqlError};
 use super::lexer::Lexer;
 use super::token::Token;
 
 mod expressions;
 
+/// Maximum nesting depth for recursive expressions and subqueries.
+const MAX_PARSE_DEPTH: usize = 128;
+
 /// TaQL parser — recursive descent with Pratt expression parsing.
 pub struct Parser<'src> {
     lexer: Lexer<'src>,
+    depth: usize,
 }
 
 enum NumericSuffix {
@@ -45,21 +53,52 @@ impl<'src> Parser<'src> {
     pub fn new(source: &'src str) -> Self {
         Self {
             lexer: Lexer::new(source),
+            depth: 0,
         }
+    }
+
+    pub(super) fn with_depth<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, TaqlError>,
+    ) -> Result<T, TaqlError> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            let pos = self
+                .lexer
+                .peek_with_span()
+                .map_or(SourcePos { line: 1, col: 1 }, |(_, span)| {
+                    self.lexer.position(span.start)
+                });
+            return Err(TaqlError::parse(
+                pos,
+                format!("expression nesting exceeds maximum depth {MAX_PARSE_DEPTH}"),
+            ));
+        }
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
+    }
+
+    fn ensure_consumed_all(&mut self, context: &str) -> Result<(), TaqlError> {
+        if let Some(err) = self.lexer.take_lex_error() {
+            return Err(err);
+        }
+        if let Some((tok, span)) = self.lexer.next_token() {
+            return Err(TaqlError::parse(
+                self.lexer.position(span.start),
+                format!("unexpected token after {context}: {tok}"),
+            ));
+        }
+        if let Some(err) = self.lexer.take_lex_error() {
+            return Err(err);
+        }
+        Ok(())
     }
 
     pub(super) fn record_expression(&mut self) -> Result<(IndexStyle, Expr), TaqlError> {
         let style = self.parse_using_style()?;
         let expression = self.parse_expr()?;
-        if let Some((token, span)) = self.lexer.next_token() {
-            return Err(TaqlError::parse(
-                self.lexer.position(span.start),
-                format!("unexpected token after expression: {token}"),
-            ));
-        }
-        if let Some(position) = self.lexer.invalid.take() {
-            return Err(TaqlError::parse(position, "invalid token"));
-        }
+        self.ensure_consumed_all("expression")?;
         Ok((style, expression))
     }
 
@@ -106,7 +145,6 @@ impl<'src> Parser<'src> {
             }
             Some(Token::Create) => Statement::CreateTable(self.parse_create_table()?),
             Some(Token::Drop) => {
-                // DROP TABLE or DROP COLUMN (but DROP COLUMN is ALTER TABLE syntax)
                 self.lexer.next_token(); // consume DROP
                 self.lexer.expect(&Token::Table)?;
                 let table_name = self.parse_table_name()?;
@@ -124,21 +162,13 @@ impl<'src> Parser<'src> {
                 ));
             }
             None => {
-                return Err(TaqlError::unexpected_end("expected a TaQL statement"));
+                return Err(self.lexer.unexpected_end("expected a TaQL statement"));
             }
         };
-        // Allow (but don't require) a trailing semicolon.
-        // (not a real token — just skip any leftover)
-        if !self.lexer.is_eof()
-            && let Some((tok, span)) = self.lexer.next_token()
-        {
-            return Err(TaqlError::parse(
-                self.lexer.position(span.start),
-                format!("unexpected token after statement: {tok}"),
-            ));
-        }
+        self.ensure_consumed_all("statement")?;
         Ok(stmt)
     }
+
     /// Parse optional `USING [STYLE] ...` / `USINGSTYLE ...` prefix.
     fn parse_using_style(&mut self) -> Result<IndexStyle, TaqlError> {
         let is_usingstyle = self.lexer.peek_with_span().is_some_and(|(tok, span)| {
@@ -159,21 +189,29 @@ impl<'src> Parser<'src> {
                 .peek_with_span()
                 .map_or(0, |(_, span)| span.start);
             let flag = self.parse_ident_string()?;
-            match flag.to_uppercase().as_str() {
-                "GLISH" => (one_based, end_inclusive, fortran_order) = (true, true, true),
-                "PYTHON" => (one_based, end_inclusive, fortran_order) = (false, false, false),
-                "BASE0" => one_based = false,
-                "BASE1" => one_based = true,
-                "ENDINCL" => end_inclusive = true,
-                "ENDEXCL" => end_inclusive = false,
-                "FORTRANORDER" | "FORTRAN" => fortran_order = true,
-                "CORDER" | "C" => fortran_order = false,
-                _ => {
-                    return Err(TaqlError::parse(
-                        self.lexer.position(pos),
-                        format!("{flag} is an invalid TaQL STYLE value"),
-                    ));
-                }
+            if flag.eq_ignore_ascii_case("GLISH") {
+                (one_based, end_inclusive, fortran_order) = (true, true, true);
+            } else if flag.eq_ignore_ascii_case("PYTHON") {
+                (one_based, end_inclusive, fortran_order) = (false, false, false);
+            } else if flag.eq_ignore_ascii_case("BASE0") {
+                one_based = false;
+            } else if flag.eq_ignore_ascii_case("BASE1") {
+                one_based = true;
+            } else if flag.eq_ignore_ascii_case("ENDINCL") {
+                end_inclusive = true;
+            } else if flag.eq_ignore_ascii_case("ENDEXCL") {
+                end_inclusive = false;
+            } else if flag.eq_ignore_ascii_case("FORTRANORDER")
+                || flag.eq_ignore_ascii_case("FORTRAN")
+            {
+                fortran_order = true;
+            } else if flag.eq_ignore_ascii_case("CORDER") || flag.eq_ignore_ascii_case("C") {
+                fortran_order = false;
+            } else {
+                return Err(TaqlError::parse(
+                    self.lexer.position(pos),
+                    format!("{flag} is an invalid TaQL STYLE value"),
+                ));
             }
             if self.lexer.eat_if(&Token::Comma).is_none() {
                 break;
@@ -226,6 +264,10 @@ impl<'src> Parser<'src> {
     // ── SELECT ─────────────────────────────────────────────────────
 
     fn parse_select(&mut self) -> Result<SelectStatement, TaqlError> {
+        self.with_depth(Self::parse_select_inner)
+    }
+
+    fn parse_select_inner(&mut self) -> Result<SelectStatement, TaqlError> {
         self.lexer.expect(&Token::Select)?;
 
         let distinct = self.lexer.eat_if(&Token::Distinct).is_some();
@@ -637,7 +679,7 @@ impl<'src> Parser<'src> {
         })
     }
 
-    // ── ALTER TABLE statement ─────────────────────────────────────
+    // ── CREATE TABLE statement ────────────────────────────────────
 
     fn parse_create_table(&mut self) -> Result<CreateTableStatement, TaqlError> {
         self.lexer.expect(&Token::Create)?;
@@ -660,18 +702,25 @@ impl<'src> Parser<'src> {
         })
     }
 
+    // ── ALTER TABLE statement ─────────────────────────────────────
+
     fn parse_alter_table(&mut self) -> Result<AlterTableStatement, TaqlError> {
         self.lexer.expect(&Token::Alter)?;
         self.lexer.expect(&Token::Table)?;
 
-        // Optional table name
+        // Optional table name (do not consume ADD/DROP/RENAME/SET as an implicit alias).
         let table = if self.peek_is_table_name()
-            && self.lexer.peek() != Some(&Token::Add)
-            && self.lexer.peek() != Some(&Token::Drop)
-            && self.lexer.peek() != Some(&Token::Rename)
-            && self.lexer.peek() != Some(&Token::Set)
-        {
-            Some(self.parse_table_ref()?)
+            && !matches!(
+                self.lexer.peek(),
+                Some(Token::Add | Token::Drop | Token::Rename | Token::Set)
+            ) {
+            let name = self.parse_table_name()?;
+            let alias = if self.lexer.eat_if(&Token::As).is_some() {
+                Some(self.parse_ident_string()?)
+            } else {
+                None
+            };
+            Some(TableRef { name, alias })
         } else {
             None
         };
@@ -688,20 +737,25 @@ impl<'src> Parser<'src> {
                     }
                     Some(Token::Row) => {
                         self.lexer.next_token(); // consume ROW
-                        let count = if self.lexer.peek().is_some()
-                            && !self.lexer.is_eof()
-                            && self.lexer.peek() != Some(&Token::RParen)
-                        {
-                            self.parse_expr().ok()
+                        let count = if !self.lexer.is_eof() {
+                            Some(self.parse_expr()?)
                         } else {
                             None
                         };
                         AlterOperation::AddRow { count }
                     }
-                    _ => {
-                        return Err(TaqlError::unexpected_end(
-                            "expected COLUMN or ROW after ADD",
+                    Some(tok) => {
+                        let tok_str = tok.to_string();
+                        let (_, span) = self.lexer.next_token().unwrap();
+                        return Err(TaqlError::parse(
+                            self.lexer.position(span.start),
+                            format!("expected COLUMN or ROW after ADD, found {tok_str}"),
                         ));
+                    }
+                    None => {
+                        return Err(self
+                            .lexer
+                            .unexpected_end("expected COLUMN or ROW after ADD"));
                     }
                 }
             }
@@ -727,17 +781,25 @@ impl<'src> Parser<'src> {
                 let value = self.parse_expr()?;
                 AlterOperation::SetKeyword { name, value }
             }
-            _ => {
-                return Err(TaqlError::unexpected_end(
-                    "expected ADD, DROP, RENAME, or SET after ALTER TABLE",
+            Some(tok) => {
+                let tok_str = tok.to_string();
+                let (_, span) = self.lexer.next_token().unwrap();
+                return Err(TaqlError::parse(
+                    self.lexer.position(span.start),
+                    format!(
+                        "expected ADD, DROP, RENAME, or SET after ALTER TABLE, found {tok_str}"
+                    ),
                 ));
+            }
+            None => {
+                return Err(self
+                    .lexer
+                    .unexpected_end("expected ADD, DROP, RENAME, or SET after ALTER TABLE"));
             }
         };
 
         Ok(AlterTableStatement { table, operation })
     }
-
-    // ── Expression parser (Pratt) ──────────────────────────────────
 
     // ── Helpers ────────────────────────────────────────────────────
 
@@ -749,16 +811,26 @@ impl<'src> Parser<'src> {
             return Ok(s[1..s.len() - 1].to_string());
         }
         let mut out = String::new();
-        let mut prev_end = match self.lexer.peek_with_span() {
-            Some((ref tok, ref span))
-                if matches!(tok, Token::Ident | Token::Slash | Token::Dot | Token::Colon)
-                    || tok.is_keyword() =>
+        let (mut prev_end, first_clause) = match self.lexer.peek_with_span() {
+            Some((tok, span))
+                if matches!(
+                    tok,
+                    Token::Ident
+                        | Token::Slash
+                        | Token::DoubleSlash
+                        | Token::Dot
+                        | Token::Colon
+                        | Token::Tilde
+                ) || tok.is_keyword() =>
             {
-                let end = span.end;
-                let text = self.lexer.slice(span).to_string();
+                let first_clause = if is_clause_keyword(&tok) {
+                    Some((self.lexer.position(span.start), tok.to_string()))
+                } else {
+                    None
+                };
+                out.push_str(self.lexer.slice(&span));
                 self.lexer.next_token();
-                out.push_str(&text);
-                end
+                (span.end, first_clause)
             }
             Some((tok, span)) => {
                 let msg = format!("expected table name, found {tok}");
@@ -766,9 +838,10 @@ impl<'src> Parser<'src> {
                 self.lexer.next_token();
                 return Err(TaqlError::parse(pos, msg));
             }
-            None => return Err(TaqlError::unexpected_end("expected table name")),
+            None => return Err(self.lexer.unexpected_end("expected table name")),
         };
-        while let Some((ref tok, ref span)) = self.lexer.peek_with_span() {
+        let mut extended = false;
+        while let Some((tok, span)) = self.lexer.peek_with_span() {
             if span.start != prev_end {
                 break;
             }
@@ -778,17 +851,26 @@ impl<'src> Parser<'src> {
                     | Token::IntLiteral
                     | Token::FloatLiteral
                     | Token::Slash
+                    | Token::DoubleSlash
                     | Token::Dot
                     | Token::Minus
+                    | Token::Plus
                     | Token::Colon
+                    | Token::Tilde
             ) || tok.is_keyword();
             if !is_path_part {
                 break;
             }
+            extended = true;
             prev_end = span.end;
-            let text = self.lexer.slice(span).to_string();
+            out.push_str(self.lexer.slice(&span));
             self.lexer.next_token();
-            out.push_str(&text);
+        }
+        if !extended && let Some((pos, tok_str)) = first_clause {
+            return Err(TaqlError::parse(
+                pos,
+                format!("expected table name, found {tok_str}"),
+            ));
         }
         Ok(out)
     }
@@ -796,7 +878,13 @@ impl<'src> Parser<'src> {
     fn peek_is_table_name(&mut self) -> bool {
         match self.lexer.peek() {
             Some(
-                Token::Ident | Token::StringLiteral | Token::Slash | Token::Dot | Token::Colon,
+                Token::Ident
+                | Token::StringLiteral
+                | Token::Slash
+                | Token::DoubleSlash
+                | Token::Dot
+                | Token::Colon
+                | Token::Tilde,
             ) => true,
             Some(tok) => tok.is_keyword(),
             None => false,
@@ -815,13 +903,12 @@ impl<'src> Parser<'src> {
     fn parse_ident_string(&mut self) -> Result<String, TaqlError> {
         match self.lexer.next_token() {
             Some((Token::Ident, span)) => Ok(self.lexer.slice(&span).to_string()),
-            // Allow keywords to be used as identifiers in certain positions
             Some((ref tok, span)) if tok.is_keyword() => Ok(self.lexer.slice(&span).to_string()),
             Some((tok, span)) => Err(TaqlError::parse(
                 self.lexer.position(span.start),
                 format!("expected identifier, found {tok}"),
             )),
-            None => Err(TaqlError::unexpected_end("expected identifier")),
+            None => Err(self.lexer.unexpected_end("expected identifier")),
         }
     }
 
@@ -836,29 +923,31 @@ impl<'src> Parser<'src> {
 
     /// Returns true if the peeked token is a clause keyword (WHERE, ORDER, etc.)
     fn peek_is_keyword_clause(&mut self) -> bool {
-        matches!(
-            self.lexer.peek(),
-            Some(
-                Token::From
-                    | Token::Where
-                    | Token::Order
-                    | Token::Group
-                    | Token::Having
-                    | Token::Limit
-                    | Token::Offset
-                    | Token::Join
-                    | Token::Inner
-                    | Token::Left
-                    | Token::Right
-                    | Token::Cross
-                    | Token::On
-                    | Token::Set
-                    | Token::Giving
-                    | Token::Into
-                    | Token::Values
-            )
-        )
+        self.lexer.peek().is_some_and(is_clause_keyword)
     }
+}
+
+fn is_clause_keyword(tok: &Token) -> bool {
+    matches!(
+        tok,
+        Token::From
+            | Token::Where
+            | Token::Order
+            | Token::Group
+            | Token::Having
+            | Token::Limit
+            | Token::Offset
+            | Token::Join
+            | Token::Inner
+            | Token::Left
+            | Token::Right
+            | Token::Cross
+            | Token::On
+            | Token::Set
+            | Token::Giving
+            | Token::Into
+            | Token::Values
+    )
 }
 
 /// Returns (left_bp, right_bp) for infix operators, or None.
@@ -866,10 +955,6 @@ fn infix_binding_power(tok: &Token) -> Option<(u8, u8)> {
     match tok {
         Token::Or | Token::PipePipe => Some((2, 3)),
         Token::And | Token::AmpAmp => Some((4, 5)),
-        // Bitwise operators between logical and comparison
-        Token::Pipe => Some((3, 4)), // bitwise OR — just above logical OR
-        Token::Caret => Some((5, 6)), // bitwise XOR
-        Token::Amp => Some((7, 8)),  // bitwise AND — just below comparison
         Token::Eq
         | Token::EqEq
         | Token::Ne
@@ -877,10 +962,14 @@ fn infix_binding_power(tok: &Token) -> Option<(u8, u8)> {
         | Token::Lt
         | Token::Le
         | Token::Gt
-        | Token::Ge => Some((10, 11)),
-        Token::Plus | Token::Minus => Some((12, 13)),
-        Token::Star | Token::Slash | Token::DoubleSlash | Token::Percent => Some((14, 15)),
-        Token::DoubleStar => Some((17, 16)), // right-associative
+        | Token::Ge => Some((8, 9)),
+        // Bitwise operators between comparison and additive (casacore TableGram.yy).
+        Token::Pipe => Some((10, 11)),
+        Token::Caret => Some((12, 13)),
+        Token::Amp => Some((14, 15)),
+        Token::Plus | Token::Minus => Some((16, 17)),
+        Token::Star | Token::Slash | Token::DoubleSlash | Token::Percent => Some((18, 19)),
+        Token::DoubleStar => Some((22, 21)), // right-associative, tighter than unary -/+/~
         _ => None,
     }
 }

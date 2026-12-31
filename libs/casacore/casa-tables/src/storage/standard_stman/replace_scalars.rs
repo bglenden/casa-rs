@@ -19,7 +19,9 @@ const STRING_SPLIT_FREE_BYTES: usize = 50;
 ///
 /// Returns `Ok(false)` when any replaced column is non-scalar or when the
 /// existing file layout cannot be patched in place, allowing the caller to
-/// fall back to a full manager rewrite.
+/// fall back to a full manager rewrite. When no data or string buckets change,
+/// returns `Ok(true)` without creating `staged` (matching `StagedEdit`'s
+/// directory-scan publish contract).
 pub(in crate::storage) fn stage_scalar_replacement(
     original: &Path,
     staged: &Path,
@@ -36,7 +38,11 @@ pub(in crate::storage) fn stage_scalar_replacement(
         let Some(values) = replacements.get(&column.col_name) else {
             continue;
         };
-        if column.is_array || column.is_record() {
+        if column.is_array
+            || column.is_record()
+            || (!is_supported_ssm_fixed_scalar(column.data_type)
+                && column.data_type != CasacoreDataType::TpString)
+        {
             return Ok(false);
         }
         selected.push((index, column, values.as_slice()));
@@ -47,7 +53,16 @@ pub(in crate::storage) fn stage_scalar_replacement(
 
     let mut input = File::open(original)?;
     let header = parse_ssm_header(&mut input)?;
-    if (header.bucket_size as usize) <= STRING_HEADER_BYTES {
+    let bucket_bytes = header.bucket_size as usize;
+    let expected_order = if header.big_endian {
+        ByteOrder::BigEndian
+    } else {
+        ByteOrder::LittleEndian
+    };
+    if header.io_order != expected_order
+        || bucket_bytes <= STRING_HEADER_BYTES
+        || i32::try_from(bucket_bytes - STRING_HEADER_BYTES).is_err()
+    {
         return Ok(false);
     }
     let dm_info = parse_ssm_dm_blob(&manager.data)?;
@@ -60,15 +75,22 @@ pub(in crate::storage) fn stage_scalar_replacement(
     let Some(edits) = edits else {
         return Ok(false);
     };
+    let Some(non_string_buckets) = collect_non_string_buckets(&mut input, &header, &indices)?
+    else {
+        return Ok(false);
+    };
 
     let mut buckets = ReadBuckets::new(input)?;
-    let mut strings = StringBucketEditor::new(&header)?;
+    let mut strings = StringBucketEditor::new(&header, non_string_buckets)?;
     let mut dirty_data_buckets: Vec<(u32, Vec<u8>)> = Vec::new();
-    let bucket_bytes = header.bucket_size as usize;
+    let mut original_buf = Vec::new();
+    let mut bucket_buf = Vec::new();
 
     for (bucket_nr, col_edits) in edits {
-        let original_bytes = buckets.read(&header, bucket_nr)?;
-        let mut bucket_buf = original_bytes.to_vec();
+        original_buf.clear();
+        original_buf.extend_from_slice(buckets.read(&header, bucket_nr)?);
+        bucket_buf.clear();
+        bucket_buf.extend_from_slice(&original_buf);
         let mut dirty = false;
         for edit in col_edits {
             let (col_idx, col_desc, all_values) = selected[edit.selected_idx];
@@ -88,8 +110,8 @@ pub(in crate::storage) fn stage_scalar_replacement(
             };
             dirty |= changed;
         }
-        if dirty && bucket_buf.as_slice() != buckets.read(&header, bucket_nr)? {
-            dirty_data_buckets.push((bucket_nr, bucket_buf));
+        if dirty && bucket_buf != original_buf {
+            dirty_data_buckets.push((bucket_nr, std::mem::take(&mut bucket_buf)));
         }
     }
 
@@ -113,6 +135,40 @@ pub(in crate::storage) fn stage_scalar_replacement(
     Ok(true)
 }
 
+fn collect_non_string_buckets(
+    file: &mut File,
+    header: &SsmHeader,
+    indices: &[SsmIndex],
+) -> Result<Option<HashSet<u32>>, StorageError> {
+    let mut reserved = HashSet::new();
+    for index in indices {
+        for &bucket in index.bucket_number.iter().take(index.n_used as usize) {
+            reserved.insert(bucket);
+        }
+    }
+    if header.nr_indices > 0 && header.first_idx_bucket >= 0 {
+        let (_, stride, count) = index::index_bucket_layout(header, file.data_len()?)?;
+        let mut remaining = u64::from(header.index_length);
+        let mut cur = header.first_idx_bucket as u32;
+        for _ in 0..count {
+            if !reserved.insert(cur) {
+                return Ok(None);
+            }
+            if remaining <= stride {
+                break;
+            }
+            remaining -= stride;
+            let mut next_bytes = [0u8; 4];
+            read_bucket_range(file, header, cur, 4, &mut next_bytes)?;
+            let Ok(next) = u32::try_from(i32::from_be_bytes(next_bytes)) else {
+                return Ok(None);
+            };
+            cur = next;
+        }
+    }
+    Ok(Some(reserved))
+}
+
 struct BucketColumnEdit {
     selected_idx: usize,
     start_row: usize,
@@ -127,6 +183,9 @@ fn plan_bucket_edits(
 ) -> Result<Option<BTreeMap<u32, Vec<BucketColumnEdit>>>, StorageError> {
     let mut edits: BTreeMap<u32, Vec<BucketColumnEdit>> = BTreeMap::new();
     for (selected_idx, &(col_idx, _, values)) in selected.iter().enumerate() {
+        if values.len() as u64 != rows {
+            return Ok(None);
+        }
         let Some(index) = dm_info
             .col_index_map
             .get(col_idx)
@@ -134,6 +193,7 @@ fn plan_bucket_edits(
         else {
             return Ok(None);
         };
+        let mut seen_buckets = HashSet::new();
         let mut start = 0usize;
         for (&last, &bucket) in index
             .last_row
@@ -141,6 +201,9 @@ fn plan_bucket_edits(
             .zip(&index.bucket_number)
             .take(index.n_used as usize)
         {
+            if !seen_buckets.insert(bucket) {
+                return Ok(None);
+            }
             let Some(end) = last.checked_add(1).and_then(|e| usize::try_from(e).ok()) else {
                 return Ok(None);
             };
@@ -178,9 +241,15 @@ fn apply_column_chunk(
                 None => "",
                 _ => return Ok(None),
             };
+            let Some(ref_offset) = row_in_bucket
+                .checked_mul(12)
+                .and_then(|off| col_offset.checked_add(off))
+            else {
+                return Ok(None);
+            };
             let Some(changed) = patch_variable_string_cell(
                 bucket,
-                col_offset + row_in_bucket * 12,
+                ref_offset,
                 text.as_bytes(),
                 header,
                 reader,
@@ -202,8 +271,16 @@ fn apply_column_chunk(
                 None => "",
                 _ => return Ok(None),
             };
-            let start = col_offset + row_in_bucket * width;
-            let Some(slot) = bucket.get_mut(start..start + width) else {
+            let Some(start) = row_in_bucket
+                .checked_mul(width)
+                .and_then(|off| col_offset.checked_add(off))
+            else {
+                return Ok(None);
+            };
+            let Some(end) = start.checked_add(width) else {
+                return Ok(None);
+            };
+            let Some(slot) = bucket.get_mut(start..end) else {
                 return Ok(None);
             };
             let bytes = text.as_bytes();
@@ -245,7 +322,10 @@ fn patch_variable_string_cell(
     reader: &mut ReadBuckets<File>,
     strings: &mut StringBucketEditor,
 ) -> Result<Option<bool>, StorageError> {
-    let Some(slot) = bucket.get_mut(ref_offset..ref_offset + 12) else {
+    let Some(ref_end) = ref_offset.checked_add(12) else {
+        return Ok(None);
+    };
+    let Some(slot) = bucket.get_mut(ref_offset..ref_end) else {
         return Ok(None);
     };
     let Ok(new_len_i32) = i32::try_from(new_bytes.len()) else {
@@ -321,39 +401,44 @@ fn patch_variable_string_cell(
 struct StringBucketEditor {
     bucket_size: usize,
     capacity: usize,
+    orig_nr_buckets: u32,
     nr_buckets: u32,
     last_string_bucket: i32,
     header_changed: bool,
+    non_string_buckets: HashSet<u32>,
     buckets: BTreeMap<u32, (Vec<u8>, bool)>,
 }
 
 impl StringBucketEditor {
-    fn new(header: &SsmHeader) -> Result<Self, StorageError> {
+    fn new(header: &SsmHeader, non_string_buckets: HashSet<u32>) -> Result<Self, StorageError> {
         let bucket_size = header.bucket_size as usize;
         Ok(Self {
             bucket_size,
             capacity: bucket_size - STRING_HEADER_BYTES,
+            orig_nr_buckets: header.nr_buckets,
             nr_buckets: header.nr_buckets,
             last_string_bucket: header.last_string_bucket,
             header_changed: false,
+            non_string_buckets,
             buckets: BTreeMap::new(),
         })
     }
 
-    fn load_bucket(
+    fn load_bucket_checked(
         &mut self,
         bucket_nr: i32,
+        limit: u32,
         header: &SsmHeader,
         reader: &mut ReadBuckets<File>,
     ) -> Result<Option<u32>, StorageError> {
         let Ok(nr) = u32::try_from(bucket_nr) else {
             return Ok(None);
         };
-        if nr >= self.nr_buckets {
+        if nr >= limit || self.non_string_buckets.contains(&nr) {
             return Ok(None);
         }
         if !self.buckets.contains_key(&nr) {
-            if nr >= header.nr_buckets {
+            if nr >= self.orig_nr_buckets {
                 return Ok(None);
             }
             let raw = reader.read(header, nr)?.to_vec();
@@ -371,10 +456,28 @@ impl StringBucketEditor {
         Ok(Some(nr))
     }
 
+    fn load_existing_bucket(
+        &mut self,
+        bucket_nr: i32,
+        header: &SsmHeader,
+        reader: &mut ReadBuckets<File>,
+    ) -> Result<Option<u32>, StorageError> {
+        self.load_bucket_checked(bucket_nr, self.orig_nr_buckets, header, reader)
+    }
+
+    fn load_open_bucket(
+        &mut self,
+        bucket_nr: i32,
+        header: &SsmHeader,
+        reader: &mut ReadBuckets<File>,
+    ) -> Result<Option<u32>, StorageError> {
+        self.load_bucket_checked(bucket_nr, self.nr_buckets, header, reader)
+    }
+
     fn matches_bytes(
         &mut self,
         mut bucket_nr: i32,
-        mut offset: i32,
+        offset: i32,
         mut remaining: usize,
         target: &[u8],
         header: &SsmHeader,
@@ -385,19 +488,22 @@ impl StringBucketEditor {
         }
         let mut cursor = 0usize;
         let mut cur_offset = offset as usize;
+        let mut visited: Option<HashSet<u32>> = None;
         while remaining > 0 {
-            let Some(nr) = self.load_bucket(bucket_nr, header, reader)? else {
+            let Some(nr) = self.load_existing_bucket(bucket_nr, header, reader)? else {
                 return Ok(None);
             };
+            if let Some(seen) = visited.as_mut()
+                && !seen.insert(nr)
+            {
+                return Ok(None);
+            }
             let (raw, _) = &self.buckets[&nr];
             let used = read_i32_be(&raw[4..8]) as usize;
-            if cur_offset > used {
+            if cur_offset >= used {
                 return Ok(None);
             }
             let take = remaining.min(used - cur_offset);
-            if take == 0 {
-                return Ok(None);
-            }
             let data_start = STRING_HEADER_BYTES + cur_offset;
             if raw[data_start..data_start + take] != target[cursor..cursor + take] {
                 return Ok(Some(false));
@@ -405,9 +511,16 @@ impl StringBucketEditor {
             cursor += take;
             remaining -= take;
             if remaining > 0 {
+                if used != self.capacity {
+                    return Ok(None);
+                }
+                if visited.is_none() {
+                    let mut seen = HashSet::new();
+                    seen.insert(nr);
+                    visited = Some(seen);
+                }
                 bucket_nr = read_i32_be(&raw[12..16]);
-                offset = 0;
-                cur_offset = offset as usize;
+                cur_offset = 0;
             }
         }
         Ok(Some(true))
@@ -425,19 +538,28 @@ impl StringBucketEditor {
             return Ok(false);
         }
         let mut cur_offset = offset as usize;
+        let mut visited: Option<HashSet<u32>> = None;
         while remaining > 0 {
-            let Some(nr) = self.load_bucket(bucket_nr, header, reader)? else {
+            let Some(nr) = self.load_existing_bucket(bucket_nr, header, reader)? else {
                 return Ok(false);
             };
-            let capacity = self.capacity;
-            let (raw, dirty) = self.buckets.get_mut(&nr).expect("loaded bucket");
-            if cur_offset > capacity {
+            if let Some(seen) = visited.as_mut()
+                && !seen.insert(nr)
+            {
                 return Ok(false);
             }
+            let capacity = self.capacity;
+            let (raw, dirty) = self.buckets.get_mut(&nr).expect("loaded bucket");
             let mut used = read_i32_be(&raw[4..8]) as usize;
+            if cur_offset >= used {
+                return Ok(false);
+            }
             let mut deleted = read_i32_be(&raw[8..12]) as usize;
             let next = read_i32_be(&raw[12..16]);
-            let take = remaining.min(capacity - cur_offset);
+            let take = remaining.min(used - cur_offset);
+            if remaining > take && used != capacity {
+                return Ok(false);
+            }
             deleted = deleted.saturating_add(take).min(capacity);
             if cur_offset + take == used {
                 used = cur_offset;
@@ -446,6 +568,11 @@ impl StringBucketEditor {
             write_i32_be(&mut raw[8..12], deleted as i32);
             remaining -= take;
             if remaining > 0 {
+                if visited.is_none() {
+                    let mut seen = HashSet::new();
+                    seen.insert(nr);
+                    visited = Some(seen);
+                }
                 write_i32_be(&mut raw[12..16], -1);
                 bucket_nr = next;
                 cur_offset = 0;
@@ -469,22 +596,37 @@ impl StringBucketEditor {
         }
         let mut cur_offset = offset as usize;
         let mut rest = new_bytes;
+        let mut visited: Option<HashSet<u32>> = None;
         while !rest.is_empty() {
-            let Some(nr) = self.load_bucket(bucket_nr, header, reader)? else {
+            let Some(nr) = self.load_existing_bucket(bucket_nr, header, reader)? else {
                 return Ok(false);
             };
-            let capacity = self.capacity;
-            let (raw, dirty) = self.buckets.get_mut(&nr).expect("loaded bucket");
-            if cur_offset >= capacity {
+            if let Some(seen) = visited.as_mut()
+                && !seen.insert(nr)
+            {
                 return Ok(false);
             }
-            let take = rest.len().min(capacity - cur_offset);
+            let capacity = self.capacity;
+            let (raw, dirty) = self.buckets.get_mut(&nr).expect("loaded bucket");
+            let used = read_i32_be(&raw[4..8]) as usize;
+            if cur_offset >= used {
+                return Ok(false);
+            }
+            let take = rest.len().min(used - cur_offset);
+            if rest.len() > take && used != capacity {
+                return Ok(false);
+            }
             let data_start = STRING_HEADER_BYTES + cur_offset;
             raw[data_start..data_start + take].copy_from_slice(&rest[..take]);
             *dirty = true;
             rest = &rest[take..];
             cur_offset += take;
             if !rest.is_empty() {
+                if visited.is_none() {
+                    let mut seen = HashSet::new();
+                    seen.insert(nr);
+                    visited = Some(seen);
+                }
                 bucket_nr = read_i32_be(&raw[12..16]);
                 cur_offset = 0;
             }
@@ -492,7 +634,7 @@ impl StringBucketEditor {
         if old_len > new_bytes.len() {
             let leftover = old_len - new_bytes.len();
             if cur_offset == self.capacity {
-                let Some(nr) = self.load_bucket(bucket_nr, header, reader)? else {
+                let Some(nr) = self.load_existing_bucket(bucket_nr, header, reader)? else {
                     return Ok(false);
                 };
                 let (raw, dirty) = self.buckets.get_mut(&nr).expect("loaded bucket");
@@ -531,7 +673,7 @@ impl StringBucketEditor {
         reader: &mut ReadBuckets<File>,
     ) -> Result<Option<(i32, i32)>, StorageError> {
         let mut cur_nr = if self.last_string_bucket >= 0 {
-            match self.load_bucket(self.last_string_bucket, header, reader)? {
+            match self.load_open_bucket(self.last_string_bucket, header, reader)? {
                 Some(nr) => {
                     let (raw, _) = &self.buckets[&nr];
                     let used = read_i32_be(&raw[4..8]) as usize;

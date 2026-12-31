@@ -322,7 +322,12 @@ fn add_model(
         && !held.is_empty()
     {
         record = held;
-        adds = true;
+        if !incremental {
+            images = record_images(&record);
+            adds = add_to_record(&mut record, &entry.index_combination)?;
+        } else {
+            adds = true;
+        }
     }
     if !record.is_empty() && int_field(&record, "version") != Some(2) {
         return Err(invalid(
@@ -336,7 +341,11 @@ fn add_model(
     } else {
         0
     };
-    record.upsert(entry.kind.count_key(), int(counter as i32 + 1));
+    let next_count = i32::try_from(counter)
+        .ok()
+        .and_then(|value| value.checked_add(1))
+        .ok_or_else(|| invalid("virtual model entry count exceeds Int32"))?;
+    record.upsert(entry.kind.count_key(), int(next_count));
     record.upsert(
         format!("{}{counter}", entry.kind.prefix()),
         Value::Record(entry.to_record()),
@@ -400,7 +409,9 @@ fn clear(
         let mut state = ModelState::read(ms)?;
         let images = clear_model_selection(ms, &mut state, fields, spws)?;
         state.write_holding(ms, main, source)?;
-        delete_images(ms, &images);
+        if let Some(unreferenced) = publication::filter_unreferenced_images(ms, images) {
+            delete_images(ms, &unreferenced);
+        }
         Ok(())
     })
 }
@@ -428,10 +439,17 @@ fn clear_model_selection(
             continue;
         }
         let mut record = state.record(ms, &key)?;
+        let before_images = record_images(&record);
         if remove_spw(&mut record, spws, fields) {
+            let retained = record_images(&record);
+            images.extend(
+                before_images
+                    .into_iter()
+                    .filter(|path| !retained.contains(path)),
+            );
             state.put_record_by_key(&key, record, source_row);
         } else {
-            images.extend(record_images(&state.record(ms, &key)?));
+            images.extend(before_images);
             state.remove_record_by_key(&key);
             state.remove_source_keyword(&pointer);
         }
@@ -452,18 +470,21 @@ pub fn virtual_model_clear_ids(
     field: Option<&str>,
     spw: Option<&str>,
 ) -> MsResult<(Vec<i32>, Vec<i32>)> {
-    let selection = MsSelection {
-        field: field.map(str::to_string),
-        spw: spw.map(str::to_string),
-        ..MsSelection::default()
+    let fields = match field.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(expr) => ms.resolve_field_selector(expr)?,
+        None => Vec::new(),
     };
-    let compiled = selection.compile(ms)?;
-    let spws = compiled.requested_windows();
-    let fields = if field.is_some() {
-        compiled.field_ids.unwrap_or_default()
-    } else {
-        Vec::new()
+    let mut spws = match spw.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(expr) => ms
+            .resolve_spw_selector(expr)?
+            .spw_ids()
+            .iter()
+            .map(|&id| i32::try_from(id).map_err(|_| invalid("spectral window id exceeds Int32")))
+            .collect::<MsResult<Vec<_>>>()?,
+        None => Vec::new(),
     };
+    spws.sort_unstable();
+    spws.dedup();
     Ok((fields, spws))
 }
 
@@ -639,8 +660,8 @@ pub fn selected_model_combinations(
 
 /// A new model image's path, where `tclean` writes it: a name CASA's
 /// `File::newUniqueName(directory, "FT_MODEL")` would make (`FT_MODEL`, the
-/// process id, `_` and a count) in SOURCE's directory, or the
-/// MeasurementSet's when it has no SOURCE, made absolute
+/// process id, `_` and a count) in SOURCE's directory when SOURCE has rows,
+/// or the MeasurementSet's otherwise, made absolute
 /// (`SIMapperCollection::saveVirtualModel`). No table of that name exists.
 ///
 /// # Errors
@@ -651,6 +672,7 @@ pub fn virtual_model_image_path(ms: &MeasurementSet) -> MsResult<PathBuf> {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     let directory = ms
         .subtable(SubtableId::Source)
+        .filter(|table| table.row_count() > 0)
         .and_then(Table::path)
         .or_else(|| ms.path())
         .ok_or_else(|| invalid("a virtual model needs a MeasurementSet on disk"))?;
@@ -658,11 +680,8 @@ pub fn virtual_model_image_path(ms: &MeasurementSet) -> MsResult<PathBuf> {
     loop {
         let count = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = directory.join(format!("FT_MODEL{}_{count}", std::process::id()));
-        if !path.exists()
-            && !path
-                .with_file_name(format!("{}_term_0", file_name(&path)))
-                .exists()
-        {
+        let term0 = path.with_file_name(format!("{}_term_0", file_name(&path)));
+        if std::fs::symlink_metadata(&path).is_err() && std::fs::symlink_metadata(&term0).is_err() {
             return Ok(path);
         }
     }
@@ -734,7 +753,8 @@ fn matrix_rows(value: Option<&Value>) -> Option<Vec<[i32; 4]>> {
 /// (`VisModelData::deleteDiskImage`).
 fn record_images(record: &RecordValue) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    for index in 0..count(record, VirtualModelKind::FtMachine) {
+    let limit = count(record, VirtualModelKind::FtMachine).min(record.fields().len());
+    for index in 0..limit {
         if let Some(Value::Record(entry)) = record.get(&format!("ft_{index}"))
             && let Some(Value::Record(container)) = entry.get("container")
         {
@@ -779,7 +799,10 @@ fn delete_images(ms: &MeasurementSet, images: &[PathBuf]) {
                 .parent()
                 .and_then(canonical)
                 .is_some_and(|parent| directories.contains(&parent));
-        if !within || !image.join("table.dat").is_file() {
+        if !within
+            || std::fs::symlink_metadata(image).is_ok_and(|meta| meta.file_type().is_symlink())
+            || !image.join("table.dat").is_file()
+        {
             continue;
         }
         let deleted = match held_open(image) {
@@ -840,17 +863,46 @@ fn add_to_record(record: &mut RecordValue, combinations: &[[i32; 4]]) -> MsResul
     Ok(!covered.iter().all(|&covered| covered) || remaining > 0)
 }
 
-/// Rename every field whose name contains `kind`'s prefix to that prefix
-/// and a running count, in field order (`addToRec`, `removeFTFromRec`).
+fn is_indexed_entry(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Rename every `ft_<k>` or `cl_<k>` entry field to that prefix and a
+/// contiguous running count, in field order (`addToRec`, `removeFTFromRec`).
 fn relabel(record: &mut RecordValue, kind: VirtualModelKind) {
+    let prefix = kind.prefix();
     let names: Vec<String> = record
         .fields()
         .iter()
         .map(|field| field.name.clone())
-        .filter(|name| name.contains(kind.prefix()))
+        .filter(|name| is_indexed_entry(name, prefix))
         .collect();
-    for (index, name) in names.iter().enumerate() {
-        record.rename_field(name, format!("{}{index}", kind.prefix()));
+    let targets: Vec<String> = (0..names.len())
+        .map(|index| format!("{prefix}{index}"))
+        .collect();
+    if names == targets {
+        return;
+    }
+    // Two-pass rename prevents collisions when surviving entries appear out of
+    // ascending numeric order (e.g. `["ft_2", "ft_0"]` -> `["ft_0", "ft_1"]`).
+    let mut staging = Vec::with_capacity(names.len());
+    let mut nonce = 0usize;
+    for old_name in &names {
+        let temp = loop {
+            let candidate = format!("__casars_relabel_{prefix}{nonce}");
+            nonce += 1;
+            if record.get(&candidate).is_none() {
+                break candidate;
+            }
+        };
+        let renamed = record.rename_field(old_name, temp.clone());
+        debug_assert!(renamed);
+        staging.push(temp);
+    }
+    for (temp, target) in staging.into_iter().zip(targets) {
+        let renamed = record.rename_field(&temp, target);
+        debug_assert!(renamed);
     }
 }
 
@@ -865,7 +917,8 @@ fn remove_spw(record: &mut RecordValue, spws: &[i32], fields: &[i32]) -> bool {
             continue;
         }
         let mut removed = Vec::new();
-        for index in 0..count(record, kind) {
+        let limit = count(record, kind).min(record.fields().len());
+        for index in 0..limit {
             let name = format!("{}{index}", kind.prefix());
             let Some(Value::Record(entry)) = record.get_mut(&name) else {
                 continue;
@@ -935,7 +988,10 @@ fn remove_entry(record: &mut RecordValue, kind: VirtualModelKind, name: &str, re
     if record.remove(name).is_none() {
         return;
     }
-    let left = int_field(record, kind.count_key()).unwrap_or(0) - 1;
+    let left = int_field(record, kind.count_key())
+        .unwrap_or(0)
+        .saturating_sub(1)
+        .max(0);
     record.upsert(kind.count_key(), int(left));
     if renumber {
         relabel(record, kind);
@@ -947,7 +1003,6 @@ fn remove_entry(record: &mut RecordValue, kind: VirtualModelKind, name: &str, re
 struct ModelState {
     main: RecordValue,
     main_changed: bool,
-    main_upserted: bool,
     /// SOURCE, when the MeasurementSet has one.
     source: Option<SourceModels>,
 }
@@ -979,7 +1034,6 @@ impl ModelState {
         Ok(Self {
             main: ms.main_table().keywords().clone(),
             main_changed: false,
-            main_upserted: false,
             source,
         })
     }
@@ -1172,7 +1226,6 @@ impl ModelState {
         }
         self.main.upsert(key, Value::Record(record));
         self.main_changed = true;
-        self.main_upserted = true;
     }
 
     /// `removeRecordByKey`: empty the SOURCE cell the key names and remove

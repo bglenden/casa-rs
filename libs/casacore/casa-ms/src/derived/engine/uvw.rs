@@ -12,9 +12,14 @@ pub struct UvwRotation {
 impl UvwRotation {
     /// Build a UVW coordinate rotation from `source` to `target` in the same frame.
     pub fn new(source: &MDirection, target: &MDirection) -> Self {
+        let (target_ra, target_dec) = target.as_angles();
+        let rot3 = euler_rotation(&[
+            (std::f64::consts::FRAC_PI_2 - target_dec, Axis::X),
+            (-(target_ra - std::f64::consts::FRAC_PI_2), Axis::Z),
+        ]);
         Self {
-            uvw: uvw_rotation_matrix(source, target),
-            phase: uvw_phase_rotation_vector(source, target),
+            uvw: uvw_rotation_matrix_with_rot3(source, rot3),
+            phase: uvw_phase_rotation_vector_with_rot3(source, target, rot3),
         }
     }
 
@@ -47,6 +52,12 @@ impl IntegrationUvwProjection {
         antenna_positions: &[MPosition],
         measures: Arc<dyn MeasuresProvider>,
     ) -> MsResult<Self> {
+        ensure_finite_time(epoch.value().as_mjd())?;
+        let obs = observatory.as_itrf();
+        ensure_finite_vec3(obs, "observatory position")?;
+        if direction.refer().casacore_code() < 32 {
+            ensure_finite_direction(direction, "phase direction")?;
+        }
         let dir_frame = MeasFrame::new()
             .with_epoch(epoch.clone())
             .with_position(observatory.clone())
@@ -61,6 +72,7 @@ impl IntegrationUvwProjection {
         } else {
             target_direction.convert_to(DirectionRef::J2000, &dir_frame)?
         };
+        ensure_finite_direction(&frame_dir, "converted phase direction")?;
         let rot_frame = MeasFrame::new()
             .with_epoch(epoch)
             .with_position(observatory.clone())
@@ -72,7 +84,6 @@ impl IntegrationUvwProjection {
             &rot_frame,
             false,
         )?;
-        let obs = observatory.as_itrf();
         let project = casa_core::measures::baseline::baseline_uvw_projector(&target_direction);
         let antenna_uvws = antenna_positions
             .iter()
@@ -138,6 +149,11 @@ impl UvwFrameRotation {
         to_ref: DirectionRef,
         measures: Arc<dyn MeasuresProvider>,
     ) -> MsResult<Self> {
+        ensure_finite_time(epoch.value().as_mjd())?;
+        ensure_finite_vec3(observatory.as_itrf(), "observatory position")?;
+        if phase_center.refer().casacore_code() < 32 {
+            ensure_finite_direction(phase_center, "phase direction")?;
+        }
         if from_ref == to_ref {
             return Ok(Self {
                 rotation: identity3(),
@@ -152,6 +168,7 @@ impl UvwFrameRotation {
         } else {
             phase_center.convert_to(DirectionRef::J2000, &dir_frame)?
         };
+        ensure_finite_direction(&frame_dir, "converted phase direction")?;
         let rot_frame = MeasFrame::new()
             .with_epoch(epoch)
             .with_position(observatory.clone())
@@ -168,22 +185,16 @@ impl UvwFrameRotation {
     }
 }
 
-pub(super) fn uvw_rotation_matrix(
+fn uvw_rotation_matrix_with_rot3(
     source_direction: &MDirection,
-    target_direction: &MDirection,
+    rot3: [[f64; 3]; 3],
 ) -> [[f64; 3]; 3] {
     let (source_ra, source_dec) = source_direction.as_angles();
-    let (target_ra, target_dec) = target_direction.as_angles();
     let rot1 = euler_rotation(&[
         (-(std::f64::consts::FRAC_PI_2 - source_ra), Axis::Z),
         (source_dec - std::f64::consts::FRAC_PI_2, Axis::X),
     ]);
-    let rot2 = identity3();
-    let rot3 = euler_rotation(&[
-        (std::f64::consts::FRAC_PI_2 - target_dec, Axis::X),
-        (-(target_ra - std::f64::consts::FRAC_PI_2), Axis::Z),
-    ]);
-    let uvrot = mat3_mul_mat3(mat3_mul_mat3(rot3, rot2), rot1);
+    let uvrot = mat3_mul_mat3(rot3, rot1);
     mat3_transpose(uvrot)
 }
 
@@ -203,15 +214,11 @@ pub(super) fn row_vec3_mul_mat3(vector: [f64; 3], matrix: [[f64; 3]; 3]) -> [f64
     ]
 }
 
-pub(super) fn uvw_phase_rotation_vector(
+fn uvw_phase_rotation_vector_with_rot3(
     source_direction: &MDirection,
     target_direction: &MDirection,
+    rot3: [[f64; 3]; 3],
 ) -> [f64; 3] {
-    let (target_ra, target_dec) = target_direction.as_angles();
-    let rot3 = euler_rotation(&[
-        (std::f64::consts::FRAC_PI_2 - target_dec, Axis::X),
-        (-(target_ra - std::f64::consts::FRAC_PI_2), Axis::Z),
-    ]);
     let target_cosines = target_direction.cosines();
     let source_cosines = source_direction.cosines();
     mat3_mul_vec3(
@@ -279,5 +286,149 @@ pub(super) fn axis_rotation(angle: f64, axis: Axis) -> [[f64; 3]; 3] {
             [sin_angle, cos_angle, 0.0],
             [0.0, 0.0, 1.0],
         ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+
+    fn norm3(v: [f64; 3]) -> f64 {
+        v[0].hypot(v[1]).hypot(v[2])
+    }
+
+    #[test]
+    fn uvw_rotation_is_orthogonal_roundtrips_and_handles_poles() {
+        let a = MDirection::from_angles(0.7, 0.4, DirectionRef::J2000);
+        let b = MDirection::from_angles(1.2, -0.3, DirectionRef::J2000);
+        let uvw = [123.4, -567.8, 90.1];
+
+        let (same, phase_same) = UvwRotation::new(&a, &a).apply(uvw);
+        for axis in 0..3 {
+            assert!((same[axis] - uvw[axis]).abs() < 1e-12);
+        }
+        assert!(phase_same.abs() < 1e-12);
+
+        let (rot, phase_ab) = UvwRotation::new(&a, &b).apply(uvw);
+        assert!((norm3(rot) - norm3(uvw)).abs() < 1e-11);
+        let (back, phase_ba) = UvwRotation::new(&b, &a).apply(rot);
+        for axis in 0..3 {
+            assert!((back[axis] - uvw[axis]).abs() < 1e-11);
+        }
+        assert!((phase_ab + phase_ba).abs() < 1e-11);
+
+        // North and south celestial poles must remain finite and length-preserving.
+        let north = MDirection::from_angles(0.0, FRAC_PI_2, DirectionRef::J2000);
+        let south = MDirection::from_angles(FRAC_PI_4, -FRAC_PI_2, DirectionRef::J2000);
+        let (rot_pole, phase_pole) = UvwRotation::new(&north, &south).apply(uvw);
+        assert!(rot_pole.iter().all(|v| v.is_finite()) && phase_pole.is_finite());
+        assert!((norm3(rot_pole) - norm3(uvw)).abs() < 1e-11);
+    }
+
+    #[test]
+    fn integration_uvw_projection_matches_vector_uvw_and_rejects_non_finite() {
+        let obs = MPosition::new_itrf(-1_601_185.4, -5_041_977.5, 3_554_875.9);
+        let ant1 = MPosition::new_itrf(-1_601_085.4, -5_041_827.5, 3_554_925.9);
+        let dir = MDirection::from_angles(0.5, 0.8, DirectionRef::J2000);
+        let measures = casa_test_support::deterministic_measures_provider();
+        let epoch = MEpoch::from_mjd_seconds(59_000.5 * 86_400.0, EpochRef::UTC);
+
+        let proj = IntegrationUvwProjection::new(
+            epoch.clone(),
+            &obs,
+            &dir,
+            DirectionRef::J2000,
+            &[obs.clone(), ant1.clone()],
+            Arc::clone(&measures),
+        )
+        .unwrap();
+        let b01 = proj.baseline_uvw(0, 1).unwrap();
+        let b10 = proj.baseline_uvw(1, 0).unwrap();
+        let b00 = proj.baseline_uvw(0, 0).unwrap();
+        let diff = [
+            obs.as_itrf()[0] - ant1.as_itrf()[0],
+            obs.as_itrf()[1] - ant1.as_itrf()[1],
+            obs.as_itrf()[2] - ant1.as_itrf()[2],
+        ];
+        let vec_uvw = proj.vector_uvw(diff);
+        for axis in 0..3 {
+            assert!((b01[axis] - vec_uvw[axis]).abs() < 1e-11);
+            assert!((b01[axis] + b10[axis]).abs() < 1e-11);
+            assert_eq!(b00[axis], 0.0);
+        }
+        assert!(proj.baseline_uvw(0, 2).is_err());
+
+        // Non-finite epoch, observatory, or direction must fail immediately instead of hanging.
+        let nan_epoch = MEpoch::from_mjd_seconds(f64::NAN, EpochRef::UTC);
+        let inf_epoch = MEpoch::from_mjd_seconds(f64::INFINITY, EpochRef::UTC);
+        let nan_obs = MPosition::new_itrf(f64::NAN, 0.0, 0.0);
+        let nan_dir = MDirection::from_angles(f64::NAN, 0.0, DirectionRef::J2000);
+        assert!(
+            IntegrationUvwProjection::new(
+                nan_epoch.clone(),
+                &obs,
+                &dir,
+                DirectionRef::J2000,
+                std::slice::from_ref(&obs),
+                Arc::clone(&measures),
+            )
+            .is_err()
+        );
+        assert!(
+            IntegrationUvwProjection::new(
+                inf_epoch,
+                &obs,
+                &dir,
+                DirectionRef::J2000,
+                std::slice::from_ref(&obs),
+                Arc::clone(&measures),
+            )
+            .is_err()
+        );
+        assert!(
+            IntegrationUvwProjection::new(
+                epoch.clone(),
+                &nan_obs,
+                &dir,
+                DirectionRef::J2000,
+                std::slice::from_ref(&obs),
+                Arc::clone(&measures),
+            )
+            .is_err()
+        );
+        assert!(
+            IntegrationUvwProjection::new(
+                epoch.clone(),
+                &obs,
+                &nan_dir,
+                DirectionRef::J2000,
+                std::slice::from_ref(&obs),
+                Arc::clone(&measures),
+            )
+            .is_err()
+        );
+        assert!(
+            UvwFrameRotation::new(
+                nan_epoch,
+                &obs,
+                &dir,
+                DirectionRef::J2000,
+                DirectionRef::ICRS,
+                Arc::clone(&measures),
+            )
+            .is_err()
+        );
+        assert!(
+            UvwFrameRotation::new(
+                epoch,
+                &obs,
+                &nan_dir,
+                DirectionRef::J2000,
+                DirectionRef::ICRS,
+                measures,
+            )
+            .is_err()
+        );
     }
 }

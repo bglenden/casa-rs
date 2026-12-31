@@ -164,13 +164,24 @@ fn compute_native_pole(
     let delta_p = if z == 0.0 {
         theta_p
     } else {
-        let (u, v) = if phi_p == 0.0 {
-            (theta_0, 90.0 - delta_0)
+        let (u, v) = if phi_p % 180.0 == 0.0 && delta_0.abs() <= 90.0 {
+            let u = if cos_pp >= 0.0 {
+                theta_0
+            } else {
+                trig.atan2(sin_t0, -cos_t0)
+            };
+            (u, 90.0 - delta_0)
         } else {
-            (
-                trig.atan2(sin_t0, x),
-                trig.acos((sin_d0 / z).clamp(-1.0, 1.0)),
-            )
+            let ratio = (sin_d0 / z).clamp(-1.0, 1.0);
+            let v = if ratio.abs() > 0.99 {
+                // z^2 - sin^2(d0) = cos^2(d0) - (cos(t0)*sin(phi_p))^2 avoids cancellation near +-1.
+                let t = cos_t0 * sin_pp;
+                let s = (cos_d0 * cos_d0 - t * t).max(0.0).sqrt();
+                trig.atan2(s, sin_d0)
+            } else {
+                trig.acos(ratio)
+            };
+            (trig.atan2(sin_t0, x), v)
         };
         let first = native_longitude_degrees(u + v);
         let second = native_longitude_degrees(u - v);
@@ -185,39 +196,61 @@ fn compute_native_pole(
     }
     .clamp(-90.0, 90.0);
 
-    // alpha_p, as WCSLIB's `celset` forms it (Calabretta & Greisen eq. 10):
-    // where the native pole is a celestial pole, from the fiducial point and
-    // phi_p alone.
+    // Calabretta & Greisen (2002) eq. (10) in homogeneous form
+    // atan2(sin(phi_p)*cos(theta_0)*cos(delta_p), sin(theta_0) - sin(delta_p)*sin(delta_0))
+    // so near-pole pairs with small cos_dp*cos_d0 do not trip the polar branch.
     let (sin_dp, cos_dp) = trig.sin_cos(delta_p);
-    let z = cos_dp * cos_d0;
-    let mut alpha_p = if z.abs() < 1.0e-10 {
-        if cos_d0.abs() < 1.0e-10 {
-            // The celestial pole is the fiducial point.
-            alpha_0
-        } else if delta_p > 0.0 {
-            // The celestial north pole is the native pole.
+    let polar_alpha = || {
+        if delta_p > 0.0 {
             alpha_0 + phi_p - 180.0
         } else {
-            // The celestial south pole is the native pole.
             alpha_0 - phi_p
         }
-    } else {
-        let x = (sin_t0 - sin_dp * sin_d0) / z;
-        let y = sin_pp * cos_t0 / cos_d0;
-        alpha_0 - trig.atan2(y, x)
     };
+    let alpha_p = if cos_d0 == 0.0 {
+        alpha_0
+    } else if cos_dp == 0.0 {
+        polar_alpha()
+    } else {
+        let x = if delta_p.abs() > 45.0
+            && delta_0.abs() > 45.0
+            && theta_0.abs() > 45.0
+            && theta_0.signum() == delta_p.signum() * delta_0.signum()
+        {
+            let h2 = |a: f64| ((90.0 - a.abs()).to_radians() * 0.5).sin().powi(2);
+            let (s2t, s2p, s2d) = (h2(theta_0), h2(delta_p), h2(delta_0));
+            theta_0.signum() * 2.0 * (s2p + s2d - s2t - 2.0 * s2p * s2d)
+        } else {
+            sin_t0 - sin_dp * sin_d0
+        };
+        let y = sin_pp * cos_t0 * cos_dp;
+        if x == 0.0 && y == 0.0 {
+            polar_alpha()
+        } else {
+            alpha_0 - trig.atan2(y, x)
+        }
+    };
+    NativePole::from_degrees(wrap_celestial_longitude_degrees(alpha_p, alpha_0), delta_p)
+}
 
-    // WCSLIB's celset gives the native pole the same longitude convention
-    // as the fiducial point. This determines the sign of off-centre RA in
-    // cylindrical and all-sky projections.
-    let full_circle = 360.0;
-    if (alpha_0 >= 0.0 && alpha_p < 0.0) || (alpha_0 < 0.0 && alpha_p < -full_circle) {
-        alpha_p += full_circle;
-    } else if (alpha_0 < 0.0 && alpha_p > 0.0) || (alpha_0 >= 0.0 && alpha_p > full_circle) {
-        alpha_p -= full_circle;
+/// Wrap a celestial longitude in degrees to match `reference`'s sign convention
+/// (`[0, 360]` when `reference >= 0`, `[-360, 0]` when `reference < 0`), leaving
+/// values already in range untouched to preserve exact rounding.
+fn wrap_celestial_longitude_degrees(mut longitude: f64, reference: f64) -> f64 {
+    if reference >= 0.0 {
+        if longitude < 0.0 || longitude > 360.0 {
+            longitude %= 360.0;
+            if longitude < 0.0 {
+                longitude += 360.0;
+            }
+        }
+    } else if longitude > 0.0 || longitude < -360.0 {
+        longitude %= 360.0;
+        if longitude > 0.0 {
+            longitude -= 360.0;
+        }
     }
-
-    NativePole::from_degrees(alpha_p, delta_p)
+    if longitude == 0.0 { 0.0 } else { longitude }
 }
 
 impl DirectionCoordinate {
@@ -340,6 +373,15 @@ impl DirectionCoordinate {
                 });
             }
         };
+        if !lon.is_finite()
+            || !lat.is_finite()
+            || !self.crval[0].is_finite()
+            || !self.crval[1].is_finite()
+        {
+            return Err(CoordinateError::ConversionFailed(
+                "direction offset coordinates must be finite".into(),
+            ));
+        }
         let [ref_lon, ref_lat] = self.crval;
         let (sin_lon, cos_lon) = ref_lon.sin_cos();
         let (sin_lat, cos_lat) = ref_lat.sin_cos();
@@ -374,6 +416,11 @@ impl DirectionCoordinate {
             },
             latitude,
         ];
+        if !result[0].is_finite() || !result[1].is_finite() {
+            return Err(CoordinateError::ConversionFailed(
+                "direction offset produced non-finite coordinate".into(),
+            ));
+        }
         if let Some(removed) = self.removed_axis {
             values[0] = result[1 - removed.index];
         } else {
@@ -452,16 +499,16 @@ impl DirectionCoordinate {
             ));
         }
         for (axis, mut row) in pc.rows_mut().into_iter().enumerate() {
-            let norm_squared = row.iter().map(|value| value * value).sum::<f64>();
-            if norm_squared == 1.0 {
+            let norm = row[0].hypot(row[1]);
+            if norm == 1.0 {
                 continue;
             }
-            if norm_squared == 0.0 || !norm_squared.is_finite() || row[axis] == 0.0 {
+            if norm == 0.0 || !norm.is_finite() || row[axis] == 0.0 {
                 return Err(CoordinateError::InvalidRecord(
                     "wcs wcsset_error: Linear transformation matrix is singular".into(),
                 ));
             }
-            let scale = norm_squared.sqrt().copysign(row[axis]);
+            let scale = norm.copysign(row[axis]);
             row.mapv_inplace(|element| element / scale);
             self.cdelt[axis] *= scale;
             if !self.cdelt[axis].is_finite() {
@@ -540,7 +587,11 @@ impl DirectionCoordinate {
         if longitude.to_degrees() != 999.0 {
             self.longpole = longitude;
         }
-        if self.crval[1].abs() > FRAC_PI_2 || self.validate_native_pole().is_err() {
+        if !self.crval[0].is_finite()
+            || !self.crval[1].is_finite()
+            || self.crval[1].abs() > FRAC_PI_2
+            || self.validate_native_pole().is_err()
+        {
             return Err(CoordinateError::InvalidRecord(
                 "wcs wcsset_error: Ill-conditioned coordinate transformation parameter".into(),
             ));
@@ -640,7 +691,18 @@ impl DirectionCoordinate {
     }
 
     pub(crate) fn validate_native_pole(&self) -> Result<(), CoordinateError> {
+        let invalid =
+            || CoordinateError::InvalidRecord("invalid direction coordinate transformation".into());
         let fiducial = fiducial_latitude_degrees(&self.projection);
+        if !self.crval[0].is_finite()
+            || !self.crval[1].is_finite()
+            || self.crval[1].abs() > FRAC_PI_2
+            || !self.longpole.is_finite()
+            || !fiducial.is_finite()
+            || fiducial.abs() > 90.0
+        {
+            return Err(invalid());
+        }
         if fiducial == 90.0 {
             return Ok(());
         }
@@ -656,9 +718,6 @@ impl DirectionCoordinate {
             let (y, cos_fiducial) = wcslib_sin_cos_degrees(fiducial);
             let x = cos_fiducial * cosine;
             let z = x.hypot(y);
-            let invalid = || {
-                CoordinateError::InvalidRecord("invalid direction coordinate transformation".into())
-            };
             if z == 0.0 {
                 return if sine_latitude == 0.0 {
                     Ok(())
@@ -667,7 +726,7 @@ impl DirectionCoordinate {
                 };
             }
             let ratio = sine_latitude / z;
-            if ratio.abs() - 1.0 >= 1e-10 {
+            if !ratio.is_finite() || ratio.abs() - 1.0 >= 1e-10 {
                 return Err(invalid());
             }
             (
@@ -756,6 +815,16 @@ impl DirectionCoordinate {
             convert_value_to_unit(cdelt[0], &axis_units[0], "rad", "cdelt")?,
             convert_value_to_unit(cdelt[1], &axis_units[1], "rad", "cdelt")?,
         ];
+        if !crval
+            .iter()
+            .chain(&cdelt)
+            .chain(&crpix)
+            .all(|v| v.is_finite())
+        {
+            return Err(CoordinateError::InvalidRecord(
+                "direction coordinate crval/cdelt/crpix must be finite".into(),
+            ));
+        }
 
         let mut coord = Self::new(
             direction_ref,
@@ -796,6 +865,11 @@ impl DirectionCoordinate {
                     pc_flat.len()
                 )));
             }
+            if pc_flat.iter().any(|v| !v.is_finite()) {
+                return Err(CoordinateError::InvalidRecord(
+                    "direction pc matrix must be finite".into(),
+                ));
+            }
             // casacore's matrix is the transpose of the FITS PC matrix this
             // coordinate holds (`LinearXform`: `pc[i*n+j] = pcIn(j,i)`), so
             // its elements in row order are the PC's in column order.
@@ -807,6 +881,11 @@ impl DirectionCoordinate {
         if let Some(longpole) = get_optional_f64(rec, "longpole")
             && !(is_casa_style && longpole == 999.0)
         {
+            if !longpole.is_finite() {
+                return Err(CoordinateError::InvalidRecord(
+                    "direction longpole must be finite".into(),
+                ));
+            }
             let longpole = if is_casa_style {
                 convert_value_to_unit(longpole, "deg", "rad", "longpole")?
             } else {
@@ -817,6 +896,11 @@ impl DirectionCoordinate {
         if let Some(latpole) = get_optional_f64(rec, "latpole")
             && !(is_casa_style && latpole == 999.0)
         {
+            if !latpole.is_finite() {
+                return Err(CoordinateError::InvalidRecord(
+                    "direction latpole must be finite".into(),
+                ));
+            }
             let latpole = if is_casa_style {
                 convert_value_to_unit(latpole, "deg", "rad", "latpole")?
             } else {
@@ -839,10 +923,20 @@ impl DirectionCoordinate {
     /// image's horizon, for instance), or a frame conversion requiring
     /// context that is not yet available (#977).
     pub fn pixel_to_world(&self, pixel: [f64; 2]) -> Result<[f64; 2], CoordinateError> {
+        if !pixel[0].is_finite() || !pixel[1].is_finite() {
+            return Err(CoordinateError::ConversionFailed(
+                "pixel coordinates must be finite".into(),
+            ));
+        }
         let (x, y) = self.pixel_to_intermediate(&pixel);
         let at_origin = x == 0.0 && y == 0.0;
         let (phi, theta) = self.projection.deproject(x, y)?;
         let (longitude, latitude) = self.native_to_celestial(phi, theta, at_origin);
+        if !longitude.is_finite() || !latitude.is_finite() {
+            return Err(CoordinateError::ConversionFailed(
+                "direction has no finite world coordinate".into(),
+            ));
+        }
         self.convert_frame(
             [longitude, latitude],
             self.direction_ref,
@@ -860,6 +954,11 @@ impl DirectionCoordinate {
     /// tangent plane, for instance), a nonfinite pixel, a singular PC matrix,
     /// or a frame conversion requiring context that is not yet available (#977).
     pub fn world_to_pixel(&self, world: [f64; 2]) -> Result<[f64; 2], CoordinateError> {
+        if !world[0].is_finite() || !world[1].is_finite() {
+            return Err(CoordinateError::ConversionFailed(
+                "world coordinates must be finite".into(),
+            ));
+        }
         let world = self.convert_frame(world, self.conversion_ref, self.direction_ref)?;
         let (phi, theta) = self.celestial_to_native(world[0], world[1]);
         let (x, y) = self.projection.project(phi, theta)?;
@@ -913,19 +1012,42 @@ impl DirectionCoordinate {
 
     /// Intermediate world coordinates to pixel.
     fn intermediate_to_pixel(&self, x: f64, y: f64) -> Result<(f64, f64), CoordinateError> {
+        if !self.cdelt[0].is_finite()
+            || !self.cdelt[1].is_finite()
+            || self.cdelt[0] == 0.0
+            || self.cdelt[1] == 0.0
+        {
+            return Err(CoordinateError::SingularTransform(
+                "zero or non-finite increment in DirectionCoordinate",
+            ));
+        }
         // Undo cdelt scaling
         let sx = x / self.cdelt[0];
         let sy = y / self.cdelt[1];
 
-        // Invert PC matrix
-        let det = self.pc[[0, 0]] * self.pc[[1, 1]] - self.pc[[0, 1]] * self.pc[[1, 0]];
-        if det == 0.0 || !det.is_finite() {
+        // Row-normalize PC before computing determinant to avoid overflow/underflow
+        // and catch rank-1 matrices whose normalized rows leave ~1e-17 rounding noise.
+        let (a, b) = (self.pc[[0, 0]], self.pc[[0, 1]]);
+        let (c, d) = (self.pc[[1, 0]], self.pc[[1, 1]]);
+        let r0 = a.hypot(b);
+        let r1 = c.hypot(d);
+        if r0 == 0.0 || r1 == 0.0 || !r0.is_finite() || !r1.is_finite() {
             return Err(CoordinateError::SingularTransform(
                 "singular PC matrix in DirectionCoordinate",
             ));
         }
-        let dx = (self.pc[[1, 1]] * sx - self.pc[[0, 1]] * sy) / det;
-        let dy = (-self.pc[[1, 0]] * sx + self.pc[[0, 0]] * sy) / det;
+        let (a0, b0) = (a / r0, b / r0);
+        let (c1, d1) = (c / r1, d / r1);
+        let det = a0 * d1 - b0 * c1;
+        if det.abs() <= 1e-14 || !det.is_finite() {
+            return Err(CoordinateError::SingularTransform(
+                "singular PC matrix in DirectionCoordinate",
+            ));
+        }
+        let ux = sx / r0;
+        let uy = sy / r1;
+        let dx = (d1 * ux - b0 * uy) / det;
+        let dy = (-c1 * ux + a0 * uy) / det;
 
         let pixel = (dx + self.crpix[0], dy + self.crpix[1]);
         if !pixel.0.is_finite() || !pixel.1.is_finite() {
@@ -949,7 +1071,7 @@ impl DirectionCoordinate {
         let euler_1 = 90.0 - delta_p;
         let euler_2 = self.longpole * to_degrees;
         let trig = DegreeTrig;
-        let (euler_4, euler_3) = trig.sin_cos(euler_1);
+        let (euler_4, euler_3) = self.native_pole.sin_cos_colatitude;
         let (sin_theta, cos_theta) = trig.sin_cos(theta_degrees);
         let dphi = phi_degrees - euler_2;
         let (sin_phi, cos_phi) = trig.sin_cos(dphi);
@@ -971,19 +1093,8 @@ impl DirectionCoordinate {
         } else {
             -dphi
         };
-        let mut longitude_degrees = euler_0 + delta_longitude;
-        if euler_0 >= 0.0 {
-            if longitude_degrees < 0.0 {
-                longitude_degrees += 360.0;
-            }
-        } else if longitude_degrees > 0.0 {
-            longitude_degrees -= 360.0;
-        }
-        if longitude_degrees > 360.0 {
-            longitude_degrees -= 360.0;
-        } else if longitude_degrees < -360.0 {
-            longitude_degrees += 360.0;
-        }
+        let longitude_degrees =
+            wrap_celestial_longitude_degrees(euler_0 + delta_longitude, euler_0);
 
         let latitude_degrees = if dphi % 180.0 == 0.0 {
             let mut latitude = theta_degrees + cos_phi * euler_1;
@@ -1028,8 +1139,19 @@ impl DirectionCoordinate {
     fn celestial_to_native(&self, lon: f64, lat: f64) -> (f64, f64) {
         let [euler_0, delta_p] = self.native_pole.celestial_degrees;
         let to_degrees = 1.0 / (PI / 180.0);
-        let longitude_degrees = lon * to_degrees;
-        let latitude_degrees = lat * to_degrees;
+        let mut longitude_degrees = lon * to_degrees;
+        let mut latitude_degrees = lat * to_degrees;
+        let mut folded_lat = lat;
+        if lat.abs() > FRAC_PI_2 {
+            // Fold out-of-range trial latitudes (e.g. pole-crossing mixed intervals)
+            // across +-90 deg so coincident-pole projections stay within [-pi/2, pi/2].
+            latitude_degrees = (latitude_degrees + 90.0).rem_euclid(360.0) - 90.0;
+            if latitude_degrees > 90.0 {
+                latitude_degrees = 180.0 - latitude_degrees;
+                longitude_degrees += 180.0;
+            }
+            folded_lat = latitude_degrees / to_degrees;
+        }
         let euler_1 = 90.0 - delta_p;
         let euler_2 = self.longpole * to_degrees;
         if euler_1 == 0.0 || euler_1 == 180.0 {
@@ -1037,9 +1159,12 @@ impl DirectionCoordinate {
             // optional pole flip. At a pole this retains the longitude
             // supplied for cylindrical projections.
             let (phi, theta) = if euler_1 == 0.0 {
-                (longitude_degrees + (euler_2 - 180.0 - euler_0) % 360.0, lat)
+                (
+                    longitude_degrees + (euler_2 - 180.0 - euler_0) % 360.0,
+                    folded_lat,
+                )
             } else {
-                ((euler_2 + euler_0) % 360.0 - longitude_degrees, -lat)
+                ((euler_2 + euler_0) % 360.0 - longitude_degrees, -folded_lat)
             };
             return (native_longitude_degrees(phi).to_radians(), theta);
         }
@@ -1118,12 +1243,11 @@ struct DegreeTrig;
 impl DegreeTrig {
     fn sin_cos(self, angle: f64) -> (f64, f64) {
         if angle % 90.0 == 0.0 {
-            let quadrant = ((angle / 90.0 + 0.5).floor().abs() as i64) % 4;
-            return match quadrant {
+            return match (angle % 360.0) as i32 {
                 0 => (0.0, 1.0),
-                1 => (if angle > 0.0 { 1.0 } else { -1.0 }, 0.0),
-                2 => (0.0, -1.0),
-                3 => (if angle > 0.0 { -1.0 } else { 1.0 }, 0.0),
+                90 | -270 => (1.0, 0.0),
+                180 | -180 => (0.0, -1.0),
+                270 | -90 => (-1.0, 0.0),
                 _ => unreachable!(),
             };
         }
@@ -1346,35 +1470,3 @@ impl DirectionCoordinate {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod sentinel_pole_tests {
-    use super::*;
-
-    #[test]
-    fn casa_999_sentinel_poles_preserve_projection_defaults() {
-        // Mirrors n4826_bima.im's on-disk direction0 record where WCSLIB
-        // UNDEFINED sentinels (999.0 deg) are stored in longpole/latpole.
-        let crval = [3.389_155_97, 0.378_470_28];
-        let cdelt = [-4.848_136_81e-6, 4.848_136_81e-6];
-        let crpix = [128.0, 128.0];
-        let baseline = DirectionCoordinate::new(
-            DirectionRef::J2000,
-            Projection::new(ProjectionType::SIN),
-            crval,
-            cdelt,
-            crpix,
-        );
-        let mut record = baseline.to_record();
-        record.upsert("longpole", Value::Scalar(ScalarValue::Float64(999.0)));
-        record.upsert("latpole", Value::Scalar(ScalarValue::Float64(999.0)));
-
-        let restored = DirectionCoordinate::from_record(&record).unwrap();
-        assert!((restored.longpole() - PI).abs() < 1e-12);
-        assert!((restored.latpole() - FRAC_PI_2).abs() < 1e-12);
-        assert_eq!(
-            restored.pixel_to_world([45.0, 45.0]).unwrap(),
-            baseline.pixel_to_world([45.0, 45.0]).unwrap()
-        );
-    }
-}

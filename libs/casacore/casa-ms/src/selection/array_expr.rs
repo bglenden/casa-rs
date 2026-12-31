@@ -14,6 +14,10 @@ pub struct ArraySelection {
 
 impl ArraySelection {
     /// Compile the array-ID expression and its output indexing order.
+    ///
+    /// # Errors
+    /// Returns [`MsError::InvalidInput`] if any comma-separated term is malformed,
+    /// contains an invalid or reversed range, or exceeds CASA's open upper bound.
     pub fn parse(text: &str) -> MsResult<Self> {
         const MAX_ARRAY: i64 = 1_000;
         let mut ranges = Vec::new();
@@ -64,6 +68,10 @@ impl ArraySelection {
     }
 
     /// Map an input array ID to its output ID after CASA range expansion.
+    ///
+    /// # Errors
+    /// Returns [`MsError::InvalidInput`] if the reindexed output `ARRAY_ID` exceeds
+    /// the signed 32-bit integer range.
     pub fn reindex(&self, id: i32) -> MsResult<i32> {
         let id = i64::from(id);
         let output = self

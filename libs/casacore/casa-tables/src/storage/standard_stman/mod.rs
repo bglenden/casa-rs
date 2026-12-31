@@ -13,7 +13,7 @@
 //! use canonical (big-endian) encoding regardless of the table's endian
 //! setting.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -210,6 +210,57 @@ fn ssm_cell_element_count(col_desc: &ColumnDescContents) -> usize {
     }
 }
 
+fn checked_ssm_fixed_shape(shape: &[i32]) -> Result<Vec<usize>, StorageError> {
+    let mut dims = Vec::with_capacity(shape.len());
+    let mut elements = 1usize;
+    for &extent in shape {
+        let dim = usize::try_from(extent).map_err(|_| {
+            StorageError::FormatMismatch(format!(
+                "SSM fixed array shape contains negative extent {extent}"
+            ))
+        })?;
+        elements = elements.checked_mul(dim).ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "SSM fixed array element count overflow for shape {shape:?}"
+            ))
+        })?;
+        dims.push(dim);
+    }
+    Ok(dims)
+}
+
+fn checked_ssm_element_count(shape: &[i32]) -> Result<usize, StorageError> {
+    shape.iter().try_fold(1usize, |acc, &extent| {
+        let dim = usize::try_from(extent).map_err(|_| {
+            StorageError::FormatMismatch(format!(
+                "SSM fixed array shape contains negative extent {extent}"
+            ))
+        })?;
+        acc.checked_mul(dim).ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "SSM fixed array element count overflow for shape {shape:?}"
+            ))
+        })
+    })
+}
+
+fn is_supported_ssm_fixed_scalar(data_type: CasacoreDataType) -> bool {
+    matches!(
+        data_type,
+        CasacoreDataType::TpBool
+            | CasacoreDataType::TpUChar
+            | CasacoreDataType::TpShort
+            | CasacoreDataType::TpUShort
+            | CasacoreDataType::TpInt
+            | CasacoreDataType::TpUInt
+            | CasacoreDataType::TpInt64
+            | CasacoreDataType::TpFloat
+            | CasacoreDataType::TpDouble
+            | CasacoreDataType::TpComplex
+            | CasacoreDataType::TpDComplex
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Byte-order-aware buffer reader for in-memory AipsIO parsing
 // ---------------------------------------------------------------------------
@@ -261,7 +312,7 @@ struct SsmIndex {
 
 fn parse_ssm_header(file: &mut impl DataRead) -> Result<SsmHeader, StorageError> {
     file.seek(SeekFrom::Start(0))?;
-    let mut header_buf = vec![0u8; SSM_HEADER_SIZE as usize];
+    let mut header_buf = [0u8; SSM_HEADER_SIZE as usize];
     file.read_exact(&mut header_buf)?;
 
     let io_order = detect_aipsio_byte_order(&header_buf)?;
@@ -288,6 +339,12 @@ fn parse_ssm_header(file: &mut impl DataRead) -> Result<SsmHeader, StorageError>
     let index_length = buf.read_u32()?;
     let nr_indices = buf.read_u32()?;
     buf.getend()?;
+
+    if bucket_size == 0 {
+        return Err(StorageError::FormatMismatch(
+            "SSM header has zero bucket_size".to_string(),
+        ));
+    }
 
     Ok(SsmHeader {
         bucket_size,
@@ -381,15 +438,34 @@ pub(crate) fn ssm_spec(
 // Index parsing
 // ---------------------------------------------------------------------------
 
+fn read_bucket_into(
+    file: &mut impl DataRead,
+    header: &SsmHeader,
+    bucket_nr: u32,
+    buffer: &mut Vec<u8>,
+) -> Result<(), StorageError> {
+    let offset = validated_bucket_offset(file, header, bucket_nr)?;
+    let size = header.bucket_size as usize;
+    if size > buffer.len() {
+        buffer
+            .try_reserve_exact(size - buffer.len())
+            .map_err(|error| {
+                StorageError::FormatMismatch(format!("cannot allocate SSM bucket: {error}"))
+            })?;
+    }
+    buffer.resize(size, 0);
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(buffer)?;
+    Ok(())
+}
+
 fn read_bucket(
     file: &mut impl DataRead,
     header: &SsmHeader,
     bucket_nr: u32,
 ) -> Result<Vec<u8>, StorageError> {
-    let offset = validated_bucket_offset(file, header, bucket_nr)?;
-    let mut buffer = vec![0u8; header.bucket_size as usize];
-    file.seek(SeekFrom::Start(offset))?;
-    file.read_exact(&mut buffer)?;
+    let mut buffer = Vec::new();
+    read_bucket_into(file, header, bucket_nr, &mut buffer)?;
     Ok(buffer)
 }
 
@@ -419,6 +495,11 @@ fn validated_bucket_offset(
     header: &SsmHeader,
     bucket_nr: u32,
 ) -> Result<u64, StorageError> {
+    if header.bucket_size == 0 {
+        return Err(StorageError::FormatMismatch(
+            "SSM header has zero bucket_size".to_string(),
+        ));
+    }
     let offset = SSM_HEADER_SIZE + (bucket_nr as u64) * (header.bucket_size as u64);
     let file_len = file.data_len()?;
     if offset + header.bucket_size as u64 > file_len {
@@ -435,34 +516,97 @@ thread_local! {
     static INDEX_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+fn read_ssm_index_bytes(
+    file: &mut impl DataRead,
+    header: &SsmHeader,
+) -> Result<Vec<u8>, StorageError> {
+    let (offset, stride, count) = index::index_bucket_layout(header, file.data_len()?)?;
+    let (offset, stride) = (offset as usize, stride as usize);
+    let mut remaining = header.index_length as usize;
+    let mut index_data = Vec::new();
+    index_data.try_reserve_exact(remaining).map_err(|error| {
+        StorageError::FormatMismatch(format!("cannot allocate SSM index buffer: {error}"))
+    })?;
+    let mut bucket_nr = header.first_idx_bucket as u32;
+    let mut bucket = Vec::new();
+    let mut visited: Option<HashSet<u32>> = None;
+    for _ in 0..count {
+        if remaining == 0 {
+            break;
+        }
+        if let Some(seen) = visited.as_mut()
+            && !seen.insert(bucket_nr)
+        {
+            return Err(StorageError::FormatMismatch(format!(
+                "SSM index bucket chain cycles at bucket {bucket_nr}"
+            )));
+        }
+        read_bucket_into(file, header, bucket_nr, &mut bucket)?;
+        let chunk = remaining.min(stride);
+        index_data.extend_from_slice(&bucket[offset..offset + chunk]);
+        remaining -= chunk;
+        if remaining > 0 {
+            if visited.is_none() {
+                let mut seen = HashSet::new();
+                seen.insert(bucket_nr);
+                visited = Some(seen);
+            }
+            // Chain pointers stay canonical big-endian even for native-endian tables.
+            let next = read_i32_be(&bucket[4..8]);
+            bucket_nr = u32::try_from(next).map_err(|_| {
+                StorageError::FormatMismatch(format!(
+                    "SSM index bucket chain ended prematurely with next={next}"
+                ))
+            })?;
+        }
+    }
+    Ok(index_data)
+}
+
+fn validate_ssm_index_rows(
+    n_used: u32,
+    last_row: &[u64],
+    bucket_number: &[u32],
+) -> Result<(), StorageError> {
+    let active = n_used as usize;
+    if active > last_row.len() || active > bucket_number.len() {
+        return Err(StorageError::FormatMismatch(format!(
+            "SSM index n_used ({n_used}) exceeds block lengths (last_row={}, bucket_number={})",
+            last_row.len(),
+            bucket_number.len()
+        )));
+    }
+    let active_rows = &last_row[..active];
+    if active_rows.iter().any(|&row| row > i64::MAX as u64) {
+        return Err(StorageError::FormatMismatch(
+            "SSM index contains negative or overflowing last_row entry".to_string(),
+        ));
+    }
+    if !active_rows.windows(2).all(|pair| pair[0] < pair[1]) {
+        return Err(StorageError::FormatMismatch(
+            "SSM index last_row entries must be strictly increasing".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 fn parse_ssm_indices(
     file: &mut impl DataRead,
     header: &SsmHeader,
 ) -> Result<Vec<SsmIndex>, StorageError> {
     #[cfg(all(test, unix))]
     INDEX_READS.set(INDEX_READS.get() + 1);
-    if header.nr_indices == 0 || header.first_idx_bucket < 0 {
+    if header.nr_indices == 0 {
         return Ok(Vec::new());
     }
-
-    let (offset, stride, count) = index::index_bucket_layout(header, file.data_len()?)?;
-    let (offset, stride) = (offset as usize, stride as usize);
-    let mut remaining = header.index_length as usize;
-    let mut index_data = Vec::with_capacity(remaining);
-    let mut bucket_nr = header.first_idx_bucket as u32;
-    for _ in 0..count {
-        if remaining == 0 {
-            break;
-        }
-        let bucket = read_bucket(file, header, bucket_nr)?;
-        let chunk = remaining.min(stride);
-        index_data.extend_from_slice(&bucket[offset..offset + chunk]);
-        remaining -= chunk;
-        if remaining > 0 {
-            // Chain pointers stay canonical big-endian even for native-endian tables.
-            bucket_nr = read_i32_be(&bucket[4..8]) as u32;
-        }
+    if header.first_idx_bucket < 0 {
+        return Err(StorageError::FormatMismatch(format!(
+            "SSM header declares {} indices with negative first_idx_bucket {}",
+            header.nr_indices, header.first_idx_bucket
+        )));
     }
+
+    let index_data = read_ssm_index_bytes(file, header)?;
 
     // Parse index data using the same byte order as the header (in-memory AipsIO).
     // Each SSMIndex is a top-level AipsIO object (level 0 → prefixed with magic).
@@ -507,13 +651,7 @@ fn parse_ssm_indices(
 
         buf.getend()?;
 
-        if (n_used as usize) > last_row.len() || (n_used as usize) > bucket_number.len() {
-            return Err(StorageError::FormatMismatch(format!(
-                "SSM index n_used ({n_used}) exceeds block lengths (last_row={}, bucket_number={})",
-                last_row.len(),
-                bucket_number.len()
-            )));
-        }
+        validate_ssm_index_rows(n_used, &last_row, &bucket_number)?;
 
         indices.push(SsmIndex {
             n_used,
@@ -541,7 +679,11 @@ impl SsmIndex {
             return None;
         }
         let bucket_nr = self.bucket_number[pos];
-        let start_row = if pos == 0 { 0 } else { last_rows[pos - 1] + 1 };
+        let start_row = if pos == 0 {
+            0
+        } else {
+            last_rows[pos - 1].checked_add(1)?
+        };
         let end_row = last_rows[pos];
         Some((bucket_nr, start_row, end_row))
     }
@@ -567,99 +709,93 @@ fn write_i64_canonical(dst: &mut [u8], value: i64, big_endian: bool) {
     }
 }
 
+fn fixed_bytes<const N: usize>(bytes: &[u8], label: &str) -> Result<[u8; N], StorageError> {
+    bytes
+        .try_into()
+        .map_err(|_| StorageError::FormatMismatch(format!("invalid SSM {label} scalar width")))
+}
+
 fn extract_scalar_from_ssm_bytes(
     bytes: &[u8],
     data_type: CasacoreDataType,
     big_endian: bool,
 ) -> Result<Value, StorageError> {
     let value = match data_type {
-        CasacoreDataType::TpUChar => Value::Scalar(ScalarValue::UInt8(bytes[0])),
-        CasacoreDataType::TpShort => Value::Scalar(ScalarValue::Int16(if big_endian {
-            i16::from_be_bytes(bytes.try_into().map_err(|_| {
-                StorageError::FormatMismatch("invalid SSM i16 scalar width".to_string())
-            })?)
-        } else {
-            i16::from_le_bytes(bytes.try_into().map_err(|_| {
-                StorageError::FormatMismatch("invalid SSM i16 scalar width".to_string())
-            })?)
-        })),
-        CasacoreDataType::TpUShort => Value::Scalar(ScalarValue::UInt16(if big_endian {
-            u16::from_be_bytes(bytes.try_into().map_err(|_| {
-                StorageError::FormatMismatch("invalid SSM u16 scalar width".to_string())
-            })?)
-        } else {
-            u16::from_le_bytes(bytes.try_into().map_err(|_| {
-                StorageError::FormatMismatch("invalid SSM u16 scalar width".to_string())
-            })?)
-        })),
-        CasacoreDataType::TpInt => Value::Scalar(ScalarValue::Int32(if big_endian {
-            read_i32_be(bytes)
-        } else {
-            i32::from_le_bytes(bytes.try_into().map_err(|_| {
-                StorageError::FormatMismatch("invalid SSM i32 scalar width".to_string())
-            })?)
-        })),
-        CasacoreDataType::TpUInt => Value::Scalar(ScalarValue::UInt32(if big_endian {
-            u32::from_be_bytes(bytes.try_into().map_err(|_| {
-                StorageError::FormatMismatch("invalid SSM u32 scalar width".to_string())
-            })?)
-        } else {
-            u32::from_le_bytes(bytes.try_into().map_err(|_| {
-                StorageError::FormatMismatch("invalid SSM u32 scalar width".to_string())
-            })?)
-        })),
-        CasacoreDataType::TpFloat => Value::Scalar(ScalarValue::Float32(if big_endian {
-            read_f32_be(bytes)
-        } else {
-            read_f32_le(bytes)
-        })),
-        CasacoreDataType::TpDouble => Value::Scalar(ScalarValue::Float64(if big_endian {
-            read_f64_be(bytes)
-        } else {
-            read_f64_le(bytes)
-        })),
-        CasacoreDataType::TpInt64 => Value::Scalar(ScalarValue::Int64(if big_endian {
-            i64::from_be_bytes(bytes.try_into().map_err(|_| {
-                StorageError::FormatMismatch("invalid SSM i64 scalar width".to_string())
-            })?)
-        } else {
-            i64::from_le_bytes(bytes.try_into().map_err(|_| {
-                StorageError::FormatMismatch("invalid SSM i64 scalar width".to_string())
-            })?)
-        })),
+        CasacoreDataType::TpUChar => {
+            let [byte] = fixed_bytes::<1>(bytes, "u8")?;
+            Value::Scalar(ScalarValue::UInt8(byte))
+        }
+        CasacoreDataType::TpShort => {
+            let arr = fixed_bytes::<2>(bytes, "i16")?;
+            Value::Scalar(ScalarValue::Int16(if big_endian {
+                i16::from_be_bytes(arr)
+            } else {
+                i16::from_le_bytes(arr)
+            }))
+        }
+        CasacoreDataType::TpUShort => {
+            let arr = fixed_bytes::<2>(bytes, "u16")?;
+            Value::Scalar(ScalarValue::UInt16(if big_endian {
+                u16::from_be_bytes(arr)
+            } else {
+                u16::from_le_bytes(arr)
+            }))
+        }
+        CasacoreDataType::TpInt => {
+            let arr = fixed_bytes::<4>(bytes, "i32")?;
+            Value::Scalar(ScalarValue::Int32(if big_endian {
+                i32::from_be_bytes(arr)
+            } else {
+                i32::from_le_bytes(arr)
+            }))
+        }
+        CasacoreDataType::TpUInt => {
+            let arr = fixed_bytes::<4>(bytes, "u32")?;
+            Value::Scalar(ScalarValue::UInt32(if big_endian {
+                u32::from_be_bytes(arr)
+            } else {
+                u32::from_le_bytes(arr)
+            }))
+        }
+        CasacoreDataType::TpFloat => {
+            let arr = fixed_bytes::<4>(bytes, "f32")?;
+            Value::Scalar(ScalarValue::Float32(if big_endian {
+                f32::from_be_bytes(arr)
+            } else {
+                f32::from_le_bytes(arr)
+            }))
+        }
+        CasacoreDataType::TpDouble => {
+            let arr = fixed_bytes::<8>(bytes, "f64")?;
+            Value::Scalar(ScalarValue::Float64(if big_endian {
+                f64::from_be_bytes(arr)
+            } else {
+                f64::from_le_bytes(arr)
+            }))
+        }
+        CasacoreDataType::TpInt64 => {
+            let arr = fixed_bytes::<8>(bytes, "i64")?;
+            Value::Scalar(ScalarValue::Int64(if big_endian {
+                i64::from_be_bytes(arr)
+            } else {
+                i64::from_le_bytes(arr)
+            }))
+        }
         CasacoreDataType::TpComplex => {
-            if bytes.len() != 8 {
-                return Err(StorageError::FormatMismatch(
-                    "invalid SSM complex32 scalar width".to_string(),
-                ));
-            }
-            let re = if big_endian {
-                read_f32_be(&bytes[..4])
+            let arr = fixed_bytes::<8>(bytes, "complex32")?;
+            let (re, im) = if big_endian {
+                (read_f32_be(&arr[..4]), read_f32_be(&arr[4..8]))
             } else {
-                read_f32_le(&bytes[..4])
-            };
-            let im = if big_endian {
-                read_f32_be(&bytes[4..8])
-            } else {
-                read_f32_le(&bytes[4..8])
+                (read_f32_le(&arr[..4]), read_f32_le(&arr[4..8]))
             };
             Value::Scalar(ScalarValue::Complex32(casa_core::Complex32::new(re, im)))
         }
         CasacoreDataType::TpDComplex => {
-            if bytes.len() != 16 {
-                return Err(StorageError::FormatMismatch(
-                    "invalid SSM complex64 scalar width".to_string(),
-                ));
-            }
-            let re = if big_endian {
-                read_f64_be(&bytes[..8])
+            let arr = fixed_bytes::<16>(bytes, "complex64")?;
+            let (re, im) = if big_endian {
+                (read_f64_be(&arr[..8]), read_f64_be(&arr[8..16]))
             } else {
-                read_f64_le(&bytes[..8])
-            };
-            let im = if big_endian {
-                read_f64_be(&bytes[8..16])
-            } else {
-                read_f64_le(&bytes[8..16])
+                (read_f64_le(&arr[..8]), read_f64_le(&arr[8..16]))
             };
             Value::Scalar(ScalarValue::Complex64(casa_core::Complex64::new(re, im)))
         }
@@ -676,13 +812,50 @@ fn extract_scalar_from_ssm_bytes(
 // Column data reader
 // ---------------------------------------------------------------------------
 
-fn scalar_slice_as_bytes_mut<T>(values: &mut [T]) -> &mut [u8] {
+/// Fixed-width primitive types that can be safely viewed as mutable byte slices.
+///
+/// # Safety
+/// Implementors must have no uninitialized padding bytes and every bit pattern
+/// must represent a valid value of the type.
+unsafe trait PrimitiveBytes: Copy {}
+// SAFETY: `i32`, `f32`, and `f64` have no padding bytes and accept all bit patterns.
+unsafe impl PrimitiveBytes for i32 {}
+unsafe impl PrimitiveBytes for f32 {}
+unsafe impl PrimitiveBytes for f64 {}
+
+fn scalar_slice_as_bytes_mut<T: PrimitiveBytes>(values: &mut [T]) -> &mut [u8] {
+    // SAFETY: `T: PrimitiveBytes` guarantees no padding bytes and that all bit
+    // patterns are valid; `u8` has alignment 1; the slice length equals
+    // `size_of_val(values)` and the returned borrow is tied to `values`.
     unsafe {
         std::slice::from_raw_parts_mut(
             values.as_mut_ptr().cast::<u8>(),
             std::mem::size_of_val(values),
         )
     }
+}
+
+fn validate_sparse_scalar_cell(
+    header: &SsmHeader,
+    column_offset: usize,
+    row_in_bucket: usize,
+    data_type: CasacoreDataType,
+) -> Result<(), StorageError> {
+    if data_type == CasacoreDataType::TpBool {
+        bucket_bool_bits(header, column_offset, row_in_bucket, 1, 1)?;
+        return Ok(());
+    }
+    let (elem_bytes, _) = canonical_element_size(data_type);
+    let end = row_in_bucket
+        .checked_mul(elem_bytes)
+        .and_then(|off| column_offset.checked_add(off))
+        .and_then(|start| start.checked_add(elem_bytes));
+    if elem_bytes == 0 || end.is_none_or(|end| end > header.bucket_size as usize) {
+        return Err(StorageError::FormatMismatch(
+            "SSM sparse scalar cell exceeds bucket bounds".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Patch fixed-width scalar cells without rebuilding the StandardStMan group.
@@ -715,7 +888,7 @@ pub(crate) fn save_ssm_file_scalar_columns_sparse_rows_in_place(
                 patches.is_some()
                     && (column.is_array
                         || column.is_record()
-                        || column.data_type == CasacoreDataType::TpString)
+                        || !is_supported_ssm_fixed_scalar(column.data_type))
             })
     {
         return Ok(false);
@@ -760,7 +933,20 @@ pub(crate) fn save_ssm_file_scalar_columns_sparse_rows_in_place(
                         "SSM index has no bucket for row {row_index}"
                     ))
                 })?;
-            let row_in_bucket = (*row_index as u64 - start_row) as usize;
+            let row_in_bucket = usize::try_from(start_row)
+                .ok()
+                .and_then(|start| row_index.checked_sub(start))
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch(format!(
+                        "SSM sparse scalar row {row_index} precedes bucket start {start_row}"
+                    ))
+                })?;
+            validate_sparse_scalar_cell(
+                &header,
+                dm_info.column_offsets[col_idx] as usize,
+                row_in_bucket,
+                col_descs[col_idx].data_type,
+            )?;
             mutations_by_bucket.entry(bucket_nr).or_default().push((
                 col_idx,
                 row_in_bucket,
@@ -772,8 +958,14 @@ pub(crate) fn save_ssm_file_scalar_columns_sparse_rows_in_place(
         return Ok(false);
     }
 
+    // Validate every target bucket lies within the file before modifying any bucket in place.
+    for &bucket_nr in mutations_by_bucket.keys() {
+        validated_bucket_offset(&mut file, &header, bucket_nr)?;
+    }
+
+    let mut bucket = Vec::new();
     for (bucket_nr, mutations) in mutations_by_bucket {
-        let mut bucket = read_bucket(&mut file, &header, bucket_nr)?;
+        read_bucket_into(&mut file, &header, bucket_nr, &mut bucket)?;
         for (col_idx, row_in_bucket, scalar) in mutations {
             let value = scalar.map(Value::Scalar);
             write_cell_to_bucket(
@@ -899,5 +1091,7 @@ fn write_block_u32(io: &mut AipsIo, values: &[u32]) -> Result<(), StorageError> 
     Ok(())
 }
 
+#[cfg(test)]
+mod read_safety_tests;
 #[cfg(test)]
 mod write_safety_tests;

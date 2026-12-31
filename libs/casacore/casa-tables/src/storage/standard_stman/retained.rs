@@ -33,7 +33,7 @@ impl SelectedScalarLayout {
         })
     }
 
-    fn retained_heap_bytes(&self) -> Option<usize> {
+    pub(super) fn retained_heap_bytes(&self) -> Option<usize> {
         let mut bytes = self.dm_info.name.capacity();
         for count in [
             self.dm_info.column_offsets.capacity(),
@@ -44,6 +44,12 @@ impl SelectedScalarLayout {
         bytes = bytes.checked_add(self.indices.capacity().checked_mul(size_of::<SsmIndex>())?)?;
         for index in &self.indices {
             bytes = bytes
+                .checked_add(
+                    index
+                        .free_space
+                        .capacity()
+                        .checked_mul(size_of::<(i32, i32)>())?,
+                )?
                 .checked_add(index.last_row.capacity().checked_mul(size_of::<u64>())?)?
                 .checked_add(
                     index
@@ -77,7 +83,9 @@ fn string_buckets_size(header: &SsmHeader, indices: &[SsmIndex]) -> usize {
     if header.last_string_bucket < 0 {
         return 0;
     }
-    let data_buckets: usize = indices.iter().map(|index| index.bucket_number.len()).sum();
+    let data_buckets = indices.iter().fold(0usize, |acc, index| {
+        acc.saturating_add((index.n_used as usize).min(index.bucket_number.len()))
+    });
     let non_string = data_buckets
         .saturating_add(header.nr_idx_buckets as usize)
         .saturating_add(header.nr_free_buckets as usize);

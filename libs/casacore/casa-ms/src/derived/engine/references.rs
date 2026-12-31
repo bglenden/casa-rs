@@ -10,7 +10,7 @@ use super::*;
 pub fn raw_field_phase_direction(ms: &MeasurementSet, field_id: usize) -> MsResult<MDirection> {
     let field = ms.field()?;
     let raw = field.phase_dir(field_id)?;
-    let (longitude, latitude) = phase_dir_constant(raw)?;
+    let (longitude, latitude) = phase_dir_constant(raw, "PHASE_DIR")?;
     let reference = resolve_direction_reference(field.table(), "FIELD", "PHASE_DIR", field_id)?;
     Ok(MDirection::from_angles(longitude, latitude, reference))
 }
@@ -18,22 +18,10 @@ pub fn raw_field_phase_direction(ms: &MeasurementSet, field_id: usize) -> MsResu
 /// Return the stored FIELD reference direction in its original measure frame.
 pub fn raw_field_reference_direction(ms: &MeasurementSet, field_id: usize) -> MsResult<MDirection> {
     let field = ms.field()?;
-    let (longitude, latitude) = phase_dir_constant(field.reference_dir(field_id)?)?;
+    let (longitude, latitude) =
+        phase_dir_constant(field.reference_dir(field_id)?, "REFERENCE_DIR")?;
     let reference = resolve_direction_reference(field.table(), "FIELD", "REFERENCE_DIR", field_id)?;
     Ok(MDirection::from_angles(longitude, latitude, reference))
-}
-
-/// The epoch of `field_id`'s FIELD row, its `TIME` in that column's
-/// reference (UTC when it names none): the origin of its direction
-/// polynomial and the time casacore evaluates its ephemeris at when asked
-/// for its direction at no time
-/// ([`MsCalEngine::moving_field_reference_direction`]).
-pub(super) fn field_reference_epoch(ms: &MeasurementSet, field_id: usize) -> MsResult<MEpoch> {
-    let field = ms.field()?;
-    Ok(MEpoch::from_mjd(
-        selected_f64_value(field.table(), field_id, "TIME")? / 86_400.0,
-        detect_epoch_reference(field.table(), "TIME", EpochRef::UTC),
-    ))
 }
 
 pub(super) enum BorrowedMeasureReference<'a> {
@@ -61,10 +49,10 @@ impl BorrowedReferenceCodes<'_> {
             Self::Int32(values) => values.iter().position(|candidate| *candidate == code),
             Self::UInt32(values) => values
                 .iter()
-                .position(|candidate| *candidate as i32 == code),
+                .position(|candidate| i32::try_from(*candidate).ok() == Some(code)),
             Self::Int64(values) => values
                 .iter()
-                .position(|candidate| *candidate as i32 == code),
+                .position(|candidate| i32::try_from(*candidate).ok() == Some(code)),
         }
     }
 }
@@ -86,6 +74,8 @@ pub(super) fn borrowed_measure_reference<'a>(
         "frequency",
         "doppler",
         "radialvelocity",
+        "uvw",
+        "baseline",
     ]
     .iter()
     .any(|candidate| measure_type.eq_ignore_ascii_case(candidate))
@@ -133,7 +123,9 @@ pub(super) fn detect_time_reference(ms: &MeasurementSet) -> EpochRef {
     detect_epoch_reference(ms.main_table(), "TIME", EpochRef::UTC)
 }
 
-/// Detect the epoch reference frame from a table column's measure metadata.
+/// Detect the fixed epoch reference frame from a table column's measure metadata.
+///
+/// Columns with variable per-row epoch references or missing metadata return `default`.
 pub fn detect_epoch_reference(table: &Table, column: &str, default: EpochRef) -> EpochRef {
     let Some(reference) = borrowed_measure_reference(table, column) else {
         return default;
@@ -145,13 +137,13 @@ pub fn detect_epoch_reference(table: &Table, column: &str, default: EpochRef) ->
     }
 }
 
-pub(super) fn phase_dir_constant(dir: &ArrayValue) -> MsResult<(f64, f64)> {
+pub(super) fn phase_dir_constant(dir: &ArrayValue, column: &str) -> MsResult<(f64, f64)> {
     match dir {
         ArrayValue::Float64(arr) => {
             let shape = arr.shape();
             if shape.len() != 2 || shape[0] != 2 || shape[1] == 0 {
                 return Err(MsError::ColumnTypeMismatch {
-                    column: "PHASE_DIR".to_string(),
+                    column: column.to_string(),
                     table: "FIELD".to_string(),
                     expected: "Float64 array shaped [2, nPoly+1]".to_string(),
                     found: format!("Float64 array with shape {shape:?}"),
@@ -160,7 +152,7 @@ pub(super) fn phase_dir_constant(dir: &ArrayValue) -> MsResult<(f64, f64)> {
             Ok((arr[[0, 0]], arr[[1, 0]]))
         }
         other => Err(MsError::ColumnTypeMismatch {
-            column: "PHASE_DIR".to_string(),
+            column: column.to_string(),
             table: "FIELD".to_string(),
             expected: "Float64 array shaped [2, nPoly+1]".to_string(),
             found: format!("{:?}", other.primitive_type()),
@@ -185,36 +177,12 @@ pub(super) fn selected_scalar_value(
         })
 }
 
-pub(super) fn selected_string_value(table: &Table, row: usize, column: &str) -> MsResult<String> {
-    match selected_scalar_value(table, row, column)? {
-        ScalarValue::String(value) => Ok(value),
-        other => Err(MsError::ColumnTypeMismatch {
-            column: column.to_string(),
-            table: "metadata".to_string(),
-            expected: "String scalar".to_string(),
-            found: format!("{:?}", other.primitive_type()),
-        }),
-    }
-}
-
-pub(super) fn selected_f64_value(table: &Table, row: usize, column: &str) -> MsResult<f64> {
-    match selected_scalar_value(table, row, column)? {
-        ScalarValue::Float64(value) => Ok(value),
-        other => Err(MsError::ColumnTypeMismatch {
-            column: column.to_string(),
-            table: "metadata".to_string(),
-            expected: "Float64 scalar".to_string(),
-            found: format!("{:?}", other.primitive_type()),
-        }),
-    }
-}
-
-/// Resolve the direction reference frame for a selected row without reading all rows.
-pub fn resolve_direction_reference_selected(
+fn resolve_direction_reference_with(
     table: &Table,
     table_name: &str,
     column: &str,
     row: usize,
+    read_scalar: impl FnOnce(&Table, usize, &str) -> MsResult<ScalarValue>,
 ) -> MsResult<DirectionRef> {
     let Some(description) = borrowed_measure_reference(table, column) else {
         return Ok(DirectionRef::J2000);
@@ -226,7 +194,7 @@ pub fn resolve_direction_reference_selected(
             tab_ref_types,
             tab_ref_codes,
         } => {
-            let code = match selected_scalar_value(table, row, ref_column)? {
+            let code = match read_scalar(table, row, ref_column)? {
                 ScalarValue::Int32(value) => value,
                 ScalarValue::Int64(value) => {
                     i32::try_from(value).map_err(|_| MsError::ColumnTypeMismatch {
@@ -272,7 +240,17 @@ pub fn resolve_direction_reference_selected(
                 })?
         }
         BorrowedMeasureReference::VariableString { ref_column } => {
-            Cow::Owned(selected_string_value(table, row, ref_column)?)
+            match read_scalar(table, row, ref_column)? {
+                ScalarValue::String(value) => Cow::Owned(value),
+                other => {
+                    return Err(MsError::ColumnTypeMismatch {
+                        column: ref_column.to_string(),
+                        table: table_name.to_string(),
+                        expected: "String scalar".to_string(),
+                        found: format!("{other:?}"),
+                    });
+                }
+            }
         }
     };
     reference
@@ -283,6 +261,28 @@ pub fn resolve_direction_reference_selected(
             expected: "a supported direction reference".to_string(),
             found: reference.into_owned(),
         })
+}
+
+/// Resolve the direction reference frame for a selected row without reading all rows.
+pub fn resolve_direction_reference_selected(
+    table: &Table,
+    table_name: &str,
+    column: &str,
+    row: usize,
+) -> MsResult<DirectionRef> {
+    resolve_direction_reference_with(table, table_name, column, row, selected_scalar_value)
+}
+
+/// Resolve the direction reference frame for one row of a table direction or UVW column.
+pub fn resolve_direction_reference(
+    table: &Table,
+    table_name: &str,
+    column: &str,
+    row: usize,
+) -> MsResult<DirectionRef> {
+    resolve_direction_reference_with(table, table_name, column, row, |tab, r, col| {
+        Ok(tab.cell_accessor(r, col)?.scalar()?.clone())
+    })
 }
 
 pub(super) fn resolve_observatory_position(
@@ -300,14 +300,26 @@ pub(super) fn resolve_field_phase_direction_j2000_with_observatory(
     dir: MDirection,
     field: &crate::subtables::MsField<'_>,
     field_id: usize,
+    epoch_ref: EpochRef,
     observatory_position: &MPosition,
     measures: Arc<dyn MeasuresProvider>,
 ) -> MsResult<MDirection> {
-    if dir.refer() == DirectionRef::J2000 {
+    if dir.refer() == DirectionRef::J2000 || dir.refer() == DirectionRef::COMET {
         return Ok(dir);
     }
-    let epoch_ref = detect_epoch_reference(field.table(), "TIME", EpochRef::UTC);
-    let epoch = MEpoch::from_mjd(field.time(field_id)? / 86400.0, epoch_ref);
+    let field_time_s = field.time(field_id)?;
+    if dir.refer().casacore_code() >= 32 {
+        if !field_time_s.is_finite() {
+            return Ok(dir);
+        }
+        let frame = MeasFrame::new()
+            .with_epoch(MEpoch::from_mjd_seconds(field_time_s, epoch_ref))
+            .with_position(observatory_position.clone())
+            .with_measures(measures);
+        return Ok(dir.convert_to(DirectionRef::J2000, &frame).unwrap_or(dir));
+    }
+    ensure_finite_time(field_time_s)?;
+    let epoch = MEpoch::from_mjd_seconds(field_time_s, epoch_ref);
     let frame = MeasFrame::new()
         .with_epoch(epoch)
         .with_position(observatory_position.clone())
@@ -315,95 +327,141 @@ pub(super) fn resolve_field_phase_direction_j2000_with_observatory(
     Ok(dir.convert_to(DirectionRef::J2000, &frame)?)
 }
 
-/// Resolve the direction reference frame for one row of a table direction column.
-pub fn resolve_direction_reference(
-    table: &Table,
-    table_name: &str,
-    column: &str,
-    row: usize,
-) -> MsResult<DirectionRef> {
-    let Some(desc) = TableMeasDesc::reconstruct(table, column) else {
-        return Ok(DirectionRef::J2000);
-    };
-    let refer = resolve_reference_string(table, table_name, &desc, row)?;
-    refer
-        .parse::<DirectionRef>()
-        .map_err(|_| MsError::ColumnTypeMismatch {
-            column: column.to_string(),
-            table: table_name.to_string(),
-            expected: "a supported direction reference".to_string(),
-            found: refer,
-        })
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::{PrimitiveType, RecordField, RecordValue};
+    use casa_tables::{ColumnSchema, TableSchema};
+    use ndarray::IxDyn;
 
-pub(super) fn resolve_reference_string(
-    table: &Table,
-    table_name: &str,
-    desc: &TableMeasDesc,
-    row: usize,
-) -> MsResult<String> {
-    match desc.ref_desc() {
-        MeasRefDesc::Fixed { refer } => Ok(refer.clone()),
-        MeasRefDesc::VariableInt {
-            ref_column,
-            tab_ref_types,
-            tab_ref_codes,
-        } => {
-            let code = match table.cell_accessor(row, ref_column)?.scalar()? {
-                &ScalarValue::Int32(value) => value,
-                &ScalarValue::Int64(value) => {
-                    i32::try_from(value).map_err(|_| MsError::ColumnTypeMismatch {
-                        column: ref_column.clone(),
-                        table: table_name.to_string(),
-                        expected: "an integer direction reference in the Int32 domain".to_string(),
-                        found: value.to_string(),
-                    })?
-                }
-                &ScalarValue::UInt32(value) => {
-                    i32::try_from(value).map_err(|_| MsError::ColumnTypeMismatch {
-                        column: ref_column.clone(),
-                        table: table_name.to_string(),
-                        expected: "an integer direction reference in the Int32 domain".to_string(),
-                        found: value.to_string(),
-                    })?
-                }
-                other => {
-                    return Err(MsError::ColumnTypeMismatch {
-                        column: ref_column.clone(),
-                        table: table_name.to_string(),
-                        expected: "Int scalar".to_string(),
-                        found: format!("{other:?}"),
-                    });
-                }
-            };
-            for (index, candidate) in tab_ref_codes.iter().enumerate() {
-                if *candidate == code {
-                    return tab_ref_types.get(index).cloned().ok_or_else(|| {
-                        MsError::ColumnTypeMismatch {
-                            column: desc.column_name().to_string(),
-                            table: table_name.to_string(),
-                            expected: "TabRefTypes index in bounds".to_string(),
-                            found: format!("missing entry for TabRefCodes[{index}]"),
-                        }
-                    });
-                }
-            }
-            Err(MsError::InvalidMeasureCode {
-                table: table_name.to_string(),
-                column: ref_column.clone(),
-                code,
-            })
+    fn make_table_with_measinfo(
+        col_name: &str,
+        measure_type: &str,
+        ref_fields: Vec<RecordField>,
+    ) -> Table {
+        let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
+            col_name,
+            PrimitiveType::Float64,
+            vec![3],
+        )])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        let mut meas_fields = vec![RecordField::new(
+            "type",
+            Value::Scalar(ScalarValue::String(measure_type.to_string())),
+        )];
+        meas_fields.extend(ref_fields);
+        let keywords = RecordValue::new(vec![RecordField::new(
+            "MEASINFO",
+            Value::Record(RecordValue::new(meas_fields)),
+        )]);
+        table.set_column_keywords(col_name, keywords);
+        table
+    }
+
+    #[test]
+    fn resolve_direction_reference_reads_uvw_and_baseline_measinfo_types() {
+        for (measure_type, expected_ref) in [
+            ("uvw", DirectionRef::ITRF),
+            ("uvw", DirectionRef::GALACTIC),
+            ("uvw", DirectionRef::ICRS),
+            ("uvw", DirectionRef::B1950),
+            ("baseline", DirectionRef::ICRS),
+        ] {
+            let table = make_table_with_measinfo(
+                "UVW",
+                measure_type,
+                vec![RecordField::new(
+                    "Ref",
+                    Value::Scalar(ScalarValue::String(expected_ref.as_str().to_string())),
+                )],
+            );
+            assert_eq!(
+                resolve_direction_reference(&table, "MAIN", "UVW", 0).unwrap(),
+                expected_ref
+            );
+            assert_eq!(
+                resolve_direction_reference_selected(&table, "MAIN", "UVW", 0).unwrap(),
+                expected_ref
+            );
         }
-        MeasRefDesc::VariableString { ref_column } => {
-            match table.cell_accessor(row, ref_column)?.scalar()? {
-                ScalarValue::String(value) => Ok(value.clone()),
-                other => Err(MsError::ColumnTypeMismatch {
-                    column: ref_column.clone(),
-                    table: table_name.to_string(),
-                    expected: "String scalar".to_string(),
-                    found: format!("{other:?}"),
-                }),
-            }
-        }
+    }
+
+    #[test]
+    fn borrowed_reference_codes_reject_u32_and_i64_truncation_wraparound() {
+        let wrapped_i64 = ArrayD::from_shape_vec(IxDyn(&[1]), vec![1_i64 << 32]).unwrap();
+        assert_eq!(
+            BorrowedReferenceCodes::Int64(&wrapped_i64).position(0),
+            None
+        );
+
+        let wrapped_u32 = ArrayD::from_shape_vec(IxDyn(&[1]), vec![u32::MAX]).unwrap();
+        assert_eq!(
+            BorrowedReferenceCodes::UInt32(&wrapped_u32).position(-1),
+            None
+        );
+
+        let valid_i64 = ArrayD::from_shape_vec(IxDyn(&[2]), vec![4_i64, 21_i64]).unwrap();
+        assert_eq!(
+            BorrowedReferenceCodes::Int64(&valid_i64).position(21),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn resolve_direction_reference_handles_variable_string_and_error_column_name() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::array_fixed("PHASE_DIR", PrimitiveType::Float64, vec![3]),
+            ColumnSchema::scalar("PhaseDir_Ref", PrimitiveType::String),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        table.set_column_keywords(
+            "PHASE_DIR",
+            RecordValue::new(vec![RecordField::new(
+                "MEASINFO",
+                Value::Record(RecordValue::new(vec![
+                    RecordField::new(
+                        "type",
+                        Value::Scalar(ScalarValue::String("direction".into())),
+                    ),
+                    RecordField::new(
+                        "VarRefCol",
+                        Value::Scalar(ScalarValue::String("PhaseDir_Ref".into())),
+                    ),
+                ])),
+            )]),
+        );
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new(
+                    "PHASE_DIR",
+                    Value::Array(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(IxDyn(&[3]), vec![0.0, 0.0, 0.0]).unwrap(),
+                    )),
+                ),
+                RecordField::new(
+                    "PhaseDir_Ref",
+                    Value::Scalar(ScalarValue::String("GALACTIC".to_string())),
+                ),
+            ]))
+            .unwrap();
+
+        assert_eq!(
+            resolve_direction_reference(&table, "FIELD", "PHASE_DIR", 0).unwrap(),
+            DirectionRef::GALACTIC
+        );
+        assert_eq!(
+            resolve_direction_reference_selected(&table, "FIELD", "PHASE_DIR", 0).unwrap(),
+            DirectionRef::GALACTIC
+        );
+
+        let bad_arr =
+            ArrayValue::Float64(ArrayD::from_shape_vec(IxDyn(&[3]), vec![0.0, 0.0, 0.0]).unwrap());
+        let err = phase_dir_constant(&bad_arr, "REFERENCE_DIR").unwrap_err();
+        assert!(
+            matches!(err, MsError::ColumnTypeMismatch { ref column, .. } if column == "REFERENCE_DIR"),
+            "unexpected error: {err:?}"
+        );
     }
 }
