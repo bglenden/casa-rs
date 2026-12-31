@@ -193,11 +193,12 @@ impl DefaultRadial {
                     -3.50646851e-20,
                     -7.40533706e-22,
                 ];
+                let r2 = (r / 0.34).powi(2);
                 let mut y = 1.;
                 let mut power: f64 = 0.;
                 for c in coefficients {
                     power += y * c;
-                    y *= (r / 0.34).powi(2);
+                    y *= r2;
                 }
                 power.max(0.).sqrt() as f32
             }),
@@ -259,7 +260,13 @@ impl InverseFit {
             }
             (1. / taper.sqrt()) as f32
         };
-        sample(&self.low) * (1. - self.weight) + sample(&self.high) * self.weight
+        if self.weight == 0. {
+            sample(&self.low)
+        } else if self.weight == 1. {
+            sample(&self.high)
+        } else {
+            sample(&self.low) * (1. - self.weight) + sample(&self.high) * self.weight
+        }
     }
 }
 
@@ -275,5 +282,30 @@ mod tests {
         assert_eq!(power.power(20.4), 0.);
         // The central fitted response exceeds unity slightly; do not renormalize it.
         assert!((f64::from(power.power(0.)) - 1.00632057).abs() < 1e-6);
+    }
+
+    #[test]
+    fn atca_wide_inverse_clamps_endpoints_and_dish_diameter_rejects_invalid() {
+        let atca16 = DefaultRadial::Atca16.pattern();
+        assert_eq!(
+            atca16.at_frequency(1.1e9).voltage(20.0).to_bits(),
+            atca16.at_frequency(1.332e9).voltage(20.0).to_bits()
+        );
+        assert_eq!(
+            atca16.at_frequency(3.2e9).voltage(20.0).to_bits(),
+            atca16.at_frequency(2.868e9).voltage(20.0).to_bits()
+        );
+        let mid = atca16.at_frequency(1.460e9).voltage(20.0);
+        let expected = 0.5 * atca16.at_frequency(1.332e9).voltage(20.0)
+            + 0.5 * atca16.at_frequency(1.588e9).voltage(20.0);
+        assert_eq!(mid.to_bits(), expected.to_bits());
+
+        for bad in [0.0, -12.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                BeamPattern::for_dish_diameter(bad).is_none(),
+                "diameter={bad}"
+            );
+        }
+        assert!(BeamPattern::for_dish_diameter(25.0).is_some());
     }
 }

@@ -193,14 +193,15 @@ kernel void {kernel}(device float2 *cells [[buffer(0)]],
                      device const cell_noise_term *terms [[buffer(2)]],
                      constant cell_noise_params &p [[buffer(3)]],
                      uint index [[thread_position_in_grid]]) {{
-    uint pairs = (p.correlations + 1u) / 2u;
-    uint per_row = p.channels * pairs;
-    if (index >= p.rows * per_row) {{
+    uint pairs = (p.correlations / 2u) + (p.correlations & 1u);
+    ulong per_row = ulong(p.channels) * ulong(pairs);
+    if (ulong(index) >= ulong(p.rows) * per_row) {{
         return;
     }}
-    uint position = index / per_row;
-    uint channel = (index % per_row) / pairs;
-    uint pair = index % pairs;
+    uint position = uint(ulong(index) / per_row);
+    uint rem = uint(ulong(index) % per_row);
+    uint channel = rem / pairs;
+    uint pair = rem % pairs;
     cell_noise_row row = rows[position];
     bool both = p.correlations - 2u * pair >= 2u;
     ulong at = (ulong(position) * p.channels + channel) * p.correlations + 2u * pair;
@@ -247,4 +248,57 @@ kernel void {kernel}(device float2 *cells [[buffer(0)]],
         mult1 = MULTIPLIERS[1],
         kernel = METAL_KERNEL,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metal_repr_c_structs_match_msl_abi_layouts() {
+        assert_eq!(size_of::<MetalNoiseRow>(), 12);
+        assert_eq!(align_of::<MetalNoiseRow>(), 4);
+        assert_eq!(std::mem::offset_of!(MetalNoiseRow, row), 0);
+        assert_eq!(std::mem::offset_of!(MetalNoiseRow, autocorrelation), 8);
+
+        assert_eq!(size_of::<MetalNoiseTerm>(), 12);
+        assert_eq!(align_of::<MetalNoiseTerm>(), 4);
+        assert_eq!(std::mem::offset_of!(MetalNoiseTerm, key), 0);
+        assert_eq!(std::mem::offset_of!(MetalNoiseTerm, sigma), 8);
+
+        assert_eq!(size_of::<MetalNoiseParams>(), 16);
+        assert_eq!(align_of::<MetalNoiseParams>(), 4);
+        assert_eq!(std::mem::offset_of!(MetalNoiseParams, rows), 0);
+        assert_eq!(std::mem::offset_of!(MetalNoiseParams, channels), 4);
+        assert_eq!(std::mem::offset_of!(MetalNoiseParams, correlations), 8);
+        assert_eq!(std::mem::offset_of!(MetalNoiseParams, terms), 12);
+    }
+
+    #[test]
+    fn metal_source_emits_exact_cpu_constants_and_contract_off_pragma() {
+        let src = metal_source();
+        assert!(src.contains("#pragma METAL fp contract(off)"));
+        assert!(src.contains(&format!("kernel void {METAL_KERNEL}(")));
+        assert!(src.contains("uint pairs = (p.correlations / 2u) + (p.correlations & 1u);"));
+        assert!(src.contains("ulong per_row = ulong(p.channels) * ulong(pairs);"));
+        for value in [WORD_SCALE, 1.0 / OCTANT_WORDS as f32, LN_2_HIGH, LN_2_LOW]
+            .into_iter()
+            .chain(ATANH)
+            .chain(SINE)
+            .chain(COSINE)
+        {
+            let needle = format!("as_type<float>(0x{:08X}u)", value.to_bits());
+            assert!(src.contains(&needle), "missing constant {needle}");
+        }
+        for constant in [
+            OCTANT_WORDS,
+            SQRT_HALF_WORD,
+            WEYL[0],
+            WEYL[1],
+            MULTIPLIERS[0],
+            MULTIPLIERS[1],
+        ] {
+            assert!(src.contains(&format!("{constant}u")), "missing {constant}u");
+        }
+    }
 }

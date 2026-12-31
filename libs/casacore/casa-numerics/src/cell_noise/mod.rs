@@ -231,7 +231,10 @@ impl CellNoise {
             return;
         }
         assert!(
-            channel_scale.len() >= first_channel + cell.len() / correlations,
+            channel_scale
+                .len()
+                .checked_sub(first_channel)
+                .is_some_and(|available| available >= cell.len() / correlations),
             "a scale for every channel of the cell"
         );
         self.add_shapes(
@@ -287,6 +290,10 @@ impl CellNoise {
         sigma: S,
         cell: &mut [Complex32],
     ) {
+        let channels = cell.len() / correlations;
+        if channels == 0 {
+            return;
+        }
         let batch = Batch {
             key: self.key,
             sigma,
@@ -294,18 +301,22 @@ impl CellNoise {
             correlations,
             autocorrelation,
         };
-        let channels = cell.len() / correlations;
-        let mut batches = cell[..channels * correlations].chunks_exact_mut(LANES * correlations);
-        for (index, samples) in (&mut batches).enumerate() {
-            batch.add(first_channel + index * LANES, samples, LANES);
-        }
-        let tail = batches.into_remainder();
-        if !tail.is_empty() {
-            batch.add_partial(
-                first_channel + channels - channels % LANES,
-                tail,
-                channels % LANES,
-            );
+        let whole = &mut cell[..channels * correlations];
+        if let Some(batch_len) = LANES.checked_mul(correlations) {
+            let mut batches = whole.chunks_exact_mut(batch_len);
+            for (index, samples) in (&mut batches).enumerate() {
+                batch.add(first_channel.wrapping_add(index * LANES), samples, LANES);
+            }
+            let tail = batches.into_remainder();
+            if !tail.is_empty() {
+                batch.add_partial(
+                    first_channel.wrapping_add(channels - channels % LANES),
+                    tail,
+                    channels % LANES,
+                );
+            }
+        } else {
+            batch.add_partial(first_channel, whole, channels);
         }
     }
 }
@@ -339,8 +350,9 @@ impl LaneSigma for Scaled<'_> {
     #[inline(always)]
     fn lanes(self, first: usize) -> [f32; LANES] {
         std::array::from_fn(|lane| {
-            self.channel_scale
-                .get(first + lane)
+            first
+                .checked_add(lane)
+                .and_then(|channel| self.channel_scale.get(channel))
                 .map_or(0.0, |scale| self.sigma * scale)
         })
     }
@@ -403,13 +415,13 @@ impl<S: LaneSigma> Batch<S> {
 }
 
 /// The counters of one correlation pair's draws in the [`LANES`] channels
-/// from `first`: the row (two words), the channel, and the correlation pair
-/// (correlations 0 and 1 are pair 0, 2 and 3 pair 1).
+/// from `first`: the row (two words), the channel (`u32`), and the
+/// correlation pair (`u32`; correlations 0 and 1 are pair 0, 2 and 3 pair 1).
 fn counters(row: u64, first: usize, pair: usize) -> philox::Lanes<LANES> {
     [
         [row as u32; LANES],
         [(row >> 32) as u32; LANES],
-        std::array::from_fn(|lane| (first + lane) as u32),
+        std::array::from_fn(|lane| first.wrapping_add(lane) as u32),
         [pair as u32; LANES],
     ]
 }
@@ -451,4 +463,48 @@ fn standard_normals(noise: &CellNoise, row: u64, channel: usize, pair: usize) ->
     let (a, b) = box_muller(words[0], words[1]);
     let (c, d) = box_muller(words[2], words[3]);
     [a, b, c, d]
+}
+
+#[cfg(test)]
+mod overflow_tests {
+    use super::*;
+
+    #[test]
+    fn huge_correlations_on_short_or_empty_cell_do_not_overflow_batch_len() {
+        let noise = CellNoise::new([1, 2], 0.5);
+        let wrapping_zero = 1_usize << (usize::BITS - 4);
+        for correlations in [usize::MAX, wrapping_zero] {
+            let mut empty = Vec::<Complex32>::new();
+            noise.add_to_row(0, false, correlations, &mut empty);
+            let start = Complex32::new(1.5, -2.5);
+            let mut single = vec![start];
+            noise.add_to_row(0, false, correlations, &mut single);
+            assert_eq!(single[0], start);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "a scale for every channel of the cell")]
+    fn scaled_slice_rejects_first_channel_overflow_without_wrapping() {
+        let noise = CellNoise::new([1, 2], 0.5);
+        let mut cell = vec![Complex32::new(0.0, 0.0); 2];
+        noise.add_to_row_channels_scaled(0, false, 1, usize::MAX, &[], &mut cell);
+    }
+
+    #[test]
+    fn partial_batch_near_usize_max_channel_does_not_overflow_counters() {
+        let noise = CellNoise::new([7, 9], 0.25);
+        let first = usize::MAX - 1;
+        let mut cell = vec![Complex32::new(0.0, 0.0); 2];
+        noise.add_to_row_channels(3, false, 1, first, &mut cell);
+        for (lane, sample) in cell.iter().enumerate() {
+            let counter = [3, 0, first.wrapping_add(lane) as u32, 0];
+            let words = philox4x32_10(counter, noise.key());
+            let (re, im) = scaled_draw(words[0], words[1], noise.sigma());
+            assert_eq!(
+                (sample.re.to_bits(), sample.im.to_bits()),
+                (re.to_bits(), im.to_bits())
+            );
+        }
+    }
 }

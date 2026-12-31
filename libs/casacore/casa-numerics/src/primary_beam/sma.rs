@@ -1,55 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! PBMath's SMA beam: Float sphfn(3, 6, r), then PBMath1DNumeric sinc sampling.
 
-#[derive(Clone)]
-pub(super) struct SmaVoltageTable(Box<[f32]>);
+use super::BeamPattern;
 
-impl SmaVoltageTable {
-    pub(super) const MAXIMUM_RADIUS: f64 = (52.3 / 2. * 3. / 1.1117) / 60. * 224.;
+pub(super) const MAXIMUM_RADIUS: f64 = (52.3 / 2. * 3. / 1.1117) / 60. * 224.;
 
-    pub(super) fn new() -> Self {
-        let samples: [f32; 31] = std::array::from_fn(|k| spheroid((k as f32 / 10.) / 3.));
-        // Real, even length-60 transform. The source FFT has its centre at
-        // sample 30; its (-1)^k shift cancels at the inverse's centre 10000.
-        // Padding preserves the old Nyquist bin, now an ordinary bin, so
-        // every nonzero bin contributes twice in the length-20000 inverse.
-        let coefficients: [f64; 31] = std::array::from_fn(|k| {
-            let end = if k % 2 == 0 {
-                samples[30]
-            } else {
-                -samples[30]
-            };
-            let interior: f64 = (1..30)
-                .map(|i| {
-                    f64::from(samples[i]) * (std::f64::consts::TAU * (k * i) as f64 / 60.).cos()
-                })
-                .sum();
-            f64::from((f64::from(samples[0] + end) + 2. * interior) as f32)
-        });
-        let sample = |index: usize| {
-            (coefficients[0]
-                + 2. * (1..31)
-                    .map(|k| {
-                        coefficients[k] * (std::f64::consts::PI * (k * index) as f64 / 10000.).cos()
-                    })
-                    .sum::<f64>()) as f32
-        };
-        let centre = sample(0);
-        Self(
-            (0..10000)
-                .map(|index| (sample(index) / centre).max(0.).sqrt())
-                .collect(),
-        )
-    }
-
-    pub(super) fn evaluate(&self, radius: f64) -> f32 {
-        if !radius.is_finite() || !(0. ..=Self::MAXIMUM_RADIUS).contains(&radius) {
-            return 0.;
-        }
-        self.0[(radius * 9999. / Self::MAXIMUM_RADIUS)
-            .floor()
-            .clamp(0., 9999.) as usize]
-    }
+pub(super) fn pattern() -> BeamPattern {
+    let samples: [f32; 31] = std::array::from_fn(|k| spheroid((k as f32 / 10.) / 3.));
+    BeamPattern::numeric(MAXIMUM_RADIUS, &samples, false).expect("finite CASA SMA profile")
 }
 
 /// MathFunc2.cc's width-six, alpha-one fit, including its Float rounding
@@ -76,4 +34,53 @@ fn spheroid(radius: f32) -> f32 {
     let numerator = p[0] + x * (p[1] + x * (p[2] + x * (p[3] + x * p[4])));
     let denominator = 1. + x * (q[0] + x * q[1]);
     (1. - squared) * (numerator / denominator)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sma_pattern_matches_hwhm_and_direct_cosine_series_bit_for_bit() {
+        let beam = pattern();
+        let at_224 = beam.at_frequency(224.0e9);
+        assert_eq!(at_224.power(0.0), 1.0);
+        // 52.3" FWHM at 224 GHz => HWHM = 26.15" = (26.15 / 60) * 224 arcmin*GHz.
+        let hwhm = (52.3 / 2.0 / 60.0) * 224.0;
+        let half = at_224.power(hwhm);
+        assert!((half - 0.5).abs() < 2.0e-3, "power at HWHM: {half}");
+        assert_eq!(at_224.power(MAXIMUM_RADIUS + 1.0), 0.0);
+
+        // Verify bit-for-bit equality against the original standalone length-60 transform.
+        let samples: [f32; 31] = std::array::from_fn(|k| spheroid((k as f32 / 10.) / 3.));
+        let coeffs: [f64; 31] = std::array::from_fn(|k| {
+            let end = if k % 2 == 0 {
+                samples[30]
+            } else {
+                -samples[30]
+            };
+            let interior: f64 = (1..30)
+                .map(|i| {
+                    f64::from(samples[i]) * (std::f64::consts::TAU * (k * i) as f64 / 60.).cos()
+                })
+                .sum();
+            f64::from((f64::from(samples[0] + end) + 2. * interior) as f32)
+        });
+        let eval = |idx: usize| {
+            (coeffs[0]
+                + 2. * (1..31)
+                    .map(|k| coeffs[k] * (std::f64::consts::PI * (k * idx) as f64 / 10000.).cos())
+                    .sum::<f64>()) as f32
+        };
+        let centre = eval(0);
+        for idx in [0, 1, 137, 2500, 5000, 9999] {
+            let radius = f64::from(idx as u32) * MAXIMUM_RADIUS / 9999.0;
+            let expected = (eval(idx) / centre).max(0.0).sqrt();
+            assert_eq!(
+                at_224.voltage(radius).to_bits(),
+                expected.to_bits(),
+                "idx {idx}"
+            );
+        }
+    }
 }
