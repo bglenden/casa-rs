@@ -80,11 +80,11 @@ pub(crate) fn selection_from_options(
     }
     if grammar == RowGrammar::Transform || flagdata {
         selection = super::row_grammar::apply_array_feed_uv(ms, selection, options, flagdata)?;
-    } else if let Some(array) = options.array.as_deref() {
-        selection.casa_array_ranges =
-            legacy_ranges(array, "array", "ARRAY_ID", &mut selection.casa_taql_exprs)?;
-    }
-    if grammar == RowGrammar::Casa {
+    } else {
+        if let Some(array) = options.array.as_deref() {
+            selection.casa_array_ranges =
+                legacy_ranges(array, "array", "ARRAY_ID", &mut selection.casa_taql_exprs)?;
+        }
         super::row_grammar::apply_feed(ms, &mut selection, options.feed.as_deref())?;
     }
     if let Some(intent) = options.intent.as_deref() {
@@ -107,7 +107,7 @@ pub(crate) fn selection_from_options(
         selection = apply_uvrange_selector(ms, selection, uvrange)?;
     }
     if !casa_time_grammar && let Some(timerange) = options.timerange.as_deref() {
-        selection = apply_timerange_selector(ms, selection, timerange)?;
+        selection = apply_timerange_selector(ms, selection, timerange, rows_per_block, work)?;
     }
     if let Some(msselect) = options.msselect.as_deref() {
         let trimmed = msselect.trim();
@@ -155,7 +155,8 @@ pub struct FieldSelectorRow<'a> {
 
 /// Resolve a field selector over `fields`, a FIELD table's rows in row
 /// order, as [`MeasurementSet::resolve_field_selector`] does over its own
-/// FIELD table. An observation catalogue states the same rows, so a
+/// FIELD table (preserving whitespace-only non-empty strings as literal
+/// `MSFieldGram` tokens). An observation catalogue states the same rows, so a
 /// consumer that holds one resolves fields without the MeasurementSet.
 ///
 /// # Errors
@@ -556,7 +557,7 @@ fn apply_uvrange_selector(
     value: &str,
 ) -> MsResult<CompiledMsSelection> {
     let ranges = parse_uvrange_selector(value)?;
-    let taql = build_uvrange_taql(ms, value)?;
+    let taql = build_uvrange_taql(ms, &ranges)?;
     selection.uv_ranges.extend(ranges);
     selection.uv_taql_exprs.push(taql);
     Ok(selection)
@@ -566,8 +567,10 @@ fn apply_timerange_selector(
     ms: &MeasurementSet,
     mut selection: CompiledMsSelection,
     value: &str,
+    rows_per_block: Option<usize>,
+    work: super::SelectionWork<'_>,
 ) -> MsResult<CompiledMsSelection> {
-    let taql = build_timerange_taql(ms, &selection, value)?;
+    let taql = build_timerange_taql(ms, &selection, value, rows_per_block, work)?;
     selection = selection.taql(&taql);
     Ok(selection)
 }
@@ -688,12 +691,53 @@ pub(crate) fn resolve_absolute_time_comparison(text: &str) -> MsResult<AbsoluteT
     })
 }
 
+impl TimeSelectionDefaults {
+    fn from_mjd_seconds(time_mjd_s: f64, exposure_seconds: f64) -> MsResult<Self> {
+        if !time_mjd_s.is_finite() {
+            return Err(MsError::InvalidInput(
+                "timerange default TIME must be finite".to_string(),
+            ));
+        }
+        if !exposure_seconds.is_finite() || exposure_seconds < 0.0 {
+            return Err(MsError::InvalidInput(
+                "timerange default EXPOSURE must be finite and nonnegative".to_string(),
+            ));
+        }
+        let day_index = (time_mjd_s / 86_400.0).floor();
+        let mut time_of_day = time_mjd_s - day_index * 86_400.0;
+        let mut day_offset = 0.0;
+        if time_of_day < 0.0 {
+            time_of_day = 0.0;
+        } else if time_of_day >= 86_400.0 {
+            time_of_day = 0.0;
+            day_offset = 1.0;
+        }
+        let calendar = MvTime::from_mjd_days(day_index + day_offset);
+        let whole_seconds = (time_of_day.floor() as u32).min(86_399);
+        let hour = whole_seconds / 3_600;
+        let minute = (whole_seconds / 60) % 60;
+        let second =
+            (time_of_day - f64::from(hour * 3_600 + minute * 60)).clamp(0.0, 60.0_f64.next_down());
+        Ok(Self {
+            year: calendar.year(),
+            month: calendar.month(),
+            day: calendar.month_day(),
+            hour,
+            minute,
+            second,
+            exposure_seconds,
+        })
+    }
+}
+
 fn build_timerange_taql(
     ms: &MeasurementSet,
     selection: &CompiledMsSelection,
     value: &str,
+    rows_per_block: Option<usize>,
+    work: super::SelectionWork<'_>,
 ) -> MsResult<String> {
-    let defaults = timerange_defaults(ms, selection)?;
+    let defaults = timerange_defaults(ms, selection, rows_per_block, work)?;
     let clauses = value
         .split(',')
         .map(str::trim)
@@ -711,11 +755,14 @@ fn build_timerange_taql(
 fn timerange_defaults(
     ms: &MeasurementSet,
     selection: &CompiledMsSelection,
+    rows_per_block: Option<usize>,
+    work: super::SelectionWork<'_>,
 ) -> MsResult<TimeSelectionDefaults> {
-    let rows = selection.apply(ms)?;
-    let row = rows.first().copied().ok_or_else(|| {
-        MsError::VersionError("timerange selection produced an empty row set".to_string())
-    })?;
+    let row = selection
+        .first_match(ms, rows_per_block, work)?
+        .ok_or_else(|| {
+            MsError::VersionError("timerange selection produced an empty row set".to_string())
+        })?;
     let table = ms.main_table();
     let time = get_f64(table, row, "TIME")?;
     let exposure_seconds = if has_column(table, "EXPOSURE") {
@@ -723,21 +770,7 @@ fn timerange_defaults(
     } else {
         0.1
     };
-    let calendar = MvTime::from_mjd_seconds(time);
-    let time_of_day = time.rem_euclid(86_400.0);
-    let hour = (time_of_day / 3_600.0).floor() as u32;
-    let minute = ((time_of_day / 60.0).floor() as u32) % 60;
-    let second = time_of_day - f64::from(hour) * 3_600.0 - f64::from(minute) * 60.0;
-
-    Ok(TimeSelectionDefaults {
-        year: calendar.year(),
-        month: calendar.month(),
-        day: calendar.month_day(),
-        hour,
-        minute,
-        second,
-        exposure_seconds,
-    })
+    TimeSelectionDefaults::from_mjd_seconds(time, exposure_seconds)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -768,20 +801,7 @@ pub(crate) fn parse_time_bounds(
     first_mjd_seconds: f64,
     exposure_seconds: f64,
 ) -> MsResult<Vec<TimeBound>> {
-    let calendar = MvTime::from_mjd_seconds(first_mjd_seconds);
-    let time_of_day = first_mjd_seconds.rem_euclid(86_400.0);
-    let hour = (time_of_day / 3_600.0).floor() as u32;
-    let minute = ((time_of_day / 60.0).floor() as u32) % 60;
-    let second = time_of_day - f64::from(hour) * 3_600.0 - f64::from(minute) * 60.0;
-    let defaults = TimeSelectionDefaults {
-        year: calendar.year(),
-        month: calendar.month(),
-        day: calendar.month_day(),
-        hour,
-        minute,
-        second,
-        exposure_seconds,
-    };
+    let defaults = TimeSelectionDefaults::from_mjd_seconds(first_mjd_seconds, exposure_seconds)?;
     let mut bounds = Vec::new();
     for raw_clause in selector.split(',') {
         let clause = raw_clause.trim();
@@ -884,7 +904,9 @@ fn parse_partial_time_spec(value: &str) -> MsResult<PartialTimeSpec> {
 }
 
 fn split_date_time_parts(value: &str) -> Option<(&str, Option<&str>)> {
-    if let Some((date, time)) = value.split_once('T') {
+    if let Some((date, time)) = value.rsplit_once('T')
+        && looks_like_date(date.trim())
+    {
         return Some((date.trim(), Some(time.trim())));
     }
     if let Some((date, time)) = value.split_once(' ')
@@ -981,9 +1003,9 @@ fn parse_duration_seconds(value: &str) -> MsResult<f64> {
             "timerange interval is empty".to_string(),
         ));
     }
-    if trimmed.contains(':') {
+    let seconds = if trimmed.contains(':') {
         let parts = trimmed.split(':').map(str::trim).collect::<Vec<_>>();
-        let seconds = match parts.len() {
+        match parts.len() {
             2 => {
                 let hours = parse_u32_component(parts[0], "hour", value)?;
                 let minutes = parse_u32_component(parts[1], "minute", value)?;
@@ -993,6 +1015,11 @@ fn parse_duration_seconds(value: &str) -> MsResult<f64> {
                 let hours = parse_u32_component(parts[0], "hour", value)?;
                 let minutes = parse_u32_component(parts[1], "minute", value)?;
                 let seconds = parse_f64_component(parts[2], "second", value)?;
+                if seconds < 0.0 {
+                    return Err(MsError::VersionError(format!(
+                        "timerange interval {value:?} cannot have negative seconds"
+                    )));
+                }
                 f64::from(hours) * 3_600.0 + f64::from(minutes) * 60.0 + seconds
             }
             _ => {
@@ -1000,15 +1027,20 @@ fn parse_duration_seconds(value: &str) -> MsResult<f64> {
                     "timerange interval {value:?} is not a supported hh:mm[:ss] value"
                 )));
             }
-        };
-        return Ok(seconds);
+        }
+    } else {
+        trimmed.parse::<f64>().map_err(|_| {
+            MsError::VersionError(format!(
+                "timerange interval {value:?} is not a supported numeric duration"
+            ))
+        })?
+    };
+    if !seconds.is_finite() || seconds < 0.0 {
+        return Err(MsError::VersionError(format!(
+            "timerange interval {value:?} must be finite and nonnegative"
+        )));
     }
-
-    trimmed.parse::<f64>().map_err(|_| {
-        MsError::VersionError(format!(
-            "timerange interval {value:?} is not a supported numeric duration"
-        ))
-    })
+    Ok(seconds)
 }
 
 fn resolve_time_spec(
@@ -1079,11 +1111,17 @@ fn parse_u32_component(value: &str, label: &str, original: &str) -> MsResult<u32
 }
 
 fn parse_f64_component(value: &str, label: &str, original: &str) -> MsResult<f64> {
-    value.parse::<f64>().map_err(|_| {
+    let parsed = value.parse::<f64>().map_err(|_| {
         MsError::VersionError(format!(
             "timerange {label} in {original:?} is not a valid number"
         ))
-    })
+    })?;
+    if !parsed.is_finite() {
+        return Err(MsError::VersionError(format!(
+            "timerange {label} in {original:?} must be finite"
+        )));
+    }
+    Ok(parsed)
 }
 
 fn parse_month_component(value: &str, original: &str) -> MsResult<u32> {
@@ -1108,10 +1146,15 @@ fn parse_month_component(value: &str, original: &str) -> MsResult<u32> {
 
 fn parse_two_or_four_digit_year(value: &str, original: &str) -> MsResult<i32> {
     let year = parse_i32_component(value, "year", original)?;
-    Ok(if value.len() < 3 { 2000 + year } else { year })
+    let two_digit = value.len() < 3 && value.bytes().all(|byte| byte.is_ascii_digit());
+    Ok(if two_digit { 2000 + year } else { year })
 }
 
 /// Resolve a CASA state or intent expression to STATE row IDs.
+///
+/// # Errors
+/// Returns an error if the STATE subtable cannot be read, the expression is
+/// malformed, or it matches no STATE rows.
 pub fn parse_state_selector(ms: &MeasurementSet, value: &str) -> MsResult<Vec<i32>> {
     parse_state_selector_with_mode(ms, value, MatchMode::Task)
 }
@@ -1129,8 +1172,13 @@ pub(super) fn parse_state_selector_with_mode(
 }
 
 /// Parse a CASA correlation/Stokes selector string into Stokes enum codes.
+///
+/// # Errors
+/// Returns [`MsError::VersionError`] if `value` is empty or contains an
+/// unsupported Stokes/correlation name.
 pub fn parse_correlation_selector(value: &str) -> MsResult<Vec<i32>> {
     fn strip_operator_prefix(token: &str) -> &str {
+        let token = token.trim();
         [
             "ABS_", "ARG_", "REAL_", "IMAG_", "NORM_", "PHASE_", "AMP_", "ABS ", "ARG ", "REAL ",
             "IMAG ", "NORM ", "PHASE ", "AMP ",
@@ -1175,18 +1223,24 @@ pub fn parse_correlation_selector(value: &str) -> MsResult<Vec<i32>> {
     Ok(dedup_i32(codes))
 }
 
-fn build_uvrange_taql(ms: &MeasurementSet, value: &str) -> MsResult<String> {
-    let ranges = parse_uvrange_selector(value)?;
-    let ddid_lambda_map = ddid_to_lambda_map(ms)?;
-    let clauses = ranges
-        .iter()
-        .map(|range| uvrange_clause(range, &ddid_lambda_map))
-        .collect::<MsResult<Vec<_>>>()?;
-    if clauses.is_empty() {
+fn build_uvrange_taql(ms: &MeasurementSet, ranges: &[UvSelectionRange]) -> MsResult<String> {
+    if ranges.is_empty() {
         return Err(MsError::VersionError(
             "uvrange selector was empty".to_string(),
         ));
     }
+    let ddid_lambda_map = if ranges
+        .iter()
+        .any(|range| matches!(range.unit, UvUnit::Lambda(_)))
+    {
+        ddid_to_lambda_map(ms)?
+    } else {
+        Vec::new()
+    };
+    let clauses = ranges
+        .iter()
+        .map(|range| uvrange_clause(range, &ddid_lambda_map))
+        .collect::<MsResult<Vec<_>>>()?;
     Ok(format!("({})", clauses.join(" OR ")))
 }
 
@@ -1200,91 +1254,72 @@ pub(crate) fn parse_uvrange_selector(value: &str) -> MsResult<Vec<UvSelectionRan
 }
 
 fn parse_uvrange_part(value: &str) -> MsResult<UvSelectionRange> {
-    if let Some(rest) = value.strip_prefix(">=") {
-        let (parsed, unit) = parse_uv_bound_value(rest)?;
-        return Ok(UvSelectionRange {
-            lower: Some(UvBound {
-                value: parsed,
-                op: UvBoundOp::GreaterEqual,
-            }),
-            upper: None,
-            unit: unit.unwrap_or(UvUnit::Meters(1.0)),
-        });
+    for (prefix, is_lower, op) in [
+        (">=", true, UvBoundOp::GreaterEqual),
+        ("<=", false, UvBoundOp::LessEqual),
+        (">", true, UvBoundOp::Greater),
+        ("<", false, UvBoundOp::Less),
+    ] {
+        if let Some(rest) = value.strip_prefix(prefix) {
+            let (parsed, unit) = parse_uv_bound_value(rest)?;
+            return Ok(UvSelectionRange {
+                lower: is_lower.then_some(UvBound { value: parsed, op }),
+                upper: (!is_lower).then_some(UvBound { value: parsed, op }),
+                unit: unit.unwrap_or(UvUnit::Meters(1.0)),
+            });
+        }
     }
-    if let Some(rest) = value.strip_prefix("<=") {
-        let (parsed, unit) = parse_uv_bound_value(rest)?;
-        return Ok(UvSelectionRange {
-            lower: None,
-            upper: Some(UvBound {
-                value: parsed,
-                op: UvBoundOp::LessEqual,
-            }),
-            unit: unit.unwrap_or(UvUnit::Meters(1.0)),
-        });
-    }
-    if let Some(rest) = value.strip_prefix('>') {
-        let (parsed, unit) = parse_uv_bound_value(rest)?;
-        return Ok(UvSelectionRange {
-            lower: Some(UvBound {
-                value: parsed,
-                op: UvBoundOp::Greater,
-            }),
-            upper: None,
-            unit: unit.unwrap_or(UvUnit::Meters(1.0)),
-        });
-    }
-    if let Some(rest) = value.strip_prefix('<') {
-        let (parsed, unit) = parse_uv_bound_value(rest)?;
-        return Ok(UvSelectionRange {
-            lower: None,
-            upper: Some(UvBound {
-                value: parsed,
-                op: UvBoundOp::Less,
-            }),
-            unit: unit.unwrap_or(UvUnit::Meters(1.0)),
-        });
-    }
-    if let Some((start_raw, end_raw)) = value.split_once('~') {
+    let (start, end, unit) = if let Some((start_raw, end_raw)) = value.split_once('~') {
         let (start, start_unit) = parse_uv_bound_value(start_raw)?;
         let (end, end_unit) = parse_uv_bound_value(end_raw)?;
         let unit = merge_uv_units(start_unit, end_unit)?;
-        let (start, end) = if start <= end {
-            (start, end)
+        if start <= end {
+            (start, end, unit)
         } else {
-            (end, start)
-        };
-        return Ok(UvSelectionRange {
-            lower: Some(UvBound {
-                value: start,
-                op: UvBoundOp::GreaterEqual,
-            }),
-            upper: Some(UvBound {
-                value: end,
-                op: UvBoundOp::LessEqual,
-            }),
-            unit,
-        });
-    }
-
-    let (parsed, unit) = parse_uv_bound_value(value)?;
+            (end, start, unit)
+        }
+    } else {
+        let (parsed, unit) = parse_uv_bound_value(value)?;
+        (parsed, parsed, unit.unwrap_or(UvUnit::Meters(1.0)))
+    };
     Ok(UvSelectionRange {
         lower: Some(UvBound {
-            value: parsed,
+            value: start,
             op: UvBoundOp::GreaterEqual,
         }),
         upper: Some(UvBound {
-            value: parsed,
+            value: end,
             op: UvBoundOp::LessEqual,
         }),
-        unit: unit.unwrap_or(UvUnit::Meters(1.0)),
+        unit,
     })
 }
 
 fn parse_uv_bound_value(value: &str) -> MsResult<(f64, Option<UvUnit>)> {
     let trimmed = value.trim();
-    let split_at = trimmed
-        .find(|ch: char| !(ch.is_ascii_digit() || ch == '.' || ch == '+' || ch == '-'))
-        .unwrap_or(trimmed.len());
+    let bytes = trimmed.as_bytes();
+    let sign_len = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    let mut split_at = sign_len;
+    while bytes.get(split_at).is_some_and(u8::is_ascii_digit) {
+        split_at += 1;
+    }
+    if bytes.get(split_at) == Some(&b'.') {
+        split_at += 1;
+        while bytes.get(split_at).is_some_and(u8::is_ascii_digit) {
+            split_at += 1;
+        }
+    }
+    if split_at > sign_len && matches!(bytes.get(split_at), Some(b'e' | b'E')) {
+        let mut exp =
+            split_at + 1 + usize::from(matches!(bytes.get(split_at + 1), Some(b'+' | b'-')));
+        let digit_start = exp;
+        while bytes.get(exp).is_some_and(u8::is_ascii_digit) {
+            exp += 1;
+        }
+        if exp > digit_start {
+            split_at = exp;
+        }
+    }
     let (number, suffix) = trimmed.split_at(split_at);
     if number.is_empty() {
         return Err(MsError::VersionError(format!(
@@ -1296,6 +1331,12 @@ fn parse_uv_bound_value(value: &str) -> MsResult<(f64, Option<UvUnit>)> {
             "uvrange selector {value:?} has an invalid numeric bound"
         ))
     })?;
+    if !parsed.is_finite() || parsed < 0.0 {
+        return Err(MsError::VersionError(format!(
+            "uvrange selector {value:?} requires a finite nonnegative numeric bound"
+        )));
+    }
+    let parsed = if parsed == 0.0 { 0.0 } else { parsed };
     let unit = if suffix.trim().is_empty() {
         None
     } else {
@@ -1338,7 +1379,7 @@ pub(super) fn ddid_to_lambda_map(ms: &MeasurementSet) -> MsResult<Vec<(i32, f64)
             continue;
         }
         let ref_frequency_hz = spw.ref_frequency(spw_id as usize)?;
-        if ref_frequency_hz <= 0.0 {
+        if !ref_frequency_hz.is_finite() || ref_frequency_hz <= 0.0 {
             continue;
         }
         mapping.push((row as i32, 299_792_458.0 / ref_frequency_hz));
@@ -1370,35 +1411,31 @@ fn uvrange_clause(range: &UvSelectionRange, ddid_lambda_map: &[(i32, f64)]) -> M
 }
 
 fn build_uvdist_condition(range: &UvSelectionRange, lambda_m: Option<f64>) -> String {
-    let distance_expr = "SQUARE(UVW[1]) + SQUARE(UVW[2])";
+    let distance_expr = "(SQUARE(UVW[1]) + SQUARE(UVW[2]))";
     let mut terms = Vec::new();
-    if let Some(lower) = range.lower {
-        let bound = scale_uv_bound(lower.value, lambda_m);
-        let op = match lower.op {
+    for bound in [range.lower, range.upper].into_iter().flatten() {
+        let squared = scale_uv_bound(bound.value, lambda_m);
+        if !squared.is_finite() {
+            let constant = match bound.op {
+                UvBoundOp::Greater | UvBoundOp::GreaterEqual => "FALSE",
+                UvBoundOp::Less | UvBoundOp::LessEqual => "TRUE",
+            };
+            terms.push(constant.to_string());
+            continue;
+        }
+        let op = match bound.op {
             UvBoundOp::Greater => ">",
             UvBoundOp::GreaterEqual => ">=",
             UvBoundOp::Less => "<",
             UvBoundOp::LessEqual => "<=",
         };
-        terms.push(format!(
-            "{distance_expr} {op} {}",
-            format_float_compact(bound, 6)
-        ));
+        terms.push(format!("{distance_expr} {op} {squared:e}"));
     }
-    if let Some(upper) = range.upper {
-        let bound = scale_uv_bound(upper.value, lambda_m);
-        let op = match upper.op {
-            UvBoundOp::Greater => ">",
-            UvBoundOp::GreaterEqual => ">=",
-            UvBoundOp::Less => "<",
-            UvBoundOp::LessEqual => "<=",
-        };
-        terms.push(format!(
-            "{distance_expr} {op} {}",
-            format_float_compact(bound, 6)
-        ));
+    if terms.is_empty() {
+        "TRUE".to_string()
+    } else {
+        format!("({})", terms.join(" AND "))
     }
-    format!("({})", terms.join(" AND "))
 }
 
 fn scale_uv_bound(value: f64, lambda_m: Option<f64>) -> f64 {

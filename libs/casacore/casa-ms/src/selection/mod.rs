@@ -36,6 +36,10 @@ use thiserror::Error;
 
 /// Check the MS directory permissions requested by a selection without
 /// opening its tables or creating any files.
+///
+/// # Errors
+/// Returns an error message when `path` does not exist as a directory, is not
+/// readable, or (when `write` is true) is not writable.
 pub fn check_directory_access(path: &std::path::Path, write: bool) -> Result<(), String> {
     let name = path.display();
     if !path.is_dir() {
@@ -260,26 +264,39 @@ pub struct UvDistanceInterval {
 ///
 /// # Errors
 ///
-/// [`MsError::InvalidInput`] for text that is not `uvrange` syntax.
+/// [`MsError::InvalidInput`] for text that is not `uvrange` syntax or whose
+/// scaled bounds overflow finite `f64`.
 pub fn parse_uv_distance_intervals(text: &str) -> MsResult<Vec<UvDistanceInterval>> {
-    Ok(parser::parse_uvrange_selector(text)?
+    let ranges = parser::parse_uvrange_selector(text).map_err(|error| match error {
+        MsError::InvalidInput(_) => error,
+        other => MsError::InvalidInput(other.to_string()),
+    })?;
+    ranges
         .into_iter()
         .map(|range| {
             let (scale, wavelengths) = match range.unit {
                 UvUnit::Meters(scale) => (scale, false),
                 UvUnit::Lambda(scale) => (scale, true),
             };
-            let limit = |bound: UvBound| UvDistanceLimit {
-                value: bound.value * scale,
-                inclusive: matches!(bound.op, UvBoundOp::GreaterEqual | UvBoundOp::LessEqual),
+            let limit = |bound: UvBound| -> MsResult<UvDistanceLimit> {
+                let value = bound.value * scale;
+                if !value.is_finite() {
+                    return Err(MsError::InvalidInput(format!(
+                        "uvrange selector {text:?} overflows finite distance bounds"
+                    )));
+                }
+                Ok(UvDistanceLimit {
+                    value,
+                    inclusive: matches!(bound.op, UvBoundOp::GreaterEqual | UvBoundOp::LessEqual),
+                })
             };
-            UvDistanceInterval {
-                lower: range.lower.map(limit),
-                upper: range.upper.map(limit),
+            Ok(UvDistanceInterval {
+                lower: range.lower.map(limit).transpose()?,
+                upper: range.upper.map(limit).transpose()?,
                 wavelengths,
-            }
+            })
         })
-        .collect())
+        .collect()
 }
 
 /// Explicit resource inputs for deterministic selected-row block planning.
@@ -300,6 +317,10 @@ impl MsSelectionIoBudget {
     ///
     /// This is a resource-policy source, not a row-count fallback: physical row
     /// counts still come exclusively from the requested per-row byte shape.
+    ///
+    /// # Errors
+    /// Returns [`MsSelectionError::InvalidBudget`] when host physical memory
+    /// cannot be queried.
     pub fn from_system_memory(
         maximum_live_blocks: usize,
         requested_bytes_per_row: usize,
@@ -335,6 +356,10 @@ pub struct MsReadPlan {
 
 impl MsReadPlan {
     /// Derive a row scan from workload geometry and an explicit resource budget.
+    ///
+    /// # Errors
+    /// Returns [`MsSelectionError`] when `io` is invalid, cannot hold one row
+    /// per live block, or overflows byte accounting.
     pub fn new(row_count: usize, io: MsSelectionIoBudget) -> Result<Self, MsSelectionError> {
         validate_io_budget(io)?;
         if row_count == 0 {
@@ -418,6 +443,11 @@ impl ResolvedMsSelection {
     }
 
     /// Borrow the resolved rows represented by one planned block.
+    ///
+    /// # Errors
+    /// Returns [`MsSelectionError::ByteOverflow`] if the block span overflows
+    /// `usize`, or [`MsSelectionError::InvalidBudget`] if it lies outside
+    /// `selected_rows`.
     pub fn rows_for_block(
         &self,
         block: &MsSelectionRowBlock,
@@ -596,6 +626,9 @@ impl MsSelection {
     }
 
     /// Add a CASA spectral-window and optional channel selector.
+    ///
+    /// # Errors
+    /// Returns [`MsError::VersionError`] if `selector` is empty or malformed.
     pub fn spw_selector(mut self, selector: &str) -> MsResult<Self> {
         syntax::parse_spw_ranges(selector)?;
         append_csv(&mut self.spw, selector);
@@ -695,7 +728,12 @@ impl MsSelection {
     /// Render the directly representable numeric/raw portion as TaQL.
     pub fn to_taql(&self) -> String {
         let mut clauses = Vec::new();
-        if let Some(field) = &self.field {
+        if let Some(field) = self
+            .field
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             clauses.push(format!("FIELD_ID IN [{field}]"));
         }
         if let Some(spw) = &self.spw
@@ -710,7 +748,9 @@ impl MsSelection {
             ("DATA_DESC_ID", self.data_description.as_deref()),
             ("STATE_ID", self.state.as_deref()),
         ] {
-            let Some(text) = text else { continue };
+            let Some(text) = text.map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
             if text.contains('~')
                 && let Ok(ranges) = syntax::parse_numeric_id_ranges(text, column)
             {
@@ -737,7 +777,12 @@ impl MsSelection {
                 clauses.push(format!("({})", baselines.join(" OR ")));
             }
         }
-        if let Some(msselect) = &self.msselect {
+        if let Some(msselect) = self
+            .msselect
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             clauses.push(format!("({msselect})"));
         }
         if clauses.is_empty() {
@@ -749,6 +794,10 @@ impl MsSelection {
 }
 
 /// Resolve MS main-table row indices using the standard grammar and system memory budget.
+///
+/// # Errors
+/// Returns an error if selector parsing, metadata resolution, budget sizing, or
+/// table access fails.
 pub fn resolve_row_indices_with_system_budget(
     ms: &MeasurementSet,
     request: &MsSelection,
@@ -757,6 +806,9 @@ pub fn resolve_row_indices_with_system_budget(
 }
 
 /// Resolve MS main-table row indices using CASA selection grammar and system memory budget.
+///
+/// # Errors
+/// Returns the same selection and budget errors as [`resolve_casa_selection_with_system_budget`].
 pub fn resolve_casa_row_indices(
     ms: &MeasurementSet,
     request: &MsSelection,
@@ -766,6 +818,10 @@ pub fn resolve_casa_row_indices(
 }
 
 /// Resolve full MS selection metadata using CASA grammar and system memory budget.
+///
+/// # Errors
+/// Returns an error if selector parsing, metadata resolution, budget sizing, or
+/// table access fails.
 pub fn resolve_casa_selection_with_system_budget(
     ms: &MeasurementSet,
     request: &MsSelection,
@@ -787,6 +843,10 @@ pub fn resolve_casa_selection_with_channel_segments(
 }
 
 /// Compile the flag agent’s time expression with defaults taken from the selected MAIN row.
+///
+/// # Errors
+/// Returns an error if selector compilation, budget sizing, or MAIN `TIME`
+/// metadata reads fail.
 pub fn compile_flagdata_agent_time(
     ms: &MeasurementSet,
     request: &MsSelection,
@@ -806,6 +866,9 @@ pub fn compile_flagdata_agent_time(
 }
 
 /// Resolve flag-agent selection in bounded row blocks using the available memory budget.
+///
+/// # Errors
+/// Returns an error if selector compilation, budget sizing, or table access fails.
 pub fn resolve_flagdata_selection_with_system_budget(
     ms: &MeasurementSet,
     request: &MsSelection,
@@ -824,6 +887,9 @@ pub fn resolve_flagdata_selection_with_system_budget(
 /// Resolve only matching MAIN row indices and channel selections for `flagdata`,
 /// reusing `cache` across repeated structured commands without building
 /// `ResolvedMsSelectionRow` facts.
+///
+/// # Errors
+/// Returns an error if selector compilation, budget sizing, or table access fails.
 pub fn resolve_flagdata_row_indices_cached(
     ms: &MeasurementSet,
     request: &MsSelection,
@@ -1113,6 +1179,10 @@ impl CompiledMsSelection {
 
 impl MeasurementSet {
     /// Resolve one canonical selection intent into deterministic bounded row blocks.
+    ///
+    /// # Errors
+    /// Returns [`MsSelectionError`] if `io` is invalid or insufficient, selector
+    /// compilation fails, or table access fails.
     pub fn resolve_selection(
         &self,
         request: &MsSelection,
@@ -1131,6 +1201,10 @@ impl MeasurementSet {
     /// Resolve CASA's full row and channel selection grammars.
     ///
     /// Consumers use the returned channel selections for array-cell access.
+    ///
+    /// # Errors
+    /// Returns [`MsSelectionError`] if `io` is invalid or insufficient, selector
+    /// compilation fails, or table access fails.
     pub fn resolve_casa_selection(
         &self,
         request: &MsSelection,
@@ -1147,6 +1221,10 @@ impl MeasurementSet {
     }
 
     /// Resolve the admitted MAIN rows and compiled time selection under the supplied grammar and I/O budget.
+    ///
+    /// # Errors
+    /// Returns [`MsSelectionError`] if `io` is invalid or insufficient, selector
+    /// compilation fails, or table access fails.
     pub fn resolve_selection_with_time(
         &self,
         request: &MsSelection,
@@ -1159,6 +1237,10 @@ impl MeasurementSet {
     /// Resolve selection in limited physical row blocks with cooperative cancellation.
     /// The callback runs after each default-epoch search or projected row-facts block.
     /// General TaQL evaluation remains one operation between cancellation checks.
+    ///
+    /// # Errors
+    /// Returns [`MsSelectionError`] if cancelled, if `io` is invalid or
+    /// insufficient, or if selector compilation or table access fails.
     pub fn resolve_selection_with_time_checked(
         &self,
         request: &MsSelection,
