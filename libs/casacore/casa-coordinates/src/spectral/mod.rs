@@ -15,10 +15,8 @@ pub use channel_samples::SpectralNativeType;
 use casa_core::measures::direction_to_record;
 use casa_core::measures::doppler::DopplerRef;
 use casa_core::measures::epoch_to_record;
-use casa_core::measures::frequency::{FrequencyRef, MFrequency};
-use casa_core::measures::{
-    MeasFrame, direction_from_record, epoch_from_record, position_from_record, position_to_record,
-};
+use casa_core::measures::frequency::FrequencyRef;
+use casa_core::measures::{MeasFrame, position_to_record};
 use casa_core::quanta::Unit;
 use casa_core::{ArrayValue, RecordValue, ScalarValue, Value};
 
@@ -71,9 +69,9 @@ pub(super) fn frequency_unit_scale(unit: &str) -> Option<f64> {
 }
 
 #[derive(Debug, Clone)]
-struct SpectralConversion {
-    frequency_ref: FrequencyRef,
-    frame: MeasFrame,
+pub(super) struct SpectralConversion {
+    pub(super) frequency_ref: FrequencyRef,
+    pub(super) frame: MeasFrame,
 }
 
 /// A one-axis spectral coordinate with linear or tabulated pixel-to-world mapping.
@@ -249,6 +247,11 @@ impl SpectralCoordinate {
     }
 
     pub(crate) fn world_at_pixel(&self, pixel: f64) -> Result<f64, CoordinateError> {
+        if !pixel.is_finite() {
+            return Err(CoordinateError::ConversionFailed(
+                "non-finite spectral pixel".into(),
+            ));
+        }
         let world = match &self.mapping {
             SpectralMapping::Linear {
                 crval,
@@ -265,24 +268,35 @@ impl SpectralCoordinate {
                 scaled_world(world, *crval, self.linear_transform)
             }
         };
-        self.convert_native_to_world(world)
+        let converted = self.convert_native_to_world(world)?;
+        if !converted.is_finite() {
+            return Err(CoordinateError::ConversionFailed(
+                "non-finite spectral world coordinate".into(),
+            ));
+        }
+        Ok(converted)
     }
 
     pub(crate) fn pixel_at_world(&self, world: f64) -> Result<f64, CoordinateError> {
+        if !world.is_finite() {
+            return Err(CoordinateError::ConversionFailed(
+                "non-finite spectral world coordinate".into(),
+            ));
+        }
         let native_world = self.convert_world_to_native(world)?;
-        match &self.mapping {
+        let pixel = match &self.mapping {
             SpectralMapping::Linear {
                 crval,
                 cdelt,
                 crpix,
             } => {
                 let increment = cdelt * self.linear_transform;
-                if increment.abs() < 1e-300 {
+                if !increment.is_finite() || increment == 0.0 {
                     return Err(CoordinateError::ConversionFailed(
                         "zero spectral increment".into(),
                     ));
                 }
-                Ok(crpix + (native_world - crval) / increment)
+                crpix + (native_world - crval) / increment
             }
             SpectralMapping::Tabular {
                 pixel_values,
@@ -295,8 +309,14 @@ impl SpectralCoordinate {
                 *crval,
                 self.linear_transform,
                 native_world,
-            ),
+            )?,
+        };
+        if !pixel.is_finite() {
+            return Err(CoordinateError::ConversionFailed(
+                "non-finite spectral pixel".into(),
+            ));
         }
+        Ok(pixel)
     }
 
     /// Return the spectral increment in the world frame, expressed in Hz.
@@ -319,11 +339,25 @@ impl SpectralCoordinate {
     pub fn fits_linearized_axis_hz(&self) -> Result<(f64, f64, f64), CoordinateError> {
         if let SpectralMapping::Tabular { pixel_values, .. } = &self.mapping {
             let first = self.world_frequency_hz(pixel_values[0])?;
-            let second = match pixel_values.get(1) {
-                Some(&pixel) => self.world_frequency_hz(pixel)?,
-                None => first,
+            let increment = match pixel_values.get(1) {
+                Some(&pixel) => {
+                    let dp = pixel - pixel_values[0];
+                    if !dp.is_finite() || dp == 0.0 {
+                        return Err(CoordinateError::ConversionFailed(
+                            "zero tabular pixel step".into(),
+                        ));
+                    }
+                    let slope = (self.world_frequency_hz(pixel)? - first) / dp;
+                    if !slope.is_finite() {
+                        return Err(CoordinateError::ConversionFailed(
+                            "non-finite spectral increment".into(),
+                        ));
+                    }
+                    slope
+                }
+                None => 0.0,
             };
-            Ok((pixel_values[0], first, second - first))
+            Ok((pixel_values[0], first, increment))
         } else {
             let pixel = self.reference_pixel()[0];
             Ok((
@@ -359,7 +393,10 @@ impl SpectralCoordinate {
             let next = edit.apply([*crval, *cdelt, *crpix]);
             let [value, increment, pixel] = next;
             let constant = value + increment * (*sample - pixel);
-            if !constant.is_finite()
+            if !value.is_finite()
+                || !increment.is_finite()
+                || !pixel.is_finite()
+                || !constant.is_finite()
                 || !scaled_world(constant, value, self.linear_transform).is_finite()
             {
                 return Err(CoordinateError::InvalidRecord(
@@ -406,11 +443,15 @@ impl SpectralCoordinate {
             ));
         };
         let updated = edit_table(pixel_values, world_values, *crval, *cdelt, *crpix, edit)?;
-        [*crval, *cdelt, *crpix] = if live {
+        let next = if live {
             edit.apply([*crval, *cdelt, *crpix])
         } else {
             [updated.values[0], updated.increment, pixel_values[0]]
         };
+        if self.linear_transform != 1.0 {
+            validate_transform_samples(&updated.values, next[0], self.linear_transform)?;
+        }
+        [*crval, *cdelt, *crpix] = next;
         *world_values = updated.values;
         Ok(updated.old)
     }
@@ -528,10 +569,17 @@ impl SpectralCoordinate {
         let to_hz = frequency_unit_scale(&unit).ok_or_else(|| {
             CoordinateError::InvalidRecord(format!("invalid tabular spectral unit {unit:?}"))
         })?;
-        let scale = to_hz / self.unit_scale_hz.unwrap_or(1.0);
+        let self_hz = self.unit_scale_hz.ok_or_else(|| {
+            CoordinateError::InvalidRecord(format!(
+                "invalid spectral frequency unit {:?}",
+                self.unit
+            ))
+        })?;
+        let scale = to_hz / self_hz;
         for world in &mut worlds {
             *world *= scale;
         }
+        TabularCoordinate::validate_samples(&pixels, &worlds)?;
         self.mapping = Self::from_tabular(
             self.frequency_ref,
             pixels,
@@ -683,9 +731,19 @@ impl SpectralCoordinate {
             let last = world_values.len() - 1;
             cdelt[0] = (world_values[last] - world_values[0]) / last.max(1) as f64;
             let offset = (world_values[0] - crval[0]) + cdelt[0] * crpix[0];
+            if !offset.is_finite() {
+                return Err(CoordinateError::InvalidRecord(
+                    "spectral tabular offset is non-finite".into(),
+                ));
+            }
             if offset != 0.0 {
                 for world in &mut world_values {
                     *world -= offset;
+                }
+                if world_values.iter().any(|value| !value.is_finite()) {
+                    return Err(CoordinateError::InvalidRecord(
+                        "spectral tabular samples are non-finite".into(),
+                    ));
                 }
             }
             Self::from_tabular(
@@ -698,6 +756,26 @@ impl SpectralCoordinate {
                 rest_frequency,
             )?
         } else {
+            if rec.get("wcs").is_none() && rec.get("tabular").is_some() {
+                let table_unit = get_optional_vec_string(parameter_record, "units")
+                    .and_then(|units| units.into_iter().next())
+                    .unwrap_or_else(|| "Hz".into());
+                if let (Some(from), Some(to)) = (
+                    frequency_unit_scale(&table_unit),
+                    frequency_unit_scale(axis_unit.as_deref().unwrap_or("Hz")),
+                ) {
+                    let factor = from / to;
+                    if factor != 1.0 {
+                        crval[0] *= factor;
+                        cdelt[0] *= factor;
+                    }
+                }
+            }
+            if !crval[0].is_finite() || !cdelt[0].is_finite() || !crpix[0].is_finite() {
+                return Err(CoordinateError::InvalidRecord(
+                    "spectral coordinate crval/cdelt/crpix must be finite".into(),
+                ));
+            }
             let mut result = Self::new(frequency_ref, crval[0], cdelt[0], crpix[0], rest_frequency);
             if let Some(Value::Record(wcs)) = rec.get("wcs")
                 && let Some(pc) = get_optional_f64(wcs, "pc")
@@ -721,7 +799,7 @@ impl SpectralCoordinate {
         if let Some(unit) = axis_unit {
             coord = coord.with_unit(unit);
         }
-        if let Some(conversion) = parse_conversion(rec)? {
+        if let Some(conversion) = channel_samples::parse_conversion(rec)? {
             coord = coord.with_conversion(conversion.frequency_ref, conversion.frame);
         }
         coord.undefined_frame = undefined_frame;
@@ -753,7 +831,7 @@ impl SpectralCoordinate {
     }
 }
 
-fn parse_frequency_ref_name(name: &str) -> Option<FrequencyRef> {
+pub(super) fn parse_frequency_ref_name(name: &str) -> Option<FrequencyRef> {
     if name == "LSR" {
         // Older casacore image records used LSR for the kinematic frame.
         Some(FrequencyRef::LSRK)
@@ -981,95 +1059,13 @@ impl SpectralCoordinate {
     }
 }
 
-impl SpectralCoordinate {
-    fn convert_native_to_world(&self, native: f64) -> Result<f64, CoordinateError> {
-        let Some(conversion) = &self.conversion else {
-            return Ok(native);
-        };
-        let native_hz = self.value_in_hz(native)?;
-        let converted_hz = MFrequency::new(native_hz, self.frequency_ref)
-            .convert_to(conversion.frequency_ref, &conversion.frame)
-            .map(|frequency| frequency.hz())
-            .map_err(|err| {
-                CoordinateError::ConversionFailed(format!(
-                    "spectral frame conversion {} -> {} failed: {err}",
-                    self.frequency_ref, conversion.frequency_ref
-                ))
-            })?;
-        self.value_from_hz(converted_hz)
-    }
-
-    fn convert_world_to_native(&self, world: f64) -> Result<f64, CoordinateError> {
-        let Some(conversion) = &self.conversion else {
-            return Ok(world);
-        };
-        let world_hz = self.value_in_hz(world)?;
-        let converted_hz = MFrequency::new(world_hz, conversion.frequency_ref)
-            .convert_to(self.frequency_ref, &conversion.frame)
-            .map(|frequency| frequency.hz())
-            .map_err(|err| {
-                CoordinateError::ConversionFailed(format!(
-                    "spectral frame conversion {} -> {} failed: {err}",
-                    conversion.frequency_ref, self.frequency_ref
-                ))
-            })?;
-        self.value_from_hz(converted_hz)
-    }
-}
-
-fn parse_conversion(rec: &RecordValue) -> Result<Option<SpectralConversion>, CoordinateError> {
-    let Some(Value::Record(conversion)) = rec.get("conversion") else {
-        return Ok(None);
-    };
-    let Some(Value::Record(position_rec)) = conversion.get("position") else {
-        return Ok(None);
-    };
-    // The conversion record must retain its original position and origin.
-    // MeasFrame alone can only serialize the resolved absolute site.
-    if position_rec.get("offset").is_some() {
-        return Err(CoordinateError::InvalidRecord(
-            "spectral conversion position with a reference offset is unsupported (#3195)".into(),
-        ));
-    }
-    let position = position_from_record(position_rec).map_err(|err| {
-        CoordinateError::InvalidRecord(format!("invalid spectral conversion position: {err}"))
-    })?;
-    let Some(Value::Scalar(ScalarValue::String(system))) = conversion.get("system") else {
-        return Ok(None);
-    };
-    let Ok(target) = FrequencyRef::from_str(system) else {
-        return Ok(None);
-    };
-    // An undefined conversion frame is a declaration, not a physical conversion.
-    if target == FrequencyRef::Undefined {
-        return Ok(None);
-    }
-    let (Some(Value::Record(direction_rec)), Some(Value::Record(epoch_rec))) =
-        (conversion.get("direction"), conversion.get("epoch"))
-    else {
-        return Ok(None);
-    };
-    let direction = direction_from_record(direction_rec).map_err(|err| {
-        CoordinateError::InvalidRecord(format!("invalid spectral conversion direction: {err}"))
-    })?;
-    let Ok(epoch) = epoch_from_record(epoch_rec) else {
-        return Ok(None);
-    };
-    Ok(Some(SpectralConversion {
-        frequency_ref: target,
-        frame: MeasFrame::new()
-            .with_direction(direction)
-            .with_position(position)
-            .with_epoch(epoch),
-    }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use casa_core::measures::MPosition;
     use casa_core::measures::direction::{DirectionRef, MDirection};
     use casa_core::measures::epoch::{EpochRef, MEpoch};
+    use casa_core::measures::frequency::MFrequency;
 
     fn conversion_frame() -> MeasFrame {
         MeasFrame::new()
