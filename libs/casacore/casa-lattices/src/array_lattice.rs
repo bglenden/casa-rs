@@ -73,38 +73,39 @@ impl<T: LatticeElement> From<ArrayD<T>> for ArrayLattice<T> {
 }
 
 /// Validates that `position` is within `shape` bounds.
-fn validate_position(position: &[usize], shape: &[usize]) -> Result<(), LatticeError> {
+pub(crate) fn validate_position(position: &[usize], shape: &[usize]) -> Result<(), LatticeError> {
     if position.len() != shape.len() {
         return Err(LatticeError::NdimMismatch {
             expected: shape.len(),
             got: position.len(),
         });
     }
-    for (i, (&p, &s)) in position.iter().zip(shape.iter()).enumerate() {
+    for (&p, &s) in position.iter().zip(shape.iter()) {
         if p >= s {
             return Err(LatticeError::IndexOutOfBounds {
                 index: position.to_vec(),
                 shape: shape.to_vec(),
             });
         }
-        let _ = i;
     }
     Ok(())
 }
 
 /// Validates slice parameters against a lattice shape.
-fn validate_slice(
+pub(crate) fn validate_slice(
     start: &[usize],
     slice_shape: &[usize],
     stride: &[usize],
     lattice_shape: &[usize],
 ) -> Result<(), LatticeError> {
     let ndim = lattice_shape.len();
-    if start.len() != ndim || slice_shape.len() != ndim || stride.len() != ndim {
-        return Err(LatticeError::NdimMismatch {
-            expected: ndim,
-            got: start.len(),
-        });
+    for got in [start.len(), slice_shape.len(), stride.len()] {
+        if got != ndim {
+            return Err(LatticeError::NdimMismatch {
+                expected: ndim,
+                got,
+            });
+        }
     }
     for axis in 0..ndim {
         if stride[axis] == 0 {
@@ -288,6 +289,28 @@ mod tests {
     fn get_slice_out_of_bounds() {
         let lat = ArrayLattice::<f64>::zeros(vec![4, 4]);
         assert!(lat.get_slice(&[2, 2], &[3, 3], &[1, 1]).is_err());
+        assert!(matches!(
+            lat.get_slice(&[0, 0], &[2], &[1, 1]),
+            Err(LatticeError::NdimMismatch {
+                expected: 2,
+                got: 1
+            })
+        ));
+        assert!(matches!(
+            lat.get_slice(&[0, 0], &[2, 2], &[1, 1, 1]),
+            Err(LatticeError::NdimMismatch {
+                expected: 2,
+                got: 3
+            })
+        ));
+        assert!(matches!(
+            lat.get_slice(&[0, 0], &[2, 2], &[0, 1]),
+            Err(LatticeError::InvalidTraversal(_))
+        ));
+        assert_eq!(
+            lat.get_slice(&[4, 0], &[0, 2], &[1, 1]).unwrap().shape(),
+            &[0, 2]
+        );
     }
 
     #[test]

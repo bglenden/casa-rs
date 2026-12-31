@@ -7,8 +7,8 @@ use std::path::Path;
 
 use casa_core::{Complex32, Complex64, PrimitiveType, RecordField, RecordValue, Value};
 use casa_tables::{
-    ColumnSchema, DEFAULT_TILED_ARRAY_CACHE_BYTES, DataManagerKind, Table, TableOptions,
-    TableSchema, TilePixel, TiledArrayStorage, TiledArrayStorageLayout, TiledFileIoStats,
+    ColumnSchema, DEFAULT_TILED_ARRAY_CACHE_BYTES, Table, TableOptions, TableSchema, TilePixel,
+    TiledArrayStorage, TiledArrayStorageLayout, TiledFileIoStats,
 };
 use ndarray::{ArrayD, IxDyn};
 
@@ -94,43 +94,32 @@ fn tiled_io_err(e: casa_tables::StorageError) -> LatticeError {
     }
 }
 
+macro_rules! dispatch_tiled_pixel {
+    ($prim:expr, $ty:ident => $body:expr) => {
+        dispatch_tiled_pixel!(@arms $prim, $ty => $body;
+            Bool => bool, UInt8 => u8, Int16 => i16, UInt16 => u16, Int32 => i32, UInt32 => u32,
+            Int64 => i64, Float32 => f32, Float64 => f64, Complex32 => Complex32, Complex64 => Complex64,
+        )
+    };
+    (@arms $prim:expr, $ty:ident => $body:expr; $($variant:ident => $concrete:ty),+ $(,)?) => {
+        match $prim {
+            $(PrimitiveType::$variant => { type $ty = $concrete; $body })+
+            PrimitiveType::String => Err(LatticeError::Table(
+                "tiled I/O is not supported for this PagedArray element type".to_string(),
+            )),
+        }
+    };
+}
+
 impl<T: LatticeElement> PagedArray<T> {
     fn get_slice_impl(
         &self,
         start: &[usize],
         shape: &[usize],
         stride: &[usize],
-        after_bool_tile: impl FnMut() -> bool,
+        after_bool_tile: Option<&mut dyn FnMut() -> bool>,
     ) -> Result<ArrayD<T>, LatticeError> {
-        let ndim = self.shape.len();
-        for got in [start.len(), shape.len(), stride.len()] {
-            if got != ndim {
-                return Err(LatticeError::NdimMismatch {
-                    expected: ndim,
-                    got,
-                });
-            }
-        }
-        for axis in 0..ndim {
-            if stride[axis] == 0 {
-                return Err(LatticeError::InvalidTraversal(
-                    "slice stride must be positive".into(),
-                ));
-            }
-            let end = shape[axis]
-                .saturating_sub(1)
-                .checked_mul(stride[axis])
-                .and_then(|span| start[axis].checked_add(span))
-                .and_then(|last| last.checked_add(usize::from(shape[axis] > 0)));
-            if end.is_none_or(|end| end > self.shape[axis]) {
-                return Err(LatticeError::SliceOutOfBounds {
-                    start: start.to_vec(),
-                    slice_shape: shape.to_vec(),
-                    stride: stride.to_vec(),
-                    lattice_shape: self.shape.clone(),
-                });
-            }
-        }
+        crate::array_lattice::validate_slice(start, shape, stride, &self.shape)?;
         if shape.contains(&0) {
             return Ok(ArrayD::from_elem(IxDyn(shape), T::default()));
         }
@@ -141,6 +130,11 @@ impl<T: LatticeElement> PagedArray<T> {
             if let Some(ref mut tio) = *self.tiled_io.borrow_mut() {
                 if is_unit_stride {
                     return Self::tiled_get_slice(tio, start, shape, after_bool_tile);
+                }
+                if after_bool_tile.is_none() {
+                    return dispatch_tiled_pixel!(T::PRIMITIVE_TYPE, Ty => Self::cast_tiled(
+                        tio.get_strided_slice::<Ty>(start, shape, stride).map_err(tiled_io_err)?
+                    ));
                 }
                 let bounding_shape: Vec<usize> = shape
                     .iter()
@@ -182,20 +176,7 @@ impl<T: LatticeElement> PagedArray<T> {
     }
 
     fn supports_tiled_io() -> bool {
-        matches!(
-            T::PRIMITIVE_TYPE,
-            PrimitiveType::Bool
-                | PrimitiveType::UInt8
-                | PrimitiveType::Int16
-                | PrimitiveType::UInt16
-                | PrimitiveType::Int32
-                | PrimitiveType::UInt32
-                | PrimitiveType::Int64
-                | PrimitiveType::Float32
-                | PrimitiveType::Float64
-                | PrimitiveType::Complex32
-                | PrimitiveType::Complex64
-        )
+        T::PRIMITIVE_TYPE != PrimitiveType::String
     }
 
     fn open_tiled_io(
@@ -224,8 +205,6 @@ impl<T: LatticeElement> PagedArray<T> {
 
         if let Some(ref mut tio) = *self.tiled_io.borrow_mut() {
             tio.flush().map_err(tiled_io_err)?;
-        } else if self.table.borrow().is_some() {
-            self.flush()?;
         }
         let path = self.path.as_ref().expect("persistent path");
         let tiled_io = Self::open_tiled_io(path, self.max_cache_bytes.get())?;
@@ -234,8 +213,12 @@ impl<T: LatticeElement> PagedArray<T> {
     }
 
     fn set_cache_bytes_shared(&self, max_cache_bytes: usize) -> Result<(), LatticeError> {
-        self.max_cache_bytes.set(max_cache_bytes);
-        self.refresh_tiled_io()
+        let previous = self.max_cache_bytes.replace(max_cache_bytes);
+        if let Err(error) = self.refresh_tiled_io() {
+            self.max_cache_bytes.set(previous);
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn apply_traversal_cache_hint(
@@ -292,42 +275,49 @@ impl<T: LatticeElement> PagedArray<T> {
         }
     }
 
-    fn cast_tiled_array<U: 'static>(data: ArrayD<U>) -> Result<ArrayD<T>, LatticeError> {
-        let boxed: Box<dyn Any> = Box::new(data);
-        boxed
-            .downcast::<ArrayD<T>>()
-            .map(|boxed| *boxed)
-            .map_err(|_| LatticeError::Table("internal PagedArray tiled type mismatch".to_string()))
+    fn cast_tiled<From: 'static, To: 'static>(value: From) -> Result<To, LatticeError> {
+        let mut slot = Some(value);
+        (&mut slot as &mut dyn Any)
+            .downcast_mut::<Option<To>>()
+            .and_then(Option::take)
+            .ok_or_else(|| LatticeError::Table("internal PagedArray tiled type mismatch".into()))
     }
 
     fn tiled_get_slice(
         tio: &mut TiledArrayStorage,
         start: &[usize],
         shape: &[usize],
-        after_tile: impl FnMut() -> bool,
+        after_tile: Option<&mut dyn FnMut() -> bool>,
     ) -> Result<ArrayD<T>, LatticeError> {
         if T::PRIMITIVE_TYPE == PrimitiveType::Bool {
-            return Self::cast_tiled_array(
-                tio.get_slice_with_tile_check::<bool>(start, shape, after_tile)
-                    .map_err(tiled_io_err)?,
-            );
+            let arr = match after_tile {
+                Some(cb) => tio.get_slice_with_tile_check::<bool>(start, shape, cb),
+                None => tio.get_slice::<bool>(start, shape),
+            }
+            .map_err(tiled_io_err)?;
+            return Self::cast_tiled(arr);
         }
-        macro_rules! get_slice_arms {
-            ($($variant:ident => $ty:ty),+ $(,)?) => {
-                match T::PRIMITIVE_TYPE {
-                    $(PrimitiveType::$variant => {
-                        Self::cast_tiled_array(tio.get_slice::<$ty>(start, shape).map_err(tiled_io_err)?)
-                    })+
-                    _ => Err(LatticeError::Table(
-                        "tiled I/O is not supported for this PagedArray element type".to_string(),
-                    )),
-                }
-            };
-        }
-        get_slice_arms!(
-            UInt8 => u8, Int16 => i16, UInt16 => u16, Int32 => i32, UInt32 => u32,
-            Int64 => i64, Float32 => f32, Float64 => f64, Complex32 => Complex32, Complex64 => Complex64,
-        )
+        dispatch_tiled_pixel!(T::PRIMITIVE_TYPE, Ty => Self::cast_tiled(
+            tio.get_slice::<Ty>(start, shape).map_err(tiled_io_err)?
+        ))
+    }
+
+    fn tiled_put_at_typed<U: 'static + Clone + TilePixel>(
+        tio: &mut TiledArrayStorage,
+        value: T,
+        position: &[usize],
+    ) -> Result<(), LatticeError> {
+        let typed: U = Self::cast_tiled(value)?;
+        let stack_ones = [1usize; 8];
+        let heap_ones;
+        let ones: &[usize] = if position.len() <= stack_ones.len() {
+            &stack_ones[..position.len()]
+        } else {
+            heap_ones = vec![1; position.len()];
+            &heap_ones
+        };
+        tio.put_slice_fortran::<U>(&[typed], position, ones)
+            .map_err(tiled_io_err)
     }
 
     fn tiled_get_all(tio: &mut TiledArrayStorage) -> Result<ArrayD<T>, LatticeError> {
@@ -335,7 +325,7 @@ impl<T: LatticeElement> PagedArray<T> {
             ($($variant:ident => $ty:ty),+ $(,)?) => {
                 match T::PRIMITIVE_TYPE {
                     $(PrimitiveType::$variant => {
-                        Self::cast_tiled_array(tio.get_all::<$ty>().map_err(tiled_io_err)?)
+                        Self::cast_tiled(tio.get_all::<$ty>().map_err(tiled_io_err)?)
                     })+
                     _ => Err(LatticeError::Table(
                         "tiled I/O is not supported for this PagedArray element type".to_string(),
@@ -344,27 +334,6 @@ impl<T: LatticeElement> PagedArray<T> {
             };
         }
         get_all_arms!(
-            Bool => bool, UInt8 => u8, Int16 => i16, UInt16 => u16, Int32 => i32, UInt32 => u32,
-            Int64 => i64, Float32 => f32, Float64 => f64, Complex32 => Complex32, Complex64 => Complex64,
-        )
-    }
-
-    fn tiled_put_slice(
-        tio: &mut TiledArrayStorage,
-        data: &ArrayD<T>,
-        start: &[usize],
-    ) -> Result<(), LatticeError> {
-        macro_rules! put_slice_arms {
-            ($($variant:ident => $ty:ty),+ $(,)?) => {
-                match T::PRIMITIVE_TYPE {
-                    $(PrimitiveType::$variant => Self::tiled_put_slice_typed::<$ty>(tio, data, start),)+
-                    _ => Err(LatticeError::Table(
-                        "tiled I/O is not supported for this PagedArray element type".to_string(),
-                    )),
-                }
-            };
-        }
-        put_slice_arms!(
             Bool => bool, UInt8 => u8, Int16 => i16, UInt16 => u16, Int32 => i32, UInt32 => u32,
             Int64 => i64, Float32 => f32, Float64 => f64, Complex32 => Complex32, Complex64 => Complex64,
         )
@@ -568,7 +537,7 @@ impl<T: LatticeElement> PagedArray<T> {
         let mut table = Table::with_schema_memory(schema);
 
         let data = ArrayD::from_elem(IxDyn(&shape), T::default());
-        let array_value = value_bridge::to_array_value(&data);
+        let array_value = value_bridge::into_array_value(data);
         let row = RecordValue::new(vec![RecordField::new(
             COLUMN_NAME,
             Value::Array(array_value),
@@ -604,19 +573,29 @@ impl<T: LatticeElement> PagedArray<T> {
         max_cache_bytes: usize,
     ) -> Result<Self, LatticeError> {
         let path = path.as_ref();
-        let tiled_io = if Self::supports_tiled_io() {
-            Some(Self::open_tiled_io(path, max_cache_bytes)?)
-        } else {
+        if !Self::supports_tiled_io() {
             return Err(LatticeError::Table(format!(
                 "PagedArray does not support tiled storage for {:?}",
                 T::PRIMITIVE_TYPE
             )));
-        };
+        }
+        // Validate the standard table control file and single "PagedArray" column schema
+        // without retaining its generic row owner.
+        let table = Table::open_metadata_only(TableOptions::new(path)).map_err(table_err)?;
+        if !table
+            .schema()
+            .is_some_and(|s| s.columns().len() == 1 && s.column(COLUMN_NAME).is_some())
+        {
+            return Err(LatticeError::Table(format!(
+                "table at {} is not a PagedArray (expected single column '{COLUMN_NAME}')",
+                path.display()
+            )));
+        }
+        drop(table);
+        let tiled_io = Some(Self::open_tiled_io(path, max_cache_bytes)?);
         let tio = tiled_io.as_ref().expect("supported tiled PagedArray");
         let shape = tio.cube_shape().to_vec();
         let tile_shape = tio.tile_shape().to_vec();
-        // Validate the standard table control file, without retaining its generic row owner.
-        let _ = Table::open_metadata_only(TableOptions::new(path)).map_err(table_err)?;
 
         Ok(Self {
             table: RefCell::new(None),
@@ -674,12 +653,7 @@ impl<T: LatticeElement> PagedArray<T> {
                 "persistent array cache budget must be positive".into(),
             ));
         }
-        let previous = self.max_cache_bytes.replace(max_cache_bytes);
-        if let Err(error) = self.refresh_tiled_io() {
-            self.max_cache_bytes.set(previous);
-            return Err(error);
-        }
-        Ok(())
+        self.set_cache_bytes_shared(max_cache_bytes)
     }
 
     /// Sets the cache size to hold approximately `how_many_tiles` tiles.
@@ -731,19 +705,15 @@ impl<T: LatticeElement> PagedArray<T> {
     /// Uses interior mutability so that `&self` read methods can
     /// transparently reopen after `temp_close()`.
     fn auto_reopen(&self) -> Result<(), LatticeError> {
-        if self.path.is_some() && Self::supports_tiled_io() {
+        if self.path.is_some() {
             self.auto_reopen_tiled_io()?;
             self.explicitly_temp_closed.set(false);
             return Ok(());
         }
         if self.table.borrow().is_none() {
-            let Some(path) = &self.path else {
-                return Err(LatticeError::Table(
-                    "cannot reopen scratch PagedArray after temp_close".to_string(),
-                ));
-            };
-            let table = Table::open_metadata_only(TableOptions::new(path)).map_err(table_err)?;
-            *self.table.borrow_mut() = Some(table);
+            return Err(LatticeError::Table(
+                "cannot reopen scratch PagedArray after temp_close".to_string(),
+            ));
         }
         Ok(())
     }
@@ -760,26 +730,15 @@ impl<T: LatticeElement> PagedArray<T> {
         Ok(())
     }
 
-    fn save_options(&self, path: &Path) -> TableOptions {
-        TableOptions::new(path)
-            .with_data_manager(DataManagerKind::TiledCellStMan)
-            .with_tile_shape(self.tile_shape.clone())
-    }
-
     /// Flushes changes to disk (for persistent arrays).
+    ///
+    /// If the array is already temporarily closed with no open tiled handle,
+    /// all writes were flushed during `temp_close()` and this is a no-op.
     pub fn flush(&self) -> Result<(), LatticeError> {
-        if let Some(path) = &self.path {
-            self.auto_reopen()?;
-            if let Some(ref mut tio) = *self.tiled_io.borrow_mut() {
-                tio.flush().map_err(tiled_io_err)?;
-            } else if self.table.borrow().is_some() {
-                self.table
-                    .borrow()
-                    .as_ref()
-                    .unwrap()
-                    .save(self.save_options(path))
-                    .map_err(table_err)?;
-            }
+        if self.path.is_some()
+            && let Some(ref mut tio) = *self.tiled_io.borrow_mut()
+        {
+            tio.flush().map_err(tiled_io_err)?;
         }
         Ok(())
     }
@@ -801,10 +760,10 @@ impl<T: LatticeElement> PagedArray<T> {
         }
     }
 
-    /// Writes the full array to the table cell.
-    fn write_full_array(&mut self, data: &ArrayD<T>) -> Result<(), LatticeError> {
+    /// Writes the full array to the table cell without cloning it.
+    fn write_full_array(&mut self, data: ArrayD<T>) -> Result<(), LatticeError> {
         self.auto_reopen()?;
-        let array_value = value_bridge::to_array_value(data);
+        let array_value = value_bridge::into_array_value(data);
         self.table
             .get_mut()
             .as_mut()
@@ -825,9 +784,9 @@ impl PagedArray<bool> {
         start: &[usize],
         shape: &[usize],
         stride: &[usize],
-        after_tile: impl FnMut() -> bool,
+        mut after_tile: impl FnMut() -> bool,
     ) -> Result<ArrayD<bool>, LatticeError> {
-        self.get_slice_impl(start, shape, stride, after_tile)
+        self.get_slice_impl(start, shape, stride, Some(&mut after_tile))
     }
 }
 
@@ -899,33 +858,15 @@ impl<T: LatticeElement> Lattice<T> for PagedArray<T> {
     }
 
     fn get_at(&self, position: &[usize]) -> Result<T, LatticeError> {
-        if position.len() != self.shape.len() {
-            return Err(LatticeError::NdimMismatch {
-                expected: self.shape.len(),
-                got: position.len(),
-            });
-        }
-        for (&p, &s) in position.iter().zip(self.shape.iter()) {
-            if p >= s {
-                return Err(LatticeError::IndexOutOfBounds {
-                    index: position.to_vec(),
-                    shape: self.shape.clone(),
-                });
-            }
-        }
-
+        crate::array_lattice::validate_position(position, &self.shape)?;
         if self.path.is_some() {
             self.auto_reopen_tiled_io()?;
             if let Some(ref mut tio) = *self.tiled_io.borrow_mut() {
-                let ones = vec![1; self.shape.len()];
-                let arr = Self::tiled_get_slice(tio, position, &ones, || false)?;
-                return arr
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| LatticeError::Table("empty tiled slice".to_string()));
+                return dispatch_tiled_pixel!(T::PRIMITIVE_TYPE, Ty => Self::cast_tiled(
+                    tio.get_at::<Ty>(position).map_err(tiled_io_err)?
+                ));
             }
         }
-
         self.with_array(|arr| arr[IxDyn(position)].clone())
     }
 
@@ -935,7 +876,7 @@ impl<T: LatticeElement> Lattice<T> for PagedArray<T> {
         shape: &[usize],
         stride: &[usize],
     ) -> Result<ArrayD<T>, LatticeError> {
-        self.get_slice_impl(start, shape, stride, || false)
+        self.get_slice_impl(start, shape, stride, None)
     }
 
     fn get(&self) -> Result<ArrayD<T>, LatticeError> {
@@ -981,8 +922,19 @@ impl<T: LatticeElement> LatticeMut<T> for PagedArray<T> {
     }
 
     fn put_at(&mut self, value: T, position: &[usize]) -> Result<(), LatticeError> {
-        let data = ArrayD::from_elem(IxDyn(&vec![1; position.len()]), value);
-        self.put_slice(&data, position)
+        crate::array_lattice::validate_position(position, &self.shape)?;
+        if self.path.is_some() {
+            self.auto_reopen()?;
+            if let Some(ref mut tio) = *self.tiled_io.borrow_mut() {
+                return dispatch_tiled_pixel!(
+                    T::PRIMITIVE_TYPE,
+                    Ty => Self::tiled_put_at_typed::<Ty>(tio, value, position)
+                );
+            }
+        }
+        let mut current = self.with_array(Clone::clone)?;
+        current[IxDyn(position)] = value;
+        self.write_full_array(current)
     }
 
     fn put_slice(&mut self, data: &ArrayD<T>, start: &[usize]) -> Result<(), LatticeError> {
@@ -1023,7 +975,10 @@ impl<T: LatticeElement> LatticeMut<T> for PagedArray<T> {
         if self.path.is_some() {
             self.auto_reopen()?;
             if let Some(ref mut tio) = *self.tiled_io.borrow_mut() {
-                Self::tiled_put_slice(tio, data, start)?;
+                dispatch_tiled_pixel!(
+                    T::PRIMITIVE_TYPE,
+                    Ty => Self::tiled_put_slice_typed::<Ty>(tio, data, start)
+                )?;
                 return Ok(());
             }
         }
@@ -1040,11 +995,12 @@ impl<T: LatticeElement> LatticeMut<T> for PagedArray<T> {
         }
         target.assign(data);
 
-        self.write_full_array(&current)
+        self.write_full_array(current)
     }
 
     fn set(&mut self, value: T) -> Result<(), LatticeError> {
         if self.path.is_some() && Self::supports_tiled_io() {
+            let full_tile = ArrayD::from_elem(IxDyn(&self.tile_shape), value.clone());
             let cursors = crate::TraversalCursorIter::new(
                 self.shape.clone(),
                 self.tile_shape.clone(),
@@ -1052,8 +1008,12 @@ impl<T: LatticeElement> LatticeMut<T> for PagedArray<T> {
             );
             for cursor in cursors {
                 let cursor = cursor?;
-                let data = ArrayD::from_elem(IxDyn(&cursor.shape), value.clone());
-                self.put_slice(&data, &cursor.position)?;
+                if cursor.shape == self.tile_shape {
+                    self.put_slice(&full_tile, &cursor.position)?;
+                } else {
+                    let edge = ArrayD::from_elem(IxDyn(&cursor.shape), value.clone());
+                    self.put_slice(&edge, &cursor.position)?;
+                }
             }
             Ok(())
         } else {
@@ -1479,5 +1439,44 @@ mod tests {
         pa.temp_close().unwrap();
         assert!(!pa.is_temp_closed());
         assert_eq!(pa.get_at(&[0]).unwrap(), 1.0);
+    }
+
+    #[test]
+    fn strided_reads_skip_tiles_flush_keeps_temp_close_and_open_checks_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("strided.table");
+        let ts = TiledShape::with_tile_shape(vec![16, 16], vec![4, 4]).unwrap();
+        let mut pa = PagedArray::<i32>::create_with_cache(ts, &path, 2 * 16 * 4).unwrap();
+        let ramp = ArrayD::from_shape_fn(IxDyn(&[16, 16]), |i| (i[0] * 100 + i[1]) as i32);
+        pa.put_slice(&ramp, &[0, 0]).unwrap();
+        pa.put_at(777, &[12, 12]).unwrap();
+        assert!(matches!(
+            pa.put_at(1, &[16, 0]),
+            Err(LatticeError::IndexOutOfBounds { .. })
+        ));
+        pa.temp_close().unwrap();
+        pa.flush().unwrap();
+        pa.temp_close().unwrap();
+        assert!(pa.is_temp_closed() && pa.owned_file_handles() == 0);
+
+        let reopened = PagedArray::<i32>::open_with_cache(&path, 2 * 16 * 4).unwrap();
+        let corners = reopened.get_slice(&[0, 0], &[2, 2], &[12, 12]).unwrap();
+        assert_eq!(corners, ndarray::array![[0, 12], [1200, 777]].into_dyn());
+        assert_eq!(reopened.io_stats().lru_read_tiles, 4);
+        assert_eq!(reopened.get_at(&[12, 12]).unwrap(), 777);
+
+        let bad_path = dir.path().join("wrong_col.table");
+        let layout = TiledArrayStorageLayout::new(
+            &[4, 4],
+            &[4, 4],
+            PrimitiveType::Float32,
+            false,
+            0,
+            "map",
+            64,
+        )
+        .unwrap();
+        TiledArrayStorage::create_planned_table(&bad_path, &layout).unwrap();
+        assert!(PagedArray::<f32>::open(&bad_path).is_err());
     }
 }

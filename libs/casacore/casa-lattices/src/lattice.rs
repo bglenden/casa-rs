@@ -201,6 +201,12 @@ pub trait LatticeMut<T: LatticeElement>: Lattice<T> {
     where
         Self: Sized,
     {
+        if !self.is_writable() {
+            return Err(LatticeError::NotWritable);
+        }
+        if self.shape().contains(&0) {
+            return Ok(());
+        }
         self.for_each_chunk_mut(default_chunk_spec(self), |data, _cursor| {
             data.mapv_inplace(|v| f(&v));
             Ok(())
@@ -216,6 +222,12 @@ pub trait LatticeMut<T: LatticeElement>: Lattice<T> {
                 expected: self.shape().to_vec(),
                 got: source.shape().to_vec(),
             });
+        }
+        if !self.is_writable() {
+            return Err(LatticeError::NotWritable);
+        }
+        if self.shape().contains(&0) {
+            return Ok(());
         }
         let spec = copy_chunk_spec(self, source);
         for chunk in TraversalIter::new(source, spec) {
@@ -238,18 +250,13 @@ pub trait LatticeMut<T: LatticeElement>: Lattice<T> {
     where
         Self: Sized,
     {
-        let hint = TraversalCursorIter::new(
-            self.shape().to_vec(),
-            self.nice_cursor_shape(),
-            spec.clone(),
-        )
-        .cache_hint();
+        let cursor_iter =
+            TraversalCursorIter::new(self.shape().to_vec(), self.nice_cursor_shape(), spec);
+        let hint = cursor_iter.cache_hint();
         let run = |this: &mut Self| -> Result<(), LatticeError> {
-            let cursor_iter =
-                TraversalCursorIter::new(this.shape().to_vec(), this.nice_cursor_shape(), spec);
+            let stride = vec![1; this.ndim()];
             for cursor in cursor_iter {
                 let cursor = cursor?;
-                let stride = vec![1; cursor.position.len()];
                 let mut data = this.get_slice(&cursor.position, &cursor.shape, &stride)?;
                 f(&mut data, &cursor)?;
                 this.put_slice(&data, &cursor.position)?;
@@ -375,5 +382,55 @@ mod tests {
 
         assert_eq!(src.get_slice_calls.get(), 4);
         assert_eq!(dst.get().unwrap(), src_data);
+    }
+
+    #[test]
+    fn empty_lattice_apply_and_copy_data_succeed_without_traversal_error() {
+        let mut dst = ArrayLattice::<f32>::zeros(vec![0, 4]);
+        let src = ArrayLattice::<f32>::zeros(vec![0, 4]);
+        dst.apply(|&v| v + 1.0).unwrap();
+        dst.copy_data(&src).unwrap();
+        assert_eq!(dst.shape(), &[0, 4]);
+        assert_eq!(dst.nelements(), 0);
+    }
+
+    #[test]
+    fn read_only_lattice_mut_rejects_apply_and_copy_data() {
+        struct ReadOnlyLattice(ArrayLattice<f32>);
+        impl Lattice<f32> for ReadOnlyLattice {
+            fn shape(&self) -> &[usize] {
+                self.0.shape()
+            }
+            fn is_writable(&self) -> bool {
+                false
+            }
+            fn get_at(&self, position: &[usize]) -> Result<f32, LatticeError> {
+                self.0.get_at(position)
+            }
+            fn get_slice(
+                &self,
+                start: &[usize],
+                shape: &[usize],
+                stride: &[usize],
+            ) -> Result<ArrayD<f32>, LatticeError> {
+                self.0.get_slice(start, shape, stride)
+            }
+        }
+        impl LatticeMut<f32> for ReadOnlyLattice {
+            fn put_at(&mut self, _: f32, _: &[usize]) -> Result<(), LatticeError> {
+                Err(LatticeError::NotWritable)
+            }
+            fn put_slice(&mut self, _: &ArrayD<f32>, _: &[usize]) -> Result<(), LatticeError> {
+                Err(LatticeError::NotWritable)
+            }
+            fn set(&mut self, _: f32) -> Result<(), LatticeError> {
+                Err(LatticeError::NotWritable)
+            }
+        }
+
+        let mut ro = ReadOnlyLattice(ArrayLattice::zeros(vec![0, 4]));
+        let src = ArrayLattice::<f32>::zeros(vec![0, 4]);
+        assert!(matches!(ro.apply(|&v| v), Err(LatticeError::NotWritable)));
+        assert!(matches!(ro.copy_data(&src), Err(LatticeError::NotWritable)));
     }
 }
