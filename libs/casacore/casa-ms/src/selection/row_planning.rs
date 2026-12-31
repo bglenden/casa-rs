@@ -16,6 +16,11 @@ pub(super) fn plan_selected_row_blocks_limited(
     limit: usize,
 ) -> Result<Vec<MsSelectionRowBlock>, MsSelectionError> {
     validate_io_budget(io)?;
+    if limit == 0 {
+        return Err(MsSelectionError::InvalidBudget(
+            "row block limit must be positive".to_string(),
+        ));
+    }
     if selected_rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -180,7 +185,9 @@ pub fn system_physical_memory_bytes() -> Option<usize> {
             0,
         )
     };
-    (result == 0 && value > 0).then_some(value as usize)
+    (result == 0 && size == std::mem::size_of::<u64>() as libc::size_t && value > 0)
+        .then(|| usize::try_from(value).ok())
+        .flatten()
 }
 
 /// The host's physical memory in bytes, or `None` where it cannot be
@@ -193,7 +200,9 @@ pub fn system_physical_memory_bytes() -> Option<usize> {
     if pages <= 0 || page_size <= 0 {
         return None;
     }
-    (pages as usize).checked_mul(page_size as usize)
+    usize::try_from(pages)
+        .ok()?
+        .checked_mul(usize::try_from(page_size).ok()?)
 }
 
 /// The host's physical memory in bytes, or `None` where it cannot be
@@ -202,4 +211,22 @@ pub fn system_physical_memory_bytes() -> Option<usize> {
 #[cfg(not(unix))]
 pub fn system_physical_memory_bytes() -> Option<usize> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_selected_row_blocks_limited_rejects_zero_limit() {
+        let budget = MsSelectionIoBudget {
+            available_bytes: 1024,
+            maximum_live_blocks: 1,
+            requested_bytes_per_row: 8,
+            storage_alignment_rows: None,
+        };
+        let err = plan_selected_row_blocks_limited(&[0, 1], budget, 0)
+            .expect_err("limit == 0 must return InvalidBudget instead of panicking");
+        assert!(matches!(err, MsSelectionError::InvalidBudget(_)), "{err:?}");
+    }
 }

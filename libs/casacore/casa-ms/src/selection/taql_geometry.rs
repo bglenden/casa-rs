@@ -48,7 +48,15 @@ impl<'a> GeometryBinder<'a> {
         let Some((kind, site)) = Kind::parse(function) else {
             return Ok(None);
         };
-        if args.len() > 1 {
+        if kind == Kind::SiderealTime {
+            if !args.is_empty() {
+                return Err(taql_error(TaqlError::ArgumentCount {
+                    name: name.to_owned(),
+                    expected: "0".into(),
+                    got: args.len(),
+                }));
+            }
+        } else if args.len() > 1 {
             return Err(taql_error(TaqlError::ArgumentCount {
                 name: name.to_owned(),
                 expected: "zero or one".into(),
@@ -69,12 +77,16 @@ impl<'a> GeometryBinder<'a> {
             _ => "rad",
         })
         .map_err(|error| MsError::InvalidInput(error.to_string()))?;
-        let argument = args
-            .first()
-            .map(|arg| eval_constant(arg, name, style))
-            .transpose()
-            .map_err(taql_error)?;
-        let source = Source::read(self.ms, argument, kind, &geometry.measures)?;
+        let source = if kind == Kind::SiderealTime {
+            None
+        } else {
+            let argument = args
+                .first()
+                .map(|arg| eval_constant(arg, name, style))
+                .transpose()
+                .map_err(taql_error)?;
+            Some(Source::read(self.ms, argument, kind, &geometry.measures)?)
+        };
         let scale = match kind {
             Kind::ProjectedUvw {
                 wavelengths: Some(per_channel),
@@ -86,7 +98,7 @@ impl<'a> GeometryBinder<'a> {
         };
         let displayed = args.first().map(ToString::to_string).unwrap_or_default();
         let bound = BoundRowFunction::new(format!("{name}({displayed})"), move |context| {
-            geometry.evaluate(context, kind, site, &source, &unit, scale.as_ref())
+            geometry.evaluate(context, kind, site, source.as_ref(), &unit, scale.as_ref())
         });
         Ok(Some(Expr::BoundRowFunction(bound)))
     }
@@ -184,6 +196,7 @@ impl Geometry {
             alt_az.push(
                 antenna
                     .mount(row)?
+                    .trim()
                     .to_ascii_lowercase()
                     .starts_with("alt-az"),
             );
@@ -219,7 +232,7 @@ impl Geometry {
         context: &EvalContext<'_>,
         kind: Kind,
         site: Site,
-        source: &Source,
+        source: Option<&Source>,
         unit: &Unit,
         scale: Option<&UvwWavelengthScale>,
     ) -> Result<ExprValue, TaqlError> {
@@ -237,9 +250,21 @@ impl Geometry {
             .with_epoch(epoch.clone())
             .with_position(position.clone())
             .with_measures(Arc::clone(&self.measures));
-        let direction = source.direction(context, &frame)?;
-        let frame = frame.with_direction(direction.clone());
         let scalar = |value| ExprValue::Quantity(Quantity::with_unit(value, unit.clone()));
+        if kind == Kind::SiderealTime {
+            // C++ reports the full LAST epoch in days, with TaQL metadata of rad.
+            return Ok(scalar(
+                epoch
+                    .convert_to(EpochRef::LAST, &frame)
+                    .map_err(measure_error)?
+                    .value()
+                    .as_mjd(),
+            ));
+        }
+        let direction = source
+            .expect("non-LAST MSCAL geometry functions require a direction source")
+            .direction(context, &frame)?;
+        let frame = frame.with_direction(direction.clone());
         let direction_angles = |reference| -> Result<[f64; 2], TaqlError> {
             let (lon, lat) = direction
                 .convert_to(reference, &frame)
@@ -266,14 +291,7 @@ impl Geometry {
                     0.0
                 }))
             }
-            // C++ reports the full LAST epoch in days, with TaQL metadata of rad.
-            Kind::SiderealTime => Ok(scalar(
-                epoch
-                    .convert_to(EpochRef::LAST, &frame)
-                    .map_err(measure_error)?
-                    .value()
-                    .as_mjd(),
-            )),
+            Kind::SiderealTime => unreachable!("handled before direction lookup"),
             Kind::Delay => Ok(scalar(self.delay(context, antenna, direction, &frame)?)),
             Kind::ProjectedUvw { apparent, .. } => {
                 let value = self.projected_uvw(context, &direction, &frame, apparent)?;
@@ -440,6 +458,7 @@ impl Source {
                     Unit::new("rad").map_err(|error| MsError::InvalidInput(error.to_string()))?;
                 let angle = |value: &ExprValue| match value {
                     ExprValue::Float(angle) => Ok(*angle),
+                    ExprValue::Int(angle) => Ok(*angle as f64),
                     ExprValue::Quantity(angle) => angle
                         .get_value_in(&radians)
                         .map_err(|error| MsError::InvalidInput(error.to_string())),
@@ -509,4 +528,70 @@ fn measure_error(error: MeasureError) -> TaqlError {
 
 fn rotate(matrix: [[f64; 3]; 3], vector: [f64; 3]) -> [f64; 3] {
     matrix.map(|row| row.into_iter().zip(vector).map(|(a, b)| a * b).sum())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::MeasurementSetBuilder;
+    use crate::schema::{self, SubtableId};
+    use crate::selection::taql_selection::select_legacy_rows;
+    use crate::subtable_rows::{f, i, row_from_defs, s};
+
+    fn geometry_ms_without_fields(mount: &str) -> MeasurementSet {
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        ms.antenna_mut()
+            .unwrap()
+            .add_antenna(
+                "ANT0",
+                "PAD0",
+                "GROUND-BASED",
+                mount,
+                [-1601185.4, -5041977.5, 3554875.9],
+                [0.0; 3],
+                25.0,
+            )
+            .unwrap();
+        ms.subtable_mut(SubtableId::Observation)
+            .unwrap()
+            .add_row(row_from_defs(
+                schema::observation::REQUIRED_COLUMNS,
+                &[("TELESCOPE_NAME", s("VLA"))],
+            ))
+            .unwrap();
+        ms.main_table_mut()
+            .add_row(row_from_defs(
+                schema::main_table::REQUIRED_COLUMNS,
+                &[
+                    ("ANTENNA1", i(0)),
+                    ("ANTENNA2", i(0)),
+                    ("FIELD_ID", i(-1)),
+                    ("TIME", f(5_000_000_000.0)),
+                ],
+            ))
+            .unwrap();
+        ms
+    }
+
+    #[test]
+    fn mscal_last_works_without_field_rows_and_rejects_arguments() {
+        let ms = geometry_ms_without_fields("ALT-AZ");
+        let selected = select_legacy_rows(&ms, "mscal.last() > 0").unwrap();
+        assert_eq!(selected.rows, vec![0]);
+
+        let err = select_legacy_rows(&ms, "mscal.last('PHASE_DIR') > 0")
+            .err()
+            .expect("mscal.last must reject arguments");
+        assert!(err.to_string().contains("0"), "{err}");
+    }
+
+    #[test]
+    fn mscal_direction_accepts_integer_angle_array_and_trimmed_alt_az_mount() {
+        let ms = geometry_ms_without_fields("  ALT-AZ  ");
+        let azel = select_legacy_rows(&ms, "mscal.azel([0, 0])[1] >= -4").unwrap();
+        assert_eq!(azel.rows, vec![0]);
+
+        let pa = select_legacy_rows(&ms, "mscal.pa1([1, 0]) != 0").unwrap();
+        assert_eq!(pa.rows, vec![0]);
+    }
 }

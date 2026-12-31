@@ -181,21 +181,6 @@ pub fn select_projected_scalar_rows(
     Ok(Some(LegacyTaqlSelection { rows, giving }))
 }
 
-#[cfg(test)]
-#[test]
-fn rowid_order_on_projected_rows_uses_view_positions_before_limiting() {
-    let source = Table::from_rows(vec![casa_core::RecordValue::default(); 8]);
-    let selected = select_projected_scalar_rows(
-        &source,
-        "True ORDERBY ROWID() DESC LIMIT 2 OFFSET 1 GIVING result AS PLAIN",
-        Some(&[7, 3, 7, 0]),
-    )
-    .unwrap()
-    .expect("ROWID ordering should use projected reads");
-    assert_eq!(selected.rows, [2, 1]);
-    assert_eq!(selected.giving.unwrap().table_name, "result");
-}
-
 /// Evaluate a legacy selector query against the ordered legacy row view.
 ///
 /// The trailing WHERE, sorting, and row limit expressions run together so
@@ -356,6 +341,9 @@ fn select_simple_rows(
 
 fn selection_block_size(rows_per_block: Option<usize>) -> MsResult<usize> {
     match rows_per_block {
+        Some(0) => Err(MsError::InvalidInput(
+            "rows_per_block must be positive".into(),
+        )),
         Some(rows) => Ok(rows),
         None => rows_per_block_for_budget(default_selection_budget()?)
             .map_err(|error| MsError::InvalidInput(error.to_string())),
@@ -474,11 +462,29 @@ fn selection_query(
     rows_per_block: Option<usize>,
 ) -> MsResult<Statement> {
     let mut statement = taql::parse(query).map_err(taql_error)?;
-    if let Statement::Select(select) = &mut statement
-        && let Some(predicate) = &mut select.where_clause
-    {
+    if let Statement::Select(select) = &mut statement {
+        let style = select.style;
         let mut geometry = GeometryBinder::new(ms);
-        bind_selectors(predicate, ms, select.style, rows_per_block, &mut geometry)?;
+        for column in &mut select.columns {
+            bind_selectors(&mut column.expr, ms, style, rows_per_block, &mut geometry)?;
+        }
+        for join in &mut select.joins {
+            if let Some(on) = &mut join.on {
+                bind_selectors(on, ms, style, rows_per_block, &mut geometry)?;
+            }
+        }
+        if let Some(predicate) = &mut select.where_clause {
+            bind_selectors(predicate, ms, style, rows_per_block, &mut geometry)?;
+        }
+        for expr in &mut select.group_by {
+            bind_selectors(expr, ms, style, rows_per_block, &mut geometry)?;
+        }
+        if let Some(having) = &mut select.having {
+            bind_selectors(having, ms, style, rows_per_block, &mut geometry)?;
+        }
+        for order in &mut select.order_by {
+            bind_selectors(&mut order.expr, ms, style, rows_per_block, &mut geometry)?;
+        }
     }
     Ok(statement)
 }
@@ -521,7 +527,16 @@ fn resolve_selector(
     };
     if !matches!(
         function,
-        "baseline" | "field" | "spw" | "array" | "uvdist" | "obs" | "state" | "time" | "scan"
+        "baseline"
+            | "field"
+            | "feed"
+            | "spw"
+            | "array"
+            | "uvdist"
+            | "obs"
+            | "state"
+            | "time"
+            | "scan"
     ) {
         return Ok(None);
     }
@@ -549,6 +564,11 @@ fn resolve_selector(
         }
         "field" => {
             let ids = ms.resolve_field_selector(&text)?;
+            if ids.is_empty() {
+                return Err(MsError::InvalidInput(format!(
+                    "{name} has an empty selector"
+                )));
+            }
             format!("SELECT * WHERE FIELD_ID IN [{}]", int_list(&ids))
         }
         "state" => {
@@ -561,6 +581,7 @@ fn resolve_selector(
         _ => {
             let mut request = MsSelection::default();
             match function {
+                "feed" => request.feed = Some(text),
                 "spw" => request.spw = Some(text),
                 "array" => request.array = Some(text),
                 "uvdist" => request.uvrange = Some(text),
@@ -586,4 +607,103 @@ fn resolve_selector(
 
 pub(super) fn taql_error(error: TaqlError) -> MsError {
     TableError::Taql(error.to_string()).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::MeasurementSetBuilder;
+    use crate::schema::{self, SubtableId};
+    use crate::subtable_rows::{f, i, row_from_defs, s};
+
+    #[test]
+    fn rowid_order_on_projected_rows_uses_view_positions_before_limiting() {
+        let source = Table::from_rows(vec![casa_core::RecordValue::default(); 8]);
+        let selected = select_projected_scalar_rows(
+            &source,
+            "True ORDERBY ROWID() DESC LIMIT 2 OFFSET 1 GIVING result AS PLAIN",
+            Some(&[7, 3, 7, 0]),
+        )
+        .unwrap()
+        .expect("ROWID ordering should use projected reads");
+        assert_eq!(selected.rows, [2, 1]);
+        assert_eq!(selected.giving.unwrap().table_name, "result");
+    }
+
+    #[test]
+    fn mscal_feed_and_whitespace_field_selectors_lower_cleanly() {
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        for feed_id in [0, 1] {
+            ms.subtable_mut(SubtableId::Feed)
+                .unwrap()
+                .add_row(row_from_defs(
+                    schema::feed::REQUIRED_COLUMNS,
+                    &[("FEED_ID", i(feed_id))],
+                ))
+                .unwrap();
+        }
+        for (f1, f2) in [(0, 0), (0, 1), (1, 1)] {
+            ms.main_table_mut()
+                .add_row(row_from_defs(
+                    schema::main_table::REQUIRED_COLUMNS,
+                    &[("FEED1", i(f1)), ("FEED2", i(f2))],
+                ))
+                .unwrap();
+        }
+        assert_eq!(
+            select_legacy_rows(&ms, "mscal.feed('1&&1')").unwrap().rows,
+            vec![2]
+        );
+        assert_eq!(
+            select_legacy_rows(&ms, "derivedmscal.feed('0&1')")
+                .unwrap()
+                .rows,
+            vec![1]
+        );
+        let err = select_legacy_rows(&ms, "mscal.field('   ')")
+            .err()
+            .expect("whitespace-only mscal.field must fail cleanly instead of emitting IN []");
+        assert!(matches!(err, MsError::InvalidInput(_)), "{err:?}");
+    }
+
+    #[test]
+    fn selection_query_binds_mscal_functions_in_order_by() {
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        ms.antenna_mut()
+            .unwrap()
+            .add_antenna(
+                "ANT0",
+                "PAD0",
+                "GROUND-BASED",
+                "ALT-AZ",
+                [-1601185.4, -5041977.5, 3554875.9],
+                [0.0; 3],
+                25.0,
+            )
+            .unwrap();
+        ms.subtable_mut(SubtableId::Observation)
+            .unwrap()
+            .add_row(row_from_defs(
+                schema::observation::REQUIRED_COLUMNS,
+                &[("TELESCOPE_NAME", s("VLA"))],
+            ))
+            .unwrap();
+        for time in [5_000_000_100.0, 5_000_000_000.0, 5_000_000_050.0] {
+            ms.main_table_mut()
+                .add_row(row_from_defs(
+                    schema::main_table::REQUIRED_COLUMNS,
+                    &[("TIME", f(time))],
+                ))
+                .unwrap();
+        }
+        let ordered = select_legacy_rows(&ms, "True ORDERBY mscal.last() ASC").unwrap();
+        assert_eq!(ordered.rows, vec![1, 2, 0]);
+    }
+
+    #[test]
+    fn selection_block_size_rejects_zero() {
+        let err = selection_block_size(Some(0))
+            .expect_err("zero block size must error instead of panicking in step_by");
+        assert!(matches!(err, MsError::InvalidInput(_)), "{err:?}");
+    }
 }

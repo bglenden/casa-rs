@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Canonical syntax and dataset-context validation for MeasurementSet selectors.
 
+use casa_tables::taql::RecordExpressionType;
+
 use crate::selection::syntax::{first_invalid_id, parse_numeric_id_ranges, parse_spw_ranges};
 use crate::{MeasurementSet, MsError, MsResult, MsSelection};
 
@@ -88,13 +90,30 @@ pub fn validate_ms_selector_edit(
             validate_feed_ids(ms, value)?;
             return Ok(());
         }
-        MsSelectorKind::MsSelect => request.msselect = Some(value.to_string()),
+        MsSelectorKind::MsSelect => {
+            let (kind, _) = super::taql_selection::validate_predicate(
+                ms,
+                &format!("SELECT * WHERE ({value}\n)"),
+                None,
+            )?;
+            if kind != RecordExpressionType::PossibleRowPredicate {
+                return Err(MsError::InvalidInput(
+                    "TaQL row predicate is not a Boolean scalar".to_string(),
+                ));
+            }
+            return Ok(());
+        }
         MsSelectorKind::ImageChannels => {
             let spw_id = context.spectral_window_id.ok_or_else(|| {
                 MsError::InvalidInput(
                     "channel edit validation requires a selected spectral window".to_string(),
                 )
             })?;
+            if value.contains([',', ':']) {
+                return Err(MsError::InvalidInput(format!(
+                    "channel selector {value:?} cannot specify spectral-window separators"
+                )));
+            }
             return validate_spw_bounds(ms, &format!("{spw_id}:{value}"));
         }
     }
@@ -176,22 +195,72 @@ fn selector_label(kind: MsSelectorKind) -> &'static str {
     }
 }
 
-#[test]
-fn selector_edits_check_large_intervals_without_expansion() {
+#[cfg(test)]
+mod tests {
+    use super::*;
     use crate::builder::MeasurementSetBuilder;
-    let ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
-    let check = |kind| {
-        validate_ms_selector_edit(&ms, kind, "0~2147483647", MsSelectorEditContext::default())
-    };
-    for kind in [MsSelectorKind::Scan, MsSelectorKind::Array] {
-        check(kind).unwrap();
+    use crate::schema::{self, SubtableId};
+    use crate::subtable_rows::{i, row_from_defs};
+
+    #[test]
+    fn selector_edits_check_large_intervals_without_expansion() {
+        let ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        let check = |kind| {
+            validate_ms_selector_edit(&ms, kind, "0~2147483647", MsSelectorEditContext::default())
+        };
+        for kind in [MsSelectorKind::Scan, MsSelectorKind::Array] {
+            check(kind).unwrap();
+        }
+        for kind in [
+            MsSelectorKind::SpectralWindow,
+            MsSelectorKind::Observation,
+            MsSelectorKind::Feed,
+        ] {
+            let error = check(kind).unwrap_err();
+            assert!(error.to_string().contains("id 0 "), "{error}");
+        }
     }
-    for kind in [
-        MsSelectorKind::SpectralWindow,
-        MsSelectorKind::Observation,
-        MsSelectorKind::Feed,
-    ] {
-        let error = check(kind).unwrap_err();
-        assert!(error.to_string().contains("id 0 "), "{error}");
+
+    #[test]
+    fn msselect_edit_validates_taql_syntax_columns_and_boolean_type() {
+        let ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        let check = |expr| {
+            validate_ms_selector_edit(
+                &ms,
+                MsSelectorKind::MsSelect,
+                expr,
+                MsSelectorEditContext::default(),
+            )
+        };
+        check("FIELD_ID == 0").unwrap();
+        check("FIELD_ID == 0 # trailing comment").unwrap();
+        for invalid in ["??? NOT TAQL", "NO_SUCH_COL == 1", "FIELD_ID + 1"] {
+            assert!(check(invalid).is_err(), "{invalid} should be rejected");
+        }
+    }
+
+    #[test]
+    fn image_channels_edit_rejects_spw_separator_injection() {
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        for num_chan in [4, 4] {
+            ms.subtable_mut(SubtableId::SpectralWindow)
+                .unwrap()
+                .add_row(row_from_defs(
+                    schema::spectral_window::REQUIRED_COLUMNS,
+                    &[("NUM_CHAN", i(num_chan))],
+                ))
+                .unwrap();
+        }
+        let ctx = MsSelectorEditContext {
+            spectral_window_id: Some(0),
+        };
+        validate_ms_selector_edit(&ms, MsSelectorKind::ImageChannels, "0~2;3", ctx).unwrap();
+        for injected in [",", "0~1,1:0~1", "0~1,1", "0:1", "0~4"] {
+            assert!(
+                validate_ms_selector_edit(&ms, MsSelectorKind::ImageChannels, injected, ctx)
+                    .is_err(),
+                "{injected} should be rejected"
+            );
+        }
     }
 }
