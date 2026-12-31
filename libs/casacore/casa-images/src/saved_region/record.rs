@@ -29,12 +29,21 @@ pub(super) fn encode(
     coords: &CoordinateSystem,
 ) -> Result<RecordValue, ImageError> {
     region.check_axes(coords)?;
+    for axis in region.pixel_axes {
+        super::world_axis_for_pixel(coords, axis)?;
+    }
     match region.polygons.as_slice() {
         [] => Err(ImageError::InvalidMetadata(
             "a polygon region needs at least one polygon to be saved".into(),
         )),
         [polygon] => wc_polygon_record(region, polygon, coords),
         polygons => {
+            let count = i32::try_from(polygons.len()).map_err(|_| {
+                ImageError::InvalidMetadata(format!(
+                    "polygon union has too many members ({}) for casacore Int32",
+                    polygons.len()
+                ))
+            })?;
             let mut record = base_wc_region_record(WCUNION_NAME);
             let mut children = RecordValue::default();
             for (index, polygon) in polygons.iter().enumerate() {
@@ -43,10 +52,7 @@ pub(super) fn encode(
                     Value::Record(wc_polygon_record(region, polygon, coords)?),
                 );
             }
-            children.upsert(
-                "nr",
-                Value::Scalar(ScalarValue::Int32(polygons.len() as i32)),
-            );
+            children.upsert("nr", Value::Scalar(ScalarValue::Int32(count)));
             record.upsert("regions", Value::Record(children));
             Ok(record)
         }
@@ -89,30 +95,33 @@ fn collect_polygons(
     pixel_axes: &mut Option<[usize; 2]>,
     polygons: &mut Vec<UnitPolygon>,
 ) -> Result<(), ImageError> {
-    match native_region_kind(saved_name, record)? {
-        WCPOLYGON_NAME => {
-            let (axes, polygon) = parse_wc_polygon_record(saved_name, record, coords)?;
-            match pixel_axes {
-                Some(existing) if *existing != axes => {
-                    return Err(ImageError::InvalidMetadata(format!(
-                        "saved region '{saved_name}' unites polygons on pixel axes {existing:?} and {axes:?}"
-                    )));
+    let mut stack = vec![record];
+    while let Some(current) = stack.pop() {
+        match native_region_kind(saved_name, current)? {
+            WCPOLYGON_NAME => {
+                let (axes, polygon) = parse_wc_polygon_record(saved_name, current, coords)?;
+                match pixel_axes {
+                    Some(existing) if *existing != axes => {
+                        return Err(ImageError::InvalidMetadata(format!(
+                            "saved region '{saved_name}' unites polygons on pixel axes {existing:?} and {axes:?}"
+                        )));
+                    }
+                    _ => *pixel_axes = Some(axes),
                 }
-                _ => *pixel_axes = Some(axes),
+                polygons.push(polygon);
             }
-            polygons.push(polygon);
-            Ok(())
-        }
-        WCUNION_NAME => {
-            for child in compound_children(saved_name, record)? {
-                collect_polygons(saved_name, child, coords, pixel_axes, polygons)?;
+            WCUNION_NAME => {
+                let children = compound_children(saved_name, current)?;
+                stack.extend(children.into_iter().rev());
             }
-            Ok(())
+            other => {
+                return Err(ImageError::InvalidMetadata(format!(
+                    "saved region '{saved_name}' uses unsupported casacore type {other}; only WCPolygon and WCUnion of WCPolygon regions are supported"
+                )));
+            }
         }
-        other => Err(ImageError::InvalidMetadata(format!(
-            "saved region '{saved_name}' uses unsupported casacore type {other}; only WCPolygon and WCUnion of WCPolygon regions are supported"
-        ))),
     }
+    Ok(())
 }
 
 /// Borrows child records in CASA compound-region order. A missing, mistyped, or inconsistent regions
@@ -242,7 +251,10 @@ fn parse_wc_polygon_record(
     let offset = i32::from(*one_rel);
     let pixel_axes = parse_i32_array_field(record, "pixelAxes", saved_name)?
         .into_iter()
-        .map(|axis| usize::try_from(axis - offset).ok())
+        .map(|axis| {
+            axis.checked_sub(offset)
+                .and_then(|v| usize::try_from(v).ok())
+        })
         .collect::<Option<Vec<_>>>();
     let Some(&[x_axis, y_axis]) = pixel_axes.as_deref() else {
         return Err(ImageError::InvalidMetadata(format!(
@@ -283,14 +295,25 @@ fn wc_polygon_record(
     coords: &CoordinateSystem,
 ) -> Result<RecordValue, ImageError> {
     validate_polygon(polygon)?;
+    let encoded_axes = region
+        .pixel_axes
+        .iter()
+        .map(|&axis| {
+            i32::try_from(axis)
+                .ok()
+                .and_then(|value| value.checked_add(1))
+                .ok_or_else(|| {
+                    ImageError::InvalidMetadata(format!(
+                        "polygon pixel axis {axis} overflows casacore Int32"
+                    ))
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut record = base_wc_region_record(WCPOLYGON_NAME);
     record.upsert("oneRel", Value::Scalar(ScalarValue::Bool(true)));
     record.upsert(
         "pixelAxes",
-        Value::Array(ArrayValue::from_i32_vec(vec![
-            region.pixel_axes[0] as i32 + 1,
-            region.pixel_axes[1] as i32 + 1,
-        ])),
+        Value::Array(ArrayValue::from_i32_vec(encoded_axes)),
     );
     record.upsert(
         "x",
@@ -386,7 +409,7 @@ pub fn parse_quantum_vector_field(
     Ok((values, unit.clone()))
 }
 
-fn convert_region_coordinate_values(
+pub(super) fn convert_region_coordinate_values(
     values: &[f64],
     from_unit: &str,
     target_unit: &str,
@@ -402,21 +425,27 @@ fn convert_region_coordinate_values(
             "saved region '{saved_name}' targets unsupported unit '{target_unit}' for {field_name}: {error}"
         ))
     })?;
+    let source = Unit::new(from_unit).map_err(|error| {
+        ImageError::InvalidMetadata(format!(
+            "saved region '{saved_name}' uses unsupported coordinate unit '{from_unit}' for {field_name}: {error}"
+        ))
+    })?;
+    let incompatible = |error| {
+        ImageError::InvalidMetadata(format!(
+            "saved region '{saved_name}' uses incompatible coordinate unit '{from_unit}' for {field_name}; cannot convert to '{target_unit}': {error}"
+        ))
+    };
+    Quantity::with_unit(1.0, source.clone())
+        .get_value_in(&target)
+        .map_err(incompatible)?;
 
     values
         .iter()
         .copied()
         .map(|value| {
-            let quantity = Quantity::new(value, from_unit).map_err(|error| {
-                ImageError::InvalidMetadata(format!(
-                    "saved region '{saved_name}' uses unsupported coordinate unit '{from_unit}' for {field_name}: {error}"
-                ))
-            })?;
-            quantity.get_value_in(&target).map_err(|error| {
-                ImageError::InvalidMetadata(format!(
-                    "saved region '{saved_name}' uses incompatible coordinate unit '{from_unit}' for {field_name}; cannot convert to '{target_unit}': {error}"
-                ))
-            })
+            Quantity::with_unit(value, source.clone())
+                .get_value_in(&target)
+                .map_err(incompatible)
         })
         .collect()
 }
@@ -450,7 +479,20 @@ fn parse_f64_array_field(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use casa_coordinates::{DirectionCoordinate, Projection, ProjectionType};
     use std::f64::consts::PI;
+
+    fn direction_coords() -> CoordinateSystem {
+        let mut coords = CoordinateSystem::new();
+        coords.add_coordinate(DirectionCoordinate::new(
+            DirectionRef::J2000,
+            Projection::new(ProjectionType::SIN),
+            [0.0, 0.5],
+            [-1e-4, 1e-4],
+            [2.0, 2.0],
+        ));
+        coords
+    }
 
     #[test]
     fn native_region_kind_reports_non_wc_classes_with_useful_errors() {
@@ -493,9 +535,75 @@ mod tests {
                 .contains("unsupported coordinate unit 'bogus'")
         );
 
+        let empty_unsupported = convert_region_coordinate_values(&[], "bogus", "rad", "demo", "x")
+            .expect_err("empty slice still validates source unit");
+        assert!(
+            empty_unsupported
+                .to_string()
+                .contains("unsupported coordinate unit 'bogus'")
+        );
+
         let incompatible = convert_region_coordinate_values(&[1.0], "deg", "m", "demo", "x")
             .expect_err("incompatible target unit");
         assert!(incompatible.to_string().contains("cannot convert to 'm'"));
+    }
+
+    #[test]
+    fn parse_wc_polygon_rejects_i32_min_pixel_axis_without_overflow() {
+        let coords = direction_coords();
+        let mut record = base_wc_region_record(WCPOLYGON_NAME);
+        record.upsert("oneRel", Value::Scalar(ScalarValue::Bool(true)));
+        record.upsert(
+            "absrel",
+            Value::Scalar(ScalarValue::Int32(REGION_ABSREL_ABS)),
+        );
+        record.upsert(
+            "pixelAxes",
+            Value::Array(ArrayValue::from_i32_vec(vec![i32::MIN, 2])),
+        );
+        record.upsert("coordinates", Value::Record(coords.to_record()));
+        record.upsert(
+            "x",
+            Value::Record(quantum_vector_record(vec![0.0, 1e-4, 0.0], "rad")),
+        );
+        record.upsert(
+            "y",
+            Value::Record(quantum_vector_record(vec![0.5, 0.5, 0.5 + 1e-4], "rad")),
+        );
+        let err = decode("bad-axis", &record, &coords).expect_err("i32::MIN pixelAxes must fail");
+        assert!(err.to_string().contains("invalid polygon pixelAxes"));
+    }
+
+    #[test]
+    fn decode_handles_nested_wc_unions_in_order() {
+        let coords = direction_coords();
+        let mut r1 = PolygonRegion::new(&coords, [0, 1]).unwrap();
+        r1.add_polygon(vec![[0.0, 0.5], [1e-4, 0.5], [0.0, 0.5 + 1e-4]])
+            .unwrap();
+        let mut r2 = PolygonRegion::new(&coords, [0, 1]).unwrap();
+        r2.add_polygon(vec![[2e-4, 0.5], [3e-4, 0.5], [2e-4, 0.5 + 1e-4]])
+            .unwrap();
+
+        let mut leaf1 = r1.to_record(&coords).unwrap();
+        for _ in 0..32 {
+            let mut children = RecordValue::default();
+            children.upsert("*1", Value::Record(leaf1));
+            children.upsert("nr", Value::Scalar(ScalarValue::Int32(1)));
+            let mut union = base_wc_region_record(WCUNION_NAME);
+            union.upsert("regions", Value::Record(children));
+            leaf1 = union;
+        }
+        let mut outer_children = RecordValue::default();
+        outer_children.upsert("*1", Value::Record(leaf1));
+        outer_children.upsert("*2", Value::Record(r2.to_record(&coords).unwrap()));
+        outer_children.upsert("nr", Value::Scalar(ScalarValue::Int32(2)));
+        let mut outer = base_wc_region_record(WCUNION_NAME);
+        outer.upsert("regions", Value::Record(outer_children));
+
+        let decoded = decode("nested", &outer, &coords).unwrap();
+        assert_eq!(decoded.polygons.len(), 2);
+        assert_eq!(decoded.polygons[0], r1.polygons[0]);
+        assert_eq!(decoded.polygons[1], r2.polygons[0]);
     }
 
     #[test]

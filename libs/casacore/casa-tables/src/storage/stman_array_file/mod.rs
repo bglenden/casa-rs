@@ -58,32 +58,52 @@ pub(crate) enum ArrayFileByteOrder {
     Little,
 }
 
-fn read_u32(f: &mut (impl Read + ?Sized), bo: ArrayFileByteOrder) -> Result<u32, StorageError> {
-    let mut buf = [0u8; 4];
-    f.read_exact(&mut buf)?;
-    Ok(match bo {
-        ArrayFileByteOrder::Big => u32::from_be_bytes(buf),
-        ArrayFileByteOrder::Little => u32::from_le_bytes(buf),
-    })
+macro_rules! endian_read {
+    ($name:ident, $ty:ty) => {
+        fn $name(
+            f: &mut (impl Read + ?Sized),
+            bo: ArrayFileByteOrder,
+        ) -> Result<$ty, StorageError> {
+            let mut buf = [0u8; size_of::<$ty>()];
+            f.read_exact(&mut buf)?;
+            Ok(match bo {
+                ArrayFileByteOrder::Big => <$ty>::from_be_bytes(buf),
+                ArrayFileByteOrder::Little => <$ty>::from_le_bytes(buf),
+            })
+        }
+    };
 }
 
-fn read_i32(f: &mut (impl Read + ?Sized), bo: ArrayFileByteOrder) -> Result<i32, StorageError> {
-    let mut buf = [0u8; 4];
-    f.read_exact(&mut buf)?;
-    Ok(match bo {
-        ArrayFileByteOrder::Big => i32::from_be_bytes(buf),
-        ArrayFileByteOrder::Little => i32::from_le_bytes(buf),
-    })
+macro_rules! endian_write {
+    ($name:ident, $ty:ty) => {
+        fn $name(
+            f: &mut (impl Write + ?Sized),
+            val: $ty,
+            bo: ArrayFileByteOrder,
+        ) -> Result<(), StorageError> {
+            let bytes = match bo {
+                ArrayFileByteOrder::Big => val.to_be_bytes(),
+                ArrayFileByteOrder::Little => val.to_le_bytes(),
+            };
+            f.write_all(&bytes)?;
+            Ok(())
+        }
+    };
 }
 
-fn read_i64(f: &mut (impl Read + ?Sized), bo: ArrayFileByteOrder) -> Result<i64, StorageError> {
-    let mut buf = [0u8; 8];
-    f.read_exact(&mut buf)?;
-    Ok(match bo {
-        ArrayFileByteOrder::Big => i64::from_be_bytes(buf),
-        ArrayFileByteOrder::Little => i64::from_le_bytes(buf),
-    })
-}
+endian_read!(read_u32, u32);
+endian_read!(read_i32, i32);
+endian_read!(read_i64, i64);
+endian_read!(read_f32, f32);
+endian_read!(read_f64, f64);
+
+endian_write!(write_i16, i16);
+endian_write!(write_u16, u16);
+endian_write!(write_u32, u32);
+endian_write!(write_i32, i32);
+endian_write!(write_i64, i64);
+endian_write!(write_f32, f32);
+endian_write!(write_f64, f64);
 
 /// Read the version, logical file length and actual cursor position.
 fn read_header(
@@ -92,6 +112,11 @@ fn read_header(
 ) -> Result<(u32, i64, u64), StorageError> {
     let version = read_u32(file, bo)?;
     let length = read_i64(file, bo)?;
+    if length < 16 {
+        return Err(StorageError::FormatMismatch(format!(
+            "invalid StManArrayFile header length {length}"
+        )));
+    }
     // Older casacore files without records can end after the length field.
     // StManArrayFile::resync still reports 16 as the first append offset.
     let pos = if length == 16 {
@@ -103,150 +128,68 @@ fn read_header(
     Ok((version, length, pos))
 }
 
-fn write_u32(
-    f: &mut (impl Write + ?Sized),
-    val: u32,
-    bo: ArrayFileByteOrder,
-) -> Result<(), StorageError> {
-    let bytes = match bo {
-        ArrayFileByteOrder::Big => val.to_be_bytes(),
-        ArrayFileByteOrder::Little => val.to_le_bytes(),
-    };
-    f.write_all(&bytes)?;
-    Ok(())
-}
-
-fn write_i32(
-    f: &mut (impl Write + ?Sized),
-    val: i32,
-    bo: ArrayFileByteOrder,
-) -> Result<(), StorageError> {
-    let bytes = match bo {
-        ArrayFileByteOrder::Big => val.to_be_bytes(),
-        ArrayFileByteOrder::Little => val.to_le_bytes(),
-    };
-    f.write_all(&bytes)?;
-    Ok(())
-}
-
-fn write_i64(
-    f: &mut (impl Write + ?Sized),
-    val: i64,
-    bo: ArrayFileByteOrder,
-) -> Result<(), StorageError> {
-    let bytes = match bo {
-        ArrayFileByteOrder::Big => val.to_be_bytes(),
-        ArrayFileByteOrder::Little => val.to_le_bytes(),
-    };
-    f.write_all(&bytes)?;
-    Ok(())
-}
-
-fn write_f32(
-    f: &mut (impl Write + ?Sized),
-    val: f32,
-    bo: ArrayFileByteOrder,
-) -> Result<(), StorageError> {
-    let bytes = match bo {
-        ArrayFileByteOrder::Big => val.to_be_bytes(),
-        ArrayFileByteOrder::Little => val.to_le_bytes(),
-    };
-    f.write_all(&bytes)?;
-    Ok(())
-}
-
-fn write_f64(
-    f: &mut (impl Write + ?Sized),
-    val: f64,
-    bo: ArrayFileByteOrder,
-) -> Result<(), StorageError> {
-    let bytes = match bo {
-        ArrayFileByteOrder::Big => val.to_be_bytes(),
-        ArrayFileByteOrder::Little => val.to_le_bytes(),
-    };
-    f.write_all(&bytes)?;
-    Ok(())
-}
-
-fn read_f32(f: &mut (impl Read + ?Sized), bo: ArrayFileByteOrder) -> Result<f32, StorageError> {
-    let mut buf = [0u8; 4];
-    f.read_exact(&mut buf)?;
-    Ok(match bo {
-        ArrayFileByteOrder::Big => f32::from_be_bytes(buf),
-        ArrayFileByteOrder::Little => f32::from_le_bytes(buf),
-    })
-}
-
-fn read_f64(f: &mut (impl Read + ?Sized), bo: ArrayFileByteOrder) -> Result<f64, StorageError> {
-    let mut buf = [0u8; 8];
-    f.read_exact(&mut buf)?;
-    Ok(match bo {
-        ArrayFileByteOrder::Big => f64::from_be_bytes(buf),
-        ArrayFileByteOrder::Little => f64::from_le_bytes(buf),
-    })
-}
-
-fn read_i16(f: &mut (impl Read + ?Sized), bo: ArrayFileByteOrder) -> Result<i16, StorageError> {
-    let mut buf = [0u8; 2];
-    f.read_exact(&mut buf)?;
-    Ok(match bo {
-        ArrayFileByteOrder::Big => i16::from_be_bytes(buf),
-        ArrayFileByteOrder::Little => i16::from_le_bytes(buf),
-    })
-}
-
-fn read_u16(f: &mut (impl Read + ?Sized), bo: ArrayFileByteOrder) -> Result<u16, StorageError> {
-    let mut buf = [0u8; 2];
-    f.read_exact(&mut buf)?;
-    Ok(match bo {
-        ArrayFileByteOrder::Big => u16::from_be_bytes(buf),
-        ArrayFileByteOrder::Little => u16::from_le_bytes(buf),
-    })
-}
-
-fn write_i16(
-    f: &mut (impl Write + ?Sized),
-    val: i16,
-    bo: ArrayFileByteOrder,
-) -> Result<(), StorageError> {
-    let bytes = match bo {
-        ArrayFileByteOrder::Big => val.to_be_bytes(),
-        ArrayFileByteOrder::Little => val.to_le_bytes(),
-    };
-    f.write_all(&bytes)?;
-    Ok(())
-}
-
-fn write_u16(
-    f: &mut (impl Write + ?Sized),
-    val: u16,
-    bo: ArrayFileByteOrder,
-) -> Result<(), StorageError> {
-    let bytes = match bo {
-        ArrayFileByteOrder::Big => val.to_be_bytes(),
-        ArrayFileByteOrder::Little => val.to_le_bytes(),
-    };
-    f.write_all(&bytes)?;
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
-// Canonical element size for the array file (bytes per element)
+// Exact canonical payload sizing and fallible allocation helpers
 // ---------------------------------------------------------------------------
 
-/// Returns the canonical byte size per element for the given data type.
-/// For Bool returns 0 (bit-packed). For String returns 4 (u32 offset).
-fn canonical_elem_bytes(dt: CasacoreDataType) -> f64 {
-    match dt {
-        CasacoreDataType::TpBool => 0.125, // 1 bit
-        CasacoreDataType::TpUChar | CasacoreDataType::TpChar => 1.0,
-        CasacoreDataType::TpShort | CasacoreDataType::TpUShort => 2.0,
-        CasacoreDataType::TpInt | CasacoreDataType::TpUInt | CasacoreDataType::TpFloat => 4.0,
-        CasacoreDataType::TpDouble | CasacoreDataType::TpInt64 | CasacoreDataType::TpComplex => 8.0,
-        CasacoreDataType::TpDComplex => 16.0,
-        CasacoreDataType::TpString => 4.0, // u32 file offset per string
-        _ => 0.0,
+/// Compute the exact canonical payload size in bytes for `count` elements.
+/// Rejects unsupported types even when `count == 0`.
+fn checked_payload_bytes(dt: CasacoreDataType, count: usize) -> Result<u64, StorageError> {
+    let count_u64 = count as u64;
+    let width: u64 = match dt {
+        CasacoreDataType::TpBool => return Ok(count.div_ceil(8) as u64),
+        CasacoreDataType::TpUChar => 1,
+        CasacoreDataType::TpShort | CasacoreDataType::TpUShort => 2,
+        CasacoreDataType::TpInt
+        | CasacoreDataType::TpUInt
+        | CasacoreDataType::TpFloat
+        | CasacoreDataType::TpString => 4,
+        CasacoreDataType::TpDouble | CasacoreDataType::TpInt64 | CasacoreDataType::TpComplex => 8,
+        CasacoreDataType::TpDComplex => 16,
+        _ => {
+            return Err(StorageError::FormatMismatch(format!(
+                "unsupported array file data type: {dt:?}"
+            )));
+        }
+    };
+    count_u64.checked_mul(width).ok_or_else(|| {
+        StorageError::FormatMismatch("indirect array payload size overflows u64".into())
+    })
+}
+
+fn try_alloc_vec<T>(count: usize, what: &str) -> Result<Vec<T>, StorageError> {
+    let mut vals = Vec::new();
+    vals.try_reserve_exact(count)
+        .map_err(|err| StorageError::FormatMismatch(format!("cannot allocate {what}: {err}")))?;
+    Ok(vals)
+}
+
+fn read_typed_vec<T, const N: usize>(
+    file: &mut (impl Read + ?Sized),
+    bo: ArrayFileByteOrder,
+    count: usize,
+    decode: impl Fn([u8; N], ArrayFileByteOrder) -> T,
+) -> Result<Vec<T>, StorageError> {
+    let mut vals = try_alloc_vec(count, "indirect array payload")?;
+    const CHUNK_BYTES: usize = 4096;
+    let chunk_elems = (CHUNK_BYTES / N).max(1);
+    let mut buf = [0u8; CHUNK_BYTES];
+    let mut remaining = count;
+    while remaining > 0 {
+        let take = remaining.min(chunk_elems);
+        let slice = &mut buf[..take * N];
+        file.read_exact(slice)?;
+        for &bytes in slice.as_chunks::<N>().0 {
+            vals.push(decode(bytes, bo));
+        }
+        remaining -= take;
     }
+    Ok(vals)
+}
+
+fn shaped_array<T>(shape: &[usize], vals: Vec<T>) -> Result<ArrayD<T>, StorageError> {
+    ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
+        .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))
 }
 
 // ---------------------------------------------------------------------------
@@ -260,8 +203,6 @@ pub(crate) struct StManArrayFileReader {
     file: BufReader<DataFile>,
     bo: ArrayFileByteOrder,
     version: u32,
-    #[allow(dead_code)]
-    file_length: i64,
     /// Tracked logical position to avoid unnecessary seeks.
     pos: u64,
 }
@@ -289,14 +230,30 @@ impl StManArrayFileReader {
             ArrayFileByteOrder::Little
         };
 
-        let (version, file_length, pos) = read_header(&mut file, bo)?;
+        let (version, _file_length, pos) = read_header(&mut file, bo)?;
         Ok(Self {
             file,
             bo,
             version,
-            file_length,
             pos,
         })
+    }
+
+    pub(super) fn check_readable_span(
+        &self,
+        end: u64,
+        bytes: u64,
+        what: &str,
+    ) -> Result<(), StorageError> {
+        if bytes > 4096 {
+            let file_len = self.file.get_ref().len()?;
+            if end > file_len {
+                return Err(StorageError::FormatMismatch(format!(
+                    "{what} ({bytes} bytes ending at {end}) exceeds file length {file_len}"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// A scan can skip interleaved columns or revisit a shared record.
@@ -379,14 +336,34 @@ impl StManArrayFileReader {
                 "indirect array rank {ndim}, expected {expected}"
             )));
         }
-        shape.reserve_exact(ndim);
+        let header_prefix = if self.version > 0 { 8u64 } else { 4u64 };
+        let dims_bytes = (ndim as u64).checked_mul(4).ok_or_else(|| {
+            StorageError::FormatMismatch("indirect array shape size overflow".to_string())
+        })?;
+        let data_pos = target
+            .checked_add(header_prefix)
+            .and_then(|pos| pos.checked_add(dims_bytes))
+            .ok_or_else(|| {
+                StorageError::FormatMismatch("indirect array header offset overflow".to_string())
+            })?;
+        if ndim > 64 {
+            let file_len = self.file.get_ref().len()?;
+            if data_pos > file_len {
+                return Err(StorageError::FormatMismatch(format!(
+                    "indirect array rank {ndim} exceeds file length {file_len}"
+                )));
+            }
+        }
+        shape.try_reserve_exact(ndim).map_err(|err| {
+            StorageError::FormatMismatch(format!("cannot allocate indirect array shape: {err}"))
+        })?;
         for _ in 0..ndim {
             let dimension = read_i32(&mut self.file, self.bo)?;
             shape.push(usize::try_from(dimension).map_err(|_| {
                 StorageError::FormatMismatch("negative indirect array dimension".to_string())
             })?);
         }
-        self.pos = target + if self.version > 0 { 4 } else { 0 } + 4 + ndim as u64 * 4;
+        self.pos = data_pos;
         if ndim == 0 {
             shape.push(0);
         }
@@ -436,132 +413,96 @@ impl StManArrayFileReader {
                 StorageError::FormatMismatch("indirect array shape overflows usize".to_string())
             })
         })?;
+        // Validate data type and exact byte size before the empty fast path.
+        let payload_bytes = checked_payload_bytes(dt, count)?;
         if count == 0 {
             return Ok(make_empty_array(dt, shape));
         }
         // Typed reads can fail after consuming part of a cell, including
         // strings that seek internally. Restore knowledge only on success.
         let data_position = std::mem::replace(&mut self.pos, u64::MAX);
-        let mut end = data_position + (count as f64 * canonical_elem_bytes(dt) + 0.95) as u64;
+        let mut end = data_position.checked_add(payload_bytes).ok_or_else(|| {
+            StorageError::FormatMismatch("indirect array payload offset overflow".to_string())
+        })?;
+        self.check_readable_span(end, payload_bytes, "indirect array payload")?;
+        let bo = self.bo;
+        macro_rules! read_prim {
+            ($ty:ty) => {
+                shaped_array(
+                    shape,
+                    read_typed_vec(&mut self.file, bo, count, |b, o| match o {
+                        ArrayFileByteOrder::Big => <$ty>::from_be_bytes(b),
+                        ArrayFileByteOrder::Little => <$ty>::from_le_bytes(b),
+                    })?,
+                )?
+            };
+        }
         let value = match dt {
             CasacoreDataType::TpBool => {
                 let byte_count = count.div_ceil(8);
-                let mut buf = vec![0u8; byte_count];
+                let mut buf = try_alloc_vec(byte_count, "indirect bool buffer")?;
+                buf.resize(byte_count, 0);
                 self.file.read_exact(&mut buf)?;
-                let mut vals = Vec::with_capacity(count);
+                let mut vals = try_alloc_vec(count, "indirect bool array")?;
                 for i in 0..count {
-                    let byte_idx = i / 8;
-                    let bit_idx = i % 8;
-                    vals.push((buf[byte_idx] >> bit_idx) & 1 != 0);
+                    vals.push((buf[i / 8] >> (i % 8)) & 1 != 0);
                 }
-                let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
-                    .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                ArrayValue::Bool(arr)
+                ArrayValue::Bool(shaped_array(shape, vals)?)
             }
             CasacoreDataType::TpUChar => {
-                let mut vals = vec![0u8; count];
+                let mut vals = try_alloc_vec(count, "indirect u8 array")?;
+                vals.resize(count, 0);
                 self.file.read_exact(&mut vals)?;
-                let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
-                    .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                ArrayValue::UInt8(arr)
+                ArrayValue::UInt8(shaped_array(shape, vals)?)
             }
-            CasacoreDataType::TpShort => {
-                let mut vals = Vec::with_capacity(count);
-                for _ in 0..count {
-                    vals.push(read_i16(&mut self.file, self.bo)?);
-                }
-                let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
-                    .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                ArrayValue::Int16(arr)
-            }
-            CasacoreDataType::TpUShort => {
-                let mut vals = Vec::with_capacity(count);
-                for _ in 0..count {
-                    vals.push(read_u16(&mut self.file, self.bo)?);
-                }
-                let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
-                    .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                ArrayValue::UInt16(arr)
-            }
-            CasacoreDataType::TpInt => {
-                let mut vals = Vec::with_capacity(count);
-                for _ in 0..count {
-                    vals.push(read_i32(&mut self.file, self.bo)?);
-                }
-                let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
-                    .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                ArrayValue::Int32(arr)
-            }
-            CasacoreDataType::TpUInt => {
-                let mut vals = Vec::with_capacity(count);
-                for _ in 0..count {
-                    vals.push(read_u32(&mut self.file, self.bo)?);
-                }
-                let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
-                    .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                ArrayValue::UInt32(arr)
-            }
-            CasacoreDataType::TpInt64 => {
-                let mut vals = Vec::with_capacity(count);
-                for _ in 0..count {
-                    vals.push(read_i64(&mut self.file, self.bo)?);
-                }
-                let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
-                    .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                ArrayValue::Int64(arr)
-            }
-            CasacoreDataType::TpFloat => {
-                let mut vals = Vec::with_capacity(count);
-                for _ in 0..count {
-                    vals.push(read_f32(&mut self.file, self.bo)?);
-                }
-                let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
-                    .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                ArrayValue::Float32(arr)
-            }
-            CasacoreDataType::TpDouble => {
-                let mut vals = Vec::with_capacity(count);
-                for _ in 0..count {
-                    vals.push(read_f64(&mut self.file, self.bo)?);
-                }
-                let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
-                    .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                ArrayValue::Float64(arr)
-            }
-            CasacoreDataType::TpComplex => {
-                let mut vals = Vec::with_capacity(count);
-                for _ in 0..count {
-                    let re = read_f32(&mut self.file, self.bo)?;
-                    let im = read_f32(&mut self.file, self.bo)?;
-                    vals.push(casa_core::Complex32::new(re, im));
-                }
-                let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
-                    .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                ArrayValue::Complex32(arr)
-            }
-            CasacoreDataType::TpDComplex => {
-                let mut vals = Vec::with_capacity(count);
-                for _ in 0..count {
-                    let re = read_f64(&mut self.file, self.bo)?;
-                    let im = read_f64(&mut self.file, self.bo)?;
-                    vals.push(casa_core::Complex64::new(re, im));
-                }
-                let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), vals)
-                    .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                ArrayValue::Complex64(arr)
-            }
+            CasacoreDataType::TpShort => ArrayValue::Int16(read_prim!(i16)),
+            CasacoreDataType::TpUShort => ArrayValue::UInt16(read_prim!(u16)),
+            CasacoreDataType::TpInt => ArrayValue::Int32(read_prim!(i32)),
+            CasacoreDataType::TpUInt => ArrayValue::UInt32(read_prim!(u32)),
+            CasacoreDataType::TpInt64 => ArrayValue::Int64(read_prim!(i64)),
+            CasacoreDataType::TpFloat => ArrayValue::Float32(read_prim!(f32)),
+            CasacoreDataType::TpDouble => ArrayValue::Float64(read_prim!(f64)),
+            CasacoreDataType::TpComplex => ArrayValue::Complex32(shaped_array(
+                shape,
+                read_typed_vec(&mut self.file, bo, count, |b: [u8; 8], o| {
+                    let (a, c) = ([b[0], b[1], b[2], b[3]], [b[4], b[5], b[6], b[7]]);
+                    match o {
+                        ArrayFileByteOrder::Big => {
+                            casa_core::Complex32::new(f32::from_be_bytes(a), f32::from_be_bytes(c))
+                        }
+                        ArrayFileByteOrder::Little => {
+                            casa_core::Complex32::new(f32::from_le_bytes(a), f32::from_le_bytes(c))
+                        }
+                    }
+                })?,
+            )?),
+            CasacoreDataType::TpDComplex => ArrayValue::Complex64(shaped_array(
+                shape,
+                read_typed_vec(&mut self.file, bo, count, |b: [u8; 16], o| {
+                    let a: [u8; 8] = b[..8].try_into().expect("re bytes");
+                    let c: [u8; 8] = b[8..].try_into().expect("im bytes");
+                    match o {
+                        ArrayFileByteOrder::Big => {
+                            casa_core::Complex64::new(f64::from_be_bytes(a), f64::from_be_bytes(c))
+                        }
+                        ArrayFileByteOrder::Little => {
+                            casa_core::Complex64::new(f64::from_le_bytes(a), f64::from_le_bytes(c))
+                        }
+                    }
+                })?,
+            )?),
             CasacoreDataType::TpString => {
                 // Read u32 file offsets, then resolve each to a string.
-                let mut offsets = Vec::with_capacity(count);
-                for _ in 0..count {
-                    offsets.push(read_u32(&mut self.file, self.bo)?);
-                }
+                let offsets = read_typed_vec(&mut self.file, bo, count, |b, o| match o {
+                    ArrayFileByteOrder::Big => u32::from_be_bytes(b),
+                    ArrayFileByteOrder::Little => u32::from_le_bytes(b),
+                })?;
                 // The first body often follows the offsets. Later offsets
                 // can revisit a body or skip ahead in the same read buffer.
                 let mut cursor = i64::try_from(end).map_err(|_| {
                     StorageError::FormatMismatch("string offset table exceeds i64 position".into())
                 })?;
-                let mut strings = Vec::with_capacity(count);
+                let mut strings = try_alloc_vec(count, "indirect string array")?;
                 for &off in &offsets {
                     if off == 0 {
                         strings.push(String::new());
@@ -570,19 +511,29 @@ impl StManArrayFileReader {
                         if target != cursor {
                             self.file.seek_relative(target - cursor)?;
                         }
-                        let len = read_u32(&mut self.file, self.bo)?;
-                        let mut buf = vec![0u8; len as usize];
+                        let len = read_u32(&mut self.file, bo)?;
+                        let body_end = target
+                            .checked_add(4)
+                            .and_then(|pos| pos.checked_add(i64::from(len)))
+                            .ok_or_else(|| {
+                                StorageError::FormatMismatch("string body offset overflow".into())
+                            })?;
+                        self.check_readable_span(
+                            body_end as u64,
+                            u64::from(len),
+                            "indirect array string",
+                        )?;
+                        let mut buf = try_alloc_vec(len as usize, "indirect array string")?;
+                        buf.resize(len as usize, 0);
                         self.file.read_exact(&mut buf)?;
-                        cursor = target + 4 + i64::from(len);
+                        cursor = body_end;
                         strings.push(String::from_utf8(buf).map_err(|e| {
                             StorageError::FormatMismatch(format!("invalid UTF-8: {e}"))
                         })?);
                     }
                 }
                 end = cursor as u64;
-                let arr = ArrayD::from_shape_vec(IxDyn(shape).f(), strings)
-                    .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))?;
-                ArrayValue::String(arr)
+                ArrayValue::String(shaped_array(shape, strings)?)
             }
             _ => {
                 return Err(StorageError::FormatMismatch(format!(
@@ -683,12 +634,45 @@ impl StManArrayFileWriter {
         value: &ArrayValue,
         dt: CasacoreDataType,
     ) -> Result<i64, StorageError> {
+        validate_array_write_type(value, dt)?;
         let shape = stored_shape_ref(value.shape());
-        let total: usize = shape.iter().product();
+        let total = shape.iter().try_fold(1usize, |count, &dim| {
+            count
+                .checked_mul(dim)
+                .ok_or_else(|| StorageError::FormatMismatch("array shape overflows usize".into()))
+        })?;
+        let ndim = u32::try_from(shape.len()).map_err(|_| {
+            StorageError::FormatMismatch("indirect array rank exceeds u32".to_string())
+        })?;
+        for &dim in shape {
+            i32::try_from(dim).map_err(|_| {
+                StorageError::FormatMismatch(format!(
+                    "indirect array dimension {dim} exceeds i32::MAX"
+                ))
+            })?;
+        }
+        let data_bytes = i64::try_from(checked_payload_bytes(dt, total)?).map_err(|_| {
+            StorageError::FormatMismatch("indirect array payload size exceeds i64".into())
+        })?;
+        let header_bytes = i64::from(if self.version > 0 { 8u32 } else { 4u32 })
+            .checked_add(i64::from(ndim) * 4)
+            .ok_or_else(|| {
+                StorageError::FormatMismatch("indirect array header size overflow".into())
+            })?;
+        // Align to 8 bytes with checked arithmetic before touching disk state.
+        let offset = self
+            .file_length
+            .checked_add(7)
+            .map(|n| n / 8 * 8)
+            .ok_or_else(|| StorageError::FormatMismatch("array file length overflow".into()))?;
+        let payload_end = offset
+            .checked_add(header_bytes)
+            .and_then(|pos| pos.checked_add(data_bytes))
+            .ok_or_else(|| StorageError::FormatMismatch("array file length overflow".into()))?;
+        if let ArrayValue::String(arr) = value {
+            validate_string_offsets(arr, payload_end)?;
+        }
 
-        // Align to 8 bytes.
-        self.file_length = (self.file_length + 7) / 8 * 8;
-        let offset = self.file_length;
         let padding = self
             .sequential_end
             .take()
@@ -700,27 +684,15 @@ impl StManArrayFileWriter {
             self.file.seek(SeekFrom::Start(offset as u64))?;
         }
 
-        // Write refcount for version > 0.
-        let mut header_bytes: i64 = 0;
         if self.version > 0 {
             write_u32(&mut self.file, 1, self.bo)?; // refCount = 1
-            header_bytes += 4;
         }
-
-        // Write ndim + shape.
-        let ndim = shape.len() as u32;
         write_u32(&mut self.file, ndim, self.bo)?;
-        header_bytes += 4;
         for &dim in shape {
             write_i32(&mut self.file, dim as i32, self.bo)?;
-            header_bytes += 4;
         }
 
-        // Calculate data size and reserve space.
-        let elem_bytes = canonical_elem_bytes(dt);
-        let data_bytes = (total as f64 * elem_bytes + 0.95) as i64;
-        self.file_length = offset + header_bytes + data_bytes;
-
+        self.file_length = payload_end;
         self.write_typed_data(value, dt)?;
         self.sequential_end = Some(self.file_length);
 
@@ -732,6 +704,13 @@ impl StManArrayFileWriter {
         value: &ArrayValue,
         dt: CasacoreDataType,
     ) -> Result<(), StorageError> {
+        macro_rules! write_prim {
+            ($arr:expr, $write:ident) => {
+                for &v in fortran_flat_iter($arr).iter() {
+                    $write(&mut self.file, v, self.bo)?;
+                }
+            };
+        }
         match (value, dt) {
             (ArrayValue::Bool(arr), CasacoreDataType::TpBool) => {
                 let flat = fortran_flat_iter(arr);
@@ -745,44 +724,15 @@ impl StManArrayFileWriter {
                 self.file.write_all(&buf)?;
             }
             (ArrayValue::UInt8(arr), CasacoreDataType::TpUChar) => {
-                let flat = fortran_flat_iter(arr);
-                self.file.write_all(&flat)?;
+                self.file.write_all(&fortran_flat_iter(arr))?;
             }
-            (ArrayValue::Int16(arr), CasacoreDataType::TpShort) => {
-                for &v in fortran_flat_iter(arr).iter() {
-                    write_i16(&mut self.file, v, self.bo)?;
-                }
-            }
-            (ArrayValue::UInt16(arr), CasacoreDataType::TpUShort) => {
-                for &v in fortran_flat_iter(arr).iter() {
-                    write_u16(&mut self.file, v, self.bo)?;
-                }
-            }
-            (ArrayValue::Int32(arr), CasacoreDataType::TpInt) => {
-                for &v in fortran_flat_iter(arr).iter() {
-                    write_i32(&mut self.file, v, self.bo)?;
-                }
-            }
-            (ArrayValue::UInt32(arr), CasacoreDataType::TpUInt) => {
-                for &v in fortran_flat_iter(arr).iter() {
-                    write_u32(&mut self.file, v, self.bo)?;
-                }
-            }
-            (ArrayValue::Int64(arr), CasacoreDataType::TpInt64) => {
-                for &v in fortran_flat_iter(arr).iter() {
-                    write_i64(&mut self.file, v, self.bo)?;
-                }
-            }
-            (ArrayValue::Float32(arr), CasacoreDataType::TpFloat) => {
-                for &v in fortran_flat_iter(arr).iter() {
-                    write_f32(&mut self.file, v, self.bo)?;
-                }
-            }
-            (ArrayValue::Float64(arr), CasacoreDataType::TpDouble) => {
-                for &v in fortran_flat_iter(arr).iter() {
-                    write_f64(&mut self.file, v, self.bo)?;
-                }
-            }
+            (ArrayValue::Int16(arr), CasacoreDataType::TpShort) => write_prim!(arr, write_i16),
+            (ArrayValue::UInt16(arr), CasacoreDataType::TpUShort) => write_prim!(arr, write_u16),
+            (ArrayValue::Int32(arr), CasacoreDataType::TpInt) => write_prim!(arr, write_i32),
+            (ArrayValue::UInt32(arr), CasacoreDataType::TpUInt) => write_prim!(arr, write_u32),
+            (ArrayValue::Int64(arr), CasacoreDataType::TpInt64) => write_prim!(arr, write_i64),
+            (ArrayValue::Float32(arr), CasacoreDataType::TpFloat) => write_prim!(arr, write_f32),
+            (ArrayValue::Float64(arr), CasacoreDataType::TpDouble) => write_prim!(arr, write_f64),
             (ArrayValue::Complex32(arr), CasacoreDataType::TpComplex) => {
                 for &v in fortran_flat_iter(arr).iter() {
                     write_f32(&mut self.file, v.re, self.bo)?;
@@ -803,6 +753,8 @@ impl StManArrayFileWriter {
                     }
                     return Ok(());
                 }
+                // Pre-validate every offset and length before writing any bytes.
+                validate_string_offsets(arr, self.file_length)?;
                 // The offset table is already included in file_length. In
                 // column order, each body starts just after its predecessor.
                 let strings = arr.view().reversed_axes();
@@ -810,20 +762,14 @@ impl StManArrayFileWriter {
                     let offset = if text.is_empty() {
                         0
                     } else {
-                        let offset = u32::try_from(self.file_length).map_err(|_| {
-                            StorageError::FormatMismatch("array string offset exceeds u32".into())
-                        })?;
-                        let len = u32::try_from(text.len()).map_err(|_| {
-                            StorageError::FormatMismatch("array string length exceeds u32".into())
-                        })?;
-                        self.file_length += 4 + i64::from(len);
+                        let offset = self.file_length as u32;
+                        self.file_length += 4 + text.len() as i64;
                         offset
                     };
                     write_u32(&mut self.file, offset, self.bo)?;
                 }
                 for text in &strings {
                     if !text.is_empty() {
-                        // The offset pass checked every nonempty byte length.
                         write_u32(&mut self.file, text.len() as u32, self.bo)?;
                         self.file.write_all(text.as_bytes())?;
                     }
@@ -860,6 +806,45 @@ impl StManArrayFileWriter {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+fn validate_array_write_type(value: &ArrayValue, dt: CasacoreDataType) -> Result<(), StorageError> {
+    let ok = matches!(
+        (value, dt),
+        (ArrayValue::Bool(_), CasacoreDataType::TpBool)
+            | (ArrayValue::UInt8(_), CasacoreDataType::TpUChar)
+            | (ArrayValue::Int16(_), CasacoreDataType::TpShort)
+            | (ArrayValue::UInt16(_), CasacoreDataType::TpUShort)
+            | (ArrayValue::Int32(_), CasacoreDataType::TpInt)
+            | (ArrayValue::UInt32(_), CasacoreDataType::TpUInt)
+            | (ArrayValue::Int64(_), CasacoreDataType::TpInt64)
+            | (ArrayValue::Float32(_), CasacoreDataType::TpFloat)
+            | (ArrayValue::Float64(_), CasacoreDataType::TpDouble)
+            | (ArrayValue::Complex32(_), CasacoreDataType::TpComplex)
+            | (ArrayValue::Complex64(_), CasacoreDataType::TpDComplex)
+            | (ArrayValue::String(_), CasacoreDataType::TpString)
+    );
+    if !ok {
+        return Err(StorageError::FormatMismatch(format!(
+            "type mismatch in array file write: {dt:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_string_offsets(arr: &ArrayD<String>, mut file_length: i64) -> Result<(), StorageError> {
+    for text in &arr.view().reversed_axes() {
+        if !text.is_empty() {
+            u32::try_from(file_length).map_err(|_| {
+                StorageError::FormatMismatch("array string offset exceeds u32".into())
+            })?;
+            let len = u32::try_from(text.len()).map_err(|_| {
+                StorageError::FormatMismatch("array string length exceeds u32".into())
+            })?;
+            file_length += 4 + i64::from(len);
+        }
+    }
+    Ok(())
+}
 
 /// Create an empty array Value for the given data type and shape.
 pub(crate) fn make_empty_array(dt: CasacoreDataType, shape: &[usize]) -> Value {
@@ -1393,6 +1378,114 @@ mod tests {
             }
             other => panic!("a one-element array, not {other:?}"),
         }
+    }
+
+    #[test]
+    fn rejects_corrupt_header_length_below_16() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bad_hdr.arr");
+        for length in [-1i64, 0, 12, 15] {
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&1u32.to_le_bytes());
+            bytes.extend_from_slice(&length.to_le_bytes());
+            bytes.extend_from_slice(&0i32.to_le_bytes());
+            std::fs::write(&path, &bytes).unwrap();
+            assert!(matches!(
+                StManArrayFileReader::open(&path, false),
+                Err(StorageError::FormatMismatch(_))
+            ));
+            assert!(matches!(
+                StManArrayFileWriter::open_append(&path, false),
+                Err(StorageError::FormatMismatch(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn rejects_oom_bomb_ndim_shape_and_string_len_without_allocating() {
+        let dir = TempDir::new().unwrap();
+        // 1) ndim = u32::MAX on a 24-byte file.
+        let p_ndim = dir.path().join("ndim.arr");
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&24i64.to_le_bytes());
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(&1u32.to_le_bytes()); // ref_count
+        raw.extend_from_slice(&u32::MAX.to_le_bytes()); // ndim
+        std::fs::write(&p_ndim, &raw).unwrap();
+        let mut r = StManArrayFileReader::open(&p_ndim, false).unwrap();
+        assert!(matches!(
+            r.read_shape_at(16),
+            Err(StorageError::FormatMismatch(_))
+        ));
+
+        // 2) shape = [100_000, 100_000] on a 32-byte file.
+        let p_shape = dir.path().join("shape.arr");
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&32i64.to_le_bytes());
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&2u32.to_le_bytes());
+        raw.extend_from_slice(&100_000i32.to_le_bytes());
+        raw.extend_from_slice(&100_000i32.to_le_bytes());
+        std::fs::write(&p_shape, &raw).unwrap();
+        let mut r = StManArrayFileReader::open(&p_shape, false).unwrap();
+        assert!(matches!(
+            r.read_array_at(16, CasacoreDataType::TpDouble),
+            Err(StorageError::FormatMismatch(_))
+        ));
+
+        // 3) TpString body length = u32::MAX on a 40-byte file.
+        let p_str = dir.path().join("str.arr");
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(&40i64.to_le_bytes());
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(&1u32.to_le_bytes()); // ndim = 1
+        raw.extend_from_slice(&1i32.to_le_bytes()); // shape = [1]
+        raw.extend_from_slice(&28u32.to_le_bytes()); // string body offset = 28
+        raw.extend_from_slice(&u32::MAX.to_le_bytes()); // bogus string len
+        std::fs::write(&p_str, &raw).unwrap();
+        let mut r = StManArrayFileReader::open(&p_str, false).unwrap();
+        assert!(matches!(
+            r.read_array_at(16, CasacoreDataType::TpString),
+            Err(StorageError::FormatMismatch(_))
+        ));
+    }
+
+    #[test]
+    fn empty_array_rejects_unsupported_dt_and_failed_write_preserves_file_state() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("state.arr");
+        let empty = Value::Array(ArrayValue::Float64(ArrayD::from_elem(IxDyn(&[0]), 0.0)));
+        let valid = Value::Array(ArrayValue::from_i32_vec(vec![7, 8]));
+        let mut writer = StManArrayFileWriter::create(&path, false, 1).unwrap();
+        let off_empty = writer
+            .write_array(&empty, CasacoreDataType::TpDouble)
+            .unwrap();
+        let before_len = writer.file_length;
+        // Type mismatch must fail without mutating file_length or writing header.
+        assert!(matches!(
+            writer.write_array(&valid, CasacoreDataType::TpDouble),
+            Err(StorageError::FormatMismatch(_))
+        ));
+        assert_eq!(writer.file_length, before_len);
+        let off_valid = writer.write_array(&valid, CasacoreDataType::TpInt).unwrap();
+        writer.finish().unwrap();
+        drop(writer);
+
+        let mut reader = StManArrayFileReader::open(&path, false).unwrap();
+        assert!(matches!(
+            reader.read_array_at(off_empty, CasacoreDataType::TpRecord),
+            Err(StorageError::FormatMismatch(_))
+        ));
+        assert_eq!(
+            reader
+                .read_array_at(off_valid, CasacoreDataType::TpInt)
+                .unwrap(),
+            Some(valid)
+        );
     }
 }
 

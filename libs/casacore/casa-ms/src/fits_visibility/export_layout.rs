@@ -69,12 +69,14 @@ impl OutputLayout {
                 "If multisource is false, no more than one field should be specified",
             ));
         }
-        let field = indices.field.first().copied().unwrap_or(0);
         let selected = predicate.select_rows(ms)?;
         if selected.is_empty() {
             return Err(invalid("The selected MeasurementSet has zero rows"));
         }
         let observation = subtable(ms, SubtableId::Observation)?;
+        if observation.row_count() == 0 {
+            return Err(invalid("OBSERVATION subtable is empty"));
+        }
         let wsrt = matches!(observation.cell_accessor(0, "TELESCOPE_NAME")?.scalar()?,
             ScalarValue::String(name) if name == "WSRT");
         let time_column = if wsrt { "TIME" } else { "TIME_CENTROID" };
@@ -87,9 +89,9 @@ impl OutputLayout {
             .into_iter()
             .zip(1..)
             .collect::<BTreeMap<_, _>>();
+        let field = *fields.keys().next().expect("non-empty selected rows");
         let multi = options.multisource || fields.len() > 1;
-        let mut spectral =
-            SpectralLayout::resolve(ms, &used, indices.channel.first().copied(), wsrt)?;
+        let mut spectral = SpectralLayout::resolve(ms, &used, &indices.channel, wsrt)?;
         if wsrt {
             spectral.apply_wsrt_line_reference(ms)?;
         }
@@ -99,16 +101,24 @@ impl OutputLayout {
             .enumerate()
             .map(|(index, window)| (window.id, index))
             .collect::<BTreeMap<_, _>>();
+        let mut ddid_to_window = BTreeMap::new();
+        for &ddid in &used {
+            let window_id = i32_cell(descriptions, ddid as usize, "SPECTRAL_WINDOW_ID")?;
+            let index = *windows_by_id
+                .get(&window_id)
+                .ok_or_else(|| invalid(format!("Invalid SPECTRAL_WINDOW_ID {window_id}")))?;
+            ddid_to_window.insert(ddid, index);
+        }
         let mut rows = rows;
         for row in &mut rows {
-            row.window = windows_by_id
-                [&i32_cell(descriptions, row.description as usize, "SPECTRAL_WINDOW_ID")?];
+            row.window = ddid_to_window[&row.description];
         }
         rows.sort_by(|a, b| {
             a.time
                 .total_cmp(&b.time)
                 .then(a.antenna.cmp(&b.antenna))
                 .then(a.field.cmp(&b.field))
+                .then(a.array.cmp(&b.array))
                 .then(a.description.cmp(&b.description))
         });
         let combine = options.combinespw;
@@ -138,6 +148,9 @@ impl OutputLayout {
         })
     }
 }
+
+/// Exact integer limit for IEEE-754 single-precision (`BITPIX = -32`) parameters.
+pub(super) const MAX_F32_EXACT_INT: i32 = 1 << 24;
 
 fn load_rows(
     table: &Table,
@@ -176,6 +189,20 @@ fn load_rows(
     let Some(RequiredScalarColumnValues::Bool(flagged)) = projection.remove("FLAG_ROW") else {
         return Err(invalid("Invalid FLAG_ROW column"));
     };
+    if let Some(&bad_array) = array
+        .iter()
+        .find(|&&id| !(0..MAX_F32_EXACT_INT - 1).contains(&id))
+    {
+        return Err(invalid(format!("Invalid ARRAY_ID {bad_array}")));
+    }
+    if time.iter().any(|v| !v.is_finite())
+        || interval.iter().any(|v| !v.is_finite())
+        || exposure.iter().any(|v| !v.is_finite())
+    {
+        return Err(invalid(
+            "Non-finite TIME, INTERVAL, or EXPOSURE value in MeasurementSet",
+        ));
+    }
     let used: BTreeSet<_> = description.iter().copied().collect();
     if let Some(&invalid_id) = used
         .iter()
@@ -221,22 +248,26 @@ fn group_rows(
     let mut start = 0;
     while start < rows.len() {
         let first = &rows[start];
-        let limit = first.time + 0.2 * first.interval;
+        let limit = first.time + 0.2 * first.interval.max(0.0);
         let mut slots = vec![None; windows];
-        let length = rows[start..]
-            .iter()
-            .take(windows)
-            .take_while(|row| {
-                row.time <= limit
-                    && row.antenna == first.antenna
-                    && (!multi || row.field == first.field)
-            })
-            .count()
-            .max(1);
-        for (index, row) in rows.iter().enumerate().skip(start).take(length) {
-            if slots[row.window].replace(index).is_some() {
+        let mut length = 0;
+        for (index, row) in rows.iter().enumerate().skip(start).take(windows) {
+            if length > 0
+                && (row.time > limit
+                    || row.antenna != first.antenna
+                    || (multi && row.field != first.field)
+                    || row.array != first.array)
+            {
+                break;
+            }
+            if slots[row.window].is_some() {
+                if pad && row.time > first.time {
+                    break;
+                }
                 return Err(invalid("Duplicate spectral window in a UVFITS integration"));
             }
+            slots[row.window] = Some(index);
+            length += 1;
         }
         if !pad && slots.iter().any(Option::is_none) {
             return Err(invalid(
@@ -307,7 +338,7 @@ impl SpectralLayout {
     fn resolve(
         ms: &MeasurementSet,
         used: &BTreeSet<i32>,
-        channel: Option<[i32; 4]>,
+        channel_selections: &[[i32; 4]],
         wsrt: bool,
     ) -> MsResult<Self> {
         let descriptions = subtable(ms, SubtableId::DataDescription)?;
@@ -318,38 +349,45 @@ impl SpectralLayout {
         for &id in used {
             let window_id = i32_cell(descriptions, id as usize, "SPECTRAL_WINDOW_ID")?;
             let pol_id = i32_cell(descriptions, id as usize, "POLARIZATION_ID")?;
-            let ArrayValue::Int32(stokes) = polarization
-                .cell_accessor(pol_id as usize, "CORR_TYPE")?
-                .array()?
+            let window_row = checked_row_index(window_id, spectral.row_count(), "spectral window")?;
+            let pol_row = checked_row_index(pol_id, polarization.row_count(), "polarization")?;
+            let ArrayValue::Int32(stokes) =
+                polarization.cell_accessor(pol_row, "CORR_TYPE")?.array()?
             else {
                 return Err(invalid("Invalid MeasurementSet correlation types"));
             };
             let stokes = stokes.iter().copied().collect::<Vec<_>>();
-            let ArrayValue::Float64(frequencies) = spectral
-                .cell_accessor(window_id as usize, "CHAN_FREQ")?
-                .array()?
+            let ArrayValue::Float64(frequencies) =
+                spectral.cell_accessor(window_row, "CHAN_FREQ")?.array()?
             else {
                 return Err(invalid("Invalid MeasurementSet channel frequencies"));
             };
-            let bandwidth = f64_cell(spectral, window_id as usize, "TOTAL_BANDWIDTH")?;
+            let bandwidth = f64_cell(spectral, window_row, "TOTAL_BANDWIDTH")?;
             let frequencies = frequencies.iter().copied().collect::<Vec<_>>();
+            if !bandwidth.is_finite() || frequencies.iter().any(|value| !value.is_finite()) {
+                return Err(invalid(
+                    "Non-finite channel frequency or bandwidth in SPECTRAL_WINDOW",
+                ));
+            }
             let first = *frequencies
                 .first()
                 .ok_or_else(|| invalid("No spectral channels"))?;
             let delta = frequencies.get(1).map_or(bandwidth, |next| next - first);
-            let frame = i32_cell(spectral, window_id as usize, "MEAS_FREQ_REF")?;
-            let initial = shape.get_or_insert_with(|| {
-                let (channels, stride) = select_channels(frequencies.len(), channel);
-                AxisShape {
-                    channels,
-                    stride,
-                    count: frequencies.len(),
-                    frame,
-                    stokes: stokes.clone(),
-                    width: delta,
-                }
+            let frame = i32_cell(spectral, window_row, "MEAS_FREQ_REF")?;
+            let selection = channel_selection_for_window(channel_selections, window_id)?;
+            let (selected_channels, selected_stride) =
+                select_channels(frequencies.len(), selection);
+            let initial = shape.get_or_insert_with(|| AxisShape {
+                channels: selected_channels.clone(),
+                stride: selected_stride,
+                count: frequencies.len(),
+                frame,
+                stokes: stokes.clone(),
+                width: delta,
             });
             if initial.count != frequencies.len()
+                || initial.channels != selected_channels
+                || initial.stride != selected_stride
                 || initial.stokes != stokes
                 || initial.frame != frame
                 || !near(initial.width.abs(), delta.abs())
@@ -383,7 +421,7 @@ impl SpectralLayout {
                         },
                     increment: step,
                     bandwidth,
-                    sideband: i32_cell(spectral, window_id as usize, "NET_SIDEBAND")?,
+                    sideband: i32_cell(spectral, window_row, "NET_SIDEBAND")?,
                 },
             );
         }
@@ -404,6 +442,23 @@ impl SpectralLayout {
             frame: shape.frame,
         })
     }
+}
+
+fn channel_selection_for_window(
+    selections: &[[i32; 4]],
+    window_id: i32,
+) -> MsResult<Option<[i32; 4]>> {
+    let mut matched = selections
+        .iter()
+        .copied()
+        .filter(|entry| entry[0] == window_id);
+    let first = matched.next();
+    if matched.next().is_some() {
+        return Err(invalid(
+            "Discontiguous channel ranges for a spectral window cannot be written to UVFITS",
+        ));
+    }
+    Ok(first)
 }
 
 fn wsrt_line_center(table: &Table) -> MsResult<f64> {
@@ -443,13 +498,15 @@ fn near(left: f64, right: f64) -> bool {
 
 fn select_channels(count: usize, selection: Option<[i32; 4]>) -> (Vec<usize>, usize) {
     if let Some([_, first, last, stride]) = selection {
-        let mut stride = stride.max(1);
+        let first = i64::from(first);
+        let last = i64::from(last);
+        let mut stride = i64::from(stride).max(1);
         let mut length = (last - first + 1) / stride;
         if length < 1 {
             length = 1;
             stride = 1;
         }
-        if first >= 0 && i64::from(first) + i64::from(length) * i64::from(stride) <= count as i64 {
+        if first >= 0 && first + length * stride <= count as i64 {
             return (
                 (0..length)
                     .map(|index| (first + index * stride) as usize)
@@ -491,14 +548,24 @@ fn fits_correlations(stokes: &[i32]) -> MsResult<Vec<(i32, usize)>> {
         .0;
     correlations.sort_unstable_by_key(|(code, _)| if first >= 0 { *code } else { -*code });
     if correlations
-        .windows(3)
-        .any(|values| values[2].0 - values[1].0 != values[1].0 - values[0].0)
+        .windows(2)
+        .any(|values| values[0].0 == values[1].0)
+        || correlations
+            .windows(3)
+            .any(|values| values[2].0 - values[1].0 != values[1].0 - values[0].0)
     {
         return Err(invalid(
             "The selected Stokes types cannot be represented on a FITS axis",
         ));
     }
     Ok(correlations)
+}
+
+pub(super) fn checked_row_index(id: i32, row_count: usize, label: &str) -> MsResult<usize> {
+    usize::try_from(id)
+        .ok()
+        .filter(|&index| index < row_count)
+        .ok_or_else(|| invalid(format!("Invalid {label} ID {id}")))
 }
 
 pub(super) fn i32_cell(table: &Table, row: usize, column: &str) -> MsResult<i32> {
@@ -524,4 +591,140 @@ pub(super) fn has_column(table: &Table, name: &str) -> bool {
     table
         .schema()
         .is_some_and(|schema| schema.contains_column(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::uvfits_export::test_support::{
+        add_field, add_main_row, add_spw, base_ms, default_options,
+    };
+    use super::*;
+
+    fn row(time: f64, ant: [i32; 2], field: i32, array: i32, window: usize) -> VisibilityRow {
+        VisibilityRow {
+            index: 0,
+            time,
+            antenna: ant,
+            field,
+            window,
+            array,
+            interval: 1.0,
+            exposure: 1.0,
+            flagged: false,
+            description: window as i32,
+        }
+    }
+
+    #[test]
+    fn channel_selection_uses_selected_spw_instead_of_first_spw() {
+        let mut ms = base_ms(&["1", "2"], &[]);
+        add_spw(&mut ms, 4, 1.0e9, 1.0e6, 0);
+        add_spw(&mut ms, 16, 2.0e9, 1.0e6, 0);
+        add_field(&mut ms, "SRC", 0.0, 0.0);
+        add_main_row(&mut ms, 5.0e9, [0, 1], 0, 0, 0, 2, 4);
+        add_main_row(&mut ms, 5.0e9, [0, 1], 1, 0, 0, 2, 16);
+
+        let mut opts = default_options();
+        opts.selection.msselect = Some("DATA_DESC_ID == 1".to_owned());
+        let layout = OutputLayout::resolve(&ms, &opts).unwrap();
+        assert_eq!(layout.input_channels, 16);
+        assert_eq!(layout.channels, (0..16).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn discontiguous_and_mismatched_spw_channel_selections_rejected() {
+        assert!(channel_selection_for_window(&[[0, 0, 1, 1], [0, 4, 5, 1]], 0).is_err());
+
+        let mut ms = base_ms(&["1", "2"], &[]);
+        add_spw(&mut ms, 8, 1.0e9, 1.0e6, 0);
+        add_spw(&mut ms, 8, 2.0e9, 1.0e6, 0);
+        add_field(&mut ms, "SRC", 0.0, 0.0);
+        add_main_row(&mut ms, 5.0e9, [0, 1], 0, 0, 0, 2, 8);
+        add_main_row(&mut ms, 5.0e9, [0, 1], 1, 0, 0, 2, 8);
+
+        let mut opts = default_options();
+        opts.selection.spw = Some("0:0~1,1:2~3".to_owned());
+        assert!(OutputLayout::resolve(&ms, &opts).is_err());
+    }
+
+    #[test]
+    fn single_source_taql_selects_actual_field_not_zero() {
+        let mut ms = base_ms(&["1", "2"], &[]);
+        add_spw(&mut ms, 4, 1.0e9, 1.0e6, 0);
+        add_field(&mut ms, "CALIB", 10.0, 20.0);
+        add_field(&mut ms, "TARGET", 45.0, -30.0);
+        add_main_row(&mut ms, 5.0e9, [0, 1], 0, 0, 0, 2, 4);
+        add_main_row(&mut ms, 5.0e9 + 10.0, [0, 1], 0, 1, 0, 2, 4);
+
+        let mut opts = default_options();
+        opts.selection.msselect = Some("FIELD_ID == 1".to_owned());
+        let layout = OutputLayout::resolve(&ms, &opts).unwrap();
+        assert!(!layout.multi);
+        assert_eq!(layout.field, 1);
+    }
+
+    #[test]
+    fn group_rows_preserves_array_boundaries_handles_negative_interval_and_padwithflags() {
+        // Two subarrays at identical (time, ant, field) stay separate groups.
+        let rows = vec![
+            row(100.0, [0, 1], 0, 0, 0),
+            row(100.0, [0, 1], 0, 0, 1),
+            row(100.0, [0, 1], 0, 1, 0),
+            row(100.0, [0, 1], 0, 1, 1),
+        ];
+        let groups = group_rows(&rows, 2, true, false, false).unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].slots, vec![Some(0), Some(1)]);
+        assert_eq!(groups[1].slots, vec![Some(2), Some(3)]);
+
+        // Negative interval still groups simultaneous SPWs.
+        let mut neg = vec![row(100.0, [0, 1], 0, 0, 0), row(100.0, [0, 1], 0, 0, 1)];
+        neg[0].interval = -5.0;
+        let groups = group_rows(&neg, 2, true, false, false).unwrap();
+        assert_eq!(groups.len(), 1);
+
+        // Consecutive integration within 0.2 * interval with padwithflags starts a new group.
+        let consecutive = vec![
+            row(100.0, [0, 1], 0, 0, 0),
+            row(100.1, [0, 1], 0, 0, 0),
+            row(100.1, [0, 1], 0, 0, 1),
+        ];
+        let groups = group_rows(&consecutive, 2, true, false, true).unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].slots, vec![Some(0), None]);
+        assert_eq!(groups[1].slots, vec![Some(1), Some(2)]);
+
+        // True same-timestamp duplicate SPW still errors even with padwithflags.
+        let dup = vec![row(100.0, [0, 1], 0, 0, 0), row(100.0, [0, 1], 0, 0, 0)];
+        assert!(group_rows(&dup, 2, true, false, true).is_err());
+    }
+
+    #[test]
+    fn fits_correlations_rejects_duplicates_and_select_channels_avoids_i32_overflow() {
+        assert!(fits_correlations(&[9, 9]).is_err());
+        assert!(fits_correlations(&[9, 9, 9]).is_err());
+        assert_eq!(
+            fits_correlations(&[9, 10, 11, 12]).unwrap(),
+            vec![(-5, 0), (-6, 3), (-7, 1), (-8, 2)]
+        );
+        assert_eq!(
+            select_channels(8, Some([0, 0, i32::MAX, 1])),
+            ((0..8).collect(), 1)
+        );
+    }
+
+    #[test]
+    fn load_rows_rejects_invalid_array_id_and_non_finite_time() {
+        let mut ms = base_ms(&["1", "2"], &[]);
+        add_spw(&mut ms, 2, 1.0e9, 1.0e6, 0);
+        add_field(&mut ms, "SRC", 0.0, 0.0);
+        add_main_row(&mut ms, 5.0e9, [0, 1], 0, 0, -1, 2, 2);
+        assert!(OutputLayout::resolve(&ms, &default_options()).is_err());
+
+        let mut ms2 = base_ms(&["1", "2"], &[]);
+        add_spw(&mut ms2, 2, 1.0e9, 1.0e6, 0);
+        add_field(&mut ms2, "SRC", 0.0, 0.0);
+        add_main_row(&mut ms2, f64::NAN, [0, 1], 0, 0, 0, 2, 2);
+        assert!(OutputLayout::resolve(&ms2, &default_options()).is_err());
+    }
 }

@@ -106,4 +106,28 @@ mod tests {
         };
         assert_eq!(e.to_string(), "dimension mismatch: expected 2, got 3");
     }
+
+    #[test]
+    fn remaining_variant_displays() {
+        assert_eq!(
+            CoordinateError::OutsideProjectionDomain("behind horizon").to_string(),
+            "conversion failed: behind horizon"
+        );
+        assert_eq!(
+            CoordinateError::SingularTransform("singular PC matrix").to_string(),
+            "conversion failed: singular PC matrix"
+        );
+        assert_eq!(
+            CoordinateError::InvalidFitsAxisUnit {
+                axis: 2,
+                unit: "bogus".into(),
+            }
+            .to_string(),
+            "invalid FITS axis unit CUNIT2=\"bogus\""
+        );
+        assert_eq!(
+            CoordinateError::UnsupportedAxisLayout("non-adjacent".into()).to_string(),
+            "unsupported axis layout: non-adjacent"
+        );
+    }
 }

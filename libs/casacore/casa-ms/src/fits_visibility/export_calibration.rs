@@ -6,13 +6,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use casa_core::measures::MPosition;
 use casa_core::measures::direction::{DirectionRef, MDirection};
 use casa_core::quanta::{Quantity, Unit};
-use casa_core::{ArrayValue, ScalarValue, Value};
+use casa_core::{ArrayValue, ScalarValue};
 use casa_tables::Table;
 use fitsio::FitsFile;
 use fitsio::tables::ColumnDataType as Type;
 
-use super::export_layout::{OutputLayout, f64_cell, has_column, i32_cell, subtable};
-use super::export_metadata::{ExportHeader, create_table, measure_ref, put};
+use super::export_layout::{
+    OutputLayout, checked_row_index, f64_cell, has_column, i32_cell, subtable,
+};
+use super::export_metadata::{
+    ExportHeader, create_table, direction_radians, field_direction_ref, put, quantum_units,
+};
 use super::invalid;
 use super::uvfits_export::fits_date;
 use crate::{MeasurementSet, MsResult, SubtableId};
@@ -53,7 +57,7 @@ pub(super) fn write_weather(
     let hdu = create_table(fits, "AIPS WX", &descriptors)?;
     hdu.write_key(fits, "EXTVER", 1).map_err(invalid)?;
     hdu.write_key(fits, "OBSCODE", "").map_err(invalid)?;
-    hdu.write_key(fits, "RDATE", fits_date(meta.time, false))
+    hdu.write_key(fits, "RDATE", fits_date(meta.time))
         .map_err(invalid)?;
     hdu.write_key(fits, "TABREV", 3).map_err(invalid)?;
     let origin = (meta.time / DAY).floor() * DAY;
@@ -61,8 +65,13 @@ pub(super) fn write_weather(
     let mut intervals = Vec::with_capacity(table.row_count());
     let mut antennas = Vec::with_capacity(table.row_count());
     for row in 0..table.row_count() {
-        times.push((f64_cell(table, row, "TIME")? - origin) / DAY);
-        intervals.push((f64_cell(table, row, "INTERVAL")? / DAY) as f32);
+        let time = f64_cell(table, row, "TIME")?;
+        let interval = f64_cell(table, row, "INTERVAL")?;
+        if !time.is_finite() || !interval.is_finite() {
+            return Err(invalid("Non-finite TIME or INTERVAL in WEATHER subtable"));
+        }
+        times.push((time - origin) / DAY);
+        intervals.push((interval / DAY) as f32);
         let antenna = i32_cell(table, row, "ANTENNA_ID")?;
         antennas.push(if antenna == -1 {
             0
@@ -75,50 +84,43 @@ pub(super) fn write_weather(
     put(&hdu, fits, "ANTENNA_NO", &antennas)?;
     put(&hdu, fits, "SUBARRAY", &vec![0i32; table.row_count()])?;
     for (column, name, _) in fields {
-        let values = (0..table.row_count())
-            .map(|row| weather_cell(table, row, column))
-            .collect::<MsResult<Vec<_>>>()?;
+        let values = read_weather_column(table, column)?;
         put(&hdu, fits, name, &values)?;
     }
     Ok(())
 }
 
-fn weather_cell(table: &Table, row: usize, column: &str) -> MsResult<f32> {
+fn read_weather_column(table: &Table, column: &str) -> MsResult<Vec<f32>> {
+    let rows = table.row_count();
     if !has_column(table, column) {
-        return Ok(0.0);
+        return Ok(vec![0.0; rows]);
     }
-    let ScalarValue::Float32(value) = table.cell_accessor(row, column)?.scalar()? else {
-        return Err(invalid(format!("Invalid weather column {column}")));
+    let scale = match column {
+        "PRESSURE" => unit_scale(table, column, "hPa", "mbar")?,
+        "WIND_DIRECTION" => unit_scale(table, column, "rad", "deg")?,
+        _ => 1.0,
     };
-    let value = f64::from(*value);
-    match column {
-        "TEMPERATURE" | "DEW_POINT" => Ok((value - 273.15) as f32),
-        "PRESSURE" => convert_unit(table, column, value, "hPa", "mbar"),
-        "WIND_DIRECTION" => convert_unit(table, column, value, "rad", "deg"),
-        _ => Ok(value as f32),
+    let offset = match column {
+        "TEMPERATURE" | "DEW_POINT" => -273.15,
+        _ => 0.0,
+    };
+    let mut values = Vec::with_capacity(rows);
+    for row in 0..rows {
+        let ScalarValue::Float32(value) = table.cell_accessor(row, column)?.scalar()? else {
+            return Err(invalid(format!("Invalid weather column {column}")));
+        };
+        values.push((f64::from(*value) * scale + offset) as f32);
     }
+    Ok(values)
 }
 
-fn convert_unit(
-    table: &Table,
-    column: &str,
-    value: f64,
-    default: &str,
-    output: &str,
-) -> MsResult<f32> {
-    let input = match table
-        .column_keywords(column)
-        .and_then(|keywords| keywords.get("QuantumUnits"))
-    {
-        Some(Value::Array(ArrayValue::String(units))) => {
-            units.iter().next().map_or(default, String::as_str)
-        }
-        _ => default,
-    };
-    let value = Quantity::new(value, input).map_err(invalid)?;
-    Ok(value
+fn unit_scale(table: &Table, column: &str, default: &str, output: &str) -> MsResult<f64> {
+    let units = quantum_units(table, column);
+    let input = units.first().map_or(default, String::as_str);
+    Quantity::new(1.0, input)
+        .map_err(invalid)?
         .get_value_in(&Unit::new(output).map_err(invalid)?)
-        .map_err(invalid)? as f32)
+        .map_err(invalid)
 }
 
 struct SysCal {
@@ -202,9 +204,15 @@ fn read_syscal(table: &Table, layout: &OutputLayout) -> MsResult<Vec<SysCal>> {
         .zip(1..)
         .collect::<BTreeMap<_, _>>();
     let first_time = f64_cell(table, 0, "TIME")?;
+    if !first_time.is_finite() {
+        return Err(invalid("Non-finite TIME in SYSCAL subtable"));
+    }
     let mut skip = 0;
     for row in 1..table.row_count() {
         let time = f64_cell(table, row, "TIME")?;
+        if !time.is_finite() {
+            return Err(invalid("Non-finite TIME in SYSCAL subtable"));
+        }
         if time != first_time {
             skip = if time < first_time { row } else { 0 };
             break;
@@ -217,13 +225,18 @@ fn read_syscal(table: &Table, layout: &OutputLayout) -> MsResult<Vec<SysCal>> {
         let Some(&window) = windows.get(&window).filter(|_| antennas.contains(&antenna)) else {
             continue;
         };
+        let time = f64_cell(table, row, "TIME")?;
+        let interval = f64_cell(table, row, "INTERVAL")?;
+        if !time.is_finite() || !interval.is_finite() {
+            return Err(invalid("Non-finite TIME or INTERVAL in SYSCAL subtable"));
+        }
         let ArrayValue::Float32(temperatures) = table.cell_accessor(row, "TSYS")?.array()? else {
             return Err(invalid("Invalid system temperature in SYSCAL"));
         };
         rows.push(SysCal {
             antenna,
-            time: f64_cell(table, row, "TIME")?,
-            interval: f64_cell(table, row, "INTERVAL")?,
+            time,
+            interval,
             window,
             system_temperature: temperatures.iter().copied().collect(),
         });
@@ -345,7 +358,11 @@ fn write_gain(
     } else {
         layout.windows.len()
     };
-    let hands = i32_cell(subtable(ms, SubtableId::Feed)?, 0, "NUM_RECEPTORS")?.clamp(1, 2);
+    let feed = subtable(ms, SubtableId::Feed)?;
+    if feed.row_count() == 0 {
+        return Err(invalid("FEED subtable is empty"));
+    }
+    let hands = i32_cell(feed, 0, "NUM_RECEPTORS")?.clamp(1, 2);
     let fields = [
         "TYPE", "NTERM", "X_TYP", "Y_TYP", "X_VAL", "Y_VAL", "GAIN", "SENS",
     ];
@@ -469,19 +486,9 @@ fn start_hour_angle(
         .min_by_key(|row| row.index)
         .expect("UVFITS export has rows");
     let table = subtable(ms, SubtableId::Field)?;
-    let ArrayValue::Float64(direction) = table
-        .cell_accessor(first.field as usize, "DELAY_DIR")?
-        .array()?
-    else {
-        return Err(invalid("Invalid delay direction in FIELD"));
-    };
-    let angles = [direction.get([0, 0]), direction.get([1, 0])];
-    let [Some(&ra), Some(&dec)] = angles else {
-        return Err(invalid("Invalid delay direction shape in FIELD"));
-    };
-    let reference = measure_ref(table, "DELAY_DIR")
-        .parse::<DirectionRef>()
-        .unwrap_or(DirectionRef::J2000);
+    let field_row = checked_row_index(first.field, table.row_count(), "field")?;
+    let [ra, dec] = direction_radians(table, field_row, "DELAY_DIR")?;
+    let reference = field_direction_ref(table, "DELAY_DIR", field_row);
     let position = meta
         .measures
         .as_ref()
@@ -498,8 +505,152 @@ fn start_hour_angle(
 }
 
 fn antenna_number(meta: &ExportHeader, id: i32) -> MsResult<i32> {
-    meta.antenna_numbers
-        .get(id as usize)
+    usize::try_from(id)
+        .ok()
+        .and_then(|index| meta.antenna_numbers.get(index))
         .copied()
         .ok_or_else(|| invalid("Invalid UVFITS antenna identifier"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::uvfits_export::export_uvfits;
+    use super::super::uvfits_export::test_support::{
+        add_field, add_main_row, add_spw, base_ms, default_options, set_column_keyword,
+    };
+    use super::*;
+    use crate::schema;
+    use crate::subtable_rows::{f, f32_array, f64_array, i, row_from_defs, s, subtable_mut};
+    use casa_core::{PrimitiveType, ScalarValue, Value};
+    use casa_tables::ColumnSchema;
+
+    #[test]
+    fn weather_export_converts_scalar_pressure_units_and_rejects_non_finite() {
+        let mut ms = base_ms(&["1", "2"], &[SubtableId::Weather]);
+        add_spw(&mut ms, 2, 1.4e9, 1.0e6, 0);
+        add_field(&mut ms, "SRC", 10.0, 20.0);
+        add_main_row(&mut ms, 5.0e9, [0, 1], 0, 0, 0, 2, 2);
+
+        let weather = subtable_mut(&mut ms, SubtableId::Weather).unwrap();
+        for col in ["TEMPERATURE", "PRESSURE", "WIND_DIRECTION"] {
+            weather
+                .add_column(
+                    ColumnSchema::scalar(col, PrimitiveType::Float32),
+                    Some(Value::Scalar(ScalarValue::Float32(0.0))),
+                )
+                .unwrap();
+        }
+        set_column_keyword(weather, "PRESSURE", "QuantumUnits", s("Pa"));
+        set_column_keyword(weather, "WIND_DIRECTION", "QuantumUnits", s("rad"));
+        for (ant, temp, press, dir) in [
+            (-1, 293.15_f32, 101_325.0_f32, std::f32::consts::FRAC_PI_2),
+            (0, 273.15_f32, 100_000.0_f32, std::f32::consts::PI),
+        ] {
+            let mut row = row_from_defs(
+                schema::required_columns(SubtableId::Weather),
+                &[
+                    ("ANTENNA_ID", i(ant)),
+                    ("TIME", f(5.0e9 + 60.0)),
+                    ("INTERVAL", f(30.0)),
+                ],
+            );
+            row.upsert("TEMPERATURE", Value::Scalar(ScalarValue::Float32(temp)));
+            row.upsert("PRESSURE", Value::Scalar(ScalarValue::Float32(press)));
+            row.upsert("WIND_DIRECTION", Value::Scalar(ScalarValue::Float32(dir)));
+            weather.add_row(row).unwrap();
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let fits_path = dir.path().join("weather.uvfits");
+        export_uvfits(&ms, &fits_path, &default_options()).unwrap();
+        let mut fits = FitsFile::open(&fits_path).unwrap();
+        let wx = fits.hdu("AIPS WX").unwrap();
+        let ants: Vec<i32> = wx.read_col(&mut fits, "ANTENNA_NO").unwrap();
+        let temps: Vec<f32> = wx.read_col(&mut fits, "TEMPERATURE").unwrap();
+        let press: Vec<f32> = wx.read_col(&mut fits, "PRESSURE").unwrap();
+        let wind: Vec<f32> = wx.read_col(&mut fits, "WIND_DIRECTION").unwrap();
+        assert_eq!(ants, vec![0, 1]);
+        assert!((temps[0] - 20.0).abs() < 1e-4);
+        assert!((press[0] - 1013.25).abs() < 1e-2);
+        assert!((wind[0] - 90.0).abs() < 1e-3);
+
+        subtable_mut(&mut ms, SubtableId::Weather)
+            .unwrap()
+            .row_accessor_mut()
+            .set_cell(0, "TIME", f(f64::NAN))
+            .unwrap();
+        assert!(export_uvfits(&ms, &dir.path().join("bad_wx.uvfits"), &default_options()).is_err());
+    }
+
+    #[test]
+    fn start_hour_angle_rejects_wrong_rank_delay_dir_and_syscal_writes_ty_and_gc() {
+        let mut ms = base_ms(&["1", "2"], &[SubtableId::SysCal]);
+        add_spw(&mut ms, 2, 1.4e9, 1.0e6, 0);
+        add_field(&mut ms, "SRC", 10.0, 20.0);
+        add_main_row(&mut ms, 5.0e9, [0, 1], 0, 0, 0, 2, 2);
+
+        let syscal = subtable_mut(&mut ms, SubtableId::SysCal).unwrap();
+        syscal
+            .add_column(
+                ColumnSchema::array_variable("TSYS", PrimitiveType::Float32, Some(1)),
+                None,
+            )
+            .unwrap();
+        for ant in [0, 1] {
+            for dt in [0.0, 60.0] {
+                let mut row = row_from_defs(
+                    schema::required_columns(SubtableId::SysCal),
+                    &[
+                        ("ANTENNA_ID", i(ant)),
+                        ("FEED_ID", i(0)),
+                        ("SPECTRAL_WINDOW_ID", i(0)),
+                        ("TIME", f(5.0e9 + dt)),
+                        ("INTERVAL", f(10.0)),
+                    ],
+                );
+                row.upsert("TSYS", f32_array(&[100.0, 120.0], vec![2]));
+                syscal.add_row(row).unwrap();
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let fits_path = dir.path().join("syscal.uvfits");
+        let mut opts = default_options();
+        opts.writesyscal = true;
+        export_uvfits(&ms, &fits_path, &opts).unwrap();
+        let mut fits = FitsFile::open(&fits_path).unwrap();
+        let ty = fits.hdu("AIPS TY").unwrap();
+        let tsys1: Vec<f32> = ty.read_col(&mut fits, "TSYS 1").unwrap();
+        assert_eq!(tsys1, vec![100.0; 4]);
+        let gc = fits.hdu("AIPS GC").unwrap();
+        let gc_ants: Vec<i32> = gc.read_col(&mut fits, "ANTENNA_NO").unwrap();
+        assert_eq!(gc_ants, vec![1, 2]);
+        drop(fits);
+
+        // Wrong-rank 1D DELAY_DIR must return Err instead of panicking in debug mode.
+        let mut bad_field = Table::with_schema(
+            casa_tables::TableSchema::new(vec![ColumnSchema::array_variable(
+                "DELAY_DIR",
+                PrimitiveType::Float64,
+                None,
+            )])
+            .unwrap(),
+        );
+        bad_field
+            .add_row(casa_core::RecordValue::new(vec![
+                casa_core::RecordField::new("DELAY_DIR", f64_array(&[0.1, 0.2], vec![2])),
+            ]))
+            .unwrap();
+        let err = direction_radians(&bad_field, 0, "DELAY_DIR").unwrap_err();
+        assert!(err.to_string().contains("Invalid direction shape"));
+
+        // Non-finite SYSCAL TIME must fail cleanly.
+        let layout = OutputLayout::resolve(&ms, &opts).unwrap();
+        subtable_mut(&mut ms, SubtableId::SysCal)
+            .unwrap()
+            .row_accessor_mut()
+            .set_cell(0, "TIME", f(f64::NAN))
+            .unwrap();
+        assert!(read_syscal(ms.subtable(SubtableId::SysCal).unwrap(), &layout).is_err());
+    }
 }

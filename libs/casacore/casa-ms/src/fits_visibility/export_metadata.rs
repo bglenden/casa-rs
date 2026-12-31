@@ -17,9 +17,12 @@ use fitsio::hdu::FitsHdu;
 use fitsio::tables::{ColumnDataType as Type, ColumnDescription, WritesCol};
 
 use super::export_calibration::{write_system_calibration, write_weather};
-use super::export_layout::{OutputLayout, f64_cell, has_column, i32_cell, subtable};
+use super::export_layout::{
+    MAX_F32_EXACT_INT, OutputLayout, checked_row_index, f64_cell, has_column, i32_cell, subtable,
+};
 use super::invalid;
 use super::uvfits_export::{UvFitsExportOptions, fits_date};
+use crate::derived::engine::resolve_direction_reference;
 use crate::{MeasurementSet, MsResult, SubtableId};
 
 pub(super) struct ExportHeader {
@@ -30,6 +33,7 @@ pub(super) struct ExportHeader {
     pub(super) epoch_reference: EpochRef,
     pub(super) direction_deg: [f64; 2],
     pub(super) antenna_numbers: Vec<i32>,
+    separate_baselines: bool,
     pub(super) time: f64,
     pub(super) rest_frequency: f64,
     pub(super) measures: Option<Arc<dyn MeasuresProvider>>,
@@ -38,8 +42,18 @@ pub(super) struct ExportHeader {
 impl ExportHeader {
     pub(super) fn read(ms: &MeasurementSet, layout: &OutputLayout) -> MsResult<Self> {
         let obs = subtable(ms, SubtableId::Observation)?;
+        if obs.row_count() == 0 {
+            return Err(invalid("OBSERVATION subtable is empty"));
+        }
         let telescope = string_cell(obs, 0, "TELESCOPE_NAME")?.to_owned();
         let antenna = subtable(ms, SubtableId::Antenna)?;
+        if antenna.row_count() == 0 {
+            return Err(invalid("ANTENNA subtable is empty"));
+        }
+        let antenna_count = i32::try_from(antenna.row_count())
+            .ok()
+            .filter(|&count| count <= MAX_F32_EXACT_INT)
+            .ok_or_else(|| invalid("ANTENNA subtable exceeds UVFITS antenna limit"))?;
         let numbers = (0..antenna.row_count())
             .map(|row| {
                 let name = string_cell(antenna, row, "NAME")?;
@@ -50,10 +64,12 @@ impl ExportHeader {
                 };
                 Ok(parse.parse::<i32>().ok())
             })
-            .collect::<MsResult<Option<Vec<_>>>>();
-        let mut antenna_numbers = match numbers {
-            Ok(Some(numbers))
-                if numbers.iter().all(|&number| number >= 1)
+            .collect::<MsResult<Option<Vec<_>>>>()?;
+        let antenna_numbers = match numbers {
+            Some(numbers)
+                if numbers
+                    .iter()
+                    .all(|&number| (1..=MAX_F32_EXACT_INT).contains(&number))
                     && numbers
                         .iter()
                         .collect::<std::collections::BTreeSet<_>>()
@@ -62,27 +78,21 @@ impl ExportHeader {
             {
                 numbers
             }
-            Ok(_) => (1..=antenna.row_count() as i32).collect(),
-            Err(error) => return Err(error),
+            _ => (1..=antenna_count).collect(),
         };
-        antenna_numbers.shrink_to_fit();
         let field = subtable(ms, SubtableId::Field)?;
-        let direction_reference = measure_ref(field, "PHASE_DIR")
-            .parse::<DirectionRef>()
-            .unwrap_or(DirectionRef::J2000);
-        let epoch = if direction_reference.as_str().contains("1950") {
-            1950.0
+        if field.row_count() == 0 {
+            return Err(invalid("FIELD subtable is empty"));
+        }
+        let (header_field, object, direction_deg) = if layout.multi {
+            (0, "MULTI".to_owned(), [0.0; 2])
         } else {
-            2000.0
-        };
-        let (object, direction_deg) = if layout.multi {
-            ("MULTI".to_owned(), [0.0; 2])
-        } else {
-            let row = layout.field as usize;
+            let row = checked_row_index(layout.field, field.row_count(), "field")?;
             let mut angles = direction_degrees(field, row)?;
             angles[0] = angles[0].rem_euclid(360.0);
-            (string_cell(field, row, "NAME")?.to_owned(), angles)
+            (row, string_cell(field, row, "NAME")?.to_owned(), angles)
         };
+        let epoch = epoch_from_direction_ref(field_direction_ref(field, "PHASE_DIR", header_field));
         let rest_frequency = ms
             .subtable(SubtableId::Source)
             .filter(|source| source.row_count() > 0)
@@ -95,9 +105,19 @@ impl ExportHeader {
             .map(|row| row.index)
             .min()
             .expect("export has rows");
+        let time = f64_cell(ms.main_table(), first_row, "TIME")?;
+        if !time.is_finite() {
+            return Err(invalid("Non-finite observation TIME in MeasurementSet"));
+        }
         let epoch_reference = measure_ref(ms.main_table(), "TIME")
             .parse::<EpochRef>()
             .unwrap_or(EpochRef::UTC);
+        let max_antenna = antenna_numbers.iter().copied().max().unwrap_or(0);
+        let max_array = layout.rows.iter().map(|row| row.array).max().unwrap_or(0);
+        // Packed BASELINE = 256*a1 + a2 + 0.01*array overflows into a2 for array >= 100
+        // and loses f32 subarray precision (ULP >= 0.00390625) when a1 >= 128 and array > 0.
+        let separate_baselines =
+            max_antenna >= 256 || max_array >= 100 || (max_array > 0 && max_antenna >= 128);
         Ok(Self {
             telescope,
             observer: string_cell(obs, 0, "OBSERVER")?.to_owned(),
@@ -106,7 +126,8 @@ impl ExportHeader {
             epoch_reference,
             direction_deg,
             antenna_numbers,
-            time: f64_cell(ms.main_table(), first_row, "TIME")?,
+            separate_baselines,
+            time,
             rest_frequency,
             measures: fits_measures(),
         })
@@ -126,7 +147,7 @@ impl ExportHeader {
     }
 
     pub(super) fn separate_baselines(&self) -> bool {
-        self.antenna_numbers.iter().any(|&number| number >= 256)
+        self.separate_baselines
     }
 }
 
@@ -294,14 +315,14 @@ fn write_antenna(
         hdu.write_key(fits, "EXTVER", (array + 1) as i32)
             .map_err(invalid)?;
         write_antenna_keywords(fits, &hdu, telescope, layout.reference, meta)?;
-        put(&hdu, fits, "ANNAME", &names)?;
+        put_strings(&hdu, fits, "ANNAME", &names)?;
         put(&hdu, fits, "STABXYZ", &cells.positions)?;
         put(&hdu, fits, "NOSTA", &meta.antenna_numbers)?;
         put(&hdu, fits, "MNTSTA", &cells.mounts)?;
         put(&hdu, fits, "STAXOF", &cells.offsets)?;
         put(&hdu, fits, "DIAMETER", &cells.diameters)?;
         for (index, suffix) in ["A", "B"].into_iter().enumerate() {
-            put(
+            put_strings(
                 &hdu,
                 fits,
                 &format!("POLTY{suffix}"),
@@ -330,30 +351,35 @@ fn write_antenna_keywords(
     let epoch = MEpoch::new(time, meta.epoch_reference);
     let frame = meta.frame(meta.time, meta.epoch_reference)?;
     let utc = epoch.convert_to(EpochRef::UTC, &frame).map_err(invalid)?;
-    let iat_utc = epoch
-        .convert_to(EpochRef::TAI, &frame)
-        .map(|tai| (tai.value().as_mjd() - utc.value().as_mjd()) * 86_400.0)
-        .unwrap_or(0.0);
-    let utc_mjd = utc.value().as_mjd();
-    let start = (utc_mjd + iat_utc / 86_400.0).floor();
+    let utc_val = utc.value();
+    let (iat_utc, start) = match epoch.convert_to(EpochRef::TAI, &frame) {
+        Ok(tai) => {
+            let tai_val = tai.value();
+            let diff =
+                ((tai_val.day() - utc_val.day()) + (tai_val.frac() - utc_val.frac())) * 86_400.0;
+            (diff, tai_val.day())
+        }
+        Err(_) => (0.0, utc_val.day()),
+    };
     let (x, y) = frame
-        .polar_motion_for_mjd(utc_mjd.floor())?
+        .polar_motion_for_mjd(utc_val.day())?
         .unwrap_or((0.0, 0.0));
     let polar_m = |arcseconds: f64| 6_356_752.31 * (arcseconds / 3600.0).to_radians();
-    let dut1 = frame.dut1_for_mjd(utc_mjd)?.unwrap_or(0.0);
+    let dut1 = frame.dut1_for_mjd(utc_val.as_mjd())?.unwrap_or(0.0);
     let gst = [start, start + 1.0].map(|day| {
         MEpoch::new(MjdHighPrec::from_mjd(day), EpochRef::UTC)
             .convert_to(EpochRef::GMST1, &frame)
-            .map(|value| value.value().as_mjd())
+            .map(|value| value.value())
     });
     let [gst, next] = gst;
     let gst = gst.map_err(invalid)?;
-    let degrees = 360.0 * (next.map_err(invalid)? - gst);
+    let next = next.map_err(invalid)?;
+    let degrees = 360.0 * ((next.day() - gst.day()) + (next.frac() - gst.frac()));
     for (key, value) in [
         ("ARRAYX", 0.0),
         ("ARRAYY", 0.0),
         ("ARRAYZ", 0.0),
-        ("GSTIA0", 360.0 * gst.fract()),
+        ("GSTIA0", 360.0 * gst.frac()),
         ("DEGPDY", degrees),
         ("FREQ", reference),
         ("POLARX", polar_m(x)),
@@ -366,7 +392,7 @@ fn write_antenna_keywords(
     for (key, value) in [("NUMORB", 0), ("NOPCAL", 0)] {
         hdu.write_key(fits, key, value).map_err(invalid)?;
     }
-    let date = fits_date(meta.time, false);
+    let date = fits_date(meta.time);
     let reference = meta.epoch_reference.to_string();
     for (key, value) in [
         ("RDATE", date.as_str()),
@@ -385,6 +411,8 @@ type Feed = [(String, f32); 2];
 
 fn relevant_feeds(ms: &MeasurementSet, layout: &OutputLayout) -> MsResult<BTreeMap<i32, Feed>> {
     let table = subtable(ms, SubtableId::Feed)?;
+    let angle_units = quantum_units(table, "RECEPTOR_ANGLE");
+    let degrees = Unit::new("deg").map_err(invalid)?;
     let mut feeds = BTreeMap::new();
     for row in 0..table.row_count() {
         let id = i32_cell(table, row, "ANTENNA_ID")?;
@@ -400,8 +428,16 @@ fn relevant_feeds(ms: &MeasurementSet, layout: &OutputLayout) -> MsResult<BTreeM
         };
         let angles = numeric_array(table, row, "RECEPTOR_ANGLE")?;
         let mut hands = std::array::from_fn(|_| (" ".to_owned(), 0.0));
-        for ((hand, pol), angle) in hands.iter_mut().zip(types.iter()).zip(angles) {
-            *hand = (pol.as_str().to_owned(), angle.to_degrees() as f32);
+        for (index, (hand, pol)) in hands.iter_mut().zip(types.iter()).enumerate() {
+            let angle = angles.get(index).copied().unwrap_or(0.0);
+            let unit = angle_units
+                .get(index)
+                .or_else(|| angle_units.first())
+                .map_or("rad", String::as_str);
+            let deg = Quantity::new(angle, unit)
+                .and_then(|value| value.get_value_in(&degrees))
+                .unwrap_or_else(|_| angle.to_degrees());
+            *hand = (pol.as_str().to_owned(), deg as f32);
         }
         feeds.insert(id, hands);
     }
@@ -484,6 +520,10 @@ fn write_source(
 ) -> MsResult<()> {
     let field = subtable(ms, SubtableId::Field)?;
     let fields = fingerprints(field, "NAME")?;
+    let truncated_names = fields
+        .iter()
+        .map(|name| fits_string_key(name, 20))
+        .collect::<Vec<_>>();
     let width = layout.windows.len();
     let hdu = create_table(
         fits,
@@ -531,30 +571,39 @@ fn write_source(
         }
     }
     let sources = ms.subtable(SubtableId::Source);
+    let mut source_rows = BTreeMap::new();
+    if let Some(table) = sources {
+        for index in 0..table.row_count() {
+            if let Ok(source_id) = i32_cell(table, index, "SOURCE_ID") {
+                source_rows.entry(source_id).or_insert(index);
+            }
+        }
+    }
     let mut cells = SourceCells::default();
     for (&id, &number) in &layout.fields {
-        let row = id as usize;
-        let name = fields.get(row).ok_or_else(|| invalid("Invalid field ID"))?;
+        let row = checked_row_index(id, fields.len(), "field")?;
+        let name = &fields[row];
+        let key = &truncated_names[row];
         cells.ids.push(number);
         cells.names.push(name.clone());
         cells.qualifiers.push(
-            if fields.iter().filter(|other| other == &name).count() > 1 {
+            if truncated_names.iter().filter(|other| *other == key).count() > 1 {
                 id
             } else {
                 0
             },
         );
+        let direction_ref = field_direction_ref(field, "PHASE_DIR", row);
+        cells.epochs.push(epoch_from_direction_ref(direction_ref));
         cells.directions.push(direction_degrees(field, row)?);
-        cells.apparent.push(apparent_directions(field, row, meta)?);
+        cells
+            .apparent
+            .push(apparent_directions(field, row, direction_ref, meta)?);
         let source_id = i32_cell(field, row, "SOURCE_ID")?;
-        let source = sources.and_then(|table| {
-            (0..table.row_count())
-                .find(|&index| i32_cell(table, index, "SOURCE_ID").ok() == Some(source_id))
-                .map(|index| (table, index))
-        });
+        let source = sources.zip(source_rows.get(&source_id).copied());
         cells.record_source(source, width)?;
     }
-    cells.write(fits, &hdu, width, layout.windows[0].bandwidth, meta.epoch)
+    cells.write(fits, &hdu, width, layout.windows[0].bandwidth)
 }
 
 #[derive(Default)]
@@ -563,6 +612,7 @@ struct SourceCells {
     names: Vec<String>,
     qualifiers: Vec<i32>,
     codes: Vec<String>,
+    epochs: Vec<f64>,
     directions: Vec<[f64; 2]>,
     apparent: Vec<[f64; 2]>,
     frequencies: Vec<f64>,
@@ -598,20 +648,22 @@ impl SourceCells {
         hdu: &FitsHdu,
         width: usize,
         bandwidth: f64,
-        epoch: f64,
     ) -> MsResult<()> {
         let count = self.ids.len();
+        let cells = width
+            .checked_mul(count)
+            .ok_or_else(|| invalid("AIPS SU table size overflow"))?;
         put(hdu, fits, "ID. NO.", &self.ids)?;
-        put(hdu, fits, "SOURCE", &self.names)?;
+        put_strings(hdu, fits, "SOURCE", &self.names)?;
         put(hdu, fits, "QUAL", &self.qualifiers)?;
-        put(hdu, fits, "CALCODE", &self.codes)?;
-        let flux = vec![0.0f32; width * count];
+        put_strings(hdu, fits, "CALCODE", &self.codes)?;
+        let flux = vec![0.0f32; cells];
         for name in ["IFLUX", "QFLUX", "UFLUX", "VFLUX"] {
             put(hdu, fits, name, &flux)?;
         }
-        put(hdu, fits, "FREQOFF", &vec![0.0f64; width * count])?;
+        put(hdu, fits, "FREQOFF", &vec![0.0f64; cells])?;
         put(hdu, fits, "BANDWIDTH", &vec![bandwidth; count])?;
-        put(hdu, fits, "EPOCH", &vec![epoch; count])?;
+        put(hdu, fits, "EPOCH", &self.epochs)?;
         put(hdu, fits, "RESTFREQ", &self.frequencies)?;
         put(hdu, fits, "LSRVEL", &self.velocities)?;
         for (columns, pairs) in [
@@ -634,22 +686,17 @@ impl SourceCells {
 
 fn proper_motion(table: &Table, row: usize) -> MsResult<[f64; 2]> {
     let column = "PROPER_MOTION";
-    if !table.is_cell_defined(row, column)? {
+    if !has_column(table, column) || !table.is_cell_defined(row, column)? {
         return Ok([0.0; 2]);
     }
     let motion = numeric_array(table, row, column)?;
     let mut values = [0.0; 2];
-    let units = match table
-        .column_keywords(column)
-        .and_then(|record| record.get("QuantumUnits"))
-    {
-        Some(Value::Array(ArrayValue::String(units))) => units.as_slice(),
-        _ => None,
-    };
+    let units = quantum_units(table, column);
     let degrees_per_day = Unit::new("deg/d").map_err(invalid)?;
     for (axis, (output, input)) in values.iter_mut().zip(motion).enumerate() {
         let unit = units
-            .and_then(|names| names.get(axis).or_else(|| names.first()))
+            .get(axis)
+            .or_else(|| units.first())
             .map_or("rad/s", String::as_str);
         // CASA treats a value with unrecognized or incompatible units as deg/d.
         *output = Quantity::new(input, unit)
@@ -659,23 +706,52 @@ fn proper_motion(table: &Table, row: usize) -> MsResult<[f64; 2]> {
     Ok(values)
 }
 
-fn direction_degrees(table: &Table, row: usize) -> MsResult<[f64; 2]> {
-    let ArrayValue::Float64(value) = table.cell_accessor(row, "PHASE_DIR")?.array()? else {
-        return Err(invalid("Invalid phase direction type"));
-    };
-    if value.ndim() != 2 || value.shape()[0] != 2 || value.shape()[1] == 0 {
-        return Err(invalid("Invalid phase direction shape"));
-    }
-    Ok([value[[0, 0]].to_degrees(), value[[1, 0]].to_degrees()])
+pub(super) fn field_direction_ref(table: &Table, column: &str, row: usize) -> DirectionRef {
+    resolve_direction_reference(table, "FIELD", column, row).unwrap_or(DirectionRef::J2000)
 }
 
-fn apparent_directions(table: &Table, row: usize, meta: &ExportHeader) -> MsResult<[f64; 2]> {
-    let angles = direction_degrees(table, row)?.map(f64::to_radians);
-    let reference = measure_ref(table, "PHASE_DIR")
-        .parse::<DirectionRef>()
-        .unwrap_or(DirectionRef::J2000);
+fn epoch_from_direction_ref(reference: DirectionRef) -> f64 {
+    if reference.as_str().contains("1950") {
+        1950.0
+    } else {
+        2000.0
+    }
+}
+
+pub(super) fn direction_radians(table: &Table, row: usize, column: &str) -> MsResult<[f64; 2]> {
+    let ArrayValue::Float64(value) = table.cell_accessor(row, column)?.array()? else {
+        return Err(invalid(format!(
+            "Invalid direction column {column} in FIELD"
+        )));
+    };
+    if value.ndim() != 2 || value.shape()[0] != 2 || value.shape()[1] == 0 {
+        return Err(invalid(format!(
+            "Invalid direction shape in FIELD {column}"
+        )));
+    }
+    let angles = [value[[0, 0]], value[[1, 0]]];
+    if !angles[0].is_finite() || !angles[1].is_finite() {
+        return Err(invalid(format!("Non-finite direction in FIELD {column}")));
+    }
+    Ok(angles)
+}
+
+fn direction_degrees(table: &Table, row: usize) -> MsResult<[f64; 2]> {
+    Ok(direction_radians(table, row, "PHASE_DIR")?.map(f64::to_degrees))
+}
+
+fn apparent_directions(
+    table: &Table,
+    row: usize,
+    reference: DirectionRef,
+    meta: &ExportHeader,
+) -> MsResult<[f64; 2]> {
+    let angles = direction_radians(table, row, "PHASE_DIR")?;
     let direction = MDirection::from_angles(angles[0], angles[1], reference);
     let time = f64_cell(table, row, "TIME")?;
+    if !time.is_finite() {
+        return Err(invalid("Non-finite TIME in FIELD subtable"));
+    }
     let reference = measure_ref(table, "TIME")
         .parse::<EpochRef>()
         .unwrap_or(meta.epoch_reference);
@@ -685,6 +761,31 @@ fn apparent_directions(table: &Table, row: usize, meta: &ExportHeader) -> MsResu
         .map_err(invalid)?;
     let (ra, dec) = direction.as_angles();
     Ok([ra.sin().atan2(ra.cos()).to_degrees(), dec.to_degrees()])
+}
+
+pub(super) fn quantum_units(table: &Table, column: &str) -> Vec<String> {
+    match table
+        .column_keywords(column)
+        .and_then(|record| record.get("QuantumUnits"))
+    {
+        Some(Value::Array(ArrayValue::String(units))) => units
+            .iter()
+            .filter(|unit| !unit.is_empty())
+            .cloned()
+            .collect(),
+        Some(Value::Scalar(ScalarValue::String(unit))) if !unit.is_empty() => vec![unit.clone()],
+        _ => Vec::new(),
+    }
+}
+
+fn fits_string_key(value: &str, width: usize) -> &[u8] {
+    let bytes = value.as_bytes();
+    let truncated = &bytes[..bytes.len().min(width)];
+    let end = truncated
+        .iter()
+        .rposition(|&byte| byte != b' ')
+        .map_or(0, |index| index + 1);
+    &truncated[..end]
 }
 
 fn optional_array_first(table: &Table, row: usize, column: &str) -> f64 {
@@ -771,4 +872,174 @@ pub(super) fn put<T: WritesCol>(
     hdu.write_col(fits, column, values)
         .map(|_| ())
         .map_err(invalid)
+}
+
+/// Write a fixed-width string column after rejecting interior NUL bytes,
+/// avoiding a `CString::into_raw` leak in `fitsio-0.21.10`'s `WritesCol` impl.
+fn put_strings(
+    hdu: &FitsHdu,
+    fits: &mut FitsFile,
+    column: &str,
+    values: &[String],
+) -> MsResult<()> {
+    if values.iter().any(|value| value.as_bytes().contains(&0)) {
+        return Err(invalid(format!(
+            "FITS string column {column} contains an interior NUL byte"
+        )));
+    }
+    put(hdu, fits, column, values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::uvfits_export::export_uvfits;
+    use super::super::uvfits_export::test_support::{
+        add_field, add_main_row, add_spw, base_ms, default_options, set_column_keyword,
+    };
+    use super::*;
+    use crate::subtable_rows::{f64_array, i32_array, s, string_array, subtable_mut};
+    use casa_core::{PrimitiveType, RecordField, RecordValue, Value};
+    use casa_tables::ColumnSchema;
+
+    fn add_phase_dir_varrefcol(ms: &mut MeasurementSet, codes: &[i32]) {
+        let field = subtable_mut(ms, SubtableId::Field).unwrap();
+        field
+            .add_column(
+                ColumnSchema::scalar("PhaseDir_Ref", PrimitiveType::Int32),
+                Some(Value::Scalar(ScalarValue::Int32(0))),
+            )
+            .unwrap();
+        for (row, &code) in codes.iter().enumerate() {
+            field
+                .row_accessor_mut()
+                .set_cell(row, "PhaseDir_Ref", Value::Scalar(ScalarValue::Int32(code)))
+                .unwrap();
+        }
+        let measinfo = Value::Record(RecordValue::new(vec![
+            RecordField::new("type", s("direction")),
+            RecordField::new("VarRefCol", s("PhaseDir_Ref")),
+            RecordField::new("TabRefTypes", string_array(&["J2000", "B1950"], vec![2])),
+            RecordField::new("TabRefCodes", i32_array(&[0, 3], vec![2])),
+        ]));
+        set_column_keyword(field, "PHASE_DIR", "MEASINFO", measinfo);
+    }
+
+    #[test]
+    fn single_source_header_uses_selected_field_and_varrefcol_epoch() {
+        let mut ms = base_ms(&["1", "2"], &[]);
+        add_spw(&mut ms, 2, 1.4e9, 1.0e6, 0);
+        add_field(&mut ms, "CALIB", 10.0, 20.0);
+        add_field(&mut ms, "TARGET_B1950", 30.0, -20.0);
+        add_phase_dir_varrefcol(&mut ms, &[0, 3]);
+        add_main_row(&mut ms, 5.0e9, [0, 1], 0, 0, 0, 2, 2);
+        add_main_row(&mut ms, 5.0e9 + 10.0, [0, 1], 0, 1, 0, 2, 2);
+
+        let mut opts = default_options();
+        opts.selection.msselect = Some("FIELD_ID == 1".to_owned());
+        let layout = OutputLayout::resolve(&ms, &opts).unwrap();
+        let header = ExportHeader::read(&ms, &layout).unwrap();
+        assert_eq!(header.object, "TARGET_B1950");
+        assert!((header.direction_deg[0] - 30.0).abs() < 1e-12);
+        assert!((header.direction_deg[1] + 20.0).abs() < 1e-12);
+        assert_eq!(header.epoch, 1950.0);
+    }
+
+    #[test]
+    fn separate_baselines_triggers_on_subarray_overflow_and_ant128_precision() {
+        for (ant_names, array, expected) in [
+            (["1", "2"], 0, false),
+            (["1", "127"], 5, false),
+            (["128", "129"], 0, false),
+            (["128", "129"], 6, true),
+            (["1", "2"], 100, true),
+            (["256", "2"], 0, true),
+        ] {
+            let mut ms = base_ms(&ant_names, &[]);
+            add_spw(&mut ms, 2, 1.4e9, 1.0e6, 0);
+            add_field(&mut ms, "SRC", 0.0, 0.0);
+            add_main_row(&mut ms, 5.0e9, [0, 1], 0, 0, array, 2, 2);
+            let layout = OutputLayout::resolve(&ms, &default_options()).unwrap();
+            let header = ExportHeader::read(&ms, &layout).unwrap();
+            assert_eq!(
+                header.separate_baselines(),
+                expected,
+                "ant={ant_names:?} array={array}"
+            );
+        }
+    }
+
+    #[test]
+    fn write_source_emits_per_field_epoch_and_20byte_truncated_qualifiers() {
+        let mut ms = base_ms(&["1", "2"], &[]);
+        add_spw(&mut ms, 2, 1.4e9, 1.0e6, 0);
+        add_field(&mut ms, "LONG_SOURCE_PREFIX20_ALPHA", 15.0, 10.0);
+        add_field(&mut ms, "LONG_SOURCE_PREFIX20_BETA", 15.0, 10.0);
+        add_phase_dir_varrefcol(&mut ms, &[0, 3]);
+        add_main_row(&mut ms, 5.0e9, [0, 1], 0, 0, 0, 2, 2);
+        add_main_row(&mut ms, 5.0e9 + 10.0, [0, 1], 0, 1, 0, 2, 2);
+
+        let dir = tempfile::tempdir().unwrap();
+        let fits_path = dir.path().join("multi.uvfits");
+        let mut opts = default_options();
+        opts.multisource = true;
+        export_uvfits(&ms, &fits_path, &opts).unwrap();
+
+        let mut fits = FitsFile::open(&fits_path).unwrap();
+        let su = fits.hdu("AIPS SU").unwrap();
+        let epochs: Vec<f64> = su.read_col(&mut fits, "EPOCH").unwrap();
+        let quals: Vec<i32> = su.read_col(&mut fits, "QUAL").unwrap();
+        let raapp: Vec<f64> = su.read_col(&mut fits, "RAAPP").unwrap();
+        assert_eq!(epochs, vec![2000.0, 1950.0]);
+        assert_eq!(quals, vec![0, 1]);
+        // B1950->APP precession adds ~0.6-0.8 deg in RA relative to J2000 at the same coords.
+        assert!((raapp[1] - raapp[0]).abs() > 0.3);
+    }
+
+    #[test]
+    fn relevant_feeds_honors_degree_units_and_keeps_second_polarization() {
+        let mut ms = base_ms(&["1", "2"], &[]);
+        add_spw(&mut ms, 2, 1.4e9, 1.0e6, 0);
+        add_field(&mut ms, "SRC", 0.0, 0.0);
+        add_main_row(&mut ms, 5.0e9, [0, 1], 0, 0, 0, 2, 2);
+        let feed = subtable_mut(&mut ms, SubtableId::Feed).unwrap();
+        set_column_keyword(
+            feed,
+            "RECEPTOR_ANGLE",
+            "QuantumUnits",
+            string_array(&["deg"], vec![1]),
+        );
+        feed.row_accessor_mut()
+            .set_cell(0, "RECEPTOR_ANGLE", f64_array(&[45.0], vec![1]))
+            .unwrap();
+        let layout = OutputLayout::resolve(&ms, &default_options()).unwrap();
+        let feeds = relevant_feeds(&ms, &layout).unwrap();
+        assert_eq!(feeds[&0][0].0, "X");
+        assert!((feeds[&0][0].1 - 45.0).abs() < 1e-4);
+        assert_eq!(feeds[&0][1].0, "Y");
+        assert_eq!(feeds[&0][1].1, 0.0);
+    }
+
+    #[test]
+    fn put_strings_rejects_interior_nul_and_empty_subtables_error_cleanly() {
+        let mut ms = base_ms(&["A\0B", "2"], &[]);
+        add_spw(&mut ms, 2, 1.4e9, 1.0e6, 0);
+        add_field(&mut ms, "SRC", 0.0, 0.0);
+        add_main_row(&mut ms, 5.0e9, [0, 1], 0, 0, 0, 2, 2);
+        let dir = tempfile::tempdir().unwrap();
+        let err =
+            export_uvfits(&ms, &dir.path().join("nul.uvfits"), &default_options()).unwrap_err();
+        assert!(err.to_string().contains("NUL"));
+
+        let mut empty_ant = base_ms(&[], &[]);
+        add_spw(&mut empty_ant, 2, 1.4e9, 1.0e6, 0);
+        add_field(&mut empty_ant, "SRC", 0.0, 0.0);
+        add_main_row(&mut empty_ant, 5.0e9, [0, 1], 0, 0, 0, 2, 2);
+        let err = export_uvfits(
+            &empty_ant,
+            &dir.path().join("empty.uvfits"),
+            &default_options(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("ANTENNA subtable is empty"));
+    }
 }

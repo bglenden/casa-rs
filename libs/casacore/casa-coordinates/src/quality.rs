@@ -231,22 +231,142 @@ impl CoordinateSystem {
         &self,
         record: &mut RecordValue,
     ) -> Result<(), CoordinateError> {
-        if self.find_coordinate(CoordinateType::Quality).is_none() {
+        let needs_normalization = (0..self.n_coordinates()).any(|index| {
+            matches!(
+                self.coordinate(index),
+                CoordinateModel::Quality(_) | CoordinateModel::System(_)
+            )
+        });
+        if !needs_normalization {
             return Ok(());
         }
         for (index, entry) in self.coordinates_in_record(record)?.into_iter().enumerate() {
-            let CoordinateModel::Quality(quality) = self.coordinate(index) else {
-                continue;
-            };
-            let mut canonical = quality.to_record();
-            if entry.field.starts_with("coordinate") {
-                canonical.upsert(
-                    "coordinate_type",
-                    Value::Scalar(ScalarValue::String("Quality".into())),
-                );
+            match self.coordinate(index) {
+                CoordinateModel::Quality(quality) => {
+                    let mut canonical = quality.to_record();
+                    if entry.field.starts_with("coordinate") {
+                        canonical.upsert(
+                            "coordinate_type",
+                            Value::Scalar(ScalarValue::String("Quality".into())),
+                        );
+                    }
+                    record.upsert(entry.field, Value::Record(canonical));
+                }
+                CoordinateModel::System(child) => {
+                    if let Some(Value::Record(child_record)) = record.get_mut(&entry.field) {
+                        child.normalize_quality_records(child_record)?;
+                    }
+                }
+                _ => {}
             }
-            record.upsert(entry.field, Value::Record(canonical));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::LinearCoordinate;
+
+    fn quality_rec(axes: &[&str], labels: &[&str]) -> RecordValue {
+        let mut rec = RecordValue::default();
+        rec.upsert(
+            "axes",
+            Value::Array(ArrayValue::from_string_vec(
+                axes.iter().map(|&s| s.to_owned()).collect(),
+            )),
+        );
+        rec.upsert(
+            "quality",
+            Value::Array(ArrayValue::from_string_vec(
+                labels.iter().map(|&s| s.to_owned()).collect(),
+            )),
+        );
+        rec
+    }
+
+    #[test]
+    fn quality_type_conversions_cover_all_planes() {
+        assert_eq!(QualityType::from_name("data"), QualityType::Data);
+        assert_eq!(QualityType::from_name("ERROR"), QualityType::Error);
+        assert_eq!(QualityType::from_name("other"), QualityType::Undefined);
+        assert_eq!(QualityType::Data.name(), "DATA");
+        assert_eq!(QualityType::Error.name(), "ERROR");
+        assert_eq!(QualityType::Undefined.name(), "??");
+        assert_eq!(QualityType::from_world(1.0), QualityType::Data);
+        assert_eq!(QualityType::from_world(1.5), QualityType::Error);
+        assert_eq!(QualityType::from_world(f64::NAN), QualityType::Undefined);
+        assert_eq!(
+            QualityType::from_world(f64::INFINITY),
+            QualityType::Undefined
+        );
+    }
+
+    #[test]
+    fn quality_from_record_validates_and_converts() {
+        let coord =
+            QualityCoordinate::from_record(&quality_rec(&["Plane"], &["error", "DATA"])).unwrap();
+        assert_eq!(coord.axis_names(), vec!["Plane"]);
+        assert_eq!(coord.values(), &[QualityType::Error, QualityType::Data]);
+        assert_eq!(coord.to_world(&[0.0]).unwrap(), vec![2.0]);
+        assert_eq!(coord.to_world(&[1.0]).unwrap(), vec![1.0]);
+        assert_eq!(coord.to_pixel(&[2.0]).unwrap(), vec![0.0]);
+        assert_eq!(coord.to_pixel(&[1.0]).unwrap(), vec![1.0]);
+        assert!(coord.to_world(&[1.5]).is_err());
+        assert!(coord.to_world(&[f64::NAN]).is_err());
+        assert!(coord.to_pixel(&[f64::NAN]).is_err());
+        assert!(coord.to_pixel(&[0.0]).is_err());
+
+        // Wrong axis-name count retains default "Quality".
+        let default_name =
+            QualityCoordinate::from_record(&quality_rec(&["A", "B"], &["DATA"])).unwrap();
+        assert_eq!(default_name.axis_names(), vec!["Quality"]);
+
+        // Empty and duplicate labels are rejected.
+        assert!(QualityCoordinate::from_record(&quality_rec(&["Quality"], &[])).is_err());
+        assert!(
+            QualityCoordinate::from_record(&quality_rec(&["Quality"], &["DATA", "data"])).is_err()
+        );
+        assert!(
+            QualityCoordinate::from_record(&quality_rec(&["Quality"], &["foo", "bar"])).is_err()
+        );
+    }
+
+    #[test]
+    fn normalize_quality_records_recurses_into_nested_systems() {
+        let quality =
+            QualityCoordinate::from_record(&quality_rec(&["Quality"], &["error", "data"])).unwrap();
+        let mut child = CoordinateSystem::new();
+        child.add_coordinate(LinearCoordinate::new(1, vec!["X".into()], vec!["m".into()]));
+        child.add_coordinate(quality);
+
+        let mut parent = CoordinateSystem::new();
+        parent.add_coordinate(child);
+
+        let mut record = parent.to_record();
+        // Replace nested quality subrecord with minimal non-canonical form.
+        if let Some(Value::Record(nested)) = record.get_mut("coordsys0") {
+            nested.upsert(
+                "quality1",
+                Value::Record(quality_rec(&["Quality"], &["error", "data"])),
+            );
+        }
+        parent.normalize_quality_records(&mut record).unwrap();
+        let Some(Value::Record(nested)) = record.get("coordsys0") else {
+            panic!("missing nested coordsys0");
+        };
+        let Some(Value::Record(qrec)) = nested.get("quality1") else {
+            panic!("missing nested quality1");
+        };
+        assert!(qrec.get("crval").is_some());
+        assert!(qrec.get("pc").is_some());
+        assert_eq!(
+            qrec.get("quality"),
+            Some(&Value::Array(ArrayValue::from_string_vec(vec![
+                "ERROR".into(),
+                "DATA".into(),
+            ])))
+        );
     }
 }

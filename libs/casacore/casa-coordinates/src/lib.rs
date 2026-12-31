@@ -22,6 +22,7 @@
 //! - [`StokesCoordinate`] — 1-axis Stokes parameter (I, Q, U, V, etc.).
 //! - [`LinearCoordinate`] — N-axis general linear mapping.
 //! - [`TabularCoordinate`] — 1-axis with a lookup table and interpolation.
+//! - [`QualityCoordinate`] — 1-axis discrete data/error quality planes.
 //!
 //! The [`Projection`] type provides the spherical map projections (SIN, TAN,
 //! ARC, CAR, SFL, etc.) used by [`DirectionCoordinate`].

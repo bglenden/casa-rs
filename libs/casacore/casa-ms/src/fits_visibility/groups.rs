@@ -15,11 +15,56 @@ use fitsio::{
 };
 use ndarray::{Array1, Array2, ShapeBuilder};
 
-use crate::{MsError, MsResult};
+use super::invalid;
+use crate::MsResult;
 
 const SECONDS_PER_DAY: f64 = 86_400.0;
 const MJD_ZERO_JULIAN_DATE: f64 = 2_400_000.5;
 const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+
+pub(super) fn is_aips_extension(name: &str, code: &str) -> bool {
+    let name = name.trim();
+    name.eq_ignore_ascii_case(code)
+        || (name
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("AIPS"))
+            && name[4..]
+                .bytes()
+                .next()
+                .is_some_and(|byte| byte.is_ascii_whitespace())
+            && name[4..].trim().eq_ignore_ascii_case(code))
+}
+
+fn rounded_id(value: f64, label: &str) -> MsResult<i32> {
+    if !value.is_finite() {
+        return Err(invalid(format!("Non-finite UVFITS {label} parameter")));
+    }
+    let rounded = value.round();
+    if rounded < f64::from(i32::MIN) || rounded > f64::from(i32::MAX) {
+        return Err(invalid(format!("UVFITS {label} parameter out of range")));
+    }
+    Ok(rounded as i32)
+}
+
+fn decode_packed_baseline(value: f64) -> MsResult<([i32; 2], i32)> {
+    if !value.is_finite() || value < 0.0 {
+        return Err(invalid("Invalid BASELINE in UVFITS group"));
+    }
+    let scaled = (value * 100.0).round();
+    if scaled > f64::from(i32::MAX) * 100.0 {
+        return Err(invalid("UVFITS BASELINE out of range"));
+    }
+    let scaled = scaled as i64;
+    let packed = i32::try_from(scaled / 100).map_err(invalid)?;
+    let array = (scaled % 100) as i32;
+    let antennas = if packed > 65_536 {
+        let extended = packed - 65_536;
+        [extended / 2048, extended % 2048]
+    } else {
+        [packed / 256, packed % 256]
+    };
+    Ok((antennas, array))
+}
 
 pub(super) struct Axis {
     name: String,
@@ -73,14 +118,14 @@ impl GroupParameters {
                 .ok_or_else(|| invalid(format!("Missing UVFITS {label} group parameter")))
         });
         let [u, v, w] = uvw;
-        let mut date = vec![required("DATE")?];
-        if let Some((index, _)) = parameters
+        let date: Vec<usize> = parameters
             .iter()
             .enumerate()
-            .skip(date[0] + 1)
-            .find(|(_, parameter)| parameter.name == "DATE")
-        {
-            date.push(index);
+            .filter(|(_, parameter)| parameter.name == "DATE")
+            .map(|(index, _)| index)
+            .collect();
+        if date.is_empty() {
+            return Err(invalid("Missing UVFITS DATE group parameter"));
         }
         let baseline = match position("BASELINE") {
             Some(index) => Baseline::Packed(index),
@@ -100,31 +145,52 @@ impl GroupParameters {
     }
 
     fn metadata(&self, values: &[f64]) -> MsResult<GroupMetadata> {
-        let date = values[self.date[0]] - MJD_ZERO_JULIAN_DATE;
-        let remainder = self.date.get(1).map_or(0.0, |&index| values[index]);
+        let major = self.date.iter().copied().fold(self.date[0], |best, index| {
+            if values[index].abs() > values[best].abs() {
+                index
+            } else {
+                best
+            }
+        });
+        let date = values[major] - MJD_ZERO_JULIAN_DATE;
+        let remainder: f64 = self
+            .date
+            .iter()
+            .copied()
+            .filter(|&index| index != major)
+            .map(|index| values[index])
+            .sum();
         let time = (date + remainder) * SECONDS_PER_DAY;
         let (antennas, array) = match self.baseline {
-            Baseline::Packed(index) => {
-                let value = values[index] as f32;
-                let packed = value as i32;
-                let array = (100.0 * (f64::from(value) - f64::from(packed) + 0.001)) as i32;
-                ([packed / 256, packed % 256], array)
+            Baseline::Packed(index) => decode_packed_baseline(values[index])?,
+            Baseline::Separate { antennas, array } => {
+                let ant1 = rounded_id(values[antennas[0]], "ANTENNA1")?;
+                let ant2 = rounded_id(values[antennas[1]], "ANTENNA2")?;
+                let subarray = rounded_id(values[array], "SUBARRAY")?;
+                if subarray < 1 {
+                    return Err(invalid("Invalid SUBARRAY in UVFITS group"));
+                }
+                ([ant1, ant2], subarray - 1)
             }
-            Baseline::Separate { antennas, array } => (
-                antennas.map(|index| values[index] as i32),
-                values[array] as i32 - 1,
-            ),
         };
-        let field = self.source.map_or(1, |index| values[index] as i32);
-        let frequency = self.frequency.map_or(1, |index| values[index] as i32);
+        let field = self
+            .source
+            .map_or(Ok(1), |index| rounded_id(values[index], "SOURCE"))?;
+        let frequency = self
+            .frequency
+            .map_or(Ok(1), |index| rounded_id(values[index], "FREQSEL"))?;
+        let uvw = self.uvw.map(|index| values[index] * SPEED_OF_LIGHT);
+        let interval = self.interval.map(|index| values[index]);
         if !time.is_finite()
+            || !uvw.iter().all(|value| value.is_finite())
+            || interval.is_some_and(|value| !value.is_finite() || value < 0.0)
             || antennas.iter().any(|&antenna| antenna < 1)
             || array < 0
             || field < 1
             || frequency < 1
         {
             return Err(invalid(
-                "Invalid time, antenna, array, source or frequency in UVFITS group",
+                "Invalid time, UVW, interval, antenna, array, source or frequency in UVFITS group",
             ));
         }
         Ok(GroupMetadata {
@@ -133,8 +199,8 @@ impl GroupParameters {
             array,
             field: field - 1,
             frequency: frequency - 1,
-            uvw: self.uvw.map(|index| values[index] * SPEED_OF_LIGHT),
-            interval: self.interval.map(|index| values[index]),
+            uvw,
+            interval,
         })
     }
 }
@@ -196,7 +262,7 @@ impl GroupLayout {
         };
         let mut axes = Vec::new();
         let mut stride = 1usize;
-        for (number, length) in (1..).zip(dim.trim_matches(['(', ')']).split(',')) {
+        for (number, length) in (1..).zip(dim.trim().trim_matches(['(', ')']).split(',')) {
             let length = length.trim().parse::<usize>().map_err(invalid)?;
             if length == 0 {
                 return Err(invalid("Zero axis length in UVFITS visibility table"));
@@ -222,6 +288,11 @@ impl GroupLayout {
     }
 
     fn from_axes(mut axes: Vec<Axis>, stride: usize, binary: bool) -> MsResult<Self> {
+        if axes.iter().any(|axis| {
+            !axis.reference.is_finite() || !axis.pixel.is_finite() || !axis.increment.is_finite()
+        }) {
+            return Err(invalid("Non-finite axis WCS keyword in UVFITS header"));
+        }
         let direction_deg = ["RA", "DEC"].map(|name| {
             axes.iter()
                 .find(|axis| {
@@ -283,31 +354,46 @@ impl GroupLayout {
         let mut data = Vec::with_capacity(length);
         let mut weight_spectrum = Vec::with_capacity(length);
         let mut flag = Vec::with_capacity(length);
-        let mut weight = Array1::<f32>::zeros(correlations);
+        let mut weight_sum = vec![0.0_f64; correlations];
         let window_offset = window * self.window_stride;
         for channel in 0..channels {
             let base = window_offset + channel * self.frequency.stride;
             for (correlation, &input) in self.input_corr_order.iter().enumerate() {
                 let offset = base + input * self.corr_stride;
                 let value = &samples[offset..offset + 3];
-                let unsigned_weight = value[2].abs();
-                data.push(Complex32::new(value[0], value[1]));
-                flag.push(value[2] <= 0.0);
+                let re = value[0];
+                let im = value[1];
+                let raw_weight = value[2];
+                let finite_weight = raw_weight.is_finite();
+                let flagged =
+                    !finite_weight || raw_weight <= 0.0 || !re.is_finite() || !im.is_finite();
+                let unsigned_weight = if finite_weight { raw_weight.abs() } else { 0.0 };
+                data.push(Complex32::new(re, im));
+                flag.push(flagged);
                 weight_spectrum.push(unsigned_weight);
-                weight[correlation] += unsigned_weight;
+                weight_sum[correlation] += f64::from(unsigned_weight);
             }
         }
         let data = Array2::from_shape_vec(shape, data).expect("one visibility per cell");
         let flag = Array2::from_shape_vec(shape, flag).expect("one flag per cell");
         let weight_spectrum =
             Array2::from_shape_vec(shape, weight_spectrum).expect("one weight per cell");
-        let sigma = weight.mapv(|value| {
-            if value > 0.0 {
-                f64::from(value).recip().sqrt() as f32
+        let weight = Array1::from_iter(weight_sum.iter().map(|&sum| {
+            if sum.is_finite() && sum <= f64::from(f32::MAX) {
+                sum as f32
+            } else if sum.is_finite() {
+                f32::MAX
             } else {
                 0.0
             }
-        });
+        }));
+        let sigma = Array1::from_iter(weight_sum.iter().map(|&sum| {
+            if sum > 0.0 && sum.is_finite() {
+                sum.recip().sqrt() as f32
+            } else {
+                0.0
+            }
+        }));
         GroupVisibility {
             data,
             weight_spectrum,
@@ -361,14 +447,24 @@ impl RandomGroups {
             .map(|index| {
                 let key = |prefix| format!("{prefix}{index}");
                 let name: String = primary.read_key(fits, &key("PTYPE")).map_err(invalid)?;
+                let scale: f64 = optional_key(&primary, fits, &key("PSCAL"))?.unwrap_or(1.0);
+                let zero: f64 = optional_key(&primary, fits, &key("PZERO"))?.unwrap_or_default();
+                if !scale.is_finite() || !zero.is_finite() {
+                    return Err(invalid(format!(
+                        "Non-finite PSCAL/PZERO for UVFITS parameter {index}"
+                    )));
+                }
                 Ok(Parameter {
                     name: name.trim_end().to_owned(),
-                    scale: optional_key(&primary, fits, &key("PSCAL"))?.unwrap_or(1.0),
-                    zero: optional_key(&primary, fits, &key("PZERO"))?.unwrap_or_default(),
+                    scale,
+                    zero,
                 })
             })
             .collect::<MsResult<Vec<_>>>()?;
         let indices = GroupParameters::resolve(&parameters)?;
+        let mut values = Vec::new();
+        values.try_reserve_exact(parameter_count).map_err(invalid)?;
+        values.resize(parameter_count, 0.0);
         let mut samples = Vec::new();
         samples
             .try_reserve_exact(layout.sample_count)
@@ -379,7 +475,7 @@ impl RandomGroups {
             count,
             parameters,
             indices,
-            values: vec![0.0; parameter_count],
+            values,
             samples,
         })
     }
@@ -396,6 +492,8 @@ impl RandomGroups {
         let mut any_null = 0;
         // SAFETY: FitsFile owns the open, exclusive handle. Both arrays have
         // the lengths passed to CFITSIO, and the primary HDU is selected.
+        // Passing NaN as nulval enables BLANK detection for integer BITPIX=16/32
+        // while preserving IEEE NaN for BITPIX=-32.
         unsafe {
             let handle = fits.as_raw();
             sys::ffggpd(
@@ -411,7 +509,7 @@ impl RandomGroups {
                 group,
                 1,
                 sample_count,
-                0.0,
+                f32::NAN,
                 self.samples.as_mut_ptr(),
                 &mut any_null,
                 &mut status,
@@ -485,7 +583,7 @@ pub(super) struct BinaryGroups {
     hdu: FitsHdu,
     layout: GroupLayout,
     rows: usize,
-    columns: Vec<String>,
+    column_numbers: Vec<i32>,
     parameters: GroupParameters,
     values: Vec<f64>,
     samples: Vec<f32>,
@@ -497,7 +595,9 @@ impl BinaryGroups {
     fn open(fits: &mut FitsFile) -> MsResult<Self> {
         let count = fits.num_hdus().map_err(invalid)?;
         for index in 1..count {
-            if !binary_extension_name(fits, index)?.is_some_and(|name| name.contains("UV")) {
+            if !binary_extension_name(fits, index)?
+                .is_some_and(|name| is_aips_extension(&name, "UV"))
+            {
                 continue;
             }
             let hdu = binary_extension(fits, index)?;
@@ -521,18 +621,24 @@ impl BinaryGroups {
                 ));
             }
             let rows = *num_rows;
+            if rows == 0 {
+                return Err(invalid("UVFITS binary visibility table has zero rows"));
+            }
             let keys = [
                 "BASELINE", "ANTENNA1", "ANTENNA2", "SUBARRAY", "DATE", "SOURCE", "FREQSEL",
+                "INTTIM",
             ];
-            let columns = column_descriptions
+            let selected = column_descriptions
                 .iter()
-                .filter(|col| {
+                .enumerate()
+                .filter(|(_, col)| {
                     let name = col.name.as_str();
                     keys.contains(&name) || ["UU", "VV", "WW"].iter().any(|key| name.contains(key))
                 })
-                .map(|col| {
+                .map(|(col_index, col)| {
                     if col.data_type.repeat == 1 {
-                        Ok(col.name.clone())
+                        let col_num = i32::try_from(col_index + 1).map_err(invalid)?;
+                        Ok((col_num, col.name.clone()))
                     } else {
                         Err(invalid(format!(
                             "UVFITS column {} must be scalar",
@@ -541,21 +647,22 @@ impl BinaryGroups {
                     }
                 })
                 .collect::<MsResult<Vec<_>>>()?;
-            let definitions = columns
-                .iter()
-                .map(|name| Parameter {
-                    name: name.clone(),
+            let column_numbers = selected.iter().map(|&(col_num, _)| col_num).collect();
+            let definitions = selected
+                .into_iter()
+                .map(|(_, name)| Parameter {
+                    name,
                     scale: 1.0,
                     zero: 0.0,
                 })
                 .collect::<Vec<_>>();
             let parameters = GroupParameters::resolve(&definitions)?;
-            let values = vec![0.0; columns.len()];
+            let values = vec![0.0; definitions.len()];
             return Ok(Self {
                 hdu,
                 layout,
                 rows,
-                columns,
+                column_numbers,
                 parameters,
                 values,
                 samples: Vec::new(),
@@ -578,19 +685,16 @@ impl BinaryGroups {
                 .hdu
                 .read_col_range(fits, "VISIBILITIES", &block)
                 .map_err(invalid)?;
-            if self.samples.len() != block.len() * self.layout.sample_count {
+            if block.len().checked_mul(self.layout.sample_count) != Some(self.samples.len()) {
                 return Err(invalid(
                     "UVFITS binary visibility row does not match its TDIM",
                 ));
             }
+            fits.hdu(self.hdu.number).map_err(invalid)?;
             self.block_columns = self
-                .columns
+                .column_numbers
                 .iter()
-                .map(|column| {
-                    self.hdu
-                        .read_col_range(fits, column, &block)
-                        .map_err(invalid)
-                })
+                .map(|&column| read_f64_column_range(fits, column, &block))
                 .collect::<MsResult<Vec<_>>>()?;
             self.block = block;
         }
@@ -610,13 +714,59 @@ impl BinaryGroups {
     }
 }
 
+fn read_f64_column_range(
+    fits: &mut FitsFile,
+    column: i32,
+    rows: &Range<usize>,
+) -> MsResult<Vec<f64>> {
+    let count = rows.len();
+    let mut out = Vec::new();
+    out.try_reserve_exact(count).map_err(invalid)?;
+    out.resize(count, 0.0);
+    if count == 0 {
+        return Ok(out);
+    }
+    let first_row = i64::try_from(rows.start + 1).map_err(invalid)?;
+    let nelem = i64::try_from(count).map_err(invalid)?;
+    let mut status = 0;
+    let mut any_null = 0;
+    // SAFETY: the caller selected the binary table HDU, `column` is a valid
+    // 1-based scalar column, and `out` has length `count == nelem`.
+    unsafe {
+        sys::ffgcvd(
+            fits.as_raw(),
+            column,
+            first_row,
+            1,
+            nelem,
+            f64::NAN,
+            out.as_mut_ptr(),
+            &mut any_null,
+            &mut status,
+        );
+    }
+    errors::check_status(status).map_err(invalid)?;
+    Ok(out)
+}
+
 fn correlation_order(stokes: &Axis, binary: bool) -> MsResult<(Vec<Correlation>, Vec<usize>)> {
     if stokes.length > 12 {
         return Err(invalid("Too many UVFITS Stokes values"));
     }
     let inputs = (0..stokes.length)
         .map(|index| {
-            let code = (stokes.coordinate(index) + 0.5).floor() as i32;
+            let value = stokes.coordinate(index);
+            let rounded = value.round();
+            if !value.is_finite()
+                || (value - rounded).abs() > 1e-3
+                || rounded < f64::from(i32::MIN)
+                || rounded > f64::from(i32::MAX)
+            {
+                return Err(invalid(format!(
+                    "Non-integer UVFITS Stokes coordinate {value}"
+                )));
+            }
+            let code = rounded as i32;
             let correlation = fits_correlation(code, binary)?;
             Ok((correlation, index))
         })
@@ -671,9 +821,19 @@ pub fn binary_extension_name(fits: &mut FitsFile, index: usize) -> MsResult<Opti
 /// Read a recognized binary table after checking the descriptor types supported by fitsio.
 #[doc(hidden)]
 pub fn binary_extension(fits: &mut FitsFile, index: usize) -> MsResult<FitsHdu> {
-    let mut fields = 0;
+    let number = i32::try_from(index + 1).map_err(invalid)?;
+    let mut typ = 0;
     let mut status = 0;
-    // SAFETY: the live FITS handle is positioned on the binary extension by the caller.
+    // SAFETY: the live FITS handle belongs to fits and CFITSIO writes one int to each output.
+    unsafe { sys::ffmahd(fits.as_raw(), number, &mut typ, &mut status) };
+    errors::check_status(status).map_err(invalid)?;
+    if typ != sys::BINARY_TBL as i32 {
+        return Err(invalid(format!(
+            "FITS HDU {number} is not a binary table extension"
+        )));
+    }
+    let mut fields = 0;
+    // SAFETY: the live FITS handle is now positioned on the binary extension.
     unsafe { sys::ffgncl(fits.as_raw(), &mut fields, &mut status) };
     errors::check_status(status).map_err(invalid)?;
     for column in 1..=fields {
@@ -794,6 +954,260 @@ pub fn open_file(path: &Path) -> MsResult<FitsFile> {
     }
 }
 
-fn invalid(error: impl std::fmt::Display) -> MsError {
-    MsError::InvalidInput(error.to_string())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn param(name: &str) -> Parameter {
+        Parameter {
+            name: name.to_owned(),
+            scale: 1.0,
+            zero: 0.0,
+        }
+    }
+
+    #[test]
+    fn packed_baseline_decodes_256_subarrays_and_2048_extended() {
+        for ant1 in 128..=255 {
+            for array in 0..100 {
+                let wire = (f64::from(ant1 * 256 + 1) + f64::from(array) * 0.01) as f32;
+                let (ants, got_array) = decode_packed_baseline(f64::from(wire)).unwrap();
+                assert_eq!(ants, [ant1, 1], "ant1={ant1} array={array}");
+                assert_eq!(got_array, array, "ant1={ant1} array={array}");
+            }
+        }
+        // Slight under-representation from PSCAL/PZERO rounds cleanly.
+        assert_eq!(decode_packed_baseline(257.9999).unwrap(), ([1, 2], 0));
+        // AIPS/MIRIAD/CASA 2048-encoding for > 255 antennas.
+        let ext1 = f64::from(65_536 + 2048 * 256 + 257);
+        assert_eq!(decode_packed_baseline(ext1).unwrap(), ([256, 257], 0));
+        let ext2 = f64::from(65_536 + 2048 + 300) + 0.02;
+        assert_eq!(decode_packed_baseline(ext2).unwrap(), ([1, 300], 2));
+        let ext_max = f64::from(65_536 + 2048 * 2047 + 2047);
+        assert_eq!(decode_packed_baseline(ext_max).unwrap(), ([2047, 2047], 0));
+        // Out-of-range / non-finite values fail cleanly.
+        for bad in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e15] {
+            assert!(decode_packed_baseline(bad).is_err(), "bad={bad}");
+        }
+    }
+
+    #[test]
+    fn separate_baseline_and_parameters_validate_non_finite_and_round() {
+        let defs = [
+            param("UU"),
+            param("VV"),
+            param("WW"),
+            param("DATE"),
+            param("ANTENNA1"),
+            param("ANTENNA2"),
+            param("SUBARRAY"),
+            param("SOURCE"),
+            param("FREQSEL"),
+            param("INTTIM"),
+        ];
+        let params = GroupParameters::resolve(&defs).unwrap();
+        let meta = params
+            .metadata(&[
+                1e-7,
+                2e-7,
+                -3e-7,
+                2_453_624.5,
+                1.99999,
+                3.00001,
+                2.0,
+                1.0,
+                1.0,
+                10.0,
+            ])
+            .unwrap();
+        assert_eq!(meta.antennas, [1, 2]);
+        assert_eq!(meta.array, 1);
+        assert_eq!(meta.interval, Some(10.0));
+        assert!((meta.uvw[0] - 1e-7 * SPEED_OF_LIGHT).abs() < 1e-9);
+
+        // SUBARRAY = -Inf previously overflowed i32::MIN - 1.
+        assert!(
+            params
+                .metadata(&[
+                    0.0,
+                    0.0,
+                    0.0,
+                    2_453_624.5,
+                    1.0,
+                    2.0,
+                    f64::NEG_INFINITY,
+                    1.0,
+                    1.0,
+                    1.0
+                ])
+                .is_err()
+        );
+        // Non-finite UVW or negative INTTIM rejected.
+        assert!(
+            params
+                .metadata(&[
+                    f64::NAN,
+                    0.0,
+                    0.0,
+                    2_453_624.5,
+                    1.0,
+                    2.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0
+                ])
+                .is_err()
+        );
+        assert!(
+            params
+                .metadata(&[0.0, 0.0, 0.0, 2_453_624.5, 1.0, 2.0, 1.0, 1.0, 1.0, -0.5])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn date_split_preserves_precision_regardless_of_order_and_supports_three_terms() {
+        let defs2 = [
+            param("UU"),
+            param("VV"),
+            param("WW"),
+            param("DATE"),
+            param("DATE"),
+            param("BASELINE"),
+        ];
+        let p2 = GroupParameters::resolve(&defs2).unwrap();
+        let frac = 0.123_456_789_012_345;
+        let forward = p2
+            .metadata(&[0.0, 0.0, 0.0, 2_453_624.5, frac, 258.0])
+            .unwrap()
+            .time;
+        let reversed = p2
+            .metadata(&[0.0, 0.0, 0.0, frac, 2_453_624.5, 258.0])
+            .unwrap()
+            .time;
+        assert!(
+            (forward - reversed).abs() < 1e-9,
+            "forward={forward} reversed={reversed}"
+        );
+
+        let defs3 = [
+            param("UU"),
+            param("VV"),
+            param("WW"),
+            param("DATE"),
+            param("DATE"),
+            param("DATE"),
+            param("BASELINE"),
+        ];
+        let p3 = GroupParameters::resolve(&defs3).unwrap();
+        let three = p3
+            .metadata(&[0.0, 0.0, 0.0, 2_453_624.5, 0.25, 0.125, 258.0])
+            .unwrap()
+            .time;
+        assert_eq!(three, (53_624.0 + 0.375) * SECONDS_PER_DAY);
+    }
+
+    #[test]
+    fn visibility_flags_nan_and_inf_without_poisoning_weights() {
+        let axes = vec![
+            Axis {
+                name: "COMPLEX".into(),
+                length: 3,
+                reference: 1.0,
+                pixel: 1.0,
+                increment: 1.0,
+                stride: 1,
+            },
+            Axis {
+                name: "STOKES".into(),
+                length: 1,
+                reference: -1.0,
+                pixel: 1.0,
+                increment: -1.0,
+                stride: 3,
+            },
+            Axis {
+                name: "FREQ".into(),
+                length: 5,
+                reference: 1.4e9,
+                pixel: 1.0,
+                increment: 1e6,
+                stride: 3,
+            },
+            Axis {
+                name: "RA".into(),
+                length: 1,
+                reference: 0.0,
+                pixel: 1.0,
+                increment: 1.0,
+                stride: 15,
+            },
+            Axis {
+                name: "DEC".into(),
+                length: 1,
+                reference: 0.0,
+                pixel: 1.0,
+                increment: 1.0,
+                stride: 15,
+            },
+        ];
+        let layout = GroupLayout::from_axes(axes, 15, false).unwrap();
+        let samples = [
+            1.0,
+            2.0,
+            4.0, // ch0: valid, weight 4
+            3.0,
+            4.0,
+            f32::NAN, // ch1: NaN weight -> flagged, weight 0
+            5.0,
+            6.0,
+            f32::NEG_INFINITY, // ch2: -Inf weight -> flagged, weight 0
+            f32::NAN,
+            8.0,
+            5.0, // ch3: NaN visibility -> flagged, weight 5
+            9.0,
+            10.0,
+            -7.0, // ch4: finite negative weight -> flagged, |w| = 7
+        ];
+        let vis = layout.visibility(&samples, 0);
+        assert_eq!(
+            vis.flag.as_slice_memory_order().unwrap(),
+            &[false, true, true, true, true]
+        );
+        assert_eq!(
+            vis.weight_spectrum.as_slice_memory_order().unwrap(),
+            &[4.0, 0.0, 0.0, 5.0, 7.0]
+        );
+        assert_eq!(vis.weight[0], 16.0);
+        assert!((vis.sigma[0] - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn aips_extension_matching_and_stokes_validation() {
+        for valid in ["AIPS AN", "AIPS  FQ", "su", "aips\tsy", "AIPS UV", "UV"] {
+            let code = valid.split_whitespace().last().unwrap();
+            assert!(is_aips_extension(valid, code), "valid={valid}");
+        }
+        for bogus in [
+            ("BANDPASS", "AN"),
+            ("SCAN", "AN"),
+            ("SUMMARY", "SU"),
+            ("SUBARRAY", "SU"),
+            ("SYSCAL", "SY"),
+            ("AIPSAN", "AN"),
+            ("UNRELATED", "UV"),
+        ] {
+            assert!(!is_aips_extension(bogus.0, bogus.1), "bogus={bogus:?}");
+        }
+        let fractional_stokes = Axis {
+            name: "STOKES".into(),
+            length: 1,
+            reference: -1.4,
+            pixel: 1.0,
+            increment: 1.0,
+            stride: 3,
+        };
+        assert!(correlation_order(&fractional_stokes, false).is_err());
+    }
 }

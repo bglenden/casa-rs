@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Stateful CASA `vpmanager` engine (`VpManager`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -14,54 +15,55 @@ use ndarray::ArrayD;
 
 use super::antresp::{
     AntennaFunctionType, AntennaResponseRow, create_antenna_responses, lookup_response_image,
-    observatory_antenna_responses_path, parse_direction_azel_rad, parse_epoch_seconds,
-    parse_freq_hz, read_antenna_responses,
+    matching_antenna_types, observatory_antenna_responses_path, parse_direction,
+    parse_epoch_seconds, parse_freq_measure, read_antenna_responses, resolve_obs_azel_rad,
+    resolve_obs_topo_freq_hz,
 };
 use super::{VoltagePatternError, VoltagePatternTable};
 
 /// Built-in CASA telescopes and their canned PB classes (`tel_and_anttype` -> `-1`).
-const CANNED_TELESCOPES: [(&str, &str, bool); 41] = [
-    ("ACA", "AIRY", true),
-    ("ALMA", "AIRY", false),
-    ("ALMASD", "AIRY", true),
-    ("ATA", "AIRY", true),
-    ("ATCA", "INVERSE POLYNOMIAL", true),
-    ("ATCA_16", "INVERSE POLYNOMIAL", true),
-    ("ATCA_C", "INVERSE POLYNOMIAL", true),
-    ("ATCA_C_RI", "NUMERIC", true),
-    ("ATCA_K", "INVERSE POLYNOMIAL", true),
-    ("ATCA_L1", "INVERSE POLYNOMIAL", true),
-    ("ATCA_L2", "POLYNOMIAL", true),
-    ("ATCA_L3", "POLYNOMIAL", true),
-    ("ATCA_Q", "INVERSE POLYNOMIAL", true),
-    ("ATCA_S", "INVERSE POLYNOMIAL", true),
-    ("ATCA_W", "INVERSE POLYNOMIAL", true),
-    ("ATCA_X", "INVERSE POLYNOMIAL", true),
-    ("EVLA", "POLYNOMIAL", true),
-    ("GBT", "POLYNOMIAL", true),
-    ("GMRT", "NUMERIC", true),
-    ("HATCREEK", "GAUSSIAN", true),
-    ("IRAM30M", "AIRY", true),
-    ("IRAMPDB", "AIRY", true),
-    ("NGVLA", "AIRY", true),
-    ("NRAO12M", "NUMERIC", true),
-    ("OVRO", "NUMERIC", true),
-    ("SMA", "NUMERIC", true),
-    ("UNKNOWN", "NUMERIC", true),
-    ("VLA", "POLYNOMIAL", true),
-    ("VLA_2NULL", "AIRY", true),
-    ("VLA_4", "AIRY", true),
-    ("VLA_C", "AIRY", true),
-    ("VLA_INVERSE", "INVERSE POLYNOMIAL", true),
-    ("VLA_K", "AIRY", true),
-    ("VLA_L", "AIRY", true),
-    ("VLA_NVSS", "AIRY", true),
-    ("VLA_P", "AIRY", true),
-    ("VLA_Q", "AIRY", true),
-    ("VLA_U", "AIRY", true),
-    ("VLA_X", "AIRY", true),
-    ("WSRT", "COSINE POLYNOMIAL", true),
-    ("WSRT_LOW", "COSINE POLYNOMIAL", true),
+const CANNED_TELESCOPES: [(&str, &str); 41] = [
+    ("ACA", "AIRY"),
+    ("ALMA", "AIRY"),
+    ("ALMASD", "AIRY"),
+    ("ATA", "AIRY"),
+    ("ATCA", "INVERSE POLYNOMIAL"),
+    ("ATCA_16", "INVERSE POLYNOMIAL"),
+    ("ATCA_C", "INVERSE POLYNOMIAL"),
+    ("ATCA_C_RI", "NUMERIC"),
+    ("ATCA_K", "INVERSE POLYNOMIAL"),
+    ("ATCA_L1", "INVERSE POLYNOMIAL"),
+    ("ATCA_L2", "POLYNOMIAL"),
+    ("ATCA_L3", "POLYNOMIAL"),
+    ("ATCA_Q", "INVERSE POLYNOMIAL"),
+    ("ATCA_S", "INVERSE POLYNOMIAL"),
+    ("ATCA_W", "INVERSE POLYNOMIAL"),
+    ("ATCA_X", "INVERSE POLYNOMIAL"),
+    ("EVLA", "POLYNOMIAL"),
+    ("GBT", "POLYNOMIAL"),
+    ("GMRT", "NUMERIC"),
+    ("HATCREEK", "GAUSSIAN"),
+    ("IRAM30M", "AIRY"),
+    ("IRAMPDB", "AIRY"),
+    ("NGVLA", "AIRY"),
+    ("NRAO12M", "NUMERIC"),
+    ("OVRO", "NUMERIC"),
+    ("SMA", "NUMERIC"),
+    ("UNKNOWN", "NUMERIC"),
+    ("VLA", "POLYNOMIAL"),
+    ("VLA_2NULL", "AIRY"),
+    ("VLA_4", "AIRY"),
+    ("VLA_C", "AIRY"),
+    ("VLA_INVERSE", "INVERSE POLYNOMIAL"),
+    ("VLA_K", "AIRY"),
+    ("VLA_L", "AIRY"),
+    ("VLA_NVSS", "AIRY"),
+    ("VLA_P", "AIRY"),
+    ("VLA_Q", "AIRY"),
+    ("VLA_U", "AIRY"),
+    ("VLA_X", "AIRY"),
+    ("WSRT", "COSINE POLYNOMIAL"),
+    ("WSRT_LOW", "COSINE POLYNOMIAL"),
 ];
 
 /// Shared squint and radial support parameters for analytic `setpb*` definitions.
@@ -109,20 +111,12 @@ impl Default for VpRadialOptions {
     }
 }
 
-#[derive(Debug, Clone)]
-struct AntRespRegistration {
-    #[allow(dead_code)]
-    path: PathBuf,
-    dopb: bool,
-    rows: Vec<AntennaResponseRow>,
-}
-
 /// Stateful voltage-pattern & primary-beam manager matching CASA's `vpmanager`.
 #[derive(Debug, Clone)]
 pub struct VpManager {
     vplist: Vec<RecordValue>,
     defaults: BTreeMap<(String, String), i32>,
-    antresp_tables: BTreeMap<String, AntRespRegistration>,
+    antresp_cache: BTreeMap<PathBuf, Vec<AntennaResponseRow>>,
 }
 
 impl Default for VpManager {
@@ -137,7 +131,7 @@ impl VpManager {
         let mut mgr = Self {
             vplist: Vec::new(),
             defaults: BTreeMap::new(),
-            antresp_tables: BTreeMap::new(),
+            antresp_cache: BTreeMap::new(),
         };
         mgr.reset();
         mgr
@@ -147,8 +141,8 @@ impl VpManager {
     pub fn reset(&mut self) {
         self.vplist.clear();
         self.defaults.clear();
-        self.antresp_tables.clear();
-        for (tel, _, _) in CANNED_TELESCOPES {
+        self.antresp_cache.clear();
+        for (tel, _) in CANNED_TELESCOPES {
             self.defaults.insert((tel.to_string(), String::new()), -1);
         }
     }
@@ -189,7 +183,7 @@ impl VpManager {
                 ScalarValue::Bool(usesymmetricbeam).into(),
             ),
         ]);
-        self.push_definition(&tel, String::new(), rec.clone());
+        self.push_definition(&tel, dopb, rec.clone())?;
         Ok(rec)
     }
 
@@ -202,9 +196,20 @@ impl VpManager {
     ) -> Result<RecordValue, VoltagePatternError> {
         let tel = resolve_telescope_name(&opts.telescope, &opts.othertelescope);
         let mut rec = build_radial_common_fields(opts, &tel, "AIRY", 2)?;
-        rec.upsert("dishdiam", parse_quantity_record(dishdiam)?.into());
-        rec.upsert("blockagediam", parse_quantity_record(blockagediam)?.into());
-        self.push_definition(&tel, String::new(), rec.clone());
+        rec.upsert("isthisvp", ScalarValue::Bool(false).into());
+        let dish = if dishdiam.trim().is_empty() {
+            quantity_record(25.0, "m")
+        } else {
+            parse_quantity_record(dishdiam)?
+        };
+        let blockage = if blockagediam.trim().is_empty() {
+            quantity_record(2.5, "m")
+        } else {
+            parse_quantity_record(blockagediam)?
+        };
+        rec.upsert("dishdiam", dish.into());
+        rec.upsert("blockagediam", blockage.into());
+        self.push_definition(&tel, opts.dopb, rec.clone())?;
         Ok(rec)
     }
 
@@ -219,23 +224,20 @@ impl VpManager {
     ) -> Result<RecordValue, VoltagePatternError> {
         let tel = resolve_telescope_name(&opts.telescope, &opts.othertelescope);
         let mut rec = build_radial_common_fields(opts, &tel, "GAUSS", 3)?;
-        let hw = parse_quantity_record(halfwidth)?;
-        let is_pb = !opts.isthispb.eq_ignore_ascii_case("VP");
-        let hw = if is_pb {
-            let v = match hw.get("value") {
-                Some(Value::Scalar(ScalarValue::Float64(val))) => *val * 0.5,
-                _ => 0.0,
-            };
-            let u = match hw.get("unit") {
-                Some(Value::Scalar(ScalarValue::String(u))) => u.clone(),
-                _ => "deg".to_string(),
-            };
-            quantity_record(v, &u)
+        let q = if halfwidth.trim().is_empty() {
+            Quantity::new(0.5, "deg").map_err(VoltagePatternError::read)?
         } else {
-            hw
+            Quantity::read(halfwidth).map_err(VoltagePatternError::read)?
         };
-        rec.upsert("halfwidth", hw.into());
-        self.push_definition(&tel, String::new(), rec.clone());
+        if !q.value().is_finite() {
+            return Err(VoltagePatternError::read(format!(
+                "non-finite halfwidth {halfwidth:?}"
+            )));
+        }
+        let is_pb = opts.isthispb.eq_ignore_ascii_case("PB");
+        let value = if is_pb { q.value() * 0.5 } else { q.value() };
+        rec.upsert("halfwidth", quantity_record(value, q.unit().name()).into());
+        self.push_definition(&tel, opts.dopb, rec.clone())?;
         Ok(rec)
     }
 
@@ -248,7 +250,7 @@ impl VpManager {
         let tel = resolve_telescope_name(&opts.telescope, &opts.othertelescope);
         let mut rec = build_radial_common_fields(opts, &tel, "POLY", 4)?;
         rec.upsert("coeff", f64_array_value(coeff));
-        self.push_definition(&tel, String::new(), rec.clone());
+        self.push_definition(&tel, opts.dopb, rec.clone())?;
         Ok(rec)
     }
 
@@ -261,7 +263,7 @@ impl VpManager {
         let tel = resolve_telescope_name(&opts.telescope, &opts.othertelescope);
         let mut rec = build_radial_common_fields(opts, &tel, "IPOLY", 5)?;
         rec.upsert("coeff", f64_array_value(coeff));
-        self.push_definition(&tel, String::new(), rec.clone());
+        self.push_definition(&tel, opts.dopb, rec.clone())?;
         Ok(rec)
     }
 
@@ -276,7 +278,7 @@ impl VpManager {
         let mut rec = build_radial_common_fields(opts, &tel, "COSPOLY", 6)?;
         rec.upsert("coeff", f64_array_value(coeff));
         rec.upsert("scale", f64_array_value(scale));
-        self.push_definition(&tel, String::new(), rec.clone());
+        self.push_definition(&tel, opts.dopb, rec.clone())?;
         Ok(rec)
     }
 
@@ -289,7 +291,7 @@ impl VpManager {
         let tel = resolve_telescope_name(&opts.telescope, &opts.othertelescope);
         let mut rec = build_radial_common_fields(opts, &tel, "NUMERIC", 7)?;
         rec.upsert("vect", f64_array_value(vect));
-        self.push_definition(&tel, String::new(), rec.clone());
+        self.push_definition(&tel, opts.dopb, rec.clone())?;
         Ok(rec)
     }
 
@@ -341,11 +343,11 @@ impl VpManager {
             ScalarValue::String(tel.clone()).into(),
         ));
         let rec = RecordValue::new(fields);
-        self.push_definition(&tel, String::new(), rec.clone());
+        self.push_definition(&tel, dopb, rec.clone())?;
         Ok(rec)
     }
 
-    /// Register an `AntennaResponses` lookup table for `telescope`.
+    /// Register an `AntennaResponses` lookup table for `telescope` as a `REFERENCE` entry.
     ///
     /// # Errors
     /// Returns an error if `antresppath` cannot be opened as an `AntennaResponses` table.
@@ -358,21 +360,25 @@ impl VpManager {
     ) -> Result<bool, VoltagePatternError> {
         let tel = resolve_telescope_name(telescope, othertelescope);
         let rows = read_antenna_responses(antresppath)?;
-        self.antresp_tables.insert(
-            tel,
-            AntRespRegistration {
-                path: antresppath.to_path_buf(),
-                dopb,
-                rows,
-            },
-        );
+        let rec = RecordValue::new(vec![
+            RecordField::new(
+                "antresppath",
+                ScalarValue::String(antresppath.to_string_lossy().into_owned()).into(),
+            ),
+            RecordField::new("dopb", ScalarValue::Bool(dopb).into()),
+            RecordField::new("isVP", ScalarValue::Int32(0).into()),
+            RecordField::new("name", ScalarValue::String("REFERENCE".into()).into()),
+            RecordField::new("telescope", ScalarValue::String(tel.clone()).into()),
+        ]);
+        self.push_definition(&tel, dopb, rec)?;
+        self.antresp_cache.insert(antresppath.to_path_buf(), rows);
         Ok(true)
     }
 
     /// Set (or remove when `vplistnum == -2`) the default VP entry for `(telescope, anttype)`.
     ///
     /// # Errors
-    /// Returns an error if `vplistnum` is `< -2` or `>= vplist.len()`.
+    /// Returns an error if `vplistnum` is `< -2`, `>= vplist.len()`, or names a VP for a different telescope.
     pub fn setuserdefault(
         &mut self,
         vplistnum: i32,
@@ -394,19 +400,36 @@ impl VpManager {
             .ok_or_else(|| {
                 VoltagePatternError::read(format!("vplistnum {vplistnum} out of bounds"))
             })?;
+        if let Some(rec_tel) = record_str(&self.vplist[idx], "telescope") {
+            let (rec_tel_base, _) = rec_tel.split_once(' ').unwrap_or((rec_tel, ""));
+            if rec_tel_base != telescope {
+                return Err(VoltagePatternError::read(format!(
+                    "entry {vplistnum} does not point to a valid VP for {telescope}"
+                )));
+            }
+        }
+        self.vplist[idx].upsert("dopb", ScalarValue::Bool(true).into());
         self.defaults.insert(key, idx as i32);
         Ok(true)
     }
 
-    /// Get the active VP index for `(telescope, anttype)`, or `-2` if unset.
+    /// Get the active VP index for `(telescope, anttype)`, falling back to global `(telescope, "")`, or `-2` if unset.
     pub fn getuserdefault(&self, telescope: &str, anttype: &str) -> i32 {
-        self.defaults
+        if let Some(&idx) = self
+            .defaults
             .get(&(telescope.to_string(), anttype.to_string()))
-            .copied()
-            .unwrap_or(-2)
+        {
+            return idx;
+        }
+        if !anttype.is_empty()
+            && let Some(&idx) = self.defaults.get(&(telescope.to_string(), String::new()))
+        {
+            return idx;
+        }
+        -2
     }
 
-    /// List available antenna types for `telescope` (from user defaults and any registered `AntennaResponses`).
+    /// List available antenna types for `telescope` (from user defaults or active `AntennaResponses`).
     pub fn getanttypes(
         &self,
         telescope: &str,
@@ -414,26 +437,34 @@ impl VpManager {
         freq: &str,
         obsdirection: &str,
     ) -> Result<Vec<String>, VoltagePatternError> {
+        let global = self
+            .defaults
+            .get(&(telescope.to_string(), String::new()))
+            .copied()
+            .unwrap_or(-2);
+        if global == -1 {
+            return Ok(vec![String::new()]);
+        }
+        if global >= 0
+            && let Some(rec) = self.vplist.get(global as usize)
+            && is_reference_record(rec)
+        {
+            let rows = self.resolve_reference_rows(rec)?;
+            let query = parse_obs_query(telescope, obstime, freq, obsdirection)?;
+            return Ok(matching_antenna_types(
+                &rows,
+                telescope,
+                query.time_s,
+                query.freq_hz,
+                query.azel,
+            )
+            .into_iter()
+            .collect());
+        }
         let mut types = BTreeSet::new();
         for (tel, ant) in self.defaults.keys() {
             if tel == telescope {
                 types.insert(ant.clone());
-            }
-        }
-        if let Some(reg) = self.antresp_tables.get(telescope) {
-            let t = (!obstime.trim().is_empty())
-                .then(|| parse_epoch_seconds(obstime))
-                .transpose()?;
-            let f = (!freq.trim().is_empty())
-                .then(|| parse_freq_hz(freq))
-                .transpose()?;
-            let d = (!obsdirection.trim().is_empty())
-                .then(|| parse_direction_azel_rad(obsdirection))
-                .transpose()?;
-            for row in &reg.rows {
-                if row_matches(row, telescope, t, f, d).is_some() {
-                    types.insert(row.antenna_type.clone());
-                }
             }
         }
         Ok(types.into_iter().collect())
@@ -447,37 +478,8 @@ impl VpManager {
         freq: &str,
         obsdirection: &str,
     ) -> Result<i32, VoltagePatternError> {
-        let t = (!obstime.trim().is_empty())
-            .then(|| parse_epoch_seconds(obstime))
-            .transpose()?;
-        let f = (!freq.trim().is_empty())
-            .then(|| parse_freq_hz(freq))
-            .transpose()?;
-        let d = (!obsdirection.trim().is_empty())
-            .then(|| parse_direction_azel_rad(obsdirection))
-            .transpose()?;
-
-        if let Some(reg) = self.antresp_tables.get(telescope) {
-            let mut distinct = BTreeSet::new();
-            for row in &reg.rows {
-                if row_matches(row, telescope, t, f, d).is_some() {
-                    distinct.insert((row.antenna_type.clone(), row.beam_number));
-                }
-            }
-            for ((tel, ant), &idx) in &self.defaults {
-                if tel == telescope && idx >= 0 {
-                    distinct.insert((ant.clone(), 0));
-                }
-            }
-            return Ok(distinct.len() as i32);
-        }
-
-        let count = self
-            .defaults
-            .iter()
-            .filter(|((tel, _), _)| tel == telescope)
-            .count();
-        Ok(count as i32)
+        let types = self.getanttypes(telescope, obstime, freq, obsdirection)?;
+        i32::try_from(types.len()).map_err(VoltagePatternError::read)
     }
 
     /// Resolve a single voltage pattern record for `(telescope, antennatype, obstime, freq, obsdirection)`.
@@ -489,103 +491,116 @@ impl VpManager {
         freq: &str,
         obsdirection: &str,
     ) -> Result<Option<RecordValue>, VoltagePatternError> {
-        // 1. Specific user default for (telescope, antennatype)
-        if !antennatype.is_empty()
-            && let Some(&idx) = self
-                .defaults
-                .get(&(telescope.to_string(), antennatype.to_string()))
-        {
-            if idx >= 0 {
-                return Ok(self.vplist.get(idx as usize).cloned());
-            }
-            if idx == -1 {
-                return Ok(Some(canned_vp_record(telescope)));
-            }
-        }
-
-        // 2. Global user-defined VP for (telescope, "") (idx >= 0) overrides AntennaResponses
-        if let Some(&idx) = self.defaults.get(&(telescope.to_string(), String::new()))
-            && idx >= 0
-        {
-            return Ok(self.vplist.get(idx as usize).cloned());
-        }
-
-        // 3. Registered AntennaResponses table for telescope
-        if let Some(reg) = self.antresp_tables.get(telescope) {
-            let t = (!obstime.trim().is_empty())
-                .then(|| parse_epoch_seconds(obstime))
-                .transpose()?;
-            let f = (!freq.trim().is_empty())
-                .then(|| parse_freq_hz(freq))
-                .transpose()?;
-            let d = (!obsdirection.trim().is_empty())
-                .then(|| parse_direction_azel_rad(obsdirection))
-                .transpose()?;
-            let resolved_type = if antennatype.is_empty() {
-                ""
-            } else {
-                antennatype
-            };
-            if let Some((row, sb)) =
-                lookup_response_image(&reg.rows, telescope, t, f, None, resolved_type, d, "", 0)
-            {
-                return Ok(Some(antresp_to_image_record(row, sb, reg.dopb)));
-            }
+        let idx = self.getuserdefault(telescope, antennatype);
+        if idx == -2 {
             return Ok(None);
         }
-
-        // 4. Built-in canned fallback (-1)
-        if let Some(&idx) = self.defaults.get(&(telescope.to_string(), String::new()))
-            && idx == -1
-        {
-            return Ok(Some(canned_vp_record(telescope)));
+        if idx == -1 {
+            return Ok(Some(canned_vp_record(telescope, false)));
         }
-        Ok(None)
+        let Some(rec) = self.vplist.get(idx as usize) else {
+            return Ok(None);
+        };
+        if !is_reference_record(rec) {
+            return Ok(Some(rec.clone()));
+        }
+        let rows = self.resolve_reference_rows(rec)?;
+        let query = parse_obs_query(telescope, obstime, freq, obsdirection)?;
+        let dopb = match rec.get("dopb") {
+            Some(Value::Scalar(ScalarValue::Bool(b))) => *b,
+            _ => true,
+        };
+        let Some((row, sb)) = lookup_response_image(
+            &rows,
+            telescope,
+            query.time_s,
+            query.freq_hz,
+            None,
+            antennatype,
+            query.azel,
+            "",
+            0,
+        ) else {
+            return Ok(None);
+        };
+        Ok(antresp_to_record(row, sb, dopb))
     }
 
     /// Resolve unique beams for a list of antenna names (`uniquebeam_0`, ..., `beamindex`),
-    /// returning an empty record if any antenna cannot be resolved.
+    /// returning an empty record if any antenna cannot be resolved or changes over time.
     #[allow(clippy::too_many_arguments)]
     pub fn getvps(
         &self,
         telescope: &str,
         antennas: &[String],
         obstimestart: &str,
-        _obstimeend: &str,
+        obstimeend: &str,
         minfreq: &str,
-        _maxfreq: &str,
+        maxfreq: &str,
         obsdirection: &str,
     ) -> Result<RecordValue, VoltagePatternError> {
-        if antennas.is_empty() {
+        if antennas.is_empty() || (antennas.len() == 1 && antennas[0].is_empty()) {
             return Ok(RecordValue::default());
         }
-        let known_types = self.getanttypes(telescope, obstimestart, minfreq, obsdirection)?;
+        let check_time_dep = if !obstimestart.trim().is_empty() && !obstimeend.trim().is_empty() {
+            let t0 = parse_epoch_seconds(obstimestart)?;
+            let t1 = parse_epoch_seconds(obstimeend)?;
+            t0 < t1
+        } else {
+            false
+        };
+        let second_freq = if maxfreq.trim().is_empty() {
+            minfreq
+        } else {
+            maxfreq
+        };
+        let freqs = [minfreq, second_freq];
+        let mut known_set: BTreeSet<String> = self
+            .getanttypes(telescope, obstimestart, minfreq, obsdirection)?
+            .into_iter()
+            .collect();
+        if second_freq != minfreq {
+            known_set.extend(self.getanttypes(
+                telescope,
+                obstimestart,
+                second_freq,
+                obsdirection,
+            )?);
+        }
+        let known_types: Vec<String> = known_set.into_iter().collect();
+
         let mut unique_beams: Vec<RecordValue> = Vec::new();
-        let mut beam_indices: Vec<usize> = Vec::with_capacity(antennas.len());
+        let mut beam_pairs: Vec<i32> = Vec::with_capacity(antennas.len() * 2);
 
         for ant in antennas {
             let ant_type = match_antenna_type(ant, &known_types);
-            let Some(vp) = self.getvp(telescope, &ant_type, obstimestart, minfreq, obsdirection)?
-            else {
-                return Ok(RecordValue::default());
-            };
-            let pos = if let Some(idx) = unique_beams.iter().position(|existing| existing == &vp) {
-                idx
-            } else {
-                unique_beams.push(vp);
-                unique_beams.len() - 1
-            };
-            beam_indices.push(pos);
+            for freq_s in freqs {
+                let Some(vp) =
+                    self.getvp(telescope, &ant_type, obstimestart, freq_s, obsdirection)?
+                else {
+                    return Ok(RecordValue::default());
+                };
+                if check_time_dep {
+                    let vp_end =
+                        self.getvp(telescope, &ant_type, obstimeend, freq_s, obsdirection)?;
+                    if vp_end.as_ref() != Some(&vp) {
+                        return Ok(RecordValue::default());
+                    }
+                }
+                let pos =
+                    if let Some(idx) = unique_beams.iter().position(|existing| existing == &vp) {
+                        idx
+                    } else {
+                        unique_beams.push(vp);
+                        unique_beams.len() - 1
+                    };
+                beam_pairs.push(i32::try_from(pos).map_err(VoltagePatternError::read)?);
+            }
         }
 
         let mut fields = Vec::with_capacity(unique_beams.len() + 1);
-        let mut pairs = Vec::with_capacity(beam_indices.len() * 2);
-        for (ant_idx, &beam_idx) in beam_indices.iter().enumerate() {
-            pairs.push(ant_idx as i32);
-            pairs.push(beam_idx as i32);
-        }
         let beamindex =
-            ArrayD::from_shape_vec(vec![beam_indices.len(), 2], pairs).expect("beamindex matrix");
+            ArrayD::from_shape_vec(vec![antennas.len(), 2], beam_pairs).expect("beamindex matrix");
         fields.push(RecordField::new(
             "beamindex",
             Value::Array(ArrayValue::Int32(beamindex)),
@@ -601,13 +616,12 @@ impl VpManager {
 
     /// Save the current VP list and defaults table to `tablename` in CASA's casacore table format.
     pub fn saveastable(&self, tablename: &Path) -> Result<bool, VoltagePatternError> {
+        if tablename.as_os_str().is_empty() {
+            return Err(VoltagePatternError::read("tablename must not be empty"));
+        }
         // CASA stores the zero-based VP list index in the Int antenna column.
-        // Check the last index before replacing an existing table.
         if self.vplist.len().saturating_sub(1) > i32::MAX as usize {
             return Err(VoltagePatternError::read("VP list index exceeds Int range"));
-        }
-        if tablename.exists() {
-            std::fs::remove_dir_all(tablename).map_err(VoltagePatternError::read)?;
         }
         let root_schema = TableSchema::new(vec![
             ColumnSchema::scalar("telescope", PrimitiveType::String),
@@ -617,10 +631,7 @@ impl VpManager {
         .map_err(VoltagePatternError::read)?;
         let mut root = Table::with_schema(root_schema);
         for (index, rec) in self.vplist.iter().enumerate() {
-            let tel = match rec.get("telescope") {
-                Some(Value::Scalar(ScalarValue::String(s))) => s.clone(),
-                _ => String::new(),
-            };
+            let tel = record_str(rec, "telescope").unwrap_or("").to_string();
             root.add_row(RecordValue::new(vec![
                 RecordField::new("antenna", ScalarValue::Int32(index as i32).into()),
                 RecordField::new("pbdescription", Value::Record(rec.clone())),
@@ -649,9 +660,18 @@ impl VpManager {
                 .map_err(VoltagePatternError::read)?;
         }
 
-        let defaults_dir = tablename.join("VPLIST_DEFAULTS");
         root.keywords_mut()
             .upsert("VPLIST_DEFAULTS", Value::table_ref("././VPLIST_DEFAULTS"));
+
+        // Build both tables completely before removing any pre-existing target.
+        if let Ok(meta) = std::fs::symlink_metadata(tablename) {
+            if meta.is_dir() {
+                std::fs::remove_dir_all(tablename).map_err(VoltagePatternError::read)?;
+            } else {
+                std::fs::remove_file(tablename).map_err(VoltagePatternError::read)?;
+            }
+        }
+        let defaults_dir = tablename.join("VPLIST_DEFAULTS");
         root.save(TableOptions::new(tablename))
             .map_err(VoltagePatternError::read)?;
         def_table
@@ -663,44 +683,15 @@ impl VpManager {
     /// Load VP definitions and defaults from a table previously saved with [`Self::saveastable`].
     pub fn loadfromtable(&mut self, tablename: &Path) -> Result<bool, VoltagePatternError> {
         let vp_table = VoltagePatternTable::open(tablename)?;
-        let defs = vp_table.definitions()?;
-        let root = Table::open(TableOptions::new(tablename)).map_err(VoltagePatternError::read)?;
-        let Some(Value::TableRef(rel)) = root.keywords().get("VPLIST_DEFAULTS") else {
-            return Err(VoltagePatternError::read(
-                "missing VPLIST_DEFAULTS subtable",
-            ));
-        };
-        let defaults_path = if Path::new(rel).is_absolute() {
-            PathBuf::from(rel)
-        } else {
-            tablename.join(rel)
-        };
-        let def_table =
-            Table::open(TableOptions::new(&defaults_path)).map_err(VoltagePatternError::read)?;
-
-        self.vplist = defs;
-        self.defaults.clear();
-        for r in 0..def_table.row_count() {
-            let key = match def_table
-                .cell_accessor(r, "tel_and_anttype")
-                .and_then(|c| c.scalar())
-                .map_err(VoltagePatternError::read)?
-            {
-                ScalarValue::String(s) => s.clone(),
-                _ => continue,
-            };
-            let num = match def_table
-                .cell_accessor(r, "vplistnum")
-                .and_then(|c| c.scalar())
-                .map_err(VoltagePatternError::read)?
-            {
-                ScalarValue::Int32(v) => *v,
-                _ => continue,
-            };
+        let loaded = vp_table.load_definitions_and_defaults()?;
+        let mut new_defaults = BTreeMap::new();
+        for (key, num) in loaded.defaults {
             let (tel, ant) = key.split_once(' ').unwrap_or((key.as_str(), ""));
-            self.defaults
-                .insert((tel.to_string(), ant.to_string()), num);
+            new_defaults.insert((tel.to_string(), ant.to_string()), num);
         }
+        self.vplist = loaded.definitions;
+        self.defaults = new_defaults;
+        self.antresp_cache.clear();
         Ok(true)
     }
 
@@ -709,33 +700,50 @@ impl VpManager {
         let mut out = String::from(
             "Voltage patterns internally defined in CASA (* = global default for this telescope):\n  Telescope: Class\n",
         );
-        for (tel, class, default_star) in CANNED_TELESCOPES {
+        for (tel, class) in CANNED_TELESCOPES {
             let is_default = self
                 .defaults
                 .get(&(tel.to_string(), String::new()))
-                .is_some_and(|&v| v == -1 && default_star);
+                .is_some_and(|&v| v == -1);
             let star = if is_default { "*" } else { " " };
             let _ = writeln!(out, " {star} {tel}: {class}");
         }
-        out.push_str("\nExternally defined voltage patterns (* = global default for this telescope):\nVP#     Tel        VP Type \n");
+        out.push_str(
+            "\nExternally defined voltage patterns (* = global default for this telescope):\n",
+        );
+        if self.vplist.is_empty() {
+            out.push_str("\tNone\n");
+            return out;
+        }
+        out.push_str("VP#     Tel        VP Type \n");
         for (idx, rec) in self.vplist.iter().enumerate() {
-            let tel = match rec.get("telescope") {
-                Some(Value::Scalar(ScalarValue::String(s))) => s.as_str(),
-                _ => "",
-            };
-            let kind = match rec.get("name") {
-                Some(Value::Scalar(ScalarValue::String(s))) => s.as_str(),
-                _ => "",
-            };
-            let is_default = self
+            let tel = record_str(rec, "telescope").unwrap_or("");
+            let kind = record_str(rec, "name").unwrap_or("");
+            let is_global_default = self
                 .defaults
-                .iter()
-                .any(|((t, _), &v)| t == tel && v == idx as i32);
-            let star = if is_default { "*" } else { " " };
-            let _ = writeln!(
-                out,
-                "{idx:<4}{star} {tel:<10} {kind} (used for antenna types any)"
-            );
+                .get(&(tel.to_string(), String::new()))
+                .is_some_and(|&v| v == idx as i32);
+            let star = if is_global_default { "*" } else { " " };
+            if kind == "REFERENCE" {
+                let path = record_str(rec, "antresppath").unwrap_or("");
+                let _ = writeln!(out, "{idx:<4}{star} {tel:<10} {kind}: {path}");
+            } else {
+                let mut used_types = Vec::new();
+                for ((t, ant), &v) in &self.defaults {
+                    if t == tel && v == idx as i32 {
+                        if ant.is_empty() {
+                            used_types.push("any".to_string());
+                        } else {
+                            used_types.push(format!("\"{ant}\""));
+                        }
+                    }
+                }
+                let _ = writeln!(
+                    out,
+                    "{idx:<4}{star} {tel:<10} {kind} (used for antenna types {})",
+                    used_types.join(", ")
+                );
+            }
             if verbose {
                 let _ = writeln!(out, "{rec:?}");
             }
@@ -769,22 +777,24 @@ impl VpManager {
         rectype: &str,
         beamnumber: i32,
     ) -> Result<String, VoltagePatternError> {
-        let rows: Vec<AntennaResponseRow> = if let Some(reg) = self.antresp_tables.get(telescope) {
-            reg.rows.clone()
-        } else if let Some(path) = observatory_antenna_responses_path(telescope) {
-            read_antenna_responses(&path)?
-        } else {
-            return Err(VoltagePatternError::read(format!(
-                "no AntennaResponses table available for telescope {telescope}"
-            )));
-        };
+        let rows: Cow<'_, [AntennaResponseRow]> =
+            if let Some(ref_rec) = self.active_reference_record(telescope) {
+                self.resolve_reference_rows(ref_rec)?
+            } else if let Some(path) = observatory_antenna_responses_path(telescope) {
+                Cow::Owned(read_antenna_responses(&path)?)
+            } else {
+                return Err(VoltagePatternError::read(format!(
+                    "no AntennaResponses table available for telescope {telescope}"
+                )));
+            };
 
         let t = (!starttime.trim().is_empty())
             .then(|| parse_epoch_seconds(starttime))
             .transpose()?;
         let f = (!frequency.trim().is_empty())
-            .then(|| parse_freq_hz(frequency))
-            .transpose()?;
+            .then(|| parse_freq_measure(frequency))
+            .transpose()?
+            .map(|(hz, fref)| resolve_obs_topo_freq_hz(hz, fref, telescope, t, None));
         let ft = if functype.trim().is_empty() || functype.eq_ignore_ascii_case("ANY") {
             None
         } else {
@@ -799,6 +809,11 @@ impl VpManager {
             .map_err(VoltagePatternError::read)?
             .get_value_in(&rad)
             .map_err(VoltagePatternError::read)?;
+        if !az.is_finite() || !el.is_finite() {
+            return Err(VoltagePatternError::read(
+                "azimuth and elevation must be finite",
+            ));
+        }
 
         let Some((row, sb)) = lookup_response_image(
             &rows,
@@ -821,11 +836,87 @@ impl VpManager {
             .ok_or_else(|| VoltagePatternError::read("subband image missing"))
     }
 
-    fn push_definition(&mut self, telescope: &str, anttype: String, rec: RecordValue) {
-        let idx = self.vplist.len() as i32;
+    fn push_definition(
+        &mut self,
+        telescope: &str,
+        dopb: bool,
+        rec: RecordValue,
+    ) -> Result<(), VoltagePatternError> {
+        let idx = i32::try_from(self.vplist.len()).map_err(VoltagePatternError::read)?;
         self.vplist.push(rec);
-        self.defaults.insert((telescope.to_string(), anttype), idx);
+        if dopb {
+            self.defaults
+                .insert((telescope.to_string(), String::new()), idx);
+        }
+        Ok(())
     }
+
+    fn active_reference_record(&self, telescope: &str) -> Option<&RecordValue> {
+        let idx = self
+            .defaults
+            .get(&(telescope.to_string(), String::new()))
+            .copied()?;
+        let rec = self.vplist.get(usize::try_from(idx).ok()?)?;
+        is_reference_record(rec).then_some(rec)
+    }
+
+    fn resolve_reference_rows(
+        &self,
+        rec: &RecordValue,
+    ) -> Result<Cow<'_, [AntennaResponseRow]>, VoltagePatternError> {
+        let path_str = record_str(rec, "antresppath").ok_or_else(|| {
+            VoltagePatternError::read("REFERENCE record missing string antresppath")
+        })?;
+        let path = Path::new(path_str);
+        if let Some(cached) = self.antresp_cache.get(path) {
+            return Ok(Cow::Borrowed(cached.as_slice()));
+        }
+        Ok(Cow::Owned(read_antenna_responses(path)?))
+    }
+}
+
+fn record_str<'a>(rec: &'a RecordValue, field: &str) -> Option<&'a str> {
+    match rec.get(field) {
+        Some(Value::Scalar(ScalarValue::String(s))) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+fn is_reference_record(rec: &RecordValue) -> bool {
+    record_str(rec, "name") == Some("REFERENCE")
+}
+
+struct ObsQuery {
+    time_s: Option<f64>,
+    freq_hz: Option<f64>,
+    azel: Option<[f64; 2]>,
+}
+
+fn parse_obs_query(
+    telescope: &str,
+    obstime: &str,
+    freq: &str,
+    obsdirection: &str,
+) -> Result<ObsQuery, VoltagePatternError> {
+    let time_s = (!obstime.trim().is_empty())
+        .then(|| parse_epoch_seconds(obstime))
+        .transpose()?;
+    let dir = (!obsdirection.trim().is_empty())
+        .then(|| parse_direction(obsdirection, DirectionRef::AZEL))
+        .transpose()?;
+    let azel = dir
+        .as_ref()
+        .map(|d| resolve_obs_azel_rad(d, telescope, time_s))
+        .transpose()?;
+    let freq_hz = (!freq.trim().is_empty())
+        .then(|| parse_freq_measure(freq))
+        .transpose()?
+        .map(|(hz, fref)| resolve_obs_topo_freq_hz(hz, fref, telescope, time_s, dir.as_ref()));
+    Ok(ObsQuery {
+        time_s,
+        freq_hz,
+        azel,
+    })
 }
 
 fn resolve_telescope_name(telescope: &str, othertelescope: &str) -> String {
@@ -845,8 +936,7 @@ fn build_radial_common_fields(
     let squint_dir = if opts.squintdir.trim().is_empty() {
         MDirection::from_angles(0.0, 0.0, DirectionRef::J2000)
     } else {
-        let [lon, lat] = parse_direction_azel_rad(&opts.squintdir)?;
-        MDirection::from_angles(lon, lat, DirectionRef::J2000)
+        parse_direction(&opts.squintdir, DirectionRef::J2000)?
     };
     let squint_freq = if opts.squintreffreq.trim().is_empty() {
         quantity_record(1.0, "GHz")
@@ -868,7 +958,7 @@ fn build_radial_common_fields(
     } else {
         parse_quantity_record(&opts.reffreq)?
     };
-    let isthisvp = opts.isthispb.eq_ignore_ascii_case("VP");
+    let isthisvp = !opts.isthispb.eq_ignore_ascii_case("PB");
     Ok(RecordValue::new(vec![
         RecordField::new("dopb", ScalarValue::Bool(opts.dopb).into()),
         RecordField::new("dosquint", ScalarValue::Bool(opts.dosquint).into()),
@@ -888,8 +978,8 @@ fn build_radial_common_fields(
     ]))
 }
 
-fn canned_vp_record(telescope: &str) -> RecordValue {
-    RecordValue::new(vec![
+fn canned_vp_record(telescope: &str, include_isthisvp: bool) -> RecordValue {
+    let mut fields = vec![
         RecordField::new(
             "commonpb",
             ScalarValue::String(telescope.to_string()).into(),
@@ -897,6 +987,14 @@ fn canned_vp_record(telescope: &str) -> RecordValue {
         RecordField::new("dopb", ScalarValue::Bool(true).into()),
         RecordField::new("dosquint", ScalarValue::Bool(false).into()),
         RecordField::new("isVP", ScalarValue::Int32(1).into()),
+    ];
+    if include_isthisvp {
+        fields.push(RecordField::new(
+            "isthisvp",
+            ScalarValue::Bool(false).into(),
+        ));
+    }
+    fields.extend([
         RecordField::new("name", ScalarValue::String("COMMONPB".into()).into()),
         RecordField::new("paincrement", quantity_record(10.0, "deg").into()),
         RecordField::new(
@@ -904,88 +1002,43 @@ fn canned_vp_record(telescope: &str) -> RecordValue {
             ScalarValue::String(telescope.to_string()).into(),
         ),
         RecordField::new("usesymmetricbeam", ScalarValue::Bool(false).into()),
-    ])
+    ]);
+    RecordValue::new(fields)
 }
 
-fn antresp_to_image_record(row: &AntennaResponseRow, sb: usize, dopb: bool) -> RecordValue {
+fn antresp_to_record(row: &AntennaResponseRow, sb: usize, dopb: bool) -> Option<RecordValue> {
+    let ftype = row
+        .function_type
+        .get(sb)
+        .copied()
+        .and_then(AntennaFunctionType::from_code)?;
+    match ftype {
+        AntennaFunctionType::Na | AntennaFunctionType::Aif => return None,
+        AntennaFunctionType::VpMan => return Some(canned_vp_record(&row.name, true)),
+        AntennaFunctionType::Efp | AntennaFunctionType::Vp | AntennaFunctionType::Internal => {}
+    }
     let channel = row.function_channel.get(sb).copied().unwrap_or(0);
     let fmin = row.subband_min_freq_hz.get(sb).copied().unwrap_or(0.0);
     let fmax = row.subband_max_freq_hz.get(sb).copied().unwrap_or(0.0);
     let nom = row.nominal_freq_hz.get(sb).copied().unwrap_or(0.0);
     let path = row.function_name.get(sb).cloned().unwrap_or_default();
-    let ftype = row.function_type.get(sb).copied().unwrap_or(2);
-    let mut fields = vec![RecordField::new(
-        "channel",
-        ScalarValue::Int32(channel).into(),
-    )];
-    if ftype == AntennaFunctionType::Vp as i32 {
-        fields.push(RecordField::new(
-            "realimage",
-            ScalarValue::String(path).into(),
-        ));
+    let image_field = if ftype == AntennaFunctionType::Vp {
+        "realimage"
     } else {
-        fields.push(RecordField::new(
-            "compleximage",
-            ScalarValue::String(path).into(),
-        ));
-    }
-    fields.push(RecordField::new("dopb", ScalarValue::Bool(dopb).into()));
-    fields.push(RecordField::new("isVP", ScalarValue::Int32(8).into()));
-    fields.push(RecordField::new("isthisvp", ScalarValue::Bool(true).into()));
-    fields.push(RecordField::new(
-        "maxvalidfreq",
-        ScalarValue::Float64(fmax).into(),
-    ));
-    fields.push(RecordField::new(
-        "minvalidfreq",
-        ScalarValue::Float64(fmin).into(),
-    ));
-    fields.push(RecordField::new(
-        "name",
-        ScalarValue::String("IMAGE".into()).into(),
-    ));
-    fields.push(RecordField::new(
-        "reffreq",
-        ScalarValue::Float64(nom).into(),
-    ));
-    fields.push(RecordField::new(
-        "telescope",
-        ScalarValue::String(row.name.clone()).into(),
-    ));
-    RecordValue::new(fields)
-}
-
-fn row_matches(
-    row: &AntennaResponseRow,
-    telescope: &str,
-    t: Option<f64>,
-    f: Option<f64>,
-    d: Option<[f64; 2]>,
-) -> Option<usize> {
-    if !row.name.eq_ignore_ascii_case(telescope) {
-        return None;
-    }
-    if let Some(time) = t
-        && row.start_time_s > time
-    {
-        return None;
-    }
-    if let Some([az, el]) = d {
-        let min_el = row.valid_center_min_rad[1];
-        let max_el = row.valid_center_max_rad[1];
-        if el < min_el - 1e-9 || el > max_el + 1e-9 {
-            return None;
-        }
-        let _ = az;
-    }
-    if let Some(freq) = f {
-        return row
-            .subband_min_freq_hz
-            .iter()
-            .zip(row.subband_max_freq_hz.iter())
-            .position(|(&lo, &hi)| freq >= lo && freq <= hi);
-    }
-    Some(0)
+        "compleximage"
+    };
+    Some(RecordValue::new(vec![
+        RecordField::new("channel", ScalarValue::Int32(channel).into()),
+        RecordField::new(image_field, ScalarValue::String(path).into()),
+        RecordField::new("dopb", ScalarValue::Bool(dopb).into()),
+        RecordField::new("isVP", ScalarValue::Int32(8).into()),
+        RecordField::new("isthisvp", ScalarValue::Bool(true).into()),
+        RecordField::new("maxvalidfreq", ScalarValue::Float64(fmax).into()),
+        RecordField::new("minvalidfreq", ScalarValue::Float64(fmin).into()),
+        RecordField::new("name", ScalarValue::String("IMAGE".into()).into()),
+        RecordField::new("reffreq", ScalarValue::Float64(nom).into()),
+        RecordField::new("telescope", ScalarValue::String(row.name.clone()).into()),
+    ]))
 }
 
 fn match_antenna_type(ant: &str, known_types: &[String]) -> String {
@@ -1021,6 +1074,11 @@ fn quantity_record(value: f64, unit: &str) -> RecordValue {
 
 fn parse_quantity_record(text: &str) -> Result<RecordValue, VoltagePatternError> {
     let q = Quantity::read(text).map_err(VoltagePatternError::read)?;
+    if !q.value().is_finite() {
+        return Err(VoltagePatternError::read(format!(
+            "non-finite quantity {text:?}"
+        )));
+    }
     Ok(quantity_record(q.value(), q.unit().name()))
 }
 
@@ -1226,6 +1284,16 @@ mod tests {
             .unwrap(),
             0
         );
+        assert!(
+            vp.getanttypes(
+                "ALMA",
+                "2012/01/01/00:00",
+                "TOPO 1000GHz",
+                "AZEL 30deg 60deg"
+            )
+            .unwrap()
+            .is_empty()
+        );
         let beams = vp
             .getvps(
                 "ALMA",
@@ -1264,5 +1332,109 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn antresp_function_types_and_getvps_time_change_handling() {
+        let make_row = |beam_id, start_time_s, ftypes: Vec<i32>, fnames: Vec<&str>| {
+            let n = ftypes.len();
+            AntennaResponseRow {
+                beam_id,
+                name: "ALMA".into(),
+                beam_number: 0,
+                start_time_s,
+                antenna_type: "DV".into(),
+                receiver_type: String::new(),
+                num_subbands: n as i32,
+                band_name: vec!["b1".into(); n],
+                subband_min_freq_hz: vec![80e9; n],
+                subband_max_freq_hz: vec![110e9; n],
+                center_rad: [0.0, 0.0],
+                center_ref: DirectionRef::AZEL.casacore_code(),
+                valid_center_min_rad: [0.0, 0.0],
+                valid_center_max_rad: [std::f64::consts::TAU, std::f64::consts::FRAC_PI_2],
+                function_type: ftypes,
+                function_name: fnames.into_iter().map(String::from).collect(),
+                function_channel: vec![0; n],
+                nominal_freq_hz: vec![95e9; n],
+                response_rotation_offset_deg: vec![0.0; n],
+            }
+        };
+        let row = make_row(
+            0,
+            0.0,
+            vec![
+                AntennaFunctionType::Na as i32,
+                AntennaFunctionType::Aif as i32,
+                AntennaFunctionType::VpMan as i32,
+                AntennaFunctionType::Vp as i32,
+            ],
+            vec!["na", "aif.im", "", "vp.im"],
+        );
+        assert!(antresp_to_record(&row, 0, true).is_none());
+        assert!(antresp_to_record(&row, 1, true).is_none());
+        assert_eq!(
+            record_str(&antresp_to_record(&row, 2, true).unwrap(), "name"),
+            Some("COMMONPB")
+        );
+        assert_eq!(
+            record_str(&antresp_to_record(&row, 3, true).unwrap(), "realimage"),
+            Some("vp.im")
+        );
+
+        // Time-changing beam between obstimestart and obstimeend returns empty.
+        let mut mgr = VpManager::new();
+        let fake_path = PathBuf::from("/virtual/AntennaResponses");
+        let t1 = parse_epoch_seconds("2012/01/01/00:00").unwrap();
+        let t2 = parse_epoch_seconds("2012/01/01/02:00").unwrap();
+        let r1 = make_row(
+            0,
+            t1,
+            vec![AntennaFunctionType::Efp as i32],
+            vec!["early.im"],
+        );
+        let r2 = make_row(
+            1,
+            t2,
+            vec![AntennaFunctionType::Efp as i32],
+            vec!["late.im"],
+        );
+        mgr.antresp_cache.insert(fake_path.clone(), vec![r1, r2]);
+        let ref_rec = RecordValue::new(vec![
+            RecordField::new(
+                "antresppath",
+                ScalarValue::String(fake_path.to_string_lossy().into_owned()).into(),
+            ),
+            RecordField::new("dopb", ScalarValue::Bool(true).into()),
+            RecordField::new("isVP", ScalarValue::Int32(0).into()),
+            RecordField::new("name", ScalarValue::String("REFERENCE".into()).into()),
+            RecordField::new("telescope", ScalarValue::String("ALMA".into()).into()),
+        ]);
+        mgr.push_definition("ALMA", true, ref_rec).unwrap();
+
+        let stable = mgr
+            .getvps(
+                "ALMA",
+                &["DV01".into()],
+                "2012/01/01/00:30",
+                "2012/01/01/01:30",
+                "TOPO 100GHz",
+                "TOPO 100GHz",
+                "AZEL 30deg 60deg",
+            )
+            .unwrap();
+        assert!(stable.get("uniquebeam_0").is_some());
+        let changed = mgr
+            .getvps(
+                "ALMA",
+                &["DV01".into()],
+                "2012/01/01/00:30",
+                "2012/01/01/03:00",
+                "TOPO 100GHz",
+                "TOPO 100GHz",
+                "AZEL 30deg 60deg",
+            )
+            .unwrap();
+        assert!(changed.is_empty());
     }
 }

@@ -73,7 +73,7 @@ use casa_core::RecordValue;
 use casa_lattices::StatsElement;
 use ndarray::{Array2, ArrayD, Dimension, IxDyn, Slice};
 
-use self::geometry::{enumerate_axis_indices, polygon_contains_pixel, validate_polygon};
+use self::geometry::{AxisIndexIter, polygon_contains_pixel, validate_polygon};
 use crate::error::ImageError;
 use crate::image::{ImagePixel, PagedImage};
 
@@ -197,6 +197,7 @@ impl PolygonRegion {
         coords: &CoordinateSystem,
         shape: &[usize],
     ) -> Result<ArrayD<bool>, ImageError> {
+        self.validate_for_shape(coords, shape)?;
         let mut mask = ArrayD::from_elem(IxDyn(shape), false);
         self.visit_planes(coords, shape, |plane| {
             let [x_axis, y_axis] = self.pixel_axes;
@@ -255,13 +256,10 @@ impl PolygonRegion {
         check_pixel_axes(self.pixel_axes, coords.n_pixel_axes())
     }
 
-    /// Calls `visit` for every plane in which the region selects at least
-    /// one pixel.
-    fn visit_planes(
+    fn validate_for_shape(
         &self,
         coords: &CoordinateSystem,
         shape: &[usize],
-        mut visit: impl FnMut(&PlaneSelection) -> Result<(), ImageError>,
     ) -> Result<(), ImageError> {
         if coords.n_pixel_axes() != shape.len() {
             return Err(ImageError::InvalidMetadata(format!(
@@ -273,6 +271,21 @@ impl PolygonRegion {
         self.check_axes(coords)?;
         for polygon in &self.polygons {
             validate_polygon(polygon)?;
+        }
+        Ok(())
+    }
+
+    /// Calls `visit` for every plane in which the region selects at least
+    /// one pixel.
+    fn visit_planes(
+        &self,
+        coords: &CoordinateSystem,
+        shape: &[usize],
+        mut visit: impl FnMut(&PlaneSelection) -> Result<(), ImageError>,
+    ) -> Result<(), ImageError> {
+        self.validate_for_shape(coords, shape)?;
+        if self.polygons.is_empty() || shape.contains(&0) {
+            return Ok(());
         }
         let [x_axis, y_axis] = self.pixel_axes;
         let other_axes = (0..shape.len())
@@ -287,8 +300,9 @@ impl PolygonRegion {
             .map(|&len| (len.saturating_sub(1) / 2) as f64)
             .collect::<Vec<_>>();
         let mut previous: Option<(PixelPolygons, Option<PlaneSelection>)> = None;
-        for context in enumerate_axis_indices(&lengths) {
-            for (&axis, &index) in other_axes.iter().zip(&context) {
+        let mut contexts = AxisIndexIter::new(&lengths);
+        while let Some(context) = contexts.next_into() {
+            for (&axis, &index) in other_axes.iter().zip(context) {
                 base_pixel[axis] = index as f64;
             }
             let polygons = self.plane_pixel_polygons(coords, &base_pixel)?;
@@ -299,13 +313,13 @@ impl PolygonRegion {
                 let selection = select_plane(&polygons, shape, self.pixel_axes);
                 previous = Some((polygons, selection));
             }
-            let Some((_, Some(selection))) = previous.as_mut() else {
-                continue;
-            };
-            for (&axis, &index) in other_axes.iter().zip(&context) {
-                selection.start[axis] = index;
+            if let Some((_, Some(selection))) = previous.as_mut() {
+                for (&axis, &index) in other_axes.iter().zip(context) {
+                    selection.start[axis] = index;
+                }
+                visit(selection)?;
             }
-            visit(selection)?;
+            contexts.advance();
         }
         Ok(())
     }
@@ -329,15 +343,40 @@ impl PolygonRegion {
         let [x_axis, y_axis] = self.pixel_axes;
         let x_world = world_axis_for_pixel(coords, x_axis)?;
         let y_world = world_axis_for_pixel(coords, y_axis)?;
+        let target_units = [
+            pixel_axis_unit(coords, x_axis)?,
+            pixel_axis_unit(coords, y_axis)?,
+        ];
+        let convert_axis = |polygon: &[[f64; 2]],
+                            axis: usize,
+                            field: &str|
+         -> Result<Option<Vec<f64>>, ImageError> {
+            if self.units[axis] == target_units[axis] {
+                return Ok(None);
+            }
+            let raw: Vec<f64> = polygon.iter().map(|v| v[axis]).collect();
+            record::convert_region_coordinate_values(
+                &raw,
+                &self.units[axis],
+                &target_units[axis],
+                "polygon",
+                field,
+            )
+            .map(Some)
+        };
+        let mut world = base_world.to_vec();
         self.polygons
             .iter()
             .map(|polygon| {
+                let x_vals = convert_axis(polygon, 0, "x")?;
+                let y_vals = convert_axis(polygon, 1, "y")?;
                 polygon
                     .iter()
-                    .map(|vertex| {
-                        let mut world = base_world.to_vec();
-                        world[x_world] = vertex[0];
-                        world[y_world] = vertex[1];
+                    .enumerate()
+                    .map(|(idx, vertex)| {
+                        world.copy_from_slice(base_world);
+                        world[x_world] = x_vals.as_ref().map_or(vertex[0], |xs| xs[idx]);
+                        world[y_world] = y_vals.as_ref().map_or(vertex[1], |ys| ys[idx]);
                         let pixel = coords.to_pixel(&world)?;
                         let pixel = [pixel[x_axis], pixel[y_axis]];
                         if pixel.iter().all(|value| value.is_finite()) {
@@ -360,7 +399,10 @@ impl PolygonRegion {
         coords: &CoordinateSystem,
         shape: &[usize],
     ) -> Result<Option<PolygonPixelPlane>, ImageError> {
-        self.check_axes(coords)?;
+        self.validate_for_shape(coords, shape)?;
+        if self.polygons.is_empty() || shape.contains(&0) {
+            return Ok(None);
+        }
         // WCPolygon creates one LCPolygon at the reference world position.
         // Unspecified axes extend that plane without multiplying its storage.
         let vertices = self.pixel_polygons_at_world(coords, &coords.reference_value())?;
@@ -455,28 +497,67 @@ fn statistics_of(mut values: Vec<f64>, unit: &str) -> Option<RegionStatistics> {
     }
     let pixel_count = values.len();
     let count = pixel_count as f64;
-    let sum = values.iter().sum::<f64>();
-    let sum_sq = values.iter().map(|value| value * value).sum::<f64>();
-    let mean = sum / count;
-    let variance = values
-        .iter()
-        .map(|value| {
-            let delta = value - mean;
-            delta * delta
-        })
-        .sum::<f64>()
-        / count;
-    let min = values.iter().copied().fold(f64::INFINITY, f64::min);
-    let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     values.sort_by(f64::total_cmp);
-    let median = (values[(pixel_count - 1) / 2] + values[pixel_count / 2]) / 2.0;
+    let min = values[0];
+    let max = values[pixel_count - 1];
+    let lo = values[(pixel_count - 1) / 2];
+    let hi = values[pixel_count / 2];
+    let diff = hi - lo;
+    let median = if diff.is_finite() {
+        lo + diff / 2.0
+    } else {
+        0.5 * lo + 0.5 * hi
+    };
+    let sum = values.iter().sum::<f64>();
+    let max_abs = min.abs().max(max.abs());
+    let (mean, rms, sigma) = if max_abs > 1e150 {
+        let inv = 1.0 / max_abs;
+        let scaled_mean = values.iter().map(|&value| value * inv).sum::<f64>() / count;
+        let mean = if sum.is_finite() {
+            sum / count
+        } else {
+            max_abs * scaled_mean
+        };
+        let scaled_sum_sq = values
+            .iter()
+            .map(|&value| {
+                let s = value * inv;
+                s * s
+            })
+            .sum::<f64>();
+        let scaled_var = values
+            .iter()
+            .map(|&value| {
+                let delta = value * inv - scaled_mean;
+                delta * delta
+            })
+            .sum::<f64>()
+            / count;
+        (
+            mean,
+            max_abs * (scaled_sum_sq / count).sqrt(),
+            max_abs * scaled_var.sqrt(),
+        )
+    } else {
+        let mean = sum / count;
+        let sum_sq = values.iter().map(|value| value * value).sum::<f64>();
+        let variance = values
+            .iter()
+            .map(|value| {
+                let delta = value - mean;
+                delta * delta
+            })
+            .sum::<f64>()
+            / count;
+        (mean, (sum_sq / count).sqrt(), variance.sqrt())
+    };
     Some(RegionStatistics {
         pixel_count,
         sum,
         mean,
         median,
-        rms: (sum_sq / count).sqrt(),
-        sigma: variance.sqrt(),
+        rms,
+        sigma,
         min,
         max,
         unit: unit.to_string(),
@@ -521,6 +602,9 @@ pub fn polygon_pixel_plane(
     shape: &[usize],
     [x, y]: [usize; 2],
 ) -> Option<PolygonPixelPlane> {
+    if x == y || x >= shape.len() || y >= shape.len() {
+        return None;
+    }
     let (x0, x1) = pixel_range(polygons, 0, shape[x])?;
     let (y0, y1) = pixel_range(polygons, 1, shape[y])?;
     let mut low = [x1, y1];
@@ -589,10 +673,27 @@ fn pixel_range(
     coordinate: usize,
     len: usize,
 ) -> Option<(usize, usize)> {
-    let values = polygons.iter().flatten().map(|vertex| vertex[coordinate]);
-    let low = values.clone().fold(f64::INFINITY, f64::min).floor();
-    let high = values.fold(f64::NEG_INFINITY, f64::max).ceil();
-    if len == 0 || high < 0.0 || low > (len - 1) as f64 {
+    if len == 0 {
+        return None;
+    }
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    for polygon in polygons {
+        if polygon.len() < 3 {
+            continue;
+        }
+        for vertex in polygon {
+            if !vertex[0].is_finite() || !vertex[1].is_finite() {
+                return None;
+            }
+            let value = vertex[coordinate];
+            low = low.min(value);
+            high = high.max(value);
+        }
+    }
+    let low = low.floor();
+    let high = high.ceil();
+    if high < 0.0 || low > (len - 1) as f64 {
         return None;
     }
     Some((low.max(0.0) as usize, high.min((len - 1) as f64) as usize))
@@ -607,7 +708,10 @@ fn check_pixel_axes(pixel_axes: [usize; 2], n_axes: usize) -> Result<(), ImageEr
     Ok(())
 }
 
-fn world_axis_for_pixel(coords: &CoordinateSystem, pixel: usize) -> Result<usize, ImageError> {
+pub(super) fn world_axis_for_pixel(
+    coords: &CoordinateSystem,
+    pixel: usize,
+) -> Result<usize, ImageError> {
     coords.pixel_axis_to_world_axis(pixel).ok_or_else(|| {
         ImageError::InvalidMetadata(format!(
             "polygon region pixel axis {pixel} has no world axis"
@@ -624,3 +728,131 @@ fn pixel_axis_unit(coords: &CoordinateSystem, pixel: usize) -> Result<String, Im
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use casa_coordinates::{
+        CoordinateSystem, DirectionCoordinate, Projection, ProjectionType, SpectralCoordinate,
+    };
+    use casa_core::measures::direction::DirectionRef;
+    use casa_core::measures::frequency::FrequencyRef;
+
+    fn direction_coords() -> CoordinateSystem {
+        let mut coords = CoordinateSystem::new();
+        coords.add_coordinate(DirectionCoordinate::new(
+            DirectionRef::J2000,
+            Projection::new(ProjectionType::SIN),
+            [0.0, std::f64::consts::FRAC_PI_4],
+            [-1e-4, 1e-4],
+            [2.0, 2.0],
+        ));
+        coords
+    }
+
+    #[test]
+    fn polygon_region_honors_explicit_degree_units_in_mask_bounds_and_lattice_plane() {
+        let coords = direction_coords();
+        let corners_px = [[1.0, 1.0], [3.0, 1.0], [3.0, 3.0], [1.0, 3.0]];
+        let rad_vertices: Vec<[f64; 2]> = corners_px
+            .iter()
+            .map(|&[x, y]| {
+                let w = coords.to_world(&[x, y]).unwrap();
+                [w[0], w[1]]
+            })
+            .collect();
+        let deg_vertices: Vec<[f64; 2]> = rad_vertices
+            .iter()
+            .map(|&[x, y]| [x.to_degrees(), y.to_degrees()])
+            .collect();
+
+        let mut rad_region = PolygonRegion::new(&coords, [0, 1]).unwrap();
+        rad_region.add_polygon(rad_vertices).unwrap();
+
+        let deg_region = PolygonRegion {
+            pixel_axes: [0, 1],
+            units: ["deg".into(), "deg".into()],
+            polygons: vec![deg_vertices],
+        };
+
+        assert_eq!(
+            deg_region.mask(&coords, &[5, 5]).unwrap(),
+            rad_region.mask(&coords, &[5, 5]).unwrap()
+        );
+        let deg_bounds = deg_region.bounds(&coords, &[5, 5]).unwrap().unwrap();
+        assert_eq!(deg_bounds.start, [1, 1]);
+        assert_eq!(deg_bounds.shape, [3, 3]);
+
+        let plane = deg_region.lattice_plane(&coords, &[5, 5]).unwrap().unwrap();
+        assert_eq!(plane.start, [1, 1]);
+        assert_eq!(plane.extent, [3, 3]);
+    }
+
+    #[test]
+    fn lattice_plane_validates_shape_rank_and_polygons_without_panicking() {
+        let mut coords = direction_coords();
+        coords.add_coordinate(SpectralCoordinate::new(
+            FrequencyRef::LSRK,
+            1.42e9,
+            1.0e6,
+            0.0,
+            1.42e9,
+        ));
+        let mut region = PolygonRegion::new(&coords, [0, 2]).unwrap();
+        region
+            .add_polygon(vec![[0.0, 1.42e9], [1e-4, 1.42e9], [0.0, 1.421e9]])
+            .unwrap();
+        // Shape has fewer axes than coords: must return Err, not panic on shape[2].
+        assert!(region.lattice_plane(&coords, &[5, 5]).is_err());
+
+        // Public-field NaN vertex must be rejected by lattice_plane.
+        let bad = PolygonRegion {
+            pixel_axes: [0, 1],
+            units: ["rad".into(), "rad".into()],
+            polygons: vec![vec![[f64::NAN, 0.0], [1e-4, 0.0], [0.0, 1e-4]]],
+        };
+        assert!(bad.lattice_plane(&coords, &[5, 5, 2]).is_err());
+
+        // Zero-length axis yields None cleanly.
+        let empty = region.lattice_plane(&coords, &[5, 0, 2]).unwrap();
+        assert!(empty.is_none());
+    }
+
+    #[test]
+    fn polygon_pixel_plane_rejects_invalid_axes_and_non_finite_vertices() {
+        let tri = vec![vec![[1.0, 1.0], [3.0, 1.0], [1.0, 3.0]]];
+        assert!(polygon_pixel_plane(&tri, &[5, 5], [0, 5]).is_none());
+        assert!(polygon_pixel_plane(&tri, &[5, 5], [1, 1]).is_none());
+
+        let nan_tri = vec![vec![[f64::NAN, 1.0], [3.0, 1.0], [1.0, 3.0]]];
+        assert!(polygon_pixel_plane(&nan_tri, &[5, 5], [0, 1]).is_none());
+
+        let inf_tri = vec![vec![
+            [f64::NEG_INFINITY, 1.0],
+            [f64::INFINITY, 1.0],
+            [1.0, 3.0],
+        ]];
+        assert!(polygon_pixel_plane(&inf_tri, &[5, 5], [0, 1]).is_none());
+    }
+
+    #[test]
+    fn statistics_of_handles_large_finite_values_without_overflow() {
+        let big = 1.0e308;
+        let stats = statistics_of(vec![big, big], "Jy").unwrap();
+        assert!(stats.median.is_finite());
+        assert!((stats.median - big).abs() <= big * 1e-12);
+        assert!(stats.mean.is_finite());
+        assert!((stats.mean - big).abs() <= big * 1e-12);
+        assert!(stats.rms.is_finite());
+        assert!((stats.rms - big).abs() <= big * 1e-12);
+        assert_eq!(stats.sigma, 0.0);
+        assert_eq!(stats.min, big);
+        assert_eq!(stats.max, big);
+
+        let symmetric = statistics_of(vec![-big, big], "Jy").unwrap();
+        assert_eq!(symmetric.median, 0.0);
+        assert_eq!(symmetric.mean, 0.0);
+        assert!((symmetric.rms - big).abs() <= big * 1e-12);
+        assert!((symmetric.sigma - big).abs() <= big * 1e-12);
+    }
+}

@@ -144,14 +144,12 @@ pub fn coordinate_system_for_shape(shape: &[usize], linear: bool) -> CoordinateS
         csys.add_coordinate(direction_coordinate());
     }
     let mut done_stokes = false;
-    let mut done_frequency = false;
     if n >= 3 {
         if let Some(stokes) = stokes_coordinate(shape[2]) {
             csys.add_coordinate(stokes);
             done_stokes = true;
         } else {
             csys.add_coordinate(spectral_coordinate());
-            done_frequency = true;
         }
     }
     let mut n_done = 0;
@@ -161,8 +159,6 @@ pub fn coordinate_system_for_shape(shape: &[usize], linear: bool) -> CoordinateS
             csys.add_coordinate(spectral_coordinate());
         } else if let Some(stokes) = stokes_coordinate(shape[3]) {
             csys.add_coordinate(stokes);
-        } else if !done_frequency {
-            csys.add_coordinate(spectral_coordinate());
         } else {
             n_done = 3;
         }

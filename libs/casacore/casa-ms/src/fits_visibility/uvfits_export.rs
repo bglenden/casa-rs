@@ -6,12 +6,14 @@ use std::path::Path;
 use std::ptr;
 
 use casa_core::measures::frequency::FrequencyRef;
-use casa_core::quanta::format::{FITS, NO_TIME, format_time};
+use casa_core::quanta::format::{FITS, format_time};
 use casa_core::{ArrayValue, Complex32, ScalarValue};
 use casa_tables::Table;
 use fitsio::{FileOpenMode, FitsFile, errors, hdu::FitsHdu, sys};
 
-use super::export_layout::{OutputGroup, OutputLayout, VisibilityRow, has_column};
+use super::export_layout::{
+    MAX_F32_EXACT_INT, OutputGroup, OutputLayout, VisibilityRow, has_column,
+};
 use super::export_metadata::{ExportHeader, write_extensions};
 use super::invalid;
 use crate::{MeasurementSet, MsResult, MsSelection};
@@ -68,7 +70,7 @@ pub fn export_uvfits(
     let table = ms.main_table();
     let column = visibility_column(table, options.column);
     write_primary_keys(&mut fits, &layout, &metadata, table, column)?;
-    write_groups(&mut fits, table, column, &layout, &metadata.antenna_numbers)?;
+    write_groups(&mut fits, table, column, &layout, &metadata)?;
     write_extensions(&mut fits, ms, &layout, &metadata, options)?;
     let mut status = 0;
     // SAFETY: the live handle is borrowed from fits and the status is writable.
@@ -98,12 +100,13 @@ fn new_primary(path: &Path, layout: &OutputLayout, metadata: &ExportHeader) -> M
     let mut axes = [
         0,
         3,
-        layout.correlations.len() as i64,
-        layout.channels.len() as i64,
-        ifs as i64,
+        i64::try_from(layout.correlations.len()).map_err(invalid)?,
+        i64::try_from(layout.channels.len()).map_err(invalid)?,
+        i64::try_from(ifs).map_err(invalid)?,
         1,
         1,
     ];
+    let group_count = i64::try_from(layout.groups.len()).map_err(invalid)?;
     // SAFETY: the path is NUL-terminated. The dimensions and status outlive
     // the calls, and the raw handle is either closed or transferred.
     unsafe {
@@ -116,7 +119,7 @@ fn new_primary(path: &Path, layout: &OutputLayout, metadata: &ExportHeader) -> M
                 axes.len() as i32,
                 axes.as_mut_ptr(),
                 parameters,
-                layout.groups.len() as i64,
+                group_count,
                 1,
                 &mut status,
             );
@@ -156,7 +159,7 @@ fn write_primary_keys(
         ("SORTORD", "TB"),
         ("ORIGIN", "casacore"),
         ("SPECSYS", fits_frame(layout.frame)?),
-        ("DATE-OBS", &fits_date(metadata.time, false)),
+        ("DATE-OBS", &fits_date(metadata.time)),
     ] {
         hdu.write_key(fits, key, value).map_err(invalid)?;
     }
@@ -251,12 +254,8 @@ fn fits_frame(frame: i32) -> MsResult<&'static str> {
     }
 }
 
-pub(super) fn fits_date(time: f64, no_time: bool) -> String {
-    format_time(
-        time / 86_400.0,
-        FITS | if no_time { NO_TIME } else { 0 },
-        12,
-    )
+pub(super) fn fits_date(time: f64) -> String {
+    format_time(time / 86_400.0, FITS, 12)
 }
 
 fn visibility_column(table: &Table, name: &str) -> &'static str {
@@ -272,16 +271,25 @@ fn write_groups(
     table: &Table,
     column: &str,
     layout: &OutputLayout,
-    antennas: &[i32],
+    metadata: &ExportHeader,
 ) -> MsResult<()> {
-    let separate = antennas.iter().any(|&id| id >= 256);
-    let samples_per_if = 3 * layout.correlations.len() * layout.channels.len();
+    let separate = metadata.separate_baselines();
+    let antennas = &metadata.antenna_numbers;
+    let samples_per_if = 3_usize
+        .checked_mul(layout.correlations.len())
+        .and_then(|count| count.checked_mul(layout.channels.len()))
+        .ok_or_else(|| invalid("UVFITS sample count overflow"))?;
     let ifs = if layout.combine {
         layout.windows.len()
     } else {
         1
     };
-    let mut samples = vec![0.0; samples_per_if * ifs];
+    let total_samples = samples_per_if
+        .checked_mul(ifs)
+        .ok_or_else(|| invalid("UVFITS group sample count overflow"))?;
+    let _ = i64::try_from(total_samples).map_err(invalid)?;
+    let _ = c_long::try_from(layout.groups.len()).map_err(invalid)?;
+    let mut samples = vec![0.0; total_samples];
     let mut parameters = Vec::with_capacity(11);
     let target_shape = [layout.correlations.len(), layout.input_channels];
     // CASA decides globally from the first selected input row before sorting.
@@ -301,7 +309,7 @@ fn write_groups(
         ifs,
         spectrum,
     );
-    let mut number = 0;
+    let mut number: c_long = 0;
     for groups in layout.groups.chunks(batch_groups) {
         let mut visibility = read_visibility_block(table, column, layout, groups, spectrum)?;
         let rows = groups
@@ -446,6 +454,16 @@ fn read_visibility_block(
     ))
 }
 
+fn split_julian_date(mjd_seconds: f64) -> MsResult<(f64, f64)> {
+    if !mjd_seconds.is_finite() {
+        return Err(invalid("Non-finite timestamp in UVFITS group"));
+    }
+    let mjd_day = (mjd_seconds / 86_400.0).floor();
+    let frac = (mjd_seconds - mjd_day * 86_400.0) / 86_400.0 + 0.5;
+    let carry = frac.floor();
+    Ok((mjd_day + 2_400_000.0 + carry, frac - carry))
+}
+
 fn group_parameters(
     uvw: &ndarray::ArrayD<f64>,
     row: &VisibilityRow,
@@ -460,16 +478,21 @@ fn group_parameters(
     for (output, value) in parameters.iter_mut().zip(uvw.iter()) {
         *output = value / 299_792_458.0;
     }
-    let julian_date = 2_400_000.5 + row.time / 86_400.0;
-    parameters[3] = julian_date.floor();
-    parameters[4] = julian_date.fract();
+    let (jd_day, jd_frac) = split_julian_date(row.time)?;
+    parameters[3] = jd_day;
+    parameters[4] = jd_frac;
     let mut pair = [0; 2];
     for (entry, id) in pair.iter_mut().zip(row.antenna) {
-        *entry = *antennas
-            .get(id as usize)
+        *entry = usize::try_from(id)
+            .ok()
+            .and_then(|index| antennas.get(index))
+            .copied()
             .ok_or_else(|| invalid("Invalid antenna index"))?;
     }
     let array = row.array;
+    if !(0..MAX_F32_EXACT_INT - 1).contains(&array) {
+        return Err(invalid(format!("Invalid ARRAY_ID {array}")));
+    }
     let mut count = 5;
     if separate {
         parameters[5..8].copy_from_slice(&[
@@ -479,6 +502,11 @@ fn group_parameters(
         ]);
         count += 3;
     } else {
+        if array >= 100 || pair[0] >= 256 || pair[1] >= 256 {
+            return Err(invalid(
+                "Baseline or subarray exceeds packed UVFITS BASELINE range",
+            ));
+        }
         parameters[5] = f64::from(pair[0] * 256 + pair[1]) + f64::from(array) * 0.01;
         count += 1;
     }
@@ -523,7 +551,7 @@ fn write_samples(
         _ => None,
     };
     let shape = [layout.correlations.len(), layout.input_channels];
-    if data.shape() != shape || flags.shape() != shape || weight.len() != shape[0] {
+    if data.shape() != shape || flags.shape() != shape || weight.shape() != [shape[0]] {
         return Err(invalid(
             "Visibility, flag and weight cells do not match their data description",
         ));
@@ -548,7 +576,11 @@ fn write_samples(
             } else {
                 Complex32::ZERO
             };
-            let total = if row.flagged { -total } else { total };
+            let total = if row.flagged {
+                if total.is_finite() { -total.abs() } else { 0.0 }
+            } else {
+                total
+            };
             *sample = [value.re, value.im, total];
             continue;
         }
@@ -559,13 +591,380 @@ fn write_samples(
             visibility.re,
             visibility.im,
             if row.flagged {
-                -weight.abs()
+                if weight.is_finite() {
+                    -weight.abs()
+                } else {
+                    0.0
+                }
             } else if flags[index] {
-                -weight.max(0.0)
+                if weight.is_finite() {
+                    -weight.max(0.0)
+                } else {
+                    0.0
+                }
             } else {
                 weight
             },
         ]);
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) mod test_support {
+    use casa_core::{Complex32, Value};
+
+    use crate::schema::main_table::OptionalMainColumn;
+    use crate::schema::{self, SubtableId, main_table};
+    use crate::subtable_rows::{
+        b, bool_array, complex_array, f, f32_array, f64_array, i, i32_array, row_from_defs, s,
+        string_array, subtable_mut,
+    };
+    use crate::{MeasurementSet, MeasurementSetBuilder, MsSelection};
+
+    use super::UvFitsExportOptions;
+
+    pub(in super::super) fn default_options() -> UvFitsExportOptions<'static> {
+        UvFitsExportOptions {
+            column: "DATA",
+            selection: MsSelection::default(),
+            writesyscal: false,
+            multisource: false,
+            combinespw: false,
+            writestation: false,
+            padwithflags: false,
+            overwrite: false,
+        }
+    }
+
+    pub(in super::super) fn add_spw(
+        ms: &mut MeasurementSet,
+        nchan: usize,
+        start_hz: f64,
+        step_hz: f64,
+        pol_id: i32,
+    ) {
+        let freqs = (0..nchan)
+            .map(|k| start_hz + k as f64 * step_hz)
+            .collect::<Vec<_>>();
+        let widths = vec![step_hz.abs(); nchan];
+        let spw_id = ms.subtable(SubtableId::SpectralWindow).unwrap().row_count() as i32;
+        subtable_mut(ms, SubtableId::SpectralWindow)
+            .unwrap()
+            .add_row(row_from_defs(
+                schema::required_columns(SubtableId::SpectralWindow),
+                &[
+                    ("NUM_CHAN", i(nchan as i32)),
+                    ("CHAN_FREQ", f64_array(&freqs, vec![nchan])),
+                    ("CHAN_WIDTH", f64_array(&widths, vec![nchan])),
+                    ("EFFECTIVE_BW", f64_array(&widths, vec![nchan])),
+                    ("RESOLUTION", f64_array(&widths, vec![nchan])),
+                    ("TOTAL_BANDWIDTH", f(step_hz.abs() * nchan as f64)),
+                    ("MEAS_FREQ_REF", i(5)),
+                    ("NET_SIDEBAND", i(1)),
+                    ("REF_FREQUENCY", f(start_hz)),
+                ],
+            ))
+            .unwrap();
+        subtable_mut(ms, SubtableId::DataDescription)
+            .unwrap()
+            .add_row(row_from_defs(
+                schema::required_columns(SubtableId::DataDescription),
+                &[
+                    ("SPECTRAL_WINDOW_ID", i(spw_id)),
+                    ("POLARIZATION_ID", i(pol_id)),
+                ],
+            ))
+            .unwrap();
+    }
+
+    pub(in super::super) fn add_field(
+        ms: &mut MeasurementSet,
+        name: &str,
+        ra_deg: f64,
+        dec_deg: f64,
+    ) {
+        let dir = f64_array(&[ra_deg.to_radians(), dec_deg.to_radians()], vec![2, 1]);
+        let time = 5.0e9;
+        subtable_mut(ms, SubtableId::Field)
+            .unwrap()
+            .add_row(row_from_defs(
+                schema::required_columns(SubtableId::Field),
+                &[
+                    ("NAME", s(name)),
+                    ("TIME", f(time)),
+                    ("PHASE_DIR", dir.clone()),
+                    ("DELAY_DIR", dir.clone()),
+                    ("REFERENCE_DIR", dir),
+                    ("SOURCE_ID", i(0)),
+                ],
+            ))
+            .unwrap();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in super::super) fn add_main_row(
+        ms: &mut MeasurementSet,
+        time: f64,
+        ant: [i32; 2],
+        ddid: i32,
+        field: i32,
+        array: i32,
+        ncorr: usize,
+        nchan: usize,
+    ) {
+        let n = ncorr * nchan;
+        let data = vec![Complex32::new(1.5, -0.5); n];
+        let mut row = row_from_defs(
+            main_table::REQUIRED_COLUMNS,
+            &[
+                ("ANTENNA1", i(ant[0])),
+                ("ANTENNA2", i(ant[1])),
+                ("ARRAY_ID", i(array)),
+                ("DATA_DESC_ID", i(ddid)),
+                ("FIELD_ID", i(field)),
+                ("TIME", f(time)),
+                ("TIME_CENTROID", f(time)),
+                ("INTERVAL", f(10.0)),
+                ("EXPOSURE", f(10.0)),
+                ("UVW", f64_array(&[30.0, -45.0, 15.0], vec![3])),
+                ("FLAG", bool_array(&vec![false; n], vec![ncorr, nchan])),
+                ("FLAG_ROW", b(false)),
+                ("WEIGHT", f32_array(&vec![4.0; ncorr], vec![ncorr])),
+                ("SIGMA", f32_array(&vec![0.5; ncorr], vec![ncorr])),
+            ],
+        );
+        row.upsert("DATA", complex_array(&data, vec![ncorr, nchan]));
+        ms.main_table_mut().add_row(row).unwrap();
+    }
+
+    pub(in super::super) fn base_ms(
+        antenna_names: &[&str],
+        optional_subtables: &[SubtableId],
+    ) -> MeasurementSet {
+        let mut builder = MeasurementSetBuilder::new().with_main_column(OptionalMainColumn::Data);
+        for &sub in optional_subtables {
+            builder = builder.with_optional_subtable(sub);
+        }
+        let mut ms = MeasurementSet::create_memory(builder).unwrap();
+        subtable_mut(&mut ms, SubtableId::Observation)
+            .unwrap()
+            .add_row(row_from_defs(
+                schema::required_columns(SubtableId::Observation),
+                &[("TELESCOPE_NAME", s("TEST")), ("OBSERVER", s("tester"))],
+            ))
+            .unwrap();
+        for (idx, &name) in antenna_names.iter().enumerate() {
+            subtable_mut(&mut ms, SubtableId::Antenna)
+                .unwrap()
+                .add_row(row_from_defs(
+                    schema::required_columns(SubtableId::Antenna),
+                    &[
+                        ("NAME", s(name)),
+                        ("STATION", s(&format!("S{idx}"))),
+                        ("MOUNT", s("ALT-AZ")),
+                        (
+                            "POSITION",
+                            f64_array(&[1_000_000.0 + idx as f64 * 100.0, 2.0e6, 3.0e6], vec![3]),
+                        ),
+                        ("OFFSET", f64_array(&[0.0, 0.0, 0.0], vec![3])),
+                        ("DISH_DIAMETER", f(12.0)),
+                    ],
+                ))
+                .unwrap();
+            subtable_mut(&mut ms, SubtableId::Feed)
+                .unwrap()
+                .add_row(row_from_defs(
+                    schema::required_columns(SubtableId::Feed),
+                    &[
+                        ("ANTENNA_ID", i(idx as i32)),
+                        ("SPECTRAL_WINDOW_ID", i(-1)),
+                        ("NUM_RECEPTORS", i(2)),
+                        ("POLARIZATION_TYPE", string_array(&["X", "Y"], vec![2])),
+                        ("RECEPTOR_ANGLE", f64_array(&[0.0, 0.0], vec![2])),
+                    ],
+                ))
+                .unwrap();
+        }
+        subtable_mut(&mut ms, SubtableId::Polarization)
+            .unwrap()
+            .add_row(row_from_defs(
+                schema::required_columns(SubtableId::Polarization),
+                &[
+                    ("NUM_CORR", i(2)),
+                    ("CORR_TYPE", i32_array(&[9, 12], vec![2])),
+                    ("CORR_PRODUCT", i32_array(&[0, 0, 1, 1], vec![2, 2])),
+                ],
+            ))
+            .unwrap();
+        ms
+    }
+
+    pub(in super::super) fn set_column_keyword(
+        table: &mut casa_tables::Table,
+        column: &str,
+        key: &str,
+        value: Value,
+    ) {
+        let mut keywords = table.column_keywords(column).cloned().unwrap_or_default();
+        keywords.upsert(key, value);
+        table.set_column_keywords(column, keywords);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{add_field, add_main_row, add_spw, base_ms, default_options};
+    use super::*;
+    use crate::fits_visibility::{UvFitsImportOptions, import_uvfits};
+    use casa_core::ArrayValue;
+    use ndarray::ArrayD;
+
+    #[test]
+    fn split_julian_date_handles_modern_and_negative_jds_accurately() {
+        for &(mjd_sec, expected_day, expected_frac) in &[
+            (0.0, 2_400_000.0, 0.5),
+            (43_200.0, 2_400_001.0, 0.0),
+            (53_624.5 * 86_400.0, 2_453_625.0, 0.0),
+            (60_000.25 * 86_400.0, 2_460_000.0, 0.75),
+            ((-2_400_000.75) * 86_400.0, -1.0, 0.75),
+            ((-2_400_001.75) * 86_400.0, -2.0, 0.75),
+        ] {
+            let (day, frac) = split_julian_date(mjd_sec).unwrap();
+            assert_eq!(day, expected_day);
+            assert!((0.0..1.0).contains(&frac), "frac={frac}");
+            assert!((frac - expected_frac).abs() < 1e-12);
+        }
+        assert!(split_julian_date(f64::NAN).is_err());
+        assert!(split_julian_date(f64::INFINITY).is_err());
+        assert!(split_julian_date(f64::NEG_INFINITY).is_err());
+    }
+
+    #[test]
+    fn write_samples_rejects_2d_weight_and_guards_wsrt_and_nan_flagged_weights() {
+        let mut ms = base_ms(&["1", "2"], &[]);
+        add_spw(&mut ms, 2, 1.0e9, 1.0e6, 0);
+        add_field(&mut ms, "SRC", 10.0, 20.0);
+        add_main_row(&mut ms, 5.0e9, [0, 1], 0, 0, 0, 2, 2);
+        let mut layout = OutputLayout::resolve(&ms, &default_options()).unwrap();
+        let data = ArrayD::from_shape_vec(
+            vec![2, 2],
+            vec![
+                Complex32::new(1.0, 2.0),
+                Complex32::new(3.0, 4.0),
+                Complex32::new(5.0, 6.0),
+                Complex32::new(7.0, 8.0),
+            ],
+        )
+        .unwrap();
+        let flags = ArrayD::from_elem(vec![2, 2], false);
+        let bad_weight_2d = ArrayD::from_elem(vec![1, 2], 4.0_f32);
+        let mut out = vec![0.0_f32; 3 * 2 * 2];
+        let err = write_samples(
+            VisibilityValues {
+                data: Some(ArrayValue::Complex32(data.clone())),
+                flags: Some(ArrayValue::Bool(flags.clone())),
+                weight: Some(ArrayValue::Float32(bad_weight_2d)),
+                spectrum: None,
+            },
+            &layout.rows[0],
+            &layout,
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("do not match"));
+
+        // Flagged row with NaN weight must emit 0.0 (flagged), not NaN.
+        layout.rows[0].flagged = true;
+        let nan_weight = ArrayD::from_shape_vec(vec![2], vec![f32::NAN, 4.0]).unwrap();
+        write_samples(
+            VisibilityValues {
+                data: Some(ArrayValue::Complex32(data.clone())),
+                flags: Some(ArrayValue::Bool(flags.clone())),
+                weight: Some(ArrayValue::Float32(nan_weight)),
+                spectrum: None,
+            },
+            &layout.rows[0],
+            &layout,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out[2], 0.0);
+        assert_eq!(out[5], -2.0);
+
+        // WSRT flagged row with negative weight must remain non-positive.
+        layout.astron_bin_width = Some(1);
+        let neg_weight = ArrayD::from_shape_vec(vec![2], vec![-3.0_f32, f32::NAN]).unwrap();
+        write_samples(
+            VisibilityValues {
+                data: Some(ArrayValue::Complex32(data)),
+                flags: Some(ArrayValue::Bool(flags)),
+                weight: Some(ArrayValue::Float32(neg_weight)),
+                spectrum: None,
+            },
+            &layout.rows[0],
+            &layout,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out[2], -3.0);
+        assert_eq!(out[5], 0.0);
+    }
+
+    #[test]
+    fn export_uvfits_roundtrips_high_subarray_and_2880_byte_blocks() {
+        let mut ms = base_ms(&["128", "129"], &[]);
+        add_spw(&mut ms, 2, 1.4e9, 1.0e6, 0);
+        add_field(&mut ms, "SRC", 15.0, -25.0);
+        add_main_row(&mut ms, 5.0e9, [0, 1], 0, 0, 6, 2, 2);
+        add_main_row(&mut ms, 5.0e9 + 10.0, [0, 1], 0, 0, 100, 2, 2);
+
+        let dir = tempfile::tempdir().unwrap();
+        let fits_path = dir.path().join("high_subarray.uvfits");
+        export_uvfits(&ms, &fits_path, &default_options()).unwrap();
+
+        let bytes = std::fs::read(&fits_path).unwrap();
+        assert_eq!(bytes.len() % 2880, 0);
+        let mut fits = FitsFile::open(&fits_path).unwrap();
+        let primary = fits.primary_hdu().unwrap();
+        let pcount: i32 = primary.read_key(&mut fits, "PCOUNT").unwrap();
+        let ptypes = (1..=pcount)
+            .map(|k| {
+                primary
+                    .read_key::<String>(&mut fits, &format!("PTYPE{k}"))
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert!(ptypes.iter().any(|p| p == "SUBARRAY"));
+        assert!(ptypes.iter().any(|p| p == "ANTENNA1"));
+        assert!(!ptypes.iter().any(|p| p == "BASELINE"));
+        drop(fits);
+
+        let reimported = dir.path().join("reimported.ms");
+        import_uvfits(&fits_path, &reimported, UvFitsImportOptions::default()).unwrap();
+        let got = MeasurementSet::open(&reimported).unwrap();
+        assert_eq!(got.row_count(), 2);
+        let a0 = super::super::export_layout::i32_cell(got.main_table(), 0, "ARRAY_ID").unwrap();
+        let a1 = super::super::export_layout::i32_cell(got.main_table(), 1, "ARRAY_ID").unwrap();
+        assert_eq!([a0, a1], [6, 100]);
+    }
+
+    #[test]
+    fn export_uvfits_preserves_existing_file_and_cleans_stage_on_failure() {
+        let mut ms = base_ms(&["1", "2"], &[]);
+        add_spw(&mut ms, 2, 1.4e9, 1.0e6, 0);
+        add_field(&mut ms, "SRC", 15.0, -25.0);
+        add_main_row(&mut ms, 5.0e9, [0, 1], 0, 0, 0, 2, 2);
+
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("existing.uvfits");
+        std::fs::write(&output, b"sentinel").unwrap();
+        let mut opts = default_options();
+        opts.overwrite = true;
+        opts.selection.msselect = Some("FALSE".to_owned());
+        assert!(export_uvfits(&ms, &output, &opts).is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), b"sentinel");
+        let entries = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(entries, 1);
+    }
 }

@@ -15541,3 +15541,34 @@ For dynamic non-model direction references (`AZEL`, `HADEC`, `APP`, `TOPO`, `ITR
 
 `MSDerivedValues::setRestFrequency` checks `static_cast<unsigned int>(whichline) <= restFreqVec.nelements()` instead of `<`, allowing an out-of-bounds read at `restFreqVec[restFreqVec.nelements()]`. `MSDerivedValues::operator=` copies only `antenna_p`, `mount_p`, and `radialVelocityType_p` before calling `init()`, silently dropping antenna positions, observatory position, field center, MS handle, and rest frequency.
 
+## `AntennaResponses` uses signed `fmod` on 0°-crossing azimuth sectors and `VPManager`/`PBMath` have `DEFAULT`, `NRAO140FT`, `setpbgauss`, and `vpRecIsIdentical` defects (#3394)
+
+- Status: CASA 6.7.6.14 bugs corrected in `casa-rs` (`AntennaResponses` modulo, `DEFAULT`, `vpRecIsIdentical`), with `setpbgauss` halving and `NRAO140FT`->`UNKNOWN` canned list preserved for parity (`casa_ms::voltage_pattern`)
+- Affected code: CASA `synthesis/MeasurementComponents/AntennaResponses.cc:338-347,612-616`, `synthesis/TransformMachines/PBMath.cc:90-95,785-922,1138-1730`, `synthesis/MeasurementComponents/VPManager.cc:549-552,1648-1663`, `gcwrap/tools/synthesis/vpmanager_cmpt.cc:1011`
+
+- `AntennaResponses::getRowAndIndex` and `getAntennaTypes` evaluate C `fmod(azel(0) - azelMin(0), 360.)` and `fmod(azelMax(0) - azelMin(0), 360.)`, returning negative remainders whenever `azel(0) < azelMin(0)` or `azelMax(0) < azelMin(0)`. Any 0°-crossing azimuth sector such as `[350°, 10°]` yields `modAzMax = -340°`, making `0. <= modAz && modAz <= modAzMax` unsatisfiable for every azimuth. `casa-rs` uses Euclidean modulo (`rem_euclid(TAU)`).
+- `PBMath::pbMathInterfaceForCommonPB` omits `case PBMath::DEFAULT:` even though `VPManager::setcannedpb` stores `commonpb = "DEFAULT"`, throwing `AipsError("Unrecognized CommonPB Type")`; `casa-rs` resolves `"DEFAULT"` to `telescope`.
+- `PBMath::nameCommonPB` omits `case PBMath::NRAO140FT:`, falling into `"UNKNOWN"`, so `VPManager::reset` registers `"UNKNOWN"` rather than `"NRAO140FT"`.
+- `VPManager::setpbgauss` halves `halfwidth` (documented as HWHM) when `isthispb == "PB"`, evaluating a 20′ HWHM power beam as 10′ HWHM; `casa-rs` preserves this halving for parity with saved CASA `.vp` tables.
+- `VPManager::vpRecIsIdentical` reads `Int` field `"isVP"` via `rec0.asBool("isVP")`, coercing all nonzero `PBClass` codes (`AIRY=2`, `GAUSS=3`, etc.) to `true`; `casa-rs` compares full record equality. `vpmanager_cmpt.cc:1011` also compares `currObsName == obsnameV(iIm)` to itself instead of `obsnameV(iIm - 1)`, making `currBeamId` increment monotonically across observatories.
+
+## `MSFitsOutput` conflates `DATA_DESC_ID`/`SPECTRAL_WINDOW_ID`, reads OOB on 1-channel ALMA SPWs, and corrupts packed `BASELINE` on high subarrays (#3394)
+
+- Status: casacore bugs corrected in `casa-rs` (`spwidMap`, 1-channel ALMA/bandwidth, `handleSysCal` row skip, non-destructive staging, `separate_baselines`); `AIPS GC` header quirks and `MEpoch::UTC` GST input currently preserved for CASA parity (`casa_ms::fits_visibility`)
+- Affected code: casacore `msfits/MSFits/MSFitsOutput.cc:154,176-179,441,449,849,885,1251-1252,1261,1395,1445-1450,1498-1502,2120,2198,2240,2245,2780-2790` (`b9d4b79a`)
+
+- `MSFitsOutput` constructs `spwidMap` keyed by `SPECTRAL_WINDOW_ID` and then indexes it by `DATA_DESC_ID` in `_writeMain`, corrupting or reading out of bounds whenever `DATA_DESC_ID != SPECTRAL_WINDOW_ID`. `casa-rs` maps `DATA_DESC_ID -> SPECTRAL_WINDOW_ID` explicitly.
+- `_writeFQ` reads `freqs(1) < freqs(0)` without checking `freqs.nelements() > 1` for `ALMA`, reading out of bounds on 1-channel SPWs; `_writeMain` single-channel fallback reads `totalbw(0)` instead of `totalbw(s)`. `casa-rs` checks `window.increment < 0.0` and reads each SPW's own bandwidth.
+- Packed `BASELINE = ant1 * 256 + ant2 + array * 0.01` written as `f32` overflows into `ANTENNA2` for `array >= 100` or `array < 0` and loses subarray precision on 24–29% of subarrays when `ant1 >= 128 && array > 0`. `casa-rs` switches to separate `ANTENNA1`/`ANTENNA2`/`SUBARRAY` parameters when `max_antenna >= 256 || max_array >= 100 || (max_array > 0 && max_antenna >= 128)`.
+- `handleSysCal` applies an unfiltered row index `i` (`syscal.nodeRownr() >= int(i)`) after antenna filtering, skipping the wrong rows when unused antennas precede row `i` (`casa-rs` computes `skip` before filtering), and `MSFitsOutput::writeFitsFile` deletes an existing destination before writing on `overwrite=true` (`casa-rs` writes to a sibling staging file before atomic rename).
+- `_writeGC` writes `REF_PIXL = double(1 + refPixelFreq)` despite `refPixelFreq` already being 1-based (making `REF_PIXL = CRPIX4 + 1`), hardcodes `STK_1 = -5`, and writes unselected `NO_CHAN`; `_writeAN` passes `MEpoch::UTC` where its comment says `IAT=0` for `GSTIA0`. `casa-rs` currently preserves these header conventions for CASA parity.
+
+## `TabularCoordinate` monotonicity off-by-one and `StokesCoordinate`/`QualityCoordinate` truncation of negative pixels (#3394)
+
+- Status: casacore quirks; reversed-first-interval and `(-1.5, -0.5] -> 0` truncation preserved for CASA parity while rejecting flat `world[0] == world[1]` (`casa_coordinates::{tabular,stokes,quality}`)
+- Affected code: casacore `coordinates/Coordinates/TabularCoordinate.cc`, `StokesCoordinate.cc`, `QualityCoordinate.cc`
+
+- `TabularCoordinate`'s monotonicity check loop begins at interval `i = 1`, permitting the first interval `(0 -> 1)` to run opposite to the rest of the table (`[0, 2, 5] -> [10, 7, 30]`) and failing to reject `world[0] == world[1]` on tables of length `>= 3`. `casa-rs` preserves reversed-first-interval parity (`test_coordsys_tabular.py`) while rejecting exact duplicate `world[0] == world[1]`.
+- `StokesCoordinate::toWorld` and `QualityCoordinate::toWorld` compute `Int(pixel + 0.5)` (truncation toward zero), mapping negative pixels in `(-1.5, -0.5]` (such as `-1.0`) to index `0` instead of out-of-range. `casa-rs` preserves this truncation for CASA 6.7.6.14 parity while rejecting negative values below `-0.5` after truncation (`< 0.0`) and non-finite inputs cleanly.
+
+

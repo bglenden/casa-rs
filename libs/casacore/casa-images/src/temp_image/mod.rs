@@ -137,6 +137,17 @@ impl<T: ImagePixel> TempImage<T> {
         }
     }
 
+    /// Reject local mask mutations when pixels/masks are owned by an attached source.
+    pub(super) fn require_local_mask_storage(&self) -> Result<(), ImageError> {
+        if let Some(image) = &self.read_only {
+            if !self.is_writable() {
+                return Err(LatticeError::Table(image.write_error.into()).into());
+            }
+            return Err(ImageError::ReadOnly(image.image_type));
+        }
+        Ok(())
+    }
+
     /// Returns `true` if the pixel data is held entirely in memory.
     pub fn is_in_memory(&self) -> bool {
         self.read_only.is_none() && self.lattice.is_in_memory()
@@ -381,15 +392,29 @@ impl<T: ImagePixel> TempImage<T> {
 impl<T: ImagePixel> TempImage<T> {
     /// Releases the backing lattice memory (paged variant only).
     ///
-    /// Delegates to [`TempLattice::temp_close`].  For in-memory images this
-    /// is a no-op.
+    /// Delegates to [`TempLattice::temp_close`] for pixels and any paged masks.
+    /// For in-memory images this is a no-op.
     pub fn temp_close(&mut self) -> Result<(), ImageError> {
-        Ok(self.lattice.temp_close()?)
+        self.lattice.temp_close()?;
+        for (_, mask) in &mut self.masks {
+            mask.temp_close()?;
+        }
+        if let Some(mask) = &mut self.anonymous_mask {
+            mask.temp_close()?;
+        }
+        Ok(())
     }
 
-    /// Reopens a temp-closed image.
+    /// Reopens a temp-closed image and any paged masks.
     pub fn reopen(&mut self) -> Result<(), ImageError> {
-        Ok(self.lattice.reopen()?)
+        self.lattice.reopen()?;
+        for (_, mask) in &mut self.masks {
+            mask.reopen()?;
+        }
+        if let Some(mask) = &mut self.anonymous_mask {
+            mask.reopen()?;
+        }
+        Ok(())
     }
 }
 
@@ -400,23 +425,59 @@ impl<T: ImagePixel> TempImage<T> {
     pub fn save_as(&self, path: impl AsRef<Path>) -> Result<PagedImage<T>, ImageError> {
         let path = path.as_ref();
         let mut paged = PagedImage::create(self.shape().to_vec(), self.coords.clone(), path)?;
-        if let Some(expression) = &self.read_only {
+        if let Some(attached) = &self.read_only {
             let shape = self.shape().to_vec();
             let tile = paged.tile_shape().to_vec();
             let stride = vec![1; self.ndim()];
-            for cursor in TraversalCursorIter::new(shape, tile.clone(), TraversalSpec::chunks(tile))
-            {
+            for cursor in TraversalCursorIter::new(
+                shape.clone(),
+                tile.clone(),
+                TraversalSpec::chunks(tile.clone()),
+            ) {
                 let cursor = cursor?;
                 let data = self.get_slice(&cursor.position, &cursor.shape)?;
                 paged.put_slice(&data, &cursor.position)?;
-                if expression.has_mask {
-                    let mask = self
-                        .get_mask_slice(&cursor.position, &cursor.shape, &stride)?
-                        .unwrap_or_else(|| ArrayD::from_elem(IxDyn(&cursor.shape), true));
-                    paged.put_mask_slice("mask0", &mask, &cursor.position)?;
-                }
             }
-            if expression.has_mask {
+            fn copy_mask_tiles<T: ImagePixel>(
+                paged: &mut PagedImage<T>,
+                shape: &[usize],
+                tile: &[usize],
+                name: &str,
+                initial: bool,
+                mut read_tile: impl FnMut(&[usize], &[usize]) -> Result<ArrayD<bool>, ImageError>,
+            ) -> Result<(), ImageError> {
+                paged.create_filled_mask(name, initial)?;
+                paged.with_mask_slice_writer(name, |write| {
+                    for cursor in TraversalCursorIter::new(
+                        shape.to_vec(),
+                        tile.to_vec(),
+                        TraversalSpec::chunks(tile.to_vec()),
+                    ) {
+                        let cursor = cursor?;
+                        let mask = read_tile(&cursor.position, &cursor.shape)?;
+                        write(&mask, &cursor.position)?;
+                    }
+                    Ok(())
+                })
+            }
+            let mask_names = attached.source.mask_names();
+            if !mask_names.is_empty() {
+                for name in &mask_names {
+                    copy_mask_tiles(&mut paged, &shape, &tile, name, false, |pos, count| {
+                        attached
+                            .source
+                            .get_named_mask_slice(name, pos, count, &stride)
+                    })?;
+                }
+                if let Some(default) = attached.source.default_mask_name() {
+                    paged.set_default_mask(&default)?;
+                }
+            } else if self.has_pixel_mask() {
+                copy_mask_tiles(&mut paged, &shape, &tile, "mask0", true, |pos, count| {
+                    Ok(self
+                        .get_mask_slice(pos, count, &stride)?
+                        .unwrap_or_else(|| ArrayD::from_elem(IxDyn(count), true)))
+                })?;
                 paged.set_default_mask("mask0")?;
             }
         } else if self.is_paged() {
@@ -445,7 +506,8 @@ impl<T: ImagePixel> TempImage<T> {
         } else if let Some(ref default) = self.default_mask {
             paged.set_default_mask(default)?;
         }
-        paged.append_history_entries(&self.history)?;
+        let history = self.history_rows()?;
+        paged.append_history_entries(&history)?;
         paged.save()?;
         Ok(paged)
     }
@@ -585,7 +647,12 @@ impl<T: ImagePixel> LatticeMut<T> for TempImage<T> {
                 None,
             )
             .max(1);
-            recommended_tiles.saturating_mul(cursor_shape.iter().product::<usize>())
+            recommended_tiles.saturating_mul(
+                cursor_shape
+                    .iter()
+                    .copied()
+                    .fold(1usize, usize::saturating_mul),
+            )
         };
         if previous_cache_pixels == recommended_pixels {
             return f(self);
@@ -673,8 +740,10 @@ impl<T: ImagePixel> ImageInterface<T> for TempImage<T> {
         shape: &[usize],
         stride: &[usize],
     ) -> Result<ArrayD<bool>, ImageError> {
-        if let Some(source) = self.stored_mask_source() {
-            return source.get_named_mask_slice(name, start, shape, stride);
+        if let Some(image) = &self.read_only {
+            return image
+                .source
+                .get_named_mask_slice(name, start, shape, stride);
         }
         self.find_named_mask(name)?.read_slice(start, shape, stride)
     }
@@ -695,6 +764,9 @@ impl<T: ImagePixel> ImageInterface<T> for TempImage<T> {
 
     fn has_pixel_mask(&self) -> bool {
         if let Some(source) = self.stored_mask_source() {
+            return source.has_pixel_mask();
+        }
+        if let Some(source) = self.concat_source() {
             return source.has_pixel_mask();
         }
         self.read_only.as_ref().map_or(
@@ -752,7 +824,7 @@ impl<T: ImagePixel> MutableImageInterface<T> for TempImage<T> {
         if let Some(table) = self.stored_masks() {
             return table.create_filled_mask(name, self.shape(), value);
         }
-        self.require_writable_pixels()?;
+        self.require_local_mask_storage()?;
         validate_new_mask_name(name, &self.mask_names())?;
         let mask = TempMask::filled(self.shape(), value, self.mask_scratch.as_ref())?;
         self.masks.push((name.to_owned(), mask));
@@ -760,7 +832,7 @@ impl<T: ImagePixel> MutableImageInterface<T> for TempImage<T> {
     }
 
     fn create_filled_pixel_mask(&mut self, value: bool) -> Result<String, ImageError> {
-        self.require_writable_pixels()?;
+        self.require_local_mask_storage()?;
         let mask = TempMask::filled(self.shape(), value, self.mask_scratch.as_ref())?;
         self.default_mask = None;
         self.anonymous_mask = Some(mask);

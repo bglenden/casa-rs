@@ -64,13 +64,21 @@ pub fn fits_date(value: &str) -> MsResult<f64> {
     }
     let formatted = if value.as_bytes().get(4) == Some(&b'-') {
         value
-            .replace(['-', 'T'], "/")
-            .trim_end_matches('Z')
+            .replace(['-', 'T', 't'], "/")
+            .trim_end_matches(['Z', 'z'])
             .to_owned()
+    } else if value.len() == 8 && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        format!("{}/{}/{}", &value[..4], &value[4..6], &value[6..8])
     } else if let [day, month, year] = value.split('/').collect::<Vec<_>>().as_slice()
         && year.len() == 2
-        && let Ok(year) = year.parse::<i32>()
     {
+        if ![day, month, year]
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            return Err(invalid(format!("Invalid legacy FITS date {value:?}")));
+        }
+        let year = year.parse::<i32>().map_err(invalid)?;
         format!("{}/{month}/{day}", 1900 + year)
     } else {
         value.to_owned()
@@ -84,7 +92,7 @@ pub fn fits_date(value: &str) -> MsResult<f64> {
 }
 
 fn direction_frame(epoch: f64, telescope: &str) -> DirectionRef {
-    if (epoch - 1950.0).abs() < 0.01 {
+    if (epoch - 1950.0).abs() <= 0.01 {
         if telescope == "VLA" {
             DirectionRef::B1950Vla
         } else {
@@ -209,16 +217,17 @@ fn write_antennas(
             "ALT-AZ+BWG-L",
             "BIZARRE",
         ];
-        let mount = mounts
-            .get(antenna.mount as usize)
+        let mount = usize::try_from(antenna.mount)
+            .ok()
+            .and_then(|index| mounts.get(index))
             .copied()
             .unwrap_or("SPACE_HALCA");
         let [mut x, mut y, z] = antenna.position;
-        if rotate {
-            (x, y) = (cos * x - sin * y, sin * x + cos * y);
-        }
         if array.left_handed {
             y = -y;
+        }
+        if rotate {
+            (x, y) = (cos * x - sin * y, sin * x + cos * y);
         }
         let position = [origin[0] + x, origin[1] + y, origin[2] + z];
         insert(
@@ -295,6 +304,7 @@ pub fn write_polarization(ms: &mut MeasurementSet, corr: &[Correlation]) -> MsRe
         .iter()
         .map(|&correlation| correlation.casacore_code())
         .collect::<Vec<_>>();
+    let num_corr = i32::try_from(codes.len()).map_err(invalid)?;
     let mut receptors = Vec::with_capacity(codes.len() * 2);
     for second in [false, true] {
         receptors.extend(corr.iter().map(|correlation| {
@@ -310,7 +320,7 @@ pub fn write_polarization(ms: &mut MeasurementSet, corr: &[Correlation]) -> MsRe
         ms,
         SubtableId::Polarization,
         &[
-            ("NUM_CORR", i(codes.len() as i32)),
+            ("NUM_CORR", i(num_corr)),
             ("CORR_TYPE", i32_array(&codes, vec![codes.len()])),
             ("CORR_PRODUCT", i32_array(&receptors, vec![2, codes.len()])),
         ],
@@ -344,11 +354,12 @@ fn write_feeds(
         Complex32::new(1.0, 0.0),
     ];
     for (id, angles) in angles.into_iter().enumerate() {
+        let antenna_id = i32::try_from(id).map_err(invalid)?;
         insert(
             ms,
             SubtableId::Feed,
             &[
-                ("ANTENNA_ID", i(id as i32)),
+                ("ANTENNA_ID", i(antenna_id)),
                 ("BEAM_ID", i(-1)),
                 ("SPECTRAL_WINDOW_ID", i(-1)),
                 ("TIME", f(time)),
@@ -420,14 +431,17 @@ fn write_spectral_windows(
         source_velocity_frame(extensions).unwrap_or(reference)
     };
     let axis = &layout.frequency;
+    let num_chan = i32::try_from(axis.length).map_err(invalid)?;
     for id in 0..windows {
         let mut window = extensions.spectral.as_ref().map_or(
             SpectralWindow {
+                offset: 0.0,
                 frequency: axis.reference,
                 increment: axis.increment,
                 bandwidth: (axis.increment * axis.length as f64).abs(),
+                sideband: None,
             },
-            |windows| windows[id],
+            |spectral| spectral.windows[id],
         );
         let mut pixel = axis.pixel;
         let mut channel_width = window.increment;
@@ -437,48 +451,62 @@ fn write_spectral_windows(
             && header.rest_frequency > 0.0
         {
             let beta = velocity / 299_792_458.0;
-            window.frequency = header.rest_frequency
-                * if header.velocity_reference.unwrap_or(0) > 256 {
-                    1.0 - beta
-                } else {
-                    (1.0 + beta).recip()
-                };
+            let base_frequency = if header.velocity_reference.unwrap_or(0) > 256 {
+                header.rest_frequency * (1.0 - beta)
+            } else {
+                if 1.0 + beta <= 0.0 {
+                    return Err(invalid("Invalid UVFITS optical velocity in ALTRVAL"));
+                }
+                header.rest_frequency / (1.0 + beta)
+            };
+            window.frequency = base_frequency + window.offset;
             pixel = header.alternate_pixel.unwrap_or(pixel);
-            channel_width = axis.increment;
+            if extensions.spectral.is_none() {
+                channel_width = axis.increment;
+            }
         }
         let frequency = (0..axis.length)
             .map(|channel| window.frequency + (channel as f64 + 1.0 - pixel) * channel_width)
             .collect::<Vec<_>>();
-        let width = if extensions.spectral.is_some() {
+        let chan_width_value = if extensions.spectral.is_some() {
             window.increment.abs()
         } else {
             window.increment
         };
-        let width = f64_array(&vec![width; axis.length], vec![axis.length]);
-        let band = i32::from(window.increment > 0.0) * 2 - 1;
+        let chan_width = f64_array(&vec![chan_width_value; axis.length], vec![axis.length]);
+        let positive_width = f64_array(
+            &vec![window.increment.abs(); axis.length],
+            vec![axis.length],
+        );
+        let band = window
+            .sideband
+            .unwrap_or_else(|| i32::from(window.increment > 0.0) * 2 - 1);
+        let if_conv_chain = i32::try_from(id % layout.windows).map_err(invalid)?;
+        let freq_group = i32::try_from(id / layout.windows).map_err(invalid)?;
+        let spw_id = i32::try_from(id).map_err(invalid)?;
         insert(
             ms,
             SubtableId::SpectralWindow,
             &[
                 ("NAME", s("none")),
                 ("FREQ_GROUP_NAME", s("none")),
-                ("IF_CONV_CHAIN", i((id % layout.windows) as i32)),
-                ("NUM_CHAN", i(axis.length as i32)),
+                ("IF_CONV_CHAIN", i(if_conv_chain)),
+                ("NUM_CHAN", i(num_chan)),
                 ("REF_FREQUENCY", f(window.frequency)),
                 ("CHAN_FREQ", f64_array(&frequency, vec![axis.length])),
-                ("CHAN_WIDTH", width.clone()),
-                ("EFFECTIVE_BW", width.clone()),
-                ("RESOLUTION", width),
-                ("TOTAL_BANDWIDTH", f(window.bandwidth)),
+                ("CHAN_WIDTH", chan_width),
+                ("EFFECTIVE_BW", positive_width.clone()),
+                ("RESOLUTION", positive_width),
+                ("TOTAL_BANDWIDTH", f(window.bandwidth.abs())),
                 ("NET_SIDEBAND", i(band)),
-                ("FREQ_GROUP", i((id / layout.windows) as i32)),
+                ("FREQ_GROUP", i(freq_group)),
                 ("MEAS_FREQ_REF", i(stored_reference.casacore_code())),
             ],
         )?;
         insert(
             ms,
             SubtableId::DataDescription,
-            &[("SPECTRAL_WINDOW_ID", i(id as i32))],
+            &[("SPECTRAL_WINDOW_ID", i(spw_id))],
         )?;
     }
     Ok(())
@@ -499,8 +527,8 @@ fn write_sources(
         direction_deg: layout.direction_deg,
         apparent_deg: layout.direction_deg,
         motion_per_day: [0.0; 2],
-        rest_frequency: 0.0,
-        velocity: 0.0,
+        rest_frequencies: vec![header.rest_frequency],
+        velocities: vec![0.0],
     };
     let fields = extensions.sources.as_ref().map_or(1, |sources| {
         sources.last_key_value().map_or(0, |(&id, _)| id + 1)
@@ -563,6 +591,19 @@ fn write_sources(
     for &(id, window, start) in &usage.occurrences {
         let source = source(id).ok_or_else(|| invalid("missing observed UVFITS source"))?;
         let coordinates = directions.convert(source)?;
+        let if_index = usize::try_from(window).map_err(invalid)? % layout.windows;
+        let rest_frequency = source
+            .rest_frequencies
+            .get(if_index)
+            .or_else(|| source.rest_frequencies.first())
+            .copied()
+            .unwrap_or(0.0);
+        let velocity = source
+            .velocities
+            .get(if_index)
+            .or_else(|| source.velocities.first())
+            .copied()
+            .unwrap_or(0.0);
         let mut row = row_from_defs(
             schema::source::REQUIRED_COLUMNS,
             &[
@@ -577,11 +618,8 @@ fn write_sources(
                 ("PROPER_MOTION", f64_array(&coordinates.motion, vec![2])),
             ],
         );
-        row.upsert(
-            "REST_FREQUENCY",
-            f64_array(&[source.rest_frequency], vec![1]),
-        );
-        row.upsert("SYSVEL", f64_array(&[source.velocity], vec![1]));
+        row.upsert("REST_FREQUENCY", f64_array(&[rest_frequency], vec![1]));
+        row.upsert("SYSVEL", f64_array(&[velocity], vec![1]));
         row.upsert("TRANSITION", string_array(&[""], vec![1]));
         table.add_row(row)?;
     }
@@ -706,7 +744,9 @@ impl SourceCoordinates {
 #[cfg(test)]
 mod tests {
     use super::super::{UvFitsExportOptions, UvFitsImportOptions, export_uvfits, import_uvfits};
+    use super::*;
     use crate::{MeasurementSet, MsSelection};
+    use casa_core::ArrayValue;
 
     #[test]
     fn import_uvfits_preserves_receptor_angles_and_refuses_overwrite() {
@@ -759,24 +799,113 @@ mod tests {
             got_feed.table().row_count(),
             orig.antenna().unwrap().row_count()
         );
-        let orig_ang = orig_feed
+        let ArrayValue::Float64(orig_ang) = orig_feed
             .table()
             .cell_accessor(0, "RECEPTOR_ANGLE")
             .unwrap()
             .array()
             .unwrap()
-            .clone();
-        let got_ang = got_feed
+        else {
+            panic!("expected f64 RECEPTOR_ANGLE");
+        };
+        let ArrayValue::Float64(got_ang) = got_feed
             .table()
             .cell_accessor(0, "RECEPTOR_ANGLE")
             .unwrap()
             .array()
             .unwrap()
-            .clone();
+        else {
+            panic!("expected f64 RECEPTOR_ANGLE");
+        };
         assert_eq!(orig_ang.shape(), got_ang.shape());
+        for (a, b) in orig_ang.iter().zip(got_ang.iter()) {
+            assert!((a - b).abs() < 1e-6, "orig={a} got={b}");
+        }
+        assert!(got.main_table().row_count() > 0);
+        let casa_core::ScalarValue::Float64(interval) = got
+            .main_table()
+            .cell_accessor(0, "INTERVAL")
+            .unwrap()
+            .scalar()
+            .unwrap()
+        else {
+            panic!("expected f64 INTERVAL");
+        };
+        assert!(interval.is_finite() && *interval >= 0.0);
 
         let err =
             import_uvfits(&fits_path, &reimported, UvFitsImportOptions::default()).unwrap_err();
         assert!(err.to_string().contains("user does not want to remove it."));
+    }
+
+    #[test]
+    fn fits_date_parses_iso_legacy_yyyymmdd_and_rejects_negative_two_digit_year() {
+        let iso_upper = fits_date("2005-09-11T00:00:00Z").unwrap();
+        let iso_lower = fits_date("2005-09-11t00:00:00z").unwrap();
+        let compact = fits_date("20050911").unwrap();
+        assert!((iso_upper - iso_lower).abs() < 1e-6);
+        assert!((iso_upper - compact).abs() < 1e-6);
+        let legacy = fits_date("11/09/99").unwrap();
+        let iso99 = fits_date("1999-09-11").unwrap();
+        assert!((legacy - iso99).abs() < 1e-6);
+        assert!(fits_date("11/09/-1").is_err());
+        assert_eq!(direction_frame(1950.01, "VLA"), DirectionRef::B1950Vla);
+    }
+
+    #[test]
+    fn left_handed_vla_negates_local_y_before_longitude_rotation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ms_path = tmp.path().join("vla.ms");
+        let mut ms =
+            crate::MeasurementSet::create_staged(&ms_path, crate::MeasurementSetBuilder::new())
+                .unwrap();
+        let provider = crate::open_measures_runtime().unwrap();
+        let center = MPosition::casa_observatory("VLA", provider.as_ref())
+            .unwrap()
+            .convert_to(PositionRef::ITRF)
+            .unwrap()
+            .values();
+        let mut antennas = std::collections::BTreeMap::new();
+        antennas.insert(
+            0,
+            super::super::metadata::Antenna {
+                number: 1,
+                station: "W1".into(),
+                position: [100.0, 200.0, 30.0],
+                mount: -1, // negative mount must not wrap to usize::MAX
+                axis_offset: 0.0,
+                angles: [0.0, 0.0],
+                diameter: 25.0,
+            },
+        );
+        let array = Array {
+            name: "VLA".into(),
+            origin: center,
+            left_handed: true,
+            frame_defined: false,
+            antennas,
+            date: "2005-09-11".into(),
+            gst: 0.0,
+            degrees_per_day: 360.0,
+            time_system: "UTC".into(),
+        };
+        write_antennas(&mut ms, &array, "VLA", true).unwrap();
+        let ant_table = ms.subtable(SubtableId::Antenna).unwrap();
+        let ArrayValue::Float64(pos) = ant_table
+            .cell_accessor(0, "POSITION")
+            .unwrap()
+            .array()
+            .unwrap()
+        else {
+            panic!("expected f64 POSITION");
+        };
+        let (sin, cos) = center[1].atan2(center[0]).sin_cos();
+        // Local y negated (-200.0) BEFORE rotating by longitude.
+        let exp_x = center[0] + (cos * 100.0 - sin * (-200.0));
+        let exp_y = center[1] + (sin * 100.0 + cos * (-200.0));
+        let exp_z = center[2] + 30.0;
+        assert!((pos[[0]] - exp_x).abs() < 1e-9);
+        assert!((pos[[1]] - exp_y).abs() < 1e-9);
+        assert!((pos[[2]] - exp_z).abs() < 1e-9);
     }
 }

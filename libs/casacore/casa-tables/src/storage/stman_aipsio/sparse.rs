@@ -3,6 +3,28 @@
 use super::*;
 use crate::storage::data_file::DataFile;
 
+enum MainFilePatch {
+    Bit {
+        byte_pos: u64,
+        bit_index: usize,
+        flag: bool,
+    },
+    Bytes {
+        slot: u64,
+        bytes: Vec<u8>,
+    },
+    IndirectOffset {
+        slot: u64,
+        write_idx: usize,
+    },
+}
+
+struct PreparedSparsePatches<'a> {
+    patches: Vec<MainFilePatch>,
+    indirect_writes: Vec<(&'a Value, CasacoreDataType)>,
+    existing_array_len: Option<u64>,
+}
+
 pub(crate) fn save_stman_file_rows_in_place(
     path: &Path,
     columns: &[ColumnDescContents],
@@ -18,100 +40,236 @@ pub(crate) fn save_stman_file_rows_in_place(
         return Ok(false);
     }
 
-    let mut main_file = OpenOptions::new().read(true).write(true).open(path)?;
     let array_file_path = indirect_array_file_path(path);
-    let array_file_len = if array_file_path.exists() {
-        Some(std::fs::metadata(&array_file_path)?.len())
-    } else {
-        None
+    let Some(prepared) =
+        prepare_sparse_patches(columns, &layouts, changed_values, &array_file_path)?
+    else {
+        return Ok(false);
     };
-    let mut array_writer: Option<StManArrayFileWriter> = None;
+
+    apply_sparse_patches(path, &array_file_path, byte_order, prepared)
+}
+
+fn prepare_sparse_patches<'a>(
+    columns: &[ColumnDescContents],
+    layouts: &[Option<SparseColumnLayout>],
+    changed_values: &'a HashMap<&str, Vec<(usize, Option<Value>)>>,
+    array_file_path: &Path,
+) -> Result<Option<PreparedSparsePatches<'a>>, StorageError> {
+    for (&name, row_values) in changed_values {
+        if !row_values.is_empty() && !columns.iter().any(|col| col.col_name == name) {
+            return Ok(None);
+        }
+    }
+
+    let mut patches = Vec::new();
+    let mut indirect_writes = Vec::new();
 
     for (col_index, col_desc) in columns.iter().enumerate() {
         let Some(row_values) = changed_values.get(col_desc.col_name.as_str()) else {
             continue;
         };
+        if row_values.is_empty() {
+            continue;
+        }
         let Some(layout) = layouts[col_index].as_ref() else {
-            return Ok(false);
+            return Ok(None);
         };
-        match layout {
-            SparseColumnLayout::ScalarBoolPacked { extents } => {
-                for &(row_index, ref value) in row_values {
-                    let Some(Value::Scalar(ScalarValue::Bool(flag))) = value else {
-                        return Ok(false);
-                    };
-                    let (byte_pos, bit_index) = locate_bit_extent_slot(extents, row_index)?;
-                    main_file.seek(SeekFrom::Start(byte_pos))?;
-                    let mut current = [0u8; 1];
-                    main_file.read_exact(&mut current)?;
-                    if *flag {
-                        current[0] |= 1 << bit_index;
-                    } else {
-                        current[0] &= !(1 << bit_index);
-                    }
-                    main_file.seek(SeekFrom::Start(byte_pos))?;
-                    main_file.write_all(&current)?;
-                }
-            }
-            SparseColumnLayout::IndirectArrayOffsets { data_type, extents } => {
-                let existing_len = array_file_len.unwrap_or(0);
-                if existing_len >= LARGE_OFFSET_MARKER as u64 {
-                    return Ok(false);
-                }
-                let writer = match array_writer.as_mut() {
-                    Some(writer) => writer,
-                    None => {
-                        array_writer = Some(StManArrayFileWriter::open_append(
-                            &array_file_path,
-                            byte_order == ByteOrder::BigEndian,
-                        )?);
-                        array_writer.as_mut().expect("writer just created")
-                    }
-                };
-                for &(row_index, ref value) in row_values {
-                    let offset = match value {
-                        Some(value @ Value::Array(_)) => writer.write_array(value, *data_type)?,
-                        None => 0,
-                        _ => return Ok(false),
-                    };
-                    let offset_u32 = u32::try_from(offset).map_err(|_| {
-                        StorageError::FormatMismatch(format!(
-                            "sparse StManAipsIO offset exceeds u32 for column {} row {}",
-                            col_desc.col_name, row_index
-                        ))
-                    })?;
-                    let slot = locate_extent_slot(extents, row_index)?;
-                    main_file.seek(SeekFrom::Start(slot))?;
-                    main_file.write_all(&offset_u32.to_be_bytes())?;
-                }
-            }
-            SparseColumnLayout::ScalarFixed { data_type, extents } => {
-                for &(row_index, ref value) in row_values {
-                    let Some(Value::Scalar(scalar)) = value else {
-                        return Ok(false);
-                    };
-                    let encoded = encode_fixed_scalar_value(*data_type, scalar)?;
-                    let slot = locate_extent_slot(extents, row_index)?;
-                    main_file.seek(SeekFrom::Start(slot))?;
-                    main_file.write_all(&encoded)?;
-                }
-            }
-            SparseColumnLayout::DirectArrayFixed { data_type, extents } => {
-                for &(row_index, ref value) in row_values {
-                    let Some(Value::Array(array)) = value else {
-                        return Ok(false);
-                    };
-                    let encoded = encode_fixed_array_row(*data_type, array)?;
-                    let slot = locate_extent_slot(extents, row_index)?;
-                    main_file.seek(SeekFrom::Start(slot))?;
-                    main_file.write_all(&encoded)?;
-                }
-            }
+        if !stage_column_patches(
+            col_desc,
+            layout,
+            row_values,
+            &mut patches,
+            &mut indirect_writes,
+        )? {
+            return Ok(None);
         }
     }
 
-    if let Some(writer) = array_writer.as_mut() {
+    let existing_array_len = if indirect_writes.is_empty() {
+        None
+    } else {
+        if !array_file_path.exists() {
+            return Ok(None);
+        }
+        let len = std::fs::metadata(array_file_path)?.len();
+        if len >= u64::from(LARGE_OFFSET_MARKER) {
+            return Ok(None);
+        }
+        Some(len)
+    };
+
+    Ok(Some(PreparedSparsePatches {
+        patches,
+        indirect_writes,
+        existing_array_len,
+    }))
+}
+
+fn stage_column_patches<'a>(
+    col_desc: &ColumnDescContents,
+    layout: &SparseColumnLayout,
+    row_values: &'a [(usize, Option<Value>)],
+    patches: &mut Vec<MainFilePatch>,
+    indirect_writes: &mut Vec<(&'a Value, CasacoreDataType)>,
+) -> Result<bool, StorageError> {
+    match layout {
+        SparseColumnLayout::ScalarBoolPacked { extents } => {
+            for &(row_index, ref value) in row_values {
+                let Some(Value::Scalar(ScalarValue::Bool(flag))) = value else {
+                    return Ok(false);
+                };
+                let (byte_pos, bit_index) = locate_bit_extent_slot(extents, row_index)?;
+                patches.push(MainFilePatch::Bit {
+                    byte_pos,
+                    bit_index,
+                    flag: *flag,
+                });
+            }
+        }
+        SparseColumnLayout::IndirectArrayOffsets { data_type, extents } => {
+            if !extents
+                .iter()
+                .all(|extent| extent.row_width_bytes == size_of::<u32>())
+            {
+                return Ok(false);
+            }
+            for &(row_index, ref value) in row_values {
+                let (slot, width) = locate_extent_slot(extents, row_index)?;
+                if width != size_of::<u32>() {
+                    return Ok(false);
+                }
+                match value {
+                    Some(val @ Value::Array(array)) => {
+                        let actual =
+                            CasacoreDataType::from_primitive_type(array.primitive_type(), false);
+                        if actual != *data_type {
+                            return Err(StorageError::FormatMismatch(format!(
+                                "type mismatch in sparse indirect patch for column {}: expected {data_type:?}, got {actual:?}",
+                                col_desc.col_name
+                            )));
+                        }
+                        let write_idx = indirect_writes.len();
+                        indirect_writes.push((val, *data_type));
+                        patches.push(MainFilePatch::IndirectOffset { slot, write_idx });
+                    }
+                    None => patches.push(MainFilePatch::Bytes {
+                        slot,
+                        bytes: 0u32.to_be_bytes().to_vec(),
+                    }),
+                    _ => return Ok(false),
+                }
+            }
+        }
+        SparseColumnLayout::ScalarFixed { data_type, extents } => {
+            for &(row_index, ref value) in row_values {
+                let Some(Value::Scalar(scalar)) = value else {
+                    return Ok(false);
+                };
+                let encoded = encode_fixed_scalar_value(*data_type, scalar)?;
+                let (slot, width) = locate_extent_slot(extents, row_index)?;
+                if encoded.len() != width {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "sparse scalar patch width {} != slot width {width} for column {}",
+                        encoded.len(),
+                        col_desc.col_name
+                    )));
+                }
+                patches.push(MainFilePatch::Bytes {
+                    slot,
+                    bytes: encoded,
+                });
+            }
+        }
+        SparseColumnLayout::DirectArrayFixed { data_type, extents } => {
+            let (expected_shape, _) = checked_shape(&col_desc.shape)?;
+            for &(row_index, ref value) in row_values {
+                let Some(Value::Array(array)) = value else {
+                    return Ok(false);
+                };
+                if array.shape() != expected_shape.as_slice() {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "sparse direct-array patch shape {:?} != expected {:?} for column {}",
+                        array.shape(),
+                        expected_shape,
+                        col_desc.col_name
+                    )));
+                }
+                let encoded = encode_fixed_array_row(*data_type, array)?;
+                let (slot, width) = locate_extent_slot(extents, row_index)?;
+                if encoded.len() != width {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "sparse direct-array patch width {} != slot width {width} for column {}",
+                        encoded.len(),
+                        col_desc.col_name
+                    )));
+                }
+                patches.push(MainFilePatch::Bytes {
+                    slot,
+                    bytes: encoded,
+                });
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn apply_sparse_patches(
+    path: &Path,
+    array_file_path: &Path,
+    byte_order: ByteOrder,
+    prepared: PreparedSparsePatches<'_>,
+) -> Result<bool, StorageError> {
+    let mut resolved_offsets = Vec::with_capacity(prepared.indirect_writes.len());
+    if !prepared.indirect_writes.is_empty() {
+        let existing_len = prepared.existing_array_len.unwrap_or(0);
+        let mut writer =
+            StManArrayFileWriter::open_append(array_file_path, byte_order == ByteOrder::BigEndian)?;
+        for (value, data_type) in prepared.indirect_writes {
+            let offset = writer.write_array(value, data_type)?;
+            if offset <= 0 || offset > MAX_NARROW_INDIRECT_OFFSET {
+                // Header file_length is still unmodified because finish() was not called;
+                // drop the writer and trim the unreferenced tail before falling back.
+                drop(writer);
+                if let Ok(file) = OpenOptions::new().write(true).open(array_file_path) {
+                    let _ = file.set_len(existing_len);
+                }
+                return Ok(false);
+            }
+            resolved_offsets.push(offset as u32);
+        }
+        // Flush and update table.fNi header BEFORE writing offsets into table.fN.
         writer.finish()?;
+    }
+
+    let mut main_file = OpenOptions::new().read(true).write(true).open(path)?;
+    for patch in prepared.patches {
+        match patch {
+            MainFilePatch::Bit {
+                byte_pos,
+                bit_index,
+                flag,
+            } => {
+                main_file.seek(SeekFrom::Start(byte_pos))?;
+                let mut current = [0u8; 1];
+                main_file.read_exact(&mut current)?;
+                if flag {
+                    current[0] |= 1 << bit_index;
+                } else {
+                    current[0] &= !(1 << bit_index);
+                }
+                main_file.seek(SeekFrom::Start(byte_pos))?;
+                main_file.write_all(&current)?;
+            }
+            MainFilePatch::Bytes { slot, bytes } => {
+                main_file.seek(SeekFrom::Start(slot))?;
+                main_file.write_all(&bytes)?;
+            }
+            MainFilePatch::IndirectOffset { slot, write_idx } => {
+                main_file.seek(SeekFrom::Start(slot))?;
+                main_file.write_all(&resolved_offsets[write_idx].to_be_bytes())?;
+            }
+        }
     }
     main_file.flush()?;
     Ok(true)
@@ -197,26 +355,36 @@ fn read_scalar_extents(
     let mut next = 0;
     let mut bytes = [0; 4096];
     for (start, count, offset) in extents {
-        let local = |i| rows[output(i)] - start;
-        while next < rows.len() && local(next) < count {
+        let local = |i: usize| rows[output(i)].checked_sub(start);
+        while next < rows.len() {
+            let Some(local_row) = local(next).filter(|&r| r < count) else {
+                break;
+            };
             let begin = next;
-            let first = local(next) / rows_per_slot;
+            let first = local_row / rows_per_slot;
             let mut last = first;
             next += 1;
-            while next < rows.len() && local(next) < count {
-                let slot = local(next) / rows_per_slot;
+            while next < rows.len() {
+                let Some(next_local) = local(next).filter(|&r| r < count) else {
+                    break;
+                };
+                let slot = next_local / rows_per_slot;
                 if slot > last + 1 || slot - first >= bytes.len() / width {
                     break;
                 }
                 last = slot;
                 next += 1;
             }
-            read(
-                &mut bytes[..(last - first + 1) * width],
-                offset + (first * width) as u64,
-            )?;
+            let read_offset = first
+                .checked_mul(width)
+                .and_then(|n| u64::try_from(n).ok())
+                .and_then(|n| offset.checked_add(n))
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch("sparse scalar read offset overflow".to_string())
+                })?;
+            read(&mut bytes[..(last - first + 1) * width], read_offset)?;
             for i in begin..next {
-                let row = local(i);
+                let row = rows[output(i)] - start;
                 let at = (row / rows_per_slot - first) * width;
                 let value = if packed {
                     ScalarValue::Bool((bytes[at] >> (row % 8)) & 1 != 0)
@@ -259,9 +427,10 @@ pub(crate) fn read_stman_scalar_column(
     })?;
 
     let mut file = std::fs::File::open(path)?;
-    let mut values = Vec::new();
     match layout {
         SparseColumnLayout::ScalarBoolPacked { extents } => {
+            let total_rows: usize = extents.iter().map(|e| e.row_count).sum();
+            let mut values = Vec::with_capacity(total_rows);
             for extent in extents {
                 file.seek(SeekFrom::Start(extent.values_start))?;
                 let mut packed = vec![0u8; extent.row_count.div_ceil(8)];
@@ -277,11 +446,20 @@ pub(crate) fn read_stman_scalar_column(
                     }
                 }
             }
+            Ok(Some(values))
         }
         SparseColumnLayout::ScalarFixed { data_type, extents } => {
+            let total_rows: usize = extents.iter().map(|e| e.row_count).sum();
+            let mut values = Vec::with_capacity(total_rows);
             for extent in extents {
                 file.seek(SeekFrom::Start(extent.values_start))?;
-                let mut raw = vec![0u8; extent.row_count * extent.row_width_bytes];
+                let byte_len = extent
+                    .row_count
+                    .checked_mul(extent.row_width_bytes)
+                    .ok_or_else(|| {
+                        StorageError::FormatMismatch("scalar extent byte length overflow".into())
+                    })?;
+                let mut raw = vec![0u8; byte_len];
                 file.read_exact(&mut raw)?;
                 for chunk in raw.chunks_exact(extent.row_width_bytes) {
                     let scalar = decode_fixed_scalar_value(*data_type, chunk)?;
@@ -292,10 +470,10 @@ pub(crate) fn read_stman_scalar_column(
                     }
                 }
             }
+            Ok(Some(values))
         }
-        _ => return Ok(None),
+        _ => Ok(None),
     }
-    Ok(Some(values))
 }
 
 pub(super) fn sparse_header(
@@ -303,13 +481,14 @@ pub(super) fn sparse_header(
     column_count: usize,
 ) -> Result<(std::fs::File, ObjectHeader, usize, Vec<CasacoreDataType>), StorageError> {
     let mut file = std::fs::File::open(path)?;
+    let file_len = file.metadata()?.len();
     let magic = read_be_u32(&mut file)?;
     if magic != AIPSIO_TOP_LEVEL_MAGIC {
         return Err(StorageError::FormatMismatch(format!(
             "StManAipsIO file missing top-level magic: {magic:#x}"
         )));
     }
-    let top = read_object_header(&mut file)?;
+    let top = read_object_header(&mut file, file_len)?;
     if top.type_name != "StManAipsIO" {
         return Err(StorageError::FormatMismatch(format!(
             "expected StManAipsIO top-level object, found {}",
@@ -319,7 +498,18 @@ pub(super) fn sparse_header(
 
     if top.version >= 2 {
         let name_len = read_be_u32(&mut file)?;
-        file.seek(SeekFrom::Current(i64::from(name_len)))?;
+        let next = file
+            .stream_position()?
+            .checked_add(u64::from(name_len))
+            .ok_or_else(|| {
+                StorageError::FormatMismatch("StManAipsIO manager name length overflow".into())
+            })?;
+        if next > top.object_end {
+            return Err(StorageError::FormatMismatch(
+                "StManAipsIO manager name exceeds top-level object".into(),
+            ));
+        }
+        file.seek(SeekFrom::Start(next))?;
     }
     let _seq_nr = read_be_u32(&mut file)?;
     let _uniq_nr = read_be_u32(&mut file)?;
@@ -330,6 +520,20 @@ pub(super) fn sparse_header(
             "StManAipsIO column count mismatch: file has {ncol}, expected {}",
             column_count
         )));
+    }
+
+    let pos = file.stream_position()?;
+    let dtype_bytes = ncol
+        .checked_mul(size_of::<i32>())
+        .and_then(|n| u64::try_from(n).ok())
+        .ok_or_else(|| StorageError::FormatMismatch("StManAipsIO dtype table overflow".into()))?;
+    if pos
+        .checked_add(dtype_bytes)
+        .is_none_or(|end| end > top.object_end)
+    {
+        return Err(StorageError::FormatMismatch(
+            "StManAipsIO dtype table exceeds top-level object".into(),
+        ));
     }
 
     let mut data_types = Vec::with_capacity(ncol);
@@ -354,29 +558,36 @@ pub(super) fn parse_sparse_column_layouts(
     }
 
     let (mut file, top, nrrow, data_types) = sparse_header(path, columns.len())?;
+    let array_file_small = std::fs::metadata(indirect_array_file_path(path))
+        .is_ok_and(|metadata| metadata.len() < u64::from(LARGE_OFFSET_MARKER));
     let ncol = columns.len();
     let mut layouts = Vec::with_capacity(ncol);
     for (col_desc, data_type) in columns.iter().zip(data_types) {
-        let column_header = read_object_header(&mut file)?;
+        let column_header = read_object_header(&mut file, top.object_end)?;
         let layout = match column_header.type_name.as_str() {
             "StManColumnIndArrayAipsIO" => {
-                let _compat_dtype = read_be_i32(&mut file)?;
-                let _seqnr = read_be_i32(&mut file)?;
-                let inner = read_object_header(&mut file)?;
-                if inner.type_name != "StManColumnAipsIO" {
+                // Version 1 uses per-column `.fNi<seqnr>` files; decline sparse patch.
+                if column_header.version < 2 {
                     None
                 } else {
-                    let stored_nrrow = read_be_u32(&mut file)? as usize;
-                    if stored_nrrow != nrrow {
+                    let _compat_dtype = read_be_i32(&mut file)?;
+                    let _seqnr = read_be_i32(&mut file)?;
+                    let inner = read_object_header(&mut file, column_header.object_end)?;
+                    if inner.type_name != "StManColumnAipsIO" {
                         None
                     } else {
-                        parse_indirect_offsets_layout(
-                            &mut file,
-                            stored_nrrow,
-                            data_type,
-                            std::fs::metadata(indirect_array_file_path(path))
-                                .is_ok_and(|metadata| metadata.len() >= LARGE_OFFSET_MARKER as u64),
-                        )?
+                        let stored_nrrow = read_be_u32(&mut file)? as usize;
+                        if stored_nrrow != nrrow {
+                            None
+                        } else {
+                            parse_indirect_offsets_layout(
+                                &mut file,
+                                stored_nrrow,
+                                data_type,
+                                array_file_small,
+                                inner.object_end,
+                            )?
+                        }
                     }
                 }
             }
@@ -385,11 +596,16 @@ pub(super) fn parse_sparse_column_layouts(
                 if stored_nrrow != nrrow {
                     None
                 } else {
-                    parse_scalar_layout(&mut file, stored_nrrow, data_type)?
+                    parse_scalar_layout(
+                        &mut file,
+                        stored_nrrow,
+                        data_type,
+                        column_header.object_end,
+                    )?
                 }
             }
             "StManColumnArrayAipsIO" => {
-                let inner = read_object_header(&mut file)?;
+                let inner = read_object_header(&mut file, column_header.object_end)?;
                 if inner.type_name != "StManColumnAipsIO" {
                     None
                 } else {
@@ -397,7 +613,13 @@ pub(super) fn parse_sparse_column_layouts(
                     if stored_nrrow != nrrow {
                         None
                     } else {
-                        parse_direct_array_layout(&mut file, stored_nrrow, col_desc, data_type)?
+                        parse_direct_array_layout(
+                            &mut file,
+                            stored_nrrow,
+                            col_desc,
+                            data_type,
+                            inner.object_end,
+                        )?
                     }
                 }
             }
@@ -415,6 +637,7 @@ pub(super) fn parse_scalar_layout(
     file: &mut std::fs::File,
     nrrow: usize,
     data_type: CasacoreDataType,
+    expected_end: u64,
 ) -> Result<Option<SparseColumnLayout>, StorageError> {
     if data_type == CasacoreDataType::TpBool {
         let mut extents = Vec::new();
@@ -426,19 +649,39 @@ pub(super) fn parse_scalar_layout(
             } else {
                 raw_count
             };
+            if row_count > nrrow - row_start {
+                return Err(StorageError::FormatMismatch(
+                    "StManAipsIO bool scalar extent exceeds row count".into(),
+                ));
+            }
             let stored_count = read_be_u32(file)? as usize;
             if stored_count != row_count {
                 return Ok(None);
             }
             let values_start = file.stream_position()?;
-            let packed_bytes = row_count.div_ceil(8);
-            file.seek(SeekFrom::Current(packed_bytes as i64))?;
+            let packed_bytes = u64::try_from(row_count.div_ceil(8)).map_err(|_| {
+                StorageError::FormatMismatch("bool scalar extent length overflow".into())
+            })?;
+            let next_pos = values_start
+                .checked_add(packed_bytes)
+                .filter(|&end| end <= expected_end)
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch(
+                        "StManAipsIO bool scalar extent exceeds column object".into(),
+                    )
+                })?;
+            file.seek(SeekFrom::Start(next_pos))?;
             extents.push(BitExtentLayout {
                 row_start,
                 row_count,
                 values_start,
             });
             row_start += row_count;
+        }
+        if file.stream_position()? != expected_end {
+            return Err(StorageError::FormatMismatch(
+                "StManAipsIO bool scalar column length mismatch".into(),
+            ));
         }
         return Ok(Some(SparseColumnLayout::ScalarBoolPacked { extents }));
     }
@@ -455,12 +698,29 @@ pub(super) fn parse_scalar_layout(
         } else {
             raw_count
         };
+        if row_count > nrrow - row_start {
+            return Err(StorageError::FormatMismatch(
+                "StManAipsIO scalar extent exceeds row count".into(),
+            ));
+        }
         let stored_count = read_be_u32(file)? as usize;
         if stored_count != row_count {
             return Ok(None);
         }
         let values_start = file.stream_position()?;
-        file.seek(SeekFrom::Current((row_count * row_width_bytes) as i64))?;
+        let byte_len = row_count
+            .checked_mul(row_width_bytes)
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(|| StorageError::FormatMismatch("scalar extent length overflow".into()))?;
+        let next_pos = values_start
+            .checked_add(byte_len)
+            .filter(|&end| end <= expected_end)
+            .ok_or_else(|| {
+                StorageError::FormatMismatch(
+                    "StManAipsIO scalar extent exceeds column object".into(),
+                )
+            })?;
+        file.seek(SeekFrom::Start(next_pos))?;
         extents.push(ExtentLayout {
             row_start,
             row_count,
@@ -468,6 +728,11 @@ pub(super) fn parse_scalar_layout(
             row_width_bytes,
         });
         row_start += row_count;
+    }
+    if file.stream_position()? != expected_end {
+        return Err(StorageError::FormatMismatch(
+            "StManAipsIO scalar column length mismatch".into(),
+        ));
     }
     Ok(Some(SparseColumnLayout::ScalarFixed { data_type, extents }))
 }
@@ -477,15 +742,16 @@ pub(super) fn parse_direct_array_layout(
     nrrow: usize,
     col_desc: &ColumnDescContents,
     data_type: CasacoreDataType,
+    expected_end: u64,
 ) -> Result<Option<SparseColumnLayout>, StorageError> {
     // The fixed-width patch encoder cannot overwrite packed Bool rows.
-    if data_type == CasacoreDataType::TpBool {
+    if data_type == CasacoreDataType::TpBool || col_desc.shape.is_empty() {
         return Ok(None);
     }
     let Some(elem_width) = scalar_fixed_width_bytes(data_type) else {
         return Ok(None);
     };
-    let elements_per_row: usize = col_desc.shape.iter().map(|&dim| dim as usize).product();
+    let (_, elements_per_row) = checked_shape(&col_desc.shape)?;
     if elements_per_row == 0 {
         return Ok(None);
     }
@@ -495,13 +761,22 @@ pub(super) fn parse_direct_array_layout(
     let mut extents = Vec::new();
     let mut row_start = 0usize;
     while row_start < nrrow {
-        let Some(extent) =
-            direct_extent(file, nrrow, row_start, elements_per_row, row_width_bytes)?
+        let Some(extent) = direct_extent(
+            file,
+            nrrow,
+            row_start,
+            elements_per_row,
+            row_width_bytes,
+            expected_end,
+        )?
         else {
             return Ok(None);
         };
         row_start += extent.row_count;
         extents.push(extent);
+    }
+    if file.stream_position()? != expected_end {
+        return Ok(None);
     }
     Ok(Some(SparseColumnLayout::DirectArrayFixed {
         data_type,
@@ -517,6 +792,7 @@ pub(super) fn direct_extent(
     row_start: usize,
     elements: usize,
     row_width_bytes: usize,
+    expected_end: u64,
 ) -> Result<Option<ExtentLayout>, StorageError> {
     let raw = read_be_u32(file)? as usize;
     let row_count = if raw == 0 { count - row_start } else { raw };
@@ -525,13 +801,19 @@ pub(super) fn direct_extent(
         return Ok(None);
     }
     let values_start = file.stream_position()?;
-    let skip = row_count
+    let byte_len = row_count
         .checked_mul(row_width_bytes)
-        .and_then(|n| i64::try_from(n).ok())
+        .and_then(|n| u64::try_from(n).ok())
         .ok_or_else(|| {
             StorageError::FormatMismatch("direct array extent length overflow".into())
         })?;
-    file.seek(SeekFrom::Current(skip))?;
+    let Some(next_pos) = values_start
+        .checked_add(byte_len)
+        .filter(|&end| end <= expected_end)
+    else {
+        return Ok(None);
+    };
+    file.seek(SeekFrom::Start(next_pos))?;
     Ok(Some(ExtentLayout {
         row_start,
         row_count,
@@ -540,18 +822,44 @@ pub(super) fn direct_extent(
     }))
 }
 
-pub(super) fn read_object_header(file: &mut std::fs::File) -> Result<ObjectHeader, StorageError> {
+pub(super) fn read_object_header(
+    file: &mut std::fs::File,
+    max_end: u64,
+) -> Result<ObjectHeader, StorageError> {
     let len_pos = file.stream_position()?;
+    if len_pos.checked_add(4).is_none_or(|p| p > max_end) {
+        return Err(StorageError::FormatMismatch(
+            "AipsIO object header exceeds enclosing boundary".into(),
+        ));
+    }
     let len = read_be_u32(file)?;
-    let type_name = read_be_string(file)?;
+    if len == AIPSIO_TOP_LEVEL_MAGIC {
+        return Err(StorageError::FormatMismatch(
+            "unsupported unknown-length AipsIO object in sparse reader".into(),
+        ));
+    }
+    let object_end = len_pos
+        .checked_add(u64::from(len))
+        .filter(|&end| end <= max_end)
+        .ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "AipsIO object length {len} exceeds enclosing boundary {max_end}"
+            ))
+        })?;
+    let type_name = read_be_string(file, object_end)?;
+    if file
+        .stream_position()?
+        .checked_add(4)
+        .is_none_or(|p| p > object_end)
+    {
+        return Err(StorageError::FormatMismatch(format!(
+            "AipsIO object '{type_name}' length {len} is smaller than its header"
+        )));
+    }
     let version = read_be_u32(file)?;
-    let payload_start = file.stream_position()?;
-    let object_end = len_pos + len as u64;
     Ok(ObjectHeader {
-        len,
         type_name,
         version,
-        payload_start,
         object_end,
     })
 }
@@ -559,11 +867,19 @@ pub(super) fn read_object_header(file: &mut std::fs::File) -> Result<ObjectHeade
 pub(super) fn locate_extent_slot(
     extents: &[ExtentLayout],
     row_index: usize,
-) -> Result<u64, StorageError> {
+) -> Result<(u64, usize), StorageError> {
     for extent in extents {
-        if row_index >= extent.row_start && row_index < extent.row_start + extent.row_count {
-            return Ok(extent.values_start
-                + ((row_index - extent.row_start) * extent.row_width_bytes) as u64);
+        if let Some(local) = row_index.checked_sub(extent.row_start)
+            && local < extent.row_count
+        {
+            let byte_offset = local
+                .checked_mul(extent.row_width_bytes)
+                .and_then(|n| u64::try_from(n).ok())
+                .and_then(|n| extent.values_start.checked_add(n))
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch("sparse extent slot offset overflow".into())
+                })?;
+            return Ok((byte_offset, extent.row_width_bytes));
         }
     }
     Err(StorageError::FormatMismatch(format!(
@@ -576,12 +892,16 @@ pub(super) fn locate_bit_extent_slot(
     row_index: usize,
 ) -> Result<(u64, usize), StorageError> {
     for extent in extents {
-        if row_index >= extent.row_start && row_index < extent.row_start + extent.row_count {
-            let row_offset = row_index - extent.row_start;
-            return Ok((
-                extent.values_start + (row_offset / 8) as u64,
-                row_offset % 8,
-            ));
+        if let Some(row_offset) = row_index.checked_sub(extent.row_start)
+            && row_offset < extent.row_count
+        {
+            let byte_pos = extent
+                .values_start
+                .checked_add((row_offset / 8) as u64)
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch("sparse bit extent slot offset overflow".into())
+                })?;
+            return Ok((byte_pos, row_offset % 8));
         }
     }
     Err(StorageError::FormatMismatch(format!(
@@ -608,9 +928,12 @@ pub(super) fn decode_fixed_scalar_value(
 ) -> Result<ScalarValue, StorageError> {
     let scalar = match data_type {
         CasacoreDataType::TpUChar | CasacoreDataType::TpChar => {
-            ScalarValue::UInt8(*bytes.first().ok_or_else(|| {
-                StorageError::FormatMismatch("missing u8 scalar bytes".to_string())
-            })?)
+            let [byte] = bytes else {
+                return Err(StorageError::FormatMismatch(
+                    "invalid u8 scalar width".to_string(),
+                ));
+            };
+            ScalarValue::UInt8(*byte)
         }
         CasacoreDataType::TpShort => {
             ScalarValue::Int16(i16::from_be_bytes(bytes.try_into().map_err(|_| {
@@ -697,7 +1020,7 @@ pub(super) fn decode_fixed_array_value(
             "unsupported direct StManAipsIO array type {data_type:?}"
         ))
     })?;
-    let elements_per_row: usize = shape.iter().product();
+    let elements_per_row = checked_shape_product(shape)?;
     if Some(bytes.len()) != direct_row_bytes(data_type, elements_per_row) {
         return Err(StorageError::FormatMismatch(format!(
             "direct StManAipsIO array column '{column_name}' row width {} does not match shape {:?} and type {:?}",
@@ -705,6 +1028,16 @@ pub(super) fn decode_fixed_array_value(
             shape,
             data_type
         )));
+    }
+
+    macro_rules! decode_be {
+        ($ty:ty, $variant:ident) => {{
+            let values = bytes
+                .chunks_exact(elem_width)
+                .map(|c| <$ty>::from_be_bytes(c.try_into().expect("chunk width")))
+                .collect();
+            Ok(ArrayValue::$variant(array_from_fixed_row(shape, values)?))
+        }};
     }
 
     match data_type {
@@ -715,73 +1048,31 @@ pub(super) fn decode_fixed_array_value(
         CasacoreDataType::TpUChar | CasacoreDataType::TpChar => Ok(ArrayValue::UInt8(
             array_from_fixed_row(shape, bytes.to_vec())?,
         )),
-        CasacoreDataType::TpShort => {
-            let mut values = Vec::with_capacity(elements_per_row);
-            for chunk in bytes.chunks_exact(elem_width) {
-                values.push(i16::from_be_bytes(chunk.try_into().expect("chunk width")));
-            }
-            Ok(ArrayValue::Int16(array_from_fixed_row(shape, values)?))
-        }
-        CasacoreDataType::TpUShort => {
-            let mut values = Vec::with_capacity(elements_per_row);
-            for chunk in bytes.chunks_exact(elem_width) {
-                values.push(u16::from_be_bytes(chunk.try_into().expect("chunk width")));
-            }
-            Ok(ArrayValue::UInt16(array_from_fixed_row(shape, values)?))
-        }
-        CasacoreDataType::TpInt => {
-            let mut values = Vec::with_capacity(elements_per_row);
-            for chunk in bytes.chunks_exact(elem_width) {
-                values.push(i32::from_be_bytes(chunk.try_into().expect("chunk width")));
-            }
-            Ok(ArrayValue::Int32(array_from_fixed_row(shape, values)?))
-        }
-        CasacoreDataType::TpUInt => {
-            let mut values = Vec::with_capacity(elements_per_row);
-            for chunk in bytes.chunks_exact(elem_width) {
-                values.push(u32::from_be_bytes(chunk.try_into().expect("chunk width")));
-            }
-            Ok(ArrayValue::UInt32(array_from_fixed_row(shape, values)?))
-        }
-        CasacoreDataType::TpInt64 => {
-            let mut values = Vec::with_capacity(elements_per_row);
-            for chunk in bytes.chunks_exact(elem_width) {
-                values.push(i64::from_be_bytes(chunk.try_into().expect("chunk width")));
-            }
-            Ok(ArrayValue::Int64(array_from_fixed_row(shape, values)?))
-        }
-        CasacoreDataType::TpFloat => {
-            let mut values = Vec::with_capacity(elements_per_row);
-            for chunk in bytes.chunks_exact(elem_width) {
-                values.push(f32::from_be_bytes(chunk.try_into().expect("chunk width")));
-            }
-            Ok(ArrayValue::Float32(array_from_fixed_row(shape, values)?))
-        }
-        CasacoreDataType::TpDouble => {
-            let mut values = Vec::with_capacity(elements_per_row);
-            for chunk in bytes.chunks_exact(elem_width) {
-                values.push(f64::from_be_bytes(chunk.try_into().expect("chunk width")));
-            }
-            Ok(ArrayValue::Float64(array_from_fixed_row(shape, values)?))
-        }
+        CasacoreDataType::TpShort => decode_be!(i16, Int16),
+        CasacoreDataType::TpUShort => decode_be!(u16, UInt16),
+        CasacoreDataType::TpInt => decode_be!(i32, Int32),
+        CasacoreDataType::TpUInt => decode_be!(u32, UInt32),
+        CasacoreDataType::TpInt64 => decode_be!(i64, Int64),
+        CasacoreDataType::TpFloat => decode_be!(f32, Float32),
+        CasacoreDataType::TpDouble => decode_be!(f64, Float64),
         CasacoreDataType::TpComplex => {
-            let mut values = Vec::with_capacity(elements_per_row);
-            for chunk in bytes.chunks_exact(elem_width) {
-                values.push(casa_core::Complex32 {
-                    re: f32::from_be_bytes(chunk[0..4].try_into().expect("chunk width")),
-                    im: f32::from_be_bytes(chunk[4..8].try_into().expect("chunk width")),
-                });
-            }
+            let values = bytes
+                .chunks_exact(elem_width)
+                .map(|c| casa_core::Complex32 {
+                    re: f32::from_be_bytes(c[0..4].try_into().expect("chunk width")),
+                    im: f32::from_be_bytes(c[4..8].try_into().expect("chunk width")),
+                })
+                .collect();
             Ok(ArrayValue::Complex32(array_from_fixed_row(shape, values)?))
         }
         CasacoreDataType::TpDComplex => {
-            let mut values = Vec::with_capacity(elements_per_row);
-            for chunk in bytes.chunks_exact(elem_width) {
-                values.push(casa_core::Complex64 {
-                    re: f64::from_be_bytes(chunk[0..8].try_into().expect("chunk width")),
-                    im: f64::from_be_bytes(chunk[8..16].try_into().expect("chunk width")),
-                });
-            }
+            let values = bytes
+                .chunks_exact(elem_width)
+                .map(|c| casa_core::Complex64 {
+                    re: f64::from_be_bytes(c[0..8].try_into().expect("chunk width")),
+                    im: f64::from_be_bytes(c[8..16].try_into().expect("chunk width")),
+                })
+                .collect();
             Ok(ArrayValue::Complex64(array_from_fixed_row(shape, values)?))
         }
         other => Err(StorageError::FormatMismatch(format!(
@@ -839,6 +1130,13 @@ pub(super) fn encode_fixed_array_row(
     value: &ArrayValue,
 ) -> Result<Vec<u8>, StorageError> {
     let mut encoded = Vec::new();
+    macro_rules! encode_be {
+        ($arr:expr) => {{
+            for value in fortran_cow($arr).iter() {
+                encoded.extend_from_slice(&value.to_be_bytes());
+            }
+        }};
+    }
     match (data_type, value) {
         (CasacoreDataType::TpBool, _) | (_, ArrayValue::String(_)) => {
             return Err(StorageError::FormatMismatch(format!(
@@ -847,51 +1145,23 @@ pub(super) fn encode_fixed_array_row(
         }
         (CasacoreDataType::TpUChar, ArrayValue::UInt8(arr))
         | (CasacoreDataType::TpChar, ArrayValue::UInt8(arr)) => {
-            encoded.extend(fortran_flat_iter(arr))
+            encoded.extend_from_slice(&fortran_cow(arr));
         }
-        (CasacoreDataType::TpShort, ArrayValue::Int16(arr)) => {
-            for value in fortran_flat_iter(arr) {
-                encoded.extend_from_slice(&value.to_be_bytes());
-            }
-        }
-        (CasacoreDataType::TpUShort, ArrayValue::UInt16(arr)) => {
-            for value in fortran_flat_iter(arr) {
-                encoded.extend_from_slice(&value.to_be_bytes());
-            }
-        }
-        (CasacoreDataType::TpInt, ArrayValue::Int32(arr)) => {
-            for value in fortran_flat_iter(arr) {
-                encoded.extend_from_slice(&value.to_be_bytes());
-            }
-        }
-        (CasacoreDataType::TpUInt, ArrayValue::UInt32(arr)) => {
-            for value in fortran_flat_iter(arr) {
-                encoded.extend_from_slice(&value.to_be_bytes());
-            }
-        }
-        (CasacoreDataType::TpInt64, ArrayValue::Int64(arr)) => {
-            for value in fortran_flat_iter(arr) {
-                encoded.extend_from_slice(&value.to_be_bytes());
-            }
-        }
-        (CasacoreDataType::TpFloat, ArrayValue::Float32(arr)) => {
-            for value in fortran_flat_iter(arr) {
-                encoded.extend_from_slice(&value.to_be_bytes());
-            }
-        }
-        (CasacoreDataType::TpDouble, ArrayValue::Float64(arr)) => {
-            for value in fortran_flat_iter(arr) {
-                encoded.extend_from_slice(&value.to_be_bytes());
-            }
-        }
+        (CasacoreDataType::TpShort, ArrayValue::Int16(arr)) => encode_be!(arr),
+        (CasacoreDataType::TpUShort, ArrayValue::UInt16(arr)) => encode_be!(arr),
+        (CasacoreDataType::TpInt, ArrayValue::Int32(arr)) => encode_be!(arr),
+        (CasacoreDataType::TpUInt, ArrayValue::UInt32(arr)) => encode_be!(arr),
+        (CasacoreDataType::TpInt64, ArrayValue::Int64(arr)) => encode_be!(arr),
+        (CasacoreDataType::TpFloat, ArrayValue::Float32(arr)) => encode_be!(arr),
+        (CasacoreDataType::TpDouble, ArrayValue::Float64(arr)) => encode_be!(arr),
         (CasacoreDataType::TpComplex, ArrayValue::Complex32(arr)) => {
-            for value in fortran_flat_iter(arr) {
+            for value in fortran_cow(arr).iter() {
                 encoded.extend_from_slice(&value.re.to_be_bytes());
                 encoded.extend_from_slice(&value.im.to_be_bytes());
             }
         }
         (CasacoreDataType::TpDComplex, ArrayValue::Complex64(arr)) => {
-            for value in fortran_flat_iter(arr) {
+            for value in fortran_cow(arr).iter() {
                 encoded.extend_from_slice(&value.re.to_be_bytes());
                 encoded.extend_from_slice(&value.im.to_be_bytes());
             }
@@ -975,5 +1245,61 @@ mod tests {
         assert!(
             matches!(error, StorageError::Io(err) if err.kind() == io::ErrorKind::UnexpectedEof)
         );
+    }
+
+    #[test]
+    fn sparse_scalar_guards_prevent_past_eof_oom_underflow_and_bad_uchar_width() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("huge_scalar.f0");
+        let mut io = AipsIo::open(&path, AipsOpenOption::New).unwrap();
+        io.putstart("StManAipsIO", 2).unwrap();
+        io.put_string("").unwrap();
+        for f in [0, 0, 1_000_000_000, 1] {
+            io.put_u32(f).unwrap();
+        }
+        io.put_i32(CasacoreDataType::TpDComplex as i32).unwrap();
+        io.putstart("StManColumnAipsIO", 2).unwrap();
+        io.put_u32(1_000_000_000).unwrap();
+        io.put_u32(1_000_000_000).unwrap();
+        io.put_u32(1_000_000_000).unwrap();
+        io.putend().unwrap();
+        io.putend().unwrap();
+        io.close().unwrap();
+
+        let cols = vec![ColumnDescContents {
+            class_name: String::new(),
+            col_name: "Z".to_string(),
+            comment: String::new(),
+            data_manager_type: "StManAipsIO".to_string(),
+            data_manager_group: "StandardStMan".to_string(),
+            data_type: CasacoreDataType::TpDComplex,
+            option: 0,
+            nrdim: 0,
+            shape: vec![],
+            max_length: 0,
+            scalar_default: crate::schema::ScalarDefault::default(),
+            keywords: RecordValue::default(),
+            is_array: false,
+            primitive_type: Some(PrimitiveType::Complex64),
+        }];
+        let err = read_stman_scalar_column(&path, &cols, 0, ByteOrder::BigEndian).unwrap_err();
+        assert!(matches!(err, StorageError::FormatMismatch(_)), "{err:?}");
+
+        // read_scalar_extents must return Err instead of panicking on underflow when row < start.
+        let mut reads = Vec::new();
+        let data = [0u8; 16];
+        let err = read_scalar_extents(
+            record_reads(&data, &mut reads),
+            &[2],
+            CasacoreDataType::TpInt,
+            [(5, 4, 0)].into_iter(),
+            |_, _| panic!("must not emit value"),
+        )
+        .unwrap_err();
+        assert!(matches!(err, StorageError::FormatMismatch(_)), "{err:?}");
+
+        // decode_fixed_scalar_value rejects multi-byte slice for TpUChar.
+        let err = decode_fixed_scalar_value(CasacoreDataType::TpUChar, &[1, 2]).unwrap_err();
+        assert!(matches!(err, StorageError::FormatMismatch(_)), "{err:?}");
     }
 }

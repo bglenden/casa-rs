@@ -20,8 +20,7 @@ pub enum RegridMethod {
 impl RegridMethod {
     /// Parse an image-tool method, including Lanczos interpolation.
     pub fn from_image_tool(method: &str) -> Result<Self, ImageError> {
-        let upper = method.to_ascii_uppercase();
-        if upper.starts_with("LA") || upper.starts_with('Z') {
+        if is_lanczos_method(method) {
             Ok(Self::Lanczos)
         } else {
             Self::from_casa(method)
@@ -34,22 +33,36 @@ impl RegridMethod {
     ///
     /// # Errors
     ///
-    /// Lanczos, which casa-rs does not offer, or an unknown method.
+    /// Lanczos (rejected by `from_casa`; use
+    /// [`from_image_tool`](Self::from_image_tool) to accept it), or an
+    /// unknown method.
     pub fn from_casa(method: &str) -> Result<Self, ImageError> {
-        let upper = method.to_ascii_uppercase();
-        match upper.as_bytes() {
-            [b'N', ..] => Ok(Self::Nearest),
-            [b'L', b'A', ..] | [b'Z', ..] => Err(ImageError::InvalidMetadata(format!(
+        if is_lanczos_method(method) {
+            return Err(ImageError::InvalidMetadata(format!(
                 "interpolation method {method:?} (Lanczos) is not supported; use nearest, linear \
                  or cubic"
-            ))),
-            [b'L', ..] => Ok(Self::Linear),
-            [b'C', ..] => Ok(Self::Cubic),
+            )));
+        }
+        match method.as_bytes().first().map(u8::to_ascii_uppercase) {
+            Some(b'N') => Ok(Self::Nearest),
+            Some(b'L') => Ok(Self::Linear),
+            Some(b'C') => Ok(Self::Cubic),
             _ => Err(ImageError::InvalidMetadata(format!(
                 "Unknown interpolation method {method}"
             ))),
         }
     }
+}
+
+fn is_lanczos_method(method: &str) -> bool {
+    let bytes = method.as_bytes();
+    matches!(
+        (
+            bytes.first().map(u8::to_ascii_uppercase),
+            bytes.get(1).map(u8::to_ascii_uppercase),
+        ),
+        (Some(b'L'), Some(b'A')) | (Some(b'Z'), _)
+    )
 }
 
 /// Regrid a complex AW convolution plane around its integer centre pixel,
@@ -68,7 +81,11 @@ pub fn regrid_complex_plane(
     input_from_output: [[f64; 2]; 2],
 ) -> Vec<Complex32> {
     let [width, height] = shape;
-    assert_eq!(input.len(), width * height);
+    assert_eq!(
+        width.checked_mul(height),
+        Some(input.len()),
+        "input length must equal shape[0] * shape[1]"
+    );
     let real: Vec<_> = input.iter().map(|value| f64::from(value.re)).collect();
     let imaginary: Vec<_> = input.iter().map(|value| f64::from(value.im)).collect();
     let real = Plane {
@@ -135,7 +152,7 @@ impl Plane<'_> {
         const HALF: f64 = 0.5001;
         let nearest = |w: f64, n: usize| -> Option<usize> {
             let max = n as f64 - 1.0;
-            if n == 0 || w < -HALF || w > max + HALF {
+            if n == 0 || !w.is_finite() || w < -HALF || w > max + HALF {
                 return None;
             }
             Some(if w <= 0.0 {
@@ -143,7 +160,7 @@ impl Plane<'_> {
             } else if w >= max {
                 n - 1
             } else {
-                (w + 0.5) as usize
+                ((w + 0.5) as usize).min(n - 1)
             })
         };
         let i = nearest(wi, self.shape[0])?;
@@ -159,6 +176,10 @@ impl Plane<'_> {
 
     fn lanczos(&self, [px, py]: [f64; 2]) -> Option<f64> {
         const RADIUS: isize = 3;
+        const TAPS: usize = (2 * RADIUS) as usize;
+        if self.shape[0] == 0 || self.shape[1] == 0 || !px.is_finite() || !py.is_finite() {
+            return None;
+        }
         let nx = self.shape[0] as isize;
         let ny = self.shape[1] as isize;
         let a = px.floor() as isize;
@@ -173,6 +194,7 @@ impl Plane<'_> {
                 return None;
             }
         }
+        // Preserve casacore `Interpolate2D::interpLanczos` border/outside-border zero fill.
         if a < RADIUS || a >= nx - RADIUS || b < RADIUS || b >= ny - RADIUS {
             return Some(0.0);
         }
@@ -187,11 +209,16 @@ impl Plane<'_> {
                 0.0
             }
         };
+        let y_start = b - RADIUS + 1;
+        let wy = std::array::from_fn::<f64, TAPS, _>(|offset| {
+            weight(py - (y_start + offset as isize) as f64)
+        });
         let mut sum = 0.0;
         for i in a - RADIUS + 1..=a + RADIUS {
             let x = weight(px - i as f64);
-            for j in b - RADIUS + 1..=b + RADIUS {
-                sum += self.at(i as usize, j as usize) * x * weight(py - j as f64);
+            for (offset, &y_weight) in wy.iter().enumerate() {
+                let j = (y_start + offset as isize) as usize;
+                sum += self.at(i as usize, j) * x * y_weight;
             }
         }
         Some(sum)
@@ -200,6 +227,9 @@ impl Plane<'_> {
     /// `Interpolate2D::interpCubic`: bicubic on the 4 × 4 pixels from
     /// `[i−1, j−1]`, linear within a pixel of an edge.
     fn cubic(&self, at: [f64; 2]) -> Option<f64> {
+        if !at[0].is_finite() || !at[1].is_finite() {
+            return None;
+        }
         let (i, j) = (at[0] as i64, at[1] as i64);
         let (nx, ny) = (self.shape[0] as i64, self.shape[1] as i64);
         if i <= 0 || i >= nx - 2 || j <= 0 || j >= ny - 2 {
@@ -255,10 +285,13 @@ pub fn linear_sample(
     sample: impl Fn(usize, usize) -> Option<f64>,
 ) -> Option<f64> {
     let start = |w: f64, n: usize| -> Option<usize> {
+        if !w.is_finite() || n < 2 {
+            return None;
+        }
         // casacore truncates toward zero and moves the stencil back at
         // the far edge. A negative start wraps and fails.
         let truncated = w as i64;
-        if truncated < 0 || n < 2 {
+        if truncated < 0 {
             return None;
         }
         let last = n - 1;
@@ -397,5 +430,133 @@ mod tests {
         assert!(p.cubic([2.5, 2.5]).is_none());
         assert_eq!(p.linear([2.5, 2.5]), Some(1.0));
         assert!(p.nearest([1.2, 0.9]).is_none());
+    }
+
+    #[test]
+    fn non_finite_coordinates_return_none_for_every_kernel() {
+        let data: Vec<f64> = (1..=64).map(f64::from).collect();
+        let p = plane(&data, [8, 8]);
+        let bad_coords = [
+            [f64::NAN, 4.0],
+            [4.0, f64::NAN],
+            [f64::NAN, f64::NAN],
+            [f64::INFINITY, 4.0],
+            [4.0, f64::NEG_INFINITY],
+        ];
+        for method in [
+            RegridMethod::Nearest,
+            RegridMethod::Linear,
+            RegridMethod::Cubic,
+            RegridMethod::Lanczos,
+        ] {
+            for at in bad_coords {
+                assert!(
+                    p.sample(method, at).is_none(),
+                    "{method:?} accepted non-finite {at:?}"
+                );
+            }
+        }
+        assert!(linear_sample([8, 8], [f64::NAN, 2.0], |i, j| Some((i + j) as f64)).is_none());
+
+        let input = vec![Complex32::new(5.0, -3.0); 16];
+        let out = regrid_complex_plane(&input, [4, 4], [[f64::NAN, 0.0], [0.0, 1.0]]);
+        assert!(out.iter().all(|v| *v == Complex32::new(0.0, 0.0)));
+    }
+
+    #[test]
+    fn empty_and_degenerate_planes_do_not_fabricate_samples() {
+        let empty = plane(&[], [0, 0]);
+        let zero_x = plane(&[], [0, 8]);
+        let zero_y = plane(&[], [8, 0]);
+        for p in [empty, zero_x, zero_y] {
+            for method in [
+                RegridMethod::Nearest,
+                RegridMethod::Linear,
+                RegridMethod::Cubic,
+                RegridMethod::Lanczos,
+            ] {
+                assert!(
+                    p.sample(method, [0.0, 0.0]).is_none(),
+                    "{method:?} on {:?} fabricated a value",
+                    p.shape
+                );
+            }
+        }
+        let one_by_eight = vec![3.0; 8];
+        let thin = plane(&one_by_eight, [1, 8]);
+        assert_eq!(thin.sample(RegridMethod::Nearest, [0.0, 3.0]), Some(3.0));
+        assert!(thin.sample(RegridMethod::Linear, [0.0, 3.0]).is_none());
+        assert!(thin.sample(RegridMethod::Cubic, [0.0, 3.0]).is_none());
+        assert_eq!(thin.sample(RegridMethod::Lanczos, [0.0, 3.0]), Some(0.0));
+    }
+
+    #[test]
+    fn lanczos_matches_reference_kernel_and_propagates_masks() {
+        let shape = [10, 10];
+        let data: Vec<f64> = (0..100)
+            .map(|k| ((k % 10) as f64) * 0.5 + ((k / 10) as f64) * 1.25)
+            .collect();
+        let p = plane(&data, shape);
+
+        // Exact integer interior sample reproduces pixel value.
+        let exact = p.sample(RegridMethod::Lanczos, [5.0, 4.0]).unwrap();
+        assert!((exact - data[5 + 4 * 10]).abs() < 1e-12);
+
+        // Fractional sample matches direct 2D Lanczos-3 formula.
+        let sinc = |x: f64| {
+            let x = x * std::f64::consts::PI;
+            if x == 0.0 { 1.0 } else { x.sin() / x }
+        };
+        let l3 = |d: f64| {
+            if d.abs() < 3.0 {
+                sinc(d) * sinc(d / 3.0)
+            } else {
+                0.0
+            }
+        };
+        let [px, py] = [4.3, 5.7];
+        let mut expected = 0.0;
+        for i in 2..=7 {
+            for j in 3..=8 {
+                expected += data[i + j * 10] * l3(px - i as f64) * l3(py - j as f64);
+            }
+        }
+        let got = p.sample(RegridMethod::Lanczos, [px, py]).unwrap();
+        assert!((got - expected).abs() < 1e-12);
+
+        // Within 3-pixel border returns casacore's valid 0.0 when unmasked.
+        assert_eq!(p.sample(RegridMethod::Lanczos, [1.5, 5.0]), Some(0.0));
+
+        // Mask inside 6x6 support invalidates the sample.
+        let mut mask = vec![true; 100];
+        mask[2 + 3 * 10] = false;
+        let masked = Plane {
+            data: &data,
+            mask: Some(&mask),
+            shape,
+        };
+        assert!(masked.sample(RegridMethod::Lanczos, [px, py]).is_none());
+    }
+
+    #[test]
+    fn from_image_tool_accepts_lanczos_and_rejects_unknown_or_empty() {
+        assert_eq!(
+            RegridMethod::from_image_tool("lanczos").unwrap(),
+            RegridMethod::Lanczos
+        );
+        assert_eq!(
+            RegridMethod::from_image_tool("LA").unwrap(),
+            RegridMethod::Lanczos
+        );
+        assert_eq!(
+            RegridMethod::from_image_tool("z").unwrap(),
+            RegridMethod::Lanczos
+        );
+        assert_eq!(
+            RegridMethod::from_image_tool("lin").unwrap(),
+            RegridMethod::Linear
+        );
+        assert!(RegridMethod::from_image_tool("").is_err());
+        assert!(RegridMethod::from_casa("").is_err());
     }
 }
