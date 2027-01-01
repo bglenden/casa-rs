@@ -94,7 +94,21 @@
         }
       ],
       "tasks": ["listobs", "tclean"],
-      "known_dispositions": ["Restart reuses the final mask without overwriting the first run’s saved cycle masks."]
+      "known_dispositions": [
+        "Restart reuses the final mask without overwriting the first run’s saved cycle masks.",
+        "All 9 restoringbeam='common' .image cubes differ from CASA 6.7.6.14 by 0.00173..0.00177 NRMS while all 53 remaining products (.psf 2.27e-6, .residual 3.13e-7, .mask, .model, .pb, .sumwt) agree to 3.1e-7..2.3e-6: CASA's SIImageStore::rescaleResolution skips its 1.001x common-beam smoothing kernel (0.275..0.282 x 0.202..0.208 px, minor <= cell_diag), leaving a -0.201% residual flux deficit (twhya_dirtycube.image == residual bitwise; base_params ch 6 -0.2017%), whereas casa-rs (#3386/#3377, docs/CASA (C++) bugs.md) applies thin_beam_response * area_ratio in Fourier space for exact 0.000% flux conservation (unit-peak 2D Gaussian L2 NRMS sqrt(2)*0.001 ~= 0.001414 > 1e-3)."
+      ],
+      "known_disposition_products": [
+        "twhya_dirtycube.image",
+        "twhya_base_params.image",
+        "twhya_low_noise_params.image",
+        "twhya_low_sidelobe_params.image",
+        "twhya_low_minbeamfrac_params.image",
+        "twhya_high_minbeamfrac_params.image",
+        "twhya_low_lownoise_params.image",
+        "twhya_low_lownoise+sidelobe_params.image",
+        "twhya_manual+automask.image"
+      ]
     },
     {
       "id": "alma_sunspot_band6_feathering",
@@ -722,9 +736,9 @@
       ],
       "tasks": ["listobs", "plotants", "plotweather", "plotms", "gencal", "applycal", "split", "flagdata", "setjy", "gaincal", "bandpass", "fluxscale", "mstransform", "uvcontsub", "statwt", "vishead", "cvel2", "tclean", "imstat", "immoments", "impv", "specfit"],
       "known_dispositions": [
-        "casa-rs completed 3.71x faster (121.48s vs CASA 450.90s); listobs, plotweather, all 22/22 PNGs (plotants, plotweather, 19/19 plotms including Elevation vs Time and plotrange=[-1, -1, 0, 1]), 8/10 caltables (all 10/10 with 0 flag disagreements), fluxscale, noise_stats rms (1.0334e-3 vs 1.0335e-3 Jy/beam), and 24/45 image products (dirty, .pb/.psf/.sumwt, interactive.mask, cont.model) pass strictly.",
-        "End-to-end differences in cal.bp (1.24e-3, +6.95s mean time shift), cal.gn (1.60e-3 overall, 4.14e-4 excluding scan 5, +8.39s / 1.82% on scan 5), TDRW0001_10s.ms.prior (1,075,456 CASA-only flag cells + 12,800 native-only ant 14 scan 5 cells + 650 FLAG_ROW syncs on fully flagged flagdata rows), and downstream irc10216.ms / imaging originate from the documented upstream CASA CTTimeInterp1::findTimeRegistration stale-exact cache bug (docs/CASA (C++) bugs.md) dropping/keeping exact timestamps on cal.pbp and cal.ign during on-the-fly calibration.",
-        "Isolated native runs from identical CASA intermediates pass strictly across every downstream task: uvcontsub+statwt (DATA 1.92e-9, WEIGHT 1.69e-9, SIGMA 1.40e-9, 0 flags), cvel2 (DATA 7.31e-8, 0 flags), tclean noise (1.48e-6), cont (5.26e-6), interactive multiscale (7.09e-7), autom multiscale+auto-multithresh (8.28e-6, mask 0.0), all 4 immoments maps (2.39e-8..6.56e-7, 0 mask diffs), impv (0.0), and 2-component specfit (15-16 significant digits identical)."
+        "All 22/22 PNGs (plotants, plotweather, 19/19 plotms), listobs, plotweather, 8/10 caltables (all 10/10 with 0 flag disagreements), pre-statwt cont.{psf,sumwt} (6.22e-6 / 6.87e-6), and 15/45..25/45 image products pass strictly (v1.1.0-rc1, v1.2.0, and v1.3.0-rc1 match bit-for-bit on M2: 0.0 NRMS on dirty.{psf,sumwt,image,residual}, <= 3.14e-13 on cal.bp/cal.gn).",
+        "End-to-end differences in cal.bp, cal.gn, TDRW0001_10s.ms.prior, and downstream irc10216.ms / statwt / imaging originate from CASA 6.7.6.14's documented SDBList::aggregateTimeCentroid unshifted-f64 timestamp rounding drift (#171, docs/CASA (C++) bugs.md) triggering CTTimeInterp1::interpolate false neighbor flagging on interleaved 3-timestamp solint='int' cal.pbp and cal.ign solutions. Because CASA's 1-ULP rounding pattern is host/build-sensitive, two frozen CASA oracles themselves differ: M4 oracle (cal.bp 1.24e-3 / +6.95s, cal.gn 1.60e-3, 1,075,456 CASA-only + 12,800 native-only = 1,088,256 flags, 25/45 images with post-statwt .psf/.sumwt <= 6.02e-4) vs M2 r11-rc1 oracle (cal.bp 1.71e-3 / +10.52s mean, cal.gn 2.06e-3, 1,111,040 CASA-only + 12,800 native-only = 1,123,840 flags, statwt.mean +1.10e-3 pushing all 10 post-statwt .psf/.sumwt to 1.057e-3..1.091e-3, 15/45 images).",
+        "Isolated v1.3.0-rc1 native runs from identical frozen CASA intermediates pass strictly across every calibration and downstream task: bandpass on CASA cal.dly+cal.pbp (cal.bp 2.10e-6, 0 flags, mean_dt +0.0000s), gaincal on CASA cal.dly+cal.bp+cal.ign (cal.gn 2.51e-6, 0 flags, mean_dt +0.0000s), uvcontsub+statwt on CASA irc10216.ms (DATA 1.91e-9, WEIGHT 1.64e-9, SIGMA 1.36e-9, statwt.mean 1.2e-12 rel, 0 flags), cvel2 (DATA 7.31e-8, 0 flags), tclean dirty (psf 3.00e-6, sumwt 1.15e-7, image 1.87e-6), noise (1.48e-6), cont (5.26e-6), interactive multiscale (7.09e-7), autom multiscale+auto-multithresh (8.28e-6, mask 0.0), all 4 immoments maps (2.39e-8..6.56e-7, 0 mask diffs), impv (0.0), and 2-component specfit (15-16 significant digits identical)."
       ],
       "known_disposition_products": [
         "cal.bp",
@@ -733,21 +747,31 @@
         "irc10216.ms",
         "irc10216.ms.contsub",
         "irc10216.ms.contsub.cvel",
+        "IRC+10216_HC3N_dirty.psf",
+        "IRC+10216_HC3N_dirty.sumwt",
         "IRC+10216_HC3N_noise.image",
+        "IRC+10216_HC3N_noise.psf",
         "IRC+10216_HC3N_noise.residual",
+        "IRC+10216_HC3N_noise.sumwt",
         "IRC+10216_HC3N_cont.image",
         "IRC+10216_HC3N_cont.residual",
         "IRC+10216_HC3N_interactive.image",
         "IRC+10216_HC3N_interactive.model",
+        "IRC+10216_HC3N_interactive.psf",
         "IRC+10216_HC3N_interactive.residual",
+        "IRC+10216_HC3N_interactive.sumwt",
         "IRC+10216_HC3N_autom.image",
         "IRC+10216_HC3N_autom.mask",
         "IRC+10216_HC3N_autom.model",
+        "IRC+10216_HC3N_autom.psf",
         "IRC+10216_HC3N_autom.residual",
+        "IRC+10216_HC3N_autom.sumwt",
         "IRC+10216_HC3N_full.image",
         "IRC+10216_HC3N_full.mask",
         "IRC+10216_HC3N_full.model",
+        "IRC+10216_HC3N_full.psf",
         "IRC+10216_HC3N_full.residual",
+        "IRC+10216_HC3N_full.sumwt",
         "IRC+10216_HC3N_full.integrated",
         "IRC+10216_HC3N_full.maximum",
         "IRC+10216_HC3N_full.weighted_coord",
@@ -756,16 +780,16 @@
         "summary_diffs"
       ],
       "product_notes": {
-        "cal.bp": "54 rows, 0 flag diffs; CPARAM 1.24e-3 NRMS from upstream CASA CTTimeInterp1 stale-exact cache bug shifting scan-56 cal.pbp unflagged centroid by +6.95s in CASA.",
-        "cal.gn": "1,404 rows, 0 flag diffs; CPARAM 4.14e-4 outside scan 5 (1.60e-3 overall, 1.82% SPW 0 / +8.39s mean time in scan 5 from CASA CTTimeInterp1 stale-exact cache bug on cal.ign ant 14).",
-        "TDRW0001_10s.ms.prior": "DATA (1.33e-7), MODEL_DATA (8.24e-8), WEIGHT (1.45e-7), SIGMA (8.35e-8); 1,075,456 CASA-only flag cells (scans 5/56/59) and 12,800 native-only ant 14 scan 5 cells stem from CASA CTTimeInterp1 stale-exact cache bug + shifted cal.gn scan-5 centroid; 650 FLAG_ROW syncs are on rows whose channels are 100% flagged by flagdata.",
-        "irc10216.ms": "284,080 rows, 0 flag diffs, 0 flag_row diffs, WEIGHT 1.46e-7, SIGMA 8.40e-8; DATA 3.25e-3 (2.70e-3 SPW 0, 1.12e-3 SPW 1) downstream of CTTimeInterp1-shifted cal.bp/cal.gn.",
-        "irc10216.ms.contsub": "0 flag diffs; isolated uvcontsub+statwt on CASA irc10216.ms passes at DATA 1.92e-9, WEIGHT 1.69e-9, SIGMA 1.40e-9.",
+        "cal.bp": "54 rows, 0 flag diffs; CPARAM 1.24e-3 (M4 oracle, +6.95s) / 1.71e-3 (M2 r11-rc1 oracle, +15.96s SPW 0 / +5.09s SPW 1) from CASA #171 SDBList::aggregateTimeCentroid +-4.77us drift triggering CTTimeInterp1 false neighbor flagging on cal.pbp; isolated native bandpass on CASA cal.dly+cal.pbp passes at 2.10e-6 (mean_dt +0.0000s).",
+        "cal.gn": "1,404 rows, 0 flag diffs; CPARAM 1.60e-3 (M4 oracle) / 2.06e-3 (M2 r11-rc1 oracle, 6.60e-4 outside scan 5, 1.70% / +7.02s on scan 5) from CASA #171 SDBList::aggregateTimeCentroid +-9.54us drift on cal.ign; isolated native gaincal on CASA cal.dly+cal.bp+cal.ign passes at 2.51e-6 (mean_dt +0.0000s).",
+        "TDRW0001_10s.ms.prior": "DATA (1.33e-7), MODEL_DATA (8.27e-8), WEIGHT (1.56e-7), SIGMA (8.84e-8); 1,075,456 (M4) / 1,111,040 (M2) CASA-only flag cells (scans 5/56/59) and 12,800 native-only ant 14 scan 5 cells stem from CASA #171 SDBList::aggregateTimeCentroid + CTTimeInterp1 false neighbor flagging; 650 FLAG_ROW syncs are on rows whose channels are 100% flagged by flagdata.",
+        "irc10216.ms": "284,080 rows, 0 flag diffs, 0 flag_row diffs, WEIGHT 1.57e-7, SIGMA 8.89e-8; DATA 3.25e-3 (M4) / 4.00e-3 (M2) downstream of CASA #171-shifted cal.bp/cal.gn.",
+        "irc10216.ms.contsub": "0 flag diffs; statwt.mean shifts +1.10e-3 on M2 oracle downstream of irc10216.ms, pushing post-statwt .psf/.sumwt to 1.057e-3..1.091e-3; isolated uvcontsub+statwt on CASA irc10216.ms passes at DATA 1.91e-9, WEIGHT 1.64e-9, SIGMA 1.36e-9 (dirty.psf 3.00e-6, dirty.sumwt 1.15e-7).",
         "irc10216.ms.contsub.cvel": "0 flag diffs; isolated cvel2 on CASA irc10216.ms.contsub passes at DATA 7.31e-8, WEIGHT 3.61e-9, SIGMA 2.20e-9.",
-        "IRC+10216_HC3N_full.image": "Downstream of calibrated target MS offset (SPW 1 1.12e-3 NRMS -> automask boundary divergence over 100k-iter multiscale); isolated noise/cont/interactive/autom tclean on CASA inputs pass at 7.09e-7..8.28e-6 NRMS (0 mask diffs).",
-        "IRC+10216_HC3N_full.integrated": "4 moment maps reflect upstream full.image offset and 4*rms includepix threshold (656 mask pixels); isolated immoments on CASA full.image passes all 4 moments at 2.39e-8..6.56e-7 NRMS (0 mask diffs).",
-        "IRC+10216_pv.image": "Reflects full.image offset (2.74e-2); isolated impv on CASA full.image passes at 0.0 NRMS (0 mask diffs).",
-        "summary_diffs": "fluxscale_results (J0954+1743 SPW 0 0.21% / SPW 1 0.003%), statwt/imstat/specfit reflect cal.gn scan-5 CTTimeInterp1 offset; isolated specfit on CASA full.image matches to 15-16 significant digits."
+        "IRC+10216_HC3N_full.image": "Downstream of calibrated target MS offset (automask boundary divergence over 100k-iter multiscale); isolated dirty/noise/cont/interactive/autom tclean on CASA inputs pass at 1.15e-7..8.28e-6 NRMS (0 mask diffs).",
+        "IRC+10216_HC3N_full.integrated": "4 moment maps reflect upstream full.image offset and 4*rms includepix threshold (650..662 mask pixels); isolated immoments on CASA full.image passes all 4 moments at 2.39e-8..6.56e-7 NRMS (0 mask diffs).",
+        "IRC+10216_pv.image": "Reflects full.image offset (2.65e-2..2.74e-2); isolated impv on CASA full.image passes at 0.0 NRMS (0 mask diffs).",
+        "summary_diffs": "fluxscale_results (J0954+1743 SPW 0 0.23% / SPW 1 0.05%), statwt/imstat/specfit reflect CASA #171 cal.bp/cal.gn offset; isolated statwt.mean matches to 1.2e-12 rel and specfit on CASA full.image matches to 15-16 significant digits."
       }
     },
     {
