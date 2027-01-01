@@ -211,6 +211,31 @@ workflows when qualifying a final release or patch.
   CASA when the pinned official CASA binary version, hardware platform, and
   benchmark inputs/configuration have not changed — reuse verified frozen CASA
   outputs and timings with their provenance and re-run only `casa-rs`.
+- **Retain performance history across releases and hosts.** Maintain the
+  [tutorial performance archive index](tutorial-parity/README.md#performance-history)
+  as the durable discovery point, not an issue thread or the latest README's
+  summary table. Store dated, immutable machine-readable per-guide measurements
+  under `docs/tutorial-parity/artifacts/<release>/` for native release runs
+  (including the existing `guides.json` records) and
+  `docs/tutorial-parity/artifacts/reference-casa/<CASA-version>/` for
+  standalone official CASA reference runs. Identify each capture by host,
+  date, version/commit, and a distinct run ID when repeating it. Store bulky
+  raw logs, products, manifests, runner recipes, checksums, and frozen inputs
+  on the shared NAS under `casa-rs/tutorial-data/oracles/` (document the
+  exact NAS-relative evidence path in the compact repository record).
+  Verify the shared copy before cleaning scratch or disconnecting a drive.
+  Retain superseded records and raw evidence; a rerun adds a record, not
+  an overwrite. Each record must identify actual binaries/builds, OS/hardware
+  and storage, dataset/registry/script and runtime-data identity, execution
+  and timing boundaries, wall/CPU/peak RSS, per-guide result/coverage
+  and exclusions or special conditions. Never imply a missing timing or
+  unqualified scientific result is a pass. For performance over time,
+  compare same-host matched guide sets, input/recipe, release configuration
+  and timing boundary; label changes in reference version, host, storage or
+  data separately. Report both absolute times and explicitly matched ratios.
+  The release `README.md` performance table should link its underlying
+  versioned record; do not rewrite historic release numbers when a new CASA
+  reference is collected.
 - **Run CASA Guide tutorial parity and preserve golden CASA oracle caches.**
   Follow the [CASA Guide tutorial parity workflow](https://github.com/bglenden/casa-rs/blob/main/TESTING.md#casa-guide-tutorial-parity)
   using the single shared entry point
