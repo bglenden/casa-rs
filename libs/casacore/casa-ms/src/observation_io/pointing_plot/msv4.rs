@@ -11,7 +11,7 @@ use casa_observation::{
     TimeSelection, WeightRequest,
 };
 
-use super::{Acquisition, PointingPlot, grant, single_track, unavailable};
+use super::{Acquisition, PointingPlot, grant, grant_sum, single_track, unavailable};
 use crate::observation_io::{
     Msv4Observation, ObservationError, has_finite_weight, update::storage,
 };
@@ -60,15 +60,17 @@ pub(super) fn read(
     }
     let retained = observation.held_bytes();
     let telescopes = observation
-        .declared_telescopes(&mut |bytes| grant(retained.saturating_add(bytes), budget))?;
-    if !telescopes
-        .iter()
-        .all(|name| matches!(name.as_str(), "ALMA" | "ASTE" | "NRO"))
+        .declared_telescopes(&mut |bytes| grant_sum(retained, bytes, budget).map(|_| ()))?;
+    if telescopes.is_empty()
+        || !telescopes
+            .iter()
+            .all(|name| matches!(name.as_str(), "ALMA" | "ASTE" | "NRO"))
     {
         return Err(unavailable(
             "PlotMS antenna directions for the declared MSv4 observatory",
         ));
     }
+    drop(telescopes);
     let mut matches = catalogue
         .antennas
         .iter()
@@ -80,7 +82,10 @@ pub(super) fn read(
     if matches.next().is_some() {
         return Err(unavailable("an ambiguous stored MSv4 antenna name"));
     }
-    let antenna_id = AntennaId(antenna_id as u32);
+    let antenna_id = AntennaId(
+        u32::try_from(antenna_id)
+            .map_err(|_| unavailable("an MSv4 antenna ID outside 32-bit range"))?,
+    );
     let wanted = OrderedBaseline {
         antenna1: antenna_id,
         antenna2: antenna_id,
@@ -99,6 +104,13 @@ pub(super) fn read(
         .first()
         .ok_or_else(|| unavailable("a polarization axis for MSv4 antenna pointing"))?
         .casacore_code();
+    let time_origin_mjd_s =
+        partition.time_origin.day() * 86_400.0 + partition.time_origin.frac() * 86_400.0;
+    if !time_origin_mjd_s.is_finite() {
+        return Err(unavailable(
+            "an MSv4 partition without a finite time origin",
+        ));
+    }
     let track = observation.read_held_pointing(&PointingRequest {
         partition: id,
         antennas: vec![antenna_id],
@@ -112,12 +124,6 @@ pub(super) fn read(
     let antenna_label = format!("{}@{}", antenna.name, antenna.station);
     let times = observation.time_offsets_s(id)?.len();
     let retained = retained
-        .saturating_add(
-            telescopes
-                .iter()
-                .map(|name| name.capacity() + size_of::<String>())
-                .sum(),
-        )
         .saturating_add(antenna_label.capacity())
         .saturating_add(pointing_bytes)
         .saturating_add(times.saturating_mul(size_of::<Acquisition>()));
@@ -131,7 +137,7 @@ pub(super) fn read(
         frequency_hz,
         correlation,
         observation: partition.observation.0,
-        time_origin_mjd_s: partition.time_origin.as_mjd() * 86_400.0,
+        time_origin_mjd_s,
         pointing,
         acquisitions,
     })
@@ -170,8 +176,12 @@ fn acquisitions(
     };
     let estimate = observation.estimate(&request)?;
     let one_time = estimate.partitions[0].held_bytes_per_time();
-    let fixed = retained.saturating_add(observation.summary_workspace_bytes(&request)?);
-    grant(fixed.saturating_add(one_time), budget)?;
+    let fixed = grant_sum(
+        retained,
+        observation.summary_workspace_bytes(&request)?,
+        budget,
+    )?;
+    grant_sum(fixed, one_time, budget)?;
     request.batch_bytes = (budget - fixed).min(crate::TARGET_BATCH_BYTES.max(one_time));
     let mut source = observation.bind_held_summary(&request, None)?;
     let mut buffers = BatchBuffers::with_envelope(source.estimate.peak_buffer_bytes());
@@ -197,6 +207,8 @@ fn acquisitions(
                     "an acquired MSv4 autocorrelation without finite time",
                 ));
             }
+            let field = i32::try_from(batch.field[index].0)
+                .map_err(|_| unavailable("an MSv4 field ID outside 32-bit range"))?;
             if flags
                 .index_axis(ndarray::Axis(0), sample)
                 .iter()
@@ -205,7 +217,7 @@ fn acquisitions(
                 result.push(Acquisition {
                     time_s,
                     scan,
-                    field: batch.field[index].0 as i32,
+                    field,
                 });
             }
         }

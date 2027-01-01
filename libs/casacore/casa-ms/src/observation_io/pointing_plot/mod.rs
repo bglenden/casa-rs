@@ -89,8 +89,10 @@ fn single_track(
     // Sparse antenna tracks can retain capacity for the entire pointing axis.
     let bytes = series.held_bytes();
     let track = series.antennas.remove(&antenna)?;
-    (track.times_s().len() >= 4 && track.times_s().windows(2).all(|pair| pair[0] < pair[1]))
-        .then_some((track, bytes))
+    (track.times_s().len() >= 4
+        && track.times_s().windows(2).all(|pair| pair[0] < pair[1])
+        && track.coefficients().iter().all(|angle| angle.is_finite()))
+    .then_some((track, bytes))
 }
 
 fn grant(required: usize, budget: usize) -> Result<(), ObservationError> {
@@ -103,6 +105,18 @@ fn grant(required: usize, budget: usize) -> Result<(), ObservationError> {
     } else {
         Ok(())
     }
+}
+
+fn grant_sum(fixed: usize, extra: usize, budget: usize) -> Result<usize, ObservationError> {
+    let required = fixed
+        .checked_add(extra)
+        .ok_or(ObservationError::OverBudget {
+            what: "PlotMS antenna pointing coordinates",
+            required: usize::MAX,
+            budget,
+        })?;
+    grant(required, budget)?;
+    Ok(required)
 }
 
 fn unavailable(what: &'static str) -> ObservationError {
@@ -148,5 +162,36 @@ mod tests {
             grant(other_held + retained, budget),
             Err(ObservationError::OverBudget { required, .. }) if required >= other_held + reserved_bytes
         ));
+    }
+
+    #[test]
+    fn single_track_rejects_nonfinite_direction_angles() {
+        let antenna = AntennaId(0);
+        let times = vec![0.0, 1.0, 2.0, 3.0];
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut angles = vec![0.0; 8];
+            angles[3] = bad;
+            let track = AntennaPointing::new(times.clone(), None, times.clone(), 1, angles)
+                .expect("finite ascending times");
+            let mut series = PointingSeries {
+                store_has_pointing: true,
+                ..PointingSeries::empty(DirectionRef::J2000)
+            };
+            series.antennas.insert(antenna, track);
+            assert!(single_track(series, antenna).is_none());
+        }
+    }
+
+    #[test]
+    fn grant_sum_rejects_overflow_even_at_max_budget() {
+        assert!(matches!(
+            grant_sum(usize::MAX, 1, usize::MAX),
+            Err(ObservationError::OverBudget {
+                required: usize::MAX,
+                budget: usize::MAX,
+                ..
+            })
+        ));
+        assert_eq!(grant_sum(10, 20, 30).unwrap(), 30);
     }
 }

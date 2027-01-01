@@ -9,7 +9,7 @@ use std::path::Path;
 use casa_core::PrimitiveType;
 use casa_tables::{
     ArrayShapeContract, ColumnType, RequiredScalarColumnDestination as Scalar,
-    RequiredScalarColumnValuesMut as Column, SelectedArray2DCellsMut, TableError,
+    RequiredScalarColumnValuesMut as Column, SelectedArray2DCellsMut,
 };
 
 use super::{ListObsOptions, ListObsSummary, ObservationError, PlainSummaryError};
@@ -141,8 +141,9 @@ fn visit_native(
             .get(&(window as usize))
             .and_then(|&count| usize::try_from(count).ok())
             .ok_or_else(|| invalid("an unavailable channel axis in UV coverage"))?;
-        let correlations = polarizations
-            .get(&(description.polarization_id as usize))
+        let correlations = usize::try_from(description.polarization_id)
+            .ok()
+            .and_then(|id| polarizations.get(&id))
             .and_then(|&count| usize::try_from(count).ok())
             .ok_or_else(|| invalid("an unavailable correlation axis in UV coverage"))?;
         if channels == 0 || correlations == 0 {
@@ -150,10 +151,9 @@ fn visit_native(
                 "an empty channel or correlation axis in UV coverage",
             ));
         }
-        layouts.insert(
-            description.data_description_id as i32,
-            (window, [channels, correlations]),
-        );
+        let dd_id = i32::try_from(description.data_description_id)
+            .map_err(|_| invalid("a data description ID outside 32-bit range in UV coverage"))?;
+        layouts.insert(dd_id, (window, [channels, correlations]));
     }
     let main = ms.main_table();
     let budget = default_memory_bytes()?;
@@ -170,9 +170,10 @@ fn visit_native(
     let opening = ms.path().map_or(0, Msv2Observation::opening_table_bytes);
     let opened = opening.saturating_add(crate::observation_io::msv2::held::read_bytes(ms));
     let held = opened.saturating_add(main.row_count().saturating_mul(request.retained_per_sample));
+    grant(held)?;
     if main.row_count() != 0 {
         let mut rows = NativeRows::default();
-        let flags = main.column_accessor("FLAG").map_err(table_error)?;
+        let flags = main.column_accessor("FLAG").map_err(storage)?;
         let fixed_shape = match main
             .schema()
             .and_then(|schema| schema.column("FLAG"))
@@ -196,7 +197,7 @@ fn visit_native(
             .unwrap_or(0);
         let footprint = main.selected_cell_read_footprint("FLAG");
         let fixed = held
-            .saturating_add(flags.array_cell_read_buffer_bytes().map_err(table_error)?)
+            .saturating_add(flags.array_cell_read_buffer_bytes().map_err(storage)?)
             .saturating_add(
                 footprint
                     .staging_fixed_bytes(max_cell)
@@ -218,13 +219,17 @@ fn visit_native(
             rows.read(main, ids, &flags, fixed_shape, &layouts)?;
             for (index, &[u, v, _]) in uvw.iter().enumerate() {
                 if let Some(&(window, _)) = layouts.get(&rows.description[index]) {
+                    let time_s = rows.times[index];
+                    if !time_s.is_finite() {
+                        return Err(invalid("a nonfinite TIME value in UV coverage"));
+                    }
                     (request.visit)(UvCoverageSample {
                         field: rows.field[index],
                         scan: rows.scan[index],
                         observation: rows.observation[index],
                         window,
                         baseline: [rows.antenna1[index], rows.antenna2[index]],
-                        time_s: rows.times[index],
+                        time_s,
                         uv_m: (rows.usable[index] && u.is_finite() && v.is_finite())
                             .then_some([u, v]),
                     });
@@ -274,7 +279,7 @@ impl NativeRows {
                 Scalar::new("FLAG_ROW", Column::Bool(&mut self.row_flags)),
             ],
         )
-        .map_err(table_error)?;
+        .map_err(storage)?;
         self.usable.clear();
         self.usable.resize(ids.len(), false);
         for (&description, &(_, [channels, correlations])) in layouts {
@@ -295,7 +300,7 @@ impl NativeRows {
             } else {
                 let shapes = flags
                     .array_shapes_uncached(&self.flag_rows)
-                    .map_err(table_error)?;
+                    .map_err(storage)?;
                 shapes.len() == self.flag_rows.len()
                     && shapes
                         .iter()
@@ -314,7 +319,7 @@ impl NativeRows {
                     channels,
                     SelectedArray2DCellsMut::RowChannelBool(&mut self.packed),
                 )
-                .map_err(table_error)?;
+                .map_err(storage)?;
             if shape.is_none_or(|shape| {
                 shape.axis0_count != correlations
                     || shape.channel_count != channels
@@ -340,6 +345,48 @@ fn invalid(reason: &str) -> ObservationError {
     }
 }
 
-fn table_error(error: TableError) -> ObservationError {
-    storage(error)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::{ScalarValue, Value};
+    use flate2::read::GzDecoder;
+
+    #[test]
+    fn visit_native_rejects_nonfinite_time_values() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let archive = include_bytes!("../../../tests/fixtures/ms_trial/ms_trial.ms.tgz");
+        tar::Archive::new(GzDecoder::new(archive.as_slice()))
+            .unpack(dir.path())
+            .expect("unpack ms_trial.ms");
+        let path = dir.path().join("ms_trial.ms");
+        for bad_time in [f64::NAN, f64::NEG_INFINITY, f64::INFINITY] {
+            {
+                let mut ms = MeasurementSet::open(&path).expect("open MS");
+                ms.main_table_mut()
+                    .cell_accessor_mut(0, "TIME")
+                    .expect("TIME cell")
+                    .set(Value::Scalar(ScalarValue::Float64(bad_time)))
+                    .expect("write bad TIME");
+                ms.main_table_mut().flush().expect("flush main");
+            }
+            let ms = MeasurementSet::open(&path).expect("reopen MS");
+            let summary = ListObsSummary::from_ms(&ms).expect("summary");
+            let mut seen = Vec::new();
+            let err = summarize_uv_coverage(
+                UvCoverageSource::Native {
+                    ms: &ms,
+                    summary: &summary,
+                },
+                16,
+                size_of::<UvCoverageSample>(),
+                &mut |sample| seen.push(sample),
+            )
+            .expect_err("nonfinite TIME must be rejected");
+            assert!(matches!(
+                err,
+                PlainSummaryError::Observation(ObservationError::InvalidStore { .. })
+            ));
+            assert!(seen.is_empty());
+        }
+    }
 }

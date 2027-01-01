@@ -8,14 +8,14 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use casa_core::cancellation::Cancellation;
-use casa_core::measures::MjdHighPrec;
+use casa_core::measures::{EpochView, MjdHighPrec};
 use casa_core::memory::btree_node_bytes;
 use casa_observation::{
     AccessRequest, BatchBuffers, Catalogue, CorrelationRequest, FieldId, FieldSelection, Grouping,
     OrderedBaseline, PartitionEntry, PartitionId, ReadEvent, Roles, ScanId, TimeRuns,
     TimeSelection, VisibilityBatch, WeightRequest,
 };
-use ndarray::Axis;
+use ndarray::{ArrayView1, Axis};
 
 use super::uv_coverage::{UvCoverageSample, UvRead};
 use super::{
@@ -670,8 +670,11 @@ impl Msv4SummarySource {
     }
 
     fn verify_generation(&self) -> Result<(), ObservationError> {
+        let held = self.directory.metadata().map_err(storage)?;
         let current = std::fs::metadata(&self.path).map_err(storage)?;
-        if directory_generation(&current) != self.generation {
+        if directory_generation(&held) != self.generation
+            || directory_generation(&current) != self.generation
+        {
             return Err(ObservationError::InvalidStore {
                 reason: "the MSv4 directory changed during the summary".into(),
             });
@@ -787,15 +790,18 @@ impl<'a> SummarySelection<'a> {
             let entry = catalogue.partition(partition);
             // The base reader admits UTC Unix time only. Use the same UTC
             // MJD seconds as the reported integration centres.
-            let origin_mjd_s = entry.time_origin.as_mjd() * 86_400.0;
             Some((
                 comparison,
-                origin_mjd_s,
-                observation.time_offsets_s(partition)?,
+                EpochView::new(
+                    entry.time_scale,
+                    entry.time_origin,
+                    ArrayView1::from(observation.time_offsets_s(partition)?),
+                ),
             ))
         } else {
             None
         };
+        let origin = MjdHighPrec::new(0.0, 0.0);
         Ok(TimeRuns::matching(0..fields.len(), |time| {
             let field = fields[time];
             let field_matches = match self.field {
@@ -810,8 +816,8 @@ impl<'a> SummarySelection<'a> {
                         .expect("scan numbers checked for this partition");
                     !ranges.is_empty() && matches_number(ranges, number)
                 })
-                && time_selection.is_none_or(|(comparison, origin, offsets)| {
-                    comparison.holds(origin + offsets[time])
+                && time_selection.is_none_or(|(comparison, times)| {
+                    comparison.holds(times.seconds_since(time, origin))
                 })
         }))
     }
@@ -1084,6 +1090,18 @@ pub(super) fn grant(required: usize, budget: usize) -> Result<(), ObservationErr
     }
 }
 
+fn grant_sum(fixed: usize, extra: usize, budget: usize) -> Result<usize, ObservationError> {
+    let required = fixed
+        .checked_add(extra)
+        .ok_or(ObservationError::OverBudget {
+            what: "the MSv4 observation summary",
+            required: usize::MAX,
+            budget,
+        })?;
+    grant(required, budget)?;
+    Ok(required)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadKind {
     Summary,
@@ -1139,8 +1157,12 @@ pub(super) fn request(
     };
     let estimate = observation.estimate(&request)?;
     let one_time = estimate.partitions[0].held_bytes_per_time();
-    let fixed = fixed.saturating_add(observation.summary_workspace_bytes(&request)?);
-    grant(fixed.saturating_add(one_time), budget)?;
+    let fixed = grant_sum(
+        fixed,
+        observation.summary_workspace_bytes(&request)?,
+        budget,
+    )?;
+    grant_sum(fixed, one_time, budget)?;
     request.batch_bytes = (budget - fixed).min(TARGET_BATCH_BYTES.max(one_time));
     Ok(request)
 }
@@ -1196,20 +1218,26 @@ fn acquire(
     let origin = MjdHighPrec::new(0.0, 0.0);
     for (index, weights) in weights.axis_chunks_iter(Axis(0), per_time).enumerate() {
         let sample = index * per_time;
-        let interval_seconds = batch
-            .interval_s(sample)
-            .filter(|value| value.is_finite())
-            .ok_or_else(invalid_time)?;
+        let mut interval_seconds = None;
         let mut count = 0_u32;
         let mut exposure_seconds = 0.0;
         for (baseline, weights) in weights.outer_iter().enumerate() {
             if !has_finite_weight(&weights) {
                 continue;
             }
+            let interval = match interval_seconds {
+                Some(value) => value,
+                None => {
+                    let value = batch
+                        .interval_s(sample)
+                        .filter(|value| value.is_finite())
+                        .ok_or_else(invalid_time)?;
+                    interval_seconds = Some(value);
+                    value
+                }
+            };
             count += 1;
-            let exposure = batch
-                .exposure_s(sample + baseline)
-                .unwrap_or(interval_seconds);
+            let exposure = batch.exposure_s(sample + baseline).unwrap_or(interval);
             if !exposure.is_finite() {
                 return Err(invalid_time());
             }
@@ -1218,12 +1246,20 @@ fn acquire(
             usage.used_antenna_ids.insert(endpoints.antenna1.0 as usize);
             usage.used_antenna_ids.insert(endpoints.antenna2.0 as usize);
         }
-        if count == 0 {
+        let Some(interval_seconds) = interval_seconds else {
             continue;
+        };
+        if !exposure_seconds.is_finite() {
+            return Err(invalid_time());
         }
         let time = batch.time.seconds_since(index, origin);
         if !time.is_finite() {
             return Err(unsupported("a nonfinite timestamp of an MSv4 acquisition"));
+        }
+        if !(time - interval_seconds / 2.0).is_finite()
+            || !(time + interval_seconds / 2.0).is_finite()
+        {
+            return Err(invalid_time());
         }
         let scan = batch.scan(sample).expect("scan was requested");
         let scan_number = batch.catalogue.scans[scan.0 as usize]
@@ -1277,10 +1313,8 @@ fn record_usage(
 mod tests {
     use super::*;
     use crate::observation_io::{Msv4Codec, Msv4ProcessingSetWriter, Msv4StorageOptions};
-    use casa_core::measures::EpochView;
     use casa_observation::WindowId;
     use flate2::read::GzDecoder;
-    use ndarray::ArrayView1;
 
     fn uneven_windows(root: &Path) -> PathBuf {
         let archive = include_bytes!("../../../tests/fixtures/ms_trial/ms_trial.ps.zarr.tgz");
@@ -1419,5 +1453,40 @@ mod tests {
             .expect("the entire store is readable with a larger grant");
         assert_eq!(full.measurement_set.row_count, 12 * 513 * 10);
         assert_eq!(full.spectral_windows.len(), 2);
+    }
+
+    #[test]
+    fn acquire_skips_unacquired_nan_interval_and_rejects_overflow_and_grant_sum() {
+        assert!(matches!(
+            grant_sum(usize::MAX, 1, usize::MAX),
+            Err(ObservationError::OverBudget { .. })
+        ));
+        let root = tempfile::tempdir().expect("scratch");
+        let archive = include_bytes!("../../../tests/fixtures/ms_trial/ms_trial.ps.zarr.tgz");
+        tar::Archive::new(GzDecoder::new(archive.as_slice()))
+            .unpack(root.path())
+            .expect("trial archive");
+        let trial = Msv4Observation::open(root.path().join("ms_trial.ps.zarr")).expect("trial");
+        let req = request(&trial, PartitionId(0), 0, usize::MAX, ReadKind::Summary).expect("req");
+        let mut trav = trial.bind_read(&req).expect("trav");
+        let mut bufs = BatchBuffers::default();
+        let Some(ReadEvent::Batch(batch)) = trav.next(&mut bufs).expect("batch") else {
+            panic!("expected batch");
+        };
+        // All-padding batch with NaN interval must be skipped cleanly.
+        let mut pad = batch;
+        let nan_weights = ndarray::Array3::from_elem(batch.shape(), f32::NAN);
+        pad.group.weights = Some(nan_weights.view());
+        pad.timing.interval_s = Some(casa_observation::Shared::Constant(f64::NAN));
+        let (mut usage, mut rows) = (MainUsage::default(), ScanRows::with_capacity(1));
+        acquire(&pad, 0, &mut usage, &mut rows).expect("all-padding NaN interval skipped");
+        assert!(rows.rows.is_empty());
+        // Acquired batch with overflowing exposure sum must fail.
+        let mut overflow = batch;
+        overflow.timing.exposure_s = Some(casa_observation::Shared::Constant(f64::MAX));
+        assert!(matches!(
+            acquire(&overflow, 0, &mut usage, &mut rows),
+            Err(ObservationError::Unsupported { .. })
+        ));
     }
 }
