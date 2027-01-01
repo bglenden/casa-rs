@@ -38,13 +38,45 @@ pub(super) struct PerTime {
 impl PerTime {
     /// Elements of every variable at one time.
     pub(super) fn elements(self) -> usize {
-        (self.groups + 2) * self.cube + 5 * self.baselines
+        self.groups
+            .saturating_add(2)
+            .saturating_mul(self.cube)
+            .saturating_add(self.baselines.saturating_mul(5))
     }
 
     /// Bytes of every variable at one time.
     pub(super) fn bytes(self) -> usize {
-        let cube = self.groups * size_of::<Complex32>() + size_of::<bool>() + size_of::<f32>();
-        self.cube * cube + self.baselines * 5 * size_of::<f64>()
+        let cube = self
+            .groups
+            .saturating_mul(size_of::<Complex32>())
+            .saturating_add(size_of::<bool>() + size_of::<f32>());
+        self.cube
+            .saturating_mul(cube)
+            .saturating_add(self.baselines.saturating_mul(5 * size_of::<f64>()))
+    }
+
+    /// Whether per-time, held-chunk, and total dataset counts all fit in `usize`.
+    pub(super) fn checked_fits(self, chunk_times: usize, total_times: usize) -> bool {
+        let per_uvw = self.baselines.checked_mul(3);
+        let per_elements = self
+            .groups
+            .checked_add(2)
+            .and_then(|n| n.checked_mul(self.cube))
+            .and_then(|n| n.checked_add(self.baselines.checked_mul(5)?));
+        let per_cube_bytes = self
+            .groups
+            .checked_mul(size_of::<Complex32>())
+            .and_then(|n| n.checked_add(size_of::<bool>() + size_of::<f32>()));
+        let per_bytes = per_cube_bytes
+            .and_then(|cube| self.cube.checked_mul(cube))
+            .and_then(|n| n.checked_add(self.baselines.checked_mul(5 * size_of::<f64>())?));
+        per_uvw.and_then(|n| chunk_times.checked_mul(n)).is_some()
+            && chunk_times.checked_mul(self.cube).is_some()
+            && chunk_times.checked_mul(self.baselines).is_some()
+            && per_elements
+                .and_then(|n| total_times.checked_mul(n))
+                .is_some()
+            && per_bytes.and_then(|n| chunk_times.checked_mul(n)).is_some()
     }
 }
 
@@ -72,6 +104,7 @@ impl<'a> Columns<'a> {
 /// chunk of times, reserved when it first holds any.
 #[derive(Default)]
 pub(super) struct Held {
+    reserved: bool,
     times: Range<usize>,
     values: Vec<Vec<Complex32>>,
     flags: Vec<bool>,
@@ -97,7 +130,7 @@ impl Held {
         chunk: usize,
     ) {
         if self.times.is_empty() {
-            if self.flags.capacity() == 0 {
+            if !self.reserved {
                 self.values = (0..per.groups)
                     .map(|_| Vec::with_capacity(chunk * per.cube))
                     .collect();
@@ -106,6 +139,7 @@ impl Held {
                 self.uvw.reserve_exact(chunk * 3 * per.baselines);
                 self.centroid.reserve_exact(chunk * per.baselines);
                 self.exposure.reserve_exact(chunk * per.baselines);
+                self.reserved = true;
             }
             self.times = times;
         } else {
@@ -161,8 +195,9 @@ pub(super) enum Step {
 /// The chunk of `chunk` times holding dataset time `time`, in a dataset of
 /// `total` times: the last chunk ends at `total`.
 pub(super) fn chunk_of(time: usize, chunk: usize, total: usize) -> Range<usize> {
+    debug_assert!(chunk > 0, "chunk extent must be positive");
     let start = time / chunk * chunk;
-    start..(start + chunk).min(total)
+    start..start.saturating_add(chunk).min(total)
 }
 
 /// How to write the dataset times `batch`, with `held` already held, in
@@ -176,6 +211,7 @@ pub(super) fn plan(
     chunk: usize,
     total: usize,
 ) -> Vec<Step> {
+    debug_assert!(chunk > 0 && batch.end <= total);
     let mut steps = Vec::new();
     let mut held = held;
     let mut stored: Option<Range<usize>> = None;
@@ -215,7 +251,7 @@ pub(super) fn plan(
 #[cfg(test)]
 mod tests {
     use super::Step::{Hold, Release, Store};
-    use super::plan;
+    use super::{Columns, Held, PerTime, chunk_of, plan};
 
     #[test]
     fn whole_chunks_are_stored_and_the_rest_held_until_its_chunk_completes() {
@@ -240,5 +276,48 @@ mod tests {
             [Hold(3..5), Release, Store(5..12)],
             "1..5 never completes its chunk, so 5..10 is not held after it"
         );
+    }
+
+    #[test]
+    fn per_time_and_chunk_of_saturate_without_overflow() {
+        let huge = PerTime {
+            baselines: usize::MAX,
+            cube: usize::MAX,
+            groups: usize::MAX,
+        };
+        assert_eq!(huge.elements(), usize::MAX);
+        assert_eq!(huge.bytes(), usize::MAX);
+        assert!(!huge.checked_fits(1, 1));
+
+        let half_plus = (usize::MAX / 2) + 10;
+        assert_eq!(
+            chunk_of(half_plus, half_plus, usize::MAX),
+            half_plus..usize::MAX
+        );
+    }
+
+    #[test]
+    fn held_reserves_once_even_when_cube_is_zero() {
+        let per = PerTime {
+            baselines: 2,
+            cube: 0,
+            groups: 1,
+        };
+        let empty = Columns {
+            values: vec![&[]],
+            flags: &[],
+            weights: &[],
+            uvw: &[1.0; 6],
+            centroid: &[2.0; 2],
+            exposure: &[3.0; 2],
+        };
+        let mut held = Held::default();
+        held.hold(0..1, &empty, per, 2);
+        let uvw_cap = held.uvw.capacity();
+        assert_eq!(uvw_cap, 12);
+        held.clear();
+        held.hold(1..2, &empty, per, 2);
+        assert_eq!(held.uvw.capacity(), uvw_cap);
+        assert_eq!(held.uvw.len(), 6);
     }
 }

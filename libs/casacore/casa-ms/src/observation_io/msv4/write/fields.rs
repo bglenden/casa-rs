@@ -5,6 +5,7 @@
 //! (`field_and_source_ephemeris`, [`super::super::ephemeris`]), as XRADIO's
 //! converter writes them.
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -14,14 +15,13 @@ use casa_observation::{
     Catalogue, FieldEntry, FieldEphemeris, FieldId, ObservationError, TimeBaselineGrid,
 };
 use serde_json::{Value, json};
-use zarrs::array::ArraySubset;
 use zarrs::filesystem::FilesystemStore;
 
 use super::super::ephemeris::{
     EPHEMERIS_DATASET, SECONDS_PER_DAY, TIME_RESOLUTION_S, at_times, wrap_to_pi,
 };
-use super::super::metadata::{UNIX_EPOCH_MJD, direction_name, storage, time_attributes};
-use super::{ArraySpec, Msv4Codec, codecs, coordinate, create_array, create_group, strings};
+use super::super::metadata::{UNIX_EPOCH_MJD, direction_name, time_attributes};
+use super::{coordinate, create_group, f64_array, request_error, strings};
 
 /// How far past a dataset's last time its ephemeris samples reach,
 /// seconds, where the source states them (an extrapolated sample is not
@@ -48,13 +48,13 @@ pub(super) fn write_fields(
 ) -> Result<(), ObservationError> {
     match plan(catalogue, grid, times_s, frame)? {
         Plan::Fixed(fields) => fixed_fields(store, path, &fields),
-        Plan::Moving(ephemeris) => {
+        Plan::Moving(ephemeris, computed) => {
             let per_time: Vec<&FieldEntry> = grid
                 .field_per_time
                 .iter()
                 .map(|field| &catalogue.fields[field.0 as usize])
                 .collect();
-            moving_fields(store, path, ephemeris, &per_time, times_s)
+            moving_fields(store, path, ephemeris, *computed, &per_time, times_s)
         }
     }
 }
@@ -66,11 +66,12 @@ pub(super) fn write_fields(
 /// # Errors
 ///
 /// [`ObservationError::Unsupported`] for a phase centre in another frame
-/// than `frame`, fields of which only some follow an ephemeris or that
-/// follow different ones (XRADIO's dataset holds one), or an ephemeris
-/// whose radial velocities are not geocentric;
-/// [`ObservationError::InvalidRequest`] for an ephemeris that does not
-/// cover the times.
+/// than `frame` or outside the MSv4 direction profile, fields of which only
+/// some follow an ephemeris or that follow different ones (XRADIO's dataset
+/// holds one), or an ephemeris whose radial velocities are not geocentric;
+/// [`ObservationError::InvalidRequest`] for mismatched time/field lengths,
+/// unknown field identities, duplicate field names, or an ephemeris that
+/// does not cover the times.
 pub fn check_fields(
     catalogue: &Catalogue,
     grid: &TimeBaselineGrid,
@@ -84,8 +85,8 @@ pub fn check_fields(
 enum Plan<'a> {
     /// The fields' fixed phase centres, in catalogue order.
     Fixed(Vec<&'a FieldEntry>),
-    /// The ephemeris every field follows.
-    Moving(&'a FieldEphemeris),
+    /// The ephemeris every field follows and its interpolated body series.
+    Moving(&'a FieldEphemeris, Box<Bodies>),
 }
 
 /// [`check_fields`], and what the field dataset then holds.
@@ -95,14 +96,33 @@ fn plan<'a>(
     times_s: &[f64],
     frame: DirectionRef,
 ) -> Result<Plan<'a>, ObservationError> {
+    if grid.field_per_time.len() != times_s.len() {
+        return Err(request_error(
+            "the grid's field_per_time length does not match times_s",
+        ));
+    }
+    direction_name(frame)?;
     // The fields the grid uses, in catalogue order.
     let mut used: Vec<FieldId> = grid.field_per_time.clone();
     used.sort();
     used.dedup();
-    let fields: Vec<&FieldEntry> = used
-        .iter()
-        .map(|field| &catalogue.fields[field.0 as usize])
-        .collect();
+    let fields: Vec<&FieldEntry> =
+        used.iter()
+            .map(|field| {
+                catalogue.fields.get(field.0 as usize).ok_or_else(|| {
+                    request_error(format!("field {:?} is not in the catalogue", field))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+    let mut seen_names: HashSet<&str> = HashSet::with_capacity(fields.len());
+    for field in &fields {
+        if !seen_names.insert(field.name.as_str()) {
+            return Err(request_error(format!(
+                "distinct dataset fields share the MSv4 field_name {:?}",
+                field.name
+            )));
+        }
+    }
     if fields
         .iter()
         .any(|field| field.phase_centre.refer() != frame)
@@ -129,16 +149,14 @@ fn plan<'a>(
             what: "writing an MSv4 ephemeris whose radial velocities are not geocentric",
         });
     }
-    if bodies(ephemeris, times_s).is_none() {
-        return Err(ObservationError::InvalidRequest {
-            reason: format!(
-                "the ephemeris of {} does not cover the dataset's times, at each of which MSv4 \
-                 states the phase centre",
-                ephemeris.name()
-            ),
-        });
-    }
-    Ok(Plan::Moving(ephemeris))
+    let computed = bodies(ephemeris, times_s).ok_or_else(|| ObservationError::InvalidRequest {
+        reason: format!(
+            "the ephemeris of {} does not cover the dataset's times, at each of which MSv4 \
+             states the phase centre",
+            ephemeris.name()
+        ),
+    })?;
+    Ok(Plan::Moving(ephemeris, Box::new(computed)))
 }
 
 /// The samples of an ephemeris a dataset keeps (`kept`), and the body's
@@ -152,8 +170,11 @@ struct Bodies {
 }
 
 /// [`Bodies`] of `ephemeris` at `times_s` (Unix seconds), or `None` when
-/// its samples do not cover the times.
+/// its samples do not cover the times (or any time is non-finite).
 fn bodies(ephemeris: &FieldEphemeris, times_s: &[f64]) -> Option<Bodies> {
+    if times_s.iter().any(|time| !time.is_finite()) {
+        return None;
+    }
     let sample_times = unix_seconds(ephemeris);
     let kept = kept(&sample_times, times_s);
     let sample_times = sample_times[kept.clone()].to_vec();
@@ -192,7 +213,7 @@ fn fixed_fields(
     let frame = fields
         .first()
         .map_or(DirectionRef::J2000, |field| field.phase_centre.refer());
-    variable(
+    f64_array(
         store,
         &format!("{path}/FIELD_PHASE_CENTER_DIRECTION"),
         &[count, 2],
@@ -212,6 +233,7 @@ fn moving_fields(
     store: &Arc<FilesystemStore>,
     path: &str,
     ephemeris: &FieldEphemeris,
+    computed: Bodies,
     per_time: &[&FieldEntry],
     times_s: &[f64],
 ) -> Result<(), ObservationError> {
@@ -220,17 +242,8 @@ fn moving_fields(
         sample_times,
         directions: bodies,
         distances: body_distances,
-    } = bodies(ephemeris, times_s).ok_or_else(|| ObservationError::InvalidRequest {
-        reason: format!(
-            "the ephemeris of {} does not cover the dataset's times",
-            ephemeris.name()
-        ),
-    })?;
+    } = computed;
     let directions = &ephemeris.directions_rad()[kept.clone()];
-    let distances: Vec<[f64; 1]> = ephemeris.distances_m()[kept.clone()]
-        .iter()
-        .map(|distance| [*distance])
-        .collect();
     create_group(store, path, json!({"type": EPHEMERIS_DATASET}))?;
     names(store, path, per_time, "time")?;
     let frame = direction_name(ephemeris.frame())?;
@@ -264,7 +277,7 @@ fn moving_fields(
         )?;
     }
     if let Some(disk) = ephemeris.sub_observer_rad() {
-        variable(
+        f64_array(
             store,
             &format!("{path}/SUB_OBSERVER_DIRECTION"),
             &[samples, 2],
@@ -273,7 +286,7 @@ fn moving_fields(
             json!({"type":"location","frame":"Undefined","origin_object_name":ephemeris.name(),"coordinate_system":"planetodetic","units":"rad"}),
         )?;
     }
-    variable(
+    f64_array(
         store,
         &format!("{path}/SOURCE_DIRECTION"),
         &[samples, 2],
@@ -281,15 +294,15 @@ fn moving_fields(
         directions.as_flattened(),
         json!({"type": "sky_coord", "frame": frame, "units": "rad"}),
     )?;
-    variable(
+    f64_array(
         store,
         &format!("{path}/SOURCE_DISTANCE"),
         &[samples, 1],
         &["time_ephemeris", "sky_dis_label"],
-        distances.as_flattened(),
+        &ephemeris.distances_m()[kept.clone()],
         json!({"type": "sky_coord", "frame": frame, "units": "m"}),
     )?;
-    variable(
+    f64_array(
         store,
         &format!("{path}/SOURCE_RADIAL_VELOCITY"),
         &[samples],
@@ -298,7 +311,7 @@ fn moving_fields(
         json!({"type": "quantity", "units": "m/s"}),
     )?;
     // The ephemeris is the body seen from the Earth's centre.
-    variable(
+    f64_array(
         store,
         &format!("{path}/OBSERVER_POSITION"),
         &[3],
@@ -318,7 +331,7 @@ fn moving_fields(
             ]
         })
         .collect();
-    variable(
+    f64_array(
         store,
         &format!("{path}/FIELD_PHASE_CENTER_DIRECTION"),
         &[times, 2],
@@ -326,7 +339,7 @@ fn moving_fields(
         &centres,
         json!({"type": "sky_coord", "frame": frame, "units": "rad", "coordinates": "field_name source_name"}),
     )?;
-    variable(
+    f64_array(
         store,
         &format!("{path}/FIELD_PHASE_CENTER_DISTANCE"),
         &[times, 1],
@@ -355,16 +368,22 @@ fn unix_seconds(ephemeris: &FieldEphemeris) -> Vec<f64> {
 }
 
 /// The samples (at `sample_times`) a dataset of `times` keeps: from the
-/// last before its first time to the first at or after
-/// [`EVALUATION_REACH_S`] past its last, and at least two. XRADIO keeps
+/// last before its earliest time to the first at or after
+/// [`EVALUATION_REACH_S`] past its latest, and at least two. XRADIO keeps
 /// those either side of the times themselves (`project_min_max_sorted`):
 /// the last before the first time, and the first after the last. A sample
-/// within [`TIME_RESOLUTION_S`] of the first time is at it, not before it.
+/// within [`TIME_RESOLUTION_S`] of the earliest time is at it, not before it.
 fn kept(sample_times: &[f64], times: &[f64]) -> Range<usize> {
-    let last = sample_times.len() - 1;
-    let (Some(first), Some(end)) = (times.first(), times.last()) else {
+    if sample_times.len() < 2 || times.is_empty() || times.iter().any(|t| !t.is_finite()) {
         return 0..sample_times.len();
-    };
+    }
+    let last = sample_times.len() - 1;
+    let (first, end) = times
+        .iter()
+        .copied()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), t| {
+            (lo.min(t), hi.max(t))
+        });
     let start = sample_times
         .partition_point(|time| *time < first - TIME_RESOLUTION_S)
         .saturating_sub(1)
@@ -415,36 +434,44 @@ fn names(
     Ok(())
 }
 
-/// A small `float64` variable written whole, in one chunk.
-fn variable(
-    store: &Arc<FilesystemStore>,
-    path: &str,
-    shape: &[u64],
-    dimensions: &[&str],
-    values: &[f64],
-    attributes: Value,
-) -> Result<(), ObservationError> {
-    let array = create_array(
-        store,
-        path,
-        ArraySpec {
-            shape,
-            chunks: shape,
-            data_type: json!("float64"),
-            codecs: codecs(Msv4Codec::Zstd, 8),
-            fill: json!("NaN"),
-            dimensions,
-            attributes,
-        },
-    )?;
-    array
-        .store_array_subset(&ArraySubset::new_with_shape(shape.to_vec()), values)
-        .map_err(storage)
-}
-
 #[cfg(test)]
 mod tests {
+    use casa_core::measures::direction::MDirection;
+    use casa_core::measures::{EpochRef, MjdHighPrec};
+    use casa_observation::{AntennaId, OrderedBaseline, ScanId};
+
     use super::*;
+
+    fn grid_with_fields(fields: Vec<FieldId>) -> TimeBaselineGrid {
+        let count = fields.len();
+        TimeBaselineGrid {
+            baselines: vec![OrderedBaseline {
+                antenna1: AntennaId(0),
+                antenna2: AntennaId(1),
+            }],
+            time_scale: EpochRef::UTC,
+            time_origin: MjdHighPrec::new(UNIX_EPOCH_MJD, 0.0),
+            times_s: (0..count).map(|i| i as f64 * 60.0).collect(),
+            field_per_time: fields,
+            scan_per_time: vec![ScanId(0); count],
+            interval_s: 60.0,
+        }
+    }
+
+    fn fixed_field(name: &str, ra: f64, frame: DirectionRef) -> FieldEntry {
+        FieldEntry {
+            name: name.to_string(),
+            phase_centre: MDirection::from_angles(ra, 0.0, frame),
+            reference_epoch: None,
+            source_name: None,
+            source: None,
+            code: None,
+            delay_centre: None,
+            reference_centre: None,
+            flagged: None,
+            ephemeris: None,
+        }
+    }
 
     #[test]
     fn a_dataset_keeps_the_samples_either_side_and_its_last_times_tdb() {
@@ -452,6 +479,8 @@ mod tests {
         // Times from 130 s to 250 s: kept from the sample at 120 s to the
         // first at or after 370 s, 420 s.
         assert_eq!(kept(&samples, &[130.0, 190.0, 250.0]), 2..8);
+        // Unsorted times keep the same min/max bracket.
+        assert_eq!(kept(&samples, &[250.0, 130.0, 190.0]), 2..8);
         // A time on a sample keeps the sample before it too: casacore's
         // MeasComet indexes a time on a table's first row as row -1 for
         // some roundings.
@@ -463,5 +492,72 @@ mod tests {
         // Times before them keep the first two, or as far as they reach.
         assert_eq!(kept(&samples, &[-500.0]), 0..2);
         assert_eq!(kept(&samples, &[-500.0, 10.0]), 0..4);
+        // Fewer than two samples or non-finite times never panic.
+        assert_eq!(kept(&[0.0], &[0.0]), 0..1);
+        assert_eq!(kept(&[], &[0.0]), 0..0);
+        assert_eq!(kept(&samples, &[f64::NAN]), 0..10);
+    }
+
+    #[test]
+    fn check_fields_rejects_bad_ids_frames_duplicates_lengths_and_nan_times() {
+        let ephem = Arc::new(
+            FieldEphemeris::new(
+                "Mars",
+                vec![UNIX_EPOCH_MJD, UNIX_EPOCH_MJD + 1.0],
+                vec![[0.1, 0.2], [0.2, 0.3]],
+                DirectionRef::J2000,
+                vec![1.0e11, 1.0e11],
+                (vec![100.0, 100.0], RadialVelocityRef::GEO),
+            )
+            .expect("ephemeris"),
+        );
+
+        let catalogue = Catalogue {
+            fields: vec![
+                fixed_field("dup", 0.1, DirectionRef::J2000),
+                fixed_field("dup", 0.2, DirectionRef::J2000),
+                fixed_field("gal", 0.1, DirectionRef::GALACTIC),
+                FieldEntry {
+                    ephemeris: Some(ephem),
+                    ..fixed_field("mars", 0.0, DirectionRef::J2000)
+                },
+            ],
+            ..Catalogue::default()
+        };
+
+        // Mismatched times_s length.
+        let g = grid_with_fields(vec![FieldId(0)]);
+        assert!(matches!(
+            check_fields(&catalogue, &g, &[0.0, 60.0], DirectionRef::J2000),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        // Out-of-range FieldId must not panic.
+        let bad_id = grid_with_fields(vec![FieldId(99)]);
+        assert!(matches!(
+            check_fields(&catalogue, &bad_id, &[0.0], DirectionRef::J2000),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        // Duplicate field_name across distinct FieldIds.
+        let dup = grid_with_fields(vec![FieldId(0), FieldId(1)]);
+        assert!(matches!(
+            check_fields(&catalogue, &dup, &[0.0, 60.0], DirectionRef::J2000),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        // Unsupported direction frame rejected by check_fields.
+        let gal = grid_with_fields(vec![FieldId(2)]);
+        assert!(matches!(
+            check_fields(&catalogue, &gal, &[0.0], DirectionRef::GALACTIC),
+            Err(ObservationError::Unsupported { .. })
+        ));
+
+        // NaN timestamp with ephemeris returns InvalidRequest instead of panicking.
+        let moving = grid_with_fields(vec![FieldId(3)]);
+        assert!(matches!(
+            check_fields(&catalogue, &moving, &[f64::NAN], DirectionRef::J2000),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
     }
 }

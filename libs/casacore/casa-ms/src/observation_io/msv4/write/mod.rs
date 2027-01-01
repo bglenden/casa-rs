@@ -19,15 +19,17 @@
 //! and a `field_and_source_<group>_xds` of the first group, which every
 //! group names: the fields' phase centres, or, when they follow an
 //! ephemeris, the ephemeris's samples and each time's phase centre
-//! (`field_and_source_ephemeris`, `write/fields.rs`). It writes no
-//! pointing, system-calibration, weather or phase-calibration datasets and
-//! no `EFFECTIVE_CHANNEL_WIDTH`. Every time must be written exactly once,
-//! from batches whose coordinates and context match the declaration
-//! ([`Msv4Writer::write_batch`]); the payload variables' fill values are
-//! the padding convention (flag true, values and weights NaN, as XRADIO
-//! pads them), so a cell never delivered reads back as padding; the
-//! processing set is built in a staging directory of its own and published
-//! only by [`Msv4ProcessingSetWriter::finish`].
+//! (`field_and_source_ephemeris`, `write/fields.rs`). Optional pointing
+//! (`Msv4Writer::write_pointing`) and staged antenna calibration
+//! (`Msv4Observation::stage_antenna_calibration`, writing `gain_curve_xds`
+//! and `system_calibration_xds`) are supported; it writes no weather or
+//! phase-calibration datasets and no `EFFECTIVE_CHANNEL_WIDTH`. Every time
+//! must be written exactly once, from batches whose coordinates and context
+//! match the declaration ([`Msv4Writer::write_batch`]); the payload
+//! variables' fill values are the padding convention (flag true, values and
+//! weights NaN, as XRADIO pads them), so a cell never delivered reads back
+//! as padding; the processing set is built in a staging directory of its
+//! own and published only by [`Msv4ProcessingSetWriter::finish`].
 
 #[cfg(unix)]
 mod antenna_calibration;
@@ -43,7 +45,7 @@ pub use fields::{check_fields, kept_samples};
 pub use payload::Msv4WriteScratch;
 pub use set::Msv4ProcessingSetWriter;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use casa_core::measures::frequency::MFrequency;
@@ -156,6 +158,8 @@ pub struct Msv4Writer {
     /// Times held toward a chunk a batch covered only partly.
     held: chunks::Held,
     counters: Msv4WriteCounters,
+    /// Set once a payload storage write fails so the writer cannot continue or publish.
+    failed: bool,
 }
 
 /// The codec chain. The bytes codec always carries its endianness: zarrs
@@ -259,7 +263,43 @@ fn coordinate<T: Element>(
         },
     )?;
     array
-        .store_array_subset(&ArraySubset::new_with_shape(shape.to_vec()), values)
+        .store_array_subset_opt(
+            &ArraySubset::new_with_shape(shape.to_vec()),
+            values,
+            &super::codec_options(),
+        )
+        .map_err(storage)
+}
+
+/// A small `float64` variable written whole, in one chunk.
+pub(super) fn f64_array(
+    store: &Arc<FilesystemStore>,
+    path: &str,
+    shape: &[u64],
+    dimensions: &[&str],
+    values: &[f64],
+    attributes: Value,
+) -> Result<(), ObservationError> {
+    let chunks: Vec<u64> = shape.iter().map(|&n| n.max(1)).collect();
+    let array = create_array(
+        store,
+        path,
+        ArraySpec {
+            shape,
+            chunks: &chunks,
+            data_type: json!("float64"),
+            codecs: codecs(Msv4Codec::Zstd, 8),
+            fill: json!("NaN"),
+            dimensions,
+            attributes,
+        },
+    )?;
+    array
+        .store_array_subset_opt(
+            &ArraySubset::new_with_shape(shape.to_vec()),
+            values,
+            &super::codec_options(),
+        )
         .map_err(storage)
 }
 
@@ -272,37 +312,79 @@ fn strings(
     dimensions: &[&str],
     values: &[String],
 ) -> Result<Array<FilesystemStore>, ObservationError> {
+    strings_with_attributes(store, path, shape, dimensions, values, json!({}))
+}
+
+/// [`strings`] with explicit Zarr v3 array attributes written in one metadata pass.
+fn strings_with_attributes(
+    store: &Arc<FilesystemStore>,
+    path: &str,
+    shape: &[u64],
+    dimensions: &[&str],
+    values: &[String],
+    attributes: Value,
+) -> Result<Array<FilesystemStore>, ObservationError> {
     let length = values
         .iter()
         .map(|value| value.chars().count())
         .max()
         .unwrap_or(0)
         .max(1);
+    let length_bytes = u64::try_from(length)
+        .ok()
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| request_error("string coordinate length overflows fixed_length_utf32"))?;
     let chars: Vec<Vec<char>> = values
         .iter()
         .map(|value| {
-            let mut chars: Vec<char> = value.chars().collect();
+            let mut chars = Vec::with_capacity(length);
+            chars.extend(value.chars());
             chars.resize(length, '\0');
             chars
         })
         .collect();
+    let chunks: Vec<u64> = shape.iter().map(|&n| n.max(1)).collect();
     let array = create_array(
         store,
         path,
         ArraySpec {
             shape,
-            chunks: shape,
-            data_type: json!({"name": "fixed_length_utf32", "configuration": {"length_bytes": 4 * length}}),
+            chunks: &chunks,
+            data_type: json!({"name": "fixed_length_utf32", "configuration": {"length_bytes": length_bytes}}),
             codecs: codecs(Msv4Codec::Zstd, 4),
             fill: json!(""),
             dimensions,
-            attributes: json!({}),
+            attributes,
         },
     )?;
     array
-        .store_array_subset(&ArraySubset::new_with_shape(shape.to_vec()), &chars)
+        .store_array_subset_opt(
+            &ArraySubset::new_with_shape(shape.to_vec()),
+            &chars,
+            &super::codec_options(),
+        )
         .map_err(storage)?;
     Ok(array)
+}
+
+/// Canonicalize `-0.0` to `+0.0` so signed zero agrees with numeric equality.
+pub(super) fn canonical_time(seconds: f64) -> f64 {
+    if seconds == 0.0 { 0.0 } else { seconds }
+}
+
+/// Bit representation of a canonical timestamp (`-0.0` folded to `+0.0`).
+pub(super) fn canonical_time_bits(seconds: f64) -> u64 {
+    canonical_time(seconds).to_bits()
+}
+
+/// Reject empty, dot, or path-separator segments before constructing Zarr node paths.
+fn validate_node_segment(name: &str, kind: &str) -> Result<(), ObservationError> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        return Err(request_error(format!(
+            "{kind} {name:?} is not a valid MSv4 Zarr node name"
+        )));
+    }
+    Ok(())
 }
 
 fn quantity(value: f64, units: &str) -> Value {
@@ -328,12 +410,24 @@ fn release_date(epoch: &MEpoch) -> Result<String, ObservationError> {
     }
     const NS_PER_DAY: f64 = 86_400e9;
     let value = epoch.value();
+    if !value.day().is_finite() || !value.frac().is_finite() {
+        return Err(request_error(
+            "MSv4 release date outside the ISO calendar range",
+        ));
+    }
+    // Fold any fractional component carried in `value.day()` before rounding.
+    let whole_day = value.day().floor();
+    let normalized = MjdHighPrec::new(whole_day, value.frac() + (value.day() - whole_day));
     let rounded = MjdHighPrec::new(
-        value.day(),
-        (value.frac() * NS_PER_DAY).round() / NS_PER_DAY,
+        normalized.day(),
+        (normalized.frac() * NS_PER_DAY).round() / NS_PER_DAY,
     );
-    // MJD bounds of ISO years 0000 through 9999.
-    if !(-678_941.0..2_973_484.0).contains(&rounded.as_mjd()) {
+    // MJD bounds of ISO years 0000 through 9999, checked on the exact whole day
+    // so late 9999-12-31 timestamps do not round up to 2_973_484.0 in `as_mjd()`.
+    if !rounded.day().is_finite()
+        || !rounded.frac().is_finite()
+        || !(-678_941.0..2_973_484.0).contains(&rounded.day())
+    {
         return Err(request_error(
             "MSv4 release date outside the ISO calendar range",
         ));
@@ -391,6 +485,9 @@ fn destination(
     data_groups: &[&str],
     grid: &TimeBaselineGrid,
 ) -> Result<(Destination, Vec<f64>), ObservationError> {
+    for name in data_groups {
+        validate_node_segment(name, "data group")?;
+    }
     let mut groups = data_groups
         .iter()
         .map(|name| {
@@ -429,6 +526,37 @@ fn destination(
         }
     }
     let entry = catalogue.partition(partition).clone();
+    validate_partition_and_grid(catalogue, &entry, grid)?;
+    let unix_times = unix_times(grid);
+    if unix_times.iter().any(|time| !time.is_finite())
+        || !unix_times.windows(2).all(|pair| pair[0] < pair[1])
+    {
+        return Err(request_error(
+            "the grid's Unix times must be finite and strictly ascending",
+        ));
+    }
+    Ok((
+        Destination {
+            partition,
+            groups,
+            entry,
+            times: unix_times
+                .iter()
+                .enumerate()
+                .map(|(index, time)| (canonical_time_bits(*time), index))
+                .collect(),
+            grid: grid.clone(),
+        },
+        unix_times,
+    ))
+}
+
+/// Validate partition axes, catalogue bounds, finiteness, and unique antenna names.
+fn validate_partition_and_grid(
+    catalogue: &Catalogue,
+    entry: &PartitionEntry,
+    grid: &TimeBaselineGrid,
+) -> Result<(), ObservationError> {
     let times = grid.times_s.len();
     if grid.field_per_time.len() != times || grid.scan_per_time.len() != times {
         return Err(request_error("the grid has one field and scan per time"));
@@ -438,13 +566,21 @@ fn destination(
             "the grid has at least one time and one baseline",
         ));
     }
-    if !grid.times_s.windows(2).all(|pair| pair[0] < pair[1]) {
+    if grid.times_s.iter().any(|time| !time.is_finite())
+        || !grid.times_s.windows(2).all(|pair| pair[0] < pair[1])
+    {
         return Err(request_error("the grid's times are strictly ascending"));
     }
-    if grid
-        .field_per_time
-        .iter()
-        .any(|f| f.0 as usize >= catalogue.fields.len())
+    if !grid.interval_s.is_finite() {
+        return Err(request_error(
+            "the grid's integration interval is not finite",
+        ));
+    }
+    if entry.observation.0 as usize >= catalogue.observations.len()
+        || grid
+            .field_per_time
+            .iter()
+            .any(|f| f.0 as usize >= catalogue.fields.len())
         || grid
             .scan_per_time
             .iter()
@@ -465,6 +601,23 @@ fn destination(
             "the grid's fields and scans are not the partition's",
         ));
     }
+    if entry.frequencies_hz.is_empty() || entry.correlations.is_empty() {
+        return Err(request_error(
+            "the partition must declare at least one channel and one correlation",
+        ));
+    }
+    if entry.channel_widths_hz.len() != entry.frequencies_hz.len() {
+        return Err(request_error(
+            "the partition's channel_widths_hz length does not match frequencies_hz",
+        ));
+    }
+    if entry.frequencies_hz.iter().any(|hz| !hz.is_finite())
+        || entry.channel_widths_hz.iter().any(|w| !w.is_finite())
+    {
+        return Err(request_error(
+            "the partition's frequencies and channel widths must be finite",
+        ));
+    }
     if entry
         .channel_widths_hz
         .iter()
@@ -474,21 +627,17 @@ fn destination(
             what: "writing channels of unequal width",
         });
     }
-    let unix_times = unix_times(grid);
-    Ok((
-        Destination {
-            partition,
-            groups,
-            entry,
-            times: unix_times
-                .iter()
-                .enumerate()
-                .map(|(index, time)| (time.to_bits(), index))
-                .collect(),
-            grid: grid.clone(),
-        },
-        unix_times,
-    ))
+    let used_antennas = dataset_antennas(catalogue, grid);
+    let mut seen_antennas: HashSet<&str> = HashSet::with_capacity(used_antennas.len());
+    for (_, antenna) in &used_antennas {
+        if !seen_antennas.insert(antenna.name.as_str()) {
+            return Err(request_error(format!(
+                "distinct dataset antennas share the MSv4 antenna_name {:?}",
+                antenna.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl Msv4Writer {
@@ -503,8 +652,32 @@ impl Msv4Writer {
         grid: &TimeBaselineGrid,
         options: &Msv4StorageOptions,
     ) -> Result<Self, ObservationError> {
+        validate_node_segment(&options.dataset_name, "dataset name")?;
+        if options.chunks.contains(&0) {
+            return Err(request_error("MSv4 chunk extents must be non-zero"));
+        }
+        let chunk_times = usize::try_from(options.chunks[0])
+            .map_err(|_| request_error("a chunk of more times than a usize holds"))?;
         let (target, unix_times) = destination(catalogue, partition, data_groups, grid)?;
         let entry = &target.entry;
+        let shape = [
+            grid.times_s.len(),
+            grid.baselines.len(),
+            entry.frequencies_hz.len(),
+            entry.correlations.len(),
+        ];
+        let cube = shape[1]
+            .checked_mul(shape[2])
+            .and_then(|n| n.checked_mul(shape[3]))
+            .ok_or_else(|| request_error("dataset per-time cube size overflows usize"))?;
+        let per = chunks::PerTime {
+            baselines: shape[1],
+            cube,
+            groups: target.groups.len(),
+        };
+        if !per.checked_fits(chunk_times.min(shape[0]), shape[0]) {
+            return Err(request_error("dataset payload dimensions overflow usize"));
+        }
         // XRADIO's schema requires a reference frequency. Use the source's
         // value and frame when finite, or the middle channel when unstated
         // or nonfinite. Admission checks the same value we will write.
@@ -524,19 +697,12 @@ impl Msv4Writer {
             &entry.spectral_window,
             WindowMetadata::new(entry, entry.channel_widths_hz[0], Some(&reference)),
         )?;
-        let chunk_times = usize::try_from(options.chunks[0].max(1))
-            .map_err(|_| request_error("a chunk of more times than a usize holds"))?;
         let mut writer = Self {
             dataset: options.dataset_name.clone(),
             store: store.clone(),
             registry: registry.clone(),
             payload: None,
-            shape: [
-                grid.times_s.len(),
-                grid.baselines.len(),
-                target.entry.frequencies_hz.len(),
-                target.entry.correlations.len(),
-            ],
+            shape,
             written: vec![false; grid.times_s.len()],
             chunk_times,
             target,
@@ -544,6 +710,7 @@ impl Msv4Writer {
             scratch: Msv4WriteScratch::default(),
             held: chunks::Held::default(),
             counters: Msv4WriteCounters::default(),
+            failed: false,
         };
         let root = format!("/{}", options.dataset_name);
         let fields_xds = format!("field_and_source_{}_xds", data_groups[0]);
@@ -735,19 +902,17 @@ impl Msv4Writer {
             .iter()
             .map(|scan| catalogue.scans[scan.0 as usize].name.clone())
             .collect();
-        let mut scan = strings(
+        // XRADIO writes the partition's OBS_MODE intents here. A scan can
+        // span several partitions; the reader unions their intents by scan.
+        strings_with_attributes(
             store,
             &format!("{root}/scan_name"),
             &[times],
             &["time"],
             &scans,
+            json!({"scan_intents": entry.intents}),
         )?;
-        // XRADIO writes the partition's OBS_MODE intents here. A scan can
-        // span several partitions; the reader unions their intents by scan.
-        scan.attributes_mut()
-            .insert("scan_intents".into(), json!(entry.intents));
-        scan.store_metadata_opt(&metadata_options())
-            .map_err(storage)
+        Ok(())
     }
 
     fn create_payload(
@@ -863,18 +1028,29 @@ impl Msv4Writer {
     /// Write the dataset's `pointing_xds`: `series`, the partition's
     /// pointing ([`casa_observation::Observation::pointing`], times in the
     /// partition's time system), for the antennas the dataset's baselines
-    /// name. Nothing is written when none has a sample.
+    /// name. Nothing is written when none has a sample. Of multiple samples
+    /// of one antenna at the same time, the first is kept.
     ///
     /// # Errors
     ///
-    /// [`ObservationError::Unsupported`] for a frame MSv4 does not name, or
-    /// two samples of an antenna at one time; any error writing the store.
+    /// [`ObservationError::Unsupported`] for a frame or time scale MSv4 does
+    /// not name; [`ObservationError::InvalidRequest`] when `catalogue` lacks a
+    /// dataset antenna, pointing timestamps are non-finite, or `pointing_xds`
+    /// was already written; any error writing the store.
     pub fn write_pointing(
         &self,
         catalogue: &Catalogue,
         series: &casa_observation::PointingSeries,
     ) -> Result<(), ObservationError> {
         let grid = &self.target.grid;
+        if grid.baselines.iter().any(|b| {
+            b.antenna1.0 as usize >= catalogue.antennas.len()
+                || b.antenna2.0 as usize >= catalogue.antennas.len()
+        }) {
+            return Err(request_error(
+                "the pointing catalogue lacks an antenna named by the dataset grid",
+            ));
+        }
         let antennas = dataset_antennas(catalogue, grid);
         pointing::write_pointing(
             &self.store,
@@ -967,10 +1143,13 @@ impl Msv4Writer {
         batch_times: usize,
     ) -> usize {
         let [times, baselines, channels, correlations] = extents;
-        let ct = (chunks[0].max(1) as usize).min(times.max(1));
-        let cb = (chunks[1].max(1) as usize).min(baselines.max(1));
-        let cf = (chunks[2].max(1) as usize).min(channels.max(1));
-        let cp = (chunks[3].max(1) as usize).min(correlations.max(1));
+        let physical = |axis: u64| usize::try_from(axis.max(1)).unwrap_or(usize::MAX);
+        // Zarr v3 regular chunks allocate and encode the full physical chunk
+        // shape even when a chunk axis exceeds the logical array extent.
+        let ct = physical(chunks[0]);
+        let cb = physical(chunks[1]);
+        let cf = physical(chunks[2]);
+        let cp = physical(chunks[3]);
         let cube_chunk = ct
             .saturating_mul(cb)
             .saturating_mul(cf)
@@ -979,8 +1158,8 @@ impl Msv4Writer {
         let uvw_chunk = ct.saturating_mul(cb).saturating_mul(3 * size_of::<f64>());
         let aux_chunk = ct.saturating_mul(cb).saturating_mul(size_of::<f64>());
         let max_chunk_raw = cube_chunk.max(uvw_chunk).max(aux_chunk);
-        let inner_chunks = cb < baselines || cf < channels || cp < correlations;
-        let multi_chunk = batch_times > ct || inner_chunks;
+        let inner_chunks = cb != baselines || cf != channels || cp != correlations;
+        let multi_chunk = batch_times > ct || ct > times || inner_chunks;
         let extract = if multi_chunk { max_chunk_raw } else { 0 };
         // `blosc_compress_ctx` uses `typesize <= 8` and caps automatic LZ4
         // level-5 blocks at 1 MiB (`tmp = 3 * blocksize + typesize * 4`),
@@ -1031,10 +1210,14 @@ impl Msv4Writer {
         let chunk_bytes = chunk_times
             .saturating_mul(antennas)
             .saturating_mul(2 * size_of::<f64>());
-        let coords = samples.saturating_mul(2 * size_of::<f64>());
-        let encode = chunk_bytes
-            .saturating_add(chunk_bytes / 128)
-            .saturating_add(if chunk_bytes > 0 { 256 << 10 } else { 0 });
+        let time_coord_bytes = samples.saturating_mul(size_of::<f64>());
+        let coords = time_coord_bytes.saturating_mul(2);
+        // `time_pointing` is written in one Zstd chunk, so bound encode scratch
+        // by the larger of a `POINTING_BEAM` chunk and the time coordinate.
+        let encode_raw = chunk_bytes.max(time_coord_bytes);
+        let encode = encode_raw
+            .saturating_add(encode_raw / 128)
+            .saturating_add(if encode_raw > 0 { 256 << 10 } else { 0 });
         chunk_bytes.saturating_add(coords).saturating_add(encode)
     }
 }
@@ -1095,18 +1278,6 @@ fn write_antennas(
             what: "antennas with different receptor counts",
         });
     }
-    let mut attributes = json!({
-        "type": "antenna",
-        "overall_telescope_name": telescope,
-        "relocatable_antennas": super::STATION_NAMED.contains(&telescope),
-    });
-    if receptors == 0 {
-        // No ANTENNA_RECEPTOR_ANGLE names polarization_type among its
-        // coordinates, so the group does, as xarray (and XRADIO) writes a
-        // coordinate no variable refers to.
-        attributes["coordinates"] = json!("polarization_type");
-    }
-    create_group(store, path, attributes)?;
     if antennas
         .iter()
         .any(|antenna| antenna.position.refer() != PositionRef::ITRF)
@@ -1115,6 +1286,37 @@ fn write_antennas(
             what: "writing antenna positions in other than ITRF",
         });
     }
+    let diameters = antennas
+        .iter()
+        .map(|a| value_in(&a.dish_diameter, "m"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut angles = Vec::with_capacity(antennas.len() * receptors);
+    for own in &own {
+        for angle in &own.angles {
+            angles.push(value_in(angle, "rad")?);
+        }
+    }
+    let types: Vec<String> = if receptors > 0 {
+        own.iter()
+            .flat_map(|own| own.types.iter().cloned())
+            .collect()
+    } else {
+        let named = product_receptors(&entry.correlations);
+        own.iter().flat_map(|_| named.iter().cloned()).collect()
+    };
+    let width = types.len() / own.len().max(1);
+    let mut attributes = json!({
+        "type": "antenna",
+        "overall_telescope_name": telescope,
+        "relocatable_antennas": super::STATION_NAMED.contains(&telescope),
+    });
+    if receptors == 0 && width > 0 {
+        // No ANTENNA_RECEPTOR_ANGLE names polarization_type among its
+        // coordinates, so the group does, as xarray (and XRADIO) writes a
+        // coordinate no variable refers to.
+        attributes["coordinates"] = json!("polarization_type");
+    }
+    create_group(store, path, attributes)?;
     let column = |f: fn(&AntennaEntry) -> String| {
         antennas
             .iter()
@@ -1138,15 +1340,6 @@ fn write_antennas(
             &values,
         )?;
     }
-    let types: Vec<String> = if receptors > 0 {
-        own.iter()
-            .flat_map(|own| own.types.iter().cloned())
-            .collect()
-    } else {
-        let named = product_receptors(&entry.correlations);
-        own.iter().flat_map(|_| named.iter().cloned()).collect()
-    };
-    let width = types.len() / own.len().max(1);
     if width > 0 {
         let labels: Vec<String> = (0..width).map(|r| format!("pol_{r}")).collect();
         strings(
@@ -1171,27 +1364,10 @@ fn write_antennas(
         &["cartesian_pos_label"],
         &["x", "y", "z"].map(String::from),
     )?;
-    let small = |name: &str, shape: &[u64], dims: &[&str], values: &[f64], attributes: Value| {
-        let array = create_array(
-            store,
-            &format!("{path}/{name}"),
-            ArraySpec {
-                shape,
-                chunks: shape,
-                data_type: json!("float64"),
-                codecs: codecs(Msv4Codec::Zstd, 8),
-                fill: json!("NaN"),
-                dimensions: dims,
-                attributes,
-            },
-        )?;
-        array
-            .store_array_subset(&ArraySubset::new_with_shape(shape.to_vec()), values)
-            .map_err(storage)
-    };
     let positions: Vec<f64> = antennas.iter().flat_map(|a| a.position.values()).collect();
-    small(
-        "ANTENNA_POSITION",
+    f64_array(
+        store,
+        &format!("{path}/ANTENNA_POSITION"),
         &[count, 3],
         &["antenna_name", "cartesian_pos_label"],
         &positions,
@@ -1200,12 +1376,9 @@ fn write_antennas(
             "origin_object_name": "earth", "coordinates": "mount station_name telescope_name",
         }),
     )?;
-    let diameters = antennas
-        .iter()
-        .map(|a| value_in(&a.dish_diameter, "m"))
-        .collect::<Result<Vec<_>, _>>()?;
-    small(
-        "ANTENNA_DISH_DIAMETER",
+    f64_array(
+        store,
+        &format!("{path}/ANTENNA_DISH_DIAMETER"),
         &[count],
         &["antenna_name"],
         &diameters,
@@ -1214,14 +1387,9 @@ fn write_antennas(
     if receptors == 0 {
         return Ok(());
     }
-    let mut angles = Vec::new();
-    for own in &own {
-        for angle in &own.angles {
-            angles.push(value_in(angle, "rad")?);
-        }
-    }
-    small(
-        "ANTENNA_RECEPTOR_ANGLE",
+    f64_array(
+        store,
+        &format!("{path}/ANTENNA_RECEPTOR_ANGLE"),
         &[count, receptors as u64],
         &["antenna_name", "receptor_label"],
         &angles,
