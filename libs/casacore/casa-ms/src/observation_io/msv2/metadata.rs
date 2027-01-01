@@ -65,13 +65,16 @@ impl TileReadBounds {
     }
 
     pub(super) fn held_bytes(&self) -> usize {
-        self.0.capacity() * size_of::<(&'static str, Result<usize, String>)>()
-            + self
-                .0
-                .iter()
-                .filter_map(|(_, result)| result.as_ref().err())
-                .map(String::capacity)
-                .sum::<usize>()
+        self.0
+            .capacity()
+            .saturating_mul(size_of::<(&'static str, Result<usize, String>)>())
+            .saturating_add(
+                self.0
+                    .iter()
+                    .filter_map(|(_, result)| result.as_ref().err())
+                    .map(String::capacity)
+                    .fold(0usize, usize::saturating_add),
+            )
     }
 
     /// Roles are filled in sequence. Reserve the largest selected column's
@@ -100,11 +103,72 @@ impl TileReadBounds {
     }
 }
 
-/// The `f64` values of `value`, a `column` cell.
-pub(super) fn floats(
-    value: Option<&ArrayValue>,
+#[derive(Clone, Copy)]
+pub(super) enum SpectrumProbe {
+    Bounded,
+    AllowMaterialization,
+}
+
+/// Whether MAIN's `column` holds content at `row`, as casacore's
+/// `TableColumn::hasContent` tells, by which CASA's `VisibilityIteratorImpl2`
+/// picks `WEIGHT_SPECTRUM` and `SIGMA_SPECTRUM` over `WEIGHT` and `SIGMA`
+/// (`weightSpectrumExists`, `sigmaSpectrumExists`): the column is there,
+/// the cell is defined, and no axis of it is empty. CASA asks at the first
+/// row of the rows it iterates: for `WEIGHT_SPECTRUM` again at each new
+/// spectral window, for `SIGMA_SPECTRUM` once per MeasurementSet. A column
+/// added and never filled holds none.
+pub(super) fn has_content(
+    main: &Table,
     column: &str,
-) -> Result<Option<Vec<f64>>, ObservationError> {
+    row: usize,
+    probe: SpectrumProbe,
+    grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+) -> Result<bool, ObservationError> {
+    if row >= main.row_count()
+        || !main
+            .schema()
+            .is_some_and(|schema| schema.contains_column(column))
+    {
+        return Ok(false);
+    }
+    let Ok(cells) = main.column_accessor(column) else {
+        return Ok(true);
+    };
+    match cells.array_cell_has_content_uncached(row) {
+        Ok(has_content) => Ok(has_content),
+        // A selected value read may materialize every row and every
+        // unrelated column. Only unrestricted opens can use that fallback.
+        Err(casa_tables::TableError::ArrayShapeUnavailable { .. }) => {
+            match cells.probe_taql_array_content(row, grant) {
+                Ok(Some(content)) => return Ok(content),
+                Ok(None) if matches!(probe, SpectrumProbe::Bounded) => {
+                    return Err(ObservationError::InvalidRequest {
+                        reason: format!(
+                            "cannot bound the memory needed to inspect {column} at MAIN row {row} during a budgeted MSv2 open (#1041)"
+                        ),
+                    });
+                }
+                Ok(None) => {}
+                Err(casa_tables::ArrayProbeError::Refused(error)) => return Err(error),
+                // As for a failed header read, leave the error for the
+                // spectral read. A larger retry cannot repair storage.
+                Err(casa_tables::ArrayProbeError::Read(_)) => return Ok(true),
+            }
+            let Ok(values) = cells.array_cells_owned_uncached(&[row]) else {
+                return Ok(true);
+            };
+            Ok(values.first().and_then(Option::as_ref).is_some_and(|cell| {
+                let shape = cell.shape();
+                !shape.is_empty() && !shape.contains(&0)
+            }))
+        }
+        // Let the subsequent spectral read report corrupt or missing storage.
+        Err(_) => Ok(true),
+    }
+}
+
+/// The `f64` values of `value`, a `column` cell.
+fn floats(value: Option<&ArrayValue>, column: &str) -> Result<Option<Vec<f64>>, ObservationError> {
     match value {
         None => Ok(None),
         Some(ArrayValue::Float64(values)) => Ok(Some(values.iter().copied().collect())),
@@ -113,7 +177,10 @@ pub(super) fn floats(
 }
 
 /// The `f64` values of `value`, a `column` cell of one axis.
-fn vector(value: Option<&ArrayValue>, column: &str) -> Result<Option<Vec<f64>>, ObservationError> {
+pub(super) fn vector(
+    value: Option<&ArrayValue>,
+    column: &str,
+) -> Result<Option<Vec<f64>>, ObservationError> {
     match value {
         Some(ArrayValue::Float64(values)) if values.ndim() != 1 => Err(invalid(format!(
             "{column} has shape {:?}, not one axis",
@@ -142,7 +209,7 @@ fn fixed<const N: usize>(
 
 /// `value`, a `column` cell of a window of `channels` channels, as one
 /// value per channel.
-fn per_channel(
+pub(super) fn per_channel(
     value: Option<&ArrayValue>,
     column: &str,
     channels: i32,
@@ -202,6 +269,9 @@ pub(super) fn read_windows(ms: &MeasurementSet) -> Result<Vec<WindowEntry>, Obse
     ] {
         require_units(table, column, "Hz")?;
     }
+    for column in ["REF_FREQUENCY", "CHAN_FREQ"] {
+        super::catalogue::require_no_measure_offset(table, column)?;
+    }
     let frequency_refs = crate::columns::frequency_columns::ChanFreqColumn::new(table);
     (0..table.row_count())
         .map(|row| {
@@ -209,6 +279,11 @@ pub(super) fn read_windows(ms: &MeasurementSet) -> Result<Vec<WindowEntry>, Obse
                 .reference_frequency_reference(row)
                 .map_err(storage)?;
             let channels = get_i32(table, row, "NUM_CHAN").map_err(storage)?;
+            if channels < 0 {
+                return Err(invalid(format!(
+                    "SPECTRAL_WINDOW row {row} has negative NUM_CHAN {channels}"
+                )));
+            }
             Ok(WindowEntry {
                 name: get_string(table, row, "NAME").map_err(storage)?,
                 reference_frequency: optional_f64(table, row, "REF_FREQUENCY")
@@ -283,7 +358,8 @@ impl SourceFrames {
 /// Every `SOURCE` row, as records of the logical sources their
 /// `SOURCE_ID`s name, in stored order; `windows` is how many spectral
 /// windows the store has. A record naming a window `SPECTRAL_WINDOW` does
-/// not hold is skipped with a warning.
+/// not hold (other than the `-1` all-windows wildcard) is skipped with a
+/// warning.
 pub(super) fn read_sources(
     ms: &MeasurementSet,
     windows: usize,
@@ -295,10 +371,10 @@ pub(super) fn read_sources(
     let mut sources = Sources::default();
     for row in 0..table.row_count() {
         let window = get_i32(table, row, "SPECTRAL_WINDOW_ID").map_err(storage)?;
-        let window = match usize::try_from(window) {
-            Err(_) => SourceWindow::All,
-            Ok(window) if window < windows => SourceWindow::Window(WindowId(window as u32)),
-            Ok(_) => {
+        let window = match window {
+            -1 => SourceWindow::All,
+            id if id >= 0 && (id as usize) < windows => SourceWindow::Window(WindowId(id as u32)),
+            _ => {
                 tracing::warn!(
                     "SOURCE row {row} names spectral window {window}, which SPECTRAL_WINDOW does \
                      not hold; the record is not read"
@@ -308,7 +384,15 @@ pub(super) fn read_sources(
         };
         let record = source_record(table, row, window, &frames)?;
         let stored = get_i32(table, row, "SOURCE_ID").map_err(storage)?;
-        let next = SourceId(u32::try_from(sources.entries.len()).expect("few sources"));
+        if stored < 0 {
+            return Err(invalid(format!(
+                "SOURCE row {row} has negative SOURCE_ID {stored}"
+            )));
+        }
+        let next = SourceId(
+            u32::try_from(sources.entries.len())
+                .map_err(|_| invalid("more than 2^32 SOURCE entries"))?,
+        );
         let id = *sources.ids.entry(stored).or_insert(next);
         if id == next {
             sources.entries.push(SourceEntry {
@@ -331,7 +415,15 @@ fn source_record(
     let array = |column: &str| optional_array(table, row, column).map_err(storage);
     let num_lines = optional_i32(table, row, "NUM_LINES")
         .map_err(storage)?
-        .map_or(0, |lines| u32::try_from(lines).unwrap_or(0));
+        .map_or(0, |lines| match u32::try_from(lines) {
+            Ok(count) => count,
+            Err(_) => {
+                tracing::warn!(
+                    "SOURCE row {row} has negative NUM_LINES {lines}; treating as 0 lines"
+                );
+                0
+            }
+        });
     let lines = |column: &str, length: usize| {
         let matches = length == num_lines as usize;
         if !matches {
@@ -344,11 +436,17 @@ fn source_record(
     };
     let transitions = match array("TRANSITION")? {
         None => None,
+        Some(ArrayValue::String(values)) if values.ndim() != 1 => {
+            return Err(invalid(format!(
+                "TRANSITION has shape {:?}, not one axis",
+                values.shape()
+            )));
+        }
         Some(ArrayValue::String(values)) => Some(values.iter().cloned().collect::<Vec<_>>()),
         Some(_) => return Err(invalid("SOURCE TRANSITION is not a String array")),
     }
     .filter(|values| lines("TRANSITION", values.len()));
-    let rest_frequencies = floats(array("REST_FREQUENCY")?, "REST_FREQUENCY")?
+    let rest_frequencies = vector(array("REST_FREQUENCY")?, "REST_FREQUENCY")?
         .filter(|values| lines("REST_FREQUENCY", values.len()))
         .map(|values| {
             values
@@ -356,7 +454,7 @@ fn source_record(
                 .map(|hz| MFrequency::new(hz, frames.rest))
                 .collect()
         });
-    let systemic_velocities = floats(array("SYSVEL")?, "SYSVEL")?
+    let systemic_velocities = vector(array("SYSVEL")?, "SYSVEL")?
         .filter(|values| lines("SYSVEL", values.len()))
         .map(|values| {
             values
@@ -642,5 +740,100 @@ mod tests {
         let ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).expect("ms");
         let sources = read_sources(&ms, 1).expect("sources");
         assert!(sources.entries.is_empty() && sources.ids.is_empty());
+    }
+
+    #[test]
+    fn read_sources_rejects_negative_source_id_skips_invalid_negative_spw_and_2d_lines() {
+        // SPECTRAL_WINDOW_ID = -2 is skipped rather than mapped to SourceWindow::All.
+        let mut ms = with_lines();
+        source(&mut ms, (0, -2, "BadSpw"), 0, None);
+        source(&mut ms, (0, -1, "AllSpw"), 0, None);
+        let sources = read_sources(&ms, 1).expect("sources");
+        assert_eq!(sources.entries.len(), 1);
+        assert_eq!(sources.entries[0].name, "AllSpw");
+        assert_eq!(sources.entries[0].records.len(), 1);
+        assert_eq!(sources.entries[0].records[0].window, SourceWindow::All);
+
+        // Negative SOURCE_ID is refused.
+        let mut ms = with_lines();
+        source(&mut ms, (-1, 0, "NegId"), 0, None);
+        assert!(matches!(
+            read_sources(&ms, 1),
+            Err(ObservationError::InvalidStore { reason }) if reason.contains("SOURCE_ID")
+        ));
+
+        // 2-D REST_FREQUENCY, SYSVEL, and TRANSITION arrays are refused.
+        for column in ["REST_FREQUENCY", "SYSVEL", "TRANSITION"] {
+            let mut ms = with_lines();
+            source(&mut ms, (0, 0, "M51"), 1, None);
+            let cell = if column == "TRANSITION" {
+                Value::Array(ArrayValue::String(
+                    ArrayD::from_shape_vec(vec![1, 1], vec!["CO".into()]).unwrap(),
+                ))
+            } else {
+                Value::Array(ArrayValue::Float64(ArrayD::zeros(vec![1, 1])))
+            };
+            ms.subtable_mut(SubtableId::Source)
+                .expect("SOURCE")
+                .row_accessor_mut()
+                .set_cell(0, column, cell)
+                .expect("2D line array");
+            let err = read_sources(&ms, 1).err().expect("refuse 2D");
+            assert!(err.to_string().contains(column), "{column}: {err}");
+        }
+    }
+
+    #[test]
+    fn read_windows_rejects_negative_num_chan_and_measure_offsets() {
+        use crate::schema;
+        use crate::subtable_rows::row_from_defs;
+
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).expect("ms");
+        let spw = ms.subtable_mut(SubtableId::SpectralWindow).expect("SPW");
+        spw.remove_column("EFFECTIVE_BW").expect("rm EFFECTIVE_BW");
+        spw.remove_column("RESOLUTION").expect("rm RESOLUTION");
+        let defs: Vec<_> = schema::spectral_window::REQUIRED_COLUMNS
+            .iter()
+            .filter(|col| !matches!(col.name, "EFFECTIVE_BW" | "RESOLUTION"))
+            .cloned()
+            .collect();
+        spw.add_row(row_from_defs(
+            &defs,
+            &[
+                ("NAME", Value::Scalar(ScalarValue::String("W0".into()))),
+                ("NUM_CHAN", Value::Scalar(ScalarValue::Int32(-1))),
+                ("MEAS_FREQ_REF", Value::Scalar(ScalarValue::Int32(5))),
+            ],
+        ))
+        .expect("row");
+        assert!(matches!(
+            read_windows(&ms),
+            Err(ObservationError::InvalidStore { reason }) if reason.contains("NUM_CHAN")
+        ));
+
+        let spw = ms.subtable_mut(SubtableId::SpectralWindow).expect("SPW");
+        spw.row_accessor_mut()
+            .set_cell(0, "NUM_CHAN", Value::Scalar(ScalarValue::Int32(4)))
+            .expect("fix num_chan");
+        let mut kw = spw
+            .column_keywords("REF_FREQUENCY")
+            .cloned()
+            .unwrap_or_default();
+        let mut info = RecordValue::default();
+        info.upsert(
+            "type",
+            Value::Scalar(ScalarValue::String("frequency".into())),
+        );
+        info.upsert("Ref", Value::Scalar(ScalarValue::String("LSRK".into())));
+        info.upsert(
+            "RefOffCol",
+            Value::Scalar(ScalarValue::String("FREQ_OFF".into())),
+        );
+        kw.upsert("MEASINFO", Value::Record(info));
+        spw.set_column_keywords("REF_FREQUENCY", kw);
+        assert!(matches!(
+            read_windows(&ms),
+            Err(ObservationError::Unsupported { .. })
+        ));
     }
 }

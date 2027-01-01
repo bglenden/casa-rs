@@ -14,6 +14,7 @@ mod index;
 pub(super) mod integrations;
 mod main_rows;
 mod metadata;
+use metadata::{SpectrumProbe, has_content};
 pub(super) mod packed;
 mod pointing;
 mod selected_weights;
@@ -46,7 +47,7 @@ use casa_observation::{
 };
 use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut};
 
-use super::{OpenOptions, heap};
+use super::OpenOptions;
 use crate::{MeasurementSet, MsError};
 pub(in crate::observation_io) use held::{storage_bytes, table_opening_bytes};
 use index::{Grid, Index, ROWS_PER_CHUNK};
@@ -118,8 +119,8 @@ pub struct Msv2Observation {
     catalogue: Arc<Catalogue>,
     partitions: Vec<Partition>,
     classifier: index::RowClassifier,
-    /// Each `STATE` row's `OBS_MODE`.
-    state_modes: Vec<String>,
+    /// The validated time scale of MAIN `TIME` and `TIME_CENTROID`.
+    time_scale: EpochRef,
     /// The `STATE_ID`s MAIN's rows hold.
     main_states: BTreeSet<i32>,
     /// Whether MAIN's first row has `SIGMA_SPECTRUM` content: CASA's
@@ -307,7 +308,7 @@ impl Msv2Observation {
                 Ok(())
             },
         )?;
-        observation.tables_bytes += described;
+        observation.tables_bytes = observation.tables_bytes.saturating_add(described);
         Ok(observation)
     }
 
@@ -323,7 +324,8 @@ impl Msv2Observation {
         // observation is open; the entities read from them copy at most as
         // much again.
         let tables = held::read_bytes(&ms);
-        grant(2 * tables)?;
+        let subtables = tables.saturating_mul(2);
+        grant(subtables)?;
         if prefetch_catalogue {
             held::prefetch_catalogue_rows(&ms);
         }
@@ -341,36 +343,34 @@ impl Msv2Observation {
         let observations = catalogue::read_observations(&ms)?;
         let main = ms.main_table();
         let time_scale = catalogue::time_scale(main)?;
-        let read = 2 * tables + catalogue::setups_bytes(&ms)?;
+        let read = subtables.saturating_add(catalogue::setups_bytes(&ms)?);
         grant(read)?;
         let setups = catalogue::spectral_setups(&ms, options.visibility_frequency_frame)?;
-        let modes = catalogue::read_state_modes(&ms)?;
+        let modes: Vec<&str> = states.iter().map(|state| state.obs_mode.as_str()).collect();
         let spectral_sigmas =
             has_content(main, "SIGMA_SPECTRUM", 0, spectrum_probe, &mut |scratch| {
                 grant(read.saturating_add(scratch))
             })?;
-        let mut indexed = 0;
         let index = Index::build(
             main,
             options.partition_scheme,
-            (&modes, &ephemerides),
+            (&modes, &ephemerides, antennas.len()),
             ROWS_PER_CHUNK,
-            &mut |total| {
-                grant(read + total)?;
-                indexed = total;
-                Ok(())
-            },
+            &mut |total| grant(read.saturating_add(total)),
         )?;
         let described = (feeds.largest_receptors_bytes(), antennas.len());
         // The spectral name is longer than the scalar one, so it bounds
         // either choice without reading each partition's first cell twice.
         let groups = data_groups(main, true, uvw_frame);
-        let entries_bytes: usize = index
+        let entries_bytes = index
             .partitions
             .iter()
-            .map(|partition| entry_bytes(partition, &setups, &groups, described))
-            .sum();
-        grant(read + indexed + entries_bytes)?;
+            .map(|partition| catalogue::entry_bytes(partition, &setups, &groups, described))
+            .fold(0usize, usize::saturating_add);
+        let post_index = read
+            .saturating_add(index.held_bytes)
+            .saturating_add(entries_bytes);
+        grant(post_index)?;
         // A shape is a hint for an estimate's natural blocks: a header that
         // cannot be read leaves its group the hint's fallback, as a column
         // without tiles has, and refuses nothing until the group is read.
@@ -381,7 +381,7 @@ impl Msv2Observation {
             })
             .collect();
         let tile_read_bounds = metadata::TileReadBounds::new(main);
-        let opening = read + indexed + entries_bytes + tile_read_bounds.held_bytes();
+        let opening = post_index.saturating_add(tile_read_bounds.held_bytes());
         grant(opening)?;
         let mut partitions = Vec::new();
         let mut entries = Vec::new();
@@ -390,6 +390,7 @@ impl Msv2Observation {
             scans,
             states: main_states,
             mut classifier,
+            held_bytes: _,
         } = index;
         let mut grids = indexed_grids.into_iter();
         let deferred = defer_weights
@@ -440,13 +441,13 @@ impl Msv2Observation {
             let feed = |feed: i32| {
                 u32::try_from(feed).map_err(|_| invalid(format!("negative feed {feed}")))
             };
+            let feed_pair = [feed(key.feeds[0])?, feed(key.feeds[1])?];
             let receptors = partition_receptors(
                 &feeds,
                 &grid.baselines,
                 key.feeds,
                 setup.spectral_window_id as i32,
             )?;
-            let feeds = [feed(key.feeds[0])?, feed(key.feeds[1])?];
             // A state or processor a row names that its table does not hold
             // (CASA's simulator writes PROCESSOR_ID 0 without a row) has no
             // entry.
@@ -467,7 +468,7 @@ impl Msv2Observation {
                 correlations: setup.correlations.clone(),
                 intents: catalogue::intents(key.obs_mode),
                 observation,
-                feeds: Some(feeds),
+                feeds: Some(feed_pair),
                 fields: super::distinct(&grid.field_per_time),
                 scans: super::distinct(&grid.scan_per_time),
                 baselines: grid.baselines.clone(),
@@ -489,6 +490,7 @@ impl Msv2Observation {
             });
         }
         drop(grids);
+        drop(modes);
         classifier.set_field_ephemeris(ephemerides);
         if let Some((antenna, feed, window)) = feeds.varying(&catalogue::feed_reads(&entries)) {
             tracing::warn!(
@@ -511,7 +513,7 @@ impl Msv2Observation {
             }),
             partitions,
             classifier,
-            state_modes: modes,
+            time_scale,
             main_states,
             spectral_sigmas,
             spectrum_probe,
@@ -578,22 +580,29 @@ impl Msv2Observation {
     /// When MAIN's `ARRAY_ID` cannot be read.
     pub fn array_ids(&self, rows: &[usize], arrays: &mut Vec<i32>) -> Result<(), ObservationError> {
         arrays.clear();
-        self.ms
-            .main_table()
-            .required_scalar_columns_for_rows_into(
-                rows,
-                &mut [RequiredScalarColumnDestination::new(
-                    "ARRAY_ID",
-                    RequiredScalarColumnValuesMut::Int32(arrays),
-                )],
-            )
-            .map_err(table_error)
+        self.read_scalar_column(
+            "ARRAY_ID",
+            rows,
+            RequiredScalarColumnValuesMut::Int32(arrays),
+        )?;
+        if arrays.len() != rows.len() {
+            return Err(invalid(format!(
+                "MAIN ARRAY_ID returned {} values for {} requested rows",
+                arrays.len(),
+                rows.len()
+            )));
+        }
+        Ok(())
     }
 
     /// The `STATE::OBS_MODE` the rows of partition `id` share: partitions
     /// are keyed by the whole string, so two modes listing the same intents
     /// in another order are two partitions. Empty for the rows without a
     /// state.
+    ///
+    /// # Panics
+    ///
+    /// If `id` is not a partition of the observation.
     #[must_use]
     pub fn obs_mode(&self, id: PartitionId) -> &str {
         &self.partitions[id.0 as usize].obs_mode
@@ -605,8 +614,8 @@ impl Msv2Observation {
     pub fn state_mode(&self, state: i32) -> &str {
         usize::try_from(state)
             .ok()
-            .and_then(|row| self.state_modes.get(row))
-            .map_or("", String::as_str)
+            .and_then(|row| self.catalogue.states.get(row))
+            .map_or("", |state| state.obs_mode.as_str())
     }
 
     /// The `STATE_ID`s MAIN's rows hold, -1 and those beyond `STATE`
@@ -629,7 +638,9 @@ impl Msv2Observation {
         } else {
             index::ROWS_PER_CHUNK
         };
-        main_rows * (size_of::<u32>() + size_of::<f64>()) + chunk * index::CHUNK_ROW_BYTES
+        main_rows
+            .saturating_mul(size_of::<u32>() + size_of::<f64>())
+            .saturating_add(chunk.saturating_mul(index::CHUNK_ROW_BYTES))
     }
 
     /// Bound the table descriptions and keywords loaded when `path` opens.
@@ -641,39 +652,53 @@ impl Msv2Observation {
     /// The tables, index and catalogue retained while this observation is open.
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
-        let partitions = self.partitions.capacity() * size_of::<Partition>()
-            + self
-                .partitions
-                .iter()
-                .map(|partition| {
-                    partition
-                        .selected_weights
-                        .as_deref()
-                        .map_or(0, Msv2WeightSelection::held_bytes)
-                        + partition.obs_mode.capacity()
-                        + partition.grid.states.capacity() * size_of::<i32>()
-                })
-                .sum::<usize>();
-        let states = super::heap::strings(&self.state_modes) + self.main_states.len() * 128;
-        let tiles = self.tile_shapes.capacity() * size_of::<(String, Option<Vec<usize>>)>()
-            + self
-                .tile_shapes
-                .iter()
-                .map(|(name, shape)| {
-                    name.capacity()
-                        + shape
-                            .as_ref()
-                            .map_or(0, |shape| shape.capacity() * size_of::<usize>())
-                })
-                .sum::<usize>();
+        let partitions = self
+            .partitions
+            .capacity()
+            .saturating_mul(size_of::<Partition>())
+            .saturating_add(
+                self.partitions
+                    .iter()
+                    .map(|partition| {
+                        partition
+                            .selected_weights
+                            .as_deref()
+                            .map_or(0, Msv2WeightSelection::held_bytes)
+                            .saturating_add(partition.obs_mode.capacity())
+                            .saturating_add(
+                                partition
+                                    .grid
+                                    .states
+                                    .capacity()
+                                    .saturating_mul(size_of::<i32>()),
+                            )
+                    })
+                    .fold(0usize, usize::saturating_add),
+            );
+        let states = self.main_states.len().saturating_mul(128);
+        let tiles = self
+            .tile_shapes
+            .capacity()
+            .saturating_mul(size_of::<(String, Option<Vec<usize>>)>())
+            .saturating_add(
+                self.tile_shapes
+                    .iter()
+                    .map(|(name, shape)| {
+                        name.capacity()
+                            .saturating_add(shape.as_ref().map_or(0, |shape| {
+                                shape.capacity().saturating_mul(size_of::<usize>())
+                            }))
+                    })
+                    .fold(0usize, usize::saturating_add),
+            );
         self.tables_bytes
-            + self.index_bytes()
-            + super::heap::catalogue_bytes(&self.catalogue)
-            + self.feeds.held_bytes()
-            + partitions
-            + states
-            + tiles
-            + self.tile_read_bounds.held_bytes()
+            .saturating_add(self.index_bytes())
+            .saturating_add(super::heap::catalogue_bytes(&self.catalogue))
+            .saturating_add(self.feeds.held_bytes())
+            .saturating_add(partitions)
+            .saturating_add(states)
+            .saturating_add(tiles)
+            .saturating_add(self.tile_read_bounds.held_bytes())
     }
 
     /// MAIN's rows when the observation opened.
@@ -760,17 +785,18 @@ impl Msv2Observation {
             return Ok(None);
         };
         let mut flagged = Vec::with_capacity(1);
-        self.ms
-            .main_table()
-            .required_scalar_columns_for_rows_into(
-                &[row as usize],
-                &mut [RequiredScalarColumnDestination::new(
-                    "FLAG_ROW",
-                    RequiredScalarColumnValuesMut::Bool(&mut flagged),
-                )],
-            )
-            .map_err(table_error)?;
-        Ok(flagged.first().copied())
+        self.read_scalar_column(
+            "FLAG_ROW",
+            &[row as usize],
+            RequiredScalarColumnValuesMut::Bool(&mut flagged),
+        )?;
+        if flagged.len() != 1 {
+            return Err(invalid(format!(
+                "MAIN FLAG_ROW returned {} values for row {row}",
+                flagged.len()
+            )));
+        }
+        Ok(Some(flagged[0]))
     }
 
     /// Antenna `antenna`'s receptors through feed `feed` in spectral window
@@ -804,7 +830,7 @@ impl Msv2Observation {
         self.partitions
             .iter()
             .filter_map(|partition| partition.grid.times_s.first().copied())
-            .reduce(f64::min)
+            .reduce(|a, b| if a.total_cmp(&b).is_le() { a } else { b })
     }
 
     /// The first MAIN row of partition `id`, `None` when it holds none:
@@ -845,15 +871,15 @@ impl Msv2Observation {
     ///
     /// # Errors
     ///
-    /// Times beyond the grid, or a failed read.
+    /// Unknown partition, invalid/out-of-range times, or a failed read.
     pub(crate) fn cell_states_into(
         &self,
         id: PartitionId,
         times: Range<usize>,
         (rows, states): (&mut Vec<usize>, &mut Vec<i32>),
     ) -> Result<(), ObservationError> {
-        let grid = &self.partitions[id.0 as usize].grid;
-        if times.end > grid.times_s.len() {
+        let grid = &self.partition(id)?.0.grid;
+        if times.start > times.end || times.end > grid.times_s.len() {
             return Err(invalid(format!(
                 "times {times:?} of a grid of {} times",
                 grid.times_s.len()
@@ -868,16 +894,18 @@ impl Msv2Observation {
                 .map(|&row| row as usize),
         );
         states.clear();
-        self.ms
-            .main_table()
-            .required_scalar_columns_for_rows_into(
-                rows.as_slice(),
-                &mut [RequiredScalarColumnDestination::new(
-                    "STATE_ID",
-                    RequiredScalarColumnValuesMut::Int32(states),
-                )],
-            )
-            .map_err(table_error)?;
+        self.read_scalar_column(
+            "STATE_ID",
+            rows.as_slice(),
+            RequiredScalarColumnValuesMut::Int32(states),
+        )?;
+        if states.len() != rows.len() {
+            return Err(invalid(format!(
+                "MAIN STATE_ID returned {} values for {} requested rows",
+                states.len(),
+                rows.len()
+            )));
+        }
         // Spread the rows' states over the cells, last first, so each is
         // read before its place is written.
         let per_time = grid.baselines.len();
@@ -914,10 +942,7 @@ impl Msv2Observation {
     /// The time scale of MAIN `TIME` (every partition's).
     #[must_use]
     pub fn time_scale(&self) -> EpochRef {
-        self.catalogue
-            .partitions
-            .first()
-            .map_or(EpochRef::UTC, |partition| partition.time_scale)
+        self.time_scale
     }
 
     fn partition(
@@ -1006,37 +1031,42 @@ impl Msv2Observation {
             uvw: false,
             ..roles
         };
-        let scratch_bytes_per_sample = 2 * size_of::<usize>()
-            + usize::from(roles.flags)
-            + 8 * scalars
+        let scratch_bytes_per_sample = (2 * size_of::<usize>())
+            .saturating_add(usize::from(roles.flags))
+            .saturating_add(scalars.saturating_mul(8))
             // Only a mixed batch groups row numbers and broadcasts scalar weights.
-            + usize::from(mixed) * (size_of::<usize>() + stored * size_of::<f32>())
-            + if roles.values && group.visibilities == "FLOAT_DATA" {
-                channels * stored * size_of::<f32>()
+            .saturating_add(usize::from(mixed).saturating_mul(
+                size_of::<usize>().saturating_add(stored.saturating_mul(size_of::<f32>())),
+            ))
+            .saturating_add(if roles.values && group.visibilities == "FLOAT_DATA" {
+                channels
+                    .saturating_mul(stored)
+                    .saturating_mul(size_of::<f32>())
             } else {
                 0
-            }
-            + if resolved.correlations.indices().is_some() {
+            })
+            .saturating_add(if resolved.correlations.indices().is_some() {
                 gathered.sample_bytes(channels, stored, per_channel, 0)
             } else {
                 0
-            };
+            });
         let per_sample = |correlations: usize| {
-            usize::from(roles.values) * channels * correlations
-                + usize::from(roles.flags) * channels * correlations
-                + usize::from(roles.weights)
-                    * if per_channel {
-                        channels * correlations
-                    } else {
-                        correlations
-                    }
-                + usize::from(roles.uvw) * 3
-                + scalars
+            let cell = channels.saturating_mul(correlations);
+            usize::from(roles.values)
+                .saturating_mul(cell)
+                .saturating_add(usize::from(roles.flags).saturating_mul(cell))
+                .saturating_add(usize::from(roles.weights).saturating_mul(if per_channel {
+                    cell
+                } else {
+                    correlations
+                }))
+                .saturating_add(usize::from(roles.uvw).saturating_mul(3))
+                .saturating_add(scalars)
         };
         let (times, baselines) = (resolved.times.len(), grid.baselines.len());
         // The selection's rows: its cells that a row fills, counted at
         // opening for the whole grid.
-        let cells = times * baselines;
+        let cells = times.saturating_mul(baselines);
         let rows = if let Some(selection) = selection {
             resolved
                 .times
@@ -1060,11 +1090,10 @@ impl Msv2Observation {
                 .sum()
         };
         let bytes_per_time = roles.time_bytes(0);
-        let times_per_batch = times_per_batch(
-            request.batch_bytes,
-            baselines * (bytes_per_sample + scratch_bytes_per_sample) + bytes_per_time,
-            times,
-        )?;
+        let held_per_time = baselines
+            .saturating_mul(bytes_per_sample.saturating_add(scratch_bytes_per_sample))
+            .saturating_add(bytes_per_time);
+        let times_per_batch = times_per_batch(request.batch_bytes, held_per_time, times)?;
         let tile = self
             .tile_shapes
             .iter()
@@ -1108,8 +1137,8 @@ impl Msv2Observation {
                 resolved.times.blocks(times_per_batch).count()
             },
             decode_units: rows,
-            decoded_elements: rows * per_sample(stored),
-            selected_elements: rows * per_sample(delivered),
+            decoded_elements: rows.saturating_mul(per_sample(stored)),
+            selected_elements: rows.saturating_mul(per_sample(delivered)),
             natural_blocks: match tile.as_deref() {
                 // A cell tile is [correlation, channel, rows].
                 Some([_, channels, rows, ..]) => NaturalBlocks {
@@ -1196,9 +1225,8 @@ impl Msv2Observation {
             .iter()
             .filter(|&&row| row != index::NO_ROW)
             .map(|&row| row as usize);
-        let main = self.ms.main_table();
         let mut interval = None;
-        let mut chunk = Vec::with_capacity(GRID_READ_ROWS.min(grid.cells.len()));
+        let mut chunk = Vec::with_capacity(GRID_READ_ROWS.min(grid.rows));
         let mut values = Vec::with_capacity(chunk.capacity());
         loop {
             chunk.clear();
@@ -1207,16 +1235,23 @@ impl Msv2Observation {
                 break;
             }
             values.clear();
-            main.required_scalar_columns_for_rows_into(
+            self.read_scalar_column(
+                "INTERVAL",
                 &chunk,
-                &mut [RequiredScalarColumnDestination::new(
-                    "INTERVAL",
-                    RequiredScalarColumnValuesMut::Float64(&mut values),
-                )],
-            )
-            .map_err(table_error)?;
-            for value in &values {
-                if *interval.get_or_insert(*value) != *value {
+                RequiredScalarColumnValuesMut::Float64(&mut values),
+            )?;
+            if values.len() != chunk.len() {
+                return Err(invalid(format!(
+                    "MAIN INTERVAL returned {} values for {} requested rows",
+                    values.len(),
+                    chunk.len()
+                )));
+            }
+            for &value in &values {
+                if !value.is_finite() {
+                    return Err(invalid(format!("non-finite INTERVAL {value} in {id:?}")));
+                }
+                if *interval.get_or_insert(value) != value {
                     return Err(ObservationError::Unsupported {
                         what: "a grid with more than one integration interval",
                     });
@@ -1235,40 +1270,21 @@ impl Msv2Observation {
             })?,
         })
     }
-}
 
-/// The most partition `(key, grid)`'s catalogue entry holds before it is
-/// built: its setup's copy, observing mode, intents, fields and scans
-/// (at most one of each per time), baselines, states and data groups
-/// (`groups`), and the receptors of each antenna its baselines name,
-/// `antennas` at most, each at most `receptors` bytes.
-fn entry_bytes(
-    (key, grid): &(index::PartitionKey<'_>, index::Grid),
-    setups: &[catalogue::SpectralSetup],
-    groups: &[DataGroupEntry],
-    (receptors, antennas): (usize, usize),
-) -> usize {
-    let setup = usize::try_from(key.data_description)
-        .ok()
-        .and_then(|row| setups.get(row))
-        .map_or(0, catalogue::SpectralSetup::heap_bytes);
-    let (intents, scratch) = catalogue::intent_list_bytes(catalogue::mode_intents(key.obs_mode));
-    let groups: usize = groups
-        .iter()
-        .map(|group| size_of::<DataGroupEntry>() + heap::group_bytes(group))
-        .sum();
-    let receptor_count = (2 * grid.baselines.len()).min(antennas);
-    size_of::<PartitionEntry>()
-        + setup
-        + key.obs_mode.len()
-        + intents
-        + scratch
-        + (grid.field_per_time.len() + grid.scan_per_time.len()) * size_of::<u32>()
-        + size_of_val(grid.baselines.as_slice())
-        + grid.states.len() * size_of::<StateId>()
-        + groups
-        + casa_core::memory::btree_node_bytes::<AntennaId, Receptors>(receptor_count)
-        + receptor_count * receptors
+    fn read_scalar_column(
+        &self,
+        column: &'static str,
+        rows: &[usize],
+        values: RequiredScalarColumnValuesMut<'_>,
+    ) -> Result<(), ObservationError> {
+        self.ms
+            .main_table()
+            .required_scalar_columns_for_rows_into(
+                rows,
+                &mut [RequiredScalarColumnDestination::new(column, values)],
+            )
+            .map_err(table_error)
+    }
 }
 
 /// The receptors of each antenna `baselines` name, through the feed pair
@@ -1281,6 +1297,7 @@ fn partition_receptors(
     pair: [i32; 2],
     window: i32,
 ) -> Result<BTreeMap<AntennaId, Receptors>, ObservationError> {
+    use std::collections::btree_map::Entry;
     let mut receptors = BTreeMap::new();
     for baseline in baselines {
         for (antenna, feed) in [(baseline.antenna1, pair[0]), (baseline.antenna2, pair[1])] {
@@ -1288,13 +1305,16 @@ fn partition_receptors(
             let Some(own) = feeds.receptors(id, feed, window) else {
                 continue;
             };
-            if receptors
-                .insert(antenna, own.clone())
-                .is_some_and(|known| &known != own)
-            {
-                return Err(ObservationError::Unsupported {
-                    what: "an MSv2 antenna with different receptors through its two feeds",
-                });
+            match receptors.entry(antenna) {
+                Entry::Vacant(slot) => {
+                    slot.insert(own.clone());
+                }
+                Entry::Occupied(slot) if pair[0] != pair[1] && slot.get() != own => {
+                    return Err(ObservationError::Unsupported {
+                        what: "an MSv2 antenna with different receptors through its two feeds",
+                    });
+                }
+                Entry::Occupied(_) => {}
             }
         }
     }
@@ -1356,70 +1376,6 @@ impl Observation for Msv2Observation {
             Some(&grid.scan_per_time),
             fields,
         )
-    }
-}
-
-#[derive(Clone, Copy)]
-enum SpectrumProbe {
-    Bounded,
-    AllowMaterialization,
-}
-
-/// Whether MAIN's `column` holds content at `row`, as casacore's
-/// `TableColumn::hasContent` tells, by which CASA's `VisibilityIteratorImpl2`
-/// picks `WEIGHT_SPECTRUM` and `SIGMA_SPECTRUM` over `WEIGHT` and `SIGMA`
-/// (`weightSpectrumExists`, `sigmaSpectrumExists`): the column is there,
-/// the cell is defined, and no axis of it is empty. CASA asks at the first
-/// row of the rows it iterates: for `WEIGHT_SPECTRUM` again at each new
-/// spectral window, for `SIGMA_SPECTRUM` once per MeasurementSet. A column
-/// added and never filled holds none.
-fn has_content(
-    main: &casa_tables::Table,
-    column: &str,
-    row: usize,
-    probe: SpectrumProbe,
-    grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
-) -> Result<bool, ObservationError> {
-    if row >= main.row_count()
-        || !main
-            .schema()
-            .is_some_and(|schema| schema.contains_column(column))
-    {
-        return Ok(false);
-    }
-    let Ok(cells) = main.column_accessor(column) else {
-        return Ok(true);
-    };
-    match cells.array_cell_has_content_uncached(row) {
-        Ok(has_content) => Ok(has_content),
-        // A selected value read may materialize every row and every
-        // unrelated column. Only unrestricted opens can use that fallback.
-        Err(casa_tables::TableError::ArrayShapeUnavailable { .. }) => {
-            match cells.probe_taql_array_content(row, grant) {
-                Ok(Some(content)) => return Ok(content),
-                Ok(None) if matches!(probe, SpectrumProbe::Bounded) => {
-                    return Err(ObservationError::InvalidRequest {
-                        reason: format!(
-                            "cannot bound the memory needed to inspect {column} at MAIN row {row} during a budgeted MSv2 open (#1041)"
-                        ),
-                    });
-                }
-                Ok(None) => {}
-                Err(casa_tables::ArrayProbeError::Refused(error)) => return Err(error),
-                // As for a failed header read, leave the error for the
-                // spectral read. A larger retry cannot repair storage.
-                Err(casa_tables::ArrayProbeError::Read(_)) => return Ok(true),
-            }
-            let Ok(values) = cells.array_cells_owned_uncached(&[row]) else {
-                return Ok(true);
-            };
-            Ok(values.first().and_then(Option::as_ref).is_some_and(|cell| {
-                let shape = cell.shape();
-                !shape.is_empty() && !shape.contains(&0)
-            }))
-        }
-        // Let the subsequent spectral read report corrupt or missing storage.
-        Err(_) => Ok(true),
     }
 }
 
