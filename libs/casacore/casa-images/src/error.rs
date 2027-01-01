@@ -177,4 +177,20 @@ mod tests {
         let e = ImageError::ReadOnly("ImageExpr");
         assert_eq!(e.to_string(), "ImageExpr is read-only");
     }
+
+    #[test]
+    fn interrupted_and_table_error_conversions_preserve_variants() {
+        assert!(matches!(
+            ImageError::from(LatticeError::Interrupted),
+            ImageError::Interrupted
+        ));
+        assert!(matches!(
+            ImageError::from(RobustStatsError::Interrupted),
+            ImageError::Interrupted
+        ));
+        assert!(matches!(
+            ImageError::from(TableError::Storage("io".into())),
+            ImageError::Table(_)
+        ));
+    }
 }

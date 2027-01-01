@@ -87,6 +87,14 @@ pub(super) fn fill_prepared_row_buffer(
     row: &mut RecordValue,
     row_index: usize,
 ) -> Result<(), TableError> {
+    let aligned = row.fields().len() == slots.len()
+        && slots
+            .iter()
+            .zip(row.fields().iter())
+            .all(|(slot, field)| field.name == slot.column);
+    if !aligned {
+        *row = prepared_row_record(slots);
+    }
     let fields = row.fields_mut();
     for (slot, field) in slots.iter().zip(fields.iter_mut()) {
         field.value = load_prepared_row_value(table, row_index, slot)?;
@@ -117,40 +125,86 @@ pub(super) fn current_prepared_row_index(row_index: Option<usize>) -> Result<usi
     })
 }
 
+fn validate_prepared_slot_value(
+    row_index: usize,
+    slot: &PreparedRowSlot,
+    value: &Value,
+) -> Result<(), TableError> {
+    validate_cell_against_schema_column(row_index, &slot.schema_column, Some(value))?;
+    match (slot.kind, value) {
+        (PreparedRowSlotKind::Scalar, Value::Scalar(_))
+        | (PreparedRowSlotKind::Array, Value::Array(_)) => Ok(()),
+        (PreparedRowSlotKind::Scalar, value) => Err(TableError::ColumnTypeMismatch {
+            row_index,
+            column: slot.column.clone(),
+            expected: "scalar",
+            found: value.kind(),
+        }),
+        (PreparedRowSlotKind::Array, value) => Err(TableError::ColumnTypeMismatch {
+            row_index,
+            column: slot.column.clone(),
+            expected: "array",
+            found: value.kind(),
+        }),
+    }
+}
+
 pub(super) fn flush_prepared_row_buffer(
     table: &mut Table,
     slots: &[PreparedRowSlot],
     row: &RecordValue,
     row_index: usize,
 ) -> Result<(), TableError> {
-    for (slot, field) in slots.iter().zip(row.fields().iter()) {
-        validate_cell_against_schema_column(row_index, &slot.schema_column, Some(&field.value))?;
-        match (slot.kind, &field.value) {
-            (PreparedRowSlotKind::Scalar, Value::Scalar(value)) => {
-                table.write_scalar_cell_bound(row_index, &slot.column, value.clone())?;
-            }
-            (PreparedRowSlotKind::Array, Value::Array(value)) => {
-                table.write_array_cell_bound(row_index, &slot.column, value.clone())?;
-            }
-            (PreparedRowSlotKind::Scalar, value) => {
-                return Err(TableError::ColumnTypeMismatch {
+    let fields = row.fields();
+    if fields.len() != slots.len() {
+        for slot in slots {
+            if row.get(&slot.column).is_none() {
+                return Err(TableError::ColumnNotFound {
                     row_index,
                     column: slot.column.clone(),
-                    expected: "scalar",
-                    found: value.kind(),
-                });
-            }
-            (PreparedRowSlotKind::Array, value) => {
-                return Err(TableError::ColumnTypeMismatch {
-                    row_index,
-                    column: slot.column.clone(),
-                    expected: "array",
-                    found: value.kind(),
                 });
             }
         }
+        for field in fields {
+            if !slots.iter().any(|slot| slot.column == field.name) {
+                return Err(TableError::RowContainsUnknownColumn {
+                    row_index,
+                    column: field.name.clone(),
+                });
+            }
+        }
+        return Err(TableError::Schema(format!(
+            "prepared row {row_index} has {} fields; expected {}",
+            fields.len(),
+            slots.len()
+        )));
     }
-    Ok(())
+    for (slot, field) in slots.iter().zip(fields.iter()) {
+        if field.name != slot.column {
+            return Err(TableError::RowContainsUnknownColumn {
+                row_index,
+                column: field.name.clone(),
+            });
+        }
+        validate_prepared_slot_value(row_index, slot, &field.value)?;
+    }
+
+    let auto_unlock = table.begin_buffered_mutation("flush_prepared_row")?;
+    let result = (|| {
+        for (slot, field) in slots.iter().zip(fields.iter()) {
+            match (slot.kind, &field.value) {
+                (PreparedRowSlotKind::Scalar, Value::Scalar(value)) => {
+                    table.write_scalar_cell_bound(row_index, &slot.column, value.clone())?;
+                }
+                (PreparedRowSlotKind::Array, Value::Array(value)) => {
+                    table.write_array_cell_bound(row_index, &slot.column, value.clone())?;
+                }
+                _ => unreachable!("prepared slot value validated before flush"),
+            }
+        }
+        Ok(())
+    })();
+    table.finish_write_operation(auto_unlock, result)
 }
 
 impl<'a> TableRow<'a> {
@@ -217,7 +271,13 @@ impl<'a> TableRowMut<'a> {
     /// Call [`PreparedTableRowMut::flush`] after the final mutation so the
     /// last loaded row is written back through the table accessor layer.
     pub fn prepare(self, columns: &[&str]) -> Result<PreparedTableRowMut<'a>, TableError> {
-        for column in columns {
+        let mut seen = HashSet::with_capacity(columns.len());
+        for &column in columns {
+            if !seen.insert(column) {
+                return Err(TableError::Storage(format!(
+                    "prepared mutable row contains duplicate column '{column}'"
+                )));
+            }
             self.table.require_writable_column(column)?;
         }
         let (slots, column_indices) = compile_prepared_row_slots(self.table, columns)?;
@@ -280,9 +340,8 @@ impl<'a> TableRowMut<'a> {
 impl PreparedRowAppender<'_> {
     /// Append one row through this schema proof.
     pub fn append(&mut self, row: RecordValue) -> Result<(), TableError> {
-        let row_index = self.table.row_count();
-        validate_row_against_schema(row_index, &row, &self.schema)?;
-        self.table.append_row_bound(row)
+        self.table
+            .append_row_inner("append_row_bound", row, Some(&self.schema))
     }
 
     /// Append a sequence of rows, stopping before the first invalid row.
@@ -364,6 +423,14 @@ impl<'a> PreparedTableRow<'a> {
             .ok_or_else(|| TableError::SchemaColumnUnknown {
                 column: format!("#{slot_index}"),
             })?;
+        if slot.kind != PreparedRowSlotKind::Scalar {
+            return Err(TableError::ColumnTypeMismatch {
+                row_index,
+                column: slot.column.clone(),
+                expected: "scalar",
+                found: ValueKind::Array,
+            });
+        }
         if let Some(rows) = self.cached_rows.as_ref() {
             let row = rows.get(row_index).ok_or(TableError::RowOutOfBounds {
                 row_index,
@@ -383,15 +450,7 @@ impl<'a> PreparedTableRow<'a> {
                 }),
             };
         }
-        match slot.kind {
-            PreparedRowSlotKind::Scalar => self.table.get_scalar_cell(row_index, &slot.column),
-            PreparedRowSlotKind::Array => Err(TableError::ColumnTypeMismatch {
-                row_index,
-                column: slot.column.clone(),
-                expected: "scalar",
-                found: ValueKind::Array,
-            }),
-        }
+        self.table.get_scalar_cell(row_index, &slot.column)
     }
 
     /// Returns the array value for `slot_index` in the current row without cloning.
@@ -403,6 +462,14 @@ impl<'a> PreparedTableRow<'a> {
             .ok_or_else(|| TableError::SchemaColumnUnknown {
                 column: format!("#{slot_index}"),
             })?;
+        if slot.kind != PreparedRowSlotKind::Array {
+            return Err(TableError::ColumnTypeMismatch {
+                row_index,
+                column: slot.column.clone(),
+                expected: "array",
+                found: ValueKind::Scalar,
+            });
+        }
         if let Some(rows) = self.cached_rows.as_ref() {
             let row = rows.get(row_index).ok_or(TableError::RowOutOfBounds {
                 row_index,
@@ -422,15 +489,7 @@ impl<'a> PreparedTableRow<'a> {
                 }),
             };
         }
-        match slot.kind {
-            PreparedRowSlotKind::Array => self.table.get_array_cell(row_index, &slot.column),
-            PreparedRowSlotKind::Scalar => Err(TableError::ColumnTypeMismatch {
-                row_index,
-                column: slot.column.clone(),
-                expected: "array",
-                found: ValueKind::Scalar,
-            }),
-        }
+        self.table.get_array_cell(row_index, &slot.column)
     }
 }
 
@@ -474,6 +533,7 @@ impl<'a> PreparedTableRowMut<'a> {
             .require_row_index_without_loading_rows(row_index)?;
         if self.row_index != Some(row_index) || !self.row_materialized {
             self.flush()?;
+            self.row_materialized = false;
             fill_prepared_row_buffer(self.table, &self.slots, &mut self.row, row_index)?;
             self.row_index = Some(row_index);
             self.row_materialized = true;
@@ -517,46 +577,53 @@ impl<'a> PreparedTableRowMut<'a> {
     /// values and do not need a materialized row buffer.
     pub fn set_value_at(&mut self, slot_index: usize, value: Value) -> Result<(), TableError> {
         let row_index = current_prepared_row_index(self.row_index)?;
-        if self.dirty
-            && self.row_materialized
-            && let Some(field) = self.row.fields_mut().get_mut(slot_index)
-        {
-            field.value = value;
-            return Ok(());
-        }
         let slot = self
             .slots
             .get(slot_index)
             .ok_or_else(|| TableError::SchemaColumnUnknown {
                 column: format!("#{slot_index}"),
             })?;
-        validate_cell_against_schema_column(row_index, &slot.schema_column, Some(&value))?;
-        if self.row_materialized
-            && let Some(field) = self.row.fields_mut().get_mut(slot_index)
-        {
-            field.value = value.clone();
+        validate_prepared_slot_value(row_index, slot, &value)?;
+        if self.dirty && self.row_materialized {
+            if let Some(field) = self
+                .row
+                .fields_mut()
+                .get_mut(slot_index)
+                .filter(|field| field.name == slot.column)
+            {
+                field.value = value;
+                return Ok(());
+            }
+            let target =
+                self.row
+                    .get_mut(&slot.column)
+                    .ok_or_else(|| TableError::ColumnNotFound {
+                        row_index,
+                        column: slot.column.clone(),
+                    })?;
+            *target = value;
+            return Ok(());
         }
+        let cached_copy = self.row_materialized.then(|| value.clone());
         match (slot.kind, value) {
             (PreparedRowSlotKind::Scalar, Value::Scalar(value)) => self
                 .table
-                .write_scalar_cell_bound(row_index, &slot.column, value),
-            (PreparedRowSlotKind::Array, Value::Array(value)) => {
-                self.table
-                    .write_array_cell_bound(row_index, &slot.column, value)
-            }
-            (PreparedRowSlotKind::Scalar, value) => Err(TableError::ColumnTypeMismatch {
-                row_index,
-                column: slot.column.clone(),
-                expected: "scalar",
-                found: value.kind(),
-            }),
-            (PreparedRowSlotKind::Array, value) => Err(TableError::ColumnTypeMismatch {
-                row_index,
-                column: slot.column.clone(),
-                expected: "array",
-                found: value.kind(),
-            }),
+                .write_scalar_cell_bound(row_index, &slot.column, value)?,
+            (PreparedRowSlotKind::Array, Value::Array(value)) => self
+                .table
+                .write_array_cell_bound(row_index, &slot.column, value)?,
+            _ => unreachable!("prepared slot value validated before write"),
         }
+        if let Some(cached) = cached_copy
+            && let Some(field) = self
+                .row
+                .fields_mut()
+                .get_mut(slot_index)
+                .filter(|field| field.name == slot.column)
+        {
+            field.value = cached;
+        }
+        Ok(())
     }
 }
 
@@ -574,8 +641,23 @@ pub(super) fn required_scalar_column_values(
 pub(super) fn required_scalar_column_values_from_optional_scalars(
     values: &[Option<ScalarValue>],
     column: &str,
+    schema: Option<&TableSchema>,
 ) -> Result<RequiredScalarColumnValues, TableError> {
     let Some(first) = values.iter().find_map(|value| value.as_ref()) else {
+        if values.is_empty()
+            && let Some(schema_column) = schema.and_then(|schema| schema.column(column))
+            && matches!(schema_column.column_type(), ColumnType::Scalar)
+        {
+            return match schema_column.data_type() {
+                Some(PrimitiveType::Bool) => Ok(RequiredScalarColumnValues::Bool(Vec::new())),
+                Some(PrimitiveType::Int32) => Ok(RequiredScalarColumnValues::Int32(Vec::new())),
+                Some(PrimitiveType::Float32) => Ok(RequiredScalarColumnValues::Float32(Vec::new())),
+                Some(PrimitiveType::Float64) => Ok(RequiredScalarColumnValues::Float64(Vec::new())),
+                other => Err(TableError::Storage(format!(
+                    "required scalar column {column} has unsupported type {other:?}"
+                ))),
+            };
+        }
         return Err(TableError::Storage(format!(
             "required scalar column {column} has no values"
         )));
@@ -630,6 +712,31 @@ pub(super) fn required_scalar_column_values_from_optional_scalars(
             other.primitive_type()
         ))),
     }
+}
+
+pub(super) fn validate_required_scalar_destination_schema(
+    schema_column: &ColumnSchema,
+    destination: &RequiredScalarColumnDestination<'_>,
+) -> Result<(), TableError> {
+    let column = schema_column.name();
+    if !matches!(schema_column.column_type(), ColumnType::Scalar) {
+        return Err(TableError::Storage(format!(
+            "required scalar column {column} is not a scalar column"
+        )));
+    }
+    let expected = match destination.values {
+        RequiredScalarColumnValuesMut::Bool(_) => PrimitiveType::Bool,
+        RequiredScalarColumnValuesMut::Int32(_) => PrimitiveType::Int32,
+        RequiredScalarColumnValuesMut::Float32(_) => PrimitiveType::Float32,
+        RequiredScalarColumnValuesMut::Float64(_) => PrimitiveType::Float64,
+    };
+    if schema_column.data_type() != Some(expected) {
+        return Err(TableError::Storage(format!(
+            "required scalar column {column} has type {:?}, expected {expected:?}",
+            schema_column.data_type()
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn fill_required_scalar_destination_from_optional_scalars(
@@ -836,5 +943,346 @@ mod required_scalar_into_tests {
         assert_eq!(ant, vec![0, 42]);
         assert_eq!(times, vec![10.0, 12.0]);
         assert_eq!(flags, vec![false, false]);
+    }
+
+    #[test]
+    fn required_scalar_fill_and_fallback_reject_non_scalar_on_resident_empty_selections() {
+        use crate::RequiredScalarColumnValuesMut::{Float64, Int32};
+        use casa_core::ArrayValue;
+
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("TIME", PrimitiveType::Float64),
+            ColumnSchema::array_fixed("UVW", PrimitiveType::Float64, vec![3]),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema.clone());
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(10.0))),
+                RecordField::new(
+                    "UVW",
+                    Value::Array(ArrayValue::from_f64_vec(vec![1.0, 2.0, 3.0])),
+                ),
+            ]))
+            .unwrap();
+
+        let mut floats = vec![99.0];
+        let err = table
+            .required_scalar_columns_for_rows_into(
+                &[],
+                &mut [RequiredScalarColumnDestination::new(
+                    "UVW",
+                    Float64(&mut floats),
+                )],
+            )
+            .unwrap_err();
+        assert!(matches!(err, TableError::Storage(msg) if msg.contains("UVW")));
+        assert_eq!(floats, vec![99.0]);
+
+        let mut ints = vec![7];
+        let err = table
+            .required_scalar_columns_for_rows_into(
+                &[],
+                &mut [RequiredScalarColumnDestination::new(
+                    "TIME",
+                    Int32(&mut ints),
+                )],
+            )
+            .unwrap_err();
+        assert!(matches!(err, TableError::Storage(msg) if msg.contains("TIME")));
+        assert_eq!(ints, vec![7]);
+
+        assert_eq!(
+            required_scalar_column_values_from_optional_scalars(&[], "TIME", Some(&schema))
+                .unwrap(),
+            RequiredScalarColumnValues::Float64(Vec::new())
+        );
+    }
+
+    #[test]
+    fn add_row_and_appender_preserve_empty_dirty_cells_and_mapped_views() {
+        use crate::DataManagerKind;
+        use casa_core::{ArrayValue, Complex64};
+        use ndarray::{ArrayD, IxDyn};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mapped_append");
+        let schema = TableSchema::new(vec![
+            ColumnSchema::array_fixed("wide", PrimitiveType::Complex64, vec![2]),
+            ColumnSchema::array_fixed("view", PrimitiveType::Complex32, vec![2]),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        table.bind_mapped_array_column("view", "wide").unwrap();
+
+        let row0 = RecordValue::new(vec![RecordField::new(
+            "wide",
+            Value::Array(ArrayValue::Complex64(ArrayD::from_elem(
+                IxDyn(&[2]),
+                Complex64::new(1.5, -2.5),
+            ))),
+        )]);
+        table.add_row(row0.clone()).unwrap();
+        {
+            let mut appender = table.prepare_row_appender().unwrap();
+            appender.append(row0.clone()).unwrap();
+        }
+        assert_eq!(table.row_count(), 2);
+        table
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+
+        #[cfg(unix)]
+        {
+            use crate::{LockMode, LockOptions, LockType};
+            let mut locked = Table::open_with_lock(
+                TableOptions::new(&path),
+                LockOptions::new(LockMode::UserLocking),
+            )
+            .unwrap();
+            assert!(locked.lock(LockType::Write, 1).unwrap());
+            locked.add_row(row0).unwrap();
+            let dirty = locked.inner.dirty_changes().unwrap();
+            assert!(
+                dirty.cells.is_empty(),
+                "fully-defined append must not pollute dirty.cells"
+            );
+            assert_eq!(dirty.appended_from, Some(2));
+            locked.unlock().unwrap();
+            let reopened = Table::open(TableOptions::new(&path)).unwrap();
+            assert_eq!(reopened.row_count(), 3);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bound_writes_and_row_mut_enforce_user_and_auto_locking() {
+        use crate::{DataManagerKind, LockMode, LockOptions, LockType, RowRange};
+        use casa_core::ArrayValue;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bound_locks");
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::array_fixed("vis", PrimitiveType::Float32, vec![2]),
+        ])
+        .unwrap();
+        let mut src = Table::with_schema(schema);
+        src.add_row(RecordValue::new(vec![
+            RecordField::new("id", Value::Scalar(ScalarValue::Int32(1))),
+            RecordField::new(
+                "vis",
+                Value::Array(ArrayValue::from_f32_vec(vec![1.0, 2.0])),
+            ),
+        ]))
+        .unwrap();
+        src.save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+
+        // UserLocking without write lock must reject prepared writes and row_mut.
+        let mut user = Table::open_with_lock(
+            TableOptions::new(&path),
+            LockOptions::new(LockMode::UserLocking),
+        )
+        .unwrap();
+        assert!(matches!(
+            user.row_accessor_mut().row_mut(0),
+            Err(TableError::LockFailed { .. })
+        ));
+        {
+            let mut prepared = user.row_accessor_mut().prepare(&["id", "vis"]).unwrap();
+            prepared.load(0).unwrap();
+            assert!(matches!(
+                prepared.set_value_at(0, Value::Scalar(ScalarValue::Int32(9))),
+                Err(TableError::LockFailed { .. })
+            ));
+            // Failed set_value_at must leave the loaded buffer untouched.
+            assert_eq!(
+                prepared.row().unwrap().fields()[0].value,
+                Value::Scalar(ScalarValue::Int32(1))
+            );
+            prepared.row_mut().unwrap().fields_mut()[0].value =
+                Value::Scalar(ScalarValue::Int32(9));
+            assert!(matches!(
+                prepared.flush(),
+                Err(TableError::LockFailed { .. })
+            ));
+        }
+
+        // AutoLocking automatically locks, writes, flushes, and releases.
+        let mut auto = Table::open_with_lock(
+            TableOptions::new(&path),
+            LockOptions::new(LockMode::AutoLocking),
+        )
+        .unwrap();
+        {
+            let mut prepared = auto.row_accessor_mut().prepare(&["id", "vis"]).unwrap();
+            prepared.seek(0).unwrap();
+            prepared
+                .set_value_at(0, Value::Scalar(ScalarValue::Int32(42)))
+                .unwrap();
+            prepared
+                .set_value_at(1, Value::Array(ArrayValue::from_f32_vec(vec![5.0, 6.0])))
+                .unwrap();
+        }
+        assert!(!auto.has_lock(LockType::Write));
+        let verify = Table::open(TableOptions::new(&path)).unwrap();
+        assert_eq!(verify.get_scalar_cell(0, "id"), Ok(&ScalarValue::Int32(42)));
+        assert_eq!(
+            verify.get_array_cell(0, "vis"),
+            Ok(&ArrayValue::from_f32_vec(vec![5.0, 6.0]))
+        );
+
+        // Construction descriptor row_mut reports 0 rows without clobbering row_count.
+        let mut construction =
+            Table::open_metadata_for_construction(TableOptions::new(&path), 4).unwrap();
+        assert_eq!(
+            construction.row_accessor_mut().row_mut(0),
+            Err(TableError::RowOutOfBounds {
+                row_index: 0,
+                row_count: 0,
+            })
+        );
+        assert_eq!(construction.row_count(), 4);
+
+        // Empty put_column_range still enforces writability on mapped views.
+        let mut mapped = Table::with_schema(
+            TableSchema::new(vec![
+                ColumnSchema::array_fixed("wide", PrimitiveType::Complex64, vec![1]),
+                ColumnSchema::array_fixed("view", PrimitiveType::Complex32, vec![1]),
+            ])
+            .unwrap(),
+        );
+        mapped.bind_mapped_array_column("view", "wide").unwrap();
+        assert!(matches!(
+            mapped.put_column_range("view", RowRange::new(0, 0), std::iter::empty()),
+            Err(TableError::Storage(_))
+        ));
+    }
+
+    #[test]
+    fn prepared_row_mut_validation_load_failure_flush_atomicity_and_duplicates() {
+        use casa_core::ArrayValue;
+
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::array_variable("vis", PrimitiveType::Float32, Some(1)),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("id", Value::Scalar(ScalarValue::Int32(1))),
+                RecordField::new(
+                    "vis",
+                    Value::Array(ArrayValue::from_f32_vec(vec![1.0, 2.0])),
+                ),
+            ]))
+            .unwrap();
+        // Row 1 has undefined vis.
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "id",
+                Value::Scalar(ScalarValue::Int32(2)),
+            )]))
+            .unwrap();
+
+        // Duplicate columns rejected on mutable prepare.
+        assert!(matches!(
+            table.row_accessor_mut().prepare(&["id", "id"]),
+            Err(TableError::Storage(_))
+        ));
+
+        {
+            let mut prepared = table.row_accessor_mut().prepare(&["id", "vis"]).unwrap();
+            prepared.load(0).unwrap();
+
+            // F4a: dirty buffer must still validate set_value_at.
+            let _ = prepared.row_mut().unwrap();
+            assert!(matches!(
+                prepared.set_value_at(0, Value::Scalar(ScalarValue::Float64(9.0))),
+                Err(TableError::PrimitiveTypeMismatch { .. })
+            ));
+            assert_eq!(
+                prepared.row().unwrap().fields()[0].value,
+                Value::Scalar(ScalarValue::Int32(1))
+            );
+
+            // F4c: flush validates all slots before writing any slot.
+            {
+                let row = prepared.row_mut().unwrap();
+                row.fields_mut()[0].value = Value::Scalar(ScalarValue::Int32(77));
+                row.fields_mut()[1].value = Value::Scalar(ScalarValue::Bool(true));
+            }
+            assert!(matches!(
+                prepared.flush(),
+                Err(TableError::ColumnTypeMismatch { .. })
+            ));
+            // Revert slot 1 and verify renaming a field is also rejected atomically.
+            {
+                let row = prepared.row_mut().unwrap();
+                row.fields_mut()[1].value = Value::Array(ArrayValue::from_f32_vec(vec![3.0]));
+                row.fields_mut()[1].name = "other".to_string();
+            }
+            assert!(matches!(
+                prepared.flush(),
+                Err(TableError::RowContainsUnknownColumn { .. })
+            ));
+        }
+        // Slot 0 must NOT have been partially written to row 0.
+        assert_eq!(table.get_scalar_cell(0, "id"), Ok(&ScalarValue::Int32(1)));
+
+        // F4b: failed load(1) must not leave a hybrid Frankenstein row buffer.
+        {
+            let mut prepared = table.row_accessor_mut().prepare(&["id", "vis"]).unwrap();
+            prepared.load(0).unwrap();
+            assert!(matches!(
+                prepared.load(1),
+                Err(TableError::ColumnNotFound { row_index: 1, .. })
+            ));
+            assert!(prepared.row().is_none());
+            assert!(prepared.row_mut().is_none());
+        }
+        assert_eq!(table.get_scalar_cell(0, "id"), Ok(&ScalarValue::Int32(1)));
+    }
+
+    #[test]
+    fn prepared_row_reader_reports_type_mismatch_for_undefined_lazy_cells() {
+        use crate::DataManagerKind;
+        use casa_core::{ArrayValue, ValueKind};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lazy_prepared_mismatch");
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::array_variable("vis", PrimitiveType::Float32, Some(1)),
+        ])
+        .unwrap();
+        let mut src = Table::with_schema(schema);
+        src.add_row(RecordValue::new(vec![
+            RecordField::new("id", Value::Scalar(ScalarValue::Int32(1))),
+            RecordField::new("vis", Value::Array(ArrayValue::from_f32_vec(vec![1.0]))),
+        ]))
+        .unwrap();
+        src.add_row(RecordValue::new(vec![RecordField::new(
+            "id",
+            Value::Scalar(ScalarValue::Int32(2)),
+        )]))
+        .unwrap();
+        src.save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+
+        let lazy = Table::open(TableOptions::new(&path)).unwrap();
+        let mut prepared = lazy.row_accessor().prepare(&["id", "vis"]).unwrap();
+        prepared.load(1).unwrap();
+        assert!(matches!(
+            prepared.scalar_at(1),
+            Err(TableError::ColumnTypeMismatch {
+                row_index: 1,
+                expected: "scalar",
+                found: ValueKind::Array,
+                ..
+            })
+        ));
     }
 }

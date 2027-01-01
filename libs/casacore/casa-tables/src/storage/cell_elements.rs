@@ -170,6 +170,9 @@ pub(super) fn for_each_element<'a, T: Element + 'a>(
 /// Pack a cell directly into its bit range. A replacement can encounter
 /// existing set bits, including in the part an undefined cell leaves empty.
 pub(super) fn encode_bools(dst: &mut [u8], offset: usize, cell: Cell<'_>, nrelem: usize) {
+    let end = offset
+        .checked_add(nrelem)
+        .expect("bool bit range overflows usize");
     let mut next = offset;
     let mut put = |value: &bool| {
         write_bool_bits(dst, next, std::slice::from_ref(value));
@@ -191,7 +194,7 @@ pub(super) fn encode_bools(dst: &mut [u8], offset: usize, cell: Cell<'_>, nrelem
     } else {
         for_each_element::<bool>(cell, nrelem, |_, value| put(value));
     }
-    for bit in next..offset + nrelem {
+    for bit in next..end {
         write_bool_bits(dst, bit, &[false]);
     }
 }
@@ -204,7 +207,10 @@ pub(super) fn encode_elements<T: Canonical>(
     nrelem: usize,
     big_endian: bool,
 ) {
-    dst[..T::BYTES * nrelem].fill(0);
+    let byte_len = T::BYTES
+        .checked_mul(nrelem)
+        .expect("cell byte length overflows usize");
+    dst[..byte_len].fill(0);
     for_each_element::<T>(cell, nrelem, |index, &element| {
         element.put(&mut dst[index * T::BYTES..], big_endian);
     });
@@ -365,5 +371,101 @@ mod tests {
             false,
         );
         assert_eq!(encoded, [0; 8]);
+    }
+
+    #[test]
+    fn three_dimensional_array_encodes_in_fortran_order() {
+        let values = (0..12i32).collect::<Vec<_>>();
+        let array =
+            ArrayValue::Int32(ArrayD::from_shape_vec(IxDyn(&[2, 3, 2]), values).expect("shape"));
+        let mut encoded = vec![0u8; 48];
+        assert!(encode_fixed_cell(
+            &mut encoded,
+            Cell::Array(&array),
+            CasacoreDataType::TpInt,
+            12,
+            false,
+        ));
+        let elements: Vec<i32> = encoded
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| i32::from_le_bytes(*bytes))
+            .collect();
+        // Shape [2, 3, 2] C-order has array[i, j, k] = i*6 + j*2 + k.
+        // Fortran order iterates i fastest, then j, then k.
+        assert_eq!(elements, [0, 6, 2, 8, 4, 10, 1, 7, 3, 9, 5, 11]);
+    }
+
+    #[test]
+    fn fortran_layout_bool_matrix_fast_path_and_lengths() {
+        use ndarray::ShapeBuilder;
+
+        // Fortran-ordered [2, 3] matrix whose transpose is C-contiguous.
+        let flags = ArrayD::from_shape_vec(
+            IxDyn(&[2, 3]).f(),
+            vec![true, false, true, true, false, true],
+        )
+        .unwrap();
+        let mut exact = [0u8; 2];
+        encode_bools(
+            &mut exact,
+            1,
+            Cell::Array(&ArrayValue::Bool(flags.clone())),
+            6,
+        );
+        // Bits at offsets 1..=6: 1, 0, 1, 1, 0, 1 => binary 0b0101_1010 = 0x5a.
+        assert_eq!(exact, [0x5a, 0x00]);
+
+        // Longer nrelem clears trailing bits beyond the 6 matrix elements.
+        let mut padded = [0xff; 2];
+        encode_bools(
+            &mut padded,
+            4,
+            Cell::Array(&ArrayValue::Bool(flags.clone())),
+            8,
+        );
+        // Offsets 4..10 = 1,0,1,1,0,1; offsets 10..12 = 0,0; preserved 0..4=1111, 12..16=1111.
+        // Low byte: bits 0..4=1111, bits 4..8=1,0,1,1 => 0b1101_1111 = 0xdf.
+        // High byte: bits 0..2=0,1, bits 2..4=0,0, bits 4..8=1111 => 0b1111_0010 = 0xf2.
+        assert_eq!(padded, [0xdf, 0xf2]);
+
+        // Zero nrelem is a no-op even on an empty destination.
+        let mut empty = [];
+        encode_bools(&mut empty, 0, Cell::Array(&ArrayValue::Bool(flags)), 0);
+    }
+
+    #[test]
+    fn encode_fixed_cell_returns_false_for_non_fixed_types() {
+        for data_type in [
+            CasacoreDataType::TpBool,
+            CasacoreDataType::TpString,
+            CasacoreDataType::TpChar,
+            CasacoreDataType::TpRecord,
+        ] {
+            let mut dst = [0xaa; 8];
+            assert!(!encode_fixed_cell(
+                &mut dst,
+                Cell::Undefined,
+                data_type,
+                2,
+                true
+            ));
+            assert_eq!(dst, [0xaa; 8]);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "bool bit range overflows usize")]
+    fn encode_bools_panics_on_bit_range_overflow() {
+        let mut dst = [0u8; 1];
+        encode_bools(&mut dst, usize::MAX, Cell::Undefined, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "cell byte length overflows usize")]
+    fn encode_elements_panics_on_byte_length_overflow() {
+        let mut dst = [0u8; 4];
+        encode_elements::<u32>(&mut dst, Cell::Undefined, usize::MAX, false);
     }
 }

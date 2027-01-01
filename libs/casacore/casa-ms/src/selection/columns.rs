@@ -50,15 +50,6 @@ impl SelectedRowColumns {
 }
 
 pub(super) fn load_field_ids(table: &Table, rows: &[usize]) -> MsResult<Vec<i32>> {
-    let mut field_ids = Vec::new();
-    let mut destinations = [RequiredScalarColumnDestination::new(
-        "FIELD_ID",
-        RequiredScalarColumnValuesMut::Int32(&mut field_ids),
-    )];
-    if project_required_scalars(table, rows, &mut destinations) {
-        return Ok(field_ids);
-    }
-    drop(field_ids);
     load_i32_column(table, "FIELD_ID", rows)
 }
 
@@ -81,6 +72,9 @@ fn project_required_scalars(
 /// Read the three baseline coordinates of each supplied MAIN row in selection order.
 pub fn load_uvw_column(table: &Table, rows: &[usize]) -> MsResult<Vec<[f64; 3]>> {
     let accessor = table.column_accessor("UVW")?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
     if let Ok(cells) = accessor.array_cells_1d_typed_uncached(rows) {
         let SelectedArray1DCells::Float64(values) = cells else {
             return Err(MsError::ColumnTypeMismatch {
@@ -106,7 +100,7 @@ pub fn load_uvw_column(table: &Table, rows: &[usize]) -> MsResult<Vec<[f64; 3]>>
         .into_iter()
         .zip(rows.iter().copied())
         .map(|(value, row)| match value {
-            Some(ArrayValue::Float64(values)) if values.len() == 3 => {
+            Some(ArrayValue::Float64(values)) if values.shape() == [3] => {
                 let values = values
                     .as_slice()
                     .ok_or_else(|| MsError::ColumnTypeMismatch {
@@ -121,7 +115,11 @@ pub fn load_uvw_column(table: &Table, rows: &[usize]) -> MsResult<Vec<[f64; 3]>>
                 column: format!("UVW[row={row}]"),
                 table: "MAIN".to_string(),
                 expected: "f64[3]".to_string(),
-                found: format!("f64[{}]", values.len()),
+                found: if values.ndim() == 1 {
+                    format!("f64[{}]", values.len())
+                } else {
+                    format!("f64{:?}", values.shape())
+                },
             }),
             Some(other) => Err(MsError::ColumnTypeMismatch {
                 column: format!("UVW[row={row}]"),
@@ -138,6 +136,15 @@ pub fn load_uvw_column(table: &Table, rows: &[usize]) -> MsResult<Vec<[f64; 3]>>
 }
 
 pub(crate) fn load_i32_column(table: &Table, column: &str, rows: &[usize]) -> MsResult<Vec<i32>> {
+    let mut values = Vec::new();
+    let mut destinations = [RequiredScalarColumnDestination::new(
+        column,
+        RequiredScalarColumnValuesMut::Int32(&mut values),
+    )];
+    if project_required_scalars(table, rows, &mut destinations) {
+        return Ok(values);
+    }
+    drop(values);
     table
         .column_accessor(column)?
         .scalar_cells_owned_for_rows(rows)?
@@ -289,6 +296,87 @@ mod tests {
         let error = SelectedRowColumns::read(&table, &[0]).err().unwrap();
         assert!(
             matches!(error, MsError::MissingColumn { column, .. } if column == "FLAG_ROW[row=0]")
+        );
+    }
+
+    #[test]
+    fn load_uvw_column_handles_empty_rows_on_disk_and_rejects_2d_shape() {
+        let directory = tempfile::tempdir().unwrap();
+        let disk_table = reopen_row(
+            &directory.path().join("uvw-disk"),
+            vec![ColumnSchema::array_fixed(
+                "UVW",
+                PrimitiveType::Float64,
+                vec![3],
+            )],
+            vec![RecordField::new(
+                "UVW",
+                Value::Array(ArrayValue::from_f64_vec(vec![1.0, 2.0, 3.0])),
+            )],
+            DataManagerKind::StandardStMan,
+        );
+        assert!(load_uvw_column(&disk_table, &[]).unwrap().is_empty());
+        assert_eq!(
+            load_uvw_column(&disk_table, &[0]).unwrap(),
+            vec![[1.0, 2.0, 3.0]]
+        );
+
+        let mut mem_2d = Table::with_schema(
+            TableSchema::new(vec![ColumnSchema::array_fixed(
+                "UVW",
+                PrimitiveType::Float64,
+                vec![3, 1],
+            )])
+            .unwrap(),
+        );
+        mem_2d
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "UVW",
+                Value::Array(ArrayValue::Float64(
+                    ndarray::ArrayD::from_shape_vec(vec![3, 1], vec![1.0, 2.0, 3.0]).unwrap(),
+                )),
+            )]))
+            .unwrap();
+        let err = load_uvw_column(&mem_2d, &[0]).unwrap_err();
+        assert!(
+            matches!(err, MsError::ColumnTypeMismatch { ref found, .. } if found == "f64[3, 1]"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn load_i32_column_reads_on_disk_and_preserves_missing_cell_diagnostic() {
+        let directory = tempfile::tempdir().unwrap();
+        let disk_table = reopen_row(
+            &directory.path().join("ddid-disk"),
+            vec![ColumnSchema::scalar("DATA_DESC_ID", PrimitiveType::Int32)],
+            vec![RecordField::new(
+                "DATA_DESC_ID",
+                Value::Scalar(ScalarValue::Int32(7)),
+            )],
+            DataManagerKind::StandardStMan,
+        );
+        assert_eq!(
+            load_i32_column(&disk_table, "DATA_DESC_ID", &[0]).unwrap(),
+            vec![7]
+        );
+
+        let mut undef_table = Table::with_schema(
+            TableSchema::new(vec![
+                ColumnSchema::scalar("DATA_DESC_ID", PrimitiveType::Int32)
+                    .with_options(ColumnOptions {
+                        undefined: true,
+                        ..ColumnOptions::default()
+                    })
+                    .unwrap(),
+            ])
+            .unwrap(),
+        );
+        undef_table.add_row(RecordValue::new(vec![])).unwrap();
+        let err = load_i32_column(&undef_table, "DATA_DESC_ID", &[0]).unwrap_err();
+        assert!(
+            matches!(err, MsError::MissingColumn { ref column, .. } if column == "DATA_DESC_ID[row=0]"),
+            "{err:?}"
         );
     }
 }

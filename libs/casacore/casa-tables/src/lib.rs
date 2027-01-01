@@ -10,7 +10,7 @@
 //! This crate is the Rust implementation of the **Casacore Table Data System
 //! (CTDS)**. It provides a native Rust API for creating, reading, writing, and
 //! persisting tables in the casacore on-disk format. Tables written by this
-//! crate can be read by C++ casacore and vice versa; the binary layout of both
+//! crate can be read by C++ casacore and vice versa; the binary layout of the
 //! supported storage managers is preserved exactly.
 //!
 //! # What is a casacore table?
@@ -45,7 +45,7 @@
 //! | [`ColumnSchema`] | Schema for a single column |
 //! | [`TableKind`] | Distinguish plain (disk-backed) from memory (transient) tables |
 //! | [`TableOptions`] | Bundle a filesystem path with a storage-manager choice |
-//! | [`DataManagerKind`] | Choose between `StManAipsIO` and `StandardStMan` |
+//! | [`DataManagerKind`] | Choose a casacore storage manager (e.g., `StManAipsIO`, `StandardStMan`, tiled, incremental) |
 //! | [`EndianFormat`] | Choose big-endian, little-endian, or host byte order |
 //! | [`RowRange`] | Select a contiguous or strided subset of rows |
 //! | [`LockMode`] | Choose a locking strategy (permanent, user, auto, none) |
@@ -332,7 +332,7 @@ pub use table::{
     StagedTiledColumnClone, StagedTiledComplex32Column, TiledColumnPatchSpec,
     TiledColumnPatchValues,
 };
-pub use table_path::{add_directory, lexical_absolute, strip_directory};
+pub use table_path::{add_directory, lexical_absolute, strip_directory, try_add_directory};
 
 /// `array`'s elements in casacore's (Fortran) order, the first axis
 /// fastest: its reversed axes in logical order, which is a contiguous walk

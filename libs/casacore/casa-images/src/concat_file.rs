@@ -178,10 +178,12 @@ impl ConcatManifest {
 pub(crate) fn update_misc_info(directory: &Path, misc: &RecordValue) -> Result<(), ImageError> {
     let named = directory.join(FILE);
     let target = named.canonicalize().map_err(io)?;
-    let parent = target.parent().expect("canonical manifest has a parent");
+    let parent = target.parent().ok_or_else(|| {
+        ImageError::Io("The concatenation manifest has no parent directory".into())
+    })?;
     let name = target
         .file_name()
-        .expect("canonical manifest has a filename");
+        .ok_or_else(|| ImageError::Io("The concatenation manifest has no filename".into()))?;
     casa_tables::publication::check_write_access(&target).map_err(io)?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
@@ -224,6 +226,12 @@ pub(crate) fn update_misc_info(directory: &Path, misc: &RecordValue) -> Result<(
 fn replace_misc_info(contents: &[u8], misc: &RecordValue) -> Result<Vec<u8>, ImageError> {
     let mut manifest: ConcatManifest = serde_json::from_slice(contents)
         .map_err(|error| ImageError::InvalidMetadata(error.to_string()))?;
+    if manifest.version != 1 {
+        return Err(ImageError::InvalidMetadata(format!(
+            "Unsupported imageconcat.json version {}",
+            manifest.version,
+        )));
+    }
     manifest.misc_info = Some(tool_metadata::encode(misc)?);
     manifest.to_bytes()
 }
@@ -238,4 +246,96 @@ fn default_temp_close() -> bool {
 
 fn first_version() -> u32 {
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::{RecordField, ScalarValue};
+
+    #[test]
+    fn manifest_round_trip_path_resolution_and_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = dir.path().join("joined.im");
+        fs::create_dir(&owner).unwrap();
+        let inside = owner.join("part0.im");
+        let sibling = dir.path().join("part1.im");
+        let misc = RecordValue::new(vec![RecordField::new(
+            "observer",
+            casa_core::Value::Scalar(ScalarValue::String("alma".into())),
+        )]);
+
+        let manifest = ConcatManifest::new(
+            &owner,
+            ImagePixelType::Complex32,
+            2,
+            false,
+            [inside.clone(), sibling.clone()],
+            &misc,
+        )
+        .unwrap();
+        manifest.write(&owner).unwrap();
+        assert!(is_image_concat(&owner));
+
+        let loaded = ConcatManifest::open(&owner).unwrap();
+        assert_eq!(loaded.pixel_type().unwrap(), ImagePixelType::Complex32);
+        assert_eq!(loaded.axis(), 2);
+        assert!(!loaded.temp_close());
+        assert_eq!(loaded.paths(&owner), vec![inside, sibling]);
+        assert_eq!(loaded.misc_info().unwrap(), Some(misc));
+
+        let updated_misc = RecordValue::new(vec![RecordField::new(
+            "observer",
+            casa_core::Value::Scalar(ScalarValue::String("vla".into())),
+        )]);
+        update_misc_info(&owner, &updated_misc).unwrap();
+        let reopened = ConcatManifest::open(&owner).unwrap();
+        assert_eq!(reopened.misc_info().unwrap(), Some(updated_misc));
+    }
+
+    #[test]
+    fn manifest_rejects_bad_version_empty_paths_and_non_object_misc() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad_version = dir.path().join("v2.json");
+        fs::write(
+            &bad_version,
+            r#"{"Version":2,"DataType":"float","Axis":0,"Images":["a.im"]}"#,
+        )
+        .unwrap();
+        assert!(ConcatManifest::open_descriptor(&bad_version).is_err());
+
+        let empty_image = dir.path().join("empty.json");
+        fs::write(
+            &empty_image,
+            r#"{"Version":1,"DataType":"float","Axis":0,"Images":[""]}"#,
+        )
+        .unwrap();
+        assert!(ConcatManifest::open_descriptor(&empty_image).is_err());
+
+        let bad_misc = dir.path().join("misc.json");
+        fs::write(
+            &bad_misc,
+            r#"{"Version":1,"DataType":"float","Axis":0,"Images":["a.im"],"MiscInfo":42}"#,
+        )
+        .unwrap();
+        assert!(ConcatManifest::open_descriptor(&bad_misc).is_err());
+
+        let v2_dir = dir.path().join("v2_dir");
+        fs::create_dir(&v2_dir).unwrap();
+        fs::write(
+            v2_dir.join(FILE),
+            r#"{"Version":2,"DataType":"float","Axis":0,"Images":["a.im"]}"#,
+        )
+        .unwrap();
+        assert!(update_misc_info(&v2_dir, &RecordValue::default()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn update_misc_info_rejects_root_symlink_without_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(Path::new("/"), dir.path().join(FILE)).unwrap();
+        let err = update_misc_info(dir.path(), &RecordValue::default()).unwrap_err();
+        assert!(matches!(err, ImageError::Io(_)));
+    }
 }

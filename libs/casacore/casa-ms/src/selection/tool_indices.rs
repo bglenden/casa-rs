@@ -196,12 +196,12 @@ impl MeasurementSet {
             &indices.poldd
         };
         let taql = rows.msselect.take();
-        let has_selectors = rows.has_text_selection() || !polarization_ddids.is_empty();
+        let has_selectors = has_nonempty_selector(&rows) || !polarization_ddids.is_empty();
         let (taql_type, constant_taql) =
             if let Some(text) = nonempty(taql.as_deref().map(str::trim)) {
                 super::taql_selection::validate_predicate(
                     self,
-                    &format!("SELECT * WHERE ({text})"),
+                    &format!("SELECT * WHERE ({text}\n)"),
                     Some(rows_per_block),
                 )?
             } else {
@@ -209,7 +209,7 @@ impl MeasurementSet {
             };
         let taql_is_row_predicate = taql_type == RecordExpressionType::PossibleRowPredicate;
         if (taql_type == RecordExpressionType::NonBoolean && has_selectors)
-            || (!taql_is_row_predicate && rows.timerange.is_some())
+            || (!taql_is_row_predicate && nonempty(rows.timerange.as_deref()).is_some())
         {
             return Err(MsError::InvalidInput(
                 "TaQL expression cannot be combined with the other row selectors".into(),
@@ -224,12 +224,7 @@ impl MeasurementSet {
             SelectionWork::default(),
             polarization_ddids,
         )?;
-        indices.state = compiled
-            .state_ranges
-            .iter()
-            .flatten()
-            .flat_map(|&(first, last)| first..=last)
-            .collect();
+        indices.state = state_indices(compiled.state_ranges.as_deref(), rows_per_block)?;
         indices.observation.clear();
         if let Some(text) = nonempty(request.observation.as_deref()) {
             indices.observation = observation_indices(text, self.observation()?.row_count())?;
@@ -274,6 +269,8 @@ impl MsSelectionIndices {
         }
         if let Some(text) = nonempty(request.spw.as_deref()) {
             self.spw.clear();
+            self.spwdd.clear();
+            self.channel.clear();
             let spw = ms.resolve_spw_selector(text)?;
             self.spw = spw.spw_ids().iter().map(|&value| value as i32).collect();
             self.spwdd = spw
@@ -293,6 +290,53 @@ impl MsSelectionIndices {
 
 fn nonempty(text: Option<&str>) -> Option<&str> {
     text.filter(|text| !text.is_empty())
+}
+
+fn has_nonempty_selector(selection: &MsSelection) -> bool {
+    [
+        selection.field.as_deref(),
+        selection.spw.as_deref(),
+        selection.timerange.as_deref(),
+        selection.uvrange.as_deref(),
+        selection.antenna.as_deref(),
+        selection.scan.as_deref(),
+        selection.correlation.as_deref(),
+        selection.array.as_deref(),
+        selection.observation.as_deref(),
+        selection.intent.as_deref(),
+        selection.feed.as_deref(),
+        selection.data_description.as_deref(),
+        selection.state.as_deref(),
+        selection.msselect.as_deref(),
+    ]
+    .into_iter()
+    .any(|value| nonempty(value).is_some())
+}
+
+fn state_indices(ranges: Option<&[(i32, i32)]>, max_ids: usize) -> MsResult<Vec<i32>> {
+    let Some(ranges) = ranges else {
+        return Ok(Vec::new());
+    };
+    let mut remaining = max_ids;
+    let mut total = 0usize;
+    for &(first, last) in ranges {
+        if first > last {
+            continue;
+        }
+        let count = usize::try_from(i64::from(last) - i64::from(first) + 1)
+            .map_err(|_| MsError::InvalidInput("state index list is too large".into()))?;
+        remaining = remaining.checked_sub(count).ok_or_else(|| {
+            MsError::InvalidInput("state index list exceeds the selection memory budget".into())
+        })?;
+        total += count;
+    }
+    let mut ids = Vec::with_capacity(total);
+    for &(first, last) in ranges {
+        if first <= last {
+            ids.extend(first..=last);
+        }
+    }
+    Ok(ids)
 }
 
 /// CASA's auxiliary SCAN_NUMBER list uses a 1000-scan bound for an
@@ -384,18 +428,17 @@ fn polarization_projections(
         .map(str::trim)
         .filter(|term| !term.is_empty())
     {
-        let fields = term
-            .split(':')
-            .map(str::trim)
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>();
-        let (window, correlation) = match fields.as_slice() {
-            [correlation] => ("*", *correlation),
-            [window, correlation] => (*window, *correlation),
-            _ => {
-                return Err(MsError::InvalidInput(format!(
-                    "invalid polarization term {term:?}"
-                )));
+        let (window, correlation) = match term.split_once(':') {
+            None => ("*", term),
+            Some((window, correlation)) => {
+                let window = window.trim();
+                let correlation = correlation.trim();
+                if correlation.is_empty() || correlation.contains(':') {
+                    return Err(MsError::InvalidInput(format!(
+                        "invalid polarization term {term:?}"
+                    )));
+                }
+                (if window.is_empty() { "*" } else { window }, correlation)
             }
         };
         let codes = correlation
@@ -425,9 +468,9 @@ fn polarization_projections(
                 continue;
             };
             for &window in spectral_windows.spw_ids() {
-                if let Some(&(row, _, _)) = descriptions
+                for &(row, _, _) in descriptions
                     .iter()
-                    .find(|&&(_, spw, pol)| spw == window as i32 && pol == pol_id as i32)
+                    .filter(|&&(_, spw, pol)| spw == window as i32 && pol == pol_id as i32)
                 {
                     matches.push((row as i32, positions.clone()));
                 }
@@ -439,6 +482,11 @@ fn polarization_projections(
         for (description_id, positions) in matches {
             append_correlations(&mut result, description_id, positions, &codes);
         }
+    }
+    if result.is_empty() {
+        return Err(MsError::InvalidInput(
+            "polarization selector was empty".into(),
+        ));
     }
     Ok(result)
 }
@@ -466,5 +514,152 @@ fn append_correlations(
             plan.indices.push(position);
             plan.types.push(code);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::MeasurementSetBuilder;
+    use crate::schema::{self, SubtableId};
+    use crate::subtable_rows::{f, f64_array, i, i32_array, row_from_defs};
+
+    fn polarization_ms_with_duplicate_ddid() -> MeasurementSet {
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        ms.subtable_mut(SubtableId::SpectralWindow)
+            .unwrap()
+            .add_row(row_from_defs(
+                schema::spectral_window::REQUIRED_COLUMNS,
+                &[
+                    ("NUM_CHAN", i(4)),
+                    (
+                        "CHAN_FREQ",
+                        f64_array(&[1.4e9, 1.401e9, 1.402e9, 1.403e9], vec![4]),
+                    ),
+                    ("CHAN_WIDTH", f64_array(&[1.0e6; 4], vec![4])),
+                    ("REF_FREQUENCY", f(1.4e9)),
+                    ("TOTAL_BANDWIDTH", f(4.0e6)),
+                ],
+            ))
+            .unwrap();
+        ms.subtable_mut(SubtableId::Polarization)
+            .unwrap()
+            .add_row(row_from_defs(
+                schema::polarization::REQUIRED_COLUMNS,
+                &[
+                    ("NUM_CORR", i(2)),
+                    ("CORR_TYPE", i32_array(&[9, 12], vec![2])),
+                ],
+            ))
+            .unwrap();
+        for _ in 0..2 {
+            ms.subtable_mut(SubtableId::DataDescription)
+                .unwrap()
+                .add_row(row_from_defs(
+                    schema::data_description::REQUIRED_COLUMNS,
+                    &[("SPECTRAL_WINDOW_ID", i(0)), ("POLARIZATION_ID", i(0))],
+                ))
+                .unwrap();
+        }
+        for ddid in [0, 1] {
+            ms.main_table_mut()
+                .add_row(row_from_defs(
+                    schema::main_table::REQUIRED_COLUMNS,
+                    &[("DATA_DESC_ID", i(ddid))],
+                ))
+                .unwrap();
+        }
+        ms
+    }
+
+    #[test]
+    fn state_range_expansion_respects_memory_budget() {
+        let ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        let request = MsSelection {
+            state: Some("0~2147483647".into()),
+            ..MsSelection::default()
+        };
+        let mut indices = MsSelectionIndices::default();
+        let err = ms
+            .parse_ms_tool_selection(&request, &mut indices)
+            .err()
+            .expect("unbounded state range must fail budget check instead of OOM");
+        assert!(err.to_string().contains("memory budget"), "{err}");
+    }
+
+    #[test]
+    fn polarization_retains_duplicate_ddids_and_rejects_malformed_terms() {
+        let ms = polarization_ms_with_duplicate_ddid();
+        let mut indices = MsSelectionIndices::default();
+        let parsed = ms
+            .parse_ms_tool_selection(
+                &MsSelection {
+                    correlation: Some("0:XX".into()),
+                    ..MsSelection::default()
+                },
+                &mut indices,
+            )
+            .unwrap();
+        assert_eq!(indices.poldd, vec![0, 1]);
+        assert_eq!(parsed.select_rows(&ms).unwrap(), vec![0, 1]);
+
+        for invalid in [";", " ; ", "0:", "0::XX", "0:XX:", ":"] {
+            assert!(
+                ms.parse_ms_tool_selection(
+                    &MsSelection {
+                        correlation: Some(invalid.into()),
+                        ..MsSelection::default()
+                    },
+                    &mut indices,
+                )
+                .is_err(),
+                "{invalid} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_string_fields_do_not_break_constant_taql_or_comment_wrapping() {
+        let ms = polarization_ms_with_duplicate_ddid();
+        let mut indices = MsSelectionIndices::default();
+        let request = MsSelection {
+            field: Some(String::new()),
+            timerange: Some(String::new()),
+            msselect: Some("True # trailing comment".into()),
+            ..MsSelection::default()
+        };
+        let parsed = ms.parse_ms_tool_selection(&request, &mut indices).unwrap();
+        assert!(parsed.preserves_current_view());
+    }
+
+    #[test]
+    fn failed_spw_clears_stale_spwdd_and_channel_indices() {
+        let ms = polarization_ms_with_duplicate_ddid();
+        let mut indices = MsSelectionIndices::default();
+        ms.parse_ms_tool_selection(
+            &MsSelection {
+                spw: Some("0:1~2".into()),
+                ..MsSelection::default()
+            },
+            &mut indices,
+        )
+        .unwrap();
+        assert_eq!(indices.spw, vec![0, 0]);
+        assert_eq!(indices.spwdd, vec![0, 1]);
+        assert!(!indices.channel.is_empty());
+
+        assert!(
+            ms.parse_ms_tool_selection(
+                &MsSelection {
+                    spw: Some("99".into()),
+                    ..MsSelection::default()
+                },
+                &mut indices,
+            )
+            .is_err()
+        );
+        assert!(indices.spw.is_empty());
+        assert!(indices.spwdd.is_empty());
+        assert!(indices.channel.is_empty());
     }
 }

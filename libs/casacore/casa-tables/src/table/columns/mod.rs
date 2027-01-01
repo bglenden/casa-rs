@@ -12,6 +12,7 @@ pub(super) use cells::initialize_missing_cells;
 pub(super) use cells::initialize_missing_fields;
 pub(super) use cells::validate_cell_against_schema_column;
 pub(super) use cells::validate_row_against_schema;
+use cells::{require_column_is_array, require_column_is_scalar};
 use rows::*;
 
 impl Table {
@@ -197,46 +198,28 @@ impl Table {
     /// If a schema is attached, the row is validated before insertion.
     /// Returns [`TableError`] if the row violates the schema; the table is
     /// left unchanged in that case.
-    pub fn add_row(&mut self, mut row: RecordValue) -> Result<(), TableError> {
+    pub fn add_row(&mut self, row: RecordValue) -> Result<(), TableError> {
+        self.append_row_inner("add_row", row, None)
+    }
+
+    pub(super) fn append_row_inner(
+        &mut self,
+        operation: &str,
+        mut row: RecordValue,
+        schema_override: Option<&TableSchema>,
+    ) -> Result<(), TableError> {
         self.require_mutable_row_registration()?;
-        let auto_unlock = self.begin_buffered_mutation("add_row")?;
+        let auto_unlock = self.begin_buffered_mutation(operation)?;
         let result = (|| {
             self.initialize_mapped_values(&mut row)?;
             let mut undefined = None;
-            if let Some(schema) = self.schema() {
+            if let Some(schema) = schema_override.or_else(|| self.schema()) {
                 validate_row_against_schema(self.row_count(), &row, schema)?;
                 undefined = Some(initialize_missing_fields(&mut row, schema));
             }
             self.inner.add_row(row)?;
             if let Some(undefined) = undefined
-                && let Some(set) = self.inner.undefined_for_row_mut(self.row_count() - 1)?
-            {
-                *set = undefined;
-            }
-            Ok(())
-        })();
-        self.finish_write_operation(auto_unlock, result)
-    }
-
-    /// Appends a row without re-validating it against the attached schema.
-    ///
-    /// This is intended for advanced callers that already know `row` matches
-    /// the current schema because it was synthesized directly from the schema
-    /// or validated earlier in the same write path. Undefined scalar-column
-    /// tracking is still updated when a schema is attached.
-    ///
-    /// Callers that are not certain the row is schema-valid should keep using
-    /// [`add_row`](Table::add_row).
-    pub(crate) fn append_row_bound(&mut self, mut row: RecordValue) -> Result<(), TableError> {
-        self.require_mutable_row_registration()?;
-        let auto_unlock = self.begin_buffered_mutation("append_row_bound")?;
-        let result = (|| {
-            self.initialize_mapped_values(&mut row)?;
-            let undefined = self
-                .schema()
-                .map(|schema| initialize_missing_fields(&mut row, schema));
-            self.inner.add_row(row)?;
-            if let Some(undefined) = undefined
+                && !undefined.is_empty()
                 && let Some(set) = self.inner.undefined_for_row_mut(self.row_count() - 1)?
             {
                 *set = undefined;
@@ -274,6 +257,26 @@ impl Table {
                 "mapped visibility rows require typed cell edits to update the view".into(),
             ));
         }
+        let auto_unlock = self.begin_buffered_mutation("row_mut")?;
+        let check = (|| {
+            if self.is_unloaded_construction() {
+                return Err(TableError::RowOutOfBounds {
+                    row_index,
+                    row_count: 0,
+                });
+            }
+            let rows = self.inner.rows()?;
+            if row_index >= rows.len() {
+                return Err(TableError::RowOutOfBounds {
+                    row_index,
+                    row_count: rows.len(),
+                });
+            }
+            Ok(())
+        })();
+        if let Err(err) = check {
+            return self.finish_write_operation(auto_unlock, Err(err));
+        }
         let row_count = self.row_count();
         self.inner
             .row_mut(row_index)?
@@ -285,9 +288,10 @@ impl Table {
 
     /// Returns a reference to the value at `(row_index, column)`, or `None` if absent.
     ///
-    /// Returns `None` both when `row_index` is out of bounds and when the
-    /// column is simply absent from the row. Use [`get_scalar_cell`][Table::get_scalar_cell]
-    /// or [`get_array_cell`][Table::get_array_cell] for type-checked access with
+    /// Returns [`TableError::RowOutOfBounds`] when `row_index` is out of bounds,
+    /// and `Ok(None)` when the column is absent from the row. Use
+    /// [`get_scalar_cell`][Table::get_scalar_cell] or
+    /// [`get_array_cell`][Table::get_array_cell] for type-checked access with
     /// descriptive errors.
     ///
     /// Compatibility note: new cell-oriented code should prefer
@@ -323,9 +327,19 @@ impl Table {
         row_range: RowRange,
     ) -> Result<ColumnCellIter<'a>, TableError> {
         self.require_column(column)?;
+        if self.is_unloaded_construction() {
+            row_range.validate(0)?;
+            return Ok(ColumnCellIter {
+                row_data: &[],
+                column: column.to_string(),
+                rows: row_range.iter(),
+            });
+        }
         row_range.validate(self.row_count())?;
+        let row_data = self.rows()?;
+        row_range.validate(row_data.len())?;
         Ok(ColumnCellIter {
-            row_data: self.rows()?,
+            row_data,
             column: column.to_string(),
             rows: row_range.iter(),
         })
@@ -417,16 +431,8 @@ impl Table {
         column: &str,
         row_range: RowRange,
     ) -> Result<RecordColumnIter<'a>, TableError> {
-        self.require_column(column)?;
-        row_range.validate(self.row_count())?;
-
-        let default_missing = if let Some(schema) = self.schema() {
-            let column_schema =
-                schema
-                    .column(column)
-                    .ok_or_else(|| TableError::SchemaColumnUnknown {
-                        column: column.to_string(),
-                    })?;
+        let definition = self.require_column(column)?;
+        let default_missing = if let Some(column_schema) = definition {
             if !matches!(column_schema.column_type(), ColumnType::Record) {
                 return Err(TableError::SchemaColumnNotRecord {
                     column: column.to_string(),
@@ -437,7 +443,18 @@ impl Table {
             false
         };
 
+        if self.is_unloaded_construction() {
+            row_range.validate(0)?;
+            return Ok(RecordColumnIter {
+                row_data: &[],
+                column: column.to_string(),
+                rows: row_range.iter(),
+                default_missing,
+            });
+        }
+        row_range.validate(self.row_count())?;
         let row_data = self.rows()?;
+        row_range.validate(row_data.len())?;
         for row_index in row_range.iter() {
             match row_data[row_index].get(column) {
                 Some(Value::Record(_)) => {}
@@ -501,6 +518,7 @@ impl Table {
         let auto_unlock = self.begin_buffered_mutation("put_column_range")?;
         let result = (|| {
             self.require_column(column)?;
+            self.require_writable_column(column)?;
             row_range.validate(self.row_count())?;
 
             let expected = row_range.len();
@@ -535,7 +553,7 @@ impl Table {
         let kind = definition.map(ColumnSchema::column_type);
         let defined =
             |value: &ScalarValue| definition.is_none_or(|col| col.scalar_is_defined(value));
-        if !matches!(kind, Some(ColumnType::Record)) {
+        if !self.inner.rows_are_loaded() && !matches!(kind, Some(ColumnType::Record)) {
             if !matches!(kind, Some(ColumnType::Scalar)) {
                 if let Some(shape) = self.stored_array_shape(row_index, column)? {
                     return Ok(shape.is_some());
@@ -546,17 +564,20 @@ impl Table {
                     crate::table_impl::LazyArrayLookup::Unknown => {}
                 }
             }
-            match self.inner.scalar_cell(row_index, column)? {
-                crate::table_impl::LazyScalarLookup::Hit(value) => return Ok(defined(value)),
-                crate::table_impl::LazyScalarLookup::Missing => return Ok(false),
-                crate::table_impl::LazyScalarLookup::Unknown => {}
+            if !matches!(kind, Some(ColumnType::Array(_))) {
+                match self.inner.scalar_cell(row_index, column)? {
+                    crate::table_impl::LazyScalarLookup::Hit(value) => return Ok(defined(value)),
+                    crate::table_impl::LazyScalarLookup::Missing => return Ok(false),
+                    crate::table_impl::LazyScalarLookup::Unknown => {}
+                }
             }
         }
-        if self
-            .inner
-            .undefined_cells()?
-            .get(row_index)
-            .is_some_and(|set| set.contains(column))
+        if !matches!(kind, Some(ColumnType::Record))
+            && self
+                .inner
+                .undefined_cells()?
+                .get(row_index)
+                .is_some_and(|set| set.contains(column))
         {
             return Ok(false);
         }
@@ -577,7 +598,17 @@ impl Table {
         column: &str,
     ) -> Result<Option<Vec<usize>>, TableError> {
         self.require_row(row_index)?;
-        self.require_column(column)?;
+        let definition = self.require_column(column)?;
+        require_column_is_array(row_index, column, definition)?;
+        if self.inner.rows_are_loaded()
+            && self
+                .inner
+                .undefined_cells()?
+                .get(row_index)
+                .is_some_and(|set| set.contains(column))
+        {
+            return Ok(None);
+        }
         if let Some(shape) = self.stored_array_shape(row_index, column)? {
             return Ok(shape);
         }
@@ -608,13 +639,21 @@ impl Table {
         column: &str,
     ) -> Result<Option<Vec<usize>>, TableError> {
         self.require_row(row_index)?;
-        self.require_column(column)?;
+        let definition = self.require_column(column)?;
+        require_column_is_array(row_index, column, definition)?;
+        if self.inner.rows_are_loaded()
+            && self
+                .inner
+                .undefined_cells()?
+                .get(row_index)
+                .is_some_and(|set| set.contains(column))
+        {
+            return Ok(None);
+        }
         if let Some(shape) = self.stored_array_shape(row_index, column)? {
             return Ok(shape);
         }
-        let mut cells = self
-            .column_accessor(column)?
-            .array_cells_owned_uncached(&[row_index])?;
+        let mut cells = self.get_array_cells_owned_uncached(column, &[row_index])?;
         Ok(cells.pop().flatten().map(|cell| cell.shape().to_vec()))
     }
 
@@ -640,8 +679,10 @@ impl Table {
         self.inner.try_retained_array_shape(
             row_index,
             column,
-            manager
-                .map(|manager| crate::storage::virtual_engine::is_virtual_engine(&manager.dm_type)),
+            manager.map(|manager| {
+                crate::storage::virtual_engine::is_virtual_engine(&manager.dm_type)
+                    || self.virtual_columns.contains(column)
+            }),
         )
     }
 
@@ -681,6 +722,20 @@ impl Table {
         }
         let has_schema = definition.is_some();
         let views = self.mapped_updates(column, &value)?;
+        if !has_schema {
+            if self.is_unloaded_construction() {
+                return Err(TableError::RowOutOfBounds {
+                    row_index,
+                    row_count: 0,
+                });
+            }
+            if self.row(row_index)?.get(column).is_none() {
+                return Err(TableError::ColumnNotFound {
+                    row_index,
+                    column: column.to_string(),
+                });
+            }
+        }
         let row = self.inner.editable_cell_row(row_index, column)?;
 
         if has_schema {
@@ -710,6 +765,7 @@ impl Table {
     /// Compatibility note: new column-oriented code should prefer
     /// [`column_accessor`](Table::column_accessor).
     pub(crate) fn column_cells(&self, column: &str) -> Result<Vec<Option<&Value>>, TableError> {
+        self.require_column(column)?;
         Ok(self
             .rows()?
             .iter()
@@ -749,11 +805,19 @@ impl Table {
         row_index: usize,
         column: &str,
     ) -> Result<&ArrayValue, TableError> {
-        self.require_column(column)?;
-        if row_index >= self.row_count() {
-            return Err(TableError::RowOutOfBounds {
+        let definition = self.require_column(column)?;
+        self.require_row(row_index)?;
+        require_column_is_array(row_index, column, definition)?;
+        if self.inner.rows_are_loaded()
+            && self
+                .inner
+                .undefined_cells()?
+                .get(row_index)
+                .is_some_and(|set| set.contains(column))
+        {
+            return Err(TableError::ColumnNotFound {
                 row_index,
-                row_count: self.row_count(),
+                column: column.to_string(),
             });
         }
         match self.inner.array_cell(row_index, column)? {
@@ -793,31 +857,19 @@ impl Table {
         column: &str,
         row_indices: &[usize],
     ) -> Result<Vec<Option<ArrayValue>>, TableError> {
-        self.require_column(column)?;
-        for &row_index in row_indices {
-            if row_index >= self.row_count() {
-                return Err(TableError::RowOutOfBounds {
-                    row_index,
-                    row_count: self.row_count(),
-                });
-            }
-        }
-        if let Some(values) = self.inner.array_cells_owned(row_indices, column)? {
+        let definition = self.require_column(column)?;
+        self.require_rows(row_indices)?;
+        require_column_is_array(
+            row_indices.first().copied().unwrap_or(0),
+            column,
+            definition,
+        )?;
+        if !self.inner.rows_are_loaded()
+            && let Some(values) = self.inner.array_cells_owned(row_indices, column)?
+        {
             return Ok(values);
         }
-        row_indices
-            .iter()
-            .map(|&row_index| match self.cell(row_index, column)? {
-                Some(Value::Array(array)) => Ok(Some(array.clone())),
-                Some(value) => Err(TableError::ColumnTypeMismatch {
-                    row_index,
-                    column: column.to_string(),
-                    expected: "array",
-                    found: value.kind(),
-                }),
-                None => Ok(None),
-            })
-            .collect()
+        cells::resident_array_cells_owned(self, column, row_indices)
     }
 
     pub(crate) fn get_array_cells_owned_uncached(
@@ -825,31 +877,19 @@ impl Table {
         column: &str,
         row_indices: &[usize],
     ) -> Result<Vec<Option<ArrayValue>>, TableError> {
-        self.require_column(column)?;
-        for &row_index in row_indices {
-            if row_index >= self.row_count() {
-                return Err(TableError::RowOutOfBounds {
-                    row_index,
-                    row_count: self.row_count(),
-                });
-            }
-        }
-        if let Some(values) = self.inner.array_cells_owned_uncached(row_indices, column)? {
+        let definition = self.require_column(column)?;
+        self.require_rows(row_indices)?;
+        require_column_is_array(
+            row_indices.first().copied().unwrap_or(0),
+            column,
+            definition,
+        )?;
+        if !self.inner.rows_are_loaded()
+            && let Some(values) = self.inner.array_cells_owned_uncached(row_indices, column)?
+        {
             return Ok(values);
         }
-        row_indices
-            .iter()
-            .map(|&row_index| match self.cell(row_index, column)? {
-                Some(Value::Array(array)) => Ok(Some(array.clone())),
-                Some(value) => Err(TableError::ColumnTypeMismatch {
-                    row_index,
-                    column: column.to_string(),
-                    expected: "array",
-                    found: value.kind(),
-                }),
-                None => Ok(None),
-            })
-            .collect()
+        cells::resident_array_cells_owned(self, column, row_indices)
     }
 
     pub(crate) fn get_array_cells_2d_channel_range_typed_uncached(
@@ -860,14 +900,7 @@ impl Table {
         channel_count: usize,
     ) -> Result<Option<SelectedArray2DCells>, TableError> {
         self.require_column(column)?;
-        for &row_index in row_indices {
-            if row_index >= self.row_count() {
-                return Err(TableError::RowOutOfBounds {
-                    row_index,
-                    row_count: self.row_count(),
-                });
-            }
-        }
+        self.require_rows(row_indices)?;
         self.inner.array_cells_2d_channel_range_typed_uncached(
             row_indices,
             column,
@@ -905,14 +938,7 @@ impl Table {
         session: &mut crate::storage::TileReadSession,
     ) -> Result<Option<SelectedArray2DShape>, TableError> {
         self.require_column(column)?;
-        for &row_index in row_indices {
-            if row_index >= self.row_count() {
-                return Err(TableError::RowOutOfBounds {
-                    row_index,
-                    row_count: self.row_count(),
-                });
-            }
-        }
+        self.require_rows(row_indices)?;
         self.inner
             .array_cells_2d_channel_range_typed_uncached_into_with_session(
                 row_indices,
@@ -934,14 +960,7 @@ impl Table {
         session: &mut crate::TileReadSession,
     ) -> Result<Option<SelectedArray2DShape>, TableError> {
         self.require_column(column)?;
-        for &row_index in row_indices {
-            if row_index >= self.row_count() {
-                return Err(TableError::RowOutOfBounds {
-                    row_index,
-                    row_count: self.row_count(),
-                });
-            }
-        }
+        self.require_rows(row_indices)?;
         self.inner
             .array_cells_2d_channel_range_slice_uncached_into_with_session(
                 row_indices,
@@ -959,14 +978,7 @@ impl Table {
         row_indices: &[usize],
     ) -> Result<SelectedArray1DCells, TableError> {
         self.require_column(column)?;
-        for &row_index in row_indices {
-            if row_index >= self.row_count() {
-                return Err(TableError::RowOutOfBounds {
-                    row_index,
-                    row_count: self.row_count(),
-                });
-            }
-        }
+        self.require_rows(row_indices)?;
         self.inner
             .array_cells_1d_typed_uncached(row_indices, column)
     }
@@ -994,14 +1006,7 @@ impl Table {
         session: &mut crate::storage::TileReadSession,
     ) -> Result<SelectedArray1DShape, TableError> {
         self.require_column(column)?;
-        for &row_index in row_indices {
-            if row_index >= self.row_count() {
-                return Err(TableError::RowOutOfBounds {
-                    row_index,
-                    row_count: self.row_count(),
-                });
-            }
-        }
+        self.require_rows(row_indices)?;
         self.inner.array_cells_1d_typed_uncached_into_with_session(
             row_indices,
             column,
@@ -1020,22 +1025,14 @@ impl Table {
         &self,
         column: &str,
     ) -> Result<Vec<Option<ScalarValue>>, TableError> {
-        self.require_column(column)?;
-        if let Some(values) = self.inner.scalar_cells_owned(column)? {
+        let definition = self.require_column(column)?;
+        require_column_is_scalar(0, column, definition)?;
+        if !self.inner.rows_are_loaded()
+            && let Some(values) = self.inner.scalar_cells_owned(column)?
+        {
             return Ok(values);
         }
-        (0..self.row_count())
-            .map(|row_index| match self.cell(row_index, column)? {
-                Some(Value::Scalar(scalar)) => Ok(Some(scalar.clone())),
-                Some(value) => Err(TableError::ColumnTypeMismatch {
-                    row_index,
-                    column: column.to_string(),
-                    expected: "scalar",
-                    found: value.kind(),
-                }),
-                None => Ok(None),
-            })
-            .collect()
+        cells::resident_scalar_cells_owned(self, column)
     }
 
     /// Returns owned scalar values for every row in each requested column.
@@ -1048,9 +1045,12 @@ impl Table {
         columns: &[&str],
     ) -> Result<HashMap<String, Vec<Option<ScalarValue>>>, TableError> {
         for &column in columns {
-            self.require_column(column)?;
+            let definition = self.require_column(column)?;
+            require_column_is_scalar(0, column, definition)?;
         }
-        if let Some(values_by_column) = self.inner.scalar_columns_owned(columns)? {
+        if !self.inner.rows_are_loaded()
+            && let Some(values_by_column) = self.inner.scalar_columns_owned(columns)?
+        {
             return Ok(values_by_column);
         }
         columns
@@ -1096,7 +1096,13 @@ impl Table {
         columns: &[&str],
     ) -> Result<HashMap<String, RequiredScalarColumnValues>, TableError> {
         for &column in columns {
-            self.require_column(column)?;
+            if let Some(def) = self.require_column(column)?
+                && !matches!(def.column_type(), ColumnType::Scalar)
+            {
+                return Err(TableError::Storage(format!(
+                    "required scalar column {column} is not a scalar column"
+                )));
+            }
         }
         if let Some(values_by_column) = self.inner.required_scalar_columns_owned(columns)? {
             return Ok(values_by_column
@@ -1108,7 +1114,7 @@ impl Table {
             .iter()
             .map(|&column| {
                 let values = self.get_scalar_cells_owned(column)?;
-                required_scalar_column_values_from_optional_scalars(&values, column)
+                required_scalar_column_values_from_optional_scalars(&values, column, self.schema())
                     .map(|values| (column.to_string(), values))
             })
             .collect()
@@ -1125,16 +1131,15 @@ impl Table {
         row_indices: &[usize],
     ) -> Result<HashMap<String, RequiredScalarColumnValues>, TableError> {
         for &column in columns {
-            self.require_column(column)?;
-        }
-        for &row_index in row_indices {
-            if row_index >= self.row_count() {
-                return Err(TableError::RowOutOfBounds {
-                    row_index,
-                    row_count: self.row_count(),
-                });
+            if let Some(def) = self.require_column(column)?
+                && !matches!(def.column_type(), ColumnType::Scalar)
+            {
+                return Err(TableError::Storage(format!(
+                    "required scalar column {column} is not a scalar column"
+                )));
             }
         }
+        self.require_rows(row_indices)?;
         if let Some(values_by_column) = self
             .inner
             .required_scalar_columns_owned_for_rows(row_indices, columns)?
@@ -1148,7 +1153,7 @@ impl Table {
             .iter()
             .map(|&column| {
                 let values = self.get_scalar_cells_owned_for_rows(column, row_indices)?;
-                required_scalar_column_values_from_optional_scalars(&values, column)
+                required_scalar_column_values_from_optional_scalars(&values, column, self.schema())
                     .map(|values| (column.to_string(), values))
             })
             .collect()
@@ -1166,22 +1171,21 @@ impl Table {
         let mut names = HashSet::with_capacity(destinations.len());
         let mut has_virtual = false;
         for destination in destinations.iter() {
-            self.require_column(destination.column())?;
-            if !names.insert(destination.column()) {
+            let column = destination.column();
+            let definition = self.require_column(column)?;
+            if !names.insert(column) {
                 return Err(TableError::Storage(format!(
-                    "required scalar reusable fill contains duplicate column '{}'",
-                    destination.column()
+                    "required scalar reusable fill contains duplicate column '{column}'"
                 )));
             }
-            has_virtual |= self.is_virtual_column(destination.column());
-        }
-        for &row_index in row_indices {
-            if row_index >= self.row_count() {
-                return Err(TableError::RowOutOfBounds {
-                    row_index,
-                    row_count: self.row_count(),
-                });
+            if let Some(schema_column) = definition {
+                validate_required_scalar_destination_schema(schema_column, destination)?;
             }
+            has_virtual |= self.is_virtual_column(column);
+        }
+        self.require_rows(row_indices)?;
+        if destinations.is_empty() {
+            return Ok(());
         }
         if !has_virtual
             && self
@@ -1202,34 +1206,21 @@ impl Table {
         column: &str,
         row_indices: &[usize],
     ) -> Result<Vec<Option<ScalarValue>>, TableError> {
-        self.require_column(column)?;
-        for &row_index in row_indices {
-            if row_index >= self.row_count() {
-                return Err(TableError::RowOutOfBounds {
-                    row_index,
-                    row_count: self.row_count(),
-                });
-            }
-        }
-        if let Some(values) = self
-            .inner
-            .scalar_cells_owned_for_rows(row_indices, column)?
+        let definition = self.require_column(column)?;
+        self.require_rows(row_indices)?;
+        require_column_is_scalar(
+            row_indices.first().copied().unwrap_or(0),
+            column,
+            definition,
+        )?;
+        if !self.inner.rows_are_loaded()
+            && let Some(values) = self
+                .inner
+                .scalar_cells_owned_for_rows(row_indices, column)?
         {
             return Ok(values);
         }
-        row_indices
-            .iter()
-            .map(|&row_index| match self.cell(row_index, column)? {
-                Some(Value::Scalar(scalar)) => Ok(Some(scalar.clone())),
-                Some(value) => Err(TableError::ColumnTypeMismatch {
-                    row_index,
-                    column: column.to_string(),
-                    expected: "scalar",
-                    found: value.kind(),
-                }),
-                None => Ok(None),
-            })
-            .collect()
+        cells::resident_scalar_cells_owned_for_rows(self, column, row_indices)
     }
 
     /// Returns a reference to the scalar value in a cell without cloning.
@@ -1241,13 +1232,9 @@ impl Table {
         row_index: usize,
         column: &str,
     ) -> Result<&ScalarValue, TableError> {
-        self.require_column(column)?;
-        if row_index >= self.row_count() {
-            return Err(TableError::RowOutOfBounds {
-                row_index,
-                row_count: self.row_count(),
-            });
-        }
+        let definition = self.require_column(column)?;
+        self.require_row(row_index)?;
+        require_column_is_scalar(row_index, column, definition)?;
         match self.inner.scalar_cell(row_index, column)? {
             crate::table_impl::LazyScalarLookup::Hit(scalar) => return Ok(scalar),
             crate::table_impl::LazyScalarLookup::Missing => {
@@ -1290,15 +1277,20 @@ impl Table {
         column: &str,
         value: ScalarValue,
     ) -> Result<(), TableError> {
-        self.require_column(column)?;
-        self.require_row_index_without_loading_rows(row_index)?;
-        let Some(value) = self
-            .inner
-            .set_cached_scalar_cell(row_index, column, value)?
-        else {
-            return Ok(());
-        };
-        self.set_cell_impl(row_index, column, Value::Scalar(value))
+        let auto_unlock = self.begin_buffered_mutation("write_scalar_cell_bound")?;
+        let result = (|| {
+            self.require_column(column)?;
+            self.require_writable_column(column)?;
+            self.require_row_index_without_loading_rows(row_index)?;
+            let Some(value) = self
+                .inner
+                .set_cached_scalar_cell(row_index, column, value)?
+            else {
+                return Ok(());
+            };
+            self.set_cell_impl(row_index, column, Value::Scalar(value))
+        })();
+        self.finish_write_operation(auto_unlock, result)
     }
 
     /// Updates an array cell while preserving lazy column-backed state when possible.
@@ -1318,16 +1310,20 @@ impl Table {
         column: &str,
         value: ArrayValue,
     ) -> Result<(), TableError> {
-        self.require_column(column)?;
-        self.require_writable_column(column)?;
-        self.require_row_index_without_loading_rows(row_index)?;
-        if self.is_mapped_backing(column)? {
-            return self.set_cell_impl(row_index, column, Value::Array(value));
-        }
-        let Some(value) = self.inner.set_cached_array_cell(row_index, column, value)? else {
-            return Ok(());
-        };
-        self.set_cell_impl(row_index, column, Value::Array(value))
+        let auto_unlock = self.begin_buffered_mutation("write_array_cell_bound")?;
+        let result = (|| {
+            self.require_column(column)?;
+            self.require_writable_column(column)?;
+            self.require_row_index_without_loading_rows(row_index)?;
+            if self.is_mapped_backing(column)? {
+                return self.set_cell_impl(row_index, column, Value::Array(value));
+            }
+            let Some(value) = self.inner.set_cached_array_cell(row_index, column, value)? else {
+                return Ok(());
+            };
+            self.set_cell_impl(row_index, column, Value::Array(value))
+        })();
+        self.finish_write_operation(auto_unlock, result)
     }
 
     /// Reserves sparse lazy-update capacity for repeated array-cell writes.
@@ -1384,6 +1380,10 @@ impl Table {
         crate::table_quantum::TableQuantumDesc::reconstruct(self, column)
     }
 
+    fn is_unloaded_construction(&self) -> bool {
+        !self.inner.rows_are_loaded() && self.source_path.is_none()
+    }
+
     pub(super) fn require_column(&self, column: &str) -> Result<Option<&ColumnSchema>, TableError> {
         let Some(schema) = self.schema() else {
             return Ok(None);
@@ -1394,6 +1394,13 @@ impl Table {
                 column: column.to_string(),
             })?;
         Ok(Some(definition))
+    }
+
+    pub(super) fn require_rows(&self, row_indices: &[usize]) -> Result<(), TableError> {
+        for &row_index in row_indices {
+            self.require_row_index_without_loading_rows(row_index)?;
+        }
+        Ok(())
     }
 
     pub(super) fn require_row_index_without_loading_rows(

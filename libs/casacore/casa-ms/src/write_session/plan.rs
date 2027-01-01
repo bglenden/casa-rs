@@ -95,15 +95,19 @@ impl MeasurementSetWritePlan {
         // the first is written, when the budget still leaves each batch a
         // whole band of rows beside it.
         let band_fits = |fixed: usize| {
+            let band_rows = tile_rows.min(row_count.max(1));
+            let Some(one_band_bytes) = bytes_per_row.checked_mul(band_rows) else {
+                return false;
+            };
             resources
                 .available_bytes
                 .checked_sub(fixed)
-                .is_some_and(|left| {
-                    left / resources.maximum_live_batches
-                        >= bytes_per_row.saturating_mul(tile_rows.min(row_count.max(1)))
-                })
+                .is_some_and(|left| left / resources.maximum_live_batches >= one_band_bytes)
         };
-        let data_bands = if band_fits(fixed_bytes(2)?) { 2 } else { 1 };
+        let data_bands = match fixed_bytes(2) {
+            Ok(fixed) if band_fits(fixed) => 2,
+            _ => 1,
+        };
         let fixed_writer_bytes = fixed_bytes(data_bands)?;
         if fixed_writer_bytes > resources.available_bytes {
             return Err(MeasurementSetWriteError::InvalidPlan(format!(
@@ -249,30 +253,54 @@ impl MeasurementSetWritePlan {
                 "selected-row mutation requires at least one column".to_string(),
             ));
         }
-        if let Some(column) = columns.iter().find(|column| {
-            column.create_source_column.is_some()
+        let mut seen_columns = HashSet::with_capacity(columns.len());
+        for column in &columns {
+            validate_column_name(&column.name)?;
+            if !seen_columns.insert(column.name.as_str()) {
+                return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                    "duplicate mutation column {}",
+                    column.name
+                )));
+            }
+            if column.create_source_column.is_some()
                 && column.mode != MeasurementSetColumnWriteMode::Create
-        }) {
-            return Err(MeasurementSetWriteError::InvalidPlan(format!(
-                "column {} can clone a source only in create mode",
-                column.name
-            )));
-        }
-        if let Some(column) = columns.iter().find(|column| {
-            (column.mode == MeasurementSetColumnWriteMode::Replace
+            {
+                return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                    "column {} can clone a source only in create mode",
+                    column.name
+                )));
+            }
+            if column.mode == MeasurementSetColumnWriteMode::Create
+                && column.create_source_column.as_deref() == Some(column.name.as_str())
+            {
+                return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                    "column {} cannot clone itself",
+                    column.name
+                )));
+            }
+            if (column.mode == MeasurementSetColumnWriteMode::Replace
                 && column.storage_manager != MeasurementSetColumnStorage::Persisted)
                 || (column.mode == MeasurementSetColumnWriteMode::Create
                     && column.storage_manager != MeasurementSetColumnStorage::TiledShape)
-        }) {
-            return Err(MeasurementSetWriteError::InvalidPlan(format!(
-                "column {} has storage strategy {:?} for {:?} mode",
-                column.name, column.storage_manager, column.mode
-            )));
+            {
+                return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                    "column {} has storage strategy {:?} for {:?} mode",
+                    column.name, column.storage_manager, column.mode
+                )));
+            }
+            if column.mode == MeasurementSetColumnWriteMode::Create
+                && column
+                    .tile_shape
+                    .as_ref()
+                    .is_some_and(|shape| shape.is_empty() || shape.contains(&0))
+            {
+                return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                    "create column {} tile shape must be non-empty with positive extents",
+                    column.name
+                )));
+            }
         }
-        let mut unique_rows = selected_rows.clone();
-        unique_rows.sort_unstable();
-        unique_rows.dedup();
-        if unique_rows.len() != selected_rows.len() {
+        if has_duplicate_rows(&selected_rows) {
             return Err(MeasurementSetWriteError::InvalidPlan(
                 "selected-row mutation contains duplicate rows".to_string(),
             ));
@@ -371,75 +399,11 @@ impl MeasurementSetWritePlan {
                 "creation write requires at least one column".to_string(),
             ));
         }
-        let mut names = HashSet::with_capacity(array_columns.len() + scalar_columns.len());
-        for column in &array_columns {
-            if !names.insert(column.name.as_str()) {
-                return Err(MeasurementSetWriteError::InvalidPlan(format!(
-                    "duplicate variable-array column {}",
-                    column.name
-                )));
-            }
-            if !matches!(
-                column.storage_manager,
-                MeasurementSetColumnStorage::TiledColumn | MeasurementSetColumnStorage::TiledShape
-            ) {
-                return Err(MeasurementSetWriteError::InvalidPlan(format!(
-                    "array creation column {} requires a tiled creation manager, found {:?}",
-                    column.name, column.storage_manager
-                )));
-            }
-            let planned_rows = column.shapes.iter().try_fold(0usize, |total, shape| {
-                total
-                    .checked_add(shape.row_count)
-                    .ok_or(MeasurementSetWriteError::ByteOverflow)
-            })?;
-            if planned_rows != row_count {
-                return Err(MeasurementSetWriteError::InvalidPlan(format!(
-                    "column {} shape histogram has {planned_rows} rows; plan requires {row_count}",
-                    column.name
-                )));
-            }
-            if column.storage_manager == MeasurementSetColumnStorage::TiledColumn
-                && (column.shapes.len() != 1
-                    || column.shapes[0].row_count != row_count
-                    || row_count == 0)
-            {
-                return Err(MeasurementSetWriteError::InvalidPlan(format!(
-                    "TiledColumnStMan column {} requires one defined shape for every row",
-                    column.name
-                )));
-            }
-        }
-        for column in &scalar_columns {
-            if !names.insert(column.name.as_str()) {
-                return Err(MeasurementSetWriteError::InvalidPlan(format!(
-                    "duplicate creation column {}",
-                    column.name
-                )));
-            }
-        }
-        let array_bytes_per_row = array_columns.iter().try_fold(0usize, |total, column| {
-            let element_bytes = match column.value_type {
-                StreamedTiledShapeValueType::Bool => 1,
-                StreamedTiledShapeValueType::Float32 | StreamedTiledShapeValueType::Int32 => 4,
-                StreamedTiledShapeValueType::Float64 => 8,
-                StreamedTiledShapeValueType::Complex32 => 8,
-            };
-            let column_bytes = column
-                .shapes
-                .iter()
-                .try_fold(0usize, |maximum, shape| {
-                    let elements = shape.cell_shape.iter().try_fold(1usize, |total, extent| {
-                        total
-                            .checked_mul(*extent)
-                            .ok_or(MeasurementSetWriteError::ByteOverflow)
-                    })?;
-                    Ok::<_, MeasurementSetWriteError>(maximum.max(elements))
-                })?
-                .checked_mul(element_bytes)
-                .ok_or(MeasurementSetWriteError::ByteOverflow)?;
+        let validated_arrays =
+            validate_variable_array_columns(row_count, &array_columns, &scalar_columns)?;
+        let array_bytes_per_row = validated_arrays.iter().try_fold(0usize, |total, col| {
             total
-                .checked_add(column_bytes)
+                .checked_add(col.max_row_bytes)
                 .ok_or(MeasurementSetWriteError::ByteOverflow)
         })?;
         let scalar_bytes_per_row = scalar_columns.iter().try_fold(0usize, |total, column| {
@@ -461,7 +425,22 @@ impl MeasurementSetWritePlan {
             )));
         }
         let streaming_budget = resources.available_bytes - scalar_buffer_bytes;
-        let batch_budget = streaming_budget / resources.maximum_live_batches;
+        let min_column_budget = validated_arrays
+            .iter()
+            .map(|col| col.min_working_bytes.max(1))
+            .max()
+            .unwrap_or(0);
+        let min_array_writer_budget = min_column_budget
+            .checked_mul(array_columns.len())
+            .ok_or(MeasurementSetWriteError::ByteOverflow)?;
+        if streaming_budget < min_array_writer_budget {
+            return Err(MeasurementSetWriteError::InsufficientBudget {
+                bytes_per_row: min_array_writer_budget,
+                per_batch_budget: streaming_budget,
+            });
+        }
+        let batch_budget = (streaming_budget - min_array_writer_budget)
+            .min(streaming_budget / resources.maximum_live_batches);
         let budget_rows = batch_budget.checked_div(bytes_per_row).unwrap_or(0);
         if row_count > 0 && budget_rows == 0 {
             return Err(MeasurementSetWriteError::InsufficientBudget {
@@ -489,14 +468,9 @@ impl MeasurementSetWritePlan {
         } else {
             writer_budget / array_columns.len()
         };
-        if row_count > 0 && !array_columns.is_empty() && array_column_memory_budget_bytes == 0 {
-            return Err(MeasurementSetWriteError::InsufficientBudget {
-                bytes_per_row: 1,
-                per_batch_budget: 0,
-            });
-        }
         let modeled_array_resident = variable_array_modeled_resident_bytes(
             &array_columns,
+            &validated_arrays,
             row_count,
             array_column_memory_budget_bytes,
         )?;
@@ -504,7 +478,8 @@ impl MeasurementSetWritePlan {
             .checked_add(batch_bytes)
             .and_then(|bytes| bytes.checked_add(scalar_buffer_bytes))
             .ok_or(MeasurementSetWriteError::ByteOverflow)?;
-        let columns = variable_array_column_plans(&array_columns, &scalar_columns);
+        let columns =
+            variable_array_column_plans(&array_columns, &validated_arrays, &scalar_columns);
         Ok(Self {
             operation: MeasurementSetWriteOperation::Create,
             row_count,
@@ -558,9 +533,12 @@ impl MeasurementSetWritePlan {
     }
 
     /// Return a copy of this selected-row mutation plan with `column` removed,
-    /// or `None` if no planned columns remain.
+    /// or `None` if this is not a mutation plan or no planned columns remain.
     #[doc(hidden)]
     pub fn without_column(&self, column: &str) -> Option<Self> {
+        if self.operation != MeasurementSetWriteOperation::SelectedRowMutation {
+            return None;
+        }
         let mut next = self.clone();
         next.columns.retain(|col| col.name != column);
         if next.columns.is_empty() {
@@ -572,15 +550,25 @@ impl MeasurementSetWritePlan {
             .fold(0usize, |acc, col| acc.saturating_add(col.bytes_per_row))
             .max(1);
         next.batch_bytes = next.batch_rows.saturating_mul(next.bytes_per_row);
+        next.maximum_resident_bytes = next
+            .batch_bytes
+            .saturating_mul(next.queue_capacity.saturating_add(1))
+            .saturating_add(next.tiled_column_buffer_bytes);
         Some(next)
     }
 
     /// Return a copy of this selected-row mutation plan narrowed to
-    /// `selected_rows`, or `None` if `selected_rows` or planned columns are
-    /// empty.
+    /// `selected_rows`, or `None` if this is not an executable mutation plan,
+    /// `selected_rows` or planned columns are empty, or `selected_rows`
+    /// contains duplicates.
     #[doc(hidden)]
     pub fn with_selected_rows(&self, selected_rows: Vec<usize>) -> Option<Self> {
-        if selected_rows.is_empty() || self.columns.is_empty() {
+        if self.operation != MeasurementSetWriteOperation::SelectedRowMutation
+            || selected_rows.is_empty()
+            || self.columns.is_empty()
+            || self.batch_rows == 0
+            || has_duplicate_rows(&selected_rows)
+        {
             return None;
         }
         let mut next = self.clone();
@@ -598,12 +586,161 @@ impl MeasurementSetWritePlan {
     }
 }
 
+pub(super) fn has_duplicate_rows(rows: &[usize]) -> bool {
+    let mut seen = HashSet::with_capacity(rows.len());
+    rows.iter().any(|&row| !seen.insert(row))
+}
+
+fn validate_column_name(name: &str) -> Result<(), MeasurementSetWriteError> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains('\0') {
+        return Err(MeasurementSetWriteError::InvalidPlan(format!(
+            "invalid column name {name:?}"
+        )));
+    }
+    Ok(())
+}
+
+struct ValidatedArrayColumn {
+    max_row_bytes: usize,
+    min_working_bytes: usize,
+    banded_bytes: usize,
+}
+
+fn validate_variable_array_columns(
+    row_count: usize,
+    array_columns: &[MeasurementSetArrayColumnPlan],
+    scalar_columns: &[MeasurementSetScalarColumnPlan],
+) -> Result<Vec<ValidatedArrayColumn>, MeasurementSetWriteError> {
+    let mut names = HashSet::with_capacity(array_columns.len() + scalar_columns.len());
+    let mut validated = Vec::with_capacity(array_columns.len());
+    let min_runs = usize::from(row_count > 0);
+    for column in array_columns {
+        validate_column_name(&column.name)?;
+        if !names.insert(column.name.as_str()) {
+            return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                "duplicate variable-array column {}",
+                column.name
+            )));
+        }
+        if !matches!(
+            column.storage_manager,
+            MeasurementSetColumnStorage::TiledColumn | MeasurementSetColumnStorage::TiledShape
+        ) {
+            return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                "array creation column {} requires a tiled creation manager, found {:?}",
+                column.name, column.storage_manager
+            )));
+        }
+        let mut seen_shapes = HashSet::with_capacity(column.shapes.len());
+        let mut expected_rank = None;
+        let mut planned_rows = 0usize;
+        let mut max_elements = 0usize;
+        for shape in &column.shapes {
+            match expected_rank {
+                Some(rank) if rank != shape.cell_shape.len() => {
+                    return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                        "column {} shapes must share one cell rank",
+                        column.name
+                    )));
+                }
+                None => expected_rank = Some(shape.cell_shape.len()),
+                _ => {}
+            }
+            if !seen_shapes.insert(shape.cell_shape.as_slice()) {
+                return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                    "column {} repeats cell shape {:?}",
+                    column.name, shape.cell_shape
+                )));
+            }
+            planned_rows = planned_rows
+                .checked_add(shape.row_count)
+                .ok_or(MeasurementSetWriteError::ByteOverflow)?;
+            let elements = shape.cell_shape.iter().try_fold(1usize, |total, extent| {
+                total
+                    .checked_mul(*extent)
+                    .ok_or(MeasurementSetWriteError::ByteOverflow)
+            })?;
+            max_elements = max_elements.max(elements);
+        }
+        if planned_rows != row_count {
+            return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                "column {} shape histogram has {planned_rows} rows; plan requires {row_count}",
+                column.name
+            )));
+        }
+        if column.storage_manager == MeasurementSetColumnStorage::TiledColumn
+            && (column.shapes.len() != 1
+                || column.shapes[0].row_count != row_count
+                || row_count == 0)
+        {
+            return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                "TiledColumnStMan column {} requires one defined shape for every row",
+                column.name
+            )));
+        }
+        let layouts = column.layouts();
+        let (min_working_bytes, banded_bytes) =
+            StreamingTiledShapeWriter::resident_bytes(column.value_type, &layouts, min_runs)
+                .map_err(|error| MeasurementSetWriteError::InvalidPlan(error.to_string()))?;
+        let max_row_bytes = max_elements
+            .checked_mul(streamed_shape_element_bytes(column.value_type))
+            .ok_or(MeasurementSetWriteError::ByteOverflow)?;
+        validated.push(ValidatedArrayColumn {
+            max_row_bytes,
+            min_working_bytes,
+            banded_bytes,
+        });
+    }
+    for column in scalar_columns {
+        validate_column_name(&column.name)?;
+        if !names.insert(column.name.as_str()) {
+            return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                "duplicate creation column {}",
+                column.name
+            )));
+        }
+    }
+    Ok(validated)
+}
+
 fn streamed_shape_element_bytes(value_type: StreamedTiledShapeValueType) -> usize {
     match value_type {
         StreamedTiledShapeValueType::Bool => 1,
         StreamedTiledShapeValueType::Float32 | StreamedTiledShapeValueType::Int32 => 4,
         StreamedTiledShapeValueType::Float64 | StreamedTiledShapeValueType::Complex32 => 8,
     }
+}
+
+fn shape_band_and_planned_bytes(
+    value_type: StreamedTiledShapeValueType,
+    shape: &MeasurementSetArrayShapePlan,
+) -> (bool, usize, usize) {
+    let cell_rank = shape.cell_shape.len();
+    let non_row_tiles = shape
+        .cell_shape
+        .iter()
+        .zip(&shape.tile_shape[..cell_rank])
+        .fold(1usize, |acc, (&cell, &tile)| {
+            acc.saturating_mul(cell.div_ceil(tile))
+        });
+    let tile_nelem = shape
+        .tile_shape
+        .iter()
+        .copied()
+        .fold(1usize, usize::saturating_mul);
+    let bucket_size = if value_type == StreamedTiledShapeValueType::Bool {
+        tile_nelem.div_ceil(8)
+    } else {
+        tile_nelem.saturating_mul(streamed_shape_element_bytes(value_type))
+    };
+    let band_bytes = non_row_tiles.saturating_mul(bucket_size);
+    let rows_per_tile = shape.tile_shape.last().copied().unwrap_or(1).max(1);
+    let is_multi_band = shape.row_count > rows_per_tile && band_bytes > 0;
+    let planned_bytes = shape
+        .row_count
+        .div_ceil(rows_per_tile)
+        .saturating_mul(band_bytes);
+    (is_multi_band, band_bytes, planned_bytes)
 }
 
 fn variable_array_tile_rows(array_columns: &[MeasurementSetArrayColumnPlan]) -> usize {
@@ -628,39 +765,61 @@ fn variable_array_tile_rows(array_columns: &[MeasurementSetArrayColumnPlan]) -> 
 
 fn variable_array_modeled_resident_bytes(
     array_columns: &[MeasurementSetArrayColumnPlan],
+    validated: &[ValidatedArrayColumn],
     row_count: usize,
     array_column_memory_budget_bytes: usize,
 ) -> Result<usize, MeasurementSetWriteError> {
-    array_columns.iter().try_fold(0usize, |total, column| {
-        let column_resident = match StreamingTiledShapeWriter::resident_bytes(
-            column.value_type,
-            &column.layouts(),
-            row_count,
-        ) {
-            Ok((_, banded)) if banded <= array_column_memory_budget_bytes => banded,
-            Ok(_) | Err(_) => array_column_memory_budget_bytes,
-        };
-        total
-            .checked_add(column_resident)
-            .ok_or(MeasurementSetWriteError::ByteOverflow)
-    })
+    let extra_row_map = row_count
+        .saturating_sub(1)
+        .saturating_mul(3 * std::mem::size_of::<u32>());
+    array_columns
+        .iter()
+        .zip(validated)
+        .try_fold(0usize, |total, (column, stats)| {
+            let column_resident = if stats.banded_bytes <= array_column_memory_budget_bytes {
+                // Mirror StreamingTiledShapeWriter::create double-buffering of multi-band cubes.
+                let mut resident = stats.banded_bytes;
+                let mut candidates: Vec<(usize, usize)> = column
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| {
+                        let (multi, band, planned) =
+                            shape_band_and_planned_bytes(column.value_type, shape);
+                        multi.then_some((planned, band))
+                    })
+                    .collect();
+                candidates.sort_by_key(|&(planned, _)| std::cmp::Reverse(planned));
+                for (_, spare_bytes) in candidates {
+                    if let Some(with_spare) = resident.checked_add(spare_bytes)
+                        && with_spare <= array_column_memory_budget_bytes
+                    {
+                        resident = with_spare;
+                    }
+                }
+                resident
+            } else {
+                stats
+                    .min_working_bytes
+                    .saturating_add(extra_row_map)
+                    .min(array_column_memory_budget_bytes)
+            };
+            total
+                .checked_add(column_resident)
+                .ok_or(MeasurementSetWriteError::ByteOverflow)
+        })
 }
 
 fn variable_array_column_plans(
     array_columns: &[MeasurementSetArrayColumnPlan],
+    validated: &[ValidatedArrayColumn],
     scalar_columns: &[MeasurementSetScalarColumnPlan],
 ) -> Vec<MeasurementSetWriteColumnPlan> {
     let mut columns = array_columns
         .iter()
-        .map(|column| MeasurementSetWriteColumnPlan {
+        .zip(validated)
+        .map(|(column, stats)| MeasurementSetWriteColumnPlan {
             name: column.name.clone(),
-            bytes_per_row: column
-                .shapes
-                .iter()
-                .map(|shape| shape.cell_shape.iter().product::<usize>())
-                .max()
-                .unwrap_or(0)
-                * streamed_shape_element_bytes(column.value_type),
+            bytes_per_row: stats.max_row_bytes,
             mode: MeasurementSetColumnWriteMode::Create,
             storage_manager: column.storage_manager,
             tile_shape: column.shapes.first().map(|shape| shape.tile_shape.clone()),
@@ -680,4 +839,282 @@ fn variable_array_column_plans(
             }),
     );
     columns
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn with_selected_rows_rejects_duplicates_and_without_column_updates_resident_bytes() {
+        let plan = MeasurementSetWritePlan::selected_row_mutation(
+            vec![0, 1, 2, 3],
+            vec![
+                MeasurementSetWriteColumnPlan {
+                    name: "CORRECTED_DATA".to_string(),
+                    bytes_per_row: 64,
+                    mode: MeasurementSetColumnWriteMode::Create,
+                    storage_manager: MeasurementSetColumnStorage::TiledShape,
+                    tile_shape: None,
+                    create_source_column: Some("DATA".to_string()),
+                },
+                MeasurementSetWriteColumnPlan {
+                    name: "FLAG".to_string(),
+                    bytes_per_row: 8,
+                    mode: MeasurementSetColumnWriteMode::Replace,
+                    storage_manager: MeasurementSetColumnStorage::Persisted,
+                    tile_shape: None,
+                    create_source_column: None,
+                },
+            ],
+            MeasurementSetWriteResources {
+                available_bytes: 16 * 1024 * 1024,
+                maximum_live_batches: 2,
+                tiled_column_buffer_bytes: 4096,
+            },
+        )
+        .expect("plan")
+        .with_skip_create_source_copy(true);
+
+        assert!(
+            plan.with_selected_rows(vec![0, 1, 0, 1]).is_none(),
+            "duplicate rows must be rejected to prevent silent sparse-clone corruption"
+        );
+
+        let flag_only = plan.without_column("CORRECTED_DATA").expect("flag-only");
+        assert_eq!(flag_only.batch_bytes(), 4 * 8);
+        assert_eq!(
+            flag_only.maximum_resident_bytes(),
+            flag_only.batch_bytes() * (flag_only.queue_capacity + 1)
+                + flag_only.tiled_column_buffer_bytes()
+        );
+
+        // Empty selection plan with batch_rows == 0 must not produce a 0-batch non-empty plan.
+        let empty = MeasurementSetWritePlan::selected_row_mutation(
+            Vec::new(),
+            vec![MeasurementSetWriteColumnPlan {
+                name: "FLAG".to_string(),
+                bytes_per_row: 8,
+                mode: MeasurementSetColumnWriteMode::Replace,
+                storage_manager: MeasurementSetColumnStorage::Persisted,
+                tile_shape: None,
+                create_source_column: None,
+            }],
+            MeasurementSetWriteResources {
+                available_bytes: 4,
+                maximum_live_batches: 1,
+                tiled_column_buffer_bytes: 0,
+            },
+        )
+        .expect("empty selection plan");
+        assert_eq!(empty.batch_rows(), 0);
+        assert!(empty.with_selected_rows(vec![0]).is_none());
+
+        // Create plans must not be mutated via without_column / with_selected_rows.
+        let create = MeasurementSetWritePlan::visibility_creation(
+            4,
+            2,
+            4,
+            "VLA",
+            MeasurementSetWriteResources {
+                available_bytes: 64 * 1024 * 1024,
+                maximum_live_batches: 2,
+                tiled_column_buffer_bytes: 0,
+            },
+        )
+        .expect("create plan");
+        assert!(create.without_column("DATA").is_none());
+        assert!(create.with_selected_rows(vec![0]).is_none());
+    }
+
+    #[test]
+    fn selected_row_mutation_rejects_duplicate_self_clone_and_invalid_tile_shapes() {
+        let resources = MeasurementSetWriteResources {
+            available_bytes: 1024 * 1024,
+            maximum_live_batches: 2,
+            tiled_column_buffer_bytes: 0,
+        };
+        let col = |name: &str| MeasurementSetWriteColumnPlan {
+            name: name.to_string(),
+            bytes_per_row: 8,
+            mode: MeasurementSetColumnWriteMode::Replace,
+            storage_manager: MeasurementSetColumnStorage::Persisted,
+            tile_shape: None,
+            create_source_column: None,
+        };
+        assert!(
+            MeasurementSetWritePlan::selected_row_mutation(
+                vec![0],
+                vec![col("FLAG"), col("FLAG")],
+                resources,
+            )
+            .is_err()
+        );
+        assert!(
+            MeasurementSetWritePlan::selected_row_mutation(vec![0], vec![col("")], resources)
+                .is_err()
+        );
+        let self_clone = MeasurementSetWriteColumnPlan {
+            name: "DATA".to_string(),
+            bytes_per_row: 8,
+            mode: MeasurementSetColumnWriteMode::Create,
+            storage_manager: MeasurementSetColumnStorage::TiledShape,
+            tile_shape: None,
+            create_source_column: Some("DATA".to_string()),
+        };
+        assert!(
+            MeasurementSetWritePlan::selected_row_mutation(vec![0], vec![self_clone], resources)
+                .is_err()
+        );
+        let zero_tile = MeasurementSetWriteColumnPlan {
+            name: "MODEL_DATA".to_string(),
+            bytes_per_row: 8,
+            mode: MeasurementSetColumnWriteMode::Create,
+            storage_manager: MeasurementSetColumnStorage::TiledShape,
+            tile_shape: Some(vec![2, 0, 4]),
+            create_source_column: None,
+        };
+        assert!(
+            MeasurementSetWritePlan::selected_row_mutation(vec![0], vec![zero_tile], resources)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn variable_array_creation_validates_shapes_is_monotone_and_models_double_buffering() {
+        let resources = MeasurementSetWriteResources {
+            available_bytes: 64 * 1024 * 1024,
+            maximum_live_batches: 2,
+            tiled_column_buffer_bytes: 0,
+        };
+        // Rejects invalid tile rank (previously swallowed by variable_array_modeled_resident_bytes).
+        let bad_tile = MeasurementSetArrayColumnPlan {
+            name: "DATA".to_string(),
+            value_type: StreamedTiledShapeValueType::Complex32,
+            shapes: vec![MeasurementSetArrayShapePlan {
+                cell_shape: vec![2, 4],
+                row_count: 4,
+                tile_shape: vec![2, 4], // missing row axis!
+            }],
+            storage_manager: MeasurementSetColumnStorage::TiledShape,
+        };
+        assert!(
+            MeasurementSetWritePlan::variable_array_creation(
+                4,
+                vec![bad_tile],
+                Vec::new(),
+                resources,
+            )
+            .is_err()
+        );
+
+        // Rejects duplicate cell_shape, mismatched ranks, and path-separator names.
+        let dup_shape = MeasurementSetArrayColumnPlan {
+            name: "DATA".to_string(),
+            value_type: StreamedTiledShapeValueType::Complex32,
+            shapes: vec![
+                MeasurementSetArrayShapePlan {
+                    cell_shape: vec![2, 4],
+                    row_count: 2,
+                    tile_shape: vec![2, 4, 2],
+                },
+                MeasurementSetArrayShapePlan {
+                    cell_shape: vec![2, 4],
+                    row_count: 2,
+                    tile_shape: vec![2, 4, 2],
+                },
+            ],
+            storage_manager: MeasurementSetColumnStorage::TiledShape,
+        };
+        assert!(
+            MeasurementSetWritePlan::variable_array_creation(
+                4,
+                vec![dup_shape],
+                Vec::new(),
+                resources,
+            )
+            .is_err()
+        );
+
+        let traversal = MeasurementSetArrayColumnPlan {
+            name: "../evil".to_string(),
+            value_type: StreamedTiledShapeValueType::Complex32,
+            shapes: vec![MeasurementSetArrayShapePlan {
+                cell_shape: vec![2, 4],
+                row_count: 4,
+                tile_shape: vec![2, 4, 4],
+            }],
+            storage_manager: MeasurementSetColumnStorage::TiledShape,
+        };
+        assert!(
+            MeasurementSetWritePlan::variable_array_creation(
+                4,
+                vec![traversal],
+                Vec::new(),
+                resources,
+            )
+            .is_err()
+        );
+
+        // Monotonicity sweep under tight budgets + working-set guarantee.
+        let col = MeasurementSetArrayColumnPlan {
+            name: "DATA".to_string(),
+            value_type: StreamedTiledShapeValueType::Complex32,
+            shapes: vec![MeasurementSetArrayShapePlan {
+                cell_shape: vec![2, 8],
+                row_count: 64,
+                tile_shape: vec![2, 8, 8],
+            }],
+            storage_manager: MeasurementSetColumnStorage::TiledShape,
+        };
+        let mut ever_ok = false;
+        for avail in (0..=4096).step_by(32) {
+            let res = MeasurementSetWritePlan::variable_array_creation(
+                64,
+                vec![col.clone()],
+                Vec::new(),
+                MeasurementSetWriteResources {
+                    available_bytes: avail,
+                    maximum_live_batches: 2,
+                    tiled_column_buffer_bytes: 0,
+                },
+            );
+            if let Ok(plan) = res {
+                ever_ok = true;
+                assert!(plan.maximum_resident_bytes() <= avail);
+                // Must actually be accepted by StreamingTiledShapeWriter::create!
+                let dir = tempfile::tempdir().expect("tempdir");
+                let session =
+                    MeasurementSetWriteSession::start(dir.path(), plan).expect("must start");
+                drop(session);
+            } else {
+                assert!(
+                    !ever_ok,
+                    "variable_array_creation became non-monotone at available_bytes={avail}"
+                );
+            }
+        }
+        assert!(ever_ok);
+
+        // Double-buffering: modeled resident bytes must cover StreamingTiledShapeWriter's spare band.
+        let (_, single_banded) =
+            StreamingTiledShapeWriter::resident_bytes(col.value_type, &col.layouts(), 64)
+                .expect("resident_bytes");
+        let plan = MeasurementSetWritePlan::variable_array_creation(
+            64,
+            vec![col.clone()],
+            Vec::new(),
+            resources,
+        )
+        .expect("large budget plan");
+        let one_band_bytes = 2 * 8 * 8 * 8; // 1024 bytes
+        assert!(
+            plan.maximum_resident_bytes() >= single_banded + one_band_bytes + plan.batch_bytes(),
+            "modeled resident {} must cover double-buffered spare band ({} + {} + {})",
+            plan.maximum_resident_bytes(),
+            single_banded,
+            one_band_bytes,
+            plan.batch_bytes()
+        );
+    }
 }

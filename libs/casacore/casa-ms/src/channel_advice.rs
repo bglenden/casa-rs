@@ -51,12 +51,13 @@ impl Source {
         table: &str,
         channels: bool,
     ) -> MsResult<Self> {
-        let target = if frame == "SOURCE" {
+        let is_source = frame.eq_ignore_ascii_case("SOURCE");
+        let target = if is_source {
             FrequencyRef::REST
         } else {
             frame.parse().map_err(invalid)?
         };
-        if (channels && target != FrequencyRef::REST) || (table.is_empty() && frame != "SOURCE") {
+        if (channels && target != FrequencyRef::REST) || (table.is_empty() && !is_source) {
             return Ok(Self::Fixed(target));
         }
         let path = match table {
@@ -118,12 +119,22 @@ struct Observation {
     epochs: Vec<(f64, usize, usize)>,
 }
 
+fn non_negative_index(value: i32, column: &str) -> MsResult<usize> {
+    usize::try_from(value).map_err(|_| invalid(format!("Negative {column} value {value}")))
+}
+
 impl Observation {
     fn read(ms: &MeasurementSet, source: Source, field: usize) -> MsResult<Self> {
+        if ms.row_count() == 0 {
+            return Err(invalid("MeasurementSet has no MAIN rows"));
+        }
         let engine = MsCalEngine::for_spectral_rewrite(ms)?;
         let main = ms.main_table();
         let time = TimeColumn::new(main);
         let first = time.get_mjd_seconds(0)?;
+        if !first.is_finite() {
+            return Err(invalid("MAIN TIME row 0 is not finite"));
+        }
         let fields = main_ids::field_id(main);
         let ids = main_ids::data_desc_id(main);
         let dd = ms.data_description()?;
@@ -131,13 +142,17 @@ impl Observation {
         let mut epochs = vec![];
         for row in 0..ms.row_count() {
             let t = time.get_mjd_seconds(row)?;
-            let id = ids.get(row)?;
-            if seen.insert((t.to_bits(), id)) {
-                let spw = dd.spectral_window_id(id as usize)?;
-                epochs.push((t, fields.get(row)? as usize, spw as usize));
+            if !t.is_finite() {
+                return Err(invalid(format!("MAIN TIME row {row} is not finite")));
+            }
+            let id = non_negative_index(ids.get(row)?, "DATA_DESC_ID")?;
+            let field_id = non_negative_index(fields.get(row)?, "FIELD_ID")?;
+            if seen.insert((t.to_bits(), field_id, id)) {
+                let spw = non_negative_index(dd.spectral_window_id(id)?, "SPECTRAL_WINDOW_ID")?;
+                epochs.push((t, field_id, spw));
             }
         }
-        epochs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        epochs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
         Ok(Self {
             source,
             engine,
@@ -151,11 +166,15 @@ impl Observation {
     // applying MSSpwIndex to every window, including unused ones.
     fn observed_band(&self, ms: &MeasurementSet, edges: [f64; 2]) -> MsResult<[f64; 2]> {
         let windows = ms.spectral_window()?;
-        let first_dd = main_ids::data_desc_id(ms.main_table()).get(0)?;
-        let first_spw = ms
-            .data_description()?
-            .spectral_window_id(first_dd as usize)?;
-        let mut native = windows.frequency_reference(first_spw as usize)?;
+        let first_dd = non_negative_index(
+            main_ids::data_desc_id(ms.main_table()).get(0)?,
+            "DATA_DESC_ID",
+        )?;
+        let first_spw = non_negative_index(
+            ms.data_description()?.spectral_window_id(first_dd)?,
+            "SPECTRAL_WINDOW_ID",
+        )?;
+        let mut native = windows.frequency_reference(first_spw)?;
         let direction = self
             .engine
             .reference_phase_direction(self.field, self.first)?;
@@ -179,16 +198,21 @@ impl Observation {
         let mut converter = MFrequencyConverter::new(target, native);
         let mut previous = None;
         for &(t, field, id) in &self.epochs {
-            if previous.replace(t) == Some(t) || field != self.field {
+            if field != self.field {
                 continue;
             }
             let current = windows.frequency_reference(id)?;
+            if previous.replace((t.to_bits(), current)) == Some((t.to_bits(), current)) {
+                continue;
+            }
+            if current == target {
+                result[0] = result[0].min(edges[0]);
+                result[1] = result[1].max(edges[1]);
+                continue;
+            }
             if current != native {
                 native = current;
                 converter = MFrequencyConverter::new(target, native);
-            }
-            if native == target {
-                continue;
             }
             let frame = self
                 .engine
@@ -246,6 +270,12 @@ impl Observation {
 
 /// Find the selected-channel envelope or invert a frequency selection.
 /// Flux and visibility columns are never sampled.
+///
+/// # Errors
+///
+/// Returns an error if the MeasurementSet cannot be opened or has no MAIN rows,
+/// if `frame`, `ephemeris`, `field`, or `request` is invalid, or if any
+/// frequency conversion fails.
 pub fn advise(
     path: &Path,
     field: usize,
@@ -271,24 +301,29 @@ pub fn advise(
             let selected = ms.resolve_spw_selector(if expr.is_empty() { "*" } else { expr })?;
             let mut band = [f64::INFINITY, f64::NEG_INFINITY];
             for range in selected.channel_list() {
-                if range.start < 0 {
+                let Some(channels) = range.channels() else {
                     continue;
-                }
+                };
                 let id = range.spw_id;
                 let centres = windows.chan_freq(id)?;
                 let widths = windows.chan_width(id)?;
                 let mut edges = [f64::INFINITY, f64::NEG_INFINITY];
-                for i in range.start as usize..=range.stop as usize {
-                    let centre = centres
+                for i in channels {
+                    let centre = *centres
                         .get(i)
                         .ok_or_else(|| invalid("channel out of range"))?;
-                    let half = widths
+                    let width = *widths
                         .get(i)
-                        .ok_or_else(|| invalid("missing channel width"))?
-                        .abs()
-                        * 0.5;
+                        .ok_or_else(|| invalid("missing channel width"))?;
+                    if !centre.is_finite() || !width.is_finite() {
+                        return Err(invalid("non-finite spectral window channel metadata"));
+                    }
+                    let half = width.abs() * 0.5;
                     edges[0] = edges[0].min(centre - half);
                     edges[1] = edges[1].max(centre + half);
+                }
+                if edges[0] > edges[1] {
+                    continue;
                 }
                 let [lo, hi] = obs.convert(id, windows.frequency_reference(id)?, edges)?;
                 band[0] = band[0].min(lo);
@@ -305,6 +340,12 @@ pub fn advise(
 
 /// Return window, first channel and count for each requested frequency
 /// interval in Hz. Read observing epochs once for all partitions.
+///
+/// # Errors
+///
+/// Returns an error if the MeasurementSet has no MAIN rows, if `frame`,
+/// `field`, or any requested frequency interval is invalid, or if any
+/// frequency conversion fails.
 pub fn channel_intervals(
     ms: &MeasurementSet,
     field: usize,
@@ -325,6 +366,9 @@ impl Observation {
         mut edges: [f64; 2],
         width: f64,
     ) -> MsResult<Vec<[i64; 3]>> {
+        if !edges[0].is_finite() || !edges[1].is_finite() || !width.is_finite() {
+            return Err(invalid("frequency range and width must be finite"));
+        }
         let windows = ms.spectral_window()?;
         edges.sort_by(f64::total_cmp);
         let [lo, hi] = self.observed_band(ms, edges)?;
@@ -350,6 +394,12 @@ impl Observation {
 fn overlap(centres: &[f64], widths: &[f64], lo: f64, hi: f64) -> MsResult<Option<(usize, usize)>> {
     if centres.len() != widths.len() {
         return Err(invalid("Inconsistent CHAN_WIDTH length"));
+    }
+    if lo.is_nan() || hi.is_nan() {
+        return Err(invalid("Non-finite frequency bounds"));
+    }
+    if centres.iter().chain(widths).any(|value| !value.is_finite()) {
+        return Err(invalid("Non-finite spectral window channel metadata"));
     }
     if centres.is_empty() || lo > hi {
         return Ok(None);
@@ -377,7 +427,131 @@ fn overlap(centres: &[f64], widths: &[f64], lo: f64, hi: f64) -> MsResult<Option
 
 #[cfg(test)]
 mod tests {
-    use super::overlap;
+    use super::{Advice, Request, Source, advise, channel_intervals, overlap};
+    use crate::{MeasurementSet, MeasurementSetBuilder, MsError};
+    use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
+
+    fn make_record(columns: &[crate::column_def::ColumnDef]) -> RecordValue {
+        RecordValue::new(
+            columns
+                .iter()
+                .map(|c| RecordField::new(c.name, crate::test_helpers::default_value_for_def(c)))
+                .collect(),
+        )
+    }
+
+    fn build_two_field_ms(spw_frames: &[i32]) -> MeasurementSet {
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        let mut ant = make_record(crate::schema::antenna::REQUIRED_COLUMNS);
+        ant.upsert("NAME", Value::Scalar(ScalarValue::String("A0".into())));
+        ant.upsert(
+            "POSITION",
+            Value::Array(ArrayValue::Float64(
+                ndarray::arr1(&[-1_601_185.4, -5_041_977.5, 3_554_875.9]).into_dyn(),
+            )),
+        );
+        ms.subtable_mut(crate::SubtableId::Antenna)
+            .unwrap()
+            .add_row(ant)
+            .unwrap();
+
+        let mut obs = make_record(crate::schema::observation::REQUIRED_COLUMNS);
+        for col in ["LOG", "SCHEDULE"] {
+            obs.upsert(
+                col,
+                Value::Array(ArrayValue::String(
+                    ndarray::ArrayD::from_shape_vec(vec![0], vec![]).unwrap(),
+                )),
+            );
+        }
+        obs.upsert(
+            "TELESCOPE_NAME",
+            Value::Scalar(ScalarValue::String("VLA".into())),
+        );
+        ms.observation_mut()
+            .unwrap()
+            .table_mut()
+            .add_row(obs)
+            .unwrap();
+
+        for (i, ra) in [0.2_f64, 1.5_f64].into_iter().enumerate() {
+            let mut field = make_record(crate::schema::field::REQUIRED_COLUMNS);
+            field.upsert("NAME", Value::Scalar(ScalarValue::String(format!("F{i}"))));
+            for col in ["DELAY_DIR", "PHASE_DIR", "REFERENCE_DIR"] {
+                field.upsert(
+                    col,
+                    Value::Array(ArrayValue::Float64(
+                        ndarray::arr2(&[[ra], [0.3]]).into_dyn(),
+                    )),
+                );
+            }
+            ms.field_mut().unwrap().table_mut().add_row(field).unwrap();
+        }
+
+        let mut pol = make_record(crate::schema::polarization::REQUIRED_COLUMNS);
+        pol.upsert("NUM_CORR", Value::Scalar(ScalarValue::Int32(1)));
+        pol.upsert(
+            "CORR_TYPE",
+            Value::Array(ArrayValue::Int32(ndarray::arr1(&[9]).into_dyn())),
+        );
+        pol.upsert(
+            "CORR_PRODUCT",
+            Value::Array(ArrayValue::Int32(ndarray::arr2(&[[0], [0]]).into_dyn())),
+        );
+        ms.polarization_mut()
+            .unwrap()
+            .table_mut()
+            .add_row(pol)
+            .unwrap();
+
+        for (spw_id, &freq_ref) in spw_frames.iter().enumerate() {
+            let base = 1.0e9 + spw_id as f64 * 1.0e7;
+            let mut spw = make_record(crate::schema::spectral_window::REQUIRED_COLUMNS);
+            spw.upsert("NUM_CHAN", Value::Scalar(ScalarValue::Int32(4)));
+            spw.upsert("MEAS_FREQ_REF", Value::Scalar(ScalarValue::Int32(freq_ref)));
+            spw.upsert("REF_FREQUENCY", Value::Scalar(ScalarValue::Float64(base)));
+            spw.upsert(
+                "CHAN_FREQ",
+                Value::Array(ArrayValue::Float64(
+                    ndarray::arr1(&[base, base + 1.0e6, base + 2.0e6, base + 3.0e6]).into_dyn(),
+                )),
+            );
+            for col in ["CHAN_WIDTH", "EFFECTIVE_BW", "RESOLUTION"] {
+                spw.upsert(
+                    col,
+                    Value::Array(ArrayValue::Float64(ndarray::arr1(&[1.0e6; 4]).into_dyn())),
+                );
+            }
+            ms.spectral_window_mut()
+                .unwrap()
+                .table_mut()
+                .add_row(spw)
+                .unwrap();
+
+            let mut dd = make_record(crate::schema::data_description::REQUIRED_COLUMNS);
+            dd.upsert(
+                "SPECTRAL_WINDOW_ID",
+                Value::Scalar(ScalarValue::Int32(spw_id as i32)),
+            );
+            dd.upsert("POLARIZATION_ID", Value::Scalar(ScalarValue::Int32(0)));
+            ms.data_description_mut()
+                .unwrap()
+                .table_mut()
+                .add_row(dd)
+                .unwrap();
+        }
+        ms
+    }
+
+    fn add_main_row(ms: &mut MeasurementSet, time: f64, field_id: i32, ddid: i32) {
+        let mut row = make_record(crate::schema::main_table::REQUIRED_COLUMNS);
+        row.upsert("TIME", Value::Scalar(ScalarValue::Float64(time)));
+        row.upsert("TIME_CENTROID", Value::Scalar(ScalarValue::Float64(time)));
+        row.upsert("FIELD_ID", Value::Scalar(ScalarValue::Int32(field_id)));
+        row.upsert("DATA_DESC_ID", Value::Scalar(ScalarValue::Int32(ddid)));
+        ms.main_table_mut().add_row(row).unwrap();
+    }
+
     #[test]
     fn descending_channels_overlap_only_by_positive_width() {
         let select = |lo, hi| overlap(&[4., 3., 2., 1.], &[-1.; 4], lo, hi).unwrap();
@@ -385,5 +559,84 @@ mod tests {
         assert_eq!(select(1.49, 3.5), Some((1, 3)));
         assert_eq!(select(0., 5.), Some((0, 3)));
         assert_eq!(select(5., 6.), None);
+    }
+
+    #[test]
+    fn overlap_rejects_non_finite_inputs_and_empty_inverted_band() {
+        assert!(overlap(&[1.0, 2.0], &[1.0, 1.0], f64::NAN, 2.0).is_err());
+        assert!(overlap(&[1.0, f64::NAN], &[1.0, 1.0], 1.0, 2.0).is_err());
+        assert!(overlap(&[1.0, 2.0], &[1.0, f64::INFINITY], 1.0, 2.0).is_err());
+        assert_eq!(
+            overlap(&[1.0, 2.0], &[1.0, 1.0], f64::INFINITY, f64::NEG_INFINITY).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn empty_ms_and_non_finite_bands_fail_closed() {
+        let empty = build_two_field_ms(&[5]);
+        assert!(matches!(
+            channel_intervals(&empty, 0, "LSRK", &[[1.0e9, 1.003e9]]),
+            Err(MsError::InvalidInput(_))
+        ));
+
+        let mut ms = build_two_field_ms(&[1]);
+        add_main_row(&mut ms, 5_184_000_000.0, 0, 0);
+        assert!(matches!(
+            channel_intervals(&ms, 0, "LSRK", &[[f64::NAN, 1.003e9]]),
+            Err(MsError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            Source::new(&ms, 0, "source", "", false),
+            Err(MsError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn simultaneous_fields_and_mixed_frames_are_not_skipped_in_observed_band() {
+        // SPW 0 = TOPO (5), SPW 1 = LSRK (1).
+        let mut ms = build_two_field_ms(&[5, 1]);
+        let t = 5_184_000_000.0;
+        // Field 0 at t precedes field 1 at the exact same timestamp t and DDID 0,
+        // and field 1 also observes SPW 1 (LSRK == target).
+        add_main_row(&mut ms, t, 0, 0);
+        add_main_row(&mut ms, t, 1, 0);
+        add_main_row(&mut ms, t, 1, 1);
+
+        let intervals = channel_intervals(&ms, 1, "LSRK", &[[1.010_5e9, 1.012_5e9]]).unwrap();
+        assert_eq!(intervals.len(), 1);
+        assert!(
+            intervals[0].iter().any(|&[spw, ..]| spw == 1),
+            "field 1 LSRK SPW must not be skipped: {intervals:?}"
+        );
+
+        // Verify field 1 also converts its TOPO SPW 0 at the shared timestamp t.
+        let mut topo_only = build_two_field_ms(&[5]);
+        add_main_row(&mut topo_only, t, 0, 0);
+        add_main_row(&mut topo_only, t, 1, 0);
+        let intervals =
+            channel_intervals(&topo_only, 1, "LSRK", &[[1.000_5e9, 1.002_5e9]]).unwrap();
+        assert!(
+            !intervals[0].is_empty(),
+            "field 1 must not be skipped when field 0 shares timestamp t"
+        );
+    }
+
+    #[test]
+    fn frequencies_request_respects_channel_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("step.ms");
+        let mut ms = build_two_field_ms(&[1]); // LSRK: channels 1.000..1.003 GHz, width 1 MHz
+        add_main_row(&mut ms, 5_184_000_000.0, 0, 0);
+        ms.save_as(&path).unwrap();
+
+        let Advice::Frequencies([lo, hi]) =
+            advise(&path, 0, "LSRK", "", Request::Frequencies("0:0~3^2")).unwrap()
+        else {
+            panic!("expected Frequencies advice");
+        };
+        // Selected channels are 0 (1.000 GHz) and 2 (1.002 GHz), NOT 3 (1.003 GHz).
+        assert!((lo - 0.999_5e9).abs() < 1.0);
+        assert!((hi - 1.002_5e9).abs() < 1.0);
     }
 }

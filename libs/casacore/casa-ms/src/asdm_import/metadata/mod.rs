@@ -132,7 +132,11 @@ impl ArchiveMetadata {
         self.row_bytes.saturating_add(self.index_bytes)
     }
     fn admit(&self, additional: usize) -> Result<()> {
-        let required = self.retained_bytes().saturating_add(additional);
+        let required = self
+            .row_bytes
+            .checked_add(self.index_bytes)
+            .and_then(|used| used.checked_add(additional))
+            .ok_or_else(|| invalid("metadata size overflow"))?;
         if required > self.limit {
             return Err(MetadataError::Budget {
                 required,
@@ -145,52 +149,57 @@ impl ArchiveMetadata {
         let retained = values
             .retained_heap_bytes()
             .ok_or_else(|| invalid("metadata size overflow"))?
-            .saturating_add(2 * size_of::<RecordValue>());
+            .checked_add(2 * size_of::<RecordValue>())
+            .ok_or_else(|| invalid("metadata size overflow"))?;
         self.admit(retained)?;
-        self.row_bytes += retained;
+        self.row_bytes = self.row_bytes.saturating_add(retained);
         self.tables.entry(tab.to_owned()).or_default().push(values);
         Ok(())
     }
     fn count_indexes(&mut self) -> Result<()> {
         fn buf<T>(v: &Vec<T>) -> usize {
-            v.capacity() * size_of::<T>()
+            v.capacity().saturating_mul(size_of::<T>())
         }
-        let mut bytes = buf(&self.main)
-            + buf(&self.antennas)
-            + buf(&self.fields)
-            + buf(&self.windows)
-            + buf(&self.polarizations)
-            + buf(&self.descriptions)
-            + buf(&self.flags);
+        let mut bytes = 0usize;
+        let mut add = |n: usize| bytes = bytes.saturating_add(n);
+        add(buf(&self.main));
+        add(buf(&self.antennas));
+        add(buf(&self.fields));
+        add(buf(&self.windows));
+        add(buf(&self.polarizations));
+        add(buf(&self.descriptions));
+        add(buf(&self.flags));
         for e in &self.main {
-            bytes += e.bdf.capacity()
-                + e.uid.capacity()
-                + e.telescope.capacity()
-                + buf(&e.antennas)
-                + buf(&e.feeds)
-                + buf(&e.descriptions);
+            add(e.bdf.capacity());
+            add(e.uid.capacity());
+            add(e.telescope.capacity());
+            add(buf(&e.antennas));
+            add(buf(&e.feeds));
+            add(buf(&e.descriptions));
         }
         for a in &self.antennas {
-            bytes += a.name.capacity();
+            add(a.name.capacity());
         }
         for w in &self.windows {
-            bytes += w.name.capacity()
-                + w.baseband.capacity()
-                + buf(&w.frequencies)
-                + buf(&w.effective_bw);
+            add(w.name.capacity());
+            add(w.baseband.capacity());
+            add(buf(&w.frequencies));
+            add(buf(&w.effective_bw));
         }
         for p in &self.polarizations {
-            bytes += buf(&p.products) + p.products.iter().map(String::capacity).sum::<usize>();
+            add(buf(&p.products));
+            for s in &p.products {
+                add(s.capacity());
+            }
         }
         for f in &self.flags {
-            bytes += f.reason.capacity()
-                + buf(&f.antennas)
-                + buf(&f.windows)
-                + buf(&f.polarization_types)
-                + f.polarization_types
-                    .iter()
-                    .map(String::capacity)
-                    .sum::<usize>();
+            add(f.reason.capacity());
+            add(buf(&f.antennas));
+            add(buf(&f.windows));
+            add(buf(&f.polarization_types));
+            for s in &f.polarization_types {
+                add(s.capacity());
+            }
         }
         self.index_bytes = bytes;
         self.admit(0)
@@ -245,7 +254,10 @@ fn xml_allowance(root: &Path, opts: &ImportOptions) -> Result<usize> {
         }
         match std::fs::metadata(root.join(format!("{name}.xml"))) {
             Ok(file) => {
-                bytes = bytes.saturating_add(usize::try_from(file.len()).unwrap_or(usize::MAX))
+                if !file.is_file() {
+                    return Err(invalid(format!("{name}.xml is not a regular file")));
+                }
+                bytes = bytes.saturating_add(usize::try_from(file.len()).unwrap_or(usize::MAX));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
@@ -275,11 +287,14 @@ pub(crate) fn read_metadata(
             manifest.version
         )));
     }
-    let cardinalities = manifest
-        .rows
-        .iter()
-        .map(|r| Ok((r.get("Name")?.to_string(), r.num::<usize>("NumberRows")?)))
-        .collect::<Result<BTreeMap<_, _>>>()?;
+    let mut cardinalities = BTreeMap::new();
+    for r in &manifest.rows {
+        let name = r.get("Name")?.to_string();
+        let count = r.num::<usize>("NumberRows")?;
+        if cardinalities.insert(name.clone(), count).is_some() {
+            return Err(invalid(format!("duplicate ASDM manifest entry {name}")));
+        }
+    }
     let flag_rows = if options.process_flags {
         supplemental_rows(root, "Flag", cardinalities.get("Flag").copied())?
     } else {
@@ -314,3 +329,67 @@ pub(crate) fn read_metadata(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+    use crate::asdm_import::OutputFormat;
+
+    fn test_opts(root: &Path) -> ImportOptions {
+        ImportOptions {
+            input: root.to_path_buf(),
+            output: root.join("out.ms"),
+            format: OutputFormat::Msv2,
+            scans: String::new(),
+            process_flags: false,
+            apply_flags: false,
+            process_pointing: false,
+            process_caldevice: false,
+            process_syspower: false,
+            asis: String::new(),
+            bdfflags: false,
+            flag_backup: false,
+            flag_time_buffer_s: 0.0,
+            memory_bytes: 1 << 20,
+        }
+    }
+
+    #[test]
+    fn admit_rejects_usize_overflow_even_when_limit_is_max() {
+        let out = ArchiveMetadata {
+            limit: usize::MAX,
+            row_bytes: usize::MAX - 8,
+            ..Default::default()
+        };
+        assert!(matches!(out.admit(16), Err(MetadataError::Invalid(_))));
+    }
+
+    #[test]
+    fn xml_allowance_rejects_directory_named_as_xml_table() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("ASDM.xml")).unwrap();
+        let err = xml_allowance(tmp.path(), &test_opts(tmp.path())).unwrap_err();
+        assert!(
+            matches!(err, MetadataError::Invalid(ref msg) if msg.contains("not a regular file")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn read_metadata_rejects_duplicate_asdm_manifest_table_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("ASDM.xml"),
+            "<ASDM schemaVersion=\"3\">\
+             <Table><Name>Main</Name><NumberRows>1</NumberRows></Table>\
+             <Table><Name>Main</Name><NumberRows>2</NumberRows></Table>\
+             </ASDM>",
+        )
+        .unwrap();
+        let err = read_metadata(tmp.path(), &[], &test_opts(tmp.path())).unwrap_err();
+        assert!(
+            matches!(err, MetadataError::Invalid(ref msg) if msg.contains("duplicate ASDM manifest")),
+            "{err}"
+        );
+    }
+}

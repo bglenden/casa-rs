@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Bounded MeasurementSet metadata and range probes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use casa_core::{ArrayValue, ScalarValue};
+use casa_tables::TableColumn;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{MeasurementSet, MsError, MsReadPlan, MsResult, MsSelectionIoBudget};
+use crate::{
+    MeasurementSet, MsError, MsReadPlan, MsResult, MsSelectionIoBudget, subtables::MsSpectralWindow,
+};
 
 const SPEED_OF_LIGHT_M_S: f64 = 299_792_458.0;
 
@@ -106,6 +109,11 @@ pub struct MeasurementSetTimeRange {
 
 impl MeasurementSet {
     /// Read the bounded metadata context used by dataset probes and selector editors.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any required metadata subtable or column cannot be
+    /// read, or if a `SPECTRAL_WINDOW` row has a negative channel count.
     pub fn probe_context(&self) -> MsResult<MeasurementSetContext> {
         let fields = self.field()?;
         let fields = (0..fields.row_count())
@@ -120,12 +128,6 @@ impl MeasurementSet {
         let spectral_windows = self.spectral_window()?;
         let spectral_windows = (0..spectral_windows.row_count())
             .map(|row| {
-                let frequencies = spectral_windows.chan_freq(row)?;
-                let center_frequency_hz = if frequencies.is_empty() {
-                    spectral_windows.ref_frequency(row)?
-                } else {
-                    frequencies.iter().sum::<f64>() / frequencies.len() as f64
-                };
                 Ok(MeasurementSetSpectralWindowContext {
                     row,
                     channel_count: usize::try_from(spectral_windows.num_chan(row)?).map_err(
@@ -135,7 +137,10 @@ impl MeasurementSet {
                             ))
                         },
                     )?,
-                    center_frequency_hz,
+                    center_frequency_hz: spectral_window_center_frequency_hz(
+                        &spectral_windows,
+                        row,
+                    )?,
                 })
             })
             .collect::<MsResult<Vec<_>>>()?;
@@ -241,6 +246,12 @@ impl MeasurementSet {
     }
 
     /// Probe projected UV-distance bounds with a workload-derived bounded scan.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if MAIN has no rows, if `UVW`, `DATA_DESC_ID`,
+    /// `DATA_DESCRIPTION`, or `SPECTRAL_WINDOW` cannot be read or have invalid
+    /// types/shapes, or if no row has a finite projected UV distance.
     pub fn probe_uv_range(&self) -> MsResult<MeasurementSetUvRange> {
         let table = self.main_table();
         if table.row_count() == 0 {
@@ -249,22 +260,19 @@ impl MeasurementSet {
             ));
         }
         let data_description = self.data_description()?;
-        let mut ddid_to_spw = BTreeMap::new();
+        let mut ddid_to_spw = Vec::with_capacity(data_description.row_count());
         for row in 0..data_description.row_count() {
-            ddid_to_spw.insert(row as i32, data_description.spectral_window_id(row)?);
+            ddid_to_spw.push(data_description.spectral_window_id(row)?);
         }
         let spectral_windows = self.spectral_window()?;
-        let mut spw_center_frequency_hz = BTreeMap::new();
+        let mut spw_center_frequency_hz = Vec::with_capacity(spectral_windows.row_count());
         for row in 0..spectral_windows.row_count() {
-            let frequencies = spectral_windows.chan_freq(row)?;
-            let center_hz = if frequencies.is_empty() {
-                spectral_windows.ref_frequency(row)?
-            } else {
-                frequencies.iter().sum::<f64>() / frequencies.len() as f64
-            };
-            spw_center_frequency_hz.insert(row as i32, center_hz);
+            spw_center_frequency_hz
+                .push(spectral_window_center_frequency_hz(&spectral_windows, row)?);
         }
         let plan = system_read_plan(table.row_count(), 3 * 8 + 4)?;
+        let uvw_col = table.column_accessor("UVW")?;
+        let ddid_col = table.column_accessor("DATA_DESC_ID")?;
         let mut min_meters = f64::INFINITY;
         let mut max_meters = f64::NEG_INFINITY;
         let mut min_kilolambda = f64::INFINITY;
@@ -275,8 +283,8 @@ impl MeasurementSet {
                 .saturating_add(plan.rows_per_block)
                 .min(table.row_count());
             let rows = (start..end).collect::<Vec<_>>();
-            let uvw_values = selected_uvw_values(self, &rows)?;
-            let ddids = selected_i32_values(self, "DATA_DESC_ID", &rows)?;
+            let uvw_values = selected_uvw_values(&uvw_col, &rows)?;
+            let ddids = selected_i32_values(&ddid_col, "DATA_DESC_ID", &rows)?;
             for (uvw, ddid) in uvw_values.into_iter().zip(ddids) {
                 let uv_meters = uvw[0].hypot(uvw[1]);
                 if !uv_meters.is_finite() {
@@ -284,15 +292,18 @@ impl MeasurementSet {
                 }
                 min_meters = min_meters.min(uv_meters);
                 max_meters = max_meters.max(uv_meters);
-                if let Some(frequency_hz) = ddid_to_spw
-                    .get(&ddid)
-                    .and_then(|spw| spw_center_frequency_hz.get(spw))
-                    .copied()
-                    .filter(|frequency| *frequency > 0.0)
+                if let Some(frequency_hz) = usize::try_from(ddid)
+                    .ok()
+                    .and_then(|idx| ddid_to_spw.get(idx).copied())
+                    .and_then(|spw| usize::try_from(spw).ok())
+                    .and_then(|spw| spw_center_frequency_hz.get(spw).copied())
+                    .filter(|frequency| frequency.is_finite() && *frequency > 0.0)
                 {
-                    let kilolambda = uv_meters * frequency_hz / SPEED_OF_LIGHT_M_S / 1_000.0;
-                    min_kilolambda = min_kilolambda.min(kilolambda);
-                    max_kilolambda = max_kilolambda.max(kilolambda);
+                    let kilolambda = (uv_meters / (SPEED_OF_LIGHT_M_S * 1_000.0)) * frequency_hz;
+                    if kilolambda.is_finite() {
+                        min_kilolambda = min_kilolambda.min(kilolambda);
+                        max_kilolambda = max_kilolambda.max(kilolambda);
+                    }
                 }
                 seen_rows += 1;
             }
@@ -316,6 +327,11 @@ impl MeasurementSet {
     }
 
     /// Probe finite MAIN-table time bounds with a workload-derived bounded scan.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if MAIN has no rows, if `TIME` cannot be read or has
+    /// the wrong type, or if no row contains a finite timestamp.
     pub fn probe_time_range(&self) -> MsResult<MeasurementSetTimeRange> {
         let table = self.main_table();
         if table.row_count() == 0 {
@@ -324,6 +340,7 @@ impl MeasurementSet {
             ));
         }
         let plan = system_read_plan(table.row_count(), 8)?;
+        let time_col = table.column_accessor("TIME")?;
         let mut min_seconds = f64::INFINITY;
         let mut max_seconds = f64::NEG_INFINITY;
         let mut seen_rows = 0u64;
@@ -332,7 +349,7 @@ impl MeasurementSet {
                 .saturating_add(plan.rows_per_block)
                 .min(table.row_count());
             let rows = (start..end).collect::<Vec<_>>();
-            for seconds in selected_f64_values(self, "TIME", &rows)? {
+            for seconds in selected_f64_values(&time_col, "TIME", &rows)? {
                 if seconds.is_finite() {
                     min_seconds = min_seconds.min(seconds);
                     max_seconds = max_seconds.max(seconds);
@@ -353,6 +370,18 @@ impl MeasurementSet {
     }
 }
 
+fn spectral_window_center_frequency_hz(
+    spectral_windows: &MsSpectralWindow<'_>,
+    row: usize,
+) -> MsResult<f64> {
+    let frequencies = spectral_windows.chan_freq(row)?;
+    if frequencies.is_empty() {
+        spectral_windows.ref_frequency(row)
+    } else {
+        Ok(frequencies.iter().sum::<f64>() / frequencies.len() as f64)
+    }
+}
+
 fn system_read_plan(row_count: usize, requested_bytes_per_row: usize) -> MsResult<MsReadPlan> {
     let budget = MsSelectionIoBudget::from_system_memory(1, requested_bytes_per_row, None)
         .map_err(|error| MsError::InvalidInput(error.to_string()))?;
@@ -360,12 +389,11 @@ fn system_read_plan(row_count: usize, requested_bytes_per_row: usize) -> MsResul
 }
 
 fn selected_i32_values(
-    ms: &MeasurementSet,
+    accessor: &TableColumn<'_>,
     column: &'static str,
     rows: &[usize],
 ) -> MsResult<Vec<i32>> {
-    ms.main_table()
-        .column_accessor(column)?
+    accessor
         .scalar_cells_owned_for_rows(rows)?
         .into_iter()
         .zip(rows.iter().copied())
@@ -386,12 +414,11 @@ fn selected_i32_values(
 }
 
 fn selected_f64_values(
-    ms: &MeasurementSet,
+    accessor: &TableColumn<'_>,
     column: &'static str,
     rows: &[usize],
 ) -> MsResult<Vec<f64>> {
-    ms.main_table()
-        .column_accessor(column)?
+    accessor
         .scalar_cells_owned_for_rows(rows)?
         .into_iter()
         .zip(rows.iter().copied())
@@ -411,24 +438,25 @@ fn selected_f64_values(
         .collect()
 }
 
-fn selected_uvw_values(ms: &MeasurementSet, rows: &[usize]) -> MsResult<Vec<[f64; 3]>> {
-    ms.main_table()
-        .column_accessor("UVW")?
-        .array_cells_owned(rows)?
+fn selected_uvw_values(accessor: &TableColumn<'_>, rows: &[usize]) -> MsResult<Vec<[f64; 3]>> {
+    accessor
+        .array_cells_owned_uncached(rows)?
         .into_iter()
         .zip(rows.iter().copied())
         .map(|(value, row)| match value {
             Some(ArrayValue::Float64(values)) => {
-                let slice = values.as_slice().ok_or_else(|| {
-                    MsError::InvalidInput("UVW cells must be contiguous f64 arrays".to_string())
-                })?;
-                match slice {
-                    [u, v, w] => Ok([*u, *v, *w]),
-                    _ => Err(MsError::InvalidInput(format!(
+                if values.len() != 3 {
+                    return Err(MsError::InvalidInput(format!(
                         "UVW row {row} must have three values, found {}",
-                        slice.len()
-                    ))),
+                        values.len()
+                    )));
                 }
+                let mut iter = values.iter().copied();
+                Ok([
+                    iter.next().expect("3 UVW values"),
+                    iter.next().expect("3 UVW values"),
+                    iter.next().expect("3 UVW values"),
+                ])
             }
             Some(other) => Err(MsError::ColumnTypeMismatch {
                 column: "UVW".to_string(),
@@ -442,4 +470,105 @@ fn selected_uvw_values(ms: &MeasurementSet, rows: &[usize]) -> MsResult<Vec<[f64
             }),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SPEED_OF_LIGHT_M_S;
+    use crate::{MeasurementSet, MeasurementSetBuilder, MsError};
+    use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
+
+    fn make_record(columns: &[crate::column_def::ColumnDef]) -> RecordValue {
+        RecordValue::new(
+            columns
+                .iter()
+                .map(|c| RecordField::new(c.name, crate::test_helpers::default_value_for_def(c)))
+                .collect(),
+        )
+    }
+
+    fn add_spw_and_dd(ms: &mut MeasurementSet, freq_hz: f64, spw_id: i32) {
+        let mut spw = make_record(crate::schema::spectral_window::REQUIRED_COLUMNS);
+        spw.upsert("NUM_CHAN", Value::Scalar(ScalarValue::Int32(1)));
+        spw.upsert(
+            "REF_FREQUENCY",
+            Value::Scalar(ScalarValue::Float64(freq_hz)),
+        );
+        spw.upsert(
+            "CHAN_FREQ",
+            Value::Array(ArrayValue::Float64(ndarray::arr1(&[freq_hz]).into_dyn())),
+        );
+        ms.spectral_window_mut()
+            .unwrap()
+            .table_mut()
+            .add_row(spw)
+            .unwrap();
+
+        let mut dd = make_record(crate::schema::data_description::REQUIRED_COLUMNS);
+        dd.upsert(
+            "SPECTRAL_WINDOW_ID",
+            Value::Scalar(ScalarValue::Int32(spw_id)),
+        );
+        ms.data_description_mut()
+            .unwrap()
+            .table_mut()
+            .add_row(dd)
+            .unwrap();
+    }
+
+    fn add_main_row(ms: &mut MeasurementSet, time: f64, uvw: [f64; 3], ddid: i32) {
+        let mut row = make_record(crate::schema::main_table::REQUIRED_COLUMNS);
+        row.upsert("TIME", Value::Scalar(ScalarValue::Float64(time)));
+        row.upsert("DATA_DESC_ID", Value::Scalar(ScalarValue::Int32(ddid)));
+        row.upsert(
+            "UVW",
+            Value::Array(ArrayValue::Float64(ndarray::arr1(&uvw).into_dyn())),
+        );
+        ms.main_table_mut().add_row(row).unwrap();
+    }
+
+    #[test]
+    fn probe_uv_range_ignores_infinite_spw_frequency_and_negative_ddid() {
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        add_spw_and_dd(&mut ms, 1.5e9, 0);
+        add_spw_and_dd(&mut ms, f64::INFINITY, 1);
+
+        // Row 0 has valid SPW 0; Row 1 has infinite SPW 1; Row 2 has negative DDID.
+        add_main_row(&mut ms, 100.0, [300.0, 400.0, 0.0], 0);
+        add_main_row(&mut ms, 200.0, [600.0, 800.0, 0.0], 1);
+        add_main_row(&mut ms, 300.0, [0.0, 0.0, 0.0], -1);
+
+        let range = ms.probe_uv_range().unwrap();
+        assert_eq!(range.row_count, 3);
+        assert_eq!(range.min_meters, 0.0);
+        assert_eq!(range.max_meters, 1000.0);
+        let expected_kl = (500.0 / (SPEED_OF_LIGHT_M_S * 1_000.0)) * 1.5e9;
+        assert!((range.min_kilolambda - expected_kl).abs() < 1e-9);
+        assert!((range.max_kilolambda - expected_kl).abs() < 1e-9);
+    }
+
+    #[test]
+    fn probe_uv_and_time_reject_empty_and_non_finite_tables() {
+        let empty = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        assert!(matches!(
+            empty.probe_uv_range(),
+            Err(MsError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            empty.probe_time_range(),
+            Err(MsError::InvalidInput(_))
+        ));
+
+        let mut non_finite = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        add_spw_and_dd(&mut non_finite, 1.0e9, 0);
+        add_main_row(&mut non_finite, f64::NAN, [f64::NAN, 1.0, 0.0], 0);
+        assert!(matches!(
+            non_finite.probe_uv_range(),
+            Err(MsError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            non_finite.probe_time_range(),
+            Err(MsError::InvalidInput(_))
+        ));
+    }
 }

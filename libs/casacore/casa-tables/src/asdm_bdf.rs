@@ -140,3 +140,173 @@ fn int32(bytes: &[u8], order: ByteOrder) -> i32 {
 pub(crate) fn float32(bytes: &[u8], order: ByteOrder) -> f32 {
     f32::from_bits(int32(bytes, order) as u32)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn units_per_channel_and_cross_baseline_bounds() {
+        assert_eq!(BdfEncoding::Auto.units_per_channel(0), None);
+        assert_eq!(BdfEncoding::Auto.units_per_channel(1), Some(1));
+        assert_eq!(BdfEncoding::Auto.units_per_channel(2), Some(2));
+        assert_eq!(BdfEncoding::Auto.units_per_channel(3), Some(4));
+        assert_eq!(BdfEncoding::Auto.units_per_channel(4), Some(6));
+        assert_eq!(BdfEncoding::Auto.units_per_channel(5), None);
+        assert_eq!(BdfEncoding::CrossShort.units_per_channel(0), None);
+        assert_eq!(BdfEncoding::CrossInt.units_per_channel(4), Some(4));
+        assert_eq!(BdfEncoding::CrossFloat.units_per_channel(5), None);
+
+        assert_eq!(physical_cross_baseline(0, 1), 0);
+        assert_eq!(physical_cross_baseline(0, 2), 1);
+        assert_eq!(physical_cross_baseline(1, 2), 2);
+        // Must not overflow u64 even at u32::MAX.
+        assert_eq!(
+            physical_cross_baseline(u32::MAX - 1, u32::MAX),
+            u64::from(u32::MAX) * u64::from(u32::MAX - 1) / 2 + u64::from(u32::MAX - 1)
+        );
+    }
+
+    #[test]
+    fn decode_cell_into_rejects_invalid_inputs_without_touching_output() {
+        let sentinel = vec![Complex32::new(9.0, -3.0)];
+        let mut out = sentinel.clone();
+
+        // Empty payload, incomplete channel, unsupported product count, and invalid scales.
+        assert!(
+            decode_cell_into(
+                BdfEncoding::CrossShort,
+                ByteOrder::LittleEndian,
+                1,
+                1.0,
+                &[],
+                &mut out
+            )
+            .is_none()
+        );
+        assert!(
+            decode_cell_into(
+                BdfEncoding::CrossShort,
+                ByteOrder::LittleEndian,
+                1,
+                1.0,
+                &[0, 0, 0],
+                &mut out
+            )
+            .is_none()
+        );
+        assert!(
+            decode_cell_into(
+                BdfEncoding::CrossShort,
+                ByteOrder::LittleEndian,
+                5,
+                1.0,
+                &[0; 20],
+                &mut out
+            )
+            .is_none()
+        );
+        assert!(
+            decode_cell_into(
+                BdfEncoding::CrossShort,
+                ByteOrder::LittleEndian,
+                1,
+                0.0,
+                &[0; 4],
+                &mut out
+            )
+            .is_none()
+        );
+        assert!(
+            decode_cell_into(
+                BdfEncoding::CrossInt,
+                ByteOrder::LittleEndian,
+                1,
+                f64::NAN,
+                &[0; 8],
+                &mut out
+            )
+            .is_none()
+        );
+        assert!(
+            decode_cell_into(
+                BdfEncoding::CrossFloat,
+                ByteOrder::BigEndian,
+                1,
+                f64::INFINITY,
+                &[0; 8],
+                &mut out
+            )
+            .is_none()
+        );
+        assert_eq!(out, sentinel);
+    }
+
+    #[test]
+    fn decode_cell_into_handles_auto_3_and_4_products_and_cross_endianness() {
+        let mut out = Vec::new();
+        // Auto 3 products (4 lanes): [XX, Re(XY), Im(XY), YY] -> [XX, XY, conj(XY), YY].
+        let mut auto3 = Vec::new();
+        for f in [1.0f32, 2.0, -3.0, 4.0] {
+            auto3.extend_from_slice(&f.to_be_bytes());
+        }
+        // Auto ignores scale (even 0.0 / NaN).
+        decode_cell_into(
+            BdfEncoding::Auto,
+            ByteOrder::BigEndian,
+            3,
+            0.0,
+            &auto3,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            vec![
+                Complex32::new(1.0, 0.0),
+                Complex32::new(2.0, -3.0),
+                Complex32::new(2.0, 3.0),
+                Complex32::new(4.0, 0.0),
+            ]
+        );
+
+        // Auto 4 products (6 lanes): [XX, Re(XY), Im(XY), Re(YX), Im(YX), YY].
+        let mut auto4 = Vec::new();
+        for f in [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0] {
+            auto4.extend_from_slice(&f.to_le_bytes());
+        }
+        decode_cell_into(
+            BdfEncoding::Auto,
+            ByteOrder::LittleEndian,
+            4,
+            f64::NAN,
+            &auto4,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            vec![
+                Complex32::new(1.0, 0.0),
+                Complex32::new(2.0, 3.0),
+                Complex32::new(4.0, 5.0),
+                Complex32::new(6.0, 0.0),
+            ]
+        );
+
+        // CrossShort big-endian with scale 2.0.
+        let mut cross = Vec::new();
+        cross.extend_from_slice(&10i16.to_be_bytes());
+        cross.extend_from_slice(&(-6i16).to_be_bytes());
+        decode_cell_into(
+            BdfEncoding::CrossShort,
+            ByteOrder::BigEndian,
+            1,
+            2.0,
+            &cross,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out, vec![Complex32::new(5.0, -3.0)]);
+    }
+}

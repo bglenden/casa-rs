@@ -85,6 +85,11 @@ pub fn strip_directory(table: &Path, owner: &Path) -> String {
 ///   before it: the ancestor of `owner` above that part;
 /// - an absolute `stored` is returned unchanged.
 ///
+/// Empty or dot-only degenerate stored paths (`""`, `"."`, `"./"`, `"././"`,
+/// `"././."`) return an empty `PathBuf` rather than resolving to `owner` or
+/// its parent directory. Extra leading slashes after a `./` prefix are trimmed
+/// so relative stored paths cannot escape `owner` via `Path::join`.
+///
 /// A plain relative name (none of the forms above) diverges from casacore,
 /// which leaves it relative to the working directory, where it does not name
 /// the intended table. casa-rs builds before #715 wrote subtable keywords that
@@ -112,10 +117,15 @@ pub fn add_directory(stored: &str, owner: &Path) -> PathBuf {
         name = rest;
         removed += 1;
     }
-    match removed {
-        0 => {}
-        1 => return owner.parent().unwrap_or(owner).join(name),
-        _ => return owner.join(name),
+    if removed > 0 {
+        name = name.trim_start_matches('/');
+        if is_empty_or_curdir(name) {
+            return PathBuf::new();
+        }
+        return match removed {
+            1 => owner.parent().unwrap_or(owner).join(name),
+            _ => owner.join(name),
+        };
     }
     if let Some(ancestor) = name
         .strip_suffix("/.")
@@ -123,7 +133,21 @@ pub fn add_directory(stored: &str, owner: &Path) -> PathBuf {
     {
         return ancestor;
     }
+    if is_empty_or_curdir(name) {
+        return PathBuf::new();
+    }
     owner.join(name)
+}
+
+/// Fallible counterpart to [`add_directory`] that returns `None` for empty,
+/// whitespace-only, or dot-only degenerate stored paths (`""`, `"   "`, `"."`,
+/// `"./"`, `"././"`, `"././."`).
+pub fn try_add_directory(stored: &str, owner: &Path) -> Option<PathBuf> {
+    if stored.trim().is_empty() {
+        return None;
+    }
+    let resolved = add_directory(stored, owner);
+    (!resolved.as_os_str().is_empty()).then_some(resolved)
 }
 
 /// [`add_directory`] for a table that `owner` links to rather than contains:
@@ -136,6 +160,9 @@ pub fn add_directory(stored: &str, owner: &Path) -> PathBuf {
 /// relative name (`./orig.tbl`), which matches nothing and is stored as
 /// `orig.tbl`, the original table beside the owner.
 pub(crate) fn add_directory_for_link(stored: &str, owner: &Path) -> PathBuf {
+    if is_empty_or_curdir(stored) {
+        return PathBuf::new();
+    }
     let plain =
         !stored.starts_with("./") && !stored.ends_with("/.") && Path::new(stored).is_relative();
     if plain {
@@ -201,7 +228,9 @@ pub(crate) fn rebase_table_keywords(keywords: &mut RecordValue, parent: &Path, v
     for field in keywords.fields_mut() {
         match &mut field.value {
             Value::TableRef(path) if Path::new(path).is_relative() => {
-                *path = strip_directory(&add_directory(path, parent), view);
+                if let Some(resolved) = try_add_directory(path, parent) {
+                    *path = strip_directory(&resolved, view);
+                }
             }
             Value::Record(nested) => rebase_table_keywords(nested, parent, view),
             _ => {}
@@ -213,17 +242,34 @@ pub(crate) fn rebase_table_keywords(keywords: &mut RecordValue, parent: &Path, v
 /// casacore's `Path::absoluteName`.
 pub fn lexical_absolute(path: &Path) -> PathBuf {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    normalize_components(&absolute)
+}
+
+fn normalize_components(path: &Path) -> PathBuf {
     let mut normal = PathBuf::new();
-    for component in absolute.components() {
+    for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::ParentDir => {
-                normal.pop();
-            }
+            Component::ParentDir => match normal.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normal.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::ParentDir | Component::CurDir) | None => {
+                    normal.push(component.as_os_str());
+                }
+            },
             other => normal.push(other.as_os_str()),
         }
     }
     normal
+}
+
+fn is_empty_or_curdir(path: &str) -> bool {
+    path.is_empty()
+        || Path::new(path)
+            .components()
+            .all(|component| matches!(component, Component::CurDir))
 }
 
 /// The non-empty remainder of `path` below `base`, if `path` lies under it.
@@ -235,7 +281,12 @@ fn proper_suffix(path: &Path, base: &Path) -> Option<String> {
 /// `owner` with the trailing components `below` removed, if it ends in them.
 /// A relative `owner` with nothing above them gives the working directory.
 fn ancestor_above(owner: &Path, below: &Path) -> Option<PathBuf> {
-    if below.as_os_str().is_empty() || below.is_absolute() || !owner.ends_with(below) {
+    if below.as_os_str().is_empty()
+        || !below
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+        || !owner.ends_with(below)
+    {
         return None;
     }
     let mut ancestor = owner.to_path_buf();
@@ -506,6 +557,82 @@ mod tests {
         assert_eq!(
             strip_directory(&cwd().join("img.image/mask0"), Path::new("./img.image")),
             "././mask0"
+        );
+    }
+
+    #[test]
+    fn degenerate_stored_paths_never_resolve_to_owner_or_parent() {
+        let owner = Path::new("/data/obs.ms");
+        for bad in ["", ".", "./", "./.", "././", "././.", "././/", ".//"] {
+            assert_eq!(add_directory(bad, owner), PathBuf::new(), "stored={bad:?}");
+            assert_eq!(
+                add_directory_for_link(bad, owner),
+                PathBuf::new(),
+                "link stored={bad:?}"
+            );
+            assert_eq!(
+                try_add_directory(bad, owner),
+                None,
+                "try_add_directory({bad:?})"
+            );
+        }
+        assert_eq!(try_add_directory("   ", owner), None);
+        assert_eq!(
+            try_add_directory("././ANTENNA", owner),
+            Some(PathBuf::from("/data/obs.ms/ANTENNA"))
+        );
+    }
+
+    #[test]
+    fn relative_dot_slash_prefix_cannot_escape_owner_via_extra_slashes() {
+        let owner = Path::new("/data/obs.ms");
+        assert_eq!(
+            add_directory(".//etc/passwd", owner),
+            PathBuf::from("/data/etc/passwd")
+        );
+        assert_eq!(
+            add_directory("././/etc/passwd", owner),
+            PathBuf::from("/data/obs.ms/etc/passwd")
+        );
+        assert_eq!(
+            add_directory("././//ANTENNA", owner),
+            PathBuf::from("/data/obs.ms/ANTENNA")
+        );
+    }
+
+    #[test]
+    fn rebase_table_keywords_preserves_empty_and_degenerate_refs() {
+        let parent = Path::new("/data/observations/base.ms");
+        let view = Path::new("/data/selections/view.ms");
+        let mut keywords = RecordValue::new(vec![
+            RecordField::new("empty", Value::table_ref("")),
+            RecordField::new("dotdot", Value::table_ref("././")),
+            RecordField::new("dot", Value::table_ref(".")),
+            RecordField::new("valid", Value::table_ref("././ANTENNA")),
+        ]);
+        rebase_table_keywords(&mut keywords, parent, view);
+        assert_eq!(keywords.get("empty"), Some(&Value::table_ref("")));
+        assert_eq!(keywords.get("dotdot"), Some(&Value::table_ref("././")));
+        assert_eq!(keywords.get("dot"), Some(&Value::table_ref(".")));
+        assert_eq!(
+            keywords.get("valid"),
+            Some(&Value::table_ref("/data/observations/base.ms/ANTENNA"))
+        );
+    }
+
+    #[test]
+    fn ancestor_above_rejects_parent_dir_components_and_normalize_keeps_relative_parent() {
+        assert_eq!(
+            ancestor_above(Path::new("/data/a/.."), Path::new("..")),
+            None
+        );
+        assert_eq!(
+            normalize_components(Path::new("../a/b/../c")),
+            PathBuf::from("../a/c")
+        );
+        assert_eq!(
+            normalize_components(Path::new("/../../a")),
+            PathBuf::from("/a")
         );
     }
 }

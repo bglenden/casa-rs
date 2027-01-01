@@ -15,9 +15,9 @@
 
 use std::cmp::Ordering;
 
-use casa_core::{ScalarValue, Value};
+use casa_core::{PrimitiveType, ScalarValue};
 
-use crate::sorting::{argsort, validate_sort_column};
+use crate::sorting::{KeyValues, scalar_total_cmp, validate_sort_column};
 use crate::table::{SortOrder, Table, TableError};
 
 /// An in-memory sorted index on one or more scalar columns of a [`Table`].
@@ -59,16 +59,17 @@ pub struct ColumnsIndex<'a> {
     // read through this reference after construction.
     _table: &'a Table,
     column_names: Vec<String>,
+    column_types: Vec<Option<PrimitiveType>>,
     /// Row indices in sorted key order.
     sorted_rows: Vec<usize>,
-    /// Flat cache of sorted key values.
+    /// Flat cache of sorted key values (`None` for missing cells in schemaless tables).
     ///
     /// Laid out as `[key_for_pos_0..., key_for_pos_1..., ...]` with stride
     /// `column_names.len()`. Concretely, position `i`'s key occupies
     /// `sorted_keys[i * ncols .. (i + 1) * ncols]`. Contiguous layout avoids
     /// the extra pointer dereference that a `Vec<Vec<ScalarValue>>` would
     /// require, and keeps binary-search comparisons cache-friendly.
-    sorted_keys: Vec<ScalarValue>,
+    sorted_keys: Vec<Option<ScalarValue>>,
     is_unique: bool,
 }
 
@@ -107,25 +108,34 @@ impl<'a> ColumnsIndex<'a> {
             })?;
         }
 
-        // Build ascending sort permutation via the existing argsort helper.
+        let col_names: Vec<String> = columns.iter().map(|&c| c.to_string()).collect();
+        let column_types: Vec<Option<PrimitiveType>> = columns
+            .iter()
+            .map(|&c| {
+                table
+                    .schema()
+                    .and_then(|schema| schema.column(c))
+                    .and_then(|col| col.data_type())
+            })
+            .collect();
+        let ncols = col_names.len();
         let sort_keys: Vec<(&str, SortOrder)> =
             columns.iter().map(|&c| (c, SortOrder::Ascending)).collect();
-        let sorted_rows = argsort(table, &sort_keys)?;
 
-        let col_names: Vec<String> = columns.iter().map(|&c| c.to_string()).collect();
-        let ncols = col_names.len();
-
-        // Materialise key values in a flat contiguous array: one ScalarValue
-        // per (position × column) pair.  Contiguous layout avoids the extra
-        // heap indirection that a Vec<Vec<ScalarValue>> would impose on the
-        // binary-search hot path.
-        let mut sorted_keys = Vec::with_capacity(sorted_rows.len() * ncols);
-        for &row in &sorted_rows {
-            for col in &col_names {
-                match table.cell_accessor(row, col)?.value()? {
-                    Some(Value::Scalar(sv)) => sorted_keys.push(sv.clone()),
-                    // Validated above — should not occur.
-                    _ => unreachable!("index column must be scalar"),
+        let mut sorted_rows: Vec<usize> = (0..table.row_count()).collect();
+        let cap = sorted_rows
+            .len()
+            .checked_mul(ncols)
+            .ok_or_else(|| TableError::Storage("index key cache capacity overflow".into()))?;
+        let mut sorted_keys = Vec::with_capacity(cap);
+        if !sorted_rows.is_empty() {
+            let values = KeyValues::load(table, &col_names)?;
+            if sorted_rows.len() > 1 {
+                values.sort(&mut sorted_rows, &sort_keys);
+            }
+            for &row in &sorted_rows {
+                for (col_idx, col) in col_names.iter().enumerate() {
+                    sorted_keys.push(values.scalar(row, col_idx, col).cloned());
                 }
             }
         }
@@ -135,6 +145,7 @@ impl<'a> ColumnsIndex<'a> {
         Ok(Self {
             _table: table,
             column_names: col_names,
+            column_types,
             sorted_rows,
             sorted_keys,
             is_unique,
@@ -146,6 +157,7 @@ impl<'a> ColumnsIndex<'a> {
     /// `key` is a slice of `(column_name, value)` pairs. The number and order
     /// of pairs must match the columns given to [`ColumnsIndex::new`]; extra
     /// pairs are silently ignored, and missing columns are treated as wildcards.
+    /// Mismatched column names or scalar types return an empty `Vec`.
     ///
     /// Returns an empty `Vec` if no rows match.
     ///
@@ -153,8 +165,7 @@ impl<'a> ColumnsIndex<'a> {
     ///
     /// `ColumnsIndex::getRowNumbers(const Record& key)`.
     pub fn lookup(&self, key: &[(&str, &ScalarValue)]) -> Vec<usize> {
-        let lo = self.lower_bound(key, true);
-        let hi = self.upper_bound(key, true);
+        let (lo, hi) = self.lookup_bounds(key);
         if lo >= hi {
             return Vec::new();
         }
@@ -173,11 +184,11 @@ impl<'a> ColumnsIndex<'a> {
     /// `ColumnsIndex::getRowNumber(uInt& rownr, const Record& key)` — the C++
     /// version signals uniqueness failure via a thrown exception.
     pub fn lookup_unique(&self, key: &[(&str, &ScalarValue)]) -> Result<Option<usize>, TableError> {
-        let rows = self.lookup(key);
-        match rows.len() {
+        let (lo, hi) = self.lookup_bounds(key);
+        match hi.saturating_sub(lo) {
             0 => Ok(None),
-            1 => Ok(Some(rows[0])),
-            n => Err(TableError::IndexNotUnique { count: n }),
+            1 => Ok(Some(self.sorted_rows[lo])),
+            count => Err(TableError::IndexNotUnique { count }),
         }
     }
 
@@ -200,20 +211,20 @@ impl<'a> ColumnsIndex<'a> {
         upper_incl: bool,
     ) -> Vec<usize> {
         let n = self.sorted_rows.len();
-        if n == 0 {
+        if n == 0 || !self.key_is_compatible(lower) || !self.key_is_compatible(upper) {
             return Vec::new();
         }
 
         let lo = if lower.is_empty() {
             0
         } else {
-            self.lower_bound(lower, lower_incl)
+            self.partition_bound(lower, !lower_incl)
         };
 
         let hi = if upper.is_empty() {
             n
         } else {
-            self.upper_bound(upper, upper_incl)
+            self.partition_bound(upper, upper_incl)
         };
 
         if lo >= hi {
@@ -251,43 +262,39 @@ impl<'a> ColumnsIndex<'a> {
 
     // ── Private helpers ────────────────────────────────────────────────
 
-    /// Returns the sorted position of the first entry that is ≥ `key`
-    /// (if `inclusive`) or > `key` (if `!inclusive`).
-    fn lower_bound(&self, key: &[(&str, &ScalarValue)], inclusive: bool) -> usize {
-        let n = self.sorted_rows.len();
-        let ncols = self.column_names.len();
-        let (mut lo, mut hi) = (0usize, n);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let ord = cmp_cached(&self.sorted_keys[mid * ncols..(mid + 1) * ncols], key);
-            // inclusive: go right while ord == Less (i.e. cached < key)
-            // exclusive: go right while ord != Greater (cached <= key)
-            let go_right = if inclusive {
-                ord == Ordering::Less
-            } else {
-                ord != Ordering::Greater
-            };
-            if go_right {
-                lo = mid + 1;
-            } else {
-                hi = mid;
+    fn key_is_compatible(&self, key: &[(&str, &ScalarValue)]) -> bool {
+        for (index, &(col_name, val)) in key.iter().take(self.column_names.len()).enumerate() {
+            if col_name != self.column_names[index] || val.sort_cmp(val).is_none() {
+                return false;
+            }
+            if let Some(expected_ty) = self.column_types[index]
+                && val.primitive_type() != expected_ty
+            {
+                return false;
             }
         }
-        lo
+        true
     }
 
-    /// Returns the exclusive upper sorted position for entries ≤ `key`
-    /// (if `inclusive`) or < `key` (if `!inclusive`).
-    fn upper_bound(&self, key: &[(&str, &ScalarValue)], inclusive: bool) -> usize {
+    fn lookup_bounds(&self, key: &[(&str, &ScalarValue)]) -> (usize, usize) {
+        if self.sorted_rows.is_empty() || !self.key_is_compatible(key) {
+            return (0, 0);
+        }
+        let lo = self.partition_bound(key, false);
+        let hi = self.partition_bound(key, true);
+        (lo, hi)
+    }
+
+    /// Returns the first sorted position `>` `key` (when `skip_equal`) or `>=`
+    /// `key` (when `!skip_equal`).
+    fn partition_bound(&self, key: &[(&str, &ScalarValue)], skip_equal: bool) -> usize {
         let n = self.sorted_rows.len();
         let ncols = self.column_names.len();
         let (mut lo, mut hi) = (0usize, n);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let ord = cmp_cached(&self.sorted_keys[mid * ncols..(mid + 1) * ncols], key);
-            // inclusive: go right while ord != Greater (cached <= key)
-            // exclusive: go right while ord == Less (cached < key)
-            let go_right = if inclusive {
+            let go_right = if skip_equal {
                 ord != Ordering::Greater
             } else {
                 ord == Ordering::Less
@@ -305,11 +312,12 @@ impl<'a> ColumnsIndex<'a> {
 /// Compares a cached key slice against a query key lexicographically.
 ///
 /// `cached` holds values in the same column order as the index was built.
-/// Column names in `key` are ignored — the position in `cached` encodes the
-/// column identity.
-fn cmp_cached(cached: &[ScalarValue], key: &[(&str, &ScalarValue)]) -> Ordering {
+fn cmp_cached(cached: &[Option<ScalarValue>], key: &[(&str, &ScalarValue)]) -> Ordering {
     for (cached_val, &(_, expected)) in cached.iter().zip(key.iter()) {
-        let ord = cached_val.sort_cmp(expected).unwrap_or(Ordering::Equal);
+        let ord = match cached_val {
+            Some(val) => scalar_total_cmp(val, expected),
+            None => Ordering::Greater,
+        };
         if ord != Ordering::Equal {
             return ord;
         }
@@ -319,7 +327,7 @@ fn cmp_cached(cached: &[ScalarValue], key: &[(&str, &ScalarValue)]) -> Ordering 
 
 /// Returns `true` when every adjacent pair of keys in the sorted flat array
 /// is distinct (i.e., no duplicate entries).
-fn is_all_unique(sorted_keys: &[ScalarValue], ncols: usize) -> bool {
+fn is_all_unique(sorted_keys: &[Option<ScalarValue>], ncols: usize) -> bool {
     let n = sorted_keys.len() / ncols;
     if n < 2 {
         return true;
@@ -327,10 +335,11 @@ fn is_all_unique(sorted_keys: &[ScalarValue], ncols: usize) -> bool {
     for i in 0..n - 1 {
         let a = &sorted_keys[i * ncols..(i + 1) * ncols];
         let b = &sorted_keys[(i + 1) * ncols..(i + 2) * ncols];
-        let all_equal = a
-            .iter()
-            .zip(b.iter())
-            .all(|(av, bv)| av.sort_cmp(bv) == Some(Ordering::Equal));
+        let all_equal = a.iter().zip(b.iter()).all(|pair| match pair {
+            (Some(av), Some(bv)) => scalar_total_cmp(av, bv) == Ordering::Equal,
+            (None, None) => true,
+            _ => false,
+        });
         if all_equal {
             return false;
         }
@@ -344,7 +353,7 @@ fn is_all_unique(sorted_keys: &[ScalarValue], ncols: usize) -> bool {
 mod tests {
     use super::*;
     use crate::schema::{ColumnSchema, TableSchema};
-    use casa_core::{PrimitiveType, RecordField, RecordValue};
+    use casa_core::{PrimitiveType, RecordField, RecordValue, Value};
 
     // ── Helpers ────────────────────────────────────────────────────────
 
@@ -637,5 +646,80 @@ mod tests {
         assert_eq!(results[0].len(), 2); // rows 0, 2
         assert_eq!(results[1].len(), 2); // rows 1, 4
         assert!(results[2].is_empty()); // no match
+    }
+
+    #[test]
+    fn mismatched_type_or_column_name_returns_empty() {
+        let table = composite_table(&[("alice", 1), ("bob", 2)]);
+        let idx = ColumnsIndex::new(&table, &["name", "value"]).unwrap();
+
+        // Wrong scalar type must not match every row.
+        assert!(idx.lookup(&[("name", &ScalarValue::Int32(1))]).is_empty());
+        assert!(
+            idx.lookup(&[
+                ("name", &ScalarValue::String("alice".into())),
+                ("value", &ScalarValue::Int64(1)),
+            ])
+            .is_empty()
+        );
+        assert_eq!(
+            idx.lookup_unique(&[("name", &ScalarValue::Int32(1))])
+                .unwrap(),
+            None
+        );
+        // Open-ended range with wrong-typed upper bound must also return empty.
+        assert!(
+            idx.lookup_range(&[], &[("name", &ScalarValue::Int32(1))], true, true)
+                .is_empty()
+        );
+        // Wrong column name at position 0 must not silently query "name".
+        assert!(
+            idx.lookup(&[("value", &ScalarValue::String("alice".into()))])
+                .is_empty()
+        );
+        // Complex query value must return empty.
+        assert!(
+            idx.lookup(&[(
+                "name",
+                &ScalarValue::Complex64(casa_core::Complex64::new(0.0, 0.0))
+            )])
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn schemaless_table_with_missing_cells_builds_without_panicking() {
+        use casa_core::ArrayValue;
+
+        let mut table = Table::new();
+        table.add_row(RecordValue::default()).unwrap();
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "id",
+                Value::Scalar(ScalarValue::Int32(7)),
+            )]))
+            .unwrap();
+        table.add_row(RecordValue::default()).unwrap();
+
+        let idx = ColumnsIndex::new(&table, &["id"]).unwrap();
+        assert!(!idx.is_unique()); // two None entries
+        assert_eq!(idx.lookup(&[("id", &ScalarValue::Int32(7))]), vec![1]);
+        assert_eq!(
+            idx.lookup(&[("id", &ScalarValue::Int32(8))]),
+            Vec::<usize>::new()
+        );
+
+        // Non-scalar cell in row 1 must return IndexColumnNotScalar instead of panicking.
+        let mut bad = Table::new();
+        bad.add_row(RecordValue::default()).unwrap();
+        bad.add_row(RecordValue::new(vec![RecordField::new(
+            "id",
+            Value::Array(ArrayValue::from_i32_vec(vec![1, 2])),
+        )]))
+        .unwrap();
+        assert!(matches!(
+            ColumnsIndex::new(&bad, &["id"]),
+            Err(TableError::IndexColumnNotScalar { .. })
+        ));
     }
 }
