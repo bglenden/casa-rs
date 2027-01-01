@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Typed accessors for FLAG, FLAG_ROW, and FLAG_CATEGORY columns.
+//! Typed accessors for FLAG and FLAG_ROW columns.
 //!
-//! Cf. C++ `MSMainColumns::flag()`, `flagRow()`, `flagCategory()`.
+//! Cf. C++ `MSMainColumns::flag()`, `flagRow()`.
 
 use casa_core::ArrayValue;
 use casa_tables::Table;
@@ -27,8 +27,7 @@ impl<'a> FlagColumn<'a> {
 
     /// Return the shape of the flags in the given row.
     pub fn shape(&self, row: usize) -> MsResult<Vec<usize>> {
-        let arr = get_array(self.table, row, "FLAG")?;
-        Ok(arr.shape().to_vec())
+        super::array_cell_shape(self.table, row, "FLAG")
     }
 }
 
@@ -46,5 +45,37 @@ impl<'a> FlagRowColumn<'a> {
     /// Read the row flag for the given row.
     pub fn get(&self, row: usize) -> MsResult<bool> {
         get_bool(self.table, row, "FLAG_ROW")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::column_def::build_table_schema;
+    use crate::schema;
+    use casa_core::{RecordField, RecordValue, Value};
+    use ndarray::ArrayD;
+
+    #[test]
+    fn flag_shape_reads_cell_dimensions() {
+        let schema =
+            build_table_schema(schema::main_table::REQUIRED_COLUMNS).expect("valid schema");
+        let mut table = Table::with_schema(schema);
+        let fields = schema::main_table::REQUIRED_COLUMNS
+            .iter()
+            .map(|c| {
+                let value = if c.name == "FLAG" {
+                    Value::Array(ArrayValue::Bool(ArrayD::from_elem(vec![2, 5], false)))
+                } else {
+                    crate::test_helpers::default_value_for_def(c)
+                };
+                RecordField::new(c.name, value)
+            })
+            .collect();
+        table.add_row(RecordValue::new(fields)).unwrap();
+
+        let flag = FlagColumn::new(&table);
+        assert_eq!(flag.shape(0).unwrap(), [2, 5]);
+        assert!(!FlagRowColumn::new(&table).get(0).unwrap());
     }
 }

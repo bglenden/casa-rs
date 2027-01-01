@@ -199,7 +199,7 @@ pub enum OptionalMainColumn {
     TimeExtraPrec,
     /// Secondary UVW coordinates.
     Uvw2,
-    /// Video-point visibility flag.
+    /// Zero frequency point for lag transform.
     VideoPoint,
     /// Per-channel weights.
     WeightSpectrum,
