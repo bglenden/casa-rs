@@ -135,21 +135,31 @@ impl ReplacingStore {
     /// Pending paths across all update windows. The last replacement may
     /// create every ancestor of a four-dimensional slash-separated key.
     pub(super) fn update_directory_bytes(&self, variable: &str) -> usize {
-        let path_bytes = variable.len() + "/c".len() + 4 * (1 + 20); // four decimal u64 indices
+        let path_bytes = variable
+            .len()
+            .saturating_add("/c".len())
+            .saturating_add(4 * (1 + 20)); // four decimal u64 indices
         #[cfg(not(unix))]
         let path_bytes = path_bytes.saturating_add(self.root.as_os_str().len());
-        let count = UPDATE_DIRECTORIES + Path::new(variable).components().count() + 5;
+        let count = UPDATE_DIRECTORIES
+            .saturating_add(Path::new(variable).components().count())
+            .saturating_add(5);
         Self::directory_bytes(count, path_bytes)
     }
 
     /// During sync the hash table and the drained vector both hold handles.
     pub(super) fn directory_bytes(count: usize, path_bytes: usize) -> usize {
-        count.saturating_mul(2 * path_bytes + 4 * size_of::<PathBuf>() + 4 * size_of::<usize>())
+        let per_entry = path_bytes
+            .saturating_mul(2)
+            .saturating_add(4 * size_of::<PathBuf>())
+            .saturating_add(4 * size_of::<usize>());
+        count.saturating_mul(per_entry)
     }
 
     /// Synchronize every directory a replacement or erasure changed since
     /// the last call, so the changes survive a power loss. Every directory
-    /// is attempted; the first failure is returned.
+    /// is attempted; failed directories remain tracked for retry and the
+    /// first failure is returned.
     pub(super) fn sync(&self) -> Result<(), StorageError> {
         let touched: Vec<PathBuf> = self
             .touched
@@ -158,11 +168,20 @@ impl ReplacingStore {
             .drain()
             .collect();
         let mut first = Ok(());
+        let mut failed = Vec::new();
         for directory in touched {
-            let synced = self.sync_directory(&directory);
-            if let (Err(error), Ok(())) = (synced, &first) {
-                first = Err(error);
+            if let Err(error) = self.sync_directory(&directory) {
+                failed.push(directory);
+                if first.is_ok() {
+                    first = Err(error);
+                }
             }
+        }
+        if !failed.is_empty() {
+            self.touched
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(failed);
         }
         first
     }
@@ -214,8 +233,13 @@ impl ReplacingStore {
         {
             match File::open(self.inner.key_to_fspath(key)) {
                 Ok(file) => {
-                    let size = file.metadata().map_err(io)?.len();
-                    Ok(Some((file, size)))
+                    let metadata = file.metadata().map_err(io)?;
+                    if !metadata.is_file() {
+                        return Err(io(std::io::Error::other(
+                            "a Zarr object must be a regular file",
+                        )));
+                    }
+                    Ok(Some((file, metadata.len())))
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(io(error)),
@@ -286,7 +310,19 @@ impl ReplacingStore {
 
 #[cfg(unix)]
 fn object_parts(key: &StoreKey) -> Result<(&Path, &std::ffi::OsStr), StorageError> {
-    let path = Path::new(key.as_str());
+    let raw = key.as_str();
+    if raw.is_empty()
+        || raw.starts_with('/')
+        || raw.ends_with('/')
+        || raw
+            .split('/')
+            .any(|part| part.is_empty() || matches!(part, "." | "..") || part.contains('\0'))
+    {
+        return Err(StorageError::Other(
+            "expected a relative Zarr object path".into(),
+        ));
+    }
+    let path = Path::new(raw);
     path.parent()
         .zip(path.file_name())
         .ok_or_else(|| StorageError::Other("expected a relative Zarr object path".into()))
@@ -338,14 +374,20 @@ impl ReadableStorageTraits for ReplacingStore {
             };
             let chunks = byte_ranges
                 .map(|range| {
-                    let (offset, length) = match range {
-                        ByteRange::FromStart(offset, length) => {
-                            (offset, length.or_else(|| size.checked_sub(offset)))
+                    let bounds = match range {
+                        ByteRange::FromStart(offset, Some(length)) => offset
+                            .checked_add(length)
+                            .filter(|&end| end <= size)
+                            .map(|_| (offset, length)),
+                        ByteRange::FromStart(offset, None) => {
+                            size.checked_sub(offset).map(|length| (offset, length))
                         }
-                        ByteRange::Suffix(length) => (size.saturating_sub(length), Some(length)),
+                        ByteRange::Suffix(length) => {
+                            size.checked_sub(length).map(|offset| (offset, length))
+                        }
                     };
-                    let length = length
-                        .and_then(|length| usize::try_from(length).ok())
+                    let (offset, length) = bounds
+                        .and_then(|(offset, length)| Some((offset, usize::try_from(length).ok()?)))
                         .ok_or_else(|| InvalidByteRangeError::new(range, size))?;
                     read_bytes(&file, offset, length)
                 })
@@ -421,7 +463,6 @@ impl WritableStorageTraits for ReplacingStore {
     /// stored). Erasing an absent object changes nothing, so only an
     /// erasure that removed a file marks its directory for [`Self::sync`].
     fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
-        self.counters.erased.fetch_add(1, Ordering::Relaxed);
         #[cfg(unix)]
         {
             let (path, name) = object_parts(key)?;
@@ -444,6 +485,7 @@ impl WritableStorageTraits for ReplacingStore {
                 self.touch(path.parent().unwrap_or(&self.root), false);
             }
         }
+        self.counters.erased.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -461,5 +503,103 @@ impl WritableStorageTraits for ReplacingStore {
 
     fn supports_set_partial(&self) -> bool {
         false
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn test_store() -> (tempfile::TempDir, ReplacingStore) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fd = Arc::new(bound_root::open_directory(dir.path()).expect("dir fd"));
+        let store = ReplacingStore::new(fd).expect("store");
+        (dir, store)
+    }
+
+    #[test]
+    fn get_partial_many_rejects_out_of_bounds_and_suffix_without_allocating() {
+        let (_dir, store) = test_store();
+        let key = StoreKey::new("a/obj").unwrap();
+        store
+            .set(&key, Bytes::from(b"0123456789".as_slice()))
+            .unwrap();
+
+        let bad_ranges = [
+            ByteRange::FromStart(0, Some(11)),
+            ByteRange::FromStart(5, Some(6)),
+            ByteRange::FromStart(u64::MAX, Some(1)),
+            ByteRange::FromStart(0, Some(u64::MAX)),
+            ByteRange::FromStart(11, None),
+            ByteRange::Suffix(11),
+            ByteRange::Suffix(u64::MAX),
+        ];
+        for range in bad_ranges {
+            let mut iter = store
+                .get_partial_many(&key, Box::new(std::iter::once(range)))
+                .expect("outer ok")
+                .expect("present");
+            assert!(
+                matches!(
+                    iter.next(),
+                    Some(Err(StorageError::InvalidByteRangeError(_)))
+                ),
+                "expected InvalidByteRangeError for {range:?}"
+            );
+        }
+
+        let good_ranges = [
+            ByteRange::FromStart(2, Some(4)),
+            ByteRange::FromStart(10, None),
+            ByteRange::Suffix(3),
+            ByteRange::Suffix(10),
+        ];
+        let got: Vec<Vec<u8>> = store
+            .get_partial_many(&key, Box::new(good_ranges.into_iter()))
+            .unwrap()
+            .unwrap()
+            .map(|r| r.unwrap().to_vec())
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                b"2345".to_vec(),
+                b"".to_vec(),
+                b"789".to_vec(),
+                b"0123456789".to_vec()
+            ]
+        );
+    }
+
+    #[test]
+    fn object_parts_rejects_dot_and_traversal_and_failed_erase_does_not_count() {
+        let (_dir, store) = test_store();
+        for bad in ["", "a/.", "a/..", "../x", "a/./b", "a/\0b"] {
+            let key = StoreKey::new(bad).expect("zarrs accepts bad key");
+            assert!(object_parts(&key).is_err(), "{bad:?}");
+            assert!(store.erase(&key).is_err(), "erase({bad:?})");
+        }
+        assert_eq!(store.counters.erased.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            ReplacingStore::directory_bytes(usize::MAX, usize::MAX),
+            usize::MAX
+        );
+    }
+
+    #[test]
+    fn sync_retains_failed_directories_for_retry() {
+        let (dir, store) = test_store();
+        let key = StoreKey::new("sub/obj").unwrap();
+        store.set(&key, Bytes::from(b"hi".as_slice())).unwrap();
+        // Remove sub before syncing so sync_directory fails for "sub".
+        std::fs::remove_dir_all(dir.path().join("sub")).expect("remove sub");
+        assert!(store.sync().is_err());
+        assert!(
+            store.touched.lock().unwrap().contains(Path::new("sub")),
+            "failed directory must remain queued for retry"
+        );
+        std::fs::create_dir(dir.path().join("sub")).expect("recreate sub");
+        assert!(store.sync().is_ok());
+        assert!(store.touched.lock().unwrap().is_empty());
     }
 }

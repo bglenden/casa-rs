@@ -335,7 +335,6 @@ impl Msv4CatalogueSource {
     ) -> Result<T, ObservationError> {
         self.verify()?;
         let result = read(&self.observation, self.read_budget()?);
-        verify_generation(&self.directory.physical, self.directory.generation)?;
         self.verify()?;
         result
     }
@@ -357,6 +356,7 @@ impl Msv4CatalogueSource {
 
     #[cfg(unix)]
     fn verify(&self) -> Result<(), ObservationError> {
+        verify_generation(&self.directory.physical, self.directory.generation)?;
         verify_generation(&self.path, self.directory.generation)
     }
 
@@ -543,11 +543,17 @@ mod tests {
         antennas["attributes"]["overall_telescope_name"] = "ACA".into();
         fs::write(&attributes, antennas.to_string()).expect("different overall telescope");
         let store = Arc::new(FilesystemStore::new(&b).expect("replacement store"));
-        let first = super::super::metadata::strings(&store, "/ms_trial_0/baseline_antenna1_name")
-            .expect("first antenna names");
+        let first = super::super::metadata::typed_strings(
+            &store,
+            "/ms_trial_0/baseline_antenna1_name",
+            &["baseline_id"],
+            None,
+        )
+        .expect("first antenna names");
         let second_name = "/ms_trial_0/baseline_antenna2_name";
         let mut second =
-            super::super::metadata::strings(&store, second_name).expect("second antenna names");
+            super::super::metadata::typed_strings(&store, second_name, &["baseline_id"], None)
+                .expect("second antenna names");
         second[0].clone_from(&first[0]);
         let labels = second
             .iter()
@@ -645,5 +651,25 @@ mod tests {
             ));
         }
         assert_eq!(source.row_count(true, true).unwrap(), 42.0);
+    }
+
+    #[test]
+    fn catalogue_and_observatory_names_reject_modified_physical_directory() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let store = unpack(&scratch.path().join("trial"));
+        let attached = Msv4CatalogueSource::open(store.clone()).expect("attach");
+        assert!(attached.catalogue().is_ok());
+        assert!(attached.observatory_names().is_ok());
+
+        // Creating an entry inside the physical root updates its ctime/generation.
+        fs::write(store.join(".touch"), b"").expect("bump ctime");
+        assert!(matches!(
+            attached.catalogue(),
+            Err(ObservationError::InvalidStore { .. })
+        ));
+        assert!(matches!(
+            attached.observatory_names(),
+            Err(ObservationError::InvalidStore { .. })
+        ));
     }
 }
