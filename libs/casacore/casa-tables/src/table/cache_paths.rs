@@ -36,6 +36,17 @@ pub fn table_cache_name(path: &Path) -> Result<PathBuf, TableError> {
     Ok(normalized)
 }
 
+fn resolve_link(stored: &str, owner: &Path) -> Result<PathBuf, TableError> {
+    let resolved = add_directory_for_link(stored, owner);
+    if resolved.as_os_str().is_empty() {
+        return Err(TableError::Storage(format!(
+            "invalid empty table link '{stored}' in {}",
+            owner.display()
+        )));
+    }
+    Ok(resolved)
+}
+
 fn visit(
     path: &Path,
     active: &mut HashSet<PathBuf>,
@@ -64,7 +75,7 @@ fn visit(
         }
         TableDatResult::Ref(reference) => {
             visit(
-                &add_directory_for_link(&reference.parent_relative_path, path),
+                &resolve_link(&reference.parent_relative_path, path)?,
                 active,
                 depth + 1,
                 include_descriptors,
@@ -74,7 +85,7 @@ fn visit(
         TableDatResult::Concat(concat) => {
             for part in &concat.table_paths {
                 visit(
-                    &add_directory_for_link(part, path),
+                    &resolve_link(part, path)?,
                     active,
                     depth + 1,
                     include_descriptors,
@@ -90,7 +101,7 @@ fn visit(
 fn immediate_names(path: &Path, parts: &[String]) -> Result<Vec<PathBuf>, TableError> {
     parts
         .iter()
-        .map(|part| table_cache_name(&add_directory_for_link(part, path)))
+        .map(|part| table_cache_name(&resolve_link(part, path)?))
         .collect()
 }
 
@@ -180,6 +191,11 @@ impl Table {
     /// The staged descriptor must be readable and have the same number of links.
     /// Only the caller's private copy may be passed to this function.
     pub fn set_staged_table_parts(path: &Path, parts: &[PathBuf]) -> Result<(), TableError> {
+        if parts.iter().any(|part| part.as_os_str().is_empty()) {
+            return Err(TableError::Storage(
+                "staged table part path must not be empty".into(),
+            ));
+        }
         let control = path.join(TABLE_CONTROL_FILE);
         match (read_table_dat_dispatch(&control)?, parts) {
             (TableDatResult::Ref(mut reference), [parent]) => {
@@ -208,6 +224,12 @@ impl Table {
     /// table to read fresh cells.
     #[doc(hidden)]
     pub fn try_clear_read_cells(&mut self) -> bool {
+        // Only plain tables with a retained descriptor carry their physical
+        // data-manager bindings in `self.dm_info`. References and
+        // concatenations leave `dm_info` empty (or ASDM-only) and must reopen.
+        if self.inner.retained_plain_table_dat().is_none() {
+            return false;
+        }
         // These storage managers read payloads using the current data files
         // and do not retain a separate per-file index in the table handle.
         if !self.dm_info.iter().all(|manager| {
@@ -235,11 +257,10 @@ impl Table {
         let name = table_cache_name(name)?;
         match control {
             TableDatResult::Plain(_) => Ok(TablePartNames::Plain(name)),
-            TableDatResult::Ref(reference) => table_cache_name(&add_directory_for_link(
-                &reference.parent_relative_path,
-                &name,
-            ))
-            .map(TablePartNames::Reference),
+            TableDatResult::Ref(reference) => {
+                table_cache_name(&resolve_link(&reference.parent_relative_path, &name)?)
+                    .map(TablePartNames::Reference)
+            }
             TableDatResult::Concat(concat) => Ok(TablePartNames::Concatenation {
                 parts: immediate_names(&name, &concat.table_paths)?,
                 subtable_names: concat.sub_table_names,
@@ -283,11 +304,17 @@ impl Table {
     /// chain is too deep.
     pub fn has_concatenated_parts(path: &Path) -> Result<bool, TableError> {
         let mut next = table_cache_name(path)?;
+        let mut seen = HashSet::new();
         for _ in 0..128 {
+            let real = std::fs::canonicalize(&next)
+                .map_err(|error| TableError::Storage(error.to_string()))?;
+            if !seen.insert(real) {
+                return Err(TableError::Storage("table reference cycle".into()));
+            }
             match read_table_link(&next.join(TABLE_CONTROL_FILE))? {
                 TableLink::Plain => return Ok(false),
                 TableLink::Reference { parent, .. } => {
-                    next = table_cache_name(&add_directory_for_link(&parent, &next))?;
+                    next = table_cache_name(&resolve_link(&parent, &next)?)?;
                 }
                 TableLink::Concatenation => return Ok(true),
             }
@@ -308,10 +335,10 @@ impl Table {
         let TableDatResult::Ref(reference) = read_table_dat_dispatch(&path.join(control))? else {
             return Ok(None);
         };
-        let parent_path = add_directory_for_link(&reference.parent_relative_path, path);
+        let parent_path = resolve_link(&reference.parent_relative_path, path)?;
         if !matches!(
-            read_table_dat_dispatch(&parent_path.join(control))?,
-            TableDatResult::Plain(_)
+            read_table_link(&parent_path.join(control))?,
+            TableLink::Plain
         ) {
             return Ok(None);
         }
@@ -361,12 +388,17 @@ impl Table {
                 .map_err(|error| TableError::Storage(error.to_string()))
         };
         let mut path = canonical(path)?;
+        let mut seen = HashSet::new();
         for _ in 0..64 {
-            let TablePartNames::Reference(parent) = Self::immediate_part_names(&path, &path)?
+            if !seen.insert(path.clone()) {
+                return Err(TableError::Storage("table reference cycle".into()));
+            }
+            let TableLink::Reference { parent, .. } =
+                read_table_link(&path.join(TABLE_CONTROL_FILE))?
             else {
                 return Ok(path);
             };
-            path = canonical(&parent)?;
+            path = canonical(&resolve_link(&parent, &path)?)?;
         }
         Err(TableError::Storage(
             "table reference chain is too deep".into(),
@@ -395,5 +427,112 @@ impl Table {
             Ok(())
         })?;
         Self::open(options)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+    use tempfile::tempdir;
+
+    use crate::storage::table_control::{
+        ConcatTableDatContents, RefTableDatContents, write_concat_table_dat, write_ref_table_dat,
+    };
+    use crate::{ColumnSchema, Table, TableOptions, TableSchema};
+
+    use super::*;
+
+    #[test]
+    fn empty_links_are_rejected_and_never_resolve_to_cwd() {
+        let dir = tempdir().unwrap();
+        let ref_dir = dir.path().join("bad_ref");
+        std::fs::create_dir_all(&ref_dir).unwrap();
+        let bad_ref = RefTableDatContents {
+            nrrow: 1,
+            big_endian: false,
+            parent_relative_path: "./".into(),
+            column_name_map: Vec::new(),
+            column_names: vec!["id".into()],
+            parent_nrrow: 1,
+            row_order: true,
+            row_map: vec![0],
+        };
+        write_ref_table_dat(&ref_dir.join(TABLE_CONTROL_FILE), &bad_ref).unwrap();
+
+        assert!(Table::immediate_part_names(&ref_dir, &ref_dir).is_err());
+        assert!(Table::has_concatenated_parts(&ref_dir).is_err());
+        assert!(Table::open_plain_reference(&ref_dir).is_err());
+        assert!(Table::keyword_descriptor_path(&ref_dir).is_err());
+        assert!(Table::set_staged_table_parts(&ref_dir, &[PathBuf::new()]).is_err());
+
+        let concat_dir = dir.path().join("bad_concat");
+        std::fs::create_dir_all(&concat_dir).unwrap();
+        let bad_concat = ConcatTableDatContents {
+            nrrow: 0,
+            big_endian: false,
+            table_paths: vec!["".into()],
+            sub_table_names: Vec::new(),
+        };
+        write_concat_table_dat(&concat_dir.join(TABLE_CONTROL_FILE), &bad_concat).unwrap();
+        assert!(Table::concatenated_source_paths(&concat_dir).is_err());
+        assert!(Table::immediate_part_names(&concat_dir, &concat_dir).is_err());
+    }
+
+    #[test]
+    fn has_concatenated_parts_and_keyword_descriptor_path_detect_cycles() {
+        let dir = tempdir().unwrap();
+        let loop_dir = dir.path().join("loop_ref");
+        std::fs::create_dir_all(&loop_dir).unwrap();
+        let cyclic = RefTableDatContents {
+            nrrow: 1,
+            big_endian: false,
+            parent_relative_path: "./loop_ref".into(),
+            column_name_map: Vec::new(),
+            column_names: vec!["id".into()],
+            parent_nrrow: 1,
+            row_order: true,
+            row_map: vec![0],
+        };
+        write_ref_table_dat(&loop_dir.join(TABLE_CONTROL_FILE), &cyclic).unwrap();
+        assert!(
+            Table::has_concatenated_parts(&loop_dir)
+                .unwrap_err()
+                .to_string()
+                .contains("cycle")
+        );
+        assert!(
+            Table::keyword_descriptor_path(&loop_dir)
+                .unwrap_err()
+                .to_string()
+                .contains("cycle")
+        );
+    }
+
+    #[test]
+    fn try_clear_read_cells_rejects_reference_tables_with_empty_dm_info() {
+        let dir = tempdir().unwrap();
+        let base_path = dir.path().join("base");
+        let view_path = dir.path().join("view");
+        let schema =
+            TableSchema::new(vec![ColumnSchema::scalar("id", PrimitiveType::Int32)]).unwrap();
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "id",
+                Value::Scalar(ScalarValue::Int32(1)),
+            )]))
+            .unwrap();
+        table.save(TableOptions::new(&base_path)).unwrap();
+        let mut plain = Table::open(TableOptions::new(&base_path)).unwrap();
+        assert!(plain.try_clear_read_cells());
+
+        plain
+            .select_rows(&[0])
+            .unwrap()
+            .save(TableOptions::new(&view_path))
+            .unwrap();
+        let mut view = Table::open(TableOptions::new(&view_path)).unwrap();
+        assert!(view.data_manager_info().is_empty());
+        assert!(!view.try_clear_read_cells());
     }
 }

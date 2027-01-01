@@ -31,22 +31,22 @@ use zarrs::array::ArraySubset;
 
 use super::metadata::{
     array_strings, direction_frame, frequency_frame, has_node, invalid, open_array, optional_array,
-    require_layout, require_units, storage, strings,
+    require_layout, require_units, storage,
 };
 use super::read_store::ReadStore;
 
-type NumericSourceVariable = Option<(Vec<f64>, Map<String, Value>)>;
-
 /// A source variable in field-major order, with its second axis named by
 /// `axis`. A flat element count alone cannot distinguish a transposed array.
-fn variable(
+/// Attributes are validated before any chunk is decoded.
+fn variable<T>(
     store: &Arc<ReadStore>,
     path: &str,
     name: &str,
     rows: usize,
     per_row: usize,
     axis: &str,
-) -> Result<NumericSourceVariable, ObservationError> {
+    check_attributes: impl FnOnce(&Map<String, Value>) -> Result<T, ObservationError>,
+) -> Result<Option<(Vec<f64>, T)>, ObservationError> {
     let path = format!("{path}/{name}");
     if !has_node(store, &path)? {
         return Ok(None);
@@ -63,13 +63,48 @@ fn variable(
             array.shape()
         )));
     }
-    let values = array
-        .retrieve_array_subset_opt(
-            &ArraySubset::new_with_shape(expected.to_vec()),
-            &super::codec_options(),
-        )
-        .map_err(storage)?;
-    Ok(Some((values, array.attributes().clone())))
+    rows.checked_mul(per_row)
+        .ok_or_else(|| invalid(format!("{path} element count overflows addressable memory")))?;
+    let checked = check_attributes(array.attributes())?;
+    let values = if rows == 0 || per_row == 0 {
+        Vec::new()
+    } else {
+        array
+            .retrieve_array_subset_opt(
+                &ArraySubset::new_with_shape(expected.to_vec()),
+                &super::codec_options(),
+            )
+            .map_err(storage)?
+    };
+    Ok(Some((values, checked)))
+}
+
+/// Optional two-element direction label coordinate, returning `[0, 1]` when in
+/// `expected` order, `[1, 0]` when swapped, or `None` when absent.
+fn pair_axes(
+    store: &Arc<ReadStore>,
+    path: &str,
+    axis_name: &str,
+    expected: [&str; 2],
+) -> Result<Option<[usize; 2]>, ObservationError> {
+    let path = format!("{path}/{axis_name}");
+    let Some(axis) = optional_array(store, &path)? else {
+        return Ok(None);
+    };
+    require_layout(&axis, &path, "fixed_length_utf32", &[axis_name])?;
+    if axis.shape() == [2] {
+        let labels = array_strings(&axis)?;
+        if labels == expected {
+            return Ok(Some([0, 1]));
+        }
+        if labels == [expected[1], expected[0]] {
+            return Ok(Some([1, 0]));
+        }
+    }
+    Err(invalid(format!(
+        "{path} must name {} and {} once each",
+        expected[0], expected[1]
+    )))
 }
 
 /// Source and phase directions share one coordinate. The frame names the
@@ -78,21 +113,16 @@ pub(super) fn sky_axes(
     store: &Arc<ReadStore>,
     path: &str,
 ) -> Result<Option<[usize; 2]>, ObservationError> {
-    let path = format!("{path}/sky_dir_label");
-    let Some(axis) = optional_array(store, &path)? else {
-        return Ok(None);
-    };
-    require_layout(&axis, &path, "fixed_length_utf32", &["sky_dir_label"])?;
-    if axis.shape() == [2] {
-        let labels = array_strings(&axis)?;
-        if labels == ["ra", "dec"] {
-            return Ok(Some([0, 1]));
-        }
-        if labels == ["dec", "ra"] {
-            return Ok(Some([1, 0]));
-        }
-    }
-    Err(invalid(format!("{path} must name ra and dec once each")))
+    pair_axes(store, path, "sky_dir_label", ["ra", "dec"])
+}
+
+/// Optional `ellipsoid_dir_label` order (`["lon", "lat"]` or swapped) for
+/// planetodetic ephemeris sub-observer directions.
+pub(super) fn ellipsoid_axes(
+    store: &Arc<ReadStore>,
+    path: &str,
+) -> Result<Option<[usize; 2]>, ObservationError> {
+    pair_axes(store, path, "ellipsoid_dir_label", ["lon", "lat"])
 }
 
 /// Each fixed field's phase centre and its optional source record for
@@ -105,14 +135,21 @@ pub(super) fn fixed_fields(
     uvw_frame: DirectionRef,
 ) -> Result<impl Iterator<Item = (MDirection, Option<SourceRecord>)>, ObservationError> {
     let name = "FIELD_PHASE_CENTER_DIRECTION";
-    let (centres, attributes) = variable(store, path, name, rows, 2, "sky_dir_label")?
-        .ok_or_else(|| invalid(format!("missing {path}/{name}")))?;
-    require_units(&attributes, "rad", name)?;
-    let frame = direction_frame(&attributes, name)?;
-    if frame != uvw_frame {
-        return Err(ObservationError::Unsupported {
-            what: "an MSv4 data group whose UVW frame is not its phase centres' frame",
-        });
+    let (centres, frame) = variable(store, path, name, rows, 2, "sky_dir_label", |attrs| {
+        require_units(attrs, "rad", name)?;
+        let frame = direction_frame(attrs, name)?;
+        if frame != uvw_frame {
+            return Err(ObservationError::Unsupported {
+                what: "an MSv4 data group whose UVW frame is not its phase centres' frame",
+            });
+        }
+        Ok(frame)
+    })?
+    .ok_or_else(|| invalid(format!("missing {path}/{name}")))?;
+    if centres.iter().any(|value| !value.is_finite()) {
+        return Err(invalid(format!(
+            "{path}/{name} contains non-finite phase centre angles"
+        )));
     }
     let axes @ [ra, dec] =
         sky_axes(store, path)?.ok_or_else(|| invalid(format!("missing {path}/sky_dir_label")))?;
@@ -140,22 +177,35 @@ impl Stated {
         let lines = if has_node(store, &label)? {
             let array = open_array(store, &label)?;
             require_layout(&array, &label, "fixed_length_utf32", &["line_label"])?;
-            if array.shape().len() != 1 {
-                return Err(invalid(format!("{label} is not one-dimensional")));
-            }
-            strings(store, &label)?.len()
+            let count = usize::try_from(array.shape()[0])
+                .map_err(|_| invalid(format!("{label} exceeds addressable line count")))?;
+            u32::try_from(count).map_err(|_| invalid(format!("{label} exceeds u32 line count")))?;
+            count
         } else {
             0
         };
-        let directions = variable(store, path, "SOURCE_DIRECTION", rows, 2, "sky_dir_label")?
-            .map(|(values, attributes)| {
-                require_units(&attributes, "rad", "SOURCE_DIRECTION")?;
-                Ok::<_, ObservationError>((
-                    values,
-                    direction_frame(&attributes, "SOURCE_DIRECTION")?,
-                ))
-            })
-            .transpose()?;
+        rows.checked_mul(lines)
+            .ok_or_else(|| invalid(format!("{path} source line table overflows memory")))?;
+        let directions = variable(
+            store,
+            path,
+            "SOURCE_DIRECTION",
+            rows,
+            2,
+            "sky_dir_label",
+            |attrs| {
+                require_units(attrs, "rad", "SOURCE_DIRECTION")?;
+                direction_frame(attrs, "SOURCE_DIRECTION")
+            },
+        )?;
+        if directions
+            .as_ref()
+            .is_some_and(|(values, _)| values.iter().any(|v| v.is_infinite()))
+        {
+            return Err(invalid(format!(
+                "{path}/SOURCE_DIRECTION contains infinite values"
+            )));
+        }
         let rest = variable(
             store,
             path,
@@ -163,14 +213,16 @@ impl Stated {
             rows,
             lines,
             "line_label",
-        )?
-        .map(|(values, attributes)| {
-            Ok::<_, ObservationError>((
-                values,
-                frequency_frame(&attributes, "LINE_REST_FREQUENCY")?,
-            ))
-        })
-        .transpose()?;
+            |attrs| frequency_frame(attrs, "LINE_REST_FREQUENCY"),
+        )?;
+        if rest
+            .as_ref()
+            .is_some_and(|(values, _)| values.iter().any(|v| v.is_infinite()))
+        {
+            return Err(invalid(format!(
+                "{path}/LINE_REST_FREQUENCY contains infinite values"
+            )));
+        }
         let velocities = variable(
             store,
             path,
@@ -178,12 +230,17 @@ impl Stated {
             rows,
             lines,
             "line_label",
+            |attrs| require_units(attrs, "m/s", "LINE_SYSTEMIC_VELOCITY"),
         )?
-        .map(|(values, attributes)| {
-            require_units(&attributes, "m/s", "LINE_SYSTEMIC_VELOCITY")?;
-            Ok::<_, ObservationError>(values)
-        })
-        .transpose()?;
+        .map(|(values, ())| values);
+        if velocities
+            .as_ref()
+            .is_some_and(|values| values.iter().any(|v| v.is_infinite()))
+        {
+            return Err(invalid(format!(
+                "{path}/LINE_SYSTEMIC_VELOCITY contains infinite values"
+            )));
+        }
         let mut names = None;
         for coordinate in ["line_name", "line_names"] {
             let coordinate = format!("{path}/{coordinate}");
@@ -205,7 +262,11 @@ impl Stated {
                         array.shape()
                     )));
                 }
-                let stated = strings(store, &coordinate)?;
+                let stated = if rows == 0 || lines == 0 {
+                    Vec::new()
+                } else {
+                    array_strings(&array)?
+                };
                 names = Some(stated);
             }
         }
@@ -249,7 +310,7 @@ impl Stated {
             .directions
             .as_ref()
             .map(|(values, frame)| (values[2 * row + ra], values[2 * row + dec], *frame))
-            .filter(|(longitude, latitude, _)| !longitude.is_nan() && !latitude.is_nan())
+            .filter(|(longitude, latitude, _)| longitude.is_finite() && latitude.is_finite())
             .map(|(longitude, latitude, frame)| {
                 MDirection::from_angles(longitude, latitude, frame)
             });
@@ -269,7 +330,7 @@ impl Stated {
             proper_motion_rad_s: None,
             position: None,
             pulsar_id: None,
-            num_lines: u32::try_from(stated).expect("few lines"),
+            num_lines: u32::try_from(stated).expect("checked in Stated::read"),
             transitions: self
                 .names
                 .as_ref()
@@ -329,6 +390,15 @@ pub(super) fn add(
     SourceId(u32::try_from(index).expect("few sources"))
 }
 
+/// Whether two optional slices have equal length and element-wise match `eq`.
+fn same_opt_slice<T>(a: Option<&[T]>, b: Option<&[T]>, eq: impl Fn(&T, &T) -> bool) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| eq(x, y)),
+        _ => false,
+    }
+}
+
 /// Whether two records of an MSv4 state the same: their window, direction
 /// and lines, bit for bit (what [`fixed_fields`] reads).
 fn same_record(a: &SourceRecord, b: &SourceRecord) -> bool {
@@ -338,28 +408,20 @@ fn same_record(a: &SourceRecord, b: &SourceRecord) -> bool {
             (longitude.to_bits(), latitude.to_bits(), direction.refer())
         })
     };
-    let rest = |record: &SourceRecord| {
-        record.rest_frequencies.as_ref().map(|lines| {
-            lines
-                .iter()
-                .map(|line| (line.hz().to_bits(), line.refer()))
-                .collect::<Vec<_>>()
-        })
-    };
-    let velocities = |record: &SourceRecord| {
-        record.systemic_velocities.as_ref().map(|lines| {
-            lines
-                .iter()
-                .map(|line| (line.value_m_s.to_bits(), line.frame))
-                .collect::<Vec<_>>()
-        })
-    };
     a.window == b.window
         && a.num_lines == b.num_lines
         && a.transitions == b.transitions
         && direction(a) == direction(b)
-        && rest(a) == rest(b)
-        && velocities(a) == velocities(b)
+        && same_opt_slice(
+            a.rest_frequencies.as_deref(),
+            b.rest_frequencies.as_deref(),
+            |x, y| x.hz().to_bits() == y.hz().to_bits() && x.refer() == y.refer(),
+        )
+        && same_opt_slice(
+            a.systemic_velocities.as_deref(),
+            b.systemic_velocities.as_deref(),
+            |x, y| x.value_m_s.to_bits() == y.value_m_s.to_bits() && x.frame == y.frame,
+        )
 }
 
 #[cfg(test)]
@@ -369,6 +431,75 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn write_f64_array(
+        dir: &std::path::Path,
+        shape: &[u64],
+        dimensions: &[&str],
+        attributes: Value,
+        values: &[f64],
+    ) {
+        fs::create_dir_all(dir).expect("array directory");
+        let meta = json!({
+            "zarr_format": 3,
+            "node_type": "array",
+            "shape": shape,
+            "data_type": "float64",
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": shape}},
+            "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+            "fill_value": "NaN",
+            "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+            "attributes": attributes,
+            "dimension_names": dimensions,
+            "storage_transformers": []
+        });
+        fs::write(dir.join("zarr.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+        let chunk_dir = dir.join("c").join("0");
+        fs::create_dir_all(&chunk_dir).unwrap();
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        fs::write(chunk_dir.join("0"), bytes).unwrap();
+    }
+
+    fn write_utf32_1d(dir: &std::path::Path, dimension: &str, labels: &[&str]) {
+        fs::create_dir_all(dir).expect("label directory");
+        let max_chars = labels
+            .iter()
+            .map(|s| s.chars().count())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let meta = json!({
+            "zarr_format": 3,
+            "node_type": "array",
+            "shape": [labels.len() as u64],
+            "data_type": {
+                "name": "fixed_length_utf32",
+                "configuration": {"length_bytes": max_chars * 4}
+            },
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [labels.len().max(1) as u64]}},
+            "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+            "fill_value": "",
+            "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+            "attributes": {},
+            "dimension_names": [dimension],
+            "storage_transformers": []
+        });
+        fs::write(dir.join("zarr.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+        let chunk_dir = dir.join("c");
+        fs::create_dir_all(&chunk_dir).unwrap();
+        let mut bytes = Vec::new();
+        for label in labels {
+            let mut count = 0;
+            for ch in label.chars() {
+                bytes.extend_from_slice(&(ch as u32).to_le_bytes());
+                count += 1;
+            }
+            for _ in count..max_chars {
+                bytes.extend_from_slice(&0_u32.to_le_bytes());
+            }
+        }
+        fs::write(chunk_dir.join("0"), bytes).unwrap();
+    }
 
     /// Two fields have the same flattened element count after transposition;
     /// their values must still be refused before field-major interpretation.
@@ -404,7 +535,7 @@ mod tests {
             )
             .expect("transposed array");
             assert!(matches!(
-                variable(&store, "/field", name, 2, 2, axis),
+                variable(&store, "/field", name, 2, 2, axis, |_| Ok(())),
                 Err(ObservationError::InvalidStore { .. })
             ));
             fs::write(
@@ -413,9 +544,113 @@ mod tests {
             )
             .expect("wrong shape");
             assert!(matches!(
-                variable(&store, "/field", name, 2, 2, axis),
+                variable(&store, "/field", name, 2, 2, axis, |_| Ok(())),
                 Err(ObservationError::InvalidStore { .. })
             ));
         }
+    }
+
+    #[test]
+    fn fixed_fields_rejects_non_finite_phase_centres_and_infinite_source_values() {
+        let root = tempfile::tempdir().unwrap();
+        let field = root.path().join("field");
+        write_utf32_1d(
+            &field.join("sky_dir_label"),
+            "sky_dir_label",
+            &["ra", "dec"],
+        );
+        write_f64_array(
+            &field.join("FIELD_PHASE_CENTER_DIRECTION"),
+            &[1, 2],
+            &["field_name", "sky_dir_label"],
+            json!({"units": "rad", "frame": "icrs"}),
+            &[f64::NAN, 0.2],
+        );
+        let store = Arc::new(ReadStore::open_path(root.path()).unwrap());
+        assert!(matches!(
+            fixed_fields(&store, "/field", 1, WindowId(0), DirectionRef::ICRS),
+            Err(ObservationError::InvalidStore { .. })
+        ));
+
+        // Finite phase centre with infinite SOURCE_DIRECTION is refused.
+        write_f64_array(
+            &field.join("FIELD_PHASE_CENTER_DIRECTION"),
+            &[1, 2],
+            &["field_name", "sky_dir_label"],
+            json!({"units": "rad", "frame": "icrs"}),
+            &[0.1, 0.2],
+        );
+        write_f64_array(
+            &field.join("SOURCE_DIRECTION"),
+            &[1, 2],
+            &["field_name", "sky_dir_label"],
+            json!({"units": "rad", "frame": "icrs"}),
+            &[f64::INFINITY, 0.2],
+        );
+        assert!(matches!(
+            fixed_fields(&store, "/field", 1, WindowId(0), DirectionRef::ICRS),
+            Err(ObservationError::InvalidStore { .. })
+        ));
+
+        // NaN SOURCE_DIRECTION remains valid absent-source padding.
+        write_f64_array(
+            &field.join("SOURCE_DIRECTION"),
+            &[1, 2],
+            &["field_name", "sky_dir_label"],
+            json!({"units": "rad", "frame": "icrs"}),
+            &[f64::NAN, f64::NAN],
+        );
+        let rows: Vec<_> = fixed_fields(&store, "/field", 1, WindowId(0), DirectionRef::ICRS)
+            .unwrap()
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].1.is_none());
+    }
+
+    #[test]
+    fn ellipsoid_axes_supports_normal_and_swapped_labels_and_rejects_invalid() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(ReadStore::open_path(root.path()).unwrap());
+        assert_eq!(ellipsoid_axes(&store, "/eph").unwrap(), None);
+
+        let dir = root.path().join("eph/ellipsoid_dir_label");
+        write_utf32_1d(&dir, "ellipsoid_dir_label", &["lon", "lat"]);
+        assert_eq!(ellipsoid_axes(&store, "/eph").unwrap(), Some([0, 1]));
+
+        write_utf32_1d(&dir, "ellipsoid_dir_label", &["lat", "lon"]);
+        assert_eq!(ellipsoid_axes(&store, "/eph").unwrap(), Some([1, 0]));
+
+        write_utf32_1d(&dir, "ellipsoid_dir_label", &["lon", "lon"]);
+        assert!(matches!(
+            ellipsoid_axes(&store, "/eph"),
+            Err(ObservationError::InvalidStore { .. })
+        ));
+    }
+
+    #[test]
+    fn line_label_reads_shape_without_decoding_and_rejects_u32_overflow() {
+        let root = tempfile::tempdir().unwrap();
+        let label = root.path().join("field/line_label");
+        fs::create_dir_all(&label).unwrap();
+        let huge = u64::from(u32::MAX) + 1;
+        let meta = json!({
+            "zarr_format": 3,
+            "node_type": "array",
+            "shape": [huge],
+            "data_type": {"name": "fixed_length_utf32", "configuration": {"length_bytes": 4}},
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [1]}},
+            "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+            "fill_value": "",
+            "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+            "attributes": {},
+            "dimension_names": ["line_label"],
+            "storage_transformers": []
+        });
+        fs::write(label.join("zarr.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+        let store = Arc::new(ReadStore::open_path(root.path()).unwrap());
+        assert!(matches!(
+            Stated::read(&store, "/field", 1),
+            Err(ObservationError::InvalidStore { .. })
+        ));
     }
 }

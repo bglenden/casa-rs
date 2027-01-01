@@ -158,6 +158,7 @@ pub struct StreamingScalarColumnWriter {
     expected_rows: usize,
     rows_written: usize,
     scalar_type: StreamedScalarType,
+    poisoned: bool,
 }
 
 /// Resident buffer reserved by each [`StreamingScalarColumnWriter`].
@@ -170,6 +171,11 @@ const CHUNK_CELLS: usize = 1024;
 /// Bytes of [`CHUNK_CELLS`] records of the widest type.
 const CHUNK_BYTES: usize = CHUNK_CELLS * StreamedScalarType::Float64.record_bytes();
 
+fn parent_dir_to_create(path: &Path) -> Option<&Path> {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+}
+
 impl StreamingScalarColumnWriter {
     /// Create a temporary scalar construction source.
     pub fn create(
@@ -178,7 +184,16 @@ impl StreamingScalarColumnWriter {
         scalar_type: StreamedScalarType,
     ) -> Result<Self, TableError> {
         let path = path.into();
-        if let Some(parent) = path.parent() {
+        if expected_rows
+            .checked_mul(scalar_type.record_bytes())
+            .is_none()
+        {
+            return Err(TableError::Storage(format!(
+                "scalar construction source {} byte length overflow for {expected_rows} rows",
+                path.display()
+            )));
+        }
+        if let Some(parent) = parent_dir_to_create(&path) {
             std::fs::create_dir_all(parent).map_err(|error| {
                 TableError::Storage(format!(
                     "create scalar construction directory {}: {error}",
@@ -202,11 +217,13 @@ impl StreamingScalarColumnWriter {
             expected_rows,
             rows_written: 0,
             scalar_type,
+            poisoned: false,
         })
     }
 
     /// Append one scalar cell, using `None` for an undefined cell.
     pub fn push(&mut self, value: Option<ScalarValue>) -> Result<(), TableError> {
+        self.ensure_healthy()?;
         let record = self.record(value.as_ref())?;
         self.reserve_rows(1)?;
         self.write(&record[..self.scalar_type.record_bytes()])?;
@@ -216,6 +233,7 @@ impl StreamingScalarColumnWriter {
 
     /// Append `values` as defined cells, in row order.
     pub fn push_values(&mut self, values: StreamedScalarValues<'_>) -> Result<(), TableError> {
+        self.ensure_healthy()?;
         if values.scalar_type() != self.scalar_type {
             return Err(TableError::Storage(format!(
                 "scalar construction source {} expected {:?}, found {:?} values",
@@ -231,7 +249,7 @@ impl StreamingScalarColumnWriter {
         let mut chunk = [MaybeUninit::<u8>::uninit(); CHUNK_BYTES];
         let mut first = 0;
         while first < values.len() {
-            let end = values.len().min(first + CHUNK_CELLS);
+            let end = values.len().min(first.saturating_add(CHUNK_CELLS));
             let encoded = values.encode(first..end, &mut chunk);
             self.write(encoded)?;
             first = end;
@@ -246,6 +264,7 @@ impl StreamingScalarColumnWriter {
         value: Option<ScalarValue>,
         count: usize,
     ) -> Result<(), TableError> {
+        self.ensure_healthy()?;
         let record = self.record(value.as_ref())?;
         let record = &record[..self.scalar_type.record_bytes()];
         self.reserve_rows(count)?;
@@ -288,6 +307,7 @@ impl StreamingScalarColumnWriter {
 
     /// Finish the construction source after exactly the planned row count.
     pub fn finish(mut self) -> Result<StreamedScalarColumn, TableError> {
+        self.ensure_healthy()?;
         if self.rows_written != self.expected_rows {
             return Err(TableError::Storage(format!(
                 "scalar construction source {} has {} rows, expected {}",
@@ -297,6 +317,7 @@ impl StreamingScalarColumnWriter {
             )));
         }
         self.writer.flush().map_err(|error| {
+            self.poisoned = true;
             TableError::Storage(format!(
                 "flush scalar construction file {}: {error}",
                 self.path.display()
@@ -307,6 +328,16 @@ impl StreamingScalarColumnWriter {
             row_count: self.rows_written,
             scalar_type: self.scalar_type,
         })
+    }
+
+    fn ensure_healthy(&self) -> Result<(), TableError> {
+        if self.poisoned {
+            return Err(TableError::Storage(format!(
+                "scalar construction source {} failed an earlier write and cannot be reused",
+                self.path.display()
+            )));
+        }
+        Ok(())
     }
 
     /// The construction record of one cell, validated against the column
@@ -347,6 +378,7 @@ impl StreamingScalarColumnWriter {
 
     fn write(&mut self, bytes: &[u8]) -> Result<(), TableError> {
         self.writer.write_all(bytes).map_err(|error| {
+            self.poisoned = true;
             TableError::Storage(format!(
                 "write scalar construction file {}: {error}",
                 self.path.display()
@@ -488,5 +520,58 @@ mod tests {
         writer.push_repeated(None, 1).expect("fourth row");
         let column = writer.finish().expect("finish at the planned count");
         assert_eq!(column.row_count(), 4);
+    }
+
+    #[test]
+    fn parent_dir_filter_skips_empty_parent_and_create_rejects_byte_overflow() {
+        assert_eq!(parent_dir_to_create(Path::new("bare.bin")), None);
+        assert_eq!(parent_dir_to_create(Path::new("")), None);
+        assert_eq!(
+            parent_dir_to_create(Path::new("dir/file.bin")),
+            Some(Path::new("dir"))
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let overflow_path = dir.path().join("overflow.bin");
+        let err = StreamingScalarColumnWriter::create(
+            &overflow_path,
+            usize::MAX,
+            StreamedScalarType::Float64,
+        )
+        .err()
+        .expect("byte length overflow should fail");
+        assert!(err.to_string().contains("overflow"), "unexpected: {err}");
+        assert!(!overflow_path.exists());
+    }
+
+    #[test]
+    fn write_failure_poisons_writer_against_subsequent_appends_and_finish() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("readonly.bin");
+        std::fs::write(&path, []).expect("create file");
+        let read_only = File::open(&path).expect("open read-only");
+        let mut writer = StreamingScalarColumnWriter {
+            path,
+            // Tiny buffer so the first write hits the read-only fd immediately.
+            writer: BufWriter::with_capacity(1, read_only),
+            expected_rows: 4,
+            rows_written: 0,
+            scalar_type: StreamedScalarType::Int32,
+            poisoned: false,
+        };
+        assert!(writer.push(Some(ScalarValue::Int32(1))).is_err());
+        assert!(writer.poisoned);
+        assert!(writer.push(Some(ScalarValue::Int32(2))).is_err());
+        assert!(
+            writer
+                .push_values(StreamedScalarValues::Int32(&[3]))
+                .is_err()
+        );
+        assert!(writer.push_repeated(None, 1).is_err());
+        let err = writer.finish().unwrap_err();
+        assert!(
+            err.to_string().contains("earlier write"),
+            "unexpected: {err}"
+        );
     }
 }

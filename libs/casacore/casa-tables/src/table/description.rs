@@ -25,12 +25,15 @@ impl Table {
     /// This bounded query lets a caller reuse the root's description without
     /// assuming how projected or renamed columns affect hypercolumns.
     pub fn simple_reference_root(&self) -> Result<Option<PathBuf>, TableError> {
+        if self.is_memory() {
+            return Ok(None);
+        }
         let Some(mut path) = self.source_path.clone() else {
             return Ok(None);
         };
         let mut seen = std::collections::HashSet::new();
         let mut columns: Option<Vec<String>> = None;
-        loop {
+        for _ in 0..128 {
             let real = std::fs::canonicalize(&path)
                 .map_err(|error| TableError::Storage(error.to_string()))?;
             if !seen.insert(real) {
@@ -53,10 +56,16 @@ impl Table {
                         return Ok(None);
                     }
                     columns = Some(names);
-                    path = crate::table_path::add_directory_for_link(
+                    let next = crate::table_path::add_directory_for_link(
                         &reference.parent_relative_path,
                         &path,
                     );
+                    if next.as_os_str().is_empty() {
+                        return Err(TableError::Storage(
+                            "reference table has an empty parent link".into(),
+                        ));
+                    }
+                    path = next;
                 }
                 crate::storage::table_control::TableDatResult::Plain(table) => {
                     let Some(columns) = columns else {
@@ -76,6 +85,9 @@ impl Table {
                 _ => return Ok(None),
             }
         }
+        Err(TableError::Storage(
+            "reference table chain is too deep".into(),
+        ))
     }
 
     /// Read the declared managers and private keywords from a saved plain
@@ -84,6 +96,9 @@ impl Table {
     /// cells are read. Manager declarations can differ from the runtime
     /// bindings reported by [`Table::data_manager_info`].
     pub fn stored_table_description(&self) -> Result<Option<StoredTableDescription>, TableError> {
+        if self.is_memory() {
+            return Ok(None);
+        }
         let Some(path) = self.source_path.as_ref() else {
             return Ok(None);
         };
@@ -108,5 +123,85 @@ impl Table {
                 .collect(),
             private_keywords: table.table_desc.private_keywords,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+    use tempfile::tempdir;
+
+    use crate::storage::table_control::{RefTableDatContents, write_ref_table_dat};
+    use crate::{ColumnSchema, Table, TableOptions, TableSchema};
+
+    #[cfg(unix)]
+    #[test]
+    fn memory_manager_tables_return_none_for_stored_description_and_reference_root() {
+        use crate::{LockMode, LockOptions};
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mem_desc");
+        let schema =
+            TableSchema::new(vec![ColumnSchema::scalar("id", PrimitiveType::Int32)]).unwrap();
+        let mem = Table::with_schema(schema)
+            .into_named_memory_manager(&path, "mem", LockOptions::new(LockMode::UserLocking))
+            .unwrap();
+        assert!(mem.stored_table_description().unwrap().is_none());
+        assert!(mem.simple_reference_root().unwrap().is_none());
+    }
+
+    #[test]
+    fn simple_reference_root_resolves_plain_root_and_rejects_empty_links_and_cycles() {
+        let dir = tempdir().unwrap();
+        let base_path = dir.path().join("base");
+        let view_path = dir.path().join("view");
+        let schema =
+            TableSchema::new(vec![ColumnSchema::scalar("id", PrimitiveType::Int32)]).unwrap();
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "id",
+                Value::Scalar(ScalarValue::Int32(1)),
+            )]))
+            .unwrap();
+        table.save(TableOptions::new(&base_path)).unwrap();
+        let opened = Table::open(TableOptions::new(&base_path)).unwrap();
+        opened
+            .select_rows(&[0])
+            .unwrap()
+            .save(TableOptions::new(&view_path))
+            .unwrap();
+        let view = Table::open(TableOptions::new(&view_path)).unwrap();
+        assert_eq!(view.simple_reference_root().unwrap(), Some(base_path));
+
+        let empty = RefTableDatContents {
+            nrrow: 1,
+            big_endian: false,
+            parent_relative_path: "./".into(),
+            column_name_map: Vec::new(),
+            column_names: vec!["id".into()],
+            parent_nrrow: 1,
+            row_order: true,
+            row_map: vec![0],
+        };
+        write_ref_table_dat(&view_path.join("table.dat"), &empty).unwrap();
+        assert!(
+            view.simple_reference_root()
+                .unwrap_err()
+                .to_string()
+                .contains("empty parent link")
+        );
+
+        let cyclic = RefTableDatContents {
+            parent_relative_path: "./view".into(),
+            ..empty
+        };
+        write_ref_table_dat(&view_path.join("table.dat"), &cyclic).unwrap();
+        assert!(
+            view.simple_reference_root()
+                .unwrap_err()
+                .to_string()
+                .contains("cycle")
+        );
     }
 }

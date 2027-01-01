@@ -10,7 +10,6 @@ use casa_tables::{Table, TableOptions, TablePartNames};
 use super::msv2::catalogue::require_units;
 use super::msv2::held;
 use super::update::storage;
-use crate::columns::direction_columns::DirectionColumn;
 use crate::derived::engine::resolve_direction_reference_selected;
 use crate::selection::parser::{FieldSelectorRow, resolve_field_selector_rows};
 use crate::subtables::{MsField, optional_bool, optional_i32, optional_string};
@@ -93,19 +92,24 @@ pub fn with_field_namespace<T>(
 impl Msv4FieldSelection {
     #[cfg(all(feature = "msv4", unix))]
     fn open(source: &Path, budget: usize) -> Result<Self, ObservationError> {
-        let mut admit = |required| admit(budget, required, "MSv4 field catalogue opening");
+        let what = "MSv4 field catalogue opening";
+        let mut admit = |required| admit_checked(budget, Some(required), what).map(|_| ());
         let observation = super::Msv4Observation::open_granted(
             source,
             &super::OpenOptions::default(),
             &mut admit,
         )?;
         let catalogue = &observation.catalogue().fields;
-        let kept = catalogue.len() * size_of::<ObservationField>()
-            + catalogue
-                .iter()
-                .map(|field| field.name.len())
-                .sum::<usize>();
-        admit(observation.held_bytes().saturating_add(kept))?;
+        let kept = catalogue
+            .len()
+            .checked_mul(size_of::<ObservationField>())
+            .and_then(|slots| {
+                catalogue
+                    .iter()
+                    .try_fold(slots, |acc, field| acc.checked_add(field.name.len()))
+            });
+        let kept = admit_checked(budget, kept, what)?;
+        admit_checked(budget, observation.held_bytes().checked_add(kept), what)?;
         let fields = catalogue
             .iter()
             .map(|field| ObservationField {
@@ -144,7 +148,8 @@ impl Msv4FieldSelection {
             .collect();
         let selected = resolve_field_selector_rows(&fields, selector).map_err(storage)?;
         for &id in &selected {
-            self.bind_field(&rows, id as usize)?;
+            let index = checked_row_index(id, rows.len(), directory)?;
+            self.bind_field(&rows, index)?;
         }
         Ok(selected)
     }
@@ -164,15 +169,7 @@ impl Msv4FieldSelection {
         }
         let rows = self.read_calibration_fields(directory, "")?;
         for &id in ids {
-            let index = usize::try_from(id)
-                .ok()
-                .filter(|&index| index < rows.len())
-                .ok_or_else(|| ObservationError::InvalidRequest {
-                    reason: format!(
-                        "calibration table field id {id} is absent from {}",
-                        directory.display()
-                    ),
-                })?;
+            let index = checked_row_index(id, rows.len(), directory)?;
             self.bind_field(&rows, index)?;
         }
         Ok(())
@@ -184,9 +181,12 @@ impl Msv4FieldSelection {
         selector: &str,
     ) -> Result<Vec<CalibrationField>, ObservationError> {
         let path = directory.join("FIELD");
-        let opening_bytes = self.kept.saturating_add(held::opening_bytes(&path));
         let what = "MSv4 calibration FIELD binding";
-        admit(self.budget, opening_bytes, what)?;
+        let opening_bytes = admit_checked(
+            self.budget,
+            self.kept.checked_add(held::opening_bytes(&path)),
+            what,
+        )?;
         let layout = Table::immediate_part_names(&path, &path)
             .map_err(|error| storage(MsError::from(error)))?;
         if !matches!(layout, TablePartNames::Plain(_)) {
@@ -200,11 +200,14 @@ impl Msv4FieldSelection {
                 reason: "calibration FIELD row numbers exceed the signed selector range".to_owned(),
             });
         }
-        let required = opening_bytes
-            // The opened table's row and column caches plus its projected NAME and CODE.
-            .saturating_add(held::loaded_bytes(&table).saturating_mul(2))
-            .saturating_add(binding_scratch_bytes(table.row_count(), selector));
-        admit(self.budget, required, what)?;
+        let required = held::loaded_bytes(&table)
+            .checked_mul(2)
+            .and_then(|loaded| opening_bytes.checked_add(loaded))
+            .and_then(|bytes| {
+                binding_scratch_bytes(table.row_count(), selector)
+                    .and_then(|scratch| bytes.checked_add(scratch))
+            });
+        admit_checked(self.budget, required, what)?;
         require_units(&table, "PHASE_DIR", "rad")?;
         let field = MsField::new(&table);
         (0..table.row_count())
@@ -267,27 +270,56 @@ impl Msv4FieldSelection {
     }
 }
 
-fn binding_scratch_bytes(rows: usize, selector: &str) -> usize {
-    let terms = selector.bytes().filter(|byte| *byte == b',').count() + 1;
-    // Each term can append every row. Account for the growing vector and
-    // temporary matches, numeric ranges and two possible numeric aliases per row.
-    let ids = terms.saturating_add(4).saturating_mul(3 * size_of::<i32>());
-    let aliases = 2 * (size_of::<(i32, i32)>() + 4 * size_of::<usize>());
-    let per_row = size_of::<CalibrationField>() + size_of::<FieldSelectorRow>() + aliases;
-    rows.saturating_mul(per_row.saturating_add(ids))
-        .saturating_add(terms.saturating_mul(3 * size_of::<(i32, i32)>()))
-        .saturating_add(selector.len())
+fn checked_row_index(
+    id: i32,
+    row_count: usize,
+    directory: &Path,
+) -> Result<usize, ObservationError> {
+    usize::try_from(id)
+        .ok()
+        .filter(|&index| index < row_count)
+        .ok_or_else(|| ObservationError::InvalidRequest {
+            reason: format!(
+                "calibration table field id {id} is absent from {}",
+                directory.display()
+            ),
+        })
 }
 
-fn admit(budget: usize, required: usize, what: &'static str) -> Result<(), ObservationError> {
-    if required > budget {
-        Err(ObservationError::OverBudget {
+fn binding_scratch_bytes(rows: usize, selector: &str) -> Option<usize> {
+    let terms = selector
+        .bytes()
+        .filter(|byte| *byte == b',')
+        .count()
+        .checked_add(1)?;
+    // Each term can append every row. Account for the growing vector and
+    // temporary matches, numeric ranges and two possible numeric aliases per row.
+    let ids = terms.checked_add(4)?.checked_mul(3 * size_of::<i32>())?;
+    let aliases = 2 * (size_of::<(i32, i32)>() + 4 * size_of::<usize>());
+    let per_row = (size_of::<CalibrationField>() + size_of::<FieldSelectorRow>() + aliases)
+        .checked_add(ids)?;
+    rows.checked_mul(per_row)?
+        .checked_add(terms.checked_mul(3 * size_of::<(i32, i32)>())?)?
+        .checked_add(selector.len())
+}
+
+fn admit_checked(
+    budget: usize,
+    required: Option<usize>,
+    what: &'static str,
+) -> Result<usize, ObservationError> {
+    match required {
+        Some(bytes) if bytes <= budget => Ok(bytes),
+        Some(bytes) => Err(ObservationError::OverBudget {
             what,
-            required,
+            required: bytes,
             budget,
-        })
-    } else {
-        Ok(())
+        }),
+        None => Err(ObservationError::OverBudget {
+            what,
+            required: usize::MAX,
+            budget,
+        }),
     }
 }
 
@@ -300,21 +332,42 @@ pub(super) fn fixed_direction(
         .ephemeris_id(row)
         .map_err(storage)?
         .is_some_and(|id| id >= 0)
-        || optional_i32(table, row, "NUM_POLY")
-            .map_err(storage)?
-            .is_some_and(|terms| terms > 0)
-        || field
-            .phase_dir(row)
-            .map_err(storage)?
-            .shape()
-            .get(1)
-            .is_some_and(|&terms| terms > 1)
     {
         return Ok(None);
     }
-    let (lon, lat) = DirectionColumn::phase_dir(table)
-        .get_angles(row)
-        .map_err(storage)?;
+    if let Some(terms) = optional_i32(table, row, "NUM_POLY").map_err(storage)? {
+        if terms < 0 {
+            return Err(ObservationError::InvalidStore {
+                reason: format!("FIELD NUM_POLY at row {row} is negative ({terms})"),
+            });
+        }
+        if terms > 0 {
+            return Ok(None);
+        }
+    }
+    let phase_dir = field.phase_dir(row).map_err(storage)?;
+    let casa_core::ArrayValue::Float64(values) = phase_dir else {
+        return Err(ObservationError::InvalidStore {
+            reason: format!("FIELD PHASE_DIR at row {row} is not a Float64 array"),
+        });
+    };
+    if values.ndim() != 2 || values.shape()[0] != 2 || values.shape()[1] == 0 {
+        return Err(ObservationError::InvalidStore {
+            reason: format!(
+                "FIELD PHASE_DIR at row {row} has shape {:?}; expected [2, N] with N >= 1",
+                values.shape()
+            ),
+        });
+    }
+    if values.shape()[1] > 1 {
+        return Ok(None);
+    }
+    let (lon, lat) = (values[[0, 0]], values[[1, 0]]);
+    if !lon.is_finite() || !lat.is_finite() {
+        return Err(ObservationError::InvalidStore {
+            reason: format!("FIELD PHASE_DIR at row {row} contains a non-finite angle"),
+        });
+    }
     let frame =
         resolve_direction_reference_selected(table, "FIELD", "PHASE_DIR", row).map_err(storage)?;
     Ok(Some(MDirection::from_angles(lon, lat, frame)))
@@ -322,9 +375,12 @@ pub(super) fn fixed_direction(
 
 fn names_agree(msv4: &str, calibration: &str) -> bool {
     msv4 == calibration
-        || msv4
-            .rsplit_once('_')
-            .is_some_and(|(base, suffix)| base == calibration && suffix.parse::<u32>().is_ok())
+        || msv4.rsplit_once('_').is_some_and(|(base, suffix)| {
+            base == calibration
+                && !suffix.is_empty()
+                && suffix.bytes().all(|byte| byte.is_ascii_digit())
+                && suffix.parse::<u32>().is_ok()
+        })
 }
 
 pub(super) fn same_direction(a: &MDirection, b: &MDirection) -> bool {
@@ -487,7 +543,7 @@ mod tests {
             Err(ObservationError::Unsupported { .. })
         ));
 
-        let unselected = budget / binding_scratch_bytes(1, "0") + 1;
+        let unselected = budget / binding_scratch_bytes(1, "0").unwrap() + 1;
         for _ in 0..unselected {
             table.add_row(record("unselected".to_owned())).unwrap();
         }
@@ -507,6 +563,75 @@ mod tests {
                 required,
                 budget: admitted,
             }) if required > admitted && admitted == budget
+        ));
+    }
+
+    #[test]
+    fn names_agree_rejects_signed_and_non_digit_suffixes() {
+        assert!(names_agree("3C286", "3C286"));
+        assert!(names_agree("3C286_0", "3C286"));
+        assert!(names_agree("3C286_12", "3C286"));
+        assert!(!names_agree("3C286_+0", "3C286"));
+        assert!(!names_agree("3C286_-1", "3C286"));
+        assert!(!names_agree("3C286_", "3C286"));
+        assert!(!names_agree("3C286_abc", "3C286"));
+    }
+
+    #[test]
+    fn admit_checked_and_scratch_bytes_reject_overflow_at_usize_max() {
+        assert!(binding_scratch_bytes(usize::MAX, "0").is_none());
+        assert!(matches!(
+            admit_checked(usize::MAX, None, "test"),
+            Err(ObservationError::OverBudget {
+                required: usize::MAX,
+                budget: usize::MAX,
+                ..
+            })
+        ));
+        assert_eq!(admit_checked(10, Some(10), "test").unwrap(), 10);
+    }
+
+    #[test]
+    fn fixed_direction_rejects_negative_num_poly_and_non_finite_angles() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("NAME", PrimitiveType::String),
+            ColumnSchema::scalar("NUM_POLY", PrimitiveType::Int32),
+            ColumnSchema::array_fixed("PHASE_DIR", PrimitiveType::Float64, vec![2, 1]),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("NAME", Value::Scalar(ScalarValue::String("neg".into()))),
+                RecordField::new("NUM_POLY", Value::Scalar(ScalarValue::Int32(-1))),
+                RecordField::new(
+                    "PHASE_DIR",
+                    Value::Array(ArrayValue::Float64(
+                        ndarray::arr2(&[[0.1], [0.2]]).into_dyn(),
+                    )),
+                ),
+            ]))
+            .unwrap();
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("NAME", Value::Scalar(ScalarValue::String("nan".into()))),
+                RecordField::new("NUM_POLY", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new(
+                    "PHASE_DIR",
+                    Value::Array(ArrayValue::Float64(
+                        ndarray::arr2(&[[f64::NAN], [0.2]]).into_dyn(),
+                    )),
+                ),
+            ]))
+            .unwrap();
+        let field = MsField::new(&table);
+        assert!(matches!(
+            fixed_direction(&table, &field, 0),
+            Err(ObservationError::InvalidStore { .. })
+        ));
+        assert!(matches!(
+            fixed_direction(&table, &field, 1),
+            Err(ObservationError::InvalidStore { .. })
         ));
     }
 }

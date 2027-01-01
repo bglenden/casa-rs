@@ -3,6 +3,7 @@
 //! payload admission. Keep the physical grid intact for row identity and
 //! writeback. Only a traversal requesting stored weights sees the mask.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -83,15 +84,26 @@ impl Msv2Observation {
         } else {
             0
         };
+        let per_time = size_of::<Source>().saturating_add(masks.saturating_mul(size_of::<u64>()));
+        let combined = if grid.array.is_none() {
+            size_of::<SeveralArrays>()
+                .saturating_add(grid.rows.saturating_mul(size_of::<(u32, i32)>()))
+                .saturating_add(grid.cells.len().saturating_mul(size_of::<Source>()))
+        } else {
+            0
+        };
         // A scalar catalogue label may grow when the selected rows are spectral.
-        2 * size_of::<Msv2WeightSelection>()
-            + grid.times_s.len() * (1 + masks * 8)
-            + self.catalogue.partition(id).data_groups.len() * SPECTRUM.len()
-            + if grid.array.is_none() {
-                size_of::<SeveralArrays>() + grid.rows * size_of::<(u32, i32)>() + grid.cells.len()
-            } else {
-                0
-            }
+        size_of::<Msv2WeightSelection>()
+            .saturating_mul(2)
+            .saturating_add(grid.times_s.len().saturating_mul(per_time))
+            .saturating_add(
+                self.catalogue
+                    .partition(id)
+                    .data_groups
+                    .len()
+                    .saturating_mul(SPECTRUM.len()),
+            )
+            .saturating_add(combined)
     }
 
     /// Begin a selection after admitting [`Self::weight_selection_bytes`].
@@ -114,7 +126,7 @@ impl Msv2Observation {
             id,
             times: vec![Source::Excluded; times],
             masks: if within_time {
-                vec![0; times * baselines.div_ceil(64)]
+                vec![0; times.saturating_mul(baselines.div_ceil(64))]
             } else {
                 Vec::new()
             },
@@ -147,22 +159,45 @@ impl Msv2Observation {
         }
         let catalogue = Arc::get_mut(&mut self.catalogue)
             .ok_or_else(|| invalid("bind selected weights before sharing the MSv2 catalogue"))?;
+        if !self
+            .ms
+            .main_table()
+            .schema()
+            .is_some_and(|s| s.contains_column(SPECTRUM))
+        {
+            return Err(invalid("MAIN has no WEIGHT_SPECTRUM column to bind"));
+        }
+        let mut seen_partitions = BTreeSet::new();
         for selection in &selections {
             let i = selection.id.0 as usize;
+            if !seen_partitions.insert(selection.id) {
+                return Err(invalid("duplicate weight partition selection"));
+            }
             let grid = &self
                 .partitions
                 .get(i)
                 .ok_or_else(|| invalid("unknown weight partition"))?
                 .grid;
+            let expected_mask = grid
+                .times_s
+                .len()
+                .checked_mul(grid.baselines.len().div_ceil(64))
+                .ok_or_else(|| invalid("selected weight mask size overflow"))?;
             if selection.times.len() != grid.times_s.len()
                 || selection.baselines != grid.baselines.len()
+                || selection.arrays.is_some() != grid.array.is_none()
+                || selection
+                    .arrays
+                    .as_ref()
+                    .is_some_and(|a| a.sources.len() != grid.cells.len())
+                || (!selection.masks.is_empty() && selection.masks.len() != expected_mask)
             {
                 return Err(invalid("selected weights do not match the MSv2 grid"));
             }
         }
         let partitions = &self.partitions;
         resolve(self.ms.main_table(), partitions, &mut selections, grant)?;
-        let mut retained = 0;
+        let mut retained = 0usize;
         for mut selection in selections {
             let i = selection.id.0 as usize;
             let partition = &mut self.partitions[i];
@@ -181,12 +216,13 @@ impl Msv2Observation {
             let column = if spectral { SPECTRUM } else { "WEIGHT" };
             for group in &mut catalogue.partitions[i].data_groups {
                 if group.weights != column {
-                    retained += column.len().saturating_sub(group.weights.capacity());
+                    retained = retained
+                        .saturating_add(column.len().saturating_sub(group.weights.capacity()));
                     group.weights = column.to_owned();
                 }
             }
             if selection.mixed || selection.rows != partition.grid.rows {
-                retained += selection.held_bytes();
+                retained = retained.saturating_add(selection.held_bytes());
                 partition.selected_weights = Some(Box::new(selection));
             }
         }
@@ -205,8 +241,8 @@ fn resolve(
         s.arrays.is_some()
             || grid
                 .field_per_time
-                .iter()
-                .any(|f| *f != grid.field_per_time[0])
+                .first()
+                .is_some_and(|first| grid.field_per_time.iter().any(|f| f != first))
     });
     if interleaved {
         return resolve_chunk(main, partitions, selections, true, &mut None, grant);
@@ -218,7 +254,7 @@ fn resolve(
         let p = &partitions[s.id.0 as usize];
         (
             p.grid.array,
-            p.grid.field_per_time[0].0,
+            p.grid.field_per_time.first().map_or(0, |f| f.0),
             p.data_description_id,
         )
     };
@@ -240,11 +276,14 @@ struct Probe {
 }
 
 impl Probe {
+    /// Integration identity `((array, field, data_desc_id), time_bits)` using
+    /// exact IEEE bit identity to stay consistent with `Index::build` and
+    /// `f64::total_cmp` on `-0.0` and `NaN`.
     fn identity(
         &self,
         partitions: &[super::Partition],
         chunk: &[Msv2WeightSelection],
-    ) -> ((i32, u32, u32), f64) {
+    ) -> ((i32, u32, u32), u64) {
         let selection = &chunk[self.partition];
         let p = &partitions[selection.id.0 as usize];
         let time = if selection.arrays.is_some() {
@@ -258,7 +297,7 @@ impl Probe {
                 p.grid.field_per_time[time].0,
                 p.data_description_id,
             ),
-            p.grid.times_s[time],
+            p.grid.times_s[time].to_bits(),
         )
     }
 }
@@ -274,6 +313,9 @@ fn resolve_chunk(
     let grid = |s: &Msv2WeightSelection| &partitions[s.id.0 as usize].grid;
     let cells = main.column_accessor(SPECTRUM).map_err(super::table_error)?;
     let times = chunk.iter().map(|s| s.times.len()).sum::<usize>();
+    if times == 0 {
+        return Ok(());
+    }
     let capacity = if interleaved {
         chunk
             .iter()
@@ -311,14 +353,15 @@ fn resolve_chunk(
     let mut last = None;
     let mut prior = None;
     let mut carry = None;
-    for start in (0..times).step_by(if interleaved { times } else { capacity }) {
+    let step = if interleaved { times } else { capacity }.max(1);
+    for start in (0..times).step_by(step) {
         probes.clear();
         for (partition, selection) in chunk.iter_mut().enumerate() {
             let grid = grid(selection);
             let end = if interleaved {
                 selection.times.len()
             } else {
-                (start + capacity).min(selection.times.len())
+                start.saturating_add(capacity).min(selection.times.len())
             };
             collect_probes(grid, selection, partition, start..end, &mut probes)?;
         }
@@ -327,20 +370,29 @@ fn resolve_chunk(
                 let (ka, ta) = a.identity(partitions, chunk);
                 let (kb, tb) = b.identity(partitions, chunk);
                 ka.cmp(&kb)
-                    .then_with(|| ta.total_cmp(&tb))
+                    .then_with(|| f64::from_bits(ta).total_cmp(&f64::from_bits(tb)))
                     .then(a.row.cmp(&b.row))
             });
         }
         for batch in probes.chunks(PROBES) {
             let mut rows = [0; PROBES];
             let mut count = 0;
-            let mut seen = prior;
+            let mut sim_prior = prior;
+            let mut sim_prev_spw = previous.map(|(window, _)| window);
+            let mut sim_carry = carry.is_some();
             for probe in batch {
                 let id = probe.identity(partitions, chunk);
-                if seen != Some(id) {
-                    rows[count] = probe.row as usize;
-                    count += 1;
-                    seen = Some(id);
+                if sim_prior != Some(id) {
+                    let spw = partitions[chunk[probe.partition].id.0 as usize].spectral_window_id;
+                    if sim_prior.is_none_or(|(key, _)| key != id.0) {
+                        sim_carry = sim_prev_spw == Some(spw);
+                    }
+                    if !sim_carry {
+                        rows[count] = probe.row as usize;
+                        count += 1;
+                    }
+                    sim_prev_spw = Some(spw);
+                    sim_prior = Some(id);
                 }
             }
             let shapes = (count != 0).then(|| cells.array_shapes_uncached(&rows[..count]));
@@ -360,7 +412,7 @@ fn resolve_chunk(
                     let choice = if let Some(source) = carry {
                         source
                     } else {
-                        match &shapes {
+                        let choice = match &shapes {
                             Some(Ok(shapes)) => source(
                                 shapes[k]
                                     .as_ref()
@@ -373,9 +425,10 @@ fn resolve_chunk(
                                 SpectrumProbe::Bounded,
                                 &mut |scratch| grant(slots.saturating_add(scratch)),
                             )?),
-                        }
+                        };
+                        k += 1;
+                        choice
                     };
-                    k += 1;
                     last = Some(choice);
                     *previous = Some((spw, choice));
                     prior = Some(id);
@@ -457,19 +510,31 @@ impl Msv2WeightSelection {
     /// to fill in grid order if it tests individual samples.
     ///
     /// # Errors
-    /// If the time does not belong to this grid.
+    /// If the time does not belong to this grid, or `ms` does not match this
+    /// selection's partition grid.
     pub fn include_time(
         &mut self,
         ms: &Msv2Observation,
         time_s: f64,
     ) -> Result<Msv2SelectedBaselines<'_>, ObservationError> {
-        let grid = &ms.partitions[self.id.0 as usize].grid;
+        let grid = &ms
+            .partitions
+            .get(self.id.0 as usize)
+            .ok_or_else(|| invalid("unknown weight partition"))?
+            .grid;
+        if grid.times_s.len() != self.times.len() || grid.baselines.len() != self.baselines {
+            return Err(invalid("selected weights do not match the MSv2 grid"));
+        }
         let time = grid
             .times_s
             .binary_search_by(|stored| stored.total_cmp(&time_s))
             .map_err(|_| invalid("selected time missing from MSv2 grid"))?;
         self.times[time] = Source::Scalar;
-        let stride = self.masks.len() / self.times.len();
+        let stride = if self.masks.is_empty() {
+            0
+        } else {
+            self.baselines.div_ceil(64)
+        };
         Ok(Msv2SelectedBaselines(
             &mut self.masks[time * stride..(time + 1) * stride],
         ))
@@ -491,23 +556,27 @@ impl Msv2WeightSelection {
         if rows.len() != arrays.len() || rows.len() > plan.keys.capacity() - plan.keys.len() {
             return Err(invalid("invalid selected ARRAY_ID count"));
         }
+        for &row in rows {
+            let valid = u32::try_from(row).ok().filter(|&id| id != NO_ROW);
+            if valid.is_none() {
+                return Err(invalid("invalid selected MAIN row"));
+            }
+        }
         for (&row, &array) in rows.iter().zip(arrays) {
-            plan.keys.push((
-                u32::try_from(row).map_err(|_| invalid("invalid selected MAIN row"))?,
-                array,
-            ));
+            plan.keys.push((row as u32, array));
         }
         Ok(())
     }
 
     pub(super) fn held_bytes(&self) -> usize {
         size_of::<Self>()
-            + self.times.capacity()
-            + self.masks.capacity() * 8
-            + self
-                .arrays
-                .as_ref()
-                .map_or(0, |a| size_of::<SeveralArrays>() + a.sources.capacity())
+            .saturating_add(self.times.capacity().saturating_mul(size_of::<Source>()))
+            .saturating_add(self.masks.capacity().saturating_mul(size_of::<u64>()))
+            .saturating_add(self.arrays.as_ref().map_or(0, |a| {
+                size_of::<SeveralArrays>()
+                    .saturating_add(a.keys.capacity().saturating_mul(size_of::<(u32, i32)>()))
+                    .saturating_add(a.sources.capacity().saturating_mul(size_of::<Source>()))
+            }))
     }
 
     fn includes(&self, time: usize, baseline: usize) -> bool {
@@ -556,5 +625,120 @@ impl Msv2SelectedBaselines<'_> {
         if !self.0.is_empty() {
             self.0[ordinal / 64] |= 1 << (ordinal % 64);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs::File;
+    use std::path::Path;
+
+    use casa_core::{ArrayValue, PrimitiveType, ScalarValue, Value};
+    use casa_tables::{ColumnSchema, Table, TableOptions};
+    use ndarray::{ArrayD, IxDyn};
+
+    use super::*;
+
+    fn build_two_time_ms(root: &Path, times: [f64; 2], spectral: [bool; 2]) -> std::path::PathBuf {
+        let archive =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ms_trial/ms_trial.ms.tgz");
+        tar::Archive::new(flate2::read::GzDecoder::new(
+            File::open(archive).expect("archive"),
+        ))
+        .unpack(root)
+        .expect("unpack");
+        let path = root.join("ms_trial.ms");
+        let mut main = Table::open(TableOptions::new(&path)).expect("open MAIN");
+        let template = main.rows().expect("rows")[0].clone();
+        if !main.schema().is_some_and(|s| s.contains_column(SPECTRUM)) {
+            main.add_column(
+                ColumnSchema::array_variable(SPECTRUM, PrimitiveType::Float32, Some(2)),
+                None,
+            )
+            .expect("add WEIGHT_SPECTRUM");
+        }
+        let existing: Vec<usize> = (0..main.row_count()).collect();
+        main.remove_rows(&existing).expect("clear");
+        for (idx, (&t, &has_ws)) in times.iter().zip(&spectral).enumerate() {
+            let mut row = template.clone();
+            row.upsert("TIME", Value::Scalar(ScalarValue::Float64(t)));
+            row.upsert("ANTENNA1", Value::Scalar(ScalarValue::Int32(0)));
+            row.upsert("ANTENNA2", Value::Scalar(ScalarValue::Int32(1)));
+            row.upsert("ARRAY_ID", Value::Scalar(ScalarValue::Int32(0)));
+            if has_ws {
+                row.upsert(
+                    SPECTRUM,
+                    Value::Array(ArrayValue::Float32(ArrayD::from_elem(IxDyn(&[4, 8]), 2.0))),
+                );
+            }
+            main.add_row(row).expect("add row");
+            let _ = idx;
+        }
+        main.save(TableOptions::new(&path)).expect("save");
+        path
+    }
+
+    #[test]
+    fn signed_zero_times_probe_distinct_weight_sources() {
+        let root = tempfile::tempdir().expect("tempdir");
+        // -0.0 has WEIGHT_SPECTRUM; +0.0 does not. Index::build treats them as two distinct
+        // times via to_bits(), so +0.0 must be probed rather than colliding with -0.0.
+        let path = build_two_time_ms(root.path(), [-0.0, 0.0], [true, false]);
+        let mut obs =
+            Msv2Observation::open_for_selection(&path, &Default::default(), &mut |_| Ok(()))
+                .expect("open");
+        let id = PartitionId(0);
+        let mut sel = obs.weight_selection(id, false).expect("selection");
+        sel.include_time(&obs, -0.0).expect("-0.0");
+        sel.include_time(&obs, 0.0).expect("+0.0");
+        obs.bind_selected_weights(vec![sel], &mut |_| Ok(()))
+            .expect("bind");
+        let bound = obs.partitions[0]
+            .selected_weights
+            .as_ref()
+            .expect("mixed selection retained");
+        assert!(bound.mixed, "-0.0 spectral + +0.0 scalar must be mixed");
+        assert!(bound.spectral(0, 0));
+        assert!(!bound.spectral(1, 0));
+    }
+
+    #[test]
+    fn bind_selected_weights_rejects_duplicates_and_record_arrays_is_atomic() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let path = build_two_time_ms(root.path(), [10.0, 20.0], [true, false]);
+        let mut obs =
+            Msv2Observation::open_for_selection(&path, &Default::default(), &mut |_| Ok(()))
+                .expect("open");
+        let id = PartitionId(0);
+        let s1 = obs.weight_selection(id, false).expect("s1");
+        let s2 = obs.weight_selection(id, false).expect("s2");
+        let err = obs
+            .bind_selected_weights(vec![s1, s2], &mut |_| Ok(()))
+            .expect_err("duplicate partition must be rejected");
+        assert!(matches!(err, ObservationError::InvalidStore { .. }));
+
+        // Mismatched mask length must be rejected before probing.
+        let mut bad_mask = obs.weight_selection(id, true).expect("mask");
+        bad_mask.masks.pop();
+        assert!(
+            obs.bind_selected_weights(vec![bad_mask], &mut |_| Ok(()))
+                .is_err()
+        );
+
+        // `record_arrays` must reject NO_ROW (u32::MAX) atomically without partial push.
+        let mut combined = obs.weight_selection(id, false).expect("sel");
+        combined.arrays = Some(Box::new(SeveralArrays {
+            keys: Vec::with_capacity(2),
+            sources: vec![Source::Excluded; 2],
+        }));
+        assert!(
+            combined
+                .record_arrays(&[0, NO_ROW as usize], &[0, 1])
+                .is_err()
+        );
+        assert!(
+            combined.arrays.as_ref().unwrap().keys.is_empty(),
+            "failed record_arrays must not leave partial entries"
+        );
     }
 }

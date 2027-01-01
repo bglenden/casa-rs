@@ -30,7 +30,7 @@ impl Table {
     ) -> Result<IncrementalLayoutCheck, TableError> {
         if !self
             .schema()
-            .is_some_and(|schema| schema.columns().iter().any(|col| col.name() == column))
+            .is_some_and(|schema| schema.contains_column(column))
         {
             return Err(TableError::SchemaColumnUnknown {
                 column: column.into(),
@@ -53,7 +53,11 @@ impl Table {
             .source_path
             .as_ref()
             .ok_or_else(|| TableError::Storage("incremental manager has no storage path".into()))?
-            .join(format!("table.f{}", manager.seq_nr));
+            .join(format!(
+                "{}{}",
+                crate::storage::TABLE_DATA_FILE_PREFIX,
+                manager.seq_nr
+            ));
         Ok(
             match crate::storage::incremental_stman::check_incremental_layout(
                 &path,
@@ -63,5 +67,70 @@ impl Table {
                 None => IncrementalLayoutCheck::Valid,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+    use tempfile::tempdir;
+
+    use crate::{ColumnSchema, DataManagerKind, Table, TableError, TableOptions, TableSchema};
+
+    use super::IncrementalLayoutCheck;
+
+    #[test]
+    fn check_incremental_layout_covers_unknown_memory_ssm_ism_and_ref_tables() {
+        let dir = tempdir().unwrap();
+        let schema =
+            TableSchema::new(vec![ColumnSchema::scalar("id", PrimitiveType::Int32)]).unwrap();
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "id",
+                Value::Scalar(ScalarValue::Int32(1)),
+            )]))
+            .unwrap();
+        assert!(matches!(
+            table.check_incremental_layout("missing"),
+            Err(TableError::SchemaColumnUnknown { .. })
+        ));
+        assert!(table.check_incremental_layout("id").is_err());
+        assert_eq!(
+            table
+                .to_memory()
+                .unwrap()
+                .check_incremental_layout("id")
+                .unwrap(),
+            IncrementalLayoutCheck::NotIncremental
+        );
+
+        let ssm_path = dir.path().join("ssm");
+        table
+            .save(TableOptions::new(&ssm_path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+        let ssm = Table::open(TableOptions::new(&ssm_path)).unwrap();
+        assert_eq!(
+            ssm.check_incremental_layout("id").unwrap(),
+            IncrementalLayoutCheck::NotIncremental
+        );
+
+        let ism_path = dir.path().join("ism");
+        table
+            .save(TableOptions::new(&ism_path).with_data_manager(DataManagerKind::IncrementalStMan))
+            .unwrap();
+        let ism = Table::open(TableOptions::new(&ism_path)).unwrap();
+        assert_eq!(
+            ism.check_incremental_layout("id").unwrap(),
+            IncrementalLayoutCheck::Valid
+        );
+
+        let view_path = dir.path().join("view");
+        ism.select_rows(&[0])
+            .unwrap()
+            .save(TableOptions::new(&view_path))
+            .unwrap();
+        let view = Table::open(TableOptions::new(&view_path)).unwrap();
+        assert!(view.check_incremental_layout("id").is_err());
     }
 }

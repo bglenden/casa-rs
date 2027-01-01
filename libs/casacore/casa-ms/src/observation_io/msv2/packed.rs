@@ -36,8 +36,10 @@ impl Msv2PackedRows<'_> {
     /// these to select raw ranges and to seed their per-acquisition noise.
     #[must_use]
     pub fn acquisition_ordinals(&self) -> Range<usize> {
-        let first = self.rows[0];
-        first..first + self.rows.len()
+        let Some(&first) = self.rows.first() else {
+            return 0..0;
+        };
+        first..first.saturating_add(self.rows.len())
     }
 
     /// Read scalar headers in the batch's acquisition order.
@@ -181,7 +183,11 @@ struct TableGeneration {
 impl TableGeneration {
     fn capture(path: &Path) -> Result<Self, Msv2PackedError> {
         let mut generation = Self::capture_at(path, None)?;
-        generation.counter = TableWriteLock::read_modify_counter(path)?;
+        let counter = TableWriteLock::read_modify_counter(path)?;
+        generation.counter = counter;
+        if !generation.matches(path, counter)? {
+            return Err(Msv2PackedError::Changed);
+        }
         Ok(generation)
     }
 
@@ -226,32 +232,44 @@ impl Msv2PackedGeneration {
     /// Call before decoding those descriptors from `ms`.
     ///
     /// # Errors
-    /// Any required subtable's directory or synchronization state is unreadable.
+    /// Any required subtable is missing or its directory or synchronization
+    /// state is unreadable.
     pub fn with_prediction_geometry(
         mut self,
         ms: &MeasurementSet,
     ) -> Result<Self, Msv2PackedError> {
         // Same order as MAIN's canonical subtable acquisition order.
-        self.subtables = SubtableId::ALL_REQUIRED
-            .iter()
-            .copied()
-            .filter(|id| {
-                matches!(
-                    id,
-                    SubtableId::Antenna
-                        | SubtableId::DataDescription
-                        | SubtableId::Field
-                        | SubtableId::Observation
-                        | SubtableId::Polarization
-                        | SubtableId::SpectralWindow
-                )
-            })
-            .filter_map(|id| {
-                ms.subtable(id)
-                    .and_then(Table::path)
-                    .map(|path| TableGeneration::capture(path).map(|generation| (id, generation)))
-            })
-            .collect::<Result<_, _>>()?;
+        let mut captured = Vec::new();
+        for &id in SubtableId::ALL_REQUIRED {
+            if !matches!(
+                id,
+                SubtableId::Antenna
+                    | SubtableId::DataDescription
+                    | SubtableId::Field
+                    | SubtableId::Observation
+                    | SubtableId::Polarization
+                    | SubtableId::SpectralWindow
+            ) {
+                continue;
+            }
+            let path = ms
+                .subtable(id)
+                .and_then(Table::path)
+                .ok_or(Msv2PackedError::GeometryChanged(id))?;
+            let generation = TableGeneration::capture(path).map_err(|error| match error {
+                Msv2PackedError::Changed => Msv2PackedError::GeometryChanged(id),
+                other => other,
+            })?;
+            captured.push((id, generation));
+        }
+        // Preserve any previously tracked subtables (e.g. Feed/State) without
+        // duplicating entries already captured above.
+        for (id, existing) in self.subtables {
+            if !captured.iter().any(|(seen, _)| *seen == id) {
+                captured.push((id, existing));
+            }
+        }
+        self.subtables = captured;
         Ok(self)
     }
 
@@ -265,6 +283,9 @@ impl Msv2PackedGeneration {
         generation: Option<&mut Self>,
     ) -> Result<Msv2AppendMetadata, Msv2PackedError> {
         let main = TableUseLock::hold_read(path)?;
+        if !main.matches_directory(path) {
+            return Err(Msv2PackedError::Changed);
+        }
         if let Some(generation) = generation.as_ref()
             && !generation.main.matches(path, main.modify_counter(path)?)?
         {
@@ -278,6 +299,9 @@ impl Msv2PackedGeneration {
             let subtable = crate::ms::subtable_path_from_main(&table, path, id)
                 .ok_or(Msv2PackedError::GeometryChanged(id))?;
             let held = TableUseLock::hold_read(&subtable)?;
+            if !held.matches_directory(&subtable) {
+                return Err(Msv2PackedError::GeometryChanged(id));
+            }
             let snapshot = TableGeneration::capture_at(&subtable, held.modify_counter(&subtable)?)?;
             links.insert(id, subtable);
             snapshots.push((id, snapshot));
@@ -287,15 +311,41 @@ impl Msv2PackedGeneration {
         if !guards[0].matches_directory(path) {
             return Err(Msv2PackedError::Changed);
         }
+        if let Some(generation) = generation.as_ref()
+            && !generation
+                .main
+                .matches(path, guards[0].modify_counter(path)?)?
+        {
+            return Err(Msv2PackedError::Changed);
+        }
         for ((id, snapshot), guard) in snapshots.iter().zip(&guards[1..]) {
+            let counter = guard.modify_counter(&snapshot.path)?;
             if !guard.matches_directory(&snapshot.path)
-                || !snapshot.matches(&snapshot.path, guard.modify_counter(&snapshot.path)?)?
+                || !snapshot.matches(&snapshot.path, counter)?
+            {
+                return Err(Msv2PackedError::GeometryChanged(*id));
+            }
+            if let Some(generation) = generation.as_ref()
+                && let Some((_, prior)) = generation
+                    .subtables
+                    .iter()
+                    .find(|(tracked, _)| tracked == id)
+                && (!guard.matches_directory(&prior.path)
+                    || !prior.matches(&snapshot.path, counter)?)
             {
                 return Err(Msv2PackedError::GeometryChanged(*id));
             }
         }
         if let Some(generation) = generation {
-            generation.subtables.extend(snapshots);
+            for (id, snapshot) in snapshots {
+                if !generation
+                    .subtables
+                    .iter()
+                    .any(|(tracked, _)| *tracked == id)
+                {
+                    generation.subtables.push((id, snapshot));
+                }
+            }
         }
         Ok(Msv2AppendMetadata {
             ms,
@@ -309,12 +359,18 @@ impl Msv2PackedGeneration {
         generation: Option<&Self>,
     ) -> Result<(Table, Vec<TableUseLock>), Msv2PackedError> {
         let path = lock.path();
+        if !lock.matches_table_path(path) {
+            return Err(Msv2PackedError::Changed);
+        }
         if let Some(generation) = generation
             && !generation.main.matches(path, lock.modify_counter()?)?
         {
             return Err(Msv2PackedError::Changed);
         }
         let main = Table::open(TableOptions::new(path))?;
+        if !lock.matches_table_path(path) {
+            return Err(Msv2PackedError::Changed);
+        }
         if main.row_count() != rows {
             return Err(Msv2PackedError::RowCount {
                 observed: main.row_count(),
@@ -339,7 +395,8 @@ impl Msv2PackedGeneration {
                 let current = crate::ms::subtable_path_from_main(main, path, *id)
                     .ok_or(Msv2PackedError::GeometryChanged(*id))?;
                 let guard = TableUseLock::hold_read(&current)?;
-                if !guard.matches_directory(&generation.path)
+                if !guard.matches_directory(&current)
+                    || !guard.matches_directory(&generation.path)
                     || !generation.matches(&current, guard.modify_counter(&current)?)?
                 {
                     return Err(Msv2PackedError::GeometryChanged(*id));
@@ -389,9 +446,10 @@ pub struct Msv2VisibilityBatch<'a> {
     pub uvw_m: &'a [[f64; 3]],
     /// Epoch seconds in acquisition order, empty when the model is untimed.
     pub time_s: &'a [f64],
-    /// Integration exposure in seconds, present for Tsys noise.
+    /// Integration exposure in seconds, present when both `noise_antennas`
+    /// and `timed` are set (Tsys noise).
     pub exposure_s: &'a [f64],
-    /// Physical antenna pairs in acquisition order, present for Tsys noise.
+    /// Physical antenna pairs in acquisition order, present for thermal noise.
     pub baselines: &'a [OrderedBaseline],
     /// Existing base visibility values for incremental operations.
     pub stored: Option<&'a [Complex32]>,
@@ -492,7 +550,14 @@ impl Msv2PackedPatch {
         available_bytes: usize,
     ) -> Result<MeasurementSetWritePlan, MeasurementSetWriteError> {
         let (correlations, channels) = layout.cell;
-        let bytes_per_row = correlations * channels * size_of::<Complex32>();
+        let bytes_per_row = correlations
+            .checked_mul(channels)
+            .and_then(|elems| elems.checked_mul(size_of::<Complex32>()))
+            .ok_or_else(|| {
+                MeasurementSetWriteError::InvalidPlan(
+                    "visibility cell byte size overflows usize".to_string(),
+                )
+            })?;
         let mut tiled_column_buffer_bytes = 0usize;
         let columns = layout
             .columns()
@@ -573,7 +638,7 @@ impl Msv2PackedPatch {
         if plan
             .selected_rows()
             .windows(2)
-            .any(|pair| pair[1] != pair[0] + 1)
+            .any(|pair| pair[0].checked_add(1) != Some(pair[1]))
         {
             return Err(error(MeasurementSetWriteError::InvalidPlan(
                 "packed mutation needs consecutive acquisition rows".to_string(),
@@ -663,9 +728,19 @@ impl VisibilityScratch {
         layout: Msv2VisibilityLayout,
     ) -> Result<(), MeasurementSetWriteError> {
         let (corr, chan) = layout.cell;
-        let elements = rows.rows.len() * corr * chan;
+        let elements = rows
+            .rows
+            .len()
+            .checked_mul(corr)
+            .and_then(|count| count.checked_mul(chan))
+            .ok_or_else(|| {
+                MeasurementSetWriteError::InvalidPlan(
+                    "visibility batch element count overflows usize".to_string(),
+                )
+            })?;
         self.uvw.clear();
         self.time.clear();
+        self.exposure.clear();
         self.stored.clear();
         let error = |error: TableError| MeasurementSetWriteError::Column(error.to_string());
         rows.read_uvw(&mut self.uvw).map_err(error)?;
@@ -683,6 +758,11 @@ impl VisibilityScratch {
                 RequiredScalarColumnValuesMut::Float64(&mut self.time),
             )])
             .map_err(error)?;
+            if self.time.len() != rows.rows.len() {
+                return Err(MeasurementSetWriteError::Column(
+                    "TIME row count disagrees with selected acquisitions".into(),
+                ));
+            }
         }
         if layout.incremental {
             rows.read_visibilities("DATA", chan, &mut self.stored)
@@ -693,8 +773,8 @@ impl VisibilityScratch {
                 ));
             }
         }
+        self.predicted.clear();
         self.predicted.resize(elements, Complex32::new(0., 0.));
-        self.predicted.fill(Complex32::new(0., 0.));
         Ok(())
     }
 
@@ -737,6 +817,15 @@ impl VisibilityScratch {
         } else {
             rows.read_scalars(&mut pairs).map_err(error)?;
         }
+        let expected = rows.rows.len();
+        if self.antenna1.len() != expected
+            || self.antenna2.len() != expected
+            || (timed && (self.time.len() != expected || self.exposure.len() != expected))
+        {
+            return Err(MeasurementSetWriteError::Column(
+                "thermal geometry scalar count disagrees with selected acquisitions".into(),
+            ));
+        }
         let antenna = |value: i32| {
             u32::try_from(value)
                 .ok()
@@ -748,7 +837,7 @@ impl VisibilityScratch {
                     ))
                 })
         };
-        self.baselines.reserve_exact(rows.rows.len());
+        self.baselines.reserve_exact(expected);
         for (&first, &second) in self.antenna1.iter().zip(&self.antenna2) {
             self.baselines.push(OrderedBaseline {
                 antenna1: antenna(first)?,
@@ -769,12 +858,19 @@ fn visibility_cells(
     let shared = Arc::new(values);
     let mut columns =
         Vec::with_capacity(1 + usize::from(layout.corrected) + usize::from(layout.model));
+    columns.push(MeasurementSetMutationColumnBatch {
+        name: "DATA".into(),
+        values: MeasurementSetMutationColumnValues::Complex32Grid {
+            cell_shape,
+            values: Arc::clone(&shared),
+        },
+    });
     if layout.corrected {
         columns.push(MeasurementSetMutationColumnBatch {
             name: "CORRECTED_DATA".into(),
             values: MeasurementSetMutationColumnValues::Complex32Grid {
                 cell_shape,
-                values: Arc::clone(&shared),
+                values: shared,
             },
         });
     }
@@ -788,16 +884,6 @@ fn visibility_cells(
             },
         });
     }
-    columns.insert(
-        0,
-        MeasurementSetMutationColumnBatch {
-            name: "DATA".into(),
-            values: MeasurementSetMutationColumnValues::Complex32Grid {
-                cell_shape,
-                values: shared,
-            },
-        },
-    );
     columns
 }
 
@@ -853,5 +939,116 @@ mod tests {
         assert_eq!(plan.tiled_column_buffer_bytes(), tile_bytes);
         assert_eq!(plan.batch_rows(), tile_rows);
         assert!(plan.maximum_resident_bytes() <= budget);
+    }
+
+    #[test]
+    fn packed_rows_empty_view_and_overflow_guards_do_not_panic() {
+        let root = tempdir().expect("tempdir");
+        let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/ms_trial/ms_trial.ms.tgz");
+        tar::Archive::new(flate2::read::GzDecoder::new(
+            std::fs::File::open(archive).expect("archive"),
+        ))
+        .unpack(root.path())
+        .expect("unpack");
+        let path = root.path().join("ms_trial.ms");
+        let rows = MeasurementSet::open(&path).expect("open").row_count();
+        let mut packed = Msv2PackedPatch::open(&path, rows, None).expect("open packed");
+
+        // Empty rows_view must not panic in acquisition_ordinals.
+        assert_eq!(packed.rows_view(&[]).acquisition_ordinals(), 0..0);
+
+        // Overflowing cell dimensions must return Err(InvalidPlan) instead of panicking.
+        let overflow_layout = Msv2VisibilityLayout {
+            cell: (usize::MAX, 2),
+            incremental: false,
+            timed: false,
+            noise_antennas: None,
+            corrected: false,
+            model: false,
+        };
+        assert!(matches!(
+            packed.plan_visibilities(&Msv2Acquisitions(0..1), overflow_layout, 1 << 20),
+            Err(MeasurementSetWriteError::InvalidPlan(_))
+        ));
+
+        // Non-consecutive rows including usize::MAX must return InvalidPlan without overflow panic.
+        let non_consec = MeasurementSetWritePlan::selected_row_mutation(
+            vec![usize::MAX, 0],
+            vec![MeasurementSetWriteColumnPlan {
+                name: "DATA".into(),
+                bytes_per_row: 16,
+                mode: MeasurementSetColumnWriteMode::Replace,
+                storage_manager: MeasurementSetColumnStorage::Persisted,
+                tile_shape: None,
+                create_source_column: None,
+            }],
+            MeasurementSetWriteResources {
+                available_bytes: 1 << 20,
+                maximum_live_batches: 1,
+                tiled_column_buffer_bytes: 0,
+            },
+        )
+        .expect("plan");
+        let err = packed
+            .apply(non_consec, |e| e, |_| Ok(Vec::new()))
+            .expect_err("usize::MAX -> 0 is not consecutive");
+        assert!(matches!(err, MeasurementSetWriteError::InvalidPlan(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_append_metadata_deduplicates_and_detects_subtable_change() {
+        let root = tempdir().expect("tempdir");
+        let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/ms_trial/ms_trial.ms.tgz");
+        tar::Archive::new(flate2::read::GzDecoder::new(
+            std::fs::File::open(archive).expect("archive"),
+        ))
+        .unpack(root.path())
+        .expect("unpack");
+        let path = root.path().join("ms_trial.ms");
+
+        let ms = MeasurementSet::open(&path).expect("open");
+        let mut generation = Msv2PackedGeneration::capture(&path)
+            .expect("capture")
+            .with_prediction_geometry(&ms)
+            .expect("geometry");
+        drop(ms);
+        let initial_len = generation.subtables.len();
+        assert_eq!(initial_len, 6);
+
+        {
+            let _held1 = Msv2PackedGeneration::open_append_metadata(&path, Some(&mut generation))
+                .expect("first open_append_metadata");
+        }
+        assert_eq!(
+            generation.subtables.len(),
+            initial_len + 2,
+            "first call tracks Feed and State"
+        );
+        {
+            let _held2 = Msv2PackedGeneration::open_append_metadata(&path, Some(&mut generation))
+                .expect("second open_append_metadata");
+        }
+        assert_eq!(
+            generation.subtables.len(),
+            initial_len + 2,
+            "repeated call must not duplicate Feed/State snapshots"
+        );
+
+        // Mutate STATE on disk so its modify counter changes; a subsequent call must fail.
+        let state_path = path.join("STATE");
+        let mut state_lock = TableWriteLock::acquire(&state_path, 1).expect("lock STATE");
+        state_lock.record_write();
+        state_lock.release().expect("release STATE");
+        let err = match Msv2PackedGeneration::open_append_metadata(&path, Some(&mut generation)) {
+            Ok(_) => panic!("changed STATE must be detected"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, Msv2PackedError::GeometryChanged(SubtableId::State)),
+            "expected GeometryChanged(State), got {err:?}"
+        );
     }
 }

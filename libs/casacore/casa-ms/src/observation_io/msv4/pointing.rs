@@ -112,8 +112,12 @@ impl Msv4Observation {
                 "{path}/POINTING_BEAM has no pointing axes"
             )));
         }
-        let time = open_array(store, &format!("{path}/{time_axis}"))?;
-        let names = open_array(store, &format!("{path}/antenna_name"))?;
+        let time_path = format!("{path}/{time_axis}");
+        let time = open_array(store, &time_path)?;
+        require_layout(&time, &time_path, "float64", &[time_axis])?;
+        let names_path = format!("{path}/antenna_name");
+        let names = open_array(store, &names_path)?;
+        require_layout(&names, &names_path, "fixed_length_utf32", &["antenna_name"])?;
         if time.shape() != [beam.shape()[0]] || names.shape() != [beam.shape()[1]] {
             return Err(invalid(format!(
                 "{path}/POINTING_BEAM does not span its coordinates"
@@ -151,6 +155,37 @@ impl Msv4Observation {
             axes,
             bytes,
         })
+    }
+
+    fn validate_pointing_request(
+        &self,
+        request: &PointingRequest,
+    ) -> Result<(&super::read::Dataset, &casa_observation::PartitionEntry), ObservationError> {
+        let (dataset, entry) = self.dataset(request.partition)?;
+        if request.direction == PointingDirection::Target {
+            return Err(ObservationError::Unsupported {
+                what: "an MSv4 pointing target (pointing_xds holds the beam's direction only)",
+            });
+        }
+        let (start, end) = (*request.times.start(), *request.times.end());
+        if !(start.is_finite() && end.is_finite() && start <= end) {
+            return Err(ObservationError::InvalidRequest {
+                reason: format!("pointing times {start}..={end} s are not a finite span"),
+            });
+        }
+        for (index, antenna) in request.antennas.iter().enumerate() {
+            if request.antennas[..index].contains(antenna) {
+                return Err(ObservationError::InvalidRequest {
+                    reason: format!("{antenna:?} is repeated in a pointing query"),
+                });
+            }
+            if !dataset.antennas.iter().any(|(_, id)| id == antenna) {
+                return Err(ObservationError::InvalidRequest {
+                    reason: format!("{antenna:?} is not an antenna of {:?}", request.partition),
+                });
+            }
+        }
+        Ok((dataset, entry))
     }
 
     /// The most bytes a pointing query reads and holds
@@ -203,8 +238,8 @@ impl Msv4Observation {
         &self,
         request: &PointingRequest,
     ) -> Result<PointingSeries, ObservationError> {
+        let (dataset, _) = self.validate_pointing_request(request)?;
         let store = Arc::new(ReplacingStore::new(self.directory.clone()).map_err(storage)?);
-        let (dataset, _) = self.dataset(request.partition)?;
         let path = format!("{}/pointing_xds", dataset.path);
         let beam = format!("{path}/POINTING_BEAM");
         if has_node(&store, &beam)? {
@@ -240,31 +275,9 @@ impl Msv4Observation {
         store: &Arc<S>,
         request: &PointingRequest,
     ) -> Result<PointingSeries, ObservationError> {
-        let (dataset, entry) = self.dataset(request.partition)?;
-        if request.direction == PointingDirection::Target {
-            return Err(ObservationError::Unsupported {
-                what: "an MSv4 pointing target (pointing_xds holds the beam's direction only)",
-            });
-        }
+        let (dataset, entry) = self.validate_pointing_request(request)?;
         let (start, end) = (*request.times.start(), *request.times.end());
-        if !(start.is_finite() && end.is_finite() && start <= end) {
-            return Err(ObservationError::InvalidRequest {
-                reason: format!("pointing times {start}..={end} s are not a finite span"),
-            });
-        }
         let path = format!("{}/pointing_xds", dataset.path);
-        for (index, antenna) in request.antennas.iter().enumerate() {
-            if request.antennas[..index].contains(antenna) {
-                return Err(ObservationError::InvalidRequest {
-                    reason: format!("{antenna:?} is repeated in a pointing query"),
-                });
-            }
-            if !dataset.antennas.iter().any(|(_, id)| id == antenna) {
-                return Err(ObservationError::InvalidRequest {
-                    reason: format!("{antenna:?} is not an antenna of {:?}", request.partition),
-                });
-            }
-        }
         if !has_node(store, &format!("{path}/POINTING_BEAM"))? {
             return Ok(PointingSeries::empty(DirectionRef::J2000));
         }
@@ -312,6 +325,11 @@ impl Msv4Observation {
             axes,
             bytes: metadata,
         } = Self::pointing_coordinates(store, &path, &beam, time_axis)?;
+        if time_reference(time.attributes(), time_axis)? != (entry.time_scale, entry.time_origin) {
+            return Err(invalid(format!(
+                "{path}'s times are not in its partition's time system"
+            )));
+        }
         let minimum = metadata
             .saturating_add(antenna_workspace(request.antennas.len()))
             .saturating_add(
@@ -338,18 +356,25 @@ impl Msv4Observation {
                 "{path}/local_sky_dir_label must name az and alt once each"
             )));
         };
-        let times: Vec<f64> = time
-            .retrieve_array_subset_opt(
+        let times: Vec<f64> = if shape[0] == 0 {
+            Vec::new()
+        } else {
+            time.retrieve_array_subset_opt(
                 &ArraySubset::new_with_shape(time.shape().to_vec()),
                 &self.options,
             )
-            .map_err(storage)?;
-        if time_reference(time.attributes(), time_axis)? != (entry.time_scale, entry.time_origin) {
+            .map_err(storage)?
+        };
+        if times.iter().any(|t| !t.is_finite()) || times.windows(2).any(|pair| pair[1] < pair[0]) {
             return Err(invalid(format!(
-                "{path}'s times are not in its partition's time system"
+                "{path}/{time_axis} times must be finite and ascending"
             )));
         }
-        let mut names = array_strings(&names)?;
+        let mut names = if shape[1] == 0 {
+            Vec::new()
+        } else {
+            array_strings(&names)?
+        };
         if times.len() as u64 != shape[0] || names.len() as u64 != shape[1] {
             return Err(invalid(format!(
                 "{path}/POINTING_BEAM does not span its coordinates"
@@ -402,24 +427,33 @@ impl Msv4Observation {
         if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
             return Err(invalid(format!("{path}/antenna_name repeats {}", pair[0])));
         }
-        let span = self.beam_values(&beam, first as u64..last as u64, reversed)?;
+        let span = if columns.is_empty() || first == last {
+            Vec::new()
+        } else {
+            self.beam_values(&beam, first as u64..last as u64, reversed)?
+        };
         let wanted: Vec<usize> = columns.iter().map(|(_, column)| *column).collect();
-        let before = self.nearest(&beam, &wanted, first, Outward::Before, reversed)?;
-        let after = self.nearest(&beam, &wanted, last, Outward::After, reversed)?;
+        let before = self.nearest(&beam, &path, &wanted, first, Outward::Before, reversed)?;
+        let after = self.nearest(&beam, &path, &wanted, last, Outward::After, reversed)?;
         let mut series = PointingSeries {
-            store_has_pointing: shape[0] > 0,
+            store_has_pointing: shape[0] > 0 && shape[1] > 0,
             ..PointingSeries::empty(frame)
         };
         for (index, (antenna, column)) in columns.into_iter().enumerate() {
-            let within = (first..last).filter_map(|time| {
-                let at = ((time - first) * names.len() + column) * 2;
-                let direction = [span[at], span[at + 1]];
-                (!direction[0].is_nan()).then_some((time, direction))
-            });
-            let samples = before[index].into_iter().chain(within).chain(after[index]);
             let mut sample_times = Vec::with_capacity(last - first + 2);
             let mut coefficients = Vec::with_capacity((last - first + 2) * 2);
-            for (time, direction) in samples {
+            if let Some((time, direction)) = before[index] {
+                sample_times.push(times[time]);
+                coefficients.extend_from_slice(&direction);
+            }
+            for (offset, &time_s) in times[first..last].iter().enumerate() {
+                let at = (offset * names.len() + column) * 2;
+                if let Some(direction) = pointing_sample([span[at], span[at + 1]], &path)? {
+                    sample_times.push(time_s);
+                    coefficients.extend_from_slice(&direction);
+                }
+            }
+            if let Some((time, direction)) = after[index] {
                 sample_times.push(times[time]);
                 coefficients.extend_from_slice(&direction);
             }
@@ -438,6 +472,9 @@ impl Msv4Observation {
         times: Range<u64>,
         reversed: bool,
     ) -> Result<Vec<f64>, ObservationError> {
+        if times.is_empty() || beam.shape()[1] == 0 {
+            return Ok(Vec::new());
+        }
         let mut ranges = vec![times, 0..beam.shape()[1], 0..2];
         if beam.shape().len() == 4 {
             ranges.push(0..1);
@@ -464,6 +501,7 @@ impl Msv4Observation {
     fn nearest<S: ReadableStorageTraits + 'static>(
         &self,
         beam: &Array<S>,
+        path: &str,
         columns: &[usize],
         from: usize,
         outward: Outward,
@@ -477,7 +515,7 @@ impl Msv4Observation {
                 Outward::Before if edge == 0 => break,
                 Outward::Before => edge.saturating_sub(size)..edge,
                 Outward::After if edge >= times => break,
-                Outward::After => edge..(edge + size).min(times),
+                Outward::After => edge..edge.saturating_add(size).min(times),
             };
             let values = self.beam_values(beam, block.clone(), reversed)?;
             let rows = (block.end - block.start) as usize;
@@ -486,15 +524,29 @@ impl Msv4Observation {
                     continue;
                 }
                 let at = |row: usize| (row * antennas as usize + column) * 2;
-                let held = |row: &usize| !values[at(*row)].is_nan();
-                let row = match outward {
-                    Outward::Before => (0..rows).rev().find(held),
-                    Outward::After => (0..rows).find(held),
+                let inspect = |row: usize| -> Result<Option<(usize, [f64; 2])>, ObservationError> {
+                    let pos = at(row);
+                    Ok(pointing_sample([values[pos], values[pos + 1]], path)?
+                        .map(|direction| (block.start as usize + row, direction)))
                 };
-                found[slot] = row.map(|row| {
-                    let at = at(row);
-                    (block.start as usize + row, [values[at], values[at + 1]])
-                });
+                match outward {
+                    Outward::Before => {
+                        for row in (0..rows).rev() {
+                            if let Some(hit) = inspect(row)? {
+                                found[slot] = Some(hit);
+                                break;
+                            }
+                        }
+                    }
+                    Outward::After => {
+                        for row in 0..rows {
+                            if let Some(hit) = inspect(row)? {
+                                found[slot] = Some(hit);
+                                break;
+                            }
+                        }
+                    }
+                }
             }
             edge = match outward {
                 Outward::Before => block.start,
@@ -503,6 +555,20 @@ impl Msv4Observation {
             size = (2 * size).min(MOST_SEARCH_TIMES);
         }
         Ok(found)
+    }
+}
+
+/// Classify a stored `[lon, lat]` pointing direction pair: both `NaN` marks
+/// an absent sample, both finite is present, and half-`NaN` or `±Inf` is invalid.
+fn pointing_sample(direction: [f64; 2], path: &str) -> Result<Option<[f64; 2]>, ObservationError> {
+    if direction[0].is_nan() && direction[1].is_nan() {
+        Ok(None)
+    } else if direction[0].is_finite() && direction[1].is_finite() {
+        Ok(Some(direction))
+    } else {
+        Err(invalid(format!(
+            "{path}/POINTING_BEAM contains a partially NaN or infinite direction"
+        )))
     }
 }
 
@@ -515,4 +581,197 @@ type Nearest = Option<(usize, [f64; 2])>;
 enum Outward {
     Before,
     After,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use casa_observation::{Observation, PartitionId};
+    use serde_json::json;
+    use zarrs::array::{ArrayBuilder, data_type};
+    use zarrs::filesystem::FilesystemStore;
+
+    use super::*;
+
+    fn unpack_trial(root: &std::path::Path) -> std::path::PathBuf {
+        let trial = include_bytes!("../../../tests/fixtures/ms_trial/ms_trial.ps.zarr.tgz");
+        tar::Archive::new(flate2::read::GzDecoder::new(trial.as_slice()))
+            .unpack(root)
+            .unwrap();
+        root.join("ms_trial.ps.zarr")
+    }
+
+    fn write_pointing_xds(
+        store_path: &std::path::Path,
+        times: &[f64],
+        beam_values: &[f64],
+    ) -> std::path::PathBuf {
+        let dataset = store_path.join("ms_trial_0");
+        let group = dataset.join("pointing_xds");
+        fs::create_dir_all(&group).unwrap();
+        let files = Arc::new(FilesystemStore::new(&group).unwrap());
+        let src_ant = dataset.join("antenna_xds/antenna_name");
+        let dst_ant = group.join("antenna_name");
+        fs::create_dir_all(dst_ant.join("c")).unwrap();
+        fs::copy(src_ant.join("zarr.json"), dst_ant.join("zarr.json")).unwrap();
+        fs::copy(src_ant.join("c/0"), dst_ant.join("c/0")).unwrap();
+
+        let t = times.len() as u64;
+        let mut time = ArrayBuilder::new(vec![t], vec![t.max(1)], data_type::float64(), f64::NAN);
+        time.attributes_mut().insert("units".into(), "s".into());
+        time.attributes_mut().insert("format".into(), "unix".into());
+        time.attributes_mut().insert("scale".into(), "utc".into());
+        let time_arr = time
+            .dimension_names(Some(["time_pointing"]))
+            .build(files.clone(), "/time_pointing")
+            .unwrap();
+        time_arr.store_metadata().unwrap();
+        if !times.is_empty() {
+            time_arr.store_chunk(&[0], times).unwrap();
+        }
+
+        // Write local_sky_dir_label = ["az", "alt"].
+        let label_dir = group.join("local_sky_dir_label");
+        fs::create_dir_all(label_dir.join("c")).unwrap();
+        let meta = json!({
+            "zarr_format": 3,
+            "node_type": "array",
+            "shape": [2],
+            "data_type": {"name": "fixed_length_utf32", "configuration": {"length_bytes": 12}},
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [2]}},
+            "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+            "fill_value": "",
+            "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+            "attributes": {},
+            "dimension_names": ["local_sky_dir_label"],
+            "storage_transformers": []
+        });
+        fs::write(
+            label_dir.join("zarr.json"),
+            serde_json::to_vec(&meta).unwrap(),
+        )
+        .unwrap();
+        let mut raw = Vec::new();
+        for label in ["az\0", "alt"] {
+            for ch in label.chars() {
+                raw.extend_from_slice(&(ch as u32).to_le_bytes());
+            }
+        }
+        fs::write(label_dir.join("c/0"), raw).unwrap();
+
+        let mut beam = ArrayBuilder::new(
+            vec![t, 5, 2],
+            vec![t.max(1), 5, 2],
+            data_type::float64(),
+            f64::NAN,
+        );
+        beam.attributes_mut().insert("units".into(), "rad".into());
+        beam.attributes_mut().insert("frame".into(), "icrs".into());
+        let beam_arr = beam
+            .dimension_names(Some([
+                "time_pointing",
+                "antenna_name",
+                "local_sky_dir_label",
+            ]))
+            .build(files, "/POINTING_BEAM")
+            .unwrap();
+        beam_arr.store_metadata().unwrap();
+        if !beam_values.is_empty() {
+            beam_arr.store_chunk(&[0, 0, 0], beam_values).unwrap();
+        }
+        group
+    }
+
+    fn beam_request(times: std::ops::RangeInclusive<f64>) -> PointingRequest {
+        PointingRequest {
+            partition: PartitionId(0),
+            direction: PointingDirection::Beam,
+            antennas: vec![AntennaId(0)],
+            times,
+            budget_bytes: 16 << 20,
+        }
+    }
+
+    #[test]
+    fn pointing_rejects_unsorted_and_nan_times_and_accepts_signed_zero() {
+        let scratch = tempfile::tempdir().unwrap();
+        let store = unpack_trial(scratch.path());
+        let valid_beam = vec![0.1_f64; 3 * 5 * 2];
+
+        write_pointing_xds(&store, &[20.0, 10.0, 30.0], &valid_beam);
+        let obs = Msv4Observation::open(&store).unwrap();
+        assert!(matches!(
+            obs.pointing(&beam_request(10.0..=25.0)),
+            Err(ObservationError::InvalidStore { reason }) if reason.contains("finite and ascending")
+        ));
+
+        write_pointing_xds(&store, &[10.0, f64::NAN, 30.0], &valid_beam);
+        assert!(matches!(
+            obs.pointing(&beam_request(10.0..=25.0)),
+            Err(ObservationError::InvalidStore { reason }) if reason.contains("finite and ascending")
+        ));
+
+        write_pointing_xds(&store, &[-0.0, 0.0, 10.0], &valid_beam);
+        let series = obs.pointing(&beam_request(0.0..=10.0)).unwrap();
+        assert_eq!(series.antennas[&AntennaId(0)].times_s().len(), 3);
+    }
+
+    #[test]
+    fn pointing_rejects_half_nan_and_infinite_directions_in_span_and_nearest() {
+        let scratch = tempfile::tempdir().unwrap();
+        let store = unpack_trial(scratch.path());
+
+        // Half-NaN inside requested span.
+        let mut beam = vec![f64::NAN; 2 * 5 * 2];
+        beam[0] = 0.25;
+        write_pointing_xds(&store, &[10.0, 20.0], &beam);
+        let obs = Msv4Observation::open(&store).unwrap();
+        assert!(matches!(
+            obs.pointing(&beam_request(10.0..=20.0)),
+            Err(ObservationError::InvalidStore { reason }) if reason.contains("partially NaN or infinite")
+        ));
+
+        // Infinite direction in outward nearest search.
+        let mut beam = vec![f64::NAN; 2 * 5 * 2];
+        beam[0] = f64::INFINITY;
+        beam[1] = 0.1;
+        write_pointing_xds(&store, &[10.0, 20.0], &beam);
+        assert!(matches!(
+            obs.pointing(&beam_request(15.0..=20.0)),
+            Err(ObservationError::InvalidStore { reason }) if reason.contains("partially NaN or infinite")
+        ));
+    }
+
+    #[test]
+    fn pointing_rejects_wrong_time_dtype_and_validates_request_first_in_held_read() {
+        let scratch = tempfile::tempdir().unwrap();
+        let store = unpack_trial(scratch.path());
+        let group = write_pointing_xds(&store, &[10.0, 20.0], &[0.1; 2 * 5 * 2]);
+        let obs = Msv4Observation::open(&store).unwrap();
+
+        #[cfg(unix)]
+        {
+            let bad = PointingRequest {
+                direction: PointingDirection::Target,
+                budget_bytes: 0,
+                ..beam_request(10.0..=20.0)
+            };
+            assert!(matches!(
+                obs.read_held_pointing(&bad),
+                Err(ObservationError::Unsupported { .. })
+            ));
+        }
+
+        let time_meta = group.join("time_pointing/zarr.json");
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&fs::read(&time_meta).unwrap()).unwrap();
+        doc["data_type"] = json!("int64");
+        doc["fill_value"] = json!(0);
+        fs::write(&time_meta, serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert!(matches!(
+            obs.pointing(&beam_request(10.0..=20.0)),
+            Err(ObservationError::InvalidStore { reason }) if reason.contains("int64")
+        ));
+    }
 }

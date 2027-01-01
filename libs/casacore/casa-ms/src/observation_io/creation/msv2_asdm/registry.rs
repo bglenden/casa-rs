@@ -448,7 +448,9 @@ pub(super) fn parse_tag(
         )));
     }
     if let Some((prefix, num)) = trimmed.rsplit_once('_') {
-        if let Ok(id) = num.parse::<u32>() {
+        if is_ascii_digits(num)
+            && let Ok(id) = num.parse::<u32>()
+        {
             if let Some(&domain) = allowed.iter().find(|d| d.tag_prefix() == prefix) {
                 return Ok(Some(ParsedTag {
                     domain,
@@ -462,6 +464,7 @@ pub(super) fn parse_tag(
         }
     } else if allow_bare_numeric
         && allowed.len() == 1
+        && is_ascii_digits(trimmed)
         && let Ok(id) = trimmed.parse::<u32>()
     {
         return Ok(Some(ParsedTag {
@@ -473,6 +476,10 @@ pub(super) fn parse_tag(
     Err(request_error(format!(
         "malformed ASDM tag {raw:?} in {context} (#2765)"
     )))
+}
+
+fn is_ascii_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Look up the [`TableRule`] for a conventional `ASDM_*` table name.
@@ -1313,3 +1320,83 @@ pub(super) const TABLES: &[TableRule] = &[
         composite_key: &["stationId", "timeInterval"],
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::{ColumnRole, Domain, ParsedTag, SCC_LAYERS, TABLES, parse_tag};
+
+    #[test]
+    fn parse_tag_rejects_signed_prefixes_and_accepts_valid_forms() {
+        for bad in ["Antenna_+0", "Antenna_+1", "Antenna_-1", "Antenna_"] {
+            assert!(
+                parse_tag(bad, &[Domain::Antenna], false, false, "test").is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+        for bad in ["+0", "+12", "-1", "Ephemeris_+0"] {
+            assert!(
+                parse_tag(bad, &[Domain::Ephemeris], false, true, "test").is_err(),
+                "expected bare/tagged {bad:?} to be rejected"
+            );
+        }
+        assert_eq!(
+            parse_tag("  Antenna_42  ", &[Domain::Antenna], false, false, "test").unwrap(),
+            Some(ParsedTag {
+                domain: Domain::Antenna,
+                id: 42,
+                bare_numeric: false,
+            })
+        );
+        assert_eq!(
+            parse_tag("0", &[Domain::Ephemeris], false, true, "test").unwrap(),
+            Some(ParsedTag {
+                domain: Domain::Ephemeris,
+                id: 0,
+                bare_numeric: true,
+            })
+        );
+        assert_eq!(
+            parse_tag("", &[Domain::Antenna], true, false, "test").unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_tag("null_0", &[Domain::Antenna], true, false, "test").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn scc_layers_cover_all_defined_domains_in_topological_order() {
+        let mut layer_of = BTreeMap::new();
+        for (layer_idx, scc) in SCC_LAYERS.iter().enumerate() {
+            for &domain in *scc {
+                assert!(
+                    layer_of.insert(domain, layer_idx).is_none(),
+                    "duplicate domain {domain:?} in SCC_LAYERS"
+                );
+            }
+        }
+        assert_eq!(layer_of.len(), 36);
+        assert_eq!(TABLES.len(), 74);
+        for rule in TABLES {
+            let Some(src) = rule.defines else {
+                continue;
+            };
+            let src_layer = layer_of[&src];
+            for col in rule.id_columns {
+                if let ColumnRole::ForeignKey { targets, .. } = col.role {
+                    for &dst in targets {
+                        assert!(
+                            layer_of[&dst] <= src_layer,
+                            "{} ({src:?} L{src_layer}) references {dst:?} in later layer L{}",
+                            rule.name,
+                            layer_of[&dst]
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

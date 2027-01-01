@@ -382,8 +382,27 @@ pub struct PackedBoolBits2D {
 
 impl PackedBoolBits2D {
     /// Create a packed-bit 2-D boolean block with shape `[axis0, channel, rows]`.
+    ///
+    /// # Panics
+    /// Panics if `shape[0] * shape[1]` overflows, `row_bytes` is smaller than
+    /// `ceil(shape[0] * shape[1] / 8)`, or `bytes.len() != shape[2] * row_bytes`.
     pub fn new(shape: [usize; 3], row_bytes: usize, bytes: Vec<u8>) -> Self {
-        debug_assert_eq!(bytes.len(), shape[2].saturating_mul(row_bytes));
+        let cell_bits = shape[0]
+            .checked_mul(shape[1])
+            .expect("PackedBoolBits2D cell bit count overflow");
+        let min_row_bytes = cell_bits.div_ceil(8);
+        assert!(
+            row_bytes >= min_row_bytes,
+            "row_bytes {row_bytes} is smaller than required {min_row_bytes} for shape {shape:?}"
+        );
+        assert_eq!(
+            shape[2].checked_mul(row_bytes),
+            Some(bytes.len()),
+            "bytes len {} does not match {} rows * {} row_bytes",
+            bytes.len(),
+            shape[2],
+            row_bytes
+        );
         Self {
             shape,
             row_bytes,
@@ -411,7 +430,7 @@ impl PackedBoolBits2D {
         self.shape[1]
     }
 
-    /// Packed bytes per row (`axis0_count * channel_count / 8`).
+    /// Packed bytes per row (at least `ceil(axis0_count * channel_count / 8)`).
     pub fn row_bytes(&self) -> usize {
         self.row_bytes
     }
@@ -427,15 +446,25 @@ impl PackedBoolBits2D {
     }
 
     /// Borrow the packed bytes for one selected row slot.
+    ///
+    /// # Panics
+    /// Panics if `row_slot >= self.row_count()`.
     pub fn row(&self, row_slot: usize) -> &[u8] {
+        assert!(
+            row_slot < self.shape[2],
+            "row_slot {row_slot} out of bounds for {} rows",
+            self.shape[2]
+        );
         let start = row_slot * self.row_bytes;
         &self.bytes[start..start + self.row_bytes]
     }
 
     /// Count set (`true`) bits in one selected row slot using word-level popcount.
     pub fn count_row_ones(&self, row_slot: usize) -> usize {
+        let n_elems = self.shape[0] * self.shape[1];
         let row = self.row(row_slot);
-        let (chunks, rem) = row.as_chunks::<8>();
+        let full_bytes = n_elems >> 3;
+        let (chunks, rem) = row[..full_bytes].as_chunks::<8>();
         let mut ones = 0usize;
         for chunk in chunks {
             ones += u64::from_ne_bytes(*chunk).count_ones() as usize;
@@ -443,13 +472,27 @@ impl PackedBoolBits2D {
         for &byte in rem {
             ones += byte.count_ones() as usize;
         }
+        let rem_bits = n_elems & 7;
+        if rem_bits != 0 {
+            let mask = (1u8 << rem_bits) - 1;
+            ones += (row[full_bytes] & mask).count_ones() as usize;
+        }
         ones
     }
 
     /// Return whether sample `(axis0, chan)` in `row_slot` is flagged (`true`).
+    ///
+    /// # Panics
+    /// Panics if `row_slot >= self.row_count()`, `axis0 >= self.axis0_count()`,
+    /// or `chan >= self.channel_count()`.
     #[inline]
     pub fn is_flagged(&self, row_slot: usize, axis0: usize, chan: usize) -> bool {
-        debug_assert!(axis0 < self.shape[0] && chan < self.shape[1]);
+        assert!(
+            axis0 < self.shape[0] && chan < self.shape[1],
+            "index ({axis0}, {chan}) out of bounds for cell shape ({}, {})",
+            self.shape[0],
+            self.shape[1]
+        );
         let bit = chan * self.shape[0] + axis0;
         let row = self.row(row_slot);
         ((row[bit >> 3] >> (bit & 7)) & 1) != 0
@@ -479,9 +522,16 @@ impl PackedBoolBits2D {
 
     /// Return `true` if any `axis0` product at channel `chan` in `row_slot` is
     /// flagged (`true`).
+    ///
+    /// # Panics
+    /// Panics if `row_slot >= self.row_count()` or `chan >= self.channel_count()`.
     #[inline]
     pub fn channel_any_flagged(&self, row_slot: usize, chan: usize) -> bool {
-        debug_assert!(chan < self.shape[1]);
+        assert!(
+            chan < self.shape[1],
+            "channel {chan} out of bounds for {} channels",
+            self.shape[1]
+        );
         let row = self.row(row_slot);
         let axis0 = self.shape[0];
         match axis0 {
@@ -532,7 +582,7 @@ impl PackedBoolBits2D {
     /// Panics if `dst.len() != src.len() * 8`.
     #[inline]
     pub fn unpack_bytes_into(src: &[u8], dst: &mut [bool]) {
-        assert_eq!(dst.len(), src.len() * 8);
+        assert_eq!(Some(dst.len()), src.len().checked_mul(8));
         let (word_chunks, tail_bytes) = src.as_chunks::<8>();
         let mut out_off = 0usize;
         for word_bytes in word_chunks {
@@ -617,4 +667,79 @@ fn any_clear_in_bit_range(row: &[u8], bits: std::ops::Range<usize>) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn count_row_ones_ignores_tail_padding_bits_and_extra_stride_bytes() {
+        // Shape [1, 5, 2]: 5 logical bits per row, padded to 2 bytes per row.
+        // Row 0: logical bits = 0b00000 (0 ones), upper 3 padding bits + byte 1 all 1s.
+        // Row 1: logical bits = 0b10101 (3 ones), upper 3 padding bits + byte 1 all 1s.
+        let packed =
+            PackedBoolBits2D::new([1, 5, 2], 2, vec![0b1110_0000, 0xFF, 0b1111_0101, 0xFF]);
+        assert_eq!(packed.count_row_ones(0), 0);
+        assert_eq!(packed.count_row_ones(1), 3);
+        assert!(packed.any_clear_in_row(0));
+        assert!(packed.any_clear_in_row(1));
+        let mut unpacked = vec![true; 5];
+        packed.unpack_row_into(0, &mut unpacked);
+        assert_eq!(unpacked, vec![false; 5]);
+        packed.unpack_row_into(1, &mut unpacked);
+        assert_eq!(unpacked, vec![true, false, true, false, true]);
+    }
+
+    #[test]
+    #[should_panic(expected = "row_slot 1 out of bounds")]
+    fn row_bounds_checks_even_when_row_bytes_is_zero() {
+        let packed = PackedBoolBits2D::new([4, 0, 1], 0, Vec::new());
+        assert_eq!(packed.row(0), &[]);
+        let _ = packed.row(1);
+    }
+
+    #[test]
+    #[should_panic(expected = "out of bounds for cell shape")]
+    fn is_flagged_rejects_out_of_bounds_axis0() {
+        let packed = PackedBoolBits2D::new([4, 8, 1], 4, vec![0xFF; 4]);
+        let _ = packed.is_flagged(0, 4, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "channel 3 out of bounds")]
+    fn channel_any_flagged_rejects_out_of_bounds_channel_in_padded_byte() {
+        let packed = PackedBoolBits2D::new([4, 3, 1], 2, vec![0x00, 0xF0]);
+        let _ = packed.channel_any_flagged(0, 3);
+    }
+
+    #[test]
+    fn channel_any_flagged_handles_zero_axis0() {
+        let packed = PackedBoolBits2D::new([0, 4, 1], 0, Vec::new());
+        assert!(!packed.channel_any_flagged(0, 2));
+        assert_eq!(packed.count_row_ones(0), 0);
+        assert!(!packed.any_clear_in_row(0));
+    }
+
+    #[test]
+    #[should_panic(expected = "row_bytes 1 is smaller than required 2")]
+    fn new_rejects_undersized_row_bytes() {
+        let _ = PackedBoolBits2D::new([4, 3, 1], 1, vec![0u8]);
+    }
+
+    #[test]
+    fn footprint_accounting_checks_overflow() {
+        assert_eq!(
+            SelectedReadFootprint::Streamed.staging_bytes_per_row(usize::MAX),
+            Some(0)
+        );
+        assert_eq!(
+            SelectedReadFootprint::WholeCells.staging_bytes_per_row(usize::MAX),
+            None
+        );
+        assert_eq!(
+            SelectedReadFootprint::WholeCells.staging_fixed_bytes(usize::MAX),
+            None
+        );
+    }
 }

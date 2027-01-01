@@ -89,22 +89,26 @@ impl Table {
             while i < a.len() && j < b.len() {
                 match a[i].cmp(&b[j]) {
                     std::cmp::Ordering::Less => {
-                        result.push(a[i]);
+                        push_unique(&mut result, a[i]);
                         i += 1;
                     }
                     std::cmp::Ordering::Greater => {
-                        result.push(b[j]);
+                        push_unique(&mut result, b[j]);
                         j += 1;
                     }
                     std::cmp::Ordering::Equal => {
-                        result.push(a[i]);
+                        push_unique(&mut result, a[i]);
                         i += 1;
                         j += 1;
                     }
                 }
             }
-            result.extend_from_slice(&a[i..]);
-            result.extend_from_slice(&b[j..]);
+            for &row in &a[i..] {
+                push_unique(&mut result, row);
+            }
+            for &row in &b[j..] {
+                push_unique(&mut result, row);
+            }
             result
         } else {
             let mut set: Vec<usize> = a.iter().chain(b.iter()).copied().collect();
@@ -131,7 +135,7 @@ impl Table {
                     std::cmp::Ordering::Less => i += 1,
                     std::cmp::Ordering::Greater => j += 1,
                     std::cmp::Ordering::Equal => {
-                        result.push(a[i]);
+                        push_unique(&mut result, a[i]);
                         i += 1;
                         j += 1;
                     }
@@ -162,17 +166,20 @@ impl Table {
             while i < a.len() && j < b.len() {
                 match a[i].cmp(&b[j]) {
                     std::cmp::Ordering::Less => {
-                        result.push(a[i]);
+                        push_unique(&mut result, a[i]);
                         i += 1;
                     }
                     std::cmp::Ordering::Greater => j += 1,
                     std::cmp::Ordering::Equal => {
+                        // Advance only `i` so repeated occurrences of `a[i]`
+                        // are excluded by the same `b[j]`.
                         i += 1;
-                        j += 1;
                     }
                 }
             }
-            result.extend_from_slice(&a[i..]);
+            for &row in &a[i..] {
+                push_unique(&mut result, row);
+            }
             result
         } else {
             let set_b: std::collections::HashSet<usize> = b.iter().copied().collect();
@@ -482,13 +489,15 @@ impl Table {
     ) -> Result<impl Iterator<Item = crate::TableGroup> + 'a, TableError> {
         let indices = sort_indices_by_column(self, column, &compare)?;
         let rows = self.rows()?;
+        let undefined = self.undefined_cells()?;
         let mut cursor = 0;
         Ok(std::iter::from_fn(move || {
             let start = cursor;
-            let key = rows[*indices.get(start)?].get(column);
+            let key = defined_cell(rows, undefined, *indices.get(start)?, column);
             cursor += 1;
             while let Some(&next) = indices.get(cursor) {
-                if !compare_cells(key, rows[next].get(column), &compare).is_eq() {
+                let next_cell = defined_cell(rows, undefined, next, column);
+                if !compare_cells(key, next_cell, &compare).is_eq() {
                     break;
                 }
                 cursor += 1;
@@ -695,6 +704,25 @@ impl Table {
     }
 }
 
+#[inline]
+fn push_unique(result: &mut Vec<usize>, value: usize) {
+    if result.last() != Some(&value) {
+        result.push(value);
+    }
+}
+
+fn defined_cell<'a>(
+    rows: &'a [RecordValue],
+    undefined: &[HashSet<String>],
+    row: usize,
+    column: &str,
+) -> Option<&'a Value> {
+    if undefined.get(row).is_some_and(|set| set.contains(column)) {
+        return None;
+    }
+    rows[row].get(column)
+}
+
 fn sort_indices_by_column<F>(
     table: &Table,
     column: &str,
@@ -706,8 +734,15 @@ where
     table.require_column(column)?;
     // Resolve the rows once, avoiding two owned column names per comparison.
     let rows = table.rows()?;
+    let undefined = table.undefined_cells()?;
     let mut indices: Vec<usize> = (0..rows.len()).collect();
-    indices.sort_by(|&a, &b| compare_cells(rows[a].get(column), rows[b].get(column), compare));
+    indices.sort_by(|&a, &b| {
+        compare_cells(
+            defined_cell(rows, undefined, a, column),
+            defined_cell(rows, undefined, b, column),
+            compare,
+        )
+    });
     Ok(indices)
 }
 
@@ -1053,5 +1088,66 @@ mod tests {
         }
         // Explicitly cover `(found - 1).checked_mul(stride)` overflowing usize.
         assert!(!axis_len_matches(0, 10, half_plus_one, 3));
+    }
+
+    #[test]
+    fn row_set_algebra_deduplicates_sorted_inputs_and_excludes_all_duplicates() {
+        assert_eq!(Table::row_union(&[1, 1, 2], &[2, 2, 3]), vec![1, 2, 3]);
+        assert_eq!(Table::row_union(&[1, 1], &[1, 1]), vec![1]);
+        assert_eq!(Table::row_union(&[], &[2, 2, 4, 4]), vec![2, 4]);
+
+        assert_eq!(Table::row_intersection(&[1, 1, 2], &[1, 1, 3]), vec![1]);
+        assert_eq!(
+            Table::row_intersection(&[1, 2, 2, 3], &[2, 2, 3, 3]),
+            vec![2, 3]
+        );
+
+        assert_eq!(Table::row_difference(&[1, 1, 2, 2], &[1]), vec![2]);
+        assert_eq!(Table::row_difference(&[1, 1], &[1]), Vec::<usize>::new());
+        assert_eq!(Table::row_difference(&[1, 2, 2, 3], &[1, 1, 3]), vec![2]);
+        assert_eq!(Table::row_difference(&[1, 1, 2, 2], &[]), vec![1, 2]);
+    }
+
+    #[test]
+    fn sort_by_and_iter_groups_by_treat_undefined_resident_cells_as_missing() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("val", PrimitiveType::Int32)
+                .with_options(crate::ColumnOptions {
+                    undefined: true,
+                    ..Default::default()
+                })
+                .unwrap(),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        for v in [30, 10, 20] {
+            table
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "val",
+                    Value::Scalar(ScalarValue::Int32(v)),
+                )]))
+                .unwrap();
+        }
+        // Mark row 1 (which still holds 10 in its resident RecordValue) explicitly undefined.
+        table.inner.undefined_cells_mut().unwrap()[1].insert("val".to_string());
+
+        let cmp = |a: &Value, b: &Value| match (a, b) {
+            (Value::Scalar(ScalarValue::Int32(x)), Value::Scalar(ScalarValue::Int32(y))) => {
+                assert_ne!(*x, 10, "undefined cell must never be passed to compare");
+                assert_ne!(*y, 10, "undefined cell must never be passed to compare");
+                x.cmp(y)
+            }
+            _ => std::cmp::Ordering::Equal,
+        };
+
+        let sorted = table.sort_by("val", cmp).unwrap();
+        assert_eq!(sorted.row_numbers(), &[2, 0, 1]);
+
+        let groups: Vec<_> = table.iter_groups_by("val", cmp).unwrap().collect();
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].row_indices, vec![2]);
+        assert_eq!(groups[1].row_indices, vec![0]);
+        assert_eq!(groups[2].row_indices, vec![1]);
+        assert!(groups[2].keys.fields().is_empty());
     }
 }

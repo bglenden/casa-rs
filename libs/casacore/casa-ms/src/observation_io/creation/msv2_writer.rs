@@ -97,9 +97,16 @@ impl Msv2MainWriter {
         save_error: impl FnOnce(MsError) -> E,
     ) -> Result<(), E> {
         let mut ms = MeasurementSet::create(path, builder).map_err(create_error)?;
-        let generated = describe(&mut ms)?;
-        ms.save_with_column_overrides(&ColumnOverrides::for_row_count(0), &generated)
-            .map_err(save_error)
+        let result = (|| {
+            let generated = describe(&mut ms)?;
+            ms.save_with_column_overrides(&ColumnOverrides::for_row_count(0), &generated)
+                .map_err(save_error)
+        })();
+        if result.is_err() {
+            drop(ms);
+            let _ = std::fs::remove_dir_all(path);
+        }
+        result
     }
 
     /// Construct the metadata and start the MAIN writers at the caller's
@@ -114,8 +121,14 @@ impl Msv2MainWriter {
         plan: MeasurementSetWritePlan,
     ) -> Result<(MeasurementSet, Self), ObservationError> {
         let ms = MeasurementSet::create(path, builder).map_err(storage)?;
-        let writer = Self::start(path, plan)?;
-        Ok((ms, writer))
+        match Self::start(path, plan) {
+            Ok(writer) => Ok((ms, writer)),
+            Err(error) => {
+                drop(ms);
+                let _ = std::fs::remove_dir_all(path);
+                Err(error)
+            }
+        }
     }
 
     /// Start the planned MAIN writers for an existing, unsaved creation
@@ -154,41 +167,54 @@ impl Msv2MainWriter {
     /// If a cell's shape or value kind disagrees with the plan, or a column
     /// cannot be written. The caller then discards its staging product.
     pub fn push_acquisition(&mut self, row: Msv2CreationRow<'_>) -> Result<(), ObservationError> {
+        let mut visibilities = [None; 3];
+        for (slot, (column, value)) in visibilities.iter_mut().zip(
+            ["DATA", "CORRECTED_DATA", "MODEL_DATA"]
+                .into_iter()
+                .zip(row.visibilities),
+        ) {
+            if let Some(value) = value {
+                let ArrayValue::Complex32(array) = value else {
+                    return Err(request_error(format!(
+                        "MAIN.{column} requires a Complex32 array"
+                    )));
+                };
+                *slot = Some((column, array));
+            }
+        }
+        let ArrayValue::Bool(flags) = row.flags else {
+            return Err(request_error("MAIN.FLAG requires a Bool array"));
+        };
+        let categories = match row.categories {
+            None => None,
+            Some(ArrayValue::Bool(array)) => Some(array),
+            Some(_) => return Err(request_error("MAIN.FLAG_CATEGORY requires a Bool array")),
+        };
+        let ArrayValue::Float32(weight) = row.weight else {
+            return Err(request_error("MAIN.WEIGHT requires a Float32 array"));
+        };
+        let ArrayValue::Float32(sigma) = row.sigma else {
+            return Err(request_error("MAIN.SIGMA requires a Float32 array"));
+        };
+
         let writer = &mut self.session;
-        for (column, value) in ["DATA", "CORRECTED_DATA", "MODEL_DATA"]
-            .into_iter()
-            .zip(row.visibilities)
-            .filter_map(|(column, value)| value.map(|value| (column, value)))
-        {
-            let ArrayValue::Complex32(array) = value else {
-                return Err(request_error(format!(
-                    "MAIN.{column} requires a Complex32 array"
-                )));
-            };
+        for (column, array) in visibilities.into_iter().flatten() {
             writer
                 .push_complex32_row(column, array.shape(), &casa_order(array))
                 .map_err(storage)?;
         }
-        for (column, value) in [("FLAG", Some(row.flags)), ("FLAG_CATEGORY", row.categories)] {
-            let Some(value) = value else {
-                writer.push_undefined_row(column).map_err(storage)?;
-                continue;
-            };
-            let ArrayValue::Bool(array) = value else {
-                return Err(request_error(format!(
-                    "MAIN.{column} requires a Bool array"
-                )));
-            };
-            writer
-                .push_bool_row(column, array.shape(), &casa_order(array))
-                .map_err(storage)?;
+        writer
+            .push_bool_row("FLAG", flags.shape(), &casa_order(flags))
+            .map_err(storage)?;
+        match categories {
+            Some(array) => writer
+                .push_bool_row("FLAG_CATEGORY", array.shape(), &casa_order(array))
+                .map_err(storage)?,
+            None => writer
+                .push_undefined_row("FLAG_CATEGORY")
+                .map_err(storage)?,
         }
-        for (column, value) in [("WEIGHT", row.weight), ("SIGMA", row.sigma)] {
-            let ArrayValue::Float32(array) = value else {
-                return Err(request_error(format!(
-                    "MAIN.{column} requires a Float32 array"
-                )));
-            };
+        for (column, array) in [("WEIGHT", weight), ("SIGMA", sigma)] {
             writer
                 .push_f32_row(column, array.shape(), &casa_order(array))
                 .map_err(storage)?;
@@ -296,10 +322,19 @@ impl Msv2MainWriter {
             .checked_mul(channels)
             .ok_or_else(|| request_error("visibility cell size overflows"))?;
         let rows = batch.row_count();
-        if rows.checked_mul(samples) != Some(batch.data.len()) || rows != batch.uvw.len() {
+        let per_row_or_empty = |len: usize| len == 0 || len == rows;
+        if rows.checked_mul(samples) != Some(batch.data.len())
+            || rows != batch.uvw.len()
+            || !per_row_or_empty(batch.weight.len())
+            || !per_row_or_empty(batch.sigma.len())
+        {
             return Err(request_error(
                 "visibility batch does not match its declared shape",
             ));
+        }
+        if rows == 0 {
+            self.recycled = Some(batch);
+            return Ok(());
         }
         let shape = [correlations, channels];
         let mut flags = vec![false; samples];
@@ -396,27 +431,32 @@ pub fn msv2_array_columns(
     categories: usize,
 ) -> Result<Vec<MeasurementSetArrayColumnPlan>, ObservationError> {
     let mut by_correlations = BTreeMap::<usize, usize>::new();
+    let mut active_shapes = Vec::with_capacity(shapes.len());
     let mut total = 0usize;
-    for (&(correlations, _), &rows) in shapes {
+    for (&(correlations, channels), &rows) in shapes {
+        if rows == 0 {
+            continue;
+        }
         total = total
             .checked_add(rows)
             .ok_or_else(|| request_error("MAIN row count overflow"))?;
         *by_correlations.entry(correlations).or_default() += rows;
+        active_shapes.push(((correlations, channels), rows));
     }
     if total == 0 {
         return Err(request_error(
             "the source holds nothing to write as an MSv2 row",
         ));
     }
-    let visibility: Vec<_> = shapes
+    let visibility: Vec<_> = active_shapes
         .iter()
-        .map(|(&(corr, chan), &rows)| {
+        .map(|&((corr, chan), rows)| {
             MeasurementSetArrayShapePlan::visibility(corr, chan, rows, telescope)
         })
         .collect();
-    let flag_category = shapes
+    let flag_category = active_shapes
         .iter()
-        .map(|(&(corr, chan), &rows)| {
+        .map(|&((corr, chan), rows)| {
             MeasurementSetArrayShapePlan::flag_category(corr, chan, categories, rows, telescope)
         })
         .collect();
@@ -480,4 +520,105 @@ pub fn msv2_main_plan(
         resources,
     )
     .map_err(storage)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::{Msv2MainWriter, msv2_array_columns, msv2_main_plan};
+    use crate::write_session::{
+        MeasurementSetWritePlan, VisibilityColumns, standard_main_scalar_column_plans,
+    };
+    use crate::{MeasurementSetBuilder, OptionalMainColumn};
+    use casa_core::Complex32;
+
+    #[test]
+    fn write_empty_removes_created_stage_when_describe_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("empty.ms");
+        let err = Msv2MainWriter::write_empty(
+            &stage,
+            MeasurementSetBuilder::new(),
+            |_ms| Err::<_, String>("describe failed".into()),
+            |e| e.to_string(),
+            |e| e.to_string(),
+        )
+        .unwrap_err();
+        assert_eq!(err, "describe failed");
+        assert!(
+            !stage.exists(),
+            "failed write_empty must remove the newly created stage directory"
+        );
+    }
+
+    #[test]
+    fn msv2_array_columns_skips_zero_row_entries_and_rejects_empty_or_overflow() {
+        let mut shapes = BTreeMap::new();
+        shapes.insert((2, 4), 0);
+        shapes.insert((4, 8), 5);
+        let columns = msv2_array_columns(&shapes, &["DATA"], "VLA", 1).unwrap();
+        let data = columns.iter().find(|c| c.name == "DATA").unwrap();
+        assert_eq!(data.shapes.len(), 1);
+        assert_eq!(data.shapes[0].cell_shape, vec![4, 8]);
+        assert_eq!(data.shapes[0].row_count, 5);
+        let weight = columns.iter().find(|c| c.name == "WEIGHT").unwrap();
+        assert_eq!(weight.shapes.len(), 1);
+        assert_eq!(weight.shapes[0].cell_shape, vec![4]);
+
+        let empty = BTreeMap::from([((4, 8), 0)]);
+        assert!(msv2_array_columns(&empty, &["DATA"], "VLA", 1).is_err());
+
+        let overflow = BTreeMap::from([((2, 4), usize::MAX), ((4, 8), 1)]);
+        assert!(msv2_array_columns(&overflow, &["DATA"], "VLA", 1).is_err());
+    }
+
+    #[test]
+    fn send_shape_validates_weight_and_sigma_lengths_and_handles_empty_batch() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("var.ms");
+        let shapes = BTreeMap::from([((2, 3), 2)]);
+        let columns = msv2_array_columns(&shapes, &["DATA"], "VLA", 1).unwrap();
+        let resources = MeasurementSetWritePlan::variable_array_creation_resources(
+            columns.len(),
+            standard_main_scalar_column_plans().len(),
+            1 << 20,
+        )
+        .unwrap();
+        let plan = msv2_main_plan(2, columns, resources).unwrap();
+        let builder = MeasurementSetBuilder::new().with_main_column(OptionalMainColumn::Data);
+        let (_ms, mut writer) = Msv2MainWriter::create(&stage, builder, plan).unwrap();
+
+        // Empty batch succeeds cleanly and recycles.
+        let empty = VisibilityColumns::default();
+        writer.send_visibility_columns(empty, Some((2, 3))).unwrap();
+
+        // Mismatched non-empty weight length must be rejected.
+        let bad_weight = VisibilityColumns {
+            data: vec![Complex32::default(); 12],
+            flag_row: vec![false, false],
+            uvw: vec![[0.0; 3], [0.0; 3]],
+            weight: vec![1.0],
+            sigma: Vec::new(),
+        };
+        assert!(
+            writer
+                .send_visibility_columns(bad_weight, Some((2, 3)))
+                .is_err()
+        );
+
+        // Mismatched non-empty sigma length must be rejected.
+        let bad_sigma = VisibilityColumns {
+            data: vec![Complex32::default(); 12],
+            flag_row: vec![false, false],
+            uvw: vec![[0.0; 3], [0.0; 3]],
+            weight: Vec::new(),
+            sigma: vec![1.0, 2.0, 3.0],
+        };
+        assert!(
+            writer
+                .send_visibility_columns(bad_sigma, Some((2, 3)))
+                .is_err()
+        );
+    }
 }

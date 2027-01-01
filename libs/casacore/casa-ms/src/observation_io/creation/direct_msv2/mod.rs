@@ -304,17 +304,22 @@ impl ModelCache {
             return &[];
         }
         if self.key != Some((corr_signature, channels)) {
-            let cell = correlations.len().saturating_mul(channels);
-            let row_bytes = cell.saturating_mul(size_of::<Complex32>()).max(1);
-            let chunk_rows = (self.budget_bytes / row_bytes).max(1);
             self.buffer.clear();
-            for _ in 0..chunk_rows {
-                for _ in 0..channels {
-                    self.buffer.extend(
-                        correlations.iter().map(|correlation| {
-                            initial_model_visibility(correlation.casacore_code())
-                        }),
-                    );
+            let cell = correlations.len().saturating_mul(channels);
+            if cell > 0 {
+                let row_bytes = cell.saturating_mul(size_of::<Complex32>()).max(1);
+                let chunk_rows = (self.budget_bytes / row_bytes).max(1);
+                let corr_len = correlations.len();
+                self.buffer.extend(
+                    correlations
+                        .iter()
+                        .map(|correlation| initial_model_visibility(correlation.casacore_code())),
+                );
+                for _ in 1..channels {
+                    self.buffer.extend_from_within(..corr_len);
+                }
+                for _ in 1..chunk_rows {
+                    self.buffer.extend_from_within(..cell);
                 }
             }
             self.key = Some((corr_signature, channels));
@@ -332,7 +337,12 @@ fn read_and_transform(
 ) -> Result<(), ObservationError> {
     let count = batch.rows.len();
     let corr = batch.compat.shape[0];
-    let expected_row_elems = count * corr;
+    let expected_row_elems = count
+        .checked_mul(corr)
+        .ok_or_else(|| request_error("direct batch correlation element count overflows"))?;
+    let expected_uvw_elems = count
+        .checked_mul(3)
+        .ok_or_else(|| request_error("direct batch UVW element count overflows"))?;
 
     spec.main
         .column_accessor(spec.uvw_column)
@@ -343,7 +353,7 @@ fn read_and_transform(
             session,
         )
         .map_err(storage)?;
-    if batch.uvw.len() != count * 3 {
+    if batch.uvw.len() != expected_uvw_elems {
         return Err(request_error("stored UVW does not have shape [3]"));
     }
     spec.main
@@ -424,8 +434,13 @@ fn read_and_transform_slot(
         (batch_reversed, batch_any_reversed)
     };
     let [corr, channels] = slot.compat.shape;
-    let cell = corr.saturating_mul(channels);
-    let expected_cell_elems = rows.len() * cell;
+    let cell = corr
+        .checked_mul(channels)
+        .ok_or_else(|| request_error("direct slot cell size overflows"))?;
+    let expected_cell_elems = rows
+        .len()
+        .checked_mul(cell)
+        .ok_or_else(|| request_error("direct slot element count overflows"))?;
 
     for (g_idx, &column) in spec.group_columns.iter().enumerate() {
         read_visibilities(
@@ -631,7 +646,7 @@ fn canonicalize_slot_arrays(
 ) {
     let [corr, channels] = compat.shape;
     let order = spec.reverse_order(compat.corr_signature, corr);
-    let cell = corr * channels;
+    let cell = corr.saturating_mul(channels);
     for (row, &is_reversed) in reversed.iter().enumerate() {
         if !is_reversed {
             continue;
@@ -671,7 +686,7 @@ fn batch_capacities(spec: &InputSpec<'_>, budget: usize) -> (usize, usize, usize
             .scalar_and_small_bytes_per_row(desired_slots)
             .saturating_add(desired_slots.saturating_mul(spec.max_cell.saturating_mul(e)));
         // Enable multi-slot grouping only when each slot comfortably fits >= 2 widest rows.
-        if budget >= min_multi.saturating_mul(2) {
+        if min_multi.checked_mul(2).is_some_and(|need| budget >= need) {
             desired_slots
         } else {
             1
@@ -746,7 +761,7 @@ pub(super) fn stream_input(
     let min_one = spec.max_row_bytes();
     let cap_one = batch_bytes.min(MAX_DIRECT_BATCH_BYTES).max(min_one);
     let (double_buffer, row_cap, slot_elem_cap, max_slots) =
-        if available >= min_one.saturating_mul(2) {
+        if min_one.checked_mul(2).is_some_and(|need| available >= need) {
             let half = (available / 2).min(cap_one);
             let (r_cap, e_cap, slots) = batch_capacities(&spec, half);
             let max_rows_widest = (e_cap / spec.max_cell.max(1)).min(r_cap).max(1);
@@ -871,4 +886,38 @@ fn stream_double_buffered(
         reader.join().expect("direct MSv2 reader thread panicked");
         write_result
     })
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use casa_observation::Correlation;
+    use num_complex::Complex32;
+
+    use super::ModelCache;
+    use crate::initial_model_visibility;
+
+    #[test]
+    fn model_cache_handles_zero_cell_and_tiles_multi_row_template() {
+        let corrs = [
+            Correlation::XX,
+            Correlation::XY,
+            Correlation::YX,
+            Correlation::YY,
+        ];
+        let mut cache = ModelCache::new(1 << 20);
+        // Zero channels must return empty immediately without spinning.
+        assert!(cache.slice_for(0, &corrs, 0).is_empty());
+        assert!(cache.slice_for(1, &[], 8).is_empty());
+
+        // Non-zero cell tiles exact initial_model_visibility across channels and rows.
+        let mut small = ModelCache::new(4 * 2 * size_of::<Complex32>() * 3);
+        let slice = small.slice_for(0, &corrs, 2);
+        assert_eq!(slice.len(), 24);
+        let expected_chan = corrs.map(|c| initial_model_visibility(c.casacore_code()));
+        let (chunks, remainder) = slice.as_chunks::<4>();
+        assert!(remainder.is_empty());
+        for chunk in chunks {
+            assert_eq!(chunk, &expected_chan);
+        }
+    }
 }

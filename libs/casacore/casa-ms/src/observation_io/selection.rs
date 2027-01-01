@@ -8,12 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use casa_core::Correlation;
 use casa_core::measures::{EpochView, MjdHighPrec};
 use casa_observation::{
-    AntennaId, Catalogue, FieldId, Observation, ObservationError, ObservationId, OrderedBaseline,
-    PartitionId, ScanId,
+    Catalogue, FieldId, Observation, ObservationError, ObservationId, PartitionId, ScanId,
 };
 use ndarray::ArrayView1;
 
 use super::update::request_error;
+use crate::selection::antenna_expr::{AntennaRow, resolve_antenna_selector};
 use crate::selection::parser::{
     FieldSelectorRow, TimeBound, parse_time_bounds, resolve_field_selector_rows,
 };
@@ -94,12 +94,7 @@ impl ObservationSelection {
         let fields = resolve_fields(catalogue, selection.field.as_deref())?;
         let scan_ranges = resolve_scan_ranges(selection.scan.as_deref())?;
         let observations = resolve_observations(catalogue, selection.observation.as_deref())?;
-        let intents = selection
-            .intent
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "*")
-            .map(parse_intent_selector);
+        let intents = resolve_intents(selection.intent.as_deref())?;
         let uv_intervals = selection
             .uvrange
             .as_deref()
@@ -114,7 +109,7 @@ impl ObservationSelection {
             return Err(empty_selection());
         }
 
-        let baselines_by_partition = resolve_baselines(
+        let mut baselines_by_partition = resolve_baselines(
             catalogue,
             &channels_by_partition.keys().copied().collect::<Vec<_>>(),
             selection.antenna.as_deref(),
@@ -124,7 +119,7 @@ impl ObservationSelection {
             return Err(empty_selection());
         }
 
-        let correlations_by_partition = resolve_correlations(
+        let mut correlations_by_partition = resolve_correlations(
             catalogue,
             &channels_by_partition.keys().copied().collect::<Vec<_>>(),
             selection.correlation.as_deref(),
@@ -154,11 +149,15 @@ impl ObservationSelection {
             });
             let intent_ok = intents
                 .as_ref()
-                .is_none_or(|patterns| matches_intent(&entry.intents, patterns));
+                .is_none_or(|patterns| partition_matches_intent(catalogue, pid, patterns));
             obs_ok && field_ok && scan_ok && intent_ok
         });
         if channels_by_partition.is_empty() {
             return Err(empty_selection());
+        }
+        baselines_by_partition.retain(|pid, _| channels_by_partition.contains_key(pid));
+        if let Some(corrs) = &mut correlations_by_partition {
+            corrs.retain(|pid, _| channels_by_partition.contains_key(pid));
         }
 
         let time_bounds = resolve_time_bounds(
@@ -225,9 +224,9 @@ impl ObservationSelection {
         partition: PartitionId,
         _scan_id: ScanId,
     ) -> bool {
-        self.intents.as_ref().is_none_or(|patterns| {
-            matches_intent(&catalogue.partition(partition).intents, patterns)
-        })
+        self.intents
+            .as_ref()
+            .is_none_or(|patterns| partition_matches_intent(catalogue, partition, patterns))
     }
 
     /// Whether `field_id` passes `fields`.
@@ -306,6 +305,22 @@ fn empty_selection() -> ObservationError {
     request_error("MSSelectionNullSelection : The selected table has zero rows.")
 }
 
+fn resolve_intents(
+    selector: Option<&str>,
+) -> Result<Option<Vec<IntentSelector>>, ObservationError> {
+    let Some(raw) = selector
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "*")
+    else {
+        return Ok(None);
+    };
+    let patterns = parse_intent_selector(raw);
+    if patterns.is_empty() {
+        return Err(request_error(format!("invalid intent selector {raw:?}")));
+    }
+    Ok(Some(patterns))
+}
+
 fn resolve_fields(
     catalogue: &Catalogue,
     selector: Option<&str>,
@@ -321,36 +336,47 @@ fn resolve_fields(
         .iter()
         .map(|f| FieldSelectorRow {
             name: f.name.as_str(),
-            code: None,
-            flagged: false,
+            code: f.code.as_deref(),
+            flagged: f.flagged.unwrap_or(false),
         })
         .collect();
-    if let Ok(ids) = resolve_field_selector_rows(&rows, raw) {
-        if ids.is_empty() {
-            return Err(empty_selection());
+    let ids = match resolve_field_selector_rows(&rows, raw) {
+        Ok(ids) => ids,
+        Err(primary_err) => {
+            // Retry with XRADIO `_N` suffix stripped from field names for plain name selectors.
+            let alias_rows: Vec<FieldSelectorRow<'_>> = catalogue
+                .fields
+                .iter()
+                .map(|f| FieldSelectorRow {
+                    name: strip_xradio_suffix(&f.name),
+                    code: f.code.as_deref(),
+                    flagged: f.flagged.unwrap_or(false),
+                })
+                .collect();
+            let any_changed = rows
+                .iter()
+                .zip(&alias_rows)
+                .any(|(orig, alias)| orig.name != alias.name);
+            if any_changed {
+                resolve_field_selector_rows(&alias_rows, raw)
+                    .map_err(|e| request_error(e.to_string()))?
+            } else {
+                return Err(request_error(primary_err.to_string()));
+            }
         }
-        return Ok(Some(ids.into_iter().map(|id| FieldId(id as u32)).collect()));
-    }
-    // Retry with XRADIO `_N` suffix stripped from field names for plain name selectors.
-    let alias_names: Vec<String> = catalogue
-        .fields
-        .iter()
-        .map(|f| strip_xradio_suffix(&f.name).to_string())
-        .collect();
-    let alias_rows: Vec<FieldSelectorRow<'_>> = alias_names
-        .iter()
-        .map(|name| FieldSelectorRow {
-            name: name.as_str(),
-            code: None,
-            flagged: false,
-        })
-        .collect();
-    let ids =
-        resolve_field_selector_rows(&alias_rows, raw).map_err(|e| request_error(e.to_string()))?;
+    };
     if ids.is_empty() {
         return Err(empty_selection());
     }
-    Ok(Some(ids.into_iter().map(|id| FieldId(id as u32)).collect()))
+    let resolved = ids
+        .into_iter()
+        .map(|id| {
+            u32::try_from(id)
+                .map(FieldId)
+                .map_err(|_| request_error(format!("invalid negative field id {id}")))
+        })
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    Ok(Some(resolved))
 }
 
 fn strip_xradio_suffix(name: &str) -> &str {
@@ -414,17 +440,37 @@ fn resolve_spw_channels(
         return Ok(catalogue
             .partition_ids()
             .into_iter()
-            .map(|id| {
+            .filter_map(|id| {
                 let nchan = catalogue.partition(id).frequencies_hz.len();
-                (id, (0..nchan).collect())
+                (nchan > 0).then(|| (id, (0..nchan).collect()))
             })
             .collect());
     }
-    if trimmed.starts_with(',') || trimmed.ends_with(',') || trimmed.contains(",,") {
+    if trimmed.split(',').any(|term| term.trim().is_empty()) {
         return Err(request_error(format!("invalid spw selector {trimmed:?}")));
     }
+    let mut expanded_terms = Vec::new();
     for term in trimmed.split(',') {
-        let spw_part = term.split(':').next().unwrap_or("").trim();
+        let term = term.trim();
+        let (spw_part, chan_part) = match term.split_once(':') {
+            Some((spw, chans)) => (spw.trim(), Some(chans.trim())),
+            None => (term, None),
+        };
+        if spw_part == "*" {
+            let Some(last) = catalogue.windows.len().checked_sub(1) else {
+                return Ok(BTreeMap::new());
+            };
+            let range = if last == 0 {
+                "0".to_owned()
+            } else {
+                format!("0~{last}")
+            };
+            match chan_part {
+                Some(chans) if !chans.is_empty() => expanded_terms.push(format!("{range}:{chans}")),
+                _ => expanded_terms.push(range),
+            }
+            continue;
+        }
         if let Some((a, b)) = spw_part.split_once('~')
             && let (Ok(lo), Ok(hi)) = (a.trim().parse::<i32>(), b.trim().parse::<i32>())
             && lo > hi
@@ -433,8 +479,10 @@ fn resolve_spw_channels(
                 "invalid spw selector {trimmed:?}: reversed range"
             )));
         }
+        expanded_terms.push(term.to_owned());
     }
-    let selectors = parse_spw_ranges(trimmed).map_err(|e| {
+    let normalized = expanded_terms.join(",");
+    let selectors = parse_spw_ranges(&normalized).map_err(|e| {
         request_error(format!(
             "invalid spectral-window selection {trimmed:?}: {e}"
         ))
@@ -483,8 +531,40 @@ fn resolve_spw_channels(
     Ok(out)
 }
 
-fn matches_intent(intents: &[String], patterns: &[IntentSelector]) -> bool {
-    intents
+fn partition_matches_intent(
+    catalogue: &Catalogue,
+    partition: PartitionId,
+    patterns: &[IntentSelector],
+) -> bool {
+    let entry = catalogue.partition(partition);
+    if !entry.states.is_empty() {
+        return entry.states.iter().any(|state_id| {
+            let Some(state) = catalogue.states.get(state_id.0 as usize) else {
+                return false;
+            };
+            if state.flagged == Some(true) {
+                return false;
+            }
+            let state_num = i32::try_from(state_id.0).ok();
+            patterns.iter().any(|pattern| match pattern {
+                IntentSelector::State(id) => state_num == Some(*id),
+                IntentSelector::StateRange(lo, hi) => {
+                    state_num.is_some_and(|n| n >= *lo && n <= *hi)
+                }
+                IntentSelector::Mode(_) => {
+                    pattern.matches(&state.obs_mode)
+                        || state
+                            .obs_mode
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|part| !part.is_empty())
+                            .any(|part| pattern.matches(part))
+                }
+            })
+        });
+    }
+    entry
+        .intents
         .iter()
         .any(|label| patterns.iter().any(|pattern| pattern.matches(label)))
 }
@@ -494,26 +574,55 @@ fn resolve_baselines(
     partitions: &[PartitionId],
     selector: Option<&str>,
 ) -> Result<BTreeMap<PartitionId, Vec<usize>>, ObservationError> {
-    let Some(raw) = selector
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "*")
-    else {
+    let Some(raw) = selector.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(partitions
             .iter()
             .map(|&pid| (pid, (0..catalogue.partition(pid).baselines.len()).collect()))
             .collect());
     };
-    let terms = parse_antenna_terms(catalogue, raw)?;
+    let exact_rows: Vec<AntennaRow<'_>> = catalogue
+        .antennas
+        .iter()
+        .map(|ant| AntennaRow {
+            name: ant.name.as_str(),
+            station: ant.station.as_str(),
+            position_m: ant.position.as_itrf(),
+        })
+        .collect();
+    let baseline = match resolve_antenna_selector(&exact_rows, raw) {
+        Ok(selection) => selection,
+        Err(primary_err) => {
+            let stripped_rows: Vec<AntennaRow<'_>> = catalogue
+                .antennas
+                .iter()
+                .map(|ant| AntennaRow {
+                    name: strip_station_suffix(&ant.name, &ant.station),
+                    station: ant.station.as_str(),
+                    position_m: ant.position.as_itrf(),
+                })
+                .collect();
+            let any_changed = exact_rows
+                .iter()
+                .zip(&stripped_rows)
+                .any(|(orig, stripped)| orig.name != stripped.name);
+            if any_changed {
+                resolve_antenna_selector(&stripped_rows, raw)
+                    .map_err(|e| request_error(e.to_string()))?
+            } else {
+                return Err(request_error(primary_err.to_string()));
+            }
+        }
+    };
     let mut out = BTreeMap::new();
     for &pid in partitions {
         let baselines = &catalogue.partition(pid).baselines;
-        let only_negations = terms.iter().all(|t| t.negated);
         let indices: Vec<usize> = baselines
             .iter()
             .enumerate()
             .filter_map(|(idx, &bl)| {
-                let matched = baseline_matches(bl, &terms, only_negations);
-                matched.then_some(idx)
+                baseline
+                    .holds(bl.antenna1.0 as usize, bl.antenna2.0 as usize)
+                    .then_some(idx)
             })
             .collect();
         if !indices.is_empty() {
@@ -521,129 +630,6 @@ fn resolve_baselines(
         }
     }
     Ok(out)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BaselineMode {
-    AnyIncluding,
-    CrossOnly,
-    CrossAndAuto,
-    AutoOnly,
-}
-
-struct AntennaTerm {
-    negated: bool,
-    mode: BaselineMode,
-    left: BTreeSet<AntennaId>,
-    right: BTreeSet<AntennaId>,
-}
-
-fn parse_antenna_terms(
-    catalogue: &Catalogue,
-    raw: &str,
-) -> Result<Vec<AntennaTerm>, ObservationError> {
-    let mut terms = Vec::new();
-    for raw_part in raw.split(';').flat_map(|s| s.split(',')).map(str::trim) {
-        if raw_part.is_empty() {
-            continue;
-        }
-        let (negated, body) = match raw_part.strip_prefix('!') {
-            Some(rest) => (true, rest.trim()),
-            None => (false, raw_part),
-        };
-        let term = if let Some(left) = body.strip_suffix("&&&") {
-            let set = resolve_antenna_set(catalogue, left.trim())?;
-            AntennaTerm {
-                negated,
-                mode: BaselineMode::AutoOnly,
-                right: set.clone(),
-                left: set,
-            }
-        } else if let Some((l, r)) = body.split_once("&&") {
-            let left = resolve_antenna_set(catalogue, l.trim())?;
-            let right = if r.trim().is_empty() || r.trim() == "*" {
-                (0..catalogue.antennas.len())
-                    .map(|i| AntennaId(i as u32))
-                    .collect()
-            } else {
-                resolve_antenna_set(catalogue, r.trim())?
-            };
-            AntennaTerm {
-                negated,
-                mode: BaselineMode::CrossAndAuto,
-                left,
-                right,
-            }
-        } else if let Some((l, r)) = body.split_once('&') {
-            let left = resolve_antenna_set(catalogue, l.trim())?;
-            let right = if r.trim().is_empty() || r.trim() == "*" {
-                (0..catalogue.antennas.len())
-                    .map(|i| AntennaId(i as u32))
-                    .collect()
-            } else {
-                resolve_antenna_set(catalogue, r.trim())?
-            };
-            AntennaTerm {
-                negated,
-                mode: BaselineMode::CrossOnly,
-                left,
-                right,
-            }
-        } else {
-            let left = resolve_antenna_set(catalogue, body)?;
-            AntennaTerm {
-                negated,
-                mode: BaselineMode::AnyIncluding,
-                left,
-                right: BTreeSet::new(),
-            }
-        };
-        terms.push(term);
-    }
-    if terms.is_empty() {
-        return Err(request_error(format!("invalid antenna selector {raw:?}")));
-    }
-    Ok(terms)
-}
-
-fn resolve_antenna_set(
-    catalogue: &Catalogue,
-    expr: &str,
-) -> Result<BTreeSet<AntennaId>, ObservationError> {
-    let trimmed = expr.trim();
-    if trimmed == "*" {
-        return Ok((0..catalogue.antennas.len())
-            .map(|i| AntennaId(i as u32))
-            .collect());
-    }
-    if let Some((a, b)) = trimmed.split_once('~')
-        && let (Ok(start), Ok(end)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>())
-        && start <= end
-        && end < catalogue.antennas.len()
-    {
-        return Ok((start..=end).map(|i| AntennaId(i as u32)).collect());
-    }
-    if let Ok(id) = trimmed.parse::<usize>()
-        && id < catalogue.antennas.len()
-    {
-        return Ok(BTreeSet::from([AntennaId(id as u32)]));
-    }
-    let matches: BTreeSet<AntennaId> = catalogue
-        .antennas
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, ant)| {
-            (wildcard_matches(trimmed, &ant.name)
-                || wildcard_matches(trimmed, strip_station_suffix(&ant.name, &ant.station)))
-            .then_some(AntennaId(idx as u32))
-        })
-        .collect();
-    if matches.is_empty() {
-        return Err(request_error(format!(
-            "antenna selector {expr:?} matched no antennas"
-        )));
-    }
-    Ok(matches)
 }
 
 fn strip_station_suffix<'a>(name: &'a str, station: &str) -> &'a str {
@@ -654,38 +640,6 @@ fn strip_station_suffix<'a>(name: &'a str, station: &str) -> &'a str {
         return stripped;
     }
     name
-}
-
-fn wildcard_matches(pattern: &str, candidate: &str) -> bool {
-    if !pattern.contains('*') && !pattern.contains('?') {
-        return pattern.eq_ignore_ascii_case(candidate);
-    }
-    IntentSelector::Mode(pattern.to_string()).matches(candidate)
-}
-
-fn baseline_matches(bl: OrderedBaseline, terms: &[AntennaTerm], only_negations: bool) -> bool {
-    let term_matches = |t: &AntennaTerm| match t.mode {
-        BaselineMode::AnyIncluding => {
-            t.left.contains(&bl.antenna1) || t.left.contains(&bl.antenna2)
-        }
-        BaselineMode::AutoOnly => bl.antenna1 == bl.antenna2 && t.left.contains(&bl.antenna1),
-        BaselineMode::CrossOnly => {
-            bl.antenna1 != bl.antenna2
-                && ((t.left.contains(&bl.antenna1) && t.right.contains(&bl.antenna2))
-                    || (t.right.contains(&bl.antenna1) && t.left.contains(&bl.antenna2)))
-        }
-        BaselineMode::CrossAndAuto => {
-            (t.left.contains(&bl.antenna1) && t.right.contains(&bl.antenna2))
-                || (t.right.contains(&bl.antenna1) && t.left.contains(&bl.antenna2))
-        }
-    };
-    let mut included = only_negations;
-    for term in terms {
-        if term_matches(term) {
-            included = !term.negated;
-        }
-    }
-    included
 }
 
 fn resolve_correlations(
@@ -714,28 +668,36 @@ fn resolve_correlations(
         .filter(|s| !s.is_empty())
         .map(|s| strip_op(&s.to_ascii_uppercase()).to_string())
         .collect();
-    if tokens.iter().any(|t| t == "ALL") {
+    if tokens.is_empty() {
+        return Err(request_error(format!(
+            "invalid correlation selector {raw:?}"
+        )));
+    }
+    let mut select_all = false;
+    let mut requested = Vec::with_capacity(tokens.len());
+    for label in &tokens {
+        if label == "ALL" || label == "*" {
+            select_all = true;
+            continue;
+        }
+        let corr = Correlation::ALL
+            .iter()
+            .find(|c| c.label().eq_ignore_ascii_case(label))
+            .copied()
+            .ok_or_else(|| request_error(format!("unknown correlation product {label:?}")))?;
+        requested.push(corr);
+    }
+    if select_all {
         return Ok(None);
     }
-    let requested: Vec<Correlation> = tokens
-        .iter()
-        .map(|label| {
-            Correlation::ALL
-                .iter()
-                .find(|c| c.label().eq_ignore_ascii_case(label))
-                .copied()
-                .ok_or_else(|| request_error(format!("unknown correlation product {label:?}")))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     let mut out = BTreeMap::new();
     for &pid in partitions {
         let stored = &catalogue.partition(pid).correlations;
-        let mut indices: Vec<usize> = stored
+        let indices: Vec<usize> = stored
             .iter()
             .enumerate()
             .filter_map(|(i, c)| requested.contains(c).then_some(i))
             .collect();
-        indices.sort_unstable();
         if !indices.is_empty() {
             out.insert(pid, indices);
         }
@@ -766,7 +728,7 @@ fn resolve_time_bounds(
     let mjd0 = MjdHighPrec::new(0.0, 0.0);
     let mut earliest: Option<(f64, f64)> = None;
     for pid in partitions {
-        let Some(group) = catalogue.partition(pid).data_groups.first() else {
+        let Some((_, group)) = catalogue.partition(pid).initialization_group() else {
             continue;
         };
         let grid = observation.grid(pid, &group.name)?;
@@ -777,8 +739,18 @@ fn resolve_time_bounds(
                 ArrayView1::from(&[first_s]),
             )
             .seconds_since(0, mjd0);
+            if !mjd_s.is_finite() {
+                return Err(ObservationError::InvalidStore {
+                    reason: format!("partition {pid:?} contains a non-finite grid timestamp"),
+                });
+            }
+            let exposure = if grid.interval_s.is_finite() && grid.interval_s > 0.0 {
+                grid.interval_s.max(0.1)
+            } else {
+                0.1
+            };
             if earliest.is_none_or(|(best, _)| mjd_s < best) {
-                earliest = Some((mjd_s, grid.interval_s.max(0.1)));
+                earliest = Some((mjd_s, exposure));
             }
         }
     }
@@ -817,7 +789,220 @@ fn parse_numeric_time_bounds(raw: &str) -> Option<Result<Vec<TimeBound>, Observa
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use casa_core::measures::EpochRef;
+    use casa_core::measures::direction::{DirectionRef, MDirection};
+    use casa_core::measures::frequency::FrequencyRef;
+    use casa_core::measures::position::MPosition;
+    use casa_core::quanta::Quantity;
+    use casa_observation::{
+        AccessRequest, AntennaEntry, AntennaId, DataGroupEntry, Estimate, FieldEntry,
+        FieldSelection, GroupKey, Grouping, OrderedBaseline, PartitionEntry, PointingRequest,
+        PointingSeries, ScanEntry, StateEntry, StateId, TimeBaselineGrid, Traversal, UvwFrame,
+        VisibilityUnits, WindowEntry, WindowId,
+    };
+
     use super::*;
+
+    struct StubObservation {
+        catalogue: Arc<Catalogue>,
+        grids: Vec<TimeBaselineGrid>,
+    }
+
+    impl Observation for StubObservation {
+        fn catalogue(&self) -> &Arc<Catalogue> {
+            &self.catalogue
+        }
+
+        fn grid(
+            &self,
+            partition: PartitionId,
+            _data_group: &str,
+        ) -> Result<TimeBaselineGrid, ObservationError> {
+            Ok(self.grids[partition.0 as usize].clone())
+        }
+
+        fn estimate(&self, _request: &AccessRequest) -> Result<Estimate, ObservationError> {
+            unimplemented!()
+        }
+
+        fn bind_read(&self, _request: &AccessRequest) -> Result<Traversal<'_>, ObservationError> {
+            unimplemented!()
+        }
+
+        fn group_keys(
+            &self,
+            _partition: PartitionId,
+            _data_group: &str,
+            _grouping: Grouping,
+            _fields: &FieldSelection,
+        ) -> Result<Option<Vec<Option<GroupKey>>>, ObservationError> {
+            unimplemented!()
+        }
+
+        fn pointing(&self, _request: &PointingRequest) -> Result<PointingSeries, ObservationError> {
+            unimplemented!()
+        }
+
+        fn pointing_bytes(&self) -> Result<usize, ObservationError> {
+            Ok(0)
+        }
+    }
+
+    fn stub_observation() -> StubObservation {
+        let antenna = |name: &str, station: &str, x: f64| AntennaEntry {
+            name: name.to_owned(),
+            station: station.to_owned(),
+            position: MPosition::new_itrf(x, 0.0, 0.0),
+            mount: "ALT-AZ".to_owned(),
+            dish_diameter: Quantity::new(12.0, "m").unwrap(),
+            flagged: Some(false),
+        };
+        let field = |name: &str, code: Option<&str>, flagged: bool| FieldEntry {
+            name: name.to_owned(),
+            phase_centre: MDirection::from_angles(0.0, 0.0, DirectionRef::J2000),
+            reference_epoch: None,
+            source_name: None,
+            source: None,
+            code: code.map(str::to_owned),
+            delay_centre: None,
+            reference_centre: None,
+            flagged: Some(flagged),
+            ephemeris: None,
+        };
+        let group = DataGroupEntry {
+            name: "base".to_owned(),
+            visibilities: "VISIBILITY".to_owned(),
+            flags: "FLAG".to_owned(),
+            weights: "WEIGHT".to_owned(),
+            uvw: "UVW".to_owned(),
+            units: VisibilityUnits::Undeclared,
+            uvw_frame: UvwFrame {
+                effective: DirectionRef::J2000,
+                stored_label: Some(DirectionRef::J2000),
+            },
+        };
+        let baselines = vec![
+            OrderedBaseline {
+                antenna1: AntennaId(0),
+                antenna2: AntennaId(0),
+            },
+            OrderedBaseline {
+                antenna1: AntennaId(0),
+                antenna2: AntennaId(1),
+            },
+            OrderedBaseline {
+                antenna1: AntennaId(0),
+                antenna2: AntennaId(2),
+            },
+            OrderedBaseline {
+                antenna1: AntennaId(1),
+                antenna2: AntennaId(2),
+            },
+            OrderedBaseline {
+                antenna1: AntennaId(1),
+                antenna2: AntennaId(1),
+            },
+        ];
+        let partition =
+            |win: u32, obs: u32, field_id: u32, state_id: u32, intent: &str| PartitionEntry {
+                spectral_window: format!("spw_{win}"),
+                window: WindowId(win),
+                frequencies_hz: vec![1.0e9, 1.1e9, 1.2e9, 1.3e9],
+                frequency_frame: FrequencyRef::TOPO,
+                channel_widths_hz: vec![1.0e8; 4],
+                correlations: vec![Correlation::XX, Correlation::YY],
+                intents: vec![intent.to_owned()],
+                observation: ObservationId(obs),
+                feeds: None,
+                fields: vec![FieldId(field_id)],
+                scans: vec![ScanId(0)],
+                baselines: baselines.clone(),
+                time_scale: EpochRef::UTC,
+                time_origin: MjdHighPrec::new(60_000.0, 0.0),
+                data_groups: vec![group.clone()],
+                receptors: BTreeMap::new(),
+                states: vec![StateId(state_id)],
+                processor: None,
+            };
+        let catalogue = Catalogue {
+            antennas: vec![
+                antenna("DV01_A01", "A01", 0.0),
+                antenna("DV02_A02", "A02", 50.0),
+                antenna("DV03_A03", "A03", 200.0),
+            ],
+            fields: vec![
+                field("CAL_0", Some("CALIBRATE"), false),
+                field("SRC_1", Some("TARGET"), false),
+                field("FLAGGED_2", Some("BAD"), true),
+            ],
+            scans: vec![ScanEntry {
+                name: "1".to_owned(),
+                number: Some(1),
+                intents: vec!["OBSERVE_TARGET".to_owned()],
+            }],
+            observations: vec![Default::default(), Default::default()],
+            partitions: vec![
+                partition(0, 0, 0, 0, "CALIBRATE_BANDPASS"),
+                partition(1, 1, 1, 1, "OBSERVE_TARGET"),
+                partition(1, 1, 1, 2, "FLAGGED_INTENT"),
+            ],
+            windows: vec![
+                WindowEntry {
+                    name: "spw0".to_owned(),
+                    ..WindowEntry::default()
+                },
+                WindowEntry {
+                    name: "spw1".to_owned(),
+                    ..WindowEntry::default()
+                },
+            ],
+            states: vec![
+                StateEntry {
+                    obs_mode: "CALIBRATE_BANDPASS".to_owned(),
+                    cal_k: None,
+                    load_k: None,
+                    signal: None,
+                    reference: None,
+                    sub_scan: None,
+                    flagged: Some(false),
+                },
+                StateEntry {
+                    obs_mode: "OBSERVE_TARGET".to_owned(),
+                    cal_k: None,
+                    load_k: None,
+                    signal: None,
+                    reference: None,
+                    sub_scan: None,
+                    flagged: Some(false),
+                },
+                StateEntry {
+                    obs_mode: "FLAGGED_INTENT".to_owned(),
+                    cal_k: None,
+                    load_k: None,
+                    signal: None,
+                    reference: None,
+                    sub_scan: None,
+                    flagged: Some(true),
+                },
+            ],
+            ..Catalogue::default()
+        };
+        let grid = TimeBaselineGrid {
+            baselines,
+            time_scale: EpochRef::UTC,
+            time_origin: MjdHighPrec::new(60_000.0, 0.0),
+            times_s: vec![10.0, 20.0],
+            interval_s: 10.0,
+            field_per_time: vec![FieldId(0), FieldId(0)],
+            scan_per_time: vec![ScanId(0), ScanId(0)],
+        };
+        StubObservation {
+            catalogue: Arc::new(catalogue),
+            grids: vec![grid.clone(), grid.clone(), grid],
+        }
+    }
 
     #[test]
     fn numeric_mjd_timeranges_handle_commas_and_reject_inverted_bounds() {
@@ -829,5 +1014,170 @@ mod tests {
             .expect("recognized as MJD range")
             .expect_err("inverted MJD range must fail");
         assert!(err.to_string().contains("exceeds end"));
+    }
+
+    #[test]
+    fn antenna_selection_follows_casa_grammar_and_xradio_station_suffix() {
+        let obs = stub_observation();
+        // `0,1&2` selects cross baselines {0,1} x {2} -> indices 2 (0-2) and 3 (1-2).
+        let sel = ObservationSelection::resolve(
+            &obs,
+            "",
+            &MsSelection {
+                antenna: Some("0,1&2".into()),
+                ..MsSelection::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(sel.baseline_indices(PartitionId(0)), &[2, 3]);
+
+        // `0,1&` selects cross baselines WITHIN {0,1} -> only index 1 (0-1), NOT 0-2 or 1-2.
+        let within = ObservationSelection::resolve(
+            &obs,
+            "",
+            &MsSelection {
+                antenna: Some("0,1&".into()),
+                ..MsSelection::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(within.baseline_indices(PartitionId(0)), &[1]);
+
+        // `0,1&&&` selects autocorrelations of both 0 and 1 -> indices 0 (0-0) and 4 (1-1).
+        let autos = ObservationSelection::resolve(
+            &obs,
+            "",
+            &MsSelection {
+                antenna: Some("0,1&&&".into()),
+                ..MsSelection::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(autos.baseline_indices(PartitionId(0)), &[0, 4]);
+
+        // Bare antenna name with XRADIO station suffix stripped selects cross baselines only.
+        let stripped = ObservationSelection::resolve(
+            &obs,
+            "",
+            &MsSelection {
+                antenna: Some("DV01".into()),
+                ..MsSelection::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(stripped.baseline_indices(PartitionId(0)), &[1, 2]);
+    }
+
+    #[test]
+    fn field_intent_spw_correlation_and_partition_pruning_enforced() {
+        let obs = stub_observation();
+
+        // Field code selector works and flagged field is excluded by name.
+        let by_code = ObservationSelection::resolve(
+            &obs,
+            "",
+            &MsSelection {
+                field: Some("CALIBRATE".into()),
+                ..MsSelection::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            by_code.fields.as_ref().unwrap(),
+            &BTreeSet::from([FieldId(0)])
+        );
+        // Pruned partition 1 must also be removed from baselines_by_partition!
+        assert!(by_code.baselines_by_partition.contains_key(&PartitionId(0)));
+        assert!(!by_code.baselines_by_partition.contains_key(&PartitionId(1)));
+
+        assert!(
+            ObservationSelection::resolve(
+                &obs,
+                "",
+                &MsSelection {
+                    field: Some("FLAGGED_2".into()),
+                    ..MsSelection::default()
+                },
+            )
+            .is_err()
+        );
+
+        // Numeric state ID intent selects partition 1 and excludes flagged state 2.
+        let by_state = ObservationSelection::resolve(
+            &obs,
+            "",
+            &MsSelection {
+                intent: Some("1".into()),
+                ..MsSelection::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            by_state
+                .channels_by_partition
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![PartitionId(1)]
+        );
+        assert!(
+            ObservationSelection::resolve(
+                &obs,
+                "",
+                &MsSelection {
+                    intent: Some("2".into()),
+                    ..MsSelection::default()
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            ObservationSelection::resolve(
+                &obs,
+                "",
+                &MsSelection {
+                    intent: Some(" , , ".into()),
+                    ..MsSelection::default()
+                },
+            )
+            .is_err()
+        );
+
+        // SPW wildcard with channel restriction works; whitespace-only comma term fails.
+        let star_chans =
+            ObservationSelection::resolve(&obs, "*:1~2", &MsSelection::default()).expect("*:1~2");
+        assert_eq!(
+            star_chans.channels_by_partition[&PartitionId(0)],
+            vec![1, 2]
+        );
+        assert_eq!(
+            star_chans.channels_by_partition[&PartitionId(1)],
+            vec![1, 2]
+        );
+        assert!(ObservationSelection::resolve(&obs, "0, ,1", &MsSelection::default()).is_err());
+
+        // Correlation selector validates all tokens even when ALL is present.
+        assert!(
+            ObservationSelection::resolve(
+                &obs,
+                "",
+                &MsSelection {
+                    correlation: Some("ALL,BOGUS".into()),
+                    ..MsSelection::default()
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            ObservationSelection::resolve(
+                &obs,
+                "",
+                &MsSelection {
+                    correlation: Some(" , ".into()),
+                    ..MsSelection::default()
+                },
+            )
+            .is_err()
+        );
     }
 }

@@ -57,13 +57,54 @@ impl Msv2Observation {
             .iter()
             .map(|partition| {
                 let grid = &partition.grid;
-                grid.cells.capacity() * size_of::<u32>()
-                    + grid.times_s.capacity() * size_of::<f64>()
-                    + grid.field_per_time.capacity() * size_of::<FieldId>()
-                    + grid.scan_per_time.capacity() * size_of::<ScanId>()
-                    + grid.baselines.capacity() * size_of::<OrderedBaseline>()
+                grid.cells
+                    .capacity()
+                    .saturating_mul(size_of::<u32>())
+                    .saturating_add(grid.times_s.capacity().saturating_mul(size_of::<f64>()))
+                    .saturating_add(
+                        grid.field_per_time
+                            .capacity()
+                            .saturating_mul(size_of::<FieldId>()),
+                    )
+                    .saturating_add(
+                        grid.scan_per_time
+                            .capacity()
+                            .saturating_mul(size_of::<ScanId>()),
+                    )
+                    .saturating_add(
+                        grid.baselines
+                            .capacity()
+                            .saturating_mul(size_of::<OrderedBaseline>()),
+                    )
             })
-            .sum();
-        grids + self.classifier.held_bytes()
+            .fold(0usize, usize::saturating_add);
+        grids.saturating_add(self.classifier.held_bytes())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs::File;
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn grid_view_and_index_bytes_match_opened_partitions() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let archive =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ms_trial/ms_trial.ms.tgz");
+        tar::Archive::new(flate2::read::GzDecoder::new(
+            File::open(archive).expect("archive"),
+        ))
+        .unpack(root.path())
+        .expect("unpack");
+        let obs = Msv2Observation::open(root.path().join("ms_trial.ms")).expect("open");
+        let view = obs.grid_view(PartitionId(0));
+        assert_eq!(view.cells.len(), view.times_s.len() * view.baselines.len());
+        assert!(view.rows > 0 && view.rows <= view.cells.len());
+        assert!(obs.partition_runs() >= 1);
+        assert!(obs.index_bytes() >= size_of_val(view.cells));
+        assert!(obs.retained_bytes() >= obs.index_bytes());
     }
 }

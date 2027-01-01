@@ -104,6 +104,9 @@ impl Msv4FlagVersions {
         let names = processing_set_datasets(&reader)?;
         let mut datasets = Vec::with_capacity(names.len());
         for name in names {
+            if !is_safe_segment(&name) {
+                return Err(invalid(format!("unsafe MSv4 dataset name {name:?}")));
+            }
             let key = metadata_key(&name)?;
             let document = read_document(&store, &key, &mut held, budget)?;
             let dataset = DatasetHeader { name, document };
@@ -139,7 +142,7 @@ impl Msv4FlagVersions {
             }
         }
         // A partial generation can have a name even when it is not listed.
-        let name = (1..)
+        let name = (1_u64..)
             .find_map(|index| {
                 let name = format!("{prefix}_{index}");
                 (!used.contains(format!("{GROUP_PREFIX}{name}").as_str())).then_some(name)
@@ -190,20 +193,31 @@ impl Msv4FlagVersions {
             .into_iter()
             .find(|version| version.name == name);
         let retirement = previous.as_ref().map(FlagVersionEntry::retirement_name);
-        let generation = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_err(storage)?
-            .as_nanos();
-        let variable = format!("{ARRAY_PREFIX}{generation:032}");
+        let variable = self.next_generation_variable()?;
         let mut cache_bytes = 0_usize;
         let mut workspace = 0_usize;
         for dataset in &self.datasets {
-            if let Some(record) = dataset.groups()?.get(&key)
-                && !owned_variable(flag_variable(record)?)
-            {
-                return Err(request_error(format!(
-                    "flag version {name:?} uses an unowned array"
-                )));
+            if let Some(record) = dataset.groups()?.get(&key) {
+                let old = flag_variable(record)?;
+                if !owned_variable(old) {
+                    return Err(request_error(format!(
+                        "flag version {name:?} uses an unowned array"
+                    )));
+                }
+                if retirement.is_none()
+                    && self
+                        .store
+                        .size_key(&metadata_key(&dataset.array_path(old))?)
+                        .map_err(storage)?
+                        .is_some()
+                {
+                    let old_array = self.flag_array(dataset, record)?;
+                    workspace = workspace.max(
+                        self.flag_header_bytes(old_array.path().as_str())?
+                            .saturating_mul(4)
+                            .saturating_add(array_workspace(dataset, &old_array, old, 0)?),
+                    );
+                }
             }
             if let Some(backup) = &retirement
                 && dataset.groups()?.contains_key(&version_key(backup)?)
@@ -238,49 +252,106 @@ impl Msv4FlagVersions {
         for dataset in &self.datasets {
             let active = self.flag_array(dataset, dataset.active()?)?;
             if let Err(error) = stage_flags(&self.store, dataset, &active, &variable) {
-                for staged in &self.datasets {
-                    remove_unused(&self.store, staged, &variable)?;
-                }
+                self.cleanup_unreferenced(&variable);
                 return Err(error);
             }
         }
-        self.invalidate_root_cache()?;
+        if let Err(error) = self.invalidate_root_cache() {
+            self.cleanup_unreferenced(&variable);
+            return Err(error);
+        }
         if let (Some(previous), Some(backup)) = (previous, retirement) {
-            self.alias_version(&key, &version_key(&backup)?, &previous.comment)?;
+            let backup_key = match version_key(&backup) {
+                Ok(backup_key) => backup_key,
+                Err(error) => {
+                    self.cleanup_unreferenced(&variable);
+                    return Err(error);
+                }
+            };
+            if let Err(error) = self.alias_version(&key, &backup_key, &previous.comment) {
+                self.cleanup_unreferenced(&variable);
+                return Err(error);
+            }
         }
         let mut edits = Vec::with_capacity(self.datasets.len());
-        for dataset in &mut self.datasets {
-            let mut group = dataset.active()?.as_object().cloned().ok_or_else(|| {
-                invalid(format!("{} has invalid active flag metadata", dataset.name))
-            })?;
-            group.insert("flag".into(), Value::String(variable.clone()));
-            group.insert("description".into(), Value::String(comment.to_owned()));
-            let replaced = dataset
-                .groups_mut()?
-                .insert(key.clone(), Value::Object(group));
-            let mut held = 0;
-            let metadata = read_document(
-                &self.store,
-                &metadata_key(&dataset.array_path(&variable))?,
-                &mut held,
-                self.available,
-            )?;
-            let unused = match replaced.as_ref().map(flag_variable).transpose()? {
-                Some(old) if !dataset.references(old)? => Some(old.to_owned()),
-                _ => None,
-            };
-            let edit = ArrayCacheEdit {
-                added: Some((variable.clone(), metadata)),
-                removed: unused,
-            };
-            dataset.update_cache(&edit);
-            dataset.publish(&self.store)?;
-            if let Some(old) = &edit.removed {
-                remove_unused(&self.store, dataset, old)?;
+        let publish_result: Result<(), ObservationError> = (|| {
+            for dataset in &mut self.datasets {
+                let mut group = dataset.active()?.as_object().cloned().ok_or_else(|| {
+                    invalid(format!("{} has invalid active flag metadata", dataset.name))
+                })?;
+                group.insert("flag".into(), Value::String(variable.clone()));
+                group.insert("description".into(), Value::String(comment.to_owned()));
+                let mut held = 0;
+                let metadata = read_document(
+                    &self.store,
+                    &metadata_key(&dataset.array_path(&variable))?,
+                    &mut held,
+                    self.available,
+                )?;
+                let unused = match dataset.groups()?.get(&key).map(flag_variable).transpose()? {
+                    Some(old) if !dataset.references_except(old, &key)? => Some(old.to_owned()),
+                    _ => None,
+                };
+                let edit = ArrayCacheEdit {
+                    added: Some((variable.clone(), metadata)),
+                    removed: unused,
+                };
+                dataset.publish_insert(
+                    &self.store,
+                    key.clone(),
+                    Value::Object(group),
+                    Some(&edit),
+                )?;
+                if let Some(old) = &edit.removed {
+                    remove_unused(&self.store, dataset, old)?;
+                }
+                edits.push(edit);
             }
-            edits.push(edit);
+            Ok(())
+        })();
+        if let Err(error) = publish_result {
+            self.cleanup_unreferenced(&variable);
+            return Err(error);
         }
         self.finish_root_cache(&edits)
+    }
+
+    fn next_generation_variable(&self) -> Result<String, ObservationError> {
+        const MAX_32_DIGITS: u128 = 99_999_999_999_999_999_999_999_999_999_999;
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(storage)?
+            .as_nanos();
+        let mut max_existing: Option<u128> = None;
+        for dataset in &self.datasets {
+            for group in dataset.groups()?.values() {
+                if let Some(var) = group.get("flag").and_then(Value::as_str)
+                    && owned_variable(var)
+                    && let Some(suffix) = var.strip_prefix(ARRAY_PREFIX)
+                    && let Ok(parsed) = suffix.parse::<u128>()
+                {
+                    max_existing = Some(max_existing.map_or(parsed, |cur| cur.max(parsed)));
+                }
+            }
+        }
+        let generation = match max_existing {
+            Some(existing) => now.max(
+                existing
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("flag version generation counter overflow"))?,
+            ),
+            None => now,
+        };
+        if generation > MAX_32_DIGITS {
+            return Err(invalid("flag version generation exceeds 32 decimal digits"));
+        }
+        Ok(format!("{ARRAY_PREFIX}{generation:032}"))
+    }
+
+    fn cleanup_unreferenced(&self, variable: &str) {
+        for dataset in &self.datasets {
+            let _ = remove_unused(&self.store, dataset, variable);
+        }
     }
 
     /// Restore a version into the active flag arrays, including the groups
@@ -338,8 +409,7 @@ impl Msv4FlagVersions {
         self.invalidate_root_cache()?;
         self.alias_version(&from, &to, comment)?;
         for dataset in &mut self.datasets {
-            dataset.groups_mut()?.remove(&from);
-            dataset.publish(&self.store)?;
+            dataset.publish_remove(&self.store, &from, None)?;
         }
         self.finish_root_cache(&[])
     }
@@ -353,8 +423,7 @@ impl Msv4FlagVersions {
         for dataset in &mut self.datasets {
             let mut record = dataset.groups()?[from].clone();
             record["description"] = Value::String(comment.to_owned());
-            dataset.groups_mut()?.insert(to.to_owned(), record);
-            dataset.publish(&self.store)?;
+            dataset.publish_insert(&self.store, to.to_owned(), record, None)?;
         }
         Ok(())
     }
@@ -386,14 +455,13 @@ impl Msv4FlagVersions {
         let mut edits = Vec::with_capacity(self.datasets.len());
         for dataset in &mut self.datasets {
             let mut edit = ArrayCacheEdit::default();
-            if let Some(removed) = dataset.groups_mut()?.remove(&key) {
-                let variable = flag_variable(&removed)?;
-                if !dataset.references(variable)? {
-                    edit.removed = Some(variable.to_owned());
+            if let Some(group) = dataset.groups()?.get(&key) {
+                let variable = flag_variable(group)?.to_owned();
+                if !dataset.references_except(&variable, &key)? {
+                    edit.removed = Some(variable.clone());
                 }
-                dataset.update_cache(&edit);
-                dataset.publish(&self.store)?;
-                remove_unused(&self.store, dataset, variable)?;
+                dataset.publish_remove(&self.store, &key, Some(&edit))?;
+                remove_unused(&self.store, dataset, &variable)?;
             }
             edits.push(edit);
         }
@@ -423,6 +491,7 @@ impl Msv4FlagVersions {
             .get_mut("metadata")
             .and_then(Value::as_object_mut)
         else {
+            self.root_cache = None;
             return Ok(());
         };
         if !self
@@ -430,6 +499,7 @@ impl Msv4FlagVersions {
             .iter()
             .all(|dataset| nodes.get(&dataset.name).is_some_and(Value::is_object))
         {
+            self.root_cache = None;
             return Ok(());
         }
         for (index, dataset) in self.datasets.iter().enumerate() {
@@ -439,6 +509,7 @@ impl Msv4FlagVersions {
                 edit.apply(nodes, &prefix);
             }
             if !dataset.cache_covers_groups(nodes, &prefix)? {
+                self.root_cache = None;
                 return Ok(());
             }
         }
@@ -545,6 +616,29 @@ fn array_workspace(
         .saturating_add(chunk_bytes(array)?.saturating_mul(buffers)))
 }
 
+struct CacheRollback {
+    removed: Option<(String, Value)>,
+    added: Option<(String, Option<Value>)>,
+}
+
+impl CacheRollback {
+    fn restore(self, nodes: &mut Map<String, Value>) {
+        if let Some((path, previous)) = self.added {
+            match previous {
+                Some(value) => {
+                    nodes.insert(path, value);
+                }
+                None => {
+                    nodes.remove(&path);
+                }
+            }
+        }
+        if let Some((path, value)) = self.removed {
+            nodes.insert(path, value);
+        }
+    }
+}
+
 impl DatasetHeader {
     fn groups(&self) -> Result<&Map<String, Value>, ObservationError> {
         self.document
@@ -596,6 +690,22 @@ impl DatasetHeader {
         }))
     }
 
+    fn references_except(
+        &self,
+        variable: &str,
+        excluded_group: &str,
+    ) -> Result<bool, ObservationError> {
+        Ok(self
+            .groups()?
+            .iter()
+            .filter(|(name, _)| name.as_str() != excluded_group)
+            .any(|(_, group)| {
+                GROUP_ROLES
+                    .iter()
+                    .any(|role| group.get(role).and_then(Value::as_str) == Some(variable))
+            }))
+    }
+
     fn cache_covers_groups(
         &self,
         nodes: &Map<String, Value>,
@@ -611,31 +721,118 @@ impl DatasetHeader {
         }))
     }
 
-    fn update_cache(&mut self, edit: &ArrayCacheEdit) {
-        if let Some(nodes) = self
+    fn apply_cache_with_rollback(&mut self, edit: &ArrayCacheEdit) -> Option<CacheRollback> {
+        let nodes = self
             .document
             .pointer_mut("/consolidated_metadata/metadata")
-            .and_then(Value::as_object_mut)
-        {
-            edit.apply(nodes, "");
-        }
+            .and_then(Value::as_object_mut)?;
+        let removed = edit
+            .removed
+            .as_ref()
+            .and_then(|path| nodes.remove(path).map(|value| (path.clone(), value)));
+        let added = edit.added.as_ref().map(|(path, metadata)| {
+            let previous = nodes.insert(path.clone(), metadata.clone());
+            (path.clone(), previous)
+        });
+        Some(CacheRollback { removed, added })
     }
 
-    fn publish(&mut self, store: &ReplacingStore) -> Result<(), ObservationError> {
+    fn publish_with_cache_rollback(
+        &mut self,
+        store: &ReplacingStore,
+        cache_edit: Option<&ArrayCacheEdit>,
+    ) -> Result<(), ObservationError> {
+        let cache_rollback = cache_edit.and_then(|edit| self.apply_cache_with_rollback(edit));
+        let mut stripped = None;
+        let result = self.strip_stale_cache().and_then(|cache| {
+            stripped = cache;
+            publish(store, &metadata_key(&self.name)?, &self.document)
+        });
+        if let Err(error) = result {
+            if let Some(cache) = stripped
+                && let Some(obj) = self.document.as_object_mut()
+            {
+                obj.insert("consolidated_metadata".into(), cache);
+            }
+            if let Some(rollback) = cache_rollback
+                && let Some(nodes) = self
+                    .document
+                    .pointer_mut("/consolidated_metadata/metadata")
+                    .and_then(Value::as_object_mut)
+            {
+                rollback.restore(nodes);
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Insert `group_key -> record`, apply optional cache edit, and publish.
+    /// Rolls back all in-memory edits if publishing to `store` fails.
+    fn publish_insert(
+        &mut self,
+        store: &ReplacingStore,
+        group_key: String,
+        record: Value,
+        cache_edit: Option<&ArrayCacheEdit>,
+    ) -> Result<Option<Value>, ObservationError> {
+        let previous = self.groups_mut()?.insert(group_key.clone(), record);
+        if let Err(error) = self.publish_with_cache_rollback(store, cache_edit) {
+            if let Ok(groups) = self.groups_mut() {
+                match previous {
+                    Some(prev) => {
+                        groups.insert(group_key, prev);
+                    }
+                    None => {
+                        groups.remove(&group_key);
+                    }
+                }
+            }
+            return Err(error);
+        }
+        Ok(previous)
+    }
+
+    /// Remove `group_key`, apply optional cache edit, and publish.
+    /// Rolls back all in-memory edits if publishing to `store` fails.
+    fn publish_remove(
+        &mut self,
+        store: &ReplacingStore,
+        group_key: &str,
+        cache_edit: Option<&ArrayCacheEdit>,
+    ) -> Result<Option<Value>, ObservationError> {
+        let removed = self.groups_mut()?.remove(group_key);
+        if let Err(error) = self.publish_with_cache_rollback(store, cache_edit) {
+            if let (Some(prev), Ok(groups)) = (removed, self.groups_mut()) {
+                groups.insert(group_key.to_owned(), prev);
+            }
+            return Err(error);
+        }
+        Ok(removed)
+    }
+
+    fn strip_stale_cache(&mut self) -> Result<Option<Value>, ObservationError> {
         if let Some(nodes) = self
             .document
             .pointer("/consolidated_metadata/metadata")
             .and_then(Value::as_object)
             && !self.cache_covers_groups(nodes, "")?
         {
-            take_metadata_cache(&mut self.document);
+            return Ok(take_metadata_cache(&mut self.document));
         }
-        publish(store, &metadata_key(&self.name)?, &self.document)
+        Ok(None)
     }
 }
 
 fn version_key(name: &str) -> Result<String, ObservationError> {
-    if name.is_empty() || name == "main" || name.contains('/') {
+    if name.is_empty()
+        || name == "main"
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
         return Err(request_error(format!("illegal flag version name {name:?}")));
     }
     Ok(format!("{GROUP_PREFIX}{name}"))
@@ -740,19 +937,20 @@ fn merge_flags(
 ) -> Result<(), ObservationError> {
     let options = super::codec_options();
     for indices in &ArraySubset::new_with_shape(active.chunk_grid_shape().to_vec()).indices() {
-        let current = active
+        let mut current = active
             .retrieve_chunk_opt::<Vec<bool>>(&indices, &options)
             .map_err(storage)?;
         let snapshot = saved
             .retrieve_chunk_opt::<Vec<bool>>(&indices, &options)
             .map_err(storage)?;
-        let merged: Vec<_> = current
-            .into_iter()
-            .zip(snapshot)
-            .map(|(a, b)| combine(a, b))
-            .collect();
+        if current.len() != snapshot.len() {
+            return Err(invalid("flag chunks differ in length during merge"));
+        }
+        for (a, b) in current.iter_mut().zip(snapshot) {
+            *a = combine(*a, b);
+        }
         active
-            .store_chunk_opt(&indices, merged.as_slice(), &options)
+            .store_chunk_opt(&indices, current.as_slice(), &options)
             .map_err(storage)?;
     }
     Ok(())
@@ -763,14 +961,32 @@ mod tests {
     use super::*;
     use crate::observation_io::msv4::store::FailurePoint;
 
+    fn unpack_trial(scratch: &Path) -> std::path::PathBuf {
+        let trial = include_bytes!("../../../tests/fixtures/ms_trial/ms_trial.ps.zarr.tgz");
+        tar::Archive::new(flate2::read::GzDecoder::new(trial.as_slice()))
+            .unpack(scratch)
+            .unwrap();
+        scratch.join("ms_trial.ps.zarr")
+    }
+
+    fn count_flag_arrays(dataset: &Path) -> usize {
+        std::fs::read_dir(dataset)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(ARRAY_PREFIX)
+                    && entry.path().join("zarr.json").exists()
+            })
+            .count()
+    }
+
     #[test]
     fn failed_snapshot_copy_preserves_the_previous_version() {
         let scratch = tempfile::tempdir().unwrap();
-        let trial = include_bytes!("../../../tests/fixtures/ms_trial/ms_trial.ps.zarr.tgz");
-        tar::Archive::new(flate2::read::GzDecoder::new(trial.as_slice()))
-            .unpack(scratch.path())
-            .unwrap();
-        let path = scratch.path().join("ms_trial.ps.zarr");
+        let path = unpack_trial(scratch.path());
         let mut versions = Msv4FlagVersions::open(&path).unwrap();
         versions.save("original", "keep this mask").unwrap();
         let before = versions.list().unwrap();
@@ -784,17 +1000,221 @@ mod tests {
         assert_eq!(std::fs::read(dataset.join("zarr.json")).unwrap(), header);
         assert_eq!(versions.list().unwrap(), before);
         versions.restore("original", FlagMerge::Replace).unwrap();
-        let stored_arrays = std::fs::read_dir(&dataset)
-            .unwrap()
-            .flatten()
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(ARRAY_PREFIX)
-                    && entry.path().join("zarr.json").exists()
+        assert_eq!(count_flag_arrays(&dataset), 1);
+    }
+
+    #[test]
+    fn failed_publish_rolls_back_in_memory_headers_and_cleans_staged_arrays() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = unpack_trial(scratch.path());
+        let dataset = path.join("ms_trial_0");
+        let mut versions = Msv4FlagVersions::open(&path).unwrap();
+        versions.save("v1", "first").unwrap();
+        let after_v1 = versions.list().unwrap();
+
+        // Fail at dataset publish during save("v2"): in-memory list must stay unchanged
+        // and the newly staged array must be removed.
+        let flag_array = Array::open(Arc::clone(&versions.store), "/ms_trial_0/FLAG").unwrap();
+        let existing_chunks = ArraySubset::new_with_shape(flag_array.chunk_grid_shape().to_vec())
+            .indices()
+            .into_iter()
+            .filter(|indices| {
+                let encoded = flag_array.chunk_key_encoding().encode(indices);
+                let key = StoreKey::new(format!("ms_trial_0/FLAG/{}", encoded.as_str())).unwrap();
+                versions.store.size_key(&key).unwrap().is_some()
             })
             .count();
-        assert_eq!(stored_arrays, 1);
+        let root_invalidation = usize::from(
+            versions
+                .root_cache
+                .as_ref()
+                .is_some_and(|cache| !cache.invalidated),
+        );
+        // Replacements during save("v2"): 1 header + existing chunks + optional root cache strip, then dataset publish.
+        let before_replacements = versions
+            .store
+            .counters
+            .replaced
+            .load(std::sync::atomic::Ordering::Relaxed);
+        versions.store.fail_after(
+            before_replacements + 1 + existing_chunks + root_invalidation,
+            FailurePoint::BeforeWrite,
+        );
+        assert!(versions.save("v2", "second").is_err());
+        assert_eq!(versions.list().unwrap(), after_v1);
+        assert_eq!(count_flag_arrays(&dataset), 1);
+
+        // Fail during delete("v1") publish: in-memory list must still show v1!
+        let before_del = versions
+            .store
+            .counters
+            .replaced
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let root_invalidation = usize::from(
+            versions
+                .root_cache
+                .as_ref()
+                .is_some_and(|cache| !cache.invalidated),
+        );
+        versions
+            .store
+            .fail_after(before_del + root_invalidation, FailurePoint::BeforeWrite);
+        assert!(versions.delete("v1").is_err());
+        assert_eq!(versions.list().unwrap(), after_v1);
+        assert_eq!(count_flag_arrays(&dataset), 1);
+
+        // Fail during rename("v1", "v1_renamed") alias publish: in-memory list stays v1.
+        let before_ren = versions
+            .store
+            .counters
+            .replaced
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let root_invalidation = usize::from(
+            versions
+                .root_cache
+                .as_ref()
+                .is_some_and(|cache| !cache.invalidated),
+        );
+        versions
+            .store
+            .fail_after(before_ren + root_invalidation, FailurePoint::BeforeWrite);
+        assert!(versions.rename("v1", "v1_renamed", "renamed").is_err());
+        assert_eq!(versions.list().unwrap(), after_v1);
+    }
+
+    #[test]
+    fn rapid_consecutive_saves_produce_strictly_increasing_generations() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = unpack_trial(scratch.path());
+        let mut versions = Msv4FlagVersions::open(&path).unwrap();
+        for i in 0..5 {
+            versions.save(&format!("snap_{i}"), "rapid").unwrap();
+        }
+        let listed: Vec<String> = versions
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|v| v.name)
+            .collect();
+        assert_eq!(listed, ["snap_0", "snap_1", "snap_2", "snap_3", "snap_4"]);
+    }
+
+    #[test]
+    fn version_key_rejects_path_traversal_and_nul_names() {
+        for bad in ["", "main", ".", "..", "a/b", "a\\b", "bad\0name"] {
+            assert!(version_key(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(version_key("valid.1").unwrap(), "flagversion_valid.1");
+    }
+
+    #[test]
+    fn remove_data_group_invalidates_cache_and_refuses_flag_versions_and_symlinks() {
+        use crate::observation_io::msv4::update::remove_data_group;
+        use crate::observation_io::{OpenOptions, open_update};
+        use casa_observation::{UpdateTarget, WritableRole};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let path = unpack_trial(scratch.path());
+        for file in [path.join("zarr.json"), path.join("ms_trial_0/zarr.json")] {
+            let mut doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            doc["consolidated_metadata"] = serde_json::json!({
+                "kind": "inline",
+                "must_understand": false,
+                "metadata": {}
+            });
+            std::fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
+        }
+        let target = UpdateTarget {
+            create: true,
+            ..UpdateTarget::new("model", WritableRole::Visibilities)
+        };
+        open_update(&path, &OpenOptions::default(), &[target])
+            .unwrap()
+            .initialize_msv4_targets()
+            .unwrap();
+        for file in [path.join("zarr.json"), path.join("ms_trial_0/zarr.json")] {
+            let doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert!(doc.get("consolidated_metadata").is_none());
+        }
+        let mut versions = Msv4FlagVersions::open(&path).unwrap();
+        versions.save("keep_me", "snapshot").unwrap();
+        drop(versions);
+        assert!(matches!(
+            remove_data_group(&path, "flagversion_keep_me"),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+        let outside = scratch.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep"), b"safe").unwrap();
+        let model_dir = path.join("ms_trial_0/VISIBILITY_MODEL");
+        std::fs::remove_dir_all(&model_dir).unwrap();
+        std::os::unix::fs::symlink(&outside, &model_dir).unwrap();
+        assert!(remove_data_group(&path, "model").is_err());
+        assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"safe");
+    }
+
+    #[test]
+    fn updater_poisons_after_flush_failure_and_refuses_finish() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use crate::observation_io::{OpenOptions, open_update};
+        use casa_observation::{
+            AccessRequest, BatchBuffers, CorrelationRequest, FieldSelection, Grouping, PartitionId,
+            PatchValues, ReadEvent, Roles, TimeSelection, UpdateTarget, WeightRequest,
+            WritableRole,
+        };
+
+        let scratch = tempfile::tempdir().unwrap();
+        let path = unpack_trial(scratch.path());
+        let session = open_update(
+            &path,
+            &OpenOptions::default(),
+            &[UpdateTarget::new("base", WritableRole::Visibilities)],
+        )
+        .unwrap();
+        let all = AccessRequest {
+            partitions: vec![PartitionId(0)],
+            data_group: "base".into(),
+            roles: Roles::ALL,
+            channels: 0..8,
+            correlations: CorrelationRequest::ALL,
+            times: TimeSelection::All,
+            fields: FieldSelection::All,
+            weights: WeightRequest::Stored,
+            grouping: Grouping::None,
+            batch_bytes: usize::MAX,
+        };
+        let held =
+            session.observation().estimate(&all).unwrap().partitions[0].held_bytes_per_time();
+        let req = AccessRequest {
+            batch_bytes: 4 * held,
+            ..all
+        };
+        let mut updater = session.updater(&req, &[0]).unwrap();
+        let mut cursor = session.observation().bind_read(&req).unwrap();
+        let mut buffers = BatchBuffers::default();
+        let chunk_dir = path.join("ms_trial_0/VISIBILITY/c/0/0/0");
+        std::fs::set_permissions(&chunk_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let mut saw_error = false;
+        while let Some(event) = cursor.next(&mut buffers).unwrap() {
+            if let ReadEvent::Batch(batch) = event {
+                let vals = batch.group.values.unwrap().to_owned();
+                if updater
+                    .write(&batch, &[PatchValues::visibilities(vals.view())])
+                    .is_err()
+                {
+                    saw_error = true;
+                    break;
+                }
+            }
+        }
+        std::fs::set_permissions(&chunk_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(saw_error, "expected flush failure on read-only chunk dir");
+        assert!(matches!(
+            updater.finish(),
+            Err(ObservationError::InvalidRequest { reason }) if reason.contains("poisoned")
+        ));
     }
 }

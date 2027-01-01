@@ -74,6 +74,11 @@ pub(super) fn group_keys(
             reason: format!("time-bin width {width_s} s is not positive"),
         });
     }
+    if times.iter().any(|time| !time.is_finite()) {
+        return Err(ObservationError::InvalidStore {
+            reason: "the grid contains a non-finite time".to_string(),
+        });
+    }
     if times.windows(2).any(|pair| pair[1] < pair[0]) {
         return Err(ObservationError::InvalidStore {
             reason: "the grid's times are not ascending".to_string(),
@@ -99,8 +104,15 @@ pub(super) fn group_keys(
         };
         let (origin, count) = origins.entry((field, scan)).or_insert((time, 0));
         let bin = match grouping {
+            Grouping::TimeBins { width_s, .. } if width_s.is_infinite() => 0,
             Grouping::TimeBins { width_s, .. } => {
-                ((time - *origin) / width_s).floor().max(0.0) as u64
+                let floored = ((time - *origin) / width_s).floor();
+                if !floored.is_finite() || floored >= 18_446_744_073_709_551_616.0 {
+                    return Err(ObservationError::InvalidRequest {
+                        reason: format!("time-bin index overflows u64 for width {width_s} s"),
+                    });
+                }
+                floored.max(0.0) as u64
             }
             Grouping::PerScan { .. } => 0,
             Grouping::PerIntegration => {
@@ -148,8 +160,16 @@ impl GroupIndex {
         };
         let mut extent = BTreeMap::<GroupKey, Range<usize>>::new();
         for run in selection.runs() {
-            for (unit, key) in keys.iter().enumerate().take(run.end).skip(run.start) {
-                let key = key.expect("a selected time has its field selected");
+            let slice = keys
+                .get(run.clone())
+                .ok_or_else(|| ObservationError::InvalidRequest {
+                    reason: format!("time run {run:?} exceeds grid length {}", keys.len()),
+                })?;
+            for (offset, key) in slice.iter().enumerate() {
+                let unit = run.start + offset;
+                let key = (*key).ok_or_else(|| ObservationError::InvalidRequest {
+                    reason: format!("selected time {unit} is excluded by field selection"),
+                })?;
                 extent
                     .entry(key)
                     .and_modify(|range| range.end = unit + 1)
@@ -465,5 +485,111 @@ mod tests {
                 (None, FragmentPosition::Last, false),
             ]
         );
+    }
+
+    #[test]
+    fn non_finite_times_and_bin_overflow_are_rejected() {
+        let grouping = Grouping::TimeBins {
+            width_s: 10.0,
+            combine_fields: false,
+            combine_scans: true,
+        };
+        for bad_times in [
+            vec![f64::NAN],
+            vec![0.0, f64::NAN, 10.0],
+            vec![f64::NEG_INFINITY, 0.0, f64::INFINITY],
+        ] {
+            let fields = vec![FieldId(0); bad_times.len()];
+            let err = group_keys(
+                PartitionId(0),
+                grouping,
+                &bad_times,
+                &fields,
+                None,
+                &FieldSelection::All,
+            )
+            .expect_err("non-finite time must be rejected");
+            assert!(
+                matches!(err, ObservationError::InvalidStore { .. }),
+                "{err:?}"
+            );
+        }
+
+        // Tiny positive width causing bin index >= 2^64 must fail rather than saturate to u64::MAX.
+        let overflow_err = group_keys(
+            PartitionId(0),
+            Grouping::TimeBins {
+                width_s: 1e-25,
+                combine_fields: true,
+                combine_scans: true,
+            },
+            &[0.0, 10.0],
+            &[FieldId(0), FieldId(0)],
+            None,
+            &FieldSelection::All,
+        )
+        .expect_err("u64 bin overflow must be rejected");
+        assert!(
+            matches!(overflow_err, ObservationError::InvalidRequest { .. }),
+            "{overflow_err:?}"
+        );
+
+        // Infinite width collapses even extreme finite spans into bin 0 without NaN.
+        let inf_keys = group_keys(
+            PartitionId(0),
+            Grouping::TimeBins {
+                width_s: f64::INFINITY,
+                combine_fields: true,
+                combine_scans: true,
+            },
+            &[-1e308, 1e308],
+            &[FieldId(0), FieldId(0)],
+            None,
+            &FieldSelection::All,
+        )
+        .expect("infinite width accepts extreme finite times")
+        .expect("grouped");
+        assert_eq!(
+            inf_keys
+                .into_iter()
+                .map(|k| k.unwrap().bin)
+                .collect::<Vec<_>>(),
+            [0, 0]
+        );
+    }
+
+    #[test]
+    fn group_index_rejects_out_of_bounds_and_unselected_time_runs() {
+        let times = [0.0, 10.0, 20.0];
+        let fields = [FieldId(0), FieldId(1), FieldId(0)];
+        let grouping = Grouping::TimeBins {
+            width_s: 10.0,
+            combine_fields: false,
+            combine_scans: true,
+        };
+        let oob = GroupIndex::new(
+            PartitionId(0),
+            &request(grouping, FieldSelection::All),
+            Closure::AtDelivery,
+            &times,
+            &fields,
+            None,
+            &TimeRuns::whole(0..5),
+        );
+        assert!(matches!(oob, Err(ObservationError::InvalidRequest { .. })));
+
+        let mismatched = GroupIndex::new(
+            PartitionId(0),
+            &request(grouping, FieldSelection::Only(vec![FieldId(0)])),
+            Closure::AtDelivery,
+            &times,
+            &fields,
+            None,
+            &TimeRuns::whole(0..3),
+        );
+        assert!(matches!(
+            mismatched,
+            Err(ObservationError::InvalidRequest { .. })
+        ));
     }
 }

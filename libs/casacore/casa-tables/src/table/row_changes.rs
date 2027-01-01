@@ -240,7 +240,7 @@ impl Table {
         if records.is_empty() {
             return Ok(());
         }
-        let defaults = self.record_append_defaults(records)?;
+        let defaults = self.record_append_defaults(records, self.row_count())?;
         self.edit_rows_in_place(
             Rows::AppendRecords {
                 records,
@@ -340,7 +340,8 @@ impl Table {
                 })?;
             column.keywords.upsert(key, value.clone());
         }
-        let defaults = self.record_append_defaults(records)?;
+        let defaults =
+            self.record_append_defaults(records, usize::try_from(old).unwrap_or(self.row_count()))?;
         let rows = Rows::AppendRecords {
             records,
             defaults: &defaults,
@@ -425,7 +426,7 @@ impl Table {
         let dat = self.inner.retained_plain_table_dat()?;
         Some((
             dat.nrrow,
-            dat.table_desc.columns.len() as u32,
+            u32::try_from(dat.table_desc.columns.len()).ok()?,
             dat.column_set.data_managers.len(),
         ))
     }
@@ -459,10 +460,14 @@ impl Table {
         Ok((path, dat, old))
     }
 
-    fn record_append_defaults(&self, records: &[RecordValue]) -> Result<RecordValue, TableError> {
+    fn record_append_defaults(
+        &self,
+        records: &[RecordValue],
+        base_row: usize,
+    ) -> Result<RecordValue, TableError> {
         let schema = self.schema().ok_or(TableError::PreparedRowRequiresSchema)?;
         for (offset, row) in records.iter().enumerate() {
-            let row_index = self.row_count() + offset;
+            let row_index = base_row.saturating_add(offset);
             for field in row.fields() {
                 let column = schema.column(&field.name).ok_or_else(|| {
                     TableError::RowContainsUnknownColumn {
@@ -511,7 +516,7 @@ impl Table {
                 )
             })
             .collect();
-        let defaults = self.record_append_defaults(&records)?;
+        let defaults = self.record_append_defaults(&records, first)?;
         let plan = StagedEdit::stage(
             path,
             dat,
@@ -620,24 +625,34 @@ impl Table {
         &mut self,
         arrays: &[CompressedComplexArray<'_>],
     ) -> Result<(), TableError> {
+        if arrays.is_empty() {
+            return Ok(());
+        }
         if arrays.iter().any(|array| {
-            array.schema.data_type() != Some(PrimitiveType::Complex32)
-                || [
-                    array.packed.row_count(),
-                    array.scales.len(),
-                    array.offsets.len(),
-                ]
-                .into_iter()
-                .any(|count| count != self.row_count())
+            !matches!(array.schema.column_type(), ColumnType::Array(_))
+                || array.schema.data_type() != Some(PrimitiveType::Complex32)
         }) {
             return Err(TableError::Storage(
-                "compressed complex layout requires one packed cell, scale and offset per row"
-                    .into(),
+                "compressed complex layout requires a Complex32 array column schema".into(),
             ));
         }
         self.edit_clean_layout(
             "add compressed arrays in place",
             move |this, path, mut dat, old| {
+                if arrays.iter().any(|array| {
+                    [
+                        array.packed.row_count(),
+                        array.scales.len(),
+                        array.offsets.len(),
+                    ]
+                    .into_iter()
+                    .any(|count| count as u64 != old)
+                }) {
+                    return Err(TableError::Storage(
+                        "compressed complex layout requires one packed cell, scale and offset per row"
+                            .into(),
+                    ));
+                }
                 dat.set_row_count(old);
                 let groups = arrays.iter().flat_map(CompressedComplexArray::groups);
                 let plan =
@@ -1095,5 +1110,73 @@ mod prepared_append_tests {
                 Some(&kw_value)
             );
         }
+    }
+
+    #[test]
+    fn add_compressed_complex_arrays_empty_is_noop_and_scalar_schema_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("cc.tab");
+        let (mut table, lock) = make_table(&path);
+        lock.release().unwrap();
+
+        let dat_before = std::fs::read(path.join("table.dat")).unwrap();
+        table.add_compressed_complex_arrays_in_place(&[]).unwrap();
+        assert_eq!(std::fs::read(path.join("table.dat")).unwrap(), dat_before);
+
+        let tiled_path = root.path().join("streamed.tsm");
+        let layout =
+            crate::streamed_tiled::StreamedTiledShapeCubeLayout::new(vec![2, 2], 1, vec![2, 2, 1]);
+        let mut writer = crate::streamed_tiled::StreamingTiledShapeWriter::create(
+            &tiled_path,
+            crate::streamed_tiled::StreamedTiledShapeValueType::Int32,
+            vec![layout],
+            1024 * 1024,
+            false,
+        )
+        .unwrap();
+        writer.push_i32_row(&[2, 2], &[0, 0, 0, 0]).unwrap();
+        let packed = writer.finish().unwrap();
+
+        let bad = CompressedComplexArray {
+            schema: ColumnSchema::scalar("SCALAR_CC", PrimitiveType::Complex32),
+            scalar_manager: "ScaleMgr",
+            tiled_manager: "TiledMgr",
+            packed: packed.clone(),
+            scales: vec![Some(ScalarValue::Float32(1.0))],
+            offsets: vec![Some(ScalarValue::Float32(0.0))],
+        };
+        let err = table
+            .add_compressed_complex_arrays_in_place(&[bad])
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("array column schema"),
+            "unexpected error: {err}"
+        );
+
+        // Concurrent append on disk changes row count to 2; AutoLocking handle
+        // reloads under write lock and must refuse 1-row compressed payload.
+        let mut locked = Table::open_with_lock(
+            TableOptions::new(&path),
+            LockOptions::new(crate::lock::LockMode::AutoLocking),
+        )
+        .unwrap();
+        let mut other = Table::open(TableOptions::new(&path)).unwrap();
+        other.append_records_in_place(&[record(9)]).unwrap();
+        let stale = CompressedComplexArray {
+            schema: ColumnSchema::array_variable("MODEL_DATA", PrimitiveType::Complex32, Some(2)),
+            scalar_manager: "ScaleMgr",
+            tiled_manager: "TiledMgr",
+            packed,
+            scales: vec![Some(ScalarValue::Float32(1.0))],
+            offsets: vec![Some(ScalarValue::Float32(0.0))],
+        };
+        let err = locked
+            .add_compressed_complex_arrays_in_place(&[stale])
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("one packed cell, scale and offset per row"),
+            "unexpected error: {err}"
+        );
     }
 }

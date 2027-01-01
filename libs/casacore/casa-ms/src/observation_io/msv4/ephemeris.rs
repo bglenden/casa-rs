@@ -30,8 +30,8 @@ use casa_observation::{FieldEntry, FieldEphemeris, FieldId, ObservationError};
 use zarrs::array::ArraySubset;
 
 use super::metadata::{
-    UNIX_EPOCH_MJD, direction_frame, has_node, invalid, numbers, open_array, require_layout,
-    require_units, storage, strings, text, time_reference,
+    UNIX_EPOCH_MJD, array_strings, direction_frame, has_node, invalid, open_array, require_layout,
+    require_units, storage, text, time_reference,
 };
 use super::read_store::ReadStore;
 
@@ -89,8 +89,16 @@ pub(super) fn read(
 ) -> Result<MovingFields, ObservationError> {
     let time_ephemeris = format!("{path}/time_ephemeris");
     let (sample_times_s, axis) = if has_node(store, &time_ephemeris)? {
-        let (times, attributes) = numbers::<f64>(store, &time_ephemeris)?;
-        time_reference(&attributes, "time_ephemeris")?;
+        let array = open_array(store, &time_ephemeris)?;
+        require_layout(&array, &time_ephemeris, "float64", &["time_ephemeris"])?;
+        time_reference(array.attributes(), "time_ephemeris")?;
+        let times = if array.shape()[0] == 0 {
+            Vec::new()
+        } else {
+            array
+                .retrieve_array_subset_opt(&array.subset_all(), &super::codec_options())
+                .map_err(storage)?
+        };
         (times, "time_ephemeris")
     } else {
         tracing::warn!(
@@ -155,8 +163,8 @@ pub(super) fn read(
         }
     }
     let directions: Vec<[f64; 2]> = directions.as_chunks::<2>().0.to_vec();
-    let names = strings(store, &format!("{path}/field_name"))?;
-    let sources = strings(store, &format!("{path}/source_name"))?;
+    let names = time_strings(store, path, "field_name", times_s.len())?;
+    let sources = time_strings(store, path, "source_name", times_s.len())?;
     if names != per_time || sources.len() != names.len() {
         return Err(invalid(format!(
             "{path}'s field_name and source_name are not the visibility dataset's fields at its \
@@ -195,7 +203,7 @@ pub(super) fn read(
     )
     .map_err(|error| invalid(format!("{path}: {error}")))?;
     if has_node(store, &format!("{path}/SUB_OBSERVER_DIRECTION"))? {
-        let (angles, attrs) = series(
+        let (mut angles, attrs) = series(
             store,
             path,
             "SUB_OBSERVER_DIRECTION",
@@ -208,6 +216,11 @@ pub(super) fn read(
                 "{path}: expected planetodetic sub-observer angles"
             )));
         }
+        if super::sources::ellipsoid_axes(store, path)? == Some([1, 0]) {
+            for pair in angles.as_chunks_mut::<2>().0 {
+                pair.swap(0, 1);
+            }
+        }
         ephemeris = ephemeris
             .with_sub_observer_rad(angles.as_chunks::<2>().0.to_vec())
             .map_err(|error| invalid(format!("{path}: {error}")))?;
@@ -217,6 +230,30 @@ pub(super) fn read(
         per_time,
         ephemeris,
     })
+}
+
+/// One-dimensional `fixed_length_utf32` coordinate along `"time"` of `len`
+/// elements, validated before decoding.
+fn time_strings(
+    store: &Arc<ReadStore>,
+    path: &str,
+    name: &str,
+    len: usize,
+) -> Result<Vec<String>, ObservationError> {
+    let variable = format!("{path}/{name}");
+    let array = open_array(store, &variable)?;
+    require_layout(&array, &variable, "fixed_length_utf32", &["time"])?;
+    let expected = [u64::try_from(len).unwrap_or(u64::MAX)];
+    if array.shape() != expected {
+        return Err(invalid(format!(
+            "{path}'s field_name and source_name are not the visibility dataset's fields at its \
+             times"
+        )));
+    }
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    array_strings(&array)
 }
 
 /// Variable `name` of the dataset at `path`: `float64` of `dimensions` and
@@ -239,13 +276,21 @@ fn series(
             array.shape()
         )));
     }
+    shape
+        .iter()
+        .try_fold(1_usize, |acc, &n| acc.checked_mul(n))
+        .ok_or_else(|| invalid(format!("{variable} shape overflows addressable memory")))?;
     require_units(array.attributes(), units, name)?;
-    let values = array
-        .retrieve_array_subset_opt(
-            &ArraySubset::new_with_shape(expected),
-            &super::codec_options(),
-        )
-        .map_err(storage)?;
+    let values = if shape.contains(&0) {
+        Vec::new()
+    } else {
+        array
+            .retrieve_array_subset_opt(
+                &ArraySubset::new_with_shape(expected),
+                &super::codec_options(),
+            )
+            .map_err(storage)?
+    };
     Ok((values, std::mem::take(array.attributes_mut())))
 }
 
@@ -284,8 +329,19 @@ fn moving_fields(
     let mut fields: Vec<MovingField> = Vec::new();
     let mut per_time = Vec::with_capacity(names.len());
     for (time, name) in names.iter().enumerate() {
-        let offset_rad =
-            std::array::from_fn(|axis| wrap_to_pi(centres[2 * time + axis] - bodies[time][axis]));
+        let centre = [centres[2 * time], centres[2 * time + 1]];
+        let body = bodies[time];
+        if !centre.iter().all(|v| v.is_finite()) || !body.iter().all(|v| v.is_finite()) {
+            return Err(invalid(format!(
+                "{path}: field {name} has a non-finite phase centre or ephemeris direction"
+            )));
+        }
+        let offset_rad = std::array::from_fn(|axis| wrap_to_pi(centre[axis] - body[axis]));
+        if !offset_rad.iter().all(|v| v.is_finite()) {
+            return Err(invalid(format!(
+                "{path}: field {name} has a non-finite offset from SOURCE_DIRECTION"
+            )));
+        }
         let index = match fields.iter().position(|field| field.name == *name) {
             Some(index) => {
                 let field = &fields[index];
@@ -316,7 +372,8 @@ fn moving_fields(
 
 /// `values` (at `sample_times`) at each of `times`, interpolated linearly
 /// (in angle, for directions) as XRADIO interpolates them (numpy's
-/// `interp`), or `None` for a time outside the samples. Times are Unix
+/// `interp`), or `None` for a time outside the samples, a non-finite time,
+/// or a non-finite / unsorted / mismatched sample grid. Times are Unix
 /// seconds; one within [`TIME_RESOLUTION_S`] of an end sample is at it, as
 /// a sample at a visibility time comes back from its MJD.
 pub(super) fn at_times<const N: usize>(
@@ -325,19 +382,33 @@ pub(super) fn at_times<const N: usize>(
     times: &[f64],
 ) -> Option<Vec<[f64; N]>> {
     let last = sample_times.len().checked_sub(1)?;
+    if values.len() != sample_times.len()
+        || sample_times.iter().any(|t| !t.is_finite())
+        || sample_times
+            .windows(2)
+            .any(|pair| pair[0] >= pair[1] || !(pair[1] - pair[0]).is_finite())
+    {
+        return None;
+    }
     let (first_sample, last_sample) = (sample_times[0], sample_times[last]);
     times
         .iter()
-        .map(|time| {
-            if *time < first_sample - TIME_RESOLUTION_S || *time > last_sample + TIME_RESOLUTION_S {
+        .map(|&time| {
+            if !time.is_finite()
+                || time < first_sample - TIME_RESOLUTION_S
+                || time > last_sample + TIME_RESOLUTION_S
+            {
                 return None;
             }
-            let time = &time.clamp(first_sample, last_sample);
-            let upper = sample_times.partition_point(|sample| sample <= time);
+            let time = time.clamp(first_sample, last_sample);
+            let upper = sample_times.partition_point(|sample| *sample <= time);
             if upper > last {
                 return Some(values[last]);
             }
-            let lower = upper - 1;
+            let lower = upper.checked_sub(1)?;
+            if time == sample_times[lower] {
+                return Some(values[lower]);
+            }
             let span = sample_times[upper] - sample_times[lower];
             Some(std::array::from_fn(|axis| {
                 let slope = (values[upper][axis] - values[lower][axis]) / span;
@@ -417,9 +488,18 @@ pub(super) fn reach_last_tdb(
     let mut needed: Vec<(Arc<FieldEphemeris>, f64)> = Vec::new();
     for (ids, last) in last_times {
         for field in ids {
-            let Some(ephemeris) = &fields[field.0 as usize].ephemeris else {
+            let Some(ephemeris) = fields
+                .get(field.0 as usize)
+                .and_then(|entry| entry.ephemeris.as_ref())
+            else {
                 continue;
             };
+            if !last.is_finite() {
+                return Err(invalid(format!(
+                    "extending the ephemeris of {}: non-finite visibility time",
+                    ephemeris.name()
+                )));
+            }
             match needed
                 .iter_mut()
                 .find(|(known, _)| Arc::ptr_eq(known, ephemeris))
@@ -433,6 +513,12 @@ pub(super) fn reach_last_tdb(
         let times = ephemeris.times_mjd();
         let end = times[times.len() - 1];
         let tdb = last + TDB_LEAD_S / SECONDS_PER_DAY;
+        if !tdb.is_finite() {
+            return Err(invalid(format!(
+                "extending the ephemeris of {}: non-finite TDB bound",
+                ephemeris.name()
+            )));
+        }
         // `read` refuses a dataset whose own samples do not cover its times,
         // and uniting only adds samples, so the first test is a defence.
         if end < last - SAMPLE_TIME_RESOLUTION_DAYS || end >= tdb {
@@ -440,12 +526,29 @@ pub(super) fn reach_last_tdb(
         }
         let step = trailing_step(times);
         let points = ((tdb - end) / step).ceil();
-        let at: Vec<f64> = if points > MOST_EXTRAPOLATED {
+        let at: Vec<f64> = if !step.is_finite()
+            || step <= 0.0
+            || !points.is_finite()
+            || points < 1.0
+            || points > MOST_EXTRAPOLATED
+            || end + step <= end
+        {
             vec![tdb]
         } else {
-            (1..=points as usize)
+            let grid: Vec<f64> = (1..=points as usize)
                 .map(|point| end + point as f64 * step)
-                .collect()
+                .collect();
+            if grid
+                .first()
+                .is_some_and(|first| first.is_finite() && *first > end)
+                && grid
+                    .windows(2)
+                    .all(|pair| pair[1].is_finite() && pair[1] > pair[0])
+            {
+                grid
+            } else {
+                vec![tdb]
+            }
         };
         let extended = Arc::new(ephemeris.extrapolated_to(&at).map_err(|error| {
             invalid(format!(
@@ -453,13 +556,14 @@ pub(super) fn reach_last_tdb(
                 ephemeris.name()
             ))
         })?);
+        let extended_end = at.last().copied().unwrap_or(end);
         tracing::warn!(
             "the ephemeris of {}: its samples end {:.1} s after the last time, short of its TDB; \
              {} samples extrapolated, to {:.1} s after it, along the line through the last two",
             ephemeris.name(),
             (end - last) * SECONDS_PER_DAY,
             at.len(),
-            (at[at.len() - 1] - last) * SECONDS_PER_DAY
+            (extended_end - last) * SECONDS_PER_DAY
         );
         for field in fields.iter_mut() {
             if field
@@ -795,5 +899,180 @@ mod tests {
                 &body
             ));
         }
+    }
+
+    #[test]
+    fn at_times_rejects_nan_inf_empty_unsorted_duplicate_and_mismatched_and_handles_signed_zero() {
+        let times = [0.0, 10.0, 20.0];
+        let values = [[1.0, 0.5], [2.0, 0.25], [4.0, 0.0]];
+
+        // Direct regression for #3463 item 1 (W8-5 DT-1): NaN/Inf query times return None.
+        assert!(at_times(&times, &values, &[f64::NAN]).is_none());
+        assert!(at_times(&times, &values, &[5.0, f64::NAN]).is_none());
+        assert!(at_times(&times, &values, &[f64::INFINITY]).is_none());
+        assert!(at_times(&times, &values, &[f64::NEG_INFINITY]).is_none());
+
+        // Empty, unsorted, NaN, duplicate sample_times and mismatched lengths return None.
+        assert!(at_times::<2>(&[], &[], &[0.0]).is_none());
+        assert!(at_times(&[20.0, 10.0], &values[..2], &[15.0]).is_none());
+        assert!(at_times(&[0.0, f64::NAN, 20.0], &values, &[10.0]).is_none());
+        assert!(at_times(&[0.0, 0.0, 20.0], &values, &[10.0]).is_none());
+        assert!(at_times(&[-0.0, 0.0], &values[..2], &[0.0]).is_none());
+        assert!(at_times(&times, &values[..2], &[10.0]).is_none());
+
+        // Signed-zero equivalence at endpoints and 1-sample handling.
+        assert_eq!(
+            at_times(&[-0.0, 10.0], &values[..2], &[0.0]).unwrap(),
+            vec![values[0]]
+        );
+        assert_eq!(
+            at_times(&[0.0, 10.0], &values[..2], &[-0.0]).unwrap(),
+            vec![values[0]]
+        );
+        assert_eq!(
+            at_times(&[10.0], &values[..1], &[10.0]).unwrap(),
+            vec![values[0]]
+        );
+        assert_eq!(
+            at_times(&times, &values, &[]).unwrap(),
+            Vec::<[f64; 2]>::new()
+        );
+    }
+
+    #[test]
+    fn reach_last_tdb_guards_nan_oob_field_and_extreme_steps() {
+        let body = Arc::new(ephemeris(&[60_000.0, 60_001.0]));
+        let mut fields = vec![following("A", &body)];
+        // NaN last time is refused cleanly instead of panicking on empty `at`.
+        assert!(matches!(
+            reach_last_tdb(&mut fields, &[(vec![FieldId(0)], f64::NAN)]),
+            Err(ObservationError::InvalidStore { .. })
+        ));
+        // Out-of-range FieldId is ignored without panicking.
+        reach_last_tdb(&mut fields, &[(vec![FieldId(99)], 60_001.0)]).expect("oob skipped");
+        // Huge span (step = +Inf) falls back to single point at `tdb` without panicking.
+        let huge = Arc::new(
+            FieldEphemeris::new(
+                "body",
+                vec![-1.0e308, 1.0e308],
+                vec![[0.1, 0.2]; 2],
+                DirectionRef::ICRS,
+                vec![1.0e11; 2],
+                (vec![0.0; 2], RadialVelocityRef::GEO),
+            )
+            .expect("finite huge-span ephemeris"),
+        );
+        let mut fields = vec![following("A", &huge)];
+        assert!(reach_last_tdb(&mut fields, &[(vec![FieldId(0)], 1.0e308)]).is_ok());
+    }
+
+    #[test]
+    fn moving_fields_rejects_non_finite_phase_centres() {
+        let names = vec!["F0".to_string()];
+        let sources = vec!["S0".to_string()];
+        let bodies = [[0.1, 0.2]];
+        assert!(matches!(
+            moving_fields("/eph", &names, &sources, &[f64::NAN, 0.2], &bodies),
+            Err(ObservationError::InvalidStore { .. })
+        ));
+        assert!(matches!(
+            moving_fields("/eph", &names, &sources, &[f64::INFINITY, 0.2], &bodies),
+            Err(ObservationError::InvalidStore { .. })
+        ));
+    }
+
+    #[test]
+    fn ephemeris_read_rejects_wrong_time_ephemeris_dtype_and_swaps_ellipsoid_labels() {
+        use serde_json::json;
+        use std::fs;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let trial =
+            include_bytes!("../../../tests/fixtures/ms_trial/ms_trial_ephemeris.ps.zarr.tgz");
+        tar::Archive::new(flate2::read::GzDecoder::new(trial.as_slice()))
+            .unpack(scratch.path())
+            .unwrap();
+        let ps = scratch.path().join("ms_trial_ephemeris.ps.zarr");
+        let eph_dir = ps.join("ms_trial_ephemeris_0/field_and_source_base_xds");
+
+        // Add SUB_OBSERVER_DIRECTION with swapped ellipsoid_dir_label ["lat", "lon"].
+        let label_dir = eph_dir.join("ellipsoid_dir_label");
+        let mut raw = Vec::new();
+        for label in ["lat", "lon"] {
+            for ch in label.chars() {
+                raw.extend_from_slice(&(ch as u32).to_le_bytes());
+            }
+        }
+        let meta = json!({
+            "zarr_format": 3,
+            "node_type": "array",
+            "shape": [2],
+            "data_type": {"name": "fixed_length_utf32", "configuration": {"length_bytes": 12}},
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [2]}},
+            "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+            "fill_value": "",
+            "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+            "attributes": {},
+            "dimension_names": ["ellipsoid_dir_label"],
+            "storage_transformers": []
+        });
+        fs::write(
+            label_dir.join("zarr.json"),
+            serde_json::to_vec(&meta).unwrap(),
+        )
+        .unwrap();
+        fs::write(label_dir.join("c/0"), raw).unwrap();
+
+        let sub_dir = eph_dir.join("SUB_OBSERVER_DIRECTION");
+        fs::create_dir_all(sub_dir.join("c/0")).unwrap();
+        let sub_meta = json!({
+            "zarr_format": 3,
+            "node_type": "array",
+            "shape": [4, 2],
+            "data_type": "float64",
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [4, 2]}},
+            "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+            "fill_value": "NaN",
+            "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+            "attributes": {
+                "type": "location",
+                "coordinate_system": "planetodetic",
+                "units": "rad"
+            },
+            "dimension_names": ["time_ephemeris", "ellipsoid_dir_label"],
+            "storage_transformers": []
+        });
+        fs::write(
+            sub_dir.join("zarr.json"),
+            serde_json::to_vec(&sub_meta).unwrap(),
+        )
+        .unwrap();
+        // Stored as [lat, lon] = [0.25, 1.5] per sample.
+        let sub_vals: Vec<u8> = [0.25_f64, 1.5, 0.25, 1.5, 0.25, 1.5, 0.25, 1.5]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        fs::write(sub_dir.join("c/0/0"), sub_vals).unwrap();
+
+        let obs = super::super::Msv4Observation::open(&ps).unwrap();
+        let eph = obs.catalogue().fields[0].ephemeris.as_ref().unwrap();
+        let disk = eph.sub_observer_rad().unwrap();
+        assert!((disk[0][0] - 1.5).abs() < 1e-12, "lon swapped from index 1");
+        assert!(
+            (disk[0][1] - 0.25).abs() < 1e-12,
+            "lat swapped from index 0"
+        );
+
+        // Corrupt time_ephemeris dtype to int64 -> must be refused by require_layout.
+        let te_meta = eph_dir.join("time_ephemeris/zarr.json");
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&fs::read(&te_meta).unwrap()).unwrap();
+        doc["data_type"] = json!("int64");
+        doc["fill_value"] = json!(0);
+        fs::write(&te_meta, serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert!(matches!(
+            super::super::Msv4Observation::open(&ps),
+            Err(ObservationError::InvalidStore { reason }) if reason.contains("int64")
+        ));
     }
 }

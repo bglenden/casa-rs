@@ -47,6 +47,30 @@ impl CanonicalBytes {
     pub(super) fn from_full_row(row: &RecordValue, schema: &TableSchema) -> Self {
         Self::from_row_excluding(row, schema, &[]).0
     }
+
+    pub(super) fn push_u8(&mut self, value: u8) {
+        self.0.push(value);
+    }
+
+    pub(super) fn push_bool(&mut self, value: bool) {
+        self.0.push(u8::from(value));
+    }
+
+    pub(super) fn push_i32(&mut self, value: i32) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    pub(super) fn push_u32(&mut self, value: u32) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    pub(super) fn push_str(&mut self, value: &str) {
+        push_str(&mut self.0, value);
+    }
+
+    pub(super) fn push_shape(&mut self, shape: &[usize]) {
+        push_shape(&mut self.0, shape);
+    }
 }
 
 fn encode_option_value(buf: &mut Vec<u8>, value: Option<&Value>) {
@@ -229,5 +253,85 @@ fn canonical_f64(v: f64) -> u64 {
         0.0f64.to_bits()
     } else {
         v.to_bits()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+    use casa_tables::{ColumnSchema, TableSchema};
+    use ndarray::{ArrayD, IxDyn};
+
+    use super::CanonicalBytes;
+
+    #[test]
+    fn normalizes_signed_zero_and_nan_payloads() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("f32", PrimitiveType::Float32),
+            ColumnSchema::scalar("f64", PrimitiveType::Float64),
+            ColumnSchema::scalar("c64", PrimitiveType::Complex64),
+        ])
+        .unwrap();
+        let nan_a = f64::from_bits(0x7ff8_0000_0000_0001);
+        let nan_b = f64::from_bits(0xfff8_0000_0000_0042);
+        let row_a = RecordValue::new(vec![
+            RecordField::new("f32", Value::Scalar(ScalarValue::Float32(-0.0))),
+            RecordField::new("f64", Value::Scalar(ScalarValue::Float64(nan_a))),
+            RecordField::new(
+                "c64",
+                Value::Scalar(ScalarValue::Complex64(num_complex::Complex64::new(
+                    -0.0, nan_a,
+                ))),
+            ),
+        ]);
+        let row_b = RecordValue::new(vec![
+            RecordField::new("f32", Value::Scalar(ScalarValue::Float32(0.0))),
+            RecordField::new("f64", Value::Scalar(ScalarValue::Float64(nan_b))),
+            RecordField::new(
+                "c64",
+                Value::Scalar(ScalarValue::Complex64(num_complex::Complex64::new(
+                    0.0, nan_b,
+                ))),
+            ),
+        ]);
+        assert_eq!(
+            CanonicalBytes::from_full_row(&row_a, &schema),
+            CanonicalBytes::from_full_row(&row_b, &schema)
+        );
+    }
+
+    #[test]
+    fn distinguishes_undefined_cells_empty_arrays_and_shapes() {
+        let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+            "arr",
+            PrimitiveType::Int32,
+            None,
+        )])
+        .unwrap();
+        let undef = RecordValue::default();
+        let empty = RecordValue::new(vec![RecordField::new(
+            "arr",
+            Value::Array(ArrayValue::Int32(
+                ArrayD::from_shape_vec(IxDyn(&[0]), vec![]).unwrap(),
+            )),
+        )]);
+        let flat = RecordValue::new(vec![RecordField::new(
+            "arr",
+            Value::Array(ArrayValue::Int32(
+                ArrayD::from_shape_vec(IxDyn(&[2]), vec![1, 2]).unwrap(),
+            )),
+        )]);
+        let mat = RecordValue::new(vec![RecordField::new(
+            "arr",
+            Value::Array(ArrayValue::Int32(
+                ArrayD::from_shape_vec(IxDyn(&[1, 2]), vec![1, 2]).unwrap(),
+            )),
+        )]);
+        let k_undef = CanonicalBytes::from_full_row(&undef, &schema);
+        let k_empty = CanonicalBytes::from_full_row(&empty, &schema);
+        let k_flat = CanonicalBytes::from_full_row(&flat, &schema);
+        let k_mat = CanonicalBytes::from_full_row(&mat, &schema);
+        assert_ne!(k_undef, k_empty);
+        assert_ne!(k_flat, k_mat);
     }
 }

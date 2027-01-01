@@ -165,7 +165,10 @@ pub fn is_measurement_set(path: &Path) -> bool {
         return std::fs::read(path.join("zarr.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_some_and(|root| root["attributes"]["type"] == "processing_set");
+            .is_some_and(|root| {
+                root.get("node_type").is_none_or(|kind| kind == "group")
+                    && root["attributes"]["type"] == "processing_set"
+            });
     }
     std::fs::read_to_string(path.join("table.info")).is_ok_and(|info| {
         casa_tables::TableInfo::parse(&info).table_type == crate::ms::CASACORE_MS_TABLE_TYPE
@@ -211,4 +214,31 @@ fn distinct<T: Ord + Copy>(values: &[T]) -> Vec<T> {
     distinct.sort_unstable();
     distinct.dedup();
     distinct
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_measurement_set_requires_zarr_group_node_type() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let group_dir = root.path().join("ps.zarr");
+        std::fs::create_dir(&group_dir).expect("mkdir group");
+        std::fs::write(
+            group_dir.join("zarr.json"),
+            r#"{"zarr_format":3,"node_type":"group","attributes":{"type":"processing_set"}}"#,
+        )
+        .expect("write group zarr.json");
+        assert!(is_measurement_set(&group_dir));
+
+        let array_dir = root.path().join("arr.zarr");
+        std::fs::create_dir(&array_dir).expect("mkdir array");
+        std::fs::write(
+            array_dir.join("zarr.json"),
+            r#"{"zarr_format":3,"node_type":"array","attributes":{"type":"processing_set"}}"#,
+        )
+        .expect("write array zarr.json");
+        assert!(!is_measurement_set(&array_dir));
+    }
 }

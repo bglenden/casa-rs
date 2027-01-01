@@ -92,6 +92,11 @@ impl<'a> InputSpec<'a> {
         let schema = main.schema();
         let has_column = |name: &str| schema.is_some_and(|s| s.contains_column(name));
         let spectra_names = main_rows.spectra_names().to_vec();
+        if spectra_names.len() > u8::BITS as usize {
+            return Err(request_error(
+                "too many uncertainty spectrum columns for direct MSv2 streaming",
+            ));
+        }
         let spectra_present: Vec<bool> = spectra_names.iter().map(|&n| has_column(n)).collect();
         let single_partition = partition_count == 1;
         let probe_spectra = !single_partition && spectra_present.iter().any(|&p| p);
@@ -113,9 +118,14 @@ impl<'a> InputSpec<'a> {
         for id in catalogue.partition_ids() {
             let entry = catalogue.partition(id);
             debug_assert_eq!(entry.time_origin, MjdHighPrec::new(0.0, 0.0));
-            let placement = &map.partitions[id.0 as usize];
+            let placement = map
+                .partitions
+                .get(id.0 as usize)
+                .ok_or_else(|| request_error("row map lacks partition placement"))?;
             let shape = [entry.correlations.len(), entry.frequencies_hz.len()];
-            let cell = shape[0].saturating_mul(shape[1]);
+            let cell = shape[0]
+                .checked_mul(shape[1])
+                .ok_or_else(|| request_error("partition cell size overflows"))?;
             let part_rows = source.grid_view(id).rows;
             max_corr = max_corr.max(shape[0]);
             if cell > 0 {
@@ -124,18 +134,7 @@ impl<'a> InputSpec<'a> {
             }
             total_cells = total_cells.saturating_add(part_rows.saturating_mul(cell));
 
-            let mut group_columns = Vec::with_capacity(placement.groups.len());
-            for name in &placement.groups {
-                let (_, group) = entry
-                    .data_group(name)
-                    .ok_or_else(|| request_error(format!("partition lacks data group {name}")))?;
-                group_columns.push(group.visibilities.as_str());
-            }
-            let (_, first_group) = entry
-                .data_group(&placement.groups[0])
-                .ok_or_else(|| request_error("partition lacks its first data group"))?;
-            let flag_col = first_group.flags.as_str();
-            let uvw_col = first_group.uvw.as_str();
+            let (group_columns, flag_col, uvw_col) = resolve_partition_groups(entry, placement)?;
             match &first_groups {
                 None => {
                     first_groups =
@@ -176,14 +175,16 @@ impl<'a> InputSpec<'a> {
 
             let mut spectra_mask = 0u8;
             if probe_spectra && let Some(first_row) = source.first_row(id) {
+                let first_row = usize::try_from(first_row)
+                    .map_err(|_| request_error("partition first row index overflows usize"))?;
                 for (bit, (&name, &present)) in
                     spectra_names.iter().zip(&spectra_present).enumerate()
                 {
-                    if present && bit < 8 {
+                    if present {
                         let defined = main
                             .column_accessor(name)
                             .map_err(storage)?
-                            .array_shapes_uncached(&[first_row as usize])
+                            .array_shapes_uncached(&[first_row])
                             .map_err(storage)?
                             .first()
                             .is_some_and(Option::is_some);
@@ -269,13 +270,39 @@ impl<'a> InputSpec<'a> {
 
     /// Approximate heap bytes retained by this static metadata struct (`O(P)`).
     pub(super) fn held_bytes(&self) -> usize {
-        self.partitions.capacity() * size_of::<PartitionMeta>()
-            + self.corr_templates.capacity() * size_of::<&[Correlation]>()
-            + self.reverse_orders.capacity() * size_of::<Option<[u8; Correlation::ALL.len()]>>()
-            + self.columns.capacity() * size_of::<ColumnSource>()
-            + self.group_columns.capacity() * size_of::<&str>()
-            + self.spectra_names.capacity() * size_of::<&str>()
-            + self.spectra_present.capacity() * size_of::<bool>()
+        self.partitions
+            .capacity()
+            .saturating_mul(size_of::<PartitionMeta>())
+            .saturating_add(
+                self.corr_templates
+                    .capacity()
+                    .saturating_mul(size_of::<&[Correlation]>()),
+            )
+            .saturating_add(
+                self.reverse_orders
+                    .capacity()
+                    .saturating_mul(size_of::<Option<[u8; Correlation::ALL.len()]>>()),
+            )
+            .saturating_add(
+                self.columns
+                    .capacity()
+                    .saturating_mul(size_of::<ColumnSource>()),
+            )
+            .saturating_add(
+                self.group_columns
+                    .capacity()
+                    .saturating_mul(size_of::<&str>()),
+            )
+            .saturating_add(
+                self.spectra_names
+                    .capacity()
+                    .saturating_mul(size_of::<&str>()),
+            )
+            .saturating_add(
+                self.spectra_present
+                    .capacity()
+                    .saturating_mul(size_of::<bool>()),
+            )
     }
 
     /// Bytes per row of scalar, small-array, and optional multi-slot routing
@@ -288,24 +315,33 @@ impl<'a> InputSpec<'a> {
             + 4 * size_of::<f64>()
             + size_of::<bool>()
             + usize::from(self.canonicalize) * size_of::<bool>();
-        let small_arrays = 3 * size_of::<f64>() + 2 * self.max_corr * size_of::<f32>();
+        let small_arrays = (3 * size_of::<f64>())
+            .saturating_add(self.max_corr.saturating_mul(2 * size_of::<f32>()));
         let routing = if slots > 1 {
-            size_of::<ShapeRun>()
-                + slots * (size_of::<usize>() + usize::from(self.canonicalize) * size_of::<bool>())
+            size_of::<ShapeRun>().saturating_add(slots.saturating_mul(
+                size_of::<usize>() + usize::from(self.canonicalize) * size_of::<bool>(),
+            ))
         } else {
             0
         };
-        scalars + small_arrays + routing
+        scalars.saturating_add(small_arrays).saturating_add(routing)
     }
 
     /// Bytes per visibility/flag/spectrum element in one [`DirectBatch`].
     pub(super) fn elem_bytes(&self) -> usize {
-        let vis_bytes = self.group_columns.len() * size_of::<num_complex::Complex32>();
+        let vis_bytes = self
+            .group_columns
+            .len()
+            .saturating_mul(size_of::<num_complex::Complex32>());
         let flag_bytes = size_of::<bool>();
         let float_bytes = usize::from(self.any_float_data) * size_of::<f32>();
         let spectra_count = self.spectra_present.iter().filter(|&&p| p).count();
-        let spectra_bytes = spectra_count * size_of::<f32>();
-        (vis_bytes + flag_bytes + float_bytes + spectra_bytes).max(1)
+        let spectra_bytes = spectra_count.saturating_mul(size_of::<f32>());
+        vis_bytes
+            .saturating_add(flag_bytes)
+            .saturating_add(float_bytes)
+            .saturating_add(spectra_bytes)
+            .max(1)
     }
 
     /// Worst-case per-row bytes for the widest cell shape in this input.
@@ -338,6 +374,59 @@ impl<'a> InputSpec<'a> {
             .saturating_mul(self.scalar_and_small_bytes_per_row(1))
             .saturating_add(self.total_cells.saturating_mul(self.elem_bytes()))
     }
+}
+
+fn resolve_partition_groups<'a>(
+    entry: &'a casa_observation::PartitionEntry,
+    placement: &super::super::msv2_rows::Placement,
+) -> Result<(Vec<&'a str>, &'a str, &'a str), ObservationError> {
+    let mut group_columns = Vec::with_capacity(placement.groups.len());
+    let mut first_group = None;
+    for name in &placement.groups {
+        let (_, group) = entry
+            .data_group(name)
+            .ok_or_else(|| request_error(format!("partition lacks data group {name}")))?;
+        if first_group.is_none() {
+            first_group = Some(group);
+        }
+        group_columns.push(group.visibilities.as_str());
+    }
+    let first_group =
+        first_group.ok_or_else(|| request_error("partition lacks its first data group"))?;
+    for source in &placement.columns {
+        if let ColumnSource::Group(idx) = *source
+            && idx >= group_columns.len()
+        {
+            return Err(request_error(format!(
+                "column source references out-of-range data group {idx}"
+            )));
+        }
+    }
+    Ok((
+        group_columns,
+        first_group.flags.as_str(),
+        first_group.uvw.as_str(),
+    ))
+}
+
+fn validate_antenna(
+    raw: i32,
+    antennas: &[i32],
+    row: usize,
+    column: &str,
+) -> Result<AntennaId, ObservationError> {
+    let idx = usize::try_from(raw)
+        .map_err(|_| request_error(format!("row {row} has negative {column}")))?;
+    let mapped = antennas
+        .get(idx)
+        .copied()
+        .ok_or_else(|| request_error(format!("row {row} has out-of-range {column}")))?;
+    if mapped < 0 {
+        return Err(request_error(format!(
+            "row {row} maps {column} to negative antenna ID"
+        )));
+    }
+    Ok(AntennaId(raw as u32))
 }
 
 /// Reusable contiguous chunk of MAIN's scalar columns, sized strictly within
@@ -555,7 +644,10 @@ impl<'a> PhysicalRowPlanner<'a> {
                 break;
             }
             if self.chunk_pos >= self.chunk.len() {
-                let end = (self.next_row + self.chunk.cap).min(self.spec.total_rows);
+                let end = self
+                    .next_row
+                    .saturating_add(self.chunk.cap)
+                    .min(self.spec.total_rows);
                 self.chunk.read(self.spec.main, self.next_row, end)?;
                 self.chunk_pos = 0;
             }
@@ -574,26 +666,51 @@ impl<'a> PhysicalRowPlanner<'a> {
                     &mut self.last_classify,
                 )?
             };
-            let meta = &self.spec.partitions[pid.0 as usize];
-            let Some(slot_idx) = self.select_slot(batch, meta) else {
+            let meta =
+                self.spec.partitions.get(pid.0 as usize).ok_or_else(|| {
+                    request_error("row classifier returned out-of-range partition")
+                })?;
+            let Some((slot_idx, is_new_slot)) = self.plan_slot(batch, meta) else {
                 break;
             };
             let row = self.next_row;
-            let a1 = u32::try_from(self.chunk.antenna1[i])
-                .map(AntennaId)
-                .map_err(|_| request_error(format!("row {row} has negative ANTENNA1")))?;
-            let a2 = u32::try_from(self.chunk.antenna2[i])
-                .map(AntennaId)
-                .map_err(|_| request_error(format!("row {row} has negative ANTENNA2")))?;
+            let a1 = validate_antenna(
+                self.chunk.antenna1[i],
+                &self.spec.map.antennas,
+                row,
+                "ANTENNA1",
+            )?;
+            let a2 = validate_antenna(
+                self.chunk.antenna2[i],
+                &self.spec.map.antennas,
+                row,
+                "ANTENNA2",
+            )?;
             let (baseline, reversed) = self.spec.map.baseline(OrderedBaseline {
                 antenna1: a1,
                 antenna2: a2,
             });
+            if reversed
+                && meta.compat.shape[0] > 0
+                && self
+                    .spec
+                    .reverse_order(meta.compat.corr_signature, meta.compat.shape[0])
+                    .is_empty()
+            {
+                return Err(request_error(format!(
+                    "row {row} reverses baseline without a correlation swap map"
+                )));
+            }
             let field = usize::try_from(self.chunk.field[i])
                 .ok()
                 .and_then(|idx| self.spec.map.fields.get(idx))
                 .copied()
                 .ok_or_else(|| request_error(format!("row {row} has out-of-range FIELD_ID")))?;
+            let scan = self.chunk.scan_number[i]
+                .checked_add(meta.scan_offset)
+                .ok_or_else(|| {
+                    request_error(format!("row {row} SCAN_NUMBER overflows i32 after offset"))
+                })?;
             let state = match meta.fixed_state {
                 Some(fixed) => fixed,
                 None => usize::try_from(self.chunk.state[i])
@@ -603,13 +720,18 @@ impl<'a> PhysicalRowPlanner<'a> {
                     .unwrap_or(-1),
             };
             let first = batch.rows.is_empty();
+            if first {
+                batch.compat = meta.compat;
+            }
+            if is_new_slot {
+                batch.active_slots = slot_idx + 1;
+                batch.slots[slot_idx].compat = meta.compat;
+            }
             batch.rows.push(row);
             batch.antenna1.push(baseline.antenna1.0 as i32);
             batch.antenna2.push(baseline.antenna2.0 as i32);
             batch.field.push(field);
-            batch
-                .scan
-                .push(self.chunk.scan_number[i] + meta.scan_offset);
+            batch.scan.push(scan);
             batch.time.push(self.chunk.time[i]);
             batch.centroid.push(self.chunk.centroid[i]);
             batch.interval.push(self.chunk.interval[i]);
@@ -660,20 +782,17 @@ impl<'a> PhysicalRowPlanner<'a> {
         Ok(batch.rows.len())
     }
 
-    fn select_slot(&self, batch: &mut DirectBatch, meta: &PartitionMeta) -> Option<usize> {
+    fn plan_slot(&self, batch: &DirectBatch, meta: &PartitionMeta) -> Option<(usize, bool)> {
         let cell = meta.cell.max(1);
         if batch.rows.is_empty() {
-            batch.compat = meta.compat;
-            batch.active_slots = 1;
-            batch.slots[0].compat = meta.compat;
-            return Some(0);
+            return Some((0, true));
         }
         if self.max_slots == 1 {
             if meta.compat != batch.compat {
                 return None;
             }
             let next_rows = batch.slots[0].row_count + 1;
-            return (next_rows.saturating_mul(cell) <= self.slot_elem_cap).then_some(0);
+            return (next_rows.saturating_mul(cell) <= self.slot_elem_cap).then_some((0, false));
         }
         if meta.compat.shape[0] != batch.compat.shape[0]
             || meta.compat.corr_signature != batch.compat.corr_signature
@@ -684,14 +803,12 @@ impl<'a> PhysicalRowPlanner<'a> {
         for (idx, slot) in batch.slots.iter().enumerate().take(batch.active_slots) {
             if slot.compat == meta.compat {
                 let next_rows = slot.row_count + 1;
-                return (next_rows.saturating_mul(cell) <= self.slot_elem_cap).then_some(idx);
+                return (next_rows.saturating_mul(cell) <= self.slot_elem_cap)
+                    .then_some((idx, false));
             }
         }
         if batch.active_slots < self.max_slots && cell <= self.slot_elem_cap {
-            let idx = batch.active_slots;
-            batch.active_slots += 1;
-            batch.slots[idx].compat = meta.compat;
-            return Some(idx);
+            return Some((batch.active_slots, true));
         }
         None
     }
@@ -703,5 +820,33 @@ fn update_constant(slot: &mut Option<i32>, value: i32, first: bool) {
         *slot = Some(value);
     } else if *slot != Some(value) {
         *slot = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_antenna;
+    use casa_observation::AntennaId;
+
+    #[test]
+    fn validate_antenna_rejects_negative_out_of_range_and_negative_mapped_ids() {
+        let map = [0, 2, -1];
+        assert_eq!(
+            validate_antenna(0, &map, 0, "ANTENNA1").unwrap(),
+            AntennaId(0)
+        );
+        assert_eq!(
+            validate_antenna(1, &map, 0, "ANTENNA1").unwrap(),
+            AntennaId(1)
+        );
+
+        let neg = validate_antenna(-1, &map, 3, "ANTENNA1").unwrap_err();
+        assert!(neg.to_string().contains("negative ANTENNA1"));
+
+        let oob = validate_antenna(5, &map, 4, "ANTENNA2").unwrap_err();
+        assert!(oob.to_string().contains("out-of-range ANTENNA2"));
+
+        let mapped_neg = validate_antenna(2, &map, 5, "ANTENNA1").unwrap_err();
+        assert!(mapped_neg.to_string().contains("negative antenna ID"));
     }
 }

@@ -90,12 +90,14 @@ impl NamespaceWindow {
     /// rounding when CASA sums the frequencies.
     #[must_use]
     pub fn describes_solution_axis(&self, calibration: &Self) -> bool {
-        if self.frame != calibration.frame {
+        if self.frame != calibration.frame
+            || self.frequencies_hz.len() != self.widths_hz.len()
+            || calibration.frequencies_hz.len() != calibration.widths_hz.len()
+        {
             return false;
         }
-        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs());
         let same = |a: &[f64], b: &[f64], value: fn(f64) -> f64| {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| close(value(*a), value(*b)))
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| close_hz(value(*a), value(*b)))
         };
         if same(&self.frequencies_hz, &calibration.frequencies_hz, |hz| hz)
             && same(&self.widths_hz, &calibration.widths_hz, f64::abs)
@@ -103,13 +105,13 @@ impl NamespaceWindow {
             return true;
         }
         let channels = self.frequencies_hz.len();
-        if channels < 2 || calibration.frequencies_hz.len() != 1 || calibration.widths_hz.len() != 1
-        {
+        if channels < 2 || calibration.frequencies_hz.len() != 1 {
             return false;
         }
         let mean = self.frequencies_hz.iter().sum::<f64>() / channels as f64;
         let width = self.widths_hz.iter().map(|width| width.abs()).sum();
-        close(calibration.frequencies_hz[0], mean) && close(calibration.widths_hz[0].abs(), width)
+        close_hz(calibration.frequencies_hz[0], mean)
+            && close_hz(calibration.widths_hz[0].abs(), width)
     }
 
     /// Whether a calibration window reduces this axis to the single middle
@@ -121,16 +123,21 @@ impl NamespaceWindow {
         let channels = self.frequencies_hz.len();
         if self.frame != calibration.frame
             || channels < 2
+            || self.widths_hz.len() != channels
             || calibration.frequencies_hz.len() != 1
             || calibration.widths_hz.len() != 1
         {
             return false;
         }
-        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs());
         let middle = self.frequencies_hz[channels / 2];
         let width = self.widths_hz.iter().map(|width| width.abs()).sum();
-        close(calibration.frequencies_hz[0], middle) && close(calibration.widths_hz[0].abs(), width)
+        close_hz(calibration.frequencies_hz[0], middle)
+            && close_hz(calibration.widths_hz[0].abs(), width)
     }
+}
+
+fn close_hz(a: f64, b: f64) -> bool {
+    a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-12 * a.abs().max(b.abs())
 }
 
 /// The rows of a namespace's `ANTENNA`, `FIELD` and `SPECTRAL_WINDOW`
@@ -188,11 +195,12 @@ impl PersistedNamespace {
     #[must_use]
     pub fn describes(&self, catalogue: &Catalogue) -> bool {
         let ours = &self.catalogue;
-        let same_antennas =
-            ours.antennas.len() == catalogue.antennas.len()
-                && ours.antennas.iter().zip(&catalogue.antennas).all(|(a, b)| {
-                    a.station == b.station && a.position.values() == b.position.values()
-                });
+        let same_antennas = ours.antennas.len() == catalogue.antennas.len()
+            && ours.antennas.iter().zip(&catalogue.antennas).all(|(a, b)| {
+                a.station == b.station
+                    && a.position.refer() == b.position.refer()
+                    && a.position.values() == b.position.values()
+            });
         let same_fields = ours.fields.len() == catalogue.fields.len()
             && ours.fields.iter().zip(&catalogue.fields).all(|(a, b)| {
                 a.phase_centre.refer() == b.phase_centre.refer()
@@ -281,24 +289,45 @@ pub fn with_bandpass_observation<T>(
 }
 
 #[cfg(unix)]
+fn grant_checked(
+    budget: usize,
+    required: Option<usize>,
+    what: &'static str,
+) -> Result<usize, ObservationError> {
+    match required {
+        Some(bytes) if bytes <= budget => Ok(bytes),
+        Some(bytes) => Err(ObservationError::OverBudget {
+            what,
+            required: bytes,
+            budget,
+        }),
+        None => Err(ObservationError::OverBudget {
+            what,
+            required: usize::MAX,
+            budget,
+        }),
+    }
+}
+
+fn checked_u32<T>(value: T, label: &str) -> Result<u32, ObservationError>
+where
+    T: TryInto<u32> + std::fmt::Display + Copy,
+{
+    value
+        .try_into()
+        .map_err(|_| invalid(format!("{label} index {value} is outside u32 range")))
+}
+
+#[cfg(unix)]
 fn with_calibration_layout<T>(
     source: &Path,
     admit_msv2: impl FnOnce(&MeasurementSet) -> Result<(), ObservationError>,
     query: impl FnOnce(CalibrationObservation<'_>) -> T,
     require_bandpass_metadata: bool,
 ) -> Result<T, ObservationError> {
+    let what = "calibration observation opening and persisted namespace";
     let budget = super::creation::default_memory_bytes()?;
-    let mut grant = |required| {
-        if required > budget {
-            Err(ObservationError::OverBudget {
-                what: "calibration observation opening and persisted namespace",
-                required,
-                budget,
-            })
-        } else {
-            Ok(())
-        }
-    };
+    let mut grant = |required| grant_checked(budget, Some(required), what).map(|_| ());
     if super::is_msv4_store(source) {
         #[cfg(feature = "msv4")]
         {
@@ -310,27 +339,29 @@ fn with_calibration_layout<T>(
             let catalogue = observation.catalogue();
             let held = observation
                 .held_bytes()
-                .saturating_add(super::creation::subtables_bytes(catalogue))
-                .saturating_add(calibration_partition_bytes(catalogue));
+                .checked_add(super::creation::subtables_bytes(catalogue))
+                .and_then(|bytes| bytes.checked_add(calibration_partition_bytes(catalogue)?));
+            let held = grant_checked(budget, held, what)?;
             let scan_bytes = casa_core::memory::btree_node_bytes::<i32, ()>(catalogue.scans.len());
-            grant(held.saturating_add(scan_bytes))?;
+            grant_checked(budget, held.checked_add(scan_bytes), what)?;
             validate_calibration_scan_numbers(catalogue)?;
             let (subtables, indices) = super::creation::catalogue_subtables(&observation)?;
             let partitions = indices
                 .into_iter()
                 .enumerate()
                 .map(|(index, (window, data_description))| {
+                    let partition_id = PartitionId(checked_u32(index, "partition")?);
                     let (base_fields, scans) =
-                        observation.calibration_field_scan_axes(PartitionId(index as u32));
-                    CalibrationPartition {
-                        window: window as u32,
-                        data_description: data_description as u32,
+                        observation.calibration_field_scan_axes(partition_id);
+                    Ok(CalibrationPartition {
+                        window: checked_u32(window, "spectral window")?,
+                        data_description: checked_u32(data_description, "data description")?,
                         array: Some(0),
                         base_fields,
                         scans,
-                    }
+                    })
                 })
-                .collect::<Vec<_>>();
+                .collect::<Result<Vec<_>, ObservationError>>()?;
             return Ok(query(CalibrationObservation {
                 observation: &observation,
                 subtables: &subtables,
@@ -358,10 +389,12 @@ fn with_calibration_layout<T>(
         true,
         Some(&mut grant),
     )?;
-    let held = observation
-        .retained_bytes()
-        .saturating_add(calibration_partition_bytes(observation.catalogue()));
-    grant(held)?;
+    let held = grant_checked(
+        budget,
+        calibration_partition_bytes(observation.catalogue())
+            .and_then(|bytes| observation.retained_bytes().checked_add(bytes)),
+        what,
+    )?;
     let partitions = observation
         .catalogue()
         .partition_ids()
@@ -387,8 +420,11 @@ fn with_calibration_layout<T>(
 }
 
 #[cfg(unix)]
-fn calibration_partition_bytes(catalogue: &Catalogue) -> usize {
-    catalogue.partitions.len() * (size_of::<CalibrationPartition<'_>>() + size_of::<PartitionId>())
+fn calibration_partition_bytes(catalogue: &Catalogue) -> Option<usize> {
+    catalogue
+        .partitions
+        .len()
+        .checked_mul(size_of::<CalibrationPartition<'_>>() + size_of::<PartitionId>())
 }
 
 #[cfg(all(unix, feature = "msv4"))]
@@ -445,32 +481,35 @@ fn calibration_subtables_with(
     }
     #[cfg(all(feature = "msv4", unix))]
     {
+        let what = "calibration subtables and their observation catalogue";
         let budget = super::creation::default_memory_bytes()?;
-        let mut grant = |required| {
-            if required > budget {
-                Err(ObservationError::OverBudget {
-                    what: "calibration subtables and their observation catalogue",
-                    required,
-                    budget,
-                })
-            } else {
-                Ok(())
-            }
-        };
+        let mut grant = |required| grant_checked(budget, Some(required), what).map(|_| ());
         let observation =
             super::Msv4Observation::open_granted(source, &OpenOptions::default(), &mut grant)?;
-        let held = observation
-            .held_bytes()
-            .saturating_add(super::creation::subtables_bytes(observation.catalogue()));
-        grant(held)?;
+        let held = grant_checked(
+            budget,
+            observation
+                .held_bytes()
+                .checked_add(super::creation::subtables_bytes(observation.catalogue())),
+            what,
+        )?;
         let declared = require_declared_telescopes
             .then(|| {
-                observation.declared_telescopes(&mut |bytes| grant(held.saturating_add(bytes)))
+                observation.declared_telescopes(&mut |bytes| {
+                    grant_checked(budget, held.checked_add(bytes), what).map(|_| ())
+                })
             })
             .transpose()?;
         let mut subtables = super::creation::prescribed_calibration_subtables(&observation)?;
         if let Some(telescopes) = declared {
             let mut observation = subtables.observation_mut().map_err(storage)?;
+            if telescopes.len() != observation.row_count() {
+                return Err(invalid(format!(
+                    "declared telescope count ({}) does not match OBSERVATION rows ({})",
+                    telescopes.len(),
+                    observation.row_count()
+                )));
+            }
             for (row, name) in telescopes.into_iter().enumerate() {
                 observation
                     .set_string(row, "TELESCOPE_NAME", name)
@@ -519,13 +558,15 @@ pub fn persisted_namespace(
         (observation.into_measurement_set(), windows, catalogue)
     };
     let rows = NamespaceRows::of(&subtables)?;
-    let identity = |count: usize| (0..count as u32).collect::<Vec<_>>();
+    let identity = |count: usize, label: &str| -> Result<Vec<u32>, ObservationError> {
+        Ok((0..checked_u32(count, label)?).collect())
+    };
     Ok(PersistedNamespace {
         rows,
-        antennas: identity(catalogue.antennas.len()),
-        fields: identity(catalogue.fields.len()),
+        antennas: identity(catalogue.antennas.len(), "antenna")?,
+        fields: identity(catalogue.fields.len(), "field")?,
         spectral_windows,
-        observations: identity(catalogue.observations.len()),
+        observations: identity(catalogue.observations.len(), "observation")?,
         catalogue,
         source: source.to_path_buf(),
         subtables,
@@ -543,8 +584,8 @@ fn msv4_subtables(
     let (subtables, indices) = super::creation::catalogue_subtables(&observation)?;
     let windows = indices
         .into_iter()
-        .map(|(window, _)| window as u32)
-        .collect();
+        .map(|(window, _)| checked_u32(window, "spectral window"))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok((subtables, windows, Arc::clone(observation.catalogue())))
 }
 
@@ -787,7 +828,12 @@ fn fields(table: &Table) -> Result<Vec<NamespaceField>, ObservationError> {
     let phase_dir = DirectionColumn::phase_dir(table);
     (0..table.row_count())
         .map(|row| {
-            let (longitude, latitude) = phase_dir.get_direction(row).map_err(storage)?.as_angles();
+            let (longitude, latitude) = phase_dir.get_angles(row).map_err(storage)?;
+            if !longitude.is_finite() || !latitude.is_finite() {
+                return Err(invalid(format!(
+                    "FIELD PHASE_DIR at row {row} contains a non-finite angle"
+                )));
+            }
             Ok(NamespaceField {
                 name: string(table, row, "NAME")?,
                 phase_centre: MDirection::from_angles(longitude, latitude, frames[row]),
@@ -804,6 +850,12 @@ fn windows(table: &Table) -> Result<Vec<NamespaceWindow>, ObservationError> {
 
 #[cfg(test)]
 mod tests {
+    use casa_core::measures::position::MPosition;
+    use casa_core::quanta::Quantity;
+    use casa_core::{PrimitiveType, RecordField, RecordValue, Value};
+    use casa_observation::AntennaEntry;
+    use casa_tables::{ColumnSchema, TableSchema};
+
     use super::*;
 
     #[test]
@@ -848,5 +900,130 @@ mod tests {
         };
         assert!(!observation.describes_solution_axis(&wrong_frame));
         assert!(!observation.describes_middle_channel_axis(&wrong_frame));
+    }
+
+    #[test]
+    fn describes_solution_axis_rejects_non_finite_and_mismatched_widths() {
+        let observation = NamespaceWindow {
+            name: "spw0".to_owned(),
+            frame: FrequencyRef::LSRK,
+            frequencies_hz: vec![1.0e9, 1.1e9],
+            widths_hz: vec![1.0e8, 1.0e8],
+        };
+        let inf_freq = NamespaceWindow {
+            name: "spw0".to_owned(),
+            frame: FrequencyRef::LSRK,
+            frequencies_hz: vec![f64::INFINITY],
+            widths_hz: vec![2.0e8],
+        };
+        assert!(!observation.describes_solution_axis(&inf_freq));
+        assert!(!observation.describes_middle_channel_axis(&inf_freq));
+
+        let inf_same_len = NamespaceWindow {
+            name: "spw0".to_owned(),
+            frame: FrequencyRef::LSRK,
+            frequencies_hz: vec![f64::INFINITY, f64::NEG_INFINITY],
+            widths_hz: vec![1.0e8, 1.0e8],
+        };
+        assert!(!observation.describes_solution_axis(&inf_same_len));
+
+        let short_widths = NamespaceWindow {
+            name: "spw0".to_owned(),
+            frame: FrequencyRef::LSRK,
+            frequencies_hz: vec![1.0e9, 1.1e9],
+            widths_hz: vec![2.0e8],
+        };
+        let single_chan = NamespaceWindow {
+            name: "spw0".to_owned(),
+            frame: FrequencyRef::LSRK,
+            frequencies_hz: vec![1.05e9],
+            widths_hz: vec![2.0e8],
+        };
+        assert!(!short_widths.describes_solution_axis(&single_chan));
+        let middle_chan = NamespaceWindow {
+            name: "spw0".to_owned(),
+            frame: FrequencyRef::LSRK,
+            frequencies_hz: vec![1.1e9],
+            widths_hz: vec![2.0e8],
+        };
+        assert!(!short_widths.describes_middle_channel_axis(&middle_chan));
+    }
+
+    #[test]
+    fn persisted_namespace_describes_checks_antenna_position_frame() {
+        let itrf_ant = AntennaEntry {
+            name: "A0".to_owned(),
+            station: "S0".to_owned(),
+            position: MPosition::new_itrf(1.0, 2.0, 3.0),
+            mount: "ALT-AZ".to_owned(),
+            dish_diameter: Quantity::new(12.0, "m").unwrap(),
+            flagged: None,
+        };
+        let wgs84_ant = AntennaEntry {
+            position: MPosition::new_wgs84(1.0, 2.0, 3.0),
+            ..itrf_ant.clone()
+        };
+        let itrf_cat = Catalogue {
+            antennas: vec![itrf_ant],
+            ..Catalogue::default()
+        };
+        let wgs84_cat = Catalogue {
+            antennas: vec![wgs84_ant],
+            ..Catalogue::default()
+        };
+        let ns = PersistedNamespace {
+            source: PathBuf::new(),
+            catalogue: Arc::new(itrf_cat.clone()),
+            subtables: MeasurementSet::create_memory(crate::MeasurementSetBuilder::new()).unwrap(),
+            rows: NamespaceRows {
+                antennas: vec![],
+                fields: vec![],
+                spectral_windows: vec![],
+            },
+            antennas: vec![0],
+            fields: vec![],
+            spectral_windows: vec![],
+            observations: vec![],
+        };
+        assert!(ns.describes(&itrf_cat));
+        assert!(!ns.describes(&wgs84_cat));
+    }
+
+    #[test]
+    fn namespace_fields_rejects_non_finite_phase_dir() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("NAME", PrimitiveType::String),
+            ColumnSchema::array_fixed("PHASE_DIR", PrimitiveType::Float64, vec![2, 1]),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("NAME", Value::Scalar(ScalarValue::String("bad".into()))),
+                RecordField::new(
+                    "PHASE_DIR",
+                    Value::Array(ArrayValue::Float64(
+                        ndarray::arr2(&[[f64::INFINITY], [0.0]]).into_dyn(),
+                    )),
+                ),
+            ]))
+            .unwrap();
+        assert!(matches!(
+            fields(&table),
+            Err(ObservationError::InvalidStore { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn grant_checked_rejects_overflow_at_usize_max() {
+        assert!(matches!(
+            grant_checked(usize::MAX, None, "test"),
+            Err(ObservationError::OverBudget {
+                required: usize::MAX,
+                budget: usize::MAX,
+                ..
+            })
+        ));
     }
 }

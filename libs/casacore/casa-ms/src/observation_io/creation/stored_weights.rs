@@ -47,7 +47,27 @@ pub(super) struct StoredSample<'a> {
     pub(super) sigma_spectrum: Option<&'a [f32]>,
 }
 
+/// Rows probed per call when distinguishing wholly undefined spectra from
+/// mixed defined/undefined spectra.
+const SHAPE_PROBE_CHUNK: usize = 4096;
+
 impl StoredWeights {
+    fn clear(&mut self) {
+        self.rows.clear();
+        self.flagged_rows.clear();
+        self.flag_slots.clear();
+        self.samples.clear();
+        self.flags.clear();
+        self.row_flags.clear();
+        self.weights.clear();
+        self.sigmas.clear();
+        self.weight_spectrum.clear();
+        self.sigma_spectrum.clear();
+        self.weight_spectrum_in_batch = false;
+        self.correlations = 0;
+        self.cell = 0;
+    }
+
     /// Whether `WEIGHT_SPECTRUM` is already held in the read batch's weights.
     pub(super) fn weight_spectrum_in_batch(&self) -> bool {
         self.weight_spectrum_in_batch
@@ -63,31 +83,47 @@ impl StoredWeights {
         batch: &VisibilityBatch<'_>,
         weight_column: &str,
     ) -> Result<(), ObservationError> {
-        self.rows.clear();
-        self.flagged_rows.clear();
-        self.flag_slots.clear();
-        self.samples.clear();
-        self.flags.clear();
-        self.row_flags.clear();
-        self.weights.clear();
-        self.sigmas.clear();
-        self.weight_spectrum.clear();
-        self.sigma_spectrum.clear();
+        let result = self.read_inner(source, batch, weight_column);
+        if result.is_err() {
+            self.clear();
+        }
+        result
+    }
+
+    fn read_inner(
+        &mut self,
+        source: &Msv2Observation,
+        batch: &VisibilityBatch<'_>,
+        weight_column: &str,
+    ) -> Result<(), ObservationError> {
+        self.clear();
         self.weight_spectrum_in_batch = weight_column == "WEIGHT_SPECTRUM";
         self.correlations = batch.correlations.len();
-        self.cell = self.correlations * batch.channel_count();
+        self.cell = self
+            .correlations
+            .checked_mul(batch.channel_count())
+            .ok_or_else(|| request_error("stored batch cell size overflows"))?;
+        let per_time = batch.samples_per_time();
+        if batch.samples() > 0 && per_time == 0 {
+            return Err(request_error(
+                "stored batch has samples without samples_per_time",
+            ));
+        }
         let origin = MjdHighPrec::new(0., 0.);
         for sample in 0..batch.samples() {
             let coordinate = batch.sample(sample);
-            let time = batch
-                .time
-                .seconds_since(sample / batch.samples_per_time(), origin);
-            let row = source.main_row(batch.partition, time, coordinate.baseline);
-            self.samples.push(row.map(|row| {
-                let index = self.rows.len();
-                self.rows.push(row as usize);
-                index
-            }));
+            let time = batch.time.seconds_since(sample / per_time, origin);
+            let mapped = match source.main_row(batch.partition, time, coordinate.baseline) {
+                Some(row) => {
+                    let row = usize::try_from(row)
+                        .map_err(|_| request_error("stored MAIN row index overflows usize"))?;
+                    let index = self.rows.len();
+                    self.rows.push(row);
+                    Some(index)
+                }
+                None => None,
+            };
+            self.samples.push(mapped);
         }
         if self.rows.is_empty() {
             return Ok(());
@@ -126,7 +162,7 @@ impl StoredWeights {
                 )
                 .map_err(storage)?
                 .ok_or_else(|| request_error("undefined stored FLAG"))?;
-            if self.flags.len() != self.flagged_rows.len() * self.cell {
+            if Some(self.flags.len()) != self.flagged_rows.len().checked_mul(self.cell) {
                 return Err(request_error(
                     "stored flags/weights do not have the batch's cell shape",
                 ));
@@ -134,7 +170,7 @@ impl StoredWeights {
         }
         if self.weight_spectrum_in_batch {
             row(main, &self.rows, "WEIGHT", &mut self.weights)?;
-            if self.weights.len() != self.rows.len() * self.correlations {
+            if Some(self.weights.len()) != self.rows.len().checked_mul(self.correlations) {
                 return Err(request_error(
                     "stored flags/weights do not have the batch's cell shape",
                 ));
@@ -161,7 +197,7 @@ impl StoredWeights {
             (&self.weight_spectrum, self.cell),
             (&self.sigma_spectrum, self.cell),
         ] {
-            if !values.is_empty() && values.len() != self.rows.len() * width {
+            if !values.is_empty() && Some(values.len()) != self.rows.len().checked_mul(width) {
                 return Err(request_error(
                     "stored uncertainty column does not have the batch's cell shape",
                 ));
@@ -253,15 +289,17 @@ fn spectrum(
     if filled.is_none() {
         // A declared, wholly undefined spectrum is legal MSv2 metadata;
         // its WEIGHT/SIGMA summary remains authoritative.
-        if accessor
-            .array_shapes_uncached(rows)
-            .map_err(storage)?
-            .iter()
-            .any(Option::is_some)
-        {
-            return Err(request_error(
-                "mixed defined/undefined uncertainty spectra are outside #939",
-            ));
+        for chunk in rows.chunks(SHAPE_PROBE_CHUNK) {
+            if accessor
+                .array_shapes_uncached(chunk)
+                .map_err(storage)?
+                .iter()
+                .any(Option::is_some)
+            {
+                return Err(request_error(
+                    "mixed defined/undefined uncertainty spectra are outside #939",
+                ));
+            }
         }
         values.clear();
     }
@@ -270,7 +308,11 @@ fn spectrum(
 
 #[cfg(test)]
 mod tests {
-    use super::StoredWeights;
+    use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, Value};
+    use casa_tables::{ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema};
+    use ndarray::{ArrayD, IxDyn};
+
+    use super::{StoredWeights, spectrum};
 
     #[test]
     fn restores_autocorrelations_first_without_crossing_integration_boundaries() {
@@ -280,5 +322,56 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(rows.source_order(3).unwrap(), [0, 2, 1, 4, 5, 3]);
+    }
+
+    #[test]
+    fn source_order_returns_none_when_sorted_and_handles_zero_width() {
+        let sorted = StoredWeights {
+            rows: vec![1, 3, 5],
+            samples: vec![Some(0), None, Some(1), Some(2)],
+            ..Default::default()
+        };
+        assert!(sorted.source_order(2).is_none());
+
+        let unsorted = StoredWeights {
+            rows: vec![5, 1],
+            samples: vec![Some(0), Some(1)],
+            ..Default::default()
+        };
+        assert_eq!(unsorted.source_order(0).unwrap(), [0, 1]);
+    }
+
+    #[test]
+    fn spectrum_probe_rejects_mixed_defined_and_undefined_cells() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("mixed_spec");
+        let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+            "WEIGHT_SPECTRUM",
+            PrimitiveType::Float32,
+            Some(2),
+        )])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        table.add_row(RecordValue::new(vec![])).unwrap();
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "WEIGHT_SPECTRUM",
+                Value::Array(ArrayValue::Float32(ArrayD::from_elem(
+                    IxDyn(&[2, 2]),
+                    1.0f32,
+                ))),
+            )]))
+            .unwrap();
+        table
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+        let opened = Table::open(TableOptions::new(&path)).unwrap();
+        let mut values = Vec::new();
+        let err = spectrum(&opened, &[0, 1], "WEIGHT_SPECTRUM", 2, &mut values).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("mixed defined/undefined uncertainty spectra"),
+            "unexpected error: {err}"
+        );
     }
 }

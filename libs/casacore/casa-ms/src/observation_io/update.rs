@@ -98,6 +98,9 @@ impl Claims {
     /// The held range of `key` that meets `times`, if any. The held ranges
     /// are disjoint, so only the last to start before `times` ends can.
     fn meeting(&self, key: &(PartitionId, String), times: &Range<usize>) -> Option<Range<usize>> {
+        if times.is_empty() {
+            return None;
+        }
         let (&start, &(end, _)) = self.held.get(key)?.range(..times.end).next_back()?;
         (end > times.start).then_some(start..end)
     }
@@ -123,7 +126,10 @@ impl Claims {
             }
         }
         let id = self.next;
-        self.next += 1;
+        self.next = self
+            .next
+            .checked_add(1)
+            .ok_or_else(|| request_error("updater claim counter exhausted"))?;
         for (key, ranges) in wanted {
             let held = self.held.entry(key).or_default();
             for times in ranges {
@@ -215,7 +221,7 @@ pub fn open_update(
 ) -> Result<UpdateSession, ObservationError> {
     let path = path.as_ref();
     let intent = Intent::take(path)?;
-    let store = if path.join("zarr.json").is_file() {
+    let store = if super::is_msv4_store(path) {
         #[cfg(feature = "msv4")]
         {
             Store::V4(Msv4Update::open(path, options)?)
@@ -280,14 +286,14 @@ impl UpdateSession {
             Store::V4(update) => update.observation().catalogue(),
         };
         let is_msv4 = !matches!(store, Store::V2(_));
-        let creatable = true;
-        // A group the session creates shares the MSv2 flags and weights, so it
-        // is an alias of their targets before it exists.
+        // A derived visibility group the session creates inherits each missing
+        // partition's initialization-group flags and weights, so it aliases
+        // targets writing those variables before it exists.
         let creating: Vec<String> = targets
             .iter()
             .filter(|target| {
-                creatable
-                    && target.create
+                target.create
+                    && created_variable_name(target.role, &target.data_group, is_msv4).is_some()
                     && catalogue
                         .partitions
                         .iter()
@@ -297,7 +303,7 @@ impl UpdateSession {
             .collect();
         let targets = targets
             .iter()
-            .map(|target| resolve(catalogue, target, creatable, is_msv4, &creating))
+            .map(|target| resolve(catalogue, target, is_msv4, &creating))
             .collect::<Result<Vec<_>, _>>()?;
         match &store {
             Store::V2(update) => update.preflight(&targets)?,
@@ -445,25 +451,7 @@ impl UpdateSession {
         request: &AccessRequest,
         targets: &[usize],
     ) -> Result<Box<dyn Updater + '_>, ObservationError> {
-        let bound = targets
-            .iter()
-            .map(|&index| {
-                self.targets
-                    .get(index)
-                    .ok_or_else(|| request_error(format!("the session has no target {index}")))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        for (index, target) in bound.iter().enumerate() {
-            if bound[..index]
-                .iter()
-                .any(|earlier| earlier.variable == target.variable)
-            {
-                return Err(request_error(format!(
-                    "two bound targets write {}; bind it once",
-                    target.variable
-                )));
-            }
-        }
+        let bound = self.resolve_bound_targets(targets)?;
         // A weight write replaces stored weights: patches made from 1/σ²
         // weights would write sigmas as weights unannounced. Refused here
         // when the request would make them (an MSv4's fallback reads the
@@ -505,14 +493,26 @@ impl UpdateSession {
     ///
     /// # Errors
     ///
-    /// As [`Self::updater`] for an unknown target or a request the
-    /// observation cannot estimate; a storage error when the store's
+    /// As [`Self::updater`] for an unknown or duplicate target or a request
+    /// the observation cannot estimate; a storage error when the store's
     /// layout cannot be read.
     pub fn write_bytes(
         &self,
         request: &AccessRequest,
         targets: &[usize],
     ) -> Result<usize, ObservationError> {
+        let bound = self.resolve_bound_targets(targets)?;
+        match &self.store {
+            Store::V2(update) => update.write_bytes(request, &bound),
+            #[cfg(feature = "msv4")]
+            Store::V4(update) => update.write_bytes(request, &bound, &self.targets),
+        }
+    }
+
+    fn resolve_bound_targets(
+        &self,
+        targets: &[usize],
+    ) -> Result<Vec<&ResolvedTarget>, ObservationError> {
         let bound = targets
             .iter()
             .map(|&index| {
@@ -521,11 +521,18 @@ impl UpdateSession {
                     .ok_or_else(|| request_error(format!("the session has no target {index}")))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        match &self.store {
-            Store::V2(update) => update.write_bytes(request, &bound),
-            #[cfg(feature = "msv4")]
-            Store::V4(update) => update.write_bytes(request, &bound, &self.targets),
+        for (index, target) in bound.iter().enumerate() {
+            if bound[..index]
+                .iter()
+                .any(|earlier| earlier.variable == target.variable)
+            {
+                return Err(request_error(format!(
+                    "two bound targets write {}; bind it once",
+                    target.variable
+                )));
+            }
         }
+        Ok(bound)
     }
 
     /// Claim `units` for a new updater ([`Claims::claim`]).
@@ -542,50 +549,76 @@ impl UpdateSession {
     }
 }
 
+fn role_variable(group: &casa_observation::DataGroupEntry, role: WritableRole) -> &str {
+    match role {
+        WritableRole::Visibilities => &group.visibilities,
+        WritableRole::Flags => &group.flags,
+        WritableRole::Weights => &group.weights,
+    }
+}
+
 /// `target` resolved against `catalogue`: the variable it writes in every
 /// partition that has its group, and the other groups reading it, those
 /// the session is `creating` included.
 fn resolve(
     catalogue: &Catalogue,
     target: &UpdateTarget,
-    creatable: bool,
     is_msv4: bool,
     creating: &[String],
 ) -> Result<ResolvedTarget, ObservationError> {
     let mut variable: Option<String> = None;
     let mut aliases: Vec<String> = Vec::new();
+    let mut missing_partition = false;
     for entry in &catalogue.partitions {
         let Some((_, group)) = entry.data_group(&target.data_group) else {
+            missing_partition = true;
             continue;
         };
-        let of = |group: &casa_observation::DataGroupEntry| match target.role {
-            WritableRole::Visibilities => group.visibilities.clone(),
-            WritableRole::Flags => group.flags.clone(),
-            WritableRole::Weights => group.weights.clone(),
-        };
-        let name = of(group);
-        if variable.as_ref().is_some_and(|known| *known != name) {
+        let name = role_variable(group, target.role);
+        if variable.as_deref().is_some_and(|known| known != name) {
             return Err(ObservationError::Unsupported {
                 what: "a target whose variable differs between partitions",
             });
         }
         for other in &entry.data_groups {
             if other.name != target.data_group
-                && of(other) == name
+                && role_variable(other, target.role) == name
                 && !aliases.contains(&other.name)
             {
                 aliases.push(other.name.clone());
             }
         }
-        variable = Some(name);
+        if variable.is_none() {
+            variable = Some(name.to_owned());
+        }
     }
     let (variable, created) = match variable {
-        Some(variable) => (variable, false),
-        None => (created_variable(target, creatable, is_msv4)?, true),
+        Some(existing)
+            if missing_partition && target.create && target.role == WritableRole::Visibilities =>
+        {
+            let expected = created_variable(target, is_msv4)?;
+            if existing != expected {
+                return Err(ObservationError::Unsupported {
+                    what: "a target whose variable differs between partitions",
+                });
+            }
+            (existing, true)
+        }
+        Some(existing) => (existing, false),
+        None => (created_variable(target, is_msv4)?, true),
     };
     if target.role != WritableRole::Visibilities {
         for group in creating {
-            if *group != target.data_group && !aliases.contains(group) {
+            if *group == target.data_group || aliases.contains(group) {
+                continue;
+            }
+            let shares_variable = catalogue.partitions.iter().any(|entry| {
+                entry.data_group(group).is_none()
+                    && entry.initialization_group().is_some_and(|(_, template)| {
+                        role_variable(template, target.role) == variable
+                    })
+            });
+            if shares_variable {
                 aliases.push(group.clone());
             }
         }
@@ -607,36 +640,35 @@ fn resolve(
     })
 }
 
+fn created_variable_name(
+    role: WritableRole,
+    data_group: &str,
+    is_msv4: bool,
+) -> Option<&'static str> {
+    match (role, data_group, is_msv4) {
+        (WritableRole::Visibilities, "corrected", false) => Some("CORRECTED_DATA"),
+        (WritableRole::Visibilities, "model", false) => Some("MODEL_DATA"),
+        (WritableRole::Visibilities, "corrected", true) => Some("VISIBILITY_CORRECTED"),
+        (WritableRole::Visibilities, "model", true) => Some("VISIBILITY_MODEL"),
+        _ => None,
+    }
+}
+
 /// The column a target creates, where the store can add one: the
 /// visibilities of `corrected` or `model` (the MSv2 updater says how each
 /// is seeded).
-fn created_variable(
-    target: &UpdateTarget,
-    creatable: bool,
-    is_msv4: bool,
-) -> Result<String, ObservationError> {
-    let column = match (target.role, target.data_group.as_str(), is_msv4) {
-        (WritableRole::Visibilities, "corrected", false) => "CORRECTED_DATA",
-        (WritableRole::Visibilities, "model", false) => "MODEL_DATA",
-        (WritableRole::Visibilities, "corrected", true) => "VISIBILITY_CORRECTED",
-        (WritableRole::Visibilities, "model", true) => "VISIBILITY_MODEL",
-        _ => {
-            return Err(request_error(format!(
-                "no partition has data group {}",
-                target.data_group
-            )));
-        }
+fn created_variable(target: &UpdateTarget, is_msv4: bool) -> Result<String, ObservationError> {
+    let Some(column) = created_variable_name(target.role, &target.data_group, is_msv4) else {
+        return Err(request_error(format!(
+            "no partition has data group {}",
+            target.data_group
+        )));
     };
     if !target.create {
         return Err(request_error(format!(
             "no partition has data group {}; declare the target with create to add {column}",
             target.data_group
         )));
-    }
-    if !creatable {
-        return Err(ObservationError::Unsupported {
-            what: "adding a data group to an MSv4 store",
-        });
     }
     Ok(column.to_string())
 }
@@ -709,6 +741,130 @@ mod claim_tests {
         claims.claim(vec![unit("DATA", 0..3)]).expect("released");
         claims.release(second);
         assert!(claims.meeting(&key("FLAG"), &(0..9)).is_none());
+        // An empty query range inside a held range must not report a conflict.
+        assert!(claims.meeting(&key("DATA"), &(1..1)).is_none());
+    }
+
+    #[test]
+    fn partial_partition_creation_marks_created_and_limits_aliases_to_shared_variables() {
+        use casa_core::measures::direction::DirectionRef;
+        use casa_core::measures::frequency::FrequencyRef;
+        use casa_core::measures::{EpochRef, MjdHighPrec};
+        use casa_observation::{
+            AliasScope, DataGroupEntry, ObservationId, PartitionEntry, UvwFrame, VisibilityUnits,
+            WindowId,
+        };
+
+        let make_group = |name: &str, vis: &str, flags: &str, weights: &str| DataGroupEntry {
+            name: name.to_owned(),
+            visibilities: vis.to_owned(),
+            flags: flags.to_owned(),
+            weights: weights.to_owned(),
+            uvw: "UVW".to_owned(),
+            units: VisibilityUnits::Undeclared,
+            uvw_frame: UvwFrame {
+                effective: DirectionRef::J2000,
+                stored_label: Some(DirectionRef::J2000),
+            },
+        };
+        let make_partition = |groups: Vec<DataGroupEntry>| PartitionEntry {
+            spectral_window: "spw0".to_owned(),
+            window: WindowId(0),
+            frequencies_hz: vec![1.0e9],
+            frequency_frame: FrequencyRef::TOPO,
+            channel_widths_hz: vec![1.0e6],
+            correlations: vec![],
+            intents: vec![],
+            observation: ObservationId(0),
+            feeds: None,
+            fields: vec![],
+            scans: vec![],
+            baselines: vec![],
+            time_scale: EpochRef::UTC,
+            time_origin: MjdHighPrec::new(0.0, 0.0),
+            data_groups: groups,
+            receptors: BTreeMap::new(),
+            states: vec![],
+            processor: None,
+        };
+
+        let catalogue = Catalogue {
+            partitions: vec![
+                make_partition(vec![
+                    make_group("base", "VISIBILITY", "FLAG", "WEIGHT"),
+                    make_group("model", "VISIBILITY_MODEL", "FLAG", "WEIGHT"),
+                    make_group(
+                        "custom",
+                        "VISIBILITY_CUSTOM",
+                        "FLAG_CUSTOM",
+                        "WEIGHT_CUSTOM",
+                    ),
+                ]),
+                make_partition(vec![
+                    make_group("base", "VISIBILITY", "FLAG", "WEIGHT"),
+                    make_group(
+                        "custom",
+                        "VISIBILITY_CUSTOM",
+                        "FLAG_CUSTOM",
+                        "WEIGHT_CUSTOM",
+                    ),
+                ]),
+            ],
+            ..Catalogue::default()
+        };
+
+        // Partial-partition creation of "model" must report created = true.
+        let model_create = UpdateTarget {
+            create: true,
+            ..UpdateTarget::new("model", WritableRole::Visibilities)
+        };
+        let creating = vec!["model".to_owned()];
+        let resolved_model = resolve(&catalogue, &model_create, true, &creating).unwrap();
+        assert!(resolved_model.created);
+        assert_eq!(resolved_model.variable, "VISIBILITY_MODEL");
+
+        // Unsupported group name with create: true missing in partition 1 must fail.
+        let bad_create = UpdateTarget {
+            create: true,
+            ..UpdateTarget::new("custom", WritableRole::Visibilities)
+        };
+        let bad_catalogue = Catalogue {
+            partitions: vec![
+                make_partition(vec![
+                    make_group("base", "VISIBILITY", "FLAG", "WEIGHT"),
+                    make_group(
+                        "custom",
+                        "VISIBILITY_CUSTOM",
+                        "FLAG_CUSTOM",
+                        "WEIGHT_CUSTOM",
+                    ),
+                ]),
+                make_partition(vec![make_group("base", "VISIBILITY", "FLAG", "WEIGHT")]),
+            ],
+            ..Catalogue::default()
+        };
+        assert!(matches!(
+            resolve(&bad_catalogue, &bad_create, true, &[]),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        // Creating "model" inherits base's FLAG, NOT custom's independent FLAG_CUSTOM.
+        let custom_flags = UpdateTarget {
+            aliases: AliasScope::Refuse,
+            ..UpdateTarget::new("custom", WritableRole::Flags)
+        };
+        let resolved_custom_flags = resolve(&catalogue, &custom_flags, true, &creating).unwrap();
+        assert!(resolved_custom_flags.aliases.is_empty());
+
+        // Writing base's FLAG does alias the existing/creating "model" group and is refused under Refuse.
+        let base_flags = UpdateTarget {
+            aliases: AliasScope::Refuse,
+            ..UpdateTarget::new("base", WritableRole::Flags)
+        };
+        assert!(matches!(
+            resolve(&catalogue, &base_flags, true, &creating),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
     }
 }
 
@@ -998,5 +1154,25 @@ mod tests {
             "{failed:?}"
         );
         assert_eq!(contents(&path), before);
+    }
+
+    #[test]
+    fn write_bytes_rejects_duplicate_target_binding() {
+        let root = tempfile::tempdir().expect("root");
+        let path = fixture(root.path());
+        let session = open_update(
+            &path,
+            &OpenOptions::default(),
+            &[UpdateTarget::new("base", WritableRole::Visibilities)],
+        )
+        .expect("session");
+        let req = request(session.observation());
+        let err = session
+            .write_bytes(&req, &[0, 0])
+            .expect_err("duplicate targets writing the same variable must fail");
+        assert!(
+            matches!(err, ObservationError::InvalidRequest { ref reason } if reason.contains("bind it once")),
+            "{err:?}"
+        );
     }
 }

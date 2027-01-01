@@ -28,7 +28,7 @@ impl Table {
         let Some(path) = self.path() else {
             return Ok(false);
         };
-        if self.inner.rows_are_loaded() {
+        if self.inner.rows_are_loaded() || !self.virtual_bindings.is_empty() {
             return Ok(false);
         }
         let has_records = schema
@@ -61,7 +61,7 @@ impl Table {
         let Some(path) = self.path() else {
             return self.memory_copy_from_rows(indices);
         };
-        if self.inner.rows_are_loaded() {
+        if self.inner.rows_are_loaded() || !self.virtual_bindings.is_empty() {
             return self.memory_copy_from_rows(indices);
         }
         let has_records = schema
@@ -133,10 +133,12 @@ impl Table {
         }
         let table = match self.inner.retained_copy_descriptor() {
             Some(descriptor) => Cow::Borrowed(descriptor),
-            None => match read_table_dat_dispatch(&path.join("table.dat"))? {
-                TableDatResult::Plain(descriptor) => Cow::Owned(descriptor),
-                TableDatResult::Ref(_) | TableDatResult::Concat(_) => return Ok(None),
-            },
+            None => {
+                match read_table_dat_dispatch(&path.join(crate::storage::TABLE_CONTROL_FILE))? {
+                    TableDatResult::Plain(descriptor) => Cow::Owned(descriptor),
+                    TableDatResult::Ref(_) | TableDatResult::Concat(_) => return Ok(None),
+                }
+            }
         };
         if !can_project_plain_copy(&table) {
             return Ok(None);
@@ -182,7 +184,7 @@ impl Table {
                 row_count: source.len(),
             })?;
             rows.push(row.clone());
-            undefined.push(source_undefined[row_index].clone());
+            undefined.push(source_undefined.get(row_index).cloned().unwrap_or_default());
         }
         Ok(self.memory_copy(rows, undefined))
     }
@@ -193,7 +195,7 @@ impl Table {
         }
         for path in self.cache_plain_table_paths()? {
             if let TableDatResult::Plain(descriptor) =
-                read_table_dat_dispatch(&path.join("table.dat"))?
+                read_table_dat_dispatch(&path.join(crate::storage::TABLE_CONTROL_FILE))?
                 && !can_project_plain_copy(&descriptor)
             {
                 return Ok(false);
@@ -471,5 +473,33 @@ mod tests {
         }
         assert!(table.inner.has_loaded_rows());
         assert!(!table.can_project_rows().unwrap());
+    }
+
+    #[test]
+    fn can_project_rows_is_false_when_unpersisted_virtual_binding_is_added_to_lazy_table() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int64),
+            ColumnSchema::scalar("computed", PrimitiveType::Int64),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("id", Value::Scalar(ScalarValue::Int64(5))),
+                RecordField::new("computed", Value::Scalar(ScalarValue::Int64(0))),
+            ]))
+            .unwrap();
+        let disk = tempfile::tempdir().unwrap();
+        let options = TableOptions::new(disk.path());
+        table.save(options.clone()).unwrap();
+
+        let mut lazy = Table::open(options).unwrap();
+        assert!(lazy.can_project_rows().unwrap());
+        lazy.bind_taql_column("computed", "id + 10").unwrap();
+        assert!(!lazy.inner.has_loaded_rows());
+        assert!(!lazy.can_project_rows().unwrap());
+        let copied = lazy.to_memory_rows(&[0]).unwrap();
+        assert!(lazy.inner.has_loaded_rows());
+        assert_eq!(copied.row_count(), 1);
     }
 }
