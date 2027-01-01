@@ -35,7 +35,7 @@ use zarrs::array::{Array, ArrayMetadata};
 use zarrs::storage::StoreKey;
 
 use super::decode::fill_nd_slice;
-use crate::observation_io::msv4::metadata::{max_chunk_charge, storage};
+use crate::observation_io::msv4::metadata::{invalid, max_chunk_charge, storage};
 
 const BLOSC_HEADER_LEN: usize = 16;
 const BLOSC_VERSION_FORMAT: u8 = 2;
@@ -92,6 +92,7 @@ pub(super) fn classify_array_codec<S: ?Sized>(array: &Array<S>, element_bytes: u
     if !v3.storage_transformers.is_empty()
         || array.data_type().is_optional()
         || array.data_type().fixed_size() != Some(element_bytes)
+        || array.fill_value().size() != element_bytes
         || !array.codecs().array_to_array_codecs().is_empty()
     {
         return FastCodec::Fallback;
@@ -110,21 +111,25 @@ pub(super) fn classify_array_codec<S: ?Sized>(array: &Array<S>, element_bytes: u
     }
 }
 
-fn bytes_endian_is_native(config: Option<&zarrs::metadata::Configuration>, elem: usize) -> bool {
+pub(super) fn bytes_endian_is_native(
+    config: Option<&zarrs::metadata::Configuration>,
+    elem: usize,
+) -> bool {
     if elem <= 1 {
         return true;
     }
-    let endian = config
-        .and_then(|cfg| cfg.get("endian"))
-        .and_then(Value::as_str);
-    if cfg!(target_endian = "little") {
-        matches!(endian, None | Some("little"))
+    let native = if cfg!(target_endian = "little") {
+        "little"
     } else {
-        matches!(endian, Some("big"))
+        "big"
+    };
+    match config.and_then(|cfg| cfg.get("endian")) {
+        None => cfg!(target_endian = "little"),
+        Some(value) => value.as_str() == Some(native),
     }
 }
 
-fn classify_blosc_config(config: Option<&zarrs::metadata::Configuration>) -> FastCodec {
+pub(super) fn classify_blosc_config(config: Option<&zarrs::metadata::Configuration>) -> FastCodec {
     let Some(cfg) = config else {
         return FastCodec::Fallback;
     };
@@ -140,11 +145,12 @@ fn classify_blosc_config(config: Option<&zarrs::metadata::Configuration>) -> Fas
         Some("shuffle") => true,
         _ => return FastCodec::Fallback,
     };
-    let blocksize = cfg.get("blocksize").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let blocksize_cap = if blocksize == 0 {
-        STREAM_BLOCK_CAP
-    } else {
-        blocksize
+    let blocksize_cap = match cfg.get("blocksize").and_then(Value::as_u64) {
+        None | Some(0) => STREAM_BLOCK_CAP,
+        Some(bs) => match usize::try_from(bs) {
+            Ok(bs) => bs.max(BLOSC_MIN_BUFFERSIZE),
+            Err(_) => return FastCodec::Fallback,
+        },
     };
     FastCodec::Blosc(BloscMeta {
         byte_shuffled,
@@ -157,7 +163,7 @@ impl FastCodec {
     /// The partial decoder can keep a chunk and two copies of its time
     /// slab. A shuffled Blosc chunk that fits one block already has space
     /// for all three buffers. Otherwise use a single decoded chunk.
-    pub(super) fn needs_whole_fallback(self, raw: usize) -> bool {
+    fn needs_whole_fallback(self, raw: usize) -> bool {
         match self {
             Self::Blosc(meta) => !meta.byte_shuffled || raw > meta.blocksize_cap,
             Self::Zstd => true,
@@ -241,6 +247,7 @@ fn streaming_bytes(codec: FastCodec, raw: usize) -> usize {
 /// (eliminating per-chunk `mmap`/page-fault/`munmap` syscalls) and are deterministically
 /// dropped when the batch decode returns.
 pub(super) struct DecodeScratch {
+    codec: Option<FastCodec>,
     compressed: Vec<u8>,
     block_buf: Vec<u8>,
     unshuffle_buf: Vec<u8>,
@@ -250,10 +257,22 @@ pub(super) struct DecodeScratch {
 impl DecodeScratch {
     pub(super) fn new() -> Self {
         Self {
+            codec: None,
             compressed: Vec::new(),
             block_buf: Vec::new(),
             unshuffle_buf: Vec::new(),
             zstd_dctx: None,
+        }
+    }
+
+    fn clear(&mut self) {
+        *self = Self::new();
+    }
+
+    fn prepare_for(&mut self, codec: FastCodec) {
+        if self.codec != Some(codec) {
+            self.clear();
+            self.codec = Some(codec);
         }
     }
 
@@ -326,7 +345,14 @@ impl Drop for ScratchLease<'_> {
     }
 }
 
-fn is_contiguous_usize(start: &[usize], shape: &[usize], full: &[usize]) -> bool {
+/// Overflow-checked byte count for a C-contiguous tensor of `shape` and `element_bytes`.
+pub(super) fn checked_byte_len(shape: &[usize], element_bytes: usize) -> Option<usize> {
+    shape
+        .iter()
+        .try_fold(element_bytes, |acc, &dim| acc.checked_mul(dim))
+}
+
+pub(super) fn is_contiguous_usize(start: &[usize], shape: &[usize], full: &[usize]) -> bool {
     let Some(first_multi) = shape.iter().position(|&len| len > 1) else {
         return true;
     };
@@ -335,7 +361,7 @@ fn is_contiguous_usize(start: &[usize], shape: &[usize], full: &[usize]) -> bool
 
 /// Byte-extraction plan mapping uncompressed chunk offsets `[0..chunk_bytes)` into `dst`.
 #[derive(Clone, Copy, Debug)]
-enum ChunkExtractPlan {
+pub(super) enum ChunkExtractPlan {
     /// One contiguous byte interval `[src_start..src_end)` copied to `dst[dst_base..]`.
     Contiguous {
         src_start: usize,
@@ -356,7 +382,7 @@ enum ChunkExtractPlan {
 }
 
 impl ChunkExtractPlan {
-    fn build(
+    pub(super) fn build(
         phys_shape: &[usize],
         rel_start: &[usize],
         copy_shape: &[usize],
@@ -364,6 +390,22 @@ impl ChunkExtractPlan {
         dst_off: &[usize],
         element_bytes: usize,
     ) -> Option<Self> {
+        let rank = phys_shape.len();
+        if rel_start.len() != rank
+            || copy_shape.len() != rank
+            || dst_shape.len() != rank
+            || dst_off.len() != rank
+            || element_bytes == 0
+        {
+            return None;
+        }
+        for axis in 0..rank {
+            if rel_start[axis].checked_add(copy_shape[axis])? > phys_shape[axis]
+                || dst_off[axis].checked_add(copy_shape[axis])? > dst_shape[axis]
+            {
+                return None;
+            }
+        }
         if copy_shape.contains(&0) {
             return Some(Self::Contiguous {
                 src_start: 0,
@@ -374,18 +416,20 @@ impl ChunkExtractPlan {
         if is_contiguous_usize(rel_start, copy_shape, phys_shape)
             && is_contiguous_usize(dst_off, copy_shape, dst_shape)
         {
-            let src_start = flat_byte_offset(phys_shape, rel_start, element_bytes);
-            let dst_base = flat_byte_offset(dst_shape, dst_off, element_bytes);
-            let len = copy_shape.iter().product::<usize>() * element_bytes;
+            let src_start = flat_byte_offset(phys_shape, rel_start, element_bytes)?;
+            let dst_base = flat_byte_offset(dst_shape, dst_off, element_bytes)?;
+            let len = checked_byte_len(copy_shape, element_bytes)?;
+            let src_end = src_start.checked_add(len)?;
+            dst_base.checked_add(len)?;
             return Some(Self::Contiguous {
                 src_start,
-                src_end: src_start + len,
+                src_end,
                 dst_base,
             });
         }
         // 4D MSv4 cube [time, baseline, frequency, polarization] with full baseline & pol axes
         // and a narrow channel slice (possibly spanning multiple frequency chunks in dst).
-        if phys_shape.len() == 4
+        if rank == 4
             && rel_start[1] == 0
             && copy_shape[1] == phys_shape[1]
             && rel_start[3] == 0
@@ -395,14 +439,25 @@ impl ChunkExtractPlan {
             && dst_off[3] == 0
             && dst_shape[3] == phys_shape[3]
         {
-            let first_row = rel_start[0] * phys_shape[1];
-            let row_count = copy_shape[0] * phys_shape[1];
-            let pol_bytes = phys_shape[3] * element_bytes;
-            let src_row_stride = phys_shape[2] * pol_bytes;
-            let in_row_off = rel_start[2] * pol_bytes;
-            let in_row_len = copy_shape[2] * pol_bytes;
-            let dst_row_stride = dst_shape[2] * pol_bytes;
-            let dst_base = (dst_off[0] * dst_shape[1]) * dst_row_stride + dst_off[2] * pol_bytes;
+            let first_row = rel_start[0].checked_mul(phys_shape[1])?;
+            let row_count = copy_shape[0].checked_mul(phys_shape[1])?;
+            let pol_bytes = phys_shape[3].checked_mul(element_bytes)?;
+            let src_row_stride = phys_shape[2].checked_mul(pol_bytes)?;
+            let in_row_off = rel_start[2].checked_mul(pol_bytes)?;
+            let in_row_len = copy_shape[2].checked_mul(pol_bytes)?;
+            let dst_row_stride = dst_shape[2].checked_mul(pol_bytes)?;
+            let dst_base = dst_off[0]
+                .checked_mul(dst_shape[1])?
+                .checked_mul(dst_row_stride)?
+                .checked_add(dst_off[2].checked_mul(pol_bytes)?)?;
+            if src_row_stride == 0 {
+                return None;
+            }
+            first_row
+                .checked_add(row_count)?
+                .checked_mul(src_row_stride)?;
+            in_row_off.checked_add(in_row_len)?;
+            dst_base.checked_add(row_count.checked_mul(dst_row_stride)?)?;
             return Some(Self::StridedRows {
                 first_row,
                 row_count,
@@ -441,7 +496,10 @@ impl ChunkExtractPlan {
         }
     }
 
-    fn overlaps(&self, blk_start: usize, blk_end: usize) -> bool {
+    pub(super) fn overlaps(&self, blk_start: usize, blk_end: usize) -> bool {
+        if blk_start >= blk_end {
+            return false;
+        }
         match *self {
             Self::Contiguous {
                 src_start, src_end, ..
@@ -471,7 +529,7 @@ impl ChunkExtractPlan {
         }
     }
 
-    fn extract_interval(&self, block: &[u8], blk_start: usize, dst: &mut [u8]) {
+    pub(super) fn extract_interval(&self, block: &[u8], blk_start: usize, dst: &mut [u8]) {
         let blk_end = blk_start + block.len();
         match *self {
             Self::Contiguous {
@@ -520,12 +578,12 @@ impl ChunkExtractPlan {
     }
 }
 
-fn flat_byte_offset(shape: &[usize], indices: &[usize], element_bytes: usize) -> usize {
+fn flat_byte_offset(shape: &[usize], indices: &[usize], element_bytes: usize) -> Option<usize> {
     let mut flat = 0usize;
     for (&idx, &extent) in indices.iter().zip(shape) {
-        flat = flat * extent + idx;
+        flat = flat.checked_mul(extent)?.checked_add(idx)?;
     }
-    flat * element_bytes
+    flat.checked_mul(element_bytes)
 }
 
 fn read_exact_at_file(file: &File, offset: u64, dst: &mut [u8]) -> Result<(), ObservationError> {
@@ -544,6 +602,12 @@ fn read_exact_at_file(file: &File, offset: u64, dst: &mut [u8]) -> Result<(), Ob
     }
 }
 
+fn checked_file_offset(base: u64, delta: usize) -> Result<u64, ObservationError> {
+    let delta = u64::try_from(delta).map_err(|_| invalid("chunk file offset overflows u64"))?;
+    base.checked_add(delta)
+        .ok_or_else(|| invalid("chunk file offset overflows u64"))
+}
+
 /// Read an uncompressed (or `BLOSC_MEMCPYED`) payload starting at `payload_offset` in `file`
 /// directly into `dst` according to `plan`.
 fn read_raw_payload(
@@ -560,11 +624,8 @@ fn read_raw_payload(
             dst_base,
         } => {
             let len = src_end - src_start;
-            read_exact_at_file(
-                file,
-                payload_offset + src_start as u64,
-                &mut dst[dst_base..dst_base + len],
-            )
+            let off = checked_file_offset(payload_offset, src_start)?;
+            read_exact_at_file(file, off, &mut dst[dst_base..dst_base + len])
         }
         ChunkExtractPlan::StridedRows {
             first_row,
@@ -584,8 +645,10 @@ fn read_raw_payload(
             // 256 KiB sequential window reads.
             if src_row_stride >= 8192 && in_row_len.saturating_mul(4) < src_row_stride {
                 for i in 0..row_count {
-                    let off =
-                        payload_offset + ((first_row + i) * src_row_stride + in_row_off) as u64;
+                    let off = checked_file_offset(
+                        payload_offset,
+                        (first_row + i) * src_row_stride + in_row_off,
+                    )?;
                     let d = dst_base + i * dst_row_stride;
                     read_exact_at_file(file, off, &mut dst[d..d + in_row_len])?;
                 }
@@ -596,7 +659,8 @@ fn read_raw_payload(
             while pos < end {
                 let step = (end - pos).min(UNCOMPRESSED_WINDOW_BYTES);
                 let win = DecodeScratch::ensure_buf(&mut scratch.block_buf, step);
-                read_exact_at_file(file, payload_offset + pos as u64, win)?;
+                let off = checked_file_offset(payload_offset, pos)?;
+                read_exact_at_file(file, off, win)?;
                 plan.extract_interval(win, pos, dst);
                 pos += step;
             }
@@ -616,26 +680,44 @@ fn read_raw_region(
     element_bytes: usize,
     scratch: &mut DecodeScratch,
 ) -> Result<(), ObservationError> {
-    debug_assert!(copy_shape.len() >= 2);
-    let src_stride = src_shape[1..].iter().product::<usize>() * element_bytes;
-    let dst_stride = dst_shape[1..].iter().product::<usize>() * element_bytes;
+    if copy_shape.len() < 2 {
+        return Err(invalid("raw strided region requires at least 2 dimensions"));
+    }
+    let src_stride = checked_byte_len(&src_shape[1..], element_bytes)
+        .filter(|&s| s > 0)
+        .ok_or_else(|| invalid("chunk stride overflows usize"))?;
+    let dst_stride = checked_byte_len(&dst_shape[1..], element_bytes)
+        .ok_or_else(|| invalid("destination stride overflows usize"))?;
     if copy_shape[2..] == src_shape[2..] && copy_shape[2..] == dst_shape[2..] {
+        let in_row_len = checked_byte_len(&copy_shape[1..], element_bytes)
+            .ok_or_else(|| invalid("row copy length overflows usize"))?;
         let rows = ChunkExtractPlan::StridedRows {
             first_row: 0,
             row_count: copy_shape[0],
             src_row_stride: src_stride,
             in_row_off: 0,
-            in_row_len: copy_shape[1..].iter().product::<usize>() * element_bytes,
+            in_row_len,
             dst_base: 0,
             dst_row_stride: dst_stride,
         };
-        return read_raw_payload(file, origin as u64, &rows, dst, scratch);
+        let origin_u64 =
+            u64::try_from(origin).map_err(|_| invalid("chunk file offset overflows u64"))?;
+        return read_raw_payload(file, origin_u64, &rows, dst, scratch);
     }
     for i in 0..copy_shape[0] {
+        let next_origin = origin
+            .checked_add(
+                i.checked_mul(src_stride)
+                    .ok_or_else(|| invalid("chunk offset overflows usize"))?,
+            )
+            .ok_or_else(|| invalid("chunk offset overflows usize"))?;
+        let dst_off = i
+            .checked_mul(dst_stride)
+            .ok_or_else(|| invalid("destination offset overflows usize"))?;
         read_raw_region(
             file,
-            (origin + i * src_stride, &src_shape[1..]),
-            (&mut dst[i * dst_stride..], &dst_shape[1..]),
+            (next_origin, &src_shape[1..]),
+            (&mut dst[dst_off..], &dst_shape[1..]),
             &copy_shape[1..],
             element_bytes,
             scratch,
@@ -693,6 +775,17 @@ fn parse_blosc_header(
     })
 }
 
+fn read_lz4_ext_len(src: &[u8], ip: &mut usize, mut len: usize) -> Option<usize> {
+    loop {
+        let &b = src.get(*ip)?;
+        *ip += 1;
+        len = len.checked_add(usize::from(b))?;
+        if b != 255 {
+            return Some(len);
+        }
+    }
+}
+
 /// Fast pure-Rust LZ4 raw block decoder for high-compression blocks (e.g. MSv4
 /// `WEIGHT` and `FLAG` chunks).
 ///
@@ -702,7 +795,7 @@ fn parse_blosc_header(
 /// forwarding stalls on Apple Silicon and modern x86 cores. Expanding short
 /// repeating offsets into a 128-byte stack tile eliminates the store-forwarding
 /// hazard and runs at full SIMD store bandwidth.
-fn decompress_lz4_rle(src: &[u8], dst: &mut [u8]) -> bool {
+pub(super) fn decompress_lz4_rle(src: &[u8], dst: &mut [u8]) -> bool {
     let mut ip = 0usize;
     let mut op = 0usize;
     let src_len = src.len();
@@ -712,21 +805,12 @@ fn decompress_lz4_rle(src: &[u8], dst: &mut [u8]) -> bool {
         ip += 1;
         let mut lit_len = usize::from(token >> 4);
         if lit_len == 15 {
-            loop {
-                let Some(&b) = src.get(ip) else {
-                    return false;
-                };
-                ip += 1;
-                lit_len = match lit_len.checked_add(usize::from(b)) {
-                    Some(v) => v,
-                    None => return false,
-                };
-                if b != 255 {
-                    break;
-                }
-            }
+            let Some(v) = read_lz4_ext_len(src, &mut ip, lit_len) else {
+                return false;
+            };
+            lit_len = v;
         }
-        if ip.saturating_add(lit_len) > src_len || op.saturating_add(lit_len) > dst_len {
+        if lit_len > src_len - ip || lit_len > dst_len - op {
             return false;
         }
         dst[op..op + lit_len].copy_from_slice(&src[ip..ip + lit_len]);
@@ -745,21 +829,12 @@ fn decompress_lz4_rle(src: &[u8], dst: &mut [u8]) -> bool {
         }
         let mut match_len = usize::from(token & 0x0f) + 4;
         if (token & 0x0f) == 15 {
-            loop {
-                let Some(&b) = src.get(ip) else {
-                    return false;
-                };
-                ip += 1;
-                match_len = match match_len.checked_add(usize::from(b)) {
-                    Some(v) => v,
-                    None => return false,
-                };
-                if b != 255 {
-                    break;
-                }
-            }
+            let Some(v) = read_lz4_ext_len(src, &mut ip, match_len) else {
+                return false;
+            };
+            match_len = v;
         }
-        if op.saturating_add(match_len) > dst_len {
+        if match_len > dst_len - op {
             return false;
         }
         if offset == 1 {
@@ -775,8 +850,7 @@ fn decompress_lz4_rle(src: &[u8], dst: &mut [u8]) -> bool {
                 chunk.copy_from_slice(pat);
             }
             let tile_slice = &tile[..tile_len];
-            let out = &mut dst[op..op + match_len];
-            let mut chunks = out.chunks_exact_mut(tile_len);
+            let mut chunks = dst[op..op + match_len].chunks_exact_mut(tile_len);
             for chunk in &mut chunks {
                 chunk.copy_from_slice(tile_slice);
             }
@@ -846,7 +920,7 @@ fn decompress_split(
 }
 
 /// Invert Blosc byte-shuffle on a single block (`typesize` bytes per element).
-fn byte_unshuffle(src: &[u8], dst: &mut [u8], typesize: usize) {
+pub(super) fn byte_unshuffle(src: &[u8], dst: &mut [u8], typesize: usize) {
     let len = src.len();
     debug_assert_eq!(dst.len(), len);
     let elems = len / typesize;
@@ -864,24 +938,25 @@ fn byte_unshuffle(src: &[u8], dst: &mut [u8], typesize: usize) {
 
 /// Determine the file byte range `[read_start..read_end)` covering compressed Blosc blocks
 /// `first_blk..last_blk` (sound even if `bstarts` are non-monotonic from parallel compression).
-fn blosc_blocks_file_span(
+pub(super) fn blosc_blocks_file_span(
     bstarts: &[usize],
     first_blk: usize,
     last_blk: usize,
     cbytes: usize,
 ) -> Option<(usize, usize)> {
-    let min_payload = BLOSC_HEADER_LEN + bstarts.len() * 4;
+    if first_blk >= last_blk || last_blk > bstarts.len() {
+        return None;
+    }
+    let min_payload = bstarts
+        .len()
+        .checked_mul(4)?
+        .checked_add(BLOSC_HEADER_LEN)?;
     if bstarts.iter().any(|&off| off < min_payload || off > cbytes) {
         return None;
     }
-    let is_monotonic = bstarts.windows(2).all(|w| w[0] <= w[1]);
-    if is_monotonic {
+    if bstarts.windows(2).all(|w| w[0] <= w[1]) {
         let start = bstarts[first_blk];
-        let end = if last_blk < bstarts.len() {
-            bstarts[last_blk]
-        } else {
-            cbytes
-        };
+        let end = bstarts.get(last_blk).copied().unwrap_or(cbytes);
         return (start <= end && end <= cbytes).then_some((start, end));
     }
     let mut sorted = bstarts.to_vec();
@@ -891,18 +966,45 @@ fn blosc_blocks_file_span(
     for &off in &bstarts[first_blk..last_blk] {
         min_off = min_off.min(off);
         let pos = sorted.partition_point(|&v| v <= off);
-        let blk_end = sorted.get(pos).copied().unwrap_or(cbytes);
-        max_off = max_off.max(blk_end);
+        max_off = max_off.max(sorted.get(pos).copied().unwrap_or(cbytes));
     }
     (min_off <= max_off && max_off <= cbytes).then_some((min_off, max_off))
 }
 
+fn parse_bstarts(raw: &[u8], bstarts_end: usize, cbytes: usize) -> Option<Vec<usize>> {
+    let mut bstarts = Vec::with_capacity(raw.len() / 4);
+    for chunk in raw.chunks_exact(4) {
+        let off = i32::from_le_bytes(chunk.try_into().expect("4 bytes"));
+        if off < 0 {
+            return None;
+        }
+        let off = off as usize;
+        if off < bstarts_end || off > cbytes {
+            return None;
+        }
+        bstarts.push(off);
+    }
+    Some(bstarts)
+}
+
+fn next_blosc_split<'a>(comp_slice: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
+    let len_end = pos.checked_add(4)?;
+    let hdr = comp_slice.get(*pos..len_end)?;
+    let sc = i32::from_le_bytes(hdr.try_into().expect("4 bytes"));
+    let sc = usize::try_from(sc).ok()?;
+    let data_end = len_end.checked_add(sc)?;
+    let split = comp_slice.get(len_end..data_end)?;
+    *pos = data_end;
+    Some(split)
+}
+
 /// Stream-decode a Blosc chunk file into `dst` according to `plan`.
 /// Returns `Ok(true)` when handled, or `Ok(false)` to fall back to `zarrs`.
-fn decode_blosc_file(
+pub(super) fn decode_blosc_file(
     file: &File,
     file_size: u64,
     expected_nbytes: usize,
+    meta: BloscMeta,
     plan: &ChunkExtractPlan,
     dst: &mut [u8],
     scratch: &mut DecodeScratch,
@@ -922,10 +1024,13 @@ fn decode_blosc_file(
     if active_start >= active_end {
         return Ok(true);
     }
+    if hdr.cbytes > expected_nbytes.saturating_add(BLOSC_HEADER_LEN) {
+        return Ok(false);
+    }
 
     // Fast path 1: BLOSC_MEMCPYED (incompressible chunks such as noisy complex visibilities).
     if (hdr.flags & BLOSC_MEMCPYED) != 0 {
-        if BLOSC_HEADER_LEN + hdr.nbytes != hdr.cbytes {
+        if BLOSC_HEADER_LEN.checked_add(hdr.nbytes) != Some(hdr.cbytes) {
             return Ok(false);
         }
         read_raw_payload(file, BLOSC_HEADER_LEN as u64, plan, dst, scratch)?;
@@ -947,11 +1052,16 @@ fn decode_blosc_file(
             dst_base,
         } = *plan
             && src_end == hdr.nbytes
+            && dst_base
+                .checked_add(hdr.nbytes)
+                .is_some_and(|e| e <= dst.len())
         {
             let comp = DecodeScratch::ensure_buf(&mut scratch.compressed, hdr.cbytes);
-            read_exact_at_file(file, 0, comp)?;
-            // SAFETY: `comp` holds `hdr.cbytes` bytes validated against header; `dst` slice
-            // holds `hdr.nbytes` writable bytes; `numinternalthreads = 1` runs on calling thread.
+            // Keep the validated header rather than re-reading bytes 0..16 (avoids TOCTOU).
+            comp[..BLOSC_HEADER_LEN].copy_from_slice(&hdr_bytes);
+            read_exact_at_file(file, BLOSC_HEADER_LEN as u64, &mut comp[BLOSC_HEADER_LEN..])?;
+            // SAFETY: `comp` starts with the validated `hdr_bytes` (`hdr.cbytes == comp.len()`)
+            // and `dst[dst_base..dst_base + hdr.nbytes]` is in bounds; single-threaded decode.
             let decoded = unsafe {
                 blosc_src::blosc_decompress_ctx(
                     comp.as_ptr().cast::<c_void>(),
@@ -969,9 +1079,22 @@ fn decode_blosc_file(
         return Ok(false);
     }
 
+    // Stay within the per-lane streaming budget computed from metadata.
+    if hdr.blocksize > meta.blocksize_cap
+        || (doshuffle && !meta.byte_shuffled)
+        || (compformat == BLOSC_ZSTD_FORMAT && !meta.uses_zstd)
+    {
+        return Ok(false);
+    }
+
     // Fast path 3: streaming block-by-block Blosc (LZ4/LZ4HC/Zstd, noshuffle or byte-shuffle).
     let nblocks = hdr.nbytes.div_ceil(hdr.blocksize);
-    let bstarts_end = BLOSC_HEADER_LEN + nblocks * 4;
+    let Some(bstarts_bytes) = nblocks.checked_mul(4) else {
+        return Ok(false);
+    };
+    let Some(bstarts_end) = BLOSC_HEADER_LEN.checked_add(bstarts_bytes) else {
+        return Ok(false);
+    };
     if bstarts_end > hdr.cbytes {
         return Ok(false);
     }
@@ -980,43 +1103,34 @@ fn decode_blosc_file(
 
     // Read only the needed compressed range from disk: the whole chunk for whole-time reads
     // (or small files), or just the overlapping blocks for partial time slabs.
-    let mut bstarts_vec = Vec::new();
-    let (base_file_off, comp_len) =
+    let (bstarts_vec, base_file_off, comp_len) =
         if (first_blk == 0 && last_blk == nblocks) || hdr.cbytes <= (256 << 10) {
             let comp = DecodeScratch::ensure_buf(&mut scratch.compressed, hdr.cbytes);
             comp[..BLOSC_HEADER_LEN].copy_from_slice(&hdr_bytes);
             read_exact_at_file(file, BLOSC_HEADER_LEN as u64, &mut comp[BLOSC_HEADER_LEN..])?;
-            bstarts_vec.reserve_exact(nblocks);
-            for j in 0..nblocks {
-                let off = BLOSC_HEADER_LEN + j * 4;
-                let raw = i32::from_le_bytes(comp[off..off + 4].try_into().expect("4 bytes"));
-                if raw < bstarts_end as i32 {
-                    return Ok(false);
-                }
-                bstarts_vec.push(raw as usize);
-            }
-            (0usize, hdr.cbytes)
+            let Some(bstarts) = parse_bstarts(
+                &comp[BLOSC_HEADER_LEN..bstarts_end],
+                bstarts_end,
+                hdr.cbytes,
+            ) else {
+                return Ok(false);
+            };
+            (bstarts, 0usize, hdr.cbytes)
         } else {
-            let mut raw_bstarts = vec![0u8; nblocks * 4];
+            let mut raw_bstarts = vec![0u8; bstarts_bytes];
             read_exact_at_file(file, BLOSC_HEADER_LEN as u64, &mut raw_bstarts)?;
-            bstarts_vec.reserve_exact(nblocks);
-            for j in 0..nblocks {
-                let raw =
-                    i32::from_le_bytes(raw_bstarts[j * 4..j * 4 + 4].try_into().expect("4 bytes"));
-                if raw < bstarts_end as i32 {
-                    return Ok(false);
-                }
-                bstarts_vec.push(raw as usize);
-            }
+            let Some(bstarts) = parse_bstarts(&raw_bstarts, bstarts_end, hdr.cbytes) else {
+                return Ok(false);
+            };
             let Some((span_start, span_end)) =
-                blosc_blocks_file_span(&bstarts_vec, first_blk, last_blk, hdr.cbytes)
+                blosc_blocks_file_span(&bstarts, first_blk, last_blk, hdr.cbytes)
             else {
                 return Ok(false);
             };
             let len = span_end - span_start;
             let comp = DecodeScratch::ensure_buf(&mut scratch.compressed, len);
             read_exact_at_file(file, span_start as u64, comp)?;
-            (span_start, len)
+            (bstarts, span_start, len)
         };
 
     decode_blosc_blocks(
@@ -1050,6 +1164,7 @@ fn decode_blosc_blocks(
         block_buf,
         unshuffle_buf,
         zstd_dctx,
+        ..
     } = scratch;
     let comp_slice = &compressed[..comp_len];
 
@@ -1079,6 +1194,9 @@ fn decode_blosc_blocks(
         } else {
             1
         };
+        if !bsize.is_multiple_of(nsplits) {
+            return Ok(false);
+        }
         let neblock = bsize / nsplits;
         let Some(mut pos) = bstart.checked_sub(base_file_off) else {
             return Ok(false);
@@ -1087,16 +1205,9 @@ fn decode_blosc_blocks(
         if doshuffle {
             let tmp = DecodeScratch::ensure_buf(block_buf, bsize);
             for s in 0..nsplits {
-                if pos + 4 > comp_slice.len() {
+                let Some(split_src) = next_blosc_split(comp_slice, &mut pos) else {
                     return Ok(false);
-                }
-                let sc = i32::from_le_bytes(comp_slice[pos..pos + 4].try_into().expect("4 bytes"));
-                pos += 4;
-                if sc < 0 || pos + sc as usize > comp_slice.len() {
-                    return Ok(false);
-                }
-                let split_src = &comp_slice[pos..pos + sc as usize];
-                pos += sc as usize;
+                };
                 let dst_part = &mut tmp[s * neblock..(s + 1) * neblock];
                 if !decompress_split(compformat, split_src, dst_part, zstd_dctx) {
                     return Ok(false);
@@ -1119,16 +1230,9 @@ fn decode_blosc_blocks(
             }
         } else {
             for s in 0..nsplits {
-                if pos + 4 > comp_slice.len() {
+                let Some(split_src) = next_blosc_split(comp_slice, &mut pos) else {
                     return Ok(false);
-                }
-                let sc = i32::from_le_bytes(comp_slice[pos..pos + 4].try_into().expect("4 bytes"));
-                pos += 4;
-                if sc < 0 || pos + sc as usize > comp_slice.len() {
-                    return Ok(false);
-                }
-                let split_src = &comp_slice[pos..pos + sc as usize];
-                pos += sc as usize;
+                };
                 let s_start = b_start + s * neblock;
                 let s_end = s_start + neblock;
                 if !plan.overlaps(s_start, s_end) {
@@ -1163,7 +1267,7 @@ fn decode_blosc_blocks(
 }
 
 /// Stream-decode a direct `zstd`-compressed chunk file into `dst` according to `plan`.
-fn decode_zstd_file(
+pub(super) fn decode_zstd_file(
     file: &File,
     file_size: u64,
     expected_nbytes: usize,
@@ -1177,6 +1281,12 @@ fn decode_zstd_file(
     let (active_start, active_end) = plan.active_range();
     if active_start >= active_end {
         return Ok(true);
+    }
+    let max_comp = expected_nbytes
+        .saturating_add(expected_nbytes / 128)
+        .saturating_add(4096);
+    if comp_len == 0 || comp_len > max_comp {
+        return Ok(false);
     }
     let comp = DecodeScratch::ensure_buf(&mut scratch.compressed, comp_len);
     read_exact_at_file(file, 0, comp)?;
@@ -1207,6 +1317,23 @@ fn decode_zstd_file(
         ..
     } = scratch;
     let comp_slice = &compressed[..comp_len];
+    let Ok(frame_size) = zstd_safe::find_frame_compressed_size(comp_slice) else {
+        return Ok(false);
+    };
+    let single_frame = frame_size == comp_len;
+    if single_frame
+        && let Ok(Some(content_size)) = zstd_safe::get_frame_content_size(comp_slice)
+        && content_size != expected_nbytes as u64
+    {
+        return Ok(false);
+    }
+    // RFC 8878 §3.1.1.1.1: Frame_Header_Descriptor bit 2 enables the 32-bit content checksum;
+    // never stop early when a checksum is present so libzstd verifies it at frame end.
+    let has_checksum = comp_slice.len() >= 5
+        && comp_slice[..4] == [0x28, 0xB5, 0x2F, 0xFD]
+        && (comp_slice[4] & 0x04) != 0;
+    let allow_early_stop = single_frame && !has_checksum && active_end < expected_nbytes;
+
     let dctx = zstd_dctx.get_or_insert_with(zstd_safe::DCtx::create);
     if dctx.reset(zstd_safe::ResetDirective::SessionOnly).is_err() {
         return Ok(false);
@@ -1214,35 +1341,33 @@ fn decode_zstd_file(
     let out_window = DecodeScratch::ensure_buf(block_buf, ZSTD_STREAM_OUT_BYTES);
     let mut in_buf = zstd_safe::InBuffer::around(comp_slice);
     let mut produced = 0usize;
-    let mut finished = false;
-    while in_buf.pos < comp_len {
+    loop {
+        let prev_pos = in_buf.pos;
         let mut out_buf = zstd_safe::OutBuffer::around(&mut out_window[..]);
         let Ok(hint) = dctx.decompress_stream(&mut out_buf, &mut in_buf) else {
             return Ok(false);
         };
         let written = out_buf.pos();
         if written > 0 {
-            if produced + written > expected_nbytes {
+            let Some(next_produced) = produced.checked_add(written) else {
+                return Ok(false);
+            };
+            if next_produced > expected_nbytes {
                 return Ok(false);
             }
             plan.extract_interval(&out_window[..written], produced, dst);
-            produced += written;
+            produced = next_produced;
         }
-        if hint == 0 {
-            finished = true;
-            if in_buf.pos == comp_len {
-                break;
-            }
+        if hint == 0 && in_buf.pos == comp_len {
+            return Ok(produced == expected_nbytes);
         }
-        // Early stop for partial time slabs once all needed bytes have been extracted.
-        if produced >= active_end && active_end < expected_nbytes {
+        if allow_early_stop && produced >= active_end {
             return Ok(true);
         }
-        if written == 0 && hint != 0 {
+        if written == 0 && in_buf.pos == prev_pos {
             return Ok(false);
         }
     }
-    Ok(finished && produced == expected_nbytes)
 }
 
 /// Attempt to stream-decode one chunk of `array` directly into `destination` without
@@ -1266,6 +1391,7 @@ pub(super) fn try_stream_decode_chunk<S: ?Sized>(
 ) -> Result<bool, ObservationError> {
     let codec = classify_array_codec(array, element_bytes);
     if matches!(codec, FastCodec::Fallback) {
+        scratch.clear();
         return Ok(false);
     }
     let plan = ChunkExtractPlan::build(
@@ -1276,32 +1402,36 @@ pub(super) fn try_stream_decode_chunk<S: ?Sized>(
         dst_off,
         element_bytes,
     );
+    let Some(expected_nbytes) = checked_byte_len(phys_shape, element_bytes) else {
+        scratch.clear();
+        return Ok(false);
+    };
     if plan.is_none() && !matches!(codec, FastCodec::Uncompressed) {
         // zarrs owns the fallback buffers. Release any previous streaming
         // job's retained storage before starting this job on the same lane.
-        *scratch = DecodeScratch::new();
+        scratch.clear();
         return Ok(false);
     }
-    let expected_nbytes = phys_shape.iter().product::<usize>() * element_bytes;
+    scratch.prepare_for(codec);
     let key = array.chunk_key(chunk_indices);
     let Some((file, file_size)) = open_object(&key)? else {
         fill_nd_slice(
             array.fill_value().as_ne_bytes(),
             (destination, dst_shape, dst_off),
             copy_shape,
-        );
+        )?;
         return Ok(true);
     };
-    match (codec, plan) {
+    let handled = match (codec, plan) {
         (FastCodec::Uncompressed, plan) => {
             if file_size != expected_nbytes as u64 {
-                return Ok(false);
-            }
-            if let Some(plan) = plan {
-                read_raw_payload(&file, 0, &plan, destination, scratch)?;
-            } else {
-                let src = flat_byte_offset(phys_shape, rel_start, element_bytes);
-                let dst = flat_byte_offset(dst_shape, dst_off, element_bytes);
+                Ok(false)
+            } else if let Some(plan) = plan {
+                read_raw_payload(&file, 0, &plan, destination, scratch).map(|()| true)
+            } else if let (Some(src), Some(dst)) = (
+                flat_byte_offset(phys_shape, rel_start, element_bytes),
+                flat_byte_offset(dst_shape, dst_off, element_bytes),
+            ) {
                 read_raw_region(
                     &file,
                     (src, phys_shape),
@@ -1309,14 +1439,17 @@ pub(super) fn try_stream_decode_chunk<S: ?Sized>(
                     copy_shape,
                     element_bytes,
                     scratch,
-                )?;
+                )
+                .map(|()| true)
+            } else {
+                Ok(false)
             }
-            Ok(true)
         }
-        (FastCodec::Blosc(_), Some(plan)) => decode_blosc_file(
+        (FastCodec::Blosc(meta), Some(plan)) => decode_blosc_file(
             &file,
             file_size,
             expected_nbytes,
+            meta,
             &plan,
             destination,
             scratch,
@@ -1330,148 +1463,16 @@ pub(super) fn try_stream_decode_chunk<S: ?Sized>(
             scratch,
         ),
         _ => Ok(false),
+    }?;
+    if !handled {
+        scratch.clear();
     }
+    Ok(handled)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extract_plan_handles_strided_block_straddling_and_channel_offset() {
-        // Chunk shape: [2 times, 3 baselines, 5 channels, 2 pols], elem = 4 B
-        // Row stride = 5 * 2 * 4 = 40 B; total chunk = 6 * 40 = 240 B.
-        // Extract times 0..2, channels 1..3 (width 2 => 16 B/row) into dst_shape [2, 3, 4, 2]
-        // at dst_off [0, 0, 1, 0] (simulating multi-frequency-chunk assembly).
-        let phys = [2, 3, 5, 2];
-        let rel_start = [0, 0, 1, 0];
-        let copy_shape = [2, 3, 2, 2];
-        let dst_shape = [2, 3, 4, 2];
-        let dst_off = [0, 0, 1, 0];
-        let elem = 4;
-        let plan =
-            ChunkExtractPlan::build(&phys, &rel_start, &copy_shape, &dst_shape, &dst_off, elem)
-                .expect("strided plan");
-        assert!(matches!(plan, ChunkExtractPlan::StridedRows { .. }));
-
-        let full: Vec<u8> = (0u8..240).collect();
-        let mut dst = vec![0xAAu8; dst_shape.iter().product::<usize>() * elem];
-        // Feed in 17-byte blocks so every row straddles arbitrary block boundaries.
-        let mut pos = 0;
-        while pos < full.len() {
-            let end = (pos + 17).min(full.len());
-            if plan.overlaps(pos, end) {
-                plan.extract_interval(&full[pos..end], pos, &mut dst);
-            }
-            pos = end;
-        }
-        for t in 0..2 {
-            for b in 0..3 {
-                let row = t * 3 + b;
-                let dst_row_base = row * 4 * 2 * elem;
-                // Channels 0 and 3 in dst must stay untouched sentinel 0xAA.
-                assert!(
-                    dst[dst_row_base..dst_row_base + 8]
-                        .iter()
-                        .all(|&x| x == 0xAA)
-                );
-                assert!(
-                    dst[dst_row_base + 24..dst_row_base + 32]
-                        .iter()
-                        .all(|&x| x == 0xAA)
-                );
-                // Channels 1..3 in dst must equal channels 1..3 from full.
-                let src_slice = &full[row * 40 + 8..row * 40 + 24];
-                assert_eq!(&dst[dst_row_base + 8..dst_row_base + 24], src_slice);
-            }
-        }
-    }
-
-    #[test]
-    fn blosc_blocks_file_span_handles_monotonic_and_out_of_order_bstarts() {
-        // 4 blocks => header (16) + 4*4 bstarts = 32 minimum offset.
-        let mono = [32, 100, 220, 400];
-        assert_eq!(blosc_blocks_file_span(&mono, 1, 3, 500), Some((100, 400)));
-        assert_eq!(blosc_blocks_file_span(&mono, 2, 4, 500), Some((220, 500)));
-
-        // Out-of-order bstarts (as multi-threaded blosc_compress_ctx may produce).
-        let ooo = [220, 32, 400, 100];
-        // Blocks 1..3 are block 1 ([32..100)) and block 2 ([400..500)) => span [32..500).
-        assert_eq!(blosc_blocks_file_span(&ooo, 1, 3, 500), Some((32, 500)));
-        // Block 0 alone ([220..400)).
-        assert_eq!(blosc_blocks_file_span(&ooo, 0, 1, 500), Some((220, 400)));
-        // Invalid offset inside header/bstarts rejected.
-        assert_eq!(blosc_blocks_file_span(&[16, 100], 0, 1, 200), None);
-    }
-
-    #[test]
-    fn byte_unshuffle_inverts_blosc_shuffle_with_unaligned_tail() {
-        for typesize in [2usize, 4, 8] {
-            let len = typesize * 13 + (typesize / 2);
-            let orig: Vec<u8> = (0..len).map(|i| ((i * 37 + 11) & 0xff) as u8).collect();
-            let elems = len / typesize;
-            let aligned = elems * typesize;
-            let mut shuffled = vec![0u8; len];
-            for byte in 0..typesize {
-                for i in 0..elems {
-                    shuffled[byte * elems + i] = orig[i * typesize + byte];
-                }
-            }
-            shuffled[aligned..].copy_from_slice(&orig[aligned..]);
-            let mut restored = vec![0u8; len];
-            byte_unshuffle(&shuffled, &mut restored, typesize);
-            assert_eq!(restored, orig, "typesize {typesize}");
-        }
-    }
-
-    #[test]
-    fn decompress_lz4_rle_matches_liblz4_across_all_offsets() {
-        for period in [1usize, 2, 3, 4, 7, 8, 12, 16, 33, 64, 70, 200] {
-            let mut raw = Vec::with_capacity(131_072);
-            for i in 0..131_072 {
-                raw.push(((i % period) * 19 + 5) as u8);
-            }
-            let max_comp = unsafe { lz4_sys::LZ4_compressBound(raw.len() as c_int) } as usize;
-            let mut comp = vec![0u8; max_comp];
-            let clen = unsafe {
-                lz4_sys::LZ4_compress_default(
-                    raw.as_ptr().cast::<c_char>(),
-                    comp.as_mut_ptr().cast::<c_char>(),
-                    raw.len() as c_int,
-                    comp.len() as c_int,
-                )
-            };
-            assert!(clen > 0, "period {period}");
-            comp.truncate(clen as usize);
-
-            let mut out_rust = vec![0u8; raw.len()];
-            assert!(
-                decompress_lz4_rle(&comp, &mut out_rust),
-                "decompress_lz4_rle failed for period {period}"
-            );
-            assert_eq!(out_rust, raw, "mismatch for period {period}");
-
-            let mut out_c = vec![0u8; raw.len()];
-            let dec = unsafe {
-                lz4_sys::LZ4_decompress_safe(
-                    comp.as_ptr().cast::<c_char>(),
-                    out_c.as_mut_ptr().cast::<c_char>(),
-                    comp.len() as c_int,
-                    out_c.len() as c_int,
-                )
-            };
-            assert_eq!(dec as usize, raw.len());
-            assert_eq!(out_rust, out_c, "diff vs liblz4 for period {period}");
-        }
-        // Truncated / malformed inputs must fail cleanly without panicking.
-        assert!(!decompress_lz4_rle(&[0xff], &mut [0u8; 64]));
-        assert!(!decompress_lz4_rle(
-            &[0x10, 0xaa, 0x00, 0x00],
-            &mut [0u8; 64]
-        ));
-        assert!(!decompress_lz4_rle(
-            &[0x10, 0xaa, 0x05, 0x00],
-            &mut [0u8; 64]
-        ));
+impl DecodeScratch {
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.compressed.capacity() + self.block_buf.capacity() + self.unshuffle_buf.capacity()
     }
 }
