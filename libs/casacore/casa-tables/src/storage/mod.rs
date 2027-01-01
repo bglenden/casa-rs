@@ -107,6 +107,7 @@ mod scalar_values;
 pub(crate) use load_columns::undefined_indirect_cell;
 use load_columns::*;
 pub(crate) use metadata::load_table_info;
+use metadata::*;
 use scalar_values::*;
 
 pub(crate) const TABLE_CONTROL_FILE: &str = "table.dat";
