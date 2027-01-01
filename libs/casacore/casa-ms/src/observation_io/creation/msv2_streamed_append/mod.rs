@@ -310,8 +310,6 @@ pub fn initialize_scratch<R: Send + 'static>(
     replace_table_files(&staged, &target_dir, &stage_root.path().join("backup"))
 }
 
-const REWRITTEN_SUBTABLES: [&str; 3] = ["POINTING", "OBSERVATION", "STATE"];
-
 /// Write a private MSv2 with the old MAIN and POINTING followed by the
 /// segment's rows. Append only the segment's new OBSERVATION and STATE tails.
 ///
@@ -335,14 +333,14 @@ pub fn merge<R: Send + 'static>(
     reserve: impl Fn(&'static str, usize) -> Result<R, ObservationError> + Clone + Send + Sync + 'static,
 ) -> Result<(), ObservationError> {
     let output = paths::create_output(output, &[old, segment])?;
+    // Copy every subtable directory first (including POINTING, OBSERVATION,
+    // and STATE) so non-table sidecar files are retained and `join_table`
+    // sees any existing MultiFile `table.dat` layout and refuses to silently
+    // rewrite a MultiFile subtable into separate storage files.
     for entry in std::fs::read_dir(old).map_err(error)? {
         let entry = entry.map_err(error)?;
         let name = entry.file_name();
-        if name == "table.lock"
-            || name
-                .to_str()
-                .is_some_and(|n| REWRITTEN_SUBTABLES.contains(&n))
-        {
+        if name == "table.lock" {
             continue;
         }
         let path = entry.path();
@@ -353,7 +351,7 @@ pub fn merge<R: Send + 'static>(
         }
     }
     join_table(old, segment, 0, &output, reserve.clone())?;
-    for name in REWRITTEN_SUBTABLES {
+    for name in ["POINTING", "OBSERVATION", "STATE"] {
         let source = old.join(name);
         let skip = if name == "POINTING" {
             0
