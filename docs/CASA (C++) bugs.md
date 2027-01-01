@@ -5591,6 +5591,36 @@ space and converts the residual to the new Jy/beam scale. The restored
 profile is 12 × 9 and integrates to −1.03125 Jy. Multiplying the
 unsmoothed residual by the area ratio alone would distort the peak.
 
+The same `SIImageStore::rescaleResolution` skip affects narrow-band
+`restoringbeam='common'` cubes such as `alma_automasking_twhya`
+(`250 × 250 × 1 × 15`, `0.10″` cells, `cell_diag = 0.141421″`). Its 15
+per-channel PSF beams span `0.614246..0.614279″ × 0.452720..0.452744″`
+(`PA = −52.3836°..−52.3766°`, `0.0071°` PA span, channel 7 area
+`31.5121 px`). Both CASA 6.7.6.14 and `casa-rs` apply one `1.001×`
+iterative tangency margin to publish the same common beam
+`0.614894″ × 0.453196″` at `−52.38017°` (`area = 31.5755 px`,
+`area_ratio = 1.002001..1.002077`), giving a deconvolving smoothing
+kernel of `0.275..0.282 × 0.202..0.208 px` (`minor <= cell_diag` on
+every channel). CASA skips both smoothing and area-scaling
+(`twhya_dirtycube.image == twhya_dirtycube.residual` bitwise,
+`NRMS = 0.0`; `twhya_base_params.image == conv(model, common_beam) + raw_residual`
+to `1.25e-8` NRMS), publishing the `1.001×`-wider beam header over the
+unscaled residual and creating a `−0.201%` residual flux deficit
+(`twhya_base_params` channel 6: `1.077687 Jy` vs true `1.079865 Jy`,
+`−0.2017%`; cleaned channel 5: `1.138152 Jy` vs `1.139735 Jy`,
+`−0.1389%`). Applying `thin_beam_response * area_ratio` in Fourier
+space (`#3386`) preserves exact integrated flux (`0.0000%` error on
+channel 7 `.psf`, peak `1.000105`) and matches an independent Python
+replay on CASA's frozen `twhya_dirtycube.residual` (`0.001765746` vs
+`0.001765759` masked NRMS). Because widening a noiseless unit-peak
+2D Gaussian by `ε = 0.001` yields an L2 NRMS difference of
+`√2 · ε ≈ 0.001414 > 1e-3`, accurate restoration to CASA's `1.001×`
+common beam necessarily differs from CASA's unscaled `.image` by
+`0.00173..0.00177` NRMS across all 9 cubes while `.psf`, `.residual`,
+`.mask`, `.model`, `.pb`, and `.sumwt` match CASA to `3.1e-7..2.3e-6`.
+`casa-rs` intentionally retains exact flux conservation rather than
+reproducing CASA's `−0.201%` residual flux deficit.
+
 ## A fresh restored image loses residual validity without a primary beam (#2960)
 
 In CASA 6.7.6.14, simulate four 25 m VLA dishes on a 100 m square.
@@ -14963,6 +14993,44 @@ by up to `6.7 µs`), whereas `casa-rs`'s epoch-shifted `WeightedTime` is
 2, 3, 8, 9, 11, 14, and 15, shifting `K0` centroids by up to `1.44 s` / `4.24 ns`
 in SPW 8 and `2.34 s` / `4.67 ns` in SPW 11. `casa-rs` retains epoch-shifted
 time accumulation so constant-timestamp intervals stay exact.
+
+The same defect drives end-to-end differences in `vla_irc10216_spectral_line`,
+where `TDRW0001_10s.ms` has interleaved 3-timestamp integrations (`45` baselines
+with 10 unflagged antennas at `t − 3 s`, `280` baselines with 26 antennas at
+`t`, and `26` baselines at `t + 3 s`). Around `~5.048e9` MJD seconds (ULP
+`~0.954 µs`), CASA 6.7.6.14's unshifted `SDBList::aggregateTimeCentroid` drifts
+`27/31` SPW 0 and `22/33` SPW 1 timestamps in `cal.pbp` by up to `±4.77 µs`
+(`−3.815..+4.768 µs`) and `18,360/26,055` rows in `cal.ign` by up to `±9.54 µs`
+(`−5.722..+9.537 µs`) in the frozen Apple M2 `r11-rc1` oracle, whereas
+`casa-rs`'s epoch-shifted `WeightedTime` is `0.000 µs` exact. On every `280`-row
+timestamp where CASA drifts by even `±0.954 µs` (e.g., `14242.0`, `14266.0`,
+`14278.0`), `CTTimeInterp1::interpolate` loses exact registration, unions flags
+with the adjacent 10-antenna timestamp, and falsely flags all `280` rows
+(`71,680` samples); when CASA happens to land on `0.000 µs` (`14254.0`), `0`
+rows are flagged. Because the 1-ULP rounding pattern depends on CASA's
+host/build accumulation order, even two frozen CASA 6.7.6.14 oracles differ:
+against the Apple M2 `r11-rc1` oracle (`cal.bp` centroid shifted `+15.96 s`
+SPW 0 / `+5.09 s` SPW 1, mean `+10.52 s`; `1,111,040` CASA-only + `12,800`
+native-only = `1,123,840` flag diffs; `cal.bp` `1.711e-3`, `cal.gn` `2.056e-3`,
+`statwt.mean` `3.57933` vs native `3.58327`), all 10 post-`statwt` `.psf`/`.sumwt`
+products (`dirty`, `noise`, `interactive`, `autom`, `full`) sit at
+`1.057e-3..1.091e-3` (`15/45` passing images, identical across `v1.1.0-rc1`,
+`v1.2.0`, and `v1.3.0-rc1`; direct `v1.2.0` vs `v1.3.0-rc1` NRMS is `0.0` on
+`dirty.{psf,sumwt,image,residual}` and `<= 3.14e-13` on `cal.bp`/`cal.gn`),
+whereas against the Apple M4 oracle (`cal.bp` `+6.95 s`, `1,075,456` CASA-only
+= `1,088,256` flag diffs, `cal.bp` `1.242e-3`, `cal.gn` `1.604e-3`), those 10
+`.psf`/`.sumwt` products pass at `<= 6.02e-4` (`25/45`). Pre-`statwt`
+`IRC+10216_HC3N_cont.{psf,sumwt}` pass at `6.22e-6 / 6.87e-6`. Isolated
+`v1.3.0-rc1` controls on frozen M2 CASA intermediates confirm zero `casa-rs`
+defect: feeding CASA's `cal.dly` + `cal.pbp` into native `bandpass` drops
+`cal.bp` from `1.711e-3` to `2.100e-6` (`0` flag diffs, `mean_dt = +0.0000 s`);
+feeding CASA's `cal.dly` + `cal.bp` + `cal.ign` into native `gaincal` drops
+`cal.gn` from `2.056e-3` to `2.510e-6` (`0` flag diffs, `mean_dt = +0.0000 s`);
+and feeding CASA's `irc10216.ms` into native `uvcontsub` + `statwt` + `tclean`
+reproduces `irc10216.ms.contsub` to `1.36e-9..1.91e-9` (`statwt.mean`
+`3.579329320207` vs `3.579329320203`, `1.2e-12` rel) and
+`IRC+10216_HC3N_dirty.{psf,sumwt,image,residual}` to
+`3.00e-6 / 1.15e-7 / 1.87e-6 / 1.87e-6`.
 
 ## `SolveDataBuffer::enforceAPonData("P")` leaves unscaled weight on zero-amplitude visibilities (#171)
 
