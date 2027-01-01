@@ -10,8 +10,8 @@
 <a href=#10 id=10 data-nosnippet>10</a><span class="kw">use crate</span>::{TaskFailure, TaskInvocation, TaskSuccess};
 <a href=#11 id=11 data-nosnippet>11</a>
 <a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span><span class="kw">super</span>::contract::{
-<a href=#13 id=13 data-nosnippet>13</a>    MsWave2TaskResult, casacore_to_casa_checked, map_mt_err, ms_wave2_success,
-<a href=#14 id=14 data-nosnippet>14</a>    param_value_to_string, wave2_cancel, wave2_param_text, wave2_task_history,
+<a href=#13 id=13 data-nosnippet>13</a>    MsWave2TaskResult, casacore_to_casa_checked, map_mt_err, ms_wave2_success, wave2_cancel,
+<a href=#14 id=14 data-nosnippet>14</a>    wave2_param_text, wave2_task_history,
 <a href=#15 id=15 data-nosnippet>15</a>};
 <a href=#16 id=16 data-nosnippet>16</a>
 <a href=#17 id=17 data-nosnippet>17</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>run(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt; {
@@ -130,7 +130,105 @@
 <a href=#130 id=130 data-nosnippet>130</a>            }
 <a href=#131 id=131 data-nosnippet>131</a>            <span class="prelude-val">Ok</span>(FitSpec::PerField(rules))
 <a href=#132 id=132 data-nosnippet>132</a>        }
-<a href=#133 id=133 data-nosnippet>133</a>        other =&gt; <span class="prelude-val">Ok</span>(FitSpec::Simple(param_value_to_string(<span class="string">"fitspec"</span>, other)<span class="question-mark">?</span>)),
-<a href=#134 id=134 data-nosnippet>134</a>    }
-<a href=#135 id=135 data-nosnippet>135</a>}
+<a href=#133 id=133 data-nosnippet>133</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(TaskFailure::validation(
+<a href=#134 id=134 data-nosnippet>134</a>            <span class="string">"{'fitspec': ['must be of cStr type', 'must be of cDict type']}"</span>,
+<a href=#135 id=135 data-nosnippet>135</a>        )
+<a href=#136 id=136 data-nosnippet>136</a>        .at(<span class="string">"fitspec"</span>)),
+<a href=#137 id=137 data-nosnippet>137</a>    }
+<a href=#138 id=138 data-nosnippet>138</a>}
+<a href=#139 id=139 data-nosnippet>139</a>
+<a href=#140 id=140 data-nosnippet>140</a><span class="attr">#[cfg(test)]
+<a href=#141 id=141 data-nosnippet>141</a></span><span class="kw">mod </span>tests {
+<a href=#142 id=142 data-nosnippet>142</a>    <span class="kw">use </span>std::collections::BTreeMap;
+<a href=#143 id=143 data-nosnippet>143</a>    <span class="kw">use </span>std::path::Path;
+<a href=#144 id=144 data-nosnippet>144</a>
+<a href=#145 id=145 data-nosnippet>145</a>    <span class="kw">use </span>casa_contracts::{EmptyArrayType, NumpyScalarType, ParameterValue};
+<a href=#146 id=146 data-nosnippet>146</a>
+<a href=#147 id=147 data-nosnippet>147</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#148 id=148 data-nosnippet>148</a>    <span class="kw">use </span><span class="kw">crate</span>::runtime::parse_parameter_cli_overrides;
+<a href=#149 id=149 data-nosnippet>149</a>    <span class="kw">use crate</span>::{OpenSessionRequest, ParameterRuntime};
+<a href=#150 id=150 data-nosnippet>150</a>
+<a href=#151 id=151 data-nosnippet>151</a>    <span class="kw">fn </span>open_with_value(fitspec: ParameterValue) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="kw">crate</span>::ParameterSession, String&gt; {
+<a href=#152 id=152 data-nosnippet>152</a>        <span class="kw">let </span>bundle = casa_contracts::builtin_surface_bundle(<span class="string">"uvcontsub"</span>).unwrap();
+<a href=#153 id=153 data-nosnippet>153</a>        <span class="kw">let </span><span class="kw-2">mut </span>request = OpenSessionRequest::defaults(bundle, <span class="string">"."</span>);
+<a href=#154 id=154 data-nosnippet>154</a>        request.managed_save = <span class="bool-val">false</span>;
+<a href=#155 id=155 data-nosnippet>155</a>        request
+<a href=#156 id=156 data-nosnippet>156</a>            .override_patch
+<a href=#157 id=157 data-nosnippet>157</a>            .values
+<a href=#158 id=158 data-nosnippet>158</a>            .insert(<span class="string">"vis"</span>.into(), ParameterValue::String(<span class="string">"input.ms"</span>.into()));
+<a href=#159 id=159 data-nosnippet>159</a>        request
+<a href=#160 id=160 data-nosnippet>160</a>            .override_patch
+<a href=#161 id=161 data-nosnippet>161</a>            .values
+<a href=#162 id=162 data-nosnippet>162</a>            .insert(<span class="string">"fitspec"</span>.into(), fitspec);
+<a href=#163 id=163 data-nosnippet>163</a>        ParameterRuntime::default()
+<a href=#164 id=164 data-nosnippet>164</a>            .open_session(request)
+<a href=#165 id=165 data-nosnippet>165</a>            .map_err(|error| <span class="kw">match </span>error {
+<a href=#166 id=166 data-nosnippet>166</a>                <span class="kw">crate</span>::ParameterRuntimeError::Session(error) =&gt; <span class="kw">crate</span>::format_session_error(error),
+<a href=#167 id=167 data-nosnippet>167</a>                other =&gt; other.to_string(),
+<a href=#168 id=168 data-nosnippet>168</a>            })
+<a href=#169 id=169 data-nosnippet>169</a>    }
+<a href=#170 id=170 data-nosnippet>170</a>
+<a href=#171 id=171 data-nosnippet>171</a>    <span class="attr">#[test]
+<a href=#172 id=172 data-nosnippet>172</a>    </span><span class="kw">fn </span>rejects_non_text_non_dict_top_level_fitspec() {
+<a href=#173 id=173 data-nosnippet>173</a>        <span class="kw">let </span>expected = <span class="string">"{'fitspec': ['must be of cStr type', 'must be of cDict type']}"</span>;
+<a href=#174 id=174 data-nosnippet>174</a>        <span class="kw">let </span>cases = [
+<a href=#175 id=175 data-nosnippet>175</a>            ParameterValue::Array(<span class="macro">vec!</span>[]),
+<a href=#176 id=176 data-nosnippet>176</a>            ParameterValue::Integer(<span class="number">0</span>),
+<a href=#177 id=177 data-nosnippet>177</a>            ParameterValue::Float(<span class="number">0.0</span>),
+<a href=#178 id=178 data-nosnippet>178</a>            ParameterValue::Bool(<span class="bool-val">false</span>),
+<a href=#179 id=179 data-nosnippet>179</a>            ParameterValue::Array(<span class="macro">vec!</span>[ParameterValue::Integer(<span class="number">0</span>)]),
+<a href=#180 id=180 data-nosnippet>180</a>            ParameterValue::Array(<span class="macro">vec!</span>[ParameterValue::String(<span class="string">"0"</span>.into())]),
+<a href=#181 id=181 data-nosnippet>181</a>            ParameterValue::Array(<span class="macro">vec!</span>[ParameterValue::Array(<span class="macro">vec!</span>[ParameterValue::String(
+<a href=#182 id=182 data-nosnippet>182</a>                <span class="string">"0"</span>.into(),
+<a href=#183 id=183 data-nosnippet>183</a>            )])]),
+<a href=#184 id=184 data-nosnippet>184</a>            ParameterValue::NumpyScalar {
+<a href=#185 id=185 data-nosnippet>185</a>                dtype: NumpyScalarType::Int64,
+<a href=#186 id=186 data-nosnippet>186</a>                value: Box::new(ParameterValue::Integer(<span class="number">0</span>)),
+<a href=#187 id=187 data-nosnippet>187</a>            },
+<a href=#188 id=188 data-nosnippet>188</a>            ParameterValue::ScalarArray(Box::new(ParameterValue::String(<span class="string">"0"</span>.into()))),
+<a href=#189 id=189 data-nosnippet>189</a>            ParameterValue::EmptyArray {
+<a href=#190 id=190 data-nosnippet>190</a>                dtype: EmptyArrayType::String,
+<a href=#191 id=191 data-nosnippet>191</a>                shape: <span class="macro">vec!</span>[<span class="number">0</span>],
+<a href=#192 id=192 data-nosnippet>192</a>            },
+<a href=#193 id=193 data-nosnippet>193</a>        ];
+<a href=#194 id=194 data-nosnippet>194</a>        <span class="kw">for </span>case <span class="kw">in </span>cases {
+<a href=#195 id=195 data-nosnippet>195</a>            <span class="kw">let </span>direct = parse_fitspec(<span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>case)).expect_err(<span class="string">"must reject non-text"</span>);
+<a href=#196 id=196 data-nosnippet>196</a>            <span class="macro">assert_eq!</span>(direct.message, expected, <span class="string">"{case:?}"</span>);
+<a href=#197 id=197 data-nosnippet>197</a>            <span class="macro">assert_eq!</span>(direct.parameter.as_deref(), <span class="prelude-val">Some</span>(<span class="string">"fitspec"</span>));
+<a href=#198 id=198 data-nosnippet>198</a>            <span class="kw">let </span>session_err = open_with_value(case.clone()).expect_err(<span class="string">"schema must reject"</span>);
+<a href=#199 id=199 data-nosnippet>199</a>            <span class="macro">assert_eq!</span>(session_err, expected, <span class="string">"{case:?}"</span>);
+<a href=#200 id=200 data-nosnippet>200</a>        }
+<a href=#201 id=201 data-nosnippet>201</a>    }
+<a href=#202 id=202 data-nosnippet>202</a>
+<a href=#203 id=203 data-nosnippet>203</a>    <span class="attr">#[test]
+<a href=#204 id=204 data-nosnippet>204</a>    </span><span class="kw">fn </span>accepts_cli_zero_string_and_dict_top_level_fitspec() {
+<a href=#205 id=205 data-nosnippet>205</a>        <span class="kw">use </span>std::ffi::OsString;
+<a href=#206 id=206 data-nosnippet>206</a>
+<a href=#207 id=207 data-nosnippet>207</a>        <span class="kw">let </span>bundle = casa_contracts::builtin_surface_bundle(<span class="string">"uvcontsub"</span>).unwrap();
+<a href=#208 id=208 data-nosnippet>208</a>        <span class="kw">let </span>patch = parse_parameter_cli_overrides(
+<a href=#209 id=209 data-nosnippet>209</a>            <span class="kw-2">&amp;</span>bundle,
+<a href=#210 id=210 data-nosnippet>210</a>            <span class="kw-2">&amp;</span>[OsString::from(<span class="string">"--fitspec"</span>), OsString::from(<span class="string">"0"</span>)],
+<a href=#211 id=211 data-nosnippet>211</a>        )
+<a href=#212 id=212 data-nosnippet>212</a>        .unwrap();
+<a href=#213 id=213 data-nosnippet>213</a>        <span class="kw">let </span>parsed = patch.values.get(<span class="string">"fitspec"</span>).unwrap().clone();
+<a href=#214 id=214 data-nosnippet>214</a>        <span class="macro">assert_eq!</span>(parsed, ParameterValue::String(<span class="string">"0"</span>.into()));
+<a href=#215 id=215 data-nosnippet>215</a>
+<a href=#216 id=216 data-nosnippet>216</a>        <span class="kw">let </span>session = open_with_value(parsed).unwrap();
+<a href=#217 id=217 data-nosnippet>217</a>        <span class="kw">let </span>inv = TaskInvocation::new(<span class="kw-2">&amp;</span>session, Path::new(<span class="string">"."</span>));
+<a href=#218 id=218 data-nosnippet>218</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(
+<a href=#219 id=219 data-nosnippet>219</a>            parse_fitspec(inv.value(<span class="string">"fitspec"</span>)).unwrap(),
+<a href=#220 id=220 data-nosnippet>220</a>            FitSpec::Simple(<span class="kw-2">ref </span>text) <span class="kw">if </span>text == <span class="string">"0"
+<a href=#221 id=221 data-nosnippet>221</a>        </span>));
+<a href=#222 id=222 data-nosnippet>222</a>
+<a href=#223 id=223 data-nosnippet>223</a>        <span class="kw">let </span>mapping = ParameterValue::Table(BTreeMap::from([(
+<a href=#224 id=224 data-nosnippet>224</a>            <span class="string">"0"</span>.into(),
+<a href=#225 id=225 data-nosnippet>225</a>            ParameterValue::String(<span class="string">"NONE"</span>.into()),
+<a href=#226 id=226 data-nosnippet>226</a>        )]));
+<a href=#227 id=227 data-nosnippet>227</a>        <span class="macro">assert!</span>(open_with_value(mapping.clone()).is_ok());
+<a href=#228 id=228 data-nosnippet>228</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(
+<a href=#229 id=229 data-nosnippet>229</a>            parse_fitspec(<span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>mapping)).unwrap(),
+<a href=#230 id=230 data-nosnippet>230</a>            FitSpec::PerField(<span class="kw">_</span>)
+<a href=#231 id=231 data-nosnippet>231</a>        ));
+<a href=#232 id=232 data-nosnippet>232</a>    }
+<a href=#233 id=233 data-nosnippet>233</a>}
 </code></pre></div></section></main></body></html>

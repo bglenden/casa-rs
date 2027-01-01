@@ -38,7 +38,7 @@
 <a href=#38 id=38 data-nosnippet>38</a>    </span><span class="attr">#[must_use]
 <a href=#39 id=39 data-nosnippet>39</a>    </span><span class="kw">pub fn </span>length_m(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; f64 {
 <a href=#40 id=40 data-nosnippet>40</a>        <span class="kw">let </span>[u, v, w] = <span class="self">self</span>.metres;
-<a href=#41 id=41 data-nosnippet>41</a>        (u * u + v * v + w * w).sqrt()
+<a href=#41 id=41 data-nosnippet>41</a>        u.hypot(v).hypot(w)
 <a href=#42 id=42 data-nosnippet>42</a>    }
 <a href=#43 id=43 data-nosnippet>43</a>}
 <a href=#44 id=44 data-nosnippet>44</a>
@@ -52,5 +52,13 @@
 <a href=#52 id=52 data-nosnippet>52</a>        <span class="macro">assert_eq!</span>(uvw.refer(), DirectionRef::J2000);
 <a href=#53 id=53 data-nosnippet>53</a>        <span class="macro">assert_eq!</span>(uvw.length_m(), <span class="number">13.0</span>);
 <a href=#54 id=54 data-nosnippet>54</a>    }
-<a href=#55 id=55 data-nosnippet>55</a>}
+<a href=#55 id=55 data-nosnippet>55</a>
+<a href=#56 id=56 data-nosnippet>56</a>    <span class="attr">#[test]
+<a href=#57 id=57 data-nosnippet>57</a>    </span><span class="kw">fn </span>length_avoids_intermediate_overflow_and_underflow() {
+<a href=#58 id=58 data-nosnippet>58</a>        <span class="kw">let </span>huge = MUvw::new([<span class="number">3.0e200</span>, <span class="number">4.0e200</span>, <span class="number">12.0e200</span>], DirectionRef::J2000);
+<a href=#59 id=59 data-nosnippet>59</a>        <span class="macro">assert!</span>((huge.length_m() - <span class="number">13.0e200</span>).abs() / <span class="number">13.0e200 </span>&lt; <span class="number">1e-15</span>);
+<a href=#60 id=60 data-nosnippet>60</a>        <span class="kw">let </span>tiny = MUvw::new([<span class="number">3.0e-200</span>, <span class="number">4.0e-200</span>, <span class="number">12.0e-200</span>], DirectionRef::J2000);
+<a href=#61 id=61 data-nosnippet>61</a>        <span class="macro">assert!</span>((tiny.length_m() - <span class="number">13.0e-200</span>).abs() / <span class="number">13.0e-200 </span>&lt; <span class="number">1e-15</span>);
+<a href=#62 id=62 data-nosnippet>62</a>    }
+<a href=#63 id=63 data-nosnippet>63</a>}
 </code></pre></div></section></main></body></html>

@@ -467,27 +467,31 @@
 <a href=#467 id=467 data-nosnippet>467</a>// ---------------------------------------------------------------------------
 <a href=#468 id=468 data-nosnippet>468</a>
 <a href=#469 id=469 data-nosnippet>469</a></span><span class="attr">#[cfg(test)]
-<a href=#470 id=470 data-nosnippet>470</a></span><span class="kw">mod </span>tests;
-<a href=#471 id=471 data-nosnippet>471</a>
-<a href=#472 id=472 data-nosnippet>472</a><span class="attr">#[cfg(test)]
-<a href=#473 id=473 data-nosnippet>473</a></span><span class="kw">mod </span>clone_or_copy_tests {
-<a href=#474 id=474 data-nosnippet>474</a>    <span class="kw">use </span><span class="kw">super</span>::clone_or_copy_file;
+<a href=#470 id=470 data-nosnippet>470</a></span><span class="kw">mod </span>read_safety_tests;
+<a href=#471 id=471 data-nosnippet>471</a><span class="attr">#[cfg(test)]
+<a href=#472 id=472 data-nosnippet>472</a></span><span class="kw">mod </span>tests;
+<a href=#473 id=473 data-nosnippet>473</a><span class="attr">#[cfg(test)]
+<a href=#474 id=474 data-nosnippet>474</a></span><span class="kw">mod </span>write_safety_tests;
 <a href=#475 id=475 data-nosnippet>475</a>
-<a href=#476 id=476 data-nosnippet>476</a>    <span class="attr">#[test]
-<a href=#477 id=477 data-nosnippet>477</a>    </span><span class="kw">fn </span>clone_or_copy_handles_fresh_and_existing_destinations() {
-<a href=#478 id=478 data-nosnippet>478</a>        <span class="kw">let </span>dir = tempfile::tempdir().expect(<span class="string">"tempdir"</span>);
-<a href=#479 id=479 data-nosnippet>479</a>        <span class="kw">let </span>src = dir.path().join(<span class="string">"src.bin"</span>);
-<a href=#480 id=480 data-nosnippet>480</a>        <span class="kw">let </span>dst = dir.path().join(<span class="string">"dst.bin"</span>);
-<a href=#481 id=481 data-nosnippet>481</a>        <span class="kw">let </span>payload = <span class="macro">vec!</span>[<span class="number">0x5a_u8</span>; <span class="number">4096</span>];
-<a href=#482 id=482 data-nosnippet>482</a>        std::fs::write(<span class="kw-2">&amp;</span>src, <span class="kw-2">&amp;</span>payload).expect(<span class="string">"write src"</span>);
-<a href=#483 id=483 data-nosnippet>483</a>
-<a href=#484 id=484 data-nosnippet>484</a>        clone_or_copy_file(<span class="kw-2">&amp;</span>src, <span class="kw-2">&amp;</span>dst).expect(<span class="string">"fresh clone or copy"</span>);
-<a href=#485 id=485 data-nosnippet>485</a>        <span class="macro">assert_eq!</span>(std::fs::read(<span class="kw-2">&amp;</span>dst).expect(<span class="string">"read dst"</span>), payload);
-<a href=#486 id=486 data-nosnippet>486</a>
-<a href=#487 id=487 data-nosnippet>487</a>        <span class="kw">let </span>updated = <span class="macro">vec!</span>[<span class="number">0xa5_u8</span>; <span class="number">4096</span>];
-<a href=#488 id=488 data-nosnippet>488</a>        std::fs::write(<span class="kw-2">&amp;</span>src, <span class="kw-2">&amp;</span>updated).expect(<span class="string">"rewrite src"</span>);
-<a href=#489 id=489 data-nosnippet>489</a>        clone_or_copy_file(<span class="kw-2">&amp;</span>src, <span class="kw-2">&amp;</span>dst).expect(<span class="string">"overwrite existing dst"</span>);
-<a href=#490 id=490 data-nosnippet>490</a>        <span class="macro">assert_eq!</span>(std::fs::read(<span class="kw-2">&amp;</span>dst).expect(<span class="string">"read overwritten dst"</span>), updated);
-<a href=#491 id=491 data-nosnippet>491</a>    }
-<a href=#492 id=492 data-nosnippet>492</a>}
+<a href=#476 id=476 data-nosnippet>476</a><span class="attr">#[cfg(test)]
+<a href=#477 id=477 data-nosnippet>477</a></span><span class="kw">mod </span>clone_or_copy_tests {
+<a href=#478 id=478 data-nosnippet>478</a>    <span class="kw">use </span><span class="kw">super</span>::clone_or_copy_file;
+<a href=#479 id=479 data-nosnippet>479</a>
+<a href=#480 id=480 data-nosnippet>480</a>    <span class="attr">#[test]
+<a href=#481 id=481 data-nosnippet>481</a>    </span><span class="kw">fn </span>clone_or_copy_handles_fresh_and_existing_destinations() {
+<a href=#482 id=482 data-nosnippet>482</a>        <span class="kw">let </span>dir = tempfile::tempdir().expect(<span class="string">"tempdir"</span>);
+<a href=#483 id=483 data-nosnippet>483</a>        <span class="kw">let </span>src = dir.path().join(<span class="string">"src.bin"</span>);
+<a href=#484 id=484 data-nosnippet>484</a>        <span class="kw">let </span>dst = dir.path().join(<span class="string">"dst.bin"</span>);
+<a href=#485 id=485 data-nosnippet>485</a>        <span class="kw">let </span>payload = <span class="macro">vec!</span>[<span class="number">0x5a_u8</span>; <span class="number">4096</span>];
+<a href=#486 id=486 data-nosnippet>486</a>        std::fs::write(<span class="kw-2">&amp;</span>src, <span class="kw-2">&amp;</span>payload).expect(<span class="string">"write src"</span>);
+<a href=#487 id=487 data-nosnippet>487</a>
+<a href=#488 id=488 data-nosnippet>488</a>        clone_or_copy_file(<span class="kw-2">&amp;</span>src, <span class="kw-2">&amp;</span>dst).expect(<span class="string">"fresh clone or copy"</span>);
+<a href=#489 id=489 data-nosnippet>489</a>        <span class="macro">assert_eq!</span>(std::fs::read(<span class="kw-2">&amp;</span>dst).expect(<span class="string">"read dst"</span>), payload);
+<a href=#490 id=490 data-nosnippet>490</a>
+<a href=#491 id=491 data-nosnippet>491</a>        <span class="kw">let </span>updated = <span class="macro">vec!</span>[<span class="number">0xa5_u8</span>; <span class="number">4096</span>];
+<a href=#492 id=492 data-nosnippet>492</a>        std::fs::write(<span class="kw-2">&amp;</span>src, <span class="kw-2">&amp;</span>updated).expect(<span class="string">"rewrite src"</span>);
+<a href=#493 id=493 data-nosnippet>493</a>        clone_or_copy_file(<span class="kw-2">&amp;</span>src, <span class="kw-2">&amp;</span>dst).expect(<span class="string">"overwrite existing dst"</span>);
+<a href=#494 id=494 data-nosnippet>494</a>        <span class="macro">assert_eq!</span>(std::fs::read(<span class="kw-2">&amp;</span>dst).expect(<span class="string">"read overwritten dst"</span>), updated);
+<a href=#495 id=495 data-nosnippet>495</a>    }
+<a href=#496 id=496 data-nosnippet>496</a>}
 </code></pre></div></section></main></body></html>

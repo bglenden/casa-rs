@@ -6,7 +6,7 @@
 <a href=#6 id=6 data-nosnippet>6</a>};
 <a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>casa_core::measures::{
 <a href=#8 id=8 data-nosnippet>8</a>    position::MPosition,
-<a href=#9 id=9 data-nosnippet>9</a>    record::{position_from_record, position_to_record},
+<a href=#9 id=9 data-nosnippet>9</a>    record::{position_from_record_preserving_offset, position_to_record},
 <a href=#10 id=10 data-nosnippet>10</a>};
 <a href=#11 id=11 data-nosnippet>11</a>
 <a href=#12 id=12 data-nosnippet>12</a><span class="kw">fn </span>pair&lt;T: Clone&gt;(v: Vec&lt;T&gt;, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;T&gt;, String&gt; {
@@ -203,16 +203,16 @@
 <a href=#203 id=203 data-nosnippet>203</a>    };
 <a href=#204 id=204 data-nosnippet>204</a>    out.upsert(<span class="string">"phasecenter"</span>, text(direction(center)<span class="question-mark">?</span>));
 <a href=#205 id=205 data-nosnippet>205</a>    out.upsert(<span class="string">"phasecenterfieldid"</span>, S::Int32(field).into());
-<a href=#206 id=206 data-nosnippet>206</a>    <span class="kw">let </span>position = <span class="kw">match </span>p.<span class="number">0</span>.get(<span class="string">"obslocation_rec"</span>) {
-<a href=#207 id=207 data-nosnippet>207</a>        <span class="prelude-val">None </span>=&gt; MPosition::new_itrf(<span class="number">0.</span>, <span class="number">0.</span>, <span class="number">0.</span>),
-<a href=#208 id=208 data-nosnippet>208</a>        <span class="comment">// Serializing an absolute MPosition would discard the supplied origin.
-<a href=#209 id=209 data-nosnippet>209</a>        </span><span class="prelude-val">Some</span>(V::Record(r)) <span class="kw">if </span>r.get(<span class="string">"offset"</span>).is_some() =&gt; {
-<a href=#210 id=210 data-nosnippet>210</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="string">"obslocation_rec with a reference offset is unsupported (#3195)"</span>.into());
-<a href=#211 id=211 data-nosnippet>211</a>        }
-<a href=#212 id=212 data-nosnippet>212</a>        <span class="prelude-val">Some</span>(V::Record(r)) =&gt; position_from_record(r).map_err(|e| e.to_string())<span class="question-mark">?</span>,
+<a href=#206 id=206 data-nosnippet>206</a>    <span class="kw">let </span>position_rec = <span class="kw">match </span>p.<span class="number">0</span>.get(<span class="string">"obslocation_rec"</span>) {
+<a href=#207 id=207 data-nosnippet>207</a>        <span class="prelude-val">None </span>=&gt; position_to_record(<span class="kw-2">&amp;</span>MPosition::new_itrf(<span class="number">0.</span>, <span class="number">0.</span>, <span class="number">0.</span>)),
+<a href=#208 id=208 data-nosnippet>208</a>        <span class="prelude-val">Some</span>(V::Record(r)) =&gt; {
+<a href=#209 id=209 data-nosnippet>209</a>            <span class="kw">let </span>(position, retained) =
+<a href=#210 id=210 data-nosnippet>210</a>                position_from_record_preserving_offset(r).map_err(|e| e.to_string())<span class="question-mark">?</span>;
+<a href=#211 id=211 data-nosnippet>211</a>            retained.unwrap_or_else(|| position_to_record(<span class="kw-2">&amp;</span>position))
+<a href=#212 id=212 data-nosnippet>212</a>        }
 <a href=#213 id=213 data-nosnippet>213</a>        <span class="kw">_ </span>=&gt; <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="string">"Expected obslocation_rec position measure"</span>.into()),
 <a href=#214 id=214 data-nosnippet>214</a>    };
-<a href=#215 id=215 data-nosnippet>215</a>    out.upsert(<span class="string">"obslocation_rec"</span>, position_to_record(<span class="kw-2">&amp;</span>position).into());
+<a href=#215 id=215 data-nosnippet>215</a>    out.upsert(<span class="string">"obslocation_rec"</span>, position_rec.into());
 <a href=#216 id=216 data-nosnippet>216</a>    <span class="prelude-val">Ok</span>(())
 <a href=#217 id=217 data-nosnippet>217</a>}
 <a href=#218 id=218 data-nosnippet>218</a>

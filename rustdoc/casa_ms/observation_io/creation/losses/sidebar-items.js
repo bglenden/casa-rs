@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["Store"],"fn":["inventory","msv4_subtable_losses","refuse_unaccepted","selected_groups","unused_antennas"]};
+window.SIDEBAR_ITEMS = {"enum":["Store"],"fn":["inventory","inventory_msv2","msv2_scan_bytes_for","msv4_scan_bytes","msv4_subtable_losses","refuse_unaccepted","selected_groups","unused_antennas"]};

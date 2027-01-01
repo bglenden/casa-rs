@@ -851,7 +851,7 @@
 
 <h1 id="release-process">Release process<a class="headerlink" href="#release-process" title="Permanent link">&para;</a></h1>
 <p>Truth class: normative
-Last reality check: 2026-12-23
+Last reality check: 2026-12-30
 Verification: just docs-check</p>
 <h2 id="define-the-release-scope-and-milestone">Define the release scope and milestone<a class="headerlink" href="#define-the-release-scope-and-milestone" title="Permanent link">&para;</a></h2>
 <p>Before feature freeze, record the public Python and CLI interfaces, MSv2 and
@@ -1042,6 +1042,39 @@ workflows when qualifying a final release or patch.</p>
   <code>--no-casa</code>. Record the generated <code>summary.md</code> and <code>summary.json</code> (plus any
   documented waivers or exclusions) in the release PR or milestone before
   tagging an RC or final release.</li>
+<li><strong>Use official CASA release binaries for authoritative reference timings.</strong> Follow
+  <a href="https://github.com/bglenden/casa-rs/blob/main/TESTING.md#casa-reference-binaries-for-performance-measurements">the CASA reference binary policy</a>
+  for all comparative timings. Preserve exact release artifact provenance with
+  the archived evidence; locally built or instrumented CASA timings are
+  diagnostic only, not release baseline values. Do <strong>not</strong> automatically re-run
+  CASA when the pinned official CASA binary version, hardware platform, and
+  benchmark inputs/configuration have not changed — reuse verified frozen CASA
+  outputs and timings with their provenance and re-run only <code>casa-rs</code>.</li>
+<li><strong>Retain performance history across releases and hosts.</strong> Maintain the
+  <a href="../tutorial-parity/#performance-history">tutorial performance archive index</a>
+  as the durable discovery point, not an issue thread or the latest README's
+  summary table. Store dated, immutable machine-readable per-guide measurements
+  under <code>docs/tutorial-parity/artifacts/&lt;release&gt;/</code> for native release runs
+  (including the existing <code>guides.json</code> records) and
+  <code>docs/tutorial-parity/artifacts/reference-casa/&lt;CASA-version&gt;/</code> for
+  standalone official CASA reference runs. Identify each capture by host,
+  date, version/commit, and a distinct run ID when repeating it. Store bulky
+  raw logs, products, manifests, runner recipes, checksums, and frozen inputs
+  on the shared NAS under <code>casa-rs/tutorial-data/oracles/</code> (document the
+  exact NAS-relative evidence path in the compact repository record).
+  Verify the shared copy before cleaning scratch or disconnecting a drive.
+  Retain superseded records and raw evidence; a rerun adds a record, not
+  an overwrite. Each record must identify actual binaries/builds, OS/hardware
+  and storage, dataset/registry/script and runtime-data identity, execution
+  and timing boundaries, wall/CPU/peak RSS, per-guide result/coverage
+  and exclusions or special conditions. Never imply a missing timing or
+  unqualified scientific result is a pass. For performance over time,
+  compare same-host matched guide sets, input/recipe, release configuration
+  and timing boundary; label changes in reference version, host, storage or
+  data separately. Report both absolute times and explicitly matched ratios.
+  The release <code>README.md</code> performance table should link its underlying
+  versioned record; do not rewrite historic release numbers when a new CASA
+  reference is collected.</li>
 <li><strong>Run CASA Guide tutorial parity and preserve golden CASA oracle caches.</strong>
   Follow the <a href="https://github.com/bglenden/casa-rs/blob/main/TESTING.md#casa-guide-tutorial-parity">CASA Guide tutorial parity workflow</a>
   using the single shared entry point
@@ -1067,11 +1100,12 @@ workflows when qualifying a final release or patch.</p>
     recording the CASA version (<code>6.7.6-14</code>), <code>tutorials/&lt;id&gt;.py</code> SHA-256, and
     capture timestamp.</li>
 <li>Never delete preserved <code>&lt;tutorial-id&gt;/casa/</code> directories during routine
-    build or runtime artifact cleanup unless the pinned CASA version, input
-    data, or tutorial task sequence changes; reuse them via
+    build or runtime artifact cleanup, and do <strong>not</strong> automatically re-run CASA
+    when the pinned CASA version, input data, tutorial task sequence, and
+    hardware platform have not changed; reuse them read-only via
     <code>--casa-reference-root &lt;oracle-root&gt;</code> with a fresh <code>--work-root</code> (or direct
     <code>compare_products.py</code>) so subsequent RC checks run only <code>casa-rs</code> against
-    the validated read-only reference without overwriting the archive.</li>
+    the validated reference without overwriting the archive.</li>
 <li>Before disconnecting from home/NAS storage (e.g., before travel), ensure
     required <code>casatestdata</code> (<code>CASA_RS_TESTDATA_ROOT</code>), tutorial datasets,
     offline VLA baseline tables (<code>CASA_RS_VLA_ANTPOS_DIR</code>), and golden CASA
@@ -1189,6 +1223,11 @@ guide in a clean virtual environment and verify the Python package version
 and download source. If publishing to PyPI, also test a clean wheel-only
 install of the published release. Record the
 published checks in the release PR or milestone.</p>
+<p>After publishing a final release or patch from a <code>release/&lt;major&gt;.&lt;minor&gt;</code>
+branch, sync the release-facing documentation (<code>README.md</code>, <code>CHANGELOG.md</code>,
+<code>docs/install.md</code>, and <code>frontends/casars-python/README.md</code>) back to <code>main</code>
+(keeping <code>main</code>'s workspace version and adapting branch-specific links as
+needed) so the default GitHub view reflects the latest release.</p>
 <h2 id="retire-superseded-release-candidates">Retire superseded release candidates<a class="headerlink" href="#retire-superseded-release-candidates" title="Permanent link">&para;</a></h2>
 <p>The GitHub Releases page lists stable releases and active candidates.
 Publishing <code>v1.2.3-rc10</code> retires RC1 through RC9 of <strong>1.2.3</strong>. Publishing

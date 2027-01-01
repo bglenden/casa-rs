@@ -222,12 +222,12 @@
 <a href=#222 id=222 data-nosnippet>222</a>        numeric_beam(<span class="self">self</span>).area()
 <a href=#223 id=223 data-nosnippet>223</a>    }
 <a href=#224 id=224 data-nosnippet>224</a>
-<a href=#225 id=225 data-nosnippet>225</a>    <span class="doccomment">/// Compute CASA's minimum-area common enclosing restoring beam.
+<a href=#225 id=225 data-nosnippet>225</a>    <span class="doccomment">/// Compute a common restoring beam enclosing all supplied beams.
 <a href=#226 id=226 data-nosnippet>226</a>    ///
 <a href=#227 id=227 data-nosnippet>227</a>    /// # Errors
 <a href=#228 id=228 data-nosnippet>228</a>    ///
 <a href=#229 id=229 data-nosnippet>229</a>    /// Returns [`PsfBeamFitError::Gaussian`] when the set is empty or
-<a href=#230 id=230 data-nosnippet>230</a>    /// contains an invalid beam.
+<a href=#230 id=230 data-nosnippet>230</a>    /// contains an invalid beam, or the search cannot verify an enclosure.
 <a href=#231 id=231 data-nosnippet>231</a>    </span><span class="kw">pub fn </span>common_enclosing(beams: <span class="kw-2">&amp;</span>[<span class="self">Self</span>]) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="self">Self</span>, PsfBeamFitError&gt; {
 <a href=#232 id=232 data-nosnippet>232</a>        <span class="prelude-val">Ok</span>(restoring_beam(common_enclosing_gaussian(
 <a href=#233 id=233 data-nosnippet>233</a>            <span class="kw-2">&amp;</span>beams.iter().copied().map(numeric_beam).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;(),

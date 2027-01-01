@@ -70,9 +70,9 @@
 <a href=#70 id=70 data-nosnippet>70</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">mod </span>progress;
 <a href=#71 id=71 data-nosnippet>71</a>
 <a href=#72 id=72 data-nosnippet>72</a><span class="kw">use </span>cache::{BasicStatsCache, OrderStatsCache};
-<a href=#73 id=73 data-nosnippet>73</a><span class="kw">use </span>order::absolute_deviations;
-<a href=#74 id=74 data-nosnippet>74</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">use </span>order::{
-<a href=#75 id=75 data-nosnippet>75</a>    OrderStatsSummary, framework_order_summary, quartiles_and_median, selection_median,
+<a href=#73 id=73 data-nosnippet>73</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">use </span>order::{
+<a href=#74 id=74 data-nosnippet>74</a>    OrderStatsSummary, framework_order_summary, nan_last_cmp, quartiles_and_median,
+<a href=#75 id=75 data-nosnippet>75</a>    selection_median,
 <a href=#76 id=76 data-nosnippet>76</a>};
 <a href=#77 id=77 data-nosnippet>77</a><span class="kw">use </span>progress::{batches, check};
 <a href=#78 id=78 data-nosnippet>78</a>
@@ -1244,80 +1244,53 @@
 <a href=#1244 id=1244 data-nosnippet>1244</a>    values: <span class="kw-2">&amp;mut </span>[f64],
 <a href=#1245 id=1245 data-nosnippet>1245</a>    cancellation: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Cancellation&gt;,
 <a href=#1246 id=1246 data-nosnippet>1246</a>) -&gt; <span class="prelude-ty">Result</span>&lt;OrderStatsSummary, LatticeError&gt; {
-<a href=#1247 id=1247 data-nosnippet>1247</a>    <span class="kw">let </span><span class="kw-2">mut </span>has_nan = <span class="bool-val">false</span>;
-<a href=#1248 id=1248 data-nosnippet>1248</a>    <span class="kw">for </span>batch <span class="kw">in </span>batches(values, cancellation) {
-<a href=#1249 id=1249 data-nosnippet>1249</a>        <span class="kw">if </span>batch<span class="question-mark">?</span>.iter().any(|value| value.is_nan()) {
-<a href=#1250 id=1250 data-nosnippet>1250</a>            has_nan = <span class="bool-val">true</span>;
-<a href=#1251 id=1251 data-nosnippet>1251</a>            <span class="kw">break</span>;
-<a href=#1252 id=1252 data-nosnippet>1252</a>        }
-<a href=#1253 id=1253 data-nosnippet>1253</a>    }
-<a href=#1254 id=1254 data-nosnippet>1254</a>    <span class="kw">if </span>has_nan {
-<a href=#1255 id=1255 data-nosnippet>1255</a>        <span class="kw">return </span>legacy_order_summary(values, cancellation);
+<a href=#1247 id=1247 data-nosnippet>1247</a>    <span class="prelude-val">Ok</span>(framework_order_summary(values, cancellation)<span class="question-mark">?</span>)
+<a href=#1248 id=1248 data-nosnippet>1248</a>}
+<a href=#1249 id=1249 data-nosnippet>1249</a>
+<a href=#1250 id=1250 data-nosnippet>1250</a><span class="doccomment">/// Median matching C++ `casacore::median(arr, takeEvenMean=true)`, returning
+<a href=#1251 id=1251 data-nosnippet>1251</a>/// `f64::NAN` for an empty slice and sorting `NaN`s last via `nan_last_cmp`.
+<a href=#1252 id=1252 data-nosnippet>1252</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>casacore_median_in_place(values: <span class="kw-2">&amp;mut </span>[f64]) -&gt; f64 {
+<a href=#1253 id=1253 data-nosnippet>1253</a>    <span class="kw">let </span>n = values.len();
+<a href=#1254 id=1254 data-nosnippet>1254</a>    <span class="kw">if </span>n == <span class="number">0 </span>{
+<a href=#1255 id=1255 data-nosnippet>1255</a>        <span class="kw">return </span>f64::NAN;
 <a href=#1256 id=1256 data-nosnippet>1256</a>    }
-<a href=#1257 id=1257 data-nosnippet>1257</a>    <span class="prelude-val">Ok</span>(framework_order_summary(values, cancellation)<span class="question-mark">?</span>)
-<a href=#1258 id=1258 data-nosnippet>1258</a>}
-<a href=#1259 id=1259 data-nosnippet>1259</a>
-<a href=#1260 id=1260 data-nosnippet>1260</a><span class="kw">fn </span>legacy_order_summary(
-<a href=#1261 id=1261 data-nosnippet>1261</a>    values: <span class="kw-2">&amp;mut </span>[f64],
-<a href=#1262 id=1262 data-nosnippet>1262</a>    cancellation: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Cancellation&gt;,
-<a href=#1263 id=1263 data-nosnippet>1263</a>) -&gt; <span class="prelude-ty">Result</span>&lt;OrderStatsSummary, LatticeError&gt; {
-<a href=#1264 id=1264 data-nosnippet>1264</a>    check(cancellation)<span class="question-mark">?</span>;
-<a href=#1265 id=1265 data-nosnippet>1265</a>    <span class="kw">let </span>median = casacore_median(values);
-<a href=#1266 id=1266 data-nosnippet>1266</a>    check(cancellation)<span class="question-mark">?</span>;
-<a href=#1267 id=1267 data-nosnippet>1267</a>    <span class="kw">let </span>q1 = casacore_fractile(values, <span class="number">0.25</span>);
-<a href=#1268 id=1268 data-nosnippet>1268</a>    check(cancellation)<span class="question-mark">?</span>;
-<a href=#1269 id=1269 data-nosnippet>1269</a>    <span class="kw">let </span>q3 = casacore_fractile(values, <span class="number">0.75</span>);
-<a href=#1270 id=1270 data-nosnippet>1270</a>    absolute_deviations(values, median, cancellation)<span class="question-mark">?</span>;
-<a href=#1271 id=1271 data-nosnippet>1271</a>    check(cancellation)<span class="question-mark">?</span>;
-<a href=#1272 id=1272 data-nosnippet>1272</a>    values.sort_by(nan_safe_cmp);
-<a href=#1273 id=1273 data-nosnippet>1273</a>    <span class="prelude-val">Ok</span>(OrderStatsSummary {
-<a href=#1274 id=1274 data-nosnippet>1274</a>        median,
-<a href=#1275 id=1275 data-nosnippet>1275</a>        q1,
-<a href=#1276 id=1276 data-nosnippet>1276</a>        q3,
-<a href=#1277 id=1277 data-nosnippet>1277</a>        quartile: q3 - q1,
-<a href=#1278 id=1278 data-nosnippet>1278</a>        mad: median_from_sorted(values),
-<a href=#1279 id=1279 data-nosnippet>1279</a>    })
-<a href=#1280 id=1280 data-nosnippet>1280</a>}
-<a href=#1281 id=1281 data-nosnippet>1281</a>
-<a href=#1282 id=1282 data-nosnippet>1282</a><span class="doccomment">/// Median matching C++ `casacore::median(arr, takeEvenMean=true)`.
-<a href=#1283 id=1283 data-nosnippet>1283</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>casacore_median(values: <span class="kw-2">&amp;</span>[f64]) -&gt; f64 {
-<a href=#1284 id=1284 data-nosnippet>1284</a>    <span class="kw">let </span><span class="kw-2">mut </span>sorted = values.to_vec();
-<a href=#1285 id=1285 data-nosnippet>1285</a>    sorted.sort_by(nan_safe_cmp);
-<a href=#1286 id=1286 data-nosnippet>1286</a>    median_from_sorted(<span class="kw-2">&amp;</span>sorted)
-<a href=#1287 id=1287 data-nosnippet>1287</a>}
-<a href=#1288 id=1288 data-nosnippet>1288</a>
-<a href=#1289 id=1289 data-nosnippet>1289</a><span class="kw">fn </span>median_from_sorted(sorted: <span class="kw-2">&amp;</span>[f64]) -&gt; f64 {
-<a href=#1290 id=1290 data-nosnippet>1290</a>    <span class="kw">let </span>n = sorted.len();
-<a href=#1291 id=1291 data-nosnippet>1291</a>    <span class="kw">let </span>n2 = (n - <span class="number">1</span>) / <span class="number">2</span>;
-<a href=#1292 id=1292 data-nosnippet>1292</a>    <span class="kw">if </span>n.is_multiple_of(<span class="number">2</span>) {
-<a href=#1293 id=1293 data-nosnippet>1293</a>        (sorted[n2] + sorted[n2 + <span class="number">1</span>]) / <span class="number">2.0
-<a href=#1294 id=1294 data-nosnippet>1294</a>    </span>} <span class="kw">else </span>{
-<a href=#1295 id=1295 data-nosnippet>1295</a>        sorted[n2]
-<a href=#1296 id=1296 data-nosnippet>1296</a>    }
-<a href=#1297 id=1297 data-nosnippet>1297</a>}
-<a href=#1298 id=1298 data-nosnippet>1298</a>
-<a href=#1299 id=1299 data-nosnippet>1299</a><span class="doccomment">/// Fractile (percentile) matching C++ `casacore::fractile(arr, fraction)`.
-<a href=#1300 id=1300 data-nosnippet>1300</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>casacore_fractile(values: <span class="kw-2">&amp;</span>[f64], frac: f64) -&gt; f64 {
-<a href=#1301 id=1301 data-nosnippet>1301</a>    <span class="kw">let </span><span class="kw-2">mut </span>sorted = values.to_vec();
-<a href=#1302 id=1302 data-nosnippet>1302</a>    sorted.sort_by(nan_safe_cmp);
-<a href=#1303 id=1303 data-nosnippet>1303</a>    <span class="kw">let </span>n = sorted.len();
-<a href=#1304 id=1304 data-nosnippet>1304</a>    <span class="kw">let </span>n2 = ((n - <span class="number">1</span>) <span class="kw">as </span>f64 * frac + <span class="number">0.01</span>) <span class="kw">as </span>usize;
-<a href=#1305 id=1305 data-nosnippet>1305</a>    sorted[n2.min(n - <span class="number">1</span>)]
-<a href=#1306 id=1306 data-nosnippet>1306</a>}
-<a href=#1307 id=1307 data-nosnippet>1307</a>
-<a href=#1308 id=1308 data-nosnippet>1308</a><span class="doccomment">/// Median absolute deviation from the median, matching C++ `casacore::madfm`.
-<a href=#1309 id=1309 data-nosnippet>1309</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>casacore_madfm(values: <span class="kw-2">&amp;</span>[f64]) -&gt; f64 {
-<a href=#1310 id=1310 data-nosnippet>1310</a>    <span class="kw">let </span>med = casacore_median(values);
-<a href=#1311 id=1311 data-nosnippet>1311</a>    <span class="kw">let </span><span class="kw-2">mut </span>devs: Vec&lt;f64&gt; = values.iter().map(|value| (value - med).abs()).collect();
-<a href=#1312 id=1312 data-nosnippet>1312</a>    devs.sort_by(nan_safe_cmp);
-<a href=#1313 id=1313 data-nosnippet>1313</a>    median_from_sorted(<span class="kw-2">&amp;</span>devs)
-<a href=#1314 id=1314 data-nosnippet>1314</a>}
-<a href=#1315 id=1315 data-nosnippet>1315</a>
-<a href=#1316 id=1316 data-nosnippet>1316</a><span class="doccomment">/// NaN-safe comparator for f64 sorting (NaNs sort to the end).
-<a href=#1317 id=1317 data-nosnippet>1317</a></span><span class="kw">fn </span>nan_safe_cmp(a: <span class="kw-2">&amp;</span>f64, b: <span class="kw-2">&amp;</span>f64) -&gt; Ordering {
-<a href=#1318 id=1318 data-nosnippet>1318</a>    a.partial_cmp(b).unwrap_or(Ordering::Equal)
-<a href=#1319 id=1319 data-nosnippet>1319</a>}
-<a href=#1320 id=1320 data-nosnippet>1320</a>
-<a href=#1321 id=1321 data-nosnippet>1321</a><span class="attr">#[cfg(test)]
-<a href=#1322 id=1322 data-nosnippet>1322</a></span><span class="kw">mod </span>tests;
+<a href=#1257 id=1257 data-nosnippet>1257</a>    <span class="kw">let </span>n2 = (n - <span class="number">1</span>) / <span class="number">2</span>;
+<a href=#1258 id=1258 data-nosnippet>1258</a>    <span class="kw">let </span>(<span class="kw">_</span>, lower, upper) = values.select_nth_unstable_by(n2, nan_last_cmp);
+<a href=#1259 id=1259 data-nosnippet>1259</a>    <span class="kw">if </span>n.is_multiple_of(<span class="number">2</span>) {
+<a href=#1260 id=1260 data-nosnippet>1260</a>        <span class="kw">let </span>upper_middle = <span class="kw-2">*</span>upper
+<a href=#1261 id=1261 data-nosnippet>1261</a>            .iter()
+<a href=#1262 id=1262 data-nosnippet>1262</a>            .min_by(|a, b| nan_last_cmp(a, b))
+<a href=#1263 id=1263 data-nosnippet>1263</a>            .expect(<span class="string">"even non-empty slice has upper partition"</span>);
+<a href=#1264 id=1264 data-nosnippet>1264</a>        (<span class="kw-2">*</span>lower + upper_middle) / <span class="number">2.0
+<a href=#1265 id=1265 data-nosnippet>1265</a>    </span>} <span class="kw">else </span>{
+<a href=#1266 id=1266 data-nosnippet>1266</a>        <span class="kw-2">*</span>lower
+<a href=#1267 id=1267 data-nosnippet>1267</a>    }
+<a href=#1268 id=1268 data-nosnippet>1268</a>}
+<a href=#1269 id=1269 data-nosnippet>1269</a>
+<a href=#1270 id=1270 data-nosnippet>1270</a><span class="doccomment">/// Fractile (percentile) matching C++ `casacore::fractile(arr, fraction)`,
+<a href=#1271 id=1271 data-nosnippet>1271</a>/// returning `f64::NAN` for an empty slice or `fraction` outside `[0.0, 1.0]`.
+<a href=#1272 id=1272 data-nosnippet>1272</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>casacore_fractile_in_place(values: <span class="kw-2">&amp;mut </span>[f64], frac: f64) -&gt; f64 {
+<a href=#1273 id=1273 data-nosnippet>1273</a>    <span class="kw">let </span>n = values.len();
+<a href=#1274 id=1274 data-nosnippet>1274</a>    <span class="kw">if </span>n == <span class="number">0 </span>|| !(<span class="number">0.0</span>..=<span class="number">1.0</span>).contains(<span class="kw-2">&amp;</span>frac) {
+<a href=#1275 id=1275 data-nosnippet>1275</a>        <span class="kw">return </span>f64::NAN;
+<a href=#1276 id=1276 data-nosnippet>1276</a>    }
+<a href=#1277 id=1277 data-nosnippet>1277</a>    <span class="kw">let </span>n2 = (((n - <span class="number">1</span>) <span class="kw">as </span>f64 * frac + <span class="number">0.01</span>) <span class="kw">as </span>usize).min(n - <span class="number">1</span>);
+<a href=#1278 id=1278 data-nosnippet>1278</a>    <span class="kw-2">*</span>values.select_nth_unstable_by(n2, nan_last_cmp).<span class="number">1
+<a href=#1279 id=1279 data-nosnippet>1279</a></span>}
+<a href=#1280 id=1280 data-nosnippet>1280</a>
+<a href=#1281 id=1281 data-nosnippet>1281</a><span class="doccomment">/// Median absolute deviation from the median, matching C++ `casacore::madfm`,
+<a href=#1282 id=1282 data-nosnippet>1282</a>/// returning `f64::NAN` for an empty slice.
+<a href=#1283 id=1283 data-nosnippet>1283</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>casacore_madfm_in_place(values: <span class="kw-2">&amp;mut </span>[f64]) -&gt; f64 {
+<a href=#1284 id=1284 data-nosnippet>1284</a>    <span class="kw">if </span>values.is_empty() {
+<a href=#1285 id=1285 data-nosnippet>1285</a>        <span class="kw">return </span>f64::NAN;
+<a href=#1286 id=1286 data-nosnippet>1286</a>    }
+<a href=#1287 id=1287 data-nosnippet>1287</a>    <span class="kw">let </span>med = casacore_median_in_place(values);
+<a href=#1288 id=1288 data-nosnippet>1288</a>    <span class="kw">for </span>value <span class="kw">in </span>values.iter_mut() {
+<a href=#1289 id=1289 data-nosnippet>1289</a>        <span class="kw-2">*</span>value = (<span class="kw-2">*</span>value - med).abs();
+<a href=#1290 id=1290 data-nosnippet>1290</a>    }
+<a href=#1291 id=1291 data-nosnippet>1291</a>    casacore_median_in_place(values)
+<a href=#1292 id=1292 data-nosnippet>1292</a>}
+<a href=#1293 id=1293 data-nosnippet>1293</a>
+<a href=#1294 id=1294 data-nosnippet>1294</a><span class="attr">#[cfg(test)]
+<a href=#1295 id=1295 data-nosnippet>1295</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

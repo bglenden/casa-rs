@@ -14,14 +14,14 @@
 <a href=#14 id=14 data-nosnippet>14</a><span class="kw">mod </span>sync_data;
 <a href=#15 id=15 data-nosnippet>15</a><span class="kw">mod </span>write_lock;
 <a href=#16 id=16 data-nosnippet>16</a>
-<a href=#17 id=17 data-nosnippet>17</a><span class="attr">#[cfg(all(test, unix))]
-<a href=#18 id=18 data-nosnippet>18</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">use </span>lock_file::inject_short_sync_write;
+<a href=#17 id=17 data-nosnippet>17</a><span class="attr">#[cfg(unix)]
+<a href=#18 id=18 data-nosnippet>18</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">use </span>lock_file::read_sync_data_from_table_dir;
 <a href=#19 id=19 data-nosnippet>19</a><span class="attr">#[cfg(unix)]
-<a href=#20 id=20 data-nosnippet>20</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">use </span>lock_file::read_sync_data_from_table_dir;
+<a href=#20 id=20 data-nosnippet>20</a></span><span class="kw">pub use </span>lock_file::{DelegatedTableWrite, TableLockStatus, table_holder, table_lock_status};
 <a href=#21 id=21 data-nosnippet>21</a><span class="attr">#[cfg(unix)]
-<a href=#22 id=22 data-nosnippet>22</a></span><span class="kw">pub use </span>lock_file::{DelegatedTableWrite, TableLockStatus, table_holder, table_lock_status};
-<a href=#23 id=23 data-nosnippet>23</a><span class="attr">#[cfg(unix)]
-<a href=#24 id=24 data-nosnippet>24</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">use </span>lock_file::{LOCK_FILE_NAME, LockFile, LockOutcome};
+<a href=#22 id=22 data-nosnippet>22</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">use </span>lock_file::{LOCK_FILE_NAME, LockFile};
+<a href=#23 id=23 data-nosnippet>23</a><span class="attr">#[cfg(all(test, unix))]
+<a href=#24 id=24 data-nosnippet>24</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">use </span>lock_file::{LockOutcome, inject_short_sync_write};
 <a href=#25 id=25 data-nosnippet>25</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">use </span>sync_data::SyncData;
 <a href=#26 id=26 data-nosnippet>26</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">use </span>write_lock::WriteSyncCheckpoint;
 <a href=#27 id=27 data-nosnippet>27</a><span class="kw">pub use </span>write_lock::{TableUseLock, TableWriteLock};
@@ -70,9 +70,9 @@
 <a href=#70 id=70 data-nosnippet>70</a>    /// C++ equivalent: `TableLock::AutoNoReadLocking`.
 <a href=#71 id=71 data-nosnippet>71</a>    </span>AutoNoReadLocking,
 <a href=#72 id=72 data-nosnippet>72</a>
-<a href=#73 id=73 data-nosnippet>73</a>    <span class="doccomment">/// Like [`UserLocking`](Self::UserLocking) but skips acquiring a read
-<a href=#74 id=74 data-nosnippet>74</a>    /// lock when the user calls [`Table::lock(Read)`](crate::Table::lock).
-<a href=#75 id=75 data-nosnippet>75</a>    /// Only write locks are acquired.
+<a href=#73 id=73 data-nosnippet>73</a>    <span class="doccomment">/// Like [`UserLocking`](Self::UserLocking) but skips automatic read
+<a href=#74 id=74 data-nosnippet>74</a>    /// locking; an explicit [`Table::lock(Read)`](crate::Table::lock) still
+<a href=#75 id=75 data-nosnippet>75</a>    /// acquires a read lock, matching casacore's `PlainTable::lock`.
 <a href=#76 id=76 data-nosnippet>76</a>    ///
 <a href=#77 id=77 data-nosnippet>77</a>    /// C++ equivalent: `TableLock::UserNoReadLocking`.
 <a href=#78 id=78 data-nosnippet>78</a>    </span>UserNoReadLocking,
@@ -198,7 +198,7 @@
 <a href=#198 id=198 data-nosnippet>198</a>///
 <a href=#199 id=199 data-nosnippet>199</a>/// # C++ equivalent
 <a href=#200 id=200 data-nosnippet>200</a>///
-<a href=#201 id=201 data-nosnippet>201</a>/// `ExternalLockSync` (abstract base class in `TableLockData`).
+<a href=#201 id=201 data-nosnippet>201</a>/// `ExternalLockSync` (`tables/Tables/ExternalLockSync.h`).
 <a href=#202 id=202 data-nosnippet>202</a></span><span class="kw">pub trait </span>ExternalLockSync: Send + Sync {
 <a href=#203 id=203 data-nosnippet>203</a>    <span class="doccomment">/// Called before acquiring a read lock.
 <a href=#204 id=204 data-nosnippet>204</a>    </span><span class="kw">fn </span>acquire_read(<span class="kw-2">&amp;</span><span class="self">self</span>);

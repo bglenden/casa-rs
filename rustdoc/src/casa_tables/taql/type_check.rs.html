@@ -120,388 +120,842 @@
 <a href=#120 id=120 data-nosnippet>120</a>    </span>NonBoolean,
 <a href=#121 id=121 data-nosnippet>121</a>}
 <a href=#122 id=122 data-nosnippet>122</a>
-<a href=#123 id=123 data-nosnippet>123</a><span class="doccomment">/// A WHERE guard can skip a row-dependent sample only after both operands
-<a href=#124 id=124 data-nosnippet>124</a>/// are known to be scalar Booleans. Keep the general evaluator for nullable
-<a href=#125 id=125 data-nosnippet>125</a>/// or dynamic expressions, broadcasts, and constants that can fail (including
-<a href=#126 id=126 data-nosnippet>126</a>/// a bad subscript on a fixed-shape column).
-<a href=#127 id=127 data-nosnippet>127</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>can_short_circuit(expr: <span class="kw-2">&amp;</span>Expr, table: <span class="kw-2">&amp;</span>Table) -&gt; <span class="prelude-ty">Result</span>&lt;bool, TaqlError&gt; {
-<a href=#128 id=128 data-nosnippet>128</a>    check_guard(expr, table, |<span class="kw">_</span>| {})
-<a href=#129 id=129 data-nosnippet>129</a>}
-<a href=#130 id=130 data-nosnippet>130</a>
-<a href=#131 id=131 data-nosnippet>131</a><span class="doccomment">/// Report resolved schema positions during eligibility checking. Only a
-<a href=#132 id=132 data-nosnippet>132</a>/// successful scalar guard guarantees that the projection is complete.
-<a href=#133 id=133 data-nosnippet>133</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>check_guard(
-<a href=#134 id=134 data-nosnippet>134</a>    <span class="kw-2">mut </span>expr: <span class="kw-2">&amp;</span>Expr,
-<a href=#135 id=135 data-nosnippet>135</a>    table: <span class="kw-2">&amp;</span>Table,
-<a href=#136 id=136 data-nosnippet>136</a>    <span class="kw-2">mut </span>visit: <span class="kw">impl </span>FnMut(usize),
+<a href=#123 id=123 data-nosnippet>123</a><span class="doccomment">/// Validate a WHERE expression statically before scanning rows and return
+<a href=#124 id=124 data-nosnippet>124</a>/// whether row-dependent Boolean `AND`/`OR`/`NOT` guards may short-circuit.
+<a href=#125 id=125 data-nosnippet>125</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>can_short_circuit(expr: <span class="kw-2">&amp;</span>Expr, table: <span class="kw-2">&amp;</span>Table) -&gt; <span class="prelude-ty">Result</span>&lt;bool, TaqlError&gt; {
+<a href=#126 id=126 data-nosnippet>126</a>    check_guard_with_style(expr, table, <span class="prelude-val">None</span>, |<span class="kw">_</span>| {})
+<a href=#127 id=127 data-nosnippet>127</a>}
+<a href=#128 id=128 data-nosnippet>128</a>
+<a href=#129 id=129 data-nosnippet>129</a><span class="doccomment">/// Validate a WHERE expression statically and report resolved schema column
+<a href=#130 id=130 data-nosnippet>130</a>/// positions. Only a `true` result guarantees that the column projection is
+<a href=#131 id=131 data-nosnippet>131</a>/// complete and that every row-dependent Boolean guard is scalar.
+<a href=#132 id=132 data-nosnippet>132</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>check_guard_with_style(
+<a href=#133 id=133 data-nosnippet>133</a>    expr: <span class="kw-2">&amp;</span>Expr,
+<a href=#134 id=134 data-nosnippet>134</a>    table: <span class="kw-2">&amp;</span>Table,
+<a href=#135 id=135 data-nosnippet>135</a>    style: <span class="prelude-ty">Option</span>&lt;<span class="kw">super</span>::ast::IndexStyle&gt;,
+<a href=#136 id=136 data-nosnippet>136</a>    visit: <span class="kw">impl </span>FnMut(usize),
 <a href=#137 id=137 data-nosnippet>137</a>) -&gt; <span class="prelude-ty">Result</span>&lt;bool, TaqlError&gt; {
-<a href=#138 id=138 data-nosnippet>138</a>    <span class="kw">fn </span>supported&lt;<span class="lifetime">'a</span>&gt;(expr: <span class="kw-2">&amp;</span>Expr, lookup: <span class="kw-2">&amp;mut </span><span class="kw">impl </span>FnMut(<span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="lifetime">'a </span>ColumnType&gt;) -&gt; bool {
-<a href=#139 id=139 data-nosnippet>139</a>        <span class="kw">use </span>BinaryOp::<span class="kw-2">*</span>;
-<a href=#140 id=140 data-nosnippet>140</a>        <span class="kw">match </span>expr {
-<a href=#141 id=141 data-nosnippet>141</a>            Expr::Literal(Literal::Bool(<span class="kw">_</span>) | Literal::Int(<span class="kw">_</span>) | Literal::Float(<span class="kw">_</span>) | Literal::String(<span class="kw">_</span>))
-<a href=#142 id=142 data-nosnippet>142</a>            | Expr::RowNumber =&gt; <span class="bool-val">true</span>,
-<a href=#143 id=143 data-nosnippet>143</a>            <span class="comment">// Let check report unknown columns even on empty tables.
-<a href=#144 id=144 data-nosnippet>144</a>            </span>Expr::ColumnRef(column) =&gt; <span class="macro">matches!</span>(lookup(<span class="kw-2">&amp;</span>column.column), <span class="prelude-val">None </span>| <span class="prelude-val">Some</span>(ColumnType::Scalar)),
-<a href=#145 id=145 data-nosnippet>145</a>            Expr::ArrayIndex { array, indices } =&gt; {
-<a href=#146 id=146 data-nosnippet>146</a>                <span class="macro">matches!</span>(array.as_ref(), Expr::ColumnRef(column)
-<a href=#147 id=147 data-nosnippet>147</a>                    <span class="kw">if </span><span class="macro">matches!</span>(lookup(<span class="kw-2">&amp;</span>column.column),
-<a href=#148 id=148 data-nosnippet>148</a>                        <span class="prelude-val">Some</span>(ColumnType::Array(ArrayShapeContract::Variable { ndim: <span class="prelude-val">Some</span>(<span class="kw">_</span>) }))))
-<a href=#149 id=149 data-nosnippet>149</a>                    &amp;&amp; indices.iter().all(|index| {
-<a href=#150 id=150 data-nosnippet>150</a>                        <span class="macro">matches!</span>(index, IndexElement::Single(value) <span class="kw">if </span>supported(value, lookup))
-<a href=#151 id=151 data-nosnippet>151</a>                    })
-<a href=#152 id=152 data-nosnippet>152</a>            }
-<a href=#153 id=153 data-nosnippet>153</a>            Expr::Unary { op: UnaryOp::Not | UnaryOp::Negate, operand } =&gt; supported(operand, lookup),
-<a href=#154 id=154 data-nosnippet>154</a>            Expr::Binary { op: And | Or | Eq | Ne | Lt | Le | Gt | Ge, left, right } =&gt; {
-<a href=#155 id=155 data-nosnippet>155</a>                supported(left, lookup) &amp;&amp; supported(right, lookup)
-<a href=#156 id=156 data-nosnippet>156</a>            }
-<a href=#157 id=157 data-nosnippet>157</a>            <span class="kw">_ </span>=&gt; <span class="bool-val">false</span>,
-<a href=#158 id=158 data-nosnippet>158</a>        }
-<a href=#159 id=159 data-nosnippet>159</a>    }
-<a href=#160 id=160 data-nosnippet>160</a>
-<a href=#161 id=161 data-nosnippet>161</a>    <span class="kw">while let </span>Expr::Unary {
-<a href=#162 id=162 data-nosnippet>162</a>        op: UnaryOp::Not,
-<a href=#163 id=163 data-nosnippet>163</a>        operand,
-<a href=#164 id=164 data-nosnippet>164</a>    } = expr
-<a href=#165 id=165 data-nosnippet>165</a>    {
-<a href=#166 id=166 data-nosnippet>166</a>        expr = operand;
-<a href=#167 id=167 data-nosnippet>167</a>    }
-<a href=#168 id=168 data-nosnippet>168</a>    <span class="kw">if </span><span class="macro">matches!</span>(
-<a href=#169 id=169 data-nosnippet>169</a>        expr,
-<a href=#170 id=170 data-nosnippet>170</a>        Expr::Binary {
-<a href=#171 id=171 data-nosnippet>171</a>            op: BinaryOp::And | BinaryOp::Or,
-<a href=#172 id=172 data-nosnippet>172</a>            ..
-<a href=#173 id=173 data-nosnippet>173</a>        }
-<a href=#174 id=174 data-nosnippet>174</a>    ) &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(schema) = table.schema()
-<a href=#175 id=175 data-nosnippet>175</a>    {
-<a href=#176 id=176 data-nosnippet>176</a>        <span class="kw">let </span><span class="kw-2">mut </span>lookup = |name: <span class="kw-2">&amp;</span>str| {
-<a href=#177 id=177 data-nosnippet>177</a>            <span class="kw">let </span>index = schema.column_index(name)<span class="question-mark">?</span>;
-<a href=#178 id=178 data-nosnippet>178</a>            visit(index);
-<a href=#179 id=179 data-nosnippet>179</a>            <span class="prelude-val">Some</span>(schema.columns()[index].column_type())
-<a href=#180 id=180 data-nosnippet>180</a>        };
-<a href=#181 id=181 data-nosnippet>181</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(supported(expr, <span class="kw-2">&amp;mut </span>lookup) &amp;&amp; check(expr, table)<span class="question-mark">? </span>== scalar(Kind::Bool));
-<a href=#182 id=182 data-nosnippet>182</a>    }
-<a href=#183 id=183 data-nosnippet>183</a>    <span class="prelude-val">Ok</span>(<span class="bool-val">false</span>)
-<a href=#184 id=184 data-nosnippet>184</a>}
-<a href=#185 id=185 data-nosnippet>185</a>
-<a href=#186 id=186 data-nosnippet>186</a><span class="kw">fn </span>check(expr: <span class="kw-2">&amp;</span>Expr, table: <span class="kw-2">&amp;</span>Table) -&gt; <span class="prelude-ty">Result</span>&lt;ExprType, TaqlError&gt; {
-<a href=#187 id=187 data-nosnippet>187</a>    <span class="kw">use </span>Expr::<span class="kw-2">*</span>;
-<a href=#188 id=188 data-nosnippet>188</a>    <span class="kw">let </span>expression_type = <span class="kw">match </span>expr {
-<a href=#189 id=189 data-nosnippet>189</a>        Literal(value) =&gt; scalar(literal_kind(value)),
-<a href=#190 id=190 data-nosnippet>190</a>        RowNumber =&gt; scalar(Kind::Int),
-<a href=#191 id=191 data-nosnippet>191</a>        ColumnRef(column) =&gt; {
-<a href=#192 id=192 data-nosnippet>192</a>            <span class="kw">let </span><span class="prelude-val">Some</span>(schema) = table.schema() <span class="kw">else </span>{
-<a href=#193 id=193 data-nosnippet>193</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>((Kind::Unknown, Shape::Unknown));
-<a href=#194 id=194 data-nosnippet>194</a>            };
-<a href=#195 id=195 data-nosnippet>195</a>            <span class="kw">let </span>column =
-<a href=#196 id=196 data-nosnippet>196</a>                schema
-<a href=#197 id=197 data-nosnippet>197</a>                    .column(<span class="kw-2">&amp;</span>column.column)
-<a href=#198 id=198 data-nosnippet>198</a>                    .ok_or_else(|| TaqlError::ColumnNotFound {
-<a href=#199 id=199 data-nosnippet>199</a>                        name: column.to_string(),
-<a href=#200 id=200 data-nosnippet>200</a>                    })<span class="question-mark">?</span>;
-<a href=#201 id=201 data-nosnippet>201</a>            <span class="kw">let </span>shape = <span class="kw">match </span>column.column_type() {
-<a href=#202 id=202 data-nosnippet>202</a>                ColumnType::Scalar =&gt; Shape::Scalar,
-<a href=#203 id=203 data-nosnippet>203</a>                ColumnType::Array(ArrayShapeContract::Fixed { shape }) =&gt; {
-<a href=#204 id=204 data-nosnippet>204</a>                    Shape::Array(<span class="prelude-val">Some</span>(shape.len()))
-<a href=#205 id=205 data-nosnippet>205</a>                }
-<a href=#206 id=206 data-nosnippet>206</a>                ColumnType::Array(ArrayShapeContract::Variable { ndim }) =&gt; Shape::Array(<span class="kw-2">*</span>ndim),
-<a href=#207 id=207 data-nosnippet>207</a>                ColumnType::Record =&gt; Shape::Unknown,
-<a href=#208 id=208 data-nosnippet>208</a>            };
-<a href=#209 id=209 data-nosnippet>209</a>            (
-<a href=#210 id=210 data-nosnippet>210</a>                column.data_type().map_or(Kind::Unknown, primitive_kind),
-<a href=#211 id=211 data-nosnippet>211</a>                shape,
-<a href=#212 id=212 data-nosnippet>212</a>            )
-<a href=#213 id=213 data-nosnippet>213</a>        }
-<a href=#214 id=214 data-nosnippet>214</a>        Unary { op, operand } =&gt; {
-<a href=#215 id=215 data-nosnippet>215</a>            <span class="kw">let </span>(kind, shape) = check(operand, table)<span class="question-mark">?</span>;
-<a href=#216 id=216 data-nosnippet>216</a>            <span class="kw">match </span>op {
-<a href=#217 id=217 data-nosnippet>217</a>                UnaryOp::Not =&gt; kind.require(<span class="kw-2">&amp;</span>[Kind::Bool], <span class="string">"logical NOT"</span>)<span class="question-mark">?</span>,
-<a href=#218 id=218 data-nosnippet>218</a>                UnaryOp::BitNot =&gt; kind.require(<span class="kw-2">&amp;</span>[Kind::Int], <span class="string">"bitwise NOT"</span>)<span class="question-mark">?</span>,
-<a href=#219 id=219 data-nosnippet>219</a>                UnaryOp::Negate =&gt; kind.require(NUMERIC, <span class="string">"negation"</span>)<span class="question-mark">?</span>,
+<a href=#138 id=138 data-nosnippet>138</a>    <span class="kw">let </span><span class="kw-2">mut </span>checker = Checker {
+<a href=#139 id=139 data-nosnippet>139</a>        table,
+<a href=#140 id=140 data-nosnippet>140</a>        style,
+<a href=#141 id=141 data-nosnippet>141</a>        visit,
+<a href=#142 id=142 data-nosnippet>142</a>        safe_projection: table.schema().is_some(),
+<a href=#143 id=143 data-nosnippet>143</a>    };
+<a href=#144 id=144 data-nosnippet>144</a>    <span class="kw">let </span>((kind, shape), <span class="kw">_</span>) = checker.check(expr)<span class="question-mark">?</span>;
+<a href=#145 id=145 data-nosnippet>145</a>    <span class="kw">if </span><span class="macro">matches!</span>(shape, Shape::Array(<span class="kw">_</span>)) || !<span class="macro">matches!</span>(kind, Kind::Bool | Kind::Unknown) {
+<a href=#146 id=146 data-nosnippet>146</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"WHERE expression result is not a Bool scalar"</span>));
+<a href=#147 id=147 data-nosnippet>147</a>    }
+<a href=#148 id=148 data-nosnippet>148</a>    <span class="prelude-val">Ok</span>(checker.safe_projection &amp;&amp; (kind, shape) == scalar(Kind::Bool))
+<a href=#149 id=149 data-nosnippet>149</a>}
+<a href=#150 id=150 data-nosnippet>150</a>
+<a href=#151 id=151 data-nosnippet>151</a><span class="kw">struct </span>Checker&lt;<span class="lifetime">'a</span>, F&gt; {
+<a href=#152 id=152 data-nosnippet>152</a>    table: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>Table,
+<a href=#153 id=153 data-nosnippet>153</a>    style: <span class="prelude-ty">Option</span>&lt;<span class="kw">super</span>::ast::IndexStyle&gt;,
+<a href=#154 id=154 data-nosnippet>154</a>    visit: F,
+<a href=#155 id=155 data-nosnippet>155</a>    safe_projection: bool,
+<a href=#156 id=156 data-nosnippet>156</a>}
+<a href=#157 id=157 data-nosnippet>157</a>
+<a href=#158 id=158 data-nosnippet>158</a><span class="kw">fn </span>check(expr: <span class="kw-2">&amp;</span>Expr, table: <span class="kw-2">&amp;</span>Table) -&gt; <span class="prelude-ty">Result</span>&lt;ExprType, TaqlError&gt; {
+<a href=#159 id=159 data-nosnippet>159</a>    <span class="kw">let </span><span class="kw-2">mut </span>checker = Checker {
+<a href=#160 id=160 data-nosnippet>160</a>        table,
+<a href=#161 id=161 data-nosnippet>161</a>        style: <span class="prelude-val">None</span>,
+<a href=#162 id=162 data-nosnippet>162</a>        visit: |<span class="kw">_</span>| {},
+<a href=#163 id=163 data-nosnippet>163</a>        safe_projection: table.schema().is_some(),
+<a href=#164 id=164 data-nosnippet>164</a>    };
+<a href=#165 id=165 data-nosnippet>165</a>    checker.check(expr).map(|(ty, <span class="kw">_</span>)| ty)
+<a href=#166 id=166 data-nosnippet>166</a>}
+<a href=#167 id=167 data-nosnippet>167</a>
+<a href=#168 id=168 data-nosnippet>168</a><span class="kw">impl</span>&lt;F: FnMut(usize)&gt; Checker&lt;<span class="lifetime">'_</span>, F&gt; {
+<a href=#169 id=169 data-nosnippet>169</a>    <span class="kw">fn </span>check(<span class="kw-2">&amp;mut </span><span class="self">self</span>, expr: <span class="kw-2">&amp;</span>Expr) -&gt; <span class="prelude-ty">Result</span>&lt;(ExprType, bool), TaqlError&gt; {
+<a href=#170 id=170 data-nosnippet>170</a>        <span class="kw">use </span>Expr::<span class="kw-2">*</span>;
+<a href=#171 id=171 data-nosnippet>171</a>        <span class="kw">let </span>result = <span class="kw">match </span>expr {
+<a href=#172 id=172 data-nosnippet>172</a>            Literal(<span class="kw">super</span>::ast::Literal::Null) =&gt; {
+<a href=#173 id=173 data-nosnippet>173</a>                <span class="self">self</span>.safe_projection = <span class="bool-val">false</span>;
+<a href=#174 id=174 data-nosnippet>174</a>                ((Kind::Unknown, Shape::Scalar), <span class="bool-val">false</span>)
+<a href=#175 id=175 data-nosnippet>175</a>            }
+<a href=#176 id=176 data-nosnippet>176</a>            Literal(value) =&gt; (scalar(literal_kind(value)), <span class="bool-val">true</span>),
+<a href=#177 id=177 data-nosnippet>177</a>            PreparedConstant(value) =&gt; (prepared_constant_type(value), <span class="bool-val">true</span>),
+<a href=#178 id=178 data-nosnippet>178</a>            RowNumber =&gt; (scalar(Kind::Int), <span class="bool-val">false</span>),
+<a href=#179 id=179 data-nosnippet>179</a>            ColumnRef(column) =&gt; {
+<a href=#180 id=180 data-nosnippet>180</a>                <span class="kw">let </span><span class="prelude-val">Some</span>(schema) = <span class="self">self</span>.table.schema() <span class="kw">else </span>{
+<a href=#181 id=181 data-nosnippet>181</a>                    <span class="self">self</span>.safe_projection = <span class="bool-val">false</span>;
+<a href=#182 id=182 data-nosnippet>182</a>                    <span class="kw">return </span><span class="prelude-val">Ok</span>(((Kind::Unknown, Shape::Unknown), <span class="bool-val">false</span>));
+<a href=#183 id=183 data-nosnippet>183</a>                };
+<a href=#184 id=184 data-nosnippet>184</a>                <span class="kw">let </span>index = schema.column_index(<span class="kw-2">&amp;</span>column.column).ok_or_else(|| {
+<a href=#185 id=185 data-nosnippet>185</a>                    TaqlError::ColumnNotFound {
+<a href=#186 id=186 data-nosnippet>186</a>                        name: column.to_string(),
+<a href=#187 id=187 data-nosnippet>187</a>                    }
+<a href=#188 id=188 data-nosnippet>188</a>                })<span class="question-mark">?</span>;
+<a href=#189 id=189 data-nosnippet>189</a>                (<span class="self">self</span>.visit)(index);
+<a href=#190 id=190 data-nosnippet>190</a>                <span class="kw">let </span>col = <span class="kw-2">&amp;</span>schema.columns()[index];
+<a href=#191 id=191 data-nosnippet>191</a>                <span class="kw">let </span>shape = <span class="kw">match </span>col.column_type() {
+<a href=#192 id=192 data-nosnippet>192</a>                    ColumnType::Scalar =&gt; Shape::Scalar,
+<a href=#193 id=193 data-nosnippet>193</a>                    ColumnType::Array(ArrayShapeContract::Fixed { shape }) =&gt; {
+<a href=#194 id=194 data-nosnippet>194</a>                        Shape::Array(<span class="prelude-val">Some</span>(shape.len()))
+<a href=#195 id=195 data-nosnippet>195</a>                    }
+<a href=#196 id=196 data-nosnippet>196</a>                    ColumnType::Array(ArrayShapeContract::Variable { ndim }) =&gt; Shape::Array(<span class="kw-2">*</span>ndim),
+<a href=#197 id=197 data-nosnippet>197</a>                    ColumnType::Record =&gt; {
+<a href=#198 id=198 data-nosnippet>198</a>                        <span class="self">self</span>.safe_projection = <span class="bool-val">false</span>;
+<a href=#199 id=199 data-nosnippet>199</a>                        Shape::Unknown
+<a href=#200 id=200 data-nosnippet>200</a>                    }
+<a href=#201 id=201 data-nosnippet>201</a>                };
+<a href=#202 id=202 data-nosnippet>202</a>                (
+<a href=#203 id=203 data-nosnippet>203</a>                    (col.data_type().map_or(Kind::Unknown, primitive_kind), shape),
+<a href=#204 id=204 data-nosnippet>204</a>                    <span class="bool-val">false</span>,
+<a href=#205 id=205 data-nosnippet>205</a>                )
+<a href=#206 id=206 data-nosnippet>206</a>            }
+<a href=#207 id=207 data-nosnippet>207</a>            Unary { op, operand } =&gt; {
+<a href=#208 id=208 data-nosnippet>208</a>                <span class="kw">let </span>((kind, shape), is_const) = <span class="self">self</span>.check(operand)<span class="question-mark">?</span>;
+<a href=#209 id=209 data-nosnippet>209</a>                <span class="kw">match </span>op {
+<a href=#210 id=210 data-nosnippet>210</a>                    UnaryOp::Not =&gt; kind.require(<span class="kw-2">&amp;</span>[Kind::Bool], <span class="string">"logical NOT"</span>)<span class="question-mark">?</span>,
+<a href=#211 id=211 data-nosnippet>211</a>                    UnaryOp::BitNot =&gt; kind.require(<span class="kw-2">&amp;</span>[Kind::Int], <span class="string">"bitwise NOT"</span>)<span class="question-mark">?</span>,
+<a href=#212 id=212 data-nosnippet>212</a>                    UnaryOp::Negate =&gt; kind.require(NUMERIC, <span class="string">"negation"</span>)<span class="question-mark">?</span>,
+<a href=#213 id=213 data-nosnippet>213</a>                }
+<a href=#214 id=214 data-nosnippet>214</a>                ((kind, shape), is_const)
+<a href=#215 id=215 data-nosnippet>215</a>            }
+<a href=#216 id=216 data-nosnippet>216</a>            Binary { left, op, right } =&gt; {
+<a href=#217 id=217 data-nosnippet>217</a>                <span class="kw">let </span>(ltype, lconst) = <span class="self">self</span>.check(left)<span class="question-mark">?</span>;
+<a href=#218 id=218 data-nosnippet>218</a>                <span class="kw">let </span>(rtype, rconst) = <span class="self">self</span>.check(right)<span class="question-mark">?</span>;
+<a href=#219 id=219 data-nosnippet>219</a>                (binary(<span class="kw-2">*</span>op, ltype, rtype)<span class="question-mark">?</span>, lconst &amp;&amp; rconst)
 <a href=#220 id=220 data-nosnippet>220</a>            }
-<a href=#221 id=221 data-nosnippet>221</a>            (kind, shape)
-<a href=#222 id=222 data-nosnippet>222</a>        }
-<a href=#223 id=223 data-nosnippet>223</a>        Binary { left, op, right } =&gt; binary(<span class="kw-2">*</span>op, check(left, table)<span class="question-mark">?</span>, check(right, table)<span class="question-mark">?</span>)<span class="question-mark">?</span>,
-<a href=#224 id=224 data-nosnippet>224</a>        ArrayIndex { array, indices } =&gt; index(check(array, table)<span class="question-mark">?</span>, indices, table)<span class="question-mark">?</span>,
-<a href=#225 id=225 data-nosnippet>225</a>        ArrayLiteral(values) =&gt; {
-<a href=#226 id=226 data-nosnippet>226</a>            <span class="kw">let </span><span class="kw-2">mut </span>kinds = values
-<a href=#227 id=227 data-nosnippet>227</a>                .iter()
-<a href=#228 id=228 data-nosnippet>228</a>                .map(|value| check(value, table).map(|(kind, <span class="kw">_</span>)| kind));
-<a href=#229 id=229 data-nosnippet>229</a>            <span class="kw">let </span>kind = kinds.next().transpose()<span class="question-mark">?</span>.unwrap_or(Kind::Unknown);
-<a href=#230 id=230 data-nosnippet>230</a>            <span class="kw">let </span>kind = kinds.try_fold(kind, |left, right| left.combine(right<span class="question-mark">?</span>))<span class="question-mark">?</span>;
-<a href=#231 id=231 data-nosnippet>231</a>            (kind, Shape::Array(<span class="prelude-val">None</span>))
-<a href=#232 id=232 data-nosnippet>232</a>        }
-<a href=#233 id=233 data-nosnippet>233</a>        FunctionCall { name, args } =&gt; {
-<a href=#234 id=234 data-nosnippet>234</a>            functions::validate_function_call(name, args.len())<span class="question-mark">?</span>;
-<a href=#235 id=235 data-nosnippet>235</a>            <span class="kw">let </span>operands = args
-<a href=#236 id=236 data-nosnippet>236</a>                .iter()
-<a href=#237 id=237 data-nosnippet>237</a>                .map(|arg| check(arg, table))
-<a href=#238 id=238 data-nosnippet>238</a>                .collect::&lt;<span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="kw">_</span>&gt;, <span class="kw">_</span>&gt;&gt;()<span class="question-mark">?</span>;
-<a href=#239 id=239 data-nosnippet>239</a>            function_type(name, <span class="kw-2">&amp;</span>operands)<span class="question-mark">?
-<a href=#240 id=240 data-nosnippet>240</a>        </span>}
-<a href=#241 id=241 data-nosnippet>241</a>        Between {
-<a href=#242 id=242 data-nosnippet>242</a>            expr, low, high, ..
-<a href=#243 id=243 data-nosnippet>243</a>        } =&gt; {
-<a href=#244 id=244 data-nosnippet>244</a>            <span class="kw">let </span>left = check(expr, table)<span class="question-mark">?</span>;
-<a href=#245 id=245 data-nosnippet>245</a>            binary(BinaryOp::Ge, left, check(low, table)<span class="question-mark">?</span>)<span class="question-mark">?</span>;
-<a href=#246 id=246 data-nosnippet>246</a>            binary(BinaryOp::Le, left, check(high, table)<span class="question-mark">?</span>)<span class="question-mark">?
-<a href=#247 id=247 data-nosnippet>247</a>        </span>}
-<a href=#248 id=248 data-nosnippet>248</a>        In { expr, values, .. } =&gt; {
-<a href=#249 id=249 data-nosnippet>249</a>            <span class="kw">let </span>(left, shape) = check(expr, table)<span class="question-mark">?</span>;
-<a href=#250 id=250 data-nosnippet>250</a>            <span class="kw">for </span>value <span class="kw">in </span>values {
-<a href=#251 id=251 data-nosnippet>251</a>                left.combine(check(value, table)<span class="question-mark">?</span>.<span class="number">0</span>)<span class="question-mark">?</span>;
-<a href=#252 id=252 data-nosnippet>252</a>            }
-<a href=#253 id=253 data-nosnippet>253</a>            (Kind::Bool, shape)
-<a href=#254 id=254 data-nosnippet>254</a>        }
-<a href=#255 id=255 data-nosnippet>255</a>        InSet { expr, elements, .. } =&gt; {
-<a href=#256 id=256 data-nosnippet>256</a>            <span class="kw">if </span>elements.is_empty() {
-<a href=#257 id=257 data-nosnippet>257</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"set selection requires at least one element"</span>));
+<a href=#221 id=221 data-nosnippet>221</a>            ArrayIndex { array, indices } =&gt; <span class="self">self</span>.check_index(array, indices)<span class="question-mark">?</span>,
+<a href=#222 id=222 data-nosnippet>222</a>            ArrayLiteral(values) =&gt; {
+<a href=#223 id=223 data-nosnippet>223</a>                <span class="kw">let </span><span class="kw-2">mut </span>kind = Kind::Unknown;
+<a href=#224 id=224 data-nosnippet>224</a>                <span class="kw">let </span><span class="kw-2">mut </span>is_const = <span class="bool-val">true</span>;
+<a href=#225 id=225 data-nosnippet>225</a>                <span class="kw">for </span>(i, value) <span class="kw">in </span>values.iter().enumerate() {
+<a href=#226 id=226 data-nosnippet>226</a>                    <span class="kw">let </span>((item_kind, <span class="kw">_</span>), item_const) = <span class="self">self</span>.check(value)<span class="question-mark">?</span>;
+<a href=#227 id=227 data-nosnippet>227</a>                    kind = <span class="kw">if </span>i == <span class="number">0 </span>{
+<a href=#228 id=228 data-nosnippet>228</a>                        item_kind
+<a href=#229 id=229 data-nosnippet>229</a>                    } <span class="kw">else </span>{
+<a href=#230 id=230 data-nosnippet>230</a>                        kind.combine(item_kind)<span class="question-mark">?
+<a href=#231 id=231 data-nosnippet>231</a>                    </span>};
+<a href=#232 id=232 data-nosnippet>232</a>                    is_const &amp;= item_const;
+<a href=#233 id=233 data-nosnippet>233</a>                }
+<a href=#234 id=234 data-nosnippet>234</a>                ((kind, Shape::Array(<span class="prelude-val">None</span>)), is_const)
+<a href=#235 id=235 data-nosnippet>235</a>            }
+<a href=#236 id=236 data-nosnippet>236</a>            FunctionCall { name, args } =&gt; {
+<a href=#237 id=237 data-nosnippet>237</a>                <span class="kw">let </span>is_udf = functions::has_udf(name);
+<a href=#238 id=238 data-nosnippet>238</a>                <span class="kw">if </span>is_udf {
+<a href=#239 id=239 data-nosnippet>239</a>                    <span class="self">self</span>.safe_projection = <span class="bool-val">false</span>;
+<a href=#240 id=240 data-nosnippet>240</a>                }
+<a href=#241 id=241 data-nosnippet>241</a>                <span class="kw">let </span>lower = name.to_ascii_lowercase();
+<a href=#242 id=242 data-nosnippet>242</a>                <span class="kw">if </span><span class="macro">matches!</span>(lower.as_str(), <span class="string">"iscolumn" </span>| <span class="string">"iskeyword"</span>) {
+<a href=#243 id=243 data-nosnippet>243</a>                    <span class="self">self</span>.safe_projection = <span class="bool-val">false</span>;
+<a href=#244 id=244 data-nosnippet>244</a>                }
+<a href=#245 id=245 data-nosnippet>245</a>                functions::validate_function_call(name, args.len())<span class="question-mark">?</span>;
+<a href=#246 id=246 data-nosnippet>246</a>                <span class="kw">let </span><span class="kw-2">mut </span>operands = Vec::with_capacity(args.len());
+<a href=#247 id=247 data-nosnippet>247</a>                <span class="kw">let </span><span class="kw-2">mut </span>all_const = is_pure_builtin(<span class="kw-2">&amp;</span>lower, is_udf);
+<a href=#248 id=248 data-nosnippet>248</a>                <span class="kw">for </span>arg <span class="kw">in </span>args {
+<a href=#249 id=249 data-nosnippet>249</a>                    <span class="kw">let </span>(ty, arg_const) = <span class="self">self</span>.check(arg)<span class="question-mark">?</span>;
+<a href=#250 id=250 data-nosnippet>250</a>                    operands.push(ty);
+<a href=#251 id=251 data-nosnippet>251</a>                    all_const &amp;= arg_const;
+<a href=#252 id=252 data-nosnippet>252</a>                }
+<a href=#253 id=253 data-nosnippet>253</a>                <span class="kw">let </span>ty = function_type(<span class="kw-2">&amp;</span>lower, name, is_udf, <span class="kw-2">&amp;</span>operands)<span class="question-mark">?</span>;
+<a href=#254 id=254 data-nosnippet>254</a>                <span class="kw">if </span>all_const {
+<a href=#255 id=255 data-nosnippet>255</a>                    <span class="kw">let _ </span>= eval_const_value(expr)<span class="question-mark">?</span>;
+<a href=#256 id=256 data-nosnippet>256</a>                }
+<a href=#257 id=257 data-nosnippet>257</a>                (ty, all_const)
 <a href=#258 id=258 data-nosnippet>258</a>            }
-<a href=#259 id=259 data-nosnippet>259</a>            <span class="kw">let </span>(left, shape) = check(expr, table)<span class="question-mark">?</span>;
-<a href=#260 id=260 data-nosnippet>260</a>            <span class="kw">for </span>element <span class="kw">in </span>elements {
-<a href=#261 id=261 data-nosnippet>261</a>                <span class="kw">match </span>element {
-<a href=#262 id=262 data-nosnippet>262</a>                    InSetElement::Value(value) =&gt; {
-<a href=#263 id=263 data-nosnippet>263</a>                        left.combine(check(value, table)<span class="question-mark">?</span>.<span class="number">0</span>)<span class="question-mark">?</span>;
-<a href=#264 id=264 data-nosnippet>264</a>                    }
-<a href=#265 id=265 data-nosnippet>265</a>                    InSetElement::Range { start, end, step } =&gt; {
-<a href=#266 id=266 data-nosnippet>266</a>                        <span class="kw">for </span>value <span class="kw">in </span>[start, end, step].into_iter().flatten() {
-<a href=#267 id=267 data-nosnippet>267</a>                            left.combine(check(value, table)<span class="question-mark">?</span>.<span class="number">0</span>)<span class="question-mark">?</span>;
-<a href=#268 id=268 data-nosnippet>268</a>                        }
-<a href=#269 id=269 data-nosnippet>269</a>                    }
-<a href=#270 id=270 data-nosnippet>270</a>                }
+<a href=#259 id=259 data-nosnippet>259</a>            Between {
+<a href=#260 id=260 data-nosnippet>260</a>                expr: target,
+<a href=#261 id=261 data-nosnippet>261</a>                low,
+<a href=#262 id=262 data-nosnippet>262</a>                high,
+<a href=#263 id=263 data-nosnippet>263</a>                ..
+<a href=#264 id=264 data-nosnippet>264</a>            } =&gt; {
+<a href=#265 id=265 data-nosnippet>265</a>                <span class="kw">let </span>(left, target_const) = <span class="self">self</span>.check(target)<span class="question-mark">?</span>;
+<a href=#266 id=266 data-nosnippet>266</a>                <span class="kw">let </span>(low_ty, low_const) = <span class="self">self</span>.check(low)<span class="question-mark">?</span>;
+<a href=#267 id=267 data-nosnippet>267</a>                binary(BinaryOp::Ge, left, low_ty)<span class="question-mark">?</span>;
+<a href=#268 id=268 data-nosnippet>268</a>                <span class="kw">let </span>(high_ty, high_const) = <span class="self">self</span>.check(high)<span class="question-mark">?</span>;
+<a href=#269 id=269 data-nosnippet>269</a>                <span class="kw">let </span>ty = binary(BinaryOp::Le, left, high_ty)<span class="question-mark">?</span>;
+<a href=#270 id=270 data-nosnippet>270</a>                (ty, target_const &amp;&amp; low_const &amp;&amp; high_const)
 <a href=#271 id=271 data-nosnippet>271</a>            }
-<a href=#272 id=272 data-nosnippet>272</a>            (Kind::Bool, shape)
-<a href=#273 id=273 data-nosnippet>273</a>        }
-<a href=#274 id=274 data-nosnippet>274</a>        Like { expr, pattern, .. } | RegexMatch { expr, pattern, .. } =&gt; {
-<a href=#275 id=275 data-nosnippet>275</a>            <span class="kw">let </span>(operand, shape) = check(expr, table)<span class="question-mark">?</span>;
-<a href=#276 id=276 data-nosnippet>276</a>            operand.require(<span class="kw-2">&amp;</span>[Kind::Text], <span class="string">"pattern match"</span>)<span class="question-mark">?</span>;
-<a href=#277 id=277 data-nosnippet>277</a>            check(pattern, table)<span class="question-mark">?
-<a href=#278 id=278 data-nosnippet>278</a>                </span>.<span class="number">0
-<a href=#279 id=279 data-nosnippet>279</a>                </span>.require(<span class="kw-2">&amp;</span>[Kind::Text, Kind::Regex], <span class="string">"pattern match"</span>)<span class="question-mark">?</span>;
-<a href=#280 id=280 data-nosnippet>280</a>            (Kind::Bool, shape)
-<a href=#281 id=281 data-nosnippet>281</a>        }
-<a href=#282 id=282 data-nosnippet>282</a>        IsNull { expr, .. } =&gt; (Kind::Bool, check(expr, table)<span class="question-mark">?</span>.<span class="number">1</span>),
-<a href=#283 id=283 data-nosnippet>283</a>        BoundRowLookup { index, .. } | Aggregate { arg: index, .. } =&gt; {
-<a href=#284 id=284 data-nosnippet>284</a>            check(index, table)<span class="question-mark">?</span>;
-<a href=#285 id=285 data-nosnippet>285</a>            (Kind::Unknown, Shape::Unknown)
-<a href=#286 id=286 data-nosnippet>286</a>        }
-<a href=#287 id=287 data-nosnippet>287</a>        PreparedConstant(<span class="kw">_</span>) | BoundRowFunction(<span class="kw">_</span>) | Star | Subquery(<span class="kw">_</span>) =&gt; {
-<a href=#288 id=288 data-nosnippet>288</a>            (Kind::Unknown, Shape::Unknown)
-<a href=#289 id=289 data-nosnippet>289</a>        }
-<a href=#290 id=290 data-nosnippet>290</a>    };
-<a href=#291 id=291 data-nosnippet>291</a>    <span class="prelude-val">Ok</span>(expression_type)
-<a href=#292 id=292 data-nosnippet>292</a>}
-<a href=#293 id=293 data-nosnippet>293</a>
-<a href=#294 id=294 data-nosnippet>294</a><span class="kw">fn </span>primitive_kind(ty: PrimitiveType) -&gt; Kind {
-<a href=#295 id=295 data-nosnippet>295</a>    <span class="kw">use </span>PrimitiveType::<span class="kw-2">*</span>;
-<a href=#296 id=296 data-nosnippet>296</a>    <span class="kw">match </span>ty {
-<a href=#297 id=297 data-nosnippet>297</a>        Bool =&gt; Kind::Bool,
-<a href=#298 id=298 data-nosnippet>298</a>        UInt8 | UInt16 | UInt32 | Int16 | Int32 | Int64 =&gt; Kind::Int,
-<a href=#299 id=299 data-nosnippet>299</a>        Float32 | Float64 =&gt; Kind::Real,
-<a href=#300 id=300 data-nosnippet>300</a>        Complex32 | Complex64 =&gt; Kind::Complex,
-<a href=#301 id=301 data-nosnippet>301</a>        String =&gt; Kind::Text,
-<a href=#302 id=302 data-nosnippet>302</a>    }
-<a href=#303 id=303 data-nosnippet>303</a>}
-<a href=#304 id=304 data-nosnippet>304</a>
-<a href=#305 id=305 data-nosnippet>305</a><span class="kw">fn </span>literal_kind(value: <span class="kw-2">&amp;</span>Literal) -&gt; Kind {
-<a href=#306 id=306 data-nosnippet>306</a>    <span class="kw">match </span>value {
-<a href=#307 id=307 data-nosnippet>307</a>        Literal::Bool(<span class="kw">_</span>) =&gt; Kind::Bool,
-<a href=#308 id=308 data-nosnippet>308</a>        Literal::Int(<span class="kw">_</span>) =&gt; Kind::Int,
-<a href=#309 id=309 data-nosnippet>309</a>        Literal::Float(<span class="kw">_</span>) | Literal::Quantity { .. } =&gt; Kind::Real,
-<a href=#310 id=310 data-nosnippet>310</a>        Literal::Complex(<span class="kw">_</span>) =&gt; Kind::Complex,
-<a href=#311 id=311 data-nosnippet>311</a>        Literal::String(<span class="kw">_</span>) =&gt; Kind::Text,
-<a href=#312 id=312 data-nosnippet>312</a>        Literal::Regex { .. } =&gt; Kind::Regex,
-<a href=#313 id=313 data-nosnippet>313</a>        Literal::Null =&gt; Kind::Unknown,
-<a href=#314 id=314 data-nosnippet>314</a>    }
-<a href=#315 id=315 data-nosnippet>315</a>}
-<a href=#316 id=316 data-nosnippet>316</a>
-<a href=#317 id=317 data-nosnippet>317</a><span class="kw">fn </span>binary(op: BinaryOp, left: ExprType, right: ExprType) -&gt; <span class="prelude-ty">Result</span>&lt;ExprType, TaqlError&gt; {
-<a href=#318 id=318 data-nosnippet>318</a>    <span class="kw">use </span>BinaryOp::<span class="kw-2">*</span>;
-<a href=#319 id=319 data-nosnippet>319</a>    <span class="kw">let </span>shape = left.<span class="number">1</span>.combine(right.<span class="number">1</span>);
-<a href=#320 id=320 data-nosnippet>320</a>    <span class="kw">if </span><span class="macro">matches!</span>(op, Eq | Ne)
-<a href=#321 id=321 data-nosnippet>321</a>        &amp;&amp; <span class="macro">matches!</span>(
-<a href=#322 id=322 data-nosnippet>322</a>            (left.<span class="number">0</span>, right.<span class="number">0</span>),
-<a href=#323 id=323 data-nosnippet>323</a>            (Kind::Text, Kind::Regex) | (Kind::Regex, Kind::Text)
-<a href=#324 id=324 data-nosnippet>324</a>        )
-<a href=#325 id=325 data-nosnippet>325</a>    {
-<a href=#326 id=326 data-nosnippet>326</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>((Kind::Bool, shape));
-<a href=#327 id=327 data-nosnippet>327</a>    }
-<a href=#328 id=328 data-nosnippet>328</a>    <span class="kw">if </span><span class="macro">matches!</span>(op, Eq | Ne | Lt | Le | Gt | Ge)
-<a href=#329 id=329 data-nosnippet>329</a>        &amp;&amp; <span class="macro">matches!</span>(
-<a href=#330 id=330 data-nosnippet>330</a>            (left.<span class="number">0</span>, right.<span class="number">0</span>),
-<a href=#331 id=331 data-nosnippet>331</a>            (Kind::Date, Kind::Int | Kind::Real | Kind::Text)
-<a href=#332 id=332 data-nosnippet>332</a>                | (Kind::Int | Kind::Real | Kind::Text, Kind::Date)
-<a href=#333 id=333 data-nosnippet>333</a>        )
-<a href=#334 id=334 data-nosnippet>334</a>    {
-<a href=#335 id=335 data-nosnippet>335</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>((Kind::Bool, shape));
-<a href=#336 id=336 data-nosnippet>336</a>    }
-<a href=#337 id=337 data-nosnippet>337</a>    <span class="kw">if </span><span class="macro">matches!</span>(op, Add | Sub) &amp;&amp; (left.<span class="number">0 </span>== Kind::Date || right.<span class="number">0 </span>== Kind::Date) {
-<a href=#338 id=338 data-nosnippet>338</a>        <span class="kw">let </span>kinds = (left.<span class="number">0</span>, right.<span class="number">0</span>);
-<a href=#339 id=339 data-nosnippet>339</a>        <span class="kw">match </span>kinds {
-<a href=#340 id=340 data-nosnippet>340</a>            (Kind::Date, Kind::Date) <span class="kw">if </span>op == Sub =&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>((Kind::Real, shape)),
-<a href=#341 id=341 data-nosnippet>341</a>            (Kind::Date, Kind::Int | Kind::Real | Kind::Unknown) =&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>((Kind::Date, shape)),
-<a href=#342 id=342 data-nosnippet>342</a>            (Kind::Int | Kind::Real | Kind::Unknown, Kind::Date) <span class="kw">if </span>op == Add =&gt; {
-<a href=#343 id=343 data-nosnippet>343</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>((Kind::Date, shape));
+<a href=#272 id=272 data-nosnippet>272</a>            In {
+<a href=#273 id=273 data-nosnippet>273</a>                expr: target,
+<a href=#274 id=274 data-nosnippet>274</a>                values,
+<a href=#275 id=275 data-nosnippet>275</a>                ..
+<a href=#276 id=276 data-nosnippet>276</a>            } =&gt; {
+<a href=#277 id=277 data-nosnippet>277</a>                <span class="kw">let </span>((left, shape), <span class="kw-2">mut </span>all_const) = <span class="self">self</span>.check(target)<span class="question-mark">?</span>;
+<a href=#278 id=278 data-nosnippet>278</a>                <span class="kw">for </span>value <span class="kw">in </span>values {
+<a href=#279 id=279 data-nosnippet>279</a>                    <span class="kw">let </span>((item_kind, <span class="kw">_</span>), item_const) = <span class="self">self</span>.check(value)<span class="question-mark">?</span>;
+<a href=#280 id=280 data-nosnippet>280</a>                    left.combine(item_kind)<span class="question-mark">?</span>;
+<a href=#281 id=281 data-nosnippet>281</a>                    all_const &amp;= item_const;
+<a href=#282 id=282 data-nosnippet>282</a>                }
+<a href=#283 id=283 data-nosnippet>283</a>                ((Kind::Bool, shape), all_const)
+<a href=#284 id=284 data-nosnippet>284</a>            }
+<a href=#285 id=285 data-nosnippet>285</a>            InSet {
+<a href=#286 id=286 data-nosnippet>286</a>                expr: target,
+<a href=#287 id=287 data-nosnippet>287</a>                elements,
+<a href=#288 id=288 data-nosnippet>288</a>                ..
+<a href=#289 id=289 data-nosnippet>289</a>            } =&gt; {
+<a href=#290 id=290 data-nosnippet>290</a>                <span class="kw">if </span>elements.is_empty() {
+<a href=#291 id=291 data-nosnippet>291</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"set selection requires at least one element"</span>));
+<a href=#292 id=292 data-nosnippet>292</a>                }
+<a href=#293 id=293 data-nosnippet>293</a>                <span class="kw">let </span>((left, shape), <span class="kw-2">mut </span>all_const) = <span class="self">self</span>.check(target)<span class="question-mark">?</span>;
+<a href=#294 id=294 data-nosnippet>294</a>                <span class="kw">for </span>element <span class="kw">in </span>elements {
+<a href=#295 id=295 data-nosnippet>295</a>                    <span class="kw">match </span>element {
+<a href=#296 id=296 data-nosnippet>296</a>                        InSetElement::Value(value) =&gt; {
+<a href=#297 id=297 data-nosnippet>297</a>                            <span class="kw">let </span>((item_kind, <span class="kw">_</span>), item_const) = <span class="self">self</span>.check(value)<span class="question-mark">?</span>;
+<a href=#298 id=298 data-nosnippet>298</a>                            left.combine(item_kind)<span class="question-mark">?</span>;
+<a href=#299 id=299 data-nosnippet>299</a>                            all_const &amp;= item_const;
+<a href=#300 id=300 data-nosnippet>300</a>                        }
+<a href=#301 id=301 data-nosnippet>301</a>                        InSetElement::Range { start, end, step } =&gt; {
+<a href=#302 id=302 data-nosnippet>302</a>                            <span class="kw">for </span>value <span class="kw">in </span>[start, end].into_iter().flatten() {
+<a href=#303 id=303 data-nosnippet>303</a>                                <span class="kw">let </span>((item_kind, <span class="kw">_</span>), item_const) = <span class="self">self</span>.check(value)<span class="question-mark">?</span>;
+<a href=#304 id=304 data-nosnippet>304</a>                                left.combine(item_kind)<span class="question-mark">?</span>;
+<a href=#305 id=305 data-nosnippet>305</a>                                all_const &amp;= item_const;
+<a href=#306 id=306 data-nosnippet>306</a>                            }
+<a href=#307 id=307 data-nosnippet>307</a>                            <span class="kw">if let </span><span class="prelude-val">Some</span>(step_expr) = step {
+<a href=#308 id=308 data-nosnippet>308</a>                                <span class="kw">let </span>((item_kind, <span class="kw">_</span>), item_const) = <span class="self">self</span>.check(step_expr)<span class="question-mark">?</span>;
+<a href=#309 id=309 data-nosnippet>309</a>                                left.combine(item_kind)<span class="question-mark">?</span>;
+<a href=#310 id=310 data-nosnippet>310</a>                                all_const &amp;= item_const;
+<a href=#311 id=311 data-nosnippet>311</a>                                <span class="kw">if </span>item_const {
+<a href=#312 id=312 data-nosnippet>312</a>                                    check_nonzero_range_step(step_expr)<span class="question-mark">?</span>;
+<a href=#313 id=313 data-nosnippet>313</a>                                }
+<a href=#314 id=314 data-nosnippet>314</a>                            }
+<a href=#315 id=315 data-nosnippet>315</a>                        }
+<a href=#316 id=316 data-nosnippet>316</a>                    }
+<a href=#317 id=317 data-nosnippet>317</a>                }
+<a href=#318 id=318 data-nosnippet>318</a>                ((Kind::Bool, shape), all_const)
+<a href=#319 id=319 data-nosnippet>319</a>            }
+<a href=#320 id=320 data-nosnippet>320</a>            Like {
+<a href=#321 id=321 data-nosnippet>321</a>                expr: target,
+<a href=#322 id=322 data-nosnippet>322</a>                pattern,
+<a href=#323 id=323 data-nosnippet>323</a>                ..
+<a href=#324 id=324 data-nosnippet>324</a>            } =&gt; {
+<a href=#325 id=325 data-nosnippet>325</a>                <span class="kw">let </span>((operand, shape), target_const) = <span class="self">self</span>.check(target)<span class="question-mark">?</span>;
+<a href=#326 id=326 data-nosnippet>326</a>                operand.require(<span class="kw-2">&amp;</span>[Kind::Text], <span class="string">"pattern match"</span>)<span class="question-mark">?</span>;
+<a href=#327 id=327 data-nosnippet>327</a>                <span class="kw">let </span>((pat_kind, <span class="kw">_</span>), pat_const) = <span class="self">self</span>.check(pattern)<span class="question-mark">?</span>;
+<a href=#328 id=328 data-nosnippet>328</a>                pat_kind.require(<span class="kw-2">&amp;</span>[Kind::Text, Kind::Regex], <span class="string">"pattern match"</span>)<span class="question-mark">?</span>;
+<a href=#329 id=329 data-nosnippet>329</a>                ((Kind::Bool, shape), target_const &amp;&amp; pat_const)
+<a href=#330 id=330 data-nosnippet>330</a>            }
+<a href=#331 id=331 data-nosnippet>331</a>            RegexMatch {
+<a href=#332 id=332 data-nosnippet>332</a>                expr: target,
+<a href=#333 id=333 data-nosnippet>333</a>                pattern,
+<a href=#334 id=334 data-nosnippet>334</a>                ..
+<a href=#335 id=335 data-nosnippet>335</a>            } =&gt; {
+<a href=#336 id=336 data-nosnippet>336</a>                <span class="kw">let </span>((operand, shape), target_const) = <span class="self">self</span>.check(target)<span class="question-mark">?</span>;
+<a href=#337 id=337 data-nosnippet>337</a>                operand.require(<span class="kw-2">&amp;</span>[Kind::Text], <span class="string">"pattern match"</span>)<span class="question-mark">?</span>;
+<a href=#338 id=338 data-nosnippet>338</a>                <span class="kw">let </span>((pat_kind, <span class="kw">_</span>), pat_const) = <span class="self">self</span>.check(pattern)<span class="question-mark">?</span>;
+<a href=#339 id=339 data-nosnippet>339</a>                pat_kind.require(<span class="kw-2">&amp;</span>[Kind::Text, Kind::Regex], <span class="string">"pattern match"</span>)<span class="question-mark">?</span>;
+<a href=#340 id=340 data-nosnippet>340</a>                <span class="kw">if </span>pat_const {
+<a href=#341 id=341 data-nosnippet>341</a>                    validate_const_regex(pattern)<span class="question-mark">?</span>;
+<a href=#342 id=342 data-nosnippet>342</a>                }
+<a href=#343 id=343 data-nosnippet>343</a>                ((Kind::Bool, shape), target_const &amp;&amp; pat_const)
 <a href=#344 id=344 data-nosnippet>344</a>            }
-<a href=#345 id=345 data-nosnippet>345</a>            <span class="kw">_ </span>=&gt; {}
-<a href=#346 id=346 data-nosnippet>346</a>        }
-<a href=#347 id=347 data-nosnippet>347</a>    }
-<a href=#348 id=348 data-nosnippet>348</a>    <span class="kw">let </span>compatible = left.<span class="number">0</span>.combine(right.<span class="number">0</span>)<span class="question-mark">?</span>;
-<a href=#349 id=349 data-nosnippet>349</a>    <span class="kw">let </span>inputs = <span class="kw">match </span>op {
-<a href=#350 id=350 data-nosnippet>350</a>        And | Or =&gt; <span class="kw-2">&amp;</span>[Kind::Bool][..],
-<a href=#351 id=351 data-nosnippet>351</a>        BitAnd | BitOr | BitXor =&gt; <span class="kw-2">&amp;</span>[Kind::Int][..],
-<a href=#352 id=352 data-nosnippet>352</a>        Eq | Ne =&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>((Kind::Bool, shape)),
-<a href=#353 id=353 data-nosnippet>353</a>        Lt | Le | Gt | Ge =&gt; ORDERED,
-<a href=#354 id=354 data-nosnippet>354</a>        Add <span class="kw">if </span>left.<span class="number">0 </span>== Kind::Text || right.<span class="number">0 </span>== Kind::Text =&gt; <span class="kw-2">&amp;</span>[Kind::Text][..],
-<a href=#355 id=355 data-nosnippet>355</a>        <span class="kw">_ </span>=&gt; NUMERIC,
-<a href=#356 id=356 data-nosnippet>356</a>    };
-<a href=#357 id=357 data-nosnippet>357</a>    <span class="kw">let </span>expression = <span class="macro">format_args!</span>(<span class="string">"{op:?}"</span>);
-<a href=#358 id=358 data-nosnippet>358</a>    left.<span class="number">0</span>.require(inputs, expression)<span class="question-mark">?</span>;
-<a href=#359 id=359 data-nosnippet>359</a>    right.<span class="number">0</span>.require(inputs, expression)<span class="question-mark">?</span>;
-<a href=#360 id=360 data-nosnippet>360</a>    <span class="kw">let </span>kind = <span class="kw">match </span>op {
-<a href=#361 id=361 data-nosnippet>361</a>        And | Or | Lt | Le | Gt | Ge =&gt; Kind::Bool,
-<a href=#362 id=362 data-nosnippet>362</a>        BitAnd | BitOr | BitXor =&gt; Kind::Int,
-<a href=#363 id=363 data-nosnippet>363</a>        Div | IntDiv <span class="kw">if </span>compatible == Kind::Int =&gt; Kind::Real,
-<a href=#364 id=364 data-nosnippet>364</a>        <span class="kw">_ </span>=&gt; compatible,
-<a href=#365 id=365 data-nosnippet>365</a>    };
-<a href=#366 id=366 data-nosnippet>366</a>    <span class="prelude-val">Ok</span>((kind, shape))
-<a href=#367 id=367 data-nosnippet>367</a>}
-<a href=#368 id=368 data-nosnippet>368</a>
-<a href=#369 id=369 data-nosnippet>369</a><span class="kw">fn </span>index(array: ExprType, indices: <span class="kw-2">&amp;</span>[IndexElement], table: <span class="kw-2">&amp;</span>Table) -&gt; <span class="prelude-ty">Result</span>&lt;ExprType, TaqlError&gt; {
-<a href=#370 id=370 data-nosnippet>370</a>    <span class="kw">if </span>array.<span class="number">1 </span>== Shape::Scalar {
-<a href=#371 id=371 data-nosnippet>371</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"indexing requires an array"</span>));
-<a href=#372 id=372 data-nosnippet>372</a>    }
-<a href=#373 id=373 data-nosnippet>373</a>    <span class="kw">let </span><span class="kw-2">mut </span>slices = <span class="number">0</span>;
-<a href=#374 id=374 data-nosnippet>374</a>    <span class="kw">for </span>element <span class="kw">in </span>indices {
-<a href=#375 id=375 data-nosnippet>375</a>        <span class="kw">match </span>element {
-<a href=#376 id=376 data-nosnippet>376</a>            IndexElement::Single(expr) =&gt; {
-<a href=#377 id=377 data-nosnippet>377</a>                <span class="kw">let </span>(kind, shape) = check(expr, table)<span class="question-mark">?</span>;
-<a href=#378 id=378 data-nosnippet>378</a>                <span class="kw">if </span>kind == Kind::Bool &amp;&amp; <span class="macro">matches!</span>(shape, Shape::Array(<span class="kw">_</span>)) &amp;&amp; indices.len() == <span class="number">1 </span>{
-<a href=#379 id=379 data-nosnippet>379</a>                    <span class="kw">return </span><span class="prelude-val">Ok</span>((array.<span class="number">0</span>, Shape::Array(<span class="prelude-val">None</span>)));
-<a href=#380 id=380 data-nosnippet>380</a>                }
-<a href=#381 id=381 data-nosnippet>381</a>                kind.require(<span class="kw-2">&amp;</span>[Kind::Int], <span class="string">"array index"</span>)<span class="question-mark">?</span>;
-<a href=#382 id=382 data-nosnippet>382</a>            }
-<a href=#383 id=383 data-nosnippet>383</a>            IndexElement::Slice { start, end, step } =&gt; {
-<a href=#384 id=384 data-nosnippet>384</a>                slices += <span class="number">1</span>;
-<a href=#385 id=385 data-nosnippet>385</a>                <span class="kw">for </span>expr <span class="kw">in </span>[start, end, step].into_iter().flatten() {
-<a href=#386 id=386 data-nosnippet>386</a>                    check(expr, table)<span class="question-mark">?</span>.<span class="number">0</span>.require(<span class="kw-2">&amp;</span>[Kind::Int], <span class="string">"array slice"</span>)<span class="question-mark">?</span>;
-<a href=#387 id=387 data-nosnippet>387</a>                }
-<a href=#388 id=388 data-nosnippet>388</a>                <span class="kw">if </span><span class="macro">matches!</span>(step, <span class="prelude-val">Some</span>(Expr::Literal(Literal::Int(stride))) <span class="kw">if </span><span class="kw-2">*</span>stride &lt;= <span class="number">0</span>) {
-<a href=#389 id=389 data-nosnippet>389</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"array slice stride must be positive"</span>));
-<a href=#390 id=390 data-nosnippet>390</a>                }
-<a href=#391 id=391 data-nosnippet>391</a>            }
-<a href=#392 id=392 data-nosnippet>392</a>        }
-<a href=#393 id=393 data-nosnippet>393</a>    }
-<a href=#394 id=394 data-nosnippet>394</a>    <span class="kw">if </span><span class="macro">matches!</span>(array.<span class="number">1</span>, Shape::Array(<span class="prelude-val">Some</span>(ndim)) <span class="kw">if </span>ndim != indices.len()) {
-<a href=#395 id=395 data-nosnippet>395</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
-<a href=#396 id=396 data-nosnippet>396</a>            <span class="string">"number of subscripts does not match array dimensionality"</span>,
-<a href=#397 id=397 data-nosnippet>397</a>        ));
-<a href=#398 id=398 data-nosnippet>398</a>    }
-<a href=#399 id=399 data-nosnippet>399</a>    <span class="prelude-val">Ok</span>((
-<a href=#400 id=400 data-nosnippet>400</a>        array.<span class="number">0</span>,
-<a href=#401 id=401 data-nosnippet>401</a>        <span class="kw">if </span>slices == <span class="number">0 </span>{
-<a href=#402 id=402 data-nosnippet>402</a>            Shape::Scalar
-<a href=#403 id=403 data-nosnippet>403</a>        } <span class="kw">else </span>{
-<a href=#404 id=404 data-nosnippet>404</a>            Shape::Array(<span class="prelude-val">Some</span>(slices))
-<a href=#405 id=405 data-nosnippet>405</a>        },
-<a href=#406 id=406 data-nosnippet>406</a>    ))
-<a href=#407 id=407 data-nosnippet>407</a>}
-<a href=#408 id=408 data-nosnippet>408</a>
-<a href=#409 id=409 data-nosnippet>409</a><span class="kw">fn </span>function_type(name: <span class="kw-2">&amp;</span>str, args: <span class="kw-2">&amp;</span>[ExprType]) -&gt; <span class="prelude-ty">Result</span>&lt;ExprType, TaqlError&gt; {
-<a href=#410 id=410 data-nosnippet>410</a>    <span class="kw">if </span>functions::has_udf(name) {
-<a href=#411 id=411 data-nosnippet>411</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>((Kind::Unknown, Shape::Unknown));
-<a href=#412 id=412 data-nosnippet>412</a>    }
-<a href=#413 id=413 data-nosnippet>413</a>    <span class="kw">let </span>(first, shape) = args
-<a href=#414 id=414 data-nosnippet>414</a>        .first()
-<a href=#415 id=415 data-nosnippet>415</a>        .copied()
-<a href=#416 id=416 data-nosnippet>416</a>        .unwrap_or((Kind::Unknown, Shape::Unknown));
-<a href=#417 id=417 data-nosnippet>417</a>    <span class="kw">let </span>result = <span class="kw">match </span>name.to_ascii_lowercase().as_str() {
-<a href=#418 id=418 data-nosnippet>418</a>        <span class="string">"abs" </span>| <span class="string">"norm" </span>=&gt; {
-<a href=#419 id=419 data-nosnippet>419</a>            first.require(NUMERIC, name)<span class="question-mark">?</span>;
-<a href=#420 id=420 data-nosnippet>420</a>            (
-<a href=#421 id=421 data-nosnippet>421</a>                <span class="kw">if </span>first == Kind::Complex {
-<a href=#422 id=422 data-nosnippet>422</a>                    Kind::Real
-<a href=#423 id=423 data-nosnippet>423</a>                } <span class="kw">else </span>{
-<a href=#424 id=424 data-nosnippet>424</a>                    first
-<a href=#425 id=425 data-nosnippet>425</a>                },
-<a href=#426 id=426 data-nosnippet>426</a>                shape,
-<a href=#427 id=427 data-nosnippet>427</a>            )
-<a href=#428 id=428 data-nosnippet>428</a>        }
-<a href=#429 id=429 data-nosnippet>429</a>        <span class="string">"arg" </span>| <span class="string">"imag" </span>=&gt; {
-<a href=#430 id=430 data-nosnippet>430</a>            first.require(NUMERIC, name)<span class="question-mark">?</span>;
-<a href=#431 id=431 data-nosnippet>431</a>            (Kind::Real, shape)
-<a href=#432 id=432 data-nosnippet>432</a>        }
-<a href=#433 id=433 data-nosnippet>433</a>        <span class="string">"asin" </span>| <span class="string">"acos" </span>| <span class="string">"atan" </span>| <span class="string">"sin" </span>| <span class="string">"cos" </span>| <span class="string">"tan" </span>| <span class="string">"sinh" </span>| <span class="string">"cosh" </span>| <span class="string">"tanh" </span>| <span class="string">"exp"
-<a href=#434 id=434 data-nosnippet>434</a>        </span>| <span class="string">"log" </span>| <span class="string">"ln" </span>| <span class="string">"log10" </span>| <span class="string">"sqrt" </span>| <span class="string">"conj" </span>=&gt; {
-<a href=#435 id=435 data-nosnippet>435</a>            first.require(NUMERIC, name)<span class="question-mark">?</span>;
-<a href=#436 id=436 data-nosnippet>436</a>            (
-<a href=#437 id=437 data-nosnippet>437</a>                <span class="kw">if </span>first == Kind::Complex {
-<a href=#438 id=438 data-nosnippet>438</a>                    Kind::Complex
-<a href=#439 id=439 data-nosnippet>439</a>                } <span class="kw">else </span>{
-<a href=#440 id=440 data-nosnippet>440</a>                    Kind::Real
-<a href=#441 id=441 data-nosnippet>441</a>                },
-<a href=#442 id=442 data-nosnippet>442</a>                shape,
-<a href=#443 id=443 data-nosnippet>443</a>            )
-<a href=#444 id=444 data-nosnippet>444</a>        }
-<a href=#445 id=445 data-nosnippet>445</a>        <span class="string">"square" </span>| <span class="string">"cube" </span>=&gt; {
-<a href=#446 id=446 data-nosnippet>446</a>            first.require(NUMERIC, name)<span class="question-mark">?</span>;
-<a href=#447 id=447 data-nosnippet>447</a>            (first, shape)
-<a href=#448 id=448 data-nosnippet>448</a>        }
-<a href=#449 id=449 data-nosnippet>449</a>        <span class="string">"floor" </span>| <span class="string">"ceil" </span>| <span class="string">"round" </span>| <span class="string">"sign" </span>=&gt; {
-<a href=#450 id=450 data-nosnippet>450</a>            first.require(REAL, name)<span class="question-mark">?</span>;
-<a href=#451 id=451 data-nosnippet>451</a>            (first, shape)
-<a href=#452 id=452 data-nosnippet>452</a>        }
-<a href=#453 id=453 data-nosnippet>453</a>        <span class="string">"any" </span>| <span class="string">"all" </span>=&gt; {
-<a href=#454 id=454 data-nosnippet>454</a>            first.require(<span class="kw-2">&amp;</span>[Kind::Bool], name)<span class="question-mark">?</span>;
-<a href=#455 id=455 data-nosnippet>455</a>            scalar(Kind::Bool)
-<a href=#456 id=456 data-nosnippet>456</a>        }
-<a href=#457 id=457 data-nosnippet>457</a>        <span class="string">"ntrue" </span>| <span class="string">"nfalse" </span>=&gt; {
-<a href=#458 id=458 data-nosnippet>458</a>            first.require(<span class="kw-2">&amp;</span>[Kind::Bool], name)<span class="question-mark">?</span>;
-<a href=#459 id=459 data-nosnippet>459</a>            scalar(Kind::Int)
-<a href=#460 id=460 data-nosnippet>460</a>        }
-<a href=#461 id=461 data-nosnippet>461</a>        <span class="string">"isnan" </span>| <span class="string">"isinf" </span>| <span class="string">"isfinite" </span>=&gt; {
-<a href=#462 id=462 data-nosnippet>462</a>            first.require(NUMERIC, name)<span class="question-mark">?</span>;
-<a href=#463 id=463 data-nosnippet>463</a>            (Kind::Bool, shape)
-<a href=#464 id=464 data-nosnippet>464</a>        }
-<a href=#465 id=465 data-nosnippet>465</a>        <span class="string">"real" </span>| <span class="string">"double" </span>| <span class="string">"float" </span>=&gt; (Kind::Real, shape),
-<a href=#466 id=466 data-nosnippet>466</a>        <span class="string">"int" </span>=&gt; (Kind::Int, shape),
-<a href=#467 id=467 data-nosnippet>467</a>        <span class="string">"bool" </span>=&gt; (Kind::Bool, shape),
-<a href=#468 id=468 data-nosnippet>468</a>        <span class="string">"rownumber" </span>| <span class="string">"rownr" </span>| <span class="string">"rowid" </span>| <span class="string">"nelements" </span>| <span class="string">"ndim" </span>=&gt; scalar(Kind::Int),
-<a href=#469 id=469 data-nosnippet>469</a>        <span class="string">"date" </span>| <span class="string">"datetime" </span>=&gt; (Kind::Date, shape),
-<a href=#470 id=470 data-nosnippet>470</a>        <span class="kw">_ </span>=&gt; (Kind::Unknown, Shape::Unknown),
-<a href=#471 id=471 data-nosnippet>471</a>    };
-<a href=#472 id=472 data-nosnippet>472</a>    <span class="prelude-val">Ok</span>(result)
-<a href=#473 id=473 data-nosnippet>473</a>}
-<a href=#474 id=474 data-nosnippet>474</a>
-<a href=#475 id=475 data-nosnippet>475</a><span class="doccomment">/// Detect array keys before a sort even when WHERE selected no rows.
-<a href=#476 id=476 data-nosnippet>476</a>/// Dynamic return types still need the per-row check.
-<a href=#477 id=477 data-nosnippet>477</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>known_array(expr: <span class="kw-2">&amp;</span>Expr, table: <span class="kw-2">&amp;</span>Table) -&gt; bool {
-<a href=#478 id=478 data-nosnippet>478</a>    <span class="comment">// The record checker leaves these builtins dynamic. A sort key
-<a href=#479 id=479 data-nosnippet>479</a>    // cannot use their array result, even if no rows survive WHERE.
-<a href=#480 id=480 data-nosnippet>480</a>    </span><span class="kw">if let </span>Expr::FunctionCall { name, .. } = expr
-<a href=#481 id=481 data-nosnippet>481</a>        &amp;&amp; <span class="macro">matches!</span>(
-<a href=#482 id=482 data-nosnippet>482</a>            name.to_ascii_lowercase().as_str(),
-<a href=#483 id=483 data-nosnippet>483</a>            <span class="string">"shape"
-<a href=#484 id=484 data-nosnippet>484</a>                </span>| <span class="string">"array"
-<a href=#485 id=485 data-nosnippet>485</a>                </span>| <span class="string">"marray"
-<a href=#486 id=486 data-nosnippet>486</a>                </span>| <span class="string">"nullarray"
-<a href=#487 id=487 data-nosnippet>487</a>                </span>| <span class="string">"resize"
-<a href=#488 id=488 data-nosnippet>488</a>                </span>| <span class="string">"transpose"
-<a href=#489 id=489 data-nosnippet>489</a>                </span>| <span class="string">"areverse"
-<a href=#490 id=490 data-nosnippet>490</a>                </span>| <span class="string">"diagonal"
-<a href=#491 id=491 data-nosnippet>491</a>                </span>| <span class="string">"flatten"
-<a href=#492 id=492 data-nosnippet>492</a>                </span>| <span class="string">"arrayflatten"
-<a href=#493 id=493 data-nosnippet>493</a>                </span>| <span class="string">"arraydata"
-<a href=#494 id=494 data-nosnippet>494</a>                </span>| <span class="string">"getarrdata"
-<a href=#495 id=495 data-nosnippet>495</a>                </span>| <span class="string">"arraymask"
-<a href=#496 id=496 data-nosnippet>496</a>                </span>| <span class="string">"getarrmask"
-<a href=#497 id=497 data-nosnippet>497</a>                </span>| <span class="string">"negatemask"
-<a href=#498 id=498 data-nosnippet>498</a>                </span>| <span class="string">"replacemasked"
-<a href=#499 id=499 data-nosnippet>499</a>                </span>| <span class="string">"replaceunmasked"
-<a href=#500 id=500 data-nosnippet>500</a>        </span>)
-<a href=#501 id=501 data-nosnippet>501</a>        &amp;&amp; !functions::has_udf(name)
-<a href=#502 id=502 data-nosnippet>502</a>    {
-<a href=#503 id=503 data-nosnippet>503</a>        <span class="kw">return </span><span class="bool-val">true</span>;
-<a href=#504 id=504 data-nosnippet>504</a>    }
-<a href=#505 id=505 data-nosnippet>505</a>    <span class="macro">matches!</span>(check(expr, table), <span class="prelude-val">Ok</span>((<span class="kw">_</span>, Shape::Array(<span class="kw">_</span>))))
-<a href=#506 id=506 data-nosnippet>506</a>}
+<a href=#345 id=345 data-nosnippet>345</a>            IsNull { expr: target, .. } =&gt; {
+<a href=#346 id=346 data-nosnippet>346</a>                <span class="kw">let </span>((<span class="kw">_</span>, shape), is_const) = <span class="self">self</span>.check(target)<span class="question-mark">?</span>;
+<a href=#347 id=347 data-nosnippet>347</a>                ((Kind::Bool, shape), is_const)
+<a href=#348 id=348 data-nosnippet>348</a>            }
+<a href=#349 id=349 data-nosnippet>349</a>            BoundRowLookup { index, .. } =&gt; {
+<a href=#350 id=350 data-nosnippet>350</a>                <span class="self">self</span>.check(index)<span class="question-mark">?</span>;
+<a href=#351 id=351 data-nosnippet>351</a>                ((Kind::Unknown, Shape::Unknown), <span class="bool-val">false</span>)
+<a href=#352 id=352 data-nosnippet>352</a>            }
+<a href=#353 id=353 data-nosnippet>353</a>            Aggregate { arg, .. } =&gt; {
+<a href=#354 id=354 data-nosnippet>354</a>                <span class="self">self</span>.safe_projection = <span class="bool-val">false</span>;
+<a href=#355 id=355 data-nosnippet>355</a>                <span class="self">self</span>.check(arg)<span class="question-mark">?</span>;
+<a href=#356 id=356 data-nosnippet>356</a>                ((Kind::Unknown, Shape::Unknown), <span class="bool-val">false</span>)
+<a href=#357 id=357 data-nosnippet>357</a>            }
+<a href=#358 id=358 data-nosnippet>358</a>            BoundRowFunction(<span class="kw">_</span>) | Star | Subquery(<span class="kw">_</span>) =&gt; {
+<a href=#359 id=359 data-nosnippet>359</a>                <span class="self">self</span>.safe_projection = <span class="bool-val">false</span>;
+<a href=#360 id=360 data-nosnippet>360</a>                ((Kind::Unknown, Shape::Unknown), <span class="bool-val">false</span>)
+<a href=#361 id=361 data-nosnippet>361</a>            }
+<a href=#362 id=362 data-nosnippet>362</a>        };
+<a href=#363 id=363 data-nosnippet>363</a>        <span class="prelude-val">Ok</span>(result)
+<a href=#364 id=364 data-nosnippet>364</a>    }
+<a href=#365 id=365 data-nosnippet>365</a>
+<a href=#366 id=366 data-nosnippet>366</a>    <span class="kw">fn </span>check_index(
+<a href=#367 id=367 data-nosnippet>367</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#368 id=368 data-nosnippet>368</a>        array: <span class="kw-2">&amp;</span>Expr,
+<a href=#369 id=369 data-nosnippet>369</a>        indices: <span class="kw-2">&amp;</span>[IndexElement],
+<a href=#370 id=370 data-nosnippet>370</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(ExprType, bool), TaqlError&gt; {
+<a href=#371 id=371 data-nosnippet>371</a>        <span class="kw">let </span>(array_type, <span class="kw">_</span>) = <span class="self">self</span>.check(array)<span class="question-mark">?</span>;
+<a href=#372 id=372 data-nosnippet>372</a>        <span class="kw">if </span>array_type.<span class="number">1 </span>== Shape::Scalar {
+<a href=#373 id=373 data-nosnippet>373</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"indexing requires an array"</span>));
+<a href=#374 id=374 data-nosnippet>374</a>        }
+<a href=#375 id=375 data-nosnippet>375</a>        <span class="kw">let </span><span class="kw-2">mut </span>slices = <span class="number">0</span>;
+<a href=#376 id=376 data-nosnippet>376</a>        <span class="kw">let </span><span class="kw-2">mut </span>const_singles = Vec::new();
+<a href=#377 id=377 data-nosnippet>377</a>        <span class="kw">for </span>(pos, element) <span class="kw">in </span>indices.iter().enumerate() {
+<a href=#378 id=378 data-nosnippet>378</a>            <span class="kw">match </span>element {
+<a href=#379 id=379 data-nosnippet>379</a>                IndexElement::Single(expr) =&gt; {
+<a href=#380 id=380 data-nosnippet>380</a>                    <span class="kw">let </span>((kind, shape), is_const) = <span class="self">self</span>.check(expr)<span class="question-mark">?</span>;
+<a href=#381 id=381 data-nosnippet>381</a>                    <span class="kw">if </span>kind == Kind::Bool &amp;&amp; <span class="macro">matches!</span>(shape, Shape::Array(<span class="kw">_</span>)) &amp;&amp; indices.len() == <span class="number">1
+<a href=#382 id=382 data-nosnippet>382</a>                    </span>{
+<a href=#383 id=383 data-nosnippet>383</a>                        <span class="kw">return </span><span class="prelude-val">Ok</span>(((array_type.<span class="number">0</span>, Shape::Array(<span class="prelude-val">None</span>)), <span class="bool-val">false</span>));
+<a href=#384 id=384 data-nosnippet>384</a>                    }
+<a href=#385 id=385 data-nosnippet>385</a>                    kind.require(<span class="kw-2">&amp;</span>[Kind::Int], <span class="string">"array index"</span>)<span class="question-mark">?</span>;
+<a href=#386 id=386 data-nosnippet>386</a>                    <span class="kw">if </span>is_const {
+<a href=#387 id=387 data-nosnippet>387</a>                        const_singles.push((pos, expr));
+<a href=#388 id=388 data-nosnippet>388</a>                    }
+<a href=#389 id=389 data-nosnippet>389</a>                }
+<a href=#390 id=390 data-nosnippet>390</a>                IndexElement::Slice { start, end, step } =&gt; {
+<a href=#391 id=391 data-nosnippet>391</a>                    slices += <span class="number">1</span>;
+<a href=#392 id=392 data-nosnippet>392</a>                    <span class="kw">for </span>expr <span class="kw">in </span>[start, end].into_iter().flatten() {
+<a href=#393 id=393 data-nosnippet>393</a>                        <span class="self">self</span>.check(expr)<span class="question-mark">?</span>.<span class="number">0.0</span>.require(<span class="kw-2">&amp;</span>[Kind::Int], <span class="string">"array slice"</span>)<span class="question-mark">?</span>;
+<a href=#394 id=394 data-nosnippet>394</a>                    }
+<a href=#395 id=395 data-nosnippet>395</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(step_expr) = step {
+<a href=#396 id=396 data-nosnippet>396</a>                        <span class="kw">let </span>((kind, <span class="kw">_</span>), step_const) = <span class="self">self</span>.check(step_expr)<span class="question-mark">?</span>;
+<a href=#397 id=397 data-nosnippet>397</a>                        kind.require(<span class="kw-2">&amp;</span>[Kind::Int], <span class="string">"array slice"</span>)<span class="question-mark">?</span>;
+<a href=#398 id=398 data-nosnippet>398</a>                        <span class="kw">if </span>step_const
+<a href=#399 id=399 data-nosnippet>399</a>                            &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(<span class="kw">super</span>::eval::ExprValue::Int(stride)) =
+<a href=#400 id=400 data-nosnippet>400</a>                                eval_const_value(step_expr)<span class="question-mark">?
+<a href=#401 id=401 data-nosnippet>401</a>                            </span>&amp;&amp; stride &lt;= <span class="number">0
+<a href=#402 id=402 data-nosnippet>402</a>                        </span>{
+<a href=#403 id=403 data-nosnippet>403</a>                            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"array slice stride must be positive"</span>));
+<a href=#404 id=404 data-nosnippet>404</a>                        }
+<a href=#405 id=405 data-nosnippet>405</a>                    }
+<a href=#406 id=406 data-nosnippet>406</a>                }
+<a href=#407 id=407 data-nosnippet>407</a>            }
+<a href=#408 id=408 data-nosnippet>408</a>        }
+<a href=#409 id=409 data-nosnippet>409</a>        <span class="kw">if </span><span class="macro">matches!</span>(array_type.<span class="number">1</span>, Shape::Array(<span class="prelude-val">Some</span>(ndim)) <span class="kw">if </span>ndim != indices.len()) {
+<a href=#410 id=410 data-nosnippet>410</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
+<a href=#411 id=411 data-nosnippet>411</a>                <span class="string">"number of subscripts does not match array dimensionality"</span>,
+<a href=#412 id=412 data-nosnippet>412</a>            ));
+<a href=#413 id=413 data-nosnippet>413</a>        }
+<a href=#414 id=414 data-nosnippet>414</a>        <span class="kw">if </span>!const_singles.is_empty()
+<a href=#415 id=415 data-nosnippet>415</a>            &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(dims) = <span class="self">self</span>.fixed_array_dims(array)
+<a href=#416 id=416 data-nosnippet>416</a>        {
+<a href=#417 id=417 data-nosnippet>417</a>            <span class="self">self</span>.check_const_bounds(
+<a href=#418 id=418 data-nosnippet>418</a>                <span class="kw-2">&amp;</span>dims,
+<a href=#419 id=419 data-nosnippet>419</a>                <span class="kw-2">&amp;</span>const_singles,
+<a href=#420 id=420 data-nosnippet>420</a>                <span class="macro">matches!</span>(array, Expr::ArrayLiteral(<span class="kw">_</span>)),
+<a href=#421 id=421 data-nosnippet>421</a>            )<span class="question-mark">?</span>;
+<a href=#422 id=422 data-nosnippet>422</a>        }
+<a href=#423 id=423 data-nosnippet>423</a>        <span class="prelude-val">Ok</span>((
+<a href=#424 id=424 data-nosnippet>424</a>            (
+<a href=#425 id=425 data-nosnippet>425</a>                array_type.<span class="number">0</span>,
+<a href=#426 id=426 data-nosnippet>426</a>                <span class="kw">if </span>slices == <span class="number">0 </span>{
+<a href=#427 id=427 data-nosnippet>427</a>                    Shape::Scalar
+<a href=#428 id=428 data-nosnippet>428</a>                } <span class="kw">else </span>{
+<a href=#429 id=429 data-nosnippet>429</a>                    Shape::Array(<span class="prelude-val">Some</span>(slices))
+<a href=#430 id=430 data-nosnippet>430</a>                },
+<a href=#431 id=431 data-nosnippet>431</a>            ),
+<a href=#432 id=432 data-nosnippet>432</a>            <span class="bool-val">false</span>,
+<a href=#433 id=433 data-nosnippet>433</a>        ))
+<a href=#434 id=434 data-nosnippet>434</a>    }
+<a href=#435 id=435 data-nosnippet>435</a>
+<a href=#436 id=436 data-nosnippet>436</a>    <span class="kw">fn </span>fixed_array_dims(<span class="kw-2">&amp;</span><span class="self">self</span>, array: <span class="kw-2">&amp;</span>Expr) -&gt; <span class="prelude-ty">Option</span>&lt;Vec&lt;usize&gt;&gt; {
+<a href=#437 id=437 data-nosnippet>437</a>        <span class="kw">match </span>array {
+<a href=#438 id=438 data-nosnippet>438</a>            Expr::ColumnRef(column) =&gt; {
+<a href=#439 id=439 data-nosnippet>439</a>                <span class="kw">match </span><span class="self">self</span>.table.schema()<span class="question-mark">?</span>.column(<span class="kw-2">&amp;</span>column.column)<span class="question-mark">?</span>.column_type() {
+<a href=#440 id=440 data-nosnippet>440</a>                    ColumnType::Array(ArrayShapeContract::Fixed { shape }) =&gt; <span class="prelude-val">Some</span>(shape.clone()),
+<a href=#441 id=441 data-nosnippet>441</a>                    <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#442 id=442 data-nosnippet>442</a>                }
+<a href=#443 id=443 data-nosnippet>443</a>            }
+<a href=#444 id=444 data-nosnippet>444</a>            Expr::ArrayLiteral(values) =&gt; <span class="prelude-val">Some</span>(<span class="macro">vec!</span>[values.len()]),
+<a href=#445 id=445 data-nosnippet>445</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#446 id=446 data-nosnippet>446</a>        }
+<a href=#447 id=447 data-nosnippet>447</a>    }
+<a href=#448 id=448 data-nosnippet>448</a>
+<a href=#449 id=449 data-nosnippet>449</a>    <span class="kw">fn </span>check_const_bounds(
+<a href=#450 id=450 data-nosnippet>450</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#451 id=451 data-nosnippet>451</a>        dims: <span class="kw-2">&amp;</span>[usize],
+<a href=#452 id=452 data-nosnippet>452</a>        const_singles: <span class="kw-2">&amp;</span>[(usize, <span class="kw-2">&amp;</span>Expr)],
+<a href=#453 id=453 data-nosnippet>453</a>        is_literal: bool,
+<a href=#454 id=454 data-nosnippet>454</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), TaqlError&gt; {
+<a href=#455 id=455 data-nosnippet>455</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>(pos, idx_expr) <span class="kw">in </span>const_singles {
+<a href=#456 id=456 data-nosnippet>456</a>            <span class="kw">let </span><span class="prelude-val">Some</span>(<span class="kw">super</span>::eval::ExprValue::Int(idx)) = eval_const_value(idx_expr)<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#457 id=457 data-nosnippet>457</a>                <span class="kw">continue</span>;
+<a href=#458 id=458 data-nosnippet>458</a>            };
+<a href=#459 id=459 data-nosnippet>459</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(style) = <span class="self">self</span>.style {
+<a href=#460 id=460 data-nosnippet>460</a>                <span class="kw">let </span>dim = <span class="kw">if </span>style.is_fortran_order() {
+<a href=#461 id=461 data-nosnippet>461</a>                    pos
+<a href=#462 id=462 data-nosnippet>462</a>                } <span class="kw">else </span>{
+<a href=#463 id=463 data-nosnippet>463</a>                    dims.len() - <span class="number">1 </span>- pos
+<a href=#464 id=464 data-nosnippet>464</a>                };
+<a href=#465 id=465 data-nosnippet>465</a>                <span class="kw">let </span><span class="prelude-val">Ok</span>(len) = i64::try_from(dims[dim]) <span class="kw">else </span>{
+<a href=#466 id=466 data-nosnippet>466</a>                    <span class="self">self</span>.safe_projection = <span class="bool-val">false</span>;
+<a href=#467 id=467 data-nosnippet>467</a>                    <span class="kw">continue</span>;
+<a href=#468 id=468 data-nosnippet>468</a>                };
+<a href=#469 id=469 data-nosnippet>469</a>                <span class="kw">if </span>is_literal || idx &gt;= <span class="number">0 </span>{
+<a href=#470 id=470 data-nosnippet>470</a>                    <span class="kw">super</span>::eval::single_index(idx, len, style)<span class="question-mark">?</span>;
+<a href=#471 id=471 data-nosnippet>471</a>                } <span class="kw">else if </span>idx &lt; -len {
+<a href=#472 id=472 data-nosnippet>472</a>                    <span class="comment">// Match CASA's static tolerance for negative fixed-column
+<a href=#473 id=473 data-nosnippet>473</a>                    // subscripts while avoiding skipping any existing rejection.
+<a href=#474 id=474 data-nosnippet>474</a>                    </span><span class="self">self</span>.safe_projection = <span class="bool-val">false</span>;
+<a href=#475 id=475 data-nosnippet>475</a>                }
+<a href=#476 id=476 data-nosnippet>476</a>            } <span class="kw">else if </span>dims.len() == <span class="number">1 </span>{
+<a href=#477 id=477 data-nosnippet>477</a>                <span class="kw">let </span><span class="prelude-val">Ok</span>(len) = i64::try_from(dims[<span class="number">0</span>]) <span class="kw">else </span>{
+<a href=#478 id=478 data-nosnippet>478</a>                    <span class="self">self</span>.safe_projection = <span class="bool-val">false</span>;
+<a href=#479 id=479 data-nosnippet>479</a>                    <span class="kw">continue</span>;
+<a href=#480 id=480 data-nosnippet>480</a>                };
+<a href=#481 id=481 data-nosnippet>481</a>                <span class="kw">if </span>idx &gt; len {
+<a href=#482 id=482 data-nosnippet>482</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(
+<a href=#483 id=483 data-nosnippet>483</a>                        <span class="string">"array index {idx} out of bounds (length {len})"
+<a href=#484 id=484 data-nosnippet>484</a>                    </span>)));
+<a href=#485 id=485 data-nosnippet>485</a>                }
+<a href=#486 id=486 data-nosnippet>486</a>                <span class="kw">if </span>!(-len..len).contains(<span class="kw-2">&amp;</span>idx) {
+<a href=#487 id=487 data-nosnippet>487</a>                    <span class="self">self</span>.safe_projection = <span class="bool-val">false</span>;
+<a href=#488 id=488 data-nosnippet>488</a>                }
+<a href=#489 id=489 data-nosnippet>489</a>            } <span class="kw">else </span>{
+<a href=#490 id=490 data-nosnippet>490</a>                <span class="kw">let </span>(<span class="prelude-val">Ok</span>(max_dim), <span class="prelude-val">Ok</span>(min_dim)) = (
+<a href=#491 id=491 data-nosnippet>491</a>                    i64::try_from(dims.iter().copied().max().unwrap_or(<span class="number">0</span>)),
+<a href=#492 id=492 data-nosnippet>492</a>                    i64::try_from(dims.iter().copied().min().unwrap_or(<span class="number">0</span>)),
+<a href=#493 id=493 data-nosnippet>493</a>                ) <span class="kw">else </span>{
+<a href=#494 id=494 data-nosnippet>494</a>                    <span class="self">self</span>.safe_projection = <span class="bool-val">false</span>;
+<a href=#495 id=495 data-nosnippet>495</a>                    <span class="kw">continue</span>;
+<a href=#496 id=496 data-nosnippet>496</a>                };
+<a href=#497 id=497 data-nosnippet>497</a>                <span class="kw">if </span>idx &gt; max_dim {
+<a href=#498 id=498 data-nosnippet>498</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"array index {idx} out of bounds"</span>)));
+<a href=#499 id=499 data-nosnippet>499</a>                }
+<a href=#500 id=500 data-nosnippet>500</a>                <span class="kw">if </span>!(-min_dim..min_dim).contains(<span class="kw-2">&amp;</span>idx) {
+<a href=#501 id=501 data-nosnippet>501</a>                    <span class="self">self</span>.safe_projection = <span class="bool-val">false</span>;
+<a href=#502 id=502 data-nosnippet>502</a>                }
+<a href=#503 id=503 data-nosnippet>503</a>            }
+<a href=#504 id=504 data-nosnippet>504</a>        }
+<a href=#505 id=505 data-nosnippet>505</a>        <span class="prelude-val">Ok</span>(())
+<a href=#506 id=506 data-nosnippet>506</a>    }
+<a href=#507 id=507 data-nosnippet>507</a>}
+<a href=#508 id=508 data-nosnippet>508</a>
+<a href=#509 id=509 data-nosnippet>509</a><span class="kw">fn </span>is_pure_builtin(lower: <span class="kw-2">&amp;</span>str, is_udf: bool) -&gt; bool {
+<a href=#510 id=510 data-nosnippet>510</a>    !is_udf
+<a href=#511 id=511 data-nosnippet>511</a>        &amp;&amp; !lower.starts_with(<span class="string">"meas."</span>)
+<a href=#512 id=512 data-nosnippet>512</a>        &amp;&amp; !lower.starts_with(<span class="string">"mscal."</span>)
+<a href=#513 id=513 data-nosnippet>513</a>        &amp;&amp; !lower.starts_with(<span class="string">"derivedmscal."</span>)
+<a href=#514 id=514 data-nosnippet>514</a>        &amp;&amp; !<span class="macro">matches!</span>(
+<a href=#515 id=515 data-nosnippet>515</a>            lower,
+<a href=#516 id=516 data-nosnippet>516</a>            <span class="string">"rownumber" </span>| <span class="string">"rownr" </span>| <span class="string">"rowid" </span>| <span class="string">"iscolumn" </span>| <span class="string">"iskeyword" </span>| <span class="string">"rand"
+<a href=#517 id=517 data-nosnippet>517</a>        </span>)
+<a href=#518 id=518 data-nosnippet>518</a>}
+<a href=#519 id=519 data-nosnippet>519</a>
+<a href=#520 id=520 data-nosnippet>520</a><span class="kw">fn </span>eval_const_value(expr: <span class="kw-2">&amp;</span>Expr) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;<span class="kw">super</span>::eval::ExprValue&gt;, TaqlError&gt; {
+<a href=#521 id=521 data-nosnippet>521</a>    <span class="kw">let </span>row = casa_core::RecordValue::default();
+<a href=#522 id=522 data-nosnippet>522</a>    <span class="kw">let </span>ctx = <span class="kw">super</span>::eval::EvalContext {
+<a href=#523 id=523 data-nosnippet>523</a>        row: <span class="kw-2">&amp;</span>row,
+<a href=#524 id=524 data-nosnippet>524</a>        row_index: <span class="number">0</span>,
+<a href=#525 id=525 data-nosnippet>525</a>        style: <span class="kw">super</span>::ast::IndexStyle::Glish,
+<a href=#526 id=526 data-nosnippet>526</a>        measures: <span class="prelude-val">None</span>,
+<a href=#527 id=527 data-nosnippet>527</a>    };
+<a href=#528 id=528 data-nosnippet>528</a>    <span class="kw">match </span><span class="kw">super</span>::eval::eval_expr(expr, <span class="kw-2">&amp;</span>ctx) {
+<a href=#529 id=529 data-nosnippet>529</a>        <span class="prelude-val">Ok</span>(value) =&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(value)),
+<a href=#530 id=530 data-nosnippet>530</a>        <span class="prelude-val">Err</span>(TaqlError::DivisionByZero) =&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
+<a href=#531 id=531 data-nosnippet>531</a>        <span class="prelude-val">Err</span>(error) =&gt; <span class="prelude-val">Err</span>(error),
+<a href=#532 id=532 data-nosnippet>532</a>    }
+<a href=#533 id=533 data-nosnippet>533</a>}
+<a href=#534 id=534 data-nosnippet>534</a>
+<a href=#535 id=535 data-nosnippet>535</a><span class="kw">fn </span>check_nonzero_range_step(expr: <span class="kw-2">&amp;</span>Expr) -&gt; <span class="prelude-ty">Result</span>&lt;(), TaqlError&gt; {
+<a href=#536 id=536 data-nosnippet>536</a>    <span class="kw">let </span>value = eval_const_value(expr)<span class="question-mark">?</span>;
+<a href=#537 id=537 data-nosnippet>537</a>    <span class="kw">if </span><span class="macro">matches!</span>(value, <span class="prelude-val">Some</span>(<span class="kw">super</span>::eval::ExprValue::Int(<span class="number">0</span>)))
+<a href=#538 id=538 data-nosnippet>538</a>        || <span class="macro">matches!</span>(value, <span class="prelude-val">Some</span>(<span class="kw">super</span>::eval::ExprValue::Float(v)) <span class="kw">if </span>v == <span class="number">0.0</span>)
+<a href=#539 id=539 data-nosnippet>539</a>    {
+<a href=#540 id=540 data-nosnippet>540</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Increment in a range must be non-zero"</span>));
+<a href=#541 id=541 data-nosnippet>541</a>    }
+<a href=#542 id=542 data-nosnippet>542</a>    <span class="prelude-val">Ok</span>(())
+<a href=#543 id=543 data-nosnippet>543</a>}
+<a href=#544 id=544 data-nosnippet>544</a>
+<a href=#545 id=545 data-nosnippet>545</a><span class="kw">fn </span>validate_const_regex(pattern: <span class="kw-2">&amp;</span>Expr) -&gt; <span class="prelude-ty">Result</span>&lt;(), TaqlError&gt; {
+<a href=#546 id=546 data-nosnippet>546</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(value) = eval_const_value(pattern)<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#547 id=547 data-nosnippet>547</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#548 id=548 data-nosnippet>548</a>    };
+<a href=#549 id=549 data-nosnippet>549</a>    <span class="kw">let </span>compiled = <span class="kw">match </span>value {
+<a href=#550 id=550 data-nosnippet>550</a>        <span class="kw">super</span>::eval::ExprValue::Regex { pattern, flags } =&gt; {
+<a href=#551 id=551 data-nosnippet>551</a>            <span class="kw">if </span>flags.contains(<span class="string">'i'</span>) {
+<a href=#552 id=552 data-nosnippet>552</a>                regex::Regex::new(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"(?i){pattern}"</span>))
+<a href=#553 id=553 data-nosnippet>553</a>            } <span class="kw">else </span>{
+<a href=#554 id=554 data-nosnippet>554</a>                regex::Regex::new(<span class="kw-2">&amp;</span>pattern)
+<a href=#555 id=555 data-nosnippet>555</a>            }
+<a href=#556 id=556 data-nosnippet>556</a>        }
+<a href=#557 id=557 data-nosnippet>557</a>        <span class="kw">super</span>::eval::ExprValue::String(pattern) =&gt; regex::Regex::new(<span class="kw-2">&amp;</span>pattern),
+<a href=#558 id=558 data-nosnippet>558</a>        <span class="kw">_ </span>=&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>(()),
+<a href=#559 id=559 data-nosnippet>559</a>    };
+<a href=#560 id=560 data-nosnippet>560</a>    compiled
+<a href=#561 id=561 data-nosnippet>561</a>        .map(|<span class="kw">_</span>| ())
+<a href=#562 id=562 data-nosnippet>562</a>        .map_err(|e| invalid(<span class="macro">format!</span>(<span class="string">"invalid regex: {e}"</span>)))
+<a href=#563 id=563 data-nosnippet>563</a>}
+<a href=#564 id=564 data-nosnippet>564</a>
+<a href=#565 id=565 data-nosnippet>565</a><span class="kw">fn </span>prepared_constant_type(value: <span class="kw-2">&amp;</span><span class="kw">super</span>::eval::ExprValue) -&gt; ExprType {
+<a href=#566 id=566 data-nosnippet>566</a>    <span class="kw">use </span><span class="kw">super</span>::eval::ExprValue;
+<a href=#567 id=567 data-nosnippet>567</a>    <span class="kw">match </span>value {
+<a href=#568 id=568 data-nosnippet>568</a>        ExprValue::Bool(<span class="kw">_</span>) =&gt; scalar(Kind::Bool),
+<a href=#569 id=569 data-nosnippet>569</a>        ExprValue::Int(<span class="kw">_</span>) =&gt; scalar(Kind::Int),
+<a href=#570 id=570 data-nosnippet>570</a>        ExprValue::Float(<span class="kw">_</span>) | ExprValue::Quantity(<span class="kw">_</span>) =&gt; scalar(Kind::Real),
+<a href=#571 id=571 data-nosnippet>571</a>        ExprValue::Complex(<span class="kw">_</span>) =&gt; scalar(Kind::Complex),
+<a href=#572 id=572 data-nosnippet>572</a>        ExprValue::String(<span class="kw">_</span>) =&gt; scalar(Kind::Text),
+<a href=#573 id=573 data-nosnippet>573</a>        ExprValue::DateTime(<span class="kw">_</span>) =&gt; scalar(Kind::Date),
+<a href=#574 id=574 data-nosnippet>574</a>        ExprValue::Regex { .. } =&gt; scalar(Kind::Regex),
+<a href=#575 id=575 data-nosnippet>575</a>        ExprValue::Array(<span class="kw">_</span>) | ExprValue::MaskedArray(..) =&gt; (Kind::Unknown, Shape::Array(<span class="prelude-val">None</span>)),
+<a href=#576 id=576 data-nosnippet>576</a>        ExprValue::Null =&gt; (Kind::Unknown, Shape::Scalar),
+<a href=#577 id=577 data-nosnippet>577</a>    }
+<a href=#578 id=578 data-nosnippet>578</a>}
+<a href=#579 id=579 data-nosnippet>579</a>
+<a href=#580 id=580 data-nosnippet>580</a><span class="kw">fn </span>primitive_kind(ty: PrimitiveType) -&gt; Kind {
+<a href=#581 id=581 data-nosnippet>581</a>    <span class="kw">use </span>PrimitiveType::<span class="kw-2">*</span>;
+<a href=#582 id=582 data-nosnippet>582</a>    <span class="kw">match </span>ty {
+<a href=#583 id=583 data-nosnippet>583</a>        Bool =&gt; Kind::Bool,
+<a href=#584 id=584 data-nosnippet>584</a>        UInt8 | UInt16 | UInt32 | Int16 | Int32 | Int64 =&gt; Kind::Int,
+<a href=#585 id=585 data-nosnippet>585</a>        Float32 | Float64 =&gt; Kind::Real,
+<a href=#586 id=586 data-nosnippet>586</a>        Complex32 | Complex64 =&gt; Kind::Complex,
+<a href=#587 id=587 data-nosnippet>587</a>        String =&gt; Kind::Text,
+<a href=#588 id=588 data-nosnippet>588</a>    }
+<a href=#589 id=589 data-nosnippet>589</a>}
+<a href=#590 id=590 data-nosnippet>590</a>
+<a href=#591 id=591 data-nosnippet>591</a><span class="kw">fn </span>literal_kind(value: <span class="kw-2">&amp;</span>Literal) -&gt; Kind {
+<a href=#592 id=592 data-nosnippet>592</a>    <span class="kw">match </span>value {
+<a href=#593 id=593 data-nosnippet>593</a>        Literal::Bool(<span class="kw">_</span>) =&gt; Kind::Bool,
+<a href=#594 id=594 data-nosnippet>594</a>        Literal::Int(<span class="kw">_</span>) =&gt; Kind::Int,
+<a href=#595 id=595 data-nosnippet>595</a>        Literal::Float(<span class="kw">_</span>) | Literal::Quantity { .. } =&gt; Kind::Real,
+<a href=#596 id=596 data-nosnippet>596</a>        Literal::Complex(<span class="kw">_</span>) =&gt; Kind::Complex,
+<a href=#597 id=597 data-nosnippet>597</a>        Literal::String(<span class="kw">_</span>) =&gt; Kind::Text,
+<a href=#598 id=598 data-nosnippet>598</a>        Literal::Regex { .. } =&gt; Kind::Regex,
+<a href=#599 id=599 data-nosnippet>599</a>        Literal::Null =&gt; Kind::Unknown,
+<a href=#600 id=600 data-nosnippet>600</a>    }
+<a href=#601 id=601 data-nosnippet>601</a>}
+<a href=#602 id=602 data-nosnippet>602</a>
+<a href=#603 id=603 data-nosnippet>603</a><span class="kw">fn </span>binary(op: BinaryOp, left: ExprType, right: ExprType) -&gt; <span class="prelude-ty">Result</span>&lt;ExprType, TaqlError&gt; {
+<a href=#604 id=604 data-nosnippet>604</a>    <span class="kw">use </span>BinaryOp::<span class="kw-2">*</span>;
+<a href=#605 id=605 data-nosnippet>605</a>    <span class="kw">let </span>shape = left.<span class="number">1</span>.combine(right.<span class="number">1</span>);
+<a href=#606 id=606 data-nosnippet>606</a>    <span class="kw">if </span><span class="macro">matches!</span>(op, Eq | Ne)
+<a href=#607 id=607 data-nosnippet>607</a>        &amp;&amp; <span class="macro">matches!</span>(
+<a href=#608 id=608 data-nosnippet>608</a>            (left.<span class="number">0</span>, right.<span class="number">0</span>),
+<a href=#609 id=609 data-nosnippet>609</a>            (Kind::Text, Kind::Regex) | (Kind::Regex, Kind::Text)
+<a href=#610 id=610 data-nosnippet>610</a>        )
+<a href=#611 id=611 data-nosnippet>611</a>    {
+<a href=#612 id=612 data-nosnippet>612</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>((Kind::Bool, shape));
+<a href=#613 id=613 data-nosnippet>613</a>    }
+<a href=#614 id=614 data-nosnippet>614</a>    <span class="kw">if </span><span class="macro">matches!</span>(op, Eq | Ne | Lt | Le | Gt | Ge)
+<a href=#615 id=615 data-nosnippet>615</a>        &amp;&amp; <span class="macro">matches!</span>(
+<a href=#616 id=616 data-nosnippet>616</a>            (left.<span class="number">0</span>, right.<span class="number">0</span>),
+<a href=#617 id=617 data-nosnippet>617</a>            (Kind::Date, Kind::Int | Kind::Real | Kind::Text)
+<a href=#618 id=618 data-nosnippet>618</a>                | (Kind::Int | Kind::Real | Kind::Text, Kind::Date)
+<a href=#619 id=619 data-nosnippet>619</a>        )
+<a href=#620 id=620 data-nosnippet>620</a>    {
+<a href=#621 id=621 data-nosnippet>621</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>((Kind::Bool, shape));
+<a href=#622 id=622 data-nosnippet>622</a>    }
+<a href=#623 id=623 data-nosnippet>623</a>    <span class="kw">if </span><span class="macro">matches!</span>(op, Add | Sub) &amp;&amp; (left.<span class="number">0 </span>== Kind::Date || right.<span class="number">0 </span>== Kind::Date) {
+<a href=#624 id=624 data-nosnippet>624</a>        <span class="kw">let </span>kinds = (left.<span class="number">0</span>, right.<span class="number">0</span>);
+<a href=#625 id=625 data-nosnippet>625</a>        <span class="kw">match </span>kinds {
+<a href=#626 id=626 data-nosnippet>626</a>            (Kind::Date, Kind::Date) <span class="kw">if </span>op == Sub =&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>((Kind::Real, shape)),
+<a href=#627 id=627 data-nosnippet>627</a>            (Kind::Date, Kind::Int | Kind::Real | Kind::Unknown) =&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>((Kind::Date, shape)),
+<a href=#628 id=628 data-nosnippet>628</a>            (Kind::Int | Kind::Real | Kind::Unknown, Kind::Date) <span class="kw">if </span>op == Add =&gt; {
+<a href=#629 id=629 data-nosnippet>629</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>((Kind::Date, shape));
+<a href=#630 id=630 data-nosnippet>630</a>            }
+<a href=#631 id=631 data-nosnippet>631</a>            <span class="kw">_ </span>=&gt; {}
+<a href=#632 id=632 data-nosnippet>632</a>        }
+<a href=#633 id=633 data-nosnippet>633</a>    }
+<a href=#634 id=634 data-nosnippet>634</a>    <span class="kw">let </span>compatible = left.<span class="number">0</span>.combine(right.<span class="number">0</span>)<span class="question-mark">?</span>;
+<a href=#635 id=635 data-nosnippet>635</a>    <span class="kw">let </span>inputs = <span class="kw">match </span>op {
+<a href=#636 id=636 data-nosnippet>636</a>        And | Or =&gt; <span class="kw-2">&amp;</span>[Kind::Bool][..],
+<a href=#637 id=637 data-nosnippet>637</a>        BitAnd | BitOr | BitXor =&gt; <span class="kw-2">&amp;</span>[Kind::Int][..],
+<a href=#638 id=638 data-nosnippet>638</a>        Eq | Ne =&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>((Kind::Bool, shape)),
+<a href=#639 id=639 data-nosnippet>639</a>        Lt | Le | Gt | Ge =&gt; ORDERED,
+<a href=#640 id=640 data-nosnippet>640</a>        Add <span class="kw">if </span>left.<span class="number">0 </span>== Kind::Text || right.<span class="number">0 </span>== Kind::Text =&gt; <span class="kw-2">&amp;</span>[Kind::Text][..],
+<a href=#641 id=641 data-nosnippet>641</a>        <span class="kw">_ </span>=&gt; NUMERIC,
+<a href=#642 id=642 data-nosnippet>642</a>    };
+<a href=#643 id=643 data-nosnippet>643</a>    <span class="kw">let </span>expression = <span class="macro">format_args!</span>(<span class="string">"{op:?}"</span>);
+<a href=#644 id=644 data-nosnippet>644</a>    left.<span class="number">0</span>.require(inputs, expression)<span class="question-mark">?</span>;
+<a href=#645 id=645 data-nosnippet>645</a>    right.<span class="number">0</span>.require(inputs, expression)<span class="question-mark">?</span>;
+<a href=#646 id=646 data-nosnippet>646</a>    <span class="kw">let </span>kind = <span class="kw">match </span>op {
+<a href=#647 id=647 data-nosnippet>647</a>        And | Or | Lt | Le | Gt | Ge =&gt; Kind::Bool,
+<a href=#648 id=648 data-nosnippet>648</a>        BitAnd | BitOr | BitXor =&gt; Kind::Int,
+<a href=#649 id=649 data-nosnippet>649</a>        Div | IntDiv <span class="kw">if </span>compatible == Kind::Int =&gt; Kind::Real,
+<a href=#650 id=650 data-nosnippet>650</a>        <span class="kw">_ </span>=&gt; compatible,
+<a href=#651 id=651 data-nosnippet>651</a>    };
+<a href=#652 id=652 data-nosnippet>652</a>    <span class="prelude-val">Ok</span>((kind, shape))
+<a href=#653 id=653 data-nosnippet>653</a>}
+<a href=#654 id=654 data-nosnippet>654</a>
+<a href=#655 id=655 data-nosnippet>655</a><span class="kw">const </span>DATE_INPUT: <span class="kw-2">&amp;</span>[Kind] = <span class="kw-2">&amp;</span>[Kind::Date, Kind::Int, Kind::Real];
+<a href=#656 id=656 data-nosnippet>656</a>
+<a href=#657 id=657 data-nosnippet>657</a><span class="kw">fn </span>require_scalar_arg(arg: ExprType, allowed: <span class="kw-2">&amp;</span>[Kind], name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;(), TaqlError&gt; {
+<a href=#658 id=658 data-nosnippet>658</a>    <span class="kw">if </span><span class="macro">matches!</span>(arg.<span class="number">1</span>, Shape::Array(<span class="kw">_</span>)) {
+<a href=#659 id=659 data-nosnippet>659</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"{name} requires a scalar argument"</span>)));
+<a href=#660 id=660 data-nosnippet>660</a>    }
+<a href=#661 id=661 data-nosnippet>661</a>    arg.<span class="number">0</span>.require(allowed, name)
+<a href=#662 id=662 data-nosnippet>662</a>}
+<a href=#663 id=663 data-nosnippet>663</a>
+<a href=#664 id=664 data-nosnippet>664</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>is_always_scalar_builtin(lower: <span class="kw-2">&amp;</span>str) -&gt; bool {
+<a href=#665 id=665 data-nosnippet>665</a>    <span class="macro">matches!</span>(
+<a href=#666 id=666 data-nosnippet>666</a>        lower,
+<a href=#667 id=667 data-nosnippet>667</a>        <span class="string">"any"
+<a href=#668 id=668 data-nosnippet>668</a>            </span>| <span class="string">"all"
+<a href=#669 id=669 data-nosnippet>669</a>            </span>| <span class="string">"ntrue"
+<a href=#670 id=670 data-nosnippet>670</a>            </span>| <span class="string">"nfalse"
+<a href=#671 id=671 data-nosnippet>671</a>            </span>| <span class="string">"ndim"
+<a href=#672 id=672 data-nosnippet>672</a>            </span>| <span class="string">"nelements"
+<a href=#673 id=673 data-nosnippet>673</a>            </span>| <span class="string">"count"
+<a href=#674 id=674 data-nosnippet>674</a>            </span>| <span class="string">"rownumber"
+<a href=#675 id=675 data-nosnippet>675</a>            </span>| <span class="string">"rownr"
+<a href=#676 id=676 data-nosnippet>676</a>            </span>| <span class="string">"rowid"
+<a href=#677 id=677 data-nosnippet>677</a>            </span>| <span class="string">"iscolumn"
+<a href=#678 id=678 data-nosnippet>678</a>            </span>| <span class="string">"iskeyword"
+<a href=#679 id=679 data-nosnippet>679</a>            </span>| <span class="string">"pi"
+<a href=#680 id=680 data-nosnippet>680</a>            </span>| <span class="string">"e"
+<a href=#681 id=681 data-nosnippet>681</a>            </span>| <span class="string">"c"
+<a href=#682 id=682 data-nosnippet>682</a>            </span>| <span class="string">"rand"
+<a href=#683 id=683 data-nosnippet>683</a>            </span>| <span class="string">"isnull"
+<a href=#684 id=684 data-nosnippet>684</a>            </span>| <span class="string">"isdefined"
+<a href=#685 id=685 data-nosnippet>685</a>    </span>)
+<a href=#686 id=686 data-nosnippet>686</a>}
+<a href=#687 id=687 data-nosnippet>687</a>
+<a href=#688 id=688 data-nosnippet>688</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>is_scalar_preserving_builtin(lower: <span class="kw-2">&amp;</span>str) -&gt; bool {
+<a href=#689 id=689 data-nosnippet>689</a>    <span class="macro">matches!</span>(
+<a href=#690 id=690 data-nosnippet>690</a>        lower,
+<a href=#691 id=691 data-nosnippet>691</a>        <span class="string">"datetime"
+<a href=#692 id=692 data-nosnippet>692</a>            </span>| <span class="string">"ctod"
+<a href=#693 id=693 data-nosnippet>693</a>            </span>| <span class="string">"date"
+<a href=#694 id=694 data-nosnippet>694</a>            </span>| <span class="string">"time"
+<a href=#695 id=695 data-nosnippet>695</a>            </span>| <span class="string">"mjd"
+<a href=#696 id=696 data-nosnippet>696</a>            </span>| <span class="string">"year"
+<a href=#697 id=697 data-nosnippet>697</a>            </span>| <span class="string">"month"
+<a href=#698 id=698 data-nosnippet>698</a>            </span>| <span class="string">"day"
+<a href=#699 id=699 data-nosnippet>699</a>            </span>| <span class="string">"cmonth"
+<a href=#700 id=700 data-nosnippet>700</a>            </span>| <span class="string">"weekday"
+<a href=#701 id=701 data-nosnippet>701</a>            </span>| <span class="string">"dow"
+<a href=#702 id=702 data-nosnippet>702</a>            </span>| <span class="string">"cdow"
+<a href=#703 id=703 data-nosnippet>703</a>            </span>| <span class="string">"week"
+<a href=#704 id=704 data-nosnippet>704</a>            </span>| <span class="string">"cdate"
+<a href=#705 id=705 data-nosnippet>705</a>            </span>| <span class="string">"ctime"
+<a href=#706 id=706 data-nosnippet>706</a>            </span>| <span class="string">"mjdtodate"
+<a href=#707 id=707 data-nosnippet>707</a>            </span>| <span class="string">"mjd2date"
+<a href=#708 id=708 data-nosnippet>708</a>            </span>| <span class="string">"upper"
+<a href=#709 id=709 data-nosnippet>709</a>            </span>| <span class="string">"upcase"
+<a href=#710 id=710 data-nosnippet>710</a>            </span>| <span class="string">"lower"
+<a href=#711 id=711 data-nosnippet>711</a>            </span>| <span class="string">"downcase"
+<a href=#712 id=712 data-nosnippet>712</a>            </span>| <span class="string">"trim"
+<a href=#713 id=713 data-nosnippet>713</a>            </span>| <span class="string">"ltrim"
+<a href=#714 id=714 data-nosnippet>714</a>            </span>| <span class="string">"rtrim"
+<a href=#715 id=715 data-nosnippet>715</a>            </span>| <span class="string">"length"
+<a href=#716 id=716 data-nosnippet>716</a>            </span>| <span class="string">"strlen"
+<a href=#717 id=717 data-nosnippet>717</a>            </span>| <span class="string">"len"
+<a href=#718 id=718 data-nosnippet>718</a>            </span>| <span class="string">"substr"
+<a href=#719 id=719 data-nosnippet>719</a>            </span>| <span class="string">"substring"
+<a href=#720 id=720 data-nosnippet>720</a>            </span>| <span class="string">"replace"
+<a href=#721 id=721 data-nosnippet>721</a>            </span>| <span class="string">"capitalize"
+<a href=#722 id=722 data-nosnippet>722</a>            </span>| <span class="string">"sreverse"
+<a href=#723 id=723 data-nosnippet>723</a>            </span>| <span class="string">"reversestring"
+<a href=#724 id=724 data-nosnippet>724</a>            </span>| <span class="string">"pattern"
+<a href=#725 id=725 data-nosnippet>725</a>            </span>| <span class="string">"sqlpattern"
+<a href=#726 id=726 data-nosnippet>726</a>            </span>| <span class="string">"abs"
+<a href=#727 id=727 data-nosnippet>727</a>            </span>| <span class="string">"norm"
+<a href=#728 id=728 data-nosnippet>728</a>            </span>| <span class="string">"arg"
+<a href=#729 id=729 data-nosnippet>729</a>            </span>| <span class="string">"phase"
+<a href=#730 id=730 data-nosnippet>730</a>            </span>| <span class="string">"imag"
+<a href=#731 id=731 data-nosnippet>731</a>            </span>| <span class="string">"asin"
+<a href=#732 id=732 data-nosnippet>732</a>            </span>| <span class="string">"acos"
+<a href=#733 id=733 data-nosnippet>733</a>            </span>| <span class="string">"atan"
+<a href=#734 id=734 data-nosnippet>734</a>            </span>| <span class="string">"sin"
+<a href=#735 id=735 data-nosnippet>735</a>            </span>| <span class="string">"cos"
+<a href=#736 id=736 data-nosnippet>736</a>            </span>| <span class="string">"tan"
+<a href=#737 id=737 data-nosnippet>737</a>            </span>| <span class="string">"sinh"
+<a href=#738 id=738 data-nosnippet>738</a>            </span>| <span class="string">"cosh"
+<a href=#739 id=739 data-nosnippet>739</a>            </span>| <span class="string">"tanh"
+<a href=#740 id=740 data-nosnippet>740</a>            </span>| <span class="string">"exp"
+<a href=#741 id=741 data-nosnippet>741</a>            </span>| <span class="string">"log"
+<a href=#742 id=742 data-nosnippet>742</a>            </span>| <span class="string">"ln"
+<a href=#743 id=743 data-nosnippet>743</a>            </span>| <span class="string">"log10"
+<a href=#744 id=744 data-nosnippet>744</a>            </span>| <span class="string">"sqrt"
+<a href=#745 id=745 data-nosnippet>745</a>            </span>| <span class="string">"conj"
+<a href=#746 id=746 data-nosnippet>746</a>            </span>| <span class="string">"square"
+<a href=#747 id=747 data-nosnippet>747</a>            </span>| <span class="string">"sqr"
+<a href=#748 id=748 data-nosnippet>748</a>            </span>| <span class="string">"cube"
+<a href=#749 id=749 data-nosnippet>749</a>            </span>| <span class="string">"floor"
+<a href=#750 id=750 data-nosnippet>750</a>            </span>| <span class="string">"ceil"
+<a href=#751 id=751 data-nosnippet>751</a>            </span>| <span class="string">"round"
+<a href=#752 id=752 data-nosnippet>752</a>            </span>| <span class="string">"sign"
+<a href=#753 id=753 data-nosnippet>753</a>            </span>| <span class="string">"isnan"
+<a href=#754 id=754 data-nosnippet>754</a>            </span>| <span class="string">"isinf"
+<a href=#755 id=755 data-nosnippet>755</a>            </span>| <span class="string">"isfinite"
+<a href=#756 id=756 data-nosnippet>756</a>            </span>| <span class="string">"real"
+<a href=#757 id=757 data-nosnippet>757</a>            </span>| <span class="string">"double"
+<a href=#758 id=758 data-nosnippet>758</a>            </span>| <span class="string">"float"
+<a href=#759 id=759 data-nosnippet>759</a>            </span>| <span class="string">"int"
+<a href=#760 id=760 data-nosnippet>760</a>            </span>| <span class="string">"integer"
+<a href=#761 id=761 data-nosnippet>761</a>            </span>| <span class="string">"bool"
+<a href=#762 id=762 data-nosnippet>762</a>            </span>| <span class="string">"boolean"
+<a href=#763 id=763 data-nosnippet>763</a>            </span>| <span class="string">"string"
+<a href=#764 id=764 data-nosnippet>764</a>            </span>| <span class="string">"str"
+<a href=#765 id=765 data-nosnippet>765</a>            </span>| <span class="string">"complex"
+<a href=#766 id=766 data-nosnippet>766</a>            </span>| <span class="string">"atan2"
+<a href=#767 id=767 data-nosnippet>767</a>            </span>| <span class="string">"pow"
+<a href=#768 id=768 data-nosnippet>768</a>            </span>| <span class="string">"fmod"
+<a href=#769 id=769 data-nosnippet>769</a>            </span>| <span class="string">"min"
+<a href=#770 id=770 data-nosnippet>770</a>            </span>| <span class="string">"max"
+<a href=#771 id=771 data-nosnippet>771</a>            </span>| <span class="string">"near"
+<a href=#772 id=772 data-nosnippet>772</a>            </span>| <span class="string">"nearabs"
+<a href=#773 id=773 data-nosnippet>773</a>            </span>| <span class="string">"iif"
+<a href=#774 id=774 data-nosnippet>774</a>            </span>| <span class="string">"hms"
+<a href=#775 id=775 data-nosnippet>775</a>            </span>| <span class="string">"dms"
+<a href=#776 id=776 data-nosnippet>776</a>            </span>| <span class="string">"hdms"
+<a href=#777 id=777 data-nosnippet>777</a>            </span>| <span class="string">"angdist"
+<a href=#778 id=778 data-nosnippet>778</a>            </span>| <span class="string">"angdistx"
+<a href=#779 id=779 data-nosnippet>779</a>            </span>| <span class="string">"normangle"
+<a href=#780 id=780 data-nosnippet>780</a>            </span>| <span class="string">"anycone"
+<a href=#781 id=781 data-nosnippet>781</a>    </span>)
+<a href=#782 id=782 data-nosnippet>782</a>}
+<a href=#783 id=783 data-nosnippet>783</a>
+<a href=#784 id=784 data-nosnippet>784</a><span class="kw">fn </span>function_type(
+<a href=#785 id=785 data-nosnippet>785</a>    lower: <span class="kw-2">&amp;</span>str,
+<a href=#786 id=786 data-nosnippet>786</a>    name: <span class="kw-2">&amp;</span>str,
+<a href=#787 id=787 data-nosnippet>787</a>    is_udf: bool,
+<a href=#788 id=788 data-nosnippet>788</a>    args: <span class="kw-2">&amp;</span>[ExprType],
+<a href=#789 id=789 data-nosnippet>789</a>) -&gt; <span class="prelude-ty">Result</span>&lt;ExprType, TaqlError&gt; {
+<a href=#790 id=790 data-nosnippet>790</a>    <span class="kw">if </span>is_udf {
+<a href=#791 id=791 data-nosnippet>791</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>((Kind::Unknown, Shape::Unknown));
+<a href=#792 id=792 data-nosnippet>792</a>    }
+<a href=#793 id=793 data-nosnippet>793</a>    <span class="kw">let </span>first_pair = args
+<a href=#794 id=794 data-nosnippet>794</a>        .first()
+<a href=#795 id=795 data-nosnippet>795</a>        .copied()
+<a href=#796 id=796 data-nosnippet>796</a>        .unwrap_or((Kind::Unknown, Shape::Unknown));
+<a href=#797 id=797 data-nosnippet>797</a>    <span class="kw">let </span>(first, shape) = first_pair;
+<a href=#798 id=798 data-nosnippet>798</a>    <span class="kw">let </span>result = <span class="kw">match </span>lower {
+<a href=#799 id=799 data-nosnippet>799</a>        <span class="string">"abs" </span>| <span class="string">"norm" </span>=&gt; {
+<a href=#800 id=800 data-nosnippet>800</a>            first.require(NUMERIC, name)<span class="question-mark">?</span>;
+<a href=#801 id=801 data-nosnippet>801</a>            (
+<a href=#802 id=802 data-nosnippet>802</a>                <span class="kw">if </span>first == Kind::Complex {
+<a href=#803 id=803 data-nosnippet>803</a>                    Kind::Real
+<a href=#804 id=804 data-nosnippet>804</a>                } <span class="kw">else </span>{
+<a href=#805 id=805 data-nosnippet>805</a>                    first
+<a href=#806 id=806 data-nosnippet>806</a>                },
+<a href=#807 id=807 data-nosnippet>807</a>                shape,
+<a href=#808 id=808 data-nosnippet>808</a>            )
+<a href=#809 id=809 data-nosnippet>809</a>        }
+<a href=#810 id=810 data-nosnippet>810</a>        <span class="string">"arg" </span>| <span class="string">"phase" </span>| <span class="string">"imag" </span>=&gt; {
+<a href=#811 id=811 data-nosnippet>811</a>            first.require(NUMERIC, name)<span class="question-mark">?</span>;
+<a href=#812 id=812 data-nosnippet>812</a>            (Kind::Real, shape)
+<a href=#813 id=813 data-nosnippet>813</a>        }
+<a href=#814 id=814 data-nosnippet>814</a>        <span class="string">"asin" </span>| <span class="string">"acos" </span>| <span class="string">"atan" </span>| <span class="string">"sin" </span>| <span class="string">"cos" </span>| <span class="string">"tan" </span>| <span class="string">"sinh" </span>| <span class="string">"cosh" </span>| <span class="string">"tanh" </span>| <span class="string">"exp"
+<a href=#815 id=815 data-nosnippet>815</a>        </span>| <span class="string">"log" </span>| <span class="string">"ln" </span>| <span class="string">"log10" </span>| <span class="string">"sqrt" </span>| <span class="string">"conj" </span>=&gt; {
+<a href=#816 id=816 data-nosnippet>816</a>            first.require(NUMERIC, name)<span class="question-mark">?</span>;
+<a href=#817 id=817 data-nosnippet>817</a>            (
+<a href=#818 id=818 data-nosnippet>818</a>                <span class="kw">if </span>first == Kind::Complex {
+<a href=#819 id=819 data-nosnippet>819</a>                    Kind::Complex
+<a href=#820 id=820 data-nosnippet>820</a>                } <span class="kw">else </span>{
+<a href=#821 id=821 data-nosnippet>821</a>                    Kind::Real
+<a href=#822 id=822 data-nosnippet>822</a>                },
+<a href=#823 id=823 data-nosnippet>823</a>                shape,
+<a href=#824 id=824 data-nosnippet>824</a>            )
+<a href=#825 id=825 data-nosnippet>825</a>        }
+<a href=#826 id=826 data-nosnippet>826</a>        <span class="string">"square" </span>| <span class="string">"sqr" </span>| <span class="string">"cube" </span>=&gt; {
+<a href=#827 id=827 data-nosnippet>827</a>            first.require(NUMERIC, name)<span class="question-mark">?</span>;
+<a href=#828 id=828 data-nosnippet>828</a>            (first, shape)
+<a href=#829 id=829 data-nosnippet>829</a>        }
+<a href=#830 id=830 data-nosnippet>830</a>        <span class="string">"floor" </span>| <span class="string">"ceil" </span>| <span class="string">"round" </span>| <span class="string">"sign" </span>=&gt; {
+<a href=#831 id=831 data-nosnippet>831</a>            first.require(REAL, name)<span class="question-mark">?</span>;
+<a href=#832 id=832 data-nosnippet>832</a>            (first, shape)
+<a href=#833 id=833 data-nosnippet>833</a>        }
+<a href=#834 id=834 data-nosnippet>834</a>        <span class="string">"any" </span>| <span class="string">"all" </span>=&gt; {
+<a href=#835 id=835 data-nosnippet>835</a>            first.require(<span class="kw-2">&amp;</span>[Kind::Bool], name)<span class="question-mark">?</span>;
+<a href=#836 id=836 data-nosnippet>836</a>            scalar(Kind::Bool)
+<a href=#837 id=837 data-nosnippet>837</a>        }
+<a href=#838 id=838 data-nosnippet>838</a>        <span class="string">"ntrue" </span>| <span class="string">"nfalse" </span>=&gt; {
+<a href=#839 id=839 data-nosnippet>839</a>            first.require(<span class="kw-2">&amp;</span>[Kind::Bool], name)<span class="question-mark">?</span>;
+<a href=#840 id=840 data-nosnippet>840</a>            scalar(Kind::Int)
+<a href=#841 id=841 data-nosnippet>841</a>        }
+<a href=#842 id=842 data-nosnippet>842</a>        <span class="string">"isnan" </span>| <span class="string">"isinf" </span>| <span class="string">"isfinite" </span>=&gt; {
+<a href=#843 id=843 data-nosnippet>843</a>            first.require(NUMERIC, name)<span class="question-mark">?</span>;
+<a href=#844 id=844 data-nosnippet>844</a>            (Kind::Bool, shape)
+<a href=#845 id=845 data-nosnippet>845</a>        }
+<a href=#846 id=846 data-nosnippet>846</a>        <span class="string">"real" </span>| <span class="string">"double" </span>| <span class="string">"float" </span>=&gt; (Kind::Real, shape),
+<a href=#847 id=847 data-nosnippet>847</a>        <span class="string">"int" </span>| <span class="string">"integer" </span>=&gt; (Kind::Int, shape),
+<a href=#848 id=848 data-nosnippet>848</a>        <span class="string">"bool" </span>| <span class="string">"boolean" </span>=&gt; (Kind::Bool, shape),
+<a href=#849 id=849 data-nosnippet>849</a>        <span class="string">"string" </span>| <span class="string">"str" </span>=&gt; (Kind::Text, shape),
+<a href=#850 id=850 data-nosnippet>850</a>        <span class="string">"complex" </span>=&gt; scalar(Kind::Complex),
+<a href=#851 id=851 data-nosnippet>851</a>        <span class="string">"isnull" </span>| <span class="string">"isdefined" </span>| <span class="string">"near" </span>| <span class="string">"nearabs" </span>| <span class="string">"iscolumn" </span>| <span class="string">"iskeyword" </span>| <span class="string">"anycone" </span>=&gt; {
+<a href=#852 id=852 data-nosnippet>852</a>            scalar(Kind::Bool)
+<a href=#853 id=853 data-nosnippet>853</a>        }
+<a href=#854 id=854 data-nosnippet>854</a>        <span class="string">"rownumber" </span>| <span class="string">"rownr" </span>| <span class="string">"rowid" </span>| <span class="string">"nelements" </span>| <span class="string">"ndim" </span>| <span class="string">"count" </span>=&gt; scalar(Kind::Int),
+<a href=#855 id=855 data-nosnippet>855</a>        <span class="string">"pi" </span>| <span class="string">"e" </span>| <span class="string">"c" </span>| <span class="string">"rand" </span>| <span class="string">"angdist" </span>| <span class="string">"angdistx" </span>| <span class="string">"normangle" </span>=&gt; scalar(Kind::Real),
+<a href=#856 id=856 data-nosnippet>856</a>        <span class="string">"hms" </span>| <span class="string">"dms" </span>| <span class="string">"hdms" </span>=&gt; scalar(Kind::Text),
+<a href=#857 id=857 data-nosnippet>857</a>        <span class="string">"shape" </span>=&gt; (Kind::Int, Shape::Array(<span class="prelude-val">Some</span>(<span class="number">1</span>))),
+<a href=#858 id=858 data-nosnippet>858</a>        <span class="string">"datetime" </span>| <span class="string">"ctod" </span>=&gt; {
+<a href=#859 id=859 data-nosnippet>859</a>            require_scalar_arg(first_pair, <span class="kw-2">&amp;</span>[Kind::Text], name)<span class="question-mark">?</span>;
+<a href=#860 id=860 data-nosnippet>860</a>            scalar(Kind::Date)
+<a href=#861 id=861 data-nosnippet>861</a>        }
+<a href=#862 id=862 data-nosnippet>862</a>        <span class="string">"date" </span>=&gt; {
+<a href=#863 id=863 data-nosnippet>863</a>            require_scalar_arg(first_pair, DATE_INPUT, name)<span class="question-mark">?</span>;
+<a href=#864 id=864 data-nosnippet>864</a>            scalar(Kind::Date)
+<a href=#865 id=865 data-nosnippet>865</a>        }
+<a href=#866 id=866 data-nosnippet>866</a>        <span class="string">"mjd" </span>| <span class="string">"time" </span>=&gt; {
+<a href=#867 id=867 data-nosnippet>867</a>            require_scalar_arg(first_pair, DATE_INPUT, name)<span class="question-mark">?</span>;
+<a href=#868 id=868 data-nosnippet>868</a>            scalar(Kind::Real)
+<a href=#869 id=869 data-nosnippet>869</a>        }
+<a href=#870 id=870 data-nosnippet>870</a>        <span class="string">"year" </span>| <span class="string">"month" </span>| <span class="string">"day" </span>| <span class="string">"weekday" </span>| <span class="string">"dow" </span>| <span class="string">"week" </span>=&gt; {
+<a href=#871 id=871 data-nosnippet>871</a>            require_scalar_arg(first_pair, DATE_INPUT, name)<span class="question-mark">?</span>;
+<a href=#872 id=872 data-nosnippet>872</a>            scalar(Kind::Int)
+<a href=#873 id=873 data-nosnippet>873</a>        }
+<a href=#874 id=874 data-nosnippet>874</a>        <span class="string">"mjdtodate" </span>| <span class="string">"mjd2date" </span>| <span class="string">"cmonth" </span>| <span class="string">"cdow" </span>| <span class="string">"cdate" </span>| <span class="string">"ctime" </span>=&gt; {
+<a href=#875 id=875 data-nosnippet>875</a>            require_scalar_arg(first_pair, DATE_INPUT, name)<span class="question-mark">?</span>;
+<a href=#876 id=876 data-nosnippet>876</a>            scalar(Kind::Text)
+<a href=#877 id=877 data-nosnippet>877</a>        }
+<a href=#878 id=878 data-nosnippet>878</a>        <span class="string">"upper" </span>| <span class="string">"upcase" </span>| <span class="string">"lower" </span>| <span class="string">"downcase" </span>| <span class="string">"trim" </span>| <span class="string">"ltrim" </span>| <span class="string">"rtrim" </span>| <span class="string">"capitalize"
+<a href=#879 id=879 data-nosnippet>879</a>        </span>| <span class="string">"sreverse" </span>| <span class="string">"reversestring" </span>| <span class="string">"pattern" </span>| <span class="string">"sqlpattern" </span>=&gt; {
+<a href=#880 id=880 data-nosnippet>880</a>            require_scalar_arg(first_pair, <span class="kw-2">&amp;</span>[Kind::Text], name)<span class="question-mark">?</span>;
+<a href=#881 id=881 data-nosnippet>881</a>            scalar(Kind::Text)
+<a href=#882 id=882 data-nosnippet>882</a>        }
+<a href=#883 id=883 data-nosnippet>883</a>        <span class="string">"length" </span>| <span class="string">"strlen" </span>| <span class="string">"len" </span>=&gt; {
+<a href=#884 id=884 data-nosnippet>884</a>            require_scalar_arg(first_pair, <span class="kw-2">&amp;</span>[Kind::Text], name)<span class="question-mark">?</span>;
+<a href=#885 id=885 data-nosnippet>885</a>            scalar(Kind::Int)
+<a href=#886 id=886 data-nosnippet>886</a>        }
+<a href=#887 id=887 data-nosnippet>887</a>        <span class="string">"substr" </span>| <span class="string">"substring" </span>=&gt; {
+<a href=#888 id=888 data-nosnippet>888</a>            require_scalar_arg(first_pair, <span class="kw-2">&amp;</span>[Kind::Text], name)<span class="question-mark">?</span>;
+<a href=#889 id=889 data-nosnippet>889</a>            <span class="kw">for </span><span class="kw-2">&amp;</span>arg <span class="kw">in </span><span class="kw-2">&amp;</span>args[<span class="number">1</span>..] {
+<a href=#890 id=890 data-nosnippet>890</a>                require_scalar_arg(arg, <span class="kw-2">&amp;</span>[Kind::Int], name)<span class="question-mark">?</span>;
+<a href=#891 id=891 data-nosnippet>891</a>            }
+<a href=#892 id=892 data-nosnippet>892</a>            scalar(Kind::Text)
+<a href=#893 id=893 data-nosnippet>893</a>        }
+<a href=#894 id=894 data-nosnippet>894</a>        <span class="string">"replace" </span>=&gt; {
+<a href=#895 id=895 data-nosnippet>895</a>            <span class="kw">for </span><span class="kw-2">&amp;</span>arg <span class="kw">in </span>args {
+<a href=#896 id=896 data-nosnippet>896</a>                require_scalar_arg(arg, <span class="kw-2">&amp;</span>[Kind::Text], name)<span class="question-mark">?</span>;
+<a href=#897 id=897 data-nosnippet>897</a>            }
+<a href=#898 id=898 data-nosnippet>898</a>            scalar(Kind::Text)
+<a href=#899 id=899 data-nosnippet>899</a>        }
+<a href=#900 id=900 data-nosnippet>900</a>        <span class="string">"atan2" </span>| <span class="string">"pow" </span>=&gt; {
+<a href=#901 id=901 data-nosnippet>901</a>            <span class="kw">for </span><span class="kw-2">&amp;</span>arg <span class="kw">in </span>args {
+<a href=#902 id=902 data-nosnippet>902</a>                arg.<span class="number">0</span>.require(REAL, name)<span class="question-mark">?</span>;
+<a href=#903 id=903 data-nosnippet>903</a>            }
+<a href=#904 id=904 data-nosnippet>904</a>            scalar(Kind::Real)
+<a href=#905 id=905 data-nosnippet>905</a>        }
+<a href=#906 id=906 data-nosnippet>906</a>        <span class="string">"fmod" </span>=&gt; {
+<a href=#907 id=907 data-nosnippet>907</a>            <span class="kw">for </span><span class="kw-2">&amp;</span>arg <span class="kw">in </span>args {
+<a href=#908 id=908 data-nosnippet>908</a>                arg.<span class="number">0</span>.require(REAL, name)<span class="question-mark">?</span>;
+<a href=#909 id=909 data-nosnippet>909</a>            }
+<a href=#910 id=910 data-nosnippet>910</a>            <span class="kw">if </span>args.len() == <span class="number">2 </span>&amp;&amp; args[<span class="number">0</span>].<span class="number">0 </span>== Kind::Int &amp;&amp; args[<span class="number">1</span>].<span class="number">0 </span>== Kind::Int {
+<a href=#911 id=911 data-nosnippet>911</a>                scalar(Kind::Int)
+<a href=#912 id=912 data-nosnippet>912</a>            } <span class="kw">else </span>{
+<a href=#913 id=913 data-nosnippet>913</a>                scalar(Kind::Real)
+<a href=#914 id=914 data-nosnippet>914</a>            }
+<a href=#915 id=915 data-nosnippet>915</a>        }
+<a href=#916 id=916 data-nosnippet>916</a>        <span class="string">"min" </span>| <span class="string">"max" </span><span class="kw">if </span>args.len() == <span class="number">2 </span>=&gt; (args[<span class="number">0</span>].<span class="number">0</span>.combine(args[<span class="number">1</span>].<span class="number">0</span>)<span class="question-mark">?</span>, Shape::Scalar),
+<a href=#917 id=917 data-nosnippet>917</a>        <span class="string">"iif" </span><span class="kw">if </span>args.len() == <span class="number">3 </span>=&gt; {
+<a href=#918 id=918 data-nosnippet>918</a>            args[<span class="number">0</span>].<span class="number">0</span>.require(<span class="kw-2">&amp;</span>[Kind::Bool], name)<span class="question-mark">?</span>;
+<a href=#919 id=919 data-nosnippet>919</a>            (
+<a href=#920 id=920 data-nosnippet>920</a>                args[<span class="number">1</span>].<span class="number">0</span>.combine(args[<span class="number">2</span>].<span class="number">0</span>)<span class="question-mark">?</span>,
+<a href=#921 id=921 data-nosnippet>921</a>                args[<span class="number">0</span>].<span class="number">1</span>.combine(args[<span class="number">1</span>].<span class="number">1</span>).combine(args[<span class="number">2</span>].<span class="number">1</span>),
+<a href=#922 id=922 data-nosnippet>922</a>            )
+<a href=#923 id=923 data-nosnippet>923</a>        }
+<a href=#924 id=924 data-nosnippet>924</a>        <span class="kw">_ </span>=&gt; (Kind::Unknown, Shape::Unknown),
+<a href=#925 id=925 data-nosnippet>925</a>    };
+<a href=#926 id=926 data-nosnippet>926</a>    <span class="prelude-val">Ok</span>(result)
+<a href=#927 id=927 data-nosnippet>927</a>}
+<a href=#928 id=928 data-nosnippet>928</a>
+<a href=#929 id=929 data-nosnippet>929</a><span class="doccomment">/// Detect array keys before a sort even when WHERE selected no rows.
+<a href=#930 id=930 data-nosnippet>930</a>/// Dynamic return types still need the per-row check.
+<a href=#931 id=931 data-nosnippet>931</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>known_array(expr: <span class="kw-2">&amp;</span>Expr, table: <span class="kw-2">&amp;</span>Table) -&gt; bool {
+<a href=#932 id=932 data-nosnippet>932</a>    <span class="comment">// The record checker leaves these builtins dynamic. A sort key
+<a href=#933 id=933 data-nosnippet>933</a>    // cannot use their array result, even if no rows survive WHERE.
+<a href=#934 id=934 data-nosnippet>934</a>    </span><span class="kw">if let </span>Expr::FunctionCall { name, .. } = expr
+<a href=#935 id=935 data-nosnippet>935</a>        &amp;&amp; <span class="macro">matches!</span>(
+<a href=#936 id=936 data-nosnippet>936</a>            name.to_ascii_lowercase().as_str(),
+<a href=#937 id=937 data-nosnippet>937</a>            <span class="string">"shape"
+<a href=#938 id=938 data-nosnippet>938</a>                </span>| <span class="string">"array"
+<a href=#939 id=939 data-nosnippet>939</a>                </span>| <span class="string">"marray"
+<a href=#940 id=940 data-nosnippet>940</a>                </span>| <span class="string">"nullarray"
+<a href=#941 id=941 data-nosnippet>941</a>                </span>| <span class="string">"resize"
+<a href=#942 id=942 data-nosnippet>942</a>                </span>| <span class="string">"transpose"
+<a href=#943 id=943 data-nosnippet>943</a>                </span>| <span class="string">"areverse"
+<a href=#944 id=944 data-nosnippet>944</a>                </span>| <span class="string">"diagonal"
+<a href=#945 id=945 data-nosnippet>945</a>                </span>| <span class="string">"flatten"
+<a href=#946 id=946 data-nosnippet>946</a>                </span>| <span class="string">"arrayflatten"
+<a href=#947 id=947 data-nosnippet>947</a>                </span>| <span class="string">"arraydata"
+<a href=#948 id=948 data-nosnippet>948</a>                </span>| <span class="string">"getarrdata"
+<a href=#949 id=949 data-nosnippet>949</a>                </span>| <span class="string">"arraymask"
+<a href=#950 id=950 data-nosnippet>950</a>                </span>| <span class="string">"getarrmask"
+<a href=#951 id=951 data-nosnippet>951</a>                </span>| <span class="string">"negatemask"
+<a href=#952 id=952 data-nosnippet>952</a>                </span>| <span class="string">"replacemasked"
+<a href=#953 id=953 data-nosnippet>953</a>                </span>| <span class="string">"replaceunmasked"
+<a href=#954 id=954 data-nosnippet>954</a>        </span>)
+<a href=#955 id=955 data-nosnippet>955</a>        &amp;&amp; !functions::has_udf(name)
+<a href=#956 id=956 data-nosnippet>956</a>    {
+<a href=#957 id=957 data-nosnippet>957</a>        <span class="kw">return </span><span class="bool-val">true</span>;
+<a href=#958 id=958 data-nosnippet>958</a>    }
+<a href=#959 id=959 data-nosnippet>959</a>    <span class="macro">matches!</span>(check(expr, table), <span class="prelude-val">Ok</span>((<span class="kw">_</span>, Shape::Array(<span class="kw">_</span>))))
+<a href=#960 id=960 data-nosnippet>960</a>}
 </code></pre></div></section></main></body></html>

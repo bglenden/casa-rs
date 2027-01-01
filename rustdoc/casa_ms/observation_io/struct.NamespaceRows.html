@@ -15,21 +15,21 @@ in its own row order, without reading the other subtables.</p>
 <p>When its ANTENNA subtable cannot be read or cannot represent its
 positions in geocentric ITRF metres.</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="method.antenna_at" class="method"><a class="src rightside" href="../../src/casa_ms/observation_io/namespace.rs.html#619-622">Source</a><h4 class="code-header">pub fn <a href="#method.antenna_at" class="fn">antenna_at</a>(
-    table: &amp;<a class="struct" href="../../casa_tables/table/struct.Table.html" title="struct casa_tables::table::Table">Table</a>,
+    table: &amp;Table,
     row: <a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.usize.html">usize</a>,
 ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.101.0/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="struct" href="struct.NamespaceAntenna.html" title="struct casa_ms::observation_io::NamespaceAntenna">NamespaceAntenna</a>, <a class="enum" href="enum.ObservationError.html" title="enum casa_ms::observation_io::ObservationError">ObservationError</a>&gt;</h4></section></summary><div class="docblock"><p>Read one physical <code>ANTENNA</code> identity by its stored row number.</p>
 <h5 id="errors-1"><a class="doc-anchor" href="#errors-1">§</a>Errors</h5>
 <p>When the row cannot be read or its position is outside the ITRF profile.</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="method.same_fixed_field" class="method"><a class="src rightside" href="../../src/casa_ms/observation_io/namespace.rs.html#628-647">Source</a><h4 class="code-header">pub fn <a href="#method.same_fixed_field" class="fn">same_fixed_field</a>(
-    observation: &amp;<a class="struct" href="../../casa_tables/table/struct.Table.html" title="struct casa_tables::table::Table">Table</a>,
-    calibration: &amp;<a class="struct" href="../../casa_tables/table/struct.Table.html" title="struct casa_tables::table::Table">Table</a>,
+    observation: &amp;Table,
+    calibration: &amp;Table,
     row: <a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.usize.html">usize</a>,
 ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.101.0/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.bool.html">bool</a>, <a class="enum" href="enum.ObservationError.html" title="enum casa_ms::observation_io::ObservationError">ObservationError</a>&gt;</h4></section></summary><div class="docblock"><p>Whether the same row in two <code>FIELD</code> tables has the same fixed identity.
 The first table may use the XRADIO converter’s suffix for the row.</p>
 <h5 id="errors-2"><a class="doc-anchor" href="#errors-2">§</a>Errors</h5>
 <p>When a row is unreadable or uses an ephemeris or polynomial direction.</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="method.spectral_window_reader" class="method"><a class="src rightside" href="../../src/casa_ms/observation_io/namespace.rs.html#655-670">Source</a><h4 class="code-header">pub fn <a href="#method.spectral_window_reader" class="fn">spectral_window_reader</a>(
-    table: &amp;<a class="struct" href="../../casa_tables/table/struct.Table.html" title="struct casa_tables::table::Table">Table</a>,
+    table: &amp;Table,
 ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.101.0/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;impl <a class="trait" href="https://doc.rust-lang.org/1.101.0/core/ops/function/trait.Fn.html" title="trait core::ops::function::Fn">Fn</a>(<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.usize.html">usize</a>) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.101.0/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="struct" href="struct.NamespaceWindow.html" title="struct casa_ms::observation_io::NamespaceWindow">NamespaceWindow</a>, <a class="enum" href="enum.ObservationError.html" title="enum casa_ms::observation_io::ObservationError">ObservationError</a>&gt; + '_, <a class="enum" href="enum.ObservationError.html" title="enum casa_ms::observation_io::ObservationError">ObservationError</a>&gt;</h4></section></summary><div class="docblock"><p>Prepare a reader for physical <code>SPECTRAL_WINDOW</code> identities by stored
 row number. It reads only the requested rows and shares the table’s
 frequency measure descriptors across them.</p>

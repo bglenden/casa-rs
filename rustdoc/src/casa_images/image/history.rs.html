@@ -177,287 +177,294 @@
 <a href=#177 id=177 data-nosnippet>177</a>        messages: <span class="kw-2">&amp;</span>[String],
 <a href=#178 id=178 data-nosnippet>178</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
 <a href=#179 id=179 data-nosnippet>179</a>        <span class="self">self</span>.check_writable()<span class="question-mark">?</span>;
-<a href=#180 id=180 data-nosnippet>180</a>        <span class="attr">#[cfg(unix)]
-<a href=#181 id=181 data-nosnippet>181</a>        </span><span class="kw">let </span>can_reload =
-<a href=#182 id=182 data-nosnippet>182</a>            <span class="self">self</span>.has_lock(casa_tables::LockType::Write) &amp;&amp; !<span class="self">self</span>.table.holds_unflushed_changes();
-<a href=#183 id=183 data-nosnippet>183</a>        <span class="attr">#[cfg(not(unix))]
-<a href=#184 id=184 data-nosnippet>184</a>        </span><span class="kw">let </span>can_reload = <span class="bool-val">false</span>;
-<a href=#185 id=185 data-nosnippet>185</a>        <span class="kw">let </span>log = <span class="kw">if </span>messages.is_empty() {
-<a href=#186 id=186 data-nosnippet>186</a>            <span class="prelude-val">None
-<a href=#187 id=187 data-nosnippet>187</a>        </span>} <span class="kw">else </span>{
-<a href=#188 id=188 data-nosnippet>188</a>            <span class="self">self</span>.ensure_logtable()<span class="question-mark">?</span>;
-<a href=#189 id=189 data-nosnippet>189</a>            <span class="prelude-val">Some</span>(<span class="self">Self</span>::logtable_path(
-<a href=#190 id=190 data-nosnippet>190</a>                <span class="self">self</span>.path.as_ref().ok_or(ImageError::NotPersistent)<span class="question-mark">?</span>,
-<a href=#191 id=191 data-nosnippet>191</a>            ))
-<a href=#192 id=192 data-nosnippet>192</a>        };
-<a href=#193 id=193 data-nosnippet>193</a>        <span class="kw">let </span>previous = <span class="self">self</span>.replace_misc_info(info);
-<a href=#194 id=194 data-nosnippet>194</a>        <span class="kw">let </span>publish = <span class="self">self</span>.save().and_then(|()| <span class="kw">match </span>log {
-<a href=#195 id=195 data-nosnippet>195</a>            <span class="prelude-val">Some</span>(path) =&gt; <span class="self">Self</span>::append_logtable_rows(<span class="kw-2">&amp;</span>path, location, messages),
-<a href=#196 id=196 data-nosnippet>196</a>            <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(()),
-<a href=#197 id=197 data-nosnippet>197</a>        });
-<a href=#198 id=198 data-nosnippet>198</a>        <span class="kw">if let </span><span class="prelude-val">Err</span>(error) = publish {
-<a href=#199 id=199 data-nosnippet>199</a>            <span class="comment">// A failure can precede table.dat publication or follow it
-<a href=#200 id=200 data-nosnippet>200</a>            // (table.info or history). A reload proves the old record survived
-<a href=#201 id=201 data-nosnippet>201</a>            // only if it distinguishes the two values (e.g. +0 == -0).
-<a href=#202 id=202 data-nosnippet>202</a>            </span><span class="kw">if </span>can_reload
-<a href=#203 id=203 data-nosnippet>203</a>                &amp;&amp; <span class="self">self</span>.table.keywords().get(<span class="string">"miscinfo"</span>) != previous.as_ref()
-<a href=#204 id=204 data-nosnippet>204</a>                &amp;&amp; <span class="self">self</span>.table.resync().is_ok()
-<a href=#205 id=205 data-nosnippet>205</a>                &amp;&amp; <span class="self">self</span>.table.keywords().get(<span class="string">"miscinfo"</span>) == previous.as_ref()
-<a href=#206 id=206 data-nosnippet>206</a>            {
-<a href=#207 id=207 data-nosnippet>207</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(error);
-<a href=#208 id=208 data-nosnippet>208</a>            }
-<a href=#209 id=209 data-nosnippet>209</a>            <span class="kw">if let </span><span class="prelude-val">Err</span>(restore) = <span class="self">self</span>.restore_keyword(<span class="string">"miscinfo"</span>, previous, <span class="kw-2">&amp;</span>error) {
-<a href=#210 id=210 data-nosnippet>210</a>                <span class="kw">if </span>can_reload {
-<a href=#211 id=211 data-nosnippet>211</a>                    <span class="kw">let _ </span>= <span class="self">self</span>.table.resync_or_discard();
-<a href=#212 id=212 data-nosnippet>212</a>                }
-<a href=#213 id=213 data-nosnippet>213</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(restore);
-<a href=#214 id=214 data-nosnippet>214</a>            }
-<a href=#215 id=215 data-nosnippet>215</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(error);
-<a href=#216 id=216 data-nosnippet>216</a>        }
-<a href=#217 id=217 data-nosnippet>217</a>        <span class="prelude-val">Ok</span>(())
-<a href=#218 id=218 data-nosnippet>218</a>    }
-<a href=#219 id=219 data-nosnippet>219</a>
-<a href=#220 id=220 data-nosnippet>220</a>    <span class="doccomment">/// Saves image metadata with history while holding the native log write lock.
-<a href=#221 id=221 data-nosnippet>221</a>    /// With `info == None` the operation appends history only.
-<a href=#222 id=222 data-nosnippet>222</a>    ///
-<a href=#223 id=223 data-nosnippet>223</a>    /// # Errors
-<a href=#224 id=224 data-nosnippet>224</a>    /// Returns an error if the record is invalid or if the image or its log
-<a href=#225 id=225 data-nosnippet>225</a>    /// cannot be read, locked or written.
-<a href=#226 id=226 data-nosnippet>226</a>    </span><span class="kw">pub fn </span>save_image_info_with_history(
-<a href=#227 id=227 data-nosnippet>227</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#228 id=228 data-nosnippet>228</a>        info: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>RecordValue&gt;,
-<a href=#229 id=229 data-nosnippet>229</a>        location: <span class="kw-2">&amp;</span>str,
-<a href=#230 id=230 data-nosnippet>230</a>        messages: <span class="kw-2">&amp;</span>[String],
-<a href=#231 id=231 data-nosnippet>231</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
-<a href=#232 id=232 data-nosnippet>232</a>        <span class="kw">let </span>path = <span class="self">Self</span>::logtable_path(<span class="self">self</span>.path.as_ref().ok_or(ImageError::NotPersistent)<span class="question-mark">?</span>);
-<a href=#233 id=233 data-nosnippet>233</a>        <span class="self">self</span>.ensure_logtable()<span class="question-mark">?</span>;
-<a href=#234 id=234 data-nosnippet>234</a>        <span class="kw">let </span>lock = TableWriteLock::acquire_to_reread(<span class="kw-2">&amp;</span>path, <span class="number">0</span>)<span class="question-mark">?</span>;
-<a href=#235 id=235 data-nosnippet>235</a>        <span class="kw">let </span><span class="kw-2">mut </span>log = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path))<span class="question-mark">?</span>;
-<a href=#236 id=236 data-nosnippet>236</a>        <span class="kw">let </span>time = ImageHistoryEntry::current_time()<span class="question-mark">?</span>;
-<a href=#237 id=237 data-nosnippet>237</a>        <span class="self">Self</span>::add_logtable_entries(
-<a href=#238 id=238 data-nosnippet>238</a>            <span class="kw-2">&amp;mut </span>log,
-<a href=#239 id=239 data-nosnippet>239</a>            messages
-<a href=#240 id=240 data-nosnippet>240</a>                .iter()
-<a href=#241 id=241 data-nosnippet>241</a>                .map(|message| (time, location, message.as_str(), <span class="string">"INFO"</span>, <span class="string">""</span>)),
-<a href=#242 id=242 data-nosnippet>242</a>        )<span class="question-mark">?</span>;
-<a href=#243 id=243 data-nosnippet>243</a>        <span class="kw">let </span>previous = <span class="self">self</span>.table.keywords().get(<span class="string">"imageinfo"</span>).cloned();
-<a href=#244 id=244 data-nosnippet>244</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(info) = info {
-<a href=#245 id=245 data-nosnippet>245</a>            <span class="self">self</span>.set_image_info_record(info.clone())<span class="question-mark">?</span>;
-<a href=#246 id=246 data-nosnippet>246</a>        }
-<a href=#247 id=247 data-nosnippet>247</a>        <span class="kw">let </span>publish = <span class="self">self</span>.save().and_then(|()| {
-<a href=#248 id=248 data-nosnippet>248</a>            log.save_with_write_lock(TableOptions::new(<span class="kw-2">&amp;</span>path), <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>lock))
-<a href=#249 id=249 data-nosnippet>249</a>                .map_err(ImageError::from)
-<a href=#250 id=250 data-nosnippet>250</a>        });
-<a href=#251 id=251 data-nosnippet>251</a>        <span class="kw">if let </span><span class="prelude-val">Err</span>(error) = publish {
-<a href=#252 id=252 data-nosnippet>252</a>            <span class="kw">if </span>info.is_some() {
-<a href=#253 id=253 data-nosnippet>253</a>                <span class="self">self</span>.restore_keyword(<span class="string">"imageinfo"</span>, previous, <span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
-<a href=#254 id=254 data-nosnippet>254</a>            }
-<a href=#255 id=255 data-nosnippet>255</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(error);
-<a href=#256 id=256 data-nosnippet>256</a>        }
-<a href=#257 id=257 data-nosnippet>257</a>        lock.release()<span class="question-mark">?</span>;
-<a href=#258 id=258 data-nosnippet>258</a>        <span class="prelude-val">Ok</span>(())
-<a href=#259 id=259 data-nosnippet>259</a>    }
-<a href=#260 id=260 data-nosnippet>260</a>
-<a href=#261 id=261 data-nosnippet>261</a>    <span class="kw">fn </span>restore_keyword(
-<a href=#262 id=262 data-nosnippet>262</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#263 id=263 data-nosnippet>263</a>        name: <span class="kw-2">&amp;</span>str,
-<a href=#264 id=264 data-nosnippet>264</a>        previous: <span class="prelude-ty">Option</span>&lt;Value&gt;,
-<a href=#265 id=265 data-nosnippet>265</a>        error: <span class="kw-2">&amp;</span>ImageError,
-<a href=#266 id=266 data-nosnippet>266</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
-<a href=#267 id=267 data-nosnippet>267</a>        <span class="kw">let </span>keywords = <span class="self">self</span>.table.keywords_mut();
-<a href=#268 id=268 data-nosnippet>268</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(previous) = previous {
-<a href=#269 id=269 data-nosnippet>269</a>            keywords.upsert(name, previous);
-<a href=#270 id=270 data-nosnippet>270</a>        } <span class="kw">else </span>{
-<a href=#271 id=271 data-nosnippet>271</a>            keywords.remove(name);
-<a href=#272 id=272 data-nosnippet>272</a>        }
-<a href=#273 id=273 data-nosnippet>273</a>        <span class="self">self</span>.save().map_err(|restore| {
-<a href=#274 id=274 data-nosnippet>274</a>            ImageError::Io(<span class="macro">format!</span>(
-<a href=#275 id=275 data-nosnippet>275</a>                <span class="string">"{error}; restoring the previous image metadata also failed: {restore}"
-<a href=#276 id=276 data-nosnippet>276</a>            </span>))
-<a href=#277 id=277 data-nosnippet>277</a>        })
-<a href=#278 id=278 data-nosnippet>278</a>    }
-<a href=#279 id=279 data-nosnippet>279</a>
-<a href=#280 id=280 data-nosnippet>280</a>    <span class="doccomment">/// Append imported history with its original location and MJD time.
-<a href=#281 id=281 data-nosnippet>281</a>    ///
-<a href=#282 id=282 data-nosnippet>282</a>    /// # Errors
-<a href=#283 id=283 data-nosnippet>283</a>    /// Returns an error if the image log cannot be created, written or locked.
-<a href=#284 id=284 data-nosnippet>284</a>    </span><span class="kw">pub fn </span>append_history_entries(
-<a href=#285 id=285 data-nosnippet>285</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#286 id=286 data-nosnippet>286</a>        entries: <span class="kw-2">&amp;</span>[ImageHistoryRow],
-<a href=#287 id=287 data-nosnippet>287</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
-<a href=#288 id=288 data-nosnippet>288</a>        <span class="kw">if </span>entries.is_empty() {
-<a href=#289 id=289 data-nosnippet>289</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#290 id=290 data-nosnippet>290</a>        }
-<a href=#291 id=291 data-nosnippet>291</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(path) = <span class="self">self</span>.path.clone() {
-<a href=#292 id=292 data-nosnippet>292</a>            <span class="self">self</span>.ensure_logtable()<span class="question-mark">?</span>;
-<a href=#293 id=293 data-nosnippet>293</a>            <span class="self">Self</span>::append_logtable_entries(
-<a href=#294 id=294 data-nosnippet>294</a>                <span class="kw-2">&amp;</span><span class="self">Self</span>::logtable_path(<span class="kw-2">&amp;</span>path),
-<a href=#295 id=295 data-nosnippet>295</a>                entries.iter().map(|entry| {
-<a href=#296 id=296 data-nosnippet>296</a>                    (
-<a href=#297 id=297 data-nosnippet>297</a>                        entry.entry.time_mjd_seconds,
-<a href=#298 id=298 data-nosnippet>298</a>                        entry.entry.location.as_str(),
-<a href=#299 id=299 data-nosnippet>299</a>                        entry.entry.message.as_str(),
-<a href=#300 id=300 data-nosnippet>300</a>                        entry.entry.priority.as_str(),
-<a href=#301 id=301 data-nosnippet>301</a>                        entry.object_id.as_str(),
-<a href=#302 id=302 data-nosnippet>302</a>                    )
-<a href=#303 id=303 data-nosnippet>303</a>                }),
-<a href=#304 id=304 data-nosnippet>304</a>            )
-<a href=#305 id=305 data-nosnippet>305</a>        } <span class="kw">else </span>{
-<a href=#306 id=306 data-nosnippet>306</a>            <span class="self">self</span>.temp_history
-<a href=#307 id=307 data-nosnippet>307</a>                .extend(entries.iter().map(|row| row.entry.message.clone()));
-<a href=#308 id=308 data-nosnippet>308</a>            <span class="prelude-val">Ok</span>(())
-<a href=#309 id=309 data-nosnippet>309</a>        }
-<a href=#310 id=310 data-nosnippet>310</a>    }
-<a href=#311 id=311 data-nosnippet>311</a>
-<a href=#312 id=312 data-nosnippet>312</a>    <span class="doccomment">/// Clears the history log.
-<a href=#313 id=313 data-nosnippet>313</a>    </span><span class="kw">pub fn </span>clear_history(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
-<a href=#314 id=314 data-nosnippet>314</a>        <span class="kw">match </span><span class="self">self</span>.path.clone() {
-<a href=#315 id=315 data-nosnippet>315</a>            <span class="prelude-val">Some</span>(path) =&gt; {
-<a href=#316 id=316 data-nosnippet>316</a>                <span class="self">self</span>.ensure_logtable()<span class="question-mark">?</span>;
-<a href=#317 id=317 data-nosnippet>317</a>                <span class="self">Self</span>::reset_logtable(<span class="kw-2">&amp;</span><span class="self">Self</span>::logtable_path(<span class="kw-2">&amp;</span>path))<span class="question-mark">?</span>;
-<a href=#318 id=318 data-nosnippet>318</a>                <span class="prelude-val">Ok</span>(())
-<a href=#319 id=319 data-nosnippet>319</a>            }
-<a href=#320 id=320 data-nosnippet>320</a>            <span class="prelude-val">None </span>=&gt; {
-<a href=#321 id=321 data-nosnippet>321</a>                <span class="self">self</span>.temp_history.clear();
-<a href=#322 id=322 data-nosnippet>322</a>                <span class="prelude-val">Ok</span>(())
-<a href=#323 id=323 data-nosnippet>323</a>            }
-<a href=#324 id=324 data-nosnippet>324</a>        }
-<a href=#325 id=325 data-nosnippet>325</a>    }
-<a href=#326 id=326 data-nosnippet>326</a>}
-<a href=#327 id=327 data-nosnippet>327</a>
-<a href=#328 id=328 data-nosnippet>328</a><span class="kw">impl</span>&lt;T: ImagePixel&gt; PagedImage&lt;T&gt; {
-<a href=#329 id=329 data-nosnippet>329</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>ensure_logtable(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
-<a href=#330 id=330 data-nosnippet>330</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(path) = <span class="kw-2">&amp;</span><span class="self">self</span>.path {
-<a href=#331 id=331 data-nosnippet>331</a>            <span class="self">self</span>.table.keywords_mut().upsert(
-<a href=#332 id=332 data-nosnippet>332</a>                LOGTABLE_KEYWORD,
-<a href=#333 id=333 data-nosnippet>333</a>                Value::TableRef(subtable_reference(LOGTABLE_NAME)),
-<a href=#334 id=334 data-nosnippet>334</a>            );
-<a href=#335 id=335 data-nosnippet>335</a>            <span class="kw">let </span>logtable_path = <span class="self">Self</span>::logtable_path(path);
-<a href=#336 id=336 data-nosnippet>336</a>            <span class="kw">if </span>!logtable_path.exists() {
-<a href=#337 id=337 data-nosnippet>337</a>                <span class="self">Self</span>::reset_logtable(<span class="kw-2">&amp;</span>logtable_path)<span class="question-mark">?</span>;
-<a href=#338 id=338 data-nosnippet>338</a>            }
-<a href=#339 id=339 data-nosnippet>339</a>        }
-<a href=#340 id=340 data-nosnippet>340</a>        <span class="prelude-val">Ok</span>(())
-<a href=#341 id=341 data-nosnippet>341</a>    }
-<a href=#342 id=342 data-nosnippet>342</a>
-<a href=#343 id=343 data-nosnippet>343</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>logtable_path(path: <span class="kw-2">&amp;</span>Path) -&gt; PathBuf {
-<a href=#344 id=344 data-nosnippet>344</a>        path.join(LOGTABLE_NAME)
-<a href=#345 id=345 data-nosnippet>345</a>    }
-<a href=#346 id=346 data-nosnippet>346</a>
-<a href=#347 id=347 data-nosnippet>347</a>    <span class="doccomment">/// Resets a paged image's history table. Propagates failures to open or update its persisted
-<a href=#348 id=348 data-nosnippet>348</a>    /// metadata.
-<a href=#349 id=349 data-nosnippet>349</a>    </span><span class="kw">pub fn </span>reset_logtable(path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
-<a href=#350 id=350 data-nosnippet>350</a>        <span class="kw">if </span>path.exists() {
-<a href=#351 id=351 data-nosnippet>351</a>            std::fs::remove_dir_all(path).map_err(|e| ImageError::Io(e.to_string()))<span class="question-mark">?</span>;
-<a href=#352 id=352 data-nosnippet>352</a>        }
-<a href=#353 id=353 data-nosnippet>353</a>        <span class="kw">let </span>schema = TableSchema::new(<span class="macro">vec!</span>[
-<a href=#354 id=354 data-nosnippet>354</a>            ColumnSchema::scalar(<span class="string">"TIME"</span>, PrimitiveType::Float64),
-<a href=#355 id=355 data-nosnippet>355</a>            ColumnSchema::scalar(<span class="string">"PRIORITY"</span>, PrimitiveType::String),
-<a href=#356 id=356 data-nosnippet>356</a>            ColumnSchema::scalar(<span class="string">"MESSAGE"</span>, PrimitiveType::String),
-<a href=#357 id=357 data-nosnippet>357</a>            ColumnSchema::scalar(<span class="string">"LOCATION"</span>, PrimitiveType::String),
-<a href=#358 id=358 data-nosnippet>358</a>            ColumnSchema::scalar(<span class="string">"OBJECT_ID"</span>, PrimitiveType::String),
-<a href=#359 id=359 data-nosnippet>359</a>        ])
-<a href=#360 id=360 data-nosnippet>360</a>        .map_err(|e| ImageError::Table(e.to_string()))<span class="question-mark">?</span>;
-<a href=#361 id=361 data-nosnippet>361</a>        <span class="kw">let </span>table = Table::with_schema(schema);
-<a href=#362 id=362 data-nosnippet>362</a>        table.save(TableOptions::new(path))<span class="question-mark">?</span>;
-<a href=#363 id=363 data-nosnippet>363</a>        <span class="prelude-val">Ok</span>(())
-<a href=#364 id=364 data-nosnippet>364</a>    }
-<a href=#365 id=365 data-nosnippet>365</a>
-<a href=#366 id=366 data-nosnippet>366</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>append_logtable_row(path: <span class="kw-2">&amp;</span>Path, message: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
-<a href=#367 id=367 data-nosnippet>367</a>        <span class="self">Self</span>::append_logtable_rows(
-<a href=#368 id=368 data-nosnippet>368</a>            path,
-<a href=#369 id=369 data-nosnippet>369</a>            <span class="string">"casa-images"</span>,
-<a href=#370 id=370 data-nosnippet>370</a>            std::slice::from_ref(<span class="kw-2">&amp;</span>message.to_string()),
-<a href=#371 id=371 data-nosnippet>371</a>        )
-<a href=#372 id=372 data-nosnippet>372</a>    }
-<a href=#373 id=373 data-nosnippet>373</a>
-<a href=#374 id=374 data-nosnippet>374</a>    <span class="doccomment">/// Appends `messages` in one save, each at `location`, with `TIME` in
-<a href=#375 id=375 data-nosnippet>375</a>    /// MJD seconds, as casacore's `TableLogSink` writes it.
-<a href=#376 id=376 data-nosnippet>376</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>append_logtable_rows(
-<a href=#377 id=377 data-nosnippet>377</a>        path: <span class="kw-2">&amp;</span>Path,
-<a href=#378 id=378 data-nosnippet>378</a>        location: <span class="kw-2">&amp;</span>str,
-<a href=#379 id=379 data-nosnippet>379</a>        messages: <span class="kw-2">&amp;</span>[String],
-<a href=#380 id=380 data-nosnippet>380</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
-<a href=#381 id=381 data-nosnippet>381</a>        <span class="kw">let </span>time = ImageHistoryEntry::current_time()<span class="question-mark">?</span>;
-<a href=#382 id=382 data-nosnippet>382</a>        <span class="self">Self</span>::append_logtable_entries(
-<a href=#383 id=383 data-nosnippet>383</a>            path,
-<a href=#384 id=384 data-nosnippet>384</a>            messages
-<a href=#385 id=385 data-nosnippet>385</a>                .iter()
-<a href=#386 id=386 data-nosnippet>386</a>                .map(|message| (time, location, message.as_str(), <span class="string">"INFO"</span>, <span class="string">""</span>)),
-<a href=#387 id=387 data-nosnippet>387</a>        )
-<a href=#388 id=388 data-nosnippet>388</a>    }
-<a href=#389 id=389 data-nosnippet>389</a>
-<a href=#390 id=390 data-nosnippet>390</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>append_logtable_entries&lt;<span class="lifetime">'a</span>&gt;(
-<a href=#391 id=391 data-nosnippet>391</a>        path: <span class="kw-2">&amp;</span>Path,
-<a href=#392 id=392 data-nosnippet>392</a>        entries: <span class="kw">impl </span>IntoIterator&lt;Item = (f64, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str)&gt;,
-<a href=#393 id=393 data-nosnippet>393</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
-<a href=#394 id=394 data-nosnippet>394</a>        <span class="kw">let </span><span class="kw-2">mut </span>entries = entries.into_iter().peekable();
-<a href=#395 id=395 data-nosnippet>395</a>        <span class="kw">if </span>entries.peek().is_none() {
-<a href=#396 id=396 data-nosnippet>396</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#397 id=397 data-nosnippet>397</a>        }
-<a href=#398 id=398 data-nosnippet>398</a>        <span class="comment">// casacore takes a reopened table's row count from the sync data in
-<a href=#399 id=399 data-nosnippet>399</a>        // `table.lock`, which this lock publishes: a save alone leaves a
-<a href=#400 id=400 data-nosnippet>400</a>        // `logtable` CASA wrote unreadable to it.
-<a href=#401 id=401 data-nosnippet>401</a>        </span><span class="kw">let </span>lock = TableWriteLock::acquire(path, <span class="number">1</span>)<span class="question-mark">?</span>;
-<a href=#402 id=402 data-nosnippet>402</a>        <span class="kw">let </span><span class="kw-2">mut </span>table = Table::open(TableOptions::new(path))<span class="question-mark">?</span>;
-<a href=#403 id=403 data-nosnippet>403</a>        <span class="self">Self</span>::add_logtable_entries(<span class="kw-2">&amp;mut </span>table, entries)<span class="question-mark">?</span>;
-<a href=#404 id=404 data-nosnippet>404</a>        table.save_with_write_lock(TableOptions::new(path), <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>lock))<span class="question-mark">?</span>;
-<a href=#405 id=405 data-nosnippet>405</a>        lock.release()<span class="question-mark">?</span>;
-<a href=#406 id=406 data-nosnippet>406</a>        <span class="prelude-val">Ok</span>(())
-<a href=#407 id=407 data-nosnippet>407</a>    }
-<a href=#408 id=408 data-nosnippet>408</a>
-<a href=#409 id=409 data-nosnippet>409</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>add_logtable_entries&lt;<span class="lifetime">'a</span>&gt;(
-<a href=#410 id=410 data-nosnippet>410</a>        table: <span class="kw-2">&amp;mut </span>Table,
-<a href=#411 id=411 data-nosnippet>411</a>        entries: <span class="kw">impl </span>IntoIterator&lt;Item = (f64, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str)&gt;,
-<a href=#412 id=412 data-nosnippet>412</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
-<a href=#413 id=413 data-nosnippet>413</a>        <span class="kw">for </span>(time, location, message, priority, object_id) <span class="kw">in </span>entries {
-<a href=#414 id=414 data-nosnippet>414</a>            table.add_row(RecordValue::new(<span class="macro">vec!</span>[
-<a href=#415 id=415 data-nosnippet>415</a>                RecordField::new(<span class="string">"TIME"</span>, Value::Scalar(ScalarValue::Float64(time))),
-<a href=#416 id=416 data-nosnippet>416</a>                RecordField::new(
-<a href=#417 id=417 data-nosnippet>417</a>                    <span class="string">"PRIORITY"</span>,
-<a href=#418 id=418 data-nosnippet>418</a>                    Value::Scalar(ScalarValue::String(priority.into())),
-<a href=#419 id=419 data-nosnippet>419</a>                ),
-<a href=#420 id=420 data-nosnippet>420</a>                RecordField::new(
-<a href=#421 id=421 data-nosnippet>421</a>                    <span class="string">"MESSAGE"</span>,
-<a href=#422 id=422 data-nosnippet>422</a>                    Value::Scalar(ScalarValue::String(message.into())),
-<a href=#423 id=423 data-nosnippet>423</a>                ),
-<a href=#424 id=424 data-nosnippet>424</a>                RecordField::new(
-<a href=#425 id=425 data-nosnippet>425</a>                    <span class="string">"LOCATION"</span>,
-<a href=#426 id=426 data-nosnippet>426</a>                    Value::Scalar(ScalarValue::String(location.into())),
-<a href=#427 id=427 data-nosnippet>427</a>                ),
-<a href=#428 id=428 data-nosnippet>428</a>                RecordField::new(
-<a href=#429 id=429 data-nosnippet>429</a>                    <span class="string">"OBJECT_ID"</span>,
-<a href=#430 id=430 data-nosnippet>430</a>                    Value::Scalar(ScalarValue::String(object_id.into())),
-<a href=#431 id=431 data-nosnippet>431</a>                ),
-<a href=#432 id=432 data-nosnippet>432</a>            ]))<span class="question-mark">?</span>;
-<a href=#433 id=433 data-nosnippet>433</a>        }
-<a href=#434 id=434 data-nosnippet>434</a>        <span class="prelude-val">Ok</span>(())
-<a href=#435 id=435 data-nosnippet>435</a>    }
-<a href=#436 id=436 data-nosnippet>436</a>
-<a href=#437 id=437 data-nosnippet>437</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>read_logtable(path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;String&gt;, ImageError&gt; {
-<a href=#438 id=438 data-nosnippet>438</a>        <span class="kw">if </span>!path.exists() {
-<a href=#439 id=439 data-nosnippet>439</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
+<a href=#180 id=180 data-nosnippet>180</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(path) = <span class="kw-2">&amp;</span><span class="self">self</span>.path {
+<a href=#181 id=181 data-nosnippet>181</a>            <span class="comment">// Preflight before ensure_logtable(), replace_misc_info(), or any
+<a href=#182 id=182 data-nosnippet>182</a>            // staged mask/history flush. The atomic save still checks O_WRONLY
+<a href=#183 id=183 data-nosnippet>183</a>            // at commit time to close TOCTOU races.
+<a href=#184 id=184 data-nosnippet>184</a>            </span>casa_tables::publication::check_write_access(<span class="kw-2">&amp;</span>path.join(<span class="string">"table.dat"</span>))
+<a href=#185 id=185 data-nosnippet>185</a>                .map_err(|error| ImageError::Io(error.to_string()))<span class="question-mark">?</span>;
+<a href=#186 id=186 data-nosnippet>186</a>        }
+<a href=#187 id=187 data-nosnippet>187</a>        <span class="attr">#[cfg(unix)]
+<a href=#188 id=188 data-nosnippet>188</a>        </span><span class="kw">let </span>can_reload =
+<a href=#189 id=189 data-nosnippet>189</a>            <span class="self">self</span>.has_lock(casa_tables::LockType::Write) &amp;&amp; !<span class="self">self</span>.table.holds_unflushed_changes();
+<a href=#190 id=190 data-nosnippet>190</a>        <span class="attr">#[cfg(not(unix))]
+<a href=#191 id=191 data-nosnippet>191</a>        </span><span class="kw">let </span>can_reload = <span class="bool-val">false</span>;
+<a href=#192 id=192 data-nosnippet>192</a>        <span class="kw">let </span>log = <span class="kw">if </span>messages.is_empty() {
+<a href=#193 id=193 data-nosnippet>193</a>            <span class="prelude-val">None
+<a href=#194 id=194 data-nosnippet>194</a>        </span>} <span class="kw">else </span>{
+<a href=#195 id=195 data-nosnippet>195</a>            <span class="self">self</span>.ensure_logtable()<span class="question-mark">?</span>;
+<a href=#196 id=196 data-nosnippet>196</a>            <span class="prelude-val">Some</span>(<span class="self">Self</span>::logtable_path(
+<a href=#197 id=197 data-nosnippet>197</a>                <span class="self">self</span>.path.as_ref().ok_or(ImageError::NotPersistent)<span class="question-mark">?</span>,
+<a href=#198 id=198 data-nosnippet>198</a>            ))
+<a href=#199 id=199 data-nosnippet>199</a>        };
+<a href=#200 id=200 data-nosnippet>200</a>        <span class="kw">let </span>previous = <span class="self">self</span>.replace_misc_info(info);
+<a href=#201 id=201 data-nosnippet>201</a>        <span class="kw">let </span>publish = <span class="self">self</span>.save().and_then(|()| <span class="kw">match </span>log {
+<a href=#202 id=202 data-nosnippet>202</a>            <span class="prelude-val">Some</span>(path) =&gt; <span class="self">Self</span>::append_logtable_rows(<span class="kw-2">&amp;</span>path, location, messages),
+<a href=#203 id=203 data-nosnippet>203</a>            <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(()),
+<a href=#204 id=204 data-nosnippet>204</a>        });
+<a href=#205 id=205 data-nosnippet>205</a>        <span class="kw">if let </span><span class="prelude-val">Err</span>(error) = publish {
+<a href=#206 id=206 data-nosnippet>206</a>            <span class="comment">// A failure can precede table.dat publication or follow it
+<a href=#207 id=207 data-nosnippet>207</a>            // (table.info or history). A reload proves the old record survived
+<a href=#208 id=208 data-nosnippet>208</a>            // only if it distinguishes the two values (e.g. +0 == -0).
+<a href=#209 id=209 data-nosnippet>209</a>            </span><span class="kw">if </span>can_reload
+<a href=#210 id=210 data-nosnippet>210</a>                &amp;&amp; <span class="self">self</span>.table.keywords().get(<span class="string">"miscinfo"</span>) != previous.as_ref()
+<a href=#211 id=211 data-nosnippet>211</a>                &amp;&amp; <span class="self">self</span>.table.resync().is_ok()
+<a href=#212 id=212 data-nosnippet>212</a>                &amp;&amp; <span class="self">self</span>.table.keywords().get(<span class="string">"miscinfo"</span>) == previous.as_ref()
+<a href=#213 id=213 data-nosnippet>213</a>            {
+<a href=#214 id=214 data-nosnippet>214</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(error);
+<a href=#215 id=215 data-nosnippet>215</a>            }
+<a href=#216 id=216 data-nosnippet>216</a>            <span class="kw">if let </span><span class="prelude-val">Err</span>(restore) = <span class="self">self</span>.restore_keyword(<span class="string">"miscinfo"</span>, previous, <span class="kw-2">&amp;</span>error) {
+<a href=#217 id=217 data-nosnippet>217</a>                <span class="kw">if </span>can_reload {
+<a href=#218 id=218 data-nosnippet>218</a>                    <span class="kw">let _ </span>= <span class="self">self</span>.table.resync_or_discard();
+<a href=#219 id=219 data-nosnippet>219</a>                }
+<a href=#220 id=220 data-nosnippet>220</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(restore);
+<a href=#221 id=221 data-nosnippet>221</a>            }
+<a href=#222 id=222 data-nosnippet>222</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(error);
+<a href=#223 id=223 data-nosnippet>223</a>        }
+<a href=#224 id=224 data-nosnippet>224</a>        <span class="prelude-val">Ok</span>(())
+<a href=#225 id=225 data-nosnippet>225</a>    }
+<a href=#226 id=226 data-nosnippet>226</a>
+<a href=#227 id=227 data-nosnippet>227</a>    <span class="doccomment">/// Saves image metadata with history while holding the native log write lock.
+<a href=#228 id=228 data-nosnippet>228</a>    /// With `info == None` the operation appends history only.
+<a href=#229 id=229 data-nosnippet>229</a>    ///
+<a href=#230 id=230 data-nosnippet>230</a>    /// # Errors
+<a href=#231 id=231 data-nosnippet>231</a>    /// Returns an error if the record is invalid or if the image or its log
+<a href=#232 id=232 data-nosnippet>232</a>    /// cannot be read, locked or written.
+<a href=#233 id=233 data-nosnippet>233</a>    </span><span class="kw">pub fn </span>save_image_info_with_history(
+<a href=#234 id=234 data-nosnippet>234</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#235 id=235 data-nosnippet>235</a>        info: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>RecordValue&gt;,
+<a href=#236 id=236 data-nosnippet>236</a>        location: <span class="kw-2">&amp;</span>str,
+<a href=#237 id=237 data-nosnippet>237</a>        messages: <span class="kw-2">&amp;</span>[String],
+<a href=#238 id=238 data-nosnippet>238</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
+<a href=#239 id=239 data-nosnippet>239</a>        <span class="kw">let </span>path = <span class="self">Self</span>::logtable_path(<span class="self">self</span>.path.as_ref().ok_or(ImageError::NotPersistent)<span class="question-mark">?</span>);
+<a href=#240 id=240 data-nosnippet>240</a>        <span class="self">self</span>.ensure_logtable()<span class="question-mark">?</span>;
+<a href=#241 id=241 data-nosnippet>241</a>        <span class="kw">let </span>lock = TableWriteLock::acquire_to_reread(<span class="kw-2">&amp;</span>path, <span class="number">0</span>)<span class="question-mark">?</span>;
+<a href=#242 id=242 data-nosnippet>242</a>        <span class="kw">let </span><span class="kw-2">mut </span>log = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path))<span class="question-mark">?</span>;
+<a href=#243 id=243 data-nosnippet>243</a>        <span class="kw">let </span>time = ImageHistoryEntry::current_time()<span class="question-mark">?</span>;
+<a href=#244 id=244 data-nosnippet>244</a>        <span class="self">Self</span>::add_logtable_entries(
+<a href=#245 id=245 data-nosnippet>245</a>            <span class="kw-2">&amp;mut </span>log,
+<a href=#246 id=246 data-nosnippet>246</a>            messages
+<a href=#247 id=247 data-nosnippet>247</a>                .iter()
+<a href=#248 id=248 data-nosnippet>248</a>                .map(|message| (time, location, message.as_str(), <span class="string">"INFO"</span>, <span class="string">""</span>)),
+<a href=#249 id=249 data-nosnippet>249</a>        )<span class="question-mark">?</span>;
+<a href=#250 id=250 data-nosnippet>250</a>        <span class="kw">let </span>previous = <span class="self">self</span>.table.keywords().get(<span class="string">"imageinfo"</span>).cloned();
+<a href=#251 id=251 data-nosnippet>251</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(info) = info {
+<a href=#252 id=252 data-nosnippet>252</a>            <span class="self">self</span>.set_image_info_record(info.clone())<span class="question-mark">?</span>;
+<a href=#253 id=253 data-nosnippet>253</a>        }
+<a href=#254 id=254 data-nosnippet>254</a>        <span class="kw">let </span>publish = <span class="self">self</span>.save().and_then(|()| {
+<a href=#255 id=255 data-nosnippet>255</a>            log.save_with_write_lock(TableOptions::new(<span class="kw-2">&amp;</span>path), <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>lock))
+<a href=#256 id=256 data-nosnippet>256</a>                .map_err(ImageError::from)
+<a href=#257 id=257 data-nosnippet>257</a>        });
+<a href=#258 id=258 data-nosnippet>258</a>        <span class="kw">if let </span><span class="prelude-val">Err</span>(error) = publish {
+<a href=#259 id=259 data-nosnippet>259</a>            <span class="kw">if </span>info.is_some() {
+<a href=#260 id=260 data-nosnippet>260</a>                <span class="self">self</span>.restore_keyword(<span class="string">"imageinfo"</span>, previous, <span class="kw-2">&amp;</span>error)<span class="question-mark">?</span>;
+<a href=#261 id=261 data-nosnippet>261</a>            }
+<a href=#262 id=262 data-nosnippet>262</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(error);
+<a href=#263 id=263 data-nosnippet>263</a>        }
+<a href=#264 id=264 data-nosnippet>264</a>        lock.release()<span class="question-mark">?</span>;
+<a href=#265 id=265 data-nosnippet>265</a>        <span class="prelude-val">Ok</span>(())
+<a href=#266 id=266 data-nosnippet>266</a>    }
+<a href=#267 id=267 data-nosnippet>267</a>
+<a href=#268 id=268 data-nosnippet>268</a>    <span class="kw">fn </span>restore_keyword(
+<a href=#269 id=269 data-nosnippet>269</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#270 id=270 data-nosnippet>270</a>        name: <span class="kw-2">&amp;</span>str,
+<a href=#271 id=271 data-nosnippet>271</a>        previous: <span class="prelude-ty">Option</span>&lt;Value&gt;,
+<a href=#272 id=272 data-nosnippet>272</a>        error: <span class="kw-2">&amp;</span>ImageError,
+<a href=#273 id=273 data-nosnippet>273</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
+<a href=#274 id=274 data-nosnippet>274</a>        <span class="kw">let </span>keywords = <span class="self">self</span>.table.keywords_mut();
+<a href=#275 id=275 data-nosnippet>275</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(previous) = previous {
+<a href=#276 id=276 data-nosnippet>276</a>            keywords.upsert(name, previous);
+<a href=#277 id=277 data-nosnippet>277</a>        } <span class="kw">else </span>{
+<a href=#278 id=278 data-nosnippet>278</a>            keywords.remove(name);
+<a href=#279 id=279 data-nosnippet>279</a>        }
+<a href=#280 id=280 data-nosnippet>280</a>        <span class="self">self</span>.save().map_err(|restore| {
+<a href=#281 id=281 data-nosnippet>281</a>            ImageError::Io(<span class="macro">format!</span>(
+<a href=#282 id=282 data-nosnippet>282</a>                <span class="string">"{error}; restoring the previous image metadata also failed: {restore}"
+<a href=#283 id=283 data-nosnippet>283</a>            </span>))
+<a href=#284 id=284 data-nosnippet>284</a>        })
+<a href=#285 id=285 data-nosnippet>285</a>    }
+<a href=#286 id=286 data-nosnippet>286</a>
+<a href=#287 id=287 data-nosnippet>287</a>    <span class="doccomment">/// Append imported history with its original location and MJD time.
+<a href=#288 id=288 data-nosnippet>288</a>    ///
+<a href=#289 id=289 data-nosnippet>289</a>    /// # Errors
+<a href=#290 id=290 data-nosnippet>290</a>    /// Returns an error if the image log cannot be created, written or locked.
+<a href=#291 id=291 data-nosnippet>291</a>    </span><span class="kw">pub fn </span>append_history_entries(
+<a href=#292 id=292 data-nosnippet>292</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#293 id=293 data-nosnippet>293</a>        entries: <span class="kw-2">&amp;</span>[ImageHistoryRow],
+<a href=#294 id=294 data-nosnippet>294</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
+<a href=#295 id=295 data-nosnippet>295</a>        <span class="kw">if </span>entries.is_empty() {
+<a href=#296 id=296 data-nosnippet>296</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#297 id=297 data-nosnippet>297</a>        }
+<a href=#298 id=298 data-nosnippet>298</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(path) = <span class="self">self</span>.path.clone() {
+<a href=#299 id=299 data-nosnippet>299</a>            <span class="self">self</span>.ensure_logtable()<span class="question-mark">?</span>;
+<a href=#300 id=300 data-nosnippet>300</a>            <span class="self">Self</span>::append_logtable_entries(
+<a href=#301 id=301 data-nosnippet>301</a>                <span class="kw-2">&amp;</span><span class="self">Self</span>::logtable_path(<span class="kw-2">&amp;</span>path),
+<a href=#302 id=302 data-nosnippet>302</a>                entries.iter().map(|entry| {
+<a href=#303 id=303 data-nosnippet>303</a>                    (
+<a href=#304 id=304 data-nosnippet>304</a>                        entry.entry.time_mjd_seconds,
+<a href=#305 id=305 data-nosnippet>305</a>                        entry.entry.location.as_str(),
+<a href=#306 id=306 data-nosnippet>306</a>                        entry.entry.message.as_str(),
+<a href=#307 id=307 data-nosnippet>307</a>                        entry.entry.priority.as_str(),
+<a href=#308 id=308 data-nosnippet>308</a>                        entry.object_id.as_str(),
+<a href=#309 id=309 data-nosnippet>309</a>                    )
+<a href=#310 id=310 data-nosnippet>310</a>                }),
+<a href=#311 id=311 data-nosnippet>311</a>            )
+<a href=#312 id=312 data-nosnippet>312</a>        } <span class="kw">else </span>{
+<a href=#313 id=313 data-nosnippet>313</a>            <span class="self">self</span>.temp_history
+<a href=#314 id=314 data-nosnippet>314</a>                .extend(entries.iter().map(|row| row.entry.message.clone()));
+<a href=#315 id=315 data-nosnippet>315</a>            <span class="prelude-val">Ok</span>(())
+<a href=#316 id=316 data-nosnippet>316</a>        }
+<a href=#317 id=317 data-nosnippet>317</a>    }
+<a href=#318 id=318 data-nosnippet>318</a>
+<a href=#319 id=319 data-nosnippet>319</a>    <span class="doccomment">/// Clears the history log.
+<a href=#320 id=320 data-nosnippet>320</a>    </span><span class="kw">pub fn </span>clear_history(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
+<a href=#321 id=321 data-nosnippet>321</a>        <span class="kw">match </span><span class="self">self</span>.path.clone() {
+<a href=#322 id=322 data-nosnippet>322</a>            <span class="prelude-val">Some</span>(path) =&gt; {
+<a href=#323 id=323 data-nosnippet>323</a>                <span class="self">self</span>.ensure_logtable()<span class="question-mark">?</span>;
+<a href=#324 id=324 data-nosnippet>324</a>                <span class="self">Self</span>::reset_logtable(<span class="kw-2">&amp;</span><span class="self">Self</span>::logtable_path(<span class="kw-2">&amp;</span>path))<span class="question-mark">?</span>;
+<a href=#325 id=325 data-nosnippet>325</a>                <span class="prelude-val">Ok</span>(())
+<a href=#326 id=326 data-nosnippet>326</a>            }
+<a href=#327 id=327 data-nosnippet>327</a>            <span class="prelude-val">None </span>=&gt; {
+<a href=#328 id=328 data-nosnippet>328</a>                <span class="self">self</span>.temp_history.clear();
+<a href=#329 id=329 data-nosnippet>329</a>                <span class="prelude-val">Ok</span>(())
+<a href=#330 id=330 data-nosnippet>330</a>            }
+<a href=#331 id=331 data-nosnippet>331</a>        }
+<a href=#332 id=332 data-nosnippet>332</a>    }
+<a href=#333 id=333 data-nosnippet>333</a>}
+<a href=#334 id=334 data-nosnippet>334</a>
+<a href=#335 id=335 data-nosnippet>335</a><span class="kw">impl</span>&lt;T: ImagePixel&gt; PagedImage&lt;T&gt; {
+<a href=#336 id=336 data-nosnippet>336</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>ensure_logtable(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
+<a href=#337 id=337 data-nosnippet>337</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(path) = <span class="kw-2">&amp;</span><span class="self">self</span>.path {
+<a href=#338 id=338 data-nosnippet>338</a>            <span class="kw">let </span>logtable_path = <span class="self">Self</span>::logtable_path(path);
+<a href=#339 id=339 data-nosnippet>339</a>            <span class="kw">if </span>!logtable_path.exists() {
+<a href=#340 id=340 data-nosnippet>340</a>                <span class="self">Self</span>::reset_logtable(<span class="kw-2">&amp;</span>logtable_path)<span class="question-mark">?</span>;
+<a href=#341 id=341 data-nosnippet>341</a>            }
+<a href=#342 id=342 data-nosnippet>342</a>            <span class="self">self</span>.table.keywords_mut().upsert(
+<a href=#343 id=343 data-nosnippet>343</a>                LOGTABLE_KEYWORD,
+<a href=#344 id=344 data-nosnippet>344</a>                Value::TableRef(subtable_reference(LOGTABLE_NAME)),
+<a href=#345 id=345 data-nosnippet>345</a>            );
+<a href=#346 id=346 data-nosnippet>346</a>        }
+<a href=#347 id=347 data-nosnippet>347</a>        <span class="prelude-val">Ok</span>(())
+<a href=#348 id=348 data-nosnippet>348</a>    }
+<a href=#349 id=349 data-nosnippet>349</a>
+<a href=#350 id=350 data-nosnippet>350</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>logtable_path(path: <span class="kw-2">&amp;</span>Path) -&gt; PathBuf {
+<a href=#351 id=351 data-nosnippet>351</a>        path.join(LOGTABLE_NAME)
+<a href=#352 id=352 data-nosnippet>352</a>    }
+<a href=#353 id=353 data-nosnippet>353</a>
+<a href=#354 id=354 data-nosnippet>354</a>    <span class="doccomment">/// Resets a paged image's history table. Propagates failures to open or update its persisted
+<a href=#355 id=355 data-nosnippet>355</a>    /// metadata.
+<a href=#356 id=356 data-nosnippet>356</a>    </span><span class="kw">pub fn </span>reset_logtable(path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
+<a href=#357 id=357 data-nosnippet>357</a>        <span class="kw">if </span>path.exists() {
+<a href=#358 id=358 data-nosnippet>358</a>            std::fs::remove_dir_all(path).map_err(|e| ImageError::Io(e.to_string()))<span class="question-mark">?</span>;
+<a href=#359 id=359 data-nosnippet>359</a>        }
+<a href=#360 id=360 data-nosnippet>360</a>        <span class="kw">let </span>schema = TableSchema::new(<span class="macro">vec!</span>[
+<a href=#361 id=361 data-nosnippet>361</a>            ColumnSchema::scalar(<span class="string">"TIME"</span>, PrimitiveType::Float64),
+<a href=#362 id=362 data-nosnippet>362</a>            ColumnSchema::scalar(<span class="string">"PRIORITY"</span>, PrimitiveType::String),
+<a href=#363 id=363 data-nosnippet>363</a>            ColumnSchema::scalar(<span class="string">"MESSAGE"</span>, PrimitiveType::String),
+<a href=#364 id=364 data-nosnippet>364</a>            ColumnSchema::scalar(<span class="string">"LOCATION"</span>, PrimitiveType::String),
+<a href=#365 id=365 data-nosnippet>365</a>            ColumnSchema::scalar(<span class="string">"OBJECT_ID"</span>, PrimitiveType::String),
+<a href=#366 id=366 data-nosnippet>366</a>        ])
+<a href=#367 id=367 data-nosnippet>367</a>        .map_err(|e| ImageError::Table(e.to_string()))<span class="question-mark">?</span>;
+<a href=#368 id=368 data-nosnippet>368</a>        <span class="kw">let </span>table = Table::with_schema(schema);
+<a href=#369 id=369 data-nosnippet>369</a>        table.save(TableOptions::new(path))<span class="question-mark">?</span>;
+<a href=#370 id=370 data-nosnippet>370</a>        <span class="prelude-val">Ok</span>(())
+<a href=#371 id=371 data-nosnippet>371</a>    }
+<a href=#372 id=372 data-nosnippet>372</a>
+<a href=#373 id=373 data-nosnippet>373</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>append_logtable_row(path: <span class="kw-2">&amp;</span>Path, message: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
+<a href=#374 id=374 data-nosnippet>374</a>        <span class="self">Self</span>::append_logtable_rows(
+<a href=#375 id=375 data-nosnippet>375</a>            path,
+<a href=#376 id=376 data-nosnippet>376</a>            <span class="string">"casa-images"</span>,
+<a href=#377 id=377 data-nosnippet>377</a>            std::slice::from_ref(<span class="kw-2">&amp;</span>message.to_string()),
+<a href=#378 id=378 data-nosnippet>378</a>        )
+<a href=#379 id=379 data-nosnippet>379</a>    }
+<a href=#380 id=380 data-nosnippet>380</a>
+<a href=#381 id=381 data-nosnippet>381</a>    <span class="doccomment">/// Appends `messages` in one save, each at `location`, with `TIME` in
+<a href=#382 id=382 data-nosnippet>382</a>    /// MJD seconds, as casacore's `TableLogSink` writes it.
+<a href=#383 id=383 data-nosnippet>383</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>append_logtable_rows(
+<a href=#384 id=384 data-nosnippet>384</a>        path: <span class="kw-2">&amp;</span>Path,
+<a href=#385 id=385 data-nosnippet>385</a>        location: <span class="kw-2">&amp;</span>str,
+<a href=#386 id=386 data-nosnippet>386</a>        messages: <span class="kw-2">&amp;</span>[String],
+<a href=#387 id=387 data-nosnippet>387</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
+<a href=#388 id=388 data-nosnippet>388</a>        <span class="kw">let </span>time = ImageHistoryEntry::current_time()<span class="question-mark">?</span>;
+<a href=#389 id=389 data-nosnippet>389</a>        <span class="self">Self</span>::append_logtable_entries(
+<a href=#390 id=390 data-nosnippet>390</a>            path,
+<a href=#391 id=391 data-nosnippet>391</a>            messages
+<a href=#392 id=392 data-nosnippet>392</a>                .iter()
+<a href=#393 id=393 data-nosnippet>393</a>                .map(|message| (time, location, message.as_str(), <span class="string">"INFO"</span>, <span class="string">""</span>)),
+<a href=#394 id=394 data-nosnippet>394</a>        )
+<a href=#395 id=395 data-nosnippet>395</a>    }
+<a href=#396 id=396 data-nosnippet>396</a>
+<a href=#397 id=397 data-nosnippet>397</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>append_logtable_entries&lt;<span class="lifetime">'a</span>&gt;(
+<a href=#398 id=398 data-nosnippet>398</a>        path: <span class="kw-2">&amp;</span>Path,
+<a href=#399 id=399 data-nosnippet>399</a>        entries: <span class="kw">impl </span>IntoIterator&lt;Item = (f64, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str)&gt;,
+<a href=#400 id=400 data-nosnippet>400</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
+<a href=#401 id=401 data-nosnippet>401</a>        <span class="kw">let </span><span class="kw-2">mut </span>entries = entries.into_iter().peekable();
+<a href=#402 id=402 data-nosnippet>402</a>        <span class="kw">if </span>entries.peek().is_none() {
+<a href=#403 id=403 data-nosnippet>403</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#404 id=404 data-nosnippet>404</a>        }
+<a href=#405 id=405 data-nosnippet>405</a>        <span class="comment">// casacore takes a reopened table's row count from the sync data in
+<a href=#406 id=406 data-nosnippet>406</a>        // `table.lock`, which this lock publishes: a save alone leaves a
+<a href=#407 id=407 data-nosnippet>407</a>        // `logtable` CASA wrote unreadable to it.
+<a href=#408 id=408 data-nosnippet>408</a>        </span><span class="kw">let </span>lock = TableWriteLock::acquire(path, <span class="number">1</span>)<span class="question-mark">?</span>;
+<a href=#409 id=409 data-nosnippet>409</a>        <span class="kw">let </span><span class="kw-2">mut </span>table = Table::open(TableOptions::new(path))<span class="question-mark">?</span>;
+<a href=#410 id=410 data-nosnippet>410</a>        <span class="self">Self</span>::add_logtable_entries(<span class="kw-2">&amp;mut </span>table, entries)<span class="question-mark">?</span>;
+<a href=#411 id=411 data-nosnippet>411</a>        table.save_with_write_lock(TableOptions::new(path), <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>lock))<span class="question-mark">?</span>;
+<a href=#412 id=412 data-nosnippet>412</a>        lock.release()<span class="question-mark">?</span>;
+<a href=#413 id=413 data-nosnippet>413</a>        <span class="prelude-val">Ok</span>(())
+<a href=#414 id=414 data-nosnippet>414</a>    }
+<a href=#415 id=415 data-nosnippet>415</a>
+<a href=#416 id=416 data-nosnippet>416</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>add_logtable_entries&lt;<span class="lifetime">'a</span>&gt;(
+<a href=#417 id=417 data-nosnippet>417</a>        table: <span class="kw-2">&amp;mut </span>Table,
+<a href=#418 id=418 data-nosnippet>418</a>        entries: <span class="kw">impl </span>IntoIterator&lt;Item = (f64, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str, <span class="kw-2">&amp;</span><span class="lifetime">'a </span>str)&gt;,
+<a href=#419 id=419 data-nosnippet>419</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
+<a href=#420 id=420 data-nosnippet>420</a>        <span class="kw">for </span>(time, location, message, priority, object_id) <span class="kw">in </span>entries {
+<a href=#421 id=421 data-nosnippet>421</a>            table.add_row(RecordValue::new(<span class="macro">vec!</span>[
+<a href=#422 id=422 data-nosnippet>422</a>                RecordField::new(<span class="string">"TIME"</span>, Value::Scalar(ScalarValue::Float64(time))),
+<a href=#423 id=423 data-nosnippet>423</a>                RecordField::new(
+<a href=#424 id=424 data-nosnippet>424</a>                    <span class="string">"PRIORITY"</span>,
+<a href=#425 id=425 data-nosnippet>425</a>                    Value::Scalar(ScalarValue::String(priority.into())),
+<a href=#426 id=426 data-nosnippet>426</a>                ),
+<a href=#427 id=427 data-nosnippet>427</a>                RecordField::new(
+<a href=#428 id=428 data-nosnippet>428</a>                    <span class="string">"MESSAGE"</span>,
+<a href=#429 id=429 data-nosnippet>429</a>                    Value::Scalar(ScalarValue::String(message.into())),
+<a href=#430 id=430 data-nosnippet>430</a>                ),
+<a href=#431 id=431 data-nosnippet>431</a>                RecordField::new(
+<a href=#432 id=432 data-nosnippet>432</a>                    <span class="string">"LOCATION"</span>,
+<a href=#433 id=433 data-nosnippet>433</a>                    Value::Scalar(ScalarValue::String(location.into())),
+<a href=#434 id=434 data-nosnippet>434</a>                ),
+<a href=#435 id=435 data-nosnippet>435</a>                RecordField::new(
+<a href=#436 id=436 data-nosnippet>436</a>                    <span class="string">"OBJECT_ID"</span>,
+<a href=#437 id=437 data-nosnippet>437</a>                    Value::Scalar(ScalarValue::String(object_id.into())),
+<a href=#438 id=438 data-nosnippet>438</a>                ),
+<a href=#439 id=439 data-nosnippet>439</a>            ]))<span class="question-mark">?</span>;
 <a href=#440 id=440 data-nosnippet>440</a>        }
-<a href=#441 id=441 data-nosnippet>441</a>        <span class="kw">let </span>table = Table::open(TableOptions::new(path))<span class="question-mark">?</span>;
-<a href=#442 id=442 data-nosnippet>442</a>        <span class="kw">let </span><span class="kw-2">mut </span>messages = Vec::new();
-<a href=#443 id=443 data-nosnippet>443</a>        <span class="kw">for </span>row <span class="kw">in </span><span class="number">0</span>..table.row_count() {
-<a href=#444 id=444 data-nosnippet>444</a>            <span class="kw">if let </span><span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(Value::Scalar(ScalarValue::String(message)))) = table
-<a href=#445 id=445 data-nosnippet>445</a>                .cell_accessor(row, <span class="string">"MESSAGE"</span>)
-<a href=#446 id=446 data-nosnippet>446</a>                .and_then(|cell| cell.value())
-<a href=#447 id=447 data-nosnippet>447</a>            {
-<a href=#448 id=448 data-nosnippet>448</a>                messages.push(message.clone());
-<a href=#449 id=449 data-nosnippet>449</a>            }
-<a href=#450 id=450 data-nosnippet>450</a>        }
-<a href=#451 id=451 data-nosnippet>451</a>        <span class="prelude-val">Ok</span>(messages)
-<a href=#452 id=452 data-nosnippet>452</a>    }
-<a href=#453 id=453 data-nosnippet>453</a>
-<a href=#454 id=454 data-nosnippet>454</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write_history_to_path(<span class="kw-2">&amp;mut </span><span class="self">self</span>, path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
-<a href=#455 id=455 data-nosnippet>455</a>        <span class="kw">let </span>logtable_path = <span class="self">Self</span>::logtable_path(path);
-<a href=#456 id=456 data-nosnippet>456</a>        <span class="self">Self</span>::reset_logtable(<span class="kw-2">&amp;</span>logtable_path)<span class="question-mark">?</span>;
-<a href=#457 id=457 data-nosnippet>457</a>        <span class="kw">for </span>entry <span class="kw">in </span><span class="self">self</span>.temp_history.drain(..) {
-<a href=#458 id=458 data-nosnippet>458</a>            <span class="self">Self</span>::append_logtable_row(<span class="kw-2">&amp;</span>logtable_path, <span class="kw-2">&amp;</span>entry)<span class="question-mark">?</span>;
-<a href=#459 id=459 data-nosnippet>459</a>        }
-<a href=#460 id=460 data-nosnippet>460</a>        <span class="prelude-val">Ok</span>(())
-<a href=#461 id=461 data-nosnippet>461</a>    }
-<a href=#462 id=462 data-nosnippet>462</a>}
+<a href=#441 id=441 data-nosnippet>441</a>        <span class="prelude-val">Ok</span>(())
+<a href=#442 id=442 data-nosnippet>442</a>    }
+<a href=#443 id=443 data-nosnippet>443</a>
+<a href=#444 id=444 data-nosnippet>444</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>read_logtable(path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;String&gt;, ImageError&gt; {
+<a href=#445 id=445 data-nosnippet>445</a>        <span class="kw">if </span>!path.exists() {
+<a href=#446 id=446 data-nosnippet>446</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
+<a href=#447 id=447 data-nosnippet>447</a>        }
+<a href=#448 id=448 data-nosnippet>448</a>        <span class="kw">let </span>table = Table::open(TableOptions::new(path))<span class="question-mark">?</span>;
+<a href=#449 id=449 data-nosnippet>449</a>        <span class="kw">let </span><span class="kw-2">mut </span>messages = Vec::new();
+<a href=#450 id=450 data-nosnippet>450</a>        <span class="kw">for </span>row <span class="kw">in </span><span class="number">0</span>..table.row_count() {
+<a href=#451 id=451 data-nosnippet>451</a>            <span class="kw">if let </span><span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(Value::Scalar(ScalarValue::String(message)))) = table
+<a href=#452 id=452 data-nosnippet>452</a>                .cell_accessor(row, <span class="string">"MESSAGE"</span>)
+<a href=#453 id=453 data-nosnippet>453</a>                .and_then(|cell| cell.value())
+<a href=#454 id=454 data-nosnippet>454</a>            {
+<a href=#455 id=455 data-nosnippet>455</a>                messages.push(message.clone());
+<a href=#456 id=456 data-nosnippet>456</a>            }
+<a href=#457 id=457 data-nosnippet>457</a>        }
+<a href=#458 id=458 data-nosnippet>458</a>        <span class="prelude-val">Ok</span>(messages)
+<a href=#459 id=459 data-nosnippet>459</a>    }
+<a href=#460 id=460 data-nosnippet>460</a>
+<a href=#461 id=461 data-nosnippet>461</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write_history_to_path(<span class="kw-2">&amp;mut </span><span class="self">self</span>, path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;(), ImageError&gt; {
+<a href=#462 id=462 data-nosnippet>462</a>        <span class="kw">let </span>logtable_path = <span class="self">Self</span>::logtable_path(path);
+<a href=#463 id=463 data-nosnippet>463</a>        <span class="self">Self</span>::reset_logtable(<span class="kw-2">&amp;</span>logtable_path)<span class="question-mark">?</span>;
+<a href=#464 id=464 data-nosnippet>464</a>        <span class="kw">for </span>entry <span class="kw">in </span><span class="self">self</span>.temp_history.drain(..) {
+<a href=#465 id=465 data-nosnippet>465</a>            <span class="self">Self</span>::append_logtable_row(<span class="kw-2">&amp;</span>logtable_path, <span class="kw-2">&amp;</span>entry)<span class="question-mark">?</span>;
+<a href=#466 id=466 data-nosnippet>466</a>        }
+<a href=#467 id=467 data-nosnippet>467</a>        <span class="prelude-val">Ok</span>(())
+<a href=#468 id=468 data-nosnippet>468</a>    }
+<a href=#469 id=469 data-nosnippet>469</a>}
 </code></pre></div></section></main></body></html>

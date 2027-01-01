@@ -134,8 +134,8 @@
 <a href=#134 id=134 data-nosnippet>134</a>    table
 <a href=#135 id=135 data-nosnippet>135</a>        .keywords_mut()
 <a href=#136 id=136 data-nosnippet>136</a>        .upsert(<span class="string">"regions"</span>, Value::Record(regions));
-<a href=#137 id=137 data-nosnippet>137</a>    lock.record_write();
-<a href=#138 id=138 data-nosnippet>138</a>    table.save_metadata_only(options)<span class="question-mark">?</span>;
+<a href=#137 id=137 data-nosnippet>137</a>    table.save_metadata_with_write_lock(options, <span class="kw-2">&amp;</span>lock)<span class="question-mark">?</span>;
+<a href=#138 id=138 data-nosnippet>138</a>    lock.record_write();
 <a href=#139 id=139 data-nosnippet>139</a>    lock.release()<span class="question-mark">?</span>;
 <a href=#140 id=140 data-nosnippet>140</a>    <span class="prelude-val">Ok</span>(resolved_name)
 <a href=#141 id=141 data-nosnippet>141</a>}
@@ -234,8 +234,8 @@
 <a href=#234 id=234 data-nosnippet>234</a>        }
 <a href=#235 id=235 data-nosnippet>235</a>    }
 <a href=#236 id=236 data-nosnippet>236</a>    <span class="kw">if </span>removed {
-<a href=#237 id=237 data-nosnippet>237</a>        lock.record_write();
-<a href=#238 id=238 data-nosnippet>238</a>        table.save_metadata_only(options)<span class="question-mark">?</span>;
+<a href=#237 id=237 data-nosnippet>237</a>        table.save_metadata_with_write_lock(options, <span class="kw-2">&amp;</span>lock)<span class="question-mark">?</span>;
+<a href=#238 id=238 data-nosnippet>238</a>        lock.record_write();
 <a href=#239 id=239 data-nosnippet>239</a>    }
 <a href=#240 id=240 data-nosnippet>240</a>    lock.release()<span class="question-mark">?</span>;
 <a href=#241 id=241 data-nosnippet>241</a>    <span class="kw">if </span>!removed {

@@ -69,460 +69,663 @@
 <a href=#69 id=69 data-nosnippet>69</a>                <span class="string">"If multisource is false, no more than one field should be specified"</span>,
 <a href=#70 id=70 data-nosnippet>70</a>            ));
 <a href=#71 id=71 data-nosnippet>71</a>        }
-<a href=#72 id=72 data-nosnippet>72</a>        <span class="kw">let </span>field = indices.field.first().copied().unwrap_or(<span class="number">0</span>);
-<a href=#73 id=73 data-nosnippet>73</a>        <span class="kw">let </span>selected = predicate.select_rows(ms)<span class="question-mark">?</span>;
-<a href=#74 id=74 data-nosnippet>74</a>        <span class="kw">if </span>selected.is_empty() {
-<a href=#75 id=75 data-nosnippet>75</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"The selected MeasurementSet has zero rows"</span>));
-<a href=#76 id=76 data-nosnippet>76</a>        }
-<a href=#77 id=77 data-nosnippet>77</a>        <span class="kw">let </span>observation = subtable(ms, SubtableId::Observation)<span class="question-mark">?</span>;
-<a href=#78 id=78 data-nosnippet>78</a>        <span class="kw">let </span>wsrt = <span class="macro">matches!</span>(observation.cell_accessor(<span class="number">0</span>, <span class="string">"TELESCOPE_NAME"</span>)<span class="question-mark">?</span>.scalar()<span class="question-mark">?</span>,
-<a href=#79 id=79 data-nosnippet>79</a>            ScalarValue::String(name) <span class="kw">if </span>name == <span class="string">"WSRT"</span>);
-<a href=#80 id=80 data-nosnippet>80</a>        <span class="kw">let </span>time_column = <span class="kw">if </span>wsrt { <span class="string">"TIME" </span>} <span class="kw">else </span>{ <span class="string">"TIME_CENTROID" </span>};
-<a href=#81 id=81 data-nosnippet>81</a>        <span class="kw">let </span>descriptions = subtable(ms, SubtableId::DataDescription)<span class="question-mark">?</span>;
-<a href=#82 id=82 data-nosnippet>82</a>        <span class="kw">let </span>(rows, used) = load_rows(ms.main_table(), descriptions, <span class="kw-2">&amp;</span>selected, time_column)<span class="question-mark">?</span>;
-<a href=#83 id=83 data-nosnippet>83</a>        <span class="kw">let </span>fields = rows
-<a href=#84 id=84 data-nosnippet>84</a>            .iter()
-<a href=#85 id=85 data-nosnippet>85</a>            .map(|row| row.field)
-<a href=#86 id=86 data-nosnippet>86</a>            .collect::&lt;BTreeSet&lt;<span class="kw">_</span>&gt;&gt;()
-<a href=#87 id=87 data-nosnippet>87</a>            .into_iter()
-<a href=#88 id=88 data-nosnippet>88</a>            .zip(<span class="number">1</span>..)
-<a href=#89 id=89 data-nosnippet>89</a>            .collect::&lt;BTreeMap&lt;<span class="kw">_</span>, <span class="kw">_</span>&gt;&gt;();
-<a href=#90 id=90 data-nosnippet>90</a>        <span class="kw">let </span>multi = options.multisource || fields.len() &gt; <span class="number">1</span>;
-<a href=#91 id=91 data-nosnippet>91</a>        <span class="kw">let </span><span class="kw-2">mut </span>spectral =
-<a href=#92 id=92 data-nosnippet>92</a>            SpectralLayout::resolve(ms, <span class="kw-2">&amp;</span>used, indices.channel.first().copied(), wsrt)<span class="question-mark">?</span>;
-<a href=#93 id=93 data-nosnippet>93</a>        <span class="kw">if </span>wsrt {
-<a href=#94 id=94 data-nosnippet>94</a>            spectral.apply_wsrt_line_reference(ms)<span class="question-mark">?</span>;
-<a href=#95 id=95 data-nosnippet>95</a>        }
-<a href=#96 id=96 data-nosnippet>96</a>        <span class="kw">let </span>windows_by_id = spectral
-<a href=#97 id=97 data-nosnippet>97</a>            .windows
-<a href=#98 id=98 data-nosnippet>98</a>            .iter()
-<a href=#99 id=99 data-nosnippet>99</a>            .enumerate()
-<a href=#100 id=100 data-nosnippet>100</a>            .map(|(index, window)| (window.id, index))
-<a href=#101 id=101 data-nosnippet>101</a>            .collect::&lt;BTreeMap&lt;<span class="kw">_</span>, <span class="kw">_</span>&gt;&gt;();
-<a href=#102 id=102 data-nosnippet>102</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = rows;
-<a href=#103 id=103 data-nosnippet>103</a>        <span class="kw">for </span>row <span class="kw">in </span><span class="kw-2">&amp;mut </span>rows {
-<a href=#104 id=104 data-nosnippet>104</a>            row.window = windows_by_id
-<a href=#105 id=105 data-nosnippet>105</a>                [<span class="kw-2">&amp;</span>i32_cell(descriptions, row.description <span class="kw">as </span>usize, <span class="string">"SPECTRAL_WINDOW_ID"</span>)<span class="question-mark">?</span>];
-<a href=#106 id=106 data-nosnippet>106</a>        }
-<a href=#107 id=107 data-nosnippet>107</a>        rows.sort_by(|a, b| {
-<a href=#108 id=108 data-nosnippet>108</a>            a.time
-<a href=#109 id=109 data-nosnippet>109</a>                .total_cmp(<span class="kw-2">&amp;</span>b.time)
-<a href=#110 id=110 data-nosnippet>110</a>                .then(a.antenna.cmp(<span class="kw-2">&amp;</span>b.antenna))
-<a href=#111 id=111 data-nosnippet>111</a>                .then(a.field.cmp(<span class="kw-2">&amp;</span>b.field))
-<a href=#112 id=112 data-nosnippet>112</a>                .then(a.description.cmp(<span class="kw-2">&amp;</span>b.description))
-<a href=#113 id=113 data-nosnippet>113</a>        });
-<a href=#114 id=114 data-nosnippet>114</a>        <span class="kw">let </span>combine = options.combinespw;
-<a href=#115 id=115 data-nosnippet>115</a>        <span class="kw">let </span>groups = group_rows(
-<a href=#116 id=116 data-nosnippet>116</a>            <span class="kw-2">&amp;</span>rows,
-<a href=#117 id=117 data-nosnippet>117</a>            spectral.windows.len(),
-<a href=#118 id=118 data-nosnippet>118</a>            combine,
-<a href=#119 id=119 data-nosnippet>119</a>            multi,
-<a href=#120 id=120 data-nosnippet>120</a>            options.padwithflags,
-<a href=#121 id=121 data-nosnippet>121</a>        )<span class="question-mark">?</span>;
-<a href=#122 id=122 data-nosnippet>122</a>        <span class="prelude-val">Ok</span>(<span class="self">Self </span>{
-<a href=#123 id=123 data-nosnippet>123</a>            rows,
-<a href=#124 id=124 data-nosnippet>124</a>            groups,
-<a href=#125 id=125 data-nosnippet>125</a>            windows: spectral.windows,
-<a href=#126 id=126 data-nosnippet>126</a>            fields,
-<a href=#127 id=127 data-nosnippet>127</a>            field,
-<a href=#128 id=128 data-nosnippet>128</a>            correlations: spectral.correlations,
-<a href=#129 id=129 data-nosnippet>129</a>            input_channels: spectral.input_channels,
-<a href=#130 id=130 data-nosnippet>130</a>            channels: spectral.channels,
-<a href=#131 id=131 data-nosnippet>131</a>            astron_bin_width: spectral.astron_bin_width,
-<a href=#132 id=132 data-nosnippet>132</a>            reference: spectral.reference,
-<a href=#133 id=133 data-nosnippet>133</a>            pixel: spectral.pixel,
-<a href=#134 id=134 data-nosnippet>134</a>            step: spectral.step,
-<a href=#135 id=135 data-nosnippet>135</a>            frame: spectral.frame,
-<a href=#136 id=136 data-nosnippet>136</a>            combine,
-<a href=#137 id=137 data-nosnippet>137</a>            multi,
-<a href=#138 id=138 data-nosnippet>138</a>        })
-<a href=#139 id=139 data-nosnippet>139</a>    }
-<a href=#140 id=140 data-nosnippet>140</a>}
-<a href=#141 id=141 data-nosnippet>141</a>
-<a href=#142 id=142 data-nosnippet>142</a><span class="kw">fn </span>load_rows(
-<a href=#143 id=143 data-nosnippet>143</a>    table: <span class="kw-2">&amp;</span>Table,
-<a href=#144 id=144 data-nosnippet>144</a>    descriptions: <span class="kw-2">&amp;</span>Table,
-<a href=#145 id=145 data-nosnippet>145</a>    selected: <span class="kw-2">&amp;</span>[usize],
-<a href=#146 id=146 data-nosnippet>146</a>    time_column: <span class="kw-2">&amp;</span>str,
-<a href=#147 id=147 data-nosnippet>147</a>) -&gt; MsResult&lt;(Vec&lt;VisibilityRow&gt;, BTreeSet&lt;i32&gt;)&gt; {
-<a href=#148 id=148 data-nosnippet>148</a>    <span class="kw">let </span>names = [
-<a href=#149 id=149 data-nosnippet>149</a>        <span class="string">"DATA_DESC_ID"</span>,
-<a href=#150 id=150 data-nosnippet>150</a>        <span class="string">"ANTENNA1"</span>,
-<a href=#151 id=151 data-nosnippet>151</a>        <span class="string">"ANTENNA2"</span>,
-<a href=#152 id=152 data-nosnippet>152</a>        <span class="string">"FIELD_ID"</span>,
-<a href=#153 id=153 data-nosnippet>153</a>        <span class="string">"ARRAY_ID"</span>,
-<a href=#154 id=154 data-nosnippet>154</a>        time_column,
-<a href=#155 id=155 data-nosnippet>155</a>        <span class="string">"INTERVAL"</span>,
-<a href=#156 id=156 data-nosnippet>156</a>        <span class="string">"EXPOSURE"</span>,
-<a href=#157 id=157 data-nosnippet>157</a>        <span class="string">"FLAG_ROW"</span>,
-<a href=#158 id=158 data-nosnippet>158</a>    ];
-<a href=#159 id=159 data-nosnippet>159</a>    <span class="kw">let </span><span class="kw-2">mut </span>projection = table.required_scalar_columns_owned_for_rows(<span class="kw-2">&amp;</span>names, selected)<span class="question-mark">?</span>;
-<a href=#160 id=160 data-nosnippet>160</a>    <span class="kw">let </span><span class="kw-2">mut </span>integers = |name| <span class="kw">match </span>projection.remove(name) {
-<a href=#161 id=161 data-nosnippet>161</a>        <span class="prelude-val">Some</span>(RequiredScalarColumnValues::Int32(values)) =&gt; <span class="prelude-val">Ok</span>(values),
-<a href=#162 id=162 data-nosnippet>162</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"Invalid integer column {name}"</span>))),
-<a href=#163 id=163 data-nosnippet>163</a>    };
-<a href=#164 id=164 data-nosnippet>164</a>    <span class="kw">let </span>description = integers(<span class="string">"DATA_DESC_ID"</span>)<span class="question-mark">?</span>;
-<a href=#165 id=165 data-nosnippet>165</a>    <span class="kw">let </span>first = integers(<span class="string">"ANTENNA1"</span>)<span class="question-mark">?</span>;
-<a href=#166 id=166 data-nosnippet>166</a>    <span class="kw">let </span>second = integers(<span class="string">"ANTENNA2"</span>)<span class="question-mark">?</span>;
-<a href=#167 id=167 data-nosnippet>167</a>    <span class="kw">let </span>field = integers(<span class="string">"FIELD_ID"</span>)<span class="question-mark">?</span>;
-<a href=#168 id=168 data-nosnippet>168</a>    <span class="kw">let </span>array = integers(<span class="string">"ARRAY_ID"</span>)<span class="question-mark">?</span>;
-<a href=#169 id=169 data-nosnippet>169</a>    <span class="kw">let </span><span class="kw-2">mut </span>doubles = |name| <span class="kw">match </span>projection.remove(name) {
-<a href=#170 id=170 data-nosnippet>170</a>        <span class="prelude-val">Some</span>(RequiredScalarColumnValues::Float64(values)) =&gt; <span class="prelude-val">Ok</span>(values),
-<a href=#171 id=171 data-nosnippet>171</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"Invalid floating-point column {name}"</span>))),
-<a href=#172 id=172 data-nosnippet>172</a>    };
-<a href=#173 id=173 data-nosnippet>173</a>    <span class="kw">let </span>time = doubles(time_column)<span class="question-mark">?</span>;
-<a href=#174 id=174 data-nosnippet>174</a>    <span class="kw">let </span>interval = doubles(<span class="string">"INTERVAL"</span>)<span class="question-mark">?</span>;
-<a href=#175 id=175 data-nosnippet>175</a>    <span class="kw">let </span>exposure = doubles(<span class="string">"EXPOSURE"</span>)<span class="question-mark">?</span>;
-<a href=#176 id=176 data-nosnippet>176</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(RequiredScalarColumnValues::Bool(flagged)) = projection.remove(<span class="string">"FLAG_ROW"</span>) <span class="kw">else </span>{
-<a href=#177 id=177 data-nosnippet>177</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Invalid FLAG_ROW column"</span>));
-<a href=#178 id=178 data-nosnippet>178</a>    };
-<a href=#179 id=179 data-nosnippet>179</a>    <span class="kw">let </span>used: BTreeSet&lt;<span class="kw">_</span>&gt; = description.iter().copied().collect();
-<a href=#180 id=180 data-nosnippet>180</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>invalid_id) = used
-<a href=#181 id=181 data-nosnippet>181</a>        .iter()
-<a href=#182 id=182 data-nosnippet>182</a>        .find(|&amp;&amp;id| id &lt; <span class="number">0 </span>|| id <span class="kw">as </span>usize &gt;= descriptions.row_count())
-<a href=#183 id=183 data-nosnippet>183</a>    {
-<a href=#184 id=184 data-nosnippet>184</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"Invalid DATA_DESC_ID {invalid_id}"</span>)));
-<a href=#185 id=185 data-nosnippet>185</a>    }
-<a href=#186 id=186 data-nosnippet>186</a>    <span class="kw">let </span>rows = selected
-<a href=#187 id=187 data-nosnippet>187</a>        .iter()
-<a href=#188 id=188 data-nosnippet>188</a>        .enumerate()
-<a href=#189 id=189 data-nosnippet>189</a>        .map(|(row, <span class="kw-2">&amp;</span>index)| VisibilityRow {
-<a href=#190 id=190 data-nosnippet>190</a>            index,
-<a href=#191 id=191 data-nosnippet>191</a>            time: time[row],
-<a href=#192 id=192 data-nosnippet>192</a>            antenna: [first[row], second[row]],
-<a href=#193 id=193 data-nosnippet>193</a>            field: field[row],
-<a href=#194 id=194 data-nosnippet>194</a>            window: <span class="number">0</span>,
-<a href=#195 id=195 data-nosnippet>195</a>            description: description[row],
-<a href=#196 id=196 data-nosnippet>196</a>            array: array[row],
-<a href=#197 id=197 data-nosnippet>197</a>            interval: interval[row],
-<a href=#198 id=198 data-nosnippet>198</a>            exposure: exposure[row],
-<a href=#199 id=199 data-nosnippet>199</a>            flagged: flagged[row],
-<a href=#200 id=200 data-nosnippet>200</a>        })
-<a href=#201 id=201 data-nosnippet>201</a>        .collect();
-<a href=#202 id=202 data-nosnippet>202</a>    <span class="prelude-val">Ok</span>((rows, used))
-<a href=#203 id=203 data-nosnippet>203</a>}
-<a href=#204 id=204 data-nosnippet>204</a>
-<a href=#205 id=205 data-nosnippet>205</a><span class="kw">fn </span>group_rows(
-<a href=#206 id=206 data-nosnippet>206</a>    rows: <span class="kw-2">&amp;</span>[VisibilityRow],
-<a href=#207 id=207 data-nosnippet>207</a>    windows: usize,
-<a href=#208 id=208 data-nosnippet>208</a>    combine: bool,
-<a href=#209 id=209 data-nosnippet>209</a>    multi: bool,
-<a href=#210 id=210 data-nosnippet>210</a>    pad: bool,
-<a href=#211 id=211 data-nosnippet>211</a>) -&gt; MsResult&lt;Vec&lt;OutputGroup&gt;&gt; {
-<a href=#212 id=212 data-nosnippet>212</a>    <span class="kw">if </span>!combine || windows == <span class="number">1 </span>{
-<a href=#213 id=213 data-nosnippet>213</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>((<span class="number">0</span>..rows.len())
-<a href=#214 id=214 data-nosnippet>214</a>            .map(|index| OutputGroup {
-<a href=#215 id=215 data-nosnippet>215</a>                first: index,
-<a href=#216 id=216 data-nosnippet>216</a>                slots: <span class="macro">vec!</span>[<span class="prelude-val">Some</span>(index)],
-<a href=#217 id=217 data-nosnippet>217</a>            })
-<a href=#218 id=218 data-nosnippet>218</a>            .collect());
-<a href=#219 id=219 data-nosnippet>219</a>    }
-<a href=#220 id=220 data-nosnippet>220</a>    <span class="kw">let </span><span class="kw-2">mut </span>groups = Vec::new();
-<a href=#221 id=221 data-nosnippet>221</a>    <span class="kw">let </span><span class="kw-2">mut </span>start = <span class="number">0</span>;
-<a href=#222 id=222 data-nosnippet>222</a>    <span class="kw">while </span>start &lt; rows.len() {
-<a href=#223 id=223 data-nosnippet>223</a>        <span class="kw">let </span>first = <span class="kw-2">&amp;</span>rows[start];
-<a href=#224 id=224 data-nosnippet>224</a>        <span class="kw">let </span>limit = first.time + <span class="number">0.2 </span>* first.interval;
-<a href=#225 id=225 data-nosnippet>225</a>        <span class="kw">let </span><span class="kw-2">mut </span>slots = <span class="macro">vec!</span>[<span class="prelude-val">None</span>; windows];
-<a href=#226 id=226 data-nosnippet>226</a>        <span class="kw">let </span>length = rows[start..]
-<a href=#227 id=227 data-nosnippet>227</a>            .iter()
-<a href=#228 id=228 data-nosnippet>228</a>            .take(windows)
-<a href=#229 id=229 data-nosnippet>229</a>            .take_while(|row| {
-<a href=#230 id=230 data-nosnippet>230</a>                row.time &lt;= limit
-<a href=#231 id=231 data-nosnippet>231</a>                    &amp;&amp; row.antenna == first.antenna
-<a href=#232 id=232 data-nosnippet>232</a>                    &amp;&amp; (!multi || row.field == first.field)
-<a href=#233 id=233 data-nosnippet>233</a>            })
-<a href=#234 id=234 data-nosnippet>234</a>            .count()
-<a href=#235 id=235 data-nosnippet>235</a>            .max(<span class="number">1</span>);
-<a href=#236 id=236 data-nosnippet>236</a>        <span class="kw">for </span>(index, row) <span class="kw">in </span>rows.iter().enumerate().skip(start).take(length) {
-<a href=#237 id=237 data-nosnippet>237</a>            <span class="kw">if </span>slots[row.window].replace(index).is_some() {
-<a href=#238 id=238 data-nosnippet>238</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Duplicate spectral window in a UVFITS integration"</span>));
-<a href=#239 id=239 data-nosnippet>239</a>            }
-<a href=#240 id=240 data-nosnippet>240</a>        }
-<a href=#241 id=241 data-nosnippet>241</a>        <span class="kw">if </span>!pad &amp;&amp; slots.iter().any(Option::is_none) {
-<a href=#242 id=242 data-nosnippet>242</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
-<a href=#243 id=243 data-nosnippet>243</a>                <span class="string">"Spectral windows cannot be combined without padwithflags"</span>,
-<a href=#244 id=244 data-nosnippet>244</a>            ));
-<a href=#245 id=245 data-nosnippet>245</a>        }
-<a href=#246 id=246 data-nosnippet>246</a>        groups.push(OutputGroup {
-<a href=#247 id=247 data-nosnippet>247</a>            first: start,
-<a href=#248 id=248 data-nosnippet>248</a>            slots,
-<a href=#249 id=249 data-nosnippet>249</a>        });
-<a href=#250 id=250 data-nosnippet>250</a>        start += length;
-<a href=#251 id=251 data-nosnippet>251</a>    }
-<a href=#252 id=252 data-nosnippet>252</a>    <span class="prelude-val">Ok</span>(groups)
-<a href=#253 id=253 data-nosnippet>253</a>}
-<a href=#254 id=254 data-nosnippet>254</a>
-<a href=#255 id=255 data-nosnippet>255</a><span class="kw">struct </span>SpectralLayout {
-<a href=#256 id=256 data-nosnippet>256</a>    windows: Vec&lt;OutputWindow&gt;,
-<a href=#257 id=257 data-nosnippet>257</a>    correlations: Vec&lt;(i32, usize)&gt;,
-<a href=#258 id=258 data-nosnippet>258</a>    input_channels: usize,
-<a href=#259 id=259 data-nosnippet>259</a>    channels: Vec&lt;usize&gt;,
-<a href=#260 id=260 data-nosnippet>260</a>    astron_bin_width: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#261 id=261 data-nosnippet>261</a>    reference: f64,
-<a href=#262 id=262 data-nosnippet>262</a>    pixel: usize,
-<a href=#263 id=263 data-nosnippet>263</a>    step: f64,
-<a href=#264 id=264 data-nosnippet>264</a>    frame: i32,
-<a href=#265 id=265 data-nosnippet>265</a>}
-<a href=#266 id=266 data-nosnippet>266</a>
-<a href=#267 id=267 data-nosnippet>267</a><span class="kw">impl </span>SpectralLayout {
-<a href=#268 id=268 data-nosnippet>268</a>    <span class="kw">fn </span>apply_wsrt_line_reference(<span class="kw-2">&amp;mut </span><span class="self">self</span>, ms: <span class="kw-2">&amp;</span>MeasurementSet) -&gt; MsResult&lt;()&gt; {
-<a href=#269 id=269 data-nosnippet>269</a>        <span class="kw">use </span>casa_core::measures::frequency::FrequencyRef;
-<a href=#270 id=270 data-nosnippet>270</a>        <span class="kw">if </span><span class="self">self</span>.frame == FrequencyRef::TOPO.casacore_code() {
-<a href=#271 id=271 data-nosnippet>271</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#272 id=272 data-nosnippet>272</a>        }
-<a href=#273 id=273 data-nosnippet>273</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(reference) = ms.main_table().keywords().get(<span class="string">"NFRA_TMS_PARAMETERS"</span>) <span class="kw">else </span>{
-<a href=#274 id=274 data-nosnippet>274</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#275 id=275 data-nosnippet>275</a>        };
-<a href=#276 id=276 data-nosnippet>276</a>        <span class="kw">let </span>(Value::TableRef(reference) | Value::Scalar(ScalarValue::String(reference))) =
-<a href=#277 id=277 data-nosnippet>277</a>            reference
-<a href=#278 id=278 data-nosnippet>278</a>        <span class="kw">else </span>{
-<a href=#279 id=279 data-nosnippet>279</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"NFRA_TMS_PARAMETERS is not a table reference"</span>));
-<a href=#280 id=280 data-nosnippet>280</a>        };
-<a href=#281 id=281 data-nosnippet>281</a>        <span class="kw">let </span>path = std::path::Path::new(reference);
-<a href=#282 id=282 data-nosnippet>282</a>        <span class="kw">let </span>resolved = <span class="kw">if </span>path.is_absolute() {
-<a href=#283 id=283 data-nosnippet>283</a>            path.to_path_buf()
-<a href=#284 id=284 data-nosnippet>284</a>        } <span class="kw">else </span>{
-<a href=#285 id=285 data-nosnippet>285</a>            <span class="kw">let </span>root = ms
-<a href=#286 id=286 data-nosnippet>286</a>                .path()
-<a href=#287 id=287 data-nosnippet>287</a>                .ok_or_else(|| invalid(<span class="string">"Cannot resolve NFRA_TMS_PARAMETERS on a detached MS"</span>))<span class="question-mark">?</span>;
-<a href=#288 id=288 data-nosnippet>288</a>            casa_tables::add_directory(reference, root)
-<a href=#289 id=289 data-nosnippet>289</a>        };
-<a href=#290 id=290 data-nosnippet>290</a>        <span class="kw">let </span>nfra = Table::open(TableOptions::new(resolved))<span class="question-mark">?</span>;
-<a href=#291 id=291 data-nosnippet>291</a>        <span class="kw">let </span>center = wsrt_line_center(<span class="kw-2">&amp;</span>nfra)<span class="question-mark">?</span>;
-<a href=#292 id=292 data-nosnippet>292</a>        <span class="kw">let </span>spw = subtable(ms, SubtableId::SpectralWindow)<span class="question-mark">?</span>;
-<a href=#293 id=293 data-nosnippet>293</a>        <span class="kw">let </span>window = <span class="self">self</span>.windows[<span class="number">0</span>].id <span class="kw">as </span>usize;
-<a href=#294 id=294 data-nosnippet>294</a>        <span class="kw">let </span>ArrayValue::Float64(frequencies) = spw.cell_accessor(window, <span class="string">"CHAN_FREQ"</span>)<span class="question-mark">?</span>.array()<span class="question-mark">?
-<a href=#295 id=295 data-nosnippet>295</a>        </span><span class="kw">else </span>{
-<a href=#296 id=296 data-nosnippet>296</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Invalid WSRT channel frequencies"</span>));
-<a href=#297 id=297 data-nosnippet>297</a>        };
-<a href=#298 id=298 data-nosnippet>298</a>        <span class="kw">let </span>delta = center - frequencies[<span class="self">self</span>.input_channels / <span class="number">2</span>];
-<a href=#299 id=299 data-nosnippet>299</a>        <span class="kw">for </span>window <span class="kw">in </span><span class="kw-2">&amp;mut </span><span class="self">self</span>.windows {
-<a href=#300 id=300 data-nosnippet>300</a>            window.frequency += delta;
-<a href=#301 id=301 data-nosnippet>301</a>        }
-<a href=#302 id=302 data-nosnippet>302</a>        <span class="self">self</span>.reference += delta;
-<a href=#303 id=303 data-nosnippet>303</a>        <span class="self">self</span>.frame = FrequencyRef::GEO.casacore_code();
-<a href=#304 id=304 data-nosnippet>304</a>        <span class="prelude-val">Ok</span>(())
-<a href=#305 id=305 data-nosnippet>305</a>    }
-<a href=#306 id=306 data-nosnippet>306</a>
-<a href=#307 id=307 data-nosnippet>307</a>    <span class="kw">fn </span>resolve(
-<a href=#308 id=308 data-nosnippet>308</a>        ms: <span class="kw-2">&amp;</span>MeasurementSet,
-<a href=#309 id=309 data-nosnippet>309</a>        used: <span class="kw-2">&amp;</span>BTreeSet&lt;i32&gt;,
-<a href=#310 id=310 data-nosnippet>310</a>        channel: <span class="prelude-ty">Option</span>&lt;[i32; <span class="number">4</span>]&gt;,
-<a href=#311 id=311 data-nosnippet>311</a>        wsrt: bool,
-<a href=#312 id=312 data-nosnippet>312</a>    ) -&gt; MsResult&lt;<span class="self">Self</span>&gt; {
-<a href=#313 id=313 data-nosnippet>313</a>        <span class="kw">let </span>descriptions = subtable(ms, SubtableId::DataDescription)<span class="question-mark">?</span>;
-<a href=#314 id=314 data-nosnippet>314</a>        <span class="kw">let </span>spectral = subtable(ms, SubtableId::SpectralWindow)<span class="question-mark">?</span>;
-<a href=#315 id=315 data-nosnippet>315</a>        <span class="kw">let </span>polarization = subtable(ms, SubtableId::Polarization)<span class="question-mark">?</span>;
-<a href=#316 id=316 data-nosnippet>316</a>        <span class="kw">let </span><span class="kw-2">mut </span>windows = BTreeMap::new();
-<a href=#317 id=317 data-nosnippet>317</a>        <span class="kw">let </span><span class="kw-2">mut </span>shape = <span class="prelude-val">None</span>;
-<a href=#318 id=318 data-nosnippet>318</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>id <span class="kw">in </span>used {
-<a href=#319 id=319 data-nosnippet>319</a>            <span class="kw">let </span>window_id = i32_cell(descriptions, id <span class="kw">as </span>usize, <span class="string">"SPECTRAL_WINDOW_ID"</span>)<span class="question-mark">?</span>;
-<a href=#320 id=320 data-nosnippet>320</a>            <span class="kw">let </span>pol_id = i32_cell(descriptions, id <span class="kw">as </span>usize, <span class="string">"POLARIZATION_ID"</span>)<span class="question-mark">?</span>;
-<a href=#321 id=321 data-nosnippet>321</a>            <span class="kw">let </span>ArrayValue::Int32(stokes) = polarization
-<a href=#322 id=322 data-nosnippet>322</a>                .cell_accessor(pol_id <span class="kw">as </span>usize, <span class="string">"CORR_TYPE"</span>)<span class="question-mark">?
-<a href=#323 id=323 data-nosnippet>323</a>                </span>.array()<span class="question-mark">?
-<a href=#324 id=324 data-nosnippet>324</a>            </span><span class="kw">else </span>{
-<a href=#325 id=325 data-nosnippet>325</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Invalid MeasurementSet correlation types"</span>));
-<a href=#326 id=326 data-nosnippet>326</a>            };
-<a href=#327 id=327 data-nosnippet>327</a>            <span class="kw">let </span>stokes = stokes.iter().copied().collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#328 id=328 data-nosnippet>328</a>            <span class="kw">let </span>ArrayValue::Float64(frequencies) = spectral
-<a href=#329 id=329 data-nosnippet>329</a>                .cell_accessor(window_id <span class="kw">as </span>usize, <span class="string">"CHAN_FREQ"</span>)<span class="question-mark">?
-<a href=#330 id=330 data-nosnippet>330</a>                </span>.array()<span class="question-mark">?
-<a href=#331 id=331 data-nosnippet>331</a>            </span><span class="kw">else </span>{
-<a href=#332 id=332 data-nosnippet>332</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Invalid MeasurementSet channel frequencies"</span>));
-<a href=#333 id=333 data-nosnippet>333</a>            };
-<a href=#334 id=334 data-nosnippet>334</a>            <span class="kw">let </span>bandwidth = f64_cell(spectral, window_id <span class="kw">as </span>usize, <span class="string">"TOTAL_BANDWIDTH"</span>)<span class="question-mark">?</span>;
-<a href=#335 id=335 data-nosnippet>335</a>            <span class="kw">let </span>frequencies = frequencies.iter().copied().collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#336 id=336 data-nosnippet>336</a>            <span class="kw">let </span>first = <span class="kw-2">*</span>frequencies
-<a href=#337 id=337 data-nosnippet>337</a>                .first()
-<a href=#338 id=338 data-nosnippet>338</a>                .ok_or_else(|| invalid(<span class="string">"No spectral channels"</span>))<span class="question-mark">?</span>;
-<a href=#339 id=339 data-nosnippet>339</a>            <span class="kw">let </span>delta = frequencies.get(<span class="number">1</span>).map_or(bandwidth, |next| next - first);
-<a href=#340 id=340 data-nosnippet>340</a>            <span class="kw">let </span>frame = i32_cell(spectral, window_id <span class="kw">as </span>usize, <span class="string">"MEAS_FREQ_REF"</span>)<span class="question-mark">?</span>;
-<a href=#341 id=341 data-nosnippet>341</a>            <span class="kw">let </span>initial = shape.get_or_insert_with(|| {
-<a href=#342 id=342 data-nosnippet>342</a>                <span class="kw">let </span>(channels, stride) = select_channels(frequencies.len(), channel);
-<a href=#343 id=343 data-nosnippet>343</a>                AxisShape {
-<a href=#344 id=344 data-nosnippet>344</a>                    channels,
-<a href=#345 id=345 data-nosnippet>345</a>                    stride,
-<a href=#346 id=346 data-nosnippet>346</a>                    count: frequencies.len(),
-<a href=#347 id=347 data-nosnippet>347</a>                    frame,
-<a href=#348 id=348 data-nosnippet>348</a>                    stokes: stokes.clone(),
-<a href=#349 id=349 data-nosnippet>349</a>                    width: delta,
-<a href=#350 id=350 data-nosnippet>350</a>                }
-<a href=#351 id=351 data-nosnippet>351</a>            });
-<a href=#352 id=352 data-nosnippet>352</a>            <span class="kw">if </span>initial.count != frequencies.len()
-<a href=#353 id=353 data-nosnippet>353</a>                || initial.stokes != stokes
-<a href=#354 id=354 data-nosnippet>354</a>                || initial.frame != frame
-<a href=#355 id=355 data-nosnippet>355</a>                || !near(initial.width.abs(), delta.abs())
-<a href=#356 id=356 data-nosnippet>356</a>            {
-<a href=#357 id=357 data-nosnippet>357</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
-<a href=#358 id=358 data-nosnippet>358</a>                    <span class="string">"Spectral windows have incompatible channel, correlation or frequency axes"</span>,
-<a href=#359 id=359 data-nosnippet>359</a>                ));
-<a href=#360 id=360 data-nosnippet>360</a>            }
-<a href=#361 id=361 data-nosnippet>361</a>            <span class="kw">let </span>channels = <span class="kw-2">&amp;</span>initial.channels;
-<a href=#362 id=362 data-nosnippet>362</a>            <span class="kw">let </span>step = channels
-<a href=#363 id=363 data-nosnippet>363</a>                .get(<span class="number">1</span>)
-<a href=#364 id=364 data-nosnippet>364</a>                .map_or(delta * initial.stride <span class="kw">as </span>f64, |index| {
-<a href=#365 id=365 data-nosnippet>365</a>                    frequencies[<span class="kw-2">*</span>index] - frequencies[channels[<span class="number">0</span>]]
-<a href=#366 id=366 data-nosnippet>366</a>                });
-<a href=#367 id=367 data-nosnippet>367</a>            <span class="kw">if </span>channels
-<a href=#368 id=368 data-nosnippet>368</a>                .windows(<span class="number">2</span>)
-<a href=#369 id=369 data-nosnippet>369</a>                .any(|pair| !near(frequencies[pair[<span class="number">1</span>]] - frequencies[pair[<span class="number">0</span>]], step))
-<a href=#370 id=370 data-nosnippet>370</a>            {
-<a href=#371 id=371 data-nosnippet>371</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Channel width varies across the band"</span>));
-<a href=#372 id=372 data-nosnippet>372</a>            }
-<a href=#373 id=373 data-nosnippet>373</a>            <span class="kw">let </span>middle = channels.len() / <span class="number">2</span>;
-<a href=#374 id=374 data-nosnippet>374</a>            windows.insert(
-<a href=#375 id=375 data-nosnippet>375</a>                window_id,
-<a href=#376 id=376 data-nosnippet>376</a>                OutputWindow {
-<a href=#377 id=377 data-nosnippet>377</a>                    id: window_id,
-<a href=#378 id=378 data-nosnippet>378</a>                    frequency: frequencies[channels[middle]]
-<a href=#379 id=379 data-nosnippet>379</a>                        + <span class="kw">if </span>wsrt {
-<a href=#380 id=380 data-nosnippet>380</a>                            <span class="number">0.5 </span>* (initial.stride - <span class="number">1</span>) <span class="kw">as </span>f64 * delta
-<a href=#381 id=381 data-nosnippet>381</a>                        } <span class="kw">else </span>{
-<a href=#382 id=382 data-nosnippet>382</a>                            <span class="number">0.0
-<a href=#383 id=383 data-nosnippet>383</a>                        </span>},
-<a href=#384 id=384 data-nosnippet>384</a>                    increment: step,
-<a href=#385 id=385 data-nosnippet>385</a>                    bandwidth,
-<a href=#386 id=386 data-nosnippet>386</a>                    sideband: i32_cell(spectral, window_id <span class="kw">as </span>usize, <span class="string">"NET_SIDEBAND"</span>)<span class="question-mark">?</span>,
-<a href=#387 id=387 data-nosnippet>387</a>                },
-<a href=#388 id=388 data-nosnippet>388</a>            );
-<a href=#389 id=389 data-nosnippet>389</a>        }
-<a href=#390 id=390 data-nosnippet>390</a>        <span class="kw">let </span>shape = shape.ok_or_else(|| invalid(<span class="string">"No selected spectral windows"</span>))<span class="question-mark">?</span>;
-<a href=#391 id=391 data-nosnippet>391</a>        <span class="kw">let </span>windows = windows.into_values().collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#392 id=392 data-nosnippet>392</a>        <span class="kw">let </span>reference = windows[<span class="number">0</span>].frequency;
-<a href=#393 id=393 data-nosnippet>393</a>        <span class="kw">let </span>step = windows[<span class="number">0</span>].increment;
-<a href=#394 id=394 data-nosnippet>394</a>        <span class="kw">let </span>pixel = shape.channels.len() / <span class="number">2 </span>+ <span class="number">1</span>;
-<a href=#395 id=395 data-nosnippet>395</a>        <span class="prelude-val">Ok</span>(<span class="self">Self </span>{
-<a href=#396 id=396 data-nosnippet>396</a>            windows,
-<a href=#397 id=397 data-nosnippet>397</a>            correlations: fits_correlations(<span class="kw-2">&amp;</span>shape.stokes)<span class="question-mark">?</span>,
-<a href=#398 id=398 data-nosnippet>398</a>            input_channels: shape.count,
-<a href=#399 id=399 data-nosnippet>399</a>            channels: shape.channels,
-<a href=#400 id=400 data-nosnippet>400</a>            astron_bin_width: wsrt.then_some(shape.stride),
-<a href=#401 id=401 data-nosnippet>401</a>            reference,
-<a href=#402 id=402 data-nosnippet>402</a>            pixel,
-<a href=#403 id=403 data-nosnippet>403</a>            step,
-<a href=#404 id=404 data-nosnippet>404</a>            frame: shape.frame,
-<a href=#405 id=405 data-nosnippet>405</a>        })
-<a href=#406 id=406 data-nosnippet>406</a>    }
-<a href=#407 id=407 data-nosnippet>407</a>}
-<a href=#408 id=408 data-nosnippet>408</a>
-<a href=#409 id=409 data-nosnippet>409</a><span class="kw">fn </span>wsrt_line_center(table: <span class="kw-2">&amp;</span>Table) -&gt; MsResult&lt;f64&gt; {
-<a href=#410 id=410 data-nosnippet>410</a>    <span class="kw">for </span>row <span class="kw">in </span><span class="number">0</span>..table.row_count() {
-<a href=#411 id=411 data-nosnippet>411</a>        <span class="kw">let </span>entry = table.cell_accessor(row, <span class="string">"NAME"</span>)<span class="question-mark">?</span>;
-<a href=#412 id=412 data-nosnippet>412</a>        <span class="kw">if </span><span class="macro">matches!</span>(entry.scalar()<span class="question-mark">?</span>, ScalarValue::String(name) <span class="kw">if </span>name == <span class="string">"FW1.GeoSkyFreq"</span>) {
-<a href=#413 id=413 data-nosnippet>413</a>            <span class="kw">let </span>cell = table.cell_accessor(row, <span class="string">"VALUE"</span>)<span class="question-mark">?</span>;
-<a href=#414 id=414 data-nosnippet>414</a>            <span class="kw">let </span>ScalarValue::String(value) = cell.scalar()<span class="question-mark">? </span><span class="kw">else </span>{
-<a href=#415 id=415 data-nosnippet>415</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Invalid FW1.GeoSkyFreq value"</span>));
-<a href=#416 id=416 data-nosnippet>416</a>            };
-<a href=#417 id=417 data-nosnippet>417</a>            <span class="kw">let </span>numeric = value
-<a href=#418 id=418 data-nosnippet>418</a>                .split([<span class="string">','</span>, <span class="string">' '</span>])
-<a href=#419 id=419 data-nosnippet>419</a>                .find(|part| !part.is_empty())
-<a href=#420 id=420 data-nosnippet>420</a>                .unwrap_or_default();
-<a href=#421 id=421 data-nosnippet>421</a>            <span class="kw">let </span>frequency = numeric.parse::&lt;f64&gt;().map_err(invalid)<span class="question-mark">? </span>* <span class="number">1e6</span>;
-<a href=#422 id=422 data-nosnippet>422</a>            <span class="kw">if </span>frequency.is_finite() &amp;&amp; frequency &gt; <span class="number">0.0 </span>{
-<a href=#423 id=423 data-nosnippet>423</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(frequency);
-<a href=#424 id=424 data-nosnippet>424</a>            }
-<a href=#425 id=425 data-nosnippet>425</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Invalid FW1.GeoSkyFreq frequency"</span>));
-<a href=#426 id=426 data-nosnippet>426</a>        }
-<a href=#427 id=427 data-nosnippet>427</a>    }
-<a href=#428 id=428 data-nosnippet>428</a>    <span class="prelude-val">Err</span>(invalid(<span class="string">"NFRA_TMS_PARAMETERS is missing FW1.GeoSkyFreq"</span>))
-<a href=#429 id=429 data-nosnippet>429</a>}
-<a href=#430 id=430 data-nosnippet>430</a>
-<a href=#431 id=431 data-nosnippet>431</a><span class="kw">struct </span>AxisShape {
-<a href=#432 id=432 data-nosnippet>432</a>    channels: Vec&lt;usize&gt;,
-<a href=#433 id=433 data-nosnippet>433</a>    stride: usize,
-<a href=#434 id=434 data-nosnippet>434</a>    count: usize,
-<a href=#435 id=435 data-nosnippet>435</a>    frame: i32,
-<a href=#436 id=436 data-nosnippet>436</a>    stokes: Vec&lt;i32&gt;,
-<a href=#437 id=437 data-nosnippet>437</a>    width: f64,
-<a href=#438 id=438 data-nosnippet>438</a>}
-<a href=#439 id=439 data-nosnippet>439</a>
-<a href=#440 id=440 data-nosnippet>440</a><span class="kw">fn </span>near(left: f64, right: f64) -&gt; bool {
-<a href=#441 id=441 data-nosnippet>441</a>    (left - right).abs() &lt;= <span class="number">1.0e-5 </span>* left.abs().max(right.abs())
-<a href=#442 id=442 data-nosnippet>442</a>}
-<a href=#443 id=443 data-nosnippet>443</a>
-<a href=#444 id=444 data-nosnippet>444</a><span class="kw">fn </span>select_channels(count: usize, selection: <span class="prelude-ty">Option</span>&lt;[i32; <span class="number">4</span>]&gt;) -&gt; (Vec&lt;usize&gt;, usize) {
-<a href=#445 id=445 data-nosnippet>445</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>([<span class="kw">_</span>, first, last, stride]) = selection {
-<a href=#446 id=446 data-nosnippet>446</a>        <span class="kw">let </span><span class="kw-2">mut </span>stride = stride.max(<span class="number">1</span>);
-<a href=#447 id=447 data-nosnippet>447</a>        <span class="kw">let </span><span class="kw-2">mut </span>length = (last - first + <span class="number">1</span>) / stride;
-<a href=#448 id=448 data-nosnippet>448</a>        <span class="kw">if </span>length &lt; <span class="number">1 </span>{
-<a href=#449 id=449 data-nosnippet>449</a>            length = <span class="number">1</span>;
-<a href=#450 id=450 data-nosnippet>450</a>            stride = <span class="number">1</span>;
-<a href=#451 id=451 data-nosnippet>451</a>        }
-<a href=#452 id=452 data-nosnippet>452</a>        <span class="kw">if </span>first &gt;= <span class="number">0 </span>&amp;&amp; i64::from(first) + i64::from(length) * i64::from(stride) &lt;= count <span class="kw">as </span>i64 {
-<a href=#453 id=453 data-nosnippet>453</a>            <span class="kw">return </span>(
-<a href=#454 id=454 data-nosnippet>454</a>                (<span class="number">0</span>..length)
-<a href=#455 id=455 data-nosnippet>455</a>                    .map(|index| (first + index * stride) <span class="kw">as </span>usize)
-<a href=#456 id=456 data-nosnippet>456</a>                    .collect(),
-<a href=#457 id=457 data-nosnippet>457</a>                stride <span class="kw">as </span>usize,
-<a href=#458 id=458 data-nosnippet>458</a>            );
-<a href=#459 id=459 data-nosnippet>459</a>        }
+<a href=#72 id=72 data-nosnippet>72</a>        <span class="kw">let </span>selected = predicate.select_rows(ms)<span class="question-mark">?</span>;
+<a href=#73 id=73 data-nosnippet>73</a>        <span class="kw">if </span>selected.is_empty() {
+<a href=#74 id=74 data-nosnippet>74</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"The selected MeasurementSet has zero rows"</span>));
+<a href=#75 id=75 data-nosnippet>75</a>        }
+<a href=#76 id=76 data-nosnippet>76</a>        <span class="kw">let </span>observation = subtable(ms, SubtableId::Observation)<span class="question-mark">?</span>;
+<a href=#77 id=77 data-nosnippet>77</a>        <span class="kw">if </span>observation.row_count() == <span class="number">0 </span>{
+<a href=#78 id=78 data-nosnippet>78</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"OBSERVATION subtable is empty"</span>));
+<a href=#79 id=79 data-nosnippet>79</a>        }
+<a href=#80 id=80 data-nosnippet>80</a>        <span class="kw">let </span>wsrt = <span class="macro">matches!</span>(observation.cell_accessor(<span class="number">0</span>, <span class="string">"TELESCOPE_NAME"</span>)<span class="question-mark">?</span>.scalar()<span class="question-mark">?</span>,
+<a href=#81 id=81 data-nosnippet>81</a>            ScalarValue::String(name) <span class="kw">if </span>name == <span class="string">"WSRT"</span>);
+<a href=#82 id=82 data-nosnippet>82</a>        <span class="kw">let </span>time_column = <span class="kw">if </span>wsrt { <span class="string">"TIME" </span>} <span class="kw">else </span>{ <span class="string">"TIME_CENTROID" </span>};
+<a href=#83 id=83 data-nosnippet>83</a>        <span class="kw">let </span>descriptions = subtable(ms, SubtableId::DataDescription)<span class="question-mark">?</span>;
+<a href=#84 id=84 data-nosnippet>84</a>        <span class="kw">let </span>(rows, used) = load_rows(ms.main_table(), descriptions, <span class="kw-2">&amp;</span>selected, time_column)<span class="question-mark">?</span>;
+<a href=#85 id=85 data-nosnippet>85</a>        <span class="kw">let </span>fields = rows
+<a href=#86 id=86 data-nosnippet>86</a>            .iter()
+<a href=#87 id=87 data-nosnippet>87</a>            .map(|row| row.field)
+<a href=#88 id=88 data-nosnippet>88</a>            .collect::&lt;BTreeSet&lt;<span class="kw">_</span>&gt;&gt;()
+<a href=#89 id=89 data-nosnippet>89</a>            .into_iter()
+<a href=#90 id=90 data-nosnippet>90</a>            .zip(<span class="number">1</span>..)
+<a href=#91 id=91 data-nosnippet>91</a>            .collect::&lt;BTreeMap&lt;<span class="kw">_</span>, <span class="kw">_</span>&gt;&gt;();
+<a href=#92 id=92 data-nosnippet>92</a>        <span class="kw">let </span>field = <span class="kw-2">*</span>fields.keys().next().expect(<span class="string">"non-empty selected rows"</span>);
+<a href=#93 id=93 data-nosnippet>93</a>        <span class="kw">let </span>multi = options.multisource || fields.len() &gt; <span class="number">1</span>;
+<a href=#94 id=94 data-nosnippet>94</a>        <span class="kw">let </span><span class="kw-2">mut </span>spectral = SpectralLayout::resolve(ms, <span class="kw-2">&amp;</span>used, <span class="kw-2">&amp;</span>indices.channel, wsrt)<span class="question-mark">?</span>;
+<a href=#95 id=95 data-nosnippet>95</a>        <span class="kw">if </span>wsrt {
+<a href=#96 id=96 data-nosnippet>96</a>            spectral.apply_wsrt_line_reference(ms)<span class="question-mark">?</span>;
+<a href=#97 id=97 data-nosnippet>97</a>        }
+<a href=#98 id=98 data-nosnippet>98</a>        <span class="kw">let </span>windows_by_id = spectral
+<a href=#99 id=99 data-nosnippet>99</a>            .windows
+<a href=#100 id=100 data-nosnippet>100</a>            .iter()
+<a href=#101 id=101 data-nosnippet>101</a>            .enumerate()
+<a href=#102 id=102 data-nosnippet>102</a>            .map(|(index, window)| (window.id, index))
+<a href=#103 id=103 data-nosnippet>103</a>            .collect::&lt;BTreeMap&lt;<span class="kw">_</span>, <span class="kw">_</span>&gt;&gt;();
+<a href=#104 id=104 data-nosnippet>104</a>        <span class="kw">let </span><span class="kw-2">mut </span>ddid_to_window = BTreeMap::new();
+<a href=#105 id=105 data-nosnippet>105</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>ddid <span class="kw">in </span><span class="kw-2">&amp;</span>used {
+<a href=#106 id=106 data-nosnippet>106</a>            <span class="kw">let </span>window_id = i32_cell(descriptions, ddid <span class="kw">as </span>usize, <span class="string">"SPECTRAL_WINDOW_ID"</span>)<span class="question-mark">?</span>;
+<a href=#107 id=107 data-nosnippet>107</a>            <span class="kw">let </span>index = <span class="kw-2">*</span>windows_by_id
+<a href=#108 id=108 data-nosnippet>108</a>                .get(<span class="kw-2">&amp;</span>window_id)
+<a href=#109 id=109 data-nosnippet>109</a>                .ok_or_else(|| invalid(<span class="macro">format!</span>(<span class="string">"Invalid SPECTRAL_WINDOW_ID {window_id}"</span>)))<span class="question-mark">?</span>;
+<a href=#110 id=110 data-nosnippet>110</a>            ddid_to_window.insert(ddid, index);
+<a href=#111 id=111 data-nosnippet>111</a>        }
+<a href=#112 id=112 data-nosnippet>112</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = rows;
+<a href=#113 id=113 data-nosnippet>113</a>        <span class="kw">for </span>row <span class="kw">in </span><span class="kw-2">&amp;mut </span>rows {
+<a href=#114 id=114 data-nosnippet>114</a>            row.window = ddid_to_window[<span class="kw-2">&amp;</span>row.description];
+<a href=#115 id=115 data-nosnippet>115</a>        }
+<a href=#116 id=116 data-nosnippet>116</a>        rows.sort_by(|a, b| {
+<a href=#117 id=117 data-nosnippet>117</a>            a.time
+<a href=#118 id=118 data-nosnippet>118</a>                .total_cmp(<span class="kw-2">&amp;</span>b.time)
+<a href=#119 id=119 data-nosnippet>119</a>                .then(a.antenna.cmp(<span class="kw-2">&amp;</span>b.antenna))
+<a href=#120 id=120 data-nosnippet>120</a>                .then(a.field.cmp(<span class="kw-2">&amp;</span>b.field))
+<a href=#121 id=121 data-nosnippet>121</a>                .then(a.array.cmp(<span class="kw-2">&amp;</span>b.array))
+<a href=#122 id=122 data-nosnippet>122</a>                .then(a.description.cmp(<span class="kw-2">&amp;</span>b.description))
+<a href=#123 id=123 data-nosnippet>123</a>        });
+<a href=#124 id=124 data-nosnippet>124</a>        <span class="kw">let </span>combine = options.combinespw;
+<a href=#125 id=125 data-nosnippet>125</a>        <span class="kw">let </span>groups = group_rows(
+<a href=#126 id=126 data-nosnippet>126</a>            <span class="kw-2">&amp;</span>rows,
+<a href=#127 id=127 data-nosnippet>127</a>            spectral.windows.len(),
+<a href=#128 id=128 data-nosnippet>128</a>            combine,
+<a href=#129 id=129 data-nosnippet>129</a>            multi,
+<a href=#130 id=130 data-nosnippet>130</a>            options.padwithflags,
+<a href=#131 id=131 data-nosnippet>131</a>        )<span class="question-mark">?</span>;
+<a href=#132 id=132 data-nosnippet>132</a>        <span class="prelude-val">Ok</span>(<span class="self">Self </span>{
+<a href=#133 id=133 data-nosnippet>133</a>            rows,
+<a href=#134 id=134 data-nosnippet>134</a>            groups,
+<a href=#135 id=135 data-nosnippet>135</a>            windows: spectral.windows,
+<a href=#136 id=136 data-nosnippet>136</a>            fields,
+<a href=#137 id=137 data-nosnippet>137</a>            field,
+<a href=#138 id=138 data-nosnippet>138</a>            correlations: spectral.correlations,
+<a href=#139 id=139 data-nosnippet>139</a>            input_channels: spectral.input_channels,
+<a href=#140 id=140 data-nosnippet>140</a>            channels: spectral.channels,
+<a href=#141 id=141 data-nosnippet>141</a>            astron_bin_width: spectral.astron_bin_width,
+<a href=#142 id=142 data-nosnippet>142</a>            reference: spectral.reference,
+<a href=#143 id=143 data-nosnippet>143</a>            pixel: spectral.pixel,
+<a href=#144 id=144 data-nosnippet>144</a>            step: spectral.step,
+<a href=#145 id=145 data-nosnippet>145</a>            frame: spectral.frame,
+<a href=#146 id=146 data-nosnippet>146</a>            combine,
+<a href=#147 id=147 data-nosnippet>147</a>            multi,
+<a href=#148 id=148 data-nosnippet>148</a>        })
+<a href=#149 id=149 data-nosnippet>149</a>    }
+<a href=#150 id=150 data-nosnippet>150</a>}
+<a href=#151 id=151 data-nosnippet>151</a>
+<a href=#152 id=152 data-nosnippet>152</a><span class="doccomment">/// Exact integer limit for IEEE-754 single-precision (`BITPIX = -32`) parameters.
+<a href=#153 id=153 data-nosnippet>153</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">const </span>MAX_F32_EXACT_INT: i32 = <span class="number">1 </span>&lt;&lt; <span class="number">24</span>;
+<a href=#154 id=154 data-nosnippet>154</a>
+<a href=#155 id=155 data-nosnippet>155</a><span class="kw">fn </span>load_rows(
+<a href=#156 id=156 data-nosnippet>156</a>    table: <span class="kw-2">&amp;</span>Table,
+<a href=#157 id=157 data-nosnippet>157</a>    descriptions: <span class="kw-2">&amp;</span>Table,
+<a href=#158 id=158 data-nosnippet>158</a>    selected: <span class="kw-2">&amp;</span>[usize],
+<a href=#159 id=159 data-nosnippet>159</a>    time_column: <span class="kw-2">&amp;</span>str,
+<a href=#160 id=160 data-nosnippet>160</a>) -&gt; MsResult&lt;(Vec&lt;VisibilityRow&gt;, BTreeSet&lt;i32&gt;)&gt; {
+<a href=#161 id=161 data-nosnippet>161</a>    <span class="kw">let </span>names = [
+<a href=#162 id=162 data-nosnippet>162</a>        <span class="string">"DATA_DESC_ID"</span>,
+<a href=#163 id=163 data-nosnippet>163</a>        <span class="string">"ANTENNA1"</span>,
+<a href=#164 id=164 data-nosnippet>164</a>        <span class="string">"ANTENNA2"</span>,
+<a href=#165 id=165 data-nosnippet>165</a>        <span class="string">"FIELD_ID"</span>,
+<a href=#166 id=166 data-nosnippet>166</a>        <span class="string">"ARRAY_ID"</span>,
+<a href=#167 id=167 data-nosnippet>167</a>        time_column,
+<a href=#168 id=168 data-nosnippet>168</a>        <span class="string">"INTERVAL"</span>,
+<a href=#169 id=169 data-nosnippet>169</a>        <span class="string">"EXPOSURE"</span>,
+<a href=#170 id=170 data-nosnippet>170</a>        <span class="string">"FLAG_ROW"</span>,
+<a href=#171 id=171 data-nosnippet>171</a>    ];
+<a href=#172 id=172 data-nosnippet>172</a>    <span class="kw">let </span><span class="kw-2">mut </span>projection = table.required_scalar_columns_owned_for_rows(<span class="kw-2">&amp;</span>names, selected)<span class="question-mark">?</span>;
+<a href=#173 id=173 data-nosnippet>173</a>    <span class="kw">let </span><span class="kw-2">mut </span>integers = |name| <span class="kw">match </span>projection.remove(name) {
+<a href=#174 id=174 data-nosnippet>174</a>        <span class="prelude-val">Some</span>(RequiredScalarColumnValues::Int32(values)) =&gt; <span class="prelude-val">Ok</span>(values),
+<a href=#175 id=175 data-nosnippet>175</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"Invalid integer column {name}"</span>))),
+<a href=#176 id=176 data-nosnippet>176</a>    };
+<a href=#177 id=177 data-nosnippet>177</a>    <span class="kw">let </span>description = integers(<span class="string">"DATA_DESC_ID"</span>)<span class="question-mark">?</span>;
+<a href=#178 id=178 data-nosnippet>178</a>    <span class="kw">let </span>first = integers(<span class="string">"ANTENNA1"</span>)<span class="question-mark">?</span>;
+<a href=#179 id=179 data-nosnippet>179</a>    <span class="kw">let </span>second = integers(<span class="string">"ANTENNA2"</span>)<span class="question-mark">?</span>;
+<a href=#180 id=180 data-nosnippet>180</a>    <span class="kw">let </span>field = integers(<span class="string">"FIELD_ID"</span>)<span class="question-mark">?</span>;
+<a href=#181 id=181 data-nosnippet>181</a>    <span class="kw">let </span>array = integers(<span class="string">"ARRAY_ID"</span>)<span class="question-mark">?</span>;
+<a href=#182 id=182 data-nosnippet>182</a>    <span class="kw">let </span><span class="kw-2">mut </span>doubles = |name| <span class="kw">match </span>projection.remove(name) {
+<a href=#183 id=183 data-nosnippet>183</a>        <span class="prelude-val">Some</span>(RequiredScalarColumnValues::Float64(values)) =&gt; <span class="prelude-val">Ok</span>(values),
+<a href=#184 id=184 data-nosnippet>184</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"Invalid floating-point column {name}"</span>))),
+<a href=#185 id=185 data-nosnippet>185</a>    };
+<a href=#186 id=186 data-nosnippet>186</a>    <span class="kw">let </span>time = doubles(time_column)<span class="question-mark">?</span>;
+<a href=#187 id=187 data-nosnippet>187</a>    <span class="kw">let </span>interval = doubles(<span class="string">"INTERVAL"</span>)<span class="question-mark">?</span>;
+<a href=#188 id=188 data-nosnippet>188</a>    <span class="kw">let </span>exposure = doubles(<span class="string">"EXPOSURE"</span>)<span class="question-mark">?</span>;
+<a href=#189 id=189 data-nosnippet>189</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(RequiredScalarColumnValues::Bool(flagged)) = projection.remove(<span class="string">"FLAG_ROW"</span>) <span class="kw">else </span>{
+<a href=#190 id=190 data-nosnippet>190</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Invalid FLAG_ROW column"</span>));
+<a href=#191 id=191 data-nosnippet>191</a>    };
+<a href=#192 id=192 data-nosnippet>192</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>bad_array) = array
+<a href=#193 id=193 data-nosnippet>193</a>        .iter()
+<a href=#194 id=194 data-nosnippet>194</a>        .find(|&amp;&amp;id| !(<span class="number">0</span>..MAX_F32_EXACT_INT - <span class="number">1</span>).contains(<span class="kw-2">&amp;</span>id))
+<a href=#195 id=195 data-nosnippet>195</a>    {
+<a href=#196 id=196 data-nosnippet>196</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"Invalid ARRAY_ID {bad_array}"</span>)));
+<a href=#197 id=197 data-nosnippet>197</a>    }
+<a href=#198 id=198 data-nosnippet>198</a>    <span class="kw">if </span>time.iter().any(|v| !v.is_finite())
+<a href=#199 id=199 data-nosnippet>199</a>        || interval.iter().any(|v| !v.is_finite())
+<a href=#200 id=200 data-nosnippet>200</a>        || exposure.iter().any(|v| !v.is_finite())
+<a href=#201 id=201 data-nosnippet>201</a>    {
+<a href=#202 id=202 data-nosnippet>202</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
+<a href=#203 id=203 data-nosnippet>203</a>            <span class="string">"Non-finite TIME, INTERVAL, or EXPOSURE value in MeasurementSet"</span>,
+<a href=#204 id=204 data-nosnippet>204</a>        ));
+<a href=#205 id=205 data-nosnippet>205</a>    }
+<a href=#206 id=206 data-nosnippet>206</a>    <span class="kw">let </span>used: BTreeSet&lt;<span class="kw">_</span>&gt; = description.iter().copied().collect();
+<a href=#207 id=207 data-nosnippet>207</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>invalid_id) = used
+<a href=#208 id=208 data-nosnippet>208</a>        .iter()
+<a href=#209 id=209 data-nosnippet>209</a>        .find(|&amp;&amp;id| id &lt; <span class="number">0 </span>|| id <span class="kw">as </span>usize &gt;= descriptions.row_count())
+<a href=#210 id=210 data-nosnippet>210</a>    {
+<a href=#211 id=211 data-nosnippet>211</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"Invalid DATA_DESC_ID {invalid_id}"</span>)));
+<a href=#212 id=212 data-nosnippet>212</a>    }
+<a href=#213 id=213 data-nosnippet>213</a>    <span class="kw">let </span>rows = selected
+<a href=#214 id=214 data-nosnippet>214</a>        .iter()
+<a href=#215 id=215 data-nosnippet>215</a>        .enumerate()
+<a href=#216 id=216 data-nosnippet>216</a>        .map(|(row, <span class="kw-2">&amp;</span>index)| VisibilityRow {
+<a href=#217 id=217 data-nosnippet>217</a>            index,
+<a href=#218 id=218 data-nosnippet>218</a>            time: time[row],
+<a href=#219 id=219 data-nosnippet>219</a>            antenna: [first[row], second[row]],
+<a href=#220 id=220 data-nosnippet>220</a>            field: field[row],
+<a href=#221 id=221 data-nosnippet>221</a>            window: <span class="number">0</span>,
+<a href=#222 id=222 data-nosnippet>222</a>            description: description[row],
+<a href=#223 id=223 data-nosnippet>223</a>            array: array[row],
+<a href=#224 id=224 data-nosnippet>224</a>            interval: interval[row],
+<a href=#225 id=225 data-nosnippet>225</a>            exposure: exposure[row],
+<a href=#226 id=226 data-nosnippet>226</a>            flagged: flagged[row],
+<a href=#227 id=227 data-nosnippet>227</a>        })
+<a href=#228 id=228 data-nosnippet>228</a>        .collect();
+<a href=#229 id=229 data-nosnippet>229</a>    <span class="prelude-val">Ok</span>((rows, used))
+<a href=#230 id=230 data-nosnippet>230</a>}
+<a href=#231 id=231 data-nosnippet>231</a>
+<a href=#232 id=232 data-nosnippet>232</a><span class="kw">fn </span>group_rows(
+<a href=#233 id=233 data-nosnippet>233</a>    rows: <span class="kw-2">&amp;</span>[VisibilityRow],
+<a href=#234 id=234 data-nosnippet>234</a>    windows: usize,
+<a href=#235 id=235 data-nosnippet>235</a>    combine: bool,
+<a href=#236 id=236 data-nosnippet>236</a>    multi: bool,
+<a href=#237 id=237 data-nosnippet>237</a>    pad: bool,
+<a href=#238 id=238 data-nosnippet>238</a>) -&gt; MsResult&lt;Vec&lt;OutputGroup&gt;&gt; {
+<a href=#239 id=239 data-nosnippet>239</a>    <span class="kw">if </span>!combine || windows == <span class="number">1 </span>{
+<a href=#240 id=240 data-nosnippet>240</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>((<span class="number">0</span>..rows.len())
+<a href=#241 id=241 data-nosnippet>241</a>            .map(|index| OutputGroup {
+<a href=#242 id=242 data-nosnippet>242</a>                first: index,
+<a href=#243 id=243 data-nosnippet>243</a>                slots: <span class="macro">vec!</span>[<span class="prelude-val">Some</span>(index)],
+<a href=#244 id=244 data-nosnippet>244</a>            })
+<a href=#245 id=245 data-nosnippet>245</a>            .collect());
+<a href=#246 id=246 data-nosnippet>246</a>    }
+<a href=#247 id=247 data-nosnippet>247</a>    <span class="kw">let </span><span class="kw-2">mut </span>groups = Vec::new();
+<a href=#248 id=248 data-nosnippet>248</a>    <span class="kw">let </span><span class="kw-2">mut </span>start = <span class="number">0</span>;
+<a href=#249 id=249 data-nosnippet>249</a>    <span class="kw">while </span>start &lt; rows.len() {
+<a href=#250 id=250 data-nosnippet>250</a>        <span class="kw">let </span>first = <span class="kw-2">&amp;</span>rows[start];
+<a href=#251 id=251 data-nosnippet>251</a>        <span class="kw">let </span>limit = first.time + <span class="number">0.2 </span>* first.interval.max(<span class="number">0.0</span>);
+<a href=#252 id=252 data-nosnippet>252</a>        <span class="kw">let </span><span class="kw-2">mut </span>slots = <span class="macro">vec!</span>[<span class="prelude-val">None</span>; windows];
+<a href=#253 id=253 data-nosnippet>253</a>        <span class="kw">let </span><span class="kw-2">mut </span>length = <span class="number">0</span>;
+<a href=#254 id=254 data-nosnippet>254</a>        <span class="kw">for </span>(index, row) <span class="kw">in </span>rows.iter().enumerate().skip(start).take(windows) {
+<a href=#255 id=255 data-nosnippet>255</a>            <span class="kw">if </span>length &gt; <span class="number">0
+<a href=#256 id=256 data-nosnippet>256</a>                </span>&amp;&amp; (row.time &gt; limit
+<a href=#257 id=257 data-nosnippet>257</a>                    || row.antenna != first.antenna
+<a href=#258 id=258 data-nosnippet>258</a>                    || (multi &amp;&amp; row.field != first.field)
+<a href=#259 id=259 data-nosnippet>259</a>                    || row.array != first.array)
+<a href=#260 id=260 data-nosnippet>260</a>            {
+<a href=#261 id=261 data-nosnippet>261</a>                <span class="kw">break</span>;
+<a href=#262 id=262 data-nosnippet>262</a>            }
+<a href=#263 id=263 data-nosnippet>263</a>            <span class="kw">if </span>slots[row.window].is_some() {
+<a href=#264 id=264 data-nosnippet>264</a>                <span class="kw">if </span>pad &amp;&amp; row.time &gt; first.time {
+<a href=#265 id=265 data-nosnippet>265</a>                    <span class="kw">break</span>;
+<a href=#266 id=266 data-nosnippet>266</a>                }
+<a href=#267 id=267 data-nosnippet>267</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Duplicate spectral window in a UVFITS integration"</span>));
+<a href=#268 id=268 data-nosnippet>268</a>            }
+<a href=#269 id=269 data-nosnippet>269</a>            slots[row.window] = <span class="prelude-val">Some</span>(index);
+<a href=#270 id=270 data-nosnippet>270</a>            length += <span class="number">1</span>;
+<a href=#271 id=271 data-nosnippet>271</a>        }
+<a href=#272 id=272 data-nosnippet>272</a>        <span class="kw">if </span>!pad &amp;&amp; slots.iter().any(Option::is_none) {
+<a href=#273 id=273 data-nosnippet>273</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
+<a href=#274 id=274 data-nosnippet>274</a>                <span class="string">"Spectral windows cannot be combined without padwithflags"</span>,
+<a href=#275 id=275 data-nosnippet>275</a>            ));
+<a href=#276 id=276 data-nosnippet>276</a>        }
+<a href=#277 id=277 data-nosnippet>277</a>        groups.push(OutputGroup {
+<a href=#278 id=278 data-nosnippet>278</a>            first: start,
+<a href=#279 id=279 data-nosnippet>279</a>            slots,
+<a href=#280 id=280 data-nosnippet>280</a>        });
+<a href=#281 id=281 data-nosnippet>281</a>        start += length;
+<a href=#282 id=282 data-nosnippet>282</a>    }
+<a href=#283 id=283 data-nosnippet>283</a>    <span class="prelude-val">Ok</span>(groups)
+<a href=#284 id=284 data-nosnippet>284</a>}
+<a href=#285 id=285 data-nosnippet>285</a>
+<a href=#286 id=286 data-nosnippet>286</a><span class="kw">struct </span>SpectralLayout {
+<a href=#287 id=287 data-nosnippet>287</a>    windows: Vec&lt;OutputWindow&gt;,
+<a href=#288 id=288 data-nosnippet>288</a>    correlations: Vec&lt;(i32, usize)&gt;,
+<a href=#289 id=289 data-nosnippet>289</a>    input_channels: usize,
+<a href=#290 id=290 data-nosnippet>290</a>    channels: Vec&lt;usize&gt;,
+<a href=#291 id=291 data-nosnippet>291</a>    astron_bin_width: <span class="prelude-ty">Option</span>&lt;usize&gt;,
+<a href=#292 id=292 data-nosnippet>292</a>    reference: f64,
+<a href=#293 id=293 data-nosnippet>293</a>    pixel: usize,
+<a href=#294 id=294 data-nosnippet>294</a>    step: f64,
+<a href=#295 id=295 data-nosnippet>295</a>    frame: i32,
+<a href=#296 id=296 data-nosnippet>296</a>}
+<a href=#297 id=297 data-nosnippet>297</a>
+<a href=#298 id=298 data-nosnippet>298</a><span class="kw">impl </span>SpectralLayout {
+<a href=#299 id=299 data-nosnippet>299</a>    <span class="kw">fn </span>apply_wsrt_line_reference(<span class="kw-2">&amp;mut </span><span class="self">self</span>, ms: <span class="kw-2">&amp;</span>MeasurementSet) -&gt; MsResult&lt;()&gt; {
+<a href=#300 id=300 data-nosnippet>300</a>        <span class="kw">use </span>casa_core::measures::frequency::FrequencyRef;
+<a href=#301 id=301 data-nosnippet>301</a>        <span class="kw">if </span><span class="self">self</span>.frame == FrequencyRef::TOPO.casacore_code() {
+<a href=#302 id=302 data-nosnippet>302</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#303 id=303 data-nosnippet>303</a>        }
+<a href=#304 id=304 data-nosnippet>304</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(reference) = ms.main_table().keywords().get(<span class="string">"NFRA_TMS_PARAMETERS"</span>) <span class="kw">else </span>{
+<a href=#305 id=305 data-nosnippet>305</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#306 id=306 data-nosnippet>306</a>        };
+<a href=#307 id=307 data-nosnippet>307</a>        <span class="kw">let </span>(Value::TableRef(reference) | Value::Scalar(ScalarValue::String(reference))) =
+<a href=#308 id=308 data-nosnippet>308</a>            reference
+<a href=#309 id=309 data-nosnippet>309</a>        <span class="kw">else </span>{
+<a href=#310 id=310 data-nosnippet>310</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"NFRA_TMS_PARAMETERS is not a table reference"</span>));
+<a href=#311 id=311 data-nosnippet>311</a>        };
+<a href=#312 id=312 data-nosnippet>312</a>        <span class="kw">let </span>path = std::path::Path::new(reference);
+<a href=#313 id=313 data-nosnippet>313</a>        <span class="kw">let </span>resolved = <span class="kw">if </span>path.is_absolute() {
+<a href=#314 id=314 data-nosnippet>314</a>            path.to_path_buf()
+<a href=#315 id=315 data-nosnippet>315</a>        } <span class="kw">else </span>{
+<a href=#316 id=316 data-nosnippet>316</a>            <span class="kw">let </span>root = ms
+<a href=#317 id=317 data-nosnippet>317</a>                .path()
+<a href=#318 id=318 data-nosnippet>318</a>                .ok_or_else(|| invalid(<span class="string">"Cannot resolve NFRA_TMS_PARAMETERS on a detached MS"</span>))<span class="question-mark">?</span>;
+<a href=#319 id=319 data-nosnippet>319</a>            casa_tables::add_directory(reference, root)
+<a href=#320 id=320 data-nosnippet>320</a>        };
+<a href=#321 id=321 data-nosnippet>321</a>        <span class="kw">let </span>nfra = Table::open(TableOptions::new(resolved))<span class="question-mark">?</span>;
+<a href=#322 id=322 data-nosnippet>322</a>        <span class="kw">let </span>center = wsrt_line_center(<span class="kw-2">&amp;</span>nfra)<span class="question-mark">?</span>;
+<a href=#323 id=323 data-nosnippet>323</a>        <span class="kw">let </span>spw = subtable(ms, SubtableId::SpectralWindow)<span class="question-mark">?</span>;
+<a href=#324 id=324 data-nosnippet>324</a>        <span class="kw">let </span>window = <span class="self">self</span>.windows[<span class="number">0</span>].id <span class="kw">as </span>usize;
+<a href=#325 id=325 data-nosnippet>325</a>        <span class="kw">let </span>ArrayValue::Float64(frequencies) = spw.cell_accessor(window, <span class="string">"CHAN_FREQ"</span>)<span class="question-mark">?</span>.array()<span class="question-mark">?
+<a href=#326 id=326 data-nosnippet>326</a>        </span><span class="kw">else </span>{
+<a href=#327 id=327 data-nosnippet>327</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Invalid WSRT channel frequencies"</span>));
+<a href=#328 id=328 data-nosnippet>328</a>        };
+<a href=#329 id=329 data-nosnippet>329</a>        <span class="kw">let </span>delta = center - frequencies[<span class="self">self</span>.input_channels / <span class="number">2</span>];
+<a href=#330 id=330 data-nosnippet>330</a>        <span class="kw">for </span>window <span class="kw">in </span><span class="kw-2">&amp;mut </span><span class="self">self</span>.windows {
+<a href=#331 id=331 data-nosnippet>331</a>            window.frequency += delta;
+<a href=#332 id=332 data-nosnippet>332</a>        }
+<a href=#333 id=333 data-nosnippet>333</a>        <span class="self">self</span>.reference += delta;
+<a href=#334 id=334 data-nosnippet>334</a>        <span class="self">self</span>.frame = FrequencyRef::GEO.casacore_code();
+<a href=#335 id=335 data-nosnippet>335</a>        <span class="prelude-val">Ok</span>(())
+<a href=#336 id=336 data-nosnippet>336</a>    }
+<a href=#337 id=337 data-nosnippet>337</a>
+<a href=#338 id=338 data-nosnippet>338</a>    <span class="kw">fn </span>resolve(
+<a href=#339 id=339 data-nosnippet>339</a>        ms: <span class="kw-2">&amp;</span>MeasurementSet,
+<a href=#340 id=340 data-nosnippet>340</a>        used: <span class="kw-2">&amp;</span>BTreeSet&lt;i32&gt;,
+<a href=#341 id=341 data-nosnippet>341</a>        channel_selections: <span class="kw-2">&amp;</span>[[i32; <span class="number">4</span>]],
+<a href=#342 id=342 data-nosnippet>342</a>        wsrt: bool,
+<a href=#343 id=343 data-nosnippet>343</a>    ) -&gt; MsResult&lt;<span class="self">Self</span>&gt; {
+<a href=#344 id=344 data-nosnippet>344</a>        <span class="kw">let </span>descriptions = subtable(ms, SubtableId::DataDescription)<span class="question-mark">?</span>;
+<a href=#345 id=345 data-nosnippet>345</a>        <span class="kw">let </span>spectral = subtable(ms, SubtableId::SpectralWindow)<span class="question-mark">?</span>;
+<a href=#346 id=346 data-nosnippet>346</a>        <span class="kw">let </span>polarization = subtable(ms, SubtableId::Polarization)<span class="question-mark">?</span>;
+<a href=#347 id=347 data-nosnippet>347</a>        <span class="kw">let </span><span class="kw-2">mut </span>windows = BTreeMap::new();
+<a href=#348 id=348 data-nosnippet>348</a>        <span class="kw">let </span><span class="kw-2">mut </span>shape = <span class="prelude-val">None</span>;
+<a href=#349 id=349 data-nosnippet>349</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>id <span class="kw">in </span>used {
+<a href=#350 id=350 data-nosnippet>350</a>            <span class="kw">let </span>window_id = i32_cell(descriptions, id <span class="kw">as </span>usize, <span class="string">"SPECTRAL_WINDOW_ID"</span>)<span class="question-mark">?</span>;
+<a href=#351 id=351 data-nosnippet>351</a>            <span class="kw">let </span>pol_id = i32_cell(descriptions, id <span class="kw">as </span>usize, <span class="string">"POLARIZATION_ID"</span>)<span class="question-mark">?</span>;
+<a href=#352 id=352 data-nosnippet>352</a>            <span class="kw">let </span>window_row = checked_row_index(window_id, spectral.row_count(), <span class="string">"spectral window"</span>)<span class="question-mark">?</span>;
+<a href=#353 id=353 data-nosnippet>353</a>            <span class="kw">let </span>pol_row = checked_row_index(pol_id, polarization.row_count(), <span class="string">"polarization"</span>)<span class="question-mark">?</span>;
+<a href=#354 id=354 data-nosnippet>354</a>            <span class="kw">let </span>ArrayValue::Int32(stokes) =
+<a href=#355 id=355 data-nosnippet>355</a>                polarization.cell_accessor(pol_row, <span class="string">"CORR_TYPE"</span>)<span class="question-mark">?</span>.array()<span class="question-mark">?
+<a href=#356 id=356 data-nosnippet>356</a>            </span><span class="kw">else </span>{
+<a href=#357 id=357 data-nosnippet>357</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Invalid MeasurementSet correlation types"</span>));
+<a href=#358 id=358 data-nosnippet>358</a>            };
+<a href=#359 id=359 data-nosnippet>359</a>            <span class="kw">let </span>stokes = stokes.iter().copied().collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#360 id=360 data-nosnippet>360</a>            <span class="kw">let </span>ArrayValue::Float64(frequencies) =
+<a href=#361 id=361 data-nosnippet>361</a>                spectral.cell_accessor(window_row, <span class="string">"CHAN_FREQ"</span>)<span class="question-mark">?</span>.array()<span class="question-mark">?
+<a href=#362 id=362 data-nosnippet>362</a>            </span><span class="kw">else </span>{
+<a href=#363 id=363 data-nosnippet>363</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Invalid MeasurementSet channel frequencies"</span>));
+<a href=#364 id=364 data-nosnippet>364</a>            };
+<a href=#365 id=365 data-nosnippet>365</a>            <span class="kw">let </span>bandwidth = f64_cell(spectral, window_row, <span class="string">"TOTAL_BANDWIDTH"</span>)<span class="question-mark">?</span>;
+<a href=#366 id=366 data-nosnippet>366</a>            <span class="kw">let </span>frequencies = frequencies.iter().copied().collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#367 id=367 data-nosnippet>367</a>            <span class="kw">if </span>!bandwidth.is_finite() || frequencies.iter().any(|value| !value.is_finite()) {
+<a href=#368 id=368 data-nosnippet>368</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
+<a href=#369 id=369 data-nosnippet>369</a>                    <span class="string">"Non-finite channel frequency or bandwidth in SPECTRAL_WINDOW"</span>,
+<a href=#370 id=370 data-nosnippet>370</a>                ));
+<a href=#371 id=371 data-nosnippet>371</a>            }
+<a href=#372 id=372 data-nosnippet>372</a>            <span class="kw">let </span>first = <span class="kw-2">*</span>frequencies
+<a href=#373 id=373 data-nosnippet>373</a>                .first()
+<a href=#374 id=374 data-nosnippet>374</a>                .ok_or_else(|| invalid(<span class="string">"No spectral channels"</span>))<span class="question-mark">?</span>;
+<a href=#375 id=375 data-nosnippet>375</a>            <span class="kw">let </span>delta = frequencies.get(<span class="number">1</span>).map_or(bandwidth, |next| next - first);
+<a href=#376 id=376 data-nosnippet>376</a>            <span class="kw">let </span>frame = i32_cell(spectral, window_row, <span class="string">"MEAS_FREQ_REF"</span>)<span class="question-mark">?</span>;
+<a href=#377 id=377 data-nosnippet>377</a>            <span class="kw">let </span>selection = channel_selection_for_window(channel_selections, window_id)<span class="question-mark">?</span>;
+<a href=#378 id=378 data-nosnippet>378</a>            <span class="kw">let </span>(selected_channels, selected_stride) =
+<a href=#379 id=379 data-nosnippet>379</a>                select_channels(frequencies.len(), selection);
+<a href=#380 id=380 data-nosnippet>380</a>            <span class="kw">let </span>initial = shape.get_or_insert_with(|| AxisShape {
+<a href=#381 id=381 data-nosnippet>381</a>                channels: selected_channels.clone(),
+<a href=#382 id=382 data-nosnippet>382</a>                stride: selected_stride,
+<a href=#383 id=383 data-nosnippet>383</a>                count: frequencies.len(),
+<a href=#384 id=384 data-nosnippet>384</a>                frame,
+<a href=#385 id=385 data-nosnippet>385</a>                stokes: stokes.clone(),
+<a href=#386 id=386 data-nosnippet>386</a>                width: delta,
+<a href=#387 id=387 data-nosnippet>387</a>            });
+<a href=#388 id=388 data-nosnippet>388</a>            <span class="kw">if </span>initial.count != frequencies.len()
+<a href=#389 id=389 data-nosnippet>389</a>                || initial.channels != selected_channels
+<a href=#390 id=390 data-nosnippet>390</a>                || initial.stride != selected_stride
+<a href=#391 id=391 data-nosnippet>391</a>                || initial.stokes != stokes
+<a href=#392 id=392 data-nosnippet>392</a>                || initial.frame != frame
+<a href=#393 id=393 data-nosnippet>393</a>                || !near(initial.width.abs(), delta.abs())
+<a href=#394 id=394 data-nosnippet>394</a>            {
+<a href=#395 id=395 data-nosnippet>395</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
+<a href=#396 id=396 data-nosnippet>396</a>                    <span class="string">"Spectral windows have incompatible channel, correlation or frequency axes"</span>,
+<a href=#397 id=397 data-nosnippet>397</a>                ));
+<a href=#398 id=398 data-nosnippet>398</a>            }
+<a href=#399 id=399 data-nosnippet>399</a>            <span class="kw">let </span>channels = <span class="kw-2">&amp;</span>initial.channels;
+<a href=#400 id=400 data-nosnippet>400</a>            <span class="kw">let </span>step = channels
+<a href=#401 id=401 data-nosnippet>401</a>                .get(<span class="number">1</span>)
+<a href=#402 id=402 data-nosnippet>402</a>                .map_or(delta * initial.stride <span class="kw">as </span>f64, |index| {
+<a href=#403 id=403 data-nosnippet>403</a>                    frequencies[<span class="kw-2">*</span>index] - frequencies[channels[<span class="number">0</span>]]
+<a href=#404 id=404 data-nosnippet>404</a>                });
+<a href=#405 id=405 data-nosnippet>405</a>            <span class="kw">if </span>channels
+<a href=#406 id=406 data-nosnippet>406</a>                .windows(<span class="number">2</span>)
+<a href=#407 id=407 data-nosnippet>407</a>                .any(|pair| !near(frequencies[pair[<span class="number">1</span>]] - frequencies[pair[<span class="number">0</span>]], step))
+<a href=#408 id=408 data-nosnippet>408</a>            {
+<a href=#409 id=409 data-nosnippet>409</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Channel width varies across the band"</span>));
+<a href=#410 id=410 data-nosnippet>410</a>            }
+<a href=#411 id=411 data-nosnippet>411</a>            <span class="kw">let </span>middle = channels.len() / <span class="number">2</span>;
+<a href=#412 id=412 data-nosnippet>412</a>            windows.insert(
+<a href=#413 id=413 data-nosnippet>413</a>                window_id,
+<a href=#414 id=414 data-nosnippet>414</a>                OutputWindow {
+<a href=#415 id=415 data-nosnippet>415</a>                    id: window_id,
+<a href=#416 id=416 data-nosnippet>416</a>                    frequency: frequencies[channels[middle]]
+<a href=#417 id=417 data-nosnippet>417</a>                        + <span class="kw">if </span>wsrt {
+<a href=#418 id=418 data-nosnippet>418</a>                            <span class="number">0.5 </span>* (initial.stride - <span class="number">1</span>) <span class="kw">as </span>f64 * delta
+<a href=#419 id=419 data-nosnippet>419</a>                        } <span class="kw">else </span>{
+<a href=#420 id=420 data-nosnippet>420</a>                            <span class="number">0.0
+<a href=#421 id=421 data-nosnippet>421</a>                        </span>},
+<a href=#422 id=422 data-nosnippet>422</a>                    increment: step,
+<a href=#423 id=423 data-nosnippet>423</a>                    bandwidth,
+<a href=#424 id=424 data-nosnippet>424</a>                    sideband: i32_cell(spectral, window_row, <span class="string">"NET_SIDEBAND"</span>)<span class="question-mark">?</span>,
+<a href=#425 id=425 data-nosnippet>425</a>                },
+<a href=#426 id=426 data-nosnippet>426</a>            );
+<a href=#427 id=427 data-nosnippet>427</a>        }
+<a href=#428 id=428 data-nosnippet>428</a>        <span class="kw">let </span>shape = shape.ok_or_else(|| invalid(<span class="string">"No selected spectral windows"</span>))<span class="question-mark">?</span>;
+<a href=#429 id=429 data-nosnippet>429</a>        <span class="kw">let </span>windows = windows.into_values().collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#430 id=430 data-nosnippet>430</a>        <span class="kw">let </span>reference = windows[<span class="number">0</span>].frequency;
+<a href=#431 id=431 data-nosnippet>431</a>        <span class="kw">let </span>step = windows[<span class="number">0</span>].increment;
+<a href=#432 id=432 data-nosnippet>432</a>        <span class="kw">let </span>pixel = shape.channels.len() / <span class="number">2 </span>+ <span class="number">1</span>;
+<a href=#433 id=433 data-nosnippet>433</a>        <span class="prelude-val">Ok</span>(<span class="self">Self </span>{
+<a href=#434 id=434 data-nosnippet>434</a>            windows,
+<a href=#435 id=435 data-nosnippet>435</a>            correlations: fits_correlations(<span class="kw-2">&amp;</span>shape.stokes)<span class="question-mark">?</span>,
+<a href=#436 id=436 data-nosnippet>436</a>            input_channels: shape.count,
+<a href=#437 id=437 data-nosnippet>437</a>            channels: shape.channels,
+<a href=#438 id=438 data-nosnippet>438</a>            astron_bin_width: wsrt.then_some(shape.stride),
+<a href=#439 id=439 data-nosnippet>439</a>            reference,
+<a href=#440 id=440 data-nosnippet>440</a>            pixel,
+<a href=#441 id=441 data-nosnippet>441</a>            step,
+<a href=#442 id=442 data-nosnippet>442</a>            frame: shape.frame,
+<a href=#443 id=443 data-nosnippet>443</a>        })
+<a href=#444 id=444 data-nosnippet>444</a>    }
+<a href=#445 id=445 data-nosnippet>445</a>}
+<a href=#446 id=446 data-nosnippet>446</a>
+<a href=#447 id=447 data-nosnippet>447</a><span class="kw">fn </span>channel_selection_for_window(
+<a href=#448 id=448 data-nosnippet>448</a>    selections: <span class="kw-2">&amp;</span>[[i32; <span class="number">4</span>]],
+<a href=#449 id=449 data-nosnippet>449</a>    window_id: i32,
+<a href=#450 id=450 data-nosnippet>450</a>) -&gt; MsResult&lt;<span class="prelude-ty">Option</span>&lt;[i32; <span class="number">4</span>]&gt;&gt; {
+<a href=#451 id=451 data-nosnippet>451</a>    <span class="kw">let </span><span class="kw-2">mut </span>matched = selections
+<a href=#452 id=452 data-nosnippet>452</a>        .iter()
+<a href=#453 id=453 data-nosnippet>453</a>        .copied()
+<a href=#454 id=454 data-nosnippet>454</a>        .filter(|entry| entry[<span class="number">0</span>] == window_id);
+<a href=#455 id=455 data-nosnippet>455</a>    <span class="kw">let </span>first = matched.next();
+<a href=#456 id=456 data-nosnippet>456</a>    <span class="kw">if </span>matched.next().is_some() {
+<a href=#457 id=457 data-nosnippet>457</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
+<a href=#458 id=458 data-nosnippet>458</a>            <span class="string">"Discontiguous channel ranges for a spectral window cannot be written to UVFITS"</span>,
+<a href=#459 id=459 data-nosnippet>459</a>        ));
 <a href=#460 id=460 data-nosnippet>460</a>    }
-<a href=#461 id=461 data-nosnippet>461</a>    ((<span class="number">0</span>..count).collect(), <span class="number">1</span>)
+<a href=#461 id=461 data-nosnippet>461</a>    <span class="prelude-val">Ok</span>(first)
 <a href=#462 id=462 data-nosnippet>462</a>}
 <a href=#463 id=463 data-nosnippet>463</a>
-<a href=#464 id=464 data-nosnippet>464</a><span class="kw">fn </span>fits_correlations(stokes: <span class="kw-2">&amp;</span>[i32]) -&gt; MsResult&lt;Vec&lt;(i32, usize)&gt;&gt; {
-<a href=#465 id=465 data-nosnippet>465</a>    <span class="kw">let </span><span class="kw-2">mut </span>correlations = stokes
-<a href=#466 id=466 data-nosnippet>466</a>        .iter()
-<a href=#467 id=467 data-nosnippet>467</a>        .enumerate()
-<a href=#468 id=468 data-nosnippet>468</a>        .map(|(index, <span class="kw-2">&amp;</span>value)| {
-<a href=#469 id=469 data-nosnippet>469</a>            <span class="kw">let </span>fits = <span class="kw">match </span>value {
-<a href=#470 id=470 data-nosnippet>470</a>                <span class="number">1</span>..=<span class="number">4 </span>=&gt; value,
-<a href=#471 id=471 data-nosnippet>471</a>                <span class="number">5 </span>=&gt; -<span class="number">1</span>,
-<a href=#472 id=472 data-nosnippet>472</a>                <span class="number">6 </span>=&gt; -<span class="number">3</span>,
-<a href=#473 id=473 data-nosnippet>473</a>                <span class="number">7 </span>=&gt; -<span class="number">4</span>,
-<a href=#474 id=474 data-nosnippet>474</a>                <span class="number">8 </span>=&gt; -<span class="number">2</span>,
-<a href=#475 id=475 data-nosnippet>475</a>                <span class="number">9 </span>=&gt; -<span class="number">5</span>,
-<a href=#476 id=476 data-nosnippet>476</a>                <span class="number">10 </span>=&gt; -<span class="number">7</span>,
-<a href=#477 id=477 data-nosnippet>477</a>                <span class="number">11 </span>=&gt; -<span class="number">8</span>,
-<a href=#478 id=478 data-nosnippet>478</a>                <span class="number">12 </span>=&gt; -<span class="number">6</span>,
-<a href=#479 id=479 data-nosnippet>479</a>                <span class="kw">_ </span>=&gt; {
-<a href=#480 id=480 data-nosnippet>480</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(
-<a href=#481 id=481 data-nosnippet>481</a>                        <span class="string">"Stokes code {value} cannot be written to UVFITS"
-<a href=#482 id=482 data-nosnippet>482</a>                    </span>)));
-<a href=#483 id=483 data-nosnippet>483</a>                }
-<a href=#484 id=484 data-nosnippet>484</a>            };
-<a href=#485 id=485 data-nosnippet>485</a>            <span class="prelude-val">Ok</span>((fits, index))
-<a href=#486 id=486 data-nosnippet>486</a>        })
-<a href=#487 id=487 data-nosnippet>487</a>        .collect::&lt;MsResult&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;&gt;()<span class="question-mark">?</span>;
-<a href=#488 id=488 data-nosnippet>488</a>    <span class="kw">let </span>first = correlations
-<a href=#489 id=489 data-nosnippet>489</a>        .first()
-<a href=#490 id=490 data-nosnippet>490</a>        .ok_or_else(|| invalid(<span class="string">"No spectral correlations"</span>))<span class="question-mark">?
-<a href=#491 id=491 data-nosnippet>491</a>        </span>.<span class="number">0</span>;
-<a href=#492 id=492 data-nosnippet>492</a>    correlations.sort_unstable_by_key(|(code, <span class="kw">_</span>)| <span class="kw">if </span>first &gt;= <span class="number">0 </span>{ <span class="kw-2">*</span>code } <span class="kw">else </span>{ -<span class="kw-2">*</span>code });
-<a href=#493 id=493 data-nosnippet>493</a>    <span class="kw">if </span>correlations
-<a href=#494 id=494 data-nosnippet>494</a>        .windows(<span class="number">3</span>)
-<a href=#495 id=495 data-nosnippet>495</a>        .any(|values| values[<span class="number">2</span>].<span class="number">0 </span>- values[<span class="number">1</span>].<span class="number">0 </span>!= values[<span class="number">1</span>].<span class="number">0 </span>- values[<span class="number">0</span>].<span class="number">0</span>)
-<a href=#496 id=496 data-nosnippet>496</a>    {
-<a href=#497 id=497 data-nosnippet>497</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
-<a href=#498 id=498 data-nosnippet>498</a>            <span class="string">"The selected Stokes types cannot be represented on a FITS axis"</span>,
-<a href=#499 id=499 data-nosnippet>499</a>        ));
-<a href=#500 id=500 data-nosnippet>500</a>    }
-<a href=#501 id=501 data-nosnippet>501</a>    <span class="prelude-val">Ok</span>(correlations)
-<a href=#502 id=502 data-nosnippet>502</a>}
-<a href=#503 id=503 data-nosnippet>503</a>
-<a href=#504 id=504 data-nosnippet>504</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>i32_cell(table: <span class="kw-2">&amp;</span>Table, row: usize, column: <span class="kw-2">&amp;</span>str) -&gt; MsResult&lt;i32&gt; {
-<a href=#505 id=505 data-nosnippet>505</a>    <span class="kw">match </span>table.cell_accessor(row, column)<span class="question-mark">?</span>.scalar()<span class="question-mark">? </span>{
-<a href=#506 id=506 data-nosnippet>506</a>        ScalarValue::Int32(value) =&gt; <span class="prelude-val">Ok</span>(<span class="kw-2">*</span>value),
-<a href=#507 id=507 data-nosnippet>507</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"Invalid integer column {column}"</span>))),
-<a href=#508 id=508 data-nosnippet>508</a>    }
-<a href=#509 id=509 data-nosnippet>509</a>}
-<a href=#510 id=510 data-nosnippet>510</a>
-<a href=#511 id=511 data-nosnippet>511</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>f64_cell(table: <span class="kw-2">&amp;</span>Table, row: usize, column: <span class="kw-2">&amp;</span>str) -&gt; MsResult&lt;f64&gt; {
-<a href=#512 id=512 data-nosnippet>512</a>    <span class="kw">match </span>table.cell_accessor(row, column)<span class="question-mark">?</span>.scalar()<span class="question-mark">? </span>{
-<a href=#513 id=513 data-nosnippet>513</a>        ScalarValue::Float64(value) =&gt; <span class="prelude-val">Ok</span>(<span class="kw-2">*</span>value),
-<a href=#514 id=514 data-nosnippet>514</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"Invalid floating-point column {column}"</span>))),
-<a href=#515 id=515 data-nosnippet>515</a>    }
-<a href=#516 id=516 data-nosnippet>516</a>}
-<a href=#517 id=517 data-nosnippet>517</a>
-<a href=#518 id=518 data-nosnippet>518</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>subtable(ms: <span class="kw-2">&amp;</span>MeasurementSet, id: SubtableId) -&gt; MsResult&lt;<span class="kw-2">&amp;</span>Table&gt; {
-<a href=#519 id=519 data-nosnippet>519</a>    ms.subtable(id)
-<a href=#520 id=520 data-nosnippet>520</a>        .ok_or_else(|| MsError::MissingSubtable(id.name().to_owned()))
-<a href=#521 id=521 data-nosnippet>521</a>}
-<a href=#522 id=522 data-nosnippet>522</a>
-<a href=#523 id=523 data-nosnippet>523</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>has_column(table: <span class="kw-2">&amp;</span>Table, name: <span class="kw-2">&amp;</span>str) -&gt; bool {
-<a href=#524 id=524 data-nosnippet>524</a>    table
-<a href=#525 id=525 data-nosnippet>525</a>        .schema()
-<a href=#526 id=526 data-nosnippet>526</a>        .is_some_and(|schema| schema.contains_column(name))
-<a href=#527 id=527 data-nosnippet>527</a>}
+<a href=#464 id=464 data-nosnippet>464</a><span class="kw">fn </span>wsrt_line_center(table: <span class="kw-2">&amp;</span>Table) -&gt; MsResult&lt;f64&gt; {
+<a href=#465 id=465 data-nosnippet>465</a>    <span class="kw">for </span>row <span class="kw">in </span><span class="number">0</span>..table.row_count() {
+<a href=#466 id=466 data-nosnippet>466</a>        <span class="kw">let </span>entry = table.cell_accessor(row, <span class="string">"NAME"</span>)<span class="question-mark">?</span>;
+<a href=#467 id=467 data-nosnippet>467</a>        <span class="kw">if </span><span class="macro">matches!</span>(entry.scalar()<span class="question-mark">?</span>, ScalarValue::String(name) <span class="kw">if </span>name == <span class="string">"FW1.GeoSkyFreq"</span>) {
+<a href=#468 id=468 data-nosnippet>468</a>            <span class="kw">let </span>cell = table.cell_accessor(row, <span class="string">"VALUE"</span>)<span class="question-mark">?</span>;
+<a href=#469 id=469 data-nosnippet>469</a>            <span class="kw">let </span>ScalarValue::String(value) = cell.scalar()<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#470 id=470 data-nosnippet>470</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Invalid FW1.GeoSkyFreq value"</span>));
+<a href=#471 id=471 data-nosnippet>471</a>            };
+<a href=#472 id=472 data-nosnippet>472</a>            <span class="kw">let </span>numeric = value
+<a href=#473 id=473 data-nosnippet>473</a>                .split([<span class="string">','</span>, <span class="string">' '</span>])
+<a href=#474 id=474 data-nosnippet>474</a>                .find(|part| !part.is_empty())
+<a href=#475 id=475 data-nosnippet>475</a>                .unwrap_or_default();
+<a href=#476 id=476 data-nosnippet>476</a>            <span class="kw">let </span>frequency = numeric.parse::&lt;f64&gt;().map_err(invalid)<span class="question-mark">? </span>* <span class="number">1e6</span>;
+<a href=#477 id=477 data-nosnippet>477</a>            <span class="kw">if </span>frequency.is_finite() &amp;&amp; frequency &gt; <span class="number">0.0 </span>{
+<a href=#478 id=478 data-nosnippet>478</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(frequency);
+<a href=#479 id=479 data-nosnippet>479</a>            }
+<a href=#480 id=480 data-nosnippet>480</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Invalid FW1.GeoSkyFreq frequency"</span>));
+<a href=#481 id=481 data-nosnippet>481</a>        }
+<a href=#482 id=482 data-nosnippet>482</a>    }
+<a href=#483 id=483 data-nosnippet>483</a>    <span class="prelude-val">Err</span>(invalid(<span class="string">"NFRA_TMS_PARAMETERS is missing FW1.GeoSkyFreq"</span>))
+<a href=#484 id=484 data-nosnippet>484</a>}
+<a href=#485 id=485 data-nosnippet>485</a>
+<a href=#486 id=486 data-nosnippet>486</a><span class="kw">struct </span>AxisShape {
+<a href=#487 id=487 data-nosnippet>487</a>    channels: Vec&lt;usize&gt;,
+<a href=#488 id=488 data-nosnippet>488</a>    stride: usize,
+<a href=#489 id=489 data-nosnippet>489</a>    count: usize,
+<a href=#490 id=490 data-nosnippet>490</a>    frame: i32,
+<a href=#491 id=491 data-nosnippet>491</a>    stokes: Vec&lt;i32&gt;,
+<a href=#492 id=492 data-nosnippet>492</a>    width: f64,
+<a href=#493 id=493 data-nosnippet>493</a>}
+<a href=#494 id=494 data-nosnippet>494</a>
+<a href=#495 id=495 data-nosnippet>495</a><span class="kw">fn </span>near(left: f64, right: f64) -&gt; bool {
+<a href=#496 id=496 data-nosnippet>496</a>    (left - right).abs() &lt;= <span class="number">1.0e-5 </span>* left.abs().max(right.abs())
+<a href=#497 id=497 data-nosnippet>497</a>}
+<a href=#498 id=498 data-nosnippet>498</a>
+<a href=#499 id=499 data-nosnippet>499</a><span class="kw">fn </span>select_channels(count: usize, selection: <span class="prelude-ty">Option</span>&lt;[i32; <span class="number">4</span>]&gt;) -&gt; (Vec&lt;usize&gt;, usize) {
+<a href=#500 id=500 data-nosnippet>500</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>([<span class="kw">_</span>, first, last, stride]) = selection {
+<a href=#501 id=501 data-nosnippet>501</a>        <span class="kw">let </span>first = i64::from(first);
+<a href=#502 id=502 data-nosnippet>502</a>        <span class="kw">let </span>last = i64::from(last);
+<a href=#503 id=503 data-nosnippet>503</a>        <span class="kw">let </span><span class="kw-2">mut </span>stride = i64::from(stride).max(<span class="number">1</span>);
+<a href=#504 id=504 data-nosnippet>504</a>        <span class="kw">let </span><span class="kw-2">mut </span>length = (last - first + <span class="number">1</span>) / stride;
+<a href=#505 id=505 data-nosnippet>505</a>        <span class="kw">if </span>length &lt; <span class="number">1 </span>{
+<a href=#506 id=506 data-nosnippet>506</a>            length = <span class="number">1</span>;
+<a href=#507 id=507 data-nosnippet>507</a>            stride = <span class="number">1</span>;
+<a href=#508 id=508 data-nosnippet>508</a>        }
+<a href=#509 id=509 data-nosnippet>509</a>        <span class="kw">if </span>first &gt;= <span class="number">0 </span>&amp;&amp; first + length * stride &lt;= count <span class="kw">as </span>i64 {
+<a href=#510 id=510 data-nosnippet>510</a>            <span class="kw">return </span>(
+<a href=#511 id=511 data-nosnippet>511</a>                (<span class="number">0</span>..length)
+<a href=#512 id=512 data-nosnippet>512</a>                    .map(|index| (first + index * stride) <span class="kw">as </span>usize)
+<a href=#513 id=513 data-nosnippet>513</a>                    .collect(),
+<a href=#514 id=514 data-nosnippet>514</a>                stride <span class="kw">as </span>usize,
+<a href=#515 id=515 data-nosnippet>515</a>            );
+<a href=#516 id=516 data-nosnippet>516</a>        }
+<a href=#517 id=517 data-nosnippet>517</a>    }
+<a href=#518 id=518 data-nosnippet>518</a>    ((<span class="number">0</span>..count).collect(), <span class="number">1</span>)
+<a href=#519 id=519 data-nosnippet>519</a>}
+<a href=#520 id=520 data-nosnippet>520</a>
+<a href=#521 id=521 data-nosnippet>521</a><span class="kw">fn </span>fits_correlations(stokes: <span class="kw-2">&amp;</span>[i32]) -&gt; MsResult&lt;Vec&lt;(i32, usize)&gt;&gt; {
+<a href=#522 id=522 data-nosnippet>522</a>    <span class="kw">let </span><span class="kw-2">mut </span>correlations = stokes
+<a href=#523 id=523 data-nosnippet>523</a>        .iter()
+<a href=#524 id=524 data-nosnippet>524</a>        .enumerate()
+<a href=#525 id=525 data-nosnippet>525</a>        .map(|(index, <span class="kw-2">&amp;</span>value)| {
+<a href=#526 id=526 data-nosnippet>526</a>            <span class="kw">let </span>fits = <span class="kw">match </span>value {
+<a href=#527 id=527 data-nosnippet>527</a>                <span class="number">1</span>..=<span class="number">4 </span>=&gt; value,
+<a href=#528 id=528 data-nosnippet>528</a>                <span class="number">5 </span>=&gt; -<span class="number">1</span>,
+<a href=#529 id=529 data-nosnippet>529</a>                <span class="number">6 </span>=&gt; -<span class="number">3</span>,
+<a href=#530 id=530 data-nosnippet>530</a>                <span class="number">7 </span>=&gt; -<span class="number">4</span>,
+<a href=#531 id=531 data-nosnippet>531</a>                <span class="number">8 </span>=&gt; -<span class="number">2</span>,
+<a href=#532 id=532 data-nosnippet>532</a>                <span class="number">9 </span>=&gt; -<span class="number">5</span>,
+<a href=#533 id=533 data-nosnippet>533</a>                <span class="number">10 </span>=&gt; -<span class="number">7</span>,
+<a href=#534 id=534 data-nosnippet>534</a>                <span class="number">11 </span>=&gt; -<span class="number">8</span>,
+<a href=#535 id=535 data-nosnippet>535</a>                <span class="number">12 </span>=&gt; -<span class="number">6</span>,
+<a href=#536 id=536 data-nosnippet>536</a>                <span class="kw">_ </span>=&gt; {
+<a href=#537 id=537 data-nosnippet>537</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(
+<a href=#538 id=538 data-nosnippet>538</a>                        <span class="string">"Stokes code {value} cannot be written to UVFITS"
+<a href=#539 id=539 data-nosnippet>539</a>                    </span>)));
+<a href=#540 id=540 data-nosnippet>540</a>                }
+<a href=#541 id=541 data-nosnippet>541</a>            };
+<a href=#542 id=542 data-nosnippet>542</a>            <span class="prelude-val">Ok</span>((fits, index))
+<a href=#543 id=543 data-nosnippet>543</a>        })
+<a href=#544 id=544 data-nosnippet>544</a>        .collect::&lt;MsResult&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;&gt;()<span class="question-mark">?</span>;
+<a href=#545 id=545 data-nosnippet>545</a>    <span class="kw">let </span>first = correlations
+<a href=#546 id=546 data-nosnippet>546</a>        .first()
+<a href=#547 id=547 data-nosnippet>547</a>        .ok_or_else(|| invalid(<span class="string">"No spectral correlations"</span>))<span class="question-mark">?
+<a href=#548 id=548 data-nosnippet>548</a>        </span>.<span class="number">0</span>;
+<a href=#549 id=549 data-nosnippet>549</a>    correlations.sort_unstable_by_key(|(code, <span class="kw">_</span>)| <span class="kw">if </span>first &gt;= <span class="number">0 </span>{ <span class="kw-2">*</span>code } <span class="kw">else </span>{ -<span class="kw-2">*</span>code });
+<a href=#550 id=550 data-nosnippet>550</a>    <span class="kw">if </span>correlations
+<a href=#551 id=551 data-nosnippet>551</a>        .windows(<span class="number">2</span>)
+<a href=#552 id=552 data-nosnippet>552</a>        .any(|values| values[<span class="number">0</span>].<span class="number">0 </span>== values[<span class="number">1</span>].<span class="number">0</span>)
+<a href=#553 id=553 data-nosnippet>553</a>        || correlations
+<a href=#554 id=554 data-nosnippet>554</a>            .windows(<span class="number">3</span>)
+<a href=#555 id=555 data-nosnippet>555</a>            .any(|values| values[<span class="number">2</span>].<span class="number">0 </span>- values[<span class="number">1</span>].<span class="number">0 </span>!= values[<span class="number">1</span>].<span class="number">0 </span>- values[<span class="number">0</span>].<span class="number">0</span>)
+<a href=#556 id=556 data-nosnippet>556</a>    {
+<a href=#557 id=557 data-nosnippet>557</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
+<a href=#558 id=558 data-nosnippet>558</a>            <span class="string">"The selected Stokes types cannot be represented on a FITS axis"</span>,
+<a href=#559 id=559 data-nosnippet>559</a>        ));
+<a href=#560 id=560 data-nosnippet>560</a>    }
+<a href=#561 id=561 data-nosnippet>561</a>    <span class="prelude-val">Ok</span>(correlations)
+<a href=#562 id=562 data-nosnippet>562</a>}
+<a href=#563 id=563 data-nosnippet>563</a>
+<a href=#564 id=564 data-nosnippet>564</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>checked_row_index(id: i32, row_count: usize, label: <span class="kw-2">&amp;</span>str) -&gt; MsResult&lt;usize&gt; {
+<a href=#565 id=565 data-nosnippet>565</a>    usize::try_from(id)
+<a href=#566 id=566 data-nosnippet>566</a>        .ok()
+<a href=#567 id=567 data-nosnippet>567</a>        .filter(|<span class="kw-2">&amp;</span>index| index &lt; row_count)
+<a href=#568 id=568 data-nosnippet>568</a>        .ok_or_else(|| invalid(<span class="macro">format!</span>(<span class="string">"Invalid {label} ID {id}"</span>)))
+<a href=#569 id=569 data-nosnippet>569</a>}
+<a href=#570 id=570 data-nosnippet>570</a>
+<a href=#571 id=571 data-nosnippet>571</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>i32_cell(table: <span class="kw-2">&amp;</span>Table, row: usize, column: <span class="kw-2">&amp;</span>str) -&gt; MsResult&lt;i32&gt; {
+<a href=#572 id=572 data-nosnippet>572</a>    <span class="kw">match </span>table.cell_accessor(row, column)<span class="question-mark">?</span>.scalar()<span class="question-mark">? </span>{
+<a href=#573 id=573 data-nosnippet>573</a>        ScalarValue::Int32(value) =&gt; <span class="prelude-val">Ok</span>(<span class="kw-2">*</span>value),
+<a href=#574 id=574 data-nosnippet>574</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"Invalid integer column {column}"</span>))),
+<a href=#575 id=575 data-nosnippet>575</a>    }
+<a href=#576 id=576 data-nosnippet>576</a>}
+<a href=#577 id=577 data-nosnippet>577</a>
+<a href=#578 id=578 data-nosnippet>578</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>f64_cell(table: <span class="kw-2">&amp;</span>Table, row: usize, column: <span class="kw-2">&amp;</span>str) -&gt; MsResult&lt;f64&gt; {
+<a href=#579 id=579 data-nosnippet>579</a>    <span class="kw">match </span>table.cell_accessor(row, column)<span class="question-mark">?</span>.scalar()<span class="question-mark">? </span>{
+<a href=#580 id=580 data-nosnippet>580</a>        ScalarValue::Float64(value) =&gt; <span class="prelude-val">Ok</span>(<span class="kw-2">*</span>value),
+<a href=#581 id=581 data-nosnippet>581</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"Invalid floating-point column {column}"</span>))),
+<a href=#582 id=582 data-nosnippet>582</a>    }
+<a href=#583 id=583 data-nosnippet>583</a>}
+<a href=#584 id=584 data-nosnippet>584</a>
+<a href=#585 id=585 data-nosnippet>585</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>subtable(ms: <span class="kw-2">&amp;</span>MeasurementSet, id: SubtableId) -&gt; MsResult&lt;<span class="kw-2">&amp;</span>Table&gt; {
+<a href=#586 id=586 data-nosnippet>586</a>    ms.subtable(id)
+<a href=#587 id=587 data-nosnippet>587</a>        .ok_or_else(|| MsError::MissingSubtable(id.name().to_owned()))
+<a href=#588 id=588 data-nosnippet>588</a>}
+<a href=#589 id=589 data-nosnippet>589</a>
+<a href=#590 id=590 data-nosnippet>590</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>has_column(table: <span class="kw-2">&amp;</span>Table, name: <span class="kw-2">&amp;</span>str) -&gt; bool {
+<a href=#591 id=591 data-nosnippet>591</a>    table
+<a href=#592 id=592 data-nosnippet>592</a>        .schema()
+<a href=#593 id=593 data-nosnippet>593</a>        .is_some_and(|schema| schema.contains_column(name))
+<a href=#594 id=594 data-nosnippet>594</a>}
+<a href=#595 id=595 data-nosnippet>595</a>
+<a href=#596 id=596 data-nosnippet>596</a><span class="attr">#[cfg(test)]
+<a href=#597 id=597 data-nosnippet>597</a></span><span class="kw">mod </span>tests {
+<a href=#598 id=598 data-nosnippet>598</a>    <span class="kw">use </span><span class="kw">super</span>::<span class="kw">super</span>::uvfits_export::test_support::{
+<a href=#599 id=599 data-nosnippet>599</a>        add_field, add_main_row, add_spw, base_ms, default_options,
+<a href=#600 id=600 data-nosnippet>600</a>    };
+<a href=#601 id=601 data-nosnippet>601</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#602 id=602 data-nosnippet>602</a>
+<a href=#603 id=603 data-nosnippet>603</a>    <span class="kw">fn </span>row(time: f64, ant: [i32; <span class="number">2</span>], field: i32, array: i32, window: usize) -&gt; VisibilityRow {
+<a href=#604 id=604 data-nosnippet>604</a>        VisibilityRow {
+<a href=#605 id=605 data-nosnippet>605</a>            index: <span class="number">0</span>,
+<a href=#606 id=606 data-nosnippet>606</a>            time,
+<a href=#607 id=607 data-nosnippet>607</a>            antenna: ant,
+<a href=#608 id=608 data-nosnippet>608</a>            field,
+<a href=#609 id=609 data-nosnippet>609</a>            window,
+<a href=#610 id=610 data-nosnippet>610</a>            array,
+<a href=#611 id=611 data-nosnippet>611</a>            interval: <span class="number">1.0</span>,
+<a href=#612 id=612 data-nosnippet>612</a>            exposure: <span class="number">1.0</span>,
+<a href=#613 id=613 data-nosnippet>613</a>            flagged: <span class="bool-val">false</span>,
+<a href=#614 id=614 data-nosnippet>614</a>            description: window <span class="kw">as </span>i32,
+<a href=#615 id=615 data-nosnippet>615</a>        }
+<a href=#616 id=616 data-nosnippet>616</a>    }
+<a href=#617 id=617 data-nosnippet>617</a>
+<a href=#618 id=618 data-nosnippet>618</a>    <span class="attr">#[test]
+<a href=#619 id=619 data-nosnippet>619</a>    </span><span class="kw">fn </span>channel_selection_uses_selected_spw_instead_of_first_spw() {
+<a href=#620 id=620 data-nosnippet>620</a>        <span class="kw">let </span><span class="kw-2">mut </span>ms = base_ms(<span class="kw-2">&amp;</span>[<span class="string">"1"</span>, <span class="string">"2"</span>], <span class="kw-2">&amp;</span>[]);
+<a href=#621 id=621 data-nosnippet>621</a>        add_spw(<span class="kw-2">&amp;mut </span>ms, <span class="number">4</span>, <span class="number">1.0e9</span>, <span class="number">1.0e6</span>, <span class="number">0</span>);
+<a href=#622 id=622 data-nosnippet>622</a>        add_spw(<span class="kw-2">&amp;mut </span>ms, <span class="number">16</span>, <span class="number">2.0e9</span>, <span class="number">1.0e6</span>, <span class="number">0</span>);
+<a href=#623 id=623 data-nosnippet>623</a>        add_field(<span class="kw-2">&amp;mut </span>ms, <span class="string">"SRC"</span>, <span class="number">0.0</span>, <span class="number">0.0</span>);
+<a href=#624 id=624 data-nosnippet>624</a>        add_main_row(<span class="kw-2">&amp;mut </span>ms, <span class="number">5.0e9</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">2</span>, <span class="number">4</span>);
+<a href=#625 id=625 data-nosnippet>625</a>        add_main_row(<span class="kw-2">&amp;mut </span>ms, <span class="number">5.0e9</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">1</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">2</span>, <span class="number">16</span>);
+<a href=#626 id=626 data-nosnippet>626</a>
+<a href=#627 id=627 data-nosnippet>627</a>        <span class="kw">let </span><span class="kw-2">mut </span>opts = default_options();
+<a href=#628 id=628 data-nosnippet>628</a>        opts.selection.msselect = <span class="prelude-val">Some</span>(<span class="string">"DATA_DESC_ID == 1"</span>.to_owned());
+<a href=#629 id=629 data-nosnippet>629</a>        <span class="kw">let </span>layout = OutputLayout::resolve(<span class="kw-2">&amp;</span>ms, <span class="kw-2">&amp;</span>opts).unwrap();
+<a href=#630 id=630 data-nosnippet>630</a>        <span class="macro">assert_eq!</span>(layout.input_channels, <span class="number">16</span>);
+<a href=#631 id=631 data-nosnippet>631</a>        <span class="macro">assert_eq!</span>(layout.channels, (<span class="number">0</span>..<span class="number">16</span>).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;());
+<a href=#632 id=632 data-nosnippet>632</a>    }
+<a href=#633 id=633 data-nosnippet>633</a>
+<a href=#634 id=634 data-nosnippet>634</a>    <span class="attr">#[test]
+<a href=#635 id=635 data-nosnippet>635</a>    </span><span class="kw">fn </span>discontiguous_and_mismatched_spw_channel_selections_rejected() {
+<a href=#636 id=636 data-nosnippet>636</a>        <span class="macro">assert!</span>(channel_selection_for_window(<span class="kw-2">&amp;</span>[[<span class="number">0</span>, <span class="number">0</span>, <span class="number">1</span>, <span class="number">1</span>], [<span class="number">0</span>, <span class="number">4</span>, <span class="number">5</span>, <span class="number">1</span>]], <span class="number">0</span>).is_err());
+<a href=#637 id=637 data-nosnippet>637</a>
+<a href=#638 id=638 data-nosnippet>638</a>        <span class="kw">let </span><span class="kw-2">mut </span>ms = base_ms(<span class="kw-2">&amp;</span>[<span class="string">"1"</span>, <span class="string">"2"</span>], <span class="kw-2">&amp;</span>[]);
+<a href=#639 id=639 data-nosnippet>639</a>        add_spw(<span class="kw-2">&amp;mut </span>ms, <span class="number">8</span>, <span class="number">1.0e9</span>, <span class="number">1.0e6</span>, <span class="number">0</span>);
+<a href=#640 id=640 data-nosnippet>640</a>        add_spw(<span class="kw-2">&amp;mut </span>ms, <span class="number">8</span>, <span class="number">2.0e9</span>, <span class="number">1.0e6</span>, <span class="number">0</span>);
+<a href=#641 id=641 data-nosnippet>641</a>        add_field(<span class="kw-2">&amp;mut </span>ms, <span class="string">"SRC"</span>, <span class="number">0.0</span>, <span class="number">0.0</span>);
+<a href=#642 id=642 data-nosnippet>642</a>        add_main_row(<span class="kw-2">&amp;mut </span>ms, <span class="number">5.0e9</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">2</span>, <span class="number">8</span>);
+<a href=#643 id=643 data-nosnippet>643</a>        add_main_row(<span class="kw-2">&amp;mut </span>ms, <span class="number">5.0e9</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">1</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">2</span>, <span class="number">8</span>);
+<a href=#644 id=644 data-nosnippet>644</a>
+<a href=#645 id=645 data-nosnippet>645</a>        <span class="kw">let </span><span class="kw-2">mut </span>opts = default_options();
+<a href=#646 id=646 data-nosnippet>646</a>        opts.selection.spw = <span class="prelude-val">Some</span>(<span class="string">"0:0~1,1:2~3"</span>.to_owned());
+<a href=#647 id=647 data-nosnippet>647</a>        <span class="macro">assert!</span>(OutputLayout::resolve(<span class="kw-2">&amp;</span>ms, <span class="kw-2">&amp;</span>opts).is_err());
+<a href=#648 id=648 data-nosnippet>648</a>    }
+<a href=#649 id=649 data-nosnippet>649</a>
+<a href=#650 id=650 data-nosnippet>650</a>    <span class="attr">#[test]
+<a href=#651 id=651 data-nosnippet>651</a>    </span><span class="kw">fn </span>single_source_taql_selects_actual_field_not_zero() {
+<a href=#652 id=652 data-nosnippet>652</a>        <span class="kw">let </span><span class="kw-2">mut </span>ms = base_ms(<span class="kw-2">&amp;</span>[<span class="string">"1"</span>, <span class="string">"2"</span>], <span class="kw-2">&amp;</span>[]);
+<a href=#653 id=653 data-nosnippet>653</a>        add_spw(<span class="kw-2">&amp;mut </span>ms, <span class="number">4</span>, <span class="number">1.0e9</span>, <span class="number">1.0e6</span>, <span class="number">0</span>);
+<a href=#654 id=654 data-nosnippet>654</a>        add_field(<span class="kw-2">&amp;mut </span>ms, <span class="string">"CALIB"</span>, <span class="number">10.0</span>, <span class="number">20.0</span>);
+<a href=#655 id=655 data-nosnippet>655</a>        add_field(<span class="kw-2">&amp;mut </span>ms, <span class="string">"TARGET"</span>, <span class="number">45.0</span>, -<span class="number">30.0</span>);
+<a href=#656 id=656 data-nosnippet>656</a>        add_main_row(<span class="kw-2">&amp;mut </span>ms, <span class="number">5.0e9</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">2</span>, <span class="number">4</span>);
+<a href=#657 id=657 data-nosnippet>657</a>        add_main_row(<span class="kw-2">&amp;mut </span>ms, <span class="number">5.0e9 </span>+ <span class="number">10.0</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">1</span>, <span class="number">0</span>, <span class="number">2</span>, <span class="number">4</span>);
+<a href=#658 id=658 data-nosnippet>658</a>
+<a href=#659 id=659 data-nosnippet>659</a>        <span class="kw">let </span><span class="kw-2">mut </span>opts = default_options();
+<a href=#660 id=660 data-nosnippet>660</a>        opts.selection.msselect = <span class="prelude-val">Some</span>(<span class="string">"FIELD_ID == 1"</span>.to_owned());
+<a href=#661 id=661 data-nosnippet>661</a>        <span class="kw">let </span>layout = OutputLayout::resolve(<span class="kw-2">&amp;</span>ms, <span class="kw-2">&amp;</span>opts).unwrap();
+<a href=#662 id=662 data-nosnippet>662</a>        <span class="macro">assert!</span>(!layout.multi);
+<a href=#663 id=663 data-nosnippet>663</a>        <span class="macro">assert_eq!</span>(layout.field, <span class="number">1</span>);
+<a href=#664 id=664 data-nosnippet>664</a>    }
+<a href=#665 id=665 data-nosnippet>665</a>
+<a href=#666 id=666 data-nosnippet>666</a>    <span class="attr">#[test]
+<a href=#667 id=667 data-nosnippet>667</a>    </span><span class="kw">fn </span>group_rows_preserves_array_boundaries_handles_negative_interval_and_padwithflags() {
+<a href=#668 id=668 data-nosnippet>668</a>        <span class="comment">// Two subarrays at identical (time, ant, field) stay separate groups.
+<a href=#669 id=669 data-nosnippet>669</a>        </span><span class="kw">let </span>rows = <span class="macro">vec!</span>[
+<a href=#670 id=670 data-nosnippet>670</a>            row(<span class="number">100.0</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>),
+<a href=#671 id=671 data-nosnippet>671</a>            row(<span class="number">100.0</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">0</span>, <span class="number">1</span>),
+<a href=#672 id=672 data-nosnippet>672</a>            row(<span class="number">100.0</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">1</span>, <span class="number">0</span>),
+<a href=#673 id=673 data-nosnippet>673</a>            row(<span class="number">100.0</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">1</span>, <span class="number">1</span>),
+<a href=#674 id=674 data-nosnippet>674</a>        ];
+<a href=#675 id=675 data-nosnippet>675</a>        <span class="kw">let </span>groups = group_rows(<span class="kw-2">&amp;</span>rows, <span class="number">2</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>, <span class="bool-val">false</span>).unwrap();
+<a href=#676 id=676 data-nosnippet>676</a>        <span class="macro">assert_eq!</span>(groups.len(), <span class="number">2</span>);
+<a href=#677 id=677 data-nosnippet>677</a>        <span class="macro">assert_eq!</span>(groups[<span class="number">0</span>].slots, <span class="macro">vec!</span>[<span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">Some</span>(<span class="number">1</span>)]);
+<a href=#678 id=678 data-nosnippet>678</a>        <span class="macro">assert_eq!</span>(groups[<span class="number">1</span>].slots, <span class="macro">vec!</span>[<span class="prelude-val">Some</span>(<span class="number">2</span>), <span class="prelude-val">Some</span>(<span class="number">3</span>)]);
+<a href=#679 id=679 data-nosnippet>679</a>
+<a href=#680 id=680 data-nosnippet>680</a>        <span class="comment">// Negative interval still groups simultaneous SPWs.
+<a href=#681 id=681 data-nosnippet>681</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>neg = <span class="macro">vec!</span>[row(<span class="number">100.0</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>), row(<span class="number">100.0</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">0</span>, <span class="number">1</span>)];
+<a href=#682 id=682 data-nosnippet>682</a>        neg[<span class="number">0</span>].interval = -<span class="number">5.0</span>;
+<a href=#683 id=683 data-nosnippet>683</a>        <span class="kw">let </span>groups = group_rows(<span class="kw-2">&amp;</span>neg, <span class="number">2</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>, <span class="bool-val">false</span>).unwrap();
+<a href=#684 id=684 data-nosnippet>684</a>        <span class="macro">assert_eq!</span>(groups.len(), <span class="number">1</span>);
+<a href=#685 id=685 data-nosnippet>685</a>
+<a href=#686 id=686 data-nosnippet>686</a>        <span class="comment">// Consecutive integration within 0.2 * interval with padwithflags starts a new group.
+<a href=#687 id=687 data-nosnippet>687</a>        </span><span class="kw">let </span>consecutive = <span class="macro">vec!</span>[
+<a href=#688 id=688 data-nosnippet>688</a>            row(<span class="number">100.0</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>),
+<a href=#689 id=689 data-nosnippet>689</a>            row(<span class="number">100.1</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>),
+<a href=#690 id=690 data-nosnippet>690</a>            row(<span class="number">100.1</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">0</span>, <span class="number">1</span>),
+<a href=#691 id=691 data-nosnippet>691</a>        ];
+<a href=#692 id=692 data-nosnippet>692</a>        <span class="kw">let </span>groups = group_rows(<span class="kw-2">&amp;</span>consecutive, <span class="number">2</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>).unwrap();
+<a href=#693 id=693 data-nosnippet>693</a>        <span class="macro">assert_eq!</span>(groups.len(), <span class="number">2</span>);
+<a href=#694 id=694 data-nosnippet>694</a>        <span class="macro">assert_eq!</span>(groups[<span class="number">0</span>].slots, <span class="macro">vec!</span>[<span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">None</span>]);
+<a href=#695 id=695 data-nosnippet>695</a>        <span class="macro">assert_eq!</span>(groups[<span class="number">1</span>].slots, <span class="macro">vec!</span>[<span class="prelude-val">Some</span>(<span class="number">1</span>), <span class="prelude-val">Some</span>(<span class="number">2</span>)]);
+<a href=#696 id=696 data-nosnippet>696</a>
+<a href=#697 id=697 data-nosnippet>697</a>        <span class="comment">// True same-timestamp duplicate SPW still errors even with padwithflags.
+<a href=#698 id=698 data-nosnippet>698</a>        </span><span class="kw">let </span>dup = <span class="macro">vec!</span>[row(<span class="number">100.0</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>), row(<span class="number">100.0</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>)];
+<a href=#699 id=699 data-nosnippet>699</a>        <span class="macro">assert!</span>(group_rows(<span class="kw-2">&amp;</span>dup, <span class="number">2</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>).is_err());
+<a href=#700 id=700 data-nosnippet>700</a>    }
+<a href=#701 id=701 data-nosnippet>701</a>
+<a href=#702 id=702 data-nosnippet>702</a>    <span class="attr">#[test]
+<a href=#703 id=703 data-nosnippet>703</a>    </span><span class="kw">fn </span>fits_correlations_rejects_duplicates_and_select_channels_avoids_i32_overflow() {
+<a href=#704 id=704 data-nosnippet>704</a>        <span class="macro">assert!</span>(fits_correlations(<span class="kw-2">&amp;</span>[<span class="number">9</span>, <span class="number">9</span>]).is_err());
+<a href=#705 id=705 data-nosnippet>705</a>        <span class="macro">assert!</span>(fits_correlations(<span class="kw-2">&amp;</span>[<span class="number">9</span>, <span class="number">9</span>, <span class="number">9</span>]).is_err());
+<a href=#706 id=706 data-nosnippet>706</a>        <span class="macro">assert_eq!</span>(
+<a href=#707 id=707 data-nosnippet>707</a>            fits_correlations(<span class="kw-2">&amp;</span>[<span class="number">9</span>, <span class="number">10</span>, <span class="number">11</span>, <span class="number">12</span>]).unwrap(),
+<a href=#708 id=708 data-nosnippet>708</a>            <span class="macro">vec!</span>[(-<span class="number">5</span>, <span class="number">0</span>), (-<span class="number">6</span>, <span class="number">3</span>), (-<span class="number">7</span>, <span class="number">1</span>), (-<span class="number">8</span>, <span class="number">2</span>)]
+<a href=#709 id=709 data-nosnippet>709</a>        );
+<a href=#710 id=710 data-nosnippet>710</a>        <span class="macro">assert_eq!</span>(
+<a href=#711 id=711 data-nosnippet>711</a>            select_channels(<span class="number">8</span>, <span class="prelude-val">Some</span>([<span class="number">0</span>, <span class="number">0</span>, i32::MAX, <span class="number">1</span>])),
+<a href=#712 id=712 data-nosnippet>712</a>            ((<span class="number">0</span>..<span class="number">8</span>).collect(), <span class="number">1</span>)
+<a href=#713 id=713 data-nosnippet>713</a>        );
+<a href=#714 id=714 data-nosnippet>714</a>    }
+<a href=#715 id=715 data-nosnippet>715</a>
+<a href=#716 id=716 data-nosnippet>716</a>    <span class="attr">#[test]
+<a href=#717 id=717 data-nosnippet>717</a>    </span><span class="kw">fn </span>load_rows_rejects_invalid_array_id_and_non_finite_time() {
+<a href=#718 id=718 data-nosnippet>718</a>        <span class="kw">let </span><span class="kw-2">mut </span>ms = base_ms(<span class="kw-2">&amp;</span>[<span class="string">"1"</span>, <span class="string">"2"</span>], <span class="kw-2">&amp;</span>[]);
+<a href=#719 id=719 data-nosnippet>719</a>        add_spw(<span class="kw-2">&amp;mut </span>ms, <span class="number">2</span>, <span class="number">1.0e9</span>, <span class="number">1.0e6</span>, <span class="number">0</span>);
+<a href=#720 id=720 data-nosnippet>720</a>        add_field(<span class="kw-2">&amp;mut </span>ms, <span class="string">"SRC"</span>, <span class="number">0.0</span>, <span class="number">0.0</span>);
+<a href=#721 id=721 data-nosnippet>721</a>        add_main_row(<span class="kw-2">&amp;mut </span>ms, <span class="number">5.0e9</span>, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">0</span>, -<span class="number">1</span>, <span class="number">2</span>, <span class="number">2</span>);
+<a href=#722 id=722 data-nosnippet>722</a>        <span class="macro">assert!</span>(OutputLayout::resolve(<span class="kw-2">&amp;</span>ms, <span class="kw-2">&amp;</span>default_options()).is_err());
+<a href=#723 id=723 data-nosnippet>723</a>
+<a href=#724 id=724 data-nosnippet>724</a>        <span class="kw">let </span><span class="kw-2">mut </span>ms2 = base_ms(<span class="kw-2">&amp;</span>[<span class="string">"1"</span>, <span class="string">"2"</span>], <span class="kw-2">&amp;</span>[]);
+<a href=#725 id=725 data-nosnippet>725</a>        add_spw(<span class="kw-2">&amp;mut </span>ms2, <span class="number">2</span>, <span class="number">1.0e9</span>, <span class="number">1.0e6</span>, <span class="number">0</span>);
+<a href=#726 id=726 data-nosnippet>726</a>        add_field(<span class="kw-2">&amp;mut </span>ms2, <span class="string">"SRC"</span>, <span class="number">0.0</span>, <span class="number">0.0</span>);
+<a href=#727 id=727 data-nosnippet>727</a>        add_main_row(<span class="kw-2">&amp;mut </span>ms2, f64::NAN, [<span class="number">0</span>, <span class="number">1</span>], <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">2</span>, <span class="number">2</span>);
+<a href=#728 id=728 data-nosnippet>728</a>        <span class="macro">assert!</span>(OutputLayout::resolve(<span class="kw-2">&amp;</span>ms2, <span class="kw-2">&amp;</span>default_options()).is_err());
+<a href=#729 id=729 data-nosnippet>729</a>    }
+<a href=#730 id=730 data-nosnippet>730</a>}
 </code></pre></div></section></main></body></html>

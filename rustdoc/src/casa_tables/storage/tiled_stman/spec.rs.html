@@ -8,7 +8,7 @@
 <a href=#8 id=8 data-nosnippet>8</a>
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span><span class="kw">super</span>::<span class="kw">super</span>::StorageError;
 <a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span><span class="kw">super</span>::<span class="kw">super</span>::table_control::{ColumnDescContents, TableDatContents};
-<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use super</span>::{TiledVariant, compute_tile_layout, read_tiled_header, tile_columns};
+<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use super</span>::{TiledVariant, checked_tile_layout, read_tiled_header, tile_columns};
 <a href=#12 id=12 data-nosnippet>12</a>
 <a href=#13 id=13 data-nosnippet>13</a><span class="kw">fn </span>i32_vec_value(values: <span class="kw-2">&amp;</span>[<span class="kw">impl </span>Copy + TryInto&lt;i32&gt;]) -&gt; <span class="prelude-ty">Result</span>&lt;Value, StorageError&gt; {
 <a href=#14 id=14 data-nosnippet>14</a>    <span class="kw">let </span><span class="kw-2">mut </span>converted = Vec::with_capacity(values.len());
@@ -63,7 +63,7 @@
 <a href=#63 id=63 data-nosnippet>63</a>        .filter(|cube| !cube.cube_shape.is_empty())
 <a href=#64 id=64 data-nosnippet>64</a>        .enumerate()
 <a href=#65 id=65 data-nosnippet>65</a>    {
-<a href=#66 id=66 data-nosnippet>66</a>        <span class="kw">let </span>bucket_size = compute_tile_layout(<span class="kw-2">&amp;</span>header.col_data_types, <span class="kw-2">&amp;</span>cube.tile_shape).<span class="number">0</span>;
+<a href=#66 id=66 data-nosnippet>66</a>        <span class="kw">let </span>bucket_size = checked_tile_layout(<span class="kw-2">&amp;</span>header.col_data_types, <span class="kw-2">&amp;</span>cube.tile_shape)<span class="question-mark">?</span>.<span class="number">0</span>;
 <a href=#67 id=67 data-nosnippet>67</a>        <span class="kw">let </span>bucket_size = i32::try_from(bucket_size)
 <a href=#68 id=68 data-nosnippet>68</a>            .map_err(|<span class="kw">_</span>| StorageError::FormatMismatch(<span class="string">"tiled bucket size exceeds i32"</span>.into()))<span class="question-mark">?</span>;
 <a href=#69 id=69 data-nosnippet>69</a>        <span class="kw">let </span>cell_ndim = <span class="kw">match </span>first_data_col {
@@ -85,40 +85,41 @@
 <a href=#85 id=85 data-nosnippet>85</a>        ));
 <a href=#86 id=86 data-nosnippet>86</a>    }
 <a href=#87 id=87 data-nosnippet>87</a>
-<a href=#88 id=88 data-nosnippet>88</a>    <span class="kw">let </span>max_cache_size = i32::try_from(header.max_cache_size)
-<a href=#89 id=89 data-nosnippet>89</a>        .map_err(|<span class="kw">_</span>| StorageError::FormatMismatch(<span class="string">"tiled cache size exceeds i32"</span>.into()))<span class="question-mark">?</span>;
-<a href=#90 id=90 data-nosnippet>90</a>    <span class="kw">let </span>seq_nr = i32::try_from(dm_seq_nr)
-<a href=#91 id=91 data-nosnippet>91</a>        .map_err(|<span class="kw">_</span>| StorageError::FormatMismatch(<span class="string">"tiled manager seq_nr exceeds i32"</span>.into()))<span class="question-mark">?</span>;
-<a href=#92 id=92 data-nosnippet>92</a>    <span class="kw">let </span><span class="kw-2">mut </span>fields = <span class="macro">vec!</span>[
-<a href=#93 id=93 data-nosnippet>93</a>        RecordField::new(
-<a href=#94 id=94 data-nosnippet>94</a>            <span class="string">"DEFAULTTILESHAPE"</span>,
-<a href=#95 id=95 data-nosnippet>95</a>            i32_vec_value(variant.default_tile_shape())<span class="question-mark">?</span>,
-<a href=#96 id=96 data-nosnippet>96</a>        ),
-<a href=#97 id=97 data-nosnippet>97</a>        RecordField::new(<span class="string">"HYPERCUBES"</span>, Value::Record(RecordValue::new(hypercubes))),
-<a href=#98 id=98 data-nosnippet>98</a>    ];
-<a href=#99 id=99 data-nosnippet>99</a>    <span class="kw">if let </span>TiledVariant::Shape {
-<a href=#100 id=100 data-nosnippet>100</a>        nr_used_row_map, ..
-<a href=#101 id=101 data-nosnippet>101</a>    } = variant
-<a href=#102 id=102 data-nosnippet>102</a>    {
-<a href=#103 id=103 data-nosnippet>103</a>        <span class="kw">let </span>index_size = i32::try_from(nr_used_row_map)
-<a href=#104 id=104 data-nosnippet>104</a>            .map_err(|<span class="kw">_</span>| StorageError::FormatMismatch(<span class="string">"tiled index size exceeds i32"</span>.into()))<span class="question-mark">?</span>;
-<a href=#105 id=105 data-nosnippet>105</a>        fields.push(RecordField::new(
-<a href=#106 id=106 data-nosnippet>106</a>            <span class="string">"IndexSize"</span>,
-<a href=#107 id=107 data-nosnippet>107</a>            Value::Scalar(ScalarValue::Int32(index_size)),
-<a href=#108 id=108 data-nosnippet>108</a>        ));
-<a href=#109 id=109 data-nosnippet>109</a>    }
-<a href=#110 id=110 data-nosnippet>110</a>    fields.push(RecordField::new(
-<a href=#111 id=111 data-nosnippet>111</a>        <span class="string">"MAXIMUMCACHESIZE"</span>,
-<a href=#112 id=112 data-nosnippet>112</a>        Value::Scalar(ScalarValue::Int32(max_cache_size)),
-<a href=#113 id=113 data-nosnippet>113</a>    ));
-<a href=#114 id=114 data-nosnippet>114</a>    fields.push(RecordField::new(
-<a href=#115 id=115 data-nosnippet>115</a>        <span class="string">"MaxCacheSize"</span>,
-<a href=#116 id=116 data-nosnippet>116</a>        Value::Scalar(ScalarValue::Int32(max_cache_size)),
-<a href=#117 id=117 data-nosnippet>117</a>    ));
-<a href=#118 id=118 data-nosnippet>118</a>    fields.push(RecordField::new(
-<a href=#119 id=119 data-nosnippet>119</a>        <span class="string">"SEQNR"</span>,
-<a href=#120 id=120 data-nosnippet>120</a>        Value::Scalar(ScalarValue::Int32(seq_nr)),
-<a href=#121 id=121 data-nosnippet>121</a>    ));
-<a href=#122 id=122 data-nosnippet>122</a>    <span class="prelude-val">Ok</span>(RecordValue::new(fields))
-<a href=#123 id=123 data-nosnippet>123</a>}
+<a href=#88 id=88 data-nosnippet>88</a>    <span class="kw">let </span>maximum_cache_size = i64::try_from(header.max_cache_size)
+<a href=#89 id=89 data-nosnippet>89</a>        .map_err(|<span class="kw">_</span>| StorageError::FormatMismatch(<span class="string">"tiled cache size exceeds i64"</span>.into()))<span class="question-mark">?</span>;
+<a href=#90 id=90 data-nosnippet>90</a>    <span class="kw">let </span>max_cache_size = i32::try_from(header.max_cache_size).unwrap_or(i32::MAX);
+<a href=#91 id=91 data-nosnippet>91</a>    <span class="kw">let </span>seq_nr = i32::try_from(dm_seq_nr)
+<a href=#92 id=92 data-nosnippet>92</a>        .map_err(|<span class="kw">_</span>| StorageError::FormatMismatch(<span class="string">"tiled manager seq_nr exceeds i32"</span>.into()))<span class="question-mark">?</span>;
+<a href=#93 id=93 data-nosnippet>93</a>    <span class="kw">let </span><span class="kw-2">mut </span>fields = <span class="macro">vec!</span>[
+<a href=#94 id=94 data-nosnippet>94</a>        RecordField::new(
+<a href=#95 id=95 data-nosnippet>95</a>            <span class="string">"DEFAULTTILESHAPE"</span>,
+<a href=#96 id=96 data-nosnippet>96</a>            i32_vec_value(variant.default_tile_shape())<span class="question-mark">?</span>,
+<a href=#97 id=97 data-nosnippet>97</a>        ),
+<a href=#98 id=98 data-nosnippet>98</a>        RecordField::new(<span class="string">"HYPERCUBES"</span>, Value::Record(RecordValue::new(hypercubes))),
+<a href=#99 id=99 data-nosnippet>99</a>    ];
+<a href=#100 id=100 data-nosnippet>100</a>    <span class="kw">if let </span>TiledVariant::Shape {
+<a href=#101 id=101 data-nosnippet>101</a>        nr_used_row_map, ..
+<a href=#102 id=102 data-nosnippet>102</a>    } = variant
+<a href=#103 id=103 data-nosnippet>103</a>    {
+<a href=#104 id=104 data-nosnippet>104</a>        <span class="kw">let </span>index_size = i32::try_from(nr_used_row_map)
+<a href=#105 id=105 data-nosnippet>105</a>            .map_err(|<span class="kw">_</span>| StorageError::FormatMismatch(<span class="string">"tiled index size exceeds i32"</span>.into()))<span class="question-mark">?</span>;
+<a href=#106 id=106 data-nosnippet>106</a>        fields.push(RecordField::new(
+<a href=#107 id=107 data-nosnippet>107</a>            <span class="string">"IndexSize"</span>,
+<a href=#108 id=108 data-nosnippet>108</a>            Value::Scalar(ScalarValue::Int32(index_size)),
+<a href=#109 id=109 data-nosnippet>109</a>        ));
+<a href=#110 id=110 data-nosnippet>110</a>    }
+<a href=#111 id=111 data-nosnippet>111</a>    fields.push(RecordField::new(
+<a href=#112 id=112 data-nosnippet>112</a>        <span class="string">"MAXIMUMCACHESIZE"</span>,
+<a href=#113 id=113 data-nosnippet>113</a>        Value::Scalar(ScalarValue::Int64(maximum_cache_size)),
+<a href=#114 id=114 data-nosnippet>114</a>    ));
+<a href=#115 id=115 data-nosnippet>115</a>    fields.push(RecordField::new(
+<a href=#116 id=116 data-nosnippet>116</a>        <span class="string">"MaxCacheSize"</span>,
+<a href=#117 id=117 data-nosnippet>117</a>        Value::Scalar(ScalarValue::Int32(max_cache_size)),
+<a href=#118 id=118 data-nosnippet>118</a>    ));
+<a href=#119 id=119 data-nosnippet>119</a>    fields.push(RecordField::new(
+<a href=#120 id=120 data-nosnippet>120</a>        <span class="string">"SEQNR"</span>,
+<a href=#121 id=121 data-nosnippet>121</a>        Value::Scalar(ScalarValue::Int32(seq_nr)),
+<a href=#122 id=122 data-nosnippet>122</a>    ));
+<a href=#123 id=123 data-nosnippet>123</a>    <span class="prelude-val">Ok</span>(RecordValue::new(fields))
+<a href=#124 id=124 data-nosnippet>124</a>}
 </code></pre></div></section></main></body></html>

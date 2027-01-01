@@ -385,57 +385,56 @@
 <a href=#385 id=385 data-nosnippet>385</a>        .transforms
 <a href=#386 id=386 data-nosnippet>386</a>        .restfreq
 <a href=#387 id=387 data-nosnippet>387</a>        .as_deref()
-<a href=#388 id=388 data-nosnippet>388</a>        .map(parse_rest_frequency_hz)
-<a href=#389 id=389 data-nosnippet>389</a>        .transpose()
-<a href=#390 id=390 data-nosnippet>390</a>        .map_err(|error| error.to_string())<span class="question-mark">?
-<a href=#391 id=391 data-nosnippet>391</a>        </span>.unwrap_or_else(|| {
-<a href=#392 id=392 data-nosnippet>392</a>            <span class="comment">// The public PlotMS task defaults to the middle selected buffer channel.
-<a href=#393 id=393 data-nosnippet>393</a>            // The msexplore request defaults to the arithmetic centre of the window.
-<a href=#394 id=394 data-nosnippet>394</a>            </span>plotms_rest_bin
-<a href=#395 id=395 data-nosnippet>395</a>                .and_then(|bin| mean_bin_frequency_hz(<span class="kw-2">&amp;</span>channel_frequencies_hz, bin))
-<a href=#396 id=396 data-nosnippet>396</a>                .unwrap_or_else(|| {
-<a href=#397 id=397 data-nosnippet>397</a>                    channel_frequencies_hz.iter().sum::&lt;f64&gt;() / channel_frequencies_hz.len() <span class="kw">as </span>f64
-<a href=#398 id=398 data-nosnippet>398</a>                })
-<a href=#399 id=399 data-nosnippet>399</a>        });
-<a href=#400 id=400 data-nosnippet>400</a>    <span class="kw">let </span>doppler_ref = parse_velocity_definition(<span class="kw-2">&amp;</span>spec.transforms.veldef)<span class="question-mark">?</span>;
-<a href=#401 id=401 data-nosnippet>401</a>    <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(SpectralContext {
-<a href=#402 id=402 data-nosnippet>402</a>        channel_frequencies_hz,
-<a href=#403 id=403 data-nosnippet>403</a>        rest_frequency_hz,
-<a href=#404 id=404 data-nosnippet>404</a>        doppler_ref,
-<a href=#405 id=405 data-nosnippet>405</a>    }))
-<a href=#406 id=406 data-nosnippet>406</a>}
-<a href=#407 id=407 data-nosnippet>407</a>
-<a href=#408 id=408 data-nosnippet>408</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>time_reporting_frame(
-<a href=#409 id=409 data-nosnippet>409</a>    time_wavelengths: bool,
-<a href=#410 id=410 data-nosnippet>410</a>    requested_freqframe: <span class="prelude-ty">Option</span>&lt;FrequencyRef&gt;,
-<a href=#411 id=411 data-nosnippet>411</a>    row_numbers: <span class="kw-2">&amp;</span>[usize],
-<a href=#412 id=412 data-nosnippet>412</a>    time_bins: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>PlotTimeGroups&gt;,
-<a href=#413 id=413 data-nosnippet>413</a>    selected_data_desc_ids: <span class="kw-2">&amp;</span>[i32],
-<a href=#414 id=414 data-nosnippet>414</a>    data_description: <span class="kw-2">&amp;</span>MsDataDescription&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#415 id=415 data-nosnippet>415</a>    chan_freq: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>ChanFreqColumn&lt;<span class="lifetime">'_</span>&gt;&gt;,
-<a href=#416 id=416 data-nosnippet>416</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;FrequencyRef&gt;, String&gt; {
-<a href=#417 id=417 data-nosnippet>417</a>    <span class="kw">let </span>has_rows = !row_numbers.is_empty();
-<a href=#418 id=418 data-nosnippet>418</a>    <span class="prelude-val">Ok</span>(
-<a href=#419 id=419 data-nosnippet>419</a>        <span class="kw">if </span>time_wavelengths &amp;&amp; requested_freqframe.is_none() &amp;&amp; has_rows {
-<a href=#420 id=420 data-nosnippet>420</a>            <span class="kw">let </span>first_slot = time_bins
-<a href=#421 id=421 data-nosnippet>421</a>                .expect(<span class="string">"time wavelengths use the PlotMS iterator plan"</span>)
-<a href=#422 id=422 data-nosnippet>422</a>                .first_row_slot(<span class="number">0</span>);
-<a href=#423 id=423 data-nosnippet>423</a>            <span class="kw">let </span>first_ddid = usize::try_from(selected_data_desc_ids[first_slot])
-<a href=#424 id=424 data-nosnippet>424</a>                .map_err(|<span class="kw">_</span>| <span class="string">"Invalid DATA_DESC_ID for the first PlotMS buffer"</span>)<span class="question-mark">?</span>;
-<a href=#425 id=425 data-nosnippet>425</a>            <span class="kw">let </span>first_window = data_description
-<a href=#426 id=426 data-nosnippet>426</a>                .spectral_window_id(first_ddid)
-<a href=#427 id=427 data-nosnippet>427</a>                .map_err(|error| error.to_string())<span class="question-mark">?</span>;
-<a href=#428 id=428 data-nosnippet>428</a>            <span class="kw">let </span>first_window = usize::try_from(first_window)
-<a href=#429 id=429 data-nosnippet>429</a>                .map_err(|<span class="kw">_</span>| <span class="string">"Invalid SPECTRAL_WINDOW_ID for the first PlotMS buffer"</span>)<span class="question-mark">?</span>;
-<a href=#430 id=430 data-nosnippet>430</a>            <span class="prelude-val">Some</span>(
-<a href=#431 id=431 data-nosnippet>431</a>                chan_freq
-<a href=#432 id=432 data-nosnippet>432</a>                    .expect(<span class="string">"wavelength coordinates use channel frequencies"</span>)
-<a href=#433 id=433 data-nosnippet>433</a>                    .frequency_reference(first_window)
-<a href=#434 id=434 data-nosnippet>434</a>                    .map_err(|error| error.to_string())<span class="question-mark">?</span>,
-<a href=#435 id=435 data-nosnippet>435</a>            )
-<a href=#436 id=436 data-nosnippet>436</a>        } <span class="kw">else </span>{
-<a href=#437 id=437 data-nosnippet>437</a>            requested_freqframe
-<a href=#438 id=438 data-nosnippet>438</a>        },
-<a href=#439 id=439 data-nosnippet>439</a>    )
-<a href=#440 id=440 data-nosnippet>440</a>}
+<a href=#388 id=388 data-nosnippet>388</a>        .map(parse_plotms_rest_frequency_hz)
+<a href=#389 id=389 data-nosnippet>389</a>        .transpose()<span class="question-mark">?
+<a href=#390 id=390 data-nosnippet>390</a>        </span>.unwrap_or_else(|| {
+<a href=#391 id=391 data-nosnippet>391</a>            <span class="comment">// The public PlotMS task defaults to the middle selected buffer channel.
+<a href=#392 id=392 data-nosnippet>392</a>            // The msexplore request defaults to the arithmetic centre of the window.
+<a href=#393 id=393 data-nosnippet>393</a>            </span>plotms_rest_bin
+<a href=#394 id=394 data-nosnippet>394</a>                .and_then(|bin| mean_bin_frequency_hz(<span class="kw-2">&amp;</span>channel_frequencies_hz, bin))
+<a href=#395 id=395 data-nosnippet>395</a>                .unwrap_or_else(|| {
+<a href=#396 id=396 data-nosnippet>396</a>                    channel_frequencies_hz.iter().sum::&lt;f64&gt;() / channel_frequencies_hz.len() <span class="kw">as </span>f64
+<a href=#397 id=397 data-nosnippet>397</a>                })
+<a href=#398 id=398 data-nosnippet>398</a>        });
+<a href=#399 id=399 data-nosnippet>399</a>    <span class="kw">let </span>doppler_ref = parse_velocity_definition(<span class="kw-2">&amp;</span>spec.transforms.veldef)<span class="question-mark">?</span>;
+<a href=#400 id=400 data-nosnippet>400</a>    <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(SpectralContext {
+<a href=#401 id=401 data-nosnippet>401</a>        channel_frequencies_hz,
+<a href=#402 id=402 data-nosnippet>402</a>        rest_frequency_hz,
+<a href=#403 id=403 data-nosnippet>403</a>        doppler_ref,
+<a href=#404 id=404 data-nosnippet>404</a>    }))
+<a href=#405 id=405 data-nosnippet>405</a>}
+<a href=#406 id=406 data-nosnippet>406</a>
+<a href=#407 id=407 data-nosnippet>407</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>time_reporting_frame(
+<a href=#408 id=408 data-nosnippet>408</a>    time_wavelengths: bool,
+<a href=#409 id=409 data-nosnippet>409</a>    requested_freqframe: <span class="prelude-ty">Option</span>&lt;FrequencyRef&gt;,
+<a href=#410 id=410 data-nosnippet>410</a>    row_numbers: <span class="kw-2">&amp;</span>[usize],
+<a href=#411 id=411 data-nosnippet>411</a>    time_bins: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>PlotTimeGroups&gt;,
+<a href=#412 id=412 data-nosnippet>412</a>    selected_data_desc_ids: <span class="kw-2">&amp;</span>[i32],
+<a href=#413 id=413 data-nosnippet>413</a>    data_description: <span class="kw-2">&amp;</span>MsDataDescription&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#414 id=414 data-nosnippet>414</a>    chan_freq: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>ChanFreqColumn&lt;<span class="lifetime">'_</span>&gt;&gt;,
+<a href=#415 id=415 data-nosnippet>415</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;FrequencyRef&gt;, String&gt; {
+<a href=#416 id=416 data-nosnippet>416</a>    <span class="kw">let </span>has_rows = !row_numbers.is_empty();
+<a href=#417 id=417 data-nosnippet>417</a>    <span class="prelude-val">Ok</span>(
+<a href=#418 id=418 data-nosnippet>418</a>        <span class="kw">if </span>time_wavelengths &amp;&amp; requested_freqframe.is_none() &amp;&amp; has_rows {
+<a href=#419 id=419 data-nosnippet>419</a>            <span class="kw">let </span>first_slot = time_bins
+<a href=#420 id=420 data-nosnippet>420</a>                .expect(<span class="string">"time wavelengths use the PlotMS iterator plan"</span>)
+<a href=#421 id=421 data-nosnippet>421</a>                .first_row_slot(<span class="number">0</span>);
+<a href=#422 id=422 data-nosnippet>422</a>            <span class="kw">let </span>first_ddid = usize::try_from(selected_data_desc_ids[first_slot])
+<a href=#423 id=423 data-nosnippet>423</a>                .map_err(|<span class="kw">_</span>| <span class="string">"Invalid DATA_DESC_ID for the first PlotMS buffer"</span>)<span class="question-mark">?</span>;
+<a href=#424 id=424 data-nosnippet>424</a>            <span class="kw">let </span>first_window = data_description
+<a href=#425 id=425 data-nosnippet>425</a>                .spectral_window_id(first_ddid)
+<a href=#426 id=426 data-nosnippet>426</a>                .map_err(|error| error.to_string())<span class="question-mark">?</span>;
+<a href=#427 id=427 data-nosnippet>427</a>            <span class="kw">let </span>first_window = usize::try_from(first_window)
+<a href=#428 id=428 data-nosnippet>428</a>                .map_err(|<span class="kw">_</span>| <span class="string">"Invalid SPECTRAL_WINDOW_ID for the first PlotMS buffer"</span>)<span class="question-mark">?</span>;
+<a href=#429 id=429 data-nosnippet>429</a>            <span class="prelude-val">Some</span>(
+<a href=#430 id=430 data-nosnippet>430</a>                chan_freq
+<a href=#431 id=431 data-nosnippet>431</a>                    .expect(<span class="string">"wavelength coordinates use channel frequencies"</span>)
+<a href=#432 id=432 data-nosnippet>432</a>                    .frequency_reference(first_window)
+<a href=#433 id=433 data-nosnippet>433</a>                    .map_err(|error| error.to_string())<span class="question-mark">?</span>,
+<a href=#434 id=434 data-nosnippet>434</a>            )
+<a href=#435 id=435 data-nosnippet>435</a>        } <span class="kw">else </span>{
+<a href=#436 id=436 data-nosnippet>436</a>            requested_freqframe
+<a href=#437 id=437 data-nosnippet>437</a>        },
+<a href=#438 id=438 data-nosnippet>438</a>    )
+<a href=#439 id=439 data-nosnippet>439</a>}
 </code></pre></div></section></main></body></html>

@@ -154,7 +154,7 @@
 <a href=#154 id=154 data-nosnippet>154</a>    <span class="kw">fn </span>default() -&gt; <span class="self">Self </span>{
 <a href=#155 id=155 data-nosnippet>155</a>        <span class="self">Self </span>{
 <a href=#156 id=156 data-nosnippet>156</a>            beam_set: ImageBeamSet::default(),
-<a href=#157 id=157 data-nosnippet>157</a>            image_type: ImageType::Undefined,
+<a href=#157 id=157 data-nosnippet>157</a>            image_type: <span class="self">Self</span>::default_image_type(),
 <a href=#158 id=158 data-nosnippet>158</a>            object_name: String::new(),
 <a href=#159 id=159 data-nosnippet>159</a>        }
 <a href=#160 id=160 data-nosnippet>160</a>    }
@@ -163,7 +163,7 @@
 <a href=#163 id=163 data-nosnippet>163</a><span class="kw">impl </span>ImageInfo {
 <a href=#164 id=164 data-nosnippet>164</a>    <span class="doccomment">/// Returns the default image type used by casacore.
 <a href=#165 id=165 data-nosnippet>165</a>    </span><span class="kw">pub fn </span>default_image_type() -&gt; ImageType {
-<a href=#166 id=166 data-nosnippet>166</a>        ImageType::Undefined
+<a href=#166 id=166 data-nosnippet>166</a>        ImageType::Intensity
 <a href=#167 id=167 data-nosnippet>167</a>    }
 <a href=#168 id=168 data-nosnippet>168</a>
 <a href=#169 id=169 data-nosnippet>169</a>    <span class="doccomment">/// Returns the default object name used by casacore.

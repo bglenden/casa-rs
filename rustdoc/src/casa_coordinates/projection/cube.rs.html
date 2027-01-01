@@ -126,7 +126,7 @@
 <a href=#126 id=126 data-nosnippet>126</a>    </span>} <span class="kw">else </span>{
 <a href=#127 id=127 data-nosnippet>127</a>        <span class="number">1e-12
 <a href=#128 id=128 data-nosnippet>128</a>    </span>};
-<a href=#129 id=129 data-nosnippet>129</a>    <span class="kw">if </span>x.abs() &gt; <span class="number">1.0 </span>+ tolerance || y.abs() &gt; <span class="number">1.0 </span>+ tolerance {
+<a href=#129 id=129 data-nosnippet>129</a>    <span class="kw">if </span>!x.is_finite() || !y.is_finite() || x.abs() &gt; <span class="number">1.0 </span>+ tolerance || y.abs() &gt; <span class="number">1.0 </span>+ tolerance {
 <a href=#130 id=130 data-nosnippet>130</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(boundary(kind));
 <a href=#131 id=131 data-nosnippet>131</a>    }
 <a href=#132 id=132 data-nosnippet>132</a>    <span class="kw">let </span>(x_offset, y_offset) = face.offset();
@@ -321,5 +321,38 @@
 <a href=#321 id=321 data-nosnippet>321</a>            <span class="macro">assert_eq!</span>(canonical, alias, <span class="string">"{kind:?}"</span>);
 <a href=#322 id=322 data-nosnippet>322</a>        }
 <a href=#323 id=323 data-nosnippet>323</a>    }
-<a href=#324 id=324 data-nosnippet>324</a>}
+<a href=#324 id=324 data-nosnippet>324</a>
+<a href=#325 id=325 data-nosnippet>325</a>    <span class="attr">#[test]
+<a href=#326 id=326 data-nosnippet>326</a>    </span><span class="kw">fn </span>cube_rejects_nan_and_roundtrips_all_six_faces() {
+<a href=#327 id=327 data-nosnippet>327</a>        <span class="kw">for </span>kind <span class="kw">in </span>[
+<a href=#328 id=328 data-nosnippet>328</a>            ProjectionType::TSC,
+<a href=#329 id=329 data-nosnippet>329</a>            ProjectionType::CSC,
+<a href=#330 id=330 data-nosnippet>330</a>            ProjectionType::QSC,
+<a href=#331 id=331 data-nosnippet>331</a>        ] {
+<a href=#332 id=332 data-nosnippet>332</a>            <span class="macro">assert!</span>(project(kind, f64::NAN, <span class="number">0.0</span>).is_err());
+<a href=#333 id=333 data-nosnippet>333</a>            <span class="macro">assert!</span>(deproject(kind, f64::NAN, <span class="number">0.0</span>).is_err());
+<a href=#334 id=334 data-nosnippet>334</a>            <span class="kw">let </span>tol = <span class="kw">if </span>kind == ProjectionType::CSC {
+<a href=#335 id=335 data-nosnippet>335</a>                <span class="number">5e-4
+<a href=#336 id=336 data-nosnippet>336</a>            </span>} <span class="kw">else </span>{
+<a href=#337 id=337 data-nosnippet>337</a>                <span class="number">1e-12
+<a href=#338 id=338 data-nosnippet>338</a>            </span>};
+<a href=#339 id=339 data-nosnippet>339</a>            <span class="kw">for </span>(phi, theta) <span class="kw">in </span>[
+<a href=#340 id=340 data-nosnippet>340</a>                (<span class="number">0.2</span>, <span class="number">1.3</span>),
+<a href=#341 id=341 data-nosnippet>341</a>                (<span class="number">0.2</span>, <span class="number">0.1</span>),
+<a href=#342 id=342 data-nosnippet>342</a>                (<span class="number">1.4</span>, <span class="number">0.1</span>),
+<a href=#343 id=343 data-nosnippet>343</a>                (<span class="number">3.0</span>, <span class="number">0.1</span>),
+<a href=#344 id=344 data-nosnippet>344</a>                (-<span class="number">1.4</span>, <span class="number">0.1</span>),
+<a href=#345 id=345 data-nosnippet>345</a>                (<span class="number">0.2</span>, -<span class="number">1.3</span>),
+<a href=#346 id=346 data-nosnippet>346</a>            ] {
+<a href=#347 id=347 data-nosnippet>347</a>                <span class="kw">let </span>(x, y) = project(kind, phi, theta).unwrap();
+<a href=#348 id=348 data-nosnippet>348</a>                <span class="kw">let </span>(phi2, theta2) = deproject(kind, x, y).unwrap();
+<a href=#349 id=349 data-nosnippet>349</a>                <span class="macro">assert!</span>((phi2 - phi).abs() &lt; tol, <span class="string">"{kind:?}: {phi} -&gt; {phi2}"</span>);
+<a href=#350 id=350 data-nosnippet>350</a>                <span class="macro">assert!</span>(
+<a href=#351 id=351 data-nosnippet>351</a>                    (theta2 - theta).abs() &lt; tol,
+<a href=#352 id=352 data-nosnippet>352</a>                    <span class="string">"{kind:?}: {theta} -&gt; {theta2}"
+<a href=#353 id=353 data-nosnippet>353</a>                </span>);
+<a href=#354 id=354 data-nosnippet>354</a>            }
+<a href=#355 id=355 data-nosnippet>355</a>        }
+<a href=#356 id=356 data-nosnippet>356</a>    }
+<a href=#357 id=357 data-nosnippet>357</a>}
 </code></pre></div></section></main></body></html>

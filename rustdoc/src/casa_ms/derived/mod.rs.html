@@ -43,4 +43,49 @@
 <a href=#43 id=43 data-nosnippet>43</a>        frame,
 <a href=#44 id=44 data-nosnippet>44</a>    ))
 <a href=#45 id=45 data-nosnippet>45</a>}
+<a href=#46 id=46 data-nosnippet>46</a>
+<a href=#47 id=47 data-nosnippet>47</a><span class="attr">#[cfg(test)]
+<a href=#48 id=48 data-nosnippet>48</a></span><span class="kw">mod </span>tests {
+<a href=#49 id=49 data-nosnippet>49</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#50 id=50 data-nosnippet>50</a>
+<a href=#51 id=51 data-nosnippet>51</a>    <span class="attr">#[test]
+<a href=#52 id=52 data-nosnippet>52</a>    </span><span class="kw">fn </span>parse_phase_direction_handles_default_explicit_and_sexagesimal_forms() {
+<a href=#53 id=53 data-nosnippet>53</a>        <span class="kw">let </span>default_j2000 = parse_phase_direction(<span class="string">"180deg -30deg"</span>).expect(<span class="string">"2-token J2000"</span>);
+<a href=#54 id=54 data-nosnippet>54</a>        <span class="macro">assert_eq!</span>(default_j2000.refer(), DirectionRef::J2000);
+<a href=#55 id=55 data-nosnippet>55</a>        <span class="kw">let </span>(ra, dec) = default_j2000.as_angles();
+<a href=#56 id=56 data-nosnippet>56</a>        <span class="macro">assert!</span>((ra - std::f64::consts::PI).abs() &lt; <span class="number">1e-12</span>);
+<a href=#57 id=57 data-nosnippet>57</a>        <span class="macro">assert!</span>((dec - (-<span class="number">30.0_f64</span>).to_radians()).abs() &lt; <span class="number">1e-12</span>);
+<a href=#58 id=58 data-nosnippet>58</a>
+<a href=#59 id=59 data-nosnippet>59</a>        <span class="kw">let </span>icrs = parse_phase_direction(<span class="string">"ICRS 12:30:00 +45.00.00"</span>).expect(<span class="string">"sexagesimal ICRS"</span>);
+<a href=#60 id=60 data-nosnippet>60</a>        <span class="macro">assert_eq!</span>(icrs.refer(), DirectionRef::ICRS);
+<a href=#61 id=61 data-nosnippet>61</a>        <span class="kw">let </span>(ra, dec) = icrs.as_angles();
+<a href=#62 id=62 data-nosnippet>62</a>        <span class="macro">assert!</span>((ra - <span class="number">187.5_f64</span>.to_radians()).abs() &lt; <span class="number">1e-12</span>);
+<a href=#63 id=63 data-nosnippet>63</a>        <span class="macro">assert!</span>((dec - <span class="number">45.0_f64</span>.to_radians()).abs() &lt; <span class="number">1e-12</span>);
+<a href=#64 id=64 data-nosnippet>64</a>
+<a href=#65 id=65 data-nosnippet>65</a>        <span class="kw">let </span>galactic = parse_phase_direction(<span class="string">"GALACTIC 1.25rad -0.5rad"</span>).expect(<span class="string">"galactic"</span>);
+<a href=#66 id=66 data-nosnippet>66</a>        <span class="macro">assert_eq!</span>(galactic.refer(), DirectionRef::GALACTIC);
+<a href=#67 id=67 data-nosnippet>67</a>        <span class="kw">let </span>(lon, lat) = galactic.as_angles();
+<a href=#68 id=68 data-nosnippet>68</a>        <span class="macro">assert!</span>((lon - <span class="number">1.25</span>).abs() &lt; <span class="number">1e-12</span>);
+<a href=#69 id=69 data-nosnippet>69</a>        <span class="macro">assert!</span>((lat - (-<span class="number">0.5</span>)).abs() &lt; <span class="number">1e-12</span>);
+<a href=#70 id=70 data-nosnippet>70</a>    }
+<a href=#71 id=71 data-nosnippet>71</a>
+<a href=#72 id=72 data-nosnippet>72</a>    <span class="attr">#[test]
+<a href=#73 id=73 data-nosnippet>73</a>    </span><span class="kw">fn </span>parse_phase_direction_rejects_malformed_unknown_and_non_finite_inputs() {
+<a href=#74 id=74 data-nosnippet>74</a>        <span class="kw">for </span>bad <span class="kw">in </span>[
+<a href=#75 id=75 data-nosnippet>75</a>            <span class="string">""</span>,
+<a href=#76 id=76 data-nosnippet>76</a>            <span class="string">"10deg"</span>,
+<a href=#77 id=77 data-nosnippet>77</a>            <span class="string">"J2000 10deg 20deg extra"</span>,
+<a href=#78 id=78 data-nosnippet>78</a>            <span class="string">"UNKNOWN_FRAME 10deg 20deg"</span>,
+<a href=#79 id=79 data-nosnippet>79</a>            <span class="string">"J2000 10m 20deg"</span>,
+<a href=#80 id=80 data-nosnippet>80</a>            <span class="string">"J2000 10deg 20s"</span>,
+<a href=#81 id=81 data-nosnippet>81</a>            <span class="string">"J2000 NaNrad 0rad"</span>,
+<a href=#82 id=82 data-nosnippet>82</a>            <span class="string">"J2000 0rad infrad"</span>,
+<a href=#83 id=83 data-nosnippet>83</a>        ] {
+<a href=#84 id=84 data-nosnippet>84</a>            <span class="macro">assert!</span>(
+<a href=#85 id=85 data-nosnippet>85</a>                parse_phase_direction(bad).is_none(),
+<a href=#86 id=86 data-nosnippet>86</a>                <span class="string">"should reject {bad:?}"
+<a href=#87 id=87 data-nosnippet>87</a>            </span>);
+<a href=#88 id=88 data-nosnippet>88</a>        }
+<a href=#89 id=89 data-nosnippet>89</a>    }
+<a href=#90 id=90 data-nosnippet>90</a>}
 </code></pre></div></section></main></body></html>

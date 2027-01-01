@@ -861,13 +861,16 @@ cycles:
   <code>plan_wstack_residency</code> binary-searches the largest bounded
   <code>StreamingChunks</code> size <code>M</code> whose exact <code>wstack_pass_owners</code> total fits
   within budget, summing linear <code>NormalImages</code> across chunks. Uncached
-  final passes that write <code>savemodel='modelcolumn'</code> execute residual
-  gridding and block writeback inside a single <code>source.begin</code> traversal
-  (with <code>M &gt;= min(max_samples, max(65_536, block_samples))</code>), charging
-  the chunk's bounded buffered blocks (<code>ceil(M / block_samples)</code>
-  <code>NativeBlock</code>s) and single-block output scratch via
-  <code>wstack_write_chunk_block_bytes</code> under <code>OwnerBytes::visibilities</code>.
-  (Amended 2026-12-23, #2838.)</p>
+  final passes and mandatory fresh predictions (after dropping any
+  unusable retained store before admission) that write
+  <code>savemodel='modelcolumn'</code> execute inside a single <code>source.begin</code>
+  traversal (with <code>M &gt;= min(max_samples, max(65_536, block_samples))</code>),
+  charging the chunk's bounded buffered blocks (<code>ceil(M / block_samples)</code>
+  <code>NativeBlock</code>s plus <code>Vec&lt;NativeBlock&gt;</code> headers), single-block output
+  scratch, and write-back provenance <code>VecDeque</code> (<code>WStackWriteQueue</code>:
+  power-of-two ring slots, per-block provenance, and all partition
+  transitions including empty partitions) under <code>OwnerBytes::visibilities</code>.
+  (Amended 2026-12-23, #2838; 2026-12-30, #2980.)</p>
 </li>
 </ol>
 <h3 id="metal-ring-slot-bin_tile-scratch-counting-law-2837-wave-2">Metal ring-slot <code>bin_tile</code> scratch counting law (#2837 Wave 2)<a class="headerlink" href="#metal-ring-slot-bin_tile-scratch-counting-law-2837-wave-2" title="Permanent link">&para;</a></h3>

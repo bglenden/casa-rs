@@ -193,59 +193,113 @@
 <a href=#193 id=193 data-nosnippet>193</a>                     device const cell_noise_term *terms [[buffer(2)]],
 <a href=#194 id=194 data-nosnippet>194</a>                     constant cell_noise_params &amp;p [[buffer(3)]],
 <a href=#195 id=195 data-nosnippet>195</a>                     uint index [[thread_position_in_grid]]) {{
-<a href=#196 id=196 data-nosnippet>196</a>    uint pairs = (p.correlations + 1u) / 2u;
-<a href=#197 id=197 data-nosnippet>197</a>    uint per_row = p.channels * pairs;
-<a href=#198 id=198 data-nosnippet>198</a>    if (index &gt;= p.rows * per_row) {{
+<a href=#196 id=196 data-nosnippet>196</a>    uint pairs = (p.correlations / 2u) + (p.correlations &amp; 1u);
+<a href=#197 id=197 data-nosnippet>197</a>    ulong per_row = ulong(p.channels) * ulong(pairs);
+<a href=#198 id=198 data-nosnippet>198</a>    if (ulong(index) &gt;= ulong(p.rows) * per_row) {{
 <a href=#199 id=199 data-nosnippet>199</a>        return;
 <a href=#200 id=200 data-nosnippet>200</a>    }}
-<a href=#201 id=201 data-nosnippet>201</a>    uint position = index / per_row;
-<a href=#202 id=202 data-nosnippet>202</a>    uint channel = (index % per_row) / pairs;
-<a href=#203 id=203 data-nosnippet>203</a>    uint pair = index % pairs;
-<a href=#204 id=204 data-nosnippet>204</a>    cell_noise_row row = rows[position];
-<a href=#205 id=205 data-nosnippet>205</a>    bool both = p.correlations - 2u * pair &gt;= 2u;
-<a href=#206 id=206 data-nosnippet>206</a>    ulong at = (ulong(position) * p.channels + channel) * p.correlations + 2u * pair;
-<a href=#207 id=207 data-nosnippet>207</a>    uint4 counter = uint4(row.row_low, row.row_high, channel, pair);
-<a href=#208 id=208 data-nosnippet>208</a>    for (uint term = 0; term &lt; p.terms; ++term) {{
-<a href=#209 id=209 data-nosnippet>209</a>        cell_noise_term t = terms[term];
-<a href=#210 id=210 data-nosnippet>210</a>        if (t.sigma == 0.0f) {{
-<a href=#211 id=211 data-nosnippet>211</a>            continue;
-<a href=#212 id=212 data-nosnippet>212</a>        }}
-<a href=#213 id=213 data-nosnippet>213</a>        uint4 words = cell_noise_philox(counter, uint2(t.key0, t.key1));
-<a href=#214 id=214 data-nosnippet>214</a>        float scaled0 = cell_noise_radius(words.x) * t.sigma;
-<a href=#215 id=215 data-nosnippet>215</a>        float2 sc0 = cell_noise_sin_cos(words.y);
-<a href=#216 id=216 data-nosnippet>216</a>        float2 sample0 = cells[at];
-<a href=#217 id=217 data-nosnippet>217</a>        sample0.x += scaled0 * sc0.y;
-<a href=#218 id=218 data-nosnippet>218</a>        if (row.autocorrelation == 0u) {{
-<a href=#219 id=219 data-nosnippet>219</a>            sample0.y += scaled0 * sc0.x;
-<a href=#220 id=220 data-nosnippet>220</a>        }}
-<a href=#221 id=221 data-nosnippet>221</a>        cells[at] = sample0;
-<a href=#222 id=222 data-nosnippet>222</a>        if (both) {{
-<a href=#223 id=223 data-nosnippet>223</a>            float scaled1 = cell_noise_radius(words.z) * t.sigma;
-<a href=#224 id=224 data-nosnippet>224</a>            float2 sc1 = cell_noise_sin_cos(words.w);
-<a href=#225 id=225 data-nosnippet>225</a>            float2 sample1 = cells[at + 1];
-<a href=#226 id=226 data-nosnippet>226</a>            sample1.x += scaled1 * sc1.y;
-<a href=#227 id=227 data-nosnippet>227</a>            if (row.autocorrelation == 0u) {{
-<a href=#228 id=228 data-nosnippet>228</a>                sample1.y += scaled1 * sc1.x;
-<a href=#229 id=229 data-nosnippet>229</a>            }}
-<a href=#230 id=230 data-nosnippet>230</a>            cells[at + 1] = sample1;
-<a href=#231 id=231 data-nosnippet>231</a>        }}
-<a href=#232 id=232 data-nosnippet>232</a>    }}
-<a href=#233 id=233 data-nosnippet>233</a>}}
-<a href=#234 id=234 data-nosnippet>234</a>"#</span>,
-<a href=#235 id=235 data-nosnippet>235</a>        word_scale = bits(WORD_SCALE),
-<a href=#236 id=236 data-nosnippet>236</a>        octant_scale = bits(<span class="number">1.0 </span>/ OCTANT_WORDS <span class="kw">as </span>f32),
-<a href=#237 id=237 data-nosnippet>237</a>        octant_words = OCTANT_WORDS,
-<a href=#238 id=238 data-nosnippet>238</a>        sqrt_half = SQRT_HALF_WORD,
-<a href=#239 id=239 data-nosnippet>239</a>        ln2_high = bits(LN_2_HIGH),
-<a href=#240 id=240 data-nosnippet>240</a>        ln2_low = bits(LN_2_LOW),
-<a href=#241 id=241 data-nosnippet>241</a>        atanh = list(<span class="kw-2">&amp;</span>ATANH),
-<a href=#242 id=242 data-nosnippet>242</a>        sine = list(<span class="kw-2">&amp;</span>SINE),
-<a href=#243 id=243 data-nosnippet>243</a>        cosine = list(<span class="kw-2">&amp;</span>COSINE),
-<a href=#244 id=244 data-nosnippet>244</a>        weyl0 = WEYL[<span class="number">0</span>],
-<a href=#245 id=245 data-nosnippet>245</a>        weyl1 = WEYL[<span class="number">1</span>],
-<a href=#246 id=246 data-nosnippet>246</a>        mult0 = MULTIPLIERS[<span class="number">0</span>],
-<a href=#247 id=247 data-nosnippet>247</a>        mult1 = MULTIPLIERS[<span class="number">1</span>],
-<a href=#248 id=248 data-nosnippet>248</a>        kernel = METAL_KERNEL,
-<a href=#249 id=249 data-nosnippet>249</a>    )
-<a href=#250 id=250 data-nosnippet>250</a>}
+<a href=#201 id=201 data-nosnippet>201</a>    uint position = uint(ulong(index) / per_row);
+<a href=#202 id=202 data-nosnippet>202</a>    uint rem = uint(ulong(index) % per_row);
+<a href=#203 id=203 data-nosnippet>203</a>    uint channel = rem / pairs;
+<a href=#204 id=204 data-nosnippet>204</a>    uint pair = rem % pairs;
+<a href=#205 id=205 data-nosnippet>205</a>    cell_noise_row row = rows[position];
+<a href=#206 id=206 data-nosnippet>206</a>    bool both = p.correlations - 2u * pair &gt;= 2u;
+<a href=#207 id=207 data-nosnippet>207</a>    ulong at = (ulong(position) * p.channels + channel) * p.correlations + 2u * pair;
+<a href=#208 id=208 data-nosnippet>208</a>    uint4 counter = uint4(row.row_low, row.row_high, channel, pair);
+<a href=#209 id=209 data-nosnippet>209</a>    for (uint term = 0; term &lt; p.terms; ++term) {{
+<a href=#210 id=210 data-nosnippet>210</a>        cell_noise_term t = terms[term];
+<a href=#211 id=211 data-nosnippet>211</a>        if (t.sigma == 0.0f) {{
+<a href=#212 id=212 data-nosnippet>212</a>            continue;
+<a href=#213 id=213 data-nosnippet>213</a>        }}
+<a href=#214 id=214 data-nosnippet>214</a>        uint4 words = cell_noise_philox(counter, uint2(t.key0, t.key1));
+<a href=#215 id=215 data-nosnippet>215</a>        float scaled0 = cell_noise_radius(words.x) * t.sigma;
+<a href=#216 id=216 data-nosnippet>216</a>        float2 sc0 = cell_noise_sin_cos(words.y);
+<a href=#217 id=217 data-nosnippet>217</a>        float2 sample0 = cells[at];
+<a href=#218 id=218 data-nosnippet>218</a>        sample0.x += scaled0 * sc0.y;
+<a href=#219 id=219 data-nosnippet>219</a>        if (row.autocorrelation == 0u) {{
+<a href=#220 id=220 data-nosnippet>220</a>            sample0.y += scaled0 * sc0.x;
+<a href=#221 id=221 data-nosnippet>221</a>        }}
+<a href=#222 id=222 data-nosnippet>222</a>        cells[at] = sample0;
+<a href=#223 id=223 data-nosnippet>223</a>        if (both) {{
+<a href=#224 id=224 data-nosnippet>224</a>            float scaled1 = cell_noise_radius(words.z) * t.sigma;
+<a href=#225 id=225 data-nosnippet>225</a>            float2 sc1 = cell_noise_sin_cos(words.w);
+<a href=#226 id=226 data-nosnippet>226</a>            float2 sample1 = cells[at + 1];
+<a href=#227 id=227 data-nosnippet>227</a>            sample1.x += scaled1 * sc1.y;
+<a href=#228 id=228 data-nosnippet>228</a>            if (row.autocorrelation == 0u) {{
+<a href=#229 id=229 data-nosnippet>229</a>                sample1.y += scaled1 * sc1.x;
+<a href=#230 id=230 data-nosnippet>230</a>            }}
+<a href=#231 id=231 data-nosnippet>231</a>            cells[at + 1] = sample1;
+<a href=#232 id=232 data-nosnippet>232</a>        }}
+<a href=#233 id=233 data-nosnippet>233</a>    }}
+<a href=#234 id=234 data-nosnippet>234</a>}}
+<a href=#235 id=235 data-nosnippet>235</a>"#</span>,
+<a href=#236 id=236 data-nosnippet>236</a>        word_scale = bits(WORD_SCALE),
+<a href=#237 id=237 data-nosnippet>237</a>        octant_scale = bits(<span class="number">1.0 </span>/ OCTANT_WORDS <span class="kw">as </span>f32),
+<a href=#238 id=238 data-nosnippet>238</a>        octant_words = OCTANT_WORDS,
+<a href=#239 id=239 data-nosnippet>239</a>        sqrt_half = SQRT_HALF_WORD,
+<a href=#240 id=240 data-nosnippet>240</a>        ln2_high = bits(LN_2_HIGH),
+<a href=#241 id=241 data-nosnippet>241</a>        ln2_low = bits(LN_2_LOW),
+<a href=#242 id=242 data-nosnippet>242</a>        atanh = list(<span class="kw-2">&amp;</span>ATANH),
+<a href=#243 id=243 data-nosnippet>243</a>        sine = list(<span class="kw-2">&amp;</span>SINE),
+<a href=#244 id=244 data-nosnippet>244</a>        cosine = list(<span class="kw-2">&amp;</span>COSINE),
+<a href=#245 id=245 data-nosnippet>245</a>        weyl0 = WEYL[<span class="number">0</span>],
+<a href=#246 id=246 data-nosnippet>246</a>        weyl1 = WEYL[<span class="number">1</span>],
+<a href=#247 id=247 data-nosnippet>247</a>        mult0 = MULTIPLIERS[<span class="number">0</span>],
+<a href=#248 id=248 data-nosnippet>248</a>        mult1 = MULTIPLIERS[<span class="number">1</span>],
+<a href=#249 id=249 data-nosnippet>249</a>        kernel = METAL_KERNEL,
+<a href=#250 id=250 data-nosnippet>250</a>    )
+<a href=#251 id=251 data-nosnippet>251</a>}
+<a href=#252 id=252 data-nosnippet>252</a>
+<a href=#253 id=253 data-nosnippet>253</a><span class="attr">#[cfg(test)]
+<a href=#254 id=254 data-nosnippet>254</a></span><span class="kw">mod </span>tests {
+<a href=#255 id=255 data-nosnippet>255</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#256 id=256 data-nosnippet>256</a>
+<a href=#257 id=257 data-nosnippet>257</a>    <span class="attr">#[test]
+<a href=#258 id=258 data-nosnippet>258</a>    </span><span class="kw">fn </span>metal_repr_c_structs_match_msl_abi_layouts() {
+<a href=#259 id=259 data-nosnippet>259</a>        <span class="macro">assert_eq!</span>(size_of::&lt;MetalNoiseRow&gt;(), <span class="number">12</span>);
+<a href=#260 id=260 data-nosnippet>260</a>        <span class="macro">assert_eq!</span>(align_of::&lt;MetalNoiseRow&gt;(), <span class="number">4</span>);
+<a href=#261 id=261 data-nosnippet>261</a>        <span class="macro">assert_eq!</span>(<span class="macro">std::mem::offset_of!</span>(MetalNoiseRow, row), <span class="number">0</span>);
+<a href=#262 id=262 data-nosnippet>262</a>        <span class="macro">assert_eq!</span>(<span class="macro">std::mem::offset_of!</span>(MetalNoiseRow, autocorrelation), <span class="number">8</span>);
+<a href=#263 id=263 data-nosnippet>263</a>
+<a href=#264 id=264 data-nosnippet>264</a>        <span class="macro">assert_eq!</span>(size_of::&lt;MetalNoiseTerm&gt;(), <span class="number">12</span>);
+<a href=#265 id=265 data-nosnippet>265</a>        <span class="macro">assert_eq!</span>(align_of::&lt;MetalNoiseTerm&gt;(), <span class="number">4</span>);
+<a href=#266 id=266 data-nosnippet>266</a>        <span class="macro">assert_eq!</span>(<span class="macro">std::mem::offset_of!</span>(MetalNoiseTerm, key), <span class="number">0</span>);
+<a href=#267 id=267 data-nosnippet>267</a>        <span class="macro">assert_eq!</span>(<span class="macro">std::mem::offset_of!</span>(MetalNoiseTerm, sigma), <span class="number">8</span>);
+<a href=#268 id=268 data-nosnippet>268</a>
+<a href=#269 id=269 data-nosnippet>269</a>        <span class="macro">assert_eq!</span>(size_of::&lt;MetalNoiseParams&gt;(), <span class="number">16</span>);
+<a href=#270 id=270 data-nosnippet>270</a>        <span class="macro">assert_eq!</span>(align_of::&lt;MetalNoiseParams&gt;(), <span class="number">4</span>);
+<a href=#271 id=271 data-nosnippet>271</a>        <span class="macro">assert_eq!</span>(<span class="macro">std::mem::offset_of!</span>(MetalNoiseParams, rows), <span class="number">0</span>);
+<a href=#272 id=272 data-nosnippet>272</a>        <span class="macro">assert_eq!</span>(<span class="macro">std::mem::offset_of!</span>(MetalNoiseParams, channels), <span class="number">4</span>);
+<a href=#273 id=273 data-nosnippet>273</a>        <span class="macro">assert_eq!</span>(<span class="macro">std::mem::offset_of!</span>(MetalNoiseParams, correlations), <span class="number">8</span>);
+<a href=#274 id=274 data-nosnippet>274</a>        <span class="macro">assert_eq!</span>(<span class="macro">std::mem::offset_of!</span>(MetalNoiseParams, terms), <span class="number">12</span>);
+<a href=#275 id=275 data-nosnippet>275</a>    }
+<a href=#276 id=276 data-nosnippet>276</a>
+<a href=#277 id=277 data-nosnippet>277</a>    <span class="attr">#[test]
+<a href=#278 id=278 data-nosnippet>278</a>    </span><span class="kw">fn </span>metal_source_emits_exact_cpu_constants_and_contract_off_pragma() {
+<a href=#279 id=279 data-nosnippet>279</a>        <span class="kw">let </span>src = metal_source();
+<a href=#280 id=280 data-nosnippet>280</a>        <span class="macro">assert!</span>(src.contains(<span class="string">"#pragma METAL fp contract(off)"</span>));
+<a href=#281 id=281 data-nosnippet>281</a>        <span class="macro">assert!</span>(src.contains(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"kernel void {METAL_KERNEL}("</span>)));
+<a href=#282 id=282 data-nosnippet>282</a>        <span class="macro">assert!</span>(src.contains(<span class="string">"uint pairs = (p.correlations / 2u) + (p.correlations &amp; 1u);"</span>));
+<a href=#283 id=283 data-nosnippet>283</a>        <span class="macro">assert!</span>(src.contains(<span class="string">"ulong per_row = ulong(p.channels) * ulong(pairs);"</span>));
+<a href=#284 id=284 data-nosnippet>284</a>        <span class="kw">for </span>value <span class="kw">in </span>[WORD_SCALE, <span class="number">1.0 </span>/ OCTANT_WORDS <span class="kw">as </span>f32, LN_2_HIGH, LN_2_LOW]
+<a href=#285 id=285 data-nosnippet>285</a>            .into_iter()
+<a href=#286 id=286 data-nosnippet>286</a>            .chain(ATANH)
+<a href=#287 id=287 data-nosnippet>287</a>            .chain(SINE)
+<a href=#288 id=288 data-nosnippet>288</a>            .chain(COSINE)
+<a href=#289 id=289 data-nosnippet>289</a>        {
+<a href=#290 id=290 data-nosnippet>290</a>            <span class="kw">let </span>needle = <span class="macro">format!</span>(<span class="string">"as_type&lt;float&gt;(0x{:08X}u)"</span>, value.to_bits());
+<a href=#291 id=291 data-nosnippet>291</a>            <span class="macro">assert!</span>(src.contains(<span class="kw-2">&amp;</span>needle), <span class="string">"missing constant {needle}"</span>);
+<a href=#292 id=292 data-nosnippet>292</a>        }
+<a href=#293 id=293 data-nosnippet>293</a>        <span class="kw">for </span>constant <span class="kw">in </span>[
+<a href=#294 id=294 data-nosnippet>294</a>            OCTANT_WORDS,
+<a href=#295 id=295 data-nosnippet>295</a>            SQRT_HALF_WORD,
+<a href=#296 id=296 data-nosnippet>296</a>            WEYL[<span class="number">0</span>],
+<a href=#297 id=297 data-nosnippet>297</a>            WEYL[<span class="number">1</span>],
+<a href=#298 id=298 data-nosnippet>298</a>            MULTIPLIERS[<span class="number">0</span>],
+<a href=#299 id=299 data-nosnippet>299</a>            MULTIPLIERS[<span class="number">1</span>],
+<a href=#300 id=300 data-nosnippet>300</a>        ] {
+<a href=#301 id=301 data-nosnippet>301</a>            <span class="macro">assert!</span>(src.contains(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"{constant}u"</span>)), <span class="string">"missing {constant}u"</span>);
+<a href=#302 id=302 data-nosnippet>302</a>        }
+<a href=#303 id=303 data-nosnippet>303</a>    }
+<a href=#304 id=304 data-nosnippet>304</a>}
 </code></pre></div></section></main></body></html>

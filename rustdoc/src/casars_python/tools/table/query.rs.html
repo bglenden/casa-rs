@@ -165,7 +165,7 @@
 <a href=#165 id=165 data-nosnippet>165</a>        source.select_rows_and_columns(row_indices, columns)<span class="question-mark">?
 <a href=#166 id=166 data-nosnippet>166</a>    </span>};
 <a href=#167 id=167 data-nosnippet>167</a>    replace_with(target, |staging| {
-<a href=#168 id=168 data-nosnippet>168</a>        view.save(TableOptions::new(staging))<span class="question-mark">?</span>;
+<a href=#168 id=168 data-nosnippet>168</a>        view.save_for_destination(TableOptions::new(staging), target)<span class="question-mark">?</span>;
 <a href=#169 id=169 data-nosnippet>169</a>        <span class="prelude-val">Ok</span>(())
 <a href=#170 id=170 data-nosnippet>170</a>    })
 <a href=#171 id=171 data-nosnippet>171</a>}

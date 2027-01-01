@@ -76,9 +76,9 @@
 <a href=#76 id=76 data-nosnippet>76</a>                Value::table_ref(strip_directory(tsys_path, destination)),
 <a href=#77 id=77 data-nosnippet>77</a>            );
 <a href=#78 id=78 data-nosnippet>78</a>        }
-<a href=#79 id=79 data-nosnippet>79</a>        lock.record_write();
-<a href=#80 id=80 data-nosnippet>80</a>        main.save_metadata_only(TableOptions::new(destination))
-<a href=#81 id=81 data-nosnippet>81</a>            .map_err(message)<span class="question-mark">?</span>;
+<a href=#79 id=79 data-nosnippet>79</a>        main.save_metadata_with_write_lock(TableOptions::new(destination), <span class="kw-2">&amp;</span>lock)
+<a href=#80 id=80 data-nosnippet>80</a>            .map_err(message)<span class="question-mark">?</span>;
+<a href=#81 id=81 data-nosnippet>81</a>        lock.record_write();
 <a href=#82 id=82 data-nosnippet>82</a>        lock.release().map_err(message)<span class="question-mark">?</span>;
 <a href=#83 id=83 data-nosnippet>83</a>    }
 <a href=#84 id=84 data-nosnippet>84</a>    <span class="prelude-val">Ok</span>(())

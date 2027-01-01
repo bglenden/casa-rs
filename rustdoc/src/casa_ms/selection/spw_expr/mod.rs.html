@@ -361,152 +361,164 @@
 <a href=#361 id=361 data-nosnippet>361</a>                        <span class="string">"spw selection: channel range {range:?} is outside its window"
 <a href=#362 id=362 data-nosnippet>362</a>                    </span>)));
 <a href=#363 id=363 data-nosnippet>363</a>                };
-<a href=#364 id=364 data-nosnippet>364</a>                <span class="kw">let </span>sum: f64 = window.chan_width_hz.iter().sum();
-<a href=#365 id=365 data-nosnippet>365</a>                <span class="prelude-val">Ok</span>(ChannelFrequencyRange {
-<a href=#366 id=366 data-nosnippet>366</a>                    spw_id: range.spw_id,
-<a href=#367 id=367 data-nosnippet>367</a>                    start_hz,
-<a href=#368 id=368 data-nosnippet>368</a>                    stop_hz,
-<a href=#369 id=369 data-nosnippet>369</a>                    step_hz: f64::from(range.step) * sum / window.chan_width_hz.len() <span class="kw">as </span>f64,
-<a href=#370 id=370 data-nosnippet>370</a>                })
-<a href=#371 id=371 data-nosnippet>371</a>            })
-<a href=#372 id=372 data-nosnippet>372</a>            .collect()
-<a href=#373 id=373 data-nosnippet>373</a>    }
-<a href=#374 id=374 data-nosnippet>374</a>
-<a href=#375 id=375 data-nosnippet>375</a>    <span class="doccomment">/// What CASA logs at `WARN` while resolving the expression: channels
-<a href=#376 id=376 data-nosnippet>376</a>    /// clamped to their window, frequency ranges that find no channel, and
-<a href=#377 id=377 data-nosnippet>377</a>    /// non-constant channel widths, worded as CASA words them (messages of
-<a href=#378 id=378 data-nosnippet>378</a>    /// one window list accumulate, as CASA's do).
-<a href=#379 id=379 data-nosnippet>379</a>    </span><span class="attr">#[must_use]
-<a href=#380 id=380 data-nosnippet>380</a>    </span><span class="kw">pub fn </span>warnings(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>[String] {
-<a href=#381 id=381 data-nosnippet>381</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.warnings
-<a href=#382 id=382 data-nosnippet>382</a>    }
-<a href=#383 id=383 data-nosnippet>383</a>
-<a href=#384 id=384 data-nosnippet>384</a>    <span class="doccomment">/// The heap bytes the selection owns: its lists and warning text.
+<a href=#364 id=364 data-nosnippet>364</a>                <span class="kw">if </span>window.chan_width_hz.is_empty() {
+<a href=#365 id=365 data-nosnippet>365</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(MsError::InvalidInput(<span class="macro">format!</span>(
+<a href=#366 id=366 data-nosnippet>366</a>                        <span class="string">"spw selection: SPECTRAL_WINDOW row {} has no channel widths"</span>,
+<a href=#367 id=367 data-nosnippet>367</a>                        range.spw_id
+<a href=#368 id=368 data-nosnippet>368</a>                    )));
+<a href=#369 id=369 data-nosnippet>369</a>                }
+<a href=#370 id=370 data-nosnippet>370</a>                <span class="kw">let </span>sum: f64 = window.chan_width_hz.iter().sum();
+<a href=#371 id=371 data-nosnippet>371</a>                <span class="prelude-val">Ok</span>(ChannelFrequencyRange {
+<a href=#372 id=372 data-nosnippet>372</a>                    spw_id: range.spw_id,
+<a href=#373 id=373 data-nosnippet>373</a>                    start_hz,
+<a href=#374 id=374 data-nosnippet>374</a>                    stop_hz,
+<a href=#375 id=375 data-nosnippet>375</a>                    step_hz: f64::from(range.step) * sum / window.chan_width_hz.len() <span class="kw">as </span>f64,
+<a href=#376 id=376 data-nosnippet>376</a>                })
+<a href=#377 id=377 data-nosnippet>377</a>            })
+<a href=#378 id=378 data-nosnippet>378</a>            .collect()
+<a href=#379 id=379 data-nosnippet>379</a>    }
+<a href=#380 id=380 data-nosnippet>380</a>
+<a href=#381 id=381 data-nosnippet>381</a>    <span class="doccomment">/// What CASA logs at `WARN` while resolving the expression: channels
+<a href=#382 id=382 data-nosnippet>382</a>    /// clamped to their window, frequency ranges that find no channel, and
+<a href=#383 id=383 data-nosnippet>383</a>    /// non-constant channel widths, worded as CASA words them (messages of
+<a href=#384 id=384 data-nosnippet>384</a>    /// one window list accumulate, as CASA's do).
 <a href=#385 id=385 data-nosnippet>385</a>    </span><span class="attr">#[must_use]
-<a href=#386 id=386 data-nosnippet>386</a>    </span><span class="kw">pub fn </span>allocated_bytes(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
-<a href=#387 id=387 data-nosnippet>387</a>        size_of_val::&lt;[usize]&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>.spw_ids)
-<a href=#388 id=388 data-nosnippet>388</a>            + size_of_val::&lt;[usize]&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>.data_description_ids)
-<a href=#389 id=389 data-nosnippet>389</a>            + size_of_val::&lt;[ChannelRange]&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>.channels)
-<a href=#390 id=390 data-nosnippet>390</a>            + <span class="self">self</span>.rows.as_deref().map_or(<span class="number">0</span>, size_of_val::&lt;[usize]&gt;)
-<a href=#391 id=391 data-nosnippet>391</a>            + size_of_val::&lt;[String]&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>.warnings)
-<a href=#392 id=392 data-nosnippet>392</a>            + <span class="self">self</span>.warnings.iter().map(String::capacity).sum::&lt;usize&gt;()
-<a href=#393 id=393 data-nosnippet>393</a>    }
-<a href=#394 id=394 data-nosnippet>394</a>}
-<a href=#395 id=395 data-nosnippet>395</a>
-<a href=#396 id=396 data-nosnippet>396</a><span class="doccomment">/// Resolve CASA spectral-window selection `text` against `windows`, the
-<a href=#397 id=397 data-nosnippet>397</a>/// SPECTRAL_WINDOW rows, and `descriptions`, the DATA_DESCRIPTION rows, in
-<a href=#398 id=398 data-nosnippet>398</a>/// row order. See the [module documentation](self) for the forms.
-<a href=#399 id=399 data-nosnippet>399</a>///
-<a href=#400 id=400 data-nosnippet>400</a>/// The empty string selects everything ([`SpwSelection::all`]), as
-<a href=#401 id=401 data-nosnippet>401</a>/// `MSSelection` skips an empty expression; text of only blanks is a syntax
-<a href=#402 id=402 data-nosnippet>402</a>/// error.
-<a href=#403 id=403 data-nosnippet>403</a>///
-<a href=#404 id=404 data-nosnippet>404</a>/// # Errors
+<a href=#386 id=386 data-nosnippet>386</a>    </span><span class="kw">pub fn </span>warnings(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>[String] {
+<a href=#387 id=387 data-nosnippet>387</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.warnings
+<a href=#388 id=388 data-nosnippet>388</a>    }
+<a href=#389 id=389 data-nosnippet>389</a>
+<a href=#390 id=390 data-nosnippet>390</a>    <span class="doccomment">/// The heap bytes the selection owns: its lists and warning text.
+<a href=#391 id=391 data-nosnippet>391</a>    </span><span class="attr">#[must_use]
+<a href=#392 id=392 data-nosnippet>392</a>    </span><span class="kw">pub fn </span>allocated_bytes(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
+<a href=#393 id=393 data-nosnippet>393</a>        size_of_val::&lt;[usize]&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>.spw_ids)
+<a href=#394 id=394 data-nosnippet>394</a>            + size_of_val::&lt;[usize]&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>.data_description_ids)
+<a href=#395 id=395 data-nosnippet>395</a>            + size_of_val::&lt;[ChannelRange]&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>.channels)
+<a href=#396 id=396 data-nosnippet>396</a>            + <span class="self">self</span>.rows.as_deref().map_or(<span class="number">0</span>, size_of_val::&lt;[usize]&gt;)
+<a href=#397 id=397 data-nosnippet>397</a>            + size_of_val::&lt;[String]&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>.warnings)
+<a href=#398 id=398 data-nosnippet>398</a>            + <span class="self">self</span>.warnings.iter().map(String::capacity).sum::&lt;usize&gt;()
+<a href=#399 id=399 data-nosnippet>399</a>    }
+<a href=#400 id=400 data-nosnippet>400</a>}
+<a href=#401 id=401 data-nosnippet>401</a>
+<a href=#402 id=402 data-nosnippet>402</a><span class="doccomment">/// Resolve CASA spectral-window selection `text` against `windows`, the
+<a href=#403 id=403 data-nosnippet>403</a>/// SPECTRAL_WINDOW rows, and `descriptions`, the DATA_DESCRIPTION rows, in
+<a href=#404 id=404 data-nosnippet>404</a>/// row order. See the [module documentation](self) for the forms.
 <a href=#405 id=405 data-nosnippet>405</a>///
-<a href=#406 id=406 data-nosnippet>406</a>/// [`MsError::InvalidInput`], worded as CASA's `MSSelectionSpwError`, for
-<a href=#407 id=407 data-nosnippet>407</a>/// any expression CASA refuses (see [Refusals](self#refusals)) and for the
-<a href=#408 id=408 data-nosnippet>408</a>/// cases listed under [Not ported](self#not-ported).
-<a href=#409 id=409 data-nosnippet>409</a></span><span class="kw">pub fn </span>resolve_spw_selector(
-<a href=#410 id=410 data-nosnippet>410</a>    windows: <span class="kw-2">&amp;</span>[SpectralWindowRow&lt;<span class="lifetime">'_</span>&gt;],
-<a href=#411 id=411 data-nosnippet>411</a>    descriptions: <span class="kw-2">&amp;</span>[DataDescriptionRow],
-<a href=#412 id=412 data-nosnippet>412</a>    text: <span class="kw-2">&amp;</span>str,
-<a href=#413 id=413 data-nosnippet>413</a>) -&gt; MsResult&lt;SpwSelection&gt; {
-<a href=#414 id=414 data-nosnippet>414</a>    resolve_spw(windows, descriptions, text, <span class="bool-val">false</span>)
-<a href=#415 id=415 data-nosnippet>415</a>}
-<a href=#416 id=416 data-nosnippet>416</a>
-<a href=#417 id=417 data-nosnippet>417</a><span class="kw">fn </span>resolve_spw(
-<a href=#418 id=418 data-nosnippet>418</a>    windows: <span class="kw-2">&amp;</span>[SpectralWindowRow&lt;<span class="lifetime">'_</span>&gt;],
-<a href=#419 id=419 data-nosnippet>419</a>    descriptions: <span class="kw-2">&amp;</span>[DataDescriptionRow],
-<a href=#420 id=420 data-nosnippet>420</a>    text: <span class="kw-2">&amp;</span>str,
-<a href=#421 id=421 data-nosnippet>421</a>    flagdata: bool,
-<a href=#422 id=422 data-nosnippet>422</a>) -&gt; MsResult&lt;SpwSelection&gt; {
-<a href=#423 id=423 data-nosnippet>423</a>    <span class="kw">if </span>text.is_empty() {
-<a href=#424 id=424 data-nosnippet>424</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(SpwSelection::all());
-<a href=#425 id=425 data-nosnippet>425</a>    }
-<a href=#426 id=426 data-nosnippet>426</a>    <span class="kw">let </span>refuse =
-<a href=#427 id=427 data-nosnippet>427</a>        |message: String| MsError::InvalidInput(<span class="macro">format!</span>(<span class="string">"spw selection {text:?}: {message}"</span>));
-<a href=#428 id=428 data-nosnippet>428</a>    <span class="kw">let </span>expression = grammar::parse(text).map_err(refuse)<span class="question-mark">?</span>;
-<a href=#429 id=429 data-nosnippet>429</a>    <span class="kw">let </span>resolved =
-<a href=#430 id=430 data-nosnippet>430</a>        actions::resolve(<span class="kw-2">&amp;</span>expression, windows, descriptions, flagdata).map_err(refuse)<span class="question-mark">?</span>;
-<a href=#431 id=431 data-nosnippet>431</a>    <span class="prelude-val">Ok</span>(SpwSelection {
-<a href=#432 id=432 data-nosnippet>432</a>        selects_all: <span class="bool-val">false</span>,
-<a href=#433 id=433 data-nosnippet>433</a>        spw_ids: resolved.spw_ids.into_boxed_slice(),
-<a href=#434 id=434 data-nosnippet>434</a>        data_description_ids: resolved.data_description_ids.into_boxed_slice(),
-<a href=#435 id=435 data-nosnippet>435</a>        channels: resolved.channels.into_boxed_slice(),
-<a href=#436 id=436 data-nosnippet>436</a>        rows: resolved.rows.map(Vec::into_boxed_slice),
-<a href=#437 id=437 data-nosnippet>437</a>        warnings: resolved.warnings.into_boxed_slice(),
-<a href=#438 id=438 data-nosnippet>438</a>    })
-<a href=#439 id=439 data-nosnippet>439</a>}
-<a href=#440 id=440 data-nosnippet>440</a>
-<a href=#441 id=441 data-nosnippet>441</a><span class="doccomment">/// The SPECTRAL_WINDOW columns spectral-window selection reads, owned.
-<a href=#442 id=442 data-nosnippet>442</a></span><span class="kw">struct </span>OwnedWindow {
-<a href=#443 id=443 data-nosnippet>443</a>    name: String,
-<a href=#444 id=444 data-nosnippet>444</a>    chan_freq_hz: Vec&lt;f64&gt;,
-<a href=#445 id=445 data-nosnippet>445</a>    chan_width_hz: Vec&lt;f64&gt;,
-<a href=#446 id=446 data-nosnippet>446</a>    ref_frequency_hz: f64,
-<a href=#447 id=447 data-nosnippet>447</a>    total_bandwidth_hz: f64,
-<a href=#448 id=448 data-nosnippet>448</a>    flag_row: bool,
-<a href=#449 id=449 data-nosnippet>449</a>}
-<a href=#450 id=450 data-nosnippet>450</a>
-<a href=#451 id=451 data-nosnippet>451</a><span class="kw">impl </span>MeasurementSet {
-<a href=#452 id=452 data-nosnippet>452</a>    <span class="doccomment">/// Resolve CASA spectral-window selection `text` against this
-<a href=#453 id=453 data-nosnippet>453</a>    /// MeasurementSet's SPECTRAL_WINDOW (NAME, CHAN_FREQ, CHAN_WIDTH,
-<a href=#454 id=454 data-nosnippet>454</a>    /// REF_FREQUENCY, TOTAL_BANDWIDTH, FLAG_ROW) and DATA_DESCRIPTION
-<a href=#455 id=455 data-nosnippet>455</a>    /// (SPECTRAL_WINDOW_ID, FLAG_ROW) tables, as [`resolve_spw_selector`]
-<a href=#456 id=456 data-nosnippet>456</a>    /// does over rows a caller supplies.
-<a href=#457 id=457 data-nosnippet>457</a>    ///
-<a href=#458 id=458 data-nosnippet>458</a>    /// Reads only those two subtables; MAIN is not scanned.
-<a href=#459 id=459 data-nosnippet>459</a>    ///
-<a href=#460 id=460 data-nosnippet>460</a>    /// # Errors
-<a href=#461 id=461 data-nosnippet>461</a>    ///
-<a href=#462 id=462 data-nosnippet>462</a>    /// An unreadable subtable, or any refusal of [`resolve_spw_selector`].
-<a href=#463 id=463 data-nosnippet>463</a>    </span><span class="kw">pub fn </span>resolve_spw_selector(<span class="kw-2">&amp;</span><span class="self">self</span>, text: <span class="kw-2">&amp;</span>str) -&gt; MsResult&lt;SpwSelection&gt; {
-<a href=#464 id=464 data-nosnippet>464</a>        <span class="self">self</span>.resolve_spw(text, <span class="bool-val">false</span>)
-<a href=#465 id=465 data-nosnippet>465</a>    }
-<a href=#466 id=466 data-nosnippet>466</a>
-<a href=#467 id=467 data-nosnippet>467</a>    <span class="doccomment">/// Resolve the spectral windows and channel ranges selected by a flag-agent expression.
-<a href=#468 id=468 data-nosnippet>468</a>    </span><span class="kw">pub fn </span>resolve_flagdata_spw_selector(<span class="kw-2">&amp;</span><span class="self">self</span>, text: <span class="kw-2">&amp;</span>str) -&gt; MsResult&lt;SpwSelection&gt; {
-<a href=#469 id=469 data-nosnippet>469</a>        <span class="self">self</span>.resolve_spw(text, <span class="bool-val">true</span>)
-<a href=#470 id=470 data-nosnippet>470</a>    }
-<a href=#471 id=471 data-nosnippet>471</a>
-<a href=#472 id=472 data-nosnippet>472</a>    <span class="kw">fn </span>resolve_spw(<span class="kw-2">&amp;</span><span class="self">self</span>, text: <span class="kw-2">&amp;</span>str, flagdata: bool) -&gt; MsResult&lt;SpwSelection&gt; {
-<a href=#473 id=473 data-nosnippet>473</a>        <span class="kw">if </span>text.is_empty() {
-<a href=#474 id=474 data-nosnippet>474</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(SpwSelection::all());
-<a href=#475 id=475 data-nosnippet>475</a>        }
-<a href=#476 id=476 data-nosnippet>476</a>        <span class="kw">let </span>table = <span class="self">self</span>.spectral_window()<span class="question-mark">?</span>;
-<a href=#477 id=477 data-nosnippet>477</a>        <span class="kw">let </span>owned = (<span class="number">0</span>..table.row_count())
-<a href=#478 id=478 data-nosnippet>478</a>            .map(|row| {
-<a href=#479 id=479 data-nosnippet>479</a>                <span class="prelude-val">Ok</span>(OwnedWindow {
-<a href=#480 id=480 data-nosnippet>480</a>                    name: table.name(row)<span class="question-mark">?</span>,
-<a href=#481 id=481 data-nosnippet>481</a>                    chan_freq_hz: table.chan_freq(row)<span class="question-mark">?</span>,
-<a href=#482 id=482 data-nosnippet>482</a>                    chan_width_hz: table.chan_width(row)<span class="question-mark">?</span>,
-<a href=#483 id=483 data-nosnippet>483</a>                    ref_frequency_hz: table.ref_frequency(row)<span class="question-mark">?</span>,
-<a href=#484 id=484 data-nosnippet>484</a>                    total_bandwidth_hz: table.total_bandwidth(row)<span class="question-mark">?</span>,
-<a href=#485 id=485 data-nosnippet>485</a>                    flag_row: table.flag_row(row)<span class="question-mark">?</span>,
-<a href=#486 id=486 data-nosnippet>486</a>                })
-<a href=#487 id=487 data-nosnippet>487</a>            })
-<a href=#488 id=488 data-nosnippet>488</a>            .collect::&lt;MsResult&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;&gt;()<span class="question-mark">?</span>;
-<a href=#489 id=489 data-nosnippet>489</a>        <span class="kw">let </span>windows = owned
-<a href=#490 id=490 data-nosnippet>490</a>            .iter()
-<a href=#491 id=491 data-nosnippet>491</a>            .map(|window| SpectralWindowRow {
-<a href=#492 id=492 data-nosnippet>492</a>                name: <span class="kw-2">&amp;</span>window.name,
-<a href=#493 id=493 data-nosnippet>493</a>                chan_freq_hz: <span class="kw-2">&amp;</span>window.chan_freq_hz,
-<a href=#494 id=494 data-nosnippet>494</a>                chan_width_hz: <span class="kw-2">&amp;</span>window.chan_width_hz,
-<a href=#495 id=495 data-nosnippet>495</a>                ref_frequency_hz: window.ref_frequency_hz,
-<a href=#496 id=496 data-nosnippet>496</a>                total_bandwidth_hz: window.total_bandwidth_hz,
-<a href=#497 id=497 data-nosnippet>497</a>                flag_row: window.flag_row,
-<a href=#498 id=498 data-nosnippet>498</a>            })
-<a href=#499 id=499 data-nosnippet>499</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#500 id=500 data-nosnippet>500</a>        <span class="kw">let </span>table = <span class="self">self</span>.data_description()<span class="question-mark">?</span>;
-<a href=#501 id=501 data-nosnippet>501</a>        <span class="kw">let </span>descriptions = (<span class="number">0</span>..table.row_count())
-<a href=#502 id=502 data-nosnippet>502</a>            .map(|row| {
-<a href=#503 id=503 data-nosnippet>503</a>                <span class="prelude-val">Ok</span>(DataDescriptionRow {
-<a href=#504 id=504 data-nosnippet>504</a>                    spectral_window_id: table.spectral_window_id(row)<span class="question-mark">?</span>,
-<a href=#505 id=505 data-nosnippet>505</a>                    flag_row: table.flag_row(row)<span class="question-mark">?</span>,
-<a href=#506 id=506 data-nosnippet>506</a>                })
-<a href=#507 id=507 data-nosnippet>507</a>            })
-<a href=#508 id=508 data-nosnippet>508</a>            .collect::&lt;MsResult&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;&gt;()<span class="question-mark">?</span>;
-<a href=#509 id=509 data-nosnippet>509</a>        resolve_spw(<span class="kw-2">&amp;</span>windows, <span class="kw-2">&amp;</span>descriptions, text, flagdata)
-<a href=#510 id=510 data-nosnippet>510</a>    }
-<a href=#511 id=511 data-nosnippet>511</a>}
+<a href=#406 id=406 data-nosnippet>406</a>/// The empty string selects everything ([`SpwSelection::all`]), as
+<a href=#407 id=407 data-nosnippet>407</a>/// `MSSelection` skips an empty expression; text of only blanks is a syntax
+<a href=#408 id=408 data-nosnippet>408</a>/// error.
+<a href=#409 id=409 data-nosnippet>409</a>///
+<a href=#410 id=410 data-nosnippet>410</a>/// # Errors
+<a href=#411 id=411 data-nosnippet>411</a>///
+<a href=#412 id=412 data-nosnippet>412</a>/// [`MsError::InvalidInput`], worded as CASA's `MSSelectionSpwError`, for
+<a href=#413 id=413 data-nosnippet>413</a>/// any expression CASA refuses (see [Refusals](self#refusals)) and for the
+<a href=#414 id=414 data-nosnippet>414</a>/// cases listed under [Not ported](self#not-ported).
+<a href=#415 id=415 data-nosnippet>415</a></span><span class="kw">pub fn </span>resolve_spw_selector(
+<a href=#416 id=416 data-nosnippet>416</a>    windows: <span class="kw-2">&amp;</span>[SpectralWindowRow&lt;<span class="lifetime">'_</span>&gt;],
+<a href=#417 id=417 data-nosnippet>417</a>    descriptions: <span class="kw-2">&amp;</span>[DataDescriptionRow],
+<a href=#418 id=418 data-nosnippet>418</a>    text: <span class="kw-2">&amp;</span>str,
+<a href=#419 id=419 data-nosnippet>419</a>) -&gt; MsResult&lt;SpwSelection&gt; {
+<a href=#420 id=420 data-nosnippet>420</a>    resolve_spw(windows, descriptions, text, <span class="bool-val">false</span>)
+<a href=#421 id=421 data-nosnippet>421</a>}
+<a href=#422 id=422 data-nosnippet>422</a>
+<a href=#423 id=423 data-nosnippet>423</a><span class="kw">fn </span>resolve_spw(
+<a href=#424 id=424 data-nosnippet>424</a>    windows: <span class="kw-2">&amp;</span>[SpectralWindowRow&lt;<span class="lifetime">'_</span>&gt;],
+<a href=#425 id=425 data-nosnippet>425</a>    descriptions: <span class="kw-2">&amp;</span>[DataDescriptionRow],
+<a href=#426 id=426 data-nosnippet>426</a>    text: <span class="kw-2">&amp;</span>str,
+<a href=#427 id=427 data-nosnippet>427</a>    flagdata: bool,
+<a href=#428 id=428 data-nosnippet>428</a>) -&gt; MsResult&lt;SpwSelection&gt; {
+<a href=#429 id=429 data-nosnippet>429</a>    <span class="kw">if </span>text.is_empty() {
+<a href=#430 id=430 data-nosnippet>430</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(SpwSelection::all());
+<a href=#431 id=431 data-nosnippet>431</a>    }
+<a href=#432 id=432 data-nosnippet>432</a>    <span class="kw">let </span>refuse =
+<a href=#433 id=433 data-nosnippet>433</a>        |message: String| MsError::InvalidInput(<span class="macro">format!</span>(<span class="string">"spw selection {text:?}: {message}"</span>));
+<a href=#434 id=434 data-nosnippet>434</a>    <span class="kw">let </span>expression = grammar::parse(text).map_err(refuse)<span class="question-mark">?</span>;
+<a href=#435 id=435 data-nosnippet>435</a>    <span class="kw">let </span>resolved =
+<a href=#436 id=436 data-nosnippet>436</a>        actions::resolve(<span class="kw-2">&amp;</span>expression, windows, descriptions, flagdata).map_err(refuse)<span class="question-mark">?</span>;
+<a href=#437 id=437 data-nosnippet>437</a>    <span class="prelude-val">Ok</span>(SpwSelection {
+<a href=#438 id=438 data-nosnippet>438</a>        selects_all: <span class="bool-val">false</span>,
+<a href=#439 id=439 data-nosnippet>439</a>        spw_ids: resolved.spw_ids.into_boxed_slice(),
+<a href=#440 id=440 data-nosnippet>440</a>        data_description_ids: resolved.data_description_ids.into_boxed_slice(),
+<a href=#441 id=441 data-nosnippet>441</a>        channels: resolved.channels.into_boxed_slice(),
+<a href=#442 id=442 data-nosnippet>442</a>        rows: resolved.rows.map(Vec::into_boxed_slice),
+<a href=#443 id=443 data-nosnippet>443</a>        warnings: resolved.warnings.into_boxed_slice(),
+<a href=#444 id=444 data-nosnippet>444</a>    })
+<a href=#445 id=445 data-nosnippet>445</a>}
+<a href=#446 id=446 data-nosnippet>446</a>
+<a href=#447 id=447 data-nosnippet>447</a><span class="doccomment">/// The SPECTRAL_WINDOW columns spectral-window selection reads, owned.
+<a href=#448 id=448 data-nosnippet>448</a></span><span class="kw">struct </span>OwnedWindow {
+<a href=#449 id=449 data-nosnippet>449</a>    name: String,
+<a href=#450 id=450 data-nosnippet>450</a>    chan_freq_hz: Vec&lt;f64&gt;,
+<a href=#451 id=451 data-nosnippet>451</a>    chan_width_hz: Vec&lt;f64&gt;,
+<a href=#452 id=452 data-nosnippet>452</a>    ref_frequency_hz: f64,
+<a href=#453 id=453 data-nosnippet>453</a>    total_bandwidth_hz: f64,
+<a href=#454 id=454 data-nosnippet>454</a>    flag_row: bool,
+<a href=#455 id=455 data-nosnippet>455</a>}
+<a href=#456 id=456 data-nosnippet>456</a>
+<a href=#457 id=457 data-nosnippet>457</a><span class="kw">impl </span>MeasurementSet {
+<a href=#458 id=458 data-nosnippet>458</a>    <span class="doccomment">/// Resolve CASA spectral-window selection `text` against this
+<a href=#459 id=459 data-nosnippet>459</a>    /// MeasurementSet's SPECTRAL_WINDOW (NAME, CHAN_FREQ, CHAN_WIDTH,
+<a href=#460 id=460 data-nosnippet>460</a>    /// REF_FREQUENCY, TOTAL_BANDWIDTH, FLAG_ROW) and DATA_DESCRIPTION
+<a href=#461 id=461 data-nosnippet>461</a>    /// (SPECTRAL_WINDOW_ID, FLAG_ROW) tables, as [`resolve_spw_selector`]
+<a href=#462 id=462 data-nosnippet>462</a>    /// does over rows a caller supplies.
+<a href=#463 id=463 data-nosnippet>463</a>    ///
+<a href=#464 id=464 data-nosnippet>464</a>    /// Reads only those two subtables; MAIN is not scanned.
+<a href=#465 id=465 data-nosnippet>465</a>    ///
+<a href=#466 id=466 data-nosnippet>466</a>    /// # Errors
+<a href=#467 id=467 data-nosnippet>467</a>    ///
+<a href=#468 id=468 data-nosnippet>468</a>    /// An unreadable subtable, or any refusal of [`resolve_spw_selector`].
+<a href=#469 id=469 data-nosnippet>469</a>    </span><span class="kw">pub fn </span>resolve_spw_selector(<span class="kw-2">&amp;</span><span class="self">self</span>, text: <span class="kw-2">&amp;</span>str) -&gt; MsResult&lt;SpwSelection&gt; {
+<a href=#470 id=470 data-nosnippet>470</a>        <span class="self">self</span>.resolve_spw(text, <span class="bool-val">false</span>)
+<a href=#471 id=471 data-nosnippet>471</a>    }
+<a href=#472 id=472 data-nosnippet>472</a>
+<a href=#473 id=473 data-nosnippet>473</a>    <span class="doccomment">/// Resolve the spectral windows and channel ranges selected by a flag-agent expression.
+<a href=#474 id=474 data-nosnippet>474</a>    ///
+<a href=#475 id=475 data-nosnippet>475</a>    /// # Errors
+<a href=#476 id=476 data-nosnippet>476</a>    ///
+<a href=#477 id=477 data-nosnippet>477</a>    /// An unreadable subtable, or a syntax, reversed-range, or empty-selection refusal
+<a href=#478 id=478 data-nosnippet>478</a>    /// (individual missing window terms are recorded in [`SpwSelection::warnings`] when
+<a href=#479 id=479 data-nosnippet>479</a>    /// other terms match).
+<a href=#480 id=480 data-nosnippet>480</a>    </span><span class="kw">pub fn </span>resolve_flagdata_spw_selector(<span class="kw-2">&amp;</span><span class="self">self</span>, text: <span class="kw-2">&amp;</span>str) -&gt; MsResult&lt;SpwSelection&gt; {
+<a href=#481 id=481 data-nosnippet>481</a>        <span class="self">self</span>.resolve_spw(text, <span class="bool-val">true</span>)
+<a href=#482 id=482 data-nosnippet>482</a>    }
+<a href=#483 id=483 data-nosnippet>483</a>
+<a href=#484 id=484 data-nosnippet>484</a>    <span class="kw">fn </span>resolve_spw(<span class="kw-2">&amp;</span><span class="self">self</span>, text: <span class="kw-2">&amp;</span>str, flagdata: bool) -&gt; MsResult&lt;SpwSelection&gt; {
+<a href=#485 id=485 data-nosnippet>485</a>        <span class="kw">if </span>text.is_empty() {
+<a href=#486 id=486 data-nosnippet>486</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(SpwSelection::all());
+<a href=#487 id=487 data-nosnippet>487</a>        }
+<a href=#488 id=488 data-nosnippet>488</a>        <span class="kw">let </span>table = <span class="self">self</span>.spectral_window()<span class="question-mark">?</span>;
+<a href=#489 id=489 data-nosnippet>489</a>        <span class="kw">let </span>owned = (<span class="number">0</span>..table.row_count())
+<a href=#490 id=490 data-nosnippet>490</a>            .map(|row| {
+<a href=#491 id=491 data-nosnippet>491</a>                <span class="prelude-val">Ok</span>(OwnedWindow {
+<a href=#492 id=492 data-nosnippet>492</a>                    name: table.name(row)<span class="question-mark">?</span>,
+<a href=#493 id=493 data-nosnippet>493</a>                    chan_freq_hz: table.chan_freq(row)<span class="question-mark">?</span>,
+<a href=#494 id=494 data-nosnippet>494</a>                    chan_width_hz: table.chan_width(row)<span class="question-mark">?</span>,
+<a href=#495 id=495 data-nosnippet>495</a>                    ref_frequency_hz: table.ref_frequency(row)<span class="question-mark">?</span>,
+<a href=#496 id=496 data-nosnippet>496</a>                    total_bandwidth_hz: table.total_bandwidth(row)<span class="question-mark">?</span>,
+<a href=#497 id=497 data-nosnippet>497</a>                    flag_row: table.flag_row(row)<span class="question-mark">?</span>,
+<a href=#498 id=498 data-nosnippet>498</a>                })
+<a href=#499 id=499 data-nosnippet>499</a>            })
+<a href=#500 id=500 data-nosnippet>500</a>            .collect::&lt;MsResult&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;&gt;()<span class="question-mark">?</span>;
+<a href=#501 id=501 data-nosnippet>501</a>        <span class="kw">let </span>windows = owned
+<a href=#502 id=502 data-nosnippet>502</a>            .iter()
+<a href=#503 id=503 data-nosnippet>503</a>            .map(|window| SpectralWindowRow {
+<a href=#504 id=504 data-nosnippet>504</a>                name: <span class="kw-2">&amp;</span>window.name,
+<a href=#505 id=505 data-nosnippet>505</a>                chan_freq_hz: <span class="kw-2">&amp;</span>window.chan_freq_hz,
+<a href=#506 id=506 data-nosnippet>506</a>                chan_width_hz: <span class="kw-2">&amp;</span>window.chan_width_hz,
+<a href=#507 id=507 data-nosnippet>507</a>                ref_frequency_hz: window.ref_frequency_hz,
+<a href=#508 id=508 data-nosnippet>508</a>                total_bandwidth_hz: window.total_bandwidth_hz,
+<a href=#509 id=509 data-nosnippet>509</a>                flag_row: window.flag_row,
+<a href=#510 id=510 data-nosnippet>510</a>            })
+<a href=#511 id=511 data-nosnippet>511</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#512 id=512 data-nosnippet>512</a>        <span class="kw">let </span>table = <span class="self">self</span>.data_description()<span class="question-mark">?</span>;
+<a href=#513 id=513 data-nosnippet>513</a>        <span class="kw">let </span>descriptions = (<span class="number">0</span>..table.row_count())
+<a href=#514 id=514 data-nosnippet>514</a>            .map(|row| {
+<a href=#515 id=515 data-nosnippet>515</a>                <span class="prelude-val">Ok</span>(DataDescriptionRow {
+<a href=#516 id=516 data-nosnippet>516</a>                    spectral_window_id: table.spectral_window_id(row)<span class="question-mark">?</span>,
+<a href=#517 id=517 data-nosnippet>517</a>                    flag_row: table.flag_row(row)<span class="question-mark">?</span>,
+<a href=#518 id=518 data-nosnippet>518</a>                })
+<a href=#519 id=519 data-nosnippet>519</a>            })
+<a href=#520 id=520 data-nosnippet>520</a>            .collect::&lt;MsResult&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;&gt;()<span class="question-mark">?</span>;
+<a href=#521 id=521 data-nosnippet>521</a>        resolve_spw(<span class="kw-2">&amp;</span>windows, <span class="kw-2">&amp;</span>descriptions, text, flagdata)
+<a href=#522 id=522 data-nosnippet>522</a>    }
+<a href=#523 id=523 data-nosnippet>523</a>}
 </code></pre></div></section></main></body></html>

@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["omitted","plan"],"struct":["PointingPlan"]};
+window.SIDEBAR_ITEMS = {"fn":["omitted","omitted_msv2","plan","plan_on","planning_bytes_for"],"struct":["PointingPlan"]};

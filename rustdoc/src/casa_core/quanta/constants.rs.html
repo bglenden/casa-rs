@@ -85,35 +85,35 @@
 <a href=#85 id=85 data-nosnippet>85</a>
 <a href=#86 id=86 data-nosnippet>86</a><span class="macro">define_constant!</span>(
 <a href=#87 id=87 data-nosnippet>87</a>    vacuum_permeability,
-<a href=#88 id=88 data-nosnippet>88</a>    <span class="number">1.256_637_061_435_917_3e-6</span>,
+<a href=#88 id=88 data-nosnippet>88</a>    <span class="number">4.0e-7 </span>* std::f64::consts::PI,
 <a href=#89 id=89 data-nosnippet>89</a>    <span class="string">"H/m"</span>,
 <a href=#90 id=90 data-nosnippet>90</a>    <span class="string">"Permeability of vacuum μ₀ = 4π × 10⁻⁷ (H/m)."
 <a href=#91 id=91 data-nosnippet>91</a></span>);
 <a href=#92 id=92 data-nosnippet>92</a>
 <a href=#93 id=93 data-nosnippet>93</a><span class="macro">define_constant!</span>(
 <a href=#94 id=94 data-nosnippet>94</a>    vacuum_permittivity,
-<a href=#95 id=95 data-nosnippet>95</a>    <span class="number">8.854_187_817_620_39e-12</span>,
+<a href=#95 id=95 data-nosnippet>95</a>    <span class="number">1.0 </span>/ (<span class="number">4.0e-7 </span>* std::f64::consts::PI * <span class="number">2.997_924_58e8 </span>* <span class="number">2.997_924_58e8</span>),
 <a href=#96 id=96 data-nosnippet>96</a>    <span class="string">"F/m"</span>,
 <a href=#97 id=97 data-nosnippet>97</a>    <span class="string">"Permittivity of vacuum ε₀ = 1/(μ₀ c²) (F/m)."
 <a href=#98 id=98 data-nosnippet>98</a></span>);
 <a href=#99 id=99 data-nosnippet>99</a>
 <a href=#100 id=100 data-nosnippet>100</a><span class="macro">define_constant!</span>(
 <a href=#101 id=101 data-nosnippet>101</a>    boltzmann,
-<a href=#102 id=102 data-nosnippet>102</a>    <span class="number">1.380_657_4e-23</span>,
+<a href=#102 id=102 data-nosnippet>102</a>    <span class="number">8.314_510 </span>/ <span class="number">6.022_136_7e23</span>,
 <a href=#103 id=103 data-nosnippet>103</a>    <span class="string">"J/K"</span>,
 <a href=#104 id=104 data-nosnippet>104</a>    <span class="string">"Boltzmann constant k = R/Nₐ (J/K)."
 <a href=#105 id=105 data-nosnippet>105</a></span>);
 <a href=#106 id=106 data-nosnippet>106</a>
 <a href=#107 id=107 data-nosnippet>107</a><span class="macro">define_constant!</span>(
 <a href=#108 id=108 data-nosnippet>108</a>    faraday,
-<a href=#109 id=109 data-nosnippet>109</a>    <span class="number">96_485.309</span>,
+<a href=#109 id=109 data-nosnippet>109</a>    <span class="number">6.022_136_7e23 </span>* <span class="number">1.602_177_33e-19</span>,
 <a href=#110 id=110 data-nosnippet>110</a>    <span class="string">"C/mol"</span>,
 <a href=#111 id=111 data-nosnippet>111</a>    <span class="string">"Faraday constant F = Nₐ e (C/mol)."
 <a href=#112 id=112 data-nosnippet>112</a></span>);
 <a href=#113 id=113 data-nosnippet>113</a>
 <a href=#114 id=114 data-nosnippet>114</a><span class="macro">define_constant!</span>(
 <a href=#115 id=115 data-nosnippet>115</a>    electron_mass,
-<a href=#116 id=116 data-nosnippet>116</a>    <span class="number">9.109_389_7e-31</span>,
+<a href=#116 id=116 data-nosnippet>116</a>    <span class="number">1.672_623_1e-27 </span>/ <span class="number">1_836.152_701</span>,
 <a href=#117 id=117 data-nosnippet>117</a>    <span class="string">"kg"</span>,
 <a href=#118 id=118 data-nosnippet>118</a>    <span class="string">"Electron mass mₑ = mₚ / (mₚ/mₑ) (kg)."
 <a href=#119 id=119 data-nosnippet>119</a></span>);
@@ -131,7 +131,7 @@
 <a href=#131 id=131 data-nosnippet>131</a>
 <a href=#132 id=132 data-nosnippet>132</a><span class="macro">define_constant!</span>(
 <a href=#133 id=133 data-nosnippet>133</a>    iau_k2,
-<a href=#134 id=134 data-nosnippet>134</a>    <span class="number">2.959_122_082_855_911e-4</span>,
+<a href=#134 id=134 data-nosnippet>134</a>    <span class="number">0.017_202_098_95 </span>* <span class="number">0.017_202_098_95</span>,
 <a href=#135 id=135 data-nosnippet>135</a>    <span class="string">"AU3/d2/S0"</span>,
 <a href=#136 id=136 data-nosnippet>136</a>    <span class="string">"IAU Gaussian gravitational constant squared k² (AU³ d⁻² S₀⁻¹)."
 <a href=#137 id=137 data-nosnippet>137</a></span>);
@@ -155,37 +155,45 @@
 <a href=#155 id=155 data-nosnippet>155</a>    <span class="attr">#[test]
 <a href=#156 id=156 data-nosnippet>156</a>    </span><span class="kw">fn </span>speed_of_light() {
 <a href=#157 id=157 data-nosnippet>157</a>        <span class="kw">let </span>val = c();
-<a href=#158 id=158 data-nosnippet>158</a>        <span class="macro">assert!</span>(close(val.value(), <span class="number">2.997_924_58e8</span>, <span class="number">1e-12</span>));
+<a href=#158 id=158 data-nosnippet>158</a>        <span class="macro">assert!</span>(close(val.value(), <span class="number">2.997_924_58e8</span>, <span class="number">1e-15</span>));
 <a href=#159 id=159 data-nosnippet>159</a>        <span class="macro">assert_eq!</span>(val.unit().name(), <span class="string">"m/s"</span>);
 <a href=#160 id=160 data-nosnippet>160</a>    }
 <a href=#161 id=161 data-nosnippet>161</a>
 <a href=#162 id=162 data-nosnippet>162</a>    <span class="attr">#[test]
 <a href=#163 id=163 data-nosnippet>163</a>    </span><span class="kw">fn </span>planck() {
 <a href=#164 id=164 data-nosnippet>164</a>        <span class="kw">let </span>val = h();
-<a href=#165 id=165 data-nosnippet>165</a>        <span class="macro">assert!</span>(close(val.value(), <span class="number">6.626_075_5e-34</span>, <span class="number">1e-12</span>));
+<a href=#165 id=165 data-nosnippet>165</a>        <span class="macro">assert!</span>(close(val.value(), <span class="number">6.626_075_5e-34</span>, <span class="number">1e-15</span>));
 <a href=#166 id=166 data-nosnippet>166</a>    }
 <a href=#167 id=167 data-nosnippet>167</a>
 <a href=#168 id=168 data-nosnippet>168</a>    <span class="attr">#[test]
-<a href=#169 id=169 data-nosnippet>169</a>    </span><span class="kw">fn </span>boltzmann_from_r_na() {
-<a href=#170 id=170 data-nosnippet>170</a>        <span class="kw">let </span>k_val = boltzmann();
-<a href=#171 id=171 data-nosnippet>171</a>        <span class="comment">// k = R / NA
-<a href=#172 id=172 data-nosnippet>172</a>        </span><span class="kw">let </span>expected = <span class="number">8.314_510 </span>/ <span class="number">6.022_136_7e23</span>;
-<a href=#173 id=173 data-nosnippet>173</a>        <span class="macro">assert!</span>(close(k_val.value(), expected, <span class="number">1e-6</span>));
-<a href=#174 id=174 data-nosnippet>174</a>    }
-<a href=#175 id=175 data-nosnippet>175</a>
-<a href=#176 id=176 data-nosnippet>176</a>    <span class="attr">#[test]
-<a href=#177 id=177 data-nosnippet>177</a>    </span><span class="kw">fn </span>quarter_turn_degrees() {
-<a href=#178 id=178 data-nosnippet>178</a>        <span class="kw">let </span>q = quarter_turn();
-<a href=#179 id=179 data-nosnippet>179</a>        <span class="macro">assert_eq!</span>(q.value(), <span class="number">90.0</span>);
-<a href=#180 id=180 data-nosnippet>180</a>        <span class="macro">assert_eq!</span>(q.unit().name(), <span class="string">"deg"</span>);
-<a href=#181 id=181 data-nosnippet>181</a>    }
-<a href=#182 id=182 data-nosnippet>182</a>
-<a href=#183 id=183 data-nosnippet>183</a>    <span class="attr">#[test]
-<a href=#184 id=184 data-nosnippet>184</a>    </span><span class="kw">fn </span>full_turn_in_rad() {
-<a href=#185 id=185 data-nosnippet>185</a>        <span class="kw">let </span>ft = full_turn();
-<a href=#186 id=186 data-nosnippet>186</a>        <span class="kw">let </span>rad_unit = <span class="kw">crate</span>::quanta::unit::Unit::new(<span class="string">"rad"</span>).unwrap();
-<a href=#187 id=187 data-nosnippet>187</a>        <span class="kw">let </span>in_rad = ft.get_value_in(<span class="kw-2">&amp;</span>rad_unit).unwrap();
-<a href=#188 id=188 data-nosnippet>188</a>        <span class="macro">assert!</span>(close(in_rad, <span class="number">2.0 </span>* std::f64::consts::PI, <span class="number">1e-12</span>));
+<a href=#169 id=169 data-nosnippet>169</a>    </span><span class="kw">fn </span>derived_constants_match_casacore_qc_formulas() {
+<a href=#170 id=170 data-nosnippet>170</a>        <span class="macro">assert_eq!</span>(boltzmann().value(), <span class="number">8.314_510_f64 </span>/ <span class="number">6.022_136_7e23</span>);
+<a href=#171 id=171 data-nosnippet>171</a>        <span class="macro">assert_eq!</span>(electron_mass().value(), <span class="number">1.672_623_1e-27_f64 </span>/ <span class="number">1_836.152_701</span>);
+<a href=#172 id=172 data-nosnippet>172</a>        <span class="macro">assert_eq!</span>(faraday().value(), <span class="number">6.022_136_7e23_f64 </span>* <span class="number">1.602_177_33e-19</span>);
+<a href=#173 id=173 data-nosnippet>173</a>        <span class="macro">assert_eq!</span>(vacuum_permeability().value(), <span class="number">4.0e-7 </span>* std::f64::consts::PI);
+<a href=#174 id=174 data-nosnippet>174</a>        <span class="macro">assert_eq!</span>(
+<a href=#175 id=175 data-nosnippet>175</a>            vacuum_permittivity().value(),
+<a href=#176 id=176 data-nosnippet>176</a>            <span class="number">1.0 </span>/ (<span class="number">4.0e-7 </span>* std::f64::consts::PI * <span class="number">2.997_924_58e8 </span>* <span class="number">2.997_924_58e8</span>)
+<a href=#177 id=177 data-nosnippet>177</a>        );
+<a href=#178 id=178 data-nosnippet>178</a>        <span class="macro">assert_eq!</span>(
+<a href=#179 id=179 data-nosnippet>179</a>            iau_k2().value(),
+<a href=#180 id=180 data-nosnippet>180</a>            <span class="number">0.017_202_098_95_f64 </span>* <span class="number">0.017_202_098_95_f64
+<a href=#181 id=181 data-nosnippet>181</a>        </span>);
+<a href=#182 id=182 data-nosnippet>182</a>    }
+<a href=#183 id=183 data-nosnippet>183</a>
+<a href=#184 id=184 data-nosnippet>184</a>    <span class="attr">#[test]
+<a href=#185 id=185 data-nosnippet>185</a>    </span><span class="kw">fn </span>quarter_turn_degrees() {
+<a href=#186 id=186 data-nosnippet>186</a>        <span class="kw">let </span>q = quarter_turn();
+<a href=#187 id=187 data-nosnippet>187</a>        <span class="macro">assert_eq!</span>(q.value(), <span class="number">90.0</span>);
+<a href=#188 id=188 data-nosnippet>188</a>        <span class="macro">assert_eq!</span>(q.unit().name(), <span class="string">"deg"</span>);
 <a href=#189 id=189 data-nosnippet>189</a>    }
-<a href=#190 id=190 data-nosnippet>190</a>}
+<a href=#190 id=190 data-nosnippet>190</a>
+<a href=#191 id=191 data-nosnippet>191</a>    <span class="attr">#[test]
+<a href=#192 id=192 data-nosnippet>192</a>    </span><span class="kw">fn </span>full_turn_in_rad() {
+<a href=#193 id=193 data-nosnippet>193</a>        <span class="kw">let </span>ft = full_turn();
+<a href=#194 id=194 data-nosnippet>194</a>        <span class="kw">let </span>rad_unit = <span class="kw">crate</span>::quanta::unit::Unit::new(<span class="string">"rad"</span>).unwrap();
+<a href=#195 id=195 data-nosnippet>195</a>        <span class="kw">let </span>in_rad = ft.get_value_in(<span class="kw-2">&amp;</span>rad_unit).unwrap();
+<a href=#196 id=196 data-nosnippet>196</a>        <span class="macro">assert!</span>(close(in_rad, <span class="number">2.0 </span>* std::f64::consts::PI, <span class="number">1e-15</span>));
+<a href=#197 id=197 data-nosnippet>197</a>    }
+<a href=#198 id=198 data-nosnippet>198</a>}
 </code></pre></div></section></main></body></html>

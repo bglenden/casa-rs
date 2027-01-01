@@ -63,8 +63,8 @@
 <a href=#63 id=63 data-nosnippet>63</a>
 <a href=#64 id=64 data-nosnippet>64</a>    <span class="comment">// Publish the new region list before deleting any backing table. If the
 <a href=#65 id=65 data-nosnippet>65</a>    // metadata write fails, the old list still has all its backing storage.
-<a href=#66 id=66 data-nosnippet>66</a>    </span>lock.record_write();
-<a href=#67 id=67 data-nosnippet>67</a>    table.save_metadata_only(options)<span class="question-mark">?</span>;
+<a href=#66 id=66 data-nosnippet>66</a>    </span>table.save_metadata_with_write_lock(options, <span class="kw-2">&amp;</span>lock)<span class="question-mark">?</span>;
+<a href=#67 id=67 data-nosnippet>67</a>    lock.record_write();
 <a href=#68 id=68 data-nosnippet>68</a>    <span class="kw">for </span>(path, _mask_lock) <span class="kw">in </span>mask_locks {
 <a href=#69 id=69 data-nosnippet>69</a>        std::fs::remove_dir_all(path).map_err(image_io)<span class="question-mark">?</span>;
 <a href=#70 id=70 data-nosnippet>70</a>    }

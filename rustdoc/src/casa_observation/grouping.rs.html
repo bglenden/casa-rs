@@ -271,196 +271,252 @@
 <a href=#271 id=271 data-nosnippet>271</a>
 <a href=#272 id=272 data-nosnippet>272</a>    <span class="doccomment">/// As [`GroupCompletion::finish`].
 <a href=#273 id=273 data-nosnippet>273</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>finish(<span class="kw-2">&amp;mut </span><span class="self">self</span>, <span class="kw-2">mut </span>token: WorkToken) -&gt; <span class="prelude-ty">Result</span>&lt;bool, ObservationError&gt; {
-<a href=#274 id=274 data-nosnippet>274</a>        token.abandoned = <span class="prelude-val">None</span>;
-<a href=#275 id=275 data-nosnippet>275</a>        <span class="kw">let </span>key = token.key;
-<a href=#276 id=276 data-nosnippet>276</a>        <span class="self">self</span>.release(key);
-<a href=#277 id=277 data-nosnippet>277</a>        <span class="self">self</span>.settle()<span class="question-mark">?</span>;
-<a href=#278 id=278 data-nosnippet>278</a>        <span class="prelude-val">Ok</span>(!<span class="self">self</span>.pending.contains_key(<span class="kw-2">&amp;</span>key) &amp;&amp; <span class="self">self</span>.closed.remove(<span class="kw-2">&amp;</span>key))
-<a href=#279 id=279 data-nosnippet>279</a>    }
-<a href=#280 id=280 data-nosnippet>280</a>
-<a href=#281 id=281 data-nosnippet>281</a>    <span class="doccomment">/// As [`GroupCompletion::close`], for traversal `traversal`'s part of
-<a href=#282 id=282 data-nosnippet>282</a>    /// the group: the group's input is complete when every part's is.
-<a href=#283 id=283 data-nosnippet>283</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>close(
-<a href=#284 id=284 data-nosnippet>284</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#285 id=285 data-nosnippet>285</a>        traversal: usize,
-<a href=#286 id=286 data-nosnippet>286</a>        key: GroupKey,
-<a href=#287 id=287 data-nosnippet>287</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;bool, ObservationError&gt; {
-<a href=#288 id=288 data-nosnippet>288</a>        <span class="self">self</span>.settle()<span class="question-mark">?</span>;
-<a href=#289 id=289 data-nosnippet>289</a>        <span class="kw">if </span><span class="self">self</span>.is_closed(traversal, key) {
-<a href=#290 id=290 data-nosnippet>290</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::InvalidBatch {
-<a href=#291 id=291 data-nosnippet>291</a>                reason: <span class="macro">format!</span>(<span class="string">"{key:?} closed twice, or after a later group of its series"</span>),
-<a href=#292 id=292 data-nosnippet>292</a>            });
-<a href=#293 id=293 data-nosnippet>293</a>        }
-<a href=#294 id=294 data-nosnippet>294</a>        <span class="self">self</span>.closed_through
-<a href=#295 id=295 data-nosnippet>295</a>            .insert((traversal, series(key)), key.bin);
-<a href=#296 id=296 data-nosnippet>296</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(open) = <span class="self">self</span>.open_parts.get_mut(<span class="kw-2">&amp;</span>key) {
-<a href=#297 id=297 data-nosnippet>297</a>            open.remove(<span class="kw-2">&amp;</span>traversal);
-<a href=#298 id=298 data-nosnippet>298</a>            <span class="kw">if </span>!open.is_empty() {
-<a href=#299 id=299 data-nosnippet>299</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="bool-val">false</span>);
-<a href=#300 id=300 data-nosnippet>300</a>            }
-<a href=#301 id=301 data-nosnippet>301</a>            <span class="self">self</span>.open_parts.remove(<span class="kw-2">&amp;</span>key);
-<a href=#302 id=302 data-nosnippet>302</a>        }
-<a href=#303 id=303 data-nosnippet>303</a>        <span class="kw">if </span><span class="self">self</span>.pending.contains_key(<span class="kw-2">&amp;</span>key) {
-<a href=#304 id=304 data-nosnippet>304</a>            <span class="self">self</span>.closed.insert(key);
-<a href=#305 id=305 data-nosnippet>305</a>            <span class="prelude-val">Ok</span>(<span class="bool-val">false</span>)
-<a href=#306 id=306 data-nosnippet>306</a>        } <span class="kw">else </span>{
-<a href=#307 id=307 data-nosnippet>307</a>            <span class="prelude-val">Ok</span>(<span class="bool-val">true</span>)
+<a href=#274 id=274 data-nosnippet>274</a>        <span class="kw">let </span>issued_by_self = token
+<a href=#275 id=275 data-nosnippet>275</a>            .abandoned
+<a href=#276 id=276 data-nosnippet>276</a>            .as_ref()
+<a href=#277 id=277 data-nosnippet>277</a>            .is_some_and(|abandoned| Arc::ptr_eq(abandoned, <span class="kw-2">&amp;</span><span class="self">self</span>.abandoned));
+<a href=#278 id=278 data-nosnippet>278</a>        <span class="macro">assert!</span>(
+<a href=#279 id=279 data-nosnippet>279</a>            issued_by_self,
+<a href=#280 id=280 data-nosnippet>280</a>            <span class="string">"work token was issued by another completion"
+<a href=#281 id=281 data-nosnippet>281</a>        </span>);
+<a href=#282 id=282 data-nosnippet>282</a>        token.abandoned = <span class="prelude-val">None</span>;
+<a href=#283 id=283 data-nosnippet>283</a>        <span class="kw">let </span>key = token.key;
+<a href=#284 id=284 data-nosnippet>284</a>        <span class="self">self</span>.release(key);
+<a href=#285 id=285 data-nosnippet>285</a>        <span class="self">self</span>.settle()<span class="question-mark">?</span>;
+<a href=#286 id=286 data-nosnippet>286</a>        <span class="prelude-val">Ok</span>(!<span class="self">self</span>.pending.contains_key(<span class="kw-2">&amp;</span>key) &amp;&amp; <span class="self">self</span>.closed.remove(<span class="kw-2">&amp;</span>key))
+<a href=#287 id=287 data-nosnippet>287</a>    }
+<a href=#288 id=288 data-nosnippet>288</a>
+<a href=#289 id=289 data-nosnippet>289</a>    <span class="doccomment">/// As [`GroupCompletion::close`], for traversal `traversal`'s part of
+<a href=#290 id=290 data-nosnippet>290</a>    /// the group: the group's input is complete when every part's is.
+<a href=#291 id=291 data-nosnippet>291</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>close(
+<a href=#292 id=292 data-nosnippet>292</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#293 id=293 data-nosnippet>293</a>        traversal: usize,
+<a href=#294 id=294 data-nosnippet>294</a>        key: GroupKey,
+<a href=#295 id=295 data-nosnippet>295</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;bool, ObservationError&gt; {
+<a href=#296 id=296 data-nosnippet>296</a>        <span class="self">self</span>.settle()<span class="question-mark">?</span>;
+<a href=#297 id=297 data-nosnippet>297</a>        <span class="kw">if </span><span class="self">self</span>.is_closed(traversal, key) {
+<a href=#298 id=298 data-nosnippet>298</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::InvalidBatch {
+<a href=#299 id=299 data-nosnippet>299</a>                reason: <span class="macro">format!</span>(<span class="string">"{key:?} closed twice, or after a later group of its series"</span>),
+<a href=#300 id=300 data-nosnippet>300</a>            });
+<a href=#301 id=301 data-nosnippet>301</a>        }
+<a href=#302 id=302 data-nosnippet>302</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(open) = <span class="self">self</span>.open_parts.get(<span class="kw-2">&amp;</span>key)
+<a href=#303 id=303 data-nosnippet>303</a>            &amp;&amp; !open.contains(<span class="kw-2">&amp;</span>traversal)
+<a href=#304 id=304 data-nosnippet>304</a>        {
+<a href=#305 id=305 data-nosnippet>305</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::InvalidBatch {
+<a href=#306 id=306 data-nosnippet>306</a>                reason: <span class="macro">format!</span>(<span class="string">"{key:?} does not belong to slice {traversal}"</span>),
+<a href=#307 id=307 data-nosnippet>307</a>            });
 <a href=#308 id=308 data-nosnippet>308</a>        }
-<a href=#309 id=309 data-nosnippet>309</a>    }
-<a href=#310 id=310 data-nosnippet>310</a>
-<a href=#311 id=311 data-nosnippet>311</a>    <span class="doccomment">/// Traversal `traversal` is over: each divided group whose part it
-<a href=#312 id=312 data-nosnippet>312</a>    /// left open is abandoned, as its input will not complete.
-<a href=#313 id=313 data-nosnippet>313</a>    ///
-<a href=#314 id=314 data-nosnippet>314</a>    /// # Errors
-<a href=#315 id=315 data-nosnippet>315</a>    ///
-<a href=#316 id=316 data-nosnippet>316</a>    /// [`ObservationError::WorkAbandoned`] when it left a part open, or
-<a href=#317 id=317 data-nosnippet>317</a>    /// work was abandoned before.
-<a href=#318 id=318 data-nosnippet>318</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>end(<span class="kw-2">&amp;mut </span><span class="self">self</span>, traversal: usize) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
-<a href=#319 id=319 data-nosnippet>319</a>        <span class="kw">let </span>left: Vec&lt;GroupKey&gt; = <span class="self">self
-<a href=#320 id=320 data-nosnippet>320</a>            </span>.open_parts
-<a href=#321 id=321 data-nosnippet>321</a>            .iter()
-<a href=#322 id=322 data-nosnippet>322</a>            .filter(|(<span class="kw">_</span>, open)| open.contains(<span class="kw-2">&amp;</span>traversal))
-<a href=#323 id=323 data-nosnippet>323</a>            .map(|(key, <span class="kw">_</span>)| <span class="kw-2">*</span>key)
-<a href=#324 id=324 data-nosnippet>324</a>            .collect();
-<a href=#325 id=325 data-nosnippet>325</a>        <span class="kw">for </span>key <span class="kw">in </span>left {
-<a href=#326 id=326 data-nosnippet>326</a>            <span class="self">self</span>.open_parts.remove(<span class="kw-2">&amp;</span>key);
-<a href=#327 id=327 data-nosnippet>327</a>            <span class="self">self</span>.closed.remove(<span class="kw-2">&amp;</span>key);
-<a href=#328 id=328 data-nosnippet>328</a>            <span class="self">self</span>.failed.insert(key);
-<a href=#329 id=329 data-nosnippet>329</a>        }
-<a href=#330 id=330 data-nosnippet>330</a>        <span class="self">self</span>.settle()
-<a href=#331 id=331 data-nosnippet>331</a>    }
-<a href=#332 id=332 data-nosnippet>332</a>
-<a href=#333 id=333 data-nosnippet>333</a>    <span class="doccomment">/// As [`GroupCompletion::pending`].
-<a href=#334 id=334 data-nosnippet>334</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>pending(<span class="kw-2">&amp;</span><span class="self">self</span>, key: GroupKey) -&gt; usize {
-<a href=#335 id=335 data-nosnippet>335</a>        <span class="self">self</span>.pending.get(<span class="kw-2">&amp;</span>key).copied().unwrap_or(<span class="number">0</span>)
-<a href=#336 id=336 data-nosnippet>336</a>    }
-<a href=#337 id=337 data-nosnippet>337</a>
-<a href=#338 id=338 data-nosnippet>338</a>    <span class="doccomment">/// Whether no work is pending, no closed group awaits its work and no
-<a href=#339 id=339 data-nosnippet>339</a>    /// divided group awaits a part.
-<a href=#340 id=340 data-nosnippet>340</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>is_idle(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;bool, ObservationError&gt; {
-<a href=#341 id=341 data-nosnippet>341</a>        <span class="self">self</span>.settle()<span class="question-mark">?</span>;
-<a href=#342 id=342 data-nosnippet>342</a>        <span class="prelude-val">Ok</span>(<span class="self">self</span>.pending.is_empty() &amp;&amp; <span class="self">self</span>.closed.is_empty() &amp;&amp; <span class="self">self</span>.open_parts.is_empty())
-<a href=#343 id=343 data-nosnippet>343</a>    }
-<a href=#344 id=344 data-nosnippet>344</a>
-<a href=#345 id=345 data-nosnippet>345</a>    <span class="doccomment">/// Whether traversal `traversal`'s part of `key` has completed its
-<a href=#346 id=346 data-nosnippet>346</a>    /// input: its bin is at or before the series' latest closed bin there.
-<a href=#347 id=347 data-nosnippet>347</a>    </span><span class="kw">fn </span>is_closed(<span class="kw-2">&amp;</span><span class="self">self</span>, traversal: usize, key: GroupKey) -&gt; bool {
-<a href=#348 id=348 data-nosnippet>348</a>        <span class="self">self</span>.closed_through
-<a href=#349 id=349 data-nosnippet>349</a>            .get(<span class="kw-2">&amp;</span>(traversal, series(key)))
-<a href=#350 id=350 data-nosnippet>350</a>            .is_some_and(|bin| key.bin &lt;= <span class="kw-2">*</span>bin)
+<a href=#309 id=309 data-nosnippet>309</a>        <span class="self">self</span>.closed_through
+<a href=#310 id=310 data-nosnippet>310</a>            .insert((traversal, series(key)), key.bin);
+<a href=#311 id=311 data-nosnippet>311</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(open) = <span class="self">self</span>.open_parts.get_mut(<span class="kw-2">&amp;</span>key) {
+<a href=#312 id=312 data-nosnippet>312</a>            open.remove(<span class="kw-2">&amp;</span>traversal);
+<a href=#313 id=313 data-nosnippet>313</a>            <span class="kw">if </span>!open.is_empty() {
+<a href=#314 id=314 data-nosnippet>314</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="bool-val">false</span>);
+<a href=#315 id=315 data-nosnippet>315</a>            }
+<a href=#316 id=316 data-nosnippet>316</a>            <span class="self">self</span>.open_parts.remove(<span class="kw-2">&amp;</span>key);
+<a href=#317 id=317 data-nosnippet>317</a>        }
+<a href=#318 id=318 data-nosnippet>318</a>        <span class="kw">if </span><span class="self">self</span>.pending.contains_key(<span class="kw-2">&amp;</span>key) {
+<a href=#319 id=319 data-nosnippet>319</a>            <span class="self">self</span>.closed.insert(key);
+<a href=#320 id=320 data-nosnippet>320</a>            <span class="prelude-val">Ok</span>(<span class="bool-val">false</span>)
+<a href=#321 id=321 data-nosnippet>321</a>        } <span class="kw">else </span>{
+<a href=#322 id=322 data-nosnippet>322</a>            <span class="prelude-val">Ok</span>(<span class="bool-val">true</span>)
+<a href=#323 id=323 data-nosnippet>323</a>        }
+<a href=#324 id=324 data-nosnippet>324</a>    }
+<a href=#325 id=325 data-nosnippet>325</a>
+<a href=#326 id=326 data-nosnippet>326</a>    <span class="doccomment">/// Traversal `traversal` is over: each divided group whose part it
+<a href=#327 id=327 data-nosnippet>327</a>    /// left open is abandoned, as its input will not complete.
+<a href=#328 id=328 data-nosnippet>328</a>    ///
+<a href=#329 id=329 data-nosnippet>329</a>    /// # Errors
+<a href=#330 id=330 data-nosnippet>330</a>    ///
+<a href=#331 id=331 data-nosnippet>331</a>    /// [`ObservationError::WorkAbandoned`] when it left a part open, or
+<a href=#332 id=332 data-nosnippet>332</a>    /// work was abandoned before.
+<a href=#333 id=333 data-nosnippet>333</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>end(<span class="kw-2">&amp;mut </span><span class="self">self</span>, traversal: usize) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
+<a href=#334 id=334 data-nosnippet>334</a>        <span class="kw">let </span>left: Vec&lt;GroupKey&gt; = <span class="self">self
+<a href=#335 id=335 data-nosnippet>335</a>            </span>.open_parts
+<a href=#336 id=336 data-nosnippet>336</a>            .iter()
+<a href=#337 id=337 data-nosnippet>337</a>            .filter(|(<span class="kw">_</span>, open)| open.contains(<span class="kw-2">&amp;</span>traversal))
+<a href=#338 id=338 data-nosnippet>338</a>            .map(|(key, <span class="kw">_</span>)| <span class="kw-2">*</span>key)
+<a href=#339 id=339 data-nosnippet>339</a>            .collect();
+<a href=#340 id=340 data-nosnippet>340</a>        <span class="kw">for </span>key <span class="kw">in </span>left {
+<a href=#341 id=341 data-nosnippet>341</a>            <span class="self">self</span>.open_parts.remove(<span class="kw-2">&amp;</span>key);
+<a href=#342 id=342 data-nosnippet>342</a>            <span class="self">self</span>.closed.remove(<span class="kw-2">&amp;</span>key);
+<a href=#343 id=343 data-nosnippet>343</a>            <span class="self">self</span>.failed.insert(key);
+<a href=#344 id=344 data-nosnippet>344</a>        }
+<a href=#345 id=345 data-nosnippet>345</a>        <span class="self">self</span>.settle()
+<a href=#346 id=346 data-nosnippet>346</a>    }
+<a href=#347 id=347 data-nosnippet>347</a>
+<a href=#348 id=348 data-nosnippet>348</a>    <span class="doccomment">/// As [`GroupCompletion::pending`].
+<a href=#349 id=349 data-nosnippet>349</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>pending(<span class="kw-2">&amp;</span><span class="self">self</span>, key: GroupKey) -&gt; usize {
+<a href=#350 id=350 data-nosnippet>350</a>        <span class="self">self</span>.pending.get(<span class="kw-2">&amp;</span>key).copied().unwrap_or(<span class="number">0</span>)
 <a href=#351 id=351 data-nosnippet>351</a>    }
 <a href=#352 id=352 data-nosnippet>352</a>
-<a href=#353 id=353 data-nosnippet>353</a>    <span class="doccomment">/// One unit of work on `key` is over.
-<a href=#354 id=354 data-nosnippet>354</a>    ///
-<a href=#355 id=355 data-nosnippet>355</a>    /// # Panics
-<a href=#356 id=356 data-nosnippet>356</a>    ///
-<a href=#357 id=357 data-nosnippet>357</a>    /// If none was pending.
-<a href=#358 id=358 data-nosnippet>358</a>    </span><span class="kw">fn </span>release(<span class="kw-2">&amp;mut </span><span class="self">self</span>, key: GroupKey) {
-<a href=#359 id=359 data-nosnippet>359</a>        <span class="kw">let </span>pending = <span class="self">self
-<a href=#360 id=360 data-nosnippet>360</a>            </span>.pending
-<a href=#361 id=361 data-nosnippet>361</a>            .get_mut(<span class="kw-2">&amp;</span>key)
-<a href=#362 id=362 data-nosnippet>362</a>            .expect(<span class="string">"a token's work is pending in the completion that issued it"</span>);
-<a href=#363 id=363 data-nosnippet>363</a>        <span class="kw-2">*</span>pending -= <span class="number">1</span>;
-<a href=#364 id=364 data-nosnippet>364</a>        <span class="kw">if </span><span class="kw-2">*</span>pending == <span class="number">0 </span>{
-<a href=#365 id=365 data-nosnippet>365</a>            <span class="self">self</span>.pending.remove(<span class="kw-2">&amp;</span>key);
-<a href=#366 id=366 data-nosnippet>366</a>        }
-<a href=#367 id=367 data-nosnippet>367</a>    }
-<a href=#368 id=368 data-nosnippet>368</a>
-<a href=#369 id=369 data-nosnippet>369</a>    <span class="doccomment">/// Count the tokens dropped unfinished, and report the first group with
-<a href=#370 id=370 data-nosnippet>370</a>    /// abandoned work.
-<a href=#371 id=371 data-nosnippet>371</a>    </span><span class="kw">fn </span>settle(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
-<a href=#372 id=372 data-nosnippet>372</a>        <span class="kw">let </span>abandoned = std::mem::take(
-<a href=#373 id=373 data-nosnippet>373</a>            <span class="kw-2">&amp;mut *</span><span class="self">self
-<a href=#374 id=374 data-nosnippet>374</a>                </span>.abandoned
-<a href=#375 id=375 data-nosnippet>375</a>                .lock()
-<a href=#376 id=376 data-nosnippet>376</a>                .unwrap_or_else(PoisonError::into_inner),
-<a href=#377 id=377 data-nosnippet>377</a>        );
-<a href=#378 id=378 data-nosnippet>378</a>        <span class="kw">for </span>key <span class="kw">in </span>abandoned {
-<a href=#379 id=379 data-nosnippet>379</a>            <span class="self">self</span>.release(key);
-<a href=#380 id=380 data-nosnippet>380</a>            <span class="self">self</span>.closed.remove(<span class="kw-2">&amp;</span>key);
-<a href=#381 id=381 data-nosnippet>381</a>            <span class="self">self</span>.failed.insert(key);
-<a href=#382 id=382 data-nosnippet>382</a>        }
-<a href=#383 id=383 data-nosnippet>383</a>        <span class="kw">match </span><span class="self">self</span>.failed.first() {
-<a href=#384 id=384 data-nosnippet>384</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>group) =&gt; <span class="prelude-val">Err</span>(ObservationError::WorkAbandoned { group }),
-<a href=#385 id=385 data-nosnippet>385</a>            <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(()),
-<a href=#386 id=386 data-nosnippet>386</a>        }
-<a href=#387 id=387 data-nosnippet>387</a>    }
-<a href=#388 id=388 data-nosnippet>388</a>}
-<a href=#389 id=389 data-nosnippet>389</a>
-<a href=#390 id=390 data-nosnippet>390</a><span class="doccomment">/// What a cursor delivers.
-<a href=#391 id=391 data-nosnippet>391</a></span><span class="attr">#[derive(Debug)]
-<a href=#392 id=392 data-nosnippet>392</a>#[expect(
-<a href=#393 id=393 data-nosnippet>393</a>    clippy::large_enum_variant,
-<a href=#394 id=394 data-nosnippet>394</a>    reason = <span class="string">"a batch is a few hundred bytes of views, returned once per batch; boxing it would allocate per batch"
-<a href=#395 id=395 data-nosnippet>395</a></span>)]
-<a href=#396 id=396 data-nosnippet>396</a></span><span class="kw">pub enum </span>ReadEvent&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#397 id=397 data-nosnippet>397</a>    <span class="doccomment">/// The next batch.
-<a href=#398 id=398 data-nosnippet>398</a>    </span>Batch(VisibilityBatch&lt;<span class="lifetime">'a</span>&gt;),
-<a href=#399 id=399 data-nosnippet>399</a>    <span class="doccomment">/// No further samples of this group will arrive. The group's earlier
-<a href=#400 id=400 data-nosnippet>400</a>    /// fragments may still be in a consumer's work units: input is complete,
-<a href=#401 id=401 data-nosnippet>401</a>    /// the work need not be.
-<a href=#402 id=402 data-nosnippet>402</a>    </span>GroupEnd(GroupKey),
+<a href=#353 id=353 data-nosnippet>353</a>    <span class="doccomment">/// Whether no work is pending, no closed group awaits its work and no
+<a href=#354 id=354 data-nosnippet>354</a>    /// divided group awaits a part.
+<a href=#355 id=355 data-nosnippet>355</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>is_idle(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;bool, ObservationError&gt; {
+<a href=#356 id=356 data-nosnippet>356</a>        <span class="self">self</span>.settle()<span class="question-mark">?</span>;
+<a href=#357 id=357 data-nosnippet>357</a>        <span class="prelude-val">Ok</span>(<span class="self">self</span>.pending.is_empty() &amp;&amp; <span class="self">self</span>.closed.is_empty() &amp;&amp; <span class="self">self</span>.open_parts.is_empty())
+<a href=#358 id=358 data-nosnippet>358</a>    }
+<a href=#359 id=359 data-nosnippet>359</a>
+<a href=#360 id=360 data-nosnippet>360</a>    <span class="doccomment">/// Whether traversal `traversal`'s part of `key` has completed its
+<a href=#361 id=361 data-nosnippet>361</a>    /// input: its bin is at or before the series' latest closed bin there.
+<a href=#362 id=362 data-nosnippet>362</a>    </span><span class="kw">fn </span>is_closed(<span class="kw-2">&amp;</span><span class="self">self</span>, traversal: usize, key: GroupKey) -&gt; bool {
+<a href=#363 id=363 data-nosnippet>363</a>        <span class="self">self</span>.closed_through
+<a href=#364 id=364 data-nosnippet>364</a>            .get(<span class="kw-2">&amp;</span>(traversal, series(key)))
+<a href=#365 id=365 data-nosnippet>365</a>            .is_some_and(|bin| key.bin &lt;= <span class="kw-2">*</span>bin)
+<a href=#366 id=366 data-nosnippet>366</a>    }
+<a href=#367 id=367 data-nosnippet>367</a>
+<a href=#368 id=368 data-nosnippet>368</a>    <span class="doccomment">/// One unit of work on `key` is over.
+<a href=#369 id=369 data-nosnippet>369</a>    ///
+<a href=#370 id=370 data-nosnippet>370</a>    /// # Panics
+<a href=#371 id=371 data-nosnippet>371</a>    ///
+<a href=#372 id=372 data-nosnippet>372</a>    /// If none was pending.
+<a href=#373 id=373 data-nosnippet>373</a>    </span><span class="kw">fn </span>release(<span class="kw-2">&amp;mut </span><span class="self">self</span>, key: GroupKey) {
+<a href=#374 id=374 data-nosnippet>374</a>        <span class="kw">let </span>pending = <span class="self">self
+<a href=#375 id=375 data-nosnippet>375</a>            </span>.pending
+<a href=#376 id=376 data-nosnippet>376</a>            .get_mut(<span class="kw-2">&amp;</span>key)
+<a href=#377 id=377 data-nosnippet>377</a>            .expect(<span class="string">"a token's work is pending in the completion that issued it"</span>);
+<a href=#378 id=378 data-nosnippet>378</a>        <span class="kw-2">*</span>pending -= <span class="number">1</span>;
+<a href=#379 id=379 data-nosnippet>379</a>        <span class="kw">if </span><span class="kw-2">*</span>pending == <span class="number">0 </span>{
+<a href=#380 id=380 data-nosnippet>380</a>            <span class="self">self</span>.pending.remove(<span class="kw-2">&amp;</span>key);
+<a href=#381 id=381 data-nosnippet>381</a>        }
+<a href=#382 id=382 data-nosnippet>382</a>    }
+<a href=#383 id=383 data-nosnippet>383</a>
+<a href=#384 id=384 data-nosnippet>384</a>    <span class="doccomment">/// Count the tokens dropped unfinished, and report the first group with
+<a href=#385 id=385 data-nosnippet>385</a>    /// abandoned work.
+<a href=#386 id=386 data-nosnippet>386</a>    </span><span class="kw">fn </span>settle(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
+<a href=#387 id=387 data-nosnippet>387</a>        <span class="kw">let </span>abandoned = std::mem::take(
+<a href=#388 id=388 data-nosnippet>388</a>            <span class="kw-2">&amp;mut *</span><span class="self">self
+<a href=#389 id=389 data-nosnippet>389</a>                </span>.abandoned
+<a href=#390 id=390 data-nosnippet>390</a>                .lock()
+<a href=#391 id=391 data-nosnippet>391</a>                .unwrap_or_else(PoisonError::into_inner),
+<a href=#392 id=392 data-nosnippet>392</a>        );
+<a href=#393 id=393 data-nosnippet>393</a>        <span class="kw">for </span>key <span class="kw">in </span>abandoned {
+<a href=#394 id=394 data-nosnippet>394</a>            <span class="self">self</span>.release(key);
+<a href=#395 id=395 data-nosnippet>395</a>            <span class="self">self</span>.closed.remove(<span class="kw-2">&amp;</span>key);
+<a href=#396 id=396 data-nosnippet>396</a>            <span class="self">self</span>.failed.insert(key);
+<a href=#397 id=397 data-nosnippet>397</a>        }
+<a href=#398 id=398 data-nosnippet>398</a>        <span class="kw">match </span><span class="self">self</span>.failed.first() {
+<a href=#399 id=399 data-nosnippet>399</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>group) =&gt; <span class="prelude-val">Err</span>(ObservationError::WorkAbandoned { group }),
+<a href=#400 id=400 data-nosnippet>400</a>            <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(()),
+<a href=#401 id=401 data-nosnippet>401</a>        }
+<a href=#402 id=402 data-nosnippet>402</a>    }
 <a href=#403 id=403 data-nosnippet>403</a>}
 <a href=#404 id=404 data-nosnippet>404</a>
-<a href=#405 id=405 data-nosnippet>405</a><span class="attr">#[cfg(test)]
-<a href=#406 id=406 data-nosnippet>406</a></span><span class="kw">mod </span>tests {
-<a href=#407 id=407 data-nosnippet>407</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#408 id=408 data-nosnippet>408</a>
-<a href=#409 id=409 data-nosnippet>409</a>    <span class="kw">fn </span>key(bin: u64) -&gt; GroupKey {
-<a href=#410 id=410 data-nosnippet>410</a>        GroupKey {
-<a href=#411 id=411 data-nosnippet>411</a>            partition: PartitionId(<span class="number">0</span>),
-<a href=#412 id=412 data-nosnippet>412</a>            field: <span class="prelude-val">None</span>,
-<a href=#413 id=413 data-nosnippet>413</a>            scan: <span class="prelude-val">None</span>,
-<a href=#414 id=414 data-nosnippet>414</a>            bin,
-<a href=#415 id=415 data-nosnippet>415</a>        }
-<a href=#416 id=416 data-nosnippet>416</a>    }
-<a href=#417 id=417 data-nosnippet>417</a>
-<a href=#418 id=418 data-nosnippet>418</a>    <span class="attr">#[test]
-<a href=#419 id=419 data-nosnippet>419</a>    </span><span class="kw">fn </span>a_group_is_ready_once_after_its_input_and_its_work() {
-<a href=#420 id=420 data-nosnippet>420</a>        <span class="kw">let </span><span class="kw-2">mut </span>completion = GroupCompletion::default();
-<a href=#421 id=421 data-nosnippet>421</a>        <span class="kw">let </span>first = completion.begin(key(<span class="number">0</span>)).expect(<span class="string">"begin"</span>);
-<a href=#422 id=422 data-nosnippet>422</a>        <span class="kw">let </span>second = completion.begin(key(<span class="number">0</span>)).expect(<span class="string">"begin"</span>);
-<a href=#423 id=423 data-nosnippet>423</a>        <span class="macro">assert_eq!</span>(second.key(), key(<span class="number">0</span>));
-<a href=#424 id=424 data-nosnippet>424</a>        <span class="macro">assert!</span>(!completion.close(key(<span class="number">0</span>)).expect(<span class="string">"close"</span>), <span class="string">"work pending"</span>);
-<a href=#425 id=425 data-nosnippet>425</a>        <span class="macro">assert!</span>(completion.begin(key(<span class="number">0</span>)).is_err(), <span class="string">"no work after closure"</span>);
-<a href=#426 id=426 data-nosnippet>426</a>        <span class="macro">assert!</span>(!completion.finish(first).expect(<span class="string">"finish"</span>));
-<a href=#427 id=427 data-nosnippet>427</a>        <span class="macro">assert!</span>(completion.finish(second).expect(<span class="string">"finish"</span>), <span class="string">"ready once"</span>);
-<a href=#428 id=428 data-nosnippet>428</a>        <span class="macro">assert!</span>(completion.close(key(<span class="number">0</span>)).is_err(), <span class="string">"closed twice"</span>);
-<a href=#429 id=429 data-nosnippet>429</a>        <span class="macro">assert!</span>(
-<a href=#430 id=430 data-nosnippet>430</a>            completion.close(key(<span class="number">1</span>)).expect(<span class="string">"close"</span>),
-<a href=#431 id=431 data-nosnippet>431</a>            <span class="string">"no work: ready now"
-<a href=#432 id=432 data-nosnippet>432</a>        </span>);
-<a href=#433 id=433 data-nosnippet>433</a>        <span class="macro">assert!</span>(completion.close(key(<span class="number">0</span>)).is_err(), <span class="string">"behind its series"</span>);
-<a href=#434 id=434 data-nosnippet>434</a>        <span class="macro">assert!</span>(completion.is_idle().expect(<span class="string">"idle"</span>));
-<a href=#435 id=435 data-nosnippet>435</a>        <span class="macro">assert_eq!</span>(
-<a href=#436 id=436 data-nosnippet>436</a>            completion.joins.closed_through.len(),
-<a href=#437 id=437 data-nosnippet>437</a>            <span class="number">1</span>,
-<a href=#438 id=438 data-nosnippet>438</a>            <span class="string">"one series, however many groups"
-<a href=#439 id=439 data-nosnippet>439</a>        </span>);
-<a href=#440 id=440 data-nosnippet>440</a>    }
-<a href=#441 id=441 data-nosnippet>441</a>
-<a href=#442 id=442 data-nosnippet>442</a>    <span class="doccomment">/// A unit that panics with its token, or drops it, abandons the group:
-<a href=#443 id=443 data-nosnippet>443</a>    /// the join reports it instead of waiting for work that will not come.
-<a href=#444 id=444 data-nosnippet>444</a>    </span><span class="attr">#[test]
-<a href=#445 id=445 data-nosnippet>445</a>    </span><span class="kw">fn </span>abandoned_work_is_an_error_not_a_wait() {
-<a href=#446 id=446 data-nosnippet>446</a>        <span class="kw">let </span><span class="kw-2">mut </span>completion = GroupCompletion::default();
-<a href=#447 id=447 data-nosnippet>447</a>        <span class="kw">let </span>kept = completion.begin(key(<span class="number">0</span>)).expect(<span class="string">"begin"</span>);
-<a href=#448 id=448 data-nosnippet>448</a>        <span class="kw">let </span>lost = completion.begin(key(<span class="number">0</span>)).expect(<span class="string">"begin"</span>);
-<a href=#449 id=449 data-nosnippet>449</a>        <span class="kw">let </span>unit = std::thread::spawn(<span class="kw">move </span>|| {
-<a href=#450 id=450 data-nosnippet>450</a>            <span class="kw">let </span>_token = lost;
-<a href=#451 id=451 data-nosnippet>451</a>            <span class="macro">panic!</span>(<span class="string">"the unit fails holding its token"</span>);
-<a href=#452 id=452 data-nosnippet>452</a>        });
-<a href=#453 id=453 data-nosnippet>453</a>        <span class="macro">assert!</span>(unit.join().is_err());
-<a href=#454 id=454 data-nosnippet>454</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(
-<a href=#455 id=455 data-nosnippet>455</a>            completion.is_idle(),
-<a href=#456 id=456 data-nosnippet>456</a>            <span class="prelude-val">Err</span>(ObservationError::WorkAbandoned { group }) <span class="kw">if </span>group == key(<span class="number">0</span>)
-<a href=#457 id=457 data-nosnippet>457</a>        ));
-<a href=#458 id=458 data-nosnippet>458</a>        <span class="macro">assert!</span>(completion.close(key(<span class="number">0</span>)).is_err());
-<a href=#459 id=459 data-nosnippet>459</a>        <span class="macro">assert!</span>(
-<a href=#460 id=460 data-nosnippet>460</a>            completion.finish(kept).is_err(),
-<a href=#461 id=461 data-nosnippet>461</a>            <span class="string">"its group never becomes ready"
-<a href=#462 id=462 data-nosnippet>462</a>        </span>);
-<a href=#463 id=463 data-nosnippet>463</a>        <span class="macro">assert!</span>(completion.begin(key(<span class="number">1</span>)).is_err());
-<a href=#464 id=464 data-nosnippet>464</a>    }
-<a href=#465 id=465 data-nosnippet>465</a>}
+<a href=#405 id=405 data-nosnippet>405</a><span class="doccomment">/// What a cursor delivers.
+<a href=#406 id=406 data-nosnippet>406</a></span><span class="attr">#[derive(Debug)]
+<a href=#407 id=407 data-nosnippet>407</a>#[expect(
+<a href=#408 id=408 data-nosnippet>408</a>    clippy::large_enum_variant,
+<a href=#409 id=409 data-nosnippet>409</a>    reason = <span class="string">"a batch is a few hundred bytes of views, returned once per batch; boxing it would allocate per batch"
+<a href=#410 id=410 data-nosnippet>410</a></span>)]
+<a href=#411 id=411 data-nosnippet>411</a></span><span class="kw">pub enum </span>ReadEvent&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#412 id=412 data-nosnippet>412</a>    <span class="doccomment">/// The next batch.
+<a href=#413 id=413 data-nosnippet>413</a>    </span>Batch(VisibilityBatch&lt;<span class="lifetime">'a</span>&gt;),
+<a href=#414 id=414 data-nosnippet>414</a>    <span class="doccomment">/// No further samples of this group will arrive. The group's earlier
+<a href=#415 id=415 data-nosnippet>415</a>    /// fragments may still be in a consumer's work units: input is complete,
+<a href=#416 id=416 data-nosnippet>416</a>    /// the work need not be.
+<a href=#417 id=417 data-nosnippet>417</a>    </span>GroupEnd(GroupKey),
+<a href=#418 id=418 data-nosnippet>418</a>}
+<a href=#419 id=419 data-nosnippet>419</a>
+<a href=#420 id=420 data-nosnippet>420</a><span class="attr">#[cfg(test)]
+<a href=#421 id=421 data-nosnippet>421</a></span><span class="kw">mod </span>tests {
+<a href=#422 id=422 data-nosnippet>422</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#423 id=423 data-nosnippet>423</a>
+<a href=#424 id=424 data-nosnippet>424</a>    <span class="kw">fn </span>key(bin: u64) -&gt; GroupKey {
+<a href=#425 id=425 data-nosnippet>425</a>        GroupKey {
+<a href=#426 id=426 data-nosnippet>426</a>            partition: PartitionId(<span class="number">0</span>),
+<a href=#427 id=427 data-nosnippet>427</a>            field: <span class="prelude-val">None</span>,
+<a href=#428 id=428 data-nosnippet>428</a>            scan: <span class="prelude-val">None</span>,
+<a href=#429 id=429 data-nosnippet>429</a>            bin,
+<a href=#430 id=430 data-nosnippet>430</a>        }
+<a href=#431 id=431 data-nosnippet>431</a>    }
+<a href=#432 id=432 data-nosnippet>432</a>
+<a href=#433 id=433 data-nosnippet>433</a>    <span class="attr">#[test]
+<a href=#434 id=434 data-nosnippet>434</a>    </span><span class="kw">fn </span>a_group_is_ready_once_after_its_input_and_its_work() {
+<a href=#435 id=435 data-nosnippet>435</a>        <span class="kw">let </span><span class="kw-2">mut </span>completion = GroupCompletion::default();
+<a href=#436 id=436 data-nosnippet>436</a>        <span class="kw">let </span>first = completion.begin(key(<span class="number">0</span>)).expect(<span class="string">"begin"</span>);
+<a href=#437 id=437 data-nosnippet>437</a>        <span class="kw">let </span>second = completion.begin(key(<span class="number">0</span>)).expect(<span class="string">"begin"</span>);
+<a href=#438 id=438 data-nosnippet>438</a>        <span class="macro">assert_eq!</span>(second.key(), key(<span class="number">0</span>));
+<a href=#439 id=439 data-nosnippet>439</a>        <span class="macro">assert!</span>(!completion.close(key(<span class="number">0</span>)).expect(<span class="string">"close"</span>), <span class="string">"work pending"</span>);
+<a href=#440 id=440 data-nosnippet>440</a>        <span class="macro">assert!</span>(completion.begin(key(<span class="number">0</span>)).is_err(), <span class="string">"no work after closure"</span>);
+<a href=#441 id=441 data-nosnippet>441</a>        <span class="macro">assert!</span>(!completion.finish(first).expect(<span class="string">"finish"</span>));
+<a href=#442 id=442 data-nosnippet>442</a>        <span class="macro">assert!</span>(completion.finish(second).expect(<span class="string">"finish"</span>), <span class="string">"ready once"</span>);
+<a href=#443 id=443 data-nosnippet>443</a>        <span class="macro">assert!</span>(completion.close(key(<span class="number">0</span>)).is_err(), <span class="string">"closed twice"</span>);
+<a href=#444 id=444 data-nosnippet>444</a>        <span class="macro">assert!</span>(
+<a href=#445 id=445 data-nosnippet>445</a>            completion.close(key(<span class="number">1</span>)).expect(<span class="string">"close"</span>),
+<a href=#446 id=446 data-nosnippet>446</a>            <span class="string">"no work: ready now"
+<a href=#447 id=447 data-nosnippet>447</a>        </span>);
+<a href=#448 id=448 data-nosnippet>448</a>        <span class="macro">assert!</span>(completion.close(key(<span class="number">0</span>)).is_err(), <span class="string">"behind its series"</span>);
+<a href=#449 id=449 data-nosnippet>449</a>        <span class="macro">assert!</span>(completion.is_idle().expect(<span class="string">"idle"</span>));
+<a href=#450 id=450 data-nosnippet>450</a>        <span class="macro">assert_eq!</span>(
+<a href=#451 id=451 data-nosnippet>451</a>            completion.joins.closed_through.len(),
+<a href=#452 id=452 data-nosnippet>452</a>            <span class="number">1</span>,
+<a href=#453 id=453 data-nosnippet>453</a>            <span class="string">"one series, however many groups"
+<a href=#454 id=454 data-nosnippet>454</a>        </span>);
+<a href=#455 id=455 data-nosnippet>455</a>    }
+<a href=#456 id=456 data-nosnippet>456</a>
+<a href=#457 id=457 data-nosnippet>457</a>    <span class="doccomment">/// A unit that panics with its token, or drops it, abandons the group:
+<a href=#458 id=458 data-nosnippet>458</a>    /// the join reports it instead of waiting for work that will not come.
+<a href=#459 id=459 data-nosnippet>459</a>    </span><span class="attr">#[test]
+<a href=#460 id=460 data-nosnippet>460</a>    </span><span class="kw">fn </span>abandoned_work_is_an_error_not_a_wait() {
+<a href=#461 id=461 data-nosnippet>461</a>        <span class="kw">let </span><span class="kw-2">mut </span>completion = GroupCompletion::default();
+<a href=#462 id=462 data-nosnippet>462</a>        <span class="kw">let </span>kept = completion.begin(key(<span class="number">0</span>)).expect(<span class="string">"begin"</span>);
+<a href=#463 id=463 data-nosnippet>463</a>        <span class="kw">let </span>lost = completion.begin(key(<span class="number">0</span>)).expect(<span class="string">"begin"</span>);
+<a href=#464 id=464 data-nosnippet>464</a>        <span class="kw">let </span>unit = std::thread::spawn(<span class="kw">move </span>|| {
+<a href=#465 id=465 data-nosnippet>465</a>            <span class="kw">let </span>_token = lost;
+<a href=#466 id=466 data-nosnippet>466</a>            <span class="macro">panic!</span>(<span class="string">"the unit fails holding its token"</span>);
+<a href=#467 id=467 data-nosnippet>467</a>        });
+<a href=#468 id=468 data-nosnippet>468</a>        <span class="macro">assert!</span>(unit.join().is_err());
+<a href=#469 id=469 data-nosnippet>469</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(
+<a href=#470 id=470 data-nosnippet>470</a>            completion.is_idle(),
+<a href=#471 id=471 data-nosnippet>471</a>            <span class="prelude-val">Err</span>(ObservationError::WorkAbandoned { group }) <span class="kw">if </span>group == key(<span class="number">0</span>)
+<a href=#472 id=472 data-nosnippet>472</a>        ));
+<a href=#473 id=473 data-nosnippet>473</a>        <span class="macro">assert!</span>(completion.close(key(<span class="number">0</span>)).is_err());
+<a href=#474 id=474 data-nosnippet>474</a>        <span class="macro">assert!</span>(
+<a href=#475 id=475 data-nosnippet>475</a>            completion.finish(kept).is_err(),
+<a href=#476 id=476 data-nosnippet>476</a>            <span class="string">"its group never becomes ready"
+<a href=#477 id=477 data-nosnippet>477</a>        </span>);
+<a href=#478 id=478 data-nosnippet>478</a>        <span class="macro">assert!</span>(completion.begin(key(<span class="number">1</span>)).is_err());
+<a href=#479 id=479 data-nosnippet>479</a>    }
+<a href=#480 id=480 data-nosnippet>480</a>
+<a href=#481 id=481 data-nosnippet>481</a>    <span class="attr">#[test]
+<a href=#482 id=482 data-nosnippet>482</a>    </span><span class="kw">fn </span>foreign_work_token_panics_and_marks_owning_completion_abandoned() {
+<a href=#483 id=483 data-nosnippet>483</a>        <span class="kw">let </span><span class="kw-2">mut </span>first = GroupCompletion::default();
+<a href=#484 id=484 data-nosnippet>484</a>        <span class="kw">let </span><span class="kw-2">mut </span>second = GroupCompletion::default();
+<a href=#485 id=485 data-nosnippet>485</a>        <span class="kw">let </span>first_token = first.begin(key(<span class="number">0</span>)).expect(<span class="string">"first begin"</span>);
+<a href=#486 id=486 data-nosnippet>486</a>        <span class="kw">let </span>second_token = second.begin(key(<span class="number">0</span>)).expect(<span class="string">"second begin"</span>);
+<a href=#487 id=487 data-nosnippet>487</a>
+<a href=#488 id=488 data-nosnippet>488</a>        <span class="kw">let </span>panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+<a href=#489 id=489 data-nosnippet>489</a>            <span class="kw">let _ </span>= first.finish(second_token);
+<a href=#490 id=490 data-nosnippet>490</a>        }));
+<a href=#491 id=491 data-nosnippet>491</a>        <span class="macro">assert!</span>(panic.is_err(), <span class="string">"foreign token must panic"</span>);
+<a href=#492 id=492 data-nosnippet>492</a>        <span class="macro">assert_eq!</span>(
+<a href=#493 id=493 data-nosnippet>493</a>            first.pending(key(<span class="number">0</span>)),
+<a href=#494 id=494 data-nosnippet>494</a>            <span class="number">1</span>,
+<a href=#495 id=495 data-nosnippet>495</a>            <span class="string">"target completion state must remain intact"
+<a href=#496 id=496 data-nosnippet>496</a>        </span>);
+<a href=#497 id=497 data-nosnippet>497</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(
+<a href=#498 id=498 data-nosnippet>498</a>            second.is_idle(),
+<a href=#499 id=499 data-nosnippet>499</a>            <span class="prelude-val">Err</span>(ObservationError::WorkAbandoned { group }) <span class="kw">if </span>group == key(<span class="number">0</span>)
+<a href=#500 id=500 data-nosnippet>500</a>        ));
+<a href=#501 id=501 data-nosnippet>501</a>        <span class="macro">assert!</span>(!first.close(key(<span class="number">0</span>)).expect(<span class="string">"first close"</span>));
+<a href=#502 id=502 data-nosnippet>502</a>        <span class="macro">assert!</span>(first.finish(first_token).expect(<span class="string">"first finish"</span>));
+<a href=#503 id=503 data-nosnippet>503</a>        <span class="macro">assert!</span>(first.is_idle().expect(<span class="string">"first idle"</span>));
+<a href=#504 id=504 data-nosnippet>504</a>    }
+<a href=#505 id=505 data-nosnippet>505</a>
+<a href=#506 id=506 data-nosnippet>506</a>    <span class="attr">#[test]
+<a href=#507 id=507 data-nosnippet>507</a>    </span><span class="kw">fn </span>closing_divided_group_from_non_member_slice_is_refused() {
+<a href=#508 id=508 data-nosnippet>508</a>        <span class="kw">let </span><span class="kw-2">mut </span>parts = BTreeMap::new();
+<a href=#509 id=509 data-nosnippet>509</a>        parts.insert(key(<span class="number">1</span>), BTreeSet::from([<span class="number">0</span>, <span class="number">1</span>]));
+<a href=#510 id=510 data-nosnippet>510</a>        <span class="kw">let </span><span class="kw-2">mut </span>joins = Joins::divided(parts);
+<a href=#511 id=511 data-nosnippet>511</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(
+<a href=#512 id=512 data-nosnippet>512</a>            joins.close(<span class="number">2</span>, key(<span class="number">1</span>)),
+<a href=#513 id=513 data-nosnippet>513</a>            <span class="prelude-val">Err</span>(ObservationError::InvalidBatch { .. })
+<a href=#514 id=514 data-nosnippet>514</a>        ));
+<a href=#515 id=515 data-nosnippet>515</a>        <span class="comment">// Slice 2's series was not advanced past bin 1 by the refused close.
+<a href=#516 id=516 data-nosnippet>516</a>        </span><span class="macro">assert!</span>(joins.close(<span class="number">2</span>, key(<span class="number">0</span>)).expect(<span class="string">"slice 2 whole group 0"</span>));
+<a href=#517 id=517 data-nosnippet>517</a>        <span class="macro">assert!</span>(!joins.close(<span class="number">0</span>, key(<span class="number">1</span>)).expect(<span class="string">"slice 0 part"</span>));
+<a href=#518 id=518 data-nosnippet>518</a>        <span class="macro">assert!</span>(joins.close(<span class="number">1</span>, key(<span class="number">1</span>)).expect(<span class="string">"slice 1 part completes"</span>));
+<a href=#519 id=519 data-nosnippet>519</a>        <span class="macro">assert!</span>(joins.is_idle().expect(<span class="string">"idle"</span>));
+<a href=#520 id=520 data-nosnippet>520</a>    }
+<a href=#521 id=521 data-nosnippet>521</a>}
 </code></pre></div></section></main></body></html>

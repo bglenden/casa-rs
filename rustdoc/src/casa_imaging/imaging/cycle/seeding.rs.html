@@ -210,7 +210,7 @@
 <a href=#210 id=210 data-nosnippet>210</a>        } = <span class="self">self</span>.admit_pass(
 <a href=#211 id=211 data-nosnippet>211</a>            <span class="self">self</span>.initial_modes(),
 <a href=#212 id=212 data-nosnippet>212</a>            seeded,
-<a href=#213 id=213 data-nosnippet>213</a>            <span class="self">self</span>.lifecycle.resident_bytes() + <span class="self">self</span>.write_bytes(last) + seeding,
+<a href=#213 id=213 data-nosnippet>213</a>            <span class="self">self</span>.lifecycle.resident_bytes() + seeding,
 <a href=#214 id=214 data-nosnippet>214</a>            <span class="self">self</span>.writes(last),
 <a href=#215 id=215 data-nosnippet>215</a>        )<span class="question-mark">?</span>;
 <a href=#216 id=216 data-nosnippet>216</a>        <span class="kw">let </span>generation = <span class="kw">if </span>seeded {
@@ -252,171 +252,166 @@
 <a href=#252 id=252 data-nosnippet>252</a>        <span class="kw">let </span>Admitted {
 <a href=#253 id=253 data-nosnippet>253</a>            value: plan,
 <a href=#254 id=254 data-nosnippet>254</a>            reservation: <span class="kw-2">mut </span>pass,
-<a href=#255 id=255 data-nosnippet>255</a>        } = <span class="self">self</span>.admit_pass(
-<a href=#256 id=256 data-nosnippet>256</a>            ModeSet::DATA,
-<a href=#257 id=257 data-nosnippet>257</a>            <span class="bool-val">true</span>,
-<a href=#258 id=258 data-nosnippet>258</a>            <span class="self">self</span>.write_bytes(last) + seeding,
-<a href=#259 id=259 data-nosnippet>259</a>            <span class="self">self</span>.writes(last),
-<a href=#260 id=260 data-nosnippet>260</a>        )<span class="question-mark">?</span>;
-<a href=#261 id=261 data-nosnippet>261</a>        <span class="kw">let </span>generation = {
-<a href=#262 id=262 data-nosnippet>262</a>            <span class="kw">let </span>_seeding = pass.split(seeding);
-<a href=#263 id=263 data-nosnippet>263</a>            <span class="self">self</span>.physical_generation(<span class="kw-2">&amp;</span>start, <span class="kw-2">&amp;</span>normal_state, response)<span class="question-mark">?
-<a href=#264 id=264 data-nosnippet>264</a>        </span>};
-<a href=#265 id=265 data-nosnippet>265</a>        <span class="kw">let </span>model = <span class="self">self</span>.lifecycle.prepare_final_model(generation, [])<span class="question-mark">?</span>;
-<a href=#266 id=266 data-nosnippet>266</a>        <span class="kw">let </span>cycle = MajorCycle::refresh(
-<a href=#267 id=267 data-nosnippet>267</a>            <span class="self">self</span>.problem,
-<a href=#268 id=268 data-nosnippet>268</a>            normal_state,
-<a href=#269 id=269 data-nosnippet>269</a>            model,
-<a href=#270 id=270 data-nosnippet>270</a>            <span class="self">self</span>.normal_storage(plan.residency)<span class="question-mark">?</span>,
-<a href=#271 id=271 data-nosnippet>271</a>        )<span class="question-mark">?</span>;
-<a href=#272 id=272 data-nosnippet>272</a>        <span class="kw">let </span>major = <span class="self">self</span>.reconcile(cycle, ModeSet::DATA, <span class="bool-val">true</span>, last, plan)<span class="question-mark">?</span>;
-<a href=#273 id=273 data-nosnippet>273</a>        <span class="self">self</span>.retain(<span class="kw-2">&amp;</span>major, pass)<span class="question-mark">?</span>;
-<a href=#274 id=274 data-nosnippet>274</a>        <span class="prelude-val">Ok</span>(major)
-<a href=#275 id=275 data-nosnippet>275</a>    }
-<a href=#276 id=276 data-nosnippet>276</a>
-<a href=#277 id=277 data-nosnippet>277</a>    <span class="doccomment">/// The first generation from `start`, its apparent samples divided
-<a href=#278 id=278 data-nosnippet>278</a>    /// through the PB (flat noise) or PB² (pbsquare) of `normal`'s weights
-<a href=#279 id=279 data-nosnippet>279</a>    /// where that supports them and zero elsewhere (`divideModelByWeight`),
-<a href=#280 id=280 data-nosnippet>280</a>    /// as the minor cycle maps solved values to the physical model.
-<a href=#281 id=281 data-nosnippet>281</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>physical_generation(
-<a href=#282 id=282 data-nosnippet>282</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#283 id=283 data-nosnippet>283</a>        start: <span class="kw-2">&amp;</span>StartModel,
-<a href=#284 id=284 data-nosnippet>284</a>        normal: <span class="kw-2">&amp;</span>FinalNormalState,
-<a href=#285 id=285 data-nosnippet>285</a>        response: MinorCycleImageResponse,
-<a href=#286 id=286 data-nosnippet>286</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;ModelGeneration, ImagingError&gt; {
-<a href=#287 id=287 data-nosnippet>287</a>        <span class="kw">let </span>[nx, ny] = start.image_size();
-<a href=#288 id=288 data-nosnippet>288</a>        <span class="kw">let </span>polarizations = start.polarizations();
-<a href=#289 id=289 data-nosnippet>289</a>        <span class="kw">let </span>apparent = start.main_samples().map_err(ImagingError::StartModel)<span class="question-mark">?</span>;
-<a href=#290 id=290 data-nosnippet>290</a>        <span class="kw">let </span>units = ImagingError::StartModelUnits;
-<a href=#291 id=291 data-nosnippet>291</a>        <span class="kw">let </span><span class="kw-2">mut </span>physical = Vec::with_capacity(apparent.len());
-<a href=#292 id=292 data-nosnippet>292</a>        <span class="kw">let </span><span class="kw-2">mut </span>fluxes = Vec::new();
-<a href=#293 id=293 data-nosnippet>293</a>        <span class="comment">// Canonical order: spectral plane, polarization, y, x (x fastest);
-<a href=#294 id=294 data-nosnippet>294</a>        // the normal state's planes are x-major (x · ny + y). Every Taylor
-<a href=#295 id=295 data-nosnippet>295</a>        // term divides by term 0's weights of its polarization
-<a href=#296 id=296 data-nosnippet>296</a>        // (`SIImageStoreMultiTerm::divideModelByWeight`).
-<a href=#297 id=297 data-nosnippet>297</a>        </span><span class="kw">let </span>taylor = (normal.basis() == casa_imaging_deconvolution::NormalBasis::Taylor)
-<a href=#298 id=298 data-nosnippet>298</a>            .then(|| normal.read_window(normal.slab().core_range()))
-<a href=#299 id=299 data-nosnippet>299</a>            .transpose()<span class="question-mark">?</span>;
-<a href=#300 id=300 data-nosnippet>300</a>        <span class="kw">for </span>(plane, samples) <span class="kw">in </span>apparent.chunks(nx * ny).enumerate() {
-<a href=#301 id=301 data-nosnippet>301</a>            <span class="kw">let </span>principal = taylor.as_ref().map(|window| {
-<a href=#302 id=302 data-nosnippet>302</a>                window
-<a href=#303 id=303 data-nosnippet>303</a>                    .normal_moment(<span class="number">0</span>, plane % polarizations)
-<a href=#304 id=304 data-nosnippet>304</a>                    .expect(<span class="string">"the zeroth normal moment"</span>)
-<a href=#305 id=305 data-nosnippet>305</a>            });
-<a href=#306 id=306 data-nosnippet>306</a>            <span class="kw">let </span>(sensitivity, sum_weight) = <span class="kw">match </span>principal {
-<a href=#307 id=307 data-nosnippet>307</a>                <span class="prelude-val">Some</span>(moment) =&gt; (
-<a href=#308 id=308 data-nosnippet>308</a>                    std::borrow::Cow::Borrowed(moment.sensitivity()),
-<a href=#309 id=309 data-nosnippet>309</a>                    moment.sum_weight(),
-<a href=#310 id=310 data-nosnippet>310</a>                ),
-<a href=#311 id=311 data-nosnippet>311</a>                <span class="prelude-val">None </span>=&gt; {
-<a href=#312 id=312 data-nosnippet>312</a>                    <span class="kw">let </span>weights =
-<a href=#313 id=313 data-nosnippet>313</a>                        normal.read_plane(<span class="number">0</span>, plane / polarizations, plane % polarizations)<span class="question-mark">?</span>;
-<a href=#314 id=314 data-nosnippet>314</a>                    (weights.read_sensitivity()<span class="question-mark">?</span>, weights.sum_weight())
-<a href=#315 id=315 data-nosnippet>315</a>                }
-<a href=#316 id=316 data-nosnippet>316</a>            };
-<a href=#317 id=317 data-nosnippet>317</a>            <span class="comment">// `SIImageStore::divideModelByWeight` skips a plane whose PB's
-<a href=#318 id=318 data-nosnippet>318</a>            // peak is zero: no sample reached it, or its rows all miss the
-<a href=#319 id=319 data-nosnippet>319</a>            // grid (an AW weight image with no sum, which
-<a href=#320 id=320 data-nosnippet>320</a>            // `divideImageByWeightVal` zeroes). Its model stays as it is.
-<a href=#321 id=321 data-nosnippet>321</a>            </span><span class="kw">let </span>key = plane_key(<span class="self">self</span>.problem, polarizations, plane);
-<a href=#322 id=322 data-nosnippet>322</a>            <span class="kw">let </span>bound = MosaicSensitivity::try_new(<span class="kw-2">&amp;</span>sensitivity).map_err(units)<span class="question-mark">?</span>;
-<a href=#323 id=323 data-nosnippet>323</a>            <span class="kw">let </span><span class="prelude-val">Some</span>(bound) = bound.filter(|<span class="kw">_</span>| sum_weight &gt; <span class="number">0.0</span>) <span class="kw">else </span>{
-<a href=#324 id=324 data-nosnippet>324</a>                physical.extend_from_slice(samples);
-<a href=#325 id=325 data-nosnippet>325</a>                fluxes.extend(
-<a href=#326 id=326 data-nosnippet>326</a>                    key.map(|key| (key, samples.iter().map(|value| f64::from(<span class="kw-2">*</span>value)).sum())),
-<a href=#327 id=327 data-nosnippet>327</a>                );
-<a href=#328 id=328 data-nosnippet>328</a>                <span class="kw">continue</span>;
-<a href=#329 id=329 data-nosnippet>329</a>            };
-<a href=#330 id=330 data-nosnippet>330</a>            <span class="kw">let </span>bound = bound.with_normal_sum_weight(sum_weight).map_err(units)<span class="question-mark">?</span>;
-<a href=#331 id=331 data-nosnippet>331</a>            <span class="kw">let </span><span class="kw-2">mut </span>flux = <span class="number">0.0</span>;
-<a href=#332 id=332 data-nosnippet>332</a>            <span class="kw">for </span>y <span class="kw">in </span><span class="number">0</span>..ny {
-<a href=#333 id=333 data-nosnippet>333</a>                <span class="kw">for </span>x <span class="kw">in </span><span class="number">0</span>..nx {
-<a href=#334 id=334 data-nosnippet>334</a>                    <span class="kw">let </span>value = bound
-<a href=#335 id=335 data-nosnippet>335</a>                        .apparent_to_physical(
-<a href=#336 id=336 data-nosnippet>336</a>                            f64::from(samples[y * nx + x]),
-<a href=#337 id=337 data-nosnippet>337</a>                            x * ny + y,
-<a href=#338 id=338 data-nosnippet>338</a>                            response.normalization(),
-<a href=#339 id=339 data-nosnippet>339</a>                            response.policy(),
-<a href=#340 id=340 data-nosnippet>340</a>                        )
-<a href=#341 id=341 data-nosnippet>341</a>                        .map_err(units)<span class="question-mark">?</span>;
-<a href=#342 id=342 data-nosnippet>342</a>                    physical.push(value <span class="kw">as </span>f32);
-<a href=#343 id=343 data-nosnippet>343</a>                    <span class="comment">// `.model` keeps what `divideModelByWeight` cuts: its
-<a href=#344 id=344 data-nosnippet>344</a>                    // multiplication back can't restore it.
-<a href=#345 id=345 data-nosnippet>345</a>                    </span><span class="kw">if </span>value != <span class="number">0.0 </span>{
-<a href=#346 id=346 data-nosnippet>346</a>                        flux += f64::from(samples[y * nx + x]);
-<a href=#347 id=347 data-nosnippet>347</a>                    }
-<a href=#348 id=348 data-nosnippet>348</a>                }
-<a href=#349 id=349 data-nosnippet>349</a>            }
-<a href=#350 id=350 data-nosnippet>350</a>            fluxes.extend(key.map(|key| (key, flux)));
-<a href=#351 id=351 data-nosnippet>351</a>        }
-<a href=#352 id=352 data-nosnippet>352</a>        <span class="self">self</span>.start_model_flux = fluxes;
-<a href=#353 id=353 data-nosnippet>353</a>        <span class="prelude-val">Ok</span>(<span class="self">self</span>.lifecycle.initial_from_start_model(<span class="kw-2">&amp;</span>physical)<span class="question-mark">?</span>)
-<a href=#354 id=354 data-nosnippet>354</a>    }
-<a href=#355 id=355 data-nosnippet>355</a>
-<a href=#356 id=356 data-nosnippet>356</a>    <span class="doccomment">/// The initial generation from each field's existing image, retaining
-<a href=#357 id=357 data-nosnippet>357</a>    /// at most one field's samples beside the model. A field with no
-<a href=#358 id=358 data-nosnippet>358</a>    /// saved model supplies zeros in its own span of the compiled grid.
-<a href=#359 id=359 data-nosnippet>359</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>seed_generation(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;ModelGeneration, ImagingError&gt; {
-<a href=#360 id=360 data-nosnippet>360</a>        <span class="kw">if </span><span class="self">self</span>.outlier_models.is_empty() {
-<a href=#361 id=361 data-nosnippet>361</a>            <span class="kw">let </span><span class="prelude-val">Some</span>(start) = <span class="kw-2">&amp;</span><span class="self">self</span>.start_model <span class="kw">else </span>{
-<a href=#362 id=362 data-nosnippet>362</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="self">self</span>.lifecycle.initial_empty()<span class="question-mark">?</span>);
-<a href=#363 id=363 data-nosnippet>363</a>            };
-<a href=#364 id=364 data-nosnippet>364</a>            <span class="kw">let </span>samples = start.main_samples().map_err(ImagingError::StartModel)<span class="question-mark">?</span>;
-<a href=#365 id=365 data-nosnippet>365</a>            <span class="self">self</span>.start_model_flux = plane_fluxes(<span class="self">self</span>.problem, start, <span class="kw-2">&amp;</span>samples, <span class="number">0</span>);
-<a href=#366 id=366 data-nosnippet>366</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="self">self</span>.lifecycle.initial_from_start_model(<span class="kw-2">&amp;</span>samples)<span class="question-mark">?</span>);
-<a href=#367 id=367 data-nosnippet>367</a>        }
-<a href=#368 id=368 data-nosnippet>368</a>        <span class="kw">let </span>target = <span class="self">self</span>.problem.model_lifecycle().target();
-<a href=#369 id=369 data-nosnippet>369</a>        <span class="kw">let </span><span class="kw-2">mut </span>domains = target
-<a href=#370 id=370 data-nosnippet>370</a>            .domains()
-<a href=#371 id=371 data-nosnippet>371</a>            .iter()
-<a href=#372 id=372 data-nosnippet>372</a>            .zip(
-<a href=#373 id=373 data-nosnippet>373</a>                std::iter::once(<span class="self">self</span>.start_model.as_ref())
-<a href=#374 id=374 data-nosnippet>374</a>                    .chain(<span class="self">self</span>.outlier_models.iter().map(Option::as_ref)),
-<a href=#375 id=375 data-nosnippet>375</a>            )
-<a href=#376 id=376 data-nosnippet>376</a>            .enumerate();
-<a href=#377 id=377 data-nosnippet>377</a>        <span class="kw">let </span><span class="kw-2">mut </span>range = <span class="number">0</span>..<span class="number">0</span>;
-<a href=#378 id=378 data-nosnippet>378</a>        <span class="kw">let </span><span class="kw-2">mut </span>samples = Vec::new();
-<a href=#379 id=379 data-nosnippet>379</a>        <span class="kw">let </span><span class="kw-2">mut </span>fluxes = Vec::new();
-<a href=#380 id=380 data-nosnippet>380</a>        <span class="kw">let </span>generation = <span class="self">self</span>.lifecycle.initial_from_fn(|index| {
-<a href=#381 id=381 data-nosnippet>381</a>            <span class="kw">if </span>index == range.end {
-<a href=#382 id=382 data-nosnippet>382</a>                <span class="kw">let </span>(domain, (shape, seed)) = domains.next().expect(<span class="string">"seed for each compiled field"</span>);
-<a href=#383 id=383 data-nosnippet>383</a>                <span class="kw">let </span>[nx, ny] = shape.pixels();
-<a href=#384 id=384 data-nosnippet>384</a>                <span class="kw">let </span>count = nx * ny * target.polarizations() * target.coefficients();
-<a href=#385 id=385 data-nosnippet>385</a>                range = index..index + count;
-<a href=#386 id=386 data-nosnippet>386</a>                <span class="comment">// Drop the previous field before opening this one's image.
-<a href=#387 id=387 data-nosnippet>387</a>                </span>drop(std::mem::take(<span class="kw-2">&amp;mut </span>samples));
-<a href=#388 id=388 data-nosnippet>388</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>(seed) = seed {
-<a href=#389 id=389 data-nosnippet>389</a>                    samples = seed.main_samples().map_err(ImagingError::StartModel)<span class="question-mark">?</span>;
-<a href=#390 id=390 data-nosnippet>390</a>                    <span class="kw">if </span>samples.len() != count {
-<a href=#391 id=391 data-nosnippet>391</a>                        <span class="kw">return </span><span class="prelude-val">Err</span>(ImagingError::Model(
-<a href=#392 id=392 data-nosnippet>392</a>                            casa_imaging_deconvolution::ModelLifecycleError::SampleCountMismatch {
-<a href=#393 id=393 data-nosnippet>393</a>                                expected: count,
-<a href=#394 id=394 data-nosnippet>394</a>                                actual: samples.len(),
-<a href=#395 id=395 data-nosnippet>395</a>                            },
-<a href=#396 id=396 data-nosnippet>396</a>                        ));
-<a href=#397 id=397 data-nosnippet>397</a>                    }
-<a href=#398 id=398 data-nosnippet>398</a>                    fluxes.extend(plane_fluxes(<span class="self">self</span>.problem, seed, <span class="kw-2">&amp;</span>samples, domain));
-<a href=#399 id=399 data-nosnippet>399</a>                }
-<a href=#400 id=400 data-nosnippet>400</a>            }
-<a href=#401 id=401 data-nosnippet>401</a>            <span class="prelude-val">Ok</span>(samples.get(index - range.start).copied().unwrap_or(<span class="number">0.0</span>))
-<a href=#402 id=402 data-nosnippet>402</a>        })<span class="question-mark">?</span>;
-<a href=#403 id=403 data-nosnippet>403</a>        <span class="self">self</span>.start_model_flux = fluxes;
-<a href=#404 id=404 data-nosnippet>404</a>        <span class="prelude-val">Ok</span>(generation)
-<a href=#405 id=405 data-nosnippet>405</a>    }
-<a href=#406 id=406 data-nosnippet>406</a>
-<a href=#407 id=407 data-nosnippet>407</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>has_model_seed(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#408 id=408 data-nosnippet>408</a>        <span class="self">self</span>.start_model.is_some() || <span class="self">self</span>.outlier_models.iter().any(Option::is_some)
-<a href=#409 id=409 data-nosnippet>409</a>    }
-<a href=#410 id=410 data-nosnippet>410</a>
-<a href=#411 id=411 data-nosnippet>411</a>    <span class="doccomment">/// What seeding holds besides the model, including conversion to
-<a href=#412 id=412 data-nosnippet>412</a>    /// physical samples when necessary.
-<a href=#413 id=413 data-nosnippet>413</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>seeding_bytes(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
-<a href=#414 id=414 data-nosnippet>414</a>        model_bytes(
-<a href=#415 id=415 data-nosnippet>415</a>            <span class="self">self</span>.start_model.as_ref(),
-<a href=#416 id=416 data-nosnippet>416</a>            <span class="kw-2">&amp;</span><span class="self">self</span>.outlier_models,
-<a href=#417 id=417 data-nosnippet>417</a>            <span class="self">self</span>.reseed.is_some(),
-<a href=#418 id=418 data-nosnippet>418</a>        )
-<a href=#419 id=419 data-nosnippet>419</a>        .unwrap_or(<span class="number">0</span>)
-<a href=#420 id=420 data-nosnippet>420</a>    }
-<a href=#421 id=421 data-nosnippet>421</a>}
+<a href=#255 id=255 data-nosnippet>255</a>        } = <span class="self">self</span>.admit_pass(ModeSet::DATA, <span class="bool-val">true</span>, seeding, <span class="self">self</span>.writes(last))<span class="question-mark">?</span>;
+<a href=#256 id=256 data-nosnippet>256</a>        <span class="kw">let </span>generation = {
+<a href=#257 id=257 data-nosnippet>257</a>            <span class="kw">let </span>_seeding = pass.split(seeding);
+<a href=#258 id=258 data-nosnippet>258</a>            <span class="self">self</span>.physical_generation(<span class="kw-2">&amp;</span>start, <span class="kw-2">&amp;</span>normal_state, response)<span class="question-mark">?
+<a href=#259 id=259 data-nosnippet>259</a>        </span>};
+<a href=#260 id=260 data-nosnippet>260</a>        <span class="kw">let </span>model = <span class="self">self</span>.lifecycle.prepare_final_model(generation, [])<span class="question-mark">?</span>;
+<a href=#261 id=261 data-nosnippet>261</a>        <span class="kw">let </span>cycle = MajorCycle::refresh(
+<a href=#262 id=262 data-nosnippet>262</a>            <span class="self">self</span>.problem,
+<a href=#263 id=263 data-nosnippet>263</a>            normal_state,
+<a href=#264 id=264 data-nosnippet>264</a>            model,
+<a href=#265 id=265 data-nosnippet>265</a>            <span class="self">self</span>.normal_storage(plan.residency)<span class="question-mark">?</span>,
+<a href=#266 id=266 data-nosnippet>266</a>        )<span class="question-mark">?</span>;
+<a href=#267 id=267 data-nosnippet>267</a>        <span class="kw">let </span>major = <span class="self">self</span>.reconcile(cycle, ModeSet::DATA, <span class="bool-val">true</span>, last, plan)<span class="question-mark">?</span>;
+<a href=#268 id=268 data-nosnippet>268</a>        <span class="self">self</span>.retain(<span class="kw-2">&amp;</span>major, pass)<span class="question-mark">?</span>;
+<a href=#269 id=269 data-nosnippet>269</a>        <span class="prelude-val">Ok</span>(major)
+<a href=#270 id=270 data-nosnippet>270</a>    }
+<a href=#271 id=271 data-nosnippet>271</a>
+<a href=#272 id=272 data-nosnippet>272</a>    <span class="doccomment">/// The first generation from `start`, its apparent samples divided
+<a href=#273 id=273 data-nosnippet>273</a>    /// through the PB (flat noise) or PB² (pbsquare) of `normal`'s weights
+<a href=#274 id=274 data-nosnippet>274</a>    /// where that supports them and zero elsewhere (`divideModelByWeight`),
+<a href=#275 id=275 data-nosnippet>275</a>    /// as the minor cycle maps solved values to the physical model.
+<a href=#276 id=276 data-nosnippet>276</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>physical_generation(
+<a href=#277 id=277 data-nosnippet>277</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#278 id=278 data-nosnippet>278</a>        start: <span class="kw-2">&amp;</span>StartModel,
+<a href=#279 id=279 data-nosnippet>279</a>        normal: <span class="kw-2">&amp;</span>FinalNormalState,
+<a href=#280 id=280 data-nosnippet>280</a>        response: MinorCycleImageResponse,
+<a href=#281 id=281 data-nosnippet>281</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;ModelGeneration, ImagingError&gt; {
+<a href=#282 id=282 data-nosnippet>282</a>        <span class="kw">let </span>[nx, ny] = start.image_size();
+<a href=#283 id=283 data-nosnippet>283</a>        <span class="kw">let </span>polarizations = start.polarizations();
+<a href=#284 id=284 data-nosnippet>284</a>        <span class="kw">let </span>apparent = start.main_samples().map_err(ImagingError::StartModel)<span class="question-mark">?</span>;
+<a href=#285 id=285 data-nosnippet>285</a>        <span class="kw">let </span>units = ImagingError::StartModelUnits;
+<a href=#286 id=286 data-nosnippet>286</a>        <span class="kw">let </span><span class="kw-2">mut </span>physical = Vec::with_capacity(apparent.len());
+<a href=#287 id=287 data-nosnippet>287</a>        <span class="kw">let </span><span class="kw-2">mut </span>fluxes = Vec::new();
+<a href=#288 id=288 data-nosnippet>288</a>        <span class="comment">// Canonical order: spectral plane, polarization, y, x (x fastest);
+<a href=#289 id=289 data-nosnippet>289</a>        // the normal state's planes are x-major (x · ny + y). Every Taylor
+<a href=#290 id=290 data-nosnippet>290</a>        // term divides by term 0's weights of its polarization
+<a href=#291 id=291 data-nosnippet>291</a>        // (`SIImageStoreMultiTerm::divideModelByWeight`).
+<a href=#292 id=292 data-nosnippet>292</a>        </span><span class="kw">let </span>taylor = (normal.basis() == casa_imaging_deconvolution::NormalBasis::Taylor)
+<a href=#293 id=293 data-nosnippet>293</a>            .then(|| normal.read_window(normal.slab().core_range()))
+<a href=#294 id=294 data-nosnippet>294</a>            .transpose()<span class="question-mark">?</span>;
+<a href=#295 id=295 data-nosnippet>295</a>        <span class="kw">for </span>(plane, samples) <span class="kw">in </span>apparent.chunks(nx * ny).enumerate() {
+<a href=#296 id=296 data-nosnippet>296</a>            <span class="kw">let </span>principal = taylor.as_ref().map(|window| {
+<a href=#297 id=297 data-nosnippet>297</a>                window
+<a href=#298 id=298 data-nosnippet>298</a>                    .normal_moment(<span class="number">0</span>, plane % polarizations)
+<a href=#299 id=299 data-nosnippet>299</a>                    .expect(<span class="string">"the zeroth normal moment"</span>)
+<a href=#300 id=300 data-nosnippet>300</a>            });
+<a href=#301 id=301 data-nosnippet>301</a>            <span class="kw">let </span>(sensitivity, sum_weight) = <span class="kw">match </span>principal {
+<a href=#302 id=302 data-nosnippet>302</a>                <span class="prelude-val">Some</span>(moment) =&gt; (
+<a href=#303 id=303 data-nosnippet>303</a>                    std::borrow::Cow::Borrowed(moment.sensitivity()),
+<a href=#304 id=304 data-nosnippet>304</a>                    moment.sum_weight(),
+<a href=#305 id=305 data-nosnippet>305</a>                ),
+<a href=#306 id=306 data-nosnippet>306</a>                <span class="prelude-val">None </span>=&gt; {
+<a href=#307 id=307 data-nosnippet>307</a>                    <span class="kw">let </span>weights =
+<a href=#308 id=308 data-nosnippet>308</a>                        normal.read_plane(<span class="number">0</span>, plane / polarizations, plane % polarizations)<span class="question-mark">?</span>;
+<a href=#309 id=309 data-nosnippet>309</a>                    (weights.read_sensitivity()<span class="question-mark">?</span>, weights.sum_weight())
+<a href=#310 id=310 data-nosnippet>310</a>                }
+<a href=#311 id=311 data-nosnippet>311</a>            };
+<a href=#312 id=312 data-nosnippet>312</a>            <span class="comment">// `SIImageStore::divideModelByWeight` skips a plane whose PB's
+<a href=#313 id=313 data-nosnippet>313</a>            // peak is zero: no sample reached it, or its rows all miss the
+<a href=#314 id=314 data-nosnippet>314</a>            // grid (an AW weight image with no sum, which
+<a href=#315 id=315 data-nosnippet>315</a>            // `divideImageByWeightVal` zeroes). Its model stays as it is.
+<a href=#316 id=316 data-nosnippet>316</a>            </span><span class="kw">let </span>key = plane_key(<span class="self">self</span>.problem, polarizations, plane);
+<a href=#317 id=317 data-nosnippet>317</a>            <span class="kw">let </span>bound = MosaicSensitivity::try_new(<span class="kw-2">&amp;</span>sensitivity).map_err(units)<span class="question-mark">?</span>;
+<a href=#318 id=318 data-nosnippet>318</a>            <span class="kw">let </span><span class="prelude-val">Some</span>(bound) = bound.filter(|<span class="kw">_</span>| sum_weight &gt; <span class="number">0.0</span>) <span class="kw">else </span>{
+<a href=#319 id=319 data-nosnippet>319</a>                physical.extend_from_slice(samples);
+<a href=#320 id=320 data-nosnippet>320</a>                fluxes.extend(
+<a href=#321 id=321 data-nosnippet>321</a>                    key.map(|key| (key, samples.iter().map(|value| f64::from(<span class="kw-2">*</span>value)).sum())),
+<a href=#322 id=322 data-nosnippet>322</a>                );
+<a href=#323 id=323 data-nosnippet>323</a>                <span class="kw">continue</span>;
+<a href=#324 id=324 data-nosnippet>324</a>            };
+<a href=#325 id=325 data-nosnippet>325</a>            <span class="kw">let </span>bound = bound.with_normal_sum_weight(sum_weight).map_err(units)<span class="question-mark">?</span>;
+<a href=#326 id=326 data-nosnippet>326</a>            <span class="kw">let </span><span class="kw-2">mut </span>flux = <span class="number">0.0</span>;
+<a href=#327 id=327 data-nosnippet>327</a>            <span class="kw">for </span>y <span class="kw">in </span><span class="number">0</span>..ny {
+<a href=#328 id=328 data-nosnippet>328</a>                <span class="kw">for </span>x <span class="kw">in </span><span class="number">0</span>..nx {
+<a href=#329 id=329 data-nosnippet>329</a>                    <span class="kw">let </span>value = bound
+<a href=#330 id=330 data-nosnippet>330</a>                        .apparent_to_physical(
+<a href=#331 id=331 data-nosnippet>331</a>                            f64::from(samples[y * nx + x]),
+<a href=#332 id=332 data-nosnippet>332</a>                            x * ny + y,
+<a href=#333 id=333 data-nosnippet>333</a>                            response.normalization(),
+<a href=#334 id=334 data-nosnippet>334</a>                            response.policy(),
+<a href=#335 id=335 data-nosnippet>335</a>                        )
+<a href=#336 id=336 data-nosnippet>336</a>                        .map_err(units)<span class="question-mark">?</span>;
+<a href=#337 id=337 data-nosnippet>337</a>                    physical.push(value <span class="kw">as </span>f32);
+<a href=#338 id=338 data-nosnippet>338</a>                    <span class="comment">// `.model` keeps what `divideModelByWeight` cuts: its
+<a href=#339 id=339 data-nosnippet>339</a>                    // multiplication back can't restore it.
+<a href=#340 id=340 data-nosnippet>340</a>                    </span><span class="kw">if </span>value != <span class="number">0.0 </span>{
+<a href=#341 id=341 data-nosnippet>341</a>                        flux += f64::from(samples[y * nx + x]);
+<a href=#342 id=342 data-nosnippet>342</a>                    }
+<a href=#343 id=343 data-nosnippet>343</a>                }
+<a href=#344 id=344 data-nosnippet>344</a>            }
+<a href=#345 id=345 data-nosnippet>345</a>            fluxes.extend(key.map(|key| (key, flux)));
+<a href=#346 id=346 data-nosnippet>346</a>        }
+<a href=#347 id=347 data-nosnippet>347</a>        <span class="self">self</span>.start_model_flux = fluxes;
+<a href=#348 id=348 data-nosnippet>348</a>        <span class="prelude-val">Ok</span>(<span class="self">self</span>.lifecycle.initial_from_start_model(<span class="kw-2">&amp;</span>physical)<span class="question-mark">?</span>)
+<a href=#349 id=349 data-nosnippet>349</a>    }
+<a href=#350 id=350 data-nosnippet>350</a>
+<a href=#351 id=351 data-nosnippet>351</a>    <span class="doccomment">/// The initial generation from each field's existing image, retaining
+<a href=#352 id=352 data-nosnippet>352</a>    /// at most one field's samples beside the model. A field with no
+<a href=#353 id=353 data-nosnippet>353</a>    /// saved model supplies zeros in its own span of the compiled grid.
+<a href=#354 id=354 data-nosnippet>354</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>seed_generation(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;ModelGeneration, ImagingError&gt; {
+<a href=#355 id=355 data-nosnippet>355</a>        <span class="kw">if </span><span class="self">self</span>.outlier_models.is_empty() {
+<a href=#356 id=356 data-nosnippet>356</a>            <span class="kw">let </span><span class="prelude-val">Some</span>(start) = <span class="kw-2">&amp;</span><span class="self">self</span>.start_model <span class="kw">else </span>{
+<a href=#357 id=357 data-nosnippet>357</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="self">self</span>.lifecycle.initial_empty()<span class="question-mark">?</span>);
+<a href=#358 id=358 data-nosnippet>358</a>            };
+<a href=#359 id=359 data-nosnippet>359</a>            <span class="kw">let </span>samples = start.main_samples().map_err(ImagingError::StartModel)<span class="question-mark">?</span>;
+<a href=#360 id=360 data-nosnippet>360</a>            <span class="self">self</span>.start_model_flux = plane_fluxes(<span class="self">self</span>.problem, start, <span class="kw-2">&amp;</span>samples, <span class="number">0</span>);
+<a href=#361 id=361 data-nosnippet>361</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="self">self</span>.lifecycle.initial_from_start_model(<span class="kw-2">&amp;</span>samples)<span class="question-mark">?</span>);
+<a href=#362 id=362 data-nosnippet>362</a>        }
+<a href=#363 id=363 data-nosnippet>363</a>        <span class="kw">let </span>target = <span class="self">self</span>.problem.model_lifecycle().target();
+<a href=#364 id=364 data-nosnippet>364</a>        <span class="kw">let </span><span class="kw-2">mut </span>domains = target
+<a href=#365 id=365 data-nosnippet>365</a>            .domains()
+<a href=#366 id=366 data-nosnippet>366</a>            .iter()
+<a href=#367 id=367 data-nosnippet>367</a>            .zip(
+<a href=#368 id=368 data-nosnippet>368</a>                std::iter::once(<span class="self">self</span>.start_model.as_ref())
+<a href=#369 id=369 data-nosnippet>369</a>                    .chain(<span class="self">self</span>.outlier_models.iter().map(Option::as_ref)),
+<a href=#370 id=370 data-nosnippet>370</a>            )
+<a href=#371 id=371 data-nosnippet>371</a>            .enumerate();
+<a href=#372 id=372 data-nosnippet>372</a>        <span class="kw">let </span><span class="kw-2">mut </span>range = <span class="number">0</span>..<span class="number">0</span>;
+<a href=#373 id=373 data-nosnippet>373</a>        <span class="kw">let </span><span class="kw-2">mut </span>samples = Vec::new();
+<a href=#374 id=374 data-nosnippet>374</a>        <span class="kw">let </span><span class="kw-2">mut </span>fluxes = Vec::new();
+<a href=#375 id=375 data-nosnippet>375</a>        <span class="kw">let </span>generation = <span class="self">self</span>.lifecycle.initial_from_fn(|index| {
+<a href=#376 id=376 data-nosnippet>376</a>            <span class="kw">if </span>index == range.end {
+<a href=#377 id=377 data-nosnippet>377</a>                <span class="kw">let </span>(domain, (shape, seed)) = domains.next().expect(<span class="string">"seed for each compiled field"</span>);
+<a href=#378 id=378 data-nosnippet>378</a>                <span class="kw">let </span>[nx, ny] = shape.pixels();
+<a href=#379 id=379 data-nosnippet>379</a>                <span class="kw">let </span>count = nx * ny * target.polarizations() * target.coefficients();
+<a href=#380 id=380 data-nosnippet>380</a>                range = index..index + count;
+<a href=#381 id=381 data-nosnippet>381</a>                <span class="comment">// Drop the previous field before opening this one's image.
+<a href=#382 id=382 data-nosnippet>382</a>                </span>drop(std::mem::take(<span class="kw-2">&amp;mut </span>samples));
+<a href=#383 id=383 data-nosnippet>383</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>(seed) = seed {
+<a href=#384 id=384 data-nosnippet>384</a>                    samples = seed.main_samples().map_err(ImagingError::StartModel)<span class="question-mark">?</span>;
+<a href=#385 id=385 data-nosnippet>385</a>                    <span class="kw">if </span>samples.len() != count {
+<a href=#386 id=386 data-nosnippet>386</a>                        <span class="kw">return </span><span class="prelude-val">Err</span>(ImagingError::Model(
+<a href=#387 id=387 data-nosnippet>387</a>                            casa_imaging_deconvolution::ModelLifecycleError::SampleCountMismatch {
+<a href=#388 id=388 data-nosnippet>388</a>                                expected: count,
+<a href=#389 id=389 data-nosnippet>389</a>                                actual: samples.len(),
+<a href=#390 id=390 data-nosnippet>390</a>                            },
+<a href=#391 id=391 data-nosnippet>391</a>                        ));
+<a href=#392 id=392 data-nosnippet>392</a>                    }
+<a href=#393 id=393 data-nosnippet>393</a>                    fluxes.extend(plane_fluxes(<span class="self">self</span>.problem, seed, <span class="kw-2">&amp;</span>samples, domain));
+<a href=#394 id=394 data-nosnippet>394</a>                }
+<a href=#395 id=395 data-nosnippet>395</a>            }
+<a href=#396 id=396 data-nosnippet>396</a>            <span class="prelude-val">Ok</span>(samples.get(index - range.start).copied().unwrap_or(<span class="number">0.0</span>))
+<a href=#397 id=397 data-nosnippet>397</a>        })<span class="question-mark">?</span>;
+<a href=#398 id=398 data-nosnippet>398</a>        <span class="self">self</span>.start_model_flux = fluxes;
+<a href=#399 id=399 data-nosnippet>399</a>        <span class="prelude-val">Ok</span>(generation)
+<a href=#400 id=400 data-nosnippet>400</a>    }
+<a href=#401 id=401 data-nosnippet>401</a>
+<a href=#402 id=402 data-nosnippet>402</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>has_model_seed(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#403 id=403 data-nosnippet>403</a>        <span class="self">self</span>.start_model.is_some() || <span class="self">self</span>.outlier_models.iter().any(Option::is_some)
+<a href=#404 id=404 data-nosnippet>404</a>    }
+<a href=#405 id=405 data-nosnippet>405</a>
+<a href=#406 id=406 data-nosnippet>406</a>    <span class="doccomment">/// What seeding holds besides the model, including conversion to
+<a href=#407 id=407 data-nosnippet>407</a>    /// physical samples when necessary.
+<a href=#408 id=408 data-nosnippet>408</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>seeding_bytes(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
+<a href=#409 id=409 data-nosnippet>409</a>        model_bytes(
+<a href=#410 id=410 data-nosnippet>410</a>            <span class="self">self</span>.start_model.as_ref(),
+<a href=#411 id=411 data-nosnippet>411</a>            <span class="kw-2">&amp;</span><span class="self">self</span>.outlier_models,
+<a href=#412 id=412 data-nosnippet>412</a>            <span class="self">self</span>.reseed.is_some(),
+<a href=#413 id=413 data-nosnippet>413</a>        )
+<a href=#414 id=414 data-nosnippet>414</a>        .unwrap_or(<span class="number">0</span>)
+<a href=#415 id=415 data-nosnippet>415</a>    }
+<a href=#416 id=416 data-nosnippet>416</a>}
 </code></pre></div></section></main></body></html>

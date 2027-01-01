@@ -55,66 +55,83 @@
 <a href=#55 id=55 data-nosnippet>55</a>
 <a href=#56 id=56 data-nosnippet>56</a><span class="doccomment">/// Convert a FITS unit expression to the canonical casacore unit spelling.
 <a href=#57 id=57 data-nosnippet>57</a></span><span class="kw">pub fn </span>canonical_unit_name(input: <span class="kw-2">&amp;</span>str) -&gt; String {
-<a href=#58 id=58 data-nosnippet>58</a>    map_unit_symbols(input, |token| <span class="kw">match </span>token {
-<a href=#59 id=59 data-nosnippet>59</a>        <span class="string">"BEAM" </span>=&gt; <span class="string">"beam"</span>,
-<a href=#60 id=60 data-nosnippet>60</a>        <span class="string">"DAYS" </span>=&gt; <span class="string">"d"</span>,
-<a href=#61 id=61 data-nosnippet>61</a>        <span class="string">"DEGREES" </span>| <span class="string">"DEG" </span>=&gt; <span class="string">"deg"</span>,
-<a href=#62 id=62 data-nosnippet>62</a>        <span class="string">"HZ" </span>=&gt; <span class="string">"Hz"</span>,
-<a href=#63 id=63 data-nosnippet>63</a>        <span class="string">"JY" </span>=&gt; <span class="string">"Jy"</span>,
-<a href=#64 id=64 data-nosnippet>64</a>        <span class="string">"KELVINS" </span>| <span class="string">"KELVIN" </span>=&gt; <span class="string">"K"</span>,
-<a href=#65 id=65 data-nosnippet>65</a>        <span class="string">"KM" </span>=&gt; <span class="string">"km"</span>,
-<a href=#66 id=66 data-nosnippet>66</a>        <span class="string">"METERS" </span>| <span class="string">"M" </span>=&gt; <span class="string">"m"</span>,
-<a href=#67 id=67 data-nosnippet>67</a>        <span class="string">"PASCAL" </span>=&gt; <span class="string">"Pa"</span>,
-<a href=#68 id=68 data-nosnippet>68</a>        <span class="string">"PIXEL" </span>=&gt; <span class="string">"pixel"</span>,
-<a href=#69 id=69 data-nosnippet>69</a>        <span class="string">"SECONDS" </span>| <span class="string">"SEC" </span>| <span class="string">"S" </span>=&gt; <span class="string">"s"</span>,
-<a href=#70 id=70 data-nosnippet>70</a>        <span class="string">"VOLTS" </span>=&gt; <span class="string">"V"</span>,
-<a href=#71 id=71 data-nosnippet>71</a>        <span class="string">"YEARS" </span>| <span class="string">"YEAR" </span>=&gt; <span class="string">"a"</span>,
-<a href=#72 id=72 data-nosnippet>72</a>        <span class="kw">_ </span>=&gt; token,
-<a href=#73 id=73 data-nosnippet>73</a>    })
-<a href=#74 id=74 data-nosnippet>74</a>}
-<a href=#75 id=75 data-nosnippet>75</a>
-<a href=#76 id=76 data-nosnippet>76</a><span class="comment">// CUNIT aliases before casacore's unit parser, matching WCSLIB UNITFIX
-<a href=#77 id=77 data-nosnippet>77</a>// (wcsutrn with ctrl=7), including S, H, and D in astronomical headers.
-<a href=#78 id=78 data-nosnippet>78</a></span><span class="kw">fn </span>wcs_unit_name(input: <span class="kw-2">&amp;</span>str) -&gt; String {
-<a href=#79 id=79 data-nosnippet>79</a>    <span class="kw">let </span>translated = map_unit_symbols(input, |token| <span class="kw">match </span>token {
-<a href=#80 id=80 data-nosnippet>80</a>        <span class="string">"Angstroms" </span>| <span class="string">"angstrom" </span>| <span class="string">"angstroms" </span>=&gt; <span class="string">"Angstrom"</span>,
-<a href=#81 id=81 data-nosnippet>81</a>        <span class="string">"arcmins" </span>| <span class="string">"ARCMIN" </span>| <span class="string">"ARCMINS" </span>=&gt; <span class="string">"arcmin"</span>,
-<a href=#82 id=82 data-nosnippet>82</a>        <span class="string">"arcsecs" </span>| <span class="string">"ARCSEC" </span>| <span class="string">"ARCSECS" </span>=&gt; <span class="string">"arcsec"</span>,
-<a href=#83 id=83 data-nosnippet>83</a>        <span class="string">"Byte" </span>=&gt; <span class="string">"byte"</span>,
-<a href=#84 id=84 data-nosnippet>84</a>        <span class="string">"day" </span>| <span class="string">"days" </span>| <span class="string">"DAY" </span>| <span class="string">"D" </span>=&gt; <span class="string">"d"</span>,
-<a href=#85 id=85 data-nosnippet>85</a>        <span class="string">"degree" </span>| <span class="string">"degrees" </span>| <span class="string">"Deg" </span>| <span class="string">"Degree" </span>| <span class="string">"Degrees" </span>| <span class="string">"DEGREE" </span>=&gt; <span class="string">"deg"</span>,
-<a href=#86 id=86 data-nosnippet>86</a>        <span class="string">"GHZ" </span>=&gt; <span class="string">"GHz"</span>,
-<a href=#87 id=87 data-nosnippet>87</a>        <span class="string">"hr" </span>| <span class="string">"HR" </span>| <span class="string">"H" </span>=&gt; <span class="string">"h"</span>,
-<a href=#88 id=88 data-nosnippet>88</a>        <span class="string">"hz" </span>=&gt; <span class="string">"Hz"</span>,
-<a href=#89 id=89 data-nosnippet>89</a>        <span class="string">"KHZ" </span>=&gt; <span class="string">"kHz"</span>,
-<a href=#90 id=90 data-nosnippet>90</a>        <span class="string">"kelvin" </span>| <span class="string">"kelvins" </span>| <span class="string">"Kelvin" </span>| <span class="string">"Kelvins" </span>=&gt; <span class="string">"K"</span>,
-<a href=#91 id=91 data-nosnippet>91</a>        <span class="string">"meter" </span>| <span class="string">"meters" </span>| <span class="string">"metre" </span>| <span class="string">"metres" </span>| <span class="string">"METER" </span>| <span class="string">"METRE" </span>| <span class="string">"METRES" </span>=&gt; <span class="string">"m"</span>,
-<a href=#92 id=92 data-nosnippet>92</a>        <span class="string">"MIN" </span>=&gt; <span class="string">"min"</span>,
-<a href=#93 id=93 data-nosnippet>93</a>        <span class="string">"MHZ" </span>=&gt; <span class="string">"MHz"</span>,
-<a href=#94 id=94 data-nosnippet>94</a>        <span class="string">"Ohm" </span>=&gt; <span class="string">"ohm"</span>,
-<a href=#95 id=95 data-nosnippet>95</a>        <span class="string">"pascal" </span>| <span class="string">"pascals" </span>| <span class="string">"Pascal" </span>| <span class="string">"Pascals" </span>| <span class="string">"PASCALS" </span>=&gt; <span class="string">"Pa"</span>,
-<a href=#96 id=96 data-nosnippet>96</a>        <span class="string">"pixels" </span>| <span class="string">"PIXELS" </span>=&gt; <span class="string">"pixel"</span>,
-<a href=#97 id=97 data-nosnippet>97</a>        <span class="string">"radian" </span>| <span class="string">"radians" </span>| <span class="string">"RAD" </span>| <span class="string">"RADIAN" </span>| <span class="string">"RADIANS" </span>=&gt; <span class="string">"rad"</span>,
-<a href=#98 id=98 data-nosnippet>98</a>        <span class="string">"sec" </span>| <span class="string">"second" </span>| <span class="string">"seconds" </span>| <span class="string">"SECOND" </span>=&gt; <span class="string">"s"</span>,
-<a href=#99 id=99 data-nosnippet>99</a>        <span class="string">"volt" </span>| <span class="string">"volts" </span>| <span class="string">"Volt" </span>| <span class="string">"Volts" </span>| <span class="string">"VOLT" </span>=&gt; <span class="string">"V"</span>,
-<a href=#100 id=100 data-nosnippet>100</a>        <span class="string">"year" </span>| <span class="string">"years" </span>| <span class="string">"YR" </span>=&gt; <span class="string">"a"</span>,
-<a href=#101 id=101 data-nosnippet>101</a>        <span class="kw">_ </span>=&gt; token,
-<a href=#102 id=102 data-nosnippet>102</a>    });
-<a href=#103 id=103 data-nosnippet>103</a>    canonical_unit_name(<span class="kw-2">&amp;</span>translated)
-<a href=#104 id=104 data-nosnippet>104</a>}
-<a href=#105 id=105 data-nosnippet>105</a>
-<a href=#106 id=106 data-nosnippet>106</a><span class="kw">fn </span>map_unit_symbols(input: <span class="kw-2">&amp;</span>str, translate: <span class="kw">impl </span>Fn(<span class="kw-2">&amp;</span>str) -&gt; <span class="kw-2">&amp;</span>str) -&gt; String {
-<a href=#107 id=107 data-nosnippet>107</a>    <span class="kw">let </span><span class="kw-2">mut </span>output = String::new();
-<a href=#108 id=108 data-nosnippet>108</a>    <span class="kw">let </span><span class="kw-2">mut </span>remaining = input;
-<a href=#109 id=109 data-nosnippet>109</a>    <span class="kw">while </span>!remaining.is_empty() {
-<a href=#110 id=110 data-nosnippet>110</a>        <span class="kw">let </span>alphabetic = remaining.as_bytes()[<span class="number">0</span>].is_ascii_alphabetic();
-<a href=#111 id=111 data-nosnippet>111</a>        <span class="kw">let </span>end = remaining
-<a href=#112 id=112 data-nosnippet>112</a>            .find(|c: char| c.is_ascii_alphabetic() != alphabetic)
-<a href=#113 id=113 data-nosnippet>113</a>            .unwrap_or(remaining.len());
-<a href=#114 id=114 data-nosnippet>114</a>        <span class="kw">let </span>token = <span class="kw-2">&amp;</span>remaining[..end];
-<a href=#115 id=115 data-nosnippet>115</a>        output.push_str(translate(token));
-<a href=#116 id=116 data-nosnippet>116</a>        remaining = <span class="kw-2">&amp;</span>remaining[end..];
-<a href=#117 id=117 data-nosnippet>117</a>    }
-<a href=#118 id=118 data-nosnippet>118</a>    output
-<a href=#119 id=119 data-nosnippet>119</a>}
+<a href=#58 id=58 data-nosnippet>58</a>    map_unit_symbols(input, canonical_unit_token)
+<a href=#59 id=59 data-nosnippet>59</a>}
+<a href=#60 id=60 data-nosnippet>60</a>
+<a href=#61 id=61 data-nosnippet>61</a><span class="kw">fn </span>canonical_unit_token(token: <span class="kw-2">&amp;</span>str) -&gt; <span class="kw-2">&amp;</span>str {
+<a href=#62 id=62 data-nosnippet>62</a>    <span class="kw">match </span>token {
+<a href=#63 id=63 data-nosnippet>63</a>        <span class="string">"BEAM" </span>=&gt; <span class="string">"beam"</span>,
+<a href=#64 id=64 data-nosnippet>64</a>        <span class="string">"DAYS" </span>=&gt; <span class="string">"d"</span>,
+<a href=#65 id=65 data-nosnippet>65</a>        <span class="string">"DEGREES" </span>| <span class="string">"DEG" </span>=&gt; <span class="string">"deg"</span>,
+<a href=#66 id=66 data-nosnippet>66</a>        <span class="string">"HZ" </span>=&gt; <span class="string">"Hz"</span>,
+<a href=#67 id=67 data-nosnippet>67</a>        <span class="string">"JY" </span>=&gt; <span class="string">"Jy"</span>,
+<a href=#68 id=68 data-nosnippet>68</a>        <span class="string">"KELVINS" </span>| <span class="string">"KELVIN" </span>=&gt; <span class="string">"K"</span>,
+<a href=#69 id=69 data-nosnippet>69</a>        <span class="string">"KM" </span>=&gt; <span class="string">"km"</span>,
+<a href=#70 id=70 data-nosnippet>70</a>        <span class="string">"METERS" </span>| <span class="string">"M" </span>=&gt; <span class="string">"m"</span>,
+<a href=#71 id=71 data-nosnippet>71</a>        <span class="string">"PASCAL" </span>=&gt; <span class="string">"Pa"</span>,
+<a href=#72 id=72 data-nosnippet>72</a>        <span class="string">"PIXEL" </span>=&gt; <span class="string">"pixel"</span>,
+<a href=#73 id=73 data-nosnippet>73</a>        <span class="string">"SECONDS" </span>| <span class="string">"SEC" </span>| <span class="string">"S" </span>=&gt; <span class="string">"s"</span>,
+<a href=#74 id=74 data-nosnippet>74</a>        <span class="string">"VOLTS" </span>=&gt; <span class="string">"V"</span>,
+<a href=#75 id=75 data-nosnippet>75</a>        <span class="string">"YEARS" </span>| <span class="string">"YEAR" </span>=&gt; <span class="string">"a"</span>,
+<a href=#76 id=76 data-nosnippet>76</a>        <span class="kw">_ </span>=&gt; token,
+<a href=#77 id=77 data-nosnippet>77</a>    }
+<a href=#78 id=78 data-nosnippet>78</a>}
+<a href=#79 id=79 data-nosnippet>79</a>
+<a href=#80 id=80 data-nosnippet>80</a><span class="comment">// CUNIT aliases before casacore's unit parser, matching WCSLIB UNITFIX
+<a href=#81 id=81 data-nosnippet>81</a>// (wcsutrn with ctrl=7), including S, H, and D in astronomical headers.
+<a href=#82 id=82 data-nosnippet>82</a></span><span class="kw">fn </span>wcs_unit_name(input: <span class="kw-2">&amp;</span>str) -&gt; String {
+<a href=#83 id=83 data-nosnippet>83</a>    map_unit_symbols(input, |token| <span class="kw">match </span>token {
+<a href=#84 id=84 data-nosnippet>84</a>        <span class="string">"Angstroms" </span>| <span class="string">"angstrom" </span>| <span class="string">"angstroms" </span>| <span class="string">"ANGSTROM" </span>| <span class="string">"ANGSTROMS" </span>=&gt; <span class="string">"Angstrom"</span>,
+<a href=#85 id=85 data-nosnippet>85</a>        <span class="string">"arcmins" </span>| <span class="string">"ARCMIN" </span>| <span class="string">"ARCMINS" </span>=&gt; <span class="string">"arcmin"</span>,
+<a href=#86 id=86 data-nosnippet>86</a>        <span class="string">"arcsecs" </span>| <span class="string">"ARCSEC" </span>| <span class="string">"ARCSECS" </span>=&gt; <span class="string">"arcsec"</span>,
+<a href=#87 id=87 data-nosnippet>87</a>        <span class="string">"Byte" </span>=&gt; <span class="string">"byte"</span>,
+<a href=#88 id=88 data-nosnippet>88</a>        <span class="string">"day" </span>| <span class="string">"days" </span>| <span class="string">"DAY" </span>| <span class="string">"D" </span>=&gt; <span class="string">"d"</span>,
+<a href=#89 id=89 data-nosnippet>89</a>        <span class="string">"degree" </span>| <span class="string">"degrees" </span>| <span class="string">"Deg" </span>| <span class="string">"Degree" </span>| <span class="string">"Degrees" </span>| <span class="string">"DEGREE" </span>=&gt; <span class="string">"deg"</span>,
+<a href=#90 id=90 data-nosnippet>90</a>        <span class="string">"GHZ" </span>=&gt; <span class="string">"GHz"</span>,
+<a href=#91 id=91 data-nosnippet>91</a>        <span class="string">"hr" </span>| <span class="string">"HR" </span>| <span class="string">"H" </span>=&gt; <span class="string">"h"</span>,
+<a href=#92 id=92 data-nosnippet>92</a>        <span class="string">"hz" </span>=&gt; <span class="string">"Hz"</span>,
+<a href=#93 id=93 data-nosnippet>93</a>        <span class="string">"KHZ" </span>=&gt; <span class="string">"kHz"</span>,
+<a href=#94 id=94 data-nosnippet>94</a>        <span class="string">"kelvin" </span>| <span class="string">"kelvins" </span>| <span class="string">"Kelvin" </span>| <span class="string">"Kelvins" </span>=&gt; <span class="string">"K"</span>,
+<a href=#95 id=95 data-nosnippet>95</a>        <span class="string">"meter" </span>| <span class="string">"meters" </span>| <span class="string">"metre" </span>| <span class="string">"metres" </span>| <span class="string">"METER" </span>| <span class="string">"METRE" </span>| <span class="string">"METRES" </span>=&gt; <span class="string">"m"</span>,
+<a href=#96 id=96 data-nosnippet>96</a>        <span class="string">"MIN" </span>=&gt; <span class="string">"min"</span>,
+<a href=#97 id=97 data-nosnippet>97</a>        <span class="string">"MHZ" </span>=&gt; <span class="string">"MHz"</span>,
+<a href=#98 id=98 data-nosnippet>98</a>        <span class="string">"Ohm" </span>=&gt; <span class="string">"ohm"</span>,
+<a href=#99 id=99 data-nosnippet>99</a>        <span class="string">"pascal" </span>| <span class="string">"pascals" </span>| <span class="string">"Pascal" </span>| <span class="string">"Pascals" </span>| <span class="string">"PASCALS" </span>=&gt; <span class="string">"Pa"</span>,
+<a href=#100 id=100 data-nosnippet>100</a>        <span class="string">"pixels" </span>| <span class="string">"PIXELS" </span>=&gt; <span class="string">"pixel"</span>,
+<a href=#101 id=101 data-nosnippet>101</a>        <span class="string">"radian" </span>| <span class="string">"radians" </span>| <span class="string">"RAD" </span>| <span class="string">"RADIAN" </span>| <span class="string">"RADIANS" </span>=&gt; <span class="string">"rad"</span>,
+<a href=#102 id=102 data-nosnippet>102</a>        <span class="string">"sec" </span>| <span class="string">"second" </span>| <span class="string">"seconds" </span>| <span class="string">"SECOND" </span>=&gt; <span class="string">"s"</span>,
+<a href=#103 id=103 data-nosnippet>103</a>        <span class="string">"volt" </span>| <span class="string">"volts" </span>| <span class="string">"Volt" </span>| <span class="string">"Volts" </span>| <span class="string">"VOLT" </span>=&gt; <span class="string">"V"</span>,
+<a href=#104 id=104 data-nosnippet>104</a>        <span class="string">"year" </span>| <span class="string">"years" </span>| <span class="string">"YR" </span>=&gt; <span class="string">"a"</span>,
+<a href=#105 id=105 data-nosnippet>105</a>        other =&gt; canonical_unit_token(other),
+<a href=#106 id=106 data-nosnippet>106</a>    })
+<a href=#107 id=107 data-nosnippet>107</a>}
+<a href=#108 id=108 data-nosnippet>108</a>
+<a href=#109 id=109 data-nosnippet>109</a><span class="kw">fn </span>map_unit_symbols(input: <span class="kw-2">&amp;</span>str, translate: <span class="kw">impl </span>Fn(<span class="kw-2">&amp;</span>str) -&gt; <span class="kw-2">&amp;</span>str) -&gt; String {
+<a href=#110 id=110 data-nosnippet>110</a>    <span class="kw">let </span><span class="kw-2">mut </span>output = String::with_capacity(input.len());
+<a href=#111 id=111 data-nosnippet>111</a>    <span class="kw">let </span><span class="kw-2">mut </span>remaining = input;
+<a href=#112 id=112 data-nosnippet>112</a>    <span class="kw">while </span>!remaining.is_empty() {
+<a href=#113 id=113 data-nosnippet>113</a>        <span class="kw">let </span>alphabetic = remaining.as_bytes()[<span class="number">0</span>].is_ascii_alphabetic();
+<a href=#114 id=114 data-nosnippet>114</a>        <span class="kw">let </span>end = remaining
+<a href=#115 id=115 data-nosnippet>115</a>            .find(|c: char| c.is_ascii_alphabetic() != alphabetic)
+<a href=#116 id=116 data-nosnippet>116</a>            .unwrap_or(remaining.len());
+<a href=#117 id=117 data-nosnippet>117</a>        <span class="kw">let </span>token = <span class="kw-2">&amp;</span>remaining[..end];
+<a href=#118 id=118 data-nosnippet>118</a>        output.push_str(translate(token));
+<a href=#119 id=119 data-nosnippet>119</a>        remaining = <span class="kw-2">&amp;</span>remaining[end..];
+<a href=#120 id=120 data-nosnippet>120</a>    }
+<a href=#121 id=121 data-nosnippet>121</a>    output
+<a href=#122 id=122 data-nosnippet>122</a>}
+<a href=#123 id=123 data-nosnippet>123</a>
+<a href=#124 id=124 data-nosnippet>124</a><span class="attr">#[cfg(test)]
+<a href=#125 id=125 data-nosnippet>125</a></span><span class="kw">mod </span>tests {
+<a href=#126 id=126 data-nosnippet>126</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#127 id=127 data-nosnippet>127</a>
+<a href=#128 id=128 data-nosnippet>128</a>    <span class="attr">#[test]
+<a href=#129 id=129 data-nosnippet>129</a>    </span><span class="kw">fn </span>unit_symbol_translation_covers_fits_and_wcs_aliases_and_utf8() {
+<a href=#130 id=130 data-nosnippet>130</a>        <span class="macro">assert_eq!</span>(canonical_unit_name(<span class="string">"JY/BEAM"</span>), <span class="string">"Jy/beam"</span>);
+<a href=#131 id=131 data-nosnippet>131</a>        <span class="macro">assert_eq!</span>(canonical_unit_name(<span class="string">"KM/S"</span>), <span class="string">"km/s"</span>);
+<a href=#132 id=132 data-nosnippet>132</a>        <span class="macro">assert_eq!</span>(wcs_unit_name(<span class="string">"ANGSTROMS"</span>), <span class="string">"Angstrom"</span>);
+<a href=#133 id=133 data-nosnippet>133</a>        <span class="macro">assert_eq!</span>(wcs_unit_name(<span class="string">"MHZ/S"</span>), <span class="string">"MHz/s"</span>);
+<a href=#134 id=134 data-nosnippet>134</a>        <span class="macro">assert_eq!</span>(wcs_unit_name(<span class="string">"Å/S"</span>), <span class="string">"Å/s"</span>);
+<a href=#135 id=135 data-nosnippet>135</a>    }
+<a href=#136 id=136 data-nosnippet>136</a>}
 </code></pre></div></section></main></body></html>

@@ -72,7 +72,7 @@
 <a href=#72 id=72 data-nosnippet>72</a>                <span class="kw">let </span>(t1, t2) = (tangent(first), tangent(second));
 <a href=#73 id=73 data-nosnippet>73</a>                <span class="kw">let </span>(<span class="kw">_</span>, c1) = wcslib_sin_cos_degrees(first);
 <a href=#74 id=74 data-nosnippet>74</a>                <span class="kw">let </span>(<span class="kw">_</span>, c2) = wcslib_sin_cos_degrees(second);
-<a href=#75 id=75 data-nosnippet>75</a>                <span class="kw">let </span>cone = <span class="kw">if </span>first == second {
+<a href=#75 id=75 data-nosnippet>75</a>                <span class="kw">let </span>cone = <span class="kw">if </span>(second - first).abs() &lt; <span class="number">1e-7 </span>{
 <a href=#76 id=76 data-nosnippet>76</a>                    sin_sigma
 <a href=#77 id=77 data-nosnippet>77</a>                } <span class="kw">else </span>{
 <a href=#78 id=78 data-nosnippet>78</a>                    (c2 / c1).ln() / (t2 / t1).ln()
@@ -143,7 +143,7 @@
 <a href=#143 id=143 data-nosnippet>143</a>
 <a href=#144 id=144 data-nosnippet>144</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>deproject(<span class="kw-2">&amp;</span><span class="self">self</span>, x: f64, y: f64) -&gt; <span class="prelude-ty">Result</span>&lt;(f64, f64), CoordinateError&gt; {
 <a href=#145 id=145 data-nosnippet>145</a>        <span class="kw">let </span>relative_y = <span class="self">self</span>.fiducial_radius - y;
-<a href=#146 id=146 data-nosnippet>146</a>        <span class="kw">let </span>r = x.hypot(relative_y).copysign(<span class="self">self</span>.mean_latitude);
+<a href=#146 id=146 data-nosnippet>146</a>        <span class="kw">let </span>r = x.hypot(relative_y).copysign(<span class="self">self</span>.cone);
 <a href=#147 id=147 data-nosnippet>147</a>        <span class="kw">let </span>angle = <span class="kw">if </span>r == <span class="number">0.0 </span>{
 <a href=#148 id=148 data-nosnippet>148</a>            <span class="number">0.0
 <a href=#149 id=149 data-nosnippet>149</a>        </span>} <span class="kw">else </span>{
@@ -163,17 +163,63 @@
 <a href=#163 id=163 data-nosnippet>163</a>                sine.clamp(-<span class="number">1.0</span>, <span class="number">1.0</span>).asin()
 <a href=#164 id=164 data-nosnippet>164</a>            }
 <a href=#165 id=165 data-nosnippet>165</a>            Radius::Orthomorphic { scale } =&gt; {
-<a href=#166 id=166 data-nosnippet>166</a>                <span class="kw">if </span>r == <span class="number">0.0 </span>&amp;&amp; <span class="self">self</span>.cone &gt; <span class="number">0.0 </span>{
-<a href=#167 id=167 data-nosnippet>167</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(bad_projection(<span class="string">"Pixel is outside the COO projection"</span>));
-<a href=#168 id=168 data-nosnippet>168</a>                }
-<a href=#169 id=169 data-nosnippet>169</a>                FRAC_PI_2 - <span class="number">2.0 </span>* (r / scale).powf(<span class="number">1.0 </span>/ <span class="self">self</span>.cone).atan()
-<a href=#170 id=170 data-nosnippet>170</a>            }
-<a href=#171 id=171 data-nosnippet>171</a>        };
-<a href=#172 id=172 data-nosnippet>172</a>        <span class="kw">if </span>phi.abs() &lt;= PI + <span class="number">1e-13 </span>&amp;&amp; theta.abs() &lt;= FRAC_PI_2 + <span class="number">1e-13 </span>{
-<a href=#173 id=173 data-nosnippet>173</a>            <span class="prelude-val">Ok</span>((phi.clamp(-PI, PI), theta.clamp(-FRAC_PI_2, FRAC_PI_2)))
-<a href=#174 id=174 data-nosnippet>174</a>        } <span class="kw">else </span>{
-<a href=#175 id=175 data-nosnippet>175</a>            <span class="prelude-val">Err</span>(bad_projection(<span class="string">"Pixel is outside the conic projection"</span>))
-<a href=#176 id=176 data-nosnippet>176</a>        }
-<a href=#177 id=177 data-nosnippet>177</a>    }
-<a href=#178 id=178 data-nosnippet>178</a>}
+<a href=#166 id=166 data-nosnippet>166</a>                <span class="kw">if </span>r == <span class="number">0.0 </span>{
+<a href=#167 id=167 data-nosnippet>167</a>                    FRAC_PI_2.copysign(<span class="self">self</span>.cone)
+<a href=#168 id=168 data-nosnippet>168</a>                } <span class="kw">else </span>{
+<a href=#169 id=169 data-nosnippet>169</a>                    FRAC_PI_2 - <span class="number">2.0 </span>* (r / scale).powf(<span class="number">1.0 </span>/ <span class="self">self</span>.cone).atan()
+<a href=#170 id=170 data-nosnippet>170</a>                }
+<a href=#171 id=171 data-nosnippet>171</a>            }
+<a href=#172 id=172 data-nosnippet>172</a>        };
+<a href=#173 id=173 data-nosnippet>173</a>        <span class="kw">if </span>phi.abs() &lt;= PI + <span class="number">1e-13 </span>&amp;&amp; theta.abs() &lt;= FRAC_PI_2 + <span class="number">1e-13 </span>{
+<a href=#174 id=174 data-nosnippet>174</a>            <span class="prelude-val">Ok</span>((phi.clamp(-PI, PI), theta.clamp(-FRAC_PI_2, FRAC_PI_2)))
+<a href=#175 id=175 data-nosnippet>175</a>        } <span class="kw">else </span>{
+<a href=#176 id=176 data-nosnippet>176</a>            <span class="prelude-val">Err</span>(bad_projection(<span class="string">"Pixel is outside the conic projection"</span>))
+<a href=#177 id=177 data-nosnippet>177</a>        }
+<a href=#178 id=178 data-nosnippet>178</a>    }
+<a href=#179 id=179 data-nosnippet>179</a>}
+<a href=#180 id=180 data-nosnippet>180</a>
+<a href=#181 id=181 data-nosnippet>181</a><span class="attr">#[cfg(test)]
+<a href=#182 id=182 data-nosnippet>182</a></span><span class="kw">mod </span>tests {
+<a href=#183 id=183 data-nosnippet>183</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#184 id=184 data-nosnippet>184</a>
+<a href=#185 id=185 data-nosnippet>185</a>    <span class="attr">#[test]
+<a href=#186 id=186 data-nosnippet>186</a>    </span><span class="kw">fn </span>coo_roundtrips_convergent_poles_and_avoids_tiny_delta_cancellation() {
+<a href=#187 id=187 data-nosnippet>187</a>        <span class="kw">for </span>(sigma, pole) <span class="kw">in </span>[(<span class="number">45.0</span>, FRAC_PI_2), (-<span class="number">45.0</span>, -FRAC_PI_2)] {
+<a href=#188 id=188 data-nosnippet>188</a>            <span class="kw">let </span>coo = Conic::new(ProjectionType::COO, <span class="kw-2">&amp;</span>[sigma, <span class="number">15.0</span>]).unwrap();
+<a href=#189 id=189 data-nosnippet>189</a>            <span class="kw">let </span>(x, y) = coo.project(<span class="number">0.0</span>, pole).unwrap();
+<a href=#190 id=190 data-nosnippet>190</a>            <span class="kw">let </span>(phi, theta) = coo.deproject(x, y).unwrap();
+<a href=#191 id=191 data-nosnippet>191</a>            <span class="macro">assert_eq!</span>(phi, <span class="number">0.0</span>);
+<a href=#192 id=192 data-nosnippet>192</a>            <span class="macro">assert!</span>((theta - pole).abs() &lt; <span class="number">1e-12</span>);
+<a href=#193 id=193 data-nosnippet>193</a>        }
+<a href=#194 id=194 data-nosnippet>194</a>
+<a href=#195 id=195 data-nosnippet>195</a>        <span class="kw">let </span>exact = Conic::new(ProjectionType::COO, <span class="kw-2">&amp;</span>[<span class="number">45.0</span>, <span class="number">0.0</span>]).unwrap();
+<a href=#196 id=196 data-nosnippet>196</a>        <span class="kw">let </span>tiny = Conic::new(ProjectionType::COO, <span class="kw-2">&amp;</span>[<span class="number">45.0</span>, <span class="number">1e-10</span>]).unwrap();
+<a href=#197 id=197 data-nosnippet>197</a>        <span class="kw">let </span>(x0, y0) = exact
+<a href=#198 id=198 data-nosnippet>198</a>            .project(<span class="number">30.0_f64</span>.to_radians(), <span class="number">60.0_f64</span>.to_radians())
+<a href=#199 id=199 data-nosnippet>199</a>            .unwrap();
+<a href=#200 id=200 data-nosnippet>200</a>        <span class="kw">let </span>(x1, y1) = tiny
+<a href=#201 id=201 data-nosnippet>201</a>            .project(<span class="number">30.0_f64</span>.to_radians(), <span class="number">60.0_f64</span>.to_radians())
+<a href=#202 id=202 data-nosnippet>202</a>            .unwrap();
+<a href=#203 id=203 data-nosnippet>203</a>        <span class="macro">assert!</span>((x1 - x0).abs() &lt; <span class="number">1e-12 </span>&amp;&amp; (y1 - y0).abs() &lt; <span class="number">1e-12</span>);
+<a href=#204 id=204 data-nosnippet>204</a>    }
+<a href=#205 id=205 data-nosnippet>205</a>
+<a href=#206 id=206 data-nosnippet>206</a>    <span class="attr">#[test]
+<a href=#207 id=207 data-nosnippet>207</a>    </span><span class="kw">fn </span>all_four_conics_roundtrip_both_hemispheres() {
+<a href=#208 id=208 data-nosnippet>208</a>        <span class="kw">for </span>kind <span class="kw">in </span>[
+<a href=#209 id=209 data-nosnippet>209</a>            ProjectionType::COP,
+<a href=#210 id=210 data-nosnippet>210</a>            ProjectionType::COD,
+<a href=#211 id=211 data-nosnippet>211</a>            ProjectionType::COE,
+<a href=#212 id=212 data-nosnippet>212</a>            ProjectionType::COO,
+<a href=#213 id=213 data-nosnippet>213</a>        ] {
+<a href=#214 id=214 data-nosnippet>214</a>            <span class="kw">for </span>sign <span class="kw">in </span>[-<span class="number">1.0</span>, <span class="number">1.0</span>] {
+<a href=#215 id=215 data-nosnippet>215</a>                <span class="kw">let </span>conic = Conic::new(kind, <span class="kw-2">&amp;</span>[<span class="number">30.0 </span>* sign, <span class="number">10.0</span>]).unwrap();
+<a href=#216 id=216 data-nosnippet>216</a>                <span class="kw">let </span>(phi, theta) = (<span class="number">0.4</span>, <span class="number">0.5 </span>* sign);
+<a href=#217 id=217 data-nosnippet>217</a>                <span class="kw">let </span>(x, y) = conic.project(phi, theta).unwrap();
+<a href=#218 id=218 data-nosnippet>218</a>                <span class="kw">let </span>(phi2, theta2) = conic.deproject(x, y).unwrap();
+<a href=#219 id=219 data-nosnippet>219</a>                <span class="macro">assert!</span>((phi2 - phi).abs() &lt; <span class="number">1e-12</span>, <span class="string">"{kind:?} {sign}"</span>);
+<a href=#220 id=220 data-nosnippet>220</a>                <span class="macro">assert!</span>((theta2 - theta).abs() &lt; <span class="number">1e-12</span>, <span class="string">"{kind:?} {sign}"</span>);
+<a href=#221 id=221 data-nosnippet>221</a>            }
+<a href=#222 id=222 data-nosnippet>222</a>        }
+<a href=#223 id=223 data-nosnippet>223</a>    }
+<a href=#224 id=224 data-nosnippet>224</a>}
 </code></pre></div></section></main></body></html>

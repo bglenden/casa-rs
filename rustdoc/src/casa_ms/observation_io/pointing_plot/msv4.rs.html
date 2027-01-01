@@ -11,7 +11,7 @@
 <a href=#11 id=11 data-nosnippet>11</a>    TimeSelection, WeightRequest,
 <a href=#12 id=12 data-nosnippet>12</a>};
 <a href=#13 id=13 data-nosnippet>13</a>
-<a href=#14 id=14 data-nosnippet>14</a><span class="kw">use super</span>::{Acquisition, PointingPlot, grant, single_track, unavailable};
+<a href=#14 id=14 data-nosnippet>14</a><span class="kw">use super</span>::{Acquisition, PointingPlot, grant, grant_sum, single_track, unavailable};
 <a href=#15 id=15 data-nosnippet>15</a><span class="kw">use </span><span class="kw">crate</span>::observation_io::{
 <a href=#16 id=16 data-nosnippet>16</a>    Msv4Observation, ObservationError, has_finite_weight, update::storage,
 <a href=#17 id=17 data-nosnippet>17</a>};
@@ -60,161 +60,173 @@
 <a href=#60 id=60 data-nosnippet>60</a>    }
 <a href=#61 id=61 data-nosnippet>61</a>    <span class="kw">let </span>retained = observation.held_bytes();
 <a href=#62 id=62 data-nosnippet>62</a>    <span class="kw">let </span>telescopes = observation
-<a href=#63 id=63 data-nosnippet>63</a>        .declared_telescopes(<span class="kw-2">&amp;mut </span>|bytes| grant(retained.saturating_add(bytes), budget))<span class="question-mark">?</span>;
-<a href=#64 id=64 data-nosnippet>64</a>    <span class="kw">if </span>!telescopes
-<a href=#65 id=65 data-nosnippet>65</a>        .iter()
-<a href=#66 id=66 data-nosnippet>66</a>        .all(|name| <span class="macro">matches!</span>(name.as_str(), <span class="string">"ALMA" </span>| <span class="string">"ASTE" </span>| <span class="string">"NRO"</span>))
-<a href=#67 id=67 data-nosnippet>67</a>    {
-<a href=#68 id=68 data-nosnippet>68</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(unavailable(
-<a href=#69 id=69 data-nosnippet>69</a>            <span class="string">"PlotMS antenna directions for the declared MSv4 observatory"</span>,
-<a href=#70 id=70 data-nosnippet>70</a>        ));
-<a href=#71 id=71 data-nosnippet>71</a>    }
-<a href=#72 id=72 data-nosnippet>72</a>    <span class="kw">let </span><span class="kw-2">mut </span>matches = catalogue
-<a href=#73 id=73 data-nosnippet>73</a>        .antennas
-<a href=#74 id=74 data-nosnippet>74</a>        .iter()
-<a href=#75 id=75 data-nosnippet>75</a>        .enumerate()
-<a href=#76 id=76 data-nosnippet>76</a>        .filter(|(<span class="kw">_</span>, antenna)| antenna.name == name);
-<a href=#77 id=77 data-nosnippet>77</a>    <span class="kw">let </span>(antenna_id, antenna) = matches
-<a href=#78 id=78 data-nosnippet>78</a>        .next()
-<a href=#79 id=79 data-nosnippet>79</a>        .ok_or_else(|| unavailable(<span class="string">"the requested stored MSv4 antenna name"</span>))<span class="question-mark">?</span>;
-<a href=#80 id=80 data-nosnippet>80</a>    <span class="kw">if </span>matches.next().is_some() {
-<a href=#81 id=81 data-nosnippet>81</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(unavailable(<span class="string">"an ambiguous stored MSv4 antenna name"</span>));
-<a href=#82 id=82 data-nosnippet>82</a>    }
-<a href=#83 id=83 data-nosnippet>83</a>    <span class="kw">let </span>antenna_id = AntennaId(antenna_id <span class="kw">as </span>u32);
-<a href=#84 id=84 data-nosnippet>84</a>    <span class="kw">let </span>wanted = OrderedBaseline {
-<a href=#85 id=85 data-nosnippet>85</a>        antenna1: antenna_id,
-<a href=#86 id=86 data-nosnippet>86</a>        antenna2: antenna_id,
-<a href=#87 id=87 data-nosnippet>87</a>    };
-<a href=#88 id=88 data-nosnippet>88</a>    <span class="kw">let </span>baseline = partition
-<a href=#89 id=89 data-nosnippet>89</a>        .baselines
-<a href=#90 id=90 data-nosnippet>90</a>        .iter()
-<a href=#91 id=91 data-nosnippet>91</a>        .position(|<span class="kw-2">&amp;</span>pair| pair == wanted)
-<a href=#92 id=92 data-nosnippet>92</a>        .ok_or_else(|| unavailable(<span class="string">"an autocorrelation for the selected MSv4 antenna"</span>))<span class="question-mark">?</span>;
-<a href=#93 id=93 data-nosnippet>93</a>    <span class="kw">let </span>frequency_hz = <span class="kw-2">*</span>partition
-<a href=#94 id=94 data-nosnippet>94</a>        .frequencies_hz
-<a href=#95 id=95 data-nosnippet>95</a>        .first()
-<a href=#96 id=96 data-nosnippet>96</a>        .ok_or_else(|| unavailable(<span class="string">"a frequency axis for MSv4 antenna pointing"</span>))<span class="question-mark">?</span>;
-<a href=#97 id=97 data-nosnippet>97</a>    <span class="kw">let </span>correlation = partition
-<a href=#98 id=98 data-nosnippet>98</a>        .correlations
-<a href=#99 id=99 data-nosnippet>99</a>        .first()
-<a href=#100 id=100 data-nosnippet>100</a>        .ok_or_else(|| unavailable(<span class="string">"a polarization axis for MSv4 antenna pointing"</span>))<span class="question-mark">?
-<a href=#101 id=101 data-nosnippet>101</a>        </span>.casacore_code();
-<a href=#102 id=102 data-nosnippet>102</a>    <span class="kw">let </span>track = observation.read_held_pointing(<span class="kw-2">&amp;</span>PointingRequest {
-<a href=#103 id=103 data-nosnippet>103</a>        partition: id,
-<a href=#104 id=104 data-nosnippet>104</a>        antennas: <span class="macro">vec!</span>[antenna_id],
-<a href=#105 id=105 data-nosnippet>105</a>        times: -f64::MAX..=f64::MAX,
-<a href=#106 id=106 data-nosnippet>106</a>        direction: PointingDirection::Beam,
-<a href=#107 id=107 data-nosnippet>107</a>        budget_bytes: budget.saturating_sub(retained),
-<a href=#108 id=108 data-nosnippet>108</a>    })<span class="question-mark">?</span>;
-<a href=#109 id=109 data-nosnippet>109</a>    <span class="kw">let </span>(pointing, pointing_bytes) = single_track(track, antenna_id).ok_or_else(|| {
-<a href=#110 id=110 data-nosnippet>110</a>        unavailable(<span class="string">"PlotMS antenna pointing requires four distinct J2000 beam samples for the selected MSv4 antenna"</span>)
-<a href=#111 id=111 data-nosnippet>111</a>    })<span class="question-mark">?</span>;
-<a href=#112 id=112 data-nosnippet>112</a>    <span class="kw">let </span>antenna_label = <span class="macro">format!</span>(<span class="string">"{}@{}"</span>, antenna.name, antenna.station);
-<a href=#113 id=113 data-nosnippet>113</a>    <span class="kw">let </span>times = observation.time_offsets_s(id)<span class="question-mark">?</span>.len();
-<a href=#114 id=114 data-nosnippet>114</a>    <span class="kw">let </span>retained = retained
-<a href=#115 id=115 data-nosnippet>115</a>        .saturating_add(
-<a href=#116 id=116 data-nosnippet>116</a>            telescopes
-<a href=#117 id=117 data-nosnippet>117</a>                .iter()
-<a href=#118 id=118 data-nosnippet>118</a>                .map(|name| name.capacity() + size_of::&lt;String&gt;())
-<a href=#119 id=119 data-nosnippet>119</a>                .sum(),
-<a href=#120 id=120 data-nosnippet>120</a>        )
-<a href=#121 id=121 data-nosnippet>121</a>        .saturating_add(antenna_label.capacity())
-<a href=#122 id=122 data-nosnippet>122</a>        .saturating_add(pointing_bytes)
-<a href=#123 id=123 data-nosnippet>123</a>        .saturating_add(times.saturating_mul(size_of::&lt;Acquisition&gt;()));
-<a href=#124 id=124 data-nosnippet>124</a>    <span class="kw">let </span>acquisitions = acquisitions(<span class="kw-2">&amp;</span>observation, id, baseline, times, retained, budget)<span class="question-mark">?</span>;
-<a href=#125 id=125 data-nosnippet>125</a>    verify(<span class="kw-2">&amp;</span>physical)<span class="question-mark">?</span>;
-<a href=#126 id=126 data-nosnippet>126</a>    verify(path)<span class="question-mark">?</span>;
-<a href=#127 id=127 data-nosnippet>127</a>    <span class="prelude-val">Ok</span>(PointingPlot {
-<a href=#128 id=128 data-nosnippet>128</a>        antenna: antenna_id.<span class="number">0</span>,
-<a href=#129 id=129 data-nosnippet>129</a>        antenna_label,
-<a href=#130 id=130 data-nosnippet>130</a>        window: partition.window.<span class="number">0</span>,
-<a href=#131 id=131 data-nosnippet>131</a>        frequency_hz,
-<a href=#132 id=132 data-nosnippet>132</a>        correlation,
-<a href=#133 id=133 data-nosnippet>133</a>        observation: partition.observation.<span class="number">0</span>,
-<a href=#134 id=134 data-nosnippet>134</a>        time_origin_mjd_s: partition.time_origin.as_mjd() * <span class="number">86_400.0</span>,
-<a href=#135 id=135 data-nosnippet>135</a>        pointing,
-<a href=#136 id=136 data-nosnippet>136</a>        acquisitions,
-<a href=#137 id=137 data-nosnippet>137</a>    })
-<a href=#138 id=138 data-nosnippet>138</a>}
-<a href=#139 id=139 data-nosnippet>139</a>
-<a href=#140 id=140 data-nosnippet>140</a><span class="kw">fn </span>acquisitions(
-<a href=#141 id=141 data-nosnippet>141</a>    observation: <span class="kw-2">&amp;</span>Msv4Observation,
-<a href=#142 id=142 data-nosnippet>142</a>    id: PartitionId,
-<a href=#143 id=143 data-nosnippet>143</a>    baseline: usize,
-<a href=#144 id=144 data-nosnippet>144</a>    times: usize,
-<a href=#145 id=145 data-nosnippet>145</a>    retained: usize,
-<a href=#146 id=146 data-nosnippet>146</a>    budget: usize,
-<a href=#147 id=147 data-nosnippet>147</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;Acquisition&gt;, ObservationError&gt; {
-<a href=#148 id=148 data-nosnippet>148</a>    <span class="kw">let </span>catalogue = observation.catalogue();
-<a href=#149 id=149 data-nosnippet>149</a>    <span class="kw">let </span>partition = catalogue.partition(id);
-<a href=#150 id=150 data-nosnippet>150</a>    <span class="kw">let </span><span class="kw-2">mut </span>request = AccessRequest {
-<a href=#151 id=151 data-nosnippet>151</a>        partitions: <span class="macro">vec!</span>[id],
-<a href=#152 id=152 data-nosnippet>152</a>        data_group: <span class="string">"base"</span>.into(),
-<a href=#153 id=153 data-nosnippet>153</a>        roles: Roles {
-<a href=#154 id=154 data-nosnippet>154</a>            flags: <span class="bool-val">true</span>,
-<a href=#155 id=155 data-nosnippet>155</a>            weights: <span class="bool-val">true</span>,
-<a href=#156 id=156 data-nosnippet>156</a>            scan: <span class="bool-val">true</span>,
-<a href=#157 id=157 data-nosnippet>157</a>            values: <span class="bool-val">false</span>,
-<a href=#158 id=158 data-nosnippet>158</a>            uvw: <span class="bool-val">false</span>,
-<a href=#159 id=159 data-nosnippet>159</a>            time_centroid: <span class="bool-val">false</span>,
-<a href=#160 id=160 data-nosnippet>160</a>            interval: <span class="bool-val">false</span>,
-<a href=#161 id=161 data-nosnippet>161</a>            exposure: <span class="bool-val">false</span>,
-<a href=#162 id=162 data-nosnippet>162</a>        },
-<a href=#163 id=163 data-nosnippet>163</a>        weights: WeightRequest::Stored,
-<a href=#164 id=164 data-nosnippet>164</a>        channels: <span class="number">0</span>..partition.frequencies_hz.len(),
-<a href=#165 id=165 data-nosnippet>165</a>        times: TimeSelection::All,
-<a href=#166 id=166 data-nosnippet>166</a>        fields: FieldSelection::All,
-<a href=#167 id=167 data-nosnippet>167</a>        correlations: CorrelationRequest::ALL,
-<a href=#168 id=168 data-nosnippet>168</a>        grouping: Grouping::None,
-<a href=#169 id=169 data-nosnippet>169</a>        batch_bytes: usize::MAX,
-<a href=#170 id=170 data-nosnippet>170</a>    };
-<a href=#171 id=171 data-nosnippet>171</a>    <span class="kw">let </span>estimate = observation.estimate(<span class="kw-2">&amp;</span>request)<span class="question-mark">?</span>;
-<a href=#172 id=172 data-nosnippet>172</a>    <span class="kw">let </span>one_time = estimate.partitions[<span class="number">0</span>].held_bytes_per_time();
-<a href=#173 id=173 data-nosnippet>173</a>    <span class="kw">let </span>fixed = retained.saturating_add(observation.summary_workspace_bytes(<span class="kw-2">&amp;</span>request)<span class="question-mark">?</span>);
-<a href=#174 id=174 data-nosnippet>174</a>    grant(fixed.saturating_add(one_time), budget)<span class="question-mark">?</span>;
-<a href=#175 id=175 data-nosnippet>175</a>    request.batch_bytes = (budget - fixed).min(<span class="kw">crate</span>::TARGET_BATCH_BYTES.max(one_time));
-<a href=#176 id=176 data-nosnippet>176</a>    <span class="kw">let </span><span class="kw-2">mut </span>source = observation.bind_held_summary(<span class="kw-2">&amp;</span>request, <span class="prelude-val">None</span>)<span class="question-mark">?</span>;
-<a href=#177 id=177 data-nosnippet>177</a>    <span class="kw">let </span><span class="kw-2">mut </span>buffers = BatchBuffers::with_envelope(source.estimate.peak_buffer_bytes());
-<a href=#178 id=178 data-nosnippet>178</a>    <span class="kw">let </span><span class="kw-2">mut </span>result = Vec::with_capacity(times);
-<a href=#179 id=179 data-nosnippet>179</a>    <span class="kw">while let </span><span class="prelude-val">Some</span>(event) = source.next(<span class="kw-2">&amp;mut </span>buffers)<span class="question-mark">? </span>{
-<a href=#180 id=180 data-nosnippet>180</a>        <span class="kw">let </span>ReadEvent::Batch(batch) = event <span class="kw">else </span>{
-<a href=#181 id=181 data-nosnippet>181</a>            <span class="kw">continue</span>;
-<a href=#182 id=182 data-nosnippet>182</a>        };
-<a href=#183 id=183 data-nosnippet>183</a>        <span class="kw">let </span>weights = batch.group.weights.expect(<span class="string">"weights requested"</span>);
-<a href=#184 id=184 data-nosnippet>184</a>        <span class="kw">let </span>flags = batch.group.flags.expect(<span class="string">"flags requested"</span>);
-<a href=#185 id=185 data-nosnippet>185</a>        <span class="kw">for </span>(index, <span class="kw-2">&amp;</span>time_s) <span class="kw">in </span>batch.time.offsets_s().iter().enumerate() {
-<a href=#186 id=186 data-nosnippet>186</a>            <span class="kw">let </span>sample = index * batch.samples_per_time() + baseline;
-<a href=#187 id=187 data-nosnippet>187</a>            <span class="kw">let </span>weights = weights.index_axis(ndarray::Axis(<span class="number">0</span>), sample);
-<a href=#188 id=188 data-nosnippet>188</a>            <span class="kw">if </span>!has_finite_weight(<span class="kw-2">&amp;</span>weights) {
-<a href=#189 id=189 data-nosnippet>189</a>                <span class="kw">continue</span>;
-<a href=#190 id=190 data-nosnippet>190</a>            }
-<a href=#191 id=191 data-nosnippet>191</a>            <span class="kw">let </span>scan = batch.scan(sample).expect(<span class="string">"scans requested"</span>);
-<a href=#192 id=192 data-nosnippet>192</a>            <span class="kw">let </span>scan = catalogue.scans[scan.<span class="number">0 </span><span class="kw">as </span>usize].number.ok_or_else(|| {
-<a href=#193 id=193 data-nosnippet>193</a>                unavailable(<span class="string">"a nonnumeric MSv4 scan_name in the PlotMS pointing export"</span>)
-<a href=#194 id=194 data-nosnippet>194</a>            })<span class="question-mark">?</span>;
-<a href=#195 id=195 data-nosnippet>195</a>            <span class="kw">if </span>!time_s.is_finite() {
-<a href=#196 id=196 data-nosnippet>196</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(unavailable(
-<a href=#197 id=197 data-nosnippet>197</a>                    <span class="string">"an acquired MSv4 autocorrelation without finite time"</span>,
-<a href=#198 id=198 data-nosnippet>198</a>                ));
-<a href=#199 id=199 data-nosnippet>199</a>            }
-<a href=#200 id=200 data-nosnippet>200</a>            <span class="kw">if </span>flags
-<a href=#201 id=201 data-nosnippet>201</a>                .index_axis(ndarray::Axis(<span class="number">0</span>), sample)
-<a href=#202 id=202 data-nosnippet>202</a>                .iter()
-<a href=#203 id=203 data-nosnippet>203</a>                .any(|flag| !flag)
-<a href=#204 id=204 data-nosnippet>204</a>            {
-<a href=#205 id=205 data-nosnippet>205</a>                result.push(Acquisition {
-<a href=#206 id=206 data-nosnippet>206</a>                    time_s,
-<a href=#207 id=207 data-nosnippet>207</a>                    scan,
-<a href=#208 id=208 data-nosnippet>208</a>                    field: batch.field[index].<span class="number">0 </span><span class="kw">as </span>i32,
-<a href=#209 id=209 data-nosnippet>209</a>                });
-<a href=#210 id=210 data-nosnippet>210</a>            }
-<a href=#211 id=211 data-nosnippet>211</a>        }
-<a href=#212 id=212 data-nosnippet>212</a>    }
-<a href=#213 id=213 data-nosnippet>213</a>    result.sort_unstable_by(|left, right| {
-<a href=#214 id=214 data-nosnippet>214</a>        (left.scan, left.field)
-<a href=#215 id=215 data-nosnippet>215</a>            .cmp(<span class="kw-2">&amp;</span>(right.scan, right.field))
-<a href=#216 id=216 data-nosnippet>216</a>            .then_with(|| left.time_s.total_cmp(<span class="kw-2">&amp;</span>right.time_s))
-<a href=#217 id=217 data-nosnippet>217</a>    });
-<a href=#218 id=218 data-nosnippet>218</a>    <span class="prelude-val">Ok</span>(result)
-<a href=#219 id=219 data-nosnippet>219</a>}
+<a href=#63 id=63 data-nosnippet>63</a>        .declared_telescopes(<span class="kw-2">&amp;mut </span>|bytes| grant_sum(retained, bytes, budget).map(|<span class="kw">_</span>| ()))<span class="question-mark">?</span>;
+<a href=#64 id=64 data-nosnippet>64</a>    <span class="kw">if </span>telescopes.is_empty()
+<a href=#65 id=65 data-nosnippet>65</a>        || !telescopes
+<a href=#66 id=66 data-nosnippet>66</a>            .iter()
+<a href=#67 id=67 data-nosnippet>67</a>            .all(|name| <span class="macro">matches!</span>(name.as_str(), <span class="string">"ALMA" </span>| <span class="string">"ASTE" </span>| <span class="string">"NRO"</span>))
+<a href=#68 id=68 data-nosnippet>68</a>    {
+<a href=#69 id=69 data-nosnippet>69</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(unavailable(
+<a href=#70 id=70 data-nosnippet>70</a>            <span class="string">"PlotMS antenna directions for the declared MSv4 observatory"</span>,
+<a href=#71 id=71 data-nosnippet>71</a>        ));
+<a href=#72 id=72 data-nosnippet>72</a>    }
+<a href=#73 id=73 data-nosnippet>73</a>    drop(telescopes);
+<a href=#74 id=74 data-nosnippet>74</a>    <span class="kw">let </span><span class="kw-2">mut </span>matches = catalogue
+<a href=#75 id=75 data-nosnippet>75</a>        .antennas
+<a href=#76 id=76 data-nosnippet>76</a>        .iter()
+<a href=#77 id=77 data-nosnippet>77</a>        .enumerate()
+<a href=#78 id=78 data-nosnippet>78</a>        .filter(|(<span class="kw">_</span>, antenna)| antenna.name == name);
+<a href=#79 id=79 data-nosnippet>79</a>    <span class="kw">let </span>(antenna_id, antenna) = matches
+<a href=#80 id=80 data-nosnippet>80</a>        .next()
+<a href=#81 id=81 data-nosnippet>81</a>        .ok_or_else(|| unavailable(<span class="string">"the requested stored MSv4 antenna name"</span>))<span class="question-mark">?</span>;
+<a href=#82 id=82 data-nosnippet>82</a>    <span class="kw">if </span>matches.next().is_some() {
+<a href=#83 id=83 data-nosnippet>83</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(unavailable(<span class="string">"an ambiguous stored MSv4 antenna name"</span>));
+<a href=#84 id=84 data-nosnippet>84</a>    }
+<a href=#85 id=85 data-nosnippet>85</a>    <span class="kw">let </span>antenna_id = AntennaId(
+<a href=#86 id=86 data-nosnippet>86</a>        u32::try_from(antenna_id)
+<a href=#87 id=87 data-nosnippet>87</a>            .map_err(|<span class="kw">_</span>| unavailable(<span class="string">"an MSv4 antenna ID outside 32-bit range"</span>))<span class="question-mark">?</span>,
+<a href=#88 id=88 data-nosnippet>88</a>    );
+<a href=#89 id=89 data-nosnippet>89</a>    <span class="kw">let </span>wanted = OrderedBaseline {
+<a href=#90 id=90 data-nosnippet>90</a>        antenna1: antenna_id,
+<a href=#91 id=91 data-nosnippet>91</a>        antenna2: antenna_id,
+<a href=#92 id=92 data-nosnippet>92</a>    };
+<a href=#93 id=93 data-nosnippet>93</a>    <span class="kw">let </span>baseline = partition
+<a href=#94 id=94 data-nosnippet>94</a>        .baselines
+<a href=#95 id=95 data-nosnippet>95</a>        .iter()
+<a href=#96 id=96 data-nosnippet>96</a>        .position(|<span class="kw-2">&amp;</span>pair| pair == wanted)
+<a href=#97 id=97 data-nosnippet>97</a>        .ok_or_else(|| unavailable(<span class="string">"an autocorrelation for the selected MSv4 antenna"</span>))<span class="question-mark">?</span>;
+<a href=#98 id=98 data-nosnippet>98</a>    <span class="kw">let </span>frequency_hz = <span class="kw-2">*</span>partition
+<a href=#99 id=99 data-nosnippet>99</a>        .frequencies_hz
+<a href=#100 id=100 data-nosnippet>100</a>        .first()
+<a href=#101 id=101 data-nosnippet>101</a>        .ok_or_else(|| unavailable(<span class="string">"a frequency axis for MSv4 antenna pointing"</span>))<span class="question-mark">?</span>;
+<a href=#102 id=102 data-nosnippet>102</a>    <span class="kw">let </span>correlation = partition
+<a href=#103 id=103 data-nosnippet>103</a>        .correlations
+<a href=#104 id=104 data-nosnippet>104</a>        .first()
+<a href=#105 id=105 data-nosnippet>105</a>        .ok_or_else(|| unavailable(<span class="string">"a polarization axis for MSv4 antenna pointing"</span>))<span class="question-mark">?
+<a href=#106 id=106 data-nosnippet>106</a>        </span>.casacore_code();
+<a href=#107 id=107 data-nosnippet>107</a>    <span class="kw">let </span>time_origin_mjd_s =
+<a href=#108 id=108 data-nosnippet>108</a>        partition.time_origin.day() * <span class="number">86_400.0 </span>+ partition.time_origin.frac() * <span class="number">86_400.0</span>;
+<a href=#109 id=109 data-nosnippet>109</a>    <span class="kw">if </span>!time_origin_mjd_s.is_finite() {
+<a href=#110 id=110 data-nosnippet>110</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(unavailable(
+<a href=#111 id=111 data-nosnippet>111</a>            <span class="string">"an MSv4 partition without a finite time origin"</span>,
+<a href=#112 id=112 data-nosnippet>112</a>        ));
+<a href=#113 id=113 data-nosnippet>113</a>    }
+<a href=#114 id=114 data-nosnippet>114</a>    <span class="kw">let </span>track = observation.read_held_pointing(<span class="kw-2">&amp;</span>PointingRequest {
+<a href=#115 id=115 data-nosnippet>115</a>        partition: id,
+<a href=#116 id=116 data-nosnippet>116</a>        antennas: <span class="macro">vec!</span>[antenna_id],
+<a href=#117 id=117 data-nosnippet>117</a>        times: -f64::MAX..=f64::MAX,
+<a href=#118 id=118 data-nosnippet>118</a>        direction: PointingDirection::Beam,
+<a href=#119 id=119 data-nosnippet>119</a>        budget_bytes: budget.saturating_sub(retained),
+<a href=#120 id=120 data-nosnippet>120</a>    })<span class="question-mark">?</span>;
+<a href=#121 id=121 data-nosnippet>121</a>    <span class="kw">let </span>(pointing, pointing_bytes) = single_track(track, antenna_id).ok_or_else(|| {
+<a href=#122 id=122 data-nosnippet>122</a>        unavailable(<span class="string">"PlotMS antenna pointing requires four distinct J2000 beam samples for the selected MSv4 antenna"</span>)
+<a href=#123 id=123 data-nosnippet>123</a>    })<span class="question-mark">?</span>;
+<a href=#124 id=124 data-nosnippet>124</a>    <span class="kw">let </span>antenna_label = <span class="macro">format!</span>(<span class="string">"{}@{}"</span>, antenna.name, antenna.station);
+<a href=#125 id=125 data-nosnippet>125</a>    <span class="kw">let </span>times = observation.time_offsets_s(id)<span class="question-mark">?</span>.len();
+<a href=#126 id=126 data-nosnippet>126</a>    <span class="kw">let </span>retained = retained
+<a href=#127 id=127 data-nosnippet>127</a>        .saturating_add(antenna_label.capacity())
+<a href=#128 id=128 data-nosnippet>128</a>        .saturating_add(pointing_bytes)
+<a href=#129 id=129 data-nosnippet>129</a>        .saturating_add(times.saturating_mul(size_of::&lt;Acquisition&gt;()));
+<a href=#130 id=130 data-nosnippet>130</a>    <span class="kw">let </span>acquisitions = acquisitions(<span class="kw-2">&amp;</span>observation, id, baseline, times, retained, budget)<span class="question-mark">?</span>;
+<a href=#131 id=131 data-nosnippet>131</a>    verify(<span class="kw-2">&amp;</span>physical)<span class="question-mark">?</span>;
+<a href=#132 id=132 data-nosnippet>132</a>    verify(path)<span class="question-mark">?</span>;
+<a href=#133 id=133 data-nosnippet>133</a>    <span class="prelude-val">Ok</span>(PointingPlot {
+<a href=#134 id=134 data-nosnippet>134</a>        antenna: antenna_id.<span class="number">0</span>,
+<a href=#135 id=135 data-nosnippet>135</a>        antenna_label,
+<a href=#136 id=136 data-nosnippet>136</a>        window: partition.window.<span class="number">0</span>,
+<a href=#137 id=137 data-nosnippet>137</a>        frequency_hz,
+<a href=#138 id=138 data-nosnippet>138</a>        correlation,
+<a href=#139 id=139 data-nosnippet>139</a>        observation: partition.observation.<span class="number">0</span>,
+<a href=#140 id=140 data-nosnippet>140</a>        time_origin_mjd_s,
+<a href=#141 id=141 data-nosnippet>141</a>        pointing,
+<a href=#142 id=142 data-nosnippet>142</a>        acquisitions,
+<a href=#143 id=143 data-nosnippet>143</a>    })
+<a href=#144 id=144 data-nosnippet>144</a>}
+<a href=#145 id=145 data-nosnippet>145</a>
+<a href=#146 id=146 data-nosnippet>146</a><span class="kw">fn </span>acquisitions(
+<a href=#147 id=147 data-nosnippet>147</a>    observation: <span class="kw-2">&amp;</span>Msv4Observation,
+<a href=#148 id=148 data-nosnippet>148</a>    id: PartitionId,
+<a href=#149 id=149 data-nosnippet>149</a>    baseline: usize,
+<a href=#150 id=150 data-nosnippet>150</a>    times: usize,
+<a href=#151 id=151 data-nosnippet>151</a>    retained: usize,
+<a href=#152 id=152 data-nosnippet>152</a>    budget: usize,
+<a href=#153 id=153 data-nosnippet>153</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;Acquisition&gt;, ObservationError&gt; {
+<a href=#154 id=154 data-nosnippet>154</a>    <span class="kw">let </span>catalogue = observation.catalogue();
+<a href=#155 id=155 data-nosnippet>155</a>    <span class="kw">let </span>partition = catalogue.partition(id);
+<a href=#156 id=156 data-nosnippet>156</a>    <span class="kw">let </span><span class="kw-2">mut </span>request = AccessRequest {
+<a href=#157 id=157 data-nosnippet>157</a>        partitions: <span class="macro">vec!</span>[id],
+<a href=#158 id=158 data-nosnippet>158</a>        data_group: <span class="string">"base"</span>.into(),
+<a href=#159 id=159 data-nosnippet>159</a>        roles: Roles {
+<a href=#160 id=160 data-nosnippet>160</a>            flags: <span class="bool-val">true</span>,
+<a href=#161 id=161 data-nosnippet>161</a>            weights: <span class="bool-val">true</span>,
+<a href=#162 id=162 data-nosnippet>162</a>            scan: <span class="bool-val">true</span>,
+<a href=#163 id=163 data-nosnippet>163</a>            values: <span class="bool-val">false</span>,
+<a href=#164 id=164 data-nosnippet>164</a>            uvw: <span class="bool-val">false</span>,
+<a href=#165 id=165 data-nosnippet>165</a>            time_centroid: <span class="bool-val">false</span>,
+<a href=#166 id=166 data-nosnippet>166</a>            interval: <span class="bool-val">false</span>,
+<a href=#167 id=167 data-nosnippet>167</a>            exposure: <span class="bool-val">false</span>,
+<a href=#168 id=168 data-nosnippet>168</a>        },
+<a href=#169 id=169 data-nosnippet>169</a>        weights: WeightRequest::Stored,
+<a href=#170 id=170 data-nosnippet>170</a>        channels: <span class="number">0</span>..partition.frequencies_hz.len(),
+<a href=#171 id=171 data-nosnippet>171</a>        times: TimeSelection::All,
+<a href=#172 id=172 data-nosnippet>172</a>        fields: FieldSelection::All,
+<a href=#173 id=173 data-nosnippet>173</a>        correlations: CorrelationRequest::ALL,
+<a href=#174 id=174 data-nosnippet>174</a>        grouping: Grouping::None,
+<a href=#175 id=175 data-nosnippet>175</a>        batch_bytes: usize::MAX,
+<a href=#176 id=176 data-nosnippet>176</a>    };
+<a href=#177 id=177 data-nosnippet>177</a>    <span class="kw">let </span>estimate = observation.estimate(<span class="kw-2">&amp;</span>request)<span class="question-mark">?</span>;
+<a href=#178 id=178 data-nosnippet>178</a>    <span class="kw">let </span>one_time = estimate.partitions[<span class="number">0</span>].held_bytes_per_time();
+<a href=#179 id=179 data-nosnippet>179</a>    <span class="kw">let </span>fixed = grant_sum(
+<a href=#180 id=180 data-nosnippet>180</a>        retained,
+<a href=#181 id=181 data-nosnippet>181</a>        observation.summary_workspace_bytes(<span class="kw-2">&amp;</span>request)<span class="question-mark">?</span>,
+<a href=#182 id=182 data-nosnippet>182</a>        budget,
+<a href=#183 id=183 data-nosnippet>183</a>    )<span class="question-mark">?</span>;
+<a href=#184 id=184 data-nosnippet>184</a>    grant_sum(fixed, one_time, budget)<span class="question-mark">?</span>;
+<a href=#185 id=185 data-nosnippet>185</a>    request.batch_bytes = (budget - fixed).min(<span class="kw">crate</span>::TARGET_BATCH_BYTES.max(one_time));
+<a href=#186 id=186 data-nosnippet>186</a>    <span class="kw">let </span><span class="kw-2">mut </span>source = observation.bind_held_summary(<span class="kw-2">&amp;</span>request, <span class="prelude-val">None</span>)<span class="question-mark">?</span>;
+<a href=#187 id=187 data-nosnippet>187</a>    <span class="kw">let </span><span class="kw-2">mut </span>buffers = BatchBuffers::with_envelope(source.estimate.peak_buffer_bytes());
+<a href=#188 id=188 data-nosnippet>188</a>    <span class="kw">let </span><span class="kw-2">mut </span>result = Vec::with_capacity(times);
+<a href=#189 id=189 data-nosnippet>189</a>    <span class="kw">while let </span><span class="prelude-val">Some</span>(event) = source.next(<span class="kw-2">&amp;mut </span>buffers)<span class="question-mark">? </span>{
+<a href=#190 id=190 data-nosnippet>190</a>        <span class="kw">let </span>ReadEvent::Batch(batch) = event <span class="kw">else </span>{
+<a href=#191 id=191 data-nosnippet>191</a>            <span class="kw">continue</span>;
+<a href=#192 id=192 data-nosnippet>192</a>        };
+<a href=#193 id=193 data-nosnippet>193</a>        <span class="kw">let </span>weights = batch.group.weights.expect(<span class="string">"weights requested"</span>);
+<a href=#194 id=194 data-nosnippet>194</a>        <span class="kw">let </span>flags = batch.group.flags.expect(<span class="string">"flags requested"</span>);
+<a href=#195 id=195 data-nosnippet>195</a>        <span class="kw">for </span>(index, <span class="kw-2">&amp;</span>time_s) <span class="kw">in </span>batch.time.offsets_s().iter().enumerate() {
+<a href=#196 id=196 data-nosnippet>196</a>            <span class="kw">let </span>sample = index * batch.samples_per_time() + baseline;
+<a href=#197 id=197 data-nosnippet>197</a>            <span class="kw">let </span>weights = weights.index_axis(ndarray::Axis(<span class="number">0</span>), sample);
+<a href=#198 id=198 data-nosnippet>198</a>            <span class="kw">if </span>!has_finite_weight(<span class="kw-2">&amp;</span>weights) {
+<a href=#199 id=199 data-nosnippet>199</a>                <span class="kw">continue</span>;
+<a href=#200 id=200 data-nosnippet>200</a>            }
+<a href=#201 id=201 data-nosnippet>201</a>            <span class="kw">let </span>scan = batch.scan(sample).expect(<span class="string">"scans requested"</span>);
+<a href=#202 id=202 data-nosnippet>202</a>            <span class="kw">let </span>scan = catalogue.scans[scan.<span class="number">0 </span><span class="kw">as </span>usize].number.ok_or_else(|| {
+<a href=#203 id=203 data-nosnippet>203</a>                unavailable(<span class="string">"a nonnumeric MSv4 scan_name in the PlotMS pointing export"</span>)
+<a href=#204 id=204 data-nosnippet>204</a>            })<span class="question-mark">?</span>;
+<a href=#205 id=205 data-nosnippet>205</a>            <span class="kw">if </span>!time_s.is_finite() {
+<a href=#206 id=206 data-nosnippet>206</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(unavailable(
+<a href=#207 id=207 data-nosnippet>207</a>                    <span class="string">"an acquired MSv4 autocorrelation without finite time"</span>,
+<a href=#208 id=208 data-nosnippet>208</a>                ));
+<a href=#209 id=209 data-nosnippet>209</a>            }
+<a href=#210 id=210 data-nosnippet>210</a>            <span class="kw">let </span>field = i32::try_from(batch.field[index].<span class="number">0</span>)
+<a href=#211 id=211 data-nosnippet>211</a>                .map_err(|<span class="kw">_</span>| unavailable(<span class="string">"an MSv4 field ID outside 32-bit range"</span>))<span class="question-mark">?</span>;
+<a href=#212 id=212 data-nosnippet>212</a>            <span class="kw">if </span>flags
+<a href=#213 id=213 data-nosnippet>213</a>                .index_axis(ndarray::Axis(<span class="number">0</span>), sample)
+<a href=#214 id=214 data-nosnippet>214</a>                .iter()
+<a href=#215 id=215 data-nosnippet>215</a>                .any(|flag| !flag)
+<a href=#216 id=216 data-nosnippet>216</a>            {
+<a href=#217 id=217 data-nosnippet>217</a>                result.push(Acquisition {
+<a href=#218 id=218 data-nosnippet>218</a>                    time_s,
+<a href=#219 id=219 data-nosnippet>219</a>                    scan,
+<a href=#220 id=220 data-nosnippet>220</a>                    field,
+<a href=#221 id=221 data-nosnippet>221</a>                });
+<a href=#222 id=222 data-nosnippet>222</a>            }
+<a href=#223 id=223 data-nosnippet>223</a>        }
+<a href=#224 id=224 data-nosnippet>224</a>    }
+<a href=#225 id=225 data-nosnippet>225</a>    result.sort_unstable_by(|left, right| {
+<a href=#226 id=226 data-nosnippet>226</a>        (left.scan, left.field)
+<a href=#227 id=227 data-nosnippet>227</a>            .cmp(<span class="kw-2">&amp;</span>(right.scan, right.field))
+<a href=#228 id=228 data-nosnippet>228</a>            .then_with(|| left.time_s.total_cmp(<span class="kw-2">&amp;</span>right.time_s))
+<a href=#229 id=229 data-nosnippet>229</a>    });
+<a href=#230 id=230 data-nosnippet>230</a>    <span class="prelude-val">Ok</span>(result)
+<a href=#231 id=231 data-nosnippet>231</a>}
 </code></pre></div></section></main></body></html>

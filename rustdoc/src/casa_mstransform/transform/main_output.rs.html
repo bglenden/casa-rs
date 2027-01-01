@@ -138,7 +138,7 @@
 <a href=#138 id=138 data-nosnippet>138</a>    batch_rows: usize,
 <a href=#139 id=139 data-nosnippet>139</a>    write_session: <span class="kw-2">&amp;mut </span>MeasurementSetWriteSession,
 <a href=#140 id=140 data-nosnippet>140</a>    row_id_maps: <span class="kw-2">&amp;</span>selection_metadata::RowIdMaps,
-<a href=#141 id=141 data-nosnippet>141</a>    (averaging_time, averaging_polarization, combining): (bool, bool, bool),
+<a href=#141 id=141 data-nosnippet>141</a>    (averaging_time, skip_flag_row, combining): (bool, bool, bool),
 <a href=#142 id=142 data-nosnippet>142</a>) -&gt; <span class="prelude-ty">Result</span>&lt;ColumnOverrides, MsTransformError&gt; {
 <a href=#143 id=143 data-nosnippet>143</a>    <span class="kw">let </span>schema = output
 <a href=#144 id=144 data-nosnippet>144</a>        .schema()
@@ -157,7 +157,7 @@
 <a href=#157 id=157 data-nosnippet>157</a>            <span class="kw">continue</span>;
 <a href=#158 id=158 data-nosnippet>158</a>        }
 <a href=#159 id=159 data-nosnippet>159</a>        <span class="kw">if </span>(averaging_time &amp;&amp; TIME_OUTPUT_SCALARS.contains(<span class="kw-2">&amp;</span>name))
-<a href=#160 id=160 data-nosnippet>160</a>            || (averaging_polarization &amp;&amp; name == <span class="string">"FLAG_ROW"</span>)
+<a href=#160 id=160 data-nosnippet>160</a>            || (skip_flag_row &amp;&amp; name == <span class="string">"FLAG_ROW"</span>)
 <a href=#161 id=161 data-nosnippet>161</a>            || (combining &amp;&amp; <span class="macro">matches!</span>(name, <span class="string">"EXPOSURE" </span>| <span class="string">"FLAG_ROW"</span>))
 <a href=#162 id=162 data-nosnippet>162</a>        {
 <a href=#163 id=163 data-nosnippet>163</a>            <span class="kw">continue</span>;

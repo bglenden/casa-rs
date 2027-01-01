@@ -30,9 +30,9 @@ once.</p>
 lock before read operations. Only write locks are acquired. This can
 improve performance when reads need not be serialized.</p>
 <p>C++ equivalent: <code>TableLock::AutoNoReadLocking</code>.</p>
-</div><section id="variant.UserNoReadLocking" class="variant"><a href="#variant.UserNoReadLocking" class="anchor">§</a><h3 class="code-header">UserNoReadLocking</h3></section><div class="docblock"><p>Like <a href="enum.LockMode.html#variant.UserLocking" title="variant casa_tables::LockMode::UserLocking"><code>UserLocking</code></a> but skips acquiring a read
-lock when the user calls <a href="struct.Table.html#method.lock" title="method casa_tables::Table::lock"><code>Table::lock(Read)</code></a>.
-Only write locks are acquired.</p>
+</div><section id="variant.UserNoReadLocking" class="variant"><a href="#variant.UserNoReadLocking" class="anchor">§</a><h3 class="code-header">UserNoReadLocking</h3></section><div class="docblock"><p>Like <a href="enum.LockMode.html#variant.UserLocking" title="variant casa_tables::LockMode::UserLocking"><code>UserLocking</code></a> but skips automatic read
+locking; an explicit <a href="struct.Table.html#method.lock" title="method casa_tables::Table::lock"><code>Table::lock(Read)</code></a> still
+acquires a read lock, matching casacore’s <code>PlainTable::lock</code>.</p>
 <p>C++ equivalent: <code>TableLock::UserNoReadLocking</code>.</p>
 </div><section id="variant.DefaultLocking" class="variant"><a href="#variant.DefaultLocking" class="anchor">§</a><h3 class="code-header">DefaultLocking</h3></section><div class="docblock"><p>Uses the default locking mode, which resolves to
 <a href="enum.LockMode.html#variant.AutoLocking" title="variant casa_tables::LockMode::AutoLocking"><code>AutoLocking</code></a>.</p>

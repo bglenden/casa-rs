@@ -460,8 +460,8 @@
 <a href=#460 id=460 data-nosnippet>460</a>        num_complex::Complex64::new(c, s)
 <a href=#461 id=461 data-nosnippet>461</a>    }
 <a href=#462 id=462 data-nosnippet>462</a>
-<a href=#463 id=463 data-nosnippet>463</a>    <span class="doccomment">/// Bytes of one `w`-layer's active grids + FFT scratch + output image
-<a href=#464 id=464 data-nosnippet>464</a>    /// accumulators for `modes` at `precision` (CPU path).
+<a href=#463 id=463 data-nosnippet>463</a>    <span class="doccomment">/// Bytes of one `w`-layer's active grids, pixel geometry, FFT scratch, and
+<a href=#464 id=464 data-nosnippet>464</a>    /// output image accumulators for `modes` at `precision` (CPU path).
 <a href=#465 id=465 data-nosnippet>465</a>    </span><span class="attr">#[must_use]
 <a href=#466 id=466 data-nosnippet>466</a>    </span><span class="kw">pub fn </span>cpu_layer_bytes(<span class="kw-2">&amp;</span><span class="self">self</span>, modes: ModeSet, precision: GridPrecision) -&gt; u64 {
 <a href=#467 id=467 data-nosnippet>467</a>        <span class="kw">let </span>grid_cells = <span class="self">self</span>.geometry.cells() <span class="kw">as </span>u64;
@@ -479,91 +479,121 @@
 <a href=#479 id=479 data-nosnippet>479</a>        } <span class="kw">else </span>{
 <a href=#480 id=480 data-nosnippet>480</a>            <span class="number">0
 <a href=#481 id=481 data-nosnippet>481</a>        </span>};
-<a href=#482 id=482 data-nosnippet>482</a>        <span class="kw">let </span>active_terms = data_terms.max(psf_terms).max(<span class="number">1</span>);
-<a href=#483 id=483 data-nosnippet>483</a>        <span class="kw">let </span>total_terms = data_terms + psf_terms;
-<a href=#484 id=484 data-nosnippet>484</a>        <span class="kw">let </span>complex_bytes: u64 = <span class="kw">match </span>precision {
-<a href=#485 id=485 data-nosnippet>485</a>            GridPrecision::F32 =&gt; <span class="number">8</span>,
-<a href=#486 id=486 data-nosnippet>486</a>            GridPrecision::F64 =&gt; <span class="number">16</span>,
-<a href=#487 id=487 data-nosnippet>487</a>        };
-<a href=#488 id=488 data-nosnippet>488</a>        <span class="comment">// One streaming w-layer grid per active term &amp; gpol + FFT planning scratch
-<a href=#489 id=489 data-nosnippet>489</a>        // + f64 sky accumulation buffers + output f32 NormalImages.
-<a href=#490 id=490 data-nosnippet>490</a>        </span><span class="kw">let </span>layer_grid = active_terms * gpols * grid_cells * complex_bytes;
-<a href=#491 id=491 data-nosnippet>491</a>        <span class="kw">let </span>sky_acc_elem = <span class="kw">if </span>gpols &gt; <span class="number">1 </span>{ <span class="number">16_u64 </span>} <span class="kw">else </span>{ <span class="number">8_u64 </span>};
-<a href=#492 id=492 data-nosnippet>492</a>        <span class="kw">let </span>sky_accum = total_terms * gpols * img_cells * sky_acc_elem;
-<a href=#493 id=493 data-nosnippet>493</a>        <span class="kw">let </span>out_images = total_terms * req_pols * img_cells * <span class="number">4</span>;
-<a href=#494 id=494 data-nosnippet>494</a>        <span class="kw">let </span>planning = <span class="kw">crate</span>::grid_planning_bytes(<span class="self">self</span>.geometry.cells());
-<a href=#495 id=495 data-nosnippet>495</a>        layer_grid + sky_accum + out_images + planning
-<a href=#496 id=496 data-nosnippet>496</a>    }
-<a href=#497 id=497 data-nosnippet>497</a>
-<a href=#498 id=498 data-nosnippet>498</a>    <span class="doccomment">/// Bytes of the per-sample prediction vector `predicted[n_samples * gpols]`
-<a href=#499 id=499 data-nosnippet>499</a>    /// held during Pass A (Forward) + Pass B (Residual) of a residual pass.
-<a href=#500 id=500 data-nosnippet>500</a>    </span><span class="attr">#[must_use]
-<a href=#501 id=501 data-nosnippet>501</a>    </span><span class="kw">pub fn </span>predicted_bytes(<span class="kw-2">&amp;</span><span class="self">self</span>, n_samples: usize) -&gt; u64 {
-<a href=#502 id=502 data-nosnippet>502</a>        (n_samples <span class="kw">as </span>u64)
-<a href=#503 id=503 data-nosnippet>503</a>            .saturating_mul(<span class="self">self</span>.polarization.grid_pols() <span class="kw">as </span>u64)
-<a href=#504 id=504 data-nosnippet>504</a>            .saturating_mul(size_of::&lt;num_complex::Complex32&gt;() <span class="kw">as </span>u64)
-<a href=#505 id=505 data-nosnippet>505</a>    }
-<a href=#506 id=506 data-nosnippet>506</a>
-<a href=#507 id=507 data-nosnippet>507</a>    <span class="doccomment">/// Bytes of the 1D image de-apodization tables retained in [`Self`].
-<a href=#508 id=508 data-nosnippet>508</a>    </span><span class="attr">#[must_use]
-<a href=#509 id=509 data-nosnippet>509</a>    </span><span class="kw">pub fn </span>resident_bytes(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
-<a href=#510 id=510 data-nosnippet>510</a>        ((<span class="self">self</span>.corr_x.capacity() + <span class="self">self</span>.corr_y.capacity() + <span class="self">self</span>.corr_w_lut.capacity())
-<a href=#511 id=511 data-nosnippet>511</a>            * size_of::&lt;f64&gt;()) <span class="kw">as </span>u64
-<a href=#512 id=512 data-nosnippet>512</a>    }
-<a href=#513 id=513 data-nosnippet>513</a>}
-<a href=#514 id=514 data-nosnippet>514</a>
-<a href=#515 id=515 data-nosnippet>515</a><span class="doccomment">/// Minimum `n(l, m) - 1 = √(1 − l² − m²) − 1 &lt;= 0` over all four corners of
-<a href=#516 id=516 data-nosnippet>516</a>/// `geometry`'s image extent.
-<a href=#517 id=517 data-nosnippet>517</a></span><span class="attr">#[must_use]
-<a href=#518 id=518 data-nosnippet>518</a></span><span class="kw">pub fn </span>image_min_n_minus_1(geometry: <span class="kw-2">&amp;</span>GridGeometry) -&gt; f64 {
-<a href=#519 id=519 data-nosnippet>519</a>    <span class="kw">let </span>image = geometry.image();
-<a href=#520 id=520 data-nosnippet>520</a>    <span class="kw">let </span>[nx, ny] = image.shape;
-<a href=#521 id=521 data-nosnippet>521</a>    <span class="kw">let </span>[rx, ry] = image.reference_pixel;
-<a href=#522 id=522 data-nosnippet>522</a>    <span class="kw">let </span>[dx, dy] = image.increment_rad;
-<a href=#523 id=523 data-nosnippet>523</a>    <span class="kw">let </span><span class="kw-2">mut </span>min_nm1 = <span class="number">0.0_f64</span>;
-<a href=#524 id=524 data-nosnippet>524</a>    <span class="kw">for </span>x <span class="kw">in </span>[<span class="number">0_usize</span>, nx.saturating_sub(<span class="number">1</span>)] {
-<a href=#525 id=525 data-nosnippet>525</a>        <span class="kw">let </span>l = (x <span class="kw">as </span>f64 - rx <span class="kw">as </span>f64) * dx;
-<a href=#526 id=526 data-nosnippet>526</a>        <span class="kw">for </span>y <span class="kw">in </span>[<span class="number">0_usize</span>, ny.saturating_sub(<span class="number">1</span>)] {
-<a href=#527 id=527 data-nosnippet>527</a>            <span class="kw">let </span>m = (y <span class="kw">as </span>f64 - ry <span class="kw">as </span>f64) * dy;
-<a href=#528 id=528 data-nosnippet>528</a>            <span class="kw">let </span>r_sq = (l * l + m * m).min(<span class="number">0.999_999</span>);
-<a href=#529 id=529 data-nosnippet>529</a>            min_nm1 = min_nm1.min((<span class="number">1.0 </span>- r_sq).sqrt() - <span class="number">1.0</span>);
-<a href=#530 id=530 data-nosnippet>530</a>        }
-<a href=#531 id=531 data-nosnippet>531</a>    }
-<a href=#532 id=532 data-nosnippet>532</a>    min_nm1
-<a href=#533 id=533 data-nosnippet>533</a>}
-<a href=#534 id=534 data-nosnippet>534</a>
-<a href=#535 id=535 data-nosnippet>535</a><span class="doccomment">/// Decide whether a `gridder='wproject'` domain should execute through improved
-<a href=#536 id=536 data-nosnippet>536</a>/// W-stacking (`wgridder`) instead of single-FFT `WPlanes`.
-<a href=#537 id=537 data-nosnippet>537</a>///
-<a href=#538 id=538 data-nosnippet>538</a>/// Selects W-stacking only for genuine widefield single-domain `Constant` /
-<a href=#539 id=539 data-nosnippet>539</a>/// `Taylor` runs with Hermitian-closed polarization routing where `WPlanes`'
-<a href=#540 id=540 data-nosnippet>540</a>/// Fresnel support exceeds `~25` cells (`grid_side &gt;= 1024 &amp;&amp; w_max · Δn &gt; 4.0`),
-<a href=#541 id=541 data-nosnippet>541</a>/// leaving moderate-`w` runs (matching CASA `WProjectFT`'s `convSampling = 4`
-<a href=#542 id=542 data-nosnippet>542</a>/// / `1e-3`-truncated kernels at near-parity wall time) and small-grid `T0`/`T1`
-<a href=#543 id=543 data-nosnippet>543</a>/// tests on exact `WPlanes`.
-<a href=#544 id=544 data-nosnippet>544</a></span><span class="attr">#[must_use]
-<a href=#545 id=545 data-nosnippet>545</a></span><span class="kw">pub fn </span>should_use_wstack(
-<a href=#546 id=546 data-nosnippet>546</a>    geometry: <span class="kw-2">&amp;</span>GridGeometry,
-<a href=#547 id=547 data-nosnippet>547</a>    basis: Basis,
-<a href=#548 id=548 data-nosnippet>548</a>    polarization: <span class="kw-2">&amp;</span>PolarizationRouting,
-<a href=#549 id=549 data-nosnippet>549</a>    w_planes: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#550 id=550 data-nosnippet>550</a>    w_max_lambda_estimate: f64,
-<a href=#551 id=551 data-nosnippet>551</a>    single_domain: bool,
-<a href=#552 id=552 data-nosnippet>552</a>) -&gt; bool {
-<a href=#553 id=553 data-nosnippet>553</a>    <span class="kw">if </span>!single_domain || w_planes == <span class="prelude-val">Some</span>(<span class="number">1</span>) {
-<a href=#554 id=554 data-nosnippet>554</a>        <span class="kw">return </span><span class="bool-val">false</span>;
-<a href=#555 id=555 data-nosnippet>555</a>    }
-<a href=#556 id=556 data-nosnippet>556</a>    <span class="kw">if </span>!<span class="macro">matches!</span>(basis, Basis::Constant | Basis::Taylor { .. }) {
-<a href=#557 id=557 data-nosnippet>557</a>        <span class="kw">return </span><span class="bool-val">false</span>;
-<a href=#558 id=558 data-nosnippet>558</a>    }
-<a href=#559 id=559 data-nosnippet>559</a>    <span class="kw">if </span>polarization.conj_partner().is_none() {
-<a href=#560 id=560 data-nosnippet>560</a>        <span class="kw">return </span><span class="bool-val">false</span>;
+<a href=#482 id=482 data-nosnippet>482</a>        <span class="kw">let </span>total_terms = data_terms.saturating_add(psf_terms);
+<a href=#483 id=483 data-nosnippet>483</a>        <span class="kw">let </span>complex_bytes: u64 = <span class="kw">match </span>precision {
+<a href=#484 id=484 data-nosnippet>484</a>            GridPrecision::F32 =&gt; <span class="number">8</span>,
+<a href=#485 id=485 data-nosnippet>485</a>            GridPrecision::F64 =&gt; <span class="number">16</span>,
+<a href=#486 id=486 data-nosnippet>486</a>        };
+<a href=#487 id=487 data-nosnippet>487</a>        <span class="kw">let </span>pixel_geom = <span class="number">2_u64
+<a href=#488 id=488 data-nosnippet>488</a>            </span>.saturating_mul(img_cells)
+<a href=#489 id=489 data-nosnippet>489</a>            .saturating_mul(size_of::&lt;f64&gt;() <span class="kw">as </span>u64);
+<a href=#490 id=490 data-nosnippet>490</a>        <span class="kw">let </span>fft_scratch = <span class="kw">if </span>total_terms &gt; <span class="number">0 </span>{
+<a href=#491 id=491 data-nosnippet>491</a>            grid_cells.saturating_mul(complex_bytes)
+<a href=#492 id=492 data-nosnippet>492</a>        } <span class="kw">else </span>{
+<a href=#493 id=493 data-nosnippet>493</a>            <span class="number">0
+<a href=#494 id=494 data-nosnippet>494</a>        </span>};
+<a href=#495 id=495 data-nosnippet>495</a>        <span class="kw">let </span>layer_grid = total_terms
+<a href=#496 id=496 data-nosnippet>496</a>            .saturating_mul(gpols)
+<a href=#497 id=497 data-nosnippet>497</a>            .saturating_mul(grid_cells)
+<a href=#498 id=498 data-nosnippet>498</a>            .saturating_mul(complex_bytes);
+<a href=#499 id=499 data-nosnippet>499</a>        <span class="kw">let </span>sky_accum = total_terms
+<a href=#500 id=500 data-nosnippet>500</a>            .saturating_mul(gpols)
+<a href=#501 id=501 data-nosnippet>501</a>            .saturating_mul(img_cells)
+<a href=#502 id=502 data-nosnippet>502</a>            .saturating_mul(size_of::&lt;num_complex::Complex64&gt;() <span class="kw">as </span>u64);
+<a href=#503 id=503 data-nosnippet>503</a>        <span class="kw">let </span>out_images = total_terms
+<a href=#504 id=504 data-nosnippet>504</a>            .saturating_mul(req_pols)
+<a href=#505 id=505 data-nosnippet>505</a>            .saturating_mul(img_cells)
+<a href=#506 id=506 data-nosnippet>506</a>            .saturating_mul(size_of::&lt;f32&gt;() <span class="kw">as </span>u64);
+<a href=#507 id=507 data-nosnippet>507</a>        <span class="comment">// `layer_grids` and FFT scratch drop before `finalize_normal_images` allocates `out_images`.
+<a href=#508 id=508 data-nosnippet>508</a>        </span><span class="kw">let </span>adjoint_peak =
+<a href=#509 id=509 data-nosnippet>509</a>            sky_accum.saturating_add(layer_grid.saturating_add(fft_scratch).max(out_images));
+<a href=#510 id=510 data-nosnippet>510</a>        <span class="kw">let </span>forward_peak = <span class="kw">if </span>data_terms &gt; <span class="number">0 </span>{
+<a href=#511 id=511 data-nosnippet>511</a>            data_terms
+<a href=#512 id=512 data-nosnippet>512</a>                .saturating_mul(gpols)
+<a href=#513 id=513 data-nosnippet>513</a>                .saturating_mul(
+<a href=#514 id=514 data-nosnippet>514</a>                    img_cells
+<a href=#515 id=515 data-nosnippet>515</a>                        .saturating_mul(size_of::&lt;num_complex::Complex64&gt;() <span class="kw">as </span>u64)
+<a href=#516 id=516 data-nosnippet>516</a>                        .saturating_add(grid_cells.saturating_mul(complex_bytes)),
+<a href=#517 id=517 data-nosnippet>517</a>                )
+<a href=#518 id=518 data-nosnippet>518</a>                .saturating_add(grid_cells.saturating_mul(complex_bytes))
+<a href=#519 id=519 data-nosnippet>519</a>        } <span class="kw">else </span>{
+<a href=#520 id=520 data-nosnippet>520</a>            <span class="number">0
+<a href=#521 id=521 data-nosnippet>521</a>        </span>};
+<a href=#522 id=522 data-nosnippet>522</a>        <span class="kw">let </span>planning = <span class="kw">crate</span>::grid_planning_bytes(<span class="self">self</span>.geometry.cells());
+<a href=#523 id=523 data-nosnippet>523</a>        pixel_geom
+<a href=#524 id=524 data-nosnippet>524</a>            .saturating_add(adjoint_peak.max(forward_peak))
+<a href=#525 id=525 data-nosnippet>525</a>            .saturating_add(planning)
+<a href=#526 id=526 data-nosnippet>526</a>    }
+<a href=#527 id=527 data-nosnippet>527</a>
+<a href=#528 id=528 data-nosnippet>528</a>    <span class="doccomment">/// Bytes of the per-sample prediction vector `predicted[n_samples * gpols]`
+<a href=#529 id=529 data-nosnippet>529</a>    /// held during Pass A (Forward) + Pass B (Residual) of a residual pass.
+<a href=#530 id=530 data-nosnippet>530</a>    </span><span class="attr">#[must_use]
+<a href=#531 id=531 data-nosnippet>531</a>    </span><span class="kw">pub fn </span>predicted_bytes(<span class="kw-2">&amp;</span><span class="self">self</span>, n_samples: usize) -&gt; u64 {
+<a href=#532 id=532 data-nosnippet>532</a>        (n_samples <span class="kw">as </span>u64)
+<a href=#533 id=533 data-nosnippet>533</a>            .saturating_mul(<span class="self">self</span>.polarization.grid_pols() <span class="kw">as </span>u64)
+<a href=#534 id=534 data-nosnippet>534</a>            .saturating_mul(size_of::&lt;num_complex::Complex32&gt;() <span class="kw">as </span>u64)
+<a href=#535 id=535 data-nosnippet>535</a>    }
+<a href=#536 id=536 data-nosnippet>536</a>
+<a href=#537 id=537 data-nosnippet>537</a>    <span class="doccomment">/// Bytes of the 1D image de-apodization tables retained in [`Self`].
+<a href=#538 id=538 data-nosnippet>538</a>    </span><span class="attr">#[must_use]
+<a href=#539 id=539 data-nosnippet>539</a>    </span><span class="kw">pub fn </span>resident_bytes(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
+<a href=#540 id=540 data-nosnippet>540</a>        ((<span class="self">self</span>.corr_x.capacity() + <span class="self">self</span>.corr_y.capacity() + <span class="self">self</span>.corr_w_lut.capacity())
+<a href=#541 id=541 data-nosnippet>541</a>            * size_of::&lt;f64&gt;()) <span class="kw">as </span>u64
+<a href=#542 id=542 data-nosnippet>542</a>    }
+<a href=#543 id=543 data-nosnippet>543</a>}
+<a href=#544 id=544 data-nosnippet>544</a>
+<a href=#545 id=545 data-nosnippet>545</a><span class="doccomment">/// Minimum `n(l, m) - 1 = √(1 − l² − m²) − 1 &lt;= 0` over all four corners of
+<a href=#546 id=546 data-nosnippet>546</a>/// `geometry`'s image extent.
+<a href=#547 id=547 data-nosnippet>547</a></span><span class="attr">#[must_use]
+<a href=#548 id=548 data-nosnippet>548</a></span><span class="kw">pub fn </span>image_min_n_minus_1(geometry: <span class="kw-2">&amp;</span>GridGeometry) -&gt; f64 {
+<a href=#549 id=549 data-nosnippet>549</a>    <span class="kw">let </span>image = geometry.image();
+<a href=#550 id=550 data-nosnippet>550</a>    <span class="kw">let </span>[nx, ny] = image.shape;
+<a href=#551 id=551 data-nosnippet>551</a>    <span class="kw">let </span>[rx, ry] = image.reference_pixel;
+<a href=#552 id=552 data-nosnippet>552</a>    <span class="kw">let </span>[dx, dy] = image.increment_rad;
+<a href=#553 id=553 data-nosnippet>553</a>    <span class="kw">let </span><span class="kw-2">mut </span>min_nm1 = <span class="number">0.0_f64</span>;
+<a href=#554 id=554 data-nosnippet>554</a>    <span class="kw">for </span>x <span class="kw">in </span>[<span class="number">0_usize</span>, nx.saturating_sub(<span class="number">1</span>)] {
+<a href=#555 id=555 data-nosnippet>555</a>        <span class="kw">let </span>l = (x <span class="kw">as </span>f64 - rx <span class="kw">as </span>f64) * dx;
+<a href=#556 id=556 data-nosnippet>556</a>        <span class="kw">for </span>y <span class="kw">in </span>[<span class="number">0_usize</span>, ny.saturating_sub(<span class="number">1</span>)] {
+<a href=#557 id=557 data-nosnippet>557</a>            <span class="kw">let </span>m = (y <span class="kw">as </span>f64 - ry <span class="kw">as </span>f64) * dy;
+<a href=#558 id=558 data-nosnippet>558</a>            <span class="kw">let </span>r_sq = (l * l + m * m).min(<span class="number">0.999_999</span>);
+<a href=#559 id=559 data-nosnippet>559</a>            min_nm1 = min_nm1.min((<span class="number">1.0 </span>- r_sq).sqrt() - <span class="number">1.0</span>);
+<a href=#560 id=560 data-nosnippet>560</a>        }
 <a href=#561 id=561 data-nosnippet>561</a>    }
-<a href=#562 id=562 data-nosnippet>562</a>    <span class="kw">let </span>[gx, gy] = geometry.grid_shape();
-<a href=#563 id=563 data-nosnippet>563</a>    <span class="kw">if </span>gx.max(gy) &lt; WSTACK_MIN_GRID_SIDE {
-<a href=#564 id=564 data-nosnippet>564</a>        <span class="kw">return </span><span class="bool-val">false</span>;
-<a href=#565 id=565 data-nosnippet>565</a>    }
-<a href=#566 id=566 data-nosnippet>566</a>    <span class="kw">let </span>delta_n = -image_min_n_minus_1(geometry);
-<a href=#567 id=567 data-nosnippet>567</a>    w_max_lambda_estimate.abs() * delta_n &gt; WSTACK_MIN_FRESNEL_TURNS
-<a href=#568 id=568 data-nosnippet>568</a>}
+<a href=#562 id=562 data-nosnippet>562</a>    min_nm1
+<a href=#563 id=563 data-nosnippet>563</a>}
+<a href=#564 id=564 data-nosnippet>564</a>
+<a href=#565 id=565 data-nosnippet>565</a><span class="doccomment">/// Decide whether a `gridder='wproject'` domain should execute through improved
+<a href=#566 id=566 data-nosnippet>566</a>/// W-stacking (`wgridder`) instead of single-FFT `WPlanes`.
+<a href=#567 id=567 data-nosnippet>567</a>///
+<a href=#568 id=568 data-nosnippet>568</a>/// Selects W-stacking only for genuine widefield single-domain `Constant` /
+<a href=#569 id=569 data-nosnippet>569</a>/// `Taylor` runs with Hermitian-closed polarization routing where `WPlanes`'
+<a href=#570 id=570 data-nosnippet>570</a>/// Fresnel support exceeds `~25` cells (`grid_side &gt;= 1024 &amp;&amp; w_max · Δn &gt; 4.0`),
+<a href=#571 id=571 data-nosnippet>571</a>/// leaving moderate-`w` runs (matching CASA `WProjectFT`'s `convSampling = 4`
+<a href=#572 id=572 data-nosnippet>572</a>/// / `1e-3`-truncated kernels at near-parity wall time) and small-grid `T0`/`T1`
+<a href=#573 id=573 data-nosnippet>573</a>/// tests on exact `WPlanes`.
+<a href=#574 id=574 data-nosnippet>574</a></span><span class="attr">#[must_use]
+<a href=#575 id=575 data-nosnippet>575</a></span><span class="kw">pub fn </span>should_use_wstack(
+<a href=#576 id=576 data-nosnippet>576</a>    geometry: <span class="kw-2">&amp;</span>GridGeometry,
+<a href=#577 id=577 data-nosnippet>577</a>    basis: Basis,
+<a href=#578 id=578 data-nosnippet>578</a>    polarization: <span class="kw-2">&amp;</span>PolarizationRouting,
+<a href=#579 id=579 data-nosnippet>579</a>    w_planes: <span class="prelude-ty">Option</span>&lt;usize&gt;,
+<a href=#580 id=580 data-nosnippet>580</a>    w_max_lambda_estimate: f64,
+<a href=#581 id=581 data-nosnippet>581</a>    single_domain: bool,
+<a href=#582 id=582 data-nosnippet>582</a>) -&gt; bool {
+<a href=#583 id=583 data-nosnippet>583</a>    <span class="kw">if </span>!single_domain || w_planes == <span class="prelude-val">Some</span>(<span class="number">1</span>) {
+<a href=#584 id=584 data-nosnippet>584</a>        <span class="kw">return </span><span class="bool-val">false</span>;
+<a href=#585 id=585 data-nosnippet>585</a>    }
+<a href=#586 id=586 data-nosnippet>586</a>    <span class="kw">if </span>!<span class="macro">matches!</span>(basis, Basis::Constant | Basis::Taylor { .. }) {
+<a href=#587 id=587 data-nosnippet>587</a>        <span class="kw">return </span><span class="bool-val">false</span>;
+<a href=#588 id=588 data-nosnippet>588</a>    }
+<a href=#589 id=589 data-nosnippet>589</a>    <span class="kw">if </span>polarization.conj_partner().is_none() {
+<a href=#590 id=590 data-nosnippet>590</a>        <span class="kw">return </span><span class="bool-val">false</span>;
+<a href=#591 id=591 data-nosnippet>591</a>    }
+<a href=#592 id=592 data-nosnippet>592</a>    <span class="kw">let </span>[gx, gy] = geometry.grid_shape();
+<a href=#593 id=593 data-nosnippet>593</a>    <span class="kw">if </span>gx.max(gy) &lt; WSTACK_MIN_GRID_SIDE {
+<a href=#594 id=594 data-nosnippet>594</a>        <span class="kw">return </span><span class="bool-val">false</span>;
+<a href=#595 id=595 data-nosnippet>595</a>    }
+<a href=#596 id=596 data-nosnippet>596</a>    <span class="kw">let </span>delta_n = -image_min_n_minus_1(geometry);
+<a href=#597 id=597 data-nosnippet>597</a>    w_max_lambda_estimate.abs() * delta_n &gt; WSTACK_MIN_FRESNEL_TURNS
+<a href=#598 id=598 data-nosnippet>598</a>}
 </code></pre></div></section></main></body></html>

@@ -89,99 +89,162 @@
 <a href=#89 id=89 data-nosnippet>89</a>    /// the decimal names instead, so the work and memory do not grow with
 <a href=#90 id=90 data-nosnippet>90</a>    /// the range width (`0~2147483646` costs what `0~1` does).
 <a href=#91 id=91 data-nosnippet>91</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>integer_range(<span class="kw-2">&amp;</span><span class="self">self</span>, start: i32, end: i32) -&gt; Vec&lt;usize&gt; {
-<a href=#92 id=92 data-nosnippet>92</a>        <span class="kw">let </span><span class="kw-2">mut </span>ids = Vec::new();
-<a href=#93 id=93 data-nosnippet>93</a>        <span class="kw">let </span>existing = usize::try_from(start.max(<span class="number">0</span>)).unwrap_or(<span class="number">0</span>)
-<a href=#94 id=94 data-nosnippet>94</a>            ..usize::try_from(end.saturating_add(<span class="number">1</span>).max(<span class="number">0</span>))
-<a href=#95 id=95 data-nosnippet>95</a>                .unwrap_or(<span class="number">0</span>)
-<a href=#96 id=96 data-nosnippet>96</a>                .min(<span class="self">self</span>.rows.len());
-<a href=#97 id=97 data-nosnippet>97</a>        <span class="kw">for </span>id <span class="kw">in </span>existing.clone() {
-<a href=#98 id=98 data-nosnippet>98</a>            <span class="kw">let </span><span class="kw-2">mut </span>digits = DecimalBuffer::default();
-<a href=#99 id=99 data-nosnippet>99</a>            <span class="kw">let </span>decimal = digits.format(i64::try_from(id).unwrap_or(i64::MAX));
-<a href=#100 id=100 data-nosnippet>100</a>            ids.push(<span class="self">self</span>.first_antenna_name(decimal).unwrap_or(id));
-<a href=#101 id=101 data-nosnippet>101</a>        }
-<a href=#102 id=102 data-nosnippet>102</a>        <span class="comment">// Integers outside the existing IDs reach an antenna only by name.
-<a href=#103 id=103 data-nosnippet>103</a>        </span><span class="kw">for </span>row <span class="kw">in </span><span class="self">self</span>.rows {
-<a href=#104 id=104 data-nosnippet>104</a>            <span class="kw">for </span>text <span class="kw">in </span>[row.name, row.station] {
-<a href=#105 id=105 data-nosnippet>105</a>                <span class="kw">let </span><span class="prelude-val">Some</span>(value) = canonical_integer(text) <span class="kw">else </span>{
-<a href=#106 id=106 data-nosnippet>106</a>                    <span class="kw">continue</span>;
-<a href=#107 id=107 data-nosnippet>107</a>                };
-<a href=#108 id=108 data-nosnippet>108</a>                <span class="kw">let </span>in_range = (i64::from(start)..=i64::from(end)).contains(<span class="kw-2">&amp;</span>value);
-<a href=#109 id=109 data-nosnippet>109</a>                <span class="kw">let </span>existing_id = usize::try_from(value).is_ok_and(|id| existing.contains(<span class="kw-2">&amp;</span>id));
-<a href=#110 id=110 data-nosnippet>110</a>                <span class="kw">if </span>in_range &amp;&amp; !existing_id {
-<a href=#111 id=111 data-nosnippet>111</a>                    ids.extend(<span class="self">self</span>.first_antenna_name(text));
-<a href=#112 id=112 data-nosnippet>112</a>                }
-<a href=#113 id=113 data-nosnippet>113</a>            }
-<a href=#114 id=114 data-nosnippet>114</a>        }
-<a href=#115 id=115 data-nosnippet>115</a>        ids
-<a href=#116 id=116 data-nosnippet>116</a>    }
-<a href=#117 id=117 data-nosnippet>117</a>
-<a href=#118 id=118 data-nosnippet>118</a>    <span class="kw">fn </span>rows_where(<span class="kw-2">&amp;</span><span class="self">self</span>, predicate: <span class="kw">impl </span>Fn(<span class="kw-2">&amp;</span>AntennaRow&lt;<span class="lifetime">'a</span>&gt;) -&gt; bool) -&gt; Vec&lt;usize&gt; {
-<a href=#119 id=119 data-nosnippet>119</a>        <span class="self">self</span>.rows
-<a href=#120 id=120 data-nosnippet>120</a>            .iter()
-<a href=#121 id=121 data-nosnippet>121</a>            .enumerate()
-<a href=#122 id=122 data-nosnippet>122</a>            .filter(|(<span class="kw">_</span>, row)| predicate(row))
-<a href=#123 id=123 data-nosnippet>123</a>            .map(|(id, <span class="kw">_</span>)| id)
-<a href=#124 id=124 data-nosnippet>124</a>            .collect()
-<a href=#125 id=125 data-nosnippet>125</a>    }
-<a href=#126 id=126 data-nosnippet>126</a>}
+<a href=#92 id=92 data-nosnippet>92</a>        <span class="kw">let </span>start_i64 = i64::from(start);
+<a href=#93 id=93 data-nosnippet>93</a>        <span class="kw">let </span>end_i64 = i64::from(end);
+<a href=#94 id=94 data-nosnippet>94</a>        <span class="kw">let </span>existing_start = usize::try_from(start_i64.max(<span class="number">0</span>))
+<a href=#95 id=95 data-nosnippet>95</a>            .unwrap_or(usize::MAX)
+<a href=#96 id=96 data-nosnippet>96</a>            .min(<span class="self">self</span>.rows.len());
+<a href=#97 id=97 data-nosnippet>97</a>        <span class="kw">let </span>existing_end = <span class="kw">if </span>end_i64 &lt; <span class="number">0 </span>{
+<a href=#98 id=98 data-nosnippet>98</a>            <span class="number">0
+<a href=#99 id=99 data-nosnippet>99</a>        </span>} <span class="kw">else </span>{
+<a href=#100 id=100 data-nosnippet>100</a>            usize::try_from(end_i64 + <span class="number">1</span>)
+<a href=#101 id=101 data-nosnippet>101</a>                .unwrap_or(usize::MAX)
+<a href=#102 id=102 data-nosnippet>102</a>                .min(<span class="self">self</span>.rows.len())
+<a href=#103 id=103 data-nosnippet>103</a>        }
+<a href=#104 id=104 data-nosnippet>104</a>        .max(existing_start);
+<a href=#105 id=105 data-nosnippet>105</a>        <span class="kw">let </span>existing = existing_start..existing_end;
+<a href=#106 id=106 data-nosnippet>106</a>
+<a href=#107 id=107 data-nosnippet>107</a>        <span class="comment">// Integers outside the existing IDs reach an antenna only by name.
+<a href=#108 id=108 data-nosnippet>108</a>        // Sort and deduplicate by integer value so the emitted order matches
+<a href=#109 id=109 data-nosnippet>109</a>        // casacore's ascending `for (i = start; i &lt;= end; ++i)` loop.
+<a href=#110 id=110 data-nosnippet>110</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>named: Vec&lt;(i64, usize)&gt; = Vec::new();
+<a href=#111 id=111 data-nosnippet>111</a>        <span class="kw">for </span>row <span class="kw">in </span><span class="self">self</span>.rows {
+<a href=#112 id=112 data-nosnippet>112</a>            <span class="kw">for </span>text <span class="kw">in </span>[row.name, row.station] {
+<a href=#113 id=113 data-nosnippet>113</a>                <span class="kw">let </span><span class="prelude-val">Some</span>(value) = canonical_integer(text) <span class="kw">else </span>{
+<a href=#114 id=114 data-nosnippet>114</a>                    <span class="kw">continue</span>;
+<a href=#115 id=115 data-nosnippet>115</a>                };
+<a href=#116 id=116 data-nosnippet>116</a>                <span class="kw">let </span>existing_id = usize::try_from(value).is_ok_and(|id| existing.contains(<span class="kw-2">&amp;</span>id));
+<a href=#117 id=117 data-nosnippet>117</a>                <span class="kw">if </span>(start_i64..=end_i64).contains(<span class="kw-2">&amp;</span>value)
+<a href=#118 id=118 data-nosnippet>118</a>                    &amp;&amp; !existing_id
+<a href=#119 id=119 data-nosnippet>119</a>                    &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(first) = <span class="self">self</span>.first_antenna_name(text)
+<a href=#120 id=120 data-nosnippet>120</a>                {
+<a href=#121 id=121 data-nosnippet>121</a>                    named.push((value, first));
+<a href=#122 id=122 data-nosnippet>122</a>                }
+<a href=#123 id=123 data-nosnippet>123</a>            }
+<a href=#124 id=124 data-nosnippet>124</a>        }
+<a href=#125 id=125 data-nosnippet>125</a>        named.sort_unstable_by_key(|<span class="kw-2">&amp;</span>(value, <span class="kw">_</span>)| value);
+<a href=#126 id=126 data-nosnippet>126</a>        named.dedup_by_key(|entry| entry.<span class="number">0</span>);
 <a href=#127 id=127 data-nosnippet>127</a>
-<a href=#128 id=128 data-nosnippet>128</a><span class="kw">fn </span>compile(text: <span class="kw-2">&amp;</span>str, is_regex: bool) -&gt; <span class="prelude-ty">Result</span>&lt;FullMatch, String&gt; {
-<a href=#129 id=129 data-nosnippet>129</a>    <span class="kw">if </span>is_regex {
-<a href=#130 id=130 data-nosnippet>130</a>        FullMatch::compile(text)
-<a href=#131 id=131 data-nosnippet>131</a>    } <span class="kw">else </span>{
-<a href=#132 id=132 data-nosnippet>132</a>        FullMatch::compile_pattern(text)
-<a href=#133 id=133 data-nosnippet>133</a>    }
-<a href=#134 id=134 data-nosnippet>134</a>}
-<a href=#135 id=135 data-nosnippet>135</a>
-<a href=#136 id=136 data-nosnippet>136</a><span class="doccomment">/// The integer `text` writes as `ostringstream &lt;&lt; Int` would (no sign
-<a href=#137 id=137 data-nosnippet>137</a>/// other than `-`, no leading zeros), if it is one.
-<a href=#138 id=138 data-nosnippet>138</a></span><span class="kw">fn </span>canonical_integer(text: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;i64&gt; {
-<a href=#139 id=139 data-nosnippet>139</a>    <span class="kw">let </span>value = text.parse::&lt;i64&gt;().ok()<span class="question-mark">?</span>;
-<a href=#140 id=140 data-nosnippet>140</a>    <span class="kw">let </span><span class="kw-2">mut </span>digits = DecimalBuffer::default();
-<a href=#141 id=141 data-nosnippet>141</a>    (digits.format(value) == text).then_some(value)
-<a href=#142 id=142 data-nosnippet>142</a>}
-<a href=#143 id=143 data-nosnippet>143</a>
-<a href=#144 id=144 data-nosnippet>144</a><span class="doccomment">/// A stack buffer for writing an integer in decimal without allocating.
-<a href=#145 id=145 data-nosnippet>145</a></span><span class="attr">#[derive(Default)]
-<a href=#146 id=146 data-nosnippet>146</a></span><span class="kw">struct </span>DecimalBuffer {
-<a href=#147 id=147 data-nosnippet>147</a>    bytes: [u8; <span class="number">20</span>],
+<a href=#128 id=128 data-nosnippet>128</a>        <span class="kw">let </span>split = named.partition_point(|<span class="kw-2">&amp;</span>(value, <span class="kw">_</span>)| value &lt; existing_start <span class="kw">as </span>i64);
+<a href=#129 id=129 data-nosnippet>129</a>        <span class="kw">let </span><span class="kw-2">mut </span>ids = Vec::with_capacity(named.len() + existing.len());
+<a href=#130 id=130 data-nosnippet>130</a>        ids.extend(named[..split].iter().map(|<span class="kw-2">&amp;</span>(<span class="kw">_</span>, id)| id));
+<a href=#131 id=131 data-nosnippet>131</a>        <span class="kw">for </span>id <span class="kw">in </span>existing {
+<a href=#132 id=132 data-nosnippet>132</a>            <span class="kw">let </span><span class="kw-2">mut </span>digits = DecimalBuffer::default();
+<a href=#133 id=133 data-nosnippet>133</a>            <span class="kw">let </span>decimal = digits.format(i64::try_from(id).unwrap_or(i64::MAX));
+<a href=#134 id=134 data-nosnippet>134</a>            ids.push(<span class="self">self</span>.first_antenna_name(decimal).unwrap_or(id));
+<a href=#135 id=135 data-nosnippet>135</a>        }
+<a href=#136 id=136 data-nosnippet>136</a>        ids.extend(named[split..].iter().map(|<span class="kw-2">&amp;</span>(<span class="kw">_</span>, id)| id));
+<a href=#137 id=137 data-nosnippet>137</a>        ids
+<a href=#138 id=138 data-nosnippet>138</a>    }
+<a href=#139 id=139 data-nosnippet>139</a>
+<a href=#140 id=140 data-nosnippet>140</a>    <span class="kw">fn </span>rows_where(<span class="kw-2">&amp;</span><span class="self">self</span>, predicate: <span class="kw">impl </span>Fn(<span class="kw-2">&amp;</span>AntennaRow&lt;<span class="lifetime">'a</span>&gt;) -&gt; bool) -&gt; Vec&lt;usize&gt; {
+<a href=#141 id=141 data-nosnippet>141</a>        <span class="self">self</span>.rows
+<a href=#142 id=142 data-nosnippet>142</a>            .iter()
+<a href=#143 id=143 data-nosnippet>143</a>            .enumerate()
+<a href=#144 id=144 data-nosnippet>144</a>            .filter(|(<span class="kw">_</span>, row)| predicate(row))
+<a href=#145 id=145 data-nosnippet>145</a>            .map(|(id, <span class="kw">_</span>)| id)
+<a href=#146 id=146 data-nosnippet>146</a>            .collect()
+<a href=#147 id=147 data-nosnippet>147</a>    }
 <a href=#148 id=148 data-nosnippet>148</a>}
 <a href=#149 id=149 data-nosnippet>149</a>
-<a href=#150 id=150 data-nosnippet>150</a><span class="kw">impl </span>DecimalBuffer {
-<a href=#151 id=151 data-nosnippet>151</a>    <span class="kw">fn </span>format(<span class="kw-2">&amp;mut </span><span class="self">self</span>, value: i64) -&gt; <span class="kw-2">&amp;</span>str {
-<a href=#152 id=152 data-nosnippet>152</a>        <span class="kw">let </span><span class="kw-2">mut </span>magnitude = value.unsigned_abs();
-<a href=#153 id=153 data-nosnippet>153</a>        <span class="kw">let </span><span class="kw-2">mut </span>start = <span class="self">self</span>.bytes.len();
-<a href=#154 id=154 data-nosnippet>154</a>        <span class="kw">loop </span>{
-<a href=#155 id=155 data-nosnippet>155</a>            start -= <span class="number">1</span>;
-<a href=#156 id=156 data-nosnippet>156</a>            <span class="self">self</span>.bytes[start] = <span class="string">b'0' </span>+ (magnitude % <span class="number">10</span>) <span class="kw">as </span>u8;
-<a href=#157 id=157 data-nosnippet>157</a>            magnitude /= <span class="number">10</span>;
-<a href=#158 id=158 data-nosnippet>158</a>            <span class="kw">if </span>magnitude == <span class="number">0 </span>{
-<a href=#159 id=159 data-nosnippet>159</a>                <span class="kw">break</span>;
-<a href=#160 id=160 data-nosnippet>160</a>            }
-<a href=#161 id=161 data-nosnippet>161</a>        }
-<a href=#162 id=162 data-nosnippet>162</a>        <span class="kw">if </span>value &lt; <span class="number">0 </span>{
-<a href=#163 id=163 data-nosnippet>163</a>            start -= <span class="number">1</span>;
-<a href=#164 id=164 data-nosnippet>164</a>            <span class="self">self</span>.bytes[start] = <span class="string">b'-'</span>;
-<a href=#165 id=165 data-nosnippet>165</a>        }
-<a href=#166 id=166 data-nosnippet>166</a>        std::str::from_utf8(<span class="kw-2">&amp;</span><span class="self">self</span>.bytes[start..]).unwrap_or_default()
-<a href=#167 id=167 data-nosnippet>167</a>    }
-<a href=#168 id=168 data-nosnippet>168</a>}
-<a href=#169 id=169 data-nosnippet>169</a>
-<a href=#170 id=170 data-nosnippet>170</a><span class="doccomment">/// glibc's `atoi` on a run of decimal digits: `(int) strtol(text)`, where
-<a href=#171 id=171 data-nosnippet>171</a>/// `strtol` saturates at `LONG_MAX` (64-bit) and the conversion to `int`
-<a href=#172 id=172 data-nosnippet>172</a>/// keeps the low 32 bits. `4294967296` is therefore `0`, as in CASA.
-<a href=#173 id=173 data-nosnippet>173</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>c_atoi(digits: <span class="kw-2">&amp;</span>str) -&gt; i32 {
-<a href=#174 id=174 data-nosnippet>174</a>    <span class="kw">let </span>value = digits.parse::&lt;i64&gt;().unwrap_or(i64::MAX);
-<a href=#175 id=175 data-nosnippet>175</a>    value <span class="kw">as </span>i32
-<a href=#176 id=176 data-nosnippet>176</a>}
-<a href=#177 id=177 data-nosnippet>177</a>
-<a href=#178 id=178 data-nosnippet>178</a><span class="doccomment">/// glibc's `atof` on a `{FLOAT}` lexeme: `strtod` reads the longest valid
-<a href=#179 id=179 data-nosnippet>179</a>/// prefix, and a Fortran-style `D` exponent is not part of one, so `1d3`
-<a href=#180 id=180 data-nosnippet>180</a>/// is `1`.
-<a href=#181 id=181 data-nosnippet>181</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>c_atof(lexeme: <span class="kw-2">&amp;</span>str) -&gt; f64 {
-<a href=#182 id=182 data-nosnippet>182</a>    <span class="kw">let </span>mantissa = lexeme
-<a href=#183 id=183 data-nosnippet>183</a>        .find([<span class="string">'D'</span>, <span class="string">'d'</span>])
-<a href=#184 id=184 data-nosnippet>184</a>        .map_or(lexeme, |exponent| <span class="kw-2">&amp;</span>lexeme[..exponent]);
-<a href=#185 id=185 data-nosnippet>185</a>    mantissa.parse::&lt;f64&gt;().unwrap_or(<span class="number">0.0</span>)
-<a href=#186 id=186 data-nosnippet>186</a>}
+<a href=#150 id=150 data-nosnippet>150</a><span class="kw">fn </span>compile(text: <span class="kw-2">&amp;</span>str, is_regex: bool) -&gt; <span class="prelude-ty">Result</span>&lt;FullMatch, String&gt; {
+<a href=#151 id=151 data-nosnippet>151</a>    <span class="kw">if </span>is_regex {
+<a href=#152 id=152 data-nosnippet>152</a>        FullMatch::compile(text)
+<a href=#153 id=153 data-nosnippet>153</a>    } <span class="kw">else </span>{
+<a href=#154 id=154 data-nosnippet>154</a>        FullMatch::compile_pattern(text)
+<a href=#155 id=155 data-nosnippet>155</a>    }
+<a href=#156 id=156 data-nosnippet>156</a>}
+<a href=#157 id=157 data-nosnippet>157</a>
+<a href=#158 id=158 data-nosnippet>158</a><span class="doccomment">/// The integer `text` writes as `ostringstream &lt;&lt; Int` would (no sign
+<a href=#159 id=159 data-nosnippet>159</a>/// other than `-`, no leading zeros), if it is one.
+<a href=#160 id=160 data-nosnippet>160</a></span><span class="kw">fn </span>canonical_integer(text: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;i64&gt; {
+<a href=#161 id=161 data-nosnippet>161</a>    <span class="kw">let </span>value = text.parse::&lt;i64&gt;().ok()<span class="question-mark">?</span>;
+<a href=#162 id=162 data-nosnippet>162</a>    <span class="kw">let </span><span class="kw-2">mut </span>digits = DecimalBuffer::default();
+<a href=#163 id=163 data-nosnippet>163</a>    (digits.format(value) == text).then_some(value)
+<a href=#164 id=164 data-nosnippet>164</a>}
+<a href=#165 id=165 data-nosnippet>165</a>
+<a href=#166 id=166 data-nosnippet>166</a><span class="doccomment">/// A stack buffer for writing an integer in decimal without allocating.
+<a href=#167 id=167 data-nosnippet>167</a></span><span class="attr">#[derive(Default)]
+<a href=#168 id=168 data-nosnippet>168</a></span><span class="kw">struct </span>DecimalBuffer {
+<a href=#169 id=169 data-nosnippet>169</a>    bytes: [u8; <span class="number">20</span>],
+<a href=#170 id=170 data-nosnippet>170</a>}
+<a href=#171 id=171 data-nosnippet>171</a>
+<a href=#172 id=172 data-nosnippet>172</a><span class="kw">impl </span>DecimalBuffer {
+<a href=#173 id=173 data-nosnippet>173</a>    <span class="kw">fn </span>format(<span class="kw-2">&amp;mut </span><span class="self">self</span>, value: i64) -&gt; <span class="kw-2">&amp;</span>str {
+<a href=#174 id=174 data-nosnippet>174</a>        <span class="kw">let </span><span class="kw-2">mut </span>magnitude = value.unsigned_abs();
+<a href=#175 id=175 data-nosnippet>175</a>        <span class="kw">let </span><span class="kw-2">mut </span>start = <span class="self">self</span>.bytes.len();
+<a href=#176 id=176 data-nosnippet>176</a>        <span class="kw">loop </span>{
+<a href=#177 id=177 data-nosnippet>177</a>            start -= <span class="number">1</span>;
+<a href=#178 id=178 data-nosnippet>178</a>            <span class="self">self</span>.bytes[start] = <span class="string">b'0' </span>+ (magnitude % <span class="number">10</span>) <span class="kw">as </span>u8;
+<a href=#179 id=179 data-nosnippet>179</a>            magnitude /= <span class="number">10</span>;
+<a href=#180 id=180 data-nosnippet>180</a>            <span class="kw">if </span>magnitude == <span class="number">0 </span>{
+<a href=#181 id=181 data-nosnippet>181</a>                <span class="kw">break</span>;
+<a href=#182 id=182 data-nosnippet>182</a>            }
+<a href=#183 id=183 data-nosnippet>183</a>        }
+<a href=#184 id=184 data-nosnippet>184</a>        <span class="kw">if </span>value &lt; <span class="number">0 </span>{
+<a href=#185 id=185 data-nosnippet>185</a>            start -= <span class="number">1</span>;
+<a href=#186 id=186 data-nosnippet>186</a>            <span class="self">self</span>.bytes[start] = <span class="string">b'-'</span>;
+<a href=#187 id=187 data-nosnippet>187</a>        }
+<a href=#188 id=188 data-nosnippet>188</a>        std::str::from_utf8(<span class="kw-2">&amp;</span><span class="self">self</span>.bytes[start..]).unwrap_or_default()
+<a href=#189 id=189 data-nosnippet>189</a>    }
+<a href=#190 id=190 data-nosnippet>190</a>}
+<a href=#191 id=191 data-nosnippet>191</a>
+<a href=#192 id=192 data-nosnippet>192</a><span class="doccomment">/// glibc's `atoi` on a run of decimal digits: `(int) strtol(text)`, where
+<a href=#193 id=193 data-nosnippet>193</a>/// `strtol` saturates at `LONG_MAX` (64-bit) and the conversion to `int`
+<a href=#194 id=194 data-nosnippet>194</a>/// keeps the low 32 bits. `4294967296` is therefore `0`, as in CASA.
+<a href=#195 id=195 data-nosnippet>195</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>c_atoi(digits: <span class="kw-2">&amp;</span>str) -&gt; i32 {
+<a href=#196 id=196 data-nosnippet>196</a>    <span class="kw">let </span>value = digits.parse::&lt;i64&gt;().unwrap_or(i64::MAX);
+<a href=#197 id=197 data-nosnippet>197</a>    value <span class="kw">as </span>i32
+<a href=#198 id=198 data-nosnippet>198</a>}
+<a href=#199 id=199 data-nosnippet>199</a>
+<a href=#200 id=200 data-nosnippet>200</a><span class="doccomment">/// glibc's `atof` on a `{FLOAT}` lexeme: `strtod` reads the longest valid
+<a href=#201 id=201 data-nosnippet>201</a>/// prefix, and a Fortran-style `D` exponent is not part of one, so `1d3`
+<a href=#202 id=202 data-nosnippet>202</a>/// is `1`.
+<a href=#203 id=203 data-nosnippet>203</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>c_atof(lexeme: <span class="kw-2">&amp;</span>str) -&gt; f64 {
+<a href=#204 id=204 data-nosnippet>204</a>    <span class="kw">let </span>mantissa = lexeme
+<a href=#205 id=205 data-nosnippet>205</a>        .find([<span class="string">'D'</span>, <span class="string">'d'</span>])
+<a href=#206 id=206 data-nosnippet>206</a>        .map_or(lexeme, |exponent| <span class="kw-2">&amp;</span>lexeme[..exponent]);
+<a href=#207 id=207 data-nosnippet>207</a>    mantissa.parse::&lt;f64&gt;().unwrap_or(<span class="number">0.0</span>)
+<a href=#208 id=208 data-nosnippet>208</a>}
+<a href=#209 id=209 data-nosnippet>209</a>
+<a href=#210 id=210 data-nosnippet>210</a><span class="attr">#[cfg(test)]
+<a href=#211 id=211 data-nosnippet>211</a></span><span class="kw">mod </span>tests {
+<a href=#212 id=212 data-nosnippet>212</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#213 id=213 data-nosnippet>213</a>    <span class="kw">use </span><span class="kw">crate</span>::selection::antenna_expr::resolve_reference_antennas;
+<a href=#214 id=214 data-nosnippet>214</a>
+<a href=#215 id=215 data-nosnippet>215</a>    <span class="kw">fn </span>ant(name: <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str, station: <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str) -&gt; AntennaRow&lt;<span class="lifetime">'static</span>&gt; {
+<a href=#216 id=216 data-nosnippet>216</a>        AntennaRow {
+<a href=#217 id=217 data-nosnippet>217</a>            name,
+<a href=#218 id=218 data-nosnippet>218</a>            station,
+<a href=#219 id=219 data-nosnippet>219</a>            position_m: [<span class="number">0.0</span>; <span class="number">3</span>],
+<a href=#220 id=220 data-nosnippet>220</a>        }
+<a href=#221 id=221 data-nosnippet>221</a>    }
+<a href=#222 id=222 data-nosnippet>222</a>
+<a href=#223 id=223 data-nosnippet>223</a>    <span class="attr">#[test]
+<a href=#224 id=224 data-nosnippet>224</a>    </span><span class="kw">fn </span>integer_range_emits_named_antennas_in_ascending_numeric_order_without_duplicates() {
+<a href=#225 id=225 data-nosnippet>225</a>        <span class="kw">let </span>rows = [
+<a href=#226 id=226 data-nosnippet>226</a>            ant(<span class="string">"12"</span>, <span class="string">"S0"</span>),
+<a href=#227 id=227 data-nosnippet>227</a>            ant(<span class="string">"10"</span>, <span class="string">"10"</span>),
+<a href=#228 id=228 data-nosnippet>228</a>            ant(<span class="string">"11"</span>, <span class="string">"S2"</span>),
+<a href=#229 id=229 data-nosnippet>229</a>            ant(<span class="string">"10"</span>, <span class="string">"S3"</span>),
+<a href=#230 id=230 data-nosnippet>230</a>        ];
+<a href=#231 id=231 data-nosnippet>231</a>        <span class="kw">let </span>index = AntennaIndex::new(<span class="kw-2">&amp;</span>rows);
+<a href=#232 id=232 data-nosnippet>232</a>        <span class="macro">assert_eq!</span>(index.integer_range(<span class="number">10</span>, <span class="number">12</span>), <span class="macro">vec!</span>[<span class="number">1</span>, <span class="number">2</span>, <span class="number">0</span>]);
+<a href=#233 id=233 data-nosnippet>233</a>        <span class="macro">assert_eq!</span>(
+<a href=#234 id=234 data-nosnippet>234</a>            resolve_reference_antennas(<span class="kw-2">&amp;</span>rows, <span class="string">"10~12"</span>).unwrap(),
+<a href=#235 id=235 data-nosnippet>235</a>            <span class="macro">vec!</span>[<span class="number">1</span>, <span class="number">2</span>, <span class="number">0</span>]
+<a href=#236 id=236 data-nosnippet>236</a>        );
+<a href=#237 id=237 data-nosnippet>237</a>    }
+<a href=#238 id=238 data-nosnippet>238</a>
+<a href=#239 id=239 data-nosnippet>239</a>    <span class="attr">#[test]
+<a href=#240 id=240 data-nosnippet>240</a>    </span><span class="kw">fn </span>integer_range_orders_negative_named_antennas_before_existing_ids() {
+<a href=#241 id=241 data-nosnippet>241</a>        <span class="kw">let </span>rows = [ant(<span class="string">"ea01"</span>, <span class="string">"S0"</span>), ant(<span class="string">"-1"</span>, <span class="string">"S1"</span>), ant(<span class="string">"10"</span>, <span class="string">"S2"</span>)];
+<a href=#242 id=242 data-nosnippet>242</a>        <span class="kw">let </span>index = AntennaIndex::new(<span class="kw-2">&amp;</span>rows);
+<a href=#243 id=243 data-nosnippet>243</a>        <span class="macro">assert_eq!</span>(index.integer_range(-<span class="number">2</span>, <span class="number">10</span>), <span class="macro">vec!</span>[<span class="number">1</span>, <span class="number">0</span>, <span class="number">1</span>, <span class="number">2</span>, <span class="number">2</span>]);
+<a href=#244 id=244 data-nosnippet>244</a>        <span class="macro">assert_eq!</span>(
+<a href=#245 id=245 data-nosnippet>245</a>            resolve_reference_antennas(<span class="kw-2">&amp;</span>rows, <span class="string">"4294967295~10"</span>).unwrap(),
+<a href=#246 id=246 data-nosnippet>246</a>            <span class="macro">vec!</span>[<span class="number">1</span>, <span class="number">0</span>, <span class="number">2</span>]
+<a href=#247 id=247 data-nosnippet>247</a>        );
+<a href=#248 id=248 data-nosnippet>248</a>    }
+<a href=#249 id=249 data-nosnippet>249</a>}
 </code></pre></div></section></main></body></html>

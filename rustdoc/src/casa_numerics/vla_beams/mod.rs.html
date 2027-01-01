@@ -15,7 +15,7 @@
 <a href=#15 id=15 data-nosnippet>15</a><span class="doccomment">/// A band of the VLA's common beams (`PBMath::whichCommonPBtoUse`).
 <a href=#16 id=16 data-nosnippet>16</a></span><span class="attr">#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 <a href=#17 id=17 data-nosnippet>17</a></span><span class="kw">pub enum </span>VlaBand {
-<a href=#18 id=18 data-nosnippet>18</a>    <span class="doccomment">/// `VLA_4`, below 0.1 GHz.
+<a href=#18 id=18 data-nosnippet>18</a>    <span class="doccomment">/// `VLA_4`, positive frequencies below 0.1 GHz.
 <a href=#19 id=19 data-nosnippet>19</a>    </span>FourMetre,
 <a href=#20 id=20 data-nosnippet>20</a>    <span class="doccomment">/// `VLA_P`, 0.2–0.4 GHz.
 <a href=#21 id=21 data-nosnippet>21</a>    </span>P,
@@ -52,7 +52,7 @@
 <a href=#52 id=52 data-nosnippet>52</a>        ]
 <a href=#53 id=53 data-nosnippet>53</a>        .into_iter()
 <a href=#54 id=54 data-nosnippet>54</a>        .find_map(|(low, high, band)| within(low, high).then_some(band))
-<a href=#55 id=55 data-nosnippet>55</a>        .or((ghz &lt; <span class="number">0.1</span>).then_some(<span class="self">Self</span>::FourMetre))
+<a href=#55 id=55 data-nosnippet>55</a>        .or((ghz &gt; <span class="number">0.0 </span>&amp;&amp; ghz &lt; <span class="number">0.1</span>).then_some(<span class="self">Self</span>::FourMetre))
 <a href=#56 id=56 data-nosnippet>56</a>    }
 <a href=#57 id=57 data-nosnippet>57</a>}
 <a href=#58 id=58 data-nosnippet>58</a>
@@ -236,4 +236,24 @@
 <a href=#236 id=236 data-nosnippet>236</a>
 <a href=#237 id=237 data-nosnippet>237</a><span class="attr">#[cfg(test)]
 <a href=#238 id=238 data-nosnippet>238</a></span><span class="kw">mod </span>tests;
+<a href=#239 id=239 data-nosnippet>239</a>
+<a href=#240 id=240 data-nosnippet>240</a><span class="attr">#[cfg(test)]
+<a href=#241 id=241 data-nosnippet>241</a></span><span class="kw">mod </span>boundary_tests {
+<a href=#242 id=242 data-nosnippet>242</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#243 id=243 data-nosnippet>243</a>
+<a href=#244 id=244 data-nosnippet>244</a>    <span class="attr">#[test]
+<a href=#245 id=245 data-nosnippet>245</a>    </span><span class="kw">fn </span>nonpositive_and_nonfinite_frequencies_have_no_vla_band() {
+<a href=#246 id=246 data-nosnippet>246</a>        <span class="kw">for </span>frequency_hz <span class="kw">in </span>[
+<a href=#247 id=247 data-nosnippet>247</a>            <span class="number">0.0</span>,
+<a href=#248 id=248 data-nosnippet>248</a>            -<span class="number">1.0</span>,
+<a href=#249 id=249 data-nosnippet>249</a>            -<span class="number">74.0e6</span>,
+<a href=#250 id=250 data-nosnippet>250</a>            f64::NEG_INFINITY,
+<a href=#251 id=251 data-nosnippet>251</a>            f64::INFINITY,
+<a href=#252 id=252 data-nosnippet>252</a>            f64::NAN,
+<a href=#253 id=253 data-nosnippet>253</a>        ] {
+<a href=#254 id=254 data-nosnippet>254</a>            <span class="macro">assert_eq!</span>(VlaBand::of(frequency_hz), <span class="prelude-val">None</span>, <span class="string">"{frequency_hz}"</span>);
+<a href=#255 id=255 data-nosnippet>255</a>        }
+<a href=#256 id=256 data-nosnippet>256</a>        <span class="macro">assert_eq!</span>(VlaBand::of(<span class="number">74.0e6</span>), <span class="prelude-val">Some</span>(VlaBand::FourMetre));
+<a href=#257 id=257 data-nosnippet>257</a>    }
+<a href=#258 id=258 data-nosnippet>258</a>}
 </code></pre></div></section></main></body></html>

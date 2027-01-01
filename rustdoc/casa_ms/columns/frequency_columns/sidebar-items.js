@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["ChanFreqColumn"]};
+window.SIDEBAR_ITEMS = {"struct":["ChanFreqColumn","MetadataFrequency"]};

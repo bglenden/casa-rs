@@ -19,7 +19,7 @@
 <a href=#19 id=19 data-nosnippet>19</a><span class="kw">use </span>casa_ms::observation_io::creation::default_memory_bytes;
 <a href=#20 id=20 data-nosnippet>20</a><span class="kw">use </span>casa_ms::observation_io::selection::ObservationSelection;
 <a href=#21 id=21 data-nosnippet>21</a><span class="kw">use </span>casa_ms::observation_io::summarize_plain;
-<a href=#22 id=22 data-nosnippet>22</a><span class="kw">use </span>casa_ms::{ListObsOptions, ListObsSummary, parse_rest_frequency_hz};
+<a href=#22 id=22 data-nosnippet>22</a><span class="kw">use </span>casa_ms::{ListObsOptions, ListObsSummary};
 <a href=#23 id=23 data-nosnippet>23</a><span class="kw">use </span>casa_observation::{
 <a href=#24 id=24 data-nosnippet>24</a>    AccessRequest, BatchBuffers, Catalogue, CorrelationRequest, FieldId, FieldSelection, Grouping,
 <a href=#25 id=25 data-nosnippet>25</a>    Observation, OrderedBaseline, PartitionEntry, PartitionId, ReadEvent, Roles, SourceWindow,
@@ -38,8 +38,8 @@
 <a href=#38 id=38 data-nosnippet>38</a>    ChannelBin, MsAxis, MsColorAxis, MsDataColumn, MsExploreSpec, MsIterationAxis, MsPlotPayload,
 <a href=#39 id=39 data-nosnippet>39</a>    MsPlotPreset, MsPlotSpec, MsScatterPageItemPayload, MsScatterPagePayload,
 <a href=#40 id=40 data-nosnippet>40</a>    MsScatterPlotMsMetadata, MsScatterPlotPayload, MsScatterPointRef, PointBudget,
-<a href=#41 id=41 data-nosnippet>41</a>    RawSymbolVisibility, build_plot_page, resolve_page_header_lines_from_summary,
-<a href=#42 id=42 data-nosnippet>42</a>    uses_extended_averaging,
+<a href=#41 id=41 data-nosnippet>41</a>    RawSymbolVisibility, build_plot_page, parse_plotms_rest_frequency_hz,
+<a href=#42 id=42 data-nosnippet>42</a>    resolve_page_header_lines_from_summary, uses_extended_averaging,
 <a href=#43 id=43 data-nosnippet>43</a>};
 <a href=#44 id=44 data-nosnippet>44</a><span class="kw">use </span><span class="kw">crate</span>::plot::{ListObsPlotKind, ListObsPlotSpec, build_listobs_plot_payload_from_summary};
 <a href=#45 id=45 data-nosnippet>45</a>
@@ -551,7 +551,7 @@
 <a href=#551 id=551 data-nosnippet>551</a>        .map(str::trim)
 <a href=#552 id=552 data-nosnippet>552</a>        .filter(|value| !value.is_empty())
 <a href=#553 id=553 data-nosnippet>553</a>    {
-<a href=#554 id=554 data-nosnippet>554</a>        <span class="kw">return </span>parse_rest_frequency_hz(raw).map_err(|error| error.to_string());
+<a href=#554 id=554 data-nosnippet>554</a>        <span class="kw">return </span>parse_plotms_rest_frequency_hz(raw);
 <a href=#555 id=555 data-nosnippet>555</a>    }
 <a href=#556 id=556 data-nosnippet>556</a>    <span class="kw">for </span>source <span class="kw">in </span><span class="kw-2">&amp;</span>catalogue.sources {
 <a href=#557 id=557 data-nosnippet>557</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(record) = source.records.iter().find(|record| {

@@ -18,7 +18,7 @@
 <a href=#18 id=18 data-nosnippet>18</a>    ArrayValue, EvalContext, ExprValue, eval_array_index, eval_binary, eval_expr, eval_unary,
 <a href=#19 id=19 data-nosnippet>19</a>};
 <a href=#20 id=20 data-nosnippet>20</a><span class="kw">use </span><span class="kw">super</span>::exec::{
-<a href=#21 id=21 data-nosnippet>21</a>    TaqlResult, execute_readonly, has_aggregates_in_columns, select_columns_expr_list,
+<a href=#21 id=21 data-nosnippet>21</a>    TaqlResult, execute_readonly, has_group_aggregates, select_columns_expr_list,
 <a href=#22 id=22 data-nosnippet>22</a>    select_row_indices,
 <a href=#23 id=23 data-nosnippet>23</a>};
 <a href=#24 id=24 data-nosnippet>24</a><span class="kw">use </span><span class="kw">super</span>::functions::call_function;
@@ -807,7 +807,7 @@
 <a href=#807 id=807 data-nosnippet>807</a>) -&gt; <span class="prelude-ty">Result</span>&lt;ExprValue, TaqlError&gt; {
 <a href=#808 id=808 data-nosnippet>808</a>    <span class="kw">let </span>fn_name = <span class="kw">match </span>func {
 <a href=#809 id=809 data-nosnippet>809</a>        AggregateFunc::Sum =&gt; <span class="string">"sum"</span>,
-<a href=#810 id=810 data-nosnippet>810</a>        AggregateFunc::Avg =&gt; <span class="string">"mean"</span>,
+<a href=#810 id=810 data-nosnippet>810</a>        AggregateFunc::Avg =&gt; <span class="string">"avg"</span>,
 <a href=#811 id=811 data-nosnippet>811</a>        AggregateFunc::Min =&gt; <span class="string">"min"</span>,
 <a href=#812 id=812 data-nosnippet>812</a>        AggregateFunc::Max =&gt; <span class="string">"max"</span>,
 <a href=#813 id=813 data-nosnippet>813</a>        AggregateFunc::Median =&gt; <span class="string">"median"</span>,
@@ -856,7 +856,7 @@
 <a href=#856 id=856 data-nosnippet>856</a>    };
 <a href=#857 id=857 data-nosnippet>857</a>    <span class="kw">let </span>table = resolved.as_ref();
 <a href=#858 id=858 data-nosnippet>858</a>    <span class="kw">if </span>sel.giving_expr.is_none()
-<a href=#859 id=859 data-nosnippet>859</a>        &amp;&amp; (!sel.group_by.is_empty() || has_aggregates_in_columns(<span class="kw-2">&amp;</span>sel.columns))
+<a href=#859 id=859 data-nosnippet>859</a>        &amp;&amp; (!sel.group_by.is_empty() || has_group_aggregates(<span class="kw-2">&amp;</span>sel.columns, table))
 <a href=#860 id=860 data-nosnippet>860</a>    {
 <a href=#861 id=861 data-nosnippet>861</a>        <span class="kw">match </span>execute_readonly(<span class="kw-2">&amp;</span>Statement::Select(sel.clone()), table)<span class="question-mark">? </span>{
 <a href=#862 id=862 data-nosnippet>862</a>            TaqlResult::Materialized { table: out } =&gt; {
