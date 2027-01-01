@@ -18,6 +18,31 @@ for RC qualification and golden CASA oracle retention,
 for the Milestone 1.2 performance and parity release record, and
 [1.1 RC1 guide notes](1.1-rc1.md) for the Phase 1.0/1.1 baseline overview.
 
+## Performance history
+
+Use the [release procedure](../release-process.md#rc-acceptance-checks) to
+locate and preserve comparable per-guide timing records. The release README
+summarizes a particular release; it is not the historical data store.
+Use the versioned JSON files for longitudinal analysis and retain the evidence
+paths, even after a newer benchmark is published.
+
+| Capture or release | Implementation / host scope | Measurement record |
+| --- | --- | --- |
+| 1.0/1.1 qualification | Historical reference and native comparisons | [1.1 RC1 guide notes](1.1-rc1.md) |
+| 1.2 qualification | CASA 6.7.6-14 and casa-rs 1.1/1.2; documented M2/M4 matched subsets | [1.2 measurements](artifacts/1.2/guides.json), [method and coverage](artifacts/1.2/README.md) |
+| 1.3.0-rc1 | Published release candidate and performance summary | [immutable release README](https://github.com/bglenden/casa-rs/blob/v1.3.0-rc1/README.md) |
+| 2027-01-01 | Official CASA 6.7.7-19, M4 MacBook Air; 27 complete standalone timing rows | [raw measured timings](artifacts/reference-casa/6.7.7-19/m4-2027-01-01.json) |
+
+The January 2027 reference collection is not yet a qualified replacement for
+the pinned CASA reference. Its full timing receipts and provenance are on the
+shared NAS at
+`casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m4-20270101/`.
+The compact versioned record is usable from any checkout, even without
+NAS access. Frozen response replay for the two affected VLA cases excludes
+live network latency. Add the mini's independently collected result as a
+separate record when complete. Do not infer an improvement from unpaired
+guide totals, changed inputs, or an unavailable historical value.
+
 ## Runtime contract
 
 - `CASA_RS_TUTORIAL_DATA_ROOT` (or `--data-root`) caches staged public archives
