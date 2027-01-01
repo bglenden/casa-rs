@@ -895,18 +895,23 @@ struct LockState {
     /// The publication compares the file with it (#880): a write that left
     /// the file as it was keeps the row count published before.
     table_dat_before_write: std::sync::OnceLock<Vec<u8>>,
+    /// Count of persisted disk writes targeting this table's directory noted
+    /// through [`Table::note_persisted_write`], used by `flush_changes` so an
+    /// external [`TableWriteLock`](crate::TableWriteLock) records a write only
+    /// once disk I/O actually starts.
+    persisted_writes: std::sync::atomic::AtomicU64,
 }
 
 #[cfg(unix)]
 impl LockState {
     fn observed_modify_counter(&self) -> u32 {
         self.observed_modify_counter
-            .load(std::sync::atomic::Ordering::Relaxed)
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn observe_modify_counter(&self, counter: u32) {
         self.observed_modify_counter
-            .store(counter, std::sync::atomic::Ordering::Relaxed);
+            .store(counter, std::sync::atomic::Ordering::Release);
     }
 
     /// Whether the table changed since its state last matched the disk.
@@ -915,7 +920,7 @@ impl LockState {
             table.generation()
                 != self
                     .flushed_generation
-                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .load(std::sync::atomic::Ordering::Acquire)
         })
     }
 
@@ -923,7 +928,41 @@ impl LockState {
     /// publishing the write.
     fn has_unpublished_write(&self) -> bool {
         self.unpublished_write
-            .load(std::sync::atomic::Ordering::Relaxed)
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn persisted_writes(&self) -> u64 {
+        self.persisted_writes
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn note_persisted_write_count(&self) {
+        self.persisted_writes
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    pub(super) fn validate_identity(&self) -> Result<(), TableError> {
+        if !self.lock_file.matches_table_path(&self.path) {
+            return Err(TableError::LockFailed {
+                path: self.path.display().to_string(),
+                message: "table.lock was replaced since this handle opened".into(),
+            });
+        }
+        Ok(())
+    }
+
+    pub(in crate::table) fn validate_snapshot(
+        &self,
+        published: Option<u32>,
+    ) -> Result<(), TableError> {
+        self.validate_identity()?;
+        if published.unwrap_or(0) != self.observed_modify_counter() {
+            return Err(TableError::LockFailed {
+                path: self.path.display().to_string(),
+                message: "table changed since this handle last synchronized; reacquire its write lock and retry".into(),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -1080,12 +1119,15 @@ impl Table {
             bytes = bytes.checked_add(line.capacity())?;
         }
         for manager in &self.dm_info {
-            bytes = bytes.checked_add(manager.dm_type.capacity())?.checked_add(
-                manager
-                    .columns
-                    .capacity()
-                    .checked_mul(size_of::<String>())?,
-            )?;
+            bytes = bytes
+                .checked_add(manager.dm_type.capacity())?
+                .checked_add(manager.name.capacity())?
+                .checked_add(
+                    manager
+                        .columns
+                        .capacity()
+                        .checked_mul(size_of::<String>())?,
+                )?;
             for column in &manager.columns {
                 bytes = bytes.checked_add(column.capacity())?;
             }
@@ -1094,17 +1136,28 @@ impl Table {
         if let Some(lock) = &self.lock_state {
             bytes = bytes
                 .checked_add(crate::table_impl::path_heap_bytes(&lock.path))?
-                .checked_add(lock.lock_file.retained_heap_bytes())?;
+                .checked_add(lock.lock_file.retained_heap_bytes())?
+                .checked_add(lock.table_dat_before_write.get().map_or(0, Vec::capacity))?;
+        }
+        #[cfg(unix)]
+        {
+            bytes = bytes.checked_add(
+                self.automatic_parts
+                    .capacity()
+                    .checked_mul(size_of::<Self>())?,
+            )?;
+            for part in &self.automatic_parts {
+                bytes = bytes.checked_add(part.retained_table_metadata_bytes(eager)?)?;
+            }
         }
         Some(bytes)
     }
 
-    /// Creates a new, empty table with no rows, no schema, and no keywords.
-    pub fn new() -> Self {
+    fn from_parts(inner: TableImpl, kind: TableKind) -> Self {
         Self {
-            inner: TableImpl::new(),
+            inner,
             source_path: None,
-            kind: TableKind::Plain,
+            kind,
             virtual_columns: HashSet::new(),
             virtual_bindings: Vec::new(),
             table_info: TableInfo::default(),
@@ -1117,6 +1170,37 @@ impl Table {
             #[cfg(unix)]
             automatic_parts: Vec::new(),
         }
+    }
+
+    fn with_schema_kind(schema: TableSchema, kind: TableKind) -> Self {
+        let mut inner = TableImpl::new();
+        inner.set_schema(Some(schema));
+        Self::from_parts(inner, kind)
+    }
+
+    fn from_rows_with_schema_kind(
+        mut rows: Vec<RecordValue>,
+        schema: TableSchema,
+        kind: TableKind,
+    ) -> Result<Self, TableError> {
+        let undefined_cells = initialize_missing_cells(&mut rows, &schema);
+        let table = Self::from_parts(
+            TableImpl::with_rows_keywords_and_schema(
+                rows,
+                undefined_cells,
+                RecordValue::default(),
+                HashMap::new(),
+                Some(schema),
+            ),
+            kind,
+        );
+        table.validate()?;
+        Ok(table)
+    }
+
+    /// Creates a new, empty table with no rows, no schema, and no keywords.
+    pub fn new() -> Self {
+        Self::from_parts(TableImpl::new(), TableKind::Plain)
     }
 
     /// Creates a new, empty table with the given schema but no rows.
@@ -1124,24 +1208,7 @@ impl Table {
     /// Rows added later via [`add_row`][Table::add_row] will be validated
     /// against this schema.
     pub fn with_schema(schema: TableSchema) -> Self {
-        let mut inner = TableImpl::new();
-        inner.set_schema(Some(schema));
-        Self {
-            inner,
-            source_path: None,
-            kind: TableKind::Plain,
-            virtual_columns: HashSet::new(),
-            virtual_bindings: Vec::new(),
-            table_info: TableInfo::default(),
-            dm_info: vec![],
-            external_sync: None,
-            measures: None,
-            marked_for_delete: false,
-            #[cfg(unix)]
-            lock_state: None,
-            #[cfg(unix)]
-            automatic_parts: Vec::new(),
-        }
+        Self::with_schema_kind(schema, TableKind::Plain)
     }
 
     /// Creates a table from an existing `Vec` of rows without schema validation.
@@ -1149,22 +1216,7 @@ impl Table {
     /// This is a low-cost constructor: the `Vec` is moved in directly. No
     /// schema is attached, so any column structure is accepted.
     pub fn from_rows(rows: Vec<RecordValue>) -> Self {
-        Self {
-            inner: TableImpl::from_rows(rows),
-            source_path: None,
-            kind: TableKind::Plain,
-            virtual_columns: HashSet::new(),
-            virtual_bindings: Vec::new(),
-            table_info: TableInfo::default(),
-            dm_info: vec![],
-            external_sync: None,
-            measures: None,
-            marked_for_delete: false,
-            #[cfg(unix)]
-            lock_state: None,
-            #[cfg(unix)]
-            automatic_parts: Vec::new(),
-        }
+        Self::from_parts(TableImpl::from_rows(rows), TableKind::Plain)
     }
 
     /// Creates a table from an existing `Vec` of rows, validated against `schema`.
@@ -1172,34 +1224,10 @@ impl Table {
     /// Returns [`TableError`] if any row violates the schema. On success, the
     /// schema is stored and future mutations are also validated.
     pub fn from_rows_with_schema(
-        mut rows: Vec<RecordValue>,
+        rows: Vec<RecordValue>,
         schema: TableSchema,
     ) -> Result<Self, TableError> {
-        let undefined_cells = initialize_missing_cells(&mut rows, &schema);
-        let table = Self {
-            inner: TableImpl::with_rows_keywords_and_schema(
-                rows,
-                undefined_cells,
-                RecordValue::default(),
-                std::collections::HashMap::new(),
-                Some(schema),
-            ),
-            source_path: None,
-            kind: TableKind::Plain,
-            virtual_columns: HashSet::new(),
-            virtual_bindings: Vec::new(),
-            table_info: TableInfo::default(),
-            dm_info: vec![],
-            external_sync: None,
-            measures: None,
-            marked_for_delete: false,
-            #[cfg(unix)]
-            lock_state: None,
-            #[cfg(unix)]
-            automatic_parts: Vec::new(),
-        };
-        table.validate()?;
-        Ok(table)
+        Self::from_rows_with_schema_kind(rows, schema, TableKind::Plain)
     }
 
     // -----------------------------------------------------------------------
@@ -1214,22 +1242,7 @@ impl Table {
     ///
     /// C++ equivalent: constructing a `Table` with `Table::Memory`.
     pub fn new_memory() -> Self {
-        Self {
-            inner: TableImpl::new(),
-            source_path: None,
-            kind: TableKind::Memory,
-            virtual_columns: HashSet::new(),
-            virtual_bindings: Vec::new(),
-            table_info: TableInfo::default(),
-            dm_info: vec![],
-            external_sync: None,
-            measures: None,
-            marked_for_delete: false,
-            #[cfg(unix)]
-            lock_state: None,
-            #[cfg(unix)]
-            automatic_parts: Vec::new(),
-        }
+        Self::from_parts(TableImpl::new(), TableKind::Memory)
     }
 
     /// Creates a new memory table with the given schema but no rows.
@@ -1240,46 +1253,14 @@ impl Table {
     /// C++ equivalent: constructing a `Table` with `Table::Memory` and a
     /// `SetupNewTable` containing a `TableDesc`.
     pub fn with_schema_memory(schema: TableSchema) -> Self {
-        let mut inner = TableImpl::new();
-        inner.set_schema(Some(schema));
-        Self {
-            inner,
-            source_path: None,
-            kind: TableKind::Memory,
-            virtual_columns: HashSet::new(),
-            virtual_bindings: Vec::new(),
-            table_info: TableInfo::default(),
-            dm_info: vec![],
-            external_sync: None,
-            measures: None,
-            marked_for_delete: false,
-            #[cfg(unix)]
-            lock_state: None,
-            #[cfg(unix)]
-            automatic_parts: Vec::new(),
-        }
+        Self::with_schema_kind(schema, TableKind::Memory)
     }
 
     /// Creates a memory table from pre-built rows without schema validation.
     ///
     /// The `Vec` is moved in directly. The table is transient.
     pub fn from_rows_memory(rows: Vec<RecordValue>) -> Self {
-        Self {
-            inner: TableImpl::from_rows(rows),
-            source_path: None,
-            kind: TableKind::Memory,
-            virtual_columns: HashSet::new(),
-            virtual_bindings: Vec::new(),
-            table_info: TableInfo::default(),
-            dm_info: vec![],
-            external_sync: None,
-            measures: None,
-            marked_for_delete: false,
-            #[cfg(unix)]
-            lock_state: None,
-            #[cfg(unix)]
-            automatic_parts: Vec::new(),
-        }
+        Self::from_parts(TableImpl::from_rows(rows), TableKind::Memory)
     }
 
     /// Creates a memory table from rows validated against a schema.
@@ -1288,34 +1269,10 @@ impl Table {
     /// schema is stored and future mutations are validated. The table is
     /// transient.
     pub fn from_rows_with_schema_memory(
-        mut rows: Vec<RecordValue>,
+        rows: Vec<RecordValue>,
         schema: TableSchema,
     ) -> Result<Self, TableError> {
-        let undefined_cells = initialize_missing_cells(&mut rows, &schema);
-        let table = Self {
-            inner: TableImpl::with_rows_keywords_and_schema(
-                rows,
-                undefined_cells,
-                RecordValue::default(),
-                std::collections::HashMap::new(),
-                Some(schema),
-            ),
-            source_path: None,
-            kind: TableKind::Memory,
-            virtual_columns: HashSet::new(),
-            virtual_bindings: Vec::new(),
-            table_info: TableInfo::default(),
-            dm_info: vec![],
-            external_sync: None,
-            measures: None,
-            marked_for_delete: false,
-            #[cfg(unix)]
-            lock_state: None,
-            #[cfg(unix)]
-            automatic_parts: Vec::new(),
-        };
-        table.validate()?;
-        Ok(table)
+        Self::from_rows_with_schema_kind(rows, schema, TableKind::Memory)
     }
 
     // -----------------------------------------------------------------------
@@ -1356,9 +1313,33 @@ impl Table {
 
 impl Drop for Table {
     fn drop(&mut self) {
+        let delete_path = if self.marked_for_delete {
+            self.source_path.clone()
+        } else {
+            None
+        };
+        #[cfg(unix)]
+        let (can_delete, deleting_locked_dir) = match delete_path.as_deref() {
+            Some(path) => match self.lock_state.as_ref() {
+                Some(state) if state.options.read_only => (false, false),
+                Some(state) if locking::same_directory(&state.path, path) => {
+                    let sole_valid = state.lock_file.matches_table_path(&state.path)
+                        && !state.lock_file.is_multi_used()
+                        && !state.lock_file.has_other_in_process_handles();
+                    (sole_valid, sole_valid)
+                }
+                _ => (true, false),
+            },
+            None => (false, false),
+        };
+        #[cfg(not(unix))]
+        let (can_delete, deleting_locked_dir) = (delete_path.is_some(), false);
+
         #[cfg(unix)]
         {
-            if self.kind != TableKind::Memory || self.is_named_memory_manager() {
+            if !deleting_locked_dir
+                && (self.kind != TableKind::Memory || self.is_named_memory_manager())
+            {
                 // A write lock that changed nothing writes and publishes
                 // nothing, as in casacore.
                 let has_changes_to_flush = self.lock_state.as_ref().is_some_and(|state| {
@@ -1376,6 +1357,7 @@ impl Drop for Table {
                 if let Some(state) = self.lock_state.as_ref()
                     && state.lock_file.has_lock(LockType::Write)
                     && state.has_unpublished_write()
+                    && state.lock_file.matches_table_path(&state.path)
                 {
                     let _ = publish_persisted_write(
                         &state.lock_file,
@@ -1384,12 +1366,31 @@ impl Drop for Table {
                     );
                 }
             }
+
+            if let Some(state) = self.lock_state.as_mut()
+                && state.lock_file.release().unwrap_or(false)
+                && let Some(sync) = &self.external_sync
+            {
+                sync.release();
+            }
         }
 
-        if self.marked_for_delete
-            && let Some(path) = &self.source_path
-        {
-            let _ = std::fs::remove_dir_all(path);
+        if let Some(path) = delete_path {
+            if can_delete {
+                #[cfg(unix)]
+                {
+                    // Close member and own lock descriptors before removing the
+                    // directory so no open lock FD remains in `path`.
+                    self.automatic_parts.clear();
+                    self.lock_state = None;
+                }
+                let _ = std::fs::remove_dir_all(&path);
+            } else {
+                tracing::warn!(
+                    path = %path.display(),
+                    "skipping marked-for-delete removal while table is read-only, replaced, or open elsewhere"
+                );
+            }
         }
     }
 }

@@ -107,6 +107,7 @@ mod scalar_values;
 pub(crate) use load_columns::undefined_indirect_cell;
 use load_columns::*;
 pub(crate) use metadata::load_table_info;
+use metadata::*;
 use scalar_values::*;
 
 pub(crate) const TABLE_CONTROL_FILE: &str = "table.dat";
@@ -459,10 +460,10 @@ fn full_projection_layout(
     let mut indices: Vec<_> = (0..layout.len()).collect();
     let mut swaps = Vec::new();
     for (target, original) in wanted.into_iter().enumerate() {
-        let current = indices
+        let offset = indices[target..]
             .iter()
-            .position(|index| *index == original)
-            .expect("actual field is in the layout");
+            .position(|index| *index == original)?;
+        let current = target + offset;
         if current != target {
             indices.swap(current, target);
             swaps.push((current, target));
@@ -490,7 +491,7 @@ fn project_rows_for_group(
         .map(|(index, desc)| {
             let original = ColumnSource::RowFields(RowFields::new(
                 rows,
-                group_col_indices.map(|indices| indices[index]),
+                group_col_indices.and_then(|indices| indices.get(index).copied()),
                 &desc.col_name,
             ));
             let replacement = match column_overrides.get(&desc.col_name) {

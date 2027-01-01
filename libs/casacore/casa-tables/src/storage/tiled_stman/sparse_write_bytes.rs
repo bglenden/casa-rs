@@ -158,4 +158,68 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn sparse_write_bytes_handles_remaining_types_bool_string_and_non_contiguous_views() {
+        let shape = IxDyn(&[2, 3]);
+        let native_be = cfg!(target_endian = "big");
+        let integer_cases = [
+            ArrayValue::Int16(
+                ArrayD::from_shape_vec(shape.clone().f(), vec![-3, 1, 2, -4, 5, 6]).unwrap(),
+            ),
+            ArrayValue::UInt16(
+                ArrayD::from_shape_vec(shape.clone().f(), vec![1, 2, 3, 4, 5, 6]).unwrap(),
+            ),
+            ArrayValue::UInt32(
+                ArrayD::from_shape_vec(shape.clone().f(), vec![10, 20, 30, 40, 50, 60]).unwrap(),
+            ),
+            ArrayValue::Int64(
+                ArrayD::from_shape_vec(shape.clone().f(), vec![-1, 2, -3, 4, -5, 6]).unwrap(),
+            ),
+        ];
+        for value in integer_cases {
+            for big_endian in [false, true] {
+                let (reference, ref_dt) = encode_tiled_array(&value, big_endian).unwrap();
+                let (encoded, actual_dt) = encode_row(&value, big_endian).unwrap();
+                assert_eq!(encoded, reference);
+                assert_eq!(actual_dt, ref_dt);
+                assert_eq!(matches!(encoded, Cow::Borrowed(_)), big_endian == native_be);
+            }
+        }
+
+        // Bool always allocates through encode_tiled_array rather than borrowing.
+        let bools = ArrayValue::Bool(
+            ArrayD::from_shape_vec(shape.f(), vec![true, false, true, false, true, false]).unwrap(),
+        );
+        for big_endian in [false, true] {
+            let (reference, ref_dt) = encode_tiled_array(&bools, big_endian).unwrap();
+            let (encoded, actual_dt) = encode_row(&bools, big_endian).unwrap();
+            assert_eq!(encoded, reference);
+            assert_eq!(actual_dt, ref_dt);
+            assert!(matches!(encoded, Cow::Owned(_)));
+        }
+
+        // Reversed-stride Fortran array must not borrow and must match reference encoding.
+        let mut reversed =
+            ArrayD::from_shape_vec(IxDyn(&[2, 3]).f(), vec![1_i32, 2, 3, 4, 5, 6]).unwrap();
+        reversed.invert_axis(ndarray::Axis(0));
+        let reversed_val = ArrayValue::Int32(reversed);
+        let (reference, _) = encode_tiled_array(&reversed_val, native_be).unwrap();
+        let (encoded, _) = encode_row(&reversed_val, native_be).unwrap();
+        assert_eq!(encoded, reference);
+        assert!(matches!(encoded, Cow::Owned(_)));
+
+        // Empty Fortran array borrows an empty slice cleanly.
+        let empty =
+            ArrayValue::Float32(ArrayD::from_shape_vec(IxDyn(&[0, 3]).f(), vec![]).unwrap());
+        let (encoded, dt) = encode_row(&empty, native_be).unwrap();
+        assert_eq!(dt, CasacoreDataType::TpFloat);
+        assert!(encoded.is_empty());
+
+        // String arrays are rejected cleanly.
+        let strings = ArrayValue::String(
+            ArrayD::from_shape_vec(IxDyn(&[2]), vec!["a".into(), "b".into()]).unwrap(),
+        );
+        assert!(encode_row(&strings, false).is_err());
+    }
 }

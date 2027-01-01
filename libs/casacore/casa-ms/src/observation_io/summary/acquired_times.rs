@@ -53,7 +53,11 @@ pub(in crate::observation_io) fn fields_at_times(
     })?;
     let mut fields = BTreeSet::new();
     visit_acquired(observation, plan, selection, |batch, index, _| {
-        fields.insert(batch.field[index].0 as i32);
+        let field =
+            i32::try_from(batch.field[index].0).map_err(|_| ObservationError::Unsupported {
+                what: "an MSv4 field ID outside 32-bit range",
+            })?;
+        fields.insert(field);
         Ok(())
     })?;
     Ok(fields.into_iter().collect())
@@ -89,8 +93,17 @@ pub(in crate::observation_io) fn field_window_membership(
     })?;
     let mut membership = BTreeSet::new();
     visit_acquired(observation, plan, selection, |batch, index, _| {
-        let window = catalogue.partition(batch.partition).window.0 as i32;
-        membership.insert((batch.field[index].0 as i32, window));
+        let window =
+            i32::try_from(catalogue.partition(batch.partition).window.0).map_err(|_| {
+                ObservationError::Unsupported {
+                    what: "an MSv4 spectral window ID outside 32-bit range",
+                }
+            })?;
+        let field =
+            i32::try_from(batch.field[index].0).map_err(|_| ObservationError::Unsupported {
+                what: "an MSv4 field ID outside 32-bit range",
+            })?;
+        membership.insert((field, window));
         Ok(())
     })?;
     let membership: Vec<_> = membership.into_iter().collect();
@@ -152,6 +165,9 @@ pub(in crate::observation_io) fn scans_at_times(
             identifier_projection_bytes(entries.min(catalogue.scans.len())),
         )
     })?;
+    if range.is_empty() {
+        return Ok(Vec::new());
+    }
     // A scan may cross datasets or span a gap with no acquisition.
     // A partition's entire grid bounds every scan it contains. Combine
     // those bounds per session before excluding any WEIGHT payload.
@@ -381,11 +397,15 @@ fn visit_partition(
         let ReadEvent::Batch(batch) = event else {
             continue;
         };
+        let per_time = batch.samples_per_time();
+        if per_time == 0 {
+            continue;
+        }
         let weights = batch
             .group
             .weights
             .expect("the acquisition query requests weights");
-        let groups = weights.axis_chunks_iter(Axis(0), batch.samples_per_time());
+        let groups = weights.axis_chunks_iter(Axis(0), per_time);
         for (index, weights) in groups.enumerate() {
             if weights.outer_iter().any(|row| has_finite_weight(&row)) {
                 let time = batch.time.seconds_since(index, origin);
@@ -534,7 +554,9 @@ fn measure_runs(range: Range<usize>, accept: impl Fn(usize) -> bool) -> (usize, 
 
 #[cfg(test)]
 mod tests {
-    use super::measure_runs;
+    use super::*;
+    use crate::observation_io::Msv4CatalogueSource;
+    use flate2::read::GzDecoder;
 
     #[test]
     fn sparse_time_plan_counts_only_the_selected_times_and_runs() {
@@ -543,5 +565,42 @@ mod tests {
             (3, 2)
         );
         assert_eq!(measure_runs(1..40, |_| false), (0, 0));
+    }
+
+    #[test]
+    fn scans_at_times_returns_empty_for_inverted_and_nan_ranges() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let archive = include_bytes!("../../../tests/fixtures/ms_trial/ms_trial.ps.zarr.tgz");
+        tar::Archive::new(GzDecoder::new(archive.as_slice()))
+            .unpack(scratch.path())
+            .expect("trial archive");
+        let source =
+            Msv4CatalogueSource::open(scratch.path().join("ms_trial.ps.zarr")).expect("open");
+        let all = source
+            .scans_at_times(&(0.0..=f64::MAX), None)
+            .expect("nonempty span");
+        assert_eq!(all, vec![1]);
+        // Pick an inverted range strictly inside scan 1's acquired timestamps so
+        // earlier samples satisfy <= end and later samples satisfy >= start.
+        let times = source
+            .acquired_times(Msv4TimeSelection::All)
+            .expect("acquired times");
+        let first = times.first().expect("first time").1;
+        let last = times.last().expect("last time").1;
+        assert!(first < last);
+        let inverted = (last - 1.0)..=(first + 1.0);
+        assert!(inverted.is_empty());
+        assert!(
+            source
+                .scans_at_times(&inverted, None)
+                .expect("inverted range")
+                .is_empty()
+        );
+        assert!(
+            source
+                .scans_at_times(&(f64::NAN..=f64::MAX), None)
+                .expect("NaN start range")
+                .is_empty()
+        );
     }
 }

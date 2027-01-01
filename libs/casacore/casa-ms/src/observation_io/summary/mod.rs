@@ -74,6 +74,12 @@ pub fn summarize_plain(
         .into());
     }
     if is_msv4_store(path) {
+        if options.cachesize_mb.is_some() {
+            return Err(ObservationError::Unsupported {
+                what: "cachesize in the plain MSv4 observation summary",
+            }
+            .into());
+        }
         #[cfg(all(unix, feature = "msv4"))]
         return msv4::summarize(path, options);
         #[cfg(not(all(unix, feature = "msv4")))]
@@ -138,6 +144,15 @@ pub(crate) fn msv2_scan_rows(
     unflagged_fractions: Option<&[f64]>,
 ) -> MsResult<ScanRows> {
     let table = ms.main_table();
+    let row_count = selected_rows.map_or(table.row_count(), <[usize]>::len);
+    if let Some(fractions) = unflagged_fractions
+        && fractions.len() != row_count
+    {
+        return Err(MsError::InvalidInput(format!(
+            "unflagged row fractions length {} does not match row count {row_count}",
+            fractions.len()
+        )));
+    }
     let has_exposure = has_column(table, "EXPOSURE");
     let mut columns = vec![
         "OBSERVATION_ID",
@@ -152,13 +167,26 @@ pub(crate) fn msv2_scan_rows(
     if has_exposure {
         columns.push("EXPOSURE");
     }
-    let mut rows = ScanRows::with_capacity(table.row_count());
-    let row_numbers = selected_rows
-        .map(|rows| rows.to_vec())
-        .unwrap_or_else(|| (0..table.row_count()).collect());
-    let row_chunk_rows = planned_scalar_scan_rows(row_numbers.len(), 6 * 4 + 3 * 8)?;
+    let mut rows = ScanRows::with_capacity(row_count);
+    if row_count == 0 {
+        return Ok(rows);
+    }
+    let row_chunk_rows = planned_scalar_scan_rows(row_count, 6 * 4 + 3 * 8)?;
+    let mut chunk_indices = if selected_rows.is_none() {
+        Vec::with_capacity(row_chunk_rows.min(row_count))
+    } else {
+        Vec::new()
+    };
     let mut row_offset = 0;
-    for row_chunk in row_numbers.chunks(row_chunk_rows) {
+    while row_offset < row_count {
+        let chunk_end = row_offset.saturating_add(row_chunk_rows).min(row_count);
+        let row_chunk: &[usize] = if let Some(selected) = selected_rows {
+            &selected[row_offset..chunk_end]
+        } else {
+            chunk_indices.clear();
+            chunk_indices.extend(row_offset..chunk_end);
+            &chunk_indices
+        };
         let mut values = table.required_scalar_columns_owned_for_rows(&columns, row_chunk)?;
         let observation_values = take_integer(&mut values, "OBSERVATION_ID")?;
         let array_values = take_integer(&mut values, "ARRAY_ID")?;
@@ -202,7 +230,7 @@ pub(crate) fn msv2_scan_rows(
                 unflagged_row_fraction,
             });
         }
-        row_offset += row_chunk.len();
+        row_offset = chunk_end;
     }
 
     Ok(rows)
@@ -254,4 +282,49 @@ pub(crate) fn msv2_usage_columns(table: &Table, row_chunk: &[usize]) -> MsResult
         time_values: take_double(&mut values, "TIME")?,
         interval_values: take_double(&mut values, "INTERVAL")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::read::GzDecoder;
+
+    #[test]
+    fn msv2_scan_rows_sizes_to_selected_rows_and_validates_fractions() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let archive = include_bytes!("../../../tests/fixtures/ms_trial/ms_trial.ms.tgz");
+        tar::Archive::new(GzDecoder::new(archive.as_slice()))
+            .unpack(dir.path())
+            .expect("unpack ms_trial.ms");
+        let ms = MeasurementSet::open(dir.path().join("ms_trial.ms")).expect("open MS");
+        assert!(ms.main_table().row_count() >= 64);
+
+        let selected =
+            msv2_scan_rows(&ms, Some(&[3, 10]), Some(&[0.5, 1.0])).expect("selected scan rows");
+        assert_eq!(selected.rows.len(), 2);
+        assert!(selected.rows.capacity() < ms.main_table().row_count());
+        assert_eq!(selected.rows[0].unflagged_row_fraction, 0.5);
+        assert_eq!(selected.rows[1].unflagged_row_fraction, 1.0);
+
+        let err = msv2_scan_rows(&ms, Some(&[3, 10]), Some(&[0.5]))
+            .err()
+            .expect("mismatched fractions length must fail");
+        assert!(matches!(err, MsError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn summarize_plain_rejects_cachesize_on_msv4_store() {
+        let dir = tempfile::tempdir().expect("scratch");
+        std::fs::write(dir.path().join("zarr.json"), "{}").expect("marker");
+        let options = ListObsOptions {
+            cachesize_mb: Some(16.0),
+            ..ListObsOptions::default()
+        };
+        let err = summarize_plain(dir.path(), &options)
+            .expect_err("cachesize_mb must be rejected for MSv4 plain summary");
+        assert!(matches!(
+            err,
+            PlainSummaryError::Observation(ObservationError::Unsupported { .. })
+        ));
+    }
 }

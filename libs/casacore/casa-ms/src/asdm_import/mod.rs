@@ -156,9 +156,7 @@ where
                 })();
                 if let Err(err) = post {
                     let _ = std::fs::remove_dir_all(&options.output);
-                    let mut fv = options.output.as_os_str().to_os_string();
-                    fv.push(".flagversions");
-                    let _ = std::fs::remove_dir_all(PathBuf::from(fv));
+                    let _ = std::fs::remove_dir_all(crate::flagversions_dir(&options.output));
                     return Err(err);
                 }
             }
@@ -207,13 +205,29 @@ fn validate(options: &ImportOptions) -> Result<()> {
         return Err(invalid("asdm must name a raw ASDM directory"));
     }
     match options.output.symlink_metadata() {
-        Ok(_) => Err(invalid(format!(
-            "output {} already exists",
-            options.output.display()
-        ))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(storage(error)),
+        Ok(_) => {
+            return Err(invalid(format!(
+                "output {} already exists",
+                options.output.display()
+            )));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(storage(error)),
     }
+    if options.flag_backup && options.format == OutputFormat::Msv2 {
+        let flagversions = crate::flagversions_dir(&options.output);
+        match flagversions.symlink_metadata() {
+            Ok(_) => {
+                return Err(invalid(format!(
+                    "flag backup {} already exists",
+                    flagversions.display()
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(storage(error)),
+        }
+    }
+    Ok(())
 }
 
 fn scan_selection(selection: &str) -> Result<Vec<(u32, u32)>> {
@@ -282,5 +296,29 @@ mod tests {
         assert!(scan_selection("0").is_err());
         assert!(scan_selection("4~2").is_err());
         assert!(scan_selection("0:1").is_err());
+    }
+
+    #[test]
+    fn validate_refuses_preexisting_flagversions_when_flag_backup_enabled() {
+        let scratch = tempfile::tempdir().unwrap();
+        let input = scratch.path().join("archive.asdm");
+        std::fs::create_dir(&input).unwrap();
+        let output = scratch.path().join("out.ms");
+        let flagversions = crate::flagversions_dir(&output);
+        std::fs::create_dir(&flagversions).unwrap();
+        let marker = flagversions.join("keep");
+        std::fs::write(&marker, b"user-backup").unwrap();
+
+        let mut opt = pipeline_tests::options(&input, &output, OutputFormat::Msv2);
+        opt.flag_backup = true;
+        let err = import_asdm(&opt).unwrap_err();
+        assert!(
+            matches!(err, ObservationError::InvalidRequest { ref reason } if reason.contains("flag backup")),
+            "unexpected error: {err}"
+        );
+        assert_eq!(std::fs::read(&marker).unwrap(), b"user-backup");
+
+        opt.flag_backup = false;
+        assert!(validate(&opt).is_ok());
     }
 }

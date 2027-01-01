@@ -102,6 +102,7 @@ pub fn apply_defintent(request: &DefintentRequest) -> MsResult<DefintentReport> 
             request.outputvis.display()
         )));
     }
+    reject_output_inside_source(&request.vis, &request.outputvis)?;
 
     let parent = request
         .outputvis
@@ -114,6 +115,33 @@ pub fn apply_defintent(request: &DefintentRequest) -> MsResult<DefintentReport> 
     let report = mutate_ms_defintent(&staged_ms, request)?;
     rename_without_replacing(&staged_ms, &request.outputvis).map_err(io_err)?;
     Ok(report)
+}
+
+fn reject_output_inside_source(source: &Path, output: &Path) -> MsResult<()> {
+    let canonical_source = source.canonicalize().map_err(io_err)?;
+    let mut probe = output;
+    while let Some(parent) = probe.parent() {
+        let check = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if check.exists() {
+            if check
+                .canonicalize()
+                .map_err(io_err)?
+                .starts_with(&canonical_source)
+            {
+                return Err(MsError::InvalidInput(format!(
+                    "outputvis cannot lie inside vis: {}",
+                    output.display()
+                )));
+            }
+            break;
+        }
+        probe = parent;
+    }
+    Ok(())
 }
 
 fn same_path(left: &Path, right: &Path) -> MsResult<bool> {
@@ -153,6 +181,12 @@ fn mutate_ms_defintent_under_lock(
     let total_rows = ms.row_count();
     let selected_rows = resolve_selected_rows(&ms, request, total_rows)?;
     let matched_rows = selected_rows.len();
+    if matched_rows == 0 {
+        return Ok(DefintentReport {
+            matched_rows: 0,
+            state_rows: ms.state()?.row_count(),
+        });
+    }
 
     let state_path =
         MeasurementSet::linked_subtable_paths_strict(ms.main_table(), SubtableId::State)?
@@ -160,27 +194,122 @@ fn mutate_ms_defintent_under_lock(
             .next()
             .ok_or_else(|| MsError::MissingSubtable("STATE".into()))?;
 
-    let state_rows = match request.mode {
-        DefintentMode::Set => apply_set_mode(
-            &mut ms,
-            main_lock,
-            &state_path,
-            &request.intent,
-            &selected_rows,
-        )?,
-        DefintentMode::Append => apply_append_mode(
-            &mut ms,
-            main_lock,
-            &state_path,
-            &request.intent,
-            &selected_rows,
-        )?,
+    let update_kind = match request.mode {
+        DefintentMode::Set => StateUpdateKind::Set,
+        DefintentMode::Append => {
+            StateUpdateKind::Append(collect_distinct_state_ids(&ms, &selected_rows)?)
+        }
     };
+    let update = update_state_subtable(&state_path, &request.intent, update_kind)?;
+    match update.target_set_id {
+        Some(target) => update_main_state_ids(&mut ms, main_lock, &selected_rows, |_| target)?,
+        None => update_main_state_ids(&mut ms, main_lock, &selected_rows, |old| {
+            update.id_map.get(&old).copied().unwrap_or(old)
+        })?,
+    }
 
     Ok(DefintentReport {
         matched_rows,
-        state_rows,
+        state_rows: update.state_rows,
     })
+}
+
+enum StateUpdateKind {
+    Set,
+    Append(BTreeSet<i32>),
+}
+
+struct StateUpdate {
+    state_rows: usize,
+    id_map: BTreeMap<i32, i32>,
+    target_set_id: Option<i32>,
+}
+
+fn state_row_id(index: usize) -> MsResult<i32> {
+    i32::try_from(index)
+        .map_err(|_| MsError::InvalidInput(format!("STATE row index {index} exceeds i32::MAX")))
+}
+
+fn update_state_subtable(
+    state_path: &Path,
+    intent: &str,
+    kind: StateUpdateKind,
+) -> MsResult<StateUpdate> {
+    let mut state_lock = TableWriteLock::acquire_to_reread(state_path, 0)?;
+    let state_res = (|| -> MsResult<StateUpdate> {
+        let mut state_table = state_lock.open_table(TableOptions::new(state_path))?;
+        let mut modes = read_state_obs_modes(&state_table)?;
+        match kind {
+            StateUpdateKind::Set => {
+                if let Some(pos) = modes.iter().rposition(|existing| existing == intent) {
+                    return Ok(StateUpdate {
+                        state_rows: modes.len(),
+                        id_map: BTreeMap::new(),
+                        target_set_id: Some(state_row_id(pos)?),
+                    });
+                }
+                let mut rows_to_add = Vec::new();
+                if modes.is_empty() {
+                    rows_to_add.push(state_row_record(None, None, UNSPECIFIED_INTENT)?);
+                }
+                rows_to_add.push(state_row_record(None, None, intent)?);
+                let total = modes.len() + rows_to_add.len();
+                let new_id = state_row_id(total - 1)?;
+                append_state_rows(&mut state_table, state_path, &mut state_lock, &rows_to_add)?;
+                Ok(StateUpdate {
+                    state_rows: total,
+                    id_map: BTreeMap::new(),
+                    target_set_id: Some(new_id),
+                })
+            }
+            StateUpdateKind::Append(distinct_old) => {
+                let initial_state_len = modes.len();
+                let mut id_map = BTreeMap::new();
+                let mut rows_to_add = Vec::new();
+                for old_id in distinct_old {
+                    // Bounds-check against the initial STATE row count so newly
+                    // appended rows in this batch are never re-read as old rows.
+                    let old_row = usize::try_from(old_id)
+                        .ok()
+                        .filter(|&r| r < initial_state_len);
+                    let new_intent = match old_row {
+                        Some(row) if modes[row] != UNSPECIFIED_INTENT && !modes[row].is_empty() => {
+                            format!("{},{intent}", modes[row])
+                        }
+                        _ => intent.to_owned(),
+                    };
+                    if let Some(pos) = modes.iter().rposition(|existing| existing == &new_intent) {
+                        id_map.insert(old_id, state_row_id(pos)?);
+                    } else {
+                        if modes.is_empty() {
+                            rows_to_add.push(state_row_record(None, None, UNSPECIFIED_INTENT)?);
+                            modes.push(UNSPECIFIED_INTENT.to_owned());
+                        }
+                        rows_to_add.push(state_row_record(
+                            Some(&state_table),
+                            old_row,
+                            &new_intent,
+                        )?);
+                        let new_id = state_row_id(modes.len())?;
+                        modes.push(new_intent);
+                        id_map.insert(old_id, new_id);
+                    }
+                }
+                if !rows_to_add.is_empty() {
+                    append_state_rows(&mut state_table, state_path, &mut state_lock, &rows_to_add)?;
+                }
+                Ok(StateUpdate {
+                    state_rows: modes.len(),
+                    id_map,
+                    target_set_id: None,
+                })
+            }
+        }
+    })();
+    let state_rel = state_lock.release();
+    let update = state_res?;
+    state_rel?;
+    Ok(update)
 }
 
 fn mutate_plain_ms_defintent(
@@ -195,98 +324,29 @@ fn mutate_plain_ms_defintent(
     let total_rows = main.row_count();
     let (selected_rows, mut state_ids) = resolve_plain_selection_and_states(main, request)?;
     let matched_rows = selected_rows.as_ref().map_or(total_rows, Vec::len);
-
-    let mut state_lock = TableWriteLock::acquire_to_reread(&state_path, 0)?;
-    let state_res = (|| -> MsResult<(usize, BTreeMap<i32, i32>, Option<i32>)> {
-        let mut state_table = state_lock.open_table(TableOptions::new(&state_path))?;
-        let mut modes = read_state_obs_modes(&state_table)?;
-        match request.mode {
-            DefintentMode::Set => {
-                if let Some(pos) = modes
-                    .iter()
-                    .rposition(|existing| existing == &request.intent)
-                {
-                    return Ok((modes.len(), BTreeMap::new(), Some(pos as i32)));
-                }
-                let mut rows_to_add = Vec::new();
-                if modes.is_empty() {
-                    rows_to_add.push(state_row_record(None, None, UNSPECIFIED_INTENT)?);
-                }
-                rows_to_add.push(state_row_record(None, None, &request.intent)?);
-                let new_id = (modes.len() + rows_to_add.len() - 1) as i32;
-                let total = modes.len() + rows_to_add.len();
-                append_state_rows(&mut state_table, &state_path, &mut state_lock, &rows_to_add)?;
-                Ok((total, BTreeMap::new(), Some(new_id)))
-            }
-            DefintentMode::Append => {
-                if matched_rows == 0 {
-                    return Ok((modes.len(), BTreeMap::new(), None));
-                }
-                let mut distinct_old = BTreeSet::new();
-                match &selected_rows {
-                    None => {
-                        for &id in &state_ids {
-                            distinct_old.insert(id);
-                        }
-                    }
-                    Some(rows) => {
-                        for &row in rows {
-                            distinct_old.insert(state_ids[row]);
-                        }
-                    }
-                }
-                let mut id_map = BTreeMap::new();
-                let mut rows_to_add = Vec::new();
-                for old_id in distinct_old {
-                    let old_row = usize::try_from(old_id).ok().filter(|&r| r < modes.len());
-                    let new_intent = match old_row {
-                        Some(row) if modes[row] != UNSPECIFIED_INTENT && !modes[row].is_empty() => {
-                            format!("{},{}", modes[row], request.intent)
-                        }
-                        _ => request.intent.clone(),
-                    };
-                    if let Some(pos) = modes.iter().rposition(|existing| existing == &new_intent) {
-                        id_map.insert(old_id, pos as i32);
-                    } else {
-                        if modes.is_empty() {
-                            rows_to_add.push(state_row_record(None, None, UNSPECIFIED_INTENT)?);
-                            modes.push(UNSPECIFIED_INTENT.to_owned());
-                        }
-                        rows_to_add.push(state_row_record(
-                            Some(&state_table),
-                            old_row,
-                            &new_intent,
-                        )?);
-                        let new_id = modes.len() as i32;
-                        modes.push(new_intent);
-                        id_map.insert(old_id, new_id);
-                    }
-                }
-                if !rows_to_add.is_empty() {
-                    append_state_rows(
-                        &mut state_table,
-                        &state_path,
-                        &mut state_lock,
-                        &rows_to_add,
-                    )?;
-                }
-                Ok((modes.len(), id_map, None))
-            }
-        }
-    })();
-    let state_rel = state_lock.release();
-    let (state_rows, id_map, target_set_id) = state_res?;
-    state_rel?;
-
     if matched_rows == 0 {
+        let state_rows = Table::open(TableOptions::new(&state_path))?.row_count();
         return Ok(DefintentReport {
-            matched_rows,
+            matched_rows: 0,
             state_rows,
         });
     }
 
+    let update_kind = match request.mode {
+        DefintentMode::Set => StateUpdateKind::Set,
+        DefintentMode::Append => {
+            let mut distinct_old = BTreeSet::new();
+            match &selected_rows {
+                None => distinct_old.extend(state_ids.iter().copied()),
+                Some(rows) => distinct_old.extend(rows.iter().map(|&row| state_ids[row])),
+            }
+            StateUpdateKind::Append(distinct_old)
+        }
+    };
+    let update = update_state_subtable(&state_path, &request.intent, update_kind)?;
+
     let mut changed_count = 0usize;
-    match (&selected_rows, target_set_id) {
+    match (&selected_rows, update.target_set_id) {
         (None, Some(target)) => {
             for slot in &mut state_ids {
                 if *slot != target {
@@ -305,7 +365,7 @@ fn mutate_plain_ms_defintent(
         }
         (None, None) => {
             for slot in &mut state_ids {
-                let next = id_map.get(slot).copied().unwrap_or(*slot);
+                let next = update.id_map.get(slot).copied().unwrap_or(*slot);
                 if *slot != next {
                     *slot = next;
                     changed_count += 1;
@@ -315,7 +375,7 @@ fn mutate_plain_ms_defintent(
         (Some(rows), None) => {
             for &row in rows {
                 let old = state_ids[row];
-                let next = id_map.get(&old).copied().unwrap_or(old);
+                let next = update.id_map.get(&old).copied().unwrap_or(old);
                 if old != next {
                     state_ids[row] = next;
                     changed_count += 1;
@@ -330,7 +390,7 @@ fn mutate_plain_ms_defintent(
 
     Ok(DefintentReport {
         matched_rows,
-        state_rows,
+        state_rows: update.state_rows,
     })
 }
 
@@ -339,7 +399,7 @@ fn resolve_plain_selection_and_states(
     request: &DefintentRequest,
 ) -> MsResult<(Option<Vec<usize>>, Vec<i32>)> {
     let scan_expr = request.scan.as_deref().filter(|s| !s.is_empty());
-    let field_expr = request.field.as_deref().filter(|s| !s.is_empty());
+    let field_expr = request.field.as_deref().filter(|s| !s.trim().is_empty());
     let obsid_expr = request.obsid.as_deref().filter(|s| !s.is_empty());
 
     let field_ids: Option<HashSet<i32>> = if let Some(expr) = field_expr {
@@ -455,6 +515,23 @@ fn append_state_rows(
     Ok(())
 }
 
+fn state_id_write_plan(row_indices: Vec<usize>) -> MsResult<MeasurementSetWritePlan> {
+    MeasurementSetWritePlan::selected_row_mutation(
+        row_indices,
+        vec![MeasurementSetWriteColumnPlan {
+            name: "STATE_ID".to_string(),
+            bytes_per_row: size_of::<i32>(),
+            mode: MeasurementSetColumnWriteMode::Replace,
+            storage_manager: MeasurementSetColumnStorage::Persisted,
+            tile_shape: None,
+            create_source_column: None,
+        }],
+        MeasurementSetWriteResources::from_system_memory(1)
+            .map_err(|error| MsError::InvalidInput(error.to_string()))?,
+    )
+    .map_err(|error| MsError::InvalidInput(error.to_string()))
+}
+
 fn replace_plain_state_id_column(
     main: &Table,
     main_lock: &mut TableWriteLock,
@@ -479,20 +556,7 @@ fn replace_plain_state_id_column(
     let mut ms = MeasurementSet::open_under_write_lock(&ms_path, main_lock)?;
     let all_rows: Vec<usize> = (0..state_ids.len()).collect();
     let scalars: Vec<ScalarValue> = state_ids.iter().map(|&id| ScalarValue::Int32(id)).collect();
-    let write_plan = MeasurementSetWritePlan::selected_row_mutation(
-        all_rows.clone(),
-        vec![MeasurementSetWriteColumnPlan {
-            name: "STATE_ID".to_string(),
-            bytes_per_row: size_of::<i32>(),
-            mode: MeasurementSetColumnWriteMode::Replace,
-            storage_manager: MeasurementSetColumnStorage::Persisted,
-            tile_shape: None,
-            create_source_column: None,
-        }],
-        MeasurementSetWriteResources::from_system_memory(1)
-            .map_err(|error| MsError::InvalidInput(error.to_string()))?,
-    )
-    .map_err(|error| MsError::InvalidInput(error.to_string()))?;
+    let write_plan = state_id_write_plan(all_rows.clone())?;
     MeasurementSetWriteSession::mutate_selected_rows_with_lock(
         &mut ms,
         write_plan,
@@ -520,7 +584,7 @@ fn resolve_selected_rows(
     total_rows: usize,
 ) -> MsResult<Vec<usize>> {
     let scan = request.scan.as_deref().filter(|s| !s.is_empty());
-    let field = request.field.as_deref().filter(|s| !s.is_empty());
+    let field = request.field.as_deref().filter(|s| !s.trim().is_empty());
     let obsid = request.obsid.as_deref().filter(|s| !s.is_empty());
     if scan.is_none() && field.is_none() && obsid.is_none() {
         return Ok((0..total_rows).collect());
@@ -564,135 +628,28 @@ fn state_row_record(
     template_row: Option<usize>,
     obs_mode: &str,
 ) -> MsResult<RecordValue> {
-    let (sig, reference, cal, load, sub_scan, flag_row) = if let (Some(table), Some(row)) =
-        (template, template_row)
+    if let (Some(table), Some(row)) = (template, template_row)
         && row < table.row_count()
     {
-        let sig = matches!(
-            table.cell_accessor(row, "SIG")?.scalar()?,
-            ScalarValue::Bool(true)
+        let mut record = table.row_accessor().row(row)?.clone();
+        record.upsert(
+            "OBS_MODE",
+            Value::Scalar(ScalarValue::String(obs_mode.to_owned())),
         );
-        let reference = matches!(
-            table.cell_accessor(row, "REF")?.scalar()?,
-            ScalarValue::Bool(true)
-        );
-        let cal = match table.cell_accessor(row, "CAL")?.scalar()? {
-            ScalarValue::Float64(v) => *v,
-            _ => 0.0,
-        };
-        let load = match table.cell_accessor(row, "LOAD")?.scalar()? {
-            ScalarValue::Float64(v) => *v,
-            _ => 0.0,
-        };
-        let sub_scan = match table.cell_accessor(row, "SUB_SCAN")?.scalar()? {
-            ScalarValue::Int32(v) => *v,
-            _ => 0,
-        };
-        let flag_row = matches!(
-            table.cell_accessor(row, "FLAG_ROW")?.scalar()?,
-            ScalarValue::Bool(true)
-        );
-        (sig, reference, cal, load, sub_scan, flag_row)
-    } else {
-        (false, false, 0.0, 0.0, 0, false)
-    };
+        return Ok(record);
+    }
     Ok(RecordValue::new(vec![
-        RecordField::new("CAL", Value::Scalar(ScalarValue::Float64(cal))),
-        RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(flag_row))),
-        RecordField::new("LOAD", Value::Scalar(ScalarValue::Float64(load))),
+        RecordField::new("CAL", Value::Scalar(ScalarValue::Float64(0.0))),
+        RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+        RecordField::new("LOAD", Value::Scalar(ScalarValue::Float64(0.0))),
         RecordField::new(
             "OBS_MODE",
             Value::Scalar(ScalarValue::String(obs_mode.to_owned())),
         ),
-        RecordField::new("REF", Value::Scalar(ScalarValue::Bool(reference))),
-        RecordField::new("SIG", Value::Scalar(ScalarValue::Bool(sig))),
-        RecordField::new("SUB_SCAN", Value::Scalar(ScalarValue::Int32(sub_scan))),
+        RecordField::new("REF", Value::Scalar(ScalarValue::Bool(false))),
+        RecordField::new("SIG", Value::Scalar(ScalarValue::Bool(false))),
+        RecordField::new("SUB_SCAN", Value::Scalar(ScalarValue::Int32(0))),
     ]))
-}
-
-fn apply_set_mode(
-    ms: &mut MeasurementSet,
-    main_lock: &mut TableWriteLock,
-    state_path: &Path,
-    intent: &str,
-    selected_rows: &[usize],
-) -> MsResult<usize> {
-    let mut state_lock = TableWriteLock::acquire_to_reread(state_path, 0)?;
-    let mut state_table = state_lock.open_table(TableOptions::new(state_path))?;
-    let modes = read_state_obs_modes(&state_table)?;
-    let (target_state_id, total_states) =
-        if let Some(pos) = modes.iter().rposition(|existing| existing == intent) {
-            (pos as i32, modes.len())
-        } else {
-            let mut rows_to_add = Vec::new();
-            if modes.is_empty() {
-                rows_to_add.push(state_row_record(None, None, UNSPECIFIED_INTENT)?);
-            }
-            rows_to_add.push(state_row_record(None, None, intent)?);
-            let new_id = modes.len() + rows_to_add.len() - 1;
-            let total = modes.len() + rows_to_add.len();
-            append_state_rows(&mut state_table, state_path, &mut state_lock, &rows_to_add)?;
-            (new_id as i32, total)
-        };
-    state_lock.release()?;
-
-    if !selected_rows.is_empty() {
-        update_main_state_ids(ms, main_lock, selected_rows, |_old| target_state_id)?;
-    }
-    Ok(total_states)
-}
-
-fn apply_append_mode(
-    ms: &mut MeasurementSet,
-    main_lock: &mut TableWriteLock,
-    state_path: &Path,
-    intent: &str,
-    selected_rows: &[usize],
-) -> MsResult<usize> {
-    if selected_rows.is_empty() {
-        return Ok(ms.state()?.row_count());
-    }
-
-    let distinct_old = collect_distinct_state_ids(ms, selected_rows)?;
-    let mut state_lock = TableWriteLock::acquire_to_reread(state_path, 0)?;
-    let mut state_table = state_lock.open_table(TableOptions::new(state_path))?;
-    let mut modes = read_state_obs_modes(&state_table)?;
-    let mut id_map = BTreeMap::<i32, i32>::new();
-    let mut rows_to_add = Vec::new();
-
-    for old_id in distinct_old {
-        let old_row = usize::try_from(old_id).ok().filter(|&r| r < modes.len());
-        let new_intent = match old_row {
-            Some(row) if modes[row] != UNSPECIFIED_INTENT && !modes[row].is_empty() => {
-                format!("{},{intent}", modes[row])
-            }
-            _ => intent.to_owned(),
-        };
-        if let Some(pos) = modes.iter().rposition(|existing| existing == &new_intent) {
-            id_map.insert(old_id, pos as i32);
-        } else {
-            if modes.is_empty() {
-                rows_to_add.push(state_row_record(None, None, UNSPECIFIED_INTENT)?);
-                modes.push(UNSPECIFIED_INTENT.to_owned());
-            }
-            let record = state_row_record(Some(&state_table), old_row, &new_intent)?;
-            let new_id = modes.len() as i32;
-            rows_to_add.push(record);
-            modes.push(new_intent);
-            id_map.insert(old_id, new_id);
-        }
-    }
-
-    let total_states = modes.len();
-    if !rows_to_add.is_empty() {
-        append_state_rows(&mut state_table, state_path, &mut state_lock, &rows_to_add)?;
-    }
-    state_lock.release()?;
-
-    update_main_state_ids(ms, main_lock, selected_rows, |old| {
-        id_map.get(&old).copied().unwrap_or(old)
-    })?;
-    Ok(total_states)
 }
 
 fn collect_distinct_state_ids(
@@ -721,46 +678,38 @@ fn update_main_state_ids(
         .and_then(|budget| MsReadPlan::new(selected_rows.len(), budget))
         .map_err(|error| MsError::InvalidInput(error.to_string()))?;
     let block = plan.rows_per_block.clamp(1, 32_768);
-    for chunk in selected_rows.chunks(block) {
-        let current = load_i32_column(ms.main_table(), "STATE_ID", chunk)?;
-        let updated: Vec<ScalarValue> = current
-            .into_iter()
-            .map(|old| ScalarValue::Int32(map_state(old)))
-            .collect();
-        let row_vec = chunk.to_vec();
-        let write_plan = MeasurementSetWritePlan::selected_row_mutation(
-            row_vec.clone(),
-            vec![MeasurementSetWriteColumnPlan {
-                name: "STATE_ID".to_string(),
-                bytes_per_row: size_of::<i32>(),
-                mode: MeasurementSetColumnWriteMode::Replace,
-                storage_manager: MeasurementSetColumnStorage::Persisted,
-                tile_shape: None,
-                create_source_column: None,
-            }],
-            MeasurementSetWriteResources::from_system_memory(1)
-                .map_err(|error| MsError::InvalidInput(error.to_string()))?,
-        )
-        .map_err(|error| MsError::InvalidInput(error.to_string()))?;
-        MeasurementSetWriteSession::mutate_selected_rows_with_lock(
-            ms,
-            write_plan,
-            main_lock,
-            |session, measurement_set| {
+    let write_plan = state_id_write_plan(selected_rows.to_vec())?;
+    MeasurementSetWriteSession::mutate_selected_rows_with_lock(
+        ms,
+        write_plan,
+        main_lock,
+        |session, measurement_set| {
+            for chunk in selected_rows.chunks(block) {
+                let current = load_i32_column(measurement_set.main_table(), "STATE_ID", chunk)
+                    .map_err(|error| {
+                        crate::write_session::MeasurementSetWriteError::InvalidPlan(
+                            error.to_string(),
+                        )
+                    })?;
+                let updated: Vec<ScalarValue> = current
+                    .into_iter()
+                    .map(|old| ScalarValue::Int32(map_state(old)))
+                    .collect();
                 session.write_mutation_batch(
                     measurement_set,
                     MeasurementSetMutationBatch {
-                        row_indices: row_vec,
+                        row_indices: chunk.to_vec(),
                         columns: vec![MeasurementSetMutationColumnBatch {
                             name: "STATE_ID".to_string(),
                             values: MeasurementSetMutationColumnValues::Scalars(updated),
                         }],
                     },
-                )
-            },
-        )
-        .map_err(|error| MsError::InvalidInput(error.to_string()))?;
-    }
+                )?;
+            }
+            Ok(())
+        },
+    )
+    .map_err(|error| MsError::InvalidInput(error.to_string()))?;
     Ok(())
 }
 
@@ -911,5 +860,156 @@ mod tests {
         let all_rows: Vec<usize> = (0..ms.row_count()).collect();
         let state_ids = load_i32_column(ms.main_table(), "STATE_ID", &all_rows).unwrap();
         assert!(state_ids.iter().all(|&id| id == target_id));
+    }
+
+    #[test]
+    fn defintent_set_zero_matched_rows_does_not_mutate_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vis = extract_small_ms(tmp.path());
+        let out = tmp.path().join("no_match.ms");
+        let initial_states = MeasurementSet::open(&vis)
+            .unwrap()
+            .state()
+            .unwrap()
+            .row_count();
+
+        let report = apply_defintent(&DefintentRequest {
+            vis,
+            outputvis: out.clone(),
+            intent: "orphan_intent".into(),
+            mode: DefintentMode::Set,
+            scan: Some("999999".into()),
+            field: None,
+            obsid: None,
+        })
+        .unwrap();
+        assert_eq!(report.matched_rows, 0);
+        assert_eq!(report.state_rows, initial_states);
+        let ms = MeasurementSet::open(&out).unwrap();
+        let modes = read_state_obs_modes(ms.state().unwrap().table()).unwrap();
+        assert_eq!(modes.len(), initial_states);
+        assert!(!modes.iter().any(|m| m == "orphan_intent"));
+    }
+
+    #[test]
+    fn defintent_whitespace_only_field_selects_all_rows_on_plain_ms() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vis = extract_small_ms(tmp.path());
+        let total_rows = MeasurementSet::open(&vis).unwrap().row_count();
+        let out = tmp.path().join("ws_field.ms");
+
+        let report = apply_defintent(&DefintentRequest {
+            vis,
+            outputvis: out,
+            intent: "ws_intent".into(),
+            mode: DefintentMode::Set,
+            scan: None,
+            field: Some("   ".into()),
+            obsid: None,
+        })
+        .unwrap();
+        assert_eq!(report.matched_rows, total_rows);
+    }
+
+    #[test]
+    fn defintent_append_does_not_double_intent_for_out_of_range_state_ids() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vis = tmp.path().join("empty_state.ms");
+        let mut ms = MeasurementSet::create(&vis, crate::MeasurementSetBuilder::new()).unwrap();
+        // Add two MAIN rows with out-of-range STATE_IDs (0 and 1) while STATE has 0 rows.
+        for state_id in [0, 1] {
+            let fields = crate::schema::main_table::REQUIRED_COLUMNS
+                .iter()
+                .map(|c| {
+                    let value = if c.name == "STATE_ID" {
+                        Value::Scalar(ScalarValue::Int32(state_id))
+                    } else {
+                        crate::test_helpers::default_value_for_def(c)
+                    };
+                    RecordField::new(c.name, value)
+                })
+                .collect();
+            ms.main_table_mut()
+                .add_row(RecordValue::new(fields))
+                .unwrap();
+        }
+        ms.save().unwrap();
+        drop(ms);
+
+        let report = apply_defintent(&DefintentRequest {
+            vis: vis.clone(),
+            outputvis: vis.clone(),
+            intent: "CALIBRATE_FLUX".into(),
+            mode: DefintentMode::Append,
+            scan: None,
+            field: None,
+            obsid: None,
+        })
+        .unwrap();
+        assert_eq!(report.matched_rows, 2);
+        let reopened = MeasurementSet::open(&vis).unwrap();
+        let modes = read_state_obs_modes(reopened.state().unwrap().table()).unwrap();
+        assert_eq!(modes, vec![UNSPECIFIED_INTENT, "CALIBRATE_FLUX"]);
+        let state_ids = load_i32_column(reopened.main_table(), "STATE_ID", &[0, 1]).unwrap();
+        assert_eq!(state_ids, vec![1, 1]);
+    }
+
+    #[test]
+    fn defintent_append_preserves_custom_state_columns_and_rejects_output_inside_vis() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vis = extract_small_ms(tmp.path());
+
+        let nested_err = apply_defintent(&DefintentRequest {
+            vis: vis.clone(),
+            outputvis: vis.join("nested.ms"),
+            intent: "nested".into(),
+            mode: DefintentMode::Set,
+            scan: None,
+            field: None,
+            obsid: None,
+        })
+        .unwrap_err();
+        assert!(
+            nested_err.to_string().contains("cannot lie inside vis"),
+            "{nested_err}"
+        );
+
+        let state_path = vis.join("STATE");
+        let mut state_table = Table::open(TableOptions::new(&state_path)).unwrap();
+        state_table
+            .add_column(
+                casa_tables::ColumnSchema::scalar("CUSTOM_TAG", casa_core::PrimitiveType::Int32),
+                Some(Value::Scalar(ScalarValue::Int32(77))),
+            )
+            .unwrap();
+        state_table
+            .prepare_write()
+            .save(crate::ms::measurement_set_table_options(&state_path))
+            .unwrap();
+
+        let out = tmp.path().join("custom_col.ms");
+        apply_defintent(&DefintentRequest {
+            vis,
+            outputvis: out.clone(),
+            intent: "extra_intent".into(),
+            mode: DefintentMode::Append,
+            scan: None,
+            field: Some("0".into()),
+            obsid: None,
+        })
+        .unwrap();
+
+        let ms = MeasurementSet::open(&out).unwrap();
+        let state = ms.state().unwrap();
+        let last_row = state.row_count() - 1;
+        assert_eq!(
+            state
+                .table()
+                .cell_accessor(last_row, "CUSTOM_TAG")
+                .unwrap()
+                .scalar()
+                .unwrap(),
+            &ScalarValue::Int32(77)
+        );
     }
 }

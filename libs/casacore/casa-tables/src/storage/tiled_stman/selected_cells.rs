@@ -10,6 +10,33 @@ use super::{
     TiledStManHeader, TsmCubeInfo, Value, copy_tile_to_cube, decode_array_value, linear_to_nd,
 };
 
+fn resolve_buffer_target<'h>(
+    variant: &super::TiledVariant,
+    header: std::borrow::Cow<'h, TiledStManHeader>,
+    table_desc: &super::TableDescContents,
+    bound_cols: &[(usize, &super::PlainColumnEntry)],
+    target_desc_idx: usize,
+    dm_seq_nr: u32,
+) -> Result<Option<(std::borrow::Cow<'h, TiledStManHeader>, usize)>, StorageError> {
+    let (tiles, bound_idx) = super::column_target(
+        variant,
+        header,
+        table_desc,
+        bound_cols,
+        target_desc_idx,
+        (dm_seq_nr, &[]),
+    )?;
+    match tiles.roles[bound_idx] {
+        super::TiledColumnRole::Data(tile) => Ok(Some((tiles.header, tile))),
+        super::TiledColumnRole::Coord { .. } => Ok(None),
+        super::TiledColumnRole::Id => Err(StorageError::FormatMismatch(format!(
+            "column '{}' is a {} id column, not an array column",
+            table_desc.columns[target_desc_idx].col_name,
+            variant.manager_name()
+        ))),
+    }
+}
+
 pub(crate) fn cell_read_buffer_bytes(
     table_path: &Path,
     dm_seq_nr: u32,
@@ -19,26 +46,17 @@ pub(crate) fn cell_read_buffer_bytes(
 ) -> Result<usize, StorageError> {
     let (variant, header) =
         super::read_tiled_header(&table_path.join(format!("table.f{dm_seq_nr}")))?;
-    let (tiles, bound_idx) = super::column_target(
+    let Some((header, target)) = resolve_buffer_target(
         &variant,
         std::borrow::Cow::Owned(header),
         table_desc,
         bound_cols,
         target_desc_idx,
-        (dm_seq_nr, &[]),
-    )?;
-    let target = match tiles.roles[bound_idx] {
-        super::TiledColumnRole::Data(tile) => tile,
-        super::TiledColumnRole::Coord { .. } => return Ok(0),
-        super::TiledColumnRole::Id => {
-            return Err(StorageError::FormatMismatch(format!(
-                "column '{}' is a {} id column, not an array column",
-                table_desc.columns[target_desc_idx].col_name,
-                variant.manager_name()
-            )));
-        }
+        dm_seq_nr,
+    )?
+    else {
+        return Ok(0);
     };
-    let header = tiles.header;
     header.cubes.iter().try_fold(0, |maximum, cube| {
         if cube.file_seq_nr < 0 || cube.cube_shape.is_empty() || cube.cube_shape.contains(&0) {
             return Ok(maximum);
@@ -64,26 +82,18 @@ pub(crate) fn batch_read_buffer_bytes(
     target_desc_idx: usize,
 ) -> Result<usize, StorageError> {
     let tiled = metadata.header(dm_seq_nr)?;
-    let (tiles, bound_idx) = super::column_target(
+    let Some((header, target)) = resolve_buffer_target(
         &tiled.variant,
         std::borrow::Cow::Borrowed(&tiled.header),
         table_desc,
         bound_cols,
         target_desc_idx,
-        (dm_seq_nr, &[]),
-    )?;
-    let target = match tiles.roles[bound_idx] {
-        super::TiledColumnRole::Data(tile) => tile,
-        super::TiledColumnRole::Coord { .. } => return Ok(0),
-        super::TiledColumnRole::Id => {
-            return Err(StorageError::FormatMismatch(format!(
-                "column '{}' is a {} id column, not an array column",
-                table_desc.columns[target_desc_idx].col_name,
-                tiled.variant.manager_name()
-            )));
-        }
+        dm_seq_nr,
+    )?
+    else {
+        return Ok(0);
     };
-    batch_buffers(&tiles.header, target, &tiled.variant)
+    batch_buffers(&header, target, &tiled.variant)
 }
 
 /// Column-wide scratch bound for selected reads. Rank-2 and TiledDataStMan
@@ -94,7 +104,12 @@ fn batch_buffers(
     target: usize,
     variant: &super::TiledVariant,
 ) -> Result<usize, StorageError> {
-    let dt = header.col_data_types[target];
+    let dt = *header.col_data_types.get(target).ok_or_else(|| {
+        StorageError::FormatMismatch(format!(
+            "selected read column index {target} out of range for {} tiled columns",
+            header.col_data_types.len()
+        ))
+    })?;
     let data = matches!(variant, super::TiledVariant::Data { .. });
     let column = matches!(variant, super::TiledVariant::Column { .. });
     let shape = matches!(variant, super::TiledVariant::Shape { .. });
@@ -244,41 +259,6 @@ fn single_cell_buffers(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn load_selected_rows_from_touched_cubes(
-    table_path: &Path,
-    dm_seq_nr: u32,
-    header: &TiledStManHeader,
-    target_col_idx: usize,
-    col_desc: &ColumnDescContents,
-    dt: CasacoreDataType,
-    elem_size: usize,
-    output_len: usize,
-    patches_by_cube: BTreeMap<usize, Vec<SelectedCubeRow>>,
-) -> Result<Vec<Option<ArrayValue>>, StorageError> {
-    let column = SelectedColumn {
-        table_path,
-        dm_seq_nr,
-        header,
-        target_col_idx,
-        col_desc,
-        dt,
-        elem_size,
-    };
-    let mut outputs = vec![None; output_len];
-    for (cube_idx, patches) in patches_by_cube {
-        let Some(cube) = header.cubes.get(cube_idx) else {
-            continue;
-        };
-        if cube.file_seq_nr >= 0 && !cube.cube_shape.is_empty() {
-            // A completed cube no longer needs its file's read-ahead buffer.
-            let mut session = TileReadSession::default();
-            column.read_cube(cube_idx, cube, &patches, &mut outputs, &mut session)?;
-        }
-    }
-    Ok(outputs)
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(super) fn load_selected_rows_from_touched_cubes_with_session(
     table_path: &Path,
     dm_seq_nr: u32,
@@ -300,7 +280,13 @@ pub(super) fn load_selected_rows_from_touched_cubes_with_session(
         dt,
         elem_size,
     };
-    let mut outputs = vec![None; output_len];
+    let mut outputs = Vec::new();
+    outputs.try_reserve_exact(output_len).map_err(|_| {
+        StorageError::FormatMismatch(format!(
+            "cannot allocate {output_len} selected row output slots"
+        ))
+    })?;
+    outputs.resize(output_len, None);
     for (cube_idx, patches) in patches_by_cube {
         let Some(cube) = header.cubes.get(cube_idx) else {
             continue;
@@ -331,6 +317,13 @@ impl SelectedColumn<'_> {
         outputs: &mut [Option<ArrayValue>],
         session: &mut TileReadSession,
     ) -> Result<(), StorageError> {
+        let expected_elem_size = super::tile_element_size(self.dt);
+        if expected_elem_size == 0 || self.elem_size != expected_elem_size {
+            return Err(StorageError::FormatMismatch(format!(
+                "selected read element size {} does not match {:?}",
+                self.elem_size, self.dt
+            )));
+        }
         let tiles = SelectedTiles::new(
             self.table_path,
             self.dm_seq_nr,
@@ -341,17 +334,40 @@ impl SelectedColumn<'_> {
             cube,
         )?;
         let cell_axes = cube.cube_shape.len() - 1;
+        let cube_rows = cube.cube_shape[cell_axes];
+        let mut valid_patches = Vec::with_capacity(patches.len());
+        for &patch in patches {
+            if patch.out_idx >= outputs.len() {
+                return Err(StorageError::FormatMismatch(format!(
+                    "selected read output index {} out of bounds for {} rows",
+                    patch.out_idx,
+                    outputs.len()
+                )));
+            }
+            // Match whole-table loads and metadata_shapes: rows beyond the
+            // cube's logical row extent are undefined (`None`), never decoded
+            // from trailing zero-padding in the final row tile.
+            if patch.pos_in_cube < cube_rows {
+                valid_patches.push(patch);
+            }
+        }
+        if valid_patches.is_empty() {
+            return Ok(());
+        }
         let cell_shape = &cube.cube_shape[..cell_axes];
         let tile_shape = &cube.tile_shape[..cell_axes];
-        let tile_row_bytes = tile_shape.iter().product::<usize>() * self.elem_size;
-        let rows_by_tile = tiles.rows_by_tile(patches);
+        let tile_row_bytes = super::checked_storage_product(tile_shape, "selected tile row")?
+            .checked_mul(self.elem_size)
+            .ok_or_else(|| {
+                StorageError::FormatMismatch("selected tile row bytes overflow".into())
+            })?;
+        let rows_by_tile = tiles.rows_by_tile(&valid_patches);
         if tile_shape == cell_shape {
             for (row_tile, rows) in rows_by_tile {
                 let tile = tiles.shared(row_tile, session)?;
                 for row in rows {
-                    let start = tiles.row_offset(row) * self.elem_size;
-                    outputs[row.out_idx] =
-                        Some(self.decode(&tile[start..start + tile_row_bytes], cell_shape)?);
+                    let raw = self.tile_row_slice(&tile, &tiles, row, tile_row_bytes)?;
+                    outputs[row.out_idx] = Some(self.decode(raw, cell_shape)?);
                 }
             }
             return Ok(());
@@ -362,8 +378,13 @@ impl SelectedColumn<'_> {
             .zip(tile_shape)
             .map(|(&cell, &tile)| cell.div_ceil(tile))
             .collect();
-        let tiles_per_cell = count_per_axis.iter().product::<usize>();
-        let cell_bytes = cell_shape.iter().product::<usize>() * self.elem_size;
+        let tiles_per_cell =
+            super::checked_storage_product(&count_per_axis, "selected cell tiles")?;
+        let cell_bytes = super::checked_storage_product(cell_shape, "selected cell elements")?
+            .checked_mul(self.elem_size)
+            .ok_or_else(|| {
+                StorageError::FormatMismatch("selected cell byte size overflow".into())
+            })?;
         let stream =
             rows_by_tile.len().saturating_mul(tiles_per_cell) > TILE_READ_SESSION_RECENT_TILE_COUNT;
         let mut streamed_tile = std::mem::take(&mut session.streamed_tile);
@@ -371,10 +392,32 @@ impl SelectedColumn<'_> {
             for (row_tile, rows) in rows_by_tile {
                 // Assemble just this stripe. Each tile supplies all selected rows
                 // it contains, even when one stripe exceeds the shared cache.
-                let mut raw_cells = vec![vec![0; cell_bytes]; rows.len()];
+                let mut raw_cells = Vec::new();
+                raw_cells.try_reserve_exact(rows.len()).map_err(|_| {
+                    StorageError::FormatMismatch(format!(
+                        "cannot allocate {} staging buffers for selected cell stripe",
+                        rows.len()
+                    ))
+                })?;
+                for _ in 0..rows.len() {
+                    let mut buf = Vec::new();
+                    buf.try_reserve_exact(cell_bytes).map_err(|_| {
+                        StorageError::FormatMismatch(format!(
+                            "cannot allocate {cell_bytes} bytes for selected cell staging buffer"
+                        ))
+                    })?;
+                    buf.resize(cell_bytes, 0);
+                    raw_cells.push(buf);
+                }
                 for cell_tile in 0..tiles_per_cell {
+                    let tile_index = row_tile
+                        .checked_mul(tiles_per_cell)
+                        .and_then(|base| base.checked_add(cell_tile))
+                        .ok_or_else(|| {
+                            StorageError::FormatMismatch("selected cell tile index overflow".into())
+                        })?;
                     let loaded = tiles.load(
-                        row_tile * tiles_per_cell + cell_tile,
+                        tile_index,
                         stream.then_some(tiles_per_cell - cell_tile),
                         session,
                         &mut streamed_tile,
@@ -392,9 +435,9 @@ impl SelectedColumn<'_> {
                         .map(|((&cell, &start), &tile)| (cell - start).min(tile))
                         .collect();
                     for (&row, raw) in rows.iter().zip(&mut raw_cells) {
-                        let offset = tiles.row_offset(row) * self.elem_size;
+                        let tile_slice = self.tile_row_slice(tile, &tiles, row, tile_row_bytes)?;
                         copy_tile_to_cube(
-                            &tile[offset..offset + tile_row_bytes],
+                            tile_slice,
                             tile_shape,
                             raw,
                             cell_shape,
@@ -414,6 +457,30 @@ impl SelectedColumn<'_> {
         result
     }
 
+    fn tile_row_slice<'t>(
+        &self,
+        tile: &'t [u8],
+        tiles: &SelectedTiles<'_>,
+        row: SelectedCubeRow,
+        tile_row_bytes: usize,
+    ) -> Result<&'t [u8], StorageError> {
+        let start = tiles
+            .row_offset(row)
+            .checked_mul(self.elem_size)
+            .ok_or_else(|| {
+                StorageError::FormatMismatch("selected tile row offset overflow".into())
+            })?;
+        let end = start
+            .checked_add(tile_row_bytes)
+            .ok_or_else(|| StorageError::FormatMismatch("selected tile row end overflow".into()))?;
+        tile.get(start..end).ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "selected tile row slice {start}..{end} exceeds tile length {}",
+                tile.len()
+            ))
+        })
+    }
+
     fn decode(&self, raw: &[u8], shape: &[usize]) -> Result<ArrayValue, StorageError> {
         match decode_array_value(raw, shape, self.dt, SHARED_TILE_BIG_ENDIAN)? {
             Value::Array(array) => Ok(array),
@@ -429,6 +496,26 @@ impl SelectedColumn<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::table_control::ColumnDescContents;
+
+    fn test_col_desc(name: &str) -> ColumnDescContents {
+        ColumnDescContents {
+            class_name: String::new(),
+            col_name: name.into(),
+            comment: String::new(),
+            data_manager_type: String::new(),
+            data_manager_group: String::new(),
+            data_type: CasacoreDataType::TpFloat,
+            option: 0,
+            nrdim: 2,
+            shape: vec![],
+            max_length: 0,
+            scalar_default: crate::schema::ScalarDefault::default(),
+            keywords: casa_core::RecordValue::default(),
+            is_array: true,
+            primitive_type: Some(casa_core::PrimitiveType::Float32),
+        }
+    }
 
     #[test]
     fn whole_cell_staging_covers_the_stripe_and_read_ahead() {
@@ -493,5 +580,159 @@ mod tests {
         );
         assert!(single_cell_buffers(&[1, 9], &[1, 0, 8], &complex, 0, false).is_err());
         assert!(single_cell_buffers(&[1, 9], &[1, usize::MAX, 8], &complex, 0, false).is_err());
+    }
+
+    #[test]
+    fn selected_row_read_skips_oob_cube_rows_including_tile_padding() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Cube has 2 logical rows in a 4-row tile (positions 2 and 3 are zero-padding).
+        let mut raw = Vec::new();
+        for val in [1.0f32, 2.0, 3.0, 4.0, 99.0, 99.0, 99.0, 99.0] {
+            raw.extend_from_slice(&val.to_le_bytes());
+        }
+        std::fs::write(super::super::tsm_data_path(dir.path(), 0, 0), &raw).expect("write tsm");
+        let header = TiledStManHeader {
+            big_endian: false,
+            seq_nr: 0,
+            nrrow: 2,
+            col_data_types: vec![CasacoreDataType::TpFloat],
+            hypercolumn_name: "DATA".into(),
+            max_cache_size: 0,
+            nrdim: 2,
+            files: vec![Some(super::super::TsmFileInfo {
+                seq_nr: 0,
+                length: raw.len() as i64,
+            })],
+            cubes: vec![TsmCubeInfo {
+                values: casa_core::RecordValue::default(),
+                extensible: true,
+                cube_shape: vec![2, 2],
+                tile_shape: vec![2, 4],
+                file_seq_nr: 0,
+                file_offset: 0,
+            }],
+        };
+        let patches = BTreeMap::from([(
+            0usize,
+            vec![
+                SelectedCubeRow {
+                    out_idx: 0,
+                    pos_in_cube: 1,
+                },
+                SelectedCubeRow {
+                    out_idx: 1,
+                    pos_in_cube: 2, // inside row-tile padding!
+                },
+                SelectedCubeRow {
+                    out_idx: 2,
+                    pos_in_cube: 100, // beyond last tile
+                },
+            ],
+        )]);
+        let mut session = TileReadSession::default();
+        let out = load_selected_rows_from_touched_cubes_with_session(
+            dir.path(),
+            0,
+            &header,
+            0,
+            &test_col_desc("DATA"),
+            CasacoreDataType::TpFloat,
+            4,
+            3,
+            patches,
+            &mut session,
+        )
+        .expect("read with OOB rows");
+        assert!(out[0].is_some(), "in-bounds row must decode");
+        assert!(out[1].is_none(), "tile-padding OOB row must remain None");
+        assert!(out[2].is_none(), "far OOB row must remain None");
+    }
+
+    #[test]
+    fn selected_row_read_rejects_overflowing_cell_bytes_and_oob_target() {
+        let header = TiledStManHeader {
+            big_endian: false,
+            seq_nr: 0,
+            nrrow: 1,
+            col_data_types: vec![CasacoreDataType::TpFloat],
+            hypercolumn_name: "DATA".into(),
+            max_cache_size: 0,
+            nrdim: 3,
+            files: vec![],
+            cubes: vec![TsmCubeInfo {
+                values: casa_core::RecordValue::default(),
+                extensible: true,
+                cube_shape: vec![1 << 31, 1 << 31, 1],
+                tile_shape: vec![1 << 15, 1 << 15, 1],
+                file_seq_nr: 0,
+                file_offset: 0,
+            }],
+        };
+        assert!(
+            batch_buffers(
+                &header,
+                5,
+                &super::super::TiledVariant::Column {
+                    default_tile_shape: vec![1, 1, 1],
+                }
+            )
+            .is_err()
+        );
+        let patches = BTreeMap::from([(
+            0usize,
+            vec![SelectedCubeRow {
+                out_idx: 0,
+                pos_in_cube: 0,
+            }],
+        )]);
+        let mut session = TileReadSession::default();
+        let err = load_selected_rows_from_touched_cubes_with_session(
+            Path::new(""),
+            0,
+            &header,
+            0,
+            &test_col_desc("DATA"),
+            CasacoreDataType::TpFloat,
+            4,
+            1,
+            patches,
+            &mut session,
+        )
+        .expect_err("overflowing cell_bytes must fail cleanly");
+        assert!(err.to_string().contains("overflow"), "{err}");
+
+        // Out-of-bounds out_idx must return an error instead of panicking.
+        let small_header = TiledStManHeader {
+            cubes: vec![TsmCubeInfo {
+                values: casa_core::RecordValue::default(),
+                extensible: true,
+                cube_shape: vec![2, 1],
+                tile_shape: vec![2, 1],
+                file_seq_nr: 0,
+                file_offset: 0,
+            }],
+            ..header
+        };
+        let bad_out = BTreeMap::from([(
+            0usize,
+            vec![SelectedCubeRow {
+                out_idx: 3,
+                pos_in_cube: 0,
+            }],
+        )]);
+        let err = load_selected_rows_from_touched_cubes_with_session(
+            Path::new(""),
+            0,
+            &small_header,
+            0,
+            &test_col_desc("DATA"),
+            CasacoreDataType::TpFloat,
+            4,
+            1,
+            bad_out,
+            &mut session,
+        )
+        .expect_err("out-of-bounds out_idx must fail cleanly");
+        assert!(err.to_string().contains("output index"), "{err}");
     }
 }

@@ -246,11 +246,19 @@ impl StreamedScalarColumnReader {
     }
 
     fn value(&mut self, row: usize) -> Result<Option<ScalarValue>, StorageError> {
-        self.seek_to(row..row + 1)?;
-        let mut record = [0u8; 9];
+        let end = row.checked_add(1).ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "streamed scalar source {} row {row} exceeds {} rows",
+                self.path.display(),
+                self.row_count
+            ))
+        })?;
+        self.seek_to(row..end)?;
+        let mut record = [0u8; MAX_RECORD_BYTES];
+        self.next_row = usize::MAX;
         self.reader
             .read_exact(&mut record[..self.scalar_type.record_bytes()])?;
-        self.next_row = row + 1;
+        self.next_row = end;
         if record[0] == 0 {
             return Ok(None);
         }
@@ -291,14 +299,29 @@ impl StreamedScalarColumnReader {
         out: &mut Vec<u8>,
     ) -> Result<(), StorageError> {
         self.seek_to(rows.clone())?;
+        if rows.start == rows.end {
+            return Ok(());
+        }
         let record_bytes = self.scalar_type.record_bytes();
-        out.reserve_exact(rows.len() * (record_bytes - 1));
-        let undefined = [0u8; 8];
+        let needed = rows.len().checked_mul(record_bytes - 1).ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "streamed scalar source {} encoded byte count overflow",
+                self.path.display()
+            ))
+        })?;
+        out.try_reserve_exact(needed).map_err(|_| {
+            StorageError::FormatMismatch(format!(
+                "streamed scalar source {} encoded buffer exceeds available memory",
+                self.path.display()
+            ))
+        })?;
+        let undefined = [0u8; MAX_CELL_BYTES];
         let undefined = &undefined[..record_bytes - 1];
         let mut first = rows.start;
         while first < rows.end {
             let cells = (rows.end - first).min(SCALAR_BLOCK_CELLS);
             self.records.resize(cells * record_bytes, 0);
+            self.next_row = usize::MAX;
             self.reader.read_exact(&mut self.records)?;
             for record in self.records.chunks_exact(record_bytes) {
                 let payload = &record[1..];
@@ -313,13 +336,21 @@ impl StreamedScalarColumnReader {
                 }
             }
             first += cells;
+            self.next_row = first;
         }
-        self.next_row = rows.end;
         Ok(())
     }
 
     /// Position the reader at the first of `rows`, which must exist.
     fn seek_to(&mut self, rows: Range<usize>) -> Result<(), StorageError> {
+        if rows.start > rows.end {
+            return Err(StorageError::FormatMismatch(format!(
+                "streamed scalar source {} has inverted row range {}..{}",
+                self.path.display(),
+                rows.start,
+                rows.end
+            )));
+        }
         if rows.end > self.row_count {
             return Err(StorageError::FormatMismatch(format!(
                 "streamed scalar source {} row {} exceeds {} rows",
@@ -327,6 +358,9 @@ impl StreamedScalarColumnReader {
                 rows.end - 1,
                 self.row_count
             )));
+        }
+        if rows.start == rows.end {
+            return Ok(());
         }
         if rows.start != self.next_row {
             let offset = rows
@@ -338,7 +372,9 @@ impl StreamedScalarColumnReader {
                         self.path.display()
                     ))
                 })?;
+            self.next_row = usize::MAX;
             self.reader.seek(SeekFrom::Start(offset as u64))?;
+            self.next_row = rows.start;
         }
         Ok(())
     }
@@ -449,6 +485,7 @@ impl EncodedCells {
     ) -> Result<(), StorageError> {
         self.bytes.clear();
         self.ends.clear();
+        self.width = 0;
         let cells = rows.len();
         if sources.encoded_cells(column, rows.clone(), data_type, big_endian, &mut self.bytes)? {
             self.width = self.bytes.len() / cells.max(1);
@@ -491,11 +528,7 @@ pub(super) fn override_columns_for_group<'a>(
     row_count: usize,
     base_rows: &[RecordValue],
 ) -> Result<Option<ColumnSources<'a>>, StorageError> {
-    if !base_rows.is_empty()
-        && group_col_descs
-            .iter()
-            .any(|desc| desc.is_array || desc.is_record())
-    {
+    if !base_rows.is_empty() {
         return Ok(None);
     }
     let mut columns = Vec::with_capacity(group_col_descs.len());
@@ -503,10 +536,26 @@ pub(super) fn override_columns_for_group<'a>(
         let Some(override_value) = column_overrides.get(&desc.col_name) else {
             return Ok(None);
         };
+        let override_rows = match override_value {
+            ColumnOverride::Values(values) => Some(values.len()),
+            ColumnOverride::GeneratedScalar(column) => Some(column.row_count()),
+            ColumnOverride::GeneratedArray(column) => Some(column.row_count()),
+            ColumnOverride::StreamedScalar(column) => Some(column.row_count()),
+            ColumnOverride::Deferred => None,
+        };
+        if let Some(override_rows) = override_rows
+            && override_rows != row_count
+        {
+            return Err(StorageError::FormatMismatch(format!(
+                "column override {} has {override_rows} rows, expected {row_count}",
+                desc.col_name
+            )));
+        }
         if desc.is_array || desc.is_record() {
             if dm_kind == crate::table::DataManagerKind::StandardStMan
                 && let ColumnOverride::Values(values) = override_value
             {
+                validate_non_scalar_override_values(desc, values)?;
                 columns.push(ColumnSource::Cells(values));
                 continue;
             }
@@ -518,6 +567,30 @@ pub(super) fn override_columns_for_group<'a>(
         columns.push(source);
     }
     Ok(Some(ColumnSources { row_count, columns }))
+}
+
+fn validate_non_scalar_override_values(
+    desc: &ColumnDescContents,
+    values: &[Option<Value>],
+) -> Result<(), StorageError> {
+    for value in values.iter().flatten() {
+        if desc.is_array {
+            if !matches!(value, Value::Array(_)) {
+                return Err(StorageError::FormatMismatch(format!(
+                    "column override {} expected array values, found {:?}",
+                    desc.col_name,
+                    value.kind()
+                )));
+            }
+        } else if !matches!(value, Value::Record(_)) {
+            return Err(StorageError::FormatMismatch(format!(
+                "column override {} expected record values, found {:?}",
+                desc.col_name,
+                value.kind()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The source of scalar column `desc` from its override, or `None` for a
@@ -556,4 +629,91 @@ pub(super) fn scalar_column_source<'a>(
         }
         ColumnOverride::Deferred => return Ok(None),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::table::{DataManagerKind, StreamingScalarColumnWriter};
+    use casa_core::{PrimitiveType, RecordField};
+
+    fn scalar_desc(name: &str) -> ColumnDescContents {
+        ColumnDescContents {
+            class_name: "ScalarColumnDesc<Int>".to_string(),
+            col_name: name.to_string(),
+            comment: String::new(),
+            data_manager_type: "StandardStMan".to_string(),
+            data_manager_group: "SSM".to_string(),
+            data_type: CasacoreDataType::TpInt,
+            option: 0,
+            nrdim: 0,
+            shape: Vec::new(),
+            max_length: 0,
+            scalar_default: Default::default(),
+            keywords: RecordValue::default(),
+            is_array: false,
+            primitive_type: Some(PrimitiveType::Int32),
+        }
+    }
+
+    #[test]
+    fn streamed_reader_rejects_usize_max_and_inverted_range_without_desync() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("col.bin");
+        let mut writer =
+            StreamingScalarColumnWriter::create(&path, 3, StreamedScalarType::Int32).unwrap();
+        for v in [10, 20, 30] {
+            writer.push(Some(ScalarValue::Int32(v))).unwrap();
+        }
+        let col = writer.finish().unwrap();
+        let mut reader = StreamedScalarColumnReader::open(&col).unwrap();
+
+        assert!(reader.value(usize::MAX).is_err());
+        let mut encoded = Vec::new();
+        #[allow(clippy::reversed_empty_ranges)]
+        let inverted = 2..1;
+        assert!(reader.read_encoded(inverted, false, &mut encoded).is_err());
+        // Sequential read after rejected inverted range must still read row 0 cleanly.
+        assert_eq!(reader.value(0).unwrap(), Some(ScalarValue::Int32(10)));
+        assert_eq!(reader.value(1).unwrap(), Some(ScalarValue::Int32(20)));
+        assert_eq!(reader.value(2).unwrap(), Some(ScalarValue::Int32(30)));
+    }
+
+    #[test]
+    fn override_columns_for_group_defers_scalar_only_groups_with_base_rows_and_validates() {
+        let id = scalar_desc("ID");
+        let base_rows = vec![RecordValue::new(vec![RecordField::new(
+            "ID",
+            Value::Scalar(ScalarValue::Int32(7)),
+        )])];
+        let mut overrides = ColumnOverrides::for_row_count(1);
+        overrides.insert_values("ID", vec![None]);
+        assert!(
+            override_columns_for_group(
+                DataManagerKind::StandardStMan,
+                std::slice::from_ref(&id),
+                &overrides,
+                1,
+                &base_rows,
+            )
+            .unwrap()
+            .is_none()
+        );
+
+        let mut wrong_len = ColumnOverrides::for_row_count(2);
+        wrong_len.insert_values("ID", vec![Some(Value::Scalar(ScalarValue::Int32(1)))]);
+        assert!(
+            override_columns_for_group(DataManagerKind::StandardStMan, &[id], &wrong_len, 2, &[],)
+                .is_err()
+        );
+
+        let mut arr = scalar_desc("ARR");
+        arr.is_array = true;
+        let mut bad_kind = ColumnOverrides::for_row_count(1);
+        bad_kind.insert_values("ARR", vec![Some(Value::Scalar(ScalarValue::Int32(1)))]);
+        assert!(
+            override_columns_for_group(DataManagerKind::StandardStMan, &[arr], &bad_kind, 1, &[],)
+                .is_err()
+        );
+    }
 }

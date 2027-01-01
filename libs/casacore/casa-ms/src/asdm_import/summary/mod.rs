@@ -6,7 +6,7 @@ mod listsdm;
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, ErrorKind};
 use std::path::Path;
 
 use quick_xml::Reader;
@@ -61,8 +61,36 @@ pub(super) fn read_xml_table(root: &Path, name: &str) -> MsResult<Vec<XmlRow>> {
     let file = File::open(&xml_path).map_err(|error| {
         MsError::InvalidInput(format!("cannot open {}: {error}", xml_path.display()))
     })?;
+    read_xml_table_from_file(file, name)
+}
+
+pub(super) fn read_optional_xml_table(root: &Path, name: &str) -> MsResult<Vec<XmlRow>> {
+    let xml_path = root.join(format!("{name}.xml"));
+    let file = match File::open(&xml_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(MsError::InvalidInput(format!(
+                "cannot open {}: {error}",
+                xml_path.display()
+            )));
+        }
+    };
+    read_xml_table_from_file(file, name)
+}
+
+fn read_xml_table_from_file(file: File, name: &str) -> MsResult<Vec<XmlRow>> {
+    let meta = file
+        .metadata()
+        .map_err(|error| MsError::InvalidInput(format!("cannot stat {name}.xml: {error}")))?;
+    if !meta.is_file() {
+        return Err(MsError::InvalidInput(format!(
+            "{name}.xml is not a regular file"
+        )));
+    }
     let mut reader = Reader::from_reader(BufReader::new(file));
     let mut buffer = Vec::new();
+    let mut skip_buf = Vec::new();
     let row_tag = if name == "ASDM" { "Table" } else { "row" };
     let root_tag = if name == "ASDM" {
         "ASDM".to_string()
@@ -94,12 +122,17 @@ pub(super) fn read_xml_table(root: &Path, name: &str) -> MsResult<Vec<XmlRow>> {
                         "{name}.xml expected root element {root_tag}"
                     )));
                 }
-                return Ok(Vec::new());
+                opened = true;
+                closed = true;
             }
-            Event::Start(e) if row.is_none() && e.local_name().as_ref() == row_tag && !closed => {
+            Event::Start(e)
+                if opened && !closed && row.is_none() && e.local_name().as_ref() == row_tag =>
+            {
                 row = Some(XmlRow::default());
             }
-            Event::Empty(e) if row.is_none() && e.local_name().as_ref() == row_tag && !closed => {
+            Event::Empty(e)
+                if opened && !closed && row.is_none() && e.local_name().as_ref() == row_tag =>
+            {
                 rows.push(XmlRow::default());
             }
             Event::Start(e) if row.is_some() => {
@@ -118,50 +151,83 @@ pub(super) fn read_xml_table(root: &Path, name: &str) -> MsResult<Vec<XmlRow>> {
                     .fields
                     .insert(key, String::new());
             }
-            Event::Start(e) if !closed => {
+            Event::Start(e) if opened && !closed => {
                 let tag_name = e.name().into_inner().to_owned();
+                skip_buf.clear();
                 reader
-                    .read_to_end_into(quick_xml::name::QName(&tag_name), &mut Vec::new())
+                    .read_to_end_into(quick_xml::name::QName(&tag_name), &mut skip_buf)
                     .map_err(|error| MsError::InvalidInput(format!("{name}.xml: {error}")))?;
             }
-            Event::End(e) if e.local_name().as_ref() == row_tag => {
+            Event::Empty(_) if opened && !closed => {}
+            Event::End(e) if !closed && e.local_name().as_ref() == row_tag => {
                 rows.push(row.take().ok_or_else(|| {
                     MsError::InvalidInput(format!("{name}.xml unexpected </{row_tag}>"))
                 })?);
             }
-            Event::End(e) if e.local_name().as_ref() == root_tag => {
+            Event::End(e) if !closed && row.is_none() && e.local_name().as_ref() == root_tag => {
                 closed = true;
             }
             Event::Eof if closed => return Ok(rows),
             Event::Eof => {
                 return Err(MsError::InvalidInput(format!("truncated {name}.xml")));
             }
-            _ => {}
+            Event::DocType(_) => {
+                return Err(MsError::InvalidInput(format!(
+                    "{name}.xml DTD is not supported"
+                )));
+            }
+            Event::Comment(_) | Event::Decl(_) | Event::PI(_) => {}
+            Event::Text(text) if text.as_ref().trim_ascii().is_empty() => {}
+            Event::Start(_)
+            | Event::End(_)
+            | Event::Empty(_)
+            | Event::Text(_)
+            | Event::CData(_)
+            | Event::GeneralRef(_) => {
+                return Err(MsError::InvalidInput(format!(
+                    "unexpected XML content in {name}.xml"
+                )));
+            }
         }
     }
 }
 
-pub(super) fn read_optional_xml_table(root: &Path, name: &str) -> MsResult<Vec<XmlRow>> {
-    if !root.join(format!("{name}.xml")).is_file() {
-        return Ok(Vec::new());
+/// Index XML rows by trimmed string key column.
+pub(super) fn index_rows<'a>(
+    rows: &'a [XmlRow],
+    key: &str,
+    table: &str,
+) -> MsResult<BTreeMap<String, &'a XmlRow>> {
+    let mut map = BTreeMap::new();
+    for row in rows {
+        let id = row.get(key, table)?.trim().to_string();
+        map.insert(id, row);
     }
-    read_xml_table(root, name)
+    Ok(map)
 }
 
-/// Parse an ASDM space-delimited 1-D array (`"<ndim> <len> v0 v1 ..."`), returning the items.
+/// Parse an ASDM space-delimited array (`"<ndim> <dim0> ... v0 v1 ..."`), returning the items.
 pub(super) fn parse_asdm_1d_tokens(raw: &str) -> Vec<String> {
     let tokens = split_asdm_tokens(raw);
-    if tokens.len() < 2 {
+    let Some(first) = tokens.first() else {
         return Vec::new();
-    }
-    let Ok(rank) = tokens[0].parse::<usize>() else {
+    };
+    let Ok(rank) = first.parse::<usize>() else {
         return tokens;
     };
-    let offset = 1 + rank;
+    let Some(offset) = rank.checked_add(1) else {
+        return Vec::new();
+    };
     if offset > tokens.len() {
         return Vec::new();
     }
-    let count = tokens.get(1).and_then(|s| s.parse::<usize>().ok());
+    let count = (rank > 0)
+        .then(|| {
+            tokens[1..offset]
+                .iter()
+                .try_fold(1usize, |acc, s| acc.checked_mul(s.parse::<usize>().ok()?))
+        })
+        .flatten();
     let rest = &tokens[offset..];
     if let Some(n) = count
         && n <= rest.len()
@@ -170,6 +236,56 @@ pub(super) fn parse_asdm_1d_tokens(raw: &str) -> Vec<String> {
     } else {
         rest.to_vec()
     }
+}
+
+/// Parse up to 3 finite Cartesian coordinates from an ASDM numeric array.
+pub(super) fn parse_xyz(raw: &str) -> [f64; 3] {
+    let vals: Vec<f64> = parse_asdm_1d_tokens(raw)
+        .into_iter()
+        .filter_map(|s| s.parse::<f64>().ok().filter(|v| v.is_finite()))
+        .collect();
+    [
+        vals.first().copied().unwrap_or(0.0),
+        vals.get(1).copied().unwrap_or(0.0),
+        vals.get(2).copied().unwrap_or(0.0),
+    ]
+}
+
+/// Extract channel-0 frequency in Hz from a `SpectralWindow` row, falling back
+/// to `fallback_ref_freq` (or `refFreq` when `None`).
+pub(super) fn first_channel_hz(spw: &XmlRow, fallback_ref_freq: Option<f64>) -> f64 {
+    if let Some(raw) = spw.opt("chanFreqStart")
+        && let Ok(val) = raw.trim().parse::<f64>()
+    {
+        return val;
+    }
+    if let Some(raw) = spw.opt("chanFreqArray")
+        && let Some(first) = parse_asdm_1d_tokens(raw).first()
+        && let Ok(val) = first.parse::<f64>()
+    {
+        return val;
+    }
+    fallback_ref_freq.unwrap_or_else(|| {
+        spw.opt("refFreq")
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .unwrap_or(0.0)
+    })
+}
+
+/// Extract channel width in Hz from a `SpectralWindow` row.
+pub(super) fn channel_width_hz(spw: &XmlRow) -> f64 {
+    if let Some(raw) = spw.opt("chanWidth")
+        && let Ok(val) = raw.trim().parse::<f64>()
+    {
+        return val;
+    }
+    if let Some(raw) = spw.opt("chanWidthArray")
+        && let Some(first) = parse_asdm_1d_tokens(raw).first()
+        && let Ok(val) = first.parse::<f64>()
+    {
+        return val;
+    }
+    0.0
 }
 
 /// Tokenize an ASDM field preserving quoted items (stripping surrounding `"`).
@@ -241,4 +357,70 @@ fn mjd_to_ymd(mjd: i64) -> (i64, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = y + i64::from(m <= 2);
     (year, m as u32, d as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_asdm_1d_tokens_handles_overflow_rank_multidim_and_single_tokens() {
+        assert_eq!(
+            parse_asdm_1d_tokens(&format!("{} 1", usize::MAX)),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            parse_asdm_1d_tokens("2 1 2 0.5 -0.3"),
+            vec!["0.5".to_string(), "-0.3".to_string()]
+        );
+        assert_eq!(
+            parse_asdm_1d_tokens("1 2 \"a b\" c"),
+            vec!["a b".to_string(), "c".to_string()]
+        );
+        assert_eq!(
+            parse_asdm_1d_tokens("OBSERVE_TARGET"),
+            vec!["OBSERVE_TARGET".to_string()]
+        );
+        assert_eq!(parse_asdm_1d_tokens("1 0"), Vec::<String>::new());
+        assert_eq!(
+            parse_asdm_1d_tokens("0 a b"),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        assert_eq!(parse_xyz("1 3 NaN inf 42.0"), [42.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn read_xml_table_rejects_dtd_trailing_content_and_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Scan.xml"),
+            "<!DOCTYPE ScanTable><ScanTable/>",
+        )
+        .unwrap();
+        assert!(read_xml_table(dir.path(), "Scan").is_err());
+
+        std::fs::write(dir.path().join("Scan.xml"), "<ScanTable/><extra/>").unwrap();
+        assert!(read_xml_table(dir.path(), "Scan").is_err());
+
+        std::fs::write(dir.path().join("Scan.xml"), "<ScanTable></ScanTable>junk").unwrap();
+        assert!(read_xml_table(dir.path(), "Scan").is_err());
+
+        std::fs::write(dir.path().join("Scan.xml"), "<ScanTable/>").unwrap();
+        assert!(read_xml_table(dir.path(), "Scan").unwrap().is_empty());
+
+        assert!(
+            read_optional_xml_table(dir.path(), "Subscan")
+                .unwrap()
+                .is_empty()
+        );
+        std::fs::create_dir(dir.path().join("Subscan.xml")).unwrap();
+        assert!(read_optional_xml_table(dir.path(), "Subscan").is_err());
+    }
+
+    #[test]
+    fn format_asdm_ns_iso_handles_epoch_and_extreme_i64() {
+        assert_eq!(format_asdm_ns_iso(0), "1858-11-17T00:00:00.000000000");
+        assert!(!format_asdm_ns_iso(i64::MIN).is_empty());
+        assert!(!format_asdm_ns_iso(i64::MAX).is_empty());
+    }
 }

@@ -38,7 +38,7 @@ pub(crate) fn is_id_or_coordinate_column(private_keywords: &RecordValue, name: &
 
 /// Renames `old` to `new` across all hypercolumn definitions in `private_keywords`.
 pub(crate) fn rename_in_hypercolumns(private_keywords: &mut RecordValue, old: &str, new: &str) {
-    if old == new {
+    if old.is_empty() || old == new {
         return;
     }
     for field in private_keywords.fields_mut() {
@@ -55,17 +55,10 @@ pub(crate) fn rename_in_hypercolumns(private_keywords: &mut RecordValue, old: &s
             let Value::Array(ArrayValue::String(array)) = &mut list.value else {
                 continue;
             };
-            let mut names: Vec<String> = array.iter().cloned().collect();
-            let mut changed = false;
-            for entry in &mut names {
+            for entry in array.iter_mut() {
                 if entry == old {
                     *entry = new.to_string();
-                    changed = true;
                 }
-            }
-            if changed {
-                *array = ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[names.len()]), names)
-                    .expect("a vector's shape is its length");
             }
         }
     }
@@ -139,7 +132,7 @@ fn retain_hypercolumn_columns(private_keywords: &mut RecordValue, keep: impl Fn(
         .filter(|field| match &field.value {
             Value::Record(definition) => matches!(
                 definition.get("data"),
-                Some(Value::Array(array)) if array.shape().iter().product::<usize>() == 0
+                Some(Value::Array(array)) if array.shape().contains(&0)
             ),
             _ => false,
         })
@@ -159,6 +152,9 @@ pub(crate) fn matching_tiled_hypercolumn_name<'a>(
 ) -> Option<&'a str> {
     private_keywords.fields().iter().find_map(|field| {
         let name = field.name.strip_prefix(HYPERCOLUMN_PREFIX)?;
+        if name.is_empty() {
+            return None;
+        }
         let Value::Record(record) = &field.value else {
             return None;
         };
@@ -206,14 +202,22 @@ fn is_compatible_with_tiled_group(
         return false;
     }
 
+    let ndim = match record.get("ndim") {
+        Some(Value::Scalar(ScalarValue::UInt32(n))) if *n > 0 => *n as usize,
+        Some(Value::Scalar(ScalarValue::Int32(n))) if *n > 0 => *n as usize,
+        _ => return false,
+    };
+
     let coord_ok = match record.get("coord") {
         None => true,
-        Some(Value::Array(ArrayValue::String(names))) => names.iter().all(String::is_empty),
+        Some(Value::Array(ArrayValue::String(names))) => {
+            names.ndim() == 1 && names.len() <= ndim && names.iter().all(String::is_empty)
+        }
         Some(_) => false,
     };
     let id_ok = match record.get("id") {
         None => true,
-        Some(Value::Array(ArrayValue::String(names))) => names.is_empty(),
+        Some(Value::Array(ArrayValue::String(names))) => names.ndim() == 1 && names.is_empty(),
         Some(_) => false,
     };
     if !coord_ok || !id_ok {
@@ -223,7 +227,7 @@ fn is_compatible_with_tiled_group(
     let Some(Value::Array(ArrayValue::String(data_names))) = record.get("data") else {
         return false;
     };
-    if data_names.len() != group_columns.len() {
+    if data_names.ndim() != 1 || data_names.len() != group_columns.len() {
         return false;
     }
     let mut def_set = HashSet::with_capacity(data_names.len());
@@ -240,26 +244,20 @@ fn is_compatible_with_tiled_group(
         return false;
     }
 
-    let ndim = match record.get("ndim") {
-        Some(Value::Scalar(ScalarValue::UInt32(n))) if *n > 0 => *n as usize,
-        Some(Value::Scalar(ScalarValue::Int32(n))) if *n > 0 => *n as usize,
+    let expected_rank = match kind {
+        DataManagerKind::TiledCellStMan => ndim,
+        DataManagerKind::TiledColumnStMan | DataManagerKind::TiledShapeStMan => {
+            if ndim < 2 {
+                return false;
+            }
+            ndim - 1
+        }
         _ => return false,
     };
-    match kind {
-        DataManagerKind::TiledCellStMan => {
-            ndim >= 1
-                && group_columns
-                    .iter()
-                    .all(|col| col.nrdim <= 0 || ndim == col.nrdim as usize)
-        }
-        DataManagerKind::TiledColumnStMan | DataManagerKind::TiledShapeStMan => {
-            ndim >= 2
-                && group_columns
-                    .iter()
-                    .all(|col| col.nrdim <= 0 || ndim == col.nrdim as usize + 1)
-        }
-        _ => false,
-    }
+    group_columns.iter().all(|col| {
+        let shape_ok = col.shape.is_empty() || col.shape.len() == expected_rank;
+        shape_ok && (col.nrdim <= 0 || col.nrdim as usize == expected_rank)
+    })
 }
 
 #[cfg(test)]
@@ -492,6 +490,74 @@ mod tests {
         assert_eq!(
             cell_saved.get("KeepOtherPrivate"),
             Some(&Value::Scalar(ScalarValue::Int32(7)))
+        );
+    }
+
+    #[test]
+    fn rename_ignores_empty_placeholder_and_compatibility_enforces_axes_and_name() {
+        let mut keywords = RecordValue::new(vec![RecordField::new(
+            "Hypercolumn_HC",
+            hypercolumn_record(3, &["data"], Some(&["", "freq"]), None),
+        )]);
+        rename_in_hypercolumns(&mut keywords, "", "BROKEN");
+        let Value::Record(hc) = keywords.get("Hypercolumn_HC").unwrap() else {
+            panic!("expected hypercolumn record");
+        };
+        assert_eq!(hc.get("coord"), Some(&string_array(&["", "freq"])));
+
+        let c_data = col_desc("data", 2, true);
+        let cols = [&c_data];
+        let empty_name = RecordValue::new(vec![RecordField::new(
+            "Hypercolumn_",
+            hypercolumn_record(3, &["data"], None, None),
+        )]);
+        assert_eq!(
+            matching_tiled_hypercolumn_name(&empty_name, DataManagerKind::TiledShapeStMan, &cols),
+            None
+        );
+
+        let overlong_coord = RecordValue::new(vec![RecordField::new(
+            "Hypercolumn_TooManyCoords",
+            hypercolumn_record(3, &["data"], Some(&["", "", "", ""]), None),
+        )]);
+        assert_eq!(
+            matching_tiled_hypercolumn_name(
+                &overlong_coord,
+                DataManagerKind::TiledShapeStMan,
+                &cols
+            ),
+            None
+        );
+
+        let data_2d = ArrayValue::String(
+            ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[1, 1]), vec!["data".to_string()])
+                .unwrap(),
+        );
+        let matrix_data = RecordValue::new(vec![RecordField::new(
+            "Hypercolumn_Matrix",
+            Value::Record(RecordValue::new(vec![
+                RecordField::new("ndim", Value::Scalar(ScalarValue::UInt32(3))),
+                RecordField::new("data", Value::Array(data_2d)),
+            ])),
+        )]);
+        assert_eq!(
+            matching_tiled_hypercolumn_name(&matrix_data, DataManagerKind::TiledShapeStMan, &cols),
+            None
+        );
+
+        let mut unspecified_nrdim_3d = col_desc("data", -1, true);
+        unspecified_nrdim_3d.shape = vec![2, 4, 8];
+        let valid_3d_hc = RecordValue::new(vec![RecordField::new(
+            "Hypercolumn_Rank2Cell",
+            hypercolumn_record(3, &["data"], None, None),
+        )]);
+        assert_eq!(
+            matching_tiled_hypercolumn_name(
+                &valid_3d_hc,
+                DataManagerKind::TiledShapeStMan,
+                &[&unspecified_nrdim_3d]
+            ),
+            None
         );
     }
 }

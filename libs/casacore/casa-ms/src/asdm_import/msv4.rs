@@ -67,7 +67,13 @@ impl GridBudget {
     }
 
     fn charge(&mut self, bytes: usize) -> Result<()> {
-        let required = self.used.saturating_add(bytes);
+        let Some(required) = self.used.checked_add(bytes) else {
+            return Err(over_budget(
+                "ASDM MSv4 grids and catalogue",
+                usize::MAX,
+                self.limit,
+            ));
+        };
         if required > self.limit {
             return Err(over_budget(
                 "ASDM MSv4 grids and catalogue",
@@ -248,8 +254,19 @@ fn grids(
                     Entry::Vacant(slot) => {
                         let window = &metadata.windows[metadata.descriptions[description].window];
                         let vectors = 6 * size_of::<f64>();
-                        let bytes = window.frequencies.len().saturating_mul(vectors);
-                        budget.charge(PARTITION_BYTES.saturating_add(bytes))?;
+                        let bytes = window
+                            .frequencies
+                            .len()
+                            .checked_mul(vectors)
+                            .and_then(|v| PARTITION_BYTES.checked_add(v))
+                            .ok_or_else(|| {
+                                over_budget(
+                                    "ASDM MSv4 grids and catalogue",
+                                    usize::MAX,
+                                    budget.limit,
+                                )
+                            })?;
+                        budget.charge(bytes)?;
                         slot.insert(GridInputs::default())
                     }
                     Entry::Occupied(slot) => slot.into_mut(),
@@ -306,13 +323,22 @@ fn plan_chunks(budget: usize, catalogue: &Catalogue, grids: &Grids) -> Result<Ve
         let partition = catalogue.partition(PartitionId(index as u32));
         let baselines = grid.baselines.len();
         let cells = baselines
-            .saturating_mul(partition.frequencies_hz.len())
-            .saturating_mul(partition.correlations.len());
+            .checked_mul(partition.frequencies_hz.len())
+            .and_then(|v| v.checked_mul(partition.correlations.len()))
+            .ok_or_else(|| over_budget("ASDM MSv4 writer", usize::MAX, budget))?;
         // The writer materializes weights on disk over all channels. The
         // auxiliary scalars are UVW, time centroid and exposure per baseline.
-        let payload =
-            cells.saturating_mul(size_of::<Complex32>() + size_of::<f32>() + size_of::<bool>());
-        per_time.push(payload.saturating_add(baselines * 5 * size_of::<f64>()));
+        let payload = cells
+            .checked_mul(size_of::<Complex32>() + size_of::<f32>() + size_of::<bool>())
+            .ok_or_else(|| over_budget("ASDM MSv4 writer", usize::MAX, budget))?;
+        let aux = baselines
+            .checked_mul(5 * size_of::<f64>())
+            .ok_or_else(|| over_budget("ASDM MSv4 writer", usize::MAX, budget))?;
+        per_time.push(
+            payload
+                .checked_add(aux)
+                .ok_or_else(|| over_budget("ASDM MSv4 writer", usize::MAX, budget))?,
+        );
     }
     // Native, packed and compression buffers can coexist while writing one
     // complete chunk. Each interleaved dataset may also hold one unfinished
@@ -320,7 +346,9 @@ fn plan_chunks(budget: usize, catalogue: &Catalogue, grids: &Grids) -> Result<Ve
     // integration can use one-time chunks without reserving a held copy.
     const WRITING_BUFFERS: usize = 3;
     let largest = per_time.iter().copied().max().unwrap_or(0);
-    let minimum = largest.saturating_mul(WRITING_BUFFERS);
+    let minimum = largest
+        .checked_mul(WRITING_BUFFERS)
+        .ok_or_else(|| over_budget("ASDM MSv4 writer", usize::MAX, budget))?;
     let remaining = budget
         .checked_sub(minimum)
         .ok_or_else(|| over_budget("ASDM MSv4 writer", minimum, budget))?;
@@ -403,6 +431,23 @@ fn baseline([first, second]: [usize; 2]) -> OrderedBaseline {
     }
 }
 
+fn fill_sample_flags(dst: &mut [bool], products: usize, mask: super::flags::Mask) {
+    if mask.row {
+        dst.fill(true);
+        return;
+    }
+    if mask.products == 0 || products == 0 {
+        dst.fill(false);
+        return;
+    }
+    let pattern: [bool; 8] = std::array::from_fn(|product| mask.products & (1 << product) != 0);
+    let width = products.min(pattern.len());
+    for channel in dst.chunks_exact_mut(products) {
+        channel[..width].copy_from_slice(&pattern[..width]);
+        channel[width..].fill(false);
+    }
+}
+
 #[derive(Default)]
 struct Buffers {
     cell: Vec<Complex32>,
@@ -459,12 +504,11 @@ impl Buffers {
                 .map_err(|_| invalid("an ASDM replayed baseline is outside its grid"))?;
             let start = sample * cell_count;
             arrays.values[start..start + cell_count].copy_from_slice(row.values);
-            for (index, flag) in arrays.flags[start..start + cell_count]
-                .iter_mut()
-                .enumerate()
-            {
-                *flag = row.mask.row || row.mask.products & (1 << (index % products)) != 0;
-            }
+            fill_sample_flags(
+                &mut arrays.flags[start..start + cell_count],
+                products,
+                row.mask,
+            );
             self.had_row_flags |= row.mask.row;
             arrays.weights[sample * products..(sample + 1) * products].fill(row.weight);
             arrays.uvw[sample * 3..(sample + 1) * 3].copy_from_slice(&row.uvw);
@@ -483,7 +527,48 @@ impl Buffers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::asdm_import::{OutputFormat, metadata, pipeline_tests};
+    use crate::asdm_import::{OutputFormat, flags::Mask, metadata, pipeline_tests};
+
+    #[test]
+    fn fill_sample_flags_handles_more_than_eight_products_and_clears_padding() {
+        let mut flags = vec![true; 20];
+        fill_sample_flags(
+            &mut flags,
+            10,
+            Mask {
+                products: 0b1000_0001,
+                row: false,
+            },
+        );
+        assert!(flags[0] && flags[7] && flags[10] && flags[17]);
+        for i in [1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13, 14, 15, 16, 18, 19] {
+            assert!(!flags[i], "expected product index {i} unflagged");
+        }
+
+        fill_sample_flags(
+            &mut flags,
+            10,
+            Mask {
+                products: 0,
+                row: true,
+            },
+        );
+        assert!(flags.iter().all(|&f| f));
+
+        fill_sample_flags(&mut flags, 10, Mask::default());
+        assert!(flags.iter().all(|&f| !f));
+    }
+
+    #[test]
+    fn grid_budget_rejects_usize_overflow_even_at_max_limit() {
+        let mut budget = GridBudget::new(usize::MAX);
+        budget.charge(usize::MAX - 10).unwrap();
+        let err = budget.charge(11).unwrap_err();
+        assert!(matches!(
+            err,
+            casa_observation::ObservationError::OverBudget { .. }
+        ));
+    }
 
     #[test]
     #[ignore = "requires the public EVLA ASDM fixture"]

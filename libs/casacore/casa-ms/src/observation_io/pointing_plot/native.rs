@@ -7,7 +7,7 @@ use casa_tables::{
     SelectedArray2DCellsMut,
 };
 
-use super::{Acquisition, PointingPlot, grant, single_track};
+use super::{Acquisition, PointingPlot, grant, grant_sum, single_track};
 use crate::observation_io::{ObservationError, update::storage};
 use crate::selection::{MsSelection, resolve_casa_row_indices};
 use crate::subtables::direction_radians;
@@ -32,20 +32,27 @@ pub(super) fn read(
     let Some((antenna, antenna_label)) = named_antenna(ms, name)? else {
         return Ok(None);
     };
+    let Ok(antenna_row) = i32::try_from(antenna.0) else {
+        return Ok(None);
+    };
     // The native iterator orders by observation, array, scan, state, field,
-    // DD and finally TIME. This projection admits only one used DD/session.
+    // DD and finally TIME. This projection admits only one used DD/session
+    // and autocorrelations of the named antenna.
     let mut description = Vec::new();
+    let mut antenna1 = Vec::new();
+    let mut antenna2 = Vec::new();
     let mut times = Vec::new();
     let mut key_columns: [Vec<i32>; 5] = Default::default();
-    let per_row = 6 * size_of::<i32>()
+    let scan_per_row = size_of::<[i32; 8]>()
         + 2 * size_of::<f64>()
         + 2 * size_of::<usize>()
         + size_of::<Acquisition>();
-    let retained = rows
-        .len()
-        .saturating_mul(per_row)
-        .saturating_add(antenna_label.capacity());
-    grant(retained, budget)?;
+    grant(
+        rows.len()
+            .saturating_mul(scan_per_row)
+            .saturating_add(antenna_label.capacity()),
+        budget,
+    )?;
     let [observation, array, scan, state, field] = &mut key_columns;
     let main = ms.main_table();
     main.required_scalar_columns_for_rows_into(
@@ -57,18 +64,33 @@ pub(super) fn read(
             Scalar::new("STATE_ID", Column::Int32(state)),
             Scalar::new("FIELD_ID", Column::Int32(field)),
             Scalar::new("DATA_DESC_ID", Column::Int32(&mut description)),
+            Scalar::new("ANTENNA1", Column::Int32(&mut antenna1)),
+            Scalar::new("ANTENNA2", Column::Int32(&mut antenna2)),
             Scalar::new("TIME", Column::Float64(&mut times)),
         ],
     )
     .map_err(storage)?;
-    let Some(description) = one_id(&description) else {
+    if antenna1.iter().any(|&id| id != antenna_row) || antenna2.iter().any(|&id| id != antenna_row)
+    {
+        return Ok(None);
+    }
+    let Some(description_id) = one_id(&description) else {
         return Ok(None);
     };
     let Some(observation) = one_id(&key_columns[0]) else {
         return Ok(None);
     };
-    let window = dd.spectral_window_id(description).map_err(storage)?;
-    let pol = dd.polarization_id(description).map_err(storage)?;
+    drop((description, antenna1, antenna2));
+    let retained_per_row = 5 * size_of::<i32>()
+        + 2 * size_of::<f64>()
+        + 2 * size_of::<usize>()
+        + size_of::<Acquisition>();
+    let retained = rows
+        .len()
+        .saturating_mul(retained_per_row)
+        .saturating_add(antenna_label.capacity());
+    let window = dd.spectral_window_id(description_id).map_err(storage)?;
+    let pol = dd.polarization_id(description_id).map_err(storage)?;
     let (Ok(window), Ok(pol)) = (u32::try_from(window), usize::try_from(pol)) else {
         return Ok(None);
     };
@@ -84,18 +106,17 @@ pub(super) fn read(
     else {
         return Ok(None);
     };
-    let retained = retained
-        .saturating_add(frequencies.capacity().saturating_mul(size_of::<f64>()))
-        .saturating_add(correlations.capacity().saturating_mul(size_of::<i32>()));
-    let Some((pointing, pointing_bytes)) = track(ms, antenna, budget.saturating_sub(retained))?
+    let (channel_count, correlation_count) = (frequencies.len(), correlations.len());
+    drop((frequencies, correlations));
+    let Some((pointing, pointing_bytes)) = track(ms, antenna, antenna_row, retained, budget)?
     else {
         return Ok(None);
     };
-    let retained = retained.saturating_add(pointing_bytes);
+    let retained = grant_sum(retained, pointing_bytes, budget)?;
     let Some(usable) = display_rows(
         main,
         &rows,
-        [correlations.len(), frequencies.len()],
+        [correlation_count, channel_count],
         retained,
         budget,
     )?
@@ -150,8 +171,11 @@ fn named_antenna(
             if found.is_some() {
                 return Ok(None);
             }
+            let Ok(antenna_id) = u32::try_from(id) else {
+                return Ok(None);
+            };
             let station = antennas.station(id).map_err(storage)?;
-            found = Some((AntennaId(id as u32), format!("{candidate}@{station}")));
+            found = Some((AntennaId(antenna_id), format!("{candidate}@{station}")));
         }
     }
     Ok(found)
@@ -169,6 +193,8 @@ fn one_id(values: &[i32]) -> Option<usize> {
 fn track(
     ms: &MeasurementSet,
     antenna: AntennaId,
+    antenna_row: i32,
+    retained: usize,
     budget: usize,
 ) -> Result<Option<(AntennaPointing, usize)>, ObservationError> {
     let observation = ms.observation().map_err(storage)?;
@@ -190,7 +216,7 @@ fn track(
     let mut domain = SelectedPointingQueryDomain::builder();
     for time in [-f64::MAX, f64::MAX] {
         domain
-            .observe_row(antenna.0 as i32, antenna.0 as i32, time)
+            .observe_row(antenna_row, antenna_row, time)
             .map_err(storage)?;
     }
     let domain = domain
@@ -204,14 +230,12 @@ fn track(
         return Ok(None);
     }
     let rows = bound.source_rows_scanned().min(1 << 16);
-    let plan = PointingReadPlan::new(rows, 1, budget.max(1)).map_err(storage)?;
-    grant(
-        bound
-            .construction_peak_bytes()
-            .saturating_add(bound.retained_bytes())
-            .saturating_add(rows.saturating_mul(scan_bytes)),
-        budget,
-    )?;
+    let pointing_bytes = bound
+        .construction_peak_bytes()
+        .saturating_add(bound.retained_bytes())
+        .saturating_add(rows.saturating_mul(scan_bytes));
+    grant_sum(retained, pointing_bytes, budget)?;
+    let plan = PointingReadPlan::new(rows, 1, (budget - retained).max(1)).map_err(storage)?;
     let catalogue = match ms.prepare_selected_pointing_catalog(
         PointingDirectionColumn::Direction,
         &domain,
@@ -239,13 +263,20 @@ fn display_rows(
     let column = main.column_accessor("FLAG").map_err(storage)?;
     let cell = correlations.saturating_mul(channels);
     let footprint = main.selected_cell_read_footprint("FLAG");
-    let fixed = retained
-        .saturating_add(column.array_cell_read_buffer_bytes().map_err(storage)?)
-        .saturating_add(footprint.staging_fixed_bytes(cell).unwrap_or(usize::MAX));
+    let fixed = grant_sum(
+        retained,
+        column.array_cell_read_buffer_bytes().map_err(storage)?,
+        budget,
+    )?;
+    let fixed = grant_sum(
+        fixed,
+        footprint.staging_fixed_bytes(cell).unwrap_or(usize::MAX),
+        budget,
+    )?;
     let per_row = cell
         .saturating_add(footprint.staging_bytes_per_row(cell).unwrap_or(usize::MAX))
         .saturating_add(size_of::<[usize; 8]>());
-    grant(fixed.saturating_add(per_row), budget)?;
+    grant_sum(fixed, per_row, budget)?;
     let block =
         ((budget - fixed).min(crate::TARGET_BATCH_BYTES.max(per_row)) / per_row).min(rows.len());
     let mut flags = Vec::new();
@@ -284,4 +315,108 @@ fn display_rows(
         );
     }
     Ok(Some(usable))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::SubtableId;
+    use casa_core::{ArrayValue, RecordValue, ScalarValue, Value};
+    use flate2::read::GzDecoder;
+
+    fn alma_ms_from_trial(root: &std::path::Path) -> (MeasurementSet, String, String) {
+        let archive = include_bytes!("../../../tests/fixtures/ms_trial/ms_trial.ms.tgz");
+        tar::Archive::new(GzDecoder::new(archive.as_slice()))
+            .unpack(root)
+            .expect("unpack ms_trial.ms");
+        let mut ms = MeasurementSet::open(root.join("ms_trial.ms")).expect("open MS");
+        let ant0 = ms.antenna().expect("antenna").name(0).expect("ant0");
+        let ant1 = ms.antenna().expect("antenna").name(1).expect("ant1");
+        ms.subtable_mut(SubtableId::Observation)
+            .expect("observation")
+            .cell_accessor_mut(0, "TELESCOPE_NAME")
+            .expect("telescope cell")
+            .set(Value::Scalar(ScalarValue::String("ALMA".into())))
+            .expect("set ALMA");
+        // Make row 0 an autocorrelation of ant0 and row 1 an autocorrelation of ant1;
+        // row 2 remains a cross-correlation (ant0, ant2).
+        for (row, col, val) in [
+            (0, "ANTENNA1", 0),
+            (0, "ANTENNA2", 0),
+            (1, "ANTENNA1", 1),
+            (1, "ANTENNA2", 1),
+        ] {
+            ms.main_table_mut()
+                .cell_accessor_mut(row, col)
+                .expect("ant cell")
+                .set(Value::Scalar(ScalarValue::Int32(val)))
+                .expect("set ant");
+        }
+        let pointing = ms.subtable_mut(SubtableId::Pointing).expect("pointing");
+        for step in 0..4 {
+            let t = 4_900_000_000.0 + f64::from(step);
+            let dir = Value::Array(ArrayValue::Float64(
+                ndarray::ArrayD::from_shape_vec(vec![2, 1], vec![0.1, 0.2]).expect("shape"),
+            ));
+            let mut row = RecordValue::new(Vec::new());
+            row.upsert("ANTENNA_ID", Value::Scalar(ScalarValue::Int32(0)));
+            row.upsert("TIME", Value::Scalar(ScalarValue::Float64(t)));
+            row.upsert("INTERVAL", Value::Scalar(ScalarValue::Float64(1.0)));
+            row.upsert("NAME", Value::Scalar(ScalarValue::String(String::new())));
+            row.upsert("NUM_POLY", Value::Scalar(ScalarValue::Int32(0)));
+            row.upsert("TIME_ORIGIN", Value::Scalar(ScalarValue::Float64(t)));
+            row.upsert("DIRECTION", dir.clone());
+            row.upsert("TARGET", dir);
+            row.upsert("TRACKING", Value::Scalar(ScalarValue::Bool(true)));
+            pointing.add_row(row).expect("add pointing row");
+        }
+        ms.subtable_mut(SubtableId::Observation)
+            .expect("observation")
+            .flush()
+            .expect("flush observation");
+        ms.subtable_mut(SubtableId::Pointing)
+            .expect("pointing")
+            .flush()
+            .expect("flush pointing");
+        ms.main_table_mut().flush().expect("flush main");
+        drop(ms);
+        let ms = MeasurementSet::open(root.join("ms_trial.ms")).expect("reopen MS");
+        (ms, ant0, ant1)
+    }
+
+    #[test]
+    fn read_native_rejects_selection_with_cross_or_other_antenna_rows() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let (ms, ant0, ant1) = alma_ms_from_trial(dir.path());
+        // Selecting ant1&&& while asking for ant0 must not emit ant1's rows as ant0.
+        let ant1_only = MsSelection {
+            antenna: Some(format!("{ant1}&&&")),
+            ..MsSelection::default()
+        };
+        assert!(
+            read(&ms, &ant1_only, &ant0, 64 << 20)
+                .expect("mismatched antenna selection")
+                .is_none()
+        );
+        // Selecting a cross-correlation containing ant0 must return None.
+        let cross = MsSelection {
+            antenna: Some(format!("{ant0}&{ant1}")),
+            ..MsSelection::default()
+        };
+        assert!(
+            read(&ms, &cross, &ant0, 64 << 20)
+                .expect("cross-correlation selection")
+                .is_none()
+        );
+        // Matching ant0&&& succeeds and returns only ant0's autocorrelation.
+        let ant0_only = MsSelection {
+            antenna: Some(format!("{ant0}&&&")),
+            ..MsSelection::default()
+        };
+        let plot = read(&ms, &ant0_only, &ant0, 64 << 20)
+            .expect("matched selection")
+            .expect("single-window ant0 autocorrelation");
+        assert_eq!(plot.antenna, 0);
+        assert_eq!(plot.acquisitions.len(), 1);
+    }
 }

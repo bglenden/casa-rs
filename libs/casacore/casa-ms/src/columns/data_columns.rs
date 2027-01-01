@@ -51,8 +51,7 @@ impl<'a> DataColumn<'a> {
 
     /// Return the shape of the data in the given row.
     pub fn shape(&self, row: usize) -> MsResult<Vec<usize>> {
-        let arr = get_array(self.table, row, self.column)?;
-        Ok(arr.shape().to_vec())
+        super::array_cell_shape(self.table, row, self.column)
     }
 
     /// The column name.
@@ -84,8 +83,7 @@ impl<'a> FloatDataColumn<'a> {
 
     /// Return the shape of the data in the given row.
     pub fn shape(&self, row: usize) -> MsResult<Vec<usize>> {
-        let arr = get_array(self.table, row, "FLOAT_DATA")?;
-        Ok(arr.shape().to_vec())
+        super::array_cell_shape(self.table, row, "FLOAT_DATA")
     }
 }
 
@@ -137,8 +135,7 @@ impl<'a> DataColumnMut<'a> {
 
     /// Return the shape of the data in the given row.
     pub fn shape(&self, row: usize) -> MsResult<Vec<usize>> {
-        let arr = get_array(self.table, row, self.column)?;
-        Ok(arr.shape().to_vec())
+        super::array_cell_shape(self.table, row, self.column)
     }
 
     /// The column name.
@@ -229,5 +226,36 @@ mod tests {
         };
         assert_eq!(data[[0, 0]], Complex32::new(0.0, 1.0));
         assert_eq!(data[[1, 3]], Complex32::new(7.0, 1.0));
+    }
+
+    #[test]
+    fn data_shape_reports_undefined_cell_as_column_not_found() {
+        let schemas = MeasurementSetBuilder::new()
+            .with_main_column(OptionalMainColumn::Data)
+            .build_schemas()
+            .unwrap();
+        let fields = schemas
+            .main
+            .columns()
+            .iter()
+            .filter(|column| column.name() != "DATA")
+            .map(|column| {
+                RecordField::new(
+                    column.name(),
+                    crate::test_helpers::default_value(column.name()),
+                )
+            })
+            .collect();
+        let mut table = Table::with_schema(schemas.main);
+        table.add_row(RecordValue::new(fields)).unwrap();
+
+        let col = DataColumn::data(&table).unwrap();
+        assert!(matches!(
+            col.shape(0),
+            Err(MsError::Table(casa_tables::TableError::ColumnNotFound {
+                row_index: 0,
+                column,
+            })) if column == "DATA"
+        ));
     }
 }

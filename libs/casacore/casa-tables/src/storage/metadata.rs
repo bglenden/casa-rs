@@ -69,7 +69,41 @@ pub(crate) fn extract_dm_info(
 
 const MAX_VIRTUAL_TABLE_NESTING: usize = 64;
 
-fn enter_virtual_table(
+pub(super) fn table_control_path(table_path: &Path) -> Result<PathBuf, StorageError> {
+    if !table_path.exists() {
+        return Err(StorageError::MissingPath(table_path.to_path_buf()));
+    }
+    let control_path = table_path.join(TABLE_CONTROL_FILE);
+    if !control_path.is_file() {
+        return Err(StorageError::MissingControlFile(control_path));
+    }
+    Ok(control_path)
+}
+
+pub(super) fn checked_row_count(
+    table_dat: &TableDatContents,
+    table_path: &Path,
+    row_hint: Option<u64>,
+) -> Result<usize, StorageError> {
+    let rows = table_dat.effective_row_count(table_path, row_hint);
+    usize::try_from(rows).map_err(|_| {
+        StorageError::FormatMismatch(format!("table row count {rows} overflows usize"))
+    })
+}
+
+pub(super) fn table_col_desc(
+    table_dat: &TableDatContents,
+    desc_idx: usize,
+) -> Result<&table_control::ColumnDescContents, StorageError> {
+    table_dat.table_desc.columns.get(desc_idx).ok_or_else(|| {
+        StorageError::FormatMismatch(format!(
+            "column descriptor index {desc_idx} out of range ({} columns)",
+            table_dat.table_desc.columns.len()
+        ))
+    })
+}
+
+pub(super) fn enter_virtual_table(
     table_path: &Path,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<PathBuf, StorageError> {
@@ -90,6 +124,37 @@ impl CompositeStorage {
         extract_dm_info(table_path, table_dat)
     }
 
+    pub(super) fn load_ref_visited(
+        &self,
+        table_path: &Path,
+        ref_dat: &RefTableDatContents,
+        metadata_only: bool,
+        visited: &mut HashSet<PathBuf>,
+    ) -> Result<StorageSnapshot, StorageError> {
+        let real = enter_virtual_table(table_path, visited)?;
+        let result =
+            self.load_ref_table_projected_visited(table_path, ref_dat, metadata_only, visited);
+        visited.remove(&real);
+        result
+    }
+
+    pub(super) fn load_concat_visited(
+        &self,
+        table_path: &Path,
+        concat_dat: &table_control::ConcatTableDatContents,
+        metadata_only: bool,
+        visited: &mut HashSet<PathBuf>,
+    ) -> Result<StorageSnapshot, StorageError> {
+        let real = enter_virtual_table(table_path, visited)?;
+        let result = if metadata_only {
+            self.load_concat_metadata_with_visited(table_path, concat_dat, visited)
+        } else {
+            self.load_concat_table_with_visited(table_path, concat_dat, visited)
+        };
+        visited.remove(&real);
+        result
+    }
+
     pub(crate) fn load_with_row_hint(
         &self,
         table_path: &Path,
@@ -104,31 +169,16 @@ impl CompositeStorage {
         row_hint: Option<u64>,
         visited: &mut HashSet<PathBuf>,
     ) -> Result<StorageSnapshot, StorageError> {
-        if !table_path.exists() {
-            return Err(StorageError::MissingPath(table_path.to_path_buf()));
-        }
-
-        let control_path = table_path.join(TABLE_CONTROL_FILE);
-        if !control_path.is_file() {
-            return Err(StorageError::MissingControlFile(control_path));
-        }
-
+        let control_path = table_control_path(table_path)?;
         match read_table_dat_dispatch(&control_path)? {
             TableDatResult::Plain(table_dat) => {
                 self.load_plain_table_filtered(table_path, &table_dat, row_hint, None)
             }
             TableDatResult::Ref(ref_dat) => {
-                let real = enter_virtual_table(table_path, visited)?;
-                let result =
-                    self.load_ref_table_projected_visited(table_path, &ref_dat, false, visited);
-                visited.remove(&real);
-                result
+                self.load_ref_visited(table_path, &ref_dat, false, visited)
             }
             TableDatResult::Concat(concat_dat) => {
-                let real = enter_virtual_table(table_path, visited)?;
-                let result = self.load_concat_table_with_visited(table_path, &concat_dat, visited);
-                visited.remove(&real);
-                result
+                self.load_concat_visited(table_path, &concat_dat, false, visited)
             }
         }
     }
@@ -139,15 +189,7 @@ impl CompositeStorage {
         columns: &[&str],
         row_hint: Option<u64>,
     ) -> Result<StorageSnapshot, StorageError> {
-        if !table_path.exists() {
-            return Err(StorageError::MissingPath(table_path.to_path_buf()));
-        }
-
-        let control_path = table_path.join(TABLE_CONTROL_FILE);
-        if !control_path.is_file() {
-            return Err(StorageError::MissingControlFile(control_path));
-        }
-
+        let control_path = table_control_path(table_path)?;
         let requested_columns: HashSet<&str> = columns.iter().copied().collect();
         let mut snapshot = match read_table_dat_dispatch(&control_path)? {
             TableDatResult::Plain(table_dat) => self.load_plain_table_filtered(
@@ -155,24 +197,24 @@ impl CompositeStorage {
                 &table_dat,
                 row_hint,
                 Some(&requested_columns),
-            ),
-            TableDatResult::Ref(_) | TableDatResult::Concat(_) => {
-                let mut snapshot = self.load_with_row_hint(table_path, row_hint)?;
-                for row in &mut snapshot.rows {
-                    *row = RecordValue::new(
-                        row.fields()
-                            .iter()
-                            .filter(|field| requested_columns.contains(field.name.as_str()))
-                            .cloned()
-                            .collect(),
-                    );
-                }
+            )?,
+            TableDatResult::Ref(ref_dat) => {
+                let mut snapshot =
+                    self.load_ref_visited(table_path, &ref_dat, false, &mut HashSet::new())?;
                 for undefined in &mut snapshot.undefined_cells {
                     undefined.retain(|column| requested_columns.contains(column.as_str()));
                 }
-                Ok(snapshot)
+                snapshot
             }
-        }?;
+            TableDatResult::Concat(concat_dat) => {
+                let mut snapshot =
+                    self.load_concat_visited(table_path, &concat_dat, false, &mut HashSet::new())?;
+                for undefined in &mut snapshot.undefined_cells {
+                    undefined.retain(|column| requested_columns.contains(column.as_str()));
+                }
+                snapshot
+            }
+        };
         for row in &mut snapshot.rows {
             *row = reorder_row_to_requested_columns(row, columns);
         }
@@ -226,13 +268,7 @@ impl CompositeStorage {
                 table_path.display(),
             );
         }
-        let control_path = table_path.join(TABLE_CONTROL_FILE);
-        if !table_path.exists() {
-            return Err(StorageError::MissingPath(table_path.to_path_buf()));
-        }
-        if !control_path.exists() {
-            return Err(StorageError::MissingControlFile(control_path));
-        }
+        let control_path = table_control_path(table_path)?;
         if profile_open {
             tracing::debug!(target: TABLE_OPEN_PROFILE,
                 "table_open_profile path={} stage=storage_load_metadata_only/check_paths elapsed_s={:.3}",
@@ -264,17 +300,10 @@ impl CompositeStorage {
                 Ok(snapshot)
             }
             TableDatResult::Ref(reference) => {
-                let real = enter_virtual_table(table_path, visited)?;
-                let result =
-                    self.load_ref_table_projected_visited(table_path, &reference, true, visited);
-                visited.remove(&real);
-                result
+                self.load_ref_visited(table_path, &reference, true, visited)
             }
             TableDatResult::Concat(concat) => {
-                let real = enter_virtual_table(table_path, visited)?;
-                let result = self.load_concat_metadata_with_visited(table_path, &concat, visited);
-                visited.remove(&real);
-                result
+                self.load_concat_visited(table_path, &concat, true, visited)
             }
         }
     }
@@ -298,20 +327,16 @@ impl CompositeStorage {
         row_hint: Option<u64>,
         requested_columns: Option<&HashSet<&str>>,
     ) -> Result<LoadedPlainRows, StorageError> {
-        let nrrow = table_dat.effective_row_count(table_path, row_hint) as usize;
+        let nrrow = checked_row_count(table_dat, table_path, row_hint)?;
 
-        let mut rows: Vec<RecordValue> = (0..nrrow).map(|_| RecordValue::default()).collect();
-        let mut undefined_cells: Vec<HashSet<String>> =
-            (0..nrrow).map(|_| HashSet::new()).collect();
-
-        // Pass 1: Load stored columns from storage managers.
+        // Pre-validate active physical managers, data-file presence, and
+        // descriptor indices before allocating `nrrow` row slots so a corrupt
+        // header cannot abort the process with OOM before returning an error.
+        let mut active_managers = Vec::new();
         for dm in &table_dat.column_set.data_managers {
             if is_virtual_engine(&dm.type_name) {
                 continue; // Handled in pass 2.
             }
-
-            let data_path = table_path.join(format!("{}{}", TABLE_DATA_FILE_PREFIX, dm.seq_nr));
-
             let all_bound_cols: Vec<(usize, &_)> = table_dat
                 .column_set
                 .columns
@@ -327,19 +352,54 @@ impl CompositeStorage {
                         .is_none_or(|requested| requested.contains(pc.original_name.as_str()))
                 })
                 .collect();
-
             if bound_cols.is_empty() {
                 continue;
             }
+            for &(desc_idx, _) in &all_bound_cols {
+                let _ = table_col_desc(table_dat, desc_idx)?;
+            }
+            let data_path = table_path.join(format!("{}{}", TABLE_DATA_FILE_PREFIX, dm.seq_nr));
+            match dm.type_name.as_str() {
+                "StManAipsIO" | "StandardStMan" | "IncrementalStMan" => {
+                    if !data_file::DataFile::is_file(&data_path) {
+                        return Err(StorageError::MissingDataFile(data_path));
+                    }
+                }
+                asdm_stman::TYPE
+                | "TiledColumnStMan"
+                | "TiledShapeStMan"
+                | "TiledCellStMan"
+                | "TiledDataStMan" => {}
+                other => {
+                    return Err(StorageError::UnsupportedDataManager(other.to_string()));
+                }
+            }
+            active_managers.push((dm, data_path, all_bound_cols, bound_cols));
+        }
 
+        let mut rows: Vec<RecordValue> = Vec::new();
+        rows.try_reserve_exact(nrrow).map_err(|_| {
+            StorageError::FormatMismatch(format!(
+                "table row count {nrrow} exceeds available memory"
+            ))
+        })?;
+        rows.resize_with(nrrow, RecordValue::default);
+
+        let mut undefined_cells: Vec<HashSet<String>> = Vec::new();
+        undefined_cells.try_reserve_exact(nrrow).map_err(|_| {
+            StorageError::FormatMismatch(format!(
+                "table row count {nrrow} exceeds available memory"
+            ))
+        })?;
+        undefined_cells.resize_with(nrrow, HashSet::new);
+
+        // Pass 1: Load stored columns from storage managers.
+        for (dm, data_path, all_bound_cols, bound_cols) in active_managers {
             match dm.type_name.as_str() {
                 asdm_stman::TYPE => {
                     asdm_stman::fill_rows(table_dat, dm.seq_nr, &bound_cols, &mut rows)?
                 }
                 "StManAipsIO" => {
-                    if !data_file::DataFile::is_file(&data_path) {
-                        return Err(StorageError::MissingDataFile(data_path));
-                    }
                     load_stman_aipsio_columns(
                         &data_path,
                         &table_dat.table_desc.columns,
@@ -359,9 +419,6 @@ impl CompositeStorage {
                     })?;
                 }
                 "StandardStMan" => {
-                    if !data_file::DataFile::is_file(&data_path) {
-                        return Err(StorageError::MissingDataFile(data_path));
-                    }
                     load_ssm_columns(
                         &data_path,
                         &dm.data,
@@ -381,9 +438,6 @@ impl CompositeStorage {
                     })?;
                 }
                 "IncrementalStMan" => {
-                    if !data_file::DataFile::is_file(&data_path) {
-                        return Err(StorageError::MissingDataFile(data_path));
-                    }
                     load_ism_columns(
                         &data_path,
                         &dm.data,
@@ -469,17 +523,16 @@ impl CompositeStorage {
             let mut snapshot =
                 self.load_plain_table_filtered(table_path, table_dat, row_hint, None)?;
             for row in &mut snapshot.rows {
-                *row = RecordValue::new(
-                    row.fields()
-                        .iter()
-                        .filter(|field| requested_columns.contains(field.name.as_str()))
-                        .cloned()
-                        .collect(),
-                );
+                let mut fields = std::mem::take(row).into_fields();
+                fields.retain(|field| requested_columns.contains(field.name.as_str()));
+                *row = RecordValue::new(fields);
             }
             for undefined in &mut snapshot.undefined_cells {
                 undefined.retain(|column| requested_columns.contains(column.as_str()));
             }
+            snapshot
+                .column_keywords
+                .retain(|name, _| requested_columns.contains(name.as_str()));
             return Ok(snapshot);
         }
 
@@ -549,16 +602,7 @@ fn materialize_virtual_columns(
     undefined_cells: &mut [HashSet<String>],
 ) -> Result<HashSet<String>, StorageError> {
     let mut virtual_columns = HashSet::new();
-    let has_virtual = table_dat
-        .column_set
-        .data_managers
-        .iter()
-        .any(|dm| is_virtual_engine(&dm.type_name));
-    if !has_virtual {
-        return Ok(virtual_columns);
-    }
-
-    let stored_rows = rows.to_vec();
+    let mut stored_rows: Option<Vec<RecordValue>> = None;
     for dm in &table_dat.column_set.data_managers {
         if !is_virtual_engine(&dm.type_name) {
             continue;
@@ -584,13 +628,15 @@ fn materialize_virtual_columns(
         }
 
         for &(desc_idx, _) in &bound_cols {
-            virtual_columns.insert(table_dat.table_desc.columns[desc_idx].col_name.clone());
+            let desc = table_col_desc(table_dat, desc_idx)?;
+            virtual_columns.insert(desc.col_name.clone());
         }
 
+        let stored = stored_rows.get_or_insert_with(|| rows.to_vec());
         let ctx = VirtualContext {
             col_descs: &table_dat.table_desc.columns,
             table_keywords: Some(&table_dat.table_desc.table_keywords),
-            rows: &stored_rows,
+            rows: stored,
             table_path,
             nrrow,
         };
@@ -629,7 +675,7 @@ impl CompositeStorage {
             }
         }
 
-        let row_count = table_dat.effective_row_count(table_path, row_hint) as usize;
+        let row_count = checked_row_count(&table_dat, table_path, row_hint)?;
         let dm_info = extract_dm_info(table_path, &table_dat);
         let private_keywords = table_dat.table_desc.private_keywords.clone();
         let retained_read_metadata = Some(RetainedTableReadMetadata::open(table_path, table_dat)?);
@@ -684,8 +730,21 @@ impl CompositeStorage {
         let mut rows = Vec::new();
         let mut undefined_cells = Vec::new();
         if !metadata_only {
-            rows.reserve(reference.row_map.len());
-            undefined_cells.reserve(reference.row_map.len());
+            rows.try_reserve_exact(reference.row_map.len())
+                .map_err(|_| {
+                    StorageError::FormatMismatch(format!(
+                        "RefTable row count {} exceeds available memory",
+                        reference.row_map.len()
+                    ))
+                })?;
+            undefined_cells
+                .try_reserve_exact(reference.row_map.len())
+                .map_err(|_| {
+                    StorageError::FormatMismatch(format!(
+                        "RefTable row count {} exceeds available memory",
+                        reference.row_map.len()
+                    ))
+                })?;
             let move_rows = parent.schema.as_ref().is_some_and(|schema| {
                 names.len() == schema.columns().len()
                     && names
@@ -711,6 +770,11 @@ impl CompositeStorage {
                 .flatten();
             for &row in &reference.row_map {
                 let index = row as usize;
+                if index >= parent.rows.len() {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "RefTable references missing parent row {row}"
+                    )));
+                }
                 if let Some(reorder) = &move_layout
                     && parent.rows[index].fields().len() == reorder.names.len()
                     && parent.rows[index]
@@ -725,14 +789,16 @@ impl CompositeStorage {
                         fields.swap(a, b);
                     }
                     rows.push(owned);
-                    undefined_cells.push(std::mem::take(&mut parent.undefined_cells[index]));
+                    undefined_cells.push(
+                        parent
+                            .undefined_cells
+                            .get_mut(index)
+                            .map(std::mem::take)
+                            .unwrap_or_default(),
+                    );
                     continue;
                 }
-                let fields = parent.rows.get(index).ok_or_else(|| {
-                    StorageError::FormatMismatch(format!(
-                        "RefTable references missing parent row {row}"
-                    ))
-                })?;
+                let fields = &parent.rows[index];
                 rows.push(RecordValue::new(
                     names
                         .iter()
@@ -743,10 +809,13 @@ impl CompositeStorage {
                         })
                         .collect(),
                 ));
+                let parent_undef = parent.undefined_cells.get(index);
                 undefined_cells.push(
                     names
                         .iter()
-                        .filter(|(_, base)| parent.undefined_cells[index].contains(base.as_str()))
+                        .filter(|(_, base)| {
+                            parent_undef.is_some_and(|set| set.contains(base.as_str()))
+                        })
                         .map(|(name, _)| (*name).clone())
                         .collect(),
                 );
@@ -914,19 +983,26 @@ impl CompositeStorage {
             ));
         }
         fs::create_dir_all(table_path)?;
-        let mut builder = tempfile::Builder::new();
-        builder.prefix("table.dat_tmp.");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o666));
-        }
-        let staged = builder.tempfile_in(table_path)?;
+        let staged = stage_table_file(table_path, "table.dat_tmp.")?;
         write_concat_table_dat(staged.path(), contents)?;
         staged.persist(&control_path).map_err(|error| error.error)?;
         write_table_info_atomically(table_path, table_info)?;
         Ok(())
     }
+}
+
+fn stage_table_file(
+    table_path: &Path,
+    prefix: &str,
+) -> Result<tempfile::NamedTempFile, StorageError> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    Ok(builder.tempfile_in(table_path)?)
 }
 
 fn write_table_info_atomically(
@@ -935,15 +1011,76 @@ fn write_table_info_atomically(
 ) -> Result<(), StorageError> {
     use std::io::Write;
     let info_path = table_path.join(TABLE_INFO_FILE);
-    let mut builder = tempfile::Builder::new();
-    builder.prefix("table.info_tmp.");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o666));
-    }
-    let mut staged = builder.tempfile_in(table_path)?;
+    let mut staged = stage_table_file(table_path, "table.info_tmp.")?;
     staged.write_all(table_info.to_string().as_bytes())?;
     staged.persist(&info_path).map_err(|error| error.error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{ColumnSchema, TableSchema};
+    use casa_core::PrimitiveType;
+
+    #[test]
+    fn load_plain_rows_core_rejects_missing_file_and_huge_nrrow_without_oom() {
+        let dir = tempfile::tempdir().unwrap();
+        let schema =
+            TableSchema::new(vec![ColumnSchema::scalar("ID", PrimitiveType::Int32)]).unwrap();
+
+        // Missing data file with huge nrrow must return MissingDataFile before allocating.
+        let missing_dat = TableDatContents::from_snapshot(
+            &schema,
+            &RecordValue::default(),
+            &HashMap::new(),
+            u64::MAX / 2,
+            "StandardStMan",
+            &[],
+            false,
+        );
+        let err = CompositeStorage
+            .load_plain_rows_only(dir.path(), &missing_dat, None)
+            .unwrap_err();
+        assert!(matches!(err, StorageError::MissingDataFile(_)), "{err:?}");
+
+        // Existing dummy data file with huge nrrow must fail via try_reserve_exact, not OOM abort.
+        fs::write(dir.path().join("table.f0"), b"stub").unwrap();
+        let err = CompositeStorage
+            .load_plain_rows_only(dir.path(), &missing_dat, None)
+            .unwrap_err();
+        assert!(
+            matches!(err, StorageError::FormatMismatch(ref msg) if msg.contains("memory")),
+            "{err:?}"
+        );
+
+        // Unsupported DM with huge nrrow must return UnsupportedDataManager before allocating.
+        let bad_dm = TableDatContents::from_snapshot(
+            &schema,
+            &RecordValue::default(),
+            &HashMap::new(),
+            u64::MAX / 2,
+            "UnknownStMan",
+            &[],
+            false,
+        );
+        let err = CompositeStorage
+            .load_plain_rows_only(dir.path(), &bad_dm, None)
+            .unwrap_err();
+        assert!(
+            matches!(err, StorageError::UnsupportedDataManager(ref name) if name == "UnknownStMan"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn table_control_path_rejects_directory_named_table_dat() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(TABLE_CONTROL_FILE)).unwrap();
+        let err = CompositeStorage.load_metadata_only(dir.path()).unwrap_err();
+        assert!(
+            matches!(err, StorageError::MissingControlFile(_)),
+            "{err:?}"
+        );
+    }
 }

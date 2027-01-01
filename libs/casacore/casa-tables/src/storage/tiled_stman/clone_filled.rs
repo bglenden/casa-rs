@@ -46,6 +46,15 @@ impl Drop for CreatedFiles {
     }
 }
 
+fn try_vec_fill<T: Copy>(len: usize, value: T, what: &str) -> Result<Vec<T>, StorageError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| {
+        StorageError::FormatMismatch(format!("cannot allocate {len} elements for {what}"))
+    })?;
+    out.resize(len, value);
+    Ok(out)
+}
+
 pub(crate) fn clone_tiled_manager_complex32_filled(
     table_path: &Path,
     source_dm_seq_nr: u32,
@@ -54,6 +63,11 @@ pub(crate) fn clone_tiled_manager_complex32_filled(
     expected_row_count: usize,
     fill: TiledComplex32Fill<'_>,
 ) -> Result<(), StorageError> {
+    if source_dm_seq_nr == target_dm_seq_nr {
+        return Err(StorageError::FormatMismatch(format!(
+            "cannot clone tiled data manager {source_dm_seq_nr} onto itself"
+        )));
+    }
     let source_header_path = table_path.join(format!("table.f{source_dm_seq_nr}"));
     let target_header_path = table_path.join(format!("table.f{target_dm_seq_nr}"));
     let (variant, mut header) = read_tiled_header(&source_header_path)?;
@@ -67,6 +81,13 @@ pub(crate) fn clone_tiled_manager_complex32_filled(
     };
 
     let mut created = CreatedFiles::new();
+    // Atomically reserve the target header path before writing payload files so
+    // an existing manager header is never overwritten or deleted on rollback.
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&target_header_path)?;
+    created.record(target_header_path.clone());
     let mut writers = create_target_files(
         table_path,
         source_dm_seq_nr,
@@ -84,7 +105,6 @@ pub(crate) fn clone_tiled_manager_complex32_filled(
 
     header.seq_nr = target_dm_seq_nr;
     header.hypercolumn_name = target_dm_name.to_string();
-    created.record(target_header_path.clone());
     write_tiled_header(&target_header_path, &variant, &header)?;
     created.defuse();
     invalidate_shared_tile_cache_for_table(table_path);
@@ -108,7 +128,12 @@ fn validate_source_header(
             header.col_data_types[0]
         )));
     }
-    if header.nrrow != expected_row_count as u64 {
+    let expected_rows = u64::try_from(expected_row_count).map_err(|_| {
+        StorageError::FormatMismatch(format!(
+            "table row count {expected_row_count} overflows u64"
+        ))
+    })?;
+    if header.nrrow != expected_rows {
         return Err(StorageError::FormatMismatch(format!(
             "tiled data manager {source_dm_seq_nr} lists {} rows but table has {expected_row_count}",
             header.nrrow
@@ -155,7 +180,7 @@ fn encode_fill_patterns(
 }
 
 fn encode_pattern_bytes(pattern: &[Complex32], big_endian: bool) -> Box<[u8]> {
-    let mut bytes = vec![0u8; pattern.len() * tile_element_size(CasacoreDataType::TpComplex)];
+    let mut bytes = vec![0u8; std::mem::size_of_val(pattern)];
     for (idx, &value) in pattern.iter().enumerate() {
         write_complex32_component_bytes(&mut bytes[idx * 8..], value, big_endian);
     }
@@ -189,13 +214,28 @@ fn build_cube_row_pattern_map(
                 cube.cube_shape
             )));
         }
-        map.push(Some(vec![u32::MAX; cube.cube_shape[2]]));
+        map.push(Some(try_vec_fill(
+            cube.cube_shape[2],
+            u32::MAX,
+            "clone fill cube row map",
+        )?));
     }
     match variant {
         TiledVariant::Column { .. } => {
-            if let Some(Some(cube_rows)) = map.first_mut() {
-                let copy_len = cube_rows.len().min(expected_row_count);
-                cube_rows[..copy_len].copy_from_slice(&row_patterns[..copy_len]);
+            if expected_row_count > 0 {
+                let cube_rows = map.first_mut().and_then(Option::as_mut).ok_or_else(|| {
+                    StorageError::FormatMismatch(
+                        "TiledColumnStMan missing active hypercube for non-empty table".to_string(),
+                    )
+                })?;
+                if cube_rows.len() < expected_row_count {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "TiledColumnStMan cube has {} rows but table requires {expected_row_count}",
+                        cube_rows.len()
+                    )));
+                }
+                cube_rows[..expected_row_count]
+                    .copy_from_slice(&row_patterns[..expected_row_count]);
             }
         }
         TiledVariant::Cell { .. } => {
@@ -257,18 +297,29 @@ fn populate_shape_cube_patterns(
         ));
     }
     for interval in 0..interval_count {
+        let start_row = if interval == 0 {
+            0
+        } else {
+            (row_map[interval - 1] as usize)
+                .checked_add(1)
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch(
+                        "TiledShapeStMan row-map start row overflows usize".to_string(),
+                    )
+                })?
+        };
+        let end_row = row_map[interval] as usize;
+        if end_row >= expected_row_count || start_row > end_row {
+            return Err(StorageError::FormatMismatch(
+                "invalid TiledShapeStMan row-map interval".to_string(),
+            ));
+        }
         let cube_idx = cube_map[interval] as usize;
         if cube_idx == 0 {
             continue;
         }
-        let start_row = if interval == 0 {
-            0
-        } else {
-            row_map[interval - 1] as usize + 1
-        };
-        let end_row = row_map[interval] as usize;
         let last_pos = pos_map[interval] as usize;
-        if end_row >= expected_row_count || start_row > end_row || last_pos < end_row - start_row {
+        if last_pos < end_row - start_row {
             return Err(StorageError::FormatMismatch(
                 "invalid TiledShapeStMan row-map interval".to_string(),
             ));
@@ -308,9 +359,15 @@ fn populate_data_cube_patterns(
     }
     for chunk in 0..row_map.len() {
         let cube_idx = cube_map[chunk] as usize;
-        let start = row_map[chunk] as usize;
+        let start = usize::try_from(row_map[chunk]).map_err(|_| {
+            StorageError::FormatMismatch("TiledDataStMan row-map start overflows usize".to_string())
+        })?;
         let end = if chunk + 1 < row_map.len() {
-            row_map[chunk + 1] as usize
+            usize::try_from(row_map[chunk + 1]).map_err(|_| {
+                StorageError::FormatMismatch(
+                    "TiledDataStMan row-map end overflows usize".to_string(),
+                )
+            })?
         } else {
             expected_row_count
         };
@@ -319,13 +376,29 @@ fn populate_data_cube_patterns(
                 "invalid TiledDataStMan row-map chunk".to_string(),
             ));
         }
-        let Some(cube_rows) = map.get_mut(cube_idx).and_then(Option::as_mut) else {
+        let count = end - start;
+        if count == 0 {
             continue;
-        };
+        }
+        let cube_rows = map
+            .get_mut(cube_idx)
+            .and_then(Option::as_mut)
+            .ok_or_else(|| {
+                StorageError::FormatMismatch(format!(
+                    "TiledDataStMan row map references inactive cube {cube_idx}"
+                ))
+            })?;
         let base_pos = pos_map[chunk] as usize;
-        let available = cube_rows.len().saturating_sub(base_pos);
-        let count = (end - start).min(available);
-        cube_rows[base_pos..base_pos + count].copy_from_slice(&row_patterns[start..start + count]);
+        let dest_end = base_pos.checked_add(count).ok_or_else(|| {
+            StorageError::FormatMismatch("TiledDataStMan cube position overflows usize".to_string())
+        })?;
+        if dest_end > cube_rows.len() {
+            return Err(StorageError::FormatMismatch(format!(
+                "TiledDataStMan chunk rows {base_pos}..{dest_end} exceed cube rows {}",
+                cube_rows.len()
+            )));
+        }
+        cube_rows[base_pos..dest_end].copy_from_slice(&row_patterns[start..end]);
     }
     Ok(())
 }
@@ -341,7 +414,12 @@ fn create_target_files(
     for file_info in files.iter().flatten() {
         let source_path = tsm_data_path(table_path, source_dm_seq_nr, file_info.seq_nr);
         let source_meta_len = std::fs::metadata(&source_path)?.len();
-        let header_len = u64::try_from(file_info.length).unwrap_or(0);
+        let header_len = u64::try_from(file_info.length).map_err(|_| {
+            StorageError::FormatMismatch(format!(
+                "negative TSM file length {} in tiled header",
+                file_info.length
+            ))
+        })?;
         let target_len = source_meta_len.max(header_len);
         let target_path = tsm_data_path(table_path, target_dm_seq_nr, file_info.seq_nr);
         let file = OpenOptions::new()
@@ -400,18 +478,29 @@ fn write_filled_cube(
     let [n_corr, n_chan, n_rows] = [cube.cube_shape[0], cube.cube_shape[1], cube.cube_shape[2]];
     let [t_corr, t_chan, t_row] = [cube.tile_shape[0], cube.tile_shape[1], cube.tile_shape[2]];
     validate_cube_pattern_lengths(n_corr, encoded_patterns, row_patterns)?;
+    let (bucket_size, _) = checked_tile_layout(&[CasacoreDataType::TpComplex], &cube.tile_shape)?;
+    let corr_tiles = n_corr.div_ceil(t_corr);
+    let chan_tiles = n_chan.div_ceil(t_chan);
+    let row_tiles = n_rows.div_ceil(t_row);
+    let total_tiles =
+        checked_storage_product(&[corr_tiles, chan_tiles, row_tiles], "clone fill tiles")?;
+    let total_bytes = u64::try_from(total_tiles)
+        .ok()
+        .and_then(|tiles| tiles.checked_mul(u64::try_from(bucket_size).ok()?))
+        .ok_or_else(|| {
+            StorageError::FormatMismatch("Complex32 clone fill byte size overflow".to_string())
+        })?;
+    file_offset.checked_add(total_bytes).ok_or_else(|| {
+        StorageError::FormatMismatch("Complex32 clone fill file offset overflow".to_string())
+    })?;
     let (writer, _) = writers.get_mut(&file_seq).ok_or_else(|| {
         StorageError::FormatMismatch(format!("missing TSM file {file_seq} in tiled header"))
     })?;
     writer.seek(SeekFrom::Start(file_offset))?;
 
-    let (bucket_size, _) = compute_tile_layout(&[CasacoreDataType::TpComplex], &cube.tile_shape);
-    let corr_tiles = n_corr.div_ceil(t_corr);
-    let chan_tiles = n_chan.div_ceil(t_chan);
-    let row_tiles = n_rows.div_ceil(t_row);
     let mut uniform_tile = Vec::new();
     let mut cached_uniform_pattern: Option<Option<u32>> = None;
-    let mut scratch_tile = vec![0u8; bucket_size];
+    let mut scratch_tile = try_vec_fill(bucket_size, 0u8, "clone fill scratch tile")?;
 
     for row_tile in 0..row_tiles {
         let row_start = row_tile * t_row;
@@ -444,7 +533,7 @@ fn write_filled_cube(
                             &mut uniform_tile,
                             bucket_size,
                             pattern_id.map(|id| &*encoded_patterns[id as usize]),
-                        );
+                        )?;
                         cached_uniform_pattern = Some(pattern_id);
                     }
                     writer.write_all(&uniform_tile)?;
@@ -471,15 +560,28 @@ fn write_filled_cube(
     Ok(())
 }
 
-fn fill_uniform_tile_buffer(tile: &mut Vec<u8>, bucket_size: usize, pattern: Option<&[u8]>) {
+fn fill_uniform_tile_buffer(
+    tile: &mut Vec<u8>,
+    bucket_size: usize,
+    pattern: Option<&[u8]>,
+) -> Result<(), StorageError> {
+    if tile.len() < bucket_size {
+        tile.try_reserve_exact(bucket_size - tile.len())
+            .map_err(|_| {
+                StorageError::FormatMismatch(format!(
+                    "cannot allocate {bucket_size} bytes for clone fill uniform tile"
+                ))
+            })?;
+    }
     tile.resize(bucket_size, 0);
     let Some(pattern) = pattern else {
         tile.fill(0);
-        return;
+        return Ok(());
     };
     for chunk in tile.chunks_exact_mut(pattern.len()) {
         chunk.copy_from_slice(pattern);
     }
+    Ok(())
 }
 
 fn fill_general_tile_buffer(
@@ -523,7 +625,11 @@ fn validate_cube_pattern_lengths(
     encoded_patterns: &[Box<[u8]>],
     row_patterns: Option<&[u32]>,
 ) -> Result<(), StorageError> {
-    let expected_bytes = n_corr * 8;
+    let expected_bytes = n_corr.checked_mul(8).ok_or_else(|| {
+        StorageError::FormatMismatch(format!(
+            "Complex32 correlation count {n_corr} overflows bytes"
+        ))
+    })?;
     match row_patterns {
         None => {
             if encoded_patterns[0].len() != expected_bytes {
@@ -553,4 +659,133 @@ fn validate_cube_pattern_lengths(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn complex_header(
+        seq_nr: u32,
+        nrrow: u64,
+        cubes: Vec<TsmCubeInfo>,
+        files: Vec<Option<TsmFileInfo>>,
+    ) -> TiledStManHeader {
+        TiledStManHeader {
+            big_endian: false,
+            seq_nr,
+            nrrow,
+            col_data_types: vec![CasacoreDataType::TpComplex],
+            hypercolumn_name: "DATA".into(),
+            max_cache_size: 0,
+            nrdim: 3,
+            files,
+            cubes,
+        }
+    }
+
+    #[test]
+    fn clone_filled_rejects_self_target_and_preserves_existing_target_header() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let empty_hdr = complex_header(0, 0, vec![], vec![]);
+        let variant = TiledVariant::Shape {
+            default_tile_shape: vec![2, 2, 1],
+            nr_used_row_map: 0,
+            row_map: vec![],
+            cube_map: vec![],
+            pos_map: vec![],
+        };
+        write_tiled_header(&dir.path().join("table.f0"), &variant, &empty_hdr).expect("write f0");
+
+        let sentinel = b"existing-non-tiled-manager-header";
+        let target_path = dir.path().join("table.f1");
+        std::fs::write(&target_path, sentinel).expect("write sentinel f1");
+
+        // Self-cloning must be rejected cleanly.
+        let err = clone_tiled_manager_complex32_filled(
+            dir.path(),
+            0,
+            0,
+            "DATA",
+            0,
+            TiledComplex32Fill::UniformCorrelations(&[Complex32::new(1.0, 0.0); 2]),
+        )
+        .expect_err("self-clone must fail");
+        assert!(err.to_string().contains("onto itself"), "{err}");
+
+        // Target header already present must not be overwritten or deleted on error.
+        let err = clone_tiled_manager_complex32_filled(
+            dir.path(),
+            0,
+            1,
+            "MODEL_DATA",
+            0,
+            TiledComplex32Fill::UniformCorrelations(&[Complex32::new(1.0, 0.0); 2]),
+        )
+        .expect_err("pre-existing target header must fail");
+        assert!(matches!(err, StorageError::Io(_)), "{err}");
+        assert_eq!(
+            std::fs::read(&target_path).expect("sentinel preserved"),
+            sentinel
+        );
+    }
+
+    #[test]
+    fn clone_filled_rejects_non_monotonic_dummy_intervals_and_data_truncation() {
+        let mut map = vec![None, Some(vec![u32::MAX; 4])];
+        let row_patterns = [0u32, 0, 0, 0];
+        // Interval 1 is dummy cube 0 with a regressing end_row (2 -> 1 -> 3).
+        let err = populate_shape_cube_patterns(
+            &mut map,
+            3,
+            &[2, 1, 3],
+            &[1, 0, 1],
+            &[2, 0, 3],
+            4,
+            &row_patterns,
+        )
+        .expect_err("non-monotonic dummy interval must fail");
+        assert!(err.to_string().contains("interval"), "{err}");
+
+        // TiledDataStMan chunk exceeding cube rows must fail instead of truncating.
+        let mut data_map = vec![Some(vec![u32::MAX; 2])];
+        let err = populate_data_cube_patterns(&mut data_map, &[0], &[0], &[1], 3, &[0, 0, 0])
+            .expect_err("data chunk overflowing cube must fail");
+        assert!(err.to_string().contains("exceed cube rows"), "{err}");
+
+        // TiledDataStMan chunk referencing an inactive cube must fail.
+        let mut inactive_map = vec![None];
+        let err = populate_data_cube_patterns(&mut inactive_map, &[0], &[0], &[0], 2, &[0, 0])
+            .expect_err("inactive data cube must fail");
+        assert!(err.to_string().contains("inactive cube"), "{err}");
+    }
+
+    #[test]
+    fn clone_filled_rejects_overflowing_tile_shape_and_huge_n_corr() {
+        let cube = TsmCubeInfo {
+            values: RecordValue::default(),
+            extensible: true,
+            cube_shape: vec![2, 2, 2],
+            tile_shape: vec![1 << 22, 1 << 22, 1 << 22],
+            file_seq_nr: 0,
+            file_offset: 0,
+        };
+        let patterns = vec![encode_pattern_bytes(&[Complex32::new(1.0, 0.0); 2], false)];
+        let mut writers = BTreeMap::new();
+        let err = write_filled_cube(
+            &TiledVariant::Column {
+                default_tile_shape: vec![2, 2, 2],
+            },
+            &cube,
+            &patterns,
+            None,
+            &mut writers,
+        )
+        .expect_err("overflowing tile shape must fail");
+        assert!(err.to_string().contains("overflow"), "{err}");
+
+        let err = validate_cube_pattern_lengths(usize::MAX, &patterns, None)
+            .expect_err("overflowing n_corr*8 must fail");
+        assert!(err.to_string().contains("overflow"), "{err}");
+    }
 }

@@ -25,22 +25,39 @@ pub struct SystemTemperatures {
 
 impl Msv4Observation {
     /// First and last integration epochs of a partition in MJD seconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `id` is absent or the partition's time axis is empty
+    /// or contains non-finite values.
     pub fn integration_extent(&self, id: PartitionId) -> Result<[f64; 2], ObservationError> {
         let (dataset, part) = self.dataset(id)?;
-        let start = part.time_origin.as_mjd() * 86400.;
-        let first = dataset
-            .times
-            .first()
-            .ok_or_else(|| request_error("Empty MSv4 time axis"))?;
-        Ok([
-            start + first,
-            start + dataset.times.last().expect("nonempty"),
-        ])
+        let Some(&first) = dataset.times.first() else {
+            return Err(request_error("Empty MSv4 time axis"));
+        };
+        let mut min = first;
+        let mut max = first;
+        for &time in &dataset.times {
+            if !time.is_finite() {
+                return Err(request_error("Non-finite MSv4 time axis"));
+            }
+            min = min.min(time);
+            max = max.max(time);
+        }
+        let day_s = part.time_origin.day() * 86_400.;
+        let frac_s = part.time_origin.frac() * 86_400.;
+        Ok([(day_s + min) + frac_s, (day_s + max) + frac_s])
     }
 
     /// Copy a single partition to a fresh, private stage and add station calibration.
     /// The caller publishes the directory only after success. Station data must
     /// be in catalogue order. Existing calibration datasets are never replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the observation does not have one complete
+    /// two-receptor partition, any calibration array is malformed or non-finite,
+    /// an existing calibration dataset would be overwritten, or storage fails.
     pub fn stage_antenna_calibration(
         &self,
         destination: &Path,
@@ -71,16 +88,32 @@ impl Msv4Observation {
         if labels.shape() != [2] {
             return Err(request_error("ANTAB requires two receptors (#2599)"));
         }
+        // Validate all station calibration inputs before copying the store.
+        let validated_gains = gains
+            .map(|(curves, date, interval)| {
+                let terms = validate_gains(count, curves, interval)?;
+                Ok::<_, ObservationError>((curves, terms, date, interval))
+            })
+            .transpose()?;
+        let validated_times = temperatures
+            .map(|temps| validate_temperatures(count, temps))
+            .transpose()?;
+
         super::super::copy_held_msv4(&self.directory, destination, false)?;
+        let mut stage_guard = StageCleanup(Some(destination));
         let store = Arc::new(FilesystemStore::new(destination).map_err(storage)?);
         let group = |name: &str, attributes: Value| -> Result<String, ObservationError> {
             let node = format!("{path}/{name}_xds");
             let root = destination.join(self.dataset_name(PartitionId(0)));
             let dst = root.join(format!("{name}_xds"));
-            if dst.try_exists().map_err(storage)? {
-                return Err(request_error(format!(
-                    "Existing {name}_xds requires MSv2 for ANTAB updates (#2599)"
-                )));
+            match std::fs::symlink_metadata(&dst) {
+                Ok(_) => {
+                    return Err(request_error(format!(
+                        "Existing {name}_xds requires MSv2 for ANTAB updates (#2599)"
+                    )));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(storage(error)),
             }
             create_group(&store, &node, attributes)?;
             let antenna = root.join("antenna_xds");
@@ -100,29 +133,15 @@ impl Msv4Observation {
             }
             Ok(node)
         };
-        if let Some((curves, date, interval)) = gains {
+        if let Some((curves, terms, date, interval)) = validated_gains {
             let node = group(
                 "gain_curve",
                 json!({"type":"gain_curve","measured_date":date}),
             )?;
-            write_gains(&store, &node, count, curves, interval)?;
+            write_gains(&store, &node, count, terms, curves, interval)?;
         }
-        if let Some(temps) = temperatures {
+        if let (Some(temps), Some(times)) = (temperatures, validated_times) {
             let node = group("system_calibration", json!({"type":"system_calibration"}))?;
-            let times = temps
-                .times
-                .iter()
-                .map(|v| v - UNIX_EPOCH_MJD * 86400.)
-                .collect::<Vec<_>>();
-            if times.is_empty()
-                || times.windows(2).any(|p| p[0] >= p[1])
-                || times.iter().any(|v| !v.is_finite())
-                || count.checked_mul(times.len()) != Some(temps.temperatures.len())
-            {
-                return Err(request_error(
-                    "ANTAB requires a rectangular station/time grid (#2599)",
-                ));
-            }
             coordinate(
                 &store,
                 &format!("{node}/time_system_cal"),
@@ -141,17 +160,33 @@ impl Msv4Observation {
                 json!({"type":"quantity","units":"K"}),
             )?;
         }
+        stage_guard.disarm();
         Ok(())
     }
 }
 
-fn write_gains(
-    store: &Arc<FilesystemStore>,
-    node: &str,
+/// Removes a newly created private stage directory if population fails.
+struct StageCleanup<'a>(Option<&'a Path>);
+
+impl StageCleanup<'_> {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for StageCleanup<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+fn validate_gains(
     count: usize,
     curves: &[AntennaGainCurve],
     interval: f64,
-) -> Result<(), ObservationError> {
+) -> Result<usize, ObservationError> {
     let terms = curves.first().map_or(0, |row| row.coefficients.len());
     if curves.len() != count
         || terms == 0
@@ -161,6 +196,61 @@ fn write_gains(
             "ANTAB requires one common polynomial order for all stations (#2599)",
         ));
     }
+    if count
+        .checked_mul(terms)
+        .and_then(|n| n.checked_mul(2))
+        .is_none()
+    {
+        return Err(request_error("ANTAB gain curve shape overflows usize"));
+    }
+    if !interval.is_finite()
+        || curves.iter().any(|row| {
+            row.coefficients.iter().any(|v| !v.is_finite())
+                || row.sensitivities.iter().any(|v| !v.is_finite())
+        })
+    {
+        return Err(request_error("Non-finite ANTAB data"));
+    }
+    Ok(terms)
+}
+
+fn validate_temperatures(
+    count: usize,
+    temps: &SystemTemperatures,
+) -> Result<Vec<f64>, ObservationError> {
+    let times = temps
+        .times
+        .iter()
+        .map(|v| v - UNIX_EPOCH_MJD * 86_400.)
+        .collect::<Vec<_>>();
+    if times.is_empty()
+        || times.windows(2).any(|p| p[0] >= p[1])
+        || times.iter().any(|v| !v.is_finite())
+        || count.checked_mul(times.len()) != Some(temps.temperatures.len())
+    {
+        return Err(request_error(
+            "ANTAB requires a rectangular station/time grid (#2599)",
+        ));
+    }
+    if temps
+        .temperatures
+        .as_flattened()
+        .iter()
+        .any(|v| !v.is_finite())
+    {
+        return Err(request_error("Non-finite ANTAB data"));
+    }
+    Ok(times)
+}
+
+fn write_gains(
+    store: &Arc<FilesystemStore>,
+    node: &str,
+    count: usize,
+    terms: usize,
+    curves: &[AntennaGainCurve],
+    interval: f64,
+) -> Result<(), ObservationError> {
     let antennas = count as u64;
     let order = (0..terms as i64).collect::<Vec<_>>();
     coordinate(
@@ -247,6 +337,71 @@ fn variable(
         },
     )?;
     array
-        .store_array_subset(&ArraySubset::new_with_shape(shape.to_vec()), values)
+        .store_array_subset_opt(
+            &ArraySubset::new_with_shape(shape.to_vec()),
+            values,
+            &super::super::codec_options(),
+        )
         .map_err(storage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_gains_and_temperatures_reject_invalid_inputs_upfront() {
+        let valid_curve = AntennaGainCurve {
+            kind: "POWER(EL)".into(),
+            coefficients: vec![1.0, 0.0],
+            sensitivities: [1.0, 1.0],
+        };
+        assert_eq!(
+            validate_gains(1, std::slice::from_ref(&valid_curve), 60.0).expect("valid"),
+            2
+        );
+        assert!(validate_gains(2, std::slice::from_ref(&valid_curve), 60.0).is_err());
+        assert!(validate_gains(1, std::slice::from_ref(&valid_curve), f64::NAN).is_err());
+
+        let nan_coeff = AntennaGainCurve {
+            kind: "POWER(EL)".into(),
+            coefficients: vec![f64::INFINITY],
+            sensitivities: [1.0, 1.0],
+        };
+        assert!(validate_gains(1, &[nan_coeff], 60.0).is_err());
+
+        let bad_temps = SystemTemperatures {
+            times: vec![
+                UNIX_EPOCH_MJD * 86_400.0 + 10.0,
+                UNIX_EPOCH_MJD * 86_400.0 + 10.0,
+            ],
+            temperatures: vec![[30.0, 31.0], [32.0, 33.0]],
+        };
+        assert!(validate_temperatures(1, &bad_temps).is_err());
+
+        let nan_temps = SystemTemperatures {
+            times: vec![UNIX_EPOCH_MJD * 86_400.0 + 10.0],
+            temperatures: vec![[30.0, f64::NAN]],
+        };
+        assert!(validate_temperatures(1, &nan_temps).is_err());
+    }
+
+    #[test]
+    fn stage_cleanup_guard_removes_created_dir_only_while_armed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let leaked = dir.path().join("leaked");
+        std::fs::create_dir(&leaked).expect("dir");
+        {
+            let _guard = StageCleanup(Some(&leaked));
+        }
+        assert!(!leaked.exists());
+
+        let kept = dir.path().join("kept");
+        std::fs::create_dir(&kept).expect("dir");
+        {
+            let mut guard = StageCleanup(Some(&kept));
+            guard.disarm();
+        }
+        assert!(kept.exists());
+    }
 }

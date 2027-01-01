@@ -102,11 +102,15 @@ impl Msv4ProcessingSetWriter {
     ///
     /// When `processing_set` exists or the staging store cannot be made.
     pub fn create(processing_set: &Path) -> Result<Self, ObservationError> {
-        if processing_set.exists() {
-            return Err(request_error(format!(
-                "{} exists",
-                processing_set.display()
-            )));
+        match std::fs::symlink_metadata(processing_set) {
+            Ok(_) => {
+                return Err(request_error(format!(
+                    "{} exists",
+                    processing_set.display()
+                )));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(storage(error)),
         }
         let staging = create_staging(processing_set)?;
         let writer = Self {
@@ -223,6 +227,9 @@ impl Msv4ProcessingSetWriter {
         }
         let mut source_group = open(source)?;
         let mut continuation_group = open(continuation)?;
+        let original =
+            casa_tables::publication::open_directory_identity(&source.join("antenna_xds"))
+                .map_err(storage)?;
         let attributes = continuation_group.attributes_mut();
         if let Some((release_date, _)) = new_observation {
             let info = attributes
@@ -246,18 +253,11 @@ impl Msv4ProcessingSetWriter {
         }
         continuation_group.store_metadata().map_err(storage)?;
 
-        let original =
-            casa_tables::publication::open_directory_identity(&source.join("antenna_xds"))
-                .map_err(storage)?;
         let generated = continuation.join("antenna_xds");
         std::fs::remove_dir_all(&generated).map_err(storage)?;
         crate::observation_io::copy_held_msv4(&original, &generated, true)?;
         if let Some((_, telescope)) = new_observation {
-            let mut antennas = open(&generated)?;
-            antennas
-                .attributes_mut()
-                .insert("overall_telescope_name".into(), telescope.into());
-            antennas.store_metadata().map_err(storage)?;
+            update_overall_telescope(&generated, telescope)?;
         }
         Ok(())
     }
@@ -302,6 +302,62 @@ impl Msv4ProcessingSetWriter {
             }
         }
     }
+}
+
+/// Update `overall_telescope_name` inside a copied `antenna_xds` group while
+/// preserving any read-only permissions copied from the source.
+#[cfg(unix)]
+fn update_overall_telescope(generated: &Path, telescope: &str) -> Result<(), ObservationError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode<'a> {
+        path: &'a Path,
+        mode: u32,
+    }
+    impl Drop for RestoreMode<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(self.path, std::fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let zarr_json = generated.join("zarr.json");
+    let dir_mode = std::fs::metadata(generated)
+        .map_err(storage)?
+        .permissions()
+        .mode();
+    let _dir_guard = (dir_mode & 0o200 == 0)
+        .then(|| -> Result<RestoreMode<'_>, ObservationError> {
+            std::fs::set_permissions(generated, std::fs::Permissions::from_mode(dir_mode | 0o200))
+                .map_err(storage)?;
+            Ok(RestoreMode {
+                path: generated,
+                mode: dir_mode,
+            })
+        })
+        .transpose()?;
+    let file_mode = std::fs::metadata(&zarr_json)
+        .map_err(storage)?
+        .permissions()
+        .mode();
+    let _file_guard = (file_mode & 0o200 == 0)
+        .then(|| -> Result<RestoreMode<'_>, ObservationError> {
+            std::fs::set_permissions(
+                &zarr_json,
+                std::fs::Permissions::from_mode(file_mode | 0o200),
+            )
+            .map_err(storage)?;
+            Ok(RestoreMode {
+                path: &zarr_json,
+                mode: file_mode,
+            })
+        })
+        .transpose()?;
+    let store = Arc::new(FilesystemStore::new(generated).map_err(storage)?);
+    let mut antennas = Group::open(store, "/").map_err(storage)?;
+    antennas
+        .attributes_mut()
+        .insert("overall_telescope_name".into(), telescope.into());
+    antennas.store_metadata().map_err(storage)
 }
 
 impl Drop for Msv4ProcessingSetWriter {
@@ -357,7 +413,7 @@ fn create_staging(destination: &Path) -> Result<PathBuf, ObservationError> {
 /// Rename `from` to `to`, failing with `AlreadyExists` rather than replace
 /// anything at `to`: `renameat2(RENAME_NOREPLACE)`, or the checked rename
 /// where the filesystem does not offer it.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(target_os = "linux")]
 fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     let (c_from, c_to) = (c_path(from)?, c_path(to)?);
     // The Linux kernel provides renameat2 before glibc 2.28 exposes its wrapper.
@@ -376,7 +432,10 @@ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
         return Ok(());
     }
     let error = io::Error::last_os_error();
-    if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+    ) {
         checked_rename(from, to)
     } else {
         Err(error)
@@ -397,7 +456,7 @@ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// [`rename_noreplace`] where no exclusive rename is available.
-#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     checked_rename(from, to)
 }
@@ -406,15 +465,132 @@ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
 /// platform or filesystem offers no exclusive rename.
 #[cfg(not(target_os = "macos"))]
 fn checked_rename(from: &Path, to: &Path) -> io::Result<()> {
-    if to.exists() {
-        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    match std::fs::symlink_metadata(to) {
+        Ok(_) => return Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     std::fs::rename(from, to)
 }
 
 /// `path` as a C string.
-#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
     use std::os::unix::ffi::OsStrExt;
     Ok(std::ffi::CString::new(path.as_os_str().as_bytes())?)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use super::*;
+
+    fn write_group(path: &Path, attributes: serde_json::Value) {
+        std::fs::create_dir_all(path).expect("dir");
+        let store = Arc::new(FilesystemStore::new(path).expect("store"));
+        create_group(&store, "/", attributes).expect("group");
+    }
+
+    #[test]
+    fn create_and_checked_rename_reject_dangling_symlinks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dangling = dir.path().join("target.ps.zarr");
+        symlink("nonexistent_target", &dangling).expect("symlink");
+
+        assert!(matches!(
+            Msv4ProcessingSetWriter::create(&dangling),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+        assert!(dangling.symlink_metadata().is_ok());
+
+        let staged = dir.path().join("staged");
+        std::fs::create_dir(&staged).expect("staged");
+        let err = checked_rename(&staged, &dangling).expect_err("must reject dangling symlink");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(staged.exists());
+    }
+
+    #[test]
+    fn inherit_staged_session_checks_antenna_xds_first_and_handles_readonly_source() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ps = dir.path().join("ps.zarr");
+        let source = ps.join("ds0");
+        let cont = dir.path().join("cont");
+        write_group(&ps, json!({"type": "processing_set"}));
+        write_group(
+            &source,
+            json!({
+                "type": "visibility",
+                "observation_info": {"release_date": "2026-01-01T00:00:00"},
+                "processor_info": {"type": "CORRELATOR", "sub_type": "ALMA"},
+            }),
+        );
+        write_group(
+            &cont,
+            json!({
+                "type": "visibility",
+                "observation_info": {"release_date": "old"},
+                "processor_info": {"type": "", "sub_type": ""},
+            }),
+        );
+        write_group(
+            &cont.join("antenna_xds"),
+            json!({"type": "antenna", "overall_telescope_name": "OLD"}),
+        );
+
+        // Missing source/antenna_xds must fail before mutating continuation/zarr.json.
+        let before = std::fs::read_to_string(cont.join("zarr.json")).expect("before");
+        assert!(
+            Msv4ProcessingSetWriter::inherit_staged_session(&ps, &source, &cont, None).is_err()
+        );
+        let after = std::fs::read_to_string(cont.join("zarr.json")).expect("after");
+        assert_eq!(before, after);
+
+        // Read-only source/antenna_xds must succeed on new_observation and preserve mode.
+        let src_ant = source.join("antenna_xds");
+        write_group(
+            &src_ant,
+            json!({"type": "antenna", "overall_telescope_name": "VLA"}),
+        );
+        std::fs::set_permissions(
+            src_ant.join("zarr.json"),
+            std::fs::Permissions::from_mode(0o444),
+        )
+        .expect("ro file");
+        std::fs::set_permissions(&src_ant, std::fs::Permissions::from_mode(0o555)).expect("ro dir");
+
+        let res = Msv4ProcessingSetWriter::inherit_staged_session(
+            &ps,
+            &source,
+            &cont,
+            Some(("2027-01-01T00:00:00", "ALMA")),
+        );
+        // Restore write bit on source so tempfile cleanup always succeeds.
+        let _ = std::fs::set_permissions(&src_ant, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::set_permissions(
+            src_ant.join("zarr.json"),
+            std::fs::Permissions::from_mode(0o644),
+        );
+        res.expect("inherit with read-only antenna_xds");
+
+        let cont_ant = cont.join("antenna_xds");
+        let ant_mode = std::fs::metadata(&cont_ant)
+            .expect("meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(ant_mode, 0o555);
+        let store = Arc::new(FilesystemStore::new(&cont_ant).expect("store"));
+        let group = Group::open(store, "/").expect("open");
+        assert_eq!(
+            group.attributes().get("overall_telescope_name"),
+            Some(&json!("ALMA"))
+        );
+        let _ = std::fs::set_permissions(&cont_ant, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::set_permissions(
+            cont_ant.join("zarr.json"),
+            std::fs::Permissions::from_mode(0o644),
+        );
+    }
 }
