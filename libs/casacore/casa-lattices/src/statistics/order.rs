@@ -135,9 +135,18 @@ fn center_from_partition(
                 lower_middle = candidate;
             }
         }
-        Ok((lower_middle + upper_middle) / 2.0)
+        Ok(midpoint(lower_middle, upper_middle))
     } else {
         Ok(upper_middle)
+    }
+}
+
+fn midpoint(a: f64, b: f64) -> f64 {
+    let sum = a + b;
+    if sum.is_finite() {
+        sum / 2.0
+    } else {
+        a / 2.0 + b / 2.0
     }
 }
 
@@ -180,5 +189,32 @@ mod tests {
                 "len {len}"
             );
         }
+    }
+
+    #[test]
+    fn even_median_avoids_overflow_and_handles_infinities_and_nan_order() {
+        let mut huge = [1.0e308, 1.0e308];
+        let summary = framework_order_summary(&mut huge, None).unwrap();
+        assert_eq!(summary.median, 1.0e308);
+        assert_eq!(summary.mad, 0.0);
+
+        let mut neg_huge = [-1.0e308, -1.0e308];
+        assert_eq!(selection_median(&mut neg_huge, None).unwrap(), -1.0e308);
+
+        let mut infs = [f64::NEG_INFINITY, f64::INFINITY];
+        assert!(selection_median(&mut infs, None).unwrap().is_nan());
+        let mut pos_infs = [f64::INFINITY, f64::INFINITY];
+        assert_eq!(
+            selection_median(&mut pos_infs, None).unwrap(),
+            f64::INFINITY
+        );
+
+        let mut first = [f64::NAN, 1.0, 2.0, 4.0];
+        let mut mid = [1.0, 2.0, -f64::NAN, 4.0];
+        let s1 = framework_order_summary(&mut first, None).unwrap();
+        let s2 = framework_order_summary(&mut mid, None).unwrap();
+        assert_eq!([s1.q1, s1.median, s1.q3], [1.0, 3.0, 4.0]);
+        assert_eq!([s1.q1, s1.median, s1.q3], [s2.q1, s2.median, s2.q3]);
+        assert_eq!(s1.mad, s2.mad);
     }
 }

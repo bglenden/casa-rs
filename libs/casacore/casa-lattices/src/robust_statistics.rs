@@ -224,14 +224,16 @@ pub fn parse_algorithm(token: &str) -> Result<StatisticsAlgorithmKind, String> {
         ("hinges-fences", StatisticsAlgorithmKind::HingesFences),
     ];
     let lowered = token.to_ascii_lowercase();
-    let matches: Vec<_> = NAMES
-        .iter()
-        .filter(|(name, _)| name.starts_with(&lowered))
-        .collect();
-    match matches.as_slice() {
-        [(_, kind)] => Ok(*kind),
-        _ => Err(format!("Unsupported algorithm {lowered}")),
+    let mut matched = None;
+    for &(name, kind) in &NAMES {
+        if name.starts_with(&lowered) {
+            if matched.is_some() {
+                return Err(format!("Unsupported algorithm {lowered}"));
+            }
+            matched = Some(kind);
+        }
     }
+    matched.ok_or_else(|| format!("Unsupported algorithm {lowered}"))
 }
 
 /// Parse CASA's `center` argument for `fit-half`: minimum match, in any
@@ -247,14 +249,16 @@ pub fn parse_center(token: &str) -> Result<FitHalfCenter, String> {
         ("zero", FitHalfCenter::Zero, 1),
     ];
     let lowered = token.to_ascii_lowercase();
-    let matches: Vec<_> = NAMES
-        .iter()
-        .filter(|(name, _, minimum)| lowered.len() >= *minimum && name.starts_with(&lowered))
-        .collect();
-    match matches.as_slice() {
-        [(_, center, _)] => Ok(*center),
-        _ => Err(format!("Unsupported center value {lowered}")),
+    let mut matched = None;
+    for &(name, center, minimum) in &NAMES {
+        if lowered.len() >= minimum && name.starts_with(&lowered) {
+            if matched.is_some() {
+                return Err(format!("Unsupported center value {lowered}"));
+            }
+            matched = Some(center);
+        }
     }
+    matched.ok_or_else(|| format!("Unsupported center value {lowered}"))
 }
 
 /// Parse CASA's `clmethod` argument: minimum match, in any case, of
@@ -265,7 +269,7 @@ pub fn parse_center(token: &str) -> Result<FitHalfCenter, String> {
 pub fn parse_clmethod(token: &str) -> Result<(), String> {
     const NAMES: [&str; 3] = ["auto", "tiled", "framework"];
     let lowered = token.to_ascii_lowercase();
-    if NAMES.iter().any(|name| name.starts_with(&lowered)) {
+    if !lowered.is_empty() && NAMES.iter().any(|name| name.starts_with(&lowered)) {
         Ok(())
     } else {
         Err(format!("Unsupported classical method {lowered}"))
@@ -316,11 +320,16 @@ pub fn compute_robust_stats_with_cancellation(
             Ok(RobustStats::Sample(classical_stats(&kept, cancellation)?))
         }
         StatisticsAlgorithm::Chauvenet { zscore, maxiter } => {
-            let max_iterations = if *maxiter < 0 { 1000 } else { *maxiter };
+            let max_iterations = if *maxiter < 0 {
+                1000
+            } else {
+                usize::try_from(*maxiter).unwrap_or(usize::MAX)
+            };
             let mut current = sample;
             let mut kept = Vec::with_capacity(sample.len());
-            let mut reductions = 0;
+            let mut iterations = 0usize;
             for _ in 0..=max_iterations {
+                check(cancellation)?;
                 // Only the final sample needs positions and order statistics.
                 let mut moments = RunningStats::default();
                 for batch in batches(current, cancellation) {
@@ -344,13 +353,11 @@ pub fn compute_robust_stats_with_cancellation(
                 if kept.len() == npts {
                     break;
                 }
-                if kept.len() < npts {
-                    reductions += 1;
-                }
+                iterations += 1;
                 current = &kept;
             }
             let mut stats = classical_stats(&kept, cancellation)?;
-            stats.chauvenet_iterations = Some(reductions.min(max_iterations as usize));
+            stats.chauvenet_iterations = Some(iterations.min(max_iterations));
             Ok(RobustStats::Sample(stats))
         }
         StatisticsAlgorithm::FitToHalf { center, upper } => {
@@ -379,7 +386,7 @@ pub fn compute_robust_stats_with_cancellation(
             for batch in batches(&reals, cancellation) {
                 for point in batch? {
                     values.push(point.value);
-                    values.push(2.0 * center_value - point.value);
+                    values.push(reflect_about(center_value, point.value));
                 }
             }
             let mut stats = classical_stats_of_values(&mut values, cancellation)?;
@@ -388,11 +395,11 @@ pub fn compute_robust_stats_with_cancellation(
             if *upper {
                 stats.max = extremum.value;
                 stats.maxpos = Some(extremum.position);
-                stats.min = 2.0 * center_value - extremum.value;
+                stats.min = reflect_about(center_value, extremum.value);
             } else {
                 stats.min = extremum.value;
                 stats.minpos = Some(extremum.position);
-                stats.max = 2.0 * center_value - extremum.value;
+                stats.max = reflect_about(center_value, extremum.value);
             }
             Ok(RobustStats::Sample(stats))
         }
@@ -403,6 +410,10 @@ pub fn compute_robust_stats_with_cancellation(
             Ok(RobustStats::Biweight { location, scale })
         }
     }
+}
+
+fn reflect_about(center: f64, value: f64) -> f64 {
+    center + (center - value)
 }
 
 fn real_extremum(
@@ -453,8 +464,8 @@ fn sample_values(
 }
 
 /// The classical statistics of a sample: the framework's moments and
-/// order statistics, with the extremum positions of the first extremum
-/// in sample order.
+/// order statistics, with the extremum positions of the first non-`NaN`
+/// extremum in sample order.
 fn classical_stats(
     sample: &[SamplePoint],
     cancellation: Option<&Cancellation>,
@@ -465,6 +476,9 @@ fn classical_stats(
     let mut maxpos = None;
     for batch in batches(sample, cancellation) {
         for point in batch? {
+            if point.value.is_nan() {
+                continue;
+            }
             if minpos.is_none() || point.value < stats.min {
                 stats.min = point.value;
                 minpos = Some(point.position);
@@ -487,23 +501,17 @@ fn classical_stats_of_values(
 ) -> Result<RobustSampleStats, StatisticsInterrupted> {
     let npts = values.len();
     let mut moments = RunningStats::default();
-    let first = values.first().copied().unwrap_or(f64::NAN);
-    let (mut min, mut max) = (first, first);
     for batch in batches(values, cancellation) {
         for &value in batch? {
             moments.push(value);
-            if value.total_cmp(&min).is_lt() {
-                min = value;
-            }
-            if value.total_cmp(&max).is_gt() {
-                max = value;
-            }
         }
     }
-    let [sum, sumsq, mean, rms, sigma] = if npts == 0 {
-        [0.0, 0.0, f64::NAN, f64::NAN, 0.0]
+    let [min, max, sum, sumsq, mean, rms, sigma] = if npts == 0 {
+        [f64::NAN, f64::NAN, 0.0, 0.0, f64::NAN, f64::NAN, 0.0]
     } else {
         [
+            Statistic::Min,
+            Statistic::Max,
             Statistic::Sum,
             Statistic::SumSq,
             Statistic::Mean,
@@ -560,7 +568,19 @@ fn sample_mean(
             sum += point.value;
         }
     }
-    Ok(sum / sample.len() as f64)
+    let mean = sum / sample.len() as f64;
+    if mean.is_finite() {
+        return Ok(mean);
+    }
+    // Fall back to shifted running mean when the raw sum overflows on huge
+    // finite values (e.g. near f64::MAX).
+    let mut moments = RunningStats::default();
+    for batch in batches(sample, cancellation) {
+        for point in batch? {
+            moments.push(point.value);
+        }
+    }
+    Ok(moments.finish(Statistic::Mean))
 }
 
 /// The biweight location and scale, as casacore's
@@ -634,6 +654,8 @@ fn biweight_location_scale(
         };
 
     if max_niter >= 0 {
+        // Casacore's BiweightStatistics refines `scale` once before iteration 1
+        // without refreshing `spread` until the end of iteration 1.
         scale = scale_sums(location, scale, low, high)?;
         let epsilon = 0.03 / std::f64::consts::SQRT_2 / (npts as f64 - 1.0).sqrt();
         for iteration in 1..=max_niter {
@@ -642,7 +664,10 @@ fn biweight_location_scale(
             low = location - spread;
             high = location + spread;
             scale = scale_sums(location, scale, low, high)?;
-            if (1.0 - scale / previous).abs() < epsilon || iteration == max_niter {
+            if (location.is_nan() && scale.is_nan())
+                || (1.0 - scale / previous).abs() < epsilon
+                || iteration == max_niter
+            {
                 break;
             }
             spread = c * scale;
@@ -733,6 +758,9 @@ fn erfc(x: f64) -> f64 {
     }
     if x == 0.0 {
         return 1.0;
+    }
+    if x >= 27.5 {
+        return 0.0;
     }
     if x < 1.3 {
         // The alternating Maclaurin series of erf.
@@ -1126,9 +1154,14 @@ mod tests {
     #[test]
     fn chauvenet_reapplies_the_range_to_the_original_sample() {
         // A zero-width range at 1.5 is empty. The next range is [0, 0],
-        // which admits the original zero again.
+        // which admits the original zero again (matching CASA 6.7.7-19 N Iter).
         let points = sample(&[1.0, 2.0, 0.0, 3.0]);
-        for (maxiter, npts, pos, iterations) in [(0, 0.0, None, 0), (1, 1.0, Some(2), 1)] {
+        for (maxiter, npts, pos, iterations) in [
+            (0, 0.0, None, 0),
+            (1, 1.0, Some(2), 1),
+            (2, 1.0, Some(2), 2),
+            (-1, 1.0, Some(2), 2),
+        ] {
             let algorithm = StatisticsAlgorithm::Chauvenet {
                 zscore: 0.0,
                 maxiter,
@@ -1137,10 +1170,31 @@ mod tests {
             else {
                 panic!("Chauvenet reports sample statistics");
             };
-            assert_eq!(stats.npts, npts);
-            assert_eq!(stats.minpos, pos);
-            assert_eq!(stats.chauvenet_iterations, Some(iterations));
+            assert_eq!(stats.npts, npts, "maxiter {maxiter}");
+            assert_eq!(stats.minpos, pos, "maxiter {maxiter}");
+            assert_eq!(
+                stats.chauvenet_iterations,
+                Some(iterations),
+                "maxiter {maxiter}"
+            );
         }
+
+        // Matches CASA 6.7.7-19: [0..5, 20, 100, 1000] with z=0.5 re-admits 0.0
+        // after emptying at iter 4, converging at N Iter = 6.
+        let skewed = sample(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 20.0, 100.0, 1000.0]);
+        let RobustStats::Sample(stats) = compute_robust_stats(
+            &skewed,
+            &StatisticsAlgorithm::Chauvenet {
+                zscore: 0.5,
+                maxiter: -1,
+            },
+        )
+        .unwrap() else {
+            panic!("Chauvenet reports sample statistics");
+        };
+        assert_eq!(stats.npts, 1.0);
+        assert_eq!(stats.max, 0.0);
+        assert_eq!(stats.chauvenet_iterations, Some(6));
     }
 
     #[test]
@@ -1179,5 +1233,115 @@ mod tests {
             other => panic!("chauvenet reports sample statistics: {other:?}"),
         };
         assert!(stats.npts < 100.0, "the range tightens: {stats:?}");
+    }
+
+    #[test]
+    fn parse_clmethod_rejects_empty_token() {
+        assert_eq!(
+            parse_clmethod("").unwrap_err(),
+            "Unsupported classical method "
+        );
+    }
+
+    #[test]
+    fn classical_stats_nan_bounds_are_position_and_sign_invariant() {
+        let cases = [
+            (sample(&[f64::NAN, 1.0, 4.0]), (1.0, 4.0, Some(1), Some(2))),
+            (sample(&[1.0, -f64::NAN, 4.0]), (1.0, 4.0, Some(0), Some(2))),
+            (
+                sample(&[f64::NAN, f64::INFINITY]),
+                (f64::INFINITY, f64::INFINITY, Some(1), Some(1)),
+            ),
+        ];
+        for (points, (exp_min, exp_max, exp_minpos, exp_maxpos)) in cases {
+            let RobustStats::Sample(stats) =
+                compute_robust_stats(&points, &StatisticsAlgorithm::Classic).unwrap()
+            else {
+                panic!("classic reports sample statistics");
+            };
+            assert_eq!(
+                (stats.min, stats.max, stats.minpos, stats.maxpos),
+                (exp_min, exp_max, exp_minpos, exp_maxpos)
+            );
+        }
+
+        let all_nan = sample(&[f64::NAN, -f64::NAN]);
+        let RobustStats::Sample(stats) =
+            compute_robust_stats(&all_nan, &StatisticsAlgorithm::Classic).unwrap()
+        else {
+            panic!("classic reports sample statistics");
+        };
+        assert!(stats.min.is_nan() && stats.max.is_nan());
+        assert_eq!((stats.minpos, stats.maxpos), (None, None));
+    }
+
+    #[test]
+    fn fit_half_huge_values_avoid_reflection_and_mean_overflow() {
+        let huge = sample(&[1.0e308, 1.0e308]);
+        for center in [FitHalfCenter::Mean, FitHalfCenter::Median] {
+            let RobustStats::Sample(stats) = compute_robust_stats(
+                &huge,
+                &StatisticsAlgorithm::FitToHalf {
+                    center,
+                    upper: false,
+                },
+            )
+            .unwrap() else {
+                panic!("fit-half reports sample statistics");
+            };
+            assert_eq!(stats.npts, 4.0);
+            assert_eq!(stats.mean, 1.0e308);
+            assert_eq!(stats.median, 1.0e308);
+            assert_eq!((stats.min, stats.max), (1.0e308, 1.0e308));
+            assert_eq!(stats.sigma, 0.0);
+        }
+    }
+
+    #[test]
+    fn biweight_zero_mad_exits_early_and_matches_casa_scale_window_parity() {
+        let constant = sample(&[5.0, 5.0, 5.0, 5.0]);
+        let RobustStats::Biweight { location, scale } = compute_robust_stats(
+            &constant,
+            &StatisticsAlgorithm::Biweight { niter: i64::MAX },
+        )
+        .unwrap() else {
+            panic!("biweight reports location and scale");
+        };
+        assert!(location.is_nan() && scale.is_nan());
+
+        let RobustStats::Biweight { location, scale } =
+            compute_robust_stats(&constant, &StatisticsAlgorithm::Biweight { niter: 0 }).unwrap()
+        else {
+            panic!("biweight reports location and scale");
+        };
+        assert_eq!(location, 5.0);
+        assert!(scale.is_nan());
+
+        // Pin CASA 6.7.7-19 iteration-1 scale-window parity (shrinking scale).
+        let mut vals = vec![0.0; 10];
+        vals.extend([0.125, -0.125]);
+        vals.extend([5.0; 5]);
+        vals.extend([-5.0; 5]);
+        vals.extend([20.0, 30.0, 40.0]);
+        let RobustStats::Biweight { location, scale } =
+            compute_robust_stats(&sample(&vals), &StatisticsAlgorithm::Biweight { niter: 1 })
+                .unwrap()
+        else {
+            panic!("biweight reports location and scale");
+        };
+        assert!((location - 0.7289141671327312).abs() < 1e-12);
+        assert!((scale - 4.391034467785838).abs() < 1e-12);
+    }
+
+    #[test]
+    fn erfc_infinities_and_extreme_max_zscore_are_well_behaved() {
+        assert_eq!(erfc(f64::INFINITY), 0.0);
+        assert_eq!(erfc(f64::NEG_INFINITY), 2.0);
+        assert_eq!(erfc(1.0e200), 0.0);
+        assert!(erfc(f64::NAN).is_nan());
+        for npts in [u64::MAX - 1, u64::MAX] {
+            let z = max_zscore(npts);
+            assert!(z.is_finite() && z > 7.0, "npts={npts} -> z={z}");
+        }
     }
 }
