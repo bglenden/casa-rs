@@ -18,7 +18,7 @@ pub fn image_history_rows(path: impl AsRef<Path>) -> Result<Vec<ImageHistoryRow>
     }
     let logtable_path = image.join(LOGTABLE_NAME);
     if !logtable_path.exists() {
-        let table = Table::open(TableOptions::new(image))?;
+        let table = Table::open_metadata_only(TableOptions::new(image))?;
         if table.keywords().get(LOGTABLE_KEYWORD).is_some() {
             return Err(ImageError::InvalidMetadata(
                 "image history table is missing".into(),
@@ -129,6 +129,7 @@ impl<T: ImagePixel> PagedImage<T> {
 
     /// Appends a history message.
     pub fn add_history(&mut self, msg: impl Into<String>) -> Result<(), ImageError> {
+        self.check_writable()?;
         let msg = msg.into();
         match self.path.clone() {
             Some(path) => {
@@ -152,6 +153,7 @@ impl<T: ImagePixel> PagedImage<T> {
         location: &str,
         messages: &[String],
     ) -> Result<(), ImageError> {
+        self.check_writable()?;
         if messages.is_empty() {
             return Ok(());
         }
@@ -177,13 +179,12 @@ impl<T: ImagePixel> PagedImage<T> {
         messages: &[String],
     ) -> Result<(), ImageError> {
         self.check_writable()?;
-        if let Some(path) = &self.path {
-            // Preflight before ensure_logtable(), replace_misc_info(), or any
-            // staged mask/history flush. The atomic save still checks O_WRONLY
-            // at commit time to close TOCTOU races.
-            casa_tables::publication::check_write_access(&path.join("table.dat"))
-                .map_err(|error| ImageError::Io(error.to_string()))?;
-        }
+        let base = self.path.clone().ok_or(ImageError::NotPersistent)?;
+        // Preflight before ensure_logtable(), replace_misc_info(), or any
+        // staged mask/history flush. The atomic save still checks O_WRONLY
+        // at commit time to close TOCTOU races.
+        casa_tables::publication::check_write_access(&base.join("table.dat"))
+            .map_err(|error| ImageError::Io(error.to_string()))?;
         #[cfg(unix)]
         let can_reload =
             self.has_lock(casa_tables::LockType::Write) && !self.table.holds_unflushed_changes();
@@ -193,9 +194,7 @@ impl<T: ImagePixel> PagedImage<T> {
             None
         } else {
             self.ensure_logtable()?;
-            Some(Self::logtable_path(
-                self.path.as_ref().ok_or(ImageError::NotPersistent)?,
-            ))
+            Some(Self::logtable_path(&base))
         };
         let previous = self.replace_misc_info(info);
         let publish = self.save().and_then(|()| match log {
@@ -203,23 +202,7 @@ impl<T: ImagePixel> PagedImage<T> {
             None => Ok(()),
         });
         if let Err(error) = publish {
-            // A failure can precede table.dat publication or follow it
-            // (table.info or history). A reload proves the old record survived
-            // only if it distinguishes the two values (e.g. +0 == -0).
-            if can_reload
-                && self.table.keywords().get("miscinfo") != previous.as_ref()
-                && self.table.resync().is_ok()
-                && self.table.keywords().get("miscinfo") == previous.as_ref()
-            {
-                return Err(error);
-            }
-            if let Err(restore) = self.restore_keyword("miscinfo", previous, &error) {
-                if can_reload {
-                    let _ = self.table.resync_or_discard();
-                }
-                return Err(restore);
-            }
-            return Err(error);
+            return Err(self.rollback_keyword("miscinfo", previous, can_reload, error));
         }
         Ok(())
     }
@@ -236,33 +219,84 @@ impl<T: ImagePixel> PagedImage<T> {
         location: &str,
         messages: &[String],
     ) -> Result<(), ImageError> {
-        let path = Self::logtable_path(self.path.as_ref().ok_or(ImageError::NotPersistent)?);
-        self.ensure_logtable()?;
-        let lock = TableWriteLock::acquire_to_reread(&path, 0)?;
-        let mut log = Table::open(TableOptions::new(&path))?;
-        let time = ImageHistoryEntry::current_time()?;
-        Self::add_logtable_entries(
-            &mut log,
-            messages
-                .iter()
-                .map(|message| (time, location, message.as_str(), "INFO", "")),
-        )?;
-        let previous = self.table.keywords().get("imageinfo").cloned();
-        if let Some(info) = info {
-            self.set_image_info_record(info.clone())?;
+        self.check_writable()?;
+        let base = self.path.clone().ok_or(ImageError::NotPersistent)?;
+        if let Some(record) = info {
+            ImageInfo::from_record(record)?;
         }
-        let publish = self.save().and_then(|()| {
-            log.save_with_write_lock(TableOptions::new(&path), Some(&lock))
-                .map_err(ImageError::from)
-        });
+        casa_tables::publication::check_write_access(&base.join("table.dat"))
+            .map_err(|error| ImageError::Io(error.to_string()))?;
+        #[cfg(unix)]
+        let can_reload =
+            self.has_lock(casa_tables::LockType::Write) && !self.table.holds_unflushed_changes();
+        #[cfg(not(unix))]
+        let can_reload = false;
+        let prepared_log = if messages.is_empty() {
+            None
+        } else {
+            let log_path = Self::logtable_path(&base);
+            self.ensure_logtable()?;
+            let lock = TableWriteLock::acquire_to_reread(&log_path, 0)?;
+            let mut log = Table::open(TableOptions::new(&log_path))?;
+            let time = ImageHistoryEntry::current_time()?;
+            Self::add_logtable_entries(
+                &mut log,
+                messages
+                    .iter()
+                    .map(|message| (time, location, message.as_str(), "INFO", "")),
+            )?;
+            Some((log_path, lock, log))
+        };
+        let previous = info.map(|_| self.table.keywords().get("imageinfo").cloned());
+        if let Some(record) = info {
+            self.set_image_info_record(record.clone())?;
+        }
+        let (publish, lock) = match prepared_log {
+            Some((log_path, lock, log)) => {
+                let result = self.save().and_then(|()| {
+                    log.save_with_write_lock(TableOptions::new(&log_path), Some(&lock))
+                        .map_err(ImageError::from)
+                });
+                (result, Some(lock))
+            }
+            None => (self.save(), None),
+        };
         if let Err(error) = publish {
-            if info.is_some() {
-                self.restore_keyword("imageinfo", previous, &error)?;
+            if let Some(previous) = previous {
+                return Err(self.rollback_keyword("imageinfo", previous, can_reload, error));
             }
             return Err(error);
         }
-        lock.release()?;
+        if let Some(lock) = lock {
+            lock.release()?;
+        }
         Ok(())
+    }
+
+    fn rollback_keyword(
+        &mut self,
+        name: &str,
+        previous: Option<Value>,
+        can_reload: bool,
+        error: ImageError,
+    ) -> ImageError {
+        // A failure can precede table.dat publication or follow it
+        // (table.info or history). A reload proves the old record survived
+        // only if it distinguishes the two values (e.g. +0 == -0).
+        if can_reload
+            && self.table.keywords().get(name) != previous.as_ref()
+            && self.table.resync().is_ok()
+            && self.table.keywords().get(name) == previous.as_ref()
+        {
+            return error;
+        }
+        if let Err(restore) = self.restore_keyword(name, previous, &error) {
+            if can_reload {
+                let _ = self.table.resync_or_discard();
+            }
+            return restore;
+        }
+        error
     }
 
     fn restore_keyword(
@@ -292,6 +326,7 @@ impl<T: ImagePixel> PagedImage<T> {
         &mut self,
         entries: &[ImageHistoryRow],
     ) -> Result<(), ImageError> {
+        self.check_writable()?;
         if entries.is_empty() {
             return Ok(());
         }
@@ -318,6 +353,7 @@ impl<T: ImagePixel> PagedImage<T> {
 
     /// Clears the history log.
     pub fn clear_history(&mut self) -> Result<(), ImageError> {
+        self.check_writable()?;
         match self.path.clone() {
             Some(path) => {
                 self.ensure_logtable()?;
@@ -339,10 +375,10 @@ impl<T: ImagePixel> PagedImage<T> {
             if !logtable_path.exists() {
                 Self::reset_logtable(&logtable_path)?;
             }
-            self.table.keywords_mut().upsert(
-                LOGTABLE_KEYWORD,
-                Value::TableRef(subtable_reference(LOGTABLE_NAME)),
-            );
+            let expected = Value::TableRef(subtable_reference(LOGTABLE_NAME));
+            if self.table.keywords().get(LOGTABLE_KEYWORD) != Some(&expected) {
+                self.table.keywords_mut().upsert(LOGTABLE_KEYWORD, expected);
+            }
         }
         Ok(())
     }
@@ -354,9 +390,6 @@ impl<T: ImagePixel> PagedImage<T> {
     /// Resets a paged image's history table. Propagates failures to open or update its persisted
     /// metadata.
     pub fn reset_logtable(path: &Path) -> Result<(), ImageError> {
-        if path.exists() {
-            std::fs::remove_dir_all(path).map_err(|e| ImageError::Io(e.to_string()))?;
-        }
         let schema = TableSchema::new(vec![
             ColumnSchema::scalar("TIME", PrimitiveType::Float64),
             ColumnSchema::scalar("PRIORITY", PrimitiveType::String),
@@ -366,6 +399,31 @@ impl<T: ImagePixel> PagedImage<T> {
         ])
         .map_err(|e| ImageError::Table(e.to_string()))?;
         let table = Table::with_schema(schema);
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_symlink() => {
+                return Err(ImageError::InvalidMetadata(format!(
+                    "refusing to reset symlinked logtable {}",
+                    path.display()
+                )));
+            }
+            Ok(meta) if meta.is_dir() => {
+                if path.join("table.dat").is_file() {
+                    // Overwrite atomically in place so Table::save enforces
+                    // locks, stages/rolls back on error, and publishes sync data.
+                    table.save(TableOptions::new(path))?;
+                    return Ok(());
+                }
+                std::fs::remove_dir_all(path).map_err(|e| ImageError::Io(e.to_string()))?;
+            }
+            Ok(_) => {
+                return Err(ImageError::Io(format!(
+                    "logtable path is not a directory: {}",
+                    path.display()
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(ImageError::Io(error.to_string())),
+        }
         table.save(TableOptions::new(path))?;
         Ok(())
     }
@@ -457,13 +515,114 @@ impl<T: ImagePixel> PagedImage<T> {
         }
         Ok(messages)
     }
+}
 
-    pub(super) fn write_history_to_path(&mut self, path: &Path) -> Result<(), ImageError> {
-        let logtable_path = Self::logtable_path(path);
-        Self::reset_logtable(&logtable_path)?;
-        for entry in self.temp_history.drain(..) {
-            Self::append_logtable_row(&logtable_path, &entry)?;
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use casa_tables::LockType;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn save_image_info_with_history_preflights_validation_and_writability() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("imginfo.image");
+        let mut created =
+            PagedImage::<f32>::create(vec![2, 2], CoordinateSystem::new(), &path).unwrap();
+        created.save().unwrap();
+        drop(created);
+        let log_dir = path.join(LOGTABLE_NAME);
+        std::fs::remove_dir_all(&log_dir).unwrap();
+
+        let mut image = PagedImage::<f32>::open_read_locked_with_cache(&path, 0).unwrap();
+        assert!(image.lock(LockType::Write, 1).unwrap());
+
+        // Malformed imageinfo must be rejected before creating logtable or dirtying keywords.
+        let mut invalid = RecordValue::default();
+        invalid.upsert("imagetype", Value::Scalar(ScalarValue::Int32(42)));
+        let err = image
+            .save_image_info_with_history(Some(&invalid), "::test", &["msg".into()])
+            .unwrap_err();
+        assert!(matches!(err, ImageError::InvalidMetadata(_)), "{err:?}");
+        assert!(!log_dir.exists());
+        assert!(!image.table().holds_unflushed_changes());
+
+        // Read-only table.dat must be rejected cleanly before creating logtable.
+        let control = path.join("table.dat");
+        std::fs::set_permissions(&control, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let valid = ImageInfo {
+            object_name: "M31".into(),
+            ..ImageInfo::default()
         }
-        Ok(())
+        .to_record();
+        let err = image
+            .save_image_info_with_history(Some(&valid), "::test", &["msg".into()])
+            .unwrap_err();
+        assert!(
+            !err.to_string()
+                .contains("restoring the previous image metadata"),
+            "{err}"
+        );
+        assert!(!log_dir.exists());
+        assert!(!image.table().holds_unflushed_changes());
+        std::fs::set_permissions(&control, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        // Empty messages saves imageinfo without creating/rewriting logtable.
+        image
+            .save_image_info_with_history(Some(&valid), "::test", &[])
+            .unwrap();
+        assert_eq!(image.image_info().unwrap().object_name, "M31");
+        image.unlock().unwrap();
+    }
+
+    #[test]
+    fn reset_logtable_refuses_symlink_and_preserves_locked_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("other");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("keep"), b"ok").unwrap();
+        let link = dir.path().join("logtable_link");
+        symlink(&target, &link).unwrap();
+        assert!(PagedImage::<f32>::reset_logtable(&link).is_err());
+        assert_eq!(std::fs::read(target.join("keep")).unwrap(), b"ok");
+
+        let img_path = dir.path().join("locked_log.image");
+        let mut img =
+            PagedImage::<f32>::create(vec![2, 2], CoordinateSystem::new(), &img_path).unwrap();
+        img.add_history("keep-me").unwrap();
+        img.save().unwrap();
+        let log_path = img_path.join(LOGTABLE_NAME);
+        let held = TableWriteLock::acquire(&log_path, 1).unwrap();
+        assert!(PagedImage::<f32>::reset_logtable(&log_path).is_err());
+        held.release().unwrap();
+        assert_eq!(img.history().unwrap(), vec!["keep-me".to_string()]);
+
+        // Unlocked reset succeeds atomically and bumps the lock counter.
+        let before = TableWriteLock::acquire(&log_path, 1)
+            .and_then(|l| l.modify_counter())
+            .unwrap();
+        PagedImage::<f32>::reset_logtable(&log_path).unwrap();
+        let after = TableWriteLock::acquire(&log_path, 1)
+            .and_then(|l| l.modify_counter())
+            .unwrap();
+        assert!(img.history().unwrap().is_empty());
+        assert_ne!(before, after);
+    }
+
+    #[test]
+    fn ensure_logtable_does_not_dirty_clean_table_when_keyword_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clean_log.image");
+        let mut created =
+            PagedImage::<f32>::create(vec![2, 2], CoordinateSystem::new(), &path).unwrap();
+        created.save().unwrap();
+        drop(created);
+
+        let mut locked = PagedImage::<f32>::open_read_locked_with_cache(&path, 0).unwrap();
+        assert!(locked.lock(LockType::Write, 1).unwrap());
+        assert!(!locked.table().holds_unflushed_changes());
+        locked.ensure_logtable().unwrap();
+        assert!(!locked.table().holds_unflushed_changes());
+        locked.unlock().unwrap();
     }
 }

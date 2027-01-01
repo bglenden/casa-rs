@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use ndarray::ShapeBuilder;
+
 use super::*;
+
+impl<T: ImagePixel> PagedImage<T> {
+    fn recommended_cache_bytes(&self, hint: &TraversalCacheHint) -> usize {
+        let elem_size = Self::element_size_bytes().max(1);
+        let recommended_tiles =
+            recommended_tile_cache_size(&self.shape, &self.tile_shape, hint, None).max(1);
+        recommended_tiles
+            .saturating_mul(self.tile_pixels())
+            .saturating_mul(elem_size)
+    }
+}
 
 impl<T: ImagePixel> ImageInterface<T> for PagedImage<T> {
     fn as_any(&self) -> Option<&dyn Any> {
@@ -87,6 +100,7 @@ impl<T: ImagePixel> MutableImageInterface<T> for PagedImage<T> {
     }
 
     fn create_filled_mask(&mut self, name: &str, value: bool) -> Result<(), ImageError> {
+        self.check_writable()?;
         validate_new_mask_name(name, &self.mask_names())?;
         let Some(image_path) = &self.path else {
             return self.put_mask(name, &ArrayD::from_elem(IxDyn(self.shape()), value));
@@ -108,6 +122,7 @@ impl<T: ImagePixel> MutableImageInterface<T> for PagedImage<T> {
         name: &str,
         edit: impl FnOnce(&mut MaskSliceWriter<'_>) -> Result<(), ImageError>,
     ) -> Result<(), ImageError> {
+        self.check_writable()?;
         let Some(mut mask) = self.open_mask_writer(name)? else {
             return edit(&mut |data, start| self.put_mask_slice(name, data, start));
         };
@@ -131,15 +146,21 @@ impl<T: ImagePixel> MutableImageInterface<T> for PagedImage<T> {
                         got: mask.shape().to_vec(),
                     });
                 }
-                Ok(true)
+                Ok(self.is_writable())
             }
-            Some(Value::Record(_)) if self.path.is_none() => Ok(self.temp_masks.contains_key(name)),
+            Some(Value::Record(_)) if self.path.is_none() => {
+                Ok(self.is_writable() && self.temp_masks.contains_key(name))
+            }
             Some(Value::Record(record)) => {
                 let reference = Self::persistent_mask_relative_path(record)?;
-                let path = casa_tables::add_directory(
-                    &reference,
-                    self.path.as_deref().ok_or(ImageError::NotPersistent)?,
-                );
+                let image_path = self.path.as_deref().ok_or(ImageError::NotPersistent)?;
+                let path =
+                    casa_tables::try_add_directory(&reference, image_path).ok_or_else(|| {
+                        ImageError::InvalidMetadata("mask table reference is empty".into())
+                    })?;
+                if !self.is_writable() {
+                    return Ok(false);
+                }
                 match casa_tables::publication::check_write_access(&path.join("table.dat")) {
                     Ok(()) => self.with_persistent_mask(name, record, |mask| {
                         if mask.shape() == self.shape() {
@@ -253,54 +274,52 @@ impl<T: ImagePixel> Lattice<T> for PagedImage<T> {
         stride: &[usize],
     ) -> Result<ArrayD<T>, LatticeError> {
         let ndim = self.shape.len();
-        if start.len() != ndim || shape.len() != ndim || stride.len() != ndim {
-            return Err(LatticeError::NdimMismatch {
-                expected: ndim,
-                got: start.len(),
-            });
-        }
-        // Tile-aware path with unit stride.
-        if let Some(ref tio) = self.tiled_io {
-            let is_unit_stride = stride.iter().all(|&s| s == 1);
-            if is_unit_stride {
-                let arr = tio
-                    .borrow_mut()
-                    .get_slice::<T>(start, shape)
-                    .map_err(|e| LatticeError::Table(e.to_string()))?;
-                return Ok(arr);
-            }
-            let bounding_shape = shape
-                .iter()
-                .zip(stride.iter())
-                .map(|(&count, &step)| {
-                    if step == 0 {
-                        return Err(LatticeError::InvalidTraversal(
-                            "slice stride must be positive".into(),
-                        ));
-                    }
-                    count
-                        .saturating_sub(1)
-                        .checked_mul(step)
-                        .and_then(|extent| extent.checked_add(usize::from(count > 0)))
-                        .ok_or_else(|| {
-                            LatticeError::InvalidTraversal("strided slice extent overflow".into())
-                        })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            if start.iter().zip(&bounding_shape).zip(&self.shape).any(
-                |((&start, &extent), &limit)| {
-                    start.checked_add(extent).is_none_or(|end| end > limit)
-                },
-            ) {
-                return Err(LatticeError::IndexOutOfBounds {
-                    index: start.to_vec(),
-                    shape: self.shape.clone(),
+        for got in [start.len(), shape.len(), stride.len()] {
+            if got != ndim {
+                return Err(LatticeError::NdimMismatch {
+                    expected: ndim,
+                    got,
                 });
+            }
+        }
+        if let Some(ref tio) = self.tiled_io {
+            for axis in 0..ndim {
+                if stride[axis] == 0 {
+                    return Err(LatticeError::InvalidTraversal(
+                        "slice stride must be positive".into(),
+                    ));
+                }
+                let extent = shape[axis]
+                    .saturating_sub(1)
+                    .checked_mul(stride[axis])
+                    .and_then(|span| span.checked_add(usize::from(shape[axis] > 0)))
+                    .ok_or_else(|| {
+                        LatticeError::InvalidTraversal("strided slice extent overflow".into())
+                    })?;
+                if start[axis]
+                    .checked_add(extent)
+                    .is_none_or(|end| end > self.shape[axis])
+                {
+                    return Err(LatticeError::IndexOutOfBounds {
+                        index: start.to_vec(),
+                        shape: self.shape.clone(),
+                    });
+                }
             }
             shape
                 .iter()
                 .try_fold(1_usize, |count, &n| count.checked_mul(n))
                 .ok_or_else(|| LatticeError::InvalidTraversal("slice size overflow".into()))?;
+            if shape.contains(&0) {
+                return ArrayD::from_shape_vec(IxDyn(shape).f(), Vec::new())
+                    .map_err(|error| LatticeError::Table(error.to_string()));
+            }
+            if stride.iter().all(|&s| s == 1) {
+                return tio
+                    .borrow_mut()
+                    .get_slice::<T>(start, shape)
+                    .map_err(|e| LatticeError::Table(e.to_string()));
+            }
             return tio
                 .borrow_mut()
                 .get_strided_slice::<T>(start, shape, stride)
@@ -336,12 +355,7 @@ impl<T: ImagePixel> Lattice<T> for PagedImage<T> {
             return Ok(None);
         }
         let previous_cache_bytes = self.max_cache_bytes.get();
-        let elem_size = Self::element_size_bytes().max(1);
-        let recommended_tiles =
-            recommended_tile_cache_size(&self.shape, &self.tile_shape, hint, None).max(1);
-        let recommended_bytes = recommended_tiles
-            .saturating_mul(self.tile_pixels())
-            .saturating_mul(elem_size);
+        let recommended_bytes = self.recommended_cache_bytes(hint);
         if previous_cache_bytes == recommended_bytes {
             return Ok(None);
         }
@@ -367,12 +381,7 @@ impl<T: ImagePixel> LatticeMut<T> for PagedImage<T> {
             return f(self);
         }
         let previous_cache_bytes = self.max_cache_bytes.get();
-        let elem_size = Self::element_size_bytes().max(1);
-        let recommended_tiles =
-            recommended_tile_cache_size(&self.shape, &self.tile_shape, hint, None).max(1);
-        let recommended_bytes = recommended_tiles
-            .saturating_mul(self.tile_pixels())
-            .saturating_mul(elem_size);
+        let recommended_bytes = self.recommended_cache_bytes(hint);
         if previous_cache_bytes == recommended_bytes {
             return f(self);
         }
@@ -391,11 +400,21 @@ impl<T: ImagePixel> LatticeMut<T> for PagedImage<T> {
     }
 
     fn put_at(&mut self, value: T, position: &[usize]) -> Result<(), LatticeError> {
+        self.check_writable()
+            .map_err(|e| LatticeError::Table(e.to_string()))?;
         if position.len() != self.shape.len() {
             return Err(LatticeError::NdimMismatch {
                 expected: self.shape.len(),
                 got: position.len(),
             });
+        }
+        for (&idx, &dim) in position.iter().zip(self.shape.iter()) {
+            if idx >= dim {
+                return Err(LatticeError::IndexOutOfBounds {
+                    index: position.to_vec(),
+                    shape: self.shape.clone(),
+                });
+            }
         }
         if self.tiled_io.is_some() {
             let pixel = ArrayD::from_elem(IxDyn(&vec![1; self.shape.len()]), value);
@@ -421,6 +440,8 @@ impl<T: ImagePixel> LatticeMut<T> for PagedImage<T> {
     }
 
     fn set(&mut self, value: T) -> Result<(), LatticeError> {
+        self.check_writable()
+            .map_err(|e| LatticeError::Table(e.to_string()))?;
         if self.tiled_io.is_some() {
             let cursors = TraversalCursorIter::new(
                 self.shape.clone(),
@@ -437,5 +458,115 @@ impl<T: ImagePixel> LatticeMut<T> for PagedImage<T> {
         let array = ArrayD::from_elem(IxDyn(&self.shape), value);
         self.write_array(&array)
             .map_err(|e| LatticeError::Table(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiled_slice_and_put_at_bounds_ndim_and_empty_slices_are_consistent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slice_bounds.image");
+        let mut image =
+            PagedImage::<f32>::create(vec![4, 4], CoordinateSystem::new(), &path).unwrap();
+
+        // NdimMismatch reports the actual mismatched slice length.
+        let err = Lattice::get_slice(&image, &[0, 0], &[1, 1, 1], &[1, 1]).unwrap_err();
+        assert!(matches!(
+            err,
+            LatticeError::NdimMismatch {
+                expected: 2,
+                got: 3
+            }
+        ));
+        let err = Lattice::get_slice(&image, &[0, 0], &[1, 1], &[1]).unwrap_err();
+        assert!(matches!(
+            err,
+            LatticeError::NdimMismatch {
+                expected: 2,
+                got: 1
+            }
+        ));
+
+        // Unit-stride OOB and overflow return IndexOutOfBounds.
+        assert!(matches!(
+            Lattice::get_slice(&image, &[3, 0], &[2, 1], &[1, 1]),
+            Err(LatticeError::IndexOutOfBounds { .. })
+        ));
+        assert!(matches!(
+            Lattice::get_slice(&image, &[usize::MAX, 0], &[1, 1], &[1, 1]),
+            Err(LatticeError::IndexOutOfBounds { .. })
+        ));
+
+        // Valid zero-sized slices return empty arrays on both unit and strided paths.
+        let empty_unit = Lattice::get_slice(&image, &[0, 0], &[0, 4], &[1, 1]).unwrap();
+        assert_eq!(empty_unit.shape(), &[0, 4]);
+        let empty_strided = Lattice::get_slice(&image, &[4, 0], &[0, 2], &[2, 2]).unwrap();
+        assert_eq!(empty_strided.shape(), &[0, 2]);
+        // Zero-sized slice with start > shape is still out of bounds.
+        assert!(matches!(
+            Lattice::get_slice(&image, &[5, 0], &[0, 2], &[1, 1]),
+            Err(LatticeError::IndexOutOfBounds { .. })
+        ));
+
+        // put_at OOB returns IndexOutOfBounds on tiled images.
+        assert!(matches!(
+            LatticeMut::put_at(&mut image, 1.0, &[4, 0]),
+            Err(LatticeError::IndexOutOfBounds { .. })
+        ));
+    }
+
+    #[test]
+    fn named_mask_is_writable_rejects_degenerate_reference() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad_mask_ref.image");
+        let mut image =
+            PagedImage::<f32>::create(vec![2, 2], CoordinateSystem::new(), &path).unwrap();
+        let mut masks = RecordValue::default();
+        masks.upsert("bad", Value::Record(make_paged_mask_record(".", &[2, 2])));
+        image
+            .table
+            .keywords_mut()
+            .upsert(MASKS_KEYWORD, Value::Record(masks));
+        let err = image.named_mask_is_writable("bad").unwrap_err();
+        assert!(matches!(err, ImageError::InvalidMetadata(_)), "{err:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mask_writers_and_writable_probe_respect_read_only_advisory_image() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ro_mask.image");
+        let shape = vec![2, 2];
+        let mut created =
+            PagedImage::<f32>::create(shape.clone(), CoordinateSystem::new(), &path).unwrap();
+        created
+            .put_mask("mask0", &ArrayD::from_elem(IxDyn(&shape), true))
+            .unwrap();
+        created.set_default_mask("mask0").unwrap();
+        created.save().unwrap();
+        drop(created);
+
+        let lock_file = path.join("table.lock");
+        if lock_file.exists() {
+            std::fs::remove_file(&lock_file).unwrap();
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let mut ro = PagedImage::<f32>::open_read_locked_with_cache(&path, 0).unwrap();
+        assert!(ro.uses_advisory_locks());
+        assert!(!ro.named_mask_is_writable("mask0").unwrap());
+        assert!(matches!(
+            ro.create_filled_mask("mask1", true),
+            Err(ImageError::CasaSelection(_))
+        ));
+        assert!(matches!(
+            ro.with_mask_slice_writer("mask0", |_| Ok(())),
+            Err(ImageError::CasaSelection(_))
+        ));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 }

@@ -50,6 +50,7 @@ impl<T: ImagePixel> PagedImage<T> {
 
     /// Replaces the coordinate system and updates the table keyword.
     pub fn set_coordinates(&mut self, coords: CoordinateSystem) -> Result<(), ImageError> {
+        self.check_writable()?;
         self.table
             .keywords_mut()
             .upsert("coords", Value::Record(coords.to_record()));
@@ -66,6 +67,7 @@ impl<T: ImagePixel> PagedImage<T> {
     /// Returns an error before changing the image if the record is invalid
     /// or the number of pixel axes differs from the image's dimensionality.
     pub fn set_coordinate_record(&mut self, mut record: RecordValue) -> Result<(), ImageError> {
+        self.check_writable()?;
         let coords = CoordinateSystem::from_record(&record)?;
         if coords.n_pixel_axes() != self.ndim() {
             return Err(ImageError::InvalidMetadata(
@@ -142,6 +144,7 @@ impl<T: ImagePixel> PagedImage<T> {
         &mut self,
         beam: &crate::StoredGaussianBeam,
     ) -> Result<(), ImageError> {
+        self.check_writable()?;
         self.image_info()?;
         if beam.is_null() {
             return Err(ImageError::InvalidMetadata(
@@ -154,7 +157,7 @@ impl<T: ImagePixel> PagedImage<T> {
             Some(Value::Record(record)) => record.clone(),
             _ => RecordValue::default(),
         };
-        info.remove("perplanebeams");
+        while info.remove("perplanebeams").is_some() {}
         info.upsert("restoringbeam", Value::Record(record));
         self.table
             .keywords_mut()
@@ -169,6 +172,7 @@ impl<T: ImagePixel> PagedImage<T> {
     ///
     /// Returns an error if the existing image-info record is malformed.
     pub fn remove_restoring_beams(&mut self) -> Result<bool, ImageError> {
+        self.check_writable()?;
         if self.image_info()?.beam_set.is_empty() {
             return Ok(false);
         }
@@ -177,8 +181,8 @@ impl<T: ImagePixel> PagedImage<T> {
                 "missing image-info record".into(),
             ));
         };
-        info.remove("restoringbeam");
-        info.remove("perplanebeams");
+        while info.remove("restoringbeam").is_some() {}
+        while info.remove("perplanebeams").is_some() {}
         self.table
             .keywords_mut()
             .upsert("imageinfo", Value::Record(info));
@@ -224,7 +228,18 @@ impl<T: ImagePixel> PagedImage<T> {
 
     /// Update observation information while preserving the stored coordinate
     /// records and their pixel/world axis maps.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the image is read-only, `key` is not `"observer"`
+    /// or `"telescope"`, or the image has no coordinate record.
     pub fn set_observation_string(&mut self, key: &str, value: &str) -> Result<(), ImageError> {
+        self.check_writable()?;
+        if !matches!(key, "observer" | "telescope") {
+            return Err(ImageError::InvalidMetadata(format!(
+                "unsupported observation string key: {key}"
+            )));
+        }
         let Some(Value::Record(mut coords)) = self.table.keywords().get("coords").cloned() else {
             return Err(ImageError::InvalidMetadata(
                 "image has no coordinate record".into(),
@@ -241,7 +256,7 @@ impl<T: ImagePixel> PagedImage<T> {
         match key {
             "observer" => self.coords.obs_info_mut().observer = value.into(),
             "telescope" => self.coords.obs_info_mut().telescope = value.into(),
-            _ => unreachable!("only observation strings are supported"),
+            _ => unreachable!("key validated above"),
         }
         Ok(())
     }
@@ -251,11 +266,18 @@ impl<T: ImagePixel> PagedImage<T> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the image has no coordinate record.
+    /// Returns an error if the image is read-only, the epoch MJD is not
+    /// finite, or the image has no coordinate record.
     pub fn set_observation_date(
         &mut self,
         epoch: casa_core::measures::MEpoch,
     ) -> Result<(), ImageError> {
+        self.check_writable()?;
+        if !epoch.value().as_mjd().is_finite() {
+            return Err(ImageError::InvalidMetadata(
+                "observation date must be finite".into(),
+            ));
+        }
         let Some(Value::Record(mut coords)) = self.table.keywords().get("coords").cloned() else {
             return Err(ImageError::InvalidMetadata(
                 "image has no coordinate record".into(),
@@ -441,6 +463,7 @@ impl<T: ImagePixel> PagedImage<T> {
             &mut RecordValue,
         ) -> Result<(CoordinateSystem, R), casa_coordinates::CoordinateError>,
     ) -> Result<R, ImageError> {
+        self.check_writable()?;
         let Some(Value::Record(mut record)) = self.table.keywords().get("coords").cloned() else {
             return Err(ImageError::InvalidMetadata(
                 "image has no coordinate record".into(),
@@ -487,7 +510,10 @@ impl<T: ImagePixel> PagedImage<T> {
     ) -> Result<(), ImageError> {
         let mut record = info.to_record();
         if info.beam_set.is_multi() {
-            let mut stored = info.beam_set.to_record();
+            let mut stored = match record.remove("perplanebeams") {
+                Some(Value::Record(stored)) => stored,
+                _ => info.beam_set.to_record(),
+            };
             for index in 0..info.beam_set.nelements() {
                 let name = format!("*{index}");
                 let beam = beams
@@ -530,5 +556,96 @@ impl<T: ImagePixel> PagedImage<T> {
             keywords.upsert("miscinfo", Value::Record(rec));
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_coordinates::LinearCoordinate;
+    use casa_core::measures::{EpochRef, MEpoch};
+    use casa_core::quanta::Quantity;
+
+    #[test]
+    fn observation_setters_reject_invalid_key_and_non_finite_date_without_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("obs_validation.image");
+        let mut coords = CoordinateSystem::new();
+        coords.add_coordinate(LinearCoordinate::new(1, vec!["x".into()], vec!["m".into()]));
+        let mut image = PagedImage::<f32>::create(vec![4], coords, &path).unwrap();
+        let before = image.table.keywords().get("coords").cloned();
+
+        let err = image
+            .set_observation_string("instrument", "ALMA")
+            .unwrap_err();
+        assert!(matches!(err, ImageError::InvalidMetadata(_)), "{err:?}");
+        assert_eq!(image.table.keywords().get("coords"), before.as_ref());
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = image
+                .set_observation_date(MEpoch::from_mjd(bad, EpochRef::UTC))
+                .unwrap_err();
+            assert!(matches!(err, ImageError::InvalidMetadata(_)), "{err:?}");
+        }
+        assert_eq!(image.table.keywords().get("coords"), before.as_ref());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn metadata_setters_reject_read_only_advisory_image() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ro_meta.image");
+        let mut coords = CoordinateSystem::new();
+        coords.add_coordinate(LinearCoordinate::new(1, vec!["x".into()], vec!["m".into()]));
+        let mut created = PagedImage::<f32>::create(vec![4], coords.clone(), &path).unwrap();
+        let beam = crate::StoredGaussianBeam::new(
+            Quantity::new(2.0, "arcsec").unwrap(),
+            Quantity::new(1.0, "arcsec").unwrap(),
+            Quantity::new(0.0, "deg").unwrap(),
+        )
+        .unwrap();
+        created.set_stored_restoring_beam(&beam).unwrap();
+        created.save().unwrap();
+        drop(created);
+
+        let lock_file = path.join("table.lock");
+        if lock_file.exists() {
+            std::fs::remove_file(&lock_file).unwrap();
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let mut ro = PagedImage::<f32>::open_read_locked_with_cache(&path, 0).unwrap();
+        assert!(ro.uses_advisory_locks());
+
+        assert!(matches!(
+            ro.set_coordinates(coords.clone()),
+            Err(ImageError::CasaSelection(_))
+        ));
+        assert!(matches!(
+            ro.set_coordinate_record(coords.to_record()),
+            Err(ImageError::CasaSelection(_))
+        ));
+        assert!(matches!(
+            ro.set_stored_restoring_beam(&beam),
+            Err(ImageError::CasaSelection(_))
+        ));
+        assert!(matches!(
+            ro.remove_restoring_beams(),
+            Err(ImageError::CasaSelection(_))
+        ));
+        assert!(matches!(
+            ro.set_observation_string("observer", "alice"),
+            Err(ImageError::CasaSelection(_))
+        ));
+        assert!(matches!(
+            ro.set_observation_date(MEpoch::from_mjd(60000.0, EpochRef::UTC)),
+            Err(ImageError::CasaSelection(_))
+        ));
+        assert!(matches!(
+            ro.set_reference_pixel(0, 1.0),
+            Err(ImageError::CasaSelection(_))
+        ));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 }
