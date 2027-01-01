@@ -29,9 +29,24 @@ pub fn msv2_source_count_and_channels(
         return Ok(None);
     };
     let codes = source.column_accessor("CODE")?;
-    let sources = (0..source.row_count())
-        .filter(|&row| matches!(codes.scalar_cell(row), Ok(ScalarValue::String(value)) if value == code))
-        .count();
+    let mut sources = 0usize;
+    for row in 0..source.row_count() {
+        match codes.scalar_cell(row)? {
+            ScalarValue::String(value) => {
+                if value == code {
+                    sources += 1;
+                }
+            }
+            other => {
+                return Err(MsError::ColumnTypeMismatch {
+                    column: "CODE".to_owned(),
+                    table: "SOURCE".to_owned(),
+                    expected: "String scalar".to_owned(),
+                    found: format!("{other:?}"),
+                });
+            }
+        }
+    }
     let channels = ms.spectral_window()?.num_chan(0)?;
     Ok(Some((sources, channels)))
 }
@@ -170,10 +185,11 @@ pub(super) fn msv2_uvw_batches(
     require_units(table, COLUMN, "m")?;
     let (footprint, workspace) = if fixed_triples {
         let tiles = table.array_column_tile_bytes(COLUMN).map_err(table_error)?;
-        (
-            table.selected_cell_read_footprint(COLUMN),
-            tiles.unwrap_or(0).saturating_mul(2),
-        )
+        let workspace = tiles
+            .unwrap_or(0)
+            .checked_mul(2)
+            .ok_or_else(|| over_budget(usize::MAX, budget))?;
+        (table.selected_cell_read_footprint(COLUMN), workspace)
     } else {
         (
             SelectedReadFootprint::WholeCells,
@@ -181,23 +197,33 @@ pub(super) fn msv2_uvw_batches(
         )
     };
     let fixed = held
-        .saturating_add(workspace)
-        .saturating_add(footprint.staging_fixed_bytes(CELL).unwrap_or(usize::MAX));
+        .checked_add(workspace)
+        .and_then(|bytes| bytes.checked_add(footprint.staging_fixed_bytes(CELL)?))
+        .ok_or_else(|| over_budget(usize::MAX, budget))?;
     let output_bytes = CELL + size_of::<usize>();
-    let payload_bytes = footprint.staging_bytes_per_row(CELL).unwrap_or(usize::MAX);
     // The header pass drains before reading payloads. One selected shape
     // and its row bookkeeping fit within the charged whole-cell slot.
     let per_row = output_bytes
-        .saturating_add(payload_bytes)
-        .saturating_add(additional_per_row);
-    let batch = budget
-        .saturating_sub(fixed)
-        .min(TARGET_BATCH_BYTES.max(per_row));
+        .checked_add(
+            footprint
+                .staging_bytes_per_row(CELL)
+                .ok_or_else(|| over_budget(usize::MAX, budget))?,
+        )
+        .and_then(|bytes| bytes.checked_add(additional_per_row))
+        .ok_or_else(|| over_budget(usize::MAX, budget))?;
+    let residual = budget
+        .checked_sub(fixed)
+        .ok_or_else(|| over_budget(fixed.saturating_add(per_row), budget))?;
+    let batch = residual.min(TARGET_BATCH_BYTES.max(per_row));
     let rows = (batch / per_row).min(table.row_count());
     if rows == 0 {
         return Err(over_budget(fixed.saturating_add(per_row), budget));
     }
-    grant(fixed.saturating_add(rows * per_row))?;
+    let admitted = rows
+        .checked_mul(per_row)
+        .and_then(|bytes| fixed.checked_add(bytes))
+        .ok_or_else(|| over_budget(usize::MAX, budget))?;
+    grant(admitted)?;
     let mut row_ids = Vec::with_capacity(rows);
     let mut uvw = Vec::with_capacity(rows * 3);
     for first in (0..table.row_count()).step_by(rows) {
@@ -236,6 +262,9 @@ pub(super) fn msv2_uvw_batches(
                 }
                 uvw.extend(cell.iter().copied());
             }
+        }
+        if uvw.len() != row_ids.len() * 3 {
+            return Err(invalid_uvw());
         }
         if visit(&row_ids, uvw.as_chunks::<3>().0)?.is_break() {
             return Ok(());
@@ -298,17 +327,25 @@ fn msv4_uvw(
         batch_bytes: 0,
     };
     for (index, partition) in observation.catalogue().partitions.iter().enumerate() {
-        let id = PartitionId(index as u32);
-        let fixed = held.saturating_add(observation.stored_uvw_workspace_bytes(id)?);
+        let id = PartitionId(
+            u32::try_from(index).map_err(|_| ObservationError::InvalidStore {
+                reason: "MSv4 partition count exceeds u32".into(),
+            })?,
+        );
+        let fixed = held.checked_add(observation.stored_uvw_workspace_bytes(id)?);
         // This request delivers UVW and its mandatory time/field header.
         // Keep integrations whole, including those above the batch target.
         let per_time = partition
             .baselines
             .len()
-            .saturating_mul(size_of::<[f64; 3]>())
-            .saturating_add(request.roles.time_bytes(0));
-        request.batch_bytes = uvw_batch_budget(budget, fixed, per_time)?;
-        reserve(fixed.saturating_add(request.batch_bytes))?;
+            .checked_mul(size_of::<[f64; 3]>())
+            .and_then(|bytes| bytes.checked_add(request.roles.time_bytes(0)));
+        let (admitted_fixed, batch_bytes) = uvw_batch_budget(budget, fixed, per_time)?;
+        request.batch_bytes = batch_bytes;
+        let admitted = admitted_fixed
+            .checked_add(batch_bytes)
+            .ok_or_else(|| over_budget(usize::MAX, budget))?;
+        reserve(admitted)?;
         request.partitions[0] = id;
         #[cfg(unix)]
         let mut traversal = observation.bind_held_uvw(&request)?;
@@ -340,7 +377,7 @@ fn msv4_uvw(
 #[cfg(all(unix, feature = "msv4"))]
 struct SurveyRoot<'a> {
     path: &'a Path,
-    _directory: std::fs::File,
+    directory: std::fs::File,
     metadata: std::fs::Metadata,
 }
 
@@ -352,7 +389,7 @@ impl<'a> SurveyRoot<'a> {
         let metadata = directory.metadata().map_err(storage)?;
         Ok(Self {
             path,
-            _directory: directory,
+            directory,
             metadata,
         })
     }
@@ -361,7 +398,12 @@ impl<'a> SurveyRoot<'a> {
         use std::os::unix::fs::MetadataExt;
         let identity =
             |root: &std::fs::Metadata| (root.dev(), root.ino(), root.ctime(), root.ctime_nsec());
-        if std::fs::metadata(self.path).is_ok_and(|now| identity(&self.metadata) == identity(&now))
+        let expected = identity(&self.metadata);
+        if self
+            .directory
+            .metadata()
+            .is_ok_and(|held| identity(&held) == expected)
+            && std::fs::metadata(self.path).is_ok_and(|now| identity(&now) == expected)
         {
             return Ok(());
         }
@@ -374,33 +416,117 @@ impl<'a> SurveyRoot<'a> {
 #[cfg(feature = "msv4")]
 fn uvw_batch_budget(
     budget: usize,
-    fixed: usize,
-    one_time: usize,
-) -> Result<usize, ObservationError> {
-    let required = fixed.saturating_add(one_time);
-    let residual = budget.saturating_sub(fixed);
-    if fixed > budget || one_time > residual {
+    fixed: Option<usize>,
+    one_time: Option<usize>,
+) -> Result<(usize, usize), ObservationError> {
+    let (Some(fixed), Some(one_time)) = (fixed, one_time) else {
+        return Err(over_budget(usize::MAX, budget));
+    };
+    let Some(required) = fixed.checked_add(one_time) else {
+        return Err(over_budget(usize::MAX, budget));
+    };
+    if required > budget {
         return Err(over_budget(required, budget));
     }
-    Ok(residual.min(TARGET_BATCH_BYTES.max(one_time)))
+    let residual = budget - fixed;
+    Ok((fixed, residual.min(TARGET_BATCH_BYTES.max(one_time))))
 }
 
-#[cfg(all(test, feature = "msv4"))]
+#[cfg(test)]
 mod tests {
+    use casa_core::{RecordField, RecordValue, Value};
+    use casa_tables::{ColumnSchema, TableSchema};
+
     use super::*;
 
+    #[cfg(feature = "msv4")]
     #[test]
     fn the_batch_target_allows_an_admitted_integration_larger_than_the_target() {
         let one_time = TARGET_BATCH_BYTES + 308;
         let fixed = 16 << 10;
         let required = fixed + one_time;
         assert_eq!(
-            uvw_batch_budget(required, fixed, one_time).unwrap(),
-            one_time
+            uvw_batch_budget(required, Some(fixed), Some(one_time)).unwrap(),
+            (fixed, one_time)
         );
         assert!(matches!(
-            uvw_batch_budget(required - 1, fixed, one_time),
+            uvw_batch_budget(required - 1, Some(fixed), Some(one_time)),
             Err(ObservationError::OverBudget { required: bytes, .. }) if bytes == required
         ));
+        assert!(matches!(
+            uvw_batch_budget(usize::MAX, None, Some(1)),
+            Err(ObservationError::OverBudget { .. })
+        ));
+        assert!(matches!(
+            uvw_batch_budget(usize::MAX, Some(0), None),
+            Err(ObservationError::OverBudget { .. })
+        ));
+        assert!(matches!(
+            uvw_batch_budget(usize::MAX, Some(usize::MAX), Some(1)),
+            Err(ObservationError::OverBudget { .. })
+        ));
+    }
+
+    #[test]
+    fn msv2_uvw_batches_rejects_per_row_overflow_at_usize_max_budget() {
+        let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
+            "UVW",
+            PrimitiveType::Float64,
+            vec![3],
+        )])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "UVW",
+                Value::Array(ArrayValue::Float64(
+                    ndarray::arr1(&[1.0, 2.0, 3.0]).into_dyn(),
+                )),
+            )]))
+            .unwrap();
+        let err = msv2_uvw_batches(
+            &table,
+            usize::MAX,
+            0,
+            usize::MAX,
+            &mut |_| Ok(()),
+            |_, _| Ok(ControlFlow::Continue(())),
+        )
+        .expect_err("overflowing additional_per_row must fail even at usize::MAX budget");
+        assert!(
+            matches!(err, ObservationError::OverBudget { .. }),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn msv2_source_count_propagates_non_string_code_column_error() {
+        let root = tempfile::tempdir().unwrap();
+        let ms_path = root.path().join("bad_source.ms");
+        let ms = MeasurementSet::create(&ms_path, crate::MeasurementSetBuilder::new()).unwrap();
+        drop(ms);
+        let source_schema =
+            TableSchema::new(vec![ColumnSchema::scalar("CODE", PrimitiveType::Int32)]).unwrap();
+        let mut source = Table::with_schema(source_schema);
+        source
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "CODE",
+                Value::Scalar(ScalarValue::Int32(7)),
+            )]))
+            .unwrap();
+        let source_path = ms_path.join("SOURCE");
+        source.save(TableOptions::new(&source_path)).unwrap();
+        let mut reopened = MeasurementSet::open(&ms_path).unwrap();
+        reopened.main_table_mut().keywords_mut().upsert(
+            "SOURCE",
+            Value::Scalar(ScalarValue::String(format!(
+                "Table: {}",
+                source_path.display()
+            ))),
+        );
+        reopened.save().unwrap();
+        let err = msv2_source_count_and_channels(&ms_path, "OBJ")
+            .expect_err("non-string SOURCE.CODE must return an error");
+        assert!(matches!(err, MsError::ColumnTypeMismatch { .. }), "{err:?}");
     }
 }
