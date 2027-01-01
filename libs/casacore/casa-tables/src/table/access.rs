@@ -86,10 +86,18 @@ impl RowRange {
     }
 
     pub(super) fn iter(&self) -> RowRangeIter {
-        RowRangeIter {
-            next: self.start,
-            end: self.end,
-            stride: self.stride,
+        if self.stride == 0 || self.start >= self.end {
+            RowRangeIter {
+                next: self.end,
+                end: self.end,
+                stride: 1,
+            }
+        } else {
+            RowRangeIter {
+                next: self.start,
+                end: self.end,
+                stride: self.stride,
+            }
         }
     }
 }
@@ -223,7 +231,13 @@ impl<'a> Iterator for ColumnCellIter<'a> {
             value: self.row_data[row_index].get(&self.column),
         })
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.rows.size_hint()
+    }
 }
+
+impl ExactSizeIterator for ColumnCellIter<'_> {}
 
 /// An iterator over cells in a record column, yielding one [`RecordColumnCell`] per row.
 ///
@@ -257,7 +271,13 @@ impl<'a> Iterator for RecordColumnIter<'a> {
             RecordColumnCell { row_index, value }
         })
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.rows.size_hint()
+    }
 }
+
+impl ExactSizeIterator for RecordColumnIter<'_> {}
 
 /// An iterator that yields column cells in fixed-size batches.
 ///
@@ -527,11 +547,131 @@ impl Iterator for RowRangeIter {
     type Item = usize;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.next >= self.end {
+        if self.stride == 0 || self.next >= self.end {
             return None;
         }
         let row_index = self.next;
         self.next = self.next.saturating_add(self.stride);
         Some(row_index)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = if self.stride == 0 || self.next >= self.end {
+            0
+        } else {
+            1 + ((self.end - self.next - 1) / self.stride)
+        };
+        (len, Some(len))
+    }
+}
+
+impl ExactSizeIterator for RowRangeIter {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_range_zero_stride_terminates_and_matches_len() {
+        let zero = RowRange::with_stride(0, 5, 0);
+        assert_eq!(zero.len(), 0);
+        assert_eq!(zero.iter().len(), 0);
+        assert_eq!(zero.iter().collect::<Vec<_>>(), Vec::<usize>::new());
+        assert_eq!(
+            zero.validate(5),
+            Err(TableError::InvalidRowStride { stride: 0 })
+        );
+
+        let mut raw = RowRangeIter {
+            next: 0,
+            end: 5,
+            stride: 0,
+        };
+        assert_eq!(raw.len(), 0);
+        assert_eq!(raw.next(), None);
+    }
+
+    #[test]
+    fn fill_column_range_with_zero_stride_does_not_hang() {
+        let schema =
+            TableSchema::new(vec![ColumnSchema::scalar("id", PrimitiveType::Int32)]).unwrap();
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "id",
+                Value::Scalar(ScalarValue::Int32(1)),
+            )]))
+            .unwrap();
+        table
+            .fill_column_range(
+                "id",
+                RowRange::with_stride(0, 1, 0),
+                Value::Scalar(ScalarValue::Int32(99)),
+            )
+            .unwrap();
+        assert_eq!(
+            table.get_scalar_cell(0, "id").unwrap(),
+            &ScalarValue::Int32(1)
+        );
+    }
+
+    #[test]
+    fn row_range_iter_exact_size_handles_strided_and_usize_max_bounds() {
+        let mut strided = RowRange::with_stride(1, 7, 2).iter();
+        assert_eq!(strided.len(), 3);
+        assert_eq!(strided.next(), Some(1));
+        assert_eq!(strided.len(), 2);
+        assert_eq!(strided.next(), Some(3));
+        assert_eq!(strided.len(), 1);
+        assert_eq!(strided.next(), Some(5));
+        assert_eq!(strided.len(), 0);
+        assert_eq!(strided.next(), None);
+
+        let mut near_max = RowRange::with_stride(usize::MAX - 2, usize::MAX, 2).iter();
+        assert_eq!(near_max.len(), 1);
+        assert_eq!(near_max.next(), Some(usize::MAX - 2));
+        assert_eq!(near_max.len(), 0);
+        assert_eq!(near_max.next(), None);
+
+        let mut huge_stride = RowRange::with_stride(usize::MAX - 1, usize::MAX, usize::MAX).iter();
+        assert_eq!(huge_stride.len(), 1);
+        assert_eq!(huge_stride.next(), Some(usize::MAX - 1));
+        assert_eq!(huge_stride.len(), 0);
+        assert_eq!(huge_stride.next(), None);
+    }
+
+    #[test]
+    fn column_and_record_iterators_report_exact_remaining_length() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::record("meta"),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        for id in 0..5 {
+            table
+                .add_row(RecordValue::new(vec![
+                    RecordField::new("id", Value::Scalar(ScalarValue::Int32(id))),
+                    RecordField::new("meta", Value::Record(RecordValue::default())),
+                ]))
+                .unwrap();
+        }
+        let mut cells = table
+            .column_accessor("id")
+            .unwrap()
+            .iter_range(RowRange::with_stride(0, 5, 2))
+            .unwrap();
+        assert_eq!(cells.len(), 3);
+        assert_eq!(cells.next().unwrap().row_index, 0);
+        assert_eq!(cells.len(), 2);
+
+        let mut records = table
+            .column_accessor("meta")
+            .unwrap()
+            .record_iter_range(RowRange::with_stride(1, 5, 2))
+            .unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records.next().unwrap().row_index, 1);
+        assert_eq!(records.len(), 1);
     }
 }
