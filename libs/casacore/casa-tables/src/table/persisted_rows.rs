@@ -56,7 +56,13 @@ impl Table {
     pub fn rows_on_disk(table_dir: &Path) -> Result<usize, TableError> {
         let control = table_dir.join(crate::storage::TABLE_CONTROL_FILE);
         let table_dat = crate::storage::table_control::read_table_dat(&control)?;
-        Ok(persisted_row_count(table_dir, &table_dat) as usize)
+        let count = persisted_row_count(table_dir, &table_dat);
+        usize::try_from(count).map_err(|_| {
+            TableError::Storage(format!(
+                "persisted row count {count} in {} exceeds usize",
+                table_dir.display()
+            ))
+        })
     }
 
     pub(super) fn require_unchanged_row_sequence(

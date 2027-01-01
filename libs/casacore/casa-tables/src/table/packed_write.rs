@@ -39,17 +39,7 @@ impl TablePatch<'_> {
         {
             return Ok(false);
         }
-        let Some(schema) = table.schema().and_then(|schema| schema.column(column)) else {
-            return Ok(false);
-        };
-        let shape_matches = match schema.column_type() {
-            ColumnType::Array(ArrayShapeContract::Fixed { shape: fixed }) => fixed == &shape,
-            ColumnType::Array(ArrayShapeContract::Variable { ndim }) => {
-                ndim.is_none_or(|dim| dim == 2)
-            }
-            _ => false,
-        };
-        if schema.data_type() != Some(PrimitiveType::Complex32) || !shape_matches {
+        if !matches_rank2_array_schema(table, column, PrimitiveType::Complex32, shape) {
             return Ok(false);
         }
         let Some(path) = table.source_path.as_deref() else {
@@ -62,16 +52,9 @@ impl TablePatch<'_> {
         }
         // User and no-read lock modes can open without a read lock. Use the
         // descriptor and tile header read under the write lock for all offsets.
-        let TableDatResult::Plain(mut table_dat) =
-            read_table_dat_dispatch(&path.join(TABLE_CONTROL_FILE))?
-        else {
+        let Some(table_dat) = load_plain_table_dat_for_packed_write(table, path)? else {
             return Ok(false);
         };
-        if table_dat.uses_multifile() {
-            return Ok(false);
-        }
-        let persisted_rows = table.require_persisted_rows(path, &table_dat)?;
-        table_dat.set_row_count(persisted_rows);
         let Some(update) = CompositeStorage.prepare_packed_array_update(
             path,
             &table_dat,
@@ -87,8 +70,9 @@ impl TablePatch<'_> {
         let result = update.write(values);
         crate::storage::tiled_stman::invalidate_shared_tile_cache_for_table(path);
         table.inner.discard_pending_cell_updates(&[column], &[]);
+        let refreshed = table.inner.refresh_read_metadata(table_dat);
         result?;
-        table.inner.refresh_read_metadata(table_dat)?;
+        refreshed?;
         Ok(true)
     }
 
@@ -124,16 +108,9 @@ impl TablePatch<'_> {
                 operation: "save packed table rows".into(),
             });
         }
-        let TableDatResult::Plain(mut table_dat) =
-            read_table_dat_dispatch(&path.join(TABLE_CONTROL_FILE))?
-        else {
+        let Some(table_dat) = load_plain_table_dat_for_packed_write(table, path)? else {
             return Ok(false);
         };
-        if table_dat.uses_multifile() {
-            return Ok(false);
-        }
-        let persisted_rows = table.require_persisted_rows(path, &table_dat)?;
-        table_dat.set_row_count(persisted_rows);
         let mut updates = Vec::with_capacity(columns.len());
         let mut names = HashSet::with_capacity(columns.len());
         for &(name, array) in columns {
@@ -144,21 +121,10 @@ impl TablePatch<'_> {
             let Some(values) = PackedValues::new(array) else {
                 return Ok(false);
             };
-            let Some(schema) = table.schema().and_then(|schema| schema.column(name)) else {
-                return Ok(false);
-            };
-            let shape_matches = match schema.column_type() {
-                ColumnType::Array(ArrayShapeContract::Fixed { shape: fixed }) => fixed == &shape,
-                ColumnType::Array(ArrayShapeContract::Variable { ndim }) => {
-                    ndim.is_none_or(|dim| dim == 2)
-                }
-                _ => false,
-            };
             let (element, storage) = values.data_type();
             if count != rows.len()
                 || shape.contains(&0)
-                || !shape_matches
-                || schema.data_type() != Some(element)
+                || !matches_rank2_array_schema(table, name, element, shape)
                 || !names.insert(name)
                 || !table.inner.can_save_packed_array_rows(path, name)
             {
@@ -185,9 +151,45 @@ impl TablePatch<'_> {
         table
             .inner
             .discard_pending_cell_updates(&names.into_iter().collect::<Vec<_>>(), &[]);
+        let refreshed = table.inner.refresh_read_metadata(table_dat);
         result?;
+        refreshed?;
         Ok(true)
     }
+}
+
+fn matches_rank2_array_schema(
+    table: &Table,
+    column: &str,
+    expected: PrimitiveType,
+    shape: [usize; 2],
+) -> bool {
+    let Some(schema) = table.schema().and_then(|schema| schema.column(column)) else {
+        return false;
+    };
+    let shape_matches = match schema.column_type() {
+        ColumnType::Array(ArrayShapeContract::Fixed { shape: fixed }) => fixed == &shape,
+        ColumnType::Array(ArrayShapeContract::Variable { ndim }) => ndim.is_none_or(|dim| dim == 2),
+        _ => false,
+    };
+    schema.data_type() == Some(expected) && shape_matches
+}
+
+fn load_plain_table_dat_for_packed_write(
+    table: &Table,
+    path: &Path,
+) -> Result<Option<crate::storage::TableDatContents>, TableError> {
+    let TableDatResult::Plain(mut table_dat) =
+        read_table_dat_dispatch(&path.join(TABLE_CONTROL_FILE))?
+    else {
+        return Ok(None);
+    };
+    if table_dat.uses_multifile() {
+        return Ok(None);
+    }
+    let persisted_rows = table.require_persisted_rows(path, &table_dat)?;
+    table_dat.set_row_count(persisted_rows);
+    Ok(Some(table_dat))
 }
 
 enum PackedValues<'a> {
@@ -480,5 +482,43 @@ mod tests {
         assert_eq!([data(&path), data(&other)], before);
         table.set_path(&path);
         table.unlock().unwrap();
+    }
+
+    #[test]
+    fn packed_array_rows_holding_refreshes_read_metadata_after_retiling() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("retiled_holding.table");
+        let before = tiled_options(&path, EndianFormat::LittleEndian);
+        let after = tiled_options(&path, EndianFormat::BigEndian).with_tile_shape(vec![4, 1, 2]);
+        zero_table().save(before.clone()).unwrap();
+
+        // Open before another writer retiles and flips endianness on disk.
+        let mut table = Table::open(before.clone()).unwrap();
+        zero_table().save(after).unwrap();
+
+        let mut lock = TableWriteLock::acquire_to_reread(&path, 1).unwrap();
+        let raw: Vec<_> = (0..48)
+            .map(|index| Complex32::new(index as f32 + 1.0, -3.0))
+            .collect();
+        let values =
+            ArrayValue::Complex32(ArrayD::from_shape_vec(IxDyn(&[4, 6, 2]).f(), raw).unwrap());
+        assert!(
+            table
+                .prepare_patch()
+                .expect("row-stable patch")
+                .try_save_packed_array_rows_holding(2..4, &[("DATA", &values)], &mut lock)
+                .unwrap()
+        );
+        lock.release().unwrap();
+
+        // Reading through the existing handle must use the refreshed BigEndian/[4,1,2] metadata.
+        for handle in [&table, &Table::open(before).unwrap()] {
+            let actual = handle
+                .column_accessor("DATA")
+                .unwrap()
+                .packed_2d_cells_uncached(&[2, 3])
+                .unwrap();
+            assert_eq!(actual, Some(values.clone()));
+        }
     }
 }

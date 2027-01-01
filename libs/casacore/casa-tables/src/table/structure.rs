@@ -327,7 +327,6 @@ impl Table {
             for seq_nr in removed_managers {
                 remove_manager_files(&path, seq_nr).map_err(StorageError::from)?;
             }
-            crate::storage::tiled_stman::invalidate_shared_tile_cache_for_table(&path);
             Ok(())
         })();
         if !wrote && !dirty_before {
@@ -335,6 +334,7 @@ impl Table {
             self.mark_flushed();
         }
         let result = if wrote {
+            crate::storage::tiled_stman::invalidate_shared_tile_cache_for_table(&path);
             // The disk changed, wholly or in part: the handle takes what it
             // holds from the disk, and is clean whether or not that works.
             let reloaded = self.resync_or_discard();
@@ -401,12 +401,7 @@ fn check_virtual_dependencies(
             .keywords
             .fields()
             .iter()
-            .any(|field| match &field.value {
-                Value::Scalar(ScalarValue::String(value)) if field.name.starts_with('_') => {
-                    removed.iter().any(|name| value.contains(name))
-                }
-                _ => false,
-            });
+            .any(|field| virtual_keyword_references_removed(field, removed));
         if depends_on_removed {
             return Err(TableError::Storage(format!(
                 "removing columns required by virtual column {:?}",
@@ -415,6 +410,51 @@ fn check_virtual_dependencies(
         }
     }
     Ok(())
+}
+
+fn virtual_keyword_references_removed(field: &RecordField, removed: &[&str]) -> bool {
+    let Value::Scalar(ScalarValue::String(value)) = &field.value else {
+        return false;
+    };
+    if !field.name.starts_with('_')
+        || matches!(
+            field.name.as_str(),
+            "_CompressComplex_Type" | "_VirtualTaQLEngine_Style" | "_ForwardColumn_TableName"
+        )
+    {
+        return false;
+    }
+    if matches!(
+        field.name.as_str(),
+        "_VirtualTaQLEngine_CalcExpr" | "_VirtualTaQLColumn_CalcExpr"
+    ) {
+        return removed
+            .iter()
+            .any(|name| expr_references_column(value, name));
+    }
+    removed.iter().any(|name| value == name)
+}
+
+fn expr_references_column(expr: &str, column: &str) -> bool {
+    if column.is_empty() {
+        return false;
+    }
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut offset = 0;
+    while let Some(pos) = expr[offset..].find(column) {
+        let start = offset + pos;
+        let end = start + column.len();
+        let before_ok = expr[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_ident(c));
+        let after_ok = expr[end..].chars().next().is_none_or(|c| !is_ident(c));
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = start + expr[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
 }
 
 fn detach_columns(dat: &mut TableDatContents, indices: Vec<usize>, names: &[&str], gone: &[u32]) {
@@ -611,5 +651,44 @@ mod tests {
         ] {
             assert!(!belongs_to_manager(file, 1), "{file}");
         }
+    }
+
+    #[test]
+    fn virtual_dependency_check_ignores_substrings_and_non_column_keywords() {
+        use super::{expr_references_column, virtual_keyword_references_removed};
+        use casa_core::{RecordField, ScalarValue, Value};
+
+        let field = |name: &str, value: &str| {
+            RecordField::new(name, Value::Scalar(ScalarValue::String(value.to_string())))
+        };
+
+        let mapped = field("_BaseMappedArrayEngine_Name", "MODEL_DATA_COMPRESSED");
+        assert!(!virtual_keyword_references_removed(&mapped, &["DATA"]));
+        assert!(!virtual_keyword_references_removed(
+            &mapped,
+            &["MODEL_DATA"]
+        ));
+        assert!(virtual_keyword_references_removed(
+            &mapped,
+            &["MODEL_DATA_COMPRESSED"]
+        ));
+
+        let cc_type = field("_CompressComplex_Type", "CompressComplex");
+        assert!(!virtual_keyword_references_removed(
+            &cc_type,
+            &["CompressComplex"]
+        ));
+
+        let forward = field("_ForwardColumn_TableName", "../DATA");
+        assert!(!virtual_keyword_references_removed(&forward, &["DATA"]));
+
+        let calc = field("_VirtualTaQLEngine_CalcExpr", "MODEL_DATA * 2 + FLAG");
+        assert!(!virtual_keyword_references_removed(&calc, &["DATA"]));
+        assert!(virtual_keyword_references_removed(&calc, &["MODEL_DATA"]));
+        assert!(virtual_keyword_references_removed(&calc, &["FLAG"]));
+
+        // Non-ASCII characters in expressions must not panic on boundary slicing.
+        assert!(!expr_references_column("α_DATA + β", "DATA"));
+        assert!(expr_references_column("α + DATA", "DATA"));
     }
 }
