@@ -31,7 +31,13 @@ fn plain_table_dat(
         match read_table_dat_dispatch(&path.join(TABLE_CONTROL_FILE))? {
             TableDatResult::Plain(table_dat) => return Ok(Some((path, table_dat))),
             TableDatResult::Ref(reference) => {
-                path = add_directory_for_link(&reference.parent_relative_path, &path);
+                let next = add_directory_for_link(&reference.parent_relative_path, &path);
+                if next.as_os_str().is_empty() {
+                    return Err(TableError::Storage(
+                        "reference table has an empty parent link".into(),
+                    ));
+                }
+                path = next;
             }
             TableDatResult::Concat(_) => return Ok(None),
         }
@@ -91,6 +97,9 @@ impl Table {
     /// single `StManAipsIO` or single `StandardStMan` group whose manager name
     /// the writer reproduces.
     pub fn single_rewrite_options(&self) -> Result<Option<TableOptions>, TableError> {
+        if self.is_memory() {
+            return Ok(None);
+        }
         if let Some(options) = self.single_stman_aipsio_options()? {
             return Ok(Some(options));
         }
@@ -102,6 +111,9 @@ impl Table {
         else {
             return Ok(None);
         };
+        if table_dat.uses_multifile() {
+            return Ok(None);
+        }
         let [manager] = table_dat.column_set.data_managers.as_slice() else {
             return Ok(None);
         };
@@ -121,6 +133,11 @@ impl Table {
                 .columns
                 .iter()
                 .any(|column| column.data_manager_type != "StandardStMan")
+            || table_dat
+                .column_set
+                .columns
+                .iter()
+                .any(|column| column.dm_seq_nr != manager.seq_nr)
         {
             return Ok(None);
         }
@@ -213,5 +230,60 @@ mod tests {
             spec_after.get("BUCKETSIZE"),
             Some(&Value::Scalar(ScalarValue::Int32(32_768)))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn memory_manager_spec_returns_empty_record_and_no_rewrite_options() {
+        use crate::{LockMode, LockOptions};
+
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("mem_spec");
+        let schema = TableSchema::new(vec![ColumnSchema::scalar("id", PrimitiveType::Int32)])
+            .expect("schema");
+        let mem = Table::with_schema(schema)
+            .into_named_memory_manager(&path, "mem", LockOptions::new(LockMode::UserLocking))
+            .expect("named memory");
+        assert_eq!(
+            mem.data_manager_spec(0).expect("spec"),
+            Some(RecordValue::default())
+        );
+        assert_eq!(mem.data_manager_spec(1).expect("missing spec"), None);
+        assert!(mem.single_rewrite_options().expect("rewrite").is_none());
+    }
+
+    #[test]
+    fn single_rewrite_options_skips_multifile_ssm_tables() {
+        use crate::storage::table_control::{ColumnSetStorage, write_table_dat};
+
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("mf_ssm.table");
+        let schema = TableSchema::new(vec![ColumnSchema::scalar("id", PrimitiveType::Int32)])
+            .expect("schema");
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "id",
+                Value::Scalar(ScalarValue::Int32(1)),
+            )]))
+            .expect("add row");
+        table
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .expect("save");
+        let control = path.join(TABLE_CONTROL_FILE);
+        let TableDatResult::Plain(mut dat) = read_table_dat_dispatch(&control).expect("read dat")
+        else {
+            panic!("expected plain table");
+        };
+        dat.column_set.storage = Some(ColumnSetStorage {
+            kind: ColumnSetStorage::MULTI_FILE,
+            block_size: 4096,
+        });
+        write_table_dat(&control, &dat).expect("write multifile flag");
+
+        let mut mf_table = Table::with_schema(table.schema().unwrap().clone());
+        mf_table.kind = crate::TableKind::Plain;
+        mf_table.source_path = Some(path);
+        assert!(mf_table.single_rewrite_options().expect("opts").is_none());
     }
 }

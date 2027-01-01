@@ -33,13 +33,35 @@ impl Table {
             )));
         }
 
+        let undefined = self.inner.undefined_cells()?;
         let values = self
             .rows()?
             .iter()
-            .map(|row| mapped_value(virtual_col, virtual_shape, row.get(stored_col)))
+            .enumerate()
+            .map(|(row_index, row)| {
+                let backing = if undefined
+                    .get(row_index)
+                    .is_some_and(|set| set.contains(stored_col))
+                {
+                    None
+                } else {
+                    row.get(stored_col)
+                };
+                mapped_value(virtual_col, virtual_shape, backing)
+            })
             .collect::<Result<Vec<_>, _>>()?;
+        let defined_flags: Vec<bool> = values.iter().map(Option::is_some).collect();
         for (row, value) in self.inner.rows_mut()?.iter_mut().zip(values) {
             set_view(row, virtual_col, value);
+        }
+        for (row_index, is_defined) in defined_flags.into_iter().enumerate() {
+            if let Some(set) = self.inner.undefined_for_row_mut(row_index)? {
+                if is_defined {
+                    set.remove(virtual_col);
+                } else {
+                    set.insert(virtual_col.to_string());
+                }
+            }
         }
         self.virtual_columns.insert(virtual_col.to_string());
         self.virtual_bindings
@@ -103,6 +125,7 @@ impl Table {
                     virtual_col,
                     stored_col,
                 } = binding
+                    && self.virtual_columns.contains(virtual_col.as_str())
                 {
                     Some((virtual_col.as_str(), stored_col.as_str()))
                 } else {
@@ -116,6 +139,11 @@ impl Table {
             .filter(|manager| manager.dm_type == MAPPED_VISIBILITY)
         {
             for name in &manager.columns {
+                if !self.virtual_columns.contains(name.as_str())
+                    || columns.iter().any(|(existing, _)| *existing == name)
+                {
+                    continue;
+                }
                 let source = self
                     .column_keywords(name)
                     .and_then(|keywords| keywords.get(BACKING_COLUMN));
@@ -223,5 +251,83 @@ fn set_view(row: &mut RecordValue, name: &str, value: Option<Value>) {
         row.upsert(name, value);
     } else {
         row.remove(name);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::{
+        ArrayValue, Complex32, Complex64, PrimitiveType, RecordField, RecordValue, Value,
+    };
+    use ndarray::{ArrayD, IxDyn};
+
+    use crate::storage::DataManagerInfo;
+    use crate::{ColumnSchema, Table, TableSchema};
+
+    use super::*;
+
+    #[test]
+    fn bind_mapped_array_column_synchronizes_undefined_cells_both_ways() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::array_variable("wide", PrimitiveType::Complex64, Some(2)),
+            ColumnSchema::array_variable("view", PrimitiveType::Complex32, Some(2)),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        // Row 0: backing defined, view omitted -> view starts in undefined_cells[0].
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "wide",
+                Value::Array(ArrayValue::Complex64(ArrayD::from_elem(
+                    IxDyn(&[2, 3]),
+                    Complex64::new(1.5, -2.5),
+                ))),
+            )]))
+            .unwrap();
+        // Row 1: backing omitted, view populated -> view not in undefined_cells[1].
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "view",
+                Value::Array(ArrayValue::Complex32(ArrayD::from_elem(
+                    IxDyn(&[2, 3]),
+                    Complex32::new(9.0, 9.0),
+                ))),
+            )]))
+            .unwrap();
+        assert!(!table.is_cell_defined(0, "view").unwrap());
+        assert!(table.is_cell_defined(1, "view").unwrap());
+
+        table.bind_mapped_array_column("view", "wide").unwrap();
+
+        assert!(table.is_cell_defined(0, "view").unwrap());
+        assert_eq!(table.array_shape(0, "view").unwrap(), Some(vec![2, 3]));
+        assert!(!table.is_cell_defined(1, "view").unwrap());
+        assert_eq!(table.array_shape(1, "view").unwrap(), None);
+        assert!(table.undefined_cells().unwrap()[1].contains("view"));
+    }
+
+    #[test]
+    fn mapped_columns_deduplicates_and_filters_by_virtual_columns() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::array_variable("wide", PrimitiveType::Complex64, Some(1)),
+            ColumnSchema::array_variable("view", PrimitiveType::Complex32, Some(1)),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        table.bind_mapped_array_column("view", "wide").unwrap();
+        table.set_column_keywords(
+            "view",
+            RecordValue::new(vec![RecordField::new(
+                BACKING_COLUMN,
+                Value::Scalar(ScalarValue::String("wide".into())),
+            )]),
+        );
+        table.dm_info.push(DataManagerInfo {
+            dm_type: MAPPED_VISIBILITY.into(),
+            name: MAPPED_VISIBILITY.into(),
+            seq_nr: 1,
+            columns: vec!["view".into(), "removed_view".into()],
+        });
+        assert_eq!(table.mapped_columns().unwrap(), vec![("view", "wide")]);
     }
 }
