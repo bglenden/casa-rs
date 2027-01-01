@@ -9,7 +9,10 @@ use casa_core::quanta::format::{ANGLE, TIME, YMD, format_angle, format_time};
 
 use crate::{MsError, MsResult};
 
-use super::{parse_asdm_1d_tokens, parse_tag_index, read_optional_xml_table, read_xml_table};
+use super::{
+    channel_width_hz, first_channel_hz, index_rows, parse_asdm_1d_tokens, parse_tag_index,
+    parse_xyz, read_optional_xml_table, read_xml_table,
+};
 
 /// One scan entry returned in the `listsdm` dictionary (`scandict[scan_num]`).
 #[derive(Debug, Clone, PartialEq)]
@@ -206,28 +209,8 @@ fn read_spws_by_id(spw_rows: &[super::XmlRow]) -> MsResult<BTreeMap<i32, SdmSpec
         let num_chan = row.parse_i32("numChan", "SpectralWindow")?;
         let ref_freq = row.parse_f64("refFreq", "SpectralWindow")?;
         let tot_bw = row.parse_f64("totBandwidth", "SpectralWindow")?;
-        let chan0 = row
-            .opt("chanFreqStart")
-            .and_then(|v| v.trim().parse::<f64>().ok())
-            .or_else(|| {
-                row.opt("chanFreqArray").and_then(|v| {
-                    parse_asdm_1d_tokens(v)
-                        .first()
-                        .and_then(|x| x.parse::<f64>().ok())
-                })
-            })
-            .unwrap_or(ref_freq);
-        let chan_width = row
-            .opt("chanWidth")
-            .and_then(|v| v.trim().parse::<f64>().ok())
-            .or_else(|| {
-                row.opt("chanWidthArray").and_then(|v| {
-                    parse_asdm_1d_tokens(v)
-                        .first()
-                        .and_then(|x| x.parse::<f64>().ok())
-                })
-            })
-            .unwrap_or(0.0);
+        let chan0 = first_channel_hz(row, Some(ref_freq));
+        let chan_width = channel_width_hz(row);
         let baseband = row.opt("basebandName").unwrap_or("").trim().to_string();
         map.insert(
             spw_id,
@@ -257,6 +240,7 @@ fn read_sdm_fields(field_rows: &[super::XmlRow]) -> MsResult<Vec<SdmFieldInfo>> 
             .unwrap_or(0);
         let dir_tokens = row
             .opt("referenceDir")
+            .filter(|s| !s.trim().is_empty())
             .or_else(|| row.opt("phaseDir"))
             .map(parse_dir_values)
             .unwrap_or([0.0, 0.0]);
@@ -276,11 +260,7 @@ fn read_sdm_antennas(
     ant_rows: &[super::XmlRow],
     station_rows: &[super::XmlRow],
 ) -> MsResult<Vec<SdmAntennaInfo>> {
-    let mut station_map = BTreeMap::new();
-    for row in station_rows {
-        let id = row.get("stationId", "Station")?.trim().to_string();
-        station_map.insert(id, row);
-    }
+    let station_map = index_rows(station_rows, "stationId", "Station")?;
     let mut antennas = Vec::with_capacity(ant_rows.len());
     for row in ant_rows {
         let tag = row.get("antennaId", "Antenna")?.trim();
@@ -291,7 +271,7 @@ fn read_sdm_antennas(
         let (st_name, xyz) = match station_map.get(st_id) {
             Some(st) => (
                 st.opt("name").unwrap_or("").trim().to_string(),
-                parse_xyz_tokens(st.opt("position").unwrap_or("")),
+                parse_xyz(st.opt("position").unwrap_or("")),
             ),
             None => (String::new(), [0.0, 0.0, 0.0]),
         };
@@ -326,7 +306,7 @@ fn format_exec_block_header(sdm_dir: &Path, eb: Option<&super::XmlRow>) -> Vec<S
         let e_ns = eb.parse_i64("endTime", "ExecBlock").unwrap_or(0);
         let obs_start = format_mjd_ymd(s_ns, 8);
         let obs_end = format_mjd_ymd(e_ns, 8);
-        let int_s = (e_ns - s_ns) as f64 * 1.0e-9;
+        let int_s = (i128::from(e_ns) - i128::from(s_ns)) as f64 * 1.0e-9;
         let telescope = eb.opt("telescopeName").unwrap_or("").trim();
         let config = eb.opt("configName").unwrap_or("").trim();
         let observer = eb.opt("observerName").unwrap_or("").trim();
@@ -361,6 +341,13 @@ fn build_sdm_scans(
     spws_by_id: &BTreeMap<i32, SdmSpectralWindowInfo>,
     log_lines: &mut Vec<String>,
 ) -> MsResult<BTreeMap<i32, SdmScanEntry>> {
+    let mut mains_by_scan: BTreeMap<i32, Vec<&super::XmlRow>> = BTreeMap::new();
+    for mrow in main_rows {
+        if let Ok(scan_num) = mrow.parse_i32("scanNumber", "Main") {
+            mains_by_scan.entry(scan_num).or_default().push(mrow);
+        }
+    }
+
     let mut scans = BTreeMap::new();
     for srow in scan_rows {
         let scan_num = srow.parse_i32("scanNumber", "Scan")?;
@@ -391,10 +378,11 @@ fn build_sdm_scans(
         let mut baseband_list = Vec::new();
         let mut unique_spws = BTreeSet::new();
 
-        for mrow in main_rows {
-            if mrow.parse_i32("scanNumber", "Main").ok() != Some(scan_num) {
-                continue;
-            }
+        for &mrow in mains_by_scan
+            .get(&scan_num)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
             if field_id == -1
                 && let Some(ftag) = mrow.opt("fieldId")
                 && let Some(fid) = parse_tag_index(ftag)
@@ -402,14 +390,14 @@ fn build_sdm_scans(
                 field_id = fid;
             }
             let cfg_id = mrow.opt("configDescriptionId").unwrap_or("").trim();
-            let dd_ids = config_to_dds.get(cfg_id).cloned().unwrap_or_default();
+            let dd_ids = config_to_dds.get(cfg_id).map(Vec::as_slice).unwrap_or(&[]);
             let mut row_spws = Vec::new();
             let mut row_nchan = Vec::new();
             let mut row_reffreq = Vec::new();
             let mut row_cw = Vec::new();
             let mut row_bb = Vec::new();
             for dd in dd_ids {
-                if let Some(&spw_id) = dd_to_spw.get(&dd)
+                if let Some(&spw_id) = dd_to_spw.get(dd)
                     && let Some(spw) = spws_by_id.get(&spw_id)
                 {
                     row_spws.push(spw_id);
@@ -502,38 +490,79 @@ fn format_mjd_ymd(ns: i64, prec: u32) -> String {
 }
 
 fn parse_dir_values(raw: &str) -> [f64; 2] {
-    let tokens: Vec<String> = super::split_asdm_tokens(raw);
-    if tokens.len() >= 5 && tokens[0] == "2" {
-        return [
-            tokens[3].parse::<f64>().unwrap_or(0.0),
-            tokens[4].parse::<f64>().unwrap_or(0.0),
-        ];
-    }
     let vals: Vec<f64> = parse_asdm_1d_tokens(raw)
         .into_iter()
-        .filter_map(|s| s.parse::<f64>().ok())
+        .filter_map(|s| s.parse::<f64>().ok().filter(|v| v.is_finite()))
         .collect();
     [
         vals.first().copied().unwrap_or(0.0),
         vals.get(1).copied().unwrap_or(0.0),
-    ]
-}
-
-fn parse_xyz_tokens(raw: &str) -> [f64; 3] {
-    let vals: Vec<f64> = parse_asdm_1d_tokens(raw)
-        .into_iter()
-        .filter_map(|s| s.parse::<f64>().ok())
-        .collect();
-    [
-        vals.first().copied().unwrap_or(0.0),
-        vals.get(1).copied().unwrap_or(0.0),
-        vals.get(2).copied().unwrap_or(0.0),
     ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listsdm_handles_extreme_exec_block_times_empty_ref_dir_and_grouping() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        std::fs::write(
+            d.join("ExecBlock.xml"),
+            format!(
+                "<ExecBlockTable><row><startTime>{}</startTime><endTime>{}</endTime><telescopeName>ALMA</telescopeName><configName>C</configName><observerName>obs</observerName><numAntenna>1</numAntenna></row></ExecBlockTable>",
+                i64::MIN,
+                i64::MAX
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("Scan.xml"),
+            "<ScanTable><row><scanNumber>1</scanNumber><numSubscan>1</numSubscan><scanIntent>1 1 OBSERVE_TARGET</scanIntent><startTime>4890409708882000000</startTime><endTime>4890409791571000000</endTime><sourceName>SRC1</sourceName></row></ScanTable>",
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("Main.xml"),
+            "<MainTable><row><scanNumber>1</scanNumber><fieldId>Field_0</fieldId><configDescriptionId>ConfigDescription_0</configDescriptionId></row></MainTable>",
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("ConfigDescription.xml"),
+            "<ConfigDescriptionTable><row><configDescriptionId>ConfigDescription_0</configDescriptionId><dataDescriptionId>1 1 DataDescription_0</dataDescriptionId></row></ConfigDescriptionTable>",
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("DataDescription.xml"),
+            "<DataDescriptionTable><row><dataDescriptionId>DataDescription_0</dataDescriptionId><spectralWindowId>SpectralWindow_0</spectralWindowId></row></DataDescriptionTable>",
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("SpectralWindow.xml"),
+            "<SpectralWindowTable><row><spectralWindowId>SpectralWindow_0</spectralWindowId><numChan>64</numChan><refFreq>1e9</refFreq><totBandwidth>64e6</totBandwidth><chanWidth>1e6</chanWidth><basebandName>BB_1</basebandName></row></SpectralWindowTable>",
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("Field.xml"),
+            "<FieldTable><row><fieldId>Field_0</fieldId><fieldName>SRC1</fieldName><referenceDir/><phaseDir>2 1 2 1.0 -0.5</phaseDir></row></FieldTable>",
+        )
+        .unwrap();
+        std::fs::write(d.join("Antenna.xml"), "<AntennaTable/>").unwrap();
+        std::fs::write(d.join("Station.xml"), "<StationTable/>").unwrap();
+
+        let listing = list_sdm(d).unwrap();
+        assert_eq!(listing.scans[&1].field, 0);
+        assert_eq!(listing.scans[&1].spws, vec![vec![0]]);
+        assert_eq!(listing.fields.len(), 1);
+        assert_ne!(listing.fields[0].ra, "00:00:00");
+        assert!(listing.fields[0].dec.starts_with('-'));
+        assert!(
+            listing
+                .log_lines
+                .iter()
+                .any(|l| l.contains("Total integration time ="))
+        );
+    }
 
     #[test]
     fn listsdm_matches_tosr0001_metadata_and_refuses_missing_scan() {

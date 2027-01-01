@@ -8,7 +8,8 @@ use std::path::Path;
 use crate::{MsError, MsResult};
 
 use super::{
-    XmlRow, format_asdm_ns_iso, parse_asdm_1d_tokens, read_optional_xml_table, read_xml_table,
+    XmlRow, channel_width_hz, first_channel_hz, format_asdm_ns_iso, index_rows,
+    parse_asdm_1d_tokens, parse_xyz, read_optional_xml_table, read_xml_table,
 };
 
 /// Produce the exact multi-line `asdmsummary` (`sdm.summarystr()`) report for `asdm_dir`.
@@ -34,6 +35,34 @@ pub fn asdm_summary(asdm_dir: &Path) -> MsResult<Vec<String>> {
     let spws = read_xml_table(asdm_dir, "SpectralWindow")?;
     let pols = read_xml_table(asdm_dir, "Polarization")?;
 
+    let mut subscans_by_scan: BTreeMap<(&str, i32), Vec<&XmlRow>> = BTreeMap::new();
+    for sub in &subscans {
+        if let Some(eb) = sub.opt("execBlockId").map(str::trim)
+            && let Ok(scan_num) = sub.parse_i32("scanNumber", "Subscan")
+        {
+            subscans_by_scan
+                .entry((eb, scan_num))
+                .or_default()
+                .push(sub);
+        }
+    }
+    for list in subscans_by_scan.values_mut() {
+        list.sort_by_key(|sub| sub.parse_i32("subscanNumber", "Subscan").unwrap_or(0));
+    }
+
+    let mut mains_by_subscan: BTreeMap<(&str, i32, i32), Vec<&XmlRow>> = BTreeMap::new();
+    for main_row in &main_rows {
+        if let Some(eb) = main_row.opt("execBlockId").map(str::trim)
+            && let Ok(scan_num) = main_row.parse_i32("scanNumber", "Main")
+            && let Ok(sub_num) = main_row.parse_i32("subscanNumber", "Main")
+        {
+            mains_by_subscan
+                .entry((eb, scan_num, sub_num))
+                .or_default()
+                .push(main_row);
+        }
+    }
+
     let ctx = SummaryContext {
         antenna_map: index_rows(&antennas, "antennaId", "Antenna")?,
         station_map: index_rows(&stations, "stationId", "Station")?,
@@ -42,8 +71,8 @@ pub fn asdm_summary(asdm_dir: &Path) -> MsResult<Vec<String>> {
         spw_map: index_rows(&spws, "spectralWindowId", "SpectralWindow")?,
         pol_map: index_rows(&pols, "polarizationId", "Polarization")?,
         scans: &scans,
-        subscans: &subscans,
-        main_rows: &main_rows,
+        subscans_by_scan,
+        mains_by_subscan,
     };
 
     let mut lines = Vec::new();
@@ -68,8 +97,8 @@ struct SummaryContext<'a> {
     spw_map: BTreeMap<String, &'a XmlRow>,
     pol_map: BTreeMap<String, &'a XmlRow>,
     scans: &'a [XmlRow],
-    subscans: &'a [XmlRow],
-    main_rows: &'a [XmlRow],
+    subscans_by_scan: BTreeMap<(&'a str, i32), Vec<&'a XmlRow>>,
+    mains_by_subscan: BTreeMap<(&'a str, i32, i32), Vec<&'a XmlRow>>,
 }
 
 fn append_exec_block(
@@ -83,9 +112,10 @@ fn append_exec_block(
     let observer = eb.opt("observerName").unwrap_or("").trim();
     let start_ns = eb.parse_i64("startTime", "ExecBlock")?;
     let end_ns = eb.parse_i64("endTime", "ExecBlock")?;
-    let aborted = eb
-        .opt("aborted")
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+    let aborted = eb.opt("aborted").is_some_and(|v| {
+        let trimmed = v.trim();
+        trimmed.eq_ignore_ascii_case("true") || trimmed == "1"
+    });
 
     lines.push(String::new());
     lines.push(format!("Exec Block : {eb_id}"));
@@ -189,17 +219,13 @@ fn append_scan_lines(
         lines.push(format!("\tSources : {source}"));
     }
 
-    let mut matching_subscans: Vec<&XmlRow> = ctx
-        .subscans
-        .iter()
-        .filter(|sub| {
-            sub.opt("execBlockId").map(str::trim) == Some(eb_id)
-                && sub.parse_i32("scanNumber", "Subscan").ok() == Some(scan_num)
-        })
-        .collect();
-    matching_subscans.sort_by_key(|sub| sub.parse_i32("subscanNumber", "Subscan").unwrap_or(0));
+    let matching_subscans = ctx
+        .subscans_by_scan
+        .get(&(eb_id, scan_num))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
 
-    for sub in matching_subscans {
+    for &sub in matching_subscans {
         let sub_num = sub.parse_i32("subscanNumber", "Subscan")?;
         let sub_start = format_asdm_ns_iso(sub.parse_i64("startTime", "Subscan")?);
         let sub_end = format_asdm_ns_iso(sub.parse_i64("endTime", "Subscan")?);
@@ -226,12 +252,12 @@ fn append_scan_lines(
             ));
         }
 
-        let matching_mains = ctx.main_rows.iter().filter(|m| {
-            m.opt("execBlockId").map(str::trim) == Some(eb_id)
-                && m.parse_i32("scanNumber", "Main").ok() == Some(scan_num)
-                && m.parse_i32("subscanNumber", "Main").ok() == Some(sub_num)
-        });
-        for main_row in matching_mains {
+        let matching_mains = ctx
+            .mains_by_subscan
+            .get(&(eb_id, scan_num, sub_num))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        for &main_row in matching_mains {
             append_main_lines(ctx, main_row, lines);
         }
     }
@@ -285,7 +311,7 @@ fn append_main_lines(ctx: &SummaryContext<'_>, main_row: &XmlRow, lines: &mut Ve
                 let n = spw.parse_i32("numChan", "SpectralWindow").unwrap_or(0);
                 let f = spw.opt("measFreqRef").unwrap_or("TOPO").trim();
                 let f = if f.is_empty() { "TOPO" } else { f };
-                (n, f, first_channel_hz(spw), channel_width_hz(spw))
+                (n, f, first_channel_hz(spw, None), channel_width_hz(spw))
             }
             None => (0, "TOPO", 0.0, 0.0),
         };
@@ -302,63 +328,6 @@ fn append_main_lines(ctx: &SummaryContext<'_>, main_row: &XmlRow, lines: &mut Ve
             cpp_real_10(chan_width),
         ));
     }
-}
-
-fn index_rows<'a>(
-    rows: &'a [XmlRow],
-    key: &str,
-    table: &str,
-) -> MsResult<BTreeMap<String, &'a XmlRow>> {
-    let mut map = BTreeMap::new();
-    for row in rows {
-        let id = row.get(key, table)?.trim().to_string();
-        map.insert(id, row);
-    }
-    Ok(map)
-}
-
-fn parse_xyz(raw: &str) -> [f64; 3] {
-    let vals: Vec<f64> = parse_asdm_1d_tokens(raw)
-        .into_iter()
-        .filter_map(|s| s.parse::<f64>().ok())
-        .collect();
-    [
-        vals.first().copied().unwrap_or(0.0),
-        vals.get(1).copied().unwrap_or(0.0),
-        vals.get(2).copied().unwrap_or(0.0),
-    ]
-}
-
-fn first_channel_hz(spw: &XmlRow) -> f64 {
-    if let Some(raw) = spw.opt("chanFreqStart")
-        && let Ok(val) = raw.trim().parse::<f64>()
-    {
-        return val;
-    }
-    if let Some(raw) = spw.opt("chanFreqArray")
-        && let Some(first) = parse_asdm_1d_tokens(raw).first()
-        && let Ok(val) = first.parse::<f64>()
-    {
-        return val;
-    }
-    spw.opt("refFreq")
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .unwrap_or(0.0)
-}
-
-fn channel_width_hz(spw: &XmlRow) -> f64 {
-    if let Some(raw) = spw.opt("chanWidth")
-        && let Ok(val) = raw.trim().parse::<f64>()
-    {
-        return val;
-    }
-    if let Some(raw) = spw.opt("chanWidthArray")
-        && let Some(first) = parse_asdm_1d_tokens(raw).first()
-        && let Ok(val) = first.parse::<f64>()
-    {
-        return val;
-    }
-    0.0
 }
 
 /// Format an `f64` using C++ `std::ostream` `setprecision(10)` defaultfloat rules.
@@ -435,13 +404,13 @@ mod tests {
     }
 
     #[test]
-    fn asdm_summary_reads_schema_v3_num_integration_tags() {
+    fn asdm_summary_reads_schema_v3_num_integration_tags_and_numeric_aborted() {
         let tmp = tempfile::tempdir().unwrap();
         let d = tmp.path();
         std::fs::write(d.join("ASDM.xml"), "<ASDM/>").unwrap();
         std::fs::write(
             d.join("ExecBlock.xml"),
-            "<ExecBlockTable><row><execBlockId>EB_0</execBlockId><telescopeName>ALMA</telescopeName><configName>A</configName><observerName>x</observerName><startTime>4890409557871000000</startTime><endTime>4890413355836000000</endTime><antennaId>1 0</antennaId></row></ExecBlockTable>",
+            "<ExecBlockTable><row><execBlockId>EB_0</execBlockId><telescopeName>ALMA</telescopeName><configName>A</configName><observerName>x</observerName><startTime>4890409557871000000</startTime><endTime>4890413355836000000</endTime><aborted>1</aborted><antennaId>1 0</antennaId></row></ExecBlockTable>",
         )
         .unwrap();
         std::fs::write(d.join("Antenna.xml"), "<AntennaTable/>").unwrap();
@@ -453,7 +422,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             d.join("Subscan.xml"),
-            "<SubscanTable><row><execBlockId>EB_0</execBlockId><scanNumber>1</scanNumber><subscanNumber>1</subscanNumber><startTime>4890409733520000000</startTime><endTime>4890409743600000000</endTime><subscanIntent>ON_SOURCE</subscanIntent><numIntegration>5</numIntegration><numSubintegration>1 5 2 2 2 2 2</numSubintegration></row></SubscanTable>",
+            "<SubscanTable><row><execBlockId>EB_0</execBlockId><scanNumber>1</scanNumber><subscanNumber>2</subscanNumber><startTime>4890409743600000000</startTime><endTime>4890409753600000000</endTime><subscanIntent>ON_SOURCE</subscanIntent><numIntegration>3</numIntegration></row><row><execBlockId>EB_0</execBlockId><scanNumber>1</scanNumber><subscanNumber>1</subscanNumber><startTime>4890409733520000000</startTime><endTime>4890409743600000000</endTime><subscanIntent>ON_SOURCE</subscanIntent><numIntegration>5</numIntegration><numSubintegration>1 5 2 2 2 2 2</numSubintegration></row></SubscanTable>",
         )
         .unwrap();
         for t in [
@@ -466,6 +435,10 @@ mod tests {
             std::fs::write(d.join(format!("{t}.xml")), format!("<{t}Table/>")).unwrap();
         }
         let lines = asdm_summary(d).unwrap();
+        assert!(lines.iter().any(|l| l == "It was aborted."));
+        let sub1 = lines.iter().position(|l| l.contains("Subscan #1")).unwrap();
+        let sub2 = lines.iter().position(|l| l.contains("Subscan #2")).unwrap();
+        assert!(sub1 < sub2);
         assert!(
             lines
                 .iter()

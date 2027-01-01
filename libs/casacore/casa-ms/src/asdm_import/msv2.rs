@@ -47,18 +47,22 @@ pub(super) fn write(
         .map(|col| col.shapes.clone())
         .unwrap_or_default();
     let mut resources = MeasurementSetWriteResources::from_system_memory(1).map_err(storage)?;
-    resources.available_bytes = resources.available_bytes.min(archive.writer_budget());
-    // Reserve up to 2 * 32 MiB (and at most 1/8 of available_bytes) for the
+    let shared_budget = resources.available_bytes.min(archive.writer_budget());
+    // Reserve up to 2 * 32 MiB (and at most 1/8 of shared_budget) for the
     // double-buffered producer/consumer batch pair; zero falls back to single-row flushes.
-    let batch_budget = ASDM_WRITE_BATCH_BYTES.min(resources.available_bytes / 16);
-    resources.available_bytes = resources
-        .available_bytes
-        .saturating_sub(batch_budget.saturating_mul(2));
+    let batch_budget = ASDM_WRITE_BATCH_BYTES.min(shared_budget / 16);
+    resources.available_bytes = shared_budget.saturating_sub(batch_budget.saturating_mul(2));
     let write_plan = msv2_main_plan(archive.rows(), columns, resources)?;
-    let asis_tables = asis::read_asis_tables(&options.input, &options.asis, options.memory_bytes)?;
+    let asis_tables = asis::read_asis_tables(&options.input, &options.asis, shared_budget)?;
     let stage = Stage::reserve(&options.output, "asdm")?;
     let result = (|| {
         let mut ms = MeasurementSet::create(stage.path(), table_builder).map_err(storage)?;
+        // Flush and drop ancillary and verbatim ASDM_* subtables before starting
+        // the MAIN streaming writers so their memory lifetimes stay disjoint
+        // under `shared_budget`.
+        let mut extras = populate(&mut ms, metadata, flags, apply_flags)?;
+        extras.extend(asis_tables);
+        write_extras(&mut ms, stage.path(), extras)?;
         let mut overrides = ColumnOverrides::for_row_count(write_plan.row_count());
         for column in write_plan
             .columns()
@@ -70,9 +74,6 @@ pub(super) fn write(
         let session =
             MeasurementSetWriteSession::start(stage.path(), write_plan).map_err(storage)?;
         let cols = WriterColumns::resolve(&session)?;
-        let mut extras = populate(&mut ms, metadata, flags, apply_flags)?;
-        extras.extend(asis_tables);
-        write_extras(&mut ms, stage.path(), extras)?;
         let session = stream_acquisitions(
             session,
             &cols,
@@ -107,15 +108,23 @@ pub(super) fn apply_online_flags_in_place(
     let updates = archive.online_flag_rows(metadata, flags);
     let mut ms = MeasurementSet::open(output).map_err(storage)?;
     if !updates.is_empty() {
-        let lookup: BTreeMap<usize, Mask> = updates.iter().copied().collect();
         let selected_rows: Vec<usize> = updates.iter().map(|&(row, _)| row).collect();
+        let retained_updates = updates
+            .capacity()
+            .saturating_mul(size_of::<(usize, Mask)>())
+            .saturating_add(selected_rows.capacity().saturating_mul(size_of::<usize>()));
+        let writer_budget = archive.writer_budget();
+        let mutation_budget = writer_budget.checked_sub(retained_updates).ok_or_else(|| {
+            super::archive::over_budget("ASDM online flag updates", retained_updates, writer_budget)
+        })?;
         let max_samples = archive
             .histogram()
             .keys()
             .map(|&(corr, chan)| corr.saturating_mul(chan))
             .max()
             .unwrap_or(1);
-        let resources = MeasurementSetWriteResources::from_system_memory(1).map_err(storage)?;
+        let mut resources = MeasurementSetWriteResources::from_system_memory(1).map_err(storage)?;
+        resources.available_bytes = resources.available_bytes.min(mutation_budget);
         let plan = MeasurementSetWritePlan::selected_row_mutation(
             selected_rows,
             vec![
@@ -150,7 +159,10 @@ pub(super) fn apply_online_flags_in_place(
             let mut flag_cells = Vec::with_capacity(rows.len());
             let mut flag_rows = Vec::with_capacity(rows.len());
             for &row in &rows {
-                let mask = lookup[&row];
+                let idx = updates
+                    .binary_search_by_key(&row, |&(r, _)| r)
+                    .map_err(|_| invalid("online flag update row missing from plan"))?;
+                let mask = updates[idx].1;
                 let ArrayValue::Bool(existing) = main
                     .cell_accessor(row, "FLAG")
                     .and_then(|c| c.array())
@@ -158,17 +170,17 @@ pub(super) fn apply_online_flags_in_place(
                 else {
                     return Err(invalid("MAIN FLAG cell is not Bool array"));
                 };
+                if existing.ndim() != 2 {
+                    return Err(invalid("MAIN FLAG cell is not a 2D array"));
+                }
                 let mut cell = existing.clone();
                 if mask.products != 0 {
-                    let products = cell.shape()[0];
-                    for ((product, _), value) in
-                        cell.indexed_iter_mut().map(|(ix, v)| ((ix[0], ix[1]), v))
-                    {
+                    for (ix, value) in cell.indexed_iter_mut() {
+                        let product = ix[0];
                         if product < 8 && (mask.products & (1_u8 << product)) != 0 {
                             *value = true;
                         }
                     }
-                    let _ = products;
                 }
                 flag_cells.push(ArrayValue::Bool(cell));
                 let current_row = match main
@@ -443,32 +455,43 @@ impl AcquisitionBatch {
             .saturating_mul(size_of::<Complex32>() + size_of::<bool>())
             .saturating_add(products.saturating_mul(2 * size_of::<f32>()))
             .saturating_add(3 * size_of::<f64>());
-        let scalar = 9 * size_of::<i32>() + 4 * size_of::<f64>() + size_of::<bool>();
+        let scalar = 10 * size_of::<i32>() + 4 * size_of::<f64>() + size_of::<bool>();
         array.saturating_add(scalar)
     }
 
     fn allocated_bytes(&self) -> usize {
-        self.data.capacity() * size_of::<Complex32>()
-            + self.flags.capacity() * size_of::<bool>()
-            + (self.weight.capacity() + self.sigma.capacity()) * size_of::<f32>()
-            + (self.uvw.capacity()
-                + self.exposure.capacity()
-                + self.interval.capacity()
-                + self.time.capacity()
-                + self.time_centroid.capacity())
-                * size_of::<f64>()
-            + (self.antenna1.capacity()
-                + self.antenna2.capacity()
-                + self.data_description.capacity()
-                + self.feed1.capacity()
-                + self.feed2.capacity()
-                + self.field.capacity()
-                + self.observation.capacity()
-                + self.processor.capacity()
-                + self.scan.capacity()
-                + self.state.capacity())
-                * size_of::<i32>()
-            + self.flag_row.capacity() * size_of::<bool>()
+        let i32_caps = self
+            .antenna1
+            .capacity()
+            .saturating_add(self.antenna2.capacity())
+            .saturating_add(self.data_description.capacity())
+            .saturating_add(self.feed1.capacity())
+            .saturating_add(self.feed2.capacity())
+            .saturating_add(self.field.capacity())
+            .saturating_add(self.observation.capacity())
+            .saturating_add(self.processor.capacity())
+            .saturating_add(self.scan.capacity())
+            .saturating_add(self.state.capacity());
+        let f64_caps = self
+            .uvw
+            .capacity()
+            .saturating_add(self.exposure.capacity())
+            .saturating_add(self.interval.capacity())
+            .saturating_add(self.time.capacity())
+            .saturating_add(self.time_centroid.capacity());
+        self.data
+            .capacity()
+            .saturating_mul(size_of::<Complex32>())
+            .saturating_add(self.flags.capacity().saturating_mul(size_of::<bool>()))
+            .saturating_add(
+                self.weight
+                    .capacity()
+                    .saturating_add(self.sigma.capacity())
+                    .saturating_mul(size_of::<f32>()),
+            )
+            .saturating_add(f64_caps.saturating_mul(size_of::<f64>()))
+            .saturating_add(i32_caps.saturating_mul(size_of::<i32>()))
+            .saturating_add(self.flag_row.capacity().saturating_mul(size_of::<bool>()))
     }
 
     fn needs_flush(&self, shape: [usize; 2], row_bytes: usize, budget: usize) -> bool {
@@ -672,7 +695,6 @@ fn stream_acquisitions(
         let mut current = empty_rx
             .recv()
             .expect("empty buffer channel seeded with two buffers");
-        let mut consumer_stopped = false;
         let replay_result = (|| -> Result<()> {
             archive.replay(metadata, apply_flags.then_some(flags), |integration| {
                 let shape = [integration.products, integration.channels];
@@ -681,11 +703,9 @@ fn stream_acquisitions(
                     if current.needs_flush(shape, row_bytes, batch_budget) {
                         let ready = std::mem::take(&mut current);
                         if full_tx.send(ready).is_err() {
-                            consumer_stopped = true;
                             return Err(invalid("ASDM MSv2 writer stopped early"));
                         }
                         let Ok(recycled) = empty_rx.recv() else {
-                            consumer_stopped = true;
                             return Err(invalid("ASDM MSv2 writer stopped early"));
                         };
                         current = recycled;
@@ -695,7 +715,6 @@ fn stream_acquisitions(
                 })
             })?;
             if current.rows > 0 && full_tx.send(current).is_err() {
-                consumer_stopped = true;
                 return Err(invalid("ASDM MSv2 writer stopped early"));
             }
             Ok(())
@@ -704,10 +723,10 @@ fn stream_acquisitions(
         let writer_result = writer
             .join()
             .map_err(|_| invalid("ASDM MSv2 writer thread panicked"))?;
-        match (consumer_stopped, replay_result, writer_result) {
-            (_, _, Err(writer_err)) => Err(writer_err),
-            (_, Err(replay_err), Ok(_)) => Err(replay_err),
-            (_, Ok(()), Ok(session)) => Ok(session),
+        match (replay_result, writer_result) {
+            (_, Err(writer_err)) => Err(writer_err),
+            (Err(replay_err), Ok(_)) => Err(replay_err),
+            (Ok(()), Ok(session)) => Ok(session),
         }
     })
 }
@@ -746,5 +765,181 @@ mod tests {
         assert_eq!(batch.byte_len, 0);
         assert!(batch.shape.is_none());
         assert!(batch.allocated_bytes() < 1024 * size_of::<Complex32>());
+        assert_eq!(
+            AcquisitionBatch::row_bytes([2, 4]),
+            8 * (size_of::<Complex32>() + size_of::<bool>())
+                + 2 * (2 * size_of::<f32>())
+                + 3 * size_of::<f64>()
+                + 10 * size_of::<i32>()
+                + 4 * size_of::<f64>()
+                + size_of::<bool>()
+        );
+    }
+
+    #[test]
+    fn asis_tables_and_online_flag_mutation_respect_shared_writer_budget() {
+        use super::super::metadata::{
+            Antenna, CorrelationMode, Description, Field, FlagCommand, MainEntry, Polarization,
+            ProcessorKind, Window,
+        };
+        use crate::asdm_import::{OutputFormat, pipeline_tests};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let input = scratch.path().join("archive.asdm");
+        std::fs::create_dir(&input).unwrap();
+        let bdf_path = input.join("wvr.bdf");
+        // 64 antennas * 16384 channels * 4 bytes = 4 MiB autoData payload (plan_overhead >= 4 MiB),
+        // while each MSv2 visibility cell is only 16384 * 8 = 128 KiB so msv2_main_plan fits easily
+        // inside a 6 MiB writer budget.
+        let n_ant = 64usize;
+        let n_chan = 16_384usize;
+        let auto_floats = n_ant * n_chan;
+        let mut raw = format!(
+            "MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"outer\"\n\n\
+             --outer\nContent-Type: text/xml\nContent-Location: 1/1/1/desc.xml\n\n\
+             <sdmDataHeader byteOrder=\"Little_Endian\" projectPath=\"1/1/1/\">\
+             <dataOID href=\"uid://wvr\"/><numTime>1</numTime><numAntenna>{n_ant}</numAntenna>\
+             <correlationMode>AUTO_ONLY</correlationMode><processorType>RADIOMETER</processorType>\
+             <dataStruct type=\"true\"><baseband name=\"NOBB\">\
+             <spectralWindow sw=\"1\" swbb=\"NOBB\" sdPolProducts=\"I\" numSpectralPoint=\"{n_chan}\" numBin=\"1\"/>\
+             </baseband><autoData size=\"{auto_floats}\" axes=\"TIM ANT SPP\" normalized=\"true\"/>\
+             </dataStruct></sdmDataHeader>\n\
+             --outer\nContent-Type: multipart/related; boundary=\"inner\"\n\
+             --inner\nContent-Type: text/xml\nContent-Location: 1/1/1/desc.xml\n\n\
+             <sdmDataSubsetHeader projectPath=\"1/1/1/\">\
+             <schedulePeriodTime><time>4890409733520000000</time><interval>1000000000</interval></schedulePeriodTime>\
+             <dataStruct ref=\"true\"/><autoData href=\"1/1/1/autoData.bin\"/></sdmDataSubsetHeader>\n\
+             --inner\nContent-Type: application/octet-stream\nContent-Location: 1/1/1/autoData.bin\n\n"
+        )
+        .into_bytes();
+        raw.extend(std::iter::repeat_n(1.0_f32, auto_floats).flat_map(f32::to_le_bytes));
+        raw.extend_from_slice(b"\n--inner--\n--outer--\n");
+        std::fs::write(&bdf_path, &raw).unwrap();
+
+        // Annotation table (~7 MiB payload): exceeds tight_writer_budget (6 MiB,
+        // which comfortably satisfies msv2_main_plan) while fitting well inside
+        // total options.memory_bytes (plan_overhead + 6 MiB >= 10 MiB).
+        let mut ann = String::from("<AnnotationTable>");
+        let big = "x".repeat(4096);
+        for i in 0..1700 {
+            ann.push_str(&format!(
+                "<row><annotationId>Annotation_{i}</annotationId><time>4890409733520000000</time><issue>i</issue><details>{big}</details></row>"
+            ));
+        }
+        ann.push_str("</AnnotationTable>");
+        std::fs::write(input.join("Annotation.xml"), &ann).unwrap();
+
+        let make_metadata = || {
+            let mut meta = ArchiveMetadata::default();
+            meta.main = vec![MainEntry {
+                bdf: bdf_path.clone(),
+                uid: "uid://wvr".into(),
+                telescope: "ALMA".into(),
+                config_id: 0,
+                processor_kind: ProcessorKind::Radiometer,
+                correlation_mode: CorrelationMode::AutoOnly,
+                scan: 1,
+                subscan: 1,
+                field: 0,
+                observation: 0,
+                processor: 0,
+                state: 0,
+                antennas: (0..n_ant).collect(),
+                feeds: vec![0; n_ant],
+                descriptions: vec![0],
+                num_integrations: 1,
+            }];
+            meta.antennas = (0..n_ant)
+                .map(|i| Antenna {
+                    name: format!("DV{i:02}"),
+                    station_position: [0.0; 3],
+                })
+                .collect();
+            meta.fields = vec![Field {
+                phase_dir: [0.0; 2],
+            }];
+            meta.windows = vec![Window {
+                name: "WVR".into(),
+                baseband: "NOBB".into(),
+                frequencies: vec![183e9; n_chan],
+                effective_bw: vec![1e6; n_chan],
+            }];
+            meta.polarizations = vec![Polarization {
+                products: vec!["I".into()],
+            }];
+            meta.descriptions = vec![Description {
+                window: 0,
+                polarization: 0,
+            }];
+            meta.flags = vec![FlagCommand {
+                start_ns: 4_890_409_730_000_000_000,
+                end_ns: 4_890_409_740_000_000_000,
+                reason: "test_flag".into(),
+                antennas: vec![0],
+                windows: Vec::new(),
+                polarization_types: Vec::new(),
+            }];
+            meta
+        };
+
+        // Measure the exact overhead deducted by Plan::new so we can pick a budget
+        // where `options.memory_bytes` > ASIS size, `msv2_main_plan` succeeds,
+        // and `archive.writer_budget()` < ASIS size.
+        let probe_meta = make_metadata();
+        let probe_plan = Plan::new(&probe_meta, 64 << 20, false).unwrap();
+        let plan_overhead = (64 << 20) - probe_plan.writer_budget();
+        let tight_writer_budget = 6 << 20;
+        let tight_total = plan_overhead + tight_writer_budget;
+        // Total budget comfortably exceeds the ~7 MiB ASIS XML, while writer_budget() does not.
+        assert!(tight_total > ann.len() + (2 << 20));
+        let tight_plan = Plan::new(&probe_meta, tight_total, false).unwrap();
+        assert_eq!(tight_plan.writer_budget(), tight_writer_budget);
+        let online_flags = OnlineFlags::new(&probe_meta, 0.0).unwrap();
+
+        let output = scratch.path().join("out.ms");
+        let mut opt = pipeline_tests::options(&input, &output, OutputFormat::Msv2);
+        opt.asis = "Annotation".into();
+        opt.memory_bytes = tight_total;
+        let mut tight_meta = make_metadata();
+        let err = write(&opt, &mut tight_meta, &tight_plan, &online_flags, false).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                casa_observation::ObservationError::OverBudget {
+                    what: "ASDM asis table",
+                    ..
+                }
+            ),
+            "expected ASDM asis table OverBudget under shared writer_budget, got: {err}"
+        );
+        assert!(!output.exists());
+
+        // With sufficient budget, write succeeds with ASDM_ANNOTATION and deferred online flags.
+        opt.memory_bytes = 64 << 20;
+        let mut full_meta = make_metadata();
+        write(&opt, &mut full_meta, &probe_plan, &online_flags, false).unwrap();
+        assert!(output.join("ASDM_ANNOTATION").is_dir());
+
+        // apply_online_flags_in_place also enforces archive.writer_budget().
+        let tiny_plan = Plan::new(&full_meta, plan_overhead + 8, false).unwrap();
+        let mut_err = apply_online_flags_in_place(&output, &full_meta, &tiny_plan, &online_flags)
+            .unwrap_err();
+        assert!(
+            matches!(
+                mut_err,
+                casa_observation::ObservationError::OverBudget { .. }
+                    | casa_observation::ObservationError::Storage(_)
+            ),
+            "expected budget rejection for in-place online flags, got: {mut_err}"
+        );
+
+        apply_online_flags_in_place(&output, &full_meta, &probe_plan, &online_flags).unwrap();
+        let ms = MeasurementSet::open(&output).unwrap();
+        let flagged = ms
+            .main_table()
+            .cell_accessor(0, "FLAG_ROW")
+            .and_then(|c| c.value())
+            .unwrap();
+        assert_eq!(flagged, Some(&Value::Scalar(ScalarValue::Bool(true))));
     }
 }
