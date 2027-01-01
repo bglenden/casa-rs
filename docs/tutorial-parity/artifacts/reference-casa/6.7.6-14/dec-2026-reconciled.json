@@ -1,0 +1,1014 @@
+{
+  "schema_version": 1,
+  "record_id": "casa-6.7.6-14-reconciled-dec-2026",
+  "reconciled_utc_date": "2027-01-01",
+  "implementation": "CASA",
+  "version": "6.7.6-14",
+  "status": "historical_observations_reconciled_not_new_benchmarks",
+  "source_records": [
+    {
+      "label": "casa-rs 1.0 RC3",
+      "ref": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+      "path": "docs/tutorial-parity/artifacts/rc3/guides.json"
+    },
+    {
+      "label": "casa-rs 1.1 RC1",
+      "ref": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+      "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json"
+    }
+  ],
+  "m2_same_host_pair_source": {
+    "path": "docs/tutorial-parity/artifacts/1.2/guides.json",
+    "note": "Dec 24 2026 release record explicitly identifies 26 matched M2 CASA rows; those rows reuse the older CASA logs. Excludes the single-dish M4 row.",
+    "capture_date_utc": null
+  },
+  "selected_m2_guide_count": 26,
+  "selected_m2_elapsed_seconds_total": 78390.62,
+  "unique_casa_log_count": 28,
+  "earlier_superseded_rows_with_unverified_host_count": 2,
+  "verified_older_m2_nas_archive_references": 9,
+  "timing_boundary": "As originally reported by historical release qualification records; elapsed seconds are shared-host observations, not exactly matched to a new time -lp measurement. Do not assume absent OS/storage/runtime or execution identities.",
+  "notes": [
+    "Deduplicated by guide ID and exact CASA log SHA256. Carried-forward records are not new captures. 1.1 replaced older self-calibration and G55 flagging runs; those historical observations remain separately preserved with unverified per-row host.",
+    "NAS logs and summary SHA256 were checked and archive byte sizes matched the existing manifests; multi-GB archive contents were not reread during active benchmark timing. Capture UTC is archival manifest metadata where present; unknown for other entries.",
+    "CASA process exit zero does not establish scientific parity; see original evidence for comparisons, defects, and accepted differences."
+  ],
+  "guide_results": [
+    {
+      "id": "alma_first_look_image_analysis",
+      "log_sha256": "a29a464bc238eb1adb94f28490466e39163d14b87f92f231cfee4332f5cb2c70",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 8.906,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "ac3eaa8a20123ef7db40f38c921dd7ad5ca4c6cf67ba782bc8946bc2668e20ed",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": null
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "ac3eaa8a20123ef7db40f38c921dd7ad5ca4c6cf67ba782bc8946bc2668e20ed",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": "Carried forward from 1.0 RC3"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "alma_first_look_imaging",
+      "log_sha256": "168e9cd08d224848cd19daa18864517e3fbb42276cd62816fafc56f6c6f336dd",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 50.39,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "91599a25196ea90bb7d3ce2d2637329f18131116f009b9d3fff86d12c3712365",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": null
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "91599a25196ea90bb7d3ce2d2637329f18131116f009b9d3fff86d12c3712365",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": "Carried forward from 1.0 RC3"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "alma_first_look_selfcal",
+      "log_sha256": "b3144742e5e3ad07e031c6ecc1bc87a2aa45deef99e7a58dbd559b92760f967e",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 490.967,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "aa704de565414206baf5a6e075ac78efeed8d2e8e136391b67639a878ec03f2c",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": null
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "aa704de565414206baf5a6e075ac78efeed8d2e8e136391b67639a878ec03f2c",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": "Carried forward from 1.0 RC3"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "alma_automasking_twhya",
+      "log_sha256": "39ad8789eaff10ba52bddbd00c56a40e04e17ec2f5584bfcd8a9abdd0f6f20c5",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 527.696,
+      "casa_exit": 0,
+      "capture_utc": "2026-12-16T11:46:35+00:00",
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "6aebedda933ecbda414cbb474321e8c34f00f3b3f7a0cd00e2d3c8150d80724c",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": "HFSX lacks the atomic exchange used for restart. Repeated on APFS."
+        },
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 1,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "6aebedda933ecbda414cbb474321e8c34f00f3b3f7a0cd00e2d3c8150d80724c",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": "APFS restart control on the rehearsal package."
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "6aebedda933ecbda414cbb474321e8c34f00f3b3f7a0cd00e2d3c8150d80724c",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": "HFSX lacks the atomic exchange used for restart. Repeated on APFS."
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 1,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "6aebedda933ecbda414cbb474321e8c34f00f3b3f7a0cd00e2d3c8150d80724c",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": "APFS restart control on the rehearsal package."
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json",
+      "nas_archive": {
+        "id": "alma_automasking_twhya",
+        "archive_group": "rc3-1.0.nQJ1EbZn",
+        "archive_relative_to_nas_home": "casa-rs/tutorial-data/oracles/rc3-1.0.nQJ1EbZn/alma_automasking_twhya/casa.tar.gz",
+        "capture_utc": "2026-12-16T11:46:35+00:00",
+        "log_sha256": "39ad8789eaff10ba52bddbd00c56a40e04e17ec2f5584bfcd8a9abdd0f6f20c5",
+        "log_matches_manifest": true,
+        "summary_matches_manifest": true,
+        "archive_exists": true,
+        "archive_recorded_sha256": "274f96b52f7f8ba8b7ef48bb6bf2d863efbb676793ae6d815bc5e69815d09e93",
+        "archive_recorded_byte_size": 361152201,
+        "archive_actual_byte_size": 361152201,
+        "script_sha256": "6aebedda933ecbda414cbb474321e8c34f00f3b3f7a0cd00e2d3c8150d80724c",
+        "source_commit": null,
+        "host_evidence": "M2 external volume path"
+      }
+    },
+    {
+      "id": "alma_sunspot_band6_feathering",
+      "log_sha256": "aace5bf9b338d390571dd13f2f95c7112ce510dc04987547600c97c97573c9b6",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 1907.056,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "85d89c180154edb305cff867ef3b2355d8897e27a0b214ae45e7f45f44aa5847",
+          "native_build": "development",
+          "source_note": null
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "85d89c180154edb305cff867ef3b2355d8897e27a0b214ae45e7f45f44aa5847",
+          "native_build": "development",
+          "source_note": "Carried forward from 1.0 RC3"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "alma_m100_data_weights",
+      "log_sha256": "59b5b3593157f3dd807307d3a4bae84df5933ecb9510155b5db7827ca3ec7bbf",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 5620.508,
+      "casa_exit": 0,
+      "capture_utc": "2026-12-16T15:55:00+00:00",
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": "16a53089f148eb9306e12f8f3220a2c26021b551449857b18ef230ab1ad1a644",
+          "candidate_script_sha256": "16a53089f148eb9306e12f8f3220a2c26021b551449857b18ef230ab1ad1a644",
+          "native_build": "62c43514d9a71b469459b4fcdbc0d35f35429eda",
+          "source_note": "Full native guide with file-backed spectra. Uses the unchanged CASA reference. Physical order differs in the three combined tables. The final axis limits were checked in a separate two-plot repeat."
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": "16a53089f148eb9306e12f8f3220a2c26021b551449857b18ef230ab1ad1a644",
+          "candidate_script_sha256": "16a53089f148eb9306e12f8f3220a2c26021b551449857b18ef230ab1ad1a644",
+          "native_build": "62c43514d9a71b469459b4fcdbc0d35f35429eda",
+          "source_note": "Full native guide with file-backed spectra. Uses the unchanged CASA reference. Physical order differs in the three combined tables. The final axis limits were checked in a separate two-plot repeat."
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json",
+      "nas_archive": {
+        "id": "alma_m100_data_weights",
+        "archive_group": "rc3-1.0.nQJ1EbZn",
+        "archive_relative_to_nas_home": "casa-rs/tutorial-data/oracles/rc3-1.0.nQJ1EbZn/alma_m100_data_weights/casa.tar.gz",
+        "capture_utc": "2026-12-16T15:55:00+00:00",
+        "log_sha256": "59b5b3593157f3dd807307d3a4bae84df5933ecb9510155b5db7827ca3ec7bbf",
+        "log_matches_manifest": true,
+        "summary_matches_manifest": true,
+        "archive_exists": true,
+        "archive_recorded_sha256": "27200b7745777f58e46e55ac9da8c07a9c4ffefd23ce9670636893ae586e0ac9",
+        "archive_recorded_byte_size": 88011642128,
+        "archive_actual_byte_size": 88011642128,
+        "script_sha256": "16a53089f148eb9306e12f8f3220a2c26021b551449857b18ef230ab1ad1a644",
+        "source_commit": null,
+        "host_evidence": "M2 external volume path"
+      }
+    },
+    {
+      "id": "alma_m100_band3_combine",
+      "log_sha256": "18bfcf2e3a5150b18318fb3ae86193c33140a3b625c1312374bac818552fc53f",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 1045.165,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "c9b9125eed8e11a8fc20266a24412fec794219de7549a31994153c22da5d4e3e",
+          "native_build": "development",
+          "source_note": null
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "c9b9125eed8e11a8fc20266a24412fec794219de7549a31994153c22da5d4e3e",
+          "native_build": "development",
+          "source_note": "Carried forward from 1.0 RC3"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "vla_3c391_continuum_mosaic",
+      "log_sha256": "52b67fc35ef370a016fb4a450d813e8fc7d8d53e35bbd3d7320c2513cafa39c0",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 1043.563,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "2e4ee1fc8ffb89ad0e8cccf079bafe1e391bd07e14ff1b5c6e845a43469c1a8e",
+          "native_build": "development",
+          "source_note": null
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "2e4ee1fc8ffb89ad0e8cccf079bafe1e391bd07e14ff1b5c6e845a43469c1a8e",
+          "native_build": "development",
+          "source_note": "Carried forward from 1.0 RC3"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "vla_self_calibration",
+      "log_sha256": "b6d3de05194eb1947d29fb20f8721936ba9ef3faba9db9d6c7e6769b810bc1d8",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 2151.671,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "not independently established",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "36e07519341b1ce4fa2057de3473188a3eda741b6946779ee9d59ffafd805677",
+          "native_build": "development",
+          "source_note": "Before the static overlay fix. Original plotting error retained."
+        }
+      ],
+      "selected_in_1_2_m2_pair": false
+    },
+    {
+      "id": "vla_3c75_polarization",
+      "log_sha256": "03d9d63ccbe19749af53440ac3131eb49b489fa490e8d4557dd5017efcfff49b",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 21029.611,
+      "casa_exit": 0,
+      "capture_utc": "2026-12-16T15:33:04.860670+00:00",
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": "c396f8be1cb86fe872225d8f162855c90960b07764631faf8f727c0c54066321",
+          "candidate_script_sha256": "a9314d4e63b0fb124b8d7ccda3b5e4d52a9e09d48200183c2b48ec129c93c0f2",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": "The 3C75 CASA and native scripts differ in collecting iterated PlotMS pages. The task sequence is unchanged. This run precedes the timed ratio plot fix."
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "a9314d4e63b0fb124b8d7ccda3b5e4d52a9e09d48200183c2b48ec129c93c0f2",
+          "native_build": "8f60772129785081eec1a142be7dca28cba6457f",
+          "source_note": "RC1 native with preserved RC3 CASA reference and timing"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json",
+      "nas_archive": {
+        "id": "vla_3c75_polarization",
+        "archive_group": "rc3-1.0.nQJ1EbZn",
+        "archive_relative_to_nas_home": "casa-rs/tutorial-data/oracles/rc3-1.0.nQJ1EbZn/vla_3c75_polarization/casa.tar.gz",
+        "capture_utc": "2026-12-16T15:33:04.860670+00:00",
+        "log_sha256": "03d9d63ccbe19749af53440ac3131eb49b489fa490e8d4557dd5017efcfff49b",
+        "log_matches_manifest": true,
+        "summary_matches_manifest": true,
+        "archive_exists": true,
+        "archive_recorded_sha256": "974188d55bf9e2d7a656bf10aac405cee8b76aa1867d40bb008a60a11378fc6c",
+        "archive_recorded_byte_size": 47182712536,
+        "archive_actual_byte_size": 47182712536,
+        "script_sha256": "c396f8be1cb86fe872225d8f162855c90960b07764631faf8f727c0c54066321",
+        "source_commit": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+        "host_evidence": "M2 external volume path"
+      }
+    },
+    {
+      "id": "vla_w49a_data_combination",
+      "log_sha256": "7d459b4a5238b1d31fcb34cf1c6303f6093724f5bb12484d28cc06a64ddca016",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 558.561,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "d05c3d6a97b61aafeb54876fdaf133c365298554d9135dd860d5678fca311267",
+          "native_build": "development",
+          "source_note": null
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "d05c3d6a97b61aafeb54876fdaf133c365298554d9135dd860d5678fca311267",
+          "native_build": "development",
+          "source_note": "Carried forward from 1.0 RC3"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "vla_g55_flagging",
+      "log_sha256": "6e62b21e0bea4591fb2c9970598c05712893c4749723c535e13f73d5e188673d",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 1115.26,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "not independently established",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "8e518be99dbad7fb95aab9e931c8f684d127515fb151179f9fc723565b2e384d",
+          "native_build": "development",
+          "source_note": "Before the time/elevation fix. Original plotting errors retained."
+        }
+      ],
+      "selected_in_1_2_m2_pair": false
+    },
+    {
+      "id": "vla_g192_bandpass_slope",
+      "log_sha256": "2f0dd5bfc30838aa53f5648d1cbf841655f311312d2c04c9598ee595c73bf317",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 625.244,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "07449afff208c23a580146733765058688b90d3a672e434dcb852dc4fd206853",
+          "native_build": "development",
+          "source_note": null
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "07449afff208c23a580146733765058688b90d3a672e434dcb852dc4fd206853",
+          "native_build": "development",
+          "source_note": "Carried forward from 1.0 RC3"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "vla_3c129_pband_continuum",
+      "log_sha256": "c828abaff01e05071a45242068950a606459cd3901147975144a06192fc5290e",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 30305.569,
+      "casa_exit": 0,
+      "capture_utc": "2026-12-16T19:07:15.675124+00:00",
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": "811f4adc48cd2aa32b83725fd67c0e0fd3abce5c7f14c48edd998d32afd3454f",
+          "candidate_script_sha256": "452e5769502ce6aa7e9d95d553677805ce253807ab8cbc356bbdb404a4e9b065",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": "First rehearsal before the gain, time and smoothing fixes. The later import helper reproduced all 112 FLAG_CMD lines byte for byte. The missing plotants figure is optional. The independent calibration and image differences remain failures."
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "452e5769502ce6aa7e9d95d553677805ce253807ab8cbc356bbdb404a4e9b065",
+          "native_build": "8f60772129785081eec1a142be7dca28cba6457f",
+          "source_note": "RC1 native with preserved RC3 CASA reference and timing"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json",
+      "nas_archive": {
+        "id": "vla_3c129_pband_continuum",
+        "archive_group": "rc3-1.0.nQJ1EbZn",
+        "archive_relative_to_nas_home": "casa-rs/tutorial-data/oracles/rc3-1.0.nQJ1EbZn/vla_3c129_pband_continuum/casa.tar.gz",
+        "capture_utc": "2026-12-16T19:07:15.675124+00:00",
+        "log_sha256": "c828abaff01e05071a45242068950a606459cd3901147975144a06192fc5290e",
+        "log_matches_manifest": true,
+        "summary_matches_manifest": true,
+        "archive_exists": true,
+        "archive_recorded_sha256": "84ce3156f99260475ec8998c171ff5fe94a4adecf19ece4e553e777bd551321e",
+        "archive_recorded_byte_size": 106501790757,
+        "archive_actual_byte_size": 106501790757,
+        "script_sha256": "811f4adc48cd2aa32b83725fd67c0e0fd3abce5c7f14c48edd998d32afd3454f",
+        "source_commit": "7e1515e2d868b70196844fba4e814114068330ca",
+        "host_evidence": "M2 external volume path"
+      }
+    },
+    {
+      "id": "vla_mg0414_pband_line",
+      "log_sha256": "e94ca47dd852784befff80f2c010753397b8d6fe379b9655a6f8f4e0e74cca0a",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 5211.409,
+      "casa_exit": 0,
+      "capture_utc": "2026-12-16T21:53:33.543138+00:00",
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": "6500c3b7c1689fd4093d55641030ba916558898f81c3afd7314fbf0503fa1835",
+          "candidate_script_sha256": "6500c3b7c1689fd4093d55641030ba916558898f81c3afd7314fbf0503fa1835",
+          "native_build": "700500667044b036abb045d4025b1ca7cf2914f7",
+          "source_note": "Same pinned NRAO baseline records served to both engines. Elapsed times include storage contention. Earlier network interruptions are excluded."
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "6500c3b7c1689fd4093d55641030ba916558898f81c3afd7314fbf0503fa1835",
+          "native_build": "8f60772129785081eec1a142be7dca28cba6457f",
+          "source_note": "RC1 native with preserved RC3 CASA reference and timing"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json",
+      "nas_archive": {
+        "id": "vla_mg0414_pband_line",
+        "archive_group": "rc3-1.0.nQJ1EbZn",
+        "archive_relative_to_nas_home": "casa-rs/tutorial-data/oracles/rc3-1.0.nQJ1EbZn/vla_mg0414_pband_line/casa.tar.gz",
+        "capture_utc": "2026-12-16T21:53:33.543138+00:00",
+        "log_sha256": "e94ca47dd852784befff80f2c010753397b8d6fe379b9655a6f8f4e0e74cca0a",
+        "log_matches_manifest": true,
+        "summary_matches_manifest": true,
+        "archive_exists": true,
+        "archive_recorded_sha256": "084d76efcba0e885ec14e1e9e3f382c9733f1397bb2a8743c1ba38da1bcf4dba",
+        "archive_recorded_byte_size": 75462060950,
+        "archive_actual_byte_size": 75462060950,
+        "script_sha256": "6500c3b7c1689fd4093d55641030ba916558898f81c3afd7314fbf0503fa1835",
+        "source_commit": "700500667044b036abb045d4025b1ca7cf2914f7",
+        "host_evidence": "M2 external volume path"
+      }
+    },
+    {
+      "id": "sim_alma_ppdisk",
+      "log_sha256": "c451ea7171a0bfc7b6b67c5d978e5e2ed5b0db5dcc34897b85ba2692934f1bae",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 14.877,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "a57ff87f1575dd989ac2577384c7fec42c57e7ee9a2d8fdade8e94928988c083",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": null
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "a57ff87f1575dd989ac2577384c7fec42c57e7ee9a2d8fdade8e94928988c083",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": "Carried forward from 1.0 RC3"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "sim_vla_ppdisk",
+      "log_sha256": "13caeb507e7b5e0460708012ab7c7a907e07fa6c01012bba0366104a89063891",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 612.201,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "4161883dcf32d14a67df1ecde2e53536c5aefefcef0229507e4f1a4218eebd08",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": null
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "4161883dcf32d14a67df1ecde2e53536c5aefefcef0229507e4f1a4218eebd08",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": "Carried forward from 1.0 RC3"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "sim_alma_simalma",
+      "log_sha256": "ca2514967b72a61e96f1fdd0b8b269e22b2c7bd433a4832b2984df223a7cb5cb",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 215.94,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "1682cf5f19bb99e782ae48ba0611dd483dee5f9383ca8b601ed974376e32c229",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": null
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "1682cf5f19bb99e782ae48ba0611dd483dee5f9383ca8b601ed974376e32c229",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": "Carried forward from 1.0 RC3"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "sim_aca",
+      "log_sha256": "5c600503cb290ac67e6a2e63d974104be4078a5d413aeab86b704e5bc0c89a82",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 250.597,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.0 RC3",
+          "commit": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+          "path": "docs/tutorial-parity/artifacts/rc3/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "184a70677e2367702f034f9dca549e5dce3e390126cb860d8b6407f7cc7c8582",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": null
+        },
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "184a70677e2367702f034f9dca549e5dce3e390126cb860d8b6407f7cc7c8582",
+          "native_build": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+          "source_note": "Carried forward from 1.0 RC3"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "alma_first_look_line_imaging",
+      "log_sha256": "b43e054fea9778850fb9f5ad641e477972a06db7343a5326edf92c0e9763c8ce",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 24.277,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "47918310307449d51c4a914584e18bc01ee925a35585929e4e77944dd897d473",
+          "native_build": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
+          "source_note": "Original RC1 paired run at `7c333f5e85`. Time and unmodified comparison retained."
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "alma_antennae_band7_imaging",
+      "log_sha256": "057db55cbb5377b963399010791aefa5e233851a5f53aca048dffeafa853165b",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 668.645,
+      "casa_exit": 0,
+      "capture_utc": "2026-12-19T03:07:56.324864+00:00",
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "606a81d4f388859218f2510d55b128fb41f0d6d807314609fdde82c04cce103a",
+          "native_build": "8f60772129785081eec1a142be7dca28cba6457f",
+          "source_note": "RC1 paired with fresh CASA"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json",
+      "nas_archive": {
+        "id": "alma_antennae_band7_imaging",
+        "archive_group": "r11-rc1",
+        "archive_relative_to_nas_home": "casa-rs/tutorial-data/oracles/r11-rc1/alma_antennae_band7_imaging/casa.tar.gz",
+        "capture_utc": "2026-12-19T03:07:56.324864+00:00",
+        "log_sha256": "057db55cbb5377b963399010791aefa5e233851a5f53aca048dffeafa853165b",
+        "log_matches_manifest": true,
+        "summary_matches_manifest": true,
+        "archive_exists": true,
+        "archive_recorded_sha256": "52dc96c899d97bd15d1ca5b0ce6849ce69c74ddd4499aa9a98a42dfeeb77dc26",
+        "archive_recorded_byte_size": 3936349321,
+        "archive_actual_byte_size": 3936349321,
+        "script_sha256": "606a81d4f388859218f2510d55b128fb41f0d6d807314609fdde82c04cce103a",
+        "source_commit": "8f60772129785081eec1a142be7dca28cba6457f",
+        "host_evidence": "M2 external volume path"
+      }
+    },
+    {
+      "id": "alma_iras16293_band9_imaging",
+      "log_sha256": "5842733aea5e8cd38d31d7d0b3e6d4f32ad74e99e0189f3e13ae7cee26b1da22",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 206.588,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "4c6b3427481957f9b43696cc95944723cdbb806dd7f415a0f0debdd2a9baa258",
+          "native_build": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
+          "source_note": "Original RC1 paired run at `7c333f5e85`. Time and unmodified comparison retained."
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "alma_3c286_band6_polarization",
+      "log_sha256": "e0cb3774015dbb1613c6379cf30cc006fc90b41237b3cfb02159c1e748569d49",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 2046.203,
+      "casa_exit": 0,
+      "capture_utc": "2026-12-19T03:56:19.758960+00:00",
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "3baec142f8b8a5c53369047b19845df3efdef4e6c72f1469f10d00060475d8a7",
+          "native_build": "8f60772129785081eec1a142be7dca28cba6457f",
+          "source_note": "RC1 paired with fresh CASA"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json",
+      "nas_archive": {
+        "id": "alma_3c286_band6_polarization",
+        "archive_group": "r11-rc1",
+        "archive_relative_to_nas_home": "casa-rs/tutorial-data/oracles/r11-rc1/alma_3c286_band6_polarization/casa.tar.gz",
+        "capture_utc": "2026-12-19T03:56:19.758960+00:00",
+        "log_sha256": "e0cb3774015dbb1613c6379cf30cc006fc90b41237b3cfb02159c1e748569d49",
+        "log_matches_manifest": true,
+        "summary_matches_manifest": true,
+        "archive_exists": true,
+        "archive_recorded_sha256": "f28013fcfeb2c059ce7c08346b5e200aea27269c3fa5526275eca0924361f31b",
+        "archive_recorded_byte_size": 3173718767,
+        "archive_actual_byte_size": 3173718767,
+        "script_sha256": "3baec142f8b8a5c53369047b19845df3efdef4e6c72f1469f10d00060475d8a7",
+        "source_commit": "8f60772129785081eec1a142be7dca28cba6457f",
+        "host_evidence": "M2 external volume path"
+      }
+    },
+    {
+      "id": "vla_self_calibration",
+      "log_sha256": "eb858f582c5523ac1bdbb1bea45b4ac4e3bfc6ca773cdf9bc3d4a2a58161fe70",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 1882.594,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "36e07519341b1ce4fa2057de3473188a3eda741b6946779ee9d59ffafd805677",
+          "native_build": "8f60772129785081eec1a142be7dca28cba6457f",
+          "source_note": "RC1 paired with fresh CASA"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "vla_g55_flagging",
+      "log_sha256": "80a314bc8ac9d15582fd06a5b5c68d8f8097d2a03ddfab0a2e36e8f33b6c54ec",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 794.837,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "8e518be99dbad7fb95aab9e931c8f684d127515fb151179f9fc723565b2e384d",
+          "native_build": "8f60772129785081eec1a142be7dca28cba6457f",
+          "source_note": "RC1 paired with fresh CASA"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    },
+    {
+      "id": "vla_irc10216_spectral_line",
+      "log_sha256": "cffd4d8449fa06fd4834ea6ae70a5d345da795859cf621684e8b6b4e8336c8ec",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 553.207,
+      "casa_exit": 0,
+      "capture_utc": "2026-12-19T00:25:38.273373+00:00",
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "120538218430ba29d20554f7ccfa2c0822e9da53ff3406df42525eac427391ca",
+          "native_build": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
+          "source_note": "Original RC1 paired run at `7c333f5e85`. Time and unmodified comparison retained."
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json",
+      "nas_archive": {
+        "id": "vla_irc10216_spectral_line",
+        "archive_group": "r11-rc1",
+        "archive_relative_to_nas_home": "casa-rs/tutorial-data/oracles/r11-rc1/vla_irc10216_spectral_line/casa.tar.gz",
+        "capture_utc": "2026-12-19T00:25:38.273373+00:00",
+        "log_sha256": "cffd4d8449fa06fd4834ea6ae70a5d345da795859cf621684e8b6b4e8336c8ec",
+        "log_matches_manifest": true,
+        "summary_matches_manifest": true,
+        "archive_exists": true,
+        "archive_recorded_sha256": "a0009a1089e20f8cdfbcdd70f71d8cb15695691f7cdf859594b292459d1c800f",
+        "archive_recorded_byte_size": 4294642115,
+        "archive_actual_byte_size": 4294642115,
+        "script_sha256": "120538218430ba29d20554f7ccfa2c0822e9da53ff3406df42525eac427391ca",
+        "source_commit": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
+        "host_evidence": "M2 external volume path"
+      }
+    },
+    {
+      "id": "vla_g55_imaging",
+      "log_sha256": "9d2b807056117b5470f3fafdb45cef3a38a9dcdb9c9f0cd9be99efb2f607a5a2",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 2241.716,
+      "casa_exit": 0,
+      "capture_utc": "2026-12-19T04:48:45.988189+00:00",
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "ce98b28dcf7e7920c688b3133b4158d70b202621757996d86325e59ce42fe58d",
+          "native_build": "8f60772129785081eec1a142be7dca28cba6457f",
+          "source_note": "RC1 paired with fresh CASA"
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json",
+      "nas_archive": {
+        "id": "vla_g55_imaging",
+        "archive_group": "r11-rc1",
+        "archive_relative_to_nas_home": "casa-rs/tutorial-data/oracles/r11-rc1/vla_g55_imaging/casa.tar.gz",
+        "capture_utc": "2026-12-19T04:48:45.988189+00:00",
+        "log_sha256": "9d2b807056117b5470f3fafdb45cef3a38a9dcdb9c9f0cd9be99efb2f607a5a2",
+        "log_matches_manifest": true,
+        "summary_matches_manifest": true,
+        "archive_exists": true,
+        "archive_recorded_sha256": "edfcd51774a518c9b19f724276408fe8a46a784d03f9fad9fe1bfa3d335b9541",
+        "archive_recorded_byte_size": 2063612689,
+        "archive_actual_byte_size": 2063612689,
+        "script_sha256": "ce98b28dcf7e7920c688b3133b4158d70b202621757996d86325e59ce42fe58d",
+        "source_commit": "8f60772129785081eec1a142be7dca28cba6457f",
+        "host_evidence": "M2 external volume path"
+      }
+    },
+    {
+      "id": "vla_sgra_source_subtraction",
+      "log_sha256": "013657c7ef91385387e42e2a05fd30e27ed084871bbbebdade76880657b0ec6c",
+      "casa_version": "6.7.6-14",
+      "elapsed_seconds_as_reported": 454.293,
+      "casa_exit": 0,
+      "capture_utc": null,
+      "host": "Apple M2 Mac mini (24 GB), as classified by 1.2 same-host comparison",
+      "source_records": [
+        {
+          "qualification": "casa-rs 1.1 RC1",
+          "commit": "eb092747a2aed5d8a7d8f8145851776beb634eb3",
+          "path": "docs/tutorial-parity/artifacts/1.1-rc1/guides.json",
+          "run_index": 0,
+          "executed_casa_script_sha256": null,
+          "candidate_script_sha256": "664eee740bd23d5f122f69e55589ea838ee9bdf0ffb758888afeba6e6cc4c96c",
+          "native_build": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
+          "source_note": "Original RC1 paired run at `7c333f5e85`. Time and unmodified comparison retained."
+        }
+      ],
+      "selected_in_1_2_m2_pair": true,
+      "m2_pair_source": "docs/tutorial-parity/artifacts/1.2/guides.json"
+    }
+  ]
+}
