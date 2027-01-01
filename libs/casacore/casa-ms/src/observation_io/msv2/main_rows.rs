@@ -85,9 +85,10 @@ impl Msv2ScanSamples<'_> {
     /// A row referring to an unknown data description returns an error.
     pub fn samples(&self) -> impl Iterator<Item = MsResult<Msv2ScanSample>> + '_ {
         self.rows.keys().map(|row| {
-            let window = *self
-                .windows
-                .get(row.data_description as usize)
+            let window = usize::try_from(row.data_description)
+                .ok()
+                .and_then(|index| self.windows.get(index))
+                .copied()
                 .ok_or_else(|| {
                     MsError::InvalidInput(format!(
                         "Unknown data description ID {}",
@@ -159,7 +160,7 @@ fn visit_msv2_main_blocks(
     let rows = main.row_count();
     let mut block = MainRowBlock::new(rows.min(METADATA_ROWS_PER_BLOCK));
     for start in (0..rows).step_by(METADATA_ROWS_PER_BLOCK) {
-        let end = (start + METADATA_ROWS_PER_BLOCK).min(rows);
+        let end = start.saturating_add(METADATA_ROWS_PER_BLOCK).min(rows);
         block.read(main, start..end, direct)?;
         visit(&block)?;
     }
@@ -202,23 +203,56 @@ impl MainRowBlock {
                 },
             );
         }
+        for values in &mut self.columns {
+            values.clear();
+        }
         self.times.clear();
-        let mut destinations = INTEGER_KEYS
-            .into_iter()
-            .zip(&mut self.columns)
-            .map(|(name, values)| {
-                values.clear();
-                RequiredScalarColumnDestination::new(
-                    name,
-                    RequiredScalarColumnValuesMut::Int32(values),
-                )
-            })
-            .chain(std::iter::once(RequiredScalarColumnDestination::new(
+        let [c0, c1, c2, c3, c4, c5, c6, c7] = &mut self.columns;
+        let mut destinations = [
+            RequiredScalarColumnDestination::new(
+                INTEGER_KEYS[0],
+                RequiredScalarColumnValuesMut::Int32(c0),
+            ),
+            RequiredScalarColumnDestination::new(
+                INTEGER_KEYS[1],
+                RequiredScalarColumnValuesMut::Int32(c1),
+            ),
+            RequiredScalarColumnDestination::new(
+                INTEGER_KEYS[2],
+                RequiredScalarColumnValuesMut::Int32(c2),
+            ),
+            RequiredScalarColumnDestination::new(
+                INTEGER_KEYS[3],
+                RequiredScalarColumnValuesMut::Int32(c3),
+            ),
+            RequiredScalarColumnDestination::new(
+                INTEGER_KEYS[4],
+                RequiredScalarColumnValuesMut::Int32(c4),
+            ),
+            RequiredScalarColumnDestination::new(
+                INTEGER_KEYS[5],
+                RequiredScalarColumnValuesMut::Int32(c5),
+            ),
+            RequiredScalarColumnDestination::new(
+                INTEGER_KEYS[6],
+                RequiredScalarColumnValuesMut::Int32(c6),
+            ),
+            RequiredScalarColumnDestination::new(
+                INTEGER_KEYS[7],
+                RequiredScalarColumnValuesMut::Int32(c7),
+            ),
+            RequiredScalarColumnDestination::new(
                 "TIME",
                 RequiredScalarColumnValuesMut::Float64(&mut self.times),
-            )))
-            .collect::<Vec<_>>();
+            ),
+        ];
         main.required_scalar_columns_for_rows_into(&self.rows, &mut destinations)?;
+        let expected = self.rows.len();
+        if self.times.len() != expected || self.columns.iter().any(|col| col.len() != expected) {
+            return Err(MsError::InvalidInput(
+                "MAIN scalar key block length disagrees with requested rows".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -309,7 +343,7 @@ impl Msv2Observation {
         let rows = self.ms.row_count();
         let mut block = MainRowBlock::new(ROWS_PER_BLOCK.min(rows));
         for start in (0..rows).step_by(ROWS_PER_BLOCK) {
-            let end = (start + ROWS_PER_BLOCK).min(rows);
+            let end = start.saturating_add(ROWS_PER_BLOCK).min(rows);
             block
                 .read(self.ms.main_table(), start..end, true)
                 .map_err(storage)?;
@@ -345,28 +379,153 @@ impl Msv2Observation {
                 ],
             )
             .map_err(table_error)?;
-        Ok((time[0], exposure[0]))
+        let time = time
+            .first()
+            .copied()
+            .ok_or_else(|| super::invalid(format!("TIME row {row} is missing")))?;
+        let exposure = exposure
+            .first()
+            .copied()
+            .ok_or_else(|| super::invalid(format!("EXPOSURE row {row} is missing")))?;
+        Ok((time, exposure))
     }
 
-    /// MAIN row `row`'s `UVW` in metres.
+    /// MAIN row `row`'s `UVW` in metres, read without populating the table row
+    /// cache.
     ///
     /// # Errors
     ///
-    /// When the cell cannot be read or is not three `Float64` values.
+    /// When the cell cannot be read or is not a 1-D `[3]` `Float64` vector.
     pub fn main_row_uvw(&self, row: usize) -> Result<[f64; 3], ObservationError> {
         let cells = self
             .ms
             .main_table()
             .column_accessor("UVW")
             .map_err(table_error)?
-            .array_cells_owned(&[row])
+            .array_cells_owned_uncached(&[row])
             .map_err(table_error)?;
-        match cells.into_iter().next().flatten() {
-            Some(ArrayValue::Float64(values)) => match values.as_slice() {
-                Some([u, v, w]) => Ok([*u, *v, *w]),
-                _ => Err(super::invalid(format!("UVW row {row} is not three values"))),
-            },
-            _ => Err(super::invalid(format!("UVW row {row} is not Float64"))),
+        parse_uvw_cell(row, cells.into_iter().next().flatten())
+    }
+}
+
+fn parse_uvw_cell(row: usize, cell: Option<ArrayValue>) -> Result<[f64; 3], ObservationError> {
+    match cell {
+        Some(ArrayValue::Float64(values)) if values.shape() == [3] => {
+            Ok([values[[0]], values[[1]], values[[2]]])
         }
+        Some(ArrayValue::Float64(_)) => {
+            Err(super::invalid(format!("UVW row {row} is not three values")))
+        }
+        _ => Err(super::invalid(format!("UVW row {row} is not Float64"))),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs::File;
+    use std::path::Path;
+
+    use ndarray::{ArrayD, IxDyn, s};
+
+    use super::*;
+
+    fn unpack_trial_ms(root: &Path) -> std::path::PathBuf {
+        let archive =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ms_trial/ms_trial.ms.tgz");
+        tar::Archive::new(flate2::read::GzDecoder::new(
+            File::open(archive).expect("archive"),
+        ))
+        .unpack(root)
+        .expect("unpack");
+        root.join("ms_trial.ms")
+    }
+
+    #[test]
+    fn main_row_uvw_is_uncached_and_rejects_2d_shape() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let path = unpack_trial_ms(root.path());
+        let obs = Msv2Observation::open(&path).expect("open");
+        let before = obs
+            .measurement_set()
+            .main_table()
+            .retained_cell_cache_bytes();
+        let uvw = obs.main_row_uvw(0).expect("uvw row 0");
+        assert!(uvw.iter().all(|v| v.is_finite()));
+        assert_eq!(
+            obs.measurement_set()
+                .main_table()
+                .retained_cell_cache_bytes(),
+            before,
+            "main_row_uvw must not populate buffered_array_cells"
+        );
+        let (t, exp) = obs.main_row_time_exposure(0).expect("time exposure");
+        assert!(t.is_finite() && exp.is_finite());
+
+        // Exact 1-D [3] succeeds regardless of strides/layout.
+        let standard = ArrayD::from_shape_vec(IxDyn(&[3]), vec![1.0, 2.0, 3.0]).unwrap();
+        assert_eq!(
+            parse_uvw_cell(0, Some(ArrayValue::Float64(standard))).expect("1-D [3]"),
+            [1.0, 2.0, 3.0]
+        );
+        let strided = ArrayD::from_shape_vec(IxDyn(&[6]), vec![10.0, 0.0, 20.0, 0.0, 30.0, 0.0])
+            .unwrap()
+            .slice_move(s![..;2])
+            .into_dyn();
+        assert!(strided.as_slice().is_none(), "must be non-contiguous");
+        assert_eq!(
+            parse_uvw_cell(0, Some(ArrayValue::Float64(strided))).expect("strided [3]"),
+            [10.0, 20.0, 30.0]
+        );
+
+        // 2-D [1, 3], [3, 1], short [2], wrong dtype, and missing cells must fail.
+        for bad in [
+            Some(ArrayValue::Float64(
+                ArrayD::from_shape_vec(IxDyn(&[1, 3]), vec![1.0, 2.0, 3.0]).unwrap(),
+            )),
+            Some(ArrayValue::Float64(
+                ArrayD::from_shape_vec(IxDyn(&[3, 1]), vec![1.0, 2.0, 3.0]).unwrap(),
+            )),
+            Some(ArrayValue::Float64(
+                ArrayD::from_shape_vec(IxDyn(&[2]), vec![1.0, 2.0]).unwrap(),
+            )),
+            Some(ArrayValue::Float32(
+                ArrayD::from_shape_vec(IxDyn(&[3]), vec![1.0, 2.0, 3.0]).unwrap(),
+            )),
+            None,
+        ] {
+            let err = parse_uvw_cell(0, bad).expect_err("malformed UVW must fail");
+            assert!(
+                matches!(err, ObservationError::InvalidStore { .. }),
+                "expected InvalidStore, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scan_samples_rejects_negative_data_description_id() {
+        let block = MainRowBlock {
+            rows: vec![0],
+            columns: [
+                vec![0],
+                vec![-1],
+                vec![0],
+                vec![1],
+                vec![1],
+                vec![0],
+                vec![-1],
+                vec![0],
+            ],
+            times: vec![100.0],
+        };
+        let samples = Msv2ScanSamples {
+            rows: &block,
+            windows: &[0],
+        };
+        let err = samples
+            .samples()
+            .next()
+            .expect("one row")
+            .expect_err("negative ddid must error");
+        assert!(err.to_string().contains("Unknown data description ID -1"));
     }
 }
