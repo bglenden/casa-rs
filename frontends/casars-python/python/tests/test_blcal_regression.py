@@ -63,3 +63,20 @@ def test_blcal_recovers_nonclosing_response(tmp_path, reference_root, case):
                 raw = actual.getcol("DATA")[selected]
                 assert np.linalg.norm(raw - model) > .1 * np.linalg.norm(model)
                 np.testing.assert_allclose(corrected[selected], model, atol=2e-6, rtol=2e-6)
+
+
+def test_blcal_selected_window_metadata(tmp_path, reference_root):
+    with np.load(reference_root / "combine-windows.npz") as reference:
+        source = json.loads(str(reference["metadata"]))["source"]
+    vis = tmp_path / "input.ms"
+    copytree(reference_root / source, vis)
+    caltable = tmp_path / "baseline.cal"
+    tasks.blcal(str(vis), str(caltable), field="FLUX", spw="0:1~3;8~10,1:4~7")
+
+    with opened(vis / "SPECTRAL_WINDOW") as data, opened(caltable / "SPECTRAL_WINDOW") as solved:
+        for window, channels in enumerate(([1, 2, 3, 8, 9, 10], [4, 5, 6, 7])):
+            frequencies = data.getcell("CHAN_FREQ", window)[channels]
+            widths = data.getcell("CHAN_WIDTH", window)[channels]
+            assert solved.getcell("NUM_CHAN", window) == 1
+            np.testing.assert_allclose(solved.getcell("CHAN_FREQ", window), [frequencies.mean()], rtol=1e-12)
+            np.testing.assert_allclose(solved.getcell("CHAN_WIDTH", window), [widths.sum()], rtol=1e-12)

@@ -685,6 +685,20 @@ fn tf_multi_bin_windows(
     Ok(multiple)
 }
 
+// Selection resolves one channel list per window. Copy it only once,
+// even when the solve includes many baselines and integrations.
+fn channel_selections(rows: &[grouping::SelectedSolveRow]) -> BTreeMap<i32, ChannelSelection> {
+    let mut channel_selections = BTreeMap::new();
+    for row in rows {
+        if let Some(channels) = &row.channel_selection {
+            channel_selections
+                .entry(row.data_spw_id)
+                .or_insert_with(|| channels.clone());
+        }
+    }
+    channel_selections
+}
+
 /// A gain solve's solutions, before they are written.
 pub(crate) struct SolvedGains {
     /// The solution rows, flagged ones included.
@@ -971,20 +985,12 @@ fn solve_gain_rows_with_settings(
     finish_gain_amplitudes(&mut solution_rows, request);
     tally_references(&solution_rows, &mut solve_stats);
     drop(kernel_phase);
-    let mut channel_selections = BTreeMap::new();
-    for row in &context.rows {
-        if let Some(channels) = &row.channel_selection {
-            channel_selections
-                .entry(row.data_spw_id)
-                .or_insert_with(|| channels.clone());
-        }
-    }
     solve_stats.track_activity(activity);
     let solved = SolvedGains {
         rows: solution_rows,
         refant_id: context.refant_id,
         attempted_spw_ids,
-        channel_selections,
+        channel_selections: channel_selections(&context.rows),
         selected_data: context.selected_data,
         solve_stats: solve_stats.finish(),
     };
