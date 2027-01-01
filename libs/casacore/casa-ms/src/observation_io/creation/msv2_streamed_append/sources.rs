@@ -14,10 +14,12 @@ pub(super) fn text_bound(path: &std::path::Path) -> Result<usize, ObservationErr
     std::fs::read_dir(path)
         .map_err(super::error)?
         .try_fold(0usize, |total, entry| {
-            let metadata = entry
-                .map_err(super::error)?
-                .metadata()
-                .map_err(super::error)?;
+            let entry = entry.map_err(super::error)?;
+            if entry.file_name() == "table.lock" {
+                return Ok(total);
+            }
+            // Follow symlinks so symlinked table data files are not under-counted.
+            let metadata = std::fs::metadata(entry.path()).map_err(super::error)?;
             if metadata.is_file() {
                 total
                     .checked_add(usize::try_from(metadata.len()).map_err(super::error)?)
@@ -26,6 +28,16 @@ pub(super) fn text_bound(path: &std::path::Path) -> Result<usize, ObservationErr
                 Ok(total)
             }
         })
+}
+
+fn checked_add_bytes(a: usize, b: usize) -> Result<usize, ObservationError> {
+    a.checked_add(b)
+        .ok_or_else(|| super::error("append copy memory overflows usize"))
+}
+
+fn checked_mul_bytes(a: usize, b: usize) -> Result<usize, ObservationError> {
+    a.checked_mul(b)
+        .ok_or_else(|| super::error("append copy memory overflows usize"))
 }
 
 /// The source descriptors, bounded source blocks and SSM save buffers coexist.
@@ -46,10 +58,15 @@ pub(super) fn admit_copy<R>(
         })
     };
     let template_bytes = metadata(template.retained_owned_metadata_bytes())?;
-    let mut bytes = template_bytes
-        + metadata(left.retained_read_metadata_bytes())?
-        + metadata(right.retained_read_metadata_bytes())?;
-    let columns = template.schema().expect("append schema").columns();
+    let mut bytes = checked_add_bytes(
+        template_bytes,
+        metadata(left.retained_read_metadata_bytes())?,
+    )?;
+    bytes = checked_add_bytes(bytes, metadata(right.retained_read_metadata_bytes())?)?;
+    let columns = template
+        .schema()
+        .ok_or_else(|| super::error("table has no schema"))?
+        .columns();
     let text_factor = columns
         .iter()
         .filter(|column| column.data_type() == Some(PrimitiveType::String))
@@ -62,14 +79,20 @@ pub(super) fn admit_copy<R>(
         })
         .max()
         .unwrap_or(0);
-    bytes += text_bound
+    let text_bytes = text_bound
         .checked_mul(text_factor)
         .ok_or_else(|| super::error("append text memory overflows usize"))?;
-    bytes += casa_tables::streamed_scalar_columns_resident_bytes(columns.len())
+    bytes = checked_add_bytes(bytes, text_bytes)?;
+    let streamed_scalar_bytes = casa_tables::streamed_scalar_columns_resident_bytes(columns.len())
         .ok_or_else(|| ObservationError::Storage("append copy memory overflows usize".into()))?;
-    bytes += left.row_count().max(right.row_count()) * 4 * size_of::<usize>();
+    bytes = checked_add_bytes(bytes, streamed_scalar_bytes)?;
+    let bucket_index_bytes = checked_mul_bytes(
+        checked_mul_bytes(left.row_count().max(right.row_count()), 4)?,
+        size_of::<usize>(),
+    )?;
+    bytes = checked_add_bytes(bytes, bucket_index_bytes)?;
     for column in columns {
-        bytes += match column.column_type() {
+        let column_bytes = match column.column_type() {
             casa_tables::ColumnType::Array(_) => {
                 let tiles = left
                     .array_column_tile_bytes(column.name())
@@ -81,13 +104,22 @@ pub(super) fn admit_copy<R>(
                             .map_err(error)?
                             .unwrap_or(0),
                     );
-                2 * tiles + 2 * ARRAY_BYTES + 128 * size_of::<Option<ArrayValue>>()
+                let tile_bytes = checked_mul_bytes(2, tiles)?;
+                let array_block = checked_add_bytes(
+                    checked_mul_bytes(2, ARRAY_BYTES)?,
+                    checked_mul_bytes(128, size_of::<Option<ArrayValue>>())?,
+                )?;
+                checked_add_bytes(tile_bytes, array_block)?
             }
-            _ => 2 * SCALAR_ROWS * size_of::<Option<ScalarValue>>(),
+            _ => checked_mul_bytes(
+                checked_mul_bytes(2, SCALAR_ROWS)?,
+                size_of::<Option<ScalarValue>>(),
+            )?,
         };
+        bytes = checked_add_bytes(bytes, column_bytes)?;
     }
     // Save clones table descriptors while binding generated columns.
-    bytes += 2 * template_bytes;
+    bytes = checked_add_bytes(bytes, checked_mul_bytes(2, template_bytes)?)?;
     reserve("copying existing simulated observations", bytes)
 }
 
@@ -120,8 +152,10 @@ impl<T: Clone, R> Block<T, R> {
         self.first = first;
         self.values = values;
     }
-    fn value(&self, row: usize) -> Option<T> {
-        self.values[row - self.first].clone()
+    fn value(&self, row: usize) -> Option<Option<T>> {
+        row.checked_sub(self.first)
+            .and_then(|idx| self.values.get(idx))
+            .cloned()
     }
 }
 
@@ -133,7 +167,11 @@ pub(super) fn scalar(
 ) -> Result<Option<ScalarValue>, TableError> {
     let mut cache = cache.lock().expect("append scalar block");
     if !cache.contains(table, row) {
-        let indices: Vec<_> = (row..table.row_count().min(row + SCALAR_ROWS)).collect();
+        if row >= table.row_count() {
+            return Ok(None);
+        }
+        let end = table.row_count().min(row.saturating_add(SCALAR_ROWS));
+        let indices: Vec<_> = (row..end).collect();
         cache.store(
             table,
             row,
@@ -142,7 +180,11 @@ pub(super) fn scalar(
                 .scalar_cells_owned_for_rows(&indices)?,
         );
     }
-    Ok(cache.value(row))
+    cache.value(row).ok_or_else(|| {
+        TableError::Storage(format!(
+            "scalar block read for column {key} row {row} returned fewer cells than requested"
+        ))
+    })
 }
 
 pub(super) fn array<R>(
@@ -154,8 +196,12 @@ pub(super) fn array<R>(
 ) -> Result<Option<ArrayValue>, ObservationError> {
     let mut cache = cache.lock().expect("append array block");
     if !cache.contains(table, row) {
+        if row >= table.row_count() {
+            return Ok(None);
+        }
         let column = table.column_accessor(key).map_err(super::error)?;
-        let candidates: Vec<_> = (row..table.row_count().min(row + 64)).collect();
+        let end = table.row_count().min(row.saturating_add(64));
+        let candidates: Vec<_> = (row..end).collect();
         let text = table
             .schema()
             .and_then(|schema| schema.column(key))
@@ -195,13 +241,19 @@ pub(super) fn array<R>(
         // Keep the previous grant through the new read and replacement.
         cache.extra = extra;
     }
-    Ok(cache.value(row))
+    cache.value(row).ok_or_else(|| {
+        super::error(format!(
+            "array block read for column {key} row {row} returned fewer cells than requested"
+        ))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::fs;
     use std::io;
+    use std::os::unix::fs::symlink;
 
     use casa_core::{RecordField, RecordValue, Value};
     use casa_tables::{ColumnSchema, DataManagerKind, TableOptions, TableSchema};
@@ -279,5 +331,61 @@ mod tests {
         );
         drop(cache);
         assert_eq!(held.get(), 0);
+    }
+
+    #[test]
+    fn text_bound_follows_file_symlinks_and_skips_lock_file() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("table");
+        let external = root.path().join("external.bin");
+        fs::create_dir(&dir).unwrap();
+        fs::write(&external, vec![0u8; 1024]).unwrap();
+        fs::write(dir.join("table.dat"), vec![0u8; 256]).unwrap();
+        fs::write(dir.join("table.lock"), vec![0u8; 512]).unwrap();
+        symlink(&external, dir.join("table.f0")).unwrap();
+
+        assert_eq!(text_bound(&dir).unwrap(), 1024 + 256);
+    }
+
+    #[test]
+    fn scalar_and_array_out_of_range_rows_do_not_panic() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("small");
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("KEY", PrimitiveType::Int32),
+            ColumnSchema::array_variable("DATA", PrimitiveType::Float32, Some(1)),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("KEY", Value::Scalar(ScalarValue::Int32(1))),
+                RecordField::new(
+                    "DATA",
+                    Value::Array(ArrayValue::Float32(ArrayD::from_elem(IxDyn(&[2]), 1.0))),
+                ),
+            ]))
+            .unwrap();
+        table
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+        let opened = Table::open(TableOptions::new(&path)).unwrap();
+        let scalar_cache = Mutex::new(Block::default());
+        let array_cache = Mutex::new(Block::default());
+        let reserve = |_: &'static str, _: usize| -> Result<(), ObservationError> { Ok(()) };
+
+        assert_eq!(scalar(&opened, "KEY", 1, &scalar_cache).unwrap(), None);
+        assert_eq!(
+            scalar(&opened, "KEY", usize::MAX, &scalar_cache).unwrap(),
+            None
+        );
+        assert_eq!(
+            array(&opened, "DATA", 1, &array_cache, &reserve).unwrap(),
+            None
+        );
+        assert_eq!(
+            array(&opened, "DATA", usize::MAX, &array_cache, &reserve).unwrap(),
+            None
+        );
     }
 }
