@@ -163,13 +163,17 @@ fn compatible_with_open_managers(
             "StManAipsIO" => true,
             "StandardStMan" => {
                 let spec = super::standard_stman::ssm_spec;
-                spec(table, sequence)?.get("BUCKETSIZE") == spec(stage, sequence)?.get("BUCKETSIZE")
+                let before_bucket = spec(table, sequence)?.get("BUCKETSIZE").cloned();
+                before_bucket.is_some()
+                    && before_bucket.as_ref() == spec(stage, sequence)?.get("BUCKETSIZE")
             }
             "IncrementalStMan" => {
                 let spec = super::incremental_stman::ism_spec;
-                spec(table, sequence)?.get("BUCKETSIZE") == spec(stage, sequence)?.get("BUCKETSIZE")
+                let before_bucket = spec(table, sequence)?.get("BUCKETSIZE").cloned();
+                before_bucket.is_some()
+                    && before_bucket.as_ref() == spec(stage, sequence)?.get("BUCKETSIZE")
             }
-            "TiledColumnStMan" | "TiledShapeStMan" | "TiledCellStMan" => {
+            "TiledColumnStMan" | "TiledShapeStMan" | "TiledCellStMan" | "TiledDataStMan" => {
                 let header = format!("table.f{sequence}");
                 fs::read(table.join(&header))? == fs::read(stage.join(header))?
             }
@@ -202,6 +206,7 @@ fn same_layout(a: &TableDatContents, b: &TableDatContents) -> bool {
         && a.table_desc.private_keywords == b.table_desc.private_keywords
         && a.table_desc.columns.len() == b.table_desc.columns.len()
         && a.column_set.columns.len() == b.column_set.columns.len()
+        && a.table_desc.columns.len() == a.column_set.columns.len()
         && a.column_set.data_managers.len() == b.column_set.data_managers.len()
         && a.column_set
             .data_managers
@@ -229,7 +234,77 @@ fn same_layout(a: &TableDatContents, b: &TableDatContents) -> bool {
                     && a.nrdim == b.nrdim
                     && a.shape == b.shape
                     && a.max_length == b.max_length
+                    && a.scalar_default.explicit() == b.scalar_default.explicit()
                     && a.data_manager_type == b.data_manager_type
                     && a.data_manager_group == b.data_manager_group
             })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{ColumnSchema, ScalarDefault, TableSchema};
+    use casa_core::{PrimitiveType, RecordValue, ScalarValue};
+
+    #[test]
+    fn same_layout_detects_scalar_default_and_column_count_mismatch() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("A", PrimitiveType::Int32),
+            ColumnSchema::scalar("B", PrimitiveType::Float64),
+        ])
+        .unwrap();
+        let base = TableDatContents::from_snapshot(
+            &schema,
+            &RecordValue::default(),
+            &std::collections::HashMap::new(),
+            1,
+            "StandardStMan",
+            &[],
+            false,
+        );
+        assert!(same_layout(&base, &base));
+
+        let mut changed_default = base.clone();
+        changed_default.table_desc.columns[0].scalar_default =
+            ScalarDefault::new(ScalarValue::Int32(42));
+        assert!(!same_layout(&base, &changed_default));
+
+        let mut mismatched_bindings = base.clone();
+        mismatched_bindings.column_set.columns.pop();
+        assert!(!same_layout(&mismatched_bindings, &mismatched_bindings));
+    }
+
+    #[test]
+    fn compatible_with_open_managers_accepts_identical_tiled_data_stman_headers() {
+        let table = tempfile::tempdir().unwrap();
+        let stage = tempfile::tempdir().unwrap();
+        let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
+            "DATA",
+            PrimitiveType::Float32,
+            vec![2, 2],
+        )])
+        .unwrap();
+        let dat = TableDatContents::from_snapshot(
+            &schema,
+            &RecordValue::default(),
+            &std::collections::HashMap::new(),
+            1,
+            "TiledDataStMan",
+            &[],
+            false,
+        );
+        let serialized = super::super::table_control::serialize_table_dat(&dat).unwrap();
+        fs::write(table.path().join(TABLE_CONTROL_FILE), &serialized).unwrap();
+        fs::write(stage.path().join(TABLE_CONTROL_FILE), &serialized).unwrap();
+        fs::write(table.path().join("table.f0"), b"tsm-header-v1").unwrap();
+        fs::write(stage.path().join("table.f0"), b"tsm-header-v1").unwrap();
+        fs::write(table.path().join("table.f0_TSM0"), b"tiles").unwrap();
+        fs::write(stage.path().join("table.f0_TSM0"), b"tiles").unwrap();
+
+        let files = manager_files(table.path(), &dat).unwrap();
+        assert!(compatible_with_open_managers(table.path(), stage.path(), &dat, &files).unwrap());
+
+        fs::write(stage.path().join("table.f0"), b"tsm-header-v2").unwrap();
+        assert!(!compatible_with_open_managers(table.path(), stage.path(), &dat, &files).unwrap());
+    }
 }
