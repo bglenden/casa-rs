@@ -11,6 +11,202 @@ pub(super) struct Hypercolumn<'a> {
     pub(super) private_keywords: &'a RecordValue,
 }
 
+fn checked_shape_i32_to_usize(shape: &[i32], col_name: &str) -> Result<Vec<usize>, StorageError> {
+    shape
+        .iter()
+        .map(|&extent| {
+            usize::try_from(extent).map_err(|_| {
+                StorageError::FormatMismatch(format!(
+                    "tiled column '{col_name}' has negative fixed shape extent {extent}"
+                ))
+            })
+        })
+        .collect()
+}
+
+fn resolve_tiled_column_types(
+    col_descs: &[ColumnDescContents],
+) -> Result<(Vec<CasacoreDataType>, usize), StorageError> {
+    let mut col_data_types = Vec::with_capacity(col_descs.len());
+    let mut bytes_per_cell_element = 0usize;
+    for col_desc in col_descs {
+        let dt = CasacoreDataType::from_primitive_type(col_desc.require_primitive_type()?, false);
+        let elem_size = tile_element_size(dt);
+        if elem_size == 0 {
+            return Err(StorageError::FormatMismatch(format!(
+                "unsupported tiled column '{}' element type: {dt:?}",
+                col_desc.col_name
+            )));
+        }
+        bytes_per_cell_element =
+            bytes_per_cell_element
+                .checked_add(elem_size)
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch("tiled column element bytes overflow".to_string())
+                })?;
+        col_data_types.push(dt);
+    }
+    Ok((col_data_types, bytes_per_cell_element))
+}
+
+fn validate_cell_array<'a>(
+    value: &'a Value,
+    expected_dt: CasacoreDataType,
+    expected_shape: Option<&[usize]>,
+    col_name: &str,
+    row_idx: usize,
+) -> Result<&'a ArrayValue, StorageError> {
+    let Value::Array(av) = value else {
+        return Err(StorageError::FormatMismatch(format!(
+            "tiled column '{col_name}' row {row_idx} expected array value"
+        )));
+    };
+    if matches!(av, ArrayValue::String(_)) {
+        return Err(StorageError::FormatMismatch(
+            "string arrays not supported in tiled storage".to_string(),
+        ));
+    }
+    let actual_dt = CasacoreDataType::from_primitive_type(av.primitive_type(), false);
+    if actual_dt != expected_dt {
+        return Err(StorageError::FormatMismatch(format!(
+            "tiled column '{col_name}' row {row_idx} has element type {actual_dt:?}, expected {expected_dt:?}"
+        )));
+    }
+    if let Some(shape) = expected_shape
+        && !array_shape_equals(av, shape)
+    {
+        return Err(StorageError::FormatMismatch(format!(
+            "tiled column '{col_name}' row {row_idx} has shape {:?}, expected {shape:?}",
+            av.shape()
+        )));
+    }
+    Ok(av)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_validated_cube_column<'a>(
+    values: impl Iterator<Item = (usize, Option<&'a Value>)>,
+    expected_dt: CasacoreDataType,
+    cell_shape: &[usize],
+    cube_shape: &[usize],
+    elem_size: usize,
+    big_endian: bool,
+    col_name: &str,
+) -> Result<Vec<u8>, StorageError> {
+    let cell_nelem = checked_storage_product(cell_shape, "tiled cell elements")?;
+    let row_bytes = cell_nelem
+        .checked_mul(elem_size)
+        .ok_or_else(|| StorageError::FormatMismatch("tiled row byte size overflow".into()))?;
+    let cube_nelem = checked_storage_product(cube_shape, "tiled cube elements")?;
+    let total_bytes = cube_nelem
+        .checked_mul(elem_size)
+        .ok_or_else(|| StorageError::FormatMismatch("tiled cube byte size overflow".into()))?;
+    let mut cube_bytes = try_zeroed_vec(total_bytes, "tiled cube bytes")?;
+
+    for (pos, (row_idx, value)) in values.enumerate() {
+        let Some(value) = value else {
+            continue;
+        };
+        let av = validate_cell_array(value, expected_dt, Some(cell_shape), col_name, row_idx)?;
+        let (encoded, encoded_dt) = encode_tiled_array(av, big_endian)?;
+        if encoded_dt != expected_dt || encoded.len() != row_bytes {
+            return Err(StorageError::FormatMismatch(format!(
+                "tiled column '{col_name}' row {row_idx} encoded {} bytes ({encoded_dt:?}), expected {row_bytes} ({expected_dt:?})",
+                encoded.len()
+            )));
+        }
+        let start = pos
+            .checked_mul(row_bytes)
+            .ok_or_else(|| StorageError::FormatMismatch("tiled cube row offset overflow".into()))?;
+        let end = start
+            .checked_add(row_bytes)
+            .ok_or_else(|| StorageError::FormatMismatch("tiled cube row end overflow".into()))?;
+        if end > cube_bytes.len() {
+            return Err(StorageError::FormatMismatch(format!(
+                "tiled column '{col_name}' row {row_idx} span {start}..{end} exceeds cube size {}",
+                cube_bytes.len()
+            )));
+        }
+        cube_bytes[start..end].copy_from_slice(&encoded);
+    }
+    Ok(cube_bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn publish_tiled_column_cube(
+    table_path: &Path,
+    dm_seq_nr: u32,
+    dm_name: &str,
+    big_endian: bool,
+    nrrow: usize,
+    col_data_types: Vec<CasacoreDataType>,
+    col_cube_data: &[Vec<u8>],
+    col_offsets: &[usize],
+    bucket_size: usize,
+    cube_shape: Vec<usize>,
+    tile_shape: Vec<usize>,
+    default_ts_i32: Vec<i32>,
+    mut profiler: Option<StorageProfiler>,
+) -> Result<(), StorageError> {
+    let nrdim = u32::try_from(cube_shape.len())
+        .map_err(|_| StorageError::FormatMismatch("tiled column rank overflows u32".into()))?;
+    let (tsm_data, nr_tiles, nrpixels) = assemble_cube_tiles(
+        col_cube_data,
+        &col_data_types,
+        col_offsets,
+        bucket_size,
+        &cube_shape,
+        &tile_shape,
+    )?;
+    if let Some(profiler) = profiler.as_mut() {
+        profiler.mark_with_detail(
+            "assemble_tiles",
+            Some(format!(
+                "tiles={} bucket_size={} nrpixels={}",
+                nr_tiles, bucket_size, nrpixels
+            )),
+        );
+    }
+    let file_len = i64::try_from(tsm_data.len()).map_err(|_| {
+        StorageError::FormatMismatch("tiled column payload length exceeds i64".into())
+    })?;
+    let nrrow_u64 = u64::try_from(nrrow)
+        .map_err(|_| StorageError::FormatMismatch("tiled column row count exceeds u64".into()))?;
+    let header = TiledStManHeader {
+        big_endian,
+        seq_nr: dm_seq_nr,
+        nrrow: nrrow_u64,
+        col_data_types,
+        hypercolumn_name: dm_name.to_string(),
+        max_cache_size: 0,
+        nrdim,
+        files: vec![Some(TsmFileInfo {
+            seq_nr: 0,
+            length: file_len,
+        })],
+        cubes: vec![TsmCubeInfo {
+            values: RecordValue::default(),
+            extensible: true,
+            cube_shape,
+            tile_shape,
+            file_seq_nr: 0,
+            file_offset: 0,
+        }],
+    };
+    let variant = TiledVariant::Column {
+        default_tile_shape: default_ts_i32,
+    };
+    let header_bytes = serialize_tiled_header(&variant, &header)?;
+
+    let mut staged = StagedManagerFiles::new(table_path, dm_seq_nr);
+    staged.stage_tsm_bytes(0, &tsm_data)?;
+    staged.publish(&header_bytes)?;
+    if let Some(profiler) = profiler.as_mut() {
+        profiler.mark("write_header");
+    }
+    Ok(())
+}
+
 /// Save columns to a tiled storage manager.
 ///
 /// Determines the appropriate variant from the `DataManagerKind` and writes
@@ -152,20 +348,31 @@ pub(crate) fn save_empty_tiled_shape_column(
     default_tile_shape: Option<&[usize]>,
     dm_name: &str,
 ) -> Result<(), StorageError> {
-    let col_data_type =
-        CasacoreDataType::from_primitive_type(col_desc.require_primitive_type()?, false);
+    let (col_data_types, _) = resolve_tiled_column_types(std::slice::from_ref(col_desc))?;
+    let nrdim = if col_desc.nrdim > 0 {
+        checked_nrdim_plus_one(col_desc.nrdim, &col_desc.col_name)?
+    } else if col_desc.nrdim >= -1 {
+        2
+    } else {
+        return Err(StorageError::FormatMismatch(format!(
+            "tiled column '{}' has invalid dimensionality {}",
+            col_desc.col_name, col_desc.nrdim
+        )));
+    };
+    let default_tile_shape_i32 = default_tile_shape
+        .map(validate_default_tile_shape_i32)
+        .transpose()?
+        .unwrap_or_default();
+    let nrrow = u64::try_from(row_count)
+        .map_err(|_| StorageError::FormatMismatch(format!("row count {row_count} exceeds u64")))?;
     let header = TiledStManHeader {
         big_endian,
         seq_nr: dm_seq_nr,
-        nrrow: row_count as u64,
-        col_data_types: vec![col_data_type],
+        nrrow,
+        col_data_types,
         hypercolumn_name: dm_name.to_string(),
         max_cache_size: 0,
-        nrdim: if col_desc.nrdim > 0 {
-            (col_desc.nrdim + 1) as u32
-        } else {
-            2
-        },
+        nrdim,
         files: Vec::new(),
         cubes: vec![TsmCubeInfo {
             values: RecordValue::default(),
@@ -177,21 +384,14 @@ pub(crate) fn save_empty_tiled_shape_column(
         }],
     };
     let variant = TiledVariant::Shape {
-        default_tile_shape: default_tile_shape
-            .unwrap_or_default()
-            .iter()
-            .map(|&value| value as i32)
-            .collect(),
+        default_tile_shape: default_tile_shape_i32,
         nr_used_row_map: 0,
         row_map: Vec::new(),
         cube_map: Vec::new(),
         pos_map: Vec::new(),
     };
-    write_tiled_header(
-        &table_path.join(format!("table.f{dm_seq_nr}")),
-        &variant,
-        &header,
-    )
+    let header_bytes = serialize_tiled_header(&variant, &header)?;
+    StagedManagerFiles::new(table_path, dm_seq_nr).publish(&header_bytes)
 }
 
 pub(super) fn save_single_column_tiled_column_stman(
@@ -211,17 +411,14 @@ pub(super) fn save_single_column_tiled_column_stman(
     // With no rows the cube's row axis is empty and it has no tiles, as
     // `TiledColumnStMan::create64` makes it (#764 review).
     let nrrow = values.len();
-    let cell_shape: Vec<usize> = col_desc.shape.iter().map(|&s| s as usize).collect();
-    let cell_ndim = cell_shape.len();
-
+    let cell_shape = checked_shape_i32_to_usize(&col_desc.shape, &col_desc.col_name)?;
     let mut cube_shape = cell_shape.clone();
     cube_shape.push(nrrow);
 
-    let col_data_type =
-        CasacoreDataType::from_primitive_type(col_desc.require_primitive_type()?, false);
-    let elem_size = tile_element_size(col_data_type);
-
+    let (col_data_types, elem_size) = resolve_tiled_column_types(std::slice::from_ref(col_desc))?;
+    let col_data_type = col_data_types[0];
     let tile_shape = planned_tile_shape(&cell_shape, Some(nrrow), elem_size, user_tile_shape)?;
+    let default_ts_i32 = validate_default_tile_shape_i32(&tile_shape)?;
     if let Some(profiler) = profiler.as_mut() {
         profiler.mark_with_detail(
             "layout",
@@ -233,114 +430,49 @@ pub(super) fn save_single_column_tiled_column_stman(
         );
     }
 
-    let cell_nelem: usize = cell_shape.iter().product();
-
+    let cell_nelem = checked_storage_product(&cell_shape, "tiled cell elements")?;
     let (bucket_size, col_offsets) =
-        compute_tile_layout(std::slice::from_ref(&col_data_type), &tile_shape);
-    let nrdim = (cell_ndim + 1) as u32;
-    let tiles_per_dim: Vec<usize> = (0..nrdim as usize)
-        .map(|d| cube_shape[d].div_ceil(tile_shape[d]))
-        .collect();
-    let nr_tiles: usize = tiles_per_dim.iter().product();
-    let nrpixels: usize = tile_shape.iter().product();
-
+        checked_tile_layout(std::slice::from_ref(&col_data_type), &tile_shape)?;
+    for (row_idx, value) in values.iter().enumerate() {
+        if let Some(value) = value {
+            validate_cell_array(
+                value,
+                col_data_type,
+                Some(&cell_shape),
+                &col_desc.col_name,
+                row_idx,
+            )?;
+        }
+    }
     let cube_bytes =
         encode_column_cube_values(values, &cube_shape, cell_nelem, elem_size, big_endian)?;
-    if let Some(profiler) = profiler.as_mut() {
-        profiler.mark_with_detail(
-            "encode_cube_data",
-            Some(format!(
-                "tiles={} bucket_size={} nrpixels={}",
-                nr_tiles, bucket_size, nrpixels
-            )),
-        );
-    }
-
-    let mut tsm_data = vec![0u8; nr_tiles * bucket_size];
-    for tile_idx in 0..nr_tiles {
-        let tile_pos = linear_to_nd(tile_idx, &tiles_per_dim);
-        let cube_start: Vec<usize> = (0..nrdim as usize)
-            .map(|d| tile_pos[d] * tile_shape[d])
-            .collect();
-        let actual_extent: Vec<usize> = (0..nrdim as usize)
-            .map(|d| std::cmp::min(tile_shape[d], cube_shape[d] - cube_start[d]))
-            .collect();
-
-        let mut tile_col = vec![0u8; nrpixels * elem_size];
-        copy_cube_to_tile(
-            &cube_bytes,
-            &cube_shape,
-            &mut tile_col,
-            &tile_shape,
-            &cube_start,
-            &actual_extent,
-            elem_size,
-        );
-
-        let dst_start = tile_idx * bucket_size + col_offsets[0];
-        write_tile_storage(
-            &mut tsm_data[dst_start..dst_start + tile_storage_bytes(col_data_type, nrpixels)],
-            col_data_type,
-            &tile_col,
-            nrpixels,
-        );
-    }
-    if let Some(profiler) = profiler.as_mut() {
-        profiler.mark("assemble_tiles");
-    }
-
-    let tsm_path = tsm_data_path(table_path, dm_seq_nr, 0);
-    std::fs::write(&tsm_path, &tsm_data)?;
-    if let Some(profiler) = profiler.as_mut() {
-        profiler.mark("write_tsm_file");
-    }
-
-    let default_ts_i32: Vec<i32> = tile_shape.iter().map(|&v| v as i32).collect();
-    let header = TiledStManHeader {
+    publish_tiled_column_cube(
+        table_path,
+        dm_seq_nr,
+        dm_name,
         big_endian,
-        seq_nr: dm_seq_nr,
-        nrrow: nrrow as u64,
-        col_data_types: vec![col_data_type],
-        hypercolumn_name: dm_name.to_string(),
-        max_cache_size: 0,
-        nrdim,
-        files: vec![Some(TsmFileInfo {
-            seq_nr: 0,
-            length: tsm_data.len() as i64,
-        })],
-        cubes: vec![TsmCubeInfo {
-            values: RecordValue::default(),
-            extensible: true,
-            cube_shape,
-            tile_shape,
-            file_seq_nr: 0,
-            file_offset: 0,
-        }],
-    };
-    let variant = TiledVariant::Column {
-        default_tile_shape: default_ts_i32,
-    };
-    let header_path = table_path.join(format!("table.f{dm_seq_nr}"));
-    write_tiled_header(&header_path, &variant, &header)?;
-    if let Some(profiler) = profiler.as_mut() {
-        profiler.mark("write_header");
-    }
-
-    Ok(())
+        nrrow,
+        col_data_types,
+        std::slice::from_ref(&cube_bytes),
+        &col_offsets,
+        bucket_size,
+        cube_shape,
+        tile_shape,
+        default_ts_i32,
+        profiler,
+    )
 }
 
-/// Both TiledShapeStMan writers number cubes in order of first occurrence.
-/// The single-column override path omits undefined cells from the row map.
+/// Group rows in order of first occurrence of each cell shape.
 fn group_shapes<'a>(
-    cells: impl Iterator<Item = (usize, Option<&'a Value>)>,
+    cells: impl Iterator<Item = (usize, &'a [usize])>,
 ) -> Vec<(Vec<usize>, Vec<usize>)> {
     let mut groups: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
-    for (row, cell) in cells {
-        let shape = match cell {
-            Some(Value::Array(array)) => array.shape(),
-            _ => &[],
-        };
-        if let Some((_, indices)) = groups.iter_mut().find(|(candidate, _)| candidate == shape) {
+    for (row, shape) in cells {
+        if let Some((_, indices)) = groups
+            .iter_mut()
+            .find(|(candidate, _)| candidate.as_slice() == shape)
+        {
             indices.push(row);
         } else {
             groups.push((shape.to_vec(), vec![row]));
@@ -351,6 +483,7 @@ fn group_shapes<'a>(
 
 struct ShapeIndex {
     header: TiledStManHeader,
+    infer_nrdim: bool,
     row_locations: Vec<(u32, u32, u32)>,
 }
 
@@ -362,20 +495,30 @@ impl ShapeIndex {
         nrrow: usize,
         first: Option<&ColumnDescContents>,
         col_data_types: Vec<CasacoreDataType>,
-    ) -> Self {
+    ) -> Result<Self, StorageError> {
         let rows = if first.is_some() { nrrow } else { 0 };
-        let nrdim = first.map_or(0, |column| {
-            if rows > 0 && column.nrdim <= 0 {
-                2
-            } else {
-                (column.nrdim + 1) as u32
+        let nrrow_u64 = u64::try_from(rows).map_err(|_| {
+            StorageError::FormatMismatch("tiled shape row count exceeds u64".into())
+        })?;
+        let (nrdim, infer_nrdim) = match first {
+            None => (0, false),
+            Some(column) if column.nrdim > 0 => (
+                checked_nrdim_plus_one(column.nrdim, &column.col_name)?,
+                false,
+            ),
+            Some(column) if column.nrdim >= -1 => (if rows > 0 { 2 } else { 0 }, rows > 0),
+            Some(column) => {
+                return Err(StorageError::FormatMismatch(format!(
+                    "tiled column '{}' has invalid dimensionality {}",
+                    column.col_name, column.nrdim
+                )));
             }
-        });
-        Self {
+        };
+        Ok(Self {
             header: TiledStManHeader {
                 big_endian,
                 seq_nr: dm_seq_nr,
-                nrrow: rows as u64,
+                nrrow: nrrow_u64,
                 col_data_types,
                 hypercolumn_name: dm_name.to_string(),
                 max_cache_size: 0,
@@ -390,8 +533,16 @@ impl ShapeIndex {
                     file_offset: 0,
                 }],
             },
+            infer_nrdim,
             row_locations: Vec::new(),
-        }
+        })
+    }
+
+    fn next_file_seq_nr(&self) -> Result<u32, StorageError> {
+        let seq = i32::try_from(self.header.files.len()).map_err(|_| {
+            StorageError::FormatMismatch("TiledShapeStMan file count exceeds i32::MAX".into())
+        })?;
+        Ok(seq as u32)
     }
 
     fn add_cube(
@@ -400,12 +551,23 @@ impl ShapeIndex {
         tile_shape: Vec<usize>,
         file_len: usize,
         group_rows: &[usize],
-    ) {
-        let cube_idx = self.header.cubes.len();
-        let file_seq_nr = self.header.files.len() as u32;
+    ) -> Result<(), StorageError> {
+        let cube_idx = u32::try_from(self.header.cubes.len()).map_err(|_| {
+            StorageError::FormatMismatch("TiledShapeStMan cube count exceeds u32::MAX".into())
+        })?;
+        let file_seq_nr = self.next_file_seq_nr()?;
+        let file_len_i64 = i64::try_from(file_len).map_err(|_| {
+            StorageError::FormatMismatch("TiledShapeStMan cube length exceeds i64::MAX".into())
+        })?;
+        if self.infer_nrdim {
+            self.header.nrdim = u32::try_from(cube_shape.len()).map_err(|_| {
+                StorageError::FormatMismatch("TiledShapeStMan cube rank exceeds u32::MAX".into())
+            })?;
+            self.infer_nrdim = false;
+        }
         self.header.files.push(Some(TsmFileInfo {
             seq_nr: file_seq_nr,
-            length: file_len as i64,
+            length: file_len_i64,
         }));
 
         self.header.cubes.push(TsmCubeInfo {
@@ -418,20 +580,31 @@ impl ShapeIndex {
         });
 
         for (pos_in_cube, &row_idx) in group_rows.iter().enumerate() {
-            self.row_locations
-                .push((row_idx as u32, cube_idx as u32, pos_in_cube as u32));
+            let row_u32 = u32::try_from(row_idx).map_err(|_| {
+                StorageError::FormatMismatch(format!(
+                    "TiledShapeStMan row index {row_idx} exceeds casacore u32 row-map limit"
+                ))
+            })?;
+            let pos_u32 = u32::try_from(pos_in_cube).map_err(|_| {
+                StorageError::FormatMismatch(format!(
+                    "TiledShapeStMan cube position {pos_in_cube} exceeds casacore u32 limit"
+                ))
+            })?;
+            self.row_locations.push((row_u32, cube_idx, pos_u32));
         }
+        Ok(())
     }
 
-    fn save(
+    fn publish(
         self,
-        table_path: &Path,
+        staged: StagedManagerFiles<'_>,
         user_tile_shape: Option<&[usize]>,
         bytes_per_cell_element: usize,
         mut profiler: Option<StorageProfiler>,
     ) -> Result<(), StorageError> {
-        let dm_seq_nr = self.header.seq_nr;
-        let nrrow = self.header.nrrow as usize;
+        let nrrow = usize::try_from(self.header.nrrow).map_err(|_| {
+            StorageError::FormatMismatch("TiledShapeStMan row count exceeds usize".into())
+        })?;
         let mut row_locations = self.row_locations;
         let (row_map_vec, cube_map_vec, pos_map_vec) = shape_row_intervals(&mut row_locations);
         if let Some(profiler) = profiler.as_mut() {
@@ -439,28 +612,31 @@ impl ShapeIndex {
         }
 
         let default_ts_i32 = if nrrow == 0 {
+            if let Some(ts) = user_tile_shape {
+                let _ = validate_default_tile_shape_i32(ts)?;
+            }
             vec![]
         } else if let Some(ts) = user_tile_shape {
-            ts.iter().map(|&v| v as i32).collect()
+            validate_default_tile_shape_i32(ts)?
         } else if let Some(first) = self.header.cubes.get(1) {
             let cell_shape = &first.cube_shape[..first.cube_shape.len() - 1];
-            default_tile_shape_for(cell_shape, nrrow, bytes_per_cell_element)?
-                .into_iter()
-                .map(|v| v as i32)
-                .collect()
+            let planned = default_tile_shape_for(cell_shape, nrrow, bytes_per_cell_element)?;
+            validate_default_tile_shape_i32(&planned)?
         } else {
             vec![]
         };
-        let header = self.header;
+        let nr_used_row_map = u32::try_from(row_map_vec.len()).map_err(|_| {
+            StorageError::FormatMismatch("TiledShapeStMan row-map length exceeds u32::MAX".into())
+        })?;
         let variant = TiledVariant::Shape {
             default_tile_shape: default_ts_i32,
-            nr_used_row_map: row_map_vec.len() as u32,
+            nr_used_row_map,
             row_map: row_map_vec,
             cube_map: cube_map_vec,
             pos_map: pos_map_vec,
         };
-        let header_path = table_path.join(format!("table.f{dm_seq_nr}"));
-        write_tiled_header(&header_path, &variant, &header)?;
+        let header_bytes = serialize_tiled_header(&variant, &self.header)?;
+        staged.publish(&header_bytes)?;
         if let Some(profiler) = profiler.as_mut() {
             profiler.mark("write_header");
         }
@@ -484,8 +660,19 @@ pub(super) fn save_single_column_tiled_shape_stman(
         values.len()
     ));
     let nrrow = values.len();
-    let col_data_type =
-        CasacoreDataType::from_primitive_type(col_desc.require_primitive_type()?, false);
+    let (col_data_types, elem_size) = resolve_tiled_column_types(std::slice::from_ref(col_desc))?;
+    let col_data_type = col_data_types[0];
+    if let Some(ts) = user_tile_shape {
+        let _ = validate_default_tile_shape_i32(ts)?;
+    }
+    for (row_idx, value) in values.iter().enumerate() {
+        if let Some(value) = value {
+            let av = validate_cell_array(value, col_data_type, None, &col_desc.col_name, row_idx)?;
+            if av.shape().is_empty() {
+                planned_tile_shape(&[], Some(1), elem_size, user_tile_shape)?;
+            }
+        }
+    }
 
     let mut index = ShapeIndex::new(
         dm_seq_nr,
@@ -494,15 +681,14 @@ pub(super) fn save_single_column_tiled_shape_stman(
         nrrow,
         Some(col_desc),
         vec![col_data_type],
-    );
+    )?;
     let shape_groups = same_shape_group(values).unwrap_or_else(|| {
-        group_shapes(
-            values
-                .iter()
-                .copied()
-                .enumerate()
-                .filter(|(_, cell)| cell.is_some()),
-        )
+        group_shapes(values.iter().enumerate().filter_map(|(row, cell)| {
+            let Some(Value::Array(av)) = *cell else {
+                return None;
+            };
+            Some((row, av.shape()))
+        }))
     });
     if let Some(profiler) = profiler.as_mut() {
         profiler.mark_with_detail(
@@ -511,38 +697,31 @@ pub(super) fn save_single_column_tiled_shape_stman(
         );
     }
 
+    let mut staged = StagedManagerFiles::new(table_path, dm_seq_nr);
     for (group_idx, (cell_shape, group_rows)) in shape_groups.iter().enumerate() {
         let cube_idx = group_idx + 1;
         let n_in_cube = group_rows.len();
-
         let mut cube_shape = cell_shape.clone();
         cube_shape.push(n_in_cube);
 
-        let tile_shape = planned_tile_shape(
-            cell_shape,
-            Some(n_in_cube),
-            tile_element_size(col_data_type),
-            user_tile_shape,
-        )?;
-
-        let file_seq_nr = index.header.files.len() as u32;
+        let tile_shape =
+            planned_tile_shape(cell_shape, Some(n_in_cube), elem_size, user_tile_shape)?;
+        let file_seq_nr = index.next_file_seq_nr()?;
         let (bucket_size, col_offsets) =
-            compute_tile_layout(std::slice::from_ref(&col_data_type), &tile_shape);
+            checked_tile_layout(std::slice::from_ref(&col_data_type), &tile_shape)?;
         let tiles_per_dim: Vec<usize> = cube_shape
             .iter()
             .zip(tile_shape.iter())
             .map(|(&cs, &ts)| cs.div_ceil(ts))
             .collect();
-        let nr_tiles: usize = tiles_per_dim.iter().product();
-        let nrpixels: usize = tile_shape.iter().product();
-        let cell_nelem: usize = cell_shape.iter().product();
-        let elem_size = tile_element_size(col_data_type);
+        let nr_tiles = checked_storage_product(&tiles_per_dim, "tile count")?;
+        let cell_nelem = checked_storage_product(cell_shape, "tiled cell elements")?;
 
         let group_values: Vec<Option<&Value>> =
             group_rows.iter().map(|&row_idx| values[row_idx]).collect();
-        let tsm_path = tsm_data_path(table_path, dm_seq_nr, file_seq_nr);
+        let temp_tsm_path = staged.alloc_temp_path(&format!("tsm{file_seq_nr}"))?;
         let file_len = if let Some(streamed) = write_single_column_shape_cube_direct_to_file(
-            &tsm_path,
+            &temp_tsm_path,
             &group_values,
             cell_shape,
             &tile_shape,
@@ -555,6 +734,7 @@ pub(super) fn save_single_column_tiled_shape_stman(
             big_endian,
             profiler.is_some(),
         )? {
+            staged.register_tsm_temp(file_seq_nr, temp_tsm_path);
             if let Some(profiler) = profiler.as_mut() {
                 profiler.mark_with_detail(
                     "stream_cube_file",
@@ -579,57 +759,21 @@ pub(super) fn save_single_column_tiled_shape_stman(
                 elem_size,
                 big_endian,
             )?;
-
-            let mut tsm_data = vec![0u8; nr_tiles * bucket_size];
-            for tile_idx in 0..nr_tiles {
-                let tile_pos = linear_to_nd(tile_idx, &tiles_per_dim);
-                let cube_start: Vec<usize> = cube_shape
-                    .iter()
-                    .zip(tile_pos.iter())
-                    .zip(tile_shape.iter())
-                    .map(|((_, &tp), &ts)| tp * ts)
-                    .collect();
-                let actual_extent: Vec<usize> = cube_shape
-                    .iter()
-                    .zip(cube_start.iter())
-                    .zip(tile_shape.iter())
-                    .map(|((&cs, &st), &ts)| std::cmp::min(ts, cs - st))
-                    .collect();
-
-                let mut tile_col = vec![0u8; nrpixels * elem_size];
-                copy_cube_to_tile(
-                    &cube_bytes,
-                    &cube_shape,
-                    &mut tile_col,
-                    &tile_shape,
-                    &cube_start,
-                    &actual_extent,
-                    elem_size,
-                );
-                let dst_start = tile_idx * bucket_size + col_offsets[0];
-                write_tile_storage(
-                    &mut tsm_data
-                        [dst_start..dst_start + tile_storage_bytes(col_data_type, nrpixels)],
-                    col_data_type,
-                    &tile_col,
-                    nrpixels,
-                );
-            }
-            if let Some(profiler) = profiler.as_mut() {
-                profiler.mark_with_detail(
-                    "assemble_cube",
-                    Some(format!(
-                        "cube={} shape={} rows={} tile_shape={} bytes={}",
-                        cube_idx,
-                        format_shape(&cube_shape),
-                        n_in_cube,
-                        format_shape(&tile_shape),
-                        tsm_data.len()
-                    )),
-                );
-            }
-
-            std::fs::write(&tsm_path, &tsm_data)?;
+            let (tsm_data, _, _) = assemble_cube_tiles(
+                std::slice::from_ref(&cube_bytes),
+                std::slice::from_ref(&col_data_type),
+                &col_offsets,
+                bucket_size,
+                &cube_shape,
+                &tile_shape,
+            )?;
+            let mut file = OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&temp_tsm_path)?;
+            file.write_all(&tsm_data)?;
+            file.flush()?;
+            staged.register_tsm_temp(file_seq_nr, temp_tsm_path);
             if let Some(profiler) = profiler.as_mut() {
                 profiler.mark_with_detail(
                     "write_cube_file",
@@ -646,14 +790,9 @@ pub(super) fn save_single_column_tiled_shape_stman(
             tsm_data.len()
         };
 
-        index.add_cube(cube_shape, tile_shape, file_len, group_rows);
+        index.add_cube(cube_shape, tile_shape, file_len, group_rows)?;
     }
-    index.save(
-        table_path,
-        user_tile_shape,
-        tile_element_size(col_data_type),
-        profiler,
-    )
+    index.publish(staged, user_tile_shape, elem_size, profiler)
 }
 
 /// Each entry covers all rows from the previous endpoint through this one.
@@ -733,21 +872,16 @@ pub(super) fn save_tiled_column_stman(
         rows.len()
     ));
     let nrrow = rows.len();
-    let col_data_types: Vec<CasacoreDataType> = col_descs
-        .iter()
-        .map(|c| {
-            Ok(CasacoreDataType::from_primitive_type(
-                c.require_primitive_type()?,
-                false,
-            ))
-        })
-        .collect::<Result<_, StorageError>>()?;
+    let (col_data_types, bytes_per_cell_element) = resolve_tiled_column_types(col_descs)?;
     let tile_order = writer_tile_order(
         hypercolumn.name,
         col_descs,
         &col_data_types,
         hypercolumn.private_keywords,
     )?;
+    if let Some(ts) = user_tile_shape {
+        let _ = validate_default_tile_shape_i32(ts)?;
+    }
     // With no rows the cube's row axis is empty and it has no tiles, as
     // `TiledColumnStMan::create64` makes it (#764 review).
     if col_descs.is_empty() {
@@ -765,26 +899,22 @@ pub(super) fn save_tiled_column_stman(
         let variant = TiledVariant::Column {
             default_tile_shape: vec![],
         };
-        let header_path = table_path.join(format!("table.f{dm_seq_nr}"));
-        return write_tiled_header(&header_path, &variant, &header);
+        let header_bytes = serialize_tiled_header(&variant, &header)?;
+        return StagedManagerFiles::new(table_path, dm_seq_nr).publish(&header_bytes);
     }
 
-    // Determine cell shape from the first column's schema.
-    let cell_shape: Vec<usize> = col_descs[0].shape.iter().map(|&s| s as usize).collect();
-    let cell_ndim = cell_shape.len();
-
-    // Cube shape = cell_shape + [nrow].
+    let cell_shape = checked_shape_i32_to_usize(&col_descs[0].shape, &col_descs[0].col_name)?;
+    for col_desc in &col_descs[1..] {
+        let other_shape = checked_shape_i32_to_usize(&col_desc.shape, &col_desc.col_name)?;
+        if other_shape != cell_shape {
+            return Err(StorageError::FormatMismatch(format!(
+                "TiledColumnStMan column '{}' has fixed shape {:?}, expected {:?} to match '{}'",
+                col_desc.col_name, other_shape, cell_shape, col_descs[0].col_name
+            )));
+        }
+    }
     let mut cube_shape = cell_shape.clone();
     cube_shape.push(nrrow);
-
-    let bytes_per_cell_element = col_data_types
-        .iter()
-        .copied()
-        .map(tile_element_size)
-        .try_fold(0usize, |sum, bytes| sum.checked_add(bytes))
-        .ok_or_else(|| {
-            StorageError::FormatMismatch("tiled column element bytes overflow".to_string())
-        })?;
 
     let tile_shape = planned_tile_shape(
         &cell_shape,
@@ -792,6 +922,7 @@ pub(super) fn save_tiled_column_stman(
         bytes_per_cell_element,
         user_tile_shape,
     )?;
+    let default_ts_i32 = validate_default_tile_shape_i32(&tile_shape)?;
     if let Some(profiler) = profiler.as_mut() {
         profiler.mark_with_detail(
             "layout",
@@ -803,128 +934,88 @@ pub(super) fn save_tiled_column_stman(
         );
     }
 
-    let (bucket_size, col_offsets) = bound_tile_layout(&col_data_types, &tile_order, &tile_shape);
-
-    // Build per-column cube data (all rows concatenated).
-    let nrdim = (cell_ndim + 1) as u32;
-    let tiles_per_dim: Vec<usize> = (0..nrdim as usize)
-        .map(|d| cube_shape[d].div_ceil(tile_shape[d]))
-        .collect();
-    let nr_tiles: usize = tiles_per_dim.iter().product();
-    let nrpixels: usize = tile_shape.iter().product();
-
-    // Encode each column's full cube data (column-major, all rows).
+    let (bucket_size, col_offsets) = bound_tile_layout(&col_data_types, &tile_order, &tile_shape)?;
     let mut col_cube_data: Vec<Vec<u8>> = Vec::with_capacity(col_descs.len());
     for (col_idx, col_desc) in col_descs.iter().enumerate() {
         let dt = col_data_types[col_idx];
         let elem_size = tile_element_size(dt);
-        let cube_nelem: usize = cube_shape.iter().product();
-        let mut cube_bytes = vec![0u8; cube_nelem * elem_size];
-        let cell_nelem: usize = cell_shape.iter().product();
-
-        for (row_idx, row) in rows.iter().enumerate() {
-            if let Some(value) = row.get(&col_desc.col_name) {
-                let (encoded, _) = encode_array_value(value, big_endian)?;
-                let start = row_idx * cell_nelem * elem_size;
-                let end = start + cell_nelem * elem_size;
-                if end <= cube_bytes.len() && encoded.len() == cell_nelem * elem_size {
-                    cube_bytes[start..end].copy_from_slice(&encoded);
-                }
-            }
-        }
+        let cube_bytes = encode_validated_cube_column(
+            rows.iter()
+                .enumerate()
+                .map(|(row_idx, row)| (row_idx, row.get(&col_desc.col_name))),
+            dt,
+            &cell_shape,
+            &cube_shape,
+            elem_size,
+            big_endian,
+            &col_desc.col_name,
+        )?;
         col_cube_data.push(cube_bytes);
     }
-    if let Some(profiler) = profiler.as_mut() {
-        profiler.mark_with_detail(
-            "encode_cube_data",
-            Some(format!(
-                "tiles={} bucket_size={} nrpixels={}",
-                nr_tiles, bucket_size, nrpixels
-            )),
-        );
-    }
+    publish_tiled_column_cube(
+        table_path,
+        dm_seq_nr,
+        hypercolumn.name,
+        big_endian,
+        nrrow,
+        col_data_types,
+        &col_cube_data,
+        &col_offsets,
+        bucket_size,
+        cube_shape,
+        tile_shape,
+        default_ts_i32,
+        profiler,
+    )
+}
 
-    // Build tile data for the TSM file.
-    let mut tsm_data = vec![0u8; nr_tiles * bucket_size];
-    for tile_idx in 0..nr_tiles {
-        let tile_pos = linear_to_nd(tile_idx, &tiles_per_dim);
-        let cube_start: Vec<usize> = (0..nrdim as usize)
-            .map(|d| tile_pos[d] * tile_shape[d])
-            .collect();
-        let actual_extent: Vec<usize> = (0..nrdim as usize)
-            .map(|d| std::cmp::min(tile_shape[d], cube_shape[d] - cube_start[d]))
-            .collect();
-
-        for (col_idx, _) in col_descs.iter().enumerate() {
-            let dt = col_data_types[col_idx];
-            let elem_size = tile_element_size(dt);
-            let col_tile_bytes = tile_storage_bytes(dt, nrpixels);
-
-            // Extract tile data from cube (reverse of copy_tile_to_cube).
-            let mut tile_col = vec![0u8; nrpixels * elem_size];
-            copy_cube_to_tile(
-                &col_cube_data[col_idx],
-                &cube_shape,
-                &mut tile_col,
-                &tile_shape,
-                &cube_start,
-                &actual_extent,
-                elem_size,
-            );
-
-            let dst_start = tile_idx * bucket_size + col_offsets[col_idx];
-            write_tile_storage(
-                &mut tsm_data[dst_start..dst_start + col_tile_bytes],
-                dt,
-                &tile_col,
-                nrpixels,
-            );
+/// Validate all present cells in one row of a multi-column `TiledShapeStMan`
+/// or `TiledCellStMan`, returning the row's shared cell shape or `None` when
+/// every bound column in the row is undefined.
+#[allow(clippy::too_many_arguments)]
+fn resolve_row_cell_shape<'a>(
+    manager_name: &str,
+    col_descs: &[ColumnDescContents],
+    col_data_types: &[CasacoreDataType],
+    row_idx: usize,
+    row: &'a RecordValue,
+    row_count_for_0d: Option<usize>,
+    bytes_per_cell_element: usize,
+    user_tile_shape: Option<&[usize]>,
+) -> Result<Option<&'a [usize]>, StorageError> {
+    let mut row_shape: Option<(&str, &'a [usize])> = None;
+    for (col_idx, col_desc) in col_descs.iter().enumerate() {
+        let Some(value) = row.get(&col_desc.col_name) else {
+            continue;
+        };
+        let av = validate_cell_array(
+            value,
+            col_data_types[col_idx],
+            None,
+            &col_desc.col_name,
+            row_idx,
+        )?;
+        let shape = av.shape();
+        if shape.is_empty() {
+            planned_tile_shape(
+                &[],
+                row_count_for_0d,
+                bytes_per_cell_element,
+                user_tile_shape,
+            )?;
+        }
+        if let Some((first_name, expected)) = row_shape {
+            if shape != expected {
+                return Err(StorageError::FormatMismatch(format!(
+                    "{manager_name} column '{}' row {row_idx} has shape {shape:?}, expected {expected:?} to match '{first_name}'",
+                    col_desc.col_name,
+                )));
+            }
+        } else {
+            row_shape = Some((&col_desc.col_name, shape));
         }
     }
-    if let Some(profiler) = profiler.as_mut() {
-        profiler.mark("assemble_tiles");
-    }
-
-    // Write TSM data file.
-    let tsm_path = tsm_data_path(table_path, dm_seq_nr, 0);
-    std::fs::write(&tsm_path, &tsm_data)?;
-    if let Some(profiler) = profiler.as_mut() {
-        profiler.mark("write_tsm_file");
-    }
-
-    // Build and write header.
-    let default_ts_i32: Vec<i32> = tile_shape.iter().map(|&v| v as i32).collect();
-    let header = TiledStManHeader {
-        big_endian,
-        seq_nr: dm_seq_nr,
-        nrrow: nrrow as u64,
-        col_data_types,
-        hypercolumn_name: hypercolumn.name.to_string(),
-        max_cache_size: 0,
-        nrdim,
-        files: vec![Some(TsmFileInfo {
-            seq_nr: 0,
-            length: tsm_data.len() as i64,
-        })],
-        cubes: vec![TsmCubeInfo {
-            values: RecordValue::default(),
-            extensible: true,
-            cube_shape,
-            tile_shape,
-            file_seq_nr: 0,
-            file_offset: 0,
-        }],
-    };
-    let variant = TiledVariant::Column {
-        default_tile_shape: default_ts_i32,
-    };
-    let header_path = table_path.join(format!("table.f{dm_seq_nr}"));
-    write_tiled_header(&header_path, &variant, &header)?;
-    if let Some(profiler) = profiler.as_mut() {
-        profiler.mark("write_header");
-    }
-
-    Ok(())
+    Ok(row_shape.map(|(_, shape)| shape))
 }
 
 /// Save with `TiledShapeStMan` (one hypercube per unique array shape).
@@ -944,49 +1035,33 @@ pub(super) fn save_tiled_shape_stman(
         rows.len()
     ));
     let nrrow = rows.len();
-    let col_data_types: Vec<CasacoreDataType> = col_descs
-        .iter()
-        .map(|c| {
-            Ok(CasacoreDataType::from_primitive_type(
-                c.require_primitive_type()?,
-                false,
-            ))
-        })
-        .collect::<Result<_, StorageError>>()?;
-    let bytes_per_cell_element = col_data_types
-        .iter()
-        .copied()
-        .map(tile_element_size)
-        .try_fold(0usize, |sum, bytes| sum.checked_add(bytes))
-        .ok_or_else(|| {
-            StorageError::FormatMismatch("tiled shape element bytes overflow".to_string())
-        })?;
+    let (col_data_types, bytes_per_cell_element) = resolve_tiled_column_types(col_descs)?;
     let tile_order = writer_tile_order(
         hypercolumn.name,
         col_descs,
         &col_data_types,
         hypercolumn.private_keywords,
     )?;
+    if let Some(ts) = user_tile_shape {
+        let _ = validate_default_tile_shape_i32(ts)?;
+    }
 
-    // A dense complex column can use the same tile-at-a-time writer as
-    // column overrides. Keep missing cells here because the override path
-    // omits them from the row map.
+    // A single-column Complex32 manager can stream tile-at-a-time via the
+    // single-column writer, which matches our undefined-row handling.
     if let [column] = col_descs
         && col_data_types == [CasacoreDataType::TpComplex]
         && tile_order == [0]
     {
         let values: Vec<_> = rows.iter().map(|row| row.get(&column.col_name)).collect();
-        if values.iter().all(Option::is_some) {
-            return save_single_column_tiled_shape_stman(
-                table_path,
-                dm_seq_nr,
-                column,
-                &values,
-                big_endian,
-                user_tile_shape,
-                hypercolumn.name,
-            );
-        }
+        return save_single_column_tiled_shape_stman(
+            table_path,
+            dm_seq_nr,
+            column,
+            &values,
+            big_endian,
+            user_tile_shape,
+            hypercolumn.name,
+        );
     }
 
     let mut index = ShapeIndex::new(
@@ -996,38 +1071,33 @@ pub(super) fn save_tiled_shape_stman(
         nrrow,
         col_descs.first(),
         col_data_types,
-    );
-    let Some((first, others)) = col_descs.split_first() else {
-        return index.save(
-            table_path,
+    )?;
+    if col_descs.is_empty() {
+        return index.publish(
+            StagedManagerFiles::new(table_path, dm_seq_nr),
             user_tile_shape,
             bytes_per_cell_element,
             profiler,
         );
-    };
-    // A row has one cube position for all its data columns. Check the
-    // dimensions before writing any cube, even when element counts agree.
-    for column in others {
-        for (row_idx, row) in rows.iter().enumerate() {
-            if let (Some(Value::Array(expected)), Some(Value::Array(actual))) =
-                (row.get(&first.col_name), row.get(&column.col_name))
-                && actual.shape() != expected.shape()
-            {
-                return Err(StorageError::FormatMismatch(format!(
-                    "TiledShapeStMan column '{}' row {row_idx} has shape {:?}, expected {:?} to match '{}'",
-                    column.col_name,
-                    actual.shape(),
-                    expected.shape(),
-                    first.col_name
-                )));
-            }
+    }
+
+    // Validate every row's types and cross-column shapes before staging any cube.
+    let mut defined_rows: Vec<(usize, &[usize])> = Vec::with_capacity(rows.len());
+    for (row_idx, row) in rows.iter().enumerate() {
+        if let Some(shape) = resolve_row_cell_shape(
+            "TiledShapeStMan",
+            col_descs,
+            &index.header.col_data_types,
+            row_idx,
+            row,
+            Some(1),
+            bytes_per_cell_element,
+            user_tile_shape,
+        )? {
+            defined_rows.push((row_idx, shape));
         }
     }
-    let shape_groups = group_shapes(
-        rows.iter()
-            .enumerate()
-            .map(|(i, row)| (i, row.get(&first.col_name))),
-    );
+    let shape_groups = group_shapes(defined_rows.into_iter());
     if let Some(profiler) = profiler.as_mut() {
         profiler.mark_with_detail(
             "group_shapes",
@@ -1035,6 +1105,7 @@ pub(super) fn save_tiled_shape_stman(
         );
     }
 
+    let mut staged = StagedManagerFiles::new(table_path, dm_seq_nr);
     for (group_idx, (cell_shape, group_rows)) in shape_groups.iter().enumerate() {
         let cube_idx = group_idx + 1; // cube 0 is dummy
         let col_data_types = &index.header.col_data_types;
@@ -1049,84 +1120,37 @@ pub(super) fn save_tiled_shape_stman(
             bytes_per_cell_element,
             user_tile_shape,
         )?;
-
-        let file_seq_nr = index.header.files.len() as u32;
-
-        // Build tile data for this cube.
+        let file_seq_nr = index.next_file_seq_nr()?;
         let (bucket_size, col_offsets) =
-            bound_tile_layout(col_data_types, &tile_order, &tile_shape);
-        let tiles_per_dim: Vec<usize> = cube_shape
-            .iter()
-            .zip(tile_shape.iter())
-            .map(|(&cs, &ts)| cs.div_ceil(ts))
-            .collect();
-        let nr_tiles: usize = tiles_per_dim.iter().product();
-        let nrpixels: usize = tile_shape.iter().product();
+            bound_tile_layout(col_data_types, &tile_order, &tile_shape)?;
 
-        // Encode column data for this cube.
-        let cell_nelem: usize = cell_shape.iter().product();
         let mut col_cube_data: Vec<Vec<u8>> = Vec::with_capacity(col_descs.len());
         for (col_idx, col_desc) in col_descs.iter().enumerate() {
             let dt = col_data_types[col_idx];
             let elem_size = tile_element_size(dt);
-            let cube_nelem: usize = cube_shape.iter().product();
-            let mut cube_bytes = vec![0u8; cube_nelem * elem_size];
-
-            for (pos, &row_idx) in group_rows.iter().enumerate() {
-                if let Some(value) = rows[row_idx].get(&col_desc.col_name) {
-                    let (encoded, _) = encode_array_value(value, big_endian)?;
-                    let start = pos * cell_nelem * elem_size;
-                    let end = start + cell_nelem * elem_size;
-                    if end <= cube_bytes.len() && encoded.len() == cell_nelem * elem_size {
-                        cube_bytes[start..end].copy_from_slice(&encoded);
-                    }
-                }
-            }
+            let cube_bytes = encode_validated_cube_column(
+                group_rows
+                    .iter()
+                    .map(|&row_idx| (row_idx, rows[row_idx].get(&col_desc.col_name))),
+                dt,
+                cell_shape,
+                &cube_shape,
+                elem_size,
+                big_endian,
+                &col_desc.col_name,
+            )?;
             col_cube_data.push(cube_bytes);
         }
 
-        let mut tsm_data = vec![0u8; nr_tiles * bucket_size];
-        for tile_idx in 0..nr_tiles {
-            let tile_pos = linear_to_nd(tile_idx, &tiles_per_dim);
-            let cube_start: Vec<usize> = cube_shape
-                .iter()
-                .zip(tile_pos.iter())
-                .zip(tile_shape.iter())
-                .map(|((_, &tp), &ts)| tp * ts)
-                .collect();
-            let actual_extent: Vec<usize> = cube_shape
-                .iter()
-                .zip(cube_start.iter())
-                .zip(tile_shape.iter())
-                .map(|((&cs, &st), &ts)| std::cmp::min(ts, cs - st))
-                .collect();
-
-            for (col_idx, _) in col_descs.iter().enumerate() {
-                let dt = col_data_types[col_idx];
-                let elem_size = tile_element_size(dt);
-                let col_tile_bytes = tile_storage_bytes(dt, nrpixels);
-                let mut tile_col = vec![0u8; nrpixels * elem_size];
-                copy_cube_to_tile(
-                    &col_cube_data[col_idx],
-                    &cube_shape,
-                    &mut tile_col,
-                    &tile_shape,
-                    &cube_start,
-                    &actual_extent,
-                    elem_size,
-                );
-                let dst_start = tile_idx * bucket_size + col_offsets[col_idx];
-                write_tile_storage(
-                    &mut tsm_data[dst_start..dst_start + col_tile_bytes],
-                    dt,
-                    &tile_col,
-                    nrpixels,
-                );
-            }
-        }
-
-        let tsm_path = tsm_data_path(table_path, dm_seq_nr, file_seq_nr);
-        std::fs::write(&tsm_path, &tsm_data)?;
+        let (tsm_data, _, _) = assemble_cube_tiles(
+            &col_cube_data,
+            col_data_types,
+            &col_offsets,
+            bucket_size,
+            &cube_shape,
+            &tile_shape,
+        )?;
+        staged.stage_tsm_bytes(file_seq_nr, &tsm_data)?;
         if let Some(profiler) = profiler.as_mut() {
             profiler.mark_with_detail(
                 "write_cube",
@@ -1141,14 +1165,9 @@ pub(super) fn save_tiled_shape_stman(
             );
         }
 
-        index.add_cube(cube_shape, tile_shape, tsm_data.len(), group_rows);
+        index.add_cube(cube_shape, tile_shape, tsm_data.len(), group_rows)?;
     }
-    index.save(
-        table_path,
-        user_tile_shape,
-        bytes_per_cell_element,
-        profiler,
-    )
+    index.publish(staged, user_tile_shape, bytes_per_cell_element, profiler)
 }
 
 /// Save with `TiledCellStMan` (one hypercube per row).
@@ -1170,34 +1189,24 @@ pub(super) fn save_tiled_cell_stman(
         }
     }
     let nrrow = rows.len();
-    let col_data_types: Vec<CasacoreDataType> = col_descs
-        .iter()
-        .map(|c| {
-            Ok(CasacoreDataType::from_primitive_type(
-                c.require_primitive_type()?,
-                false,
-            ))
-        })
-        .collect::<Result<_, StorageError>>()?;
-    let bytes_per_cell_element = col_data_types
-        .iter()
-        .copied()
-        .map(tile_element_size)
-        .try_fold(0usize, |sum, bytes| sum.checked_add(bytes))
-        .ok_or_else(|| {
-            StorageError::FormatMismatch("tiled cell element bytes overflow".to_string())
-        })?;
+    let (col_data_types, bytes_per_cell_element) = resolve_tiled_column_types(col_descs)?;
     let tile_order = writer_tile_order(
         hypercolumn.name,
         col_descs,
         &col_data_types,
         hypercolumn.private_keywords,
     )?;
+    let default_ts_i32 = user_tile_shape
+        .map(validate_default_tile_shape_i32)
+        .transpose()?
+        .unwrap_or_default();
+    let nrrow_u64 = u64::try_from(nrrow)
+        .map_err(|_| StorageError::FormatMismatch("TiledCellStMan row count exceeds u64".into()))?;
     if col_descs.is_empty() {
         let header = TiledStManHeader {
             big_endian,
             seq_nr: dm_seq_nr,
-            nrrow: nrrow as u64,
+            nrrow: nrrow_u64,
             col_data_types,
             hypercolumn_name: hypercolumn.name.to_string(),
             max_cache_size: 0,
@@ -1208,11 +1217,19 @@ pub(super) fn save_tiled_cell_stman(
         let variant = TiledVariant::Cell {
             default_tile_shape: vec![],
         };
-        let header_path = table_path.join(format!("table.f{dm_seq_nr}"));
-        return write_tiled_header(&header_path, &variant, &header);
+        let header_bytes = serialize_tiled_header(&variant, &header)?;
+        return StagedManagerFiles::new(table_path, dm_seq_nr).publish(&header_bytes);
     }
 
     let nrdim = col_descs[0].nrdim as u32;
+    for col_desc in &col_descs[1..] {
+        if col_desc.nrdim != col_descs[0].nrdim {
+            return Err(StorageError::FormatMismatch(format!(
+                "TiledCellStMan column '{}' has dimensionality {}, expected {} to match '{}'",
+                col_desc.col_name, col_desc.nrdim, col_descs[0].nrdim, col_descs[0].col_name
+            )));
+        }
+    }
 
     let mut cubes = Vec::with_capacity(nrrow);
     let mut all_files: Vec<Option<TsmFileInfo>> = vec![Some(TsmFileInfo {
@@ -1221,19 +1238,18 @@ pub(super) fn save_tiled_cell_stman(
     })];
     let mut tsm_data = Vec::new(); // All non-extensible cubes share file 0.
 
-    for row in rows.iter() {
-        for col_desc in col_descs {
-            if let Some(Value::Array(av)) = row.get(&col_desc.col_name)
-                && array_shape(av).is_empty()
-            {
-                planned_tile_shape(&[], None, bytes_per_cell_element, user_tile_shape)?;
-            }
-        }
-        // Determine cell shape from the first column.
-        let first_col = &col_descs[0].col_name;
-        let cell_shape = if let Some(Value::Array(av)) = row.get(first_col) {
-            array_shape(av)
-        } else {
+    for (row_idx, row) in rows.iter().enumerate() {
+        let Some(cell_shape_slice) = resolve_row_cell_shape(
+            "TiledCellStMan",
+            col_descs,
+            &col_data_types,
+            row_idx,
+            row,
+            None,
+            bytes_per_cell_element,
+            user_tile_shape,
+        )?
+        else {
             cubes.push(TsmCubeInfo {
                 values: RecordValue::default(),
                 extensible: false,
@@ -1244,83 +1260,51 @@ pub(super) fn save_tiled_cell_stman(
             });
             continue;
         };
-
-        let cube_shape = cell_shape.clone();
-        let tile_shape =
-            planned_tile_shape(&cell_shape, None, bytes_per_cell_element, user_tile_shape)?;
-
-        let (bucket_size, col_offsets) =
-            bound_tile_layout(&col_data_types, &tile_order, &tile_shape);
-        let tiles_per_dim: Vec<usize> = cube_shape
-            .iter()
-            .zip(tile_shape.iter())
-            .map(|(&cs, &ts)| cs.div_ceil(ts))
-            .collect();
-        let nr_tiles: usize = tiles_per_dim.iter().product();
-        let nrpixels: usize = tile_shape.iter().product();
-        let cell_nelem: usize = cell_shape.iter().product();
-
-        let file_offset = tsm_data.len() as i64;
-        let mut tile_data = vec![0u8; nr_tiles * bucket_size];
-
-        // Pre-encode each column's data once (outside the tile loop).
-        let encoded_cols: Vec<Vec<u8>> = col_descs
-            .iter()
-            .enumerate()
-            .map(|(col_idx, col_desc)| {
-                let dt = col_data_types[col_idx];
-                let elem_size = tile_element_size(dt);
-                let mut cube_bytes = vec![0u8; cell_nelem * elem_size];
-                if let Some(value) = row.get(&col_desc.col_name)
-                    && let Ok((encoded, _)) = encode_array_value(value, big_endian)
-                    && encoded.len() == cube_bytes.len()
-                {
-                    cube_bytes = encoded;
-                }
-                cube_bytes
-            })
-            .collect();
-
-        for tile_idx in 0..nr_tiles {
-            let tile_pos = linear_to_nd(tile_idx, &tiles_per_dim);
-            let cube_start: Vec<usize> = cube_shape
-                .iter()
-                .zip(tile_pos.iter())
-                .zip(tile_shape.iter())
-                .map(|((_, &tp), &ts)| tp * ts)
-                .collect();
-            let actual_extent: Vec<usize> = cube_shape
-                .iter()
-                .zip(cube_start.iter())
-                .zip(tile_shape.iter())
-                .map(|((&cs, &st), &ts)| std::cmp::min(ts, cs - st))
-                .collect();
-
-            for (col_idx, _col_desc) in col_descs.iter().enumerate() {
-                let dt = col_data_types[col_idx];
-                let elem_size = tile_element_size(dt);
-                let col_tile_bytes = tile_storage_bytes(dt, nrpixels);
-
-                let mut tile_col = vec![0u8; nrpixels * elem_size];
-                copy_cube_to_tile(
-                    &encoded_cols[col_idx],
-                    &cube_shape,
-                    &mut tile_col,
-                    &tile_shape,
-                    &cube_start,
-                    &actual_extent,
-                    elem_size,
-                );
-                let dst_start = tile_idx * bucket_size + col_offsets[col_idx];
-                write_tile_storage(
-                    &mut tile_data[dst_start..dst_start + col_tile_bytes],
-                    dt,
-                    &tile_col,
-                    nrpixels,
-                );
-            }
+        if cell_shape_slice.len() != nrdim as usize {
+            return Err(StorageError::FormatMismatch(format!(
+                "TiledCellStMan row {row_idx} cell shape {cell_shape_slice:?} has rank {}, expected {nrdim}",
+                cell_shape_slice.len()
+            )));
         }
 
+        let cube_shape = cell_shape_slice.to_vec();
+        let tile_shape =
+            planned_tile_shape(&cube_shape, None, bytes_per_cell_element, user_tile_shape)?;
+        let (bucket_size, col_offsets) =
+            bound_tile_layout(&col_data_types, &tile_order, &tile_shape)?;
+        let mut encoded_cols = Vec::with_capacity(col_descs.len());
+        for (col_idx, col_desc) in col_descs.iter().enumerate() {
+            let dt = col_data_types[col_idx];
+            let elem_size = tile_element_size(dt);
+            let cube_bytes = encode_validated_cube_column(
+                std::iter::once((row_idx, row.get(&col_desc.col_name))),
+                dt,
+                &cube_shape,
+                &cube_shape,
+                elem_size,
+                big_endian,
+                &col_desc.col_name,
+            )?;
+            encoded_cols.push(cube_bytes);
+        }
+
+        let file_offset = i64::try_from(tsm_data.len()).map_err(|_| {
+            StorageError::FormatMismatch("TiledCellStMan file offset exceeds i64::MAX".into())
+        })?;
+        let (tile_data, _, _) = assemble_cube_tiles(
+            &encoded_cols,
+            &col_data_types,
+            &col_offsets,
+            bucket_size,
+            &cube_shape,
+            &tile_shape,
+        )?;
+        tsm_data.try_reserve(tile_data.len()).map_err(|_| {
+            StorageError::FormatMismatch(format!(
+                "cannot grow TiledCellStMan payload by {} bytes",
+                tile_data.len()
+            ))
+        })?;
         tsm_data.extend_from_slice(&tile_data);
 
         cubes.push(TsmCubeInfo {
@@ -1333,23 +1317,17 @@ pub(super) fn save_tiled_cell_stman(
         });
     }
 
-    // Write TSM data file.
-    let tsm_path = tsm_data_path(table_path, dm_seq_nr, 0);
-    std::fs::write(&tsm_path, &tsm_data)?;
+    let file_len = i64::try_from(tsm_data.len()).map_err(|_| {
+        StorageError::FormatMismatch("TiledCellStMan payload length exceeds i64::MAX".into())
+    })?;
     if let Some(ref mut f) = all_files[0] {
-        f.length = tsm_data.len() as i64;
+        f.length = file_len;
     }
-
-    let default_ts_i32: Vec<i32> = if let Some(ts) = user_tile_shape {
-        ts.iter().map(|&v| v as i32).collect()
-    } else {
-        vec![]
-    };
 
     let header = TiledStManHeader {
         big_endian,
         seq_nr: dm_seq_nr,
-        nrrow: nrrow as u64,
+        nrrow: nrrow_u64,
         col_data_types,
         hypercolumn_name: hypercolumn.name.to_string(),
         max_cache_size: 0,
@@ -1360,8 +1338,9 @@ pub(super) fn save_tiled_cell_stman(
     let variant = TiledVariant::Cell {
         default_tile_shape: default_ts_i32,
     };
-    let header_path = table_path.join(format!("table.f{dm_seq_nr}"));
-    write_tiled_header(&header_path, &variant, &header)?;
+    let header_bytes = serialize_tiled_header(&variant, &header)?;
 
-    Ok(())
+    let mut staged = StagedManagerFiles::new(table_path, dm_seq_nr);
+    staged.stage_tsm_bytes(0, &tsm_data)?;
+    staged.publish(&header_bytes)
 }

@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use super::columns::{ShapeRowMapping, shape_row_location};
-use super::metadata_shapes::uniform_shape_2d;
 use super::*;
 use crate::table::{PackedBoolBits2D, SelectedArray2DShape};
 
@@ -12,16 +11,25 @@ const MAX_PACKED_SPAN_BYTES: usize = 8 * 1024 * 1024;
 // Coalesce nearby rows without reading a whole FLAG tile across a sparse selection.
 const MAX_PACKED_GAP_BYTES: usize = 64 * 1024;
 
-struct PackedBoolReadPlan<'a> {
-    header: Cow<'a, TiledStManHeader>,
-    target: usize,
+struct PackedCubePlan {
+    file_seq_nr: u32,
+    file_offset: u64,
+    t_chan: usize,
+    t_row: usize,
+    tile_row_stride: usize,
+    bucket_size: usize,
+    col_offset: usize,
+    rows: Vec<(usize, usize)>,
+}
+
+struct PackedBoolReadPlan {
     axis0: usize,
     channels: usize,
     chan_start: usize,
     chan_count: usize,
     row_bytes: usize,
     total_bytes: usize,
-    by_cube: BTreeMap<usize, Vec<(usize, usize)>>,
+    cubes: Vec<PackedCubePlan>,
 }
 
 impl TiledReadMetadata {
@@ -53,7 +61,14 @@ impl TiledReadMetadata {
         else {
             return Ok(None);
         };
-        let mut output = vec![0u8; plan.total_bytes];
+        let mut output = Vec::new();
+        output.try_reserve_exact(plan.total_bytes).map_err(|_| {
+            StorageError::FormatMismatch(format!(
+                "cannot allocate {} bytes for packed bool output",
+                plan.total_bytes
+            ))
+        })?;
+        output.resize(plan.total_bytes, 0);
         let shape = [plan.axis0, plan.chan_count, rows.len()];
         let row_bytes = plan.row_bytes;
         execute_packed_bool_plan(path, seq_nr, plan, &mut output, session)?;
@@ -109,7 +124,7 @@ impl TiledReadMetadata {
         bound_index: usize,
         rows: &[usize],
         channel_range: Option<(usize, usize)>,
-    ) -> Result<Option<PackedBoolReadPlan<'_>>, StorageError> {
+    ) -> Result<Option<PackedBoolReadPlan>, StorageError> {
         let read = self.header(seq_nr)?;
         let TiledVariant::Shape {
             nr_used_row_map,
@@ -135,7 +150,7 @@ impl TiledReadMetadata {
             return Ok(None);
         };
         let header = tiles.header;
-        if header.col_data_types[target] != CasacoreDataType::TpBool {
+        if header.col_data_types.get(target) != Some(&CasacoreDataType::TpBool) {
             return Ok(None);
         }
         let mapping = ShapeRowMapping {
@@ -144,7 +159,30 @@ impl TiledReadMetadata {
             cube_map,
             pos_map,
         };
-        let Some([axis0, channels]) = uniform_shape_2d(&header, &mapping, rows)? else {
+        let mut uniform_shape: Option<[usize; 2]> = None;
+        let mut by_cube: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        for (out_idx, &row) in rows.iter().enumerate() {
+            let Some((cube_idx, pos_in_cube)) = shape_row_location(&header, &mapping, row)? else {
+                return Ok(None);
+            };
+            let cube = &header.cubes[cube_idx];
+            let &[axis0, channels, cube_rows] = cube.cube_shape.as_slice() else {
+                return Ok(None);
+            };
+            if axis0 == 0 || channels == 0 || pos_in_cube >= cube_rows {
+                return Ok(None);
+            }
+            let shape = [axis0, channels];
+            if uniform_shape.is_some_and(|expected| expected != shape) {
+                return Ok(None);
+            }
+            uniform_shape = Some(shape);
+            by_cube
+                .entry(cube_idx)
+                .or_default()
+                .push((out_idx, pos_in_cube));
+        }
+        let Some([axis0, channels]) = uniform_shape else {
             return Ok(None);
         };
         let (chan_start, chan_count) = match channel_range {
@@ -169,41 +207,57 @@ impl TiledReadMetadata {
             return Ok(None);
         }
         let row_bytes = row_bits / 8;
-        let mut by_cube: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-        for (out_idx, &row) in rows.iter().enumerate() {
-            let Some((cube_idx, pos_in_cube)) = shape_row_location(&header, &mapping, row)? else {
+        let mut cubes = Vec::with_capacity(by_cube.len());
+        for (cube_idx, cube_rows) in by_cube {
+            let cube = &header.cubes[cube_idx];
+            let Ok(file_seq_nr) = u32::try_from(cube.file_seq_nr) else {
                 return Ok(None);
             };
-            by_cube
-                .entry(cube_idx)
-                .or_default()
-                .push((out_idx, pos_in_cube));
-        }
-        for &cube_idx in by_cube.keys() {
-            let cube = &header.cubes[cube_idx];
-            if cube.file_seq_nr < 0
-                || cube.file_offset < 0
-                || cube.tile_shape.len() != 3
-                || cube.tile_shape.contains(&0)
-                || cube.tile_shape[0] != axis0
-                || !(cube.tile_shape[1].saturating_mul(axis0)).is_multiple_of(8)
-            {
+            let Ok(file_offset) = u64::try_from(cube.file_offset) else {
+                return Ok(None);
+            };
+            let &[t_axis0, t_chan, t_row] = cube.tile_shape.as_slice() else {
+                return Ok(None);
+            };
+            if t_axis0 != axis0 || t_chan == 0 || t_row == 0 {
                 return Ok(None);
             }
+            let Some(tile_row_bits) = t_chan.checked_mul(axis0) else {
+                return Ok(None);
+            };
+            if !tile_row_bits.is_multiple_of(8) {
+                return Ok(None);
+            }
+            let (bucket_size, col_offsets) =
+                checked_tile_layout(&header.col_data_types, &cube.tile_shape)?;
+            let col_offset = *col_offsets.get(target).ok_or_else(|| {
+                StorageError::FormatMismatch(format!(
+                    "packed bool column index {target} out of range for {} columns",
+                    col_offsets.len()
+                ))
+            })?;
+            cubes.push(PackedCubePlan {
+                file_seq_nr,
+                file_offset,
+                t_chan,
+                t_row,
+                tile_row_stride: tile_row_bits / 8,
+                bucket_size,
+                col_offset,
+                rows: cube_rows,
+            });
         }
         let total_bytes = rows.len().checked_mul(row_bytes).ok_or_else(|| {
             StorageError::FormatMismatch("packed bool output size overflowed".into())
         })?;
         Ok(Some(PackedBoolReadPlan {
-            header,
-            target,
             axis0,
             channels,
             chan_start,
             chan_count,
             row_bytes,
             total_bytes,
-            by_cube,
+            cubes,
         }))
     }
 }
@@ -211,35 +265,73 @@ impl TiledReadMetadata {
 fn execute_packed_bool_plan(
     path: &Path,
     seq_nr: u32,
-    plan: PackedBoolReadPlan<'_>,
+    plan: PackedBoolReadPlan,
     output: &mut [u8],
     session: &mut TileReadSession,
 ) -> Result<(), StorageError> {
     let PackedBoolReadPlan {
-        header,
-        target,
         axis0,
         channels,
         chan_start,
         chan_count,
         row_bytes,
-        by_cube,
+        cubes,
         ..
     } = plan;
-    for (cube_idx, mut cube_rows) in by_cube {
+    for mut cube_plan in cubes {
         read_cube_packed_bools(
             path,
             seq_nr,
-            &header,
-            target,
-            &header.cubes[cube_idx],
+            &mut cube_plan,
             [axis0, channels],
             (chan_start, chan_count),
             row_bytes,
-            &mut cube_rows,
             output,
             session,
         )?;
+    }
+    Ok(())
+}
+
+fn checked_tile_byte_base(
+    cube: &PackedCubePlan,
+    row_tile: usize,
+    chan_tiles: usize,
+    chan_tile: usize,
+) -> Result<u64, StorageError> {
+    let row_tile_u64 = u64::try_from(row_tile)
+        .map_err(|_| StorageError::FormatMismatch("packed bool row tile index overflows".into()))?;
+    let chan_tiles_u64 = u64::try_from(chan_tiles).map_err(|_| {
+        StorageError::FormatMismatch("packed bool channel tile count overflows".into())
+    })?;
+    let chan_tile_u64 = u64::try_from(chan_tile).map_err(|_| {
+        StorageError::FormatMismatch("packed bool channel tile index overflows".into())
+    })?;
+    let bucket_u64 = u64::try_from(cube.bucket_size)
+        .map_err(|_| StorageError::FormatMismatch("packed bool bucket size overflows".into()))?;
+    let col_off_u64 = u64::try_from(cube.col_offset)
+        .map_err(|_| StorageError::FormatMismatch("packed bool column offset overflows".into()))?;
+    let tile_idx = row_tile_u64
+        .checked_mul(chan_tiles_u64)
+        .and_then(|base| base.checked_add(chan_tile_u64))
+        .ok_or_else(|| StorageError::FormatMismatch("packed bool tile index overflows".into()))?;
+    tile_idx
+        .checked_mul(bucket_u64)
+        .and_then(|off| cube.file_offset.checked_add(off))
+        .and_then(|off| off.checked_add(col_off_u64))
+        .ok_or_else(|| StorageError::FormatMismatch("packed bool file offset overflows".into()))
+}
+
+fn check_file_span(offset: u64, byte_len: usize, file_len: u64) -> Result<(), StorageError> {
+    let len_u64 = u64::try_from(byte_len)
+        .map_err(|_| StorageError::FormatMismatch("packed bool span length overflows".into()))?;
+    let end = offset
+        .checked_add(len_u64)
+        .ok_or_else(|| StorageError::FormatMismatch("packed bool read end overflows".into()))?;
+    if end > file_len {
+        return Err(StorageError::FormatMismatch(format!(
+            "packed bool read {offset}..{end} exceeds TSM file length {file_len}"
+        )));
     }
     Ok(())
 }
@@ -248,42 +340,42 @@ fn execute_packed_bool_plan(
 fn read_cube_packed_bools(
     path: &Path,
     seq_nr: u32,
-    header: &TiledStManHeader,
-    target: usize,
-    cube: &TsmCubeInfo,
+    cube: &mut PackedCubePlan,
     [axis0, channels]: [usize; 2],
     (chan_start, chan_count): (usize, usize),
     row_bytes: usize,
-    cube_rows: &mut [(usize, usize)],
     output: &mut [u8],
     session: &mut TileReadSession,
 ) -> Result<(), StorageError> {
-    let [_, t_chan, t_row] = [cube.tile_shape[0], cube.tile_shape[1], cube.tile_shape[2]];
+    let t_chan = cube.t_chan;
+    let t_row = cube.t_row;
+    let tile_row_stride = cube.tile_row_stride;
     let chan_tiles = channels.div_ceil(t_chan);
-    let chan_end = chan_start + chan_count;
+    let chan_end = chan_start
+        .checked_add(chan_count)
+        .ok_or_else(|| StorageError::FormatMismatch("packed bool channel end overflows".into()))?;
     let first_chan_tile = chan_start / t_chan;
     let last_chan_tile = (chan_end - 1) / t_chan;
-    let (bucket_size, col_offsets) = compute_tile_layout(&header.col_data_types, &cube.tile_shape);
-    let col_offset = col_offsets[target];
-    let (file, scratch) = session.packed_file(path, seq_nr, cube.file_seq_nr as u32)?;
-    if !cube_rows.windows(2).all(|w| w[0].1 < w[1].1) {
-        cube_rows.sort_unstable_by_key(|&(_, pos)| pos);
+    let (file, scratch) = session.packed_file(path, seq_nr, cube.file_seq_nr)?;
+    let file_len = file.len()?;
+    if !cube.rows.windows(2).all(|w| w[0].1 < w[1].1) {
+        cube.rows.sort_unstable_by_key(|&(_, pos)| pos);
     }
-    let tile_row_stride = (t_chan * axis0) / 8;
     let mut start = 0usize;
-    while start < cube_rows.len() {
-        let row_tile = cube_rows[start].1 / t_row;
+    while start < cube.rows.len() {
+        let row_tile = cube.rows[start].1 / t_row;
         let mut end = start + 1;
-        while end < cube_rows.len() && cube_rows[end].1 / t_row == row_tile {
+        while end < cube.rows.len() && cube.rows[end].1 / t_row == row_tile {
             end += 1;
         }
-        let tile_rows = &cube_rows[start..end];
+        let tile_rows = &cube.rows[start..end];
         for chan_tile in first_chan_tile..=last_chan_tile {
-            let tile_idx = row_tile * chan_tiles + chan_tile;
-            let tile_base = cube.file_offset as u64 + (tile_idx * bucket_size + col_offset) as u64;
-            let ch_lo = chan_tile * t_chan;
+            let tile_base = checked_tile_byte_base(cube, row_tile, chan_tiles, chan_tile)?;
+            let ch_lo = chan_tile.checked_mul(t_chan).ok_or_else(|| {
+                StorageError::FormatMismatch("packed bool channel offset overflows".into())
+            })?;
             let overlap_lo = ch_lo.max(chan_start);
-            let overlap_hi = (ch_lo + t_chan).min(chan_end);
+            let overlap_hi = ch_lo.saturating_add(t_chan).min(chan_end);
             let src_chan_off = ((overlap_lo - ch_lo) * axis0) / 8;
             let chunk_bytes = ((overlap_hi - overlap_lo) * axis0) / 8;
             let dst_chan_off = ((overlap_lo - chan_start) * axis0) / 8;
@@ -297,16 +389,41 @@ fn read_cube_packed_bools(
                     .all(|w| w[1].0 == w[0].0 + 1 && w[1].1 == w[0].1 + 1)
             {
                 let first_local = tile_rows[0].1 % t_row;
-                let out_start = tile_rows[0].0 * row_bytes;
-                let byte_len = tile_rows.len() * row_bytes;
-                file.read_exact_at_or_seek(
-                    &mut output[out_start..out_start + byte_len],
-                    tile_base + (first_local * tile_row_stride) as u64,
-                )?;
+                let out_start = tile_rows[0].0.checked_mul(row_bytes).ok_or_else(|| {
+                    StorageError::FormatMismatch("packed bool output start overflows".into())
+                })?;
+                let byte_len = tile_rows.len().checked_mul(row_bytes).ok_or_else(|| {
+                    StorageError::FormatMismatch("packed bool output span overflows".into())
+                })?;
+                let out_end = out_start.checked_add(byte_len).ok_or_else(|| {
+                    StorageError::FormatMismatch("packed bool output end overflows".into())
+                })?;
+                if out_end > output.len() {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "packed bool output span {out_start}..{out_end} exceeds buffer length {}",
+                        output.len()
+                    )));
+                }
+                let local_off = u64::try_from(first_local)
+                    .ok()
+                    .and_then(|r| {
+                        u64::try_from(tile_row_stride)
+                            .ok()
+                            .and_then(|s| r.checked_mul(s))
+                    })
+                    .and_then(|off| tile_base.checked_add(off))
+                    .ok_or_else(|| {
+                        StorageError::FormatMismatch(
+                            "packed bool contiguous read offset overflows".into(),
+                        )
+                    })?;
+                check_file_span(local_off, byte_len, file_len)?;
+                file.read_exact_at_or_seek(&mut output[out_start..out_end], local_off)?;
                 continue;
             }
             copy_tile_rows_packed(
                 file,
+                file_len,
                 scratch,
                 tile_base,
                 t_row,
@@ -327,6 +444,7 @@ fn read_cube_packed_bools(
 #[allow(clippy::too_many_arguments)]
 fn copy_tile_rows_packed(
     file: &mut DataFile,
+    file_len: u64,
     scratch: &mut Vec<u8>,
     tile_base: u64,
     t_row: usize,
@@ -360,18 +478,62 @@ fn copy_tile_rows_packed(
             last = next;
             j += 1;
         }
-        let span_bytes = (last - first) * src_row_stride + chunk_bytes;
-        let offset = tile_base + ((first % t_row) * src_row_stride + src_chan_off) as u64;
+        let span_bytes = (last - first)
+            .checked_mul(src_row_stride)
+            .and_then(|lead| lead.checked_add(chunk_bytes))
+            .ok_or_else(|| {
+                StorageError::FormatMismatch("packed bool scratch span overflows".into())
+            })?;
+        let offset = u64::try_from(first % t_row)
+            .ok()
+            .and_then(|r| {
+                u64::try_from(src_row_stride)
+                    .ok()
+                    .and_then(|s| r.checked_mul(s))
+            })
+            .and_then(|row_off| {
+                u64::try_from(src_chan_off)
+                    .ok()
+                    .and_then(|c| row_off.checked_add(c))
+            })
+            .and_then(|rel| tile_base.checked_add(rel))
+            .ok_or_else(|| {
+                StorageError::FormatMismatch("packed bool tile row offset overflows".into())
+            })?;
+        check_file_span(offset, span_bytes, file_len)?;
         if scratch.len() < span_bytes {
+            let additional = span_bytes - scratch.len();
+            scratch.try_reserve_exact(additional).map_err(|_| {
+                StorageError::FormatMismatch(format!(
+                    "cannot allocate {span_bytes} bytes for packed bool read scratch"
+                ))
+            })?;
             scratch.resize(span_bytes, 0);
         }
         let buf = &mut scratch[..span_bytes];
         file.read_exact_at_or_seek(buf, offset)?;
         for &(out_idx, pos) in &tile_rows[i..j] {
-            let src_off = (pos - first) * src_row_stride;
-            let dst_off = out_idx * dst_row_bytes + dst_chan_off;
-            output[dst_off..dst_off + chunk_bytes]
-                .copy_from_slice(&buf[src_off..src_off + chunk_bytes]);
+            let src_off = (pos - first).checked_mul(src_row_stride).ok_or_else(|| {
+                StorageError::FormatMismatch("packed bool source offset overflows".into())
+            })?;
+            let src_end = src_off.checked_add(chunk_bytes).ok_or_else(|| {
+                StorageError::FormatMismatch("packed bool source end overflows".into())
+            })?;
+            let dst_off = out_idx
+                .checked_mul(dst_row_bytes)
+                .and_then(|base| base.checked_add(dst_chan_off))
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch("packed bool destination offset overflows".into())
+                })?;
+            let dst_end = dst_off.checked_add(chunk_bytes).ok_or_else(|| {
+                StorageError::FormatMismatch("packed bool destination end overflows".into())
+            })?;
+            if src_end > buf.len() || dst_end > output.len() {
+                return Err(StorageError::FormatMismatch(
+                    "packed bool copy slice out of bounds".into(),
+                ));
+            }
+            output[dst_off..dst_end].copy_from_slice(&buf[src_off..src_end]);
         }
         i = j;
     }
@@ -969,5 +1131,214 @@ mod read_regression_tests {
                 assert_eq!(p2.channel_any_flagged(0, ch), ch == 5);
             }
         }
+    }
+
+    #[test]
+    fn packed_bool_big_endian_and_multi_column_hypercolumn_match_unpacked() {
+        let dir = tempfile::tempdir().unwrap();
+        // 1. Big-endian single-column FLAG table.
+        let be_path = dir.path().join("flags_be.table");
+        let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+            "FLAG",
+            PrimitiveType::Bool,
+            Some(2),
+        )])
+        .unwrap();
+        let mut be_table = Table::with_schema(schema);
+        for r in 0..6usize {
+            let vals: Vec<bool> = (0..4 * 16).map(|i| (r * 11 + i * 5) % 4 == 0).collect();
+            let arr = ArrayD::from_shape_vec(IxDyn(&[4, 16]).f(), vals).unwrap();
+            be_table
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "FLAG",
+                    Value::Array(ArrayValue::Bool(arr)),
+                )]))
+                .unwrap();
+        }
+        be_table
+            .save(
+                TableOptions::new(&be_path)
+                    .with_endian_format(crate::table::EndianFormat::BigEndian)
+                    .with_data_manager(DataManagerKind::TiledShapeStMan)
+                    .with_tile_shape(vec![4, 8, 3]),
+            )
+            .unwrap();
+        let reopened_be = Table::open(TableOptions::new(&be_path)).unwrap();
+        assert_packed_matches_unpacked(&reopened_be, [4, 16], &[0, 1, 2, 3, 4, 5]);
+        let mut session = crate::TileReadSession::new();
+        assert_channel_range_matches(&reopened_be, &[5, 2, 0, 3], 4, 8, &mut session);
+
+        // 2. Multi-column TiledShapeStMan (DATA TpComplex + FLAG TpBool in same tile bucket).
+        let mc_path = dir.path().join("multi_col.table");
+        let mc_schema = TableSchema::new(vec![
+            ColumnSchema::array_variable("DATA", PrimitiveType::Complex32, Some(2)),
+            ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, Some(2)),
+        ])
+        .unwrap();
+        let mut mc_table = Table::with_schema(mc_schema);
+        for r in 0..5usize {
+            let data = ArrayD::from_shape_vec(
+                IxDyn(&[4, 12]).f(),
+                (0..48)
+                    .map(|i| casa_core::Complex32::new((r * 100 + i) as f32, -1.0))
+                    .collect(),
+            )
+            .unwrap();
+            let flag = ArrayD::from_shape_vec(
+                IxDyn(&[4, 12]).f(),
+                (0..48).map(|i| (r * 7 + i * 3) % 5 == 0).collect(),
+            )
+            .unwrap();
+            mc_table
+                .add_row(RecordValue::new(vec![
+                    RecordField::new("DATA", Value::Array(ArrayValue::Complex32(data))),
+                    RecordField::new("FLAG", Value::Array(ArrayValue::Bool(flag))),
+                ]))
+                .unwrap();
+        }
+        mc_table
+            .save(
+                TableOptions::new(&mc_path)
+                    .with_data_manager(DataManagerKind::TiledShapeStMan)
+                    .with_tile_shape(vec![4, 6, 2]),
+            )
+            .unwrap();
+        let reopened_mc = Table::open(TableOptions::new(&mc_path)).unwrap();
+        assert_packed_matches_unpacked(&reopened_mc, [4, 12], &[0, 1, 2, 3, 4]);
+        assert_channel_range_matches(&reopened_mc, &[4, 1, 0, 2], 4, 8, &mut session);
+    }
+
+    #[test]
+    fn packed_bool_guards_corrupt_tile_overflow_short_files_and_huge_rows() {
+        use super::super::*;
+        use crate::storage::data_type::CasacoreDataType;
+        use crate::storage::table_control::{ColumnDescContents, TableDescContents};
+
+        let dir = tempfile::tempdir().unwrap();
+        let col = ColumnDescContents {
+            class_name: String::new(),
+            col_name: "FLAG".into(),
+            comment: String::new(),
+            data_manager_type: "TiledShapeStMan".into(),
+            data_manager_group: "FLAG".into(),
+            data_type: CasacoreDataType::TpBool,
+            option: 0,
+            nrdim: 2,
+            shape: Vec::new(),
+            max_length: 0,
+            scalar_default: Default::default(),
+            keywords: RecordValue::default(),
+            is_array: true,
+            primitive_type: Some(PrimitiveType::Bool),
+        };
+        let table_desc = TableDescContents {
+            name: String::new(),
+            version: String::new(),
+            comment: String::new(),
+            table_keywords: RecordValue::default(),
+            private_keywords: RecordValue::default(),
+            columns: vec![col.clone()],
+        };
+        let make_meta = |cube_shape: Vec<usize>, tile_shape: Vec<usize>| {
+            let hdr = TiledStManHeader {
+                big_endian: false,
+                seq_nr: 0,
+                nrrow: 2,
+                col_data_types: vec![CasacoreDataType::TpBool],
+                hypercolumn_name: "FLAG".into(),
+                max_cache_size: 0,
+                nrdim: 3,
+                files: vec![Some(TsmFileInfo {
+                    seq_nr: 0,
+                    length: 8,
+                })],
+                cubes: vec![
+                    TsmCubeInfo {
+                        values: RecordValue::default(),
+                        extensible: false,
+                        cube_shape: vec![],
+                        tile_shape: vec![],
+                        file_seq_nr: -1,
+                        file_offset: 0,
+                    },
+                    TsmCubeInfo {
+                        values: RecordValue::default(),
+                        extensible: true,
+                        cube_shape,
+                        tile_shape,
+                        file_seq_nr: 0,
+                        file_offset: 0,
+                    },
+                ],
+            };
+            let variant = TiledVariant::Shape {
+                default_tile_shape: vec![4, 2, 2],
+                nr_used_row_map: 1,
+                row_map: vec![1],
+                cube_map: vec![1],
+                pos_map: vec![1],
+            };
+            write_tiled_header(&dir.path().join("table.f0"), &variant, &hdr).unwrap();
+            let dm = crate::storage::table_control::DataManagerEntry {
+                type_name: "TiledShapeStMan".into(),
+                seq_nr: 0,
+                data: Vec::new(),
+            };
+            TiledReadMetadata::open(dir.path(), &[dm]).unwrap()
+        };
+
+        let mut session = TileReadSession::new();
+        // 1. Overflowing tile_shape product (8 * 2e9 * 2e9 > u64::MAX) must error in checked_tile_layout.
+        let overflow_meta = make_meta(vec![8, 2, 2], vec![8, 2_000_000_000, 2_000_000_000]);
+        assert!(
+            overflow_meta
+                .load_packed_bool_bits_2d_with_session(
+                    dir.path(),
+                    0,
+                    &[&col],
+                    &table_desc,
+                    0,
+                    &[0, 1],
+                    None,
+                    &mut session,
+                )
+                .is_err()
+        );
+
+        // 2. Truncated file with huge tile channel stride must fail file_len check before resizing scratch.
+        std::fs::write(tsm_data_path(dir.path(), 0, 0), [0u8; 4]).unwrap();
+        let short_meta = make_meta(vec![4, 16, 2], vec![4, 1024 * 1024, 2]);
+        let err = short_meta
+            .load_packed_bool_bits_2d_with_session(
+                dir.path(),
+                0,
+                &[&col],
+                &table_desc,
+                0,
+                &[0, 1],
+                None,
+                &mut session,
+            )
+            .expect_err("short TSM file must fail cleanly");
+        assert!(err.to_string().contains("exceeds TSM file length"), "{err}");
+        assert!(session.packed_scratch.is_empty());
+
+        // 3. usize::MAX row index must return Ok(None) cleanly without panicking.
+        let ok_meta = make_meta(vec![4, 2, 2], vec![4, 2, 2]);
+        assert!(
+            ok_meta
+                .load_packed_bool_bits_2d_with_session(
+                    dir.path(),
+                    0,
+                    &[&col],
+                    &table_desc,
+                    0,
+                    &[usize::MAX],
+                    None,
+                    &mut session,
+                )
+                .unwrap()
+                .is_none()
+        );
     }
 }

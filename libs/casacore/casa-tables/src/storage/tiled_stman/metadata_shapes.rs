@@ -55,8 +55,18 @@ impl TiledReadMetadata {
         let Some([axis0, channels]) = uniform_shape_2d(header, &mapping, rows)? else {
             return Ok(None);
         };
-        let dt = header.col_data_types[target];
-        let col_desc = bound[bound_index];
+        let Some(&dt) = header.col_data_types.get(target) else {
+            return Ok(None);
+        };
+        if !matches!(
+            dt,
+            CasacoreDataType::TpBool | CasacoreDataType::TpFloat | CasacoreDataType::TpComplex
+        ) {
+            return Ok(None);
+        }
+        let Some(&col_desc) = bound.get(bound_index) else {
+            return Ok(None);
+        };
         let shape = [axis0, channels, rows.len()];
         // The first read benefits from coalesced streaming. A later sparse
         // read can warm the shared tiles when the caller revisits this manager.
@@ -95,43 +105,6 @@ impl TiledReadMetadata {
             CasacoreDataType::TpComplex => read_column!(RowChannelComplex32, Complex32),
             _ => Ok(None),
         }
-    }
-
-    pub(crate) fn shape_cell_is_defined(
-        &self,
-        dm_seq_nr: u32,
-        target_col_idx: usize,
-        row_index: usize,
-    ) -> Result<bool, StorageError> {
-        let read_header = self.header(dm_seq_nr)?;
-        if target_col_idx >= read_header.header.col_data_types.len() {
-            return Err(StorageError::FormatMismatch(format!(
-                "tiled column index {target_col_idx} out of range for data manager {dm_seq_nr}"
-            )));
-        }
-        let TiledVariant::Shape {
-            nr_used_row_map,
-            row_map,
-            cube_map,
-            pos_map,
-            ..
-        } = &read_header.variant
-        else {
-            return Err(StorageError::FormatMismatch(format!(
-                "metadata-only array-cell definedness requires TiledShapeStMan Shape variant for data manager {dm_seq_nr}"
-            )));
-        };
-        Ok(shape_row_location(
-            &read_header.header,
-            &ShapeRowMapping {
-                nr_used_row_map: *nr_used_row_map,
-                row_map,
-                cube_map,
-                pos_map,
-            },
-            row_index,
-        )?
-        .is_some())
     }
 
     pub(crate) fn array_shapes(
@@ -237,15 +210,22 @@ pub(super) fn row_location(
             let Some(cube) = header.cubes.first() else {
                 return Ok(None);
             };
-            if let Some(&cube_rows) = cube.cube_shape.last()
-                && row >= cube_rows
-            {
+            if cube.file_seq_nr < 0 {
+                return Ok(None);
+            }
+            let Some(&cube_rows) = cube.cube_shape.last() else {
+                return Ok(None);
+            };
+            if row >= cube_rows {
                 return Ok(None);
             }
             Ok(Some((0, row)))
         }
         TiledVariant::Cell { .. } => {
-            if row >= header.cubes.len() {
+            let Some(cube) = header.cubes.get(row) else {
+                return Ok(None);
+            };
+            if cube.file_seq_nr < 0 || cube.cube_shape.is_empty() {
                 return Ok(None);
             }
             Ok(Some((row, 0)))
@@ -256,60 +236,192 @@ pub(super) fn row_location(
             cube_map,
             pos_map,
             ..
-        } => {
-            let Some((cube_index, position)) = shape_row_location(
-                header,
-                &ShapeRowMapping {
-                    nr_used_row_map: *nr_used_row_map,
-                    row_map,
-                    cube_map,
-                    pos_map,
-                },
-                row,
-            )?
-            else {
-                return Ok(None);
-            };
-            let cube = &header.cubes[cube_index];
-            if let Some(&cube_rows) = cube.cube_shape.last()
-                && position >= cube_rows
-            {
-                return Ok(None);
-            }
-            Ok(Some((cube_index, position)))
-        }
+        } => shape_row_location(
+            header,
+            &ShapeRowMapping {
+                nr_used_row_map: *nr_used_row_map,
+                row_map,
+                cube_map,
+                pos_map,
+            },
+            row,
+        ),
         TiledVariant::Data {
             row_map,
             cube_map,
             pos_map,
             ..
-        } => {
-            if row_map.len() != cube_map.len() || row_map.len() != pos_map.len() {
-                return Err(StorageError::FormatMismatch(
-                    "invalid TiledDataStMan row-map lengths".to_string(),
-                ));
-            }
-            let Some(chunk) = row_map
-                .partition_point(|&start| start <= row as u64)
-                .checked_sub(1)
-            else {
-                return Ok(None);
-            };
-            let cube_index = cube_map[chunk] as usize;
-            let Some(cube) = header.cubes.get(cube_index) else {
-                return Ok(None);
-            };
-            let position = (pos_map[chunk] as usize)
-                .checked_add(row - row_map[chunk] as usize)
-                .ok_or_else(|| {
-                    StorageError::FormatMismatch("tiled row position overflows usize".to_string())
-                })?;
-            if let Some(&cube_rows) = cube.cube_shape.last()
-                && position >= cube_rows
-            {
-                return Ok(None);
-            }
-            Ok(Some((cube_index, position)))
+        } => data_row_location(header, row_map, cube_map, pos_map, row),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_cube(cube_shape: Vec<usize>, tile_shape: Vec<usize>, file_seq_nr: i32) -> TsmCubeInfo {
+        TsmCubeInfo {
+            values: RecordValue::default(),
+            extensible: true,
+            cube_shape,
+            tile_shape,
+            file_seq_nr,
+            file_offset: 0,
         }
+    }
+
+    fn test_header(cubes: Vec<TsmCubeInfo>) -> TiledStManHeader {
+        TiledStManHeader {
+            big_endian: false,
+            seq_nr: 0,
+            nrrow: 4,
+            col_data_types: vec![CasacoreDataType::TpFloat],
+            hypercolumn_name: "DATA".into(),
+            max_cache_size: 0,
+            nrdim: 3,
+            files: Vec::new(),
+            cubes,
+        }
+    }
+
+    #[test]
+    fn row_location_rejects_empty_unbacked_and_unsorted_data_maps() {
+        let col_variant = TiledVariant::Column {
+            default_tile_shape: vec![2, 2, 1],
+        };
+        let empty_col = test_header(vec![test_cube(vec![], vec![], 0)]);
+        assert_eq!(row_location(&col_variant, &empty_col, 0).unwrap(), None);
+        let unbacked_col = test_header(vec![test_cube(vec![2, 2, 4], vec![2, 2, 1], -1)]);
+        assert_eq!(row_location(&col_variant, &unbacked_col, 0).unwrap(), None);
+
+        let cell_variant = TiledVariant::Cell {
+            default_tile_shape: vec![2, 2],
+        };
+        let cell_hdr = test_header(vec![
+            test_cube(vec![], vec![], 0),
+            test_cube(vec![2, 2], vec![2, 2], -1),
+            test_cube(vec![2, 2], vec![2, 2], 0),
+        ]);
+        assert_eq!(row_location(&cell_variant, &cell_hdr, 0).unwrap(), None);
+        assert_eq!(row_location(&cell_variant, &cell_hdr, 1).unwrap(), None);
+        assert_eq!(
+            row_location(&cell_variant, &cell_hdr, 2).unwrap(),
+            Some((2, 0))
+        );
+
+        // Non-monotonic row_map ([10, 10, 0, 20], row=5 -> chunk=2 where row_map[1]=10 > row_map[2]=0)
+        // must fail cleanly instead of returning a bogus mapping or panicking.
+        let unsorted_data = TiledVariant::Data {
+            nrrow_last: 10,
+            row_map: vec![10, 10, 0, 20],
+            cube_map: vec![0, 0, 0, 0],
+            pos_map: vec![0, 0, 0, 0],
+        };
+        let data_hdr = test_header(vec![test_cube(vec![2, 2, 4], vec![2, 2, 1], 0)]);
+        assert!(row_location(&unsorted_data, &data_hdr, 5).is_err());
+
+        let empty_data = TiledVariant::Data {
+            nrrow_last: 4,
+            row_map: vec![0],
+            cube_map: vec![0],
+            pos_map: vec![0],
+        };
+        let empty_data_hdr = test_header(vec![test_cube(vec![], vec![], 0)]);
+        assert_eq!(row_location(&empty_data, &empty_data_hdr, 0).unwrap(), None);
+
+        #[cfg(target_pointer_width = "64")]
+        {
+            let shape_variant = TiledVariant::Shape {
+                default_tile_shape: vec![2, 2, 1],
+                nr_used_row_map: 1,
+                row_map: vec![3],
+                cube_map: vec![1],
+                pos_map: vec![3],
+            };
+            let shape_hdr = test_header(vec![
+                test_cube(vec![], vec![], -1),
+                test_cube(vec![2, 2, 4], vec![2, 2, 1], 0),
+            ]);
+            assert_eq!(
+                row_location(&shape_variant, &shape_hdr, (u32::MAX as usize) + 1).unwrap(),
+                None
+            );
+            assert_eq!(
+                row_location(&shape_variant, &shape_hdr, usize::MAX).unwrap(),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn load_uniform_2d_does_not_poison_packed_read_seen_for_unsupported_type() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hdr = TiledStManHeader {
+            col_data_types: vec![CasacoreDataType::TpDouble],
+            ..test_header(vec![
+                test_cube(vec![], vec![], -1),
+                test_cube(vec![2, 3, 2], vec![2, 3, 1], 0),
+            ])
+        };
+        let variant = TiledVariant::Shape {
+            default_tile_shape: vec![2, 3, 1],
+            nr_used_row_map: 1,
+            row_map: vec![1],
+            cube_map: vec![1],
+            pos_map: vec![1],
+        };
+        write_tiled_header(&dir.path().join("table.f0"), &variant, &hdr).expect("write hdr");
+        let dm = DataManagerEntry {
+            type_name: "TiledShapeStMan".into(),
+            seq_nr: 0,
+            data: Vec::new(),
+        };
+        let meta = TiledReadMetadata::open(dir.path(), &[dm]).expect("open metadata");
+        let col = ColumnDescContents {
+            class_name: String::new(),
+            col_name: "DATA".into(),
+            comment: String::new(),
+            data_manager_type: "TiledShapeStMan".into(),
+            data_manager_group: "DATA".into(),
+            data_type: CasacoreDataType::TpDouble,
+            option: 0,
+            nrdim: 2,
+            shape: Vec::new(),
+            max_length: 0,
+            scalar_default: Default::default(),
+            keywords: RecordValue::default(),
+            is_array: true,
+            primitive_type: Some(PrimitiveType::Float64),
+        };
+        let table_desc = TableDescContents {
+            name: String::new(),
+            version: String::new(),
+            comment: String::new(),
+            table_keywords: RecordValue::default(),
+            private_keywords: RecordValue::default(),
+            columns: vec![col.clone()],
+        };
+        let loaded = meta
+            .load_uniform_2d(
+                dir.path(),
+                0,
+                &[&col],
+                &table_desc,
+                0,
+                Packed2DSelection {
+                    rows: &[0, 1],
+                    widen_complex: false,
+                },
+            )
+            .expect("unsupported dtype returns Ok(None)");
+        assert!(loaded.is_none());
+        assert!(
+            meta.header(0)
+                .expect("header")
+                .packed_read_seen
+                .get()
+                .is_none(),
+            "declined unsupported dtype must not set packed_read_seen"
+        );
     }
 }

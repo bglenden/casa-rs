@@ -25,8 +25,9 @@
 //! binding order, by the earlier casa-rs: opened and saved with this one, it
 //! keeps the exchanged cells (#764 review). A hypercolumn of one column, as
 //! the MeasurementSet writers lay out every column, is unaffected. casacore
-//! allows id columns only in a `TiledDataStMan`; the other managers may
-//! have coordinate columns, which casa-rs refuses to read.
+//! allows id columns only in a `TiledDataStMan`; all tiled managers may
+//! have coordinate columns, which casa-rs validates and reads from each
+//! hypercube's values record.
 //!
 //! # C++ reference
 //!
@@ -45,7 +46,7 @@ use super::super::StorageError;
 use super::super::data_type::CasacoreDataType;
 use super::super::hypercolumn::HYPERCOLUMN_PREFIX;
 use super::super::table_control::{ColumnDescContents, PlainColumnEntry, TableDescContents};
-use super::{TiledStManHeader, TiledVariant, compute_tile_layout, tile_element_size};
+use super::{TiledStManHeader, TiledVariant, checked_tile_layout, tile_element_size};
 
 /// Role of a bound column in a tiled storage manager.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,10 +79,10 @@ impl TileColumns<'_> {
     }
 }
 
-/// One past the last of `rows`, the rows a read or patch of them reaches;
-/// none for no rows.
+/// One past the last of `rows`, saturating at `usize::MAX`, the rows a read or
+/// patch of them reaches; none for no rows.
 pub(super) fn rows_reached(rows: &[usize]) -> usize {
-    rows.iter().max().map_or(0, |&row| row + 1)
+    rows.iter().max().map_or(0, |&row| row.saturating_add(1))
 }
 
 struct HypercolumnDef {
@@ -305,7 +306,7 @@ fn assign_coord_roles(
             )));
         }
         if axis < cell_ndim {
-            if !col_desc.is_array || (col_desc.nrdim != 1 && col_desc.nrdim > 0) {
+            if !col_desc.is_array || (col_desc.nrdim != 1 && col_desc.nrdim >= 0) {
                 return Err(StorageError::FormatMismatch(format!(
                     "hypercolumn {} vector coordinate column '{name}' on axis {axis} must be a 1-D array column",
                     header.hypercolumn_name
@@ -340,7 +341,7 @@ fn check_data_column_axes(
     let refusal = match column.nrdim {
         0 => "a scalar data column; scalar tiled data is not supported",
         nrdim if nrdim < 0 => "a data column with no fixed dimensionality, which is not supported",
-        nrdim if header.nrdim as i32 != nrdim + 1 => {
+        nrdim if i64::from(header.nrdim) != i64::from(nrdim) + 1 => {
             "more than one row axis for its cells, which is not supported"
         }
         _ => return Ok(()),
@@ -371,8 +372,15 @@ pub(super) fn column_target<'h>(
     };
     let bound: Vec<&ColumnDescContents> = bound_cols
         .iter()
-        .map(|(desc_idx, _)| &table_desc.columns[*desc_idx])
-        .collect();
+        .map(|(desc_idx, _)| {
+            table_desc.columns.get(*desc_idx).ok_or_else(|| {
+                StorageError::FormatMismatch(format!(
+                    "tiled column desc index {desc_idx} out of range for table description ({} columns)",
+                    table_desc.columns.len()
+                ))
+            })
+        })
+        .collect::<Result<_, _>>()?;
     let tiles = tile_columns(
         variant,
         header,
@@ -406,9 +414,12 @@ pub(super) fn tile_target<'h>(
     match tiles.roles[bound_col_idx] {
         TiledColumnRole::Data(tile) => Ok((tiles.header, tile)),
         TiledColumnRole::Coord { .. } | TiledColumnRole::Id => {
+            let col_name = table_desc
+                .columns
+                .get(target_desc_idx)
+                .map_or("<unknown>", |desc| desc.col_name.as_str());
             Err(StorageError::FormatMismatch(format!(
-                "column '{}' is a {} id or coordinate column, not a tiled data column",
-                table_desc.columns[target_desc_idx].col_name,
+                "column '{col_name}' is a {} id or coordinate column, not a tiled data column",
                 variant.manager_name()
             )))
         }
@@ -434,21 +445,35 @@ pub(super) fn tile_order(
     types: &[CasacoreDataType],
     private_keywords: &RecordValue,
 ) -> Result<Vec<usize>, StorageError> {
-    let order = match hypercolumn_definition(hypercolumn, private_keywords)? {
-        Some(def) => def
-            .data
-            .iter()
-            .map(|name| {
-                names.iter().position(|bound| bound == name).ok_or_else(|| {
+    if names.len() != types.len() {
+        return Err(StorageError::FormatMismatch(format!(
+            "hypercolumn {hypercolumn} column count ({}) disagrees with type count ({})",
+            names.len(),
+            types.len()
+        )));
+    }
+    let order =
+        match hypercolumn_definition(hypercolumn, private_keywords)? {
+            Some(def) => {
+                let mut order = Vec::with_capacity(def.data.len());
+                for name in &def.data {
+                    let pos = names.iter().position(|bound| bound == name).ok_or_else(|| {
                     StorageError::FormatMismatch(format!(
                         "hypercolumn {hypercolumn} data column '{name}' is not bound to its \
                          tiled manager"
                     ))
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-        None => (0..names.len()).collect(),
-    };
+                })?;
+                    if order.contains(&pos) {
+                        return Err(StorageError::FormatMismatch(format!(
+                            "hypercolumn {hypercolumn} lists data column '{name}' more than once"
+                        )));
+                    }
+                    order.push(pos);
+                }
+                order
+            }
+            None => (0..names.len()).collect(),
+        };
     Ok(sort_tile_order(order, types))
 }
 
@@ -459,14 +484,29 @@ pub(super) fn bound_tile_layout(
     types: &[CasacoreDataType],
     order: &[usize],
     tile_shape: &[usize],
-) -> (usize, Vec<usize>) {
-    let tile_types: Vec<CasacoreDataType> = order.iter().map(|&column| types[column]).collect();
-    let (bucket_size, tile_offsets) = compute_tile_layout(&tile_types, tile_shape);
+) -> Result<(usize, Vec<usize>), StorageError> {
+    if tile_shape.contains(&0) {
+        return Err(StorageError::FormatMismatch(format!(
+            "tile shape {tile_shape:?} must have positive extents"
+        )));
+    }
+    let tile_types: Vec<CasacoreDataType> = order
+        .iter()
+        .map(|&column| {
+            types.get(column).copied().ok_or_else(|| {
+                StorageError::FormatMismatch(format!(
+                    "tile column index {column} out of bounds for {} bound columns",
+                    types.len()
+                ))
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    let (bucket_size, tile_offsets) = checked_tile_layout(&tile_types, tile_shape)?;
     let mut offsets = vec![0; types.len()];
     for (tile, &column) in order.iter().enumerate() {
         offsets[column] = tile_offsets[tile];
     }
-    (bucket_size, offsets)
+    Ok((bucket_size, offsets))
 }
 
 /// The tile order of the columns a casa-rs writer stores in one tiled
@@ -1063,5 +1103,105 @@ mod tests {
             matches!(tiles.header, Cow::Borrowed(_)),
             "an identity order borrows"
         );
+    }
+
+    #[test]
+    fn rows_reached_saturates_on_usize_max_and_still_rejects_empty_legacy_headers() {
+        assert_eq!(rows_reached(&[]), 0);
+        assert_eq!(rows_reached(&[0]), 1);
+        assert_eq!(rows_reached(&[usize::MAX]), usize::MAX);
+
+        let shape = TiledVariant::Shape {
+            default_tile_shape: Vec::new(),
+            nr_used_row_map: 0,
+            row_map: Vec::new(),
+            cube_map: Vec::new(),
+            pos_map: Vec::new(),
+        };
+        let empty = TiledStManHeader {
+            nrrow: 0,
+            col_data_types: Vec::new(),
+            cubes: Vec::new(),
+            ..header(&[])
+        };
+        let data = column("data", CasacoreDataType::TpFloat, 2);
+        assert!(
+            tile_columns(
+                &shape,
+                Cow::Borrowed(&empty),
+                &[&data],
+                &undefined(),
+                rows_reached(&[usize::MAX]),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn check_data_column_axes_handles_i32_max_and_high_u32_without_overflow() {
+        let mut hdr = header(&[CasacoreDataType::TpFloat]);
+        let col_max = column("data", CasacoreDataType::TpFloat, i32::MAX);
+        assert!(tile_columns(&DATA, Cow::Borrowed(&hdr), &[&col_max], &undefined(), 1).is_err());
+
+        hdr.nrdim = (i32::MAX as u32) + 2;
+        let col_2d = column("data", CasacoreDataType::TpFloat, 2);
+        assert!(tile_columns(&DATA, Cow::Borrowed(&hdr), &[&col_2d], &undefined(), 1).is_err());
+    }
+
+    #[test]
+    fn column_target_tile_order_and_bound_tile_layout_reject_corrupt_inputs() {
+        let hdr = header(&[CasacoreDataType::TpFloat]);
+        let entry = PlainColumnEntry {
+            original_name: "data".into(),
+            dm_seq_nr: 0,
+            is_array: true,
+        };
+        // Out-of-bounds descriptor index in bound_cols returns Err instead of panicking.
+        assert!(
+            column_target(
+                &DATA,
+                Cow::Borrowed(&hdr),
+                &undefined(),
+                &[(99, &entry)],
+                99,
+                (0, &[0]),
+            )
+            .is_err()
+        );
+
+        // tile_order rejects length mismatch and duplicate data column names.
+        let desc_dup = defining(&["a", "a"], &[]);
+        assert!(
+            tile_order(
+                "TiledData",
+                &["a"],
+                &[CasacoreDataType::TpFloat, CasacoreDataType::TpFloat],
+                &undefined().private_keywords,
+            )
+            .is_err()
+        );
+        assert!(
+            tile_order(
+                "TiledData",
+                &["a"],
+                &[CasacoreDataType::TpFloat],
+                &desc_dup.private_keywords,
+            )
+            .is_err()
+        );
+
+        // bound_tile_layout rejects zero tile extents, overflow, unsupported types, and OOB order.
+        assert!(bound_tile_layout(&[CasacoreDataType::TpFloat], &[0], &[2, 0]).is_err());
+        assert!(bound_tile_layout(&[CasacoreDataType::TpFloat], &[0], &[usize::MAX, 2]).is_err());
+        assert!(bound_tile_layout(&[CasacoreDataType::TpString], &[0], &[2, 2]).is_err());
+        assert!(bound_tile_layout(&[CasacoreDataType::TpFloat], &[5], &[2, 2]).is_err());
+
+        // Vector coordinate column with corrupt is_array=true && nrdim=0 is refused.
+        let mut bad_coord = column("freq", CasacoreDataType::TpDouble, 0);
+        bad_coord.is_array = true;
+        let data = column("data", CasacoreDataType::TpFloat, 2);
+        let desc = defining_with_coord("TiledData", 3, &["data"], &["", "freq", ""], &[]);
+        let hdr2 = header(&[CasacoreDataType::TpFloat, CasacoreDataType::TpDouble]);
+        assert!(tile_columns(&DATA, Cow::Borrowed(&hdr2), &[&data, &bad_coord], &desc, 1).is_err());
     }
 }
