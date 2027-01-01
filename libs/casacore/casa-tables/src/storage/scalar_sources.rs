@@ -670,7 +670,9 @@ mod tests {
 
         assert!(reader.value(usize::MAX).is_err());
         let mut encoded = Vec::new();
-        assert!(reader.read_encoded(2..1, false, &mut encoded).is_err());
+        #[allow(clippy::reversed_empty_ranges)]
+        let inverted = 2..1;
+        assert!(reader.read_encoded(inverted, false, &mut encoded).is_err());
         // Sequential read after rejected inverted range must still read row 0 cleanly.
         assert_eq!(reader.value(0).unwrap(), Some(ScalarValue::Int32(10)));
         assert_eq!(reader.value(1).unwrap(), Some(ScalarValue::Int32(20)));
@@ -689,7 +691,7 @@ mod tests {
         assert!(
             override_columns_for_group(
                 DataManagerKind::StandardStMan,
-                &[id.clone()],
+                std::slice::from_ref(&id),
                 &overrides,
                 1,
                 &base_rows,

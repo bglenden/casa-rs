@@ -973,8 +973,8 @@ pub(super) fn blosc_blocks_file_span(
 
 fn parse_bstarts(raw: &[u8], bstarts_end: usize, cbytes: usize) -> Option<Vec<usize>> {
     let mut bstarts = Vec::with_capacity(raw.len() / 4);
-    for chunk in raw.chunks_exact(4) {
-        let off = i32::from_le_bytes(chunk.try_into().expect("4 bytes"));
+    for &chunk in raw.as_chunks::<4>().0 {
+        let off = i32::from_le_bytes(chunk);
         if off < 0 {
             return None;
         }
