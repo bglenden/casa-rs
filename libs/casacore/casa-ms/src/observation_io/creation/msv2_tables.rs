@@ -219,7 +219,7 @@ pub(super) fn populate(
     )?;
     let mut polarizations: Vec<&[Correlation]> = Vec::new();
     let mut descriptions: Vec<(i32, usize)> = Vec::new();
-    let mut keys: Vec<(usize, &str, u32)> = Vec::new();
+    let mut keys: BTreeSet<(usize, &str, u32)> = BTreeSet::new();
     let mut layout = Layout {
         data_description: Vec::new(),
         spectral_window: Vec::new(),
@@ -252,29 +252,31 @@ pub(super) fn populate(
                 descriptions.push((window, polarization));
                 descriptions.len() - 1
             });
-        keys.push(key(description));
-        layout.data_description.push(description as i32);
+        keys.insert(key(description));
+        let description_id = i32::try_from(description)
+            .map_err(|_| request_error("DATA_DESCRIPTION row index overflows i32"))?;
+        layout.data_description.push(description_id);
         layout.spectral_window.push(window);
     }
     feeds(ms, catalogue, &layout.spectral_window, time_range)?;
     let receptors = feed_receptors(catalogue)?;
+    let pol_table = subtable_mut(ms, SubtableId::Polarization).map_err(storage)?;
     for correlations in &polarizations {
-        polarization(ms, correlations, receptors)?;
+        polarization(pol_table, correlations, receptors)?;
     }
+    let dd_table = subtable_mut(ms, SubtableId::DataDescription).map_err(storage)?;
     for (window, polarization) in &descriptions {
-        subtable_mut(ms, SubtableId::DataDescription)
-            .and_then(|table| {
-                table
-                    .add_row(row_from_defs(
-                        schema::data_description::REQUIRED_COLUMNS,
-                        &[
-                            ("SPECTRAL_WINDOW_ID", i(*window)),
-                            ("POLARIZATION_ID", i(*polarization as i32)),
-                            ("FLAG_ROW", b(false)),
-                        ],
-                    ))
-                    .map_err(Into::into)
-            })
+        let polarization_id = i32::try_from(*polarization)
+            .map_err(|_| request_error("POLARIZATION row index overflows i32"))?;
+        dd_table
+            .add_row(row_from_defs(
+                schema::data_description::REQUIRED_COLUMNS,
+                &[
+                    ("SPECTRAL_WINDOW_ID", i(*window)),
+                    ("POLARIZATION_ID", i(polarization_id)),
+                    ("FLAG_ROW", b(false)),
+                ],
+            ))
             .map_err(storage)?;
     }
     Ok((layout, notes))
@@ -301,6 +303,13 @@ fn antennas(
             .dish_diameter
             .get_value_in(&metres)
             .map_err(|_| request_error("a dish diameter is not a length"))?;
+        if !diameter.is_finite() {
+            return Err(request_error("ANTENNA DISH_DIAMETER is not finite"));
+        }
+        let position = antenna.position.as_itrf();
+        if !position.iter().all(|coord| coord.is_finite()) {
+            return Err(request_error("ANTENNA POSITION is not finite"));
+        }
         let flagged = notes.or(antenna.flagged, "ANTENNA FLAG_ROW", || false);
         let row = row_from_defs(
             schema::antenna::REQUIRED_COLUMNS,
@@ -309,7 +318,7 @@ fn antennas(
                 ("STATION", s(&antenna.station)),
                 ("TYPE", s("GROUND-BASED")),
                 ("MOUNT", s(&antenna.mount)),
-                ("POSITION", f64_array(&antenna.position.as_itrf(), vec![3])),
+                ("POSITION", f64_array(&position, vec![3])),
                 ("OFFSET", f64_array(&[0.0; 3], vec![3])),
                 ("DISH_DIAMETER", f(diameter)),
                 ("FLAG_ROW", b(flagged)),
@@ -348,10 +357,35 @@ fn feeds(
         .zip(windows)
         .zip(&named)
         .map(|((entry, window), named)| (*window, named.as_slice(), &entry.receptors));
-    for (antenna, window, receptors) in feed_plan(catalogue.antennas.len(), partitions)? {
-        feed_row(ms, antenna, window, receptors, time_range)?;
+    let plan = feed_plan(catalogue.antennas.len(), partitions)?;
+    let table = subtable_mut(ms, SubtableId::Feed).map_err(storage)?;
+    for (antenna, window, receptors) in plan {
+        feed_row(table, antenna, window, receptors, time_range)?;
     }
     Ok(())
+}
+
+fn receptor_angles_rad(own: &Receptors) -> Result<Vec<f64>, ObservationError> {
+    if own.angles.len() != own.types.len() {
+        return Err(request_error(format!(
+            "FEED RECEPTOR_ANGLE length ({}) does not match POLARIZATION_TYPE ({})",
+            own.angles.len(),
+            own.types.len()
+        )));
+    }
+    let radians = Unit::new("rad").expect("radians");
+    own.angles
+        .iter()
+        .map(|angle| {
+            let value = angle
+                .get_value_in(&radians)
+                .map_err(|_| request_error("a receptor angle is not an angle"))?;
+            if !value.is_finite() {
+                return Err(request_error("a receptor angle is not finite"));
+            }
+            Ok(value)
+        })
+        .collect()
 }
 
 /// The `FEED` rows (antenna, window, receptors) of `antennas` antennas that
@@ -379,7 +413,13 @@ fn feed_plan<'a>(
     // Each antenna's receptors in each window it appears in.
     let mut seen: Vec<Vec<(i32, Option<&Receptors>)>> = vec![Vec::new(); antennas];
     for (window, named, receptors) in partitions {
-        for antenna in named.iter().chain(receptors.keys()) {
+        for own_receptors in receptors.values() {
+            receptor_angles_rad(own_receptors)?;
+        }
+        let partition_antennas = receptors
+            .keys()
+            .chain(named.iter().filter(|id| !receptors.contains_key(id)));
+        for antenna in partition_antennas {
             let Some(own) = seen.get_mut(antenna.0 as usize) else {
                 return Err(request_error("receptors of an antenna the catalogue lacks"));
             };
@@ -424,25 +464,34 @@ fn feed_plan<'a>(
 
 /// One `FEED` row: antenna `index`'s feed 0 in spectral window `window`.
 fn feed_row(
-    ms: &mut MeasurementSet,
+    table: &mut casa_tables::Table,
     index: usize,
     window: i32,
     own: &Receptors,
     time_range: [f64; 2],
 ) -> Result<(), ObservationError> {
-    let radians = Unit::new("rad").expect("radians");
+    if !time_range[0].is_finite() || !time_range[1].is_finite() {
+        return Err(request_error("FEED time range is not finite"));
+    }
+    let interval = time_range[1] - time_range[0];
+    let midpoint = 0.5 * time_range[0] + 0.5 * time_range[1];
+    if !interval.is_finite() || !midpoint.is_finite() {
+        return Err(request_error("FEED TIME or INTERVAL is not finite"));
+    }
+    let antenna_id =
+        i32::try_from(index).map_err(|_| request_error("FEED ANTENNA_ID overflows i32"))?;
     let receptors = own.types.len();
-    let angles = own
-        .angles
-        .iter()
-        .map(|angle| {
-            angle
-                .get_value_in(&radians)
-                .map_err(|_| request_error("a receptor angle is not an angle"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let num_receptors =
+        i32::try_from(receptors).map_err(|_| request_error("FEED NUM_RECEPTORS overflows i32"))?;
+    let offset_len = receptors
+        .checked_mul(2)
+        .ok_or_else(|| request_error("FEED BEAM_OFFSET size overflows"))?;
+    let matrix_len = receptors
+        .checked_mul(receptors)
+        .ok_or_else(|| request_error("FEED POL_RESPONSE size overflows"))?;
+    let angles = receptor_angles_rad(own)?;
     let types: Vec<&str> = own.types.iter().map(String::as_str).collect();
-    let identity: Vec<Complex32> = (0..receptors * receptors)
+    let identity: Vec<Complex32> = (0..matrix_len)
         .map(|k| {
             if k % (receptors + 1) == 0 {
                 Complex32::new(1.0, 0.0)
@@ -454,15 +503,15 @@ fn feed_row(
     let row = row_from_defs(
         schema::feed::REQUIRED_COLUMNS,
         &[
-            ("ANTENNA_ID", i(index as i32)),
+            ("ANTENNA_ID", i(antenna_id)),
             ("BEAM_ID", i(-1)),
             (
                 "BEAM_OFFSET",
-                f64_array(&vec![0.0; 2 * receptors], vec![2, receptors]),
+                f64_array(&vec![0.0; offset_len], vec![2, receptors]),
             ),
             ("FEED_ID", i(0)),
-            ("INTERVAL", f(time_range[1] - time_range[0])),
-            ("NUM_RECEPTORS", i(receptors as i32)),
+            ("INTERVAL", f(interval)),
+            ("NUM_RECEPTORS", i(num_receptors)),
             (
                 "POL_RESPONSE",
                 complex_array(&identity, vec![receptors, receptors]),
@@ -471,12 +520,10 @@ fn feed_row(
             ("POSITION", f64_array(&[0.0; 3], vec![3])),
             ("RECEPTOR_ANGLE", f64_array(&angles, vec![receptors])),
             ("SPECTRAL_WINDOW_ID", i(window)),
-            ("TIME", f(0.5 * (time_range[0] + time_range[1]))),
+            ("TIME", f(midpoint)),
         ],
     );
-    subtable_mut(ms, SubtableId::Feed)
-        .and_then(|table| table.add_row(row).map_err(Into::into))
-        .map_err(storage)
+    table.add_row(row).map_err(storage)
 }
 
 /// The receptors a correlation product correlates, by their positions in
@@ -503,28 +550,33 @@ fn receptor_pair(
         }
     };
     let position = |label: &str| {
-        receptors
+        let index = receptors
             .iter()
             .position(|receptor| receptor.eq_ignore_ascii_case(label))
-            .map(|index| index as i32)
             .ok_or(ObservationError::Unsupported {
                 what: "writing an MSv2 correlation product of a receptor the feeds lack",
-            })
+            })?;
+        i32::try_from(index).map_err(|_| request_error("FEED receptor index overflows i32"))
     };
     Ok([position(first)?, position(second)?])
 }
 
 fn polarization(
-    ms: &mut MeasurementSet,
+    table: &mut casa_tables::Table,
     correlations: &[Correlation],
     receptors: &[String],
 ) -> Result<(), ObservationError> {
     let count = correlations.len();
+    let num_corr =
+        i32::try_from(count).map_err(|_| request_error("POLARIZATION NUM_CORR overflows i32"))?;
+    let products_len = count
+        .checked_mul(2)
+        .ok_or_else(|| request_error("POLARIZATION CORR_PRODUCT size overflows"))?;
     let types: Vec<i32> = correlations
         .iter()
         .map(|correlation| correlation.casacore_code())
         .collect();
-    let mut products = vec![0; 2 * count];
+    let mut products = vec![0; products_len];
     for (index, correlation) in correlations.iter().enumerate() {
         let [first, second] = receptor_pair(*correlation, receptors)?;
         products[index] = first;
@@ -533,15 +585,13 @@ fn polarization(
     let row = row_from_defs(
         schema::polarization::REQUIRED_COLUMNS,
         &[
-            ("NUM_CORR", i(count as i32)),
+            ("NUM_CORR", i(num_corr)),
             ("CORR_TYPE", i32_array(&types, vec![count])),
             ("CORR_PRODUCT", i32_array(&products, vec![2, count])),
             ("FLAG_ROW", b(false)),
         ],
     );
-    subtable_mut(ms, SubtableId::Polarization)
-        .and_then(|table| table.add_row(row).map_err(Into::into))
-        .map_err(storage)
+    table.add_row(row).map_err(storage)
 }
 
 #[cfg(test)]
@@ -678,5 +728,305 @@ mod tests {
             .is_err(),
             "one window, two sets"
         );
+    }
+
+    #[test]
+    fn feed_plan_and_feed_row_reject_malformed_receptors_and_non_finite_times() {
+        use super::{feed_row, receptor_angles_rad};
+        use crate::MeasurementSet;
+        use crate::builder::MeasurementSetBuilder;
+        use crate::schema::SubtableId;
+        use crate::subtable_rows::subtable_mut;
+        use casa_observation::ObservationError;
+
+        // Mismatched POLARIZATION_TYPE / RECEPTOR_ANGLE lengths return InvalidRequest (no panic).
+        let mismatched = Receptors {
+            types: vec!["X".into(), "Y".into()],
+            angles: vec![Quantity::new(0.0, "rad").unwrap()],
+        };
+        assert!(matches!(
+            receptor_angles_rad(&mismatched),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        // Single partition with antenna in both named and receptors with NaN angle
+        // reports InvalidRequest (not a spurious multi-partition receptor clash).
+        let nan_receptors = BTreeMap::from([(
+            AntennaId(0),
+            Receptors {
+                types: vec!["X".into()],
+                angles: vec![Quantity::new(f64::NAN, "rad").unwrap()],
+            },
+        )]);
+        let single = [named(0, nan_receptors)];
+        assert!(matches!(
+            feed_plan(2, single.iter().map(|(w, a, own)| (*w, a.as_slice(), own))),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        // Non-finite time_range is rejected; large finite equal times keep finite midpoint.
+        let dir = tempfile::tempdir().unwrap();
+        let mut ms =
+            MeasurementSet::create_staged(dir.path(), MeasurementSetBuilder::new()).unwrap();
+        let table = subtable_mut(&mut ms, SubtableId::Feed).unwrap();
+        let valid = Receptors {
+            types: vec!["X".into(), "Y".into()],
+            angles: vec![Quantity::new(0.0, "rad").unwrap(); 2],
+        };
+        assert!(matches!(
+            feed_row(table, 0, -1, &valid, [f64::NAN, 1.0]),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+        assert!(matches!(
+            feed_row(table, 0, -1, &valid, [-1.0e308, 1.0e308]),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+        feed_row(table, 0, -1, &valid, [1.0e308, 1.0e308]).unwrap();
+        assert_eq!(table.row_count(), 1);
+    }
+
+    #[test]
+    fn antennas_reject_non_finite_position_and_diameter() {
+        use super::{Notes, antennas};
+        use crate::MeasurementSet;
+        use crate::builder::MeasurementSetBuilder;
+        use casa_core::measures::position::MPosition;
+        use casa_observation::{AntennaEntry, Catalogue, ObservationError};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut ms =
+            MeasurementSet::create_staged(dir.path(), MeasurementSetBuilder::new()).unwrap();
+        let mut notes = Notes::default();
+        let mut cat = Catalogue::default();
+        cat.antennas.push(AntennaEntry {
+            name: "A0".into(),
+            station: "S0".into(),
+            position: MPosition::new_itrf(f64::NAN, 0.0, 0.0),
+            mount: "ALT-AZ".into(),
+            dish_diameter: Quantity::new(25.0, "m").unwrap(),
+            flagged: None,
+        });
+        assert!(matches!(
+            antennas(&mut ms, &cat, &mut notes),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        cat.antennas[0].position = MPosition::new_itrf(1.0, 2.0, 3.0);
+        cat.antennas[0].dish_diameter = Quantity::new(f64::INFINITY, "m").unwrap();
+        assert!(matches!(
+            antennas(&mut ms, &cat, &mut notes),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+    }
+
+    #[test]
+    fn main_rows_helpers_reject_partition_mismatches_overflow_and_bad_push_inputs() {
+        use super::super::msv2_rows::{
+            BaselineOrder, ColumnSource, MainRows, Occupancy, Placement, RowMap, Spans, StateIds,
+            array_columns, write_plan,
+        };
+        use super::super::msv2_writer::Msv2MainWriter;
+        use super::Layout;
+        use crate::observation_io::creation::PaddingRows;
+        use casa_core::measures::frequency::FrequencyRef;
+        use casa_core::measures::{EpochRef, MjdHighPrec};
+        use casa_observation::{
+            Catalogue, ObservationError, ObservationId, PartitionEntry, WindowId,
+        };
+
+        let mut cat = Catalogue::default();
+        cat.partitions.push(PartitionEntry {
+            spectral_window: "spw0".into(),
+            window: WindowId(0),
+            frequencies_hz: vec![1.0e9],
+            frequency_frame: FrequencyRef::TOPO,
+            channel_widths_hz: vec![1.0e6],
+            correlations: vec![Correlation::XX, Correlation::YY],
+            intents: Vec::new(),
+            observation: ObservationId(0),
+            feeds: None,
+            fields: Vec::new(),
+            scans: Vec::new(),
+            baselines: Vec::new(),
+            time_scale: EpochRef::UTC,
+            time_origin: MjdHighPrec::new(0.0, 0.0),
+            data_groups: Vec::new(),
+            receptors: BTreeMap::new(),
+            states: Vec::new(),
+            processor: None,
+        });
+
+        let empty_spans = || Spans {
+            time_range: [0.0, 0.0],
+            observation_ranges: Vec::new(),
+            field_first: Vec::new(),
+        };
+
+        // array_columns rejects occupancy length mismatch and row-count overflow.
+        let bad_occ = Occupancy {
+            rows: vec![],
+            intervals: vec![],
+            spans: empty_spans(),
+        };
+        assert!(matches!(
+            array_columns(&cat, &["DATA"], &bad_occ),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        let mut two_part = cat.clone();
+        two_part.partitions.push(cat.partitions[0].clone());
+        let overflow_occ = Occupancy {
+            rows: vec![usize::MAX, 1],
+            intervals: vec![1.0, 1.0],
+            spans: empty_spans(),
+        };
+        assert!(matches!(
+            array_columns(&two_part, &["DATA"], &overflow_occ),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        // write_plan rejects overflowing occupancy sums without panicking.
+        let good_occ = Occupancy {
+            rows: vec![1],
+            intervals: vec![1.0],
+            spans: empty_spans(),
+        };
+        let cols = array_columns(&cat, &["DATA"], &good_occ).unwrap();
+        assert!(matches!(
+            write_plan(cols.clone(), &overflow_occ, 4096),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        // MainRows::start rejects layout/occupancy partition count mismatch,
+        // and MainRows::push rejects empty batches, non-positive weight_scale,
+        // column-count mismatches, and invalid reversal involutions.
+        let dir = tempfile::tempdir().unwrap();
+        let plan = write_plan(cols, &good_occ, 4096).unwrap();
+        let writer = Msv2MainWriter::start(dir.path(), plan.clone()).unwrap();
+        let bad_layout = Layout {
+            data_description: vec![],
+            spectral_window: vec![],
+            intent_states: vec![],
+        };
+        assert!(matches!(
+            MainRows::start(
+                writer,
+                &cat,
+                (vec!["DATA"], vec![]),
+                &good_occ,
+                bad_layout,
+                PaddingRows::Omitted,
+            ),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let writer2 = Msv2MainWriter::start(dir2.path(), plan).unwrap();
+        let good_layout = Layout {
+            data_description: vec![0],
+            spectral_window: vec![0],
+            intent_states: vec![None],
+        };
+        let mut main_rows = MainRows::start(
+            writer2,
+            &cat,
+            (vec!["DATA"], vec![]),
+            &good_occ,
+            good_layout,
+            PaddingRows::Omitted,
+        )
+        .unwrap();
+        let make_map = || RowMap {
+            antennas: vec![0, 1],
+            fields: vec![0],
+            scans: vec![1],
+            states: vec![],
+            partitions: vec![Placement {
+                output: 0,
+                groups: vec![],
+                columns: vec![ColumnSource::Group(0)],
+                state: StateIds::One(-1),
+                processor: -1,
+                scan_offset: 0,
+                reversed: None,
+            }],
+            weight_scale: 1.0,
+            baseline_order: BaselineOrder::Preserve,
+        };
+        assert!(matches!(
+            main_rows.push(&make_map(), &[], None, None, None),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        // Test MainRows::push upfront guards on a real VisibilityBatch from a minimal MS.
+        let src_dir = tempfile::tempdir().unwrap();
+        let src_ms = src_dir.path().join("src.ms");
+        let mut req = casa_simulation::synthetic::ObservationRequest::vla_ppdisk(
+            src_dir.path().join("unused.fits"),
+            &src_ms,
+            casa_simulation::synthetic::tutorial_vla_a_antennas()[..2].to_vec(),
+        );
+        req.duration_seconds = 10.0;
+        req.integration_seconds = 10.0;
+        req.predict_model = false;
+        req.allow_below_elevation_limit = true;
+        req.spectral_windows[0].channel_count = 1;
+        casa_simulation::synthetic::generate_unflagged(&req).unwrap();
+        let obs = crate::observation_io::Msv2Observation::open(&src_ms).unwrap();
+        let group_name = obs.catalogue().partitions[0].data_groups[0].name.clone();
+        super::super::lockstep::read(
+            &obs,
+            casa_observation::PartitionId(0),
+            &[group_name],
+            casa_observation::Roles::ALL,
+            (1 << 20, None),
+            |batches| {
+                // Non-positive weight_scale rejected.
+                let mut map = make_map();
+                map.weight_scale = 0.0;
+                assert!(matches!(
+                    main_rows.push(&map, batches, None, None, None),
+                    Err(ObservationError::InvalidRequest { .. })
+                ));
+
+                // Mismatched placement.columns.len() rejected.
+                let mut map = make_map();
+                map.partitions[0].columns.clear();
+                assert!(matches!(
+                    main_rows.push(&map, batches, None, None, None),
+                    Err(ObservationError::InvalidRequest { .. })
+                ));
+
+                // Invalid non-involution reverse_order rejected.
+                let mut map = make_map();
+                let mut bad_rev = [0u8; Correlation::ALL.len()];
+                bad_rev[0] = 1;
+                bad_rev[1] = 1; // not an involution: rev[rev[0]] = rev[1] = 1 != 0
+                map.partitions[0].reversed = Some(bad_rev);
+                assert!(matches!(
+                    main_rows.push(&map, batches, None, None, None),
+                    Err(ObservationError::InvalidRequest { .. })
+                ));
+
+                // PerRow states with wrong slice length rejected.
+                let mut map = make_map();
+                map.partitions[0].state = StateIds::PerRow(vec![0]);
+                assert!(matches!(
+                    main_rows.push(&map, batches, Some(&[]), None, None),
+                    Err(ObservationError::InvalidRequest { .. })
+                ));
+
+                // Scan offset i32 overflow rejected cleanly without wraparound.
+                let mut map = make_map();
+                map.scans = vec![i32::MAX];
+                map.partitions[0].scan_offset = 1;
+                assert!(matches!(
+                    main_rows.push(&map, batches, None, None, None),
+                    Err(ObservationError::InvalidRequest { .. })
+                ));
+                Ok(())
+            },
+        )
+        .unwrap();
     }
 }

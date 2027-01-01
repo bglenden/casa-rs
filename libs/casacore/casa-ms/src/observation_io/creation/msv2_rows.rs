@@ -143,6 +143,10 @@ impl RowMap {
     }
 }
 
+fn same_weight(a: f32, b: f32) -> bool {
+    (a.is_nan() && b.is_nan()) || (a == 0.0 && b == 0.0) || a.to_bits() == b.to_bits()
+}
+
 /// Whether a sample's weights (`[channel, correlation]`) are an
 /// acquisition's rather than padding's, whose every weight is non-finite.
 ///
@@ -161,7 +165,7 @@ pub(super) fn acquired(weights: ArrayView2<'_, f32>) -> Result<bool, Observation
         channel
             .iter()
             .zip(first.iter())
-            .any(|(weight, first)| weight.to_bits() != first.to_bits())
+            .any(|(&weight, &first)| !same_weight(weight, first))
     });
     if varies {
         return Err(ObservationError::Unsupported {
@@ -181,14 +185,6 @@ pub(super) fn sigma(weight: f32) -> f32 {
     }
 }
 
-/// One batch's cells as a batch holds them: each data column's values
-/// (`None` for the initial model), the flags and the weights.
-type Cells<'a, 'b> = (
-    &'a [Option<ArrayView3<'b, Complex32>>],
-    ArrayView3<'b, bool>,
-    ArrayView3<'b, f32>,
-);
-
 /// The scalar columns, resolved once.
 struct Scalars {
     antenna1: ScalarColumnId,
@@ -201,8 +197,7 @@ struct Scalars {
     exposure: ScalarColumnId,
     row_flag: ScalarColumnId,
     /// Columns constant over an input partition: `ARRAY_ID`,
-    /// `DATA_DESC_ID`, `FEED1`, `FEED2`, `FLAG_ROW`, `OBSERVATION_ID`,
-    /// `PROCESSOR_ID`.
+    /// `DATA_DESC_ID`, `FEED1`, `FEED2`, `OBSERVATION_ID`, `PROCESSOR_ID`.
     constant: [ScalarColumnId; 6],
     /// `STATE_ID`, constant over an input partition unless its rows'
     /// states are written row by row ([`StateIds::PerRow`]).
@@ -269,18 +264,16 @@ impl RowStates {
         id: PartitionId,
         batch: &VisibilityBatch<'_>,
     ) -> Result<&[i32], ObservationError> {
-        let times = batch.samples() / batch.samples_per_time().max(1);
-        observation.cell_states_into(
-            id,
-            self.times..self.times + times,
-            (&mut self.rows, &mut self.states),
+        let end = self
+            .times
+            .checked_add(batch.times())
+            .ok_or_else(|| request_error("batch time index overflows"))?;
+        observation.cell_states_into(id, self.times..end, (&mut self.rows, &mut self.states))?;
+        ensure(
+            self.states.len() == batch.samples(),
+            "a batch's samples are not its grid's cells at its times",
         )?;
-        if self.states.len() != batch.samples() {
-            return Err(request_error(
-                "a batch's samples are not its grid's cells at its times",
-            ));
-        }
-        self.times += times;
+        self.times = end;
         Ok(&self.states)
     }
 }
@@ -363,7 +356,15 @@ impl MainRows {
         layout: Layout,
         padding: PaddingRows,
     ) -> Result<Self, ObservationError> {
-        let planned = occupancy.rows.iter().sum();
+        let n = catalogue.partitions.len();
+        ensure(
+            occupancy.rows.len() == n
+                && occupancy.intervals.len() == n
+                && layout.data_description.len() == n
+                && layout.intent_states.len() == n,
+            "MAIN occupancy or layout disagrees with partition count",
+        )?;
+        let planned = checked_row_sum(&occupancy.rows)?;
         let id = |name: &str| writer.session.scalar_column(name).map_err(storage);
         let arr = |name: &str| writer.session.array_column(name).map_err(storage);
         let scalars = Scalars {
@@ -386,35 +387,39 @@ impl MainRows {
             ],
             state: id("STATE_ID")?,
         };
-        let arrays = Arrays {
-            data: data_columns
+        let resolve = |names: Vec<&'static str>| {
+            names
                 .into_iter()
                 .map(|name| Ok((arr(name)?, name)))
-                .collect::<Result<Vec<_>, ObservationError>>()?,
+                .collect::<Result<Vec<_>, ObservationError>>()
+        };
+        let arrays = Arrays {
+            data: resolve(data_columns)?,
             flag: arr("FLAG")?,
             flag_category: arr("FLAG_CATEGORY")?,
             uvw: arr("UVW")?,
             weight: arr("WEIGHT")?,
             sigma: arr("SIGMA")?,
             spectra_names: spectra.clone(),
-            spectra: spectra
-                .into_iter()
-                .map(|name| Ok((arr(name)?, name)))
-                .collect::<Result<Vec<_>, ObservationError>>()?,
+            spectra: resolve(spectra)?,
         };
+        let to_i32 = |v: u32, what| i32::try_from(v).map_err(|_| request_error(what));
         let outputs = catalogue
             .partitions
             .iter()
             .zip(&occupancy.intervals)
-            .map(|(entry, interval)| {
-                let [feed1, feed2] = entry.feeds.unwrap_or([0, 0]);
-                Output {
-                    observation: entry.observation.0 as i32,
-                    feeds: [feed1 as i32, feed2 as i32],
-                    interval: *interval,
-                }
+            .map(|(entry, &interval)| {
+                let [f1, f2] = entry.feeds.unwrap_or([0, 0]);
+                Ok(Output {
+                    observation: to_i32(entry.observation.0, "OBSERVATION_ID overflows i32")?,
+                    feeds: [
+                        to_i32(f1, "FEED1 overflows i32")?,
+                        to_i32(f2, "FEED2 overflows i32")?,
+                    ],
+                    interval,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, ObservationError>>()?;
         Ok(Self {
             writer,
             layout,
@@ -426,6 +431,101 @@ impl MainRows {
             rows: 0,
             keys: Keys::default(),
             scratch: Scratch::default(),
+        })
+    }
+
+    fn validate_push<'a, 'b>(
+        &self,
+        map: &'a RowMap,
+        batches: &'a [VisibilityBatch<'b>],
+        states: Option<&[i32]>,
+    ) -> Result<PushPlan<'a, 'b>, ObservationError> {
+        let batch = batches
+            .first()
+            .ok_or_else(|| request_error("converted batch list is empty"))?;
+        ensure(
+            map.weight_scale.is_finite() && map.weight_scale > 0.0,
+            "weight scale must be finite and positive",
+        )?;
+        let missing = |role: &str| request_error(format!("a converted batch carries its {role}"));
+        let weights = batch.group.weights.ok_or_else(|| missing("weights"))?;
+        let flags = batch.group.flags.ok_or_else(|| missing("flags"))?;
+        let uvw = batch.group.uvw.ok_or_else(|| missing("UVW"))?;
+        let centroid = batch
+            .timing
+            .centroid
+            .ok_or_else(|| missing("time centroids"))?;
+        ensure(
+            batches.iter().all(|b| {
+                b.partition == batch.partition
+                    && b.samples() == batch.samples()
+                    && b.channel_count() == batch.channel_count()
+                    && b.first_channel == batch.first_channel
+                    && b.correlations == batch.correlations
+                    && b.time.origin() == batch.time.origin()
+                    && b.time.offsets_s() == batch.time.offsets_s()
+            }),
+            "a further group's batch is not the first's partition and times",
+        )?;
+        let placement = map
+            .partitions
+            .get(batch.partition.0 as usize)
+            .ok_or_else(|| request_error("row map lacks partition placement"))?;
+        let interval = self
+            .outputs
+            .get(placement.output)
+            .ok_or_else(|| request_error("placement output out of range"))?
+            .interval;
+        ensure(
+            placement.columns.len() == self.arrays.data.len()
+                && matches!(placement.state, StateIds::PerRow(_)) == states.is_some()
+                && states.is_none_or(|rows| rows.len() == batch.samples()),
+            "batch columns or row states disagree with planned MAIN layout",
+        )?;
+        let expected = batch.shape();
+        ensure(
+            flags.shape() == expected
+                && weights.shape() == expected
+                && uvw.metres().nrows() == batch.samples()
+                && centroid.len() == batch.samples()
+                && batch.field.len() == batch.times()
+                && (batch.samples() == 0 || batch.samples_per_time() > 0),
+            "batch payload dimensions disagree with batch shape",
+        )?;
+        let values = placement
+            .columns
+            .iter()
+            .map(|source| match source {
+                ColumnSource::Group(index) => {
+                    let view = batches
+                        .get(*index)
+                        .ok_or_else(|| request_error("data column references missing batch"))?
+                        .group
+                        .values
+                        .ok_or_else(|| missing("visibilities"))?;
+                    ensure(view.shape() == expected, "visibility dimensions disagree")?;
+                    Ok(Some(view))
+                }
+                ColumnSource::InitialModel => Ok(None),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let shape = [batch.correlations.len(), batch.channel_count()];
+        let cell = shape[0]
+            .checked_mul(shape[1])
+            .ok_or_else(|| request_error("visibility cell size overflows"))?;
+        let rev = placement
+            .reversed
+            .as_ref()
+            .map(|order| validate_reverse_order(order, shape[0]))
+            .transpose()?
+            .unwrap_or(&[]);
+        Ok(PushPlan {
+            placement,
+            interval,
+            values,
+            shape,
+            cell,
+            rev,
         })
     }
 
@@ -442,71 +542,44 @@ impl MainRows {
         stored: Option<&super::stored_weights::StoredWeights>,
         mut timing: Option<&mut super::averaged::IntervalReader>,
     ) -> Result<(), ObservationError> {
-        let batch = &batches[0];
+        let plan = self.validate_push(map, batches, states)?;
+        let (batch, placement) = (&batches[0], plan.placement);
+        let weights = batch.group.weights.expect("validated weights");
+        let flags = batch.group.flags.expect("validated flags");
+        let uvw = batch.group.uvw.expect("validated UVW");
+        let centroid = batch.timing.centroid.expect("validated centroids");
         let missing = |role: &str| request_error(format!("a converted batch carries its {role}"));
-        let weights = batch.group.weights.ok_or_else(|| missing("weights"))?;
-        let flags = batch.group.flags.ok_or_else(|| missing("flags"))?;
-        let uvw = batch.group.uvw.ok_or_else(|| missing("UVW"))?;
-        let centroid = batch
-            .timing
-            .centroid
-            .ok_or_else(|| missing("time centroids"))?;
-        if batches.iter().any(|each| {
-            each.partition != batch.partition
-                || each.samples() != batch.samples()
-                || each.time.offsets_s() != batch.time.offsets_s()
-        }) {
-            return Err(request_error(
-                "a further group's batch is not the first's partition and times",
-            ));
-        }
-        let placement = &map.partitions[batch.partition.0 as usize];
-        if matches!(placement.state, StateIds::PerRow(_)) != states.is_some() {
-            return Err(request_error(
-                "a batch's row states are given exactly where they are written row by row",
-            ));
-        }
-        let values = placement
-            .columns
-            .iter()
-            .map(|source| match source {
-                ColumnSource::Group(index) => batches[*index]
-                    .group
-                    .values
-                    .map(Some)
-                    .ok_or_else(|| missing("visibilities")),
-                ColumnSource::InitialModel => Ok(None),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let shape = [batch.correlations.len(), batch.channel_count()];
         if placement.columns.contains(&ColumnSource::InitialModel) {
             self.scratch.model.clear();
-            for _ in 0..shape[1] {
+            self.scratch.model.reserve(plan.cell);
+            for _ in 0..plan.shape[1] {
                 self.scratch.model.extend(
                     batch
                         .correlations
                         .iter()
-                        .map(|correlation| initial_model_visibility(correlation.casacore_code())),
+                        .map(|c| initial_model_visibility(c.casacore_code())),
                 );
             }
         }
         let origin = MjdHighPrec::new(0.0, 0.0);
-        let interval = self.outputs[placement.output].interval;
         self.keys.clear();
         self.scratch.clear_batch();
+        let per_time = batch.samples_per_time();
         let input_order = stored
             .filter(|_| self.padding == PaddingRows::Omitted)
-            .and_then(|rows| rows.source_order(batch.samples_per_time()));
-        let mut any_reversed = false;
-        let mut any_padded = false;
-        let mut any_flag_override = false;
+            .and_then(|rows| rows.source_order(per_time));
+        ensure(
+            input_order
+                .as_ref()
+                .is_none_or(|o| o.len() == batch.samples()),
+            "stored source ordering disagrees with batch sample count",
+        )?;
+        let (mut any_reversed, mut any_padded, mut any_flag_override) = (false, false, false);
         let inv_sqrt_scale = 1.0 / map.weight_scale.sqrt();
         for slot in 0..batch.samples() {
             let sample = input_order.as_ref().map_or(slot, |order| order[slot]);
             let coordinate = batch.sample(sample);
-            let time = batch
-                .time
-                .seconds_since(sample / batch.samples_per_time(), origin);
+            let time = batch.time.seconds_since(sample / per_time, origin);
             let preserved = stored.and_then(|stored| stored.sample(sample));
             let sample_weights = weights.index_axis(Axis(0), sample);
             // A real MSv2 row can have NaN weights (for example after
@@ -526,160 +599,113 @@ impl MainRows {
             let (baseline, reversed) = map.baseline(coordinate.baseline);
             let (metres, order) = if reversed {
                 any_reversed = true;
-                let order = placement
-                    .reversed
-                    .as_ref()
-                    .expect("planned baseline reversal");
-                (
-                    uvw.metres_at(sample).map(|value| -value),
-                    &order[..shape[0]],
-                )
+                ensure(placement.reversed.is_some(), "missing reversal swap plan")?;
+                (uvw.metres_at(sample).map(|value| -value), plan.rev)
             } else {
                 (uvw.metres_at(sample), &[][..])
             };
-            if !acquisition {
-                any_padded = true;
-            }
-            if preserved.and_then(|sample| sample.flags).is_some() {
-                any_flag_override = true;
-            }
+            any_padded |= !acquisition;
+            any_flag_override |= preserved.and_then(|sample| sample.flags).is_some();
             self.scratch.samples.push(sample);
             self.scratch.acquired.push(acquisition);
             self.scratch.reversed.push(reversed);
             self.scratch.uvw.extend_from_slice(&metres);
             gather_row_uncertainties(
                 &mut self.scratch,
-                shape[0],
+                plan.shape[0],
                 sample_weights,
                 (acquisition, map.weight_scale, inv_sqrt_scale),
                 preserved,
                 order,
-            );
+            )?;
             let scan = batch.scan(sample).ok_or_else(|| missing("scans"))?;
+            let to_i32 = |v: u32, what| i32::try_from(v).map_err(|_| request_error(what));
+            let ant1 = to_i32(baseline.antenna1.0, "ANTENNA1 overflows i32")?;
+            let ant2 = to_i32(baseline.antenna2.0, "ANTENNA2 overflows i32")?;
+            let field = *map
+                .fields
+                .get(coordinate.field.0 as usize)
+                .ok_or_else(|| request_error("row map lacks field index"))?;
+            let scan_num = map
+                .scans
+                .get(scan.0 as usize)
+                .and_then(|base| base.checked_add(placement.scan_offset))
+                .ok_or_else(|| request_error("scan index out of range or overflows i32"))?;
             let keys = &mut self.keys;
-            keys.antenna1.push(baseline.antenna1.0 as i32);
-            keys.antenna2.push(baseline.antenna2.0 as i32);
-            keys.field.push(map.fields[coordinate.field.0 as usize]);
-            keys.scan
-                .push(map.scans[scan.0 as usize] + placement.scan_offset);
+            keys.antenna1.push(ant1);
+            keys.antenna2.push(ant2);
+            keys.field.push(field);
+            keys.scan.push(scan_num);
             if let Some(states) = states {
-                let state = usize::try_from(states[sample])
+                let st = usize::try_from(states[sample])
                     .ok()
-                    .and_then(|state| map.states.get(state));
-                keys.state.push(state.copied().unwrap_or(-1));
+                    .and_then(|s| map.states.get(s));
+                keys.state.push(st.copied().unwrap_or(-1));
             }
             keys.time.push(time);
             if acquisition {
-                keys.centroid.push(centroid.seconds_since(sample, origin));
-                keys.interval.push(match &mut timing {
+                let iv = match &mut timing {
                     Some(reader) => reader.interval(batch, sample)?,
                     None => batch
                         .interval_s(sample)
                         .ok_or_else(|| missing("intervals"))?,
-                });
-                keys.exposure.push(
-                    batch
-                        .exposure_s(sample)
-                        .ok_or_else(|| missing("exposures"))?,
-                );
+                };
+                let exp = batch
+                    .exposure_s(sample)
+                    .ok_or_else(|| missing("exposures"))?;
+                keys.centroid.push(centroid.seconds_since(sample, origin));
+                keys.interval.push(iv);
+                keys.exposure.push(exp);
             } else {
                 // A padded row's keys stay valid: nothing was integrated,
                 // over the grid's interval, centred on its time.
                 keys.centroid.push(time);
-                keys.interval.push(interval);
+                keys.interval.push(plan.interval);
                 keys.exposure.push(0.0);
             }
         }
         let count = self.keys.antenna1.len();
-        if count > 0 {
-            let direct_rows =
-                input_order.is_none() && count == batch.samples() && !any_reversed && !any_padded;
-            let reverse_order = placement
-                .reversed
-                .as_ref()
-                .map_or(&[][..], |order| &order[..shape[0]]);
-            self.push_batch_arrays(
-                count,
-                shape,
-                (&values, flags, weights),
-                (direct_rows, any_flag_override, reverse_order),
-                (map.weight_scale, inv_sqrt_scale),
-                stored,
+        if count == 0 {
+            return Ok(());
+        }
+        let spec = BatchSpec {
+            count,
+            shape: plan.shape,
+            cell: plan.cell,
+            direct: input_order.is_none()
+                && count == batch.samples()
+                && !any_reversed
+                && !any_padded,
+            rev: plan.rev,
+        };
+        let (w, sc) = (&mut self.writer, &mut self.scratch);
+        for (&(col, _), vals) in self.arrays.data.iter().zip(&plan.values) {
+            push_data_column(w, sc, col, spec, *vals)?;
+        }
+        push_flag_column(
+            w,
+            sc,
+            self.arrays.flag,
+            spec,
+            (flags, any_flag_override, stored),
+        )?;
+        push_common_arrays(
+            w,
+            &self.arrays,
+            count,
+            plan.shape[0],
+            (&sc.uvw, &sc.weights, &sc.sigmas),
+        )?;
+        for &(col, name) in &self.arrays.spectra {
+            push_spectrum_column(
+                w,
+                sc,
+                (col, name),
+                spec,
+                (weights, map.weight_scale, inv_sqrt_scale, stored),
             )?;
         }
         self.push_keys(placement)
-    }
-
-    fn push_batch_arrays(
-        &mut self,
-        count: usize,
-        shape: [usize; 2],
-        (values, flags, weights): Cells<'_, '_>,
-        (direct_rows, any_flag_override, reverse_order): (bool, bool, &[u8]),
-        (scale, inv_sqrt_scale): (f32, f32),
-        stored: Option<&super::stored_weights::StoredWeights>,
-    ) -> Result<(), ObservationError> {
-        let cell_elems = shape[0].saturating_mul(shape[1]).max(1);
-        for (&(column, _), values) in self.arrays.data.iter().zip(values) {
-            push_data_column(
-                &mut self.writer,
-                &mut self.scratch,
-                column,
-                (count, shape, cell_elems),
-                *values,
-                (direct_rows, reverse_order),
-            )?;
-        }
-        push_flag_column(
-            &mut self.writer,
-            &mut self.scratch,
-            self.arrays.flag,
-            (count, shape, cell_elems),
-            flags,
-            (direct_rows, any_flag_override, reverse_order),
-            stored,
-        )?;
-        self.writer
-            .session
-            .push_undefined_rows(self.arrays.flag_category, count)
-            .map_err(storage)?;
-        self.writer
-            .session
-            .push_f64_rows(self.arrays.uvw, &[3], count, &self.scratch.uvw)
-            .map_err(storage)?;
-        let correlations = [shape[0]];
-        self.writer
-            .session
-            .push_f32_rows(
-                self.arrays.weight,
-                &correlations,
-                count,
-                &self.scratch.weights,
-            )
-            .map_err(storage)?;
-        self.writer
-            .session
-            .push_f32_rows(
-                self.arrays.sigma,
-                &correlations,
-                count,
-                &self.scratch.sigmas,
-            )
-            .map_err(storage)?;
-        for index in 0..self.arrays.spectra.len() {
-            let (column, name) = self.arrays.spectra[index];
-            push_spectrum_column(
-                &mut self.writer,
-                &mut self.scratch,
-                (column, name),
-                (count, shape, cell_elems),
-                weights,
-                (direct_rows, reverse_order),
-                (scale, inv_sqrt_scale),
-                stored,
-            )?;
-        }
-        Ok(())
     }
 
     /// Names of planned uncertainty spectrum columns in writer order.
@@ -716,75 +742,155 @@ impl MainRows {
         if count == 0 {
             return Ok(());
         }
-        if batch.active_slots <= 1 {
+        self.validate_direct_batch(columns, batch, model_buf)?;
+        if batch.active_slots == 1 {
             let slot = &batch.slots[0];
             let shape = slot.compat.shape;
-            let cell = shape[0].saturating_mul(shape[1]).max(1);
-            for (&(column, _), source) in self.arrays.data.iter().zip(columns) {
+            let cell = shape[0] * shape[1];
+            let session = &mut self.writer.session;
+            for (&(col, _), source) in self.arrays.data.iter().zip(columns) {
                 match source {
-                    ColumnSource::Group(index) => {
-                        self.writer
-                            .session
-                            .push_complex32_rows(column, &shape, count, &slot.groups[*index])
-                            .map_err(storage)?;
-                    }
+                    ColumnSource::Group(i) => session
+                        .push_complex32_rows(col, &shape, count, &slot.groups[*i])
+                        .map_err(storage)?,
+                    ColumnSource::InitialModel if cell == 0 => session
+                        .push_complex32_rows(col, &shape, count, &[])
+                        .map_err(storage)?,
                     ColumnSource::InitialModel => {
-                        let chunk_rows = (model_buf.len() / cell).max(1);
-                        let mut pushed = 0;
-                        while pushed < count {
-                            let rows = (count - pushed).min(chunk_rows);
-                            self.writer
-                                .session
-                                .push_complex32_rows(
-                                    column,
-                                    &shape,
-                                    rows,
-                                    &model_buf[..rows * cell],
-                                )
+                        let chunk = model_buf.len() / cell;
+                        for start in (0..count).step_by(chunk) {
+                            let rows = (count - start).min(chunk);
+                            session
+                                .push_complex32_rows(col, &shape, rows, &model_buf[..rows * cell])
                                 .map_err(storage)?;
-                            pushed += rows;
                         }
                     }
                 }
             }
-            self.writer
-                .session
+            session
                 .push_bool_rows(self.arrays.flag, &shape, count, &slot.flags)
                 .map_err(storage)?;
-            for (&(column, _), spectrum) in self.arrays.spectra.iter().zip(&slot.spectra) {
-                if spectrum.defined {
-                    self.writer
-                        .session
-                        .push_f32_rows(column, &shape, count, &spectrum.values)
+            for (&(col, _), spec) in self.arrays.spectra.iter().zip(&slot.spectra) {
+                if spec.defined {
+                    session
+                        .push_f32_rows(col, &shape, count, &spec.values)
                         .map_err(storage)?;
                 } else {
-                    self.writer
-                        .session
-                        .push_undefined_rows(column, count)
-                        .map_err(storage)?;
+                    session.push_undefined_rows(col, count).map_err(storage)?;
                 }
             }
         } else {
             self.push_direct_multi_slot_arrays(columns, batch)?;
         }
-        self.writer
-            .session
-            .push_undefined_rows(self.arrays.flag_category, count)
-            .map_err(storage)?;
-        self.writer
-            .session
-            .push_f64_rows(self.arrays.uvw, &[3], count, &batch.uvw)
-            .map_err(storage)?;
-        let correlations = [batch.compat.shape[0]];
-        self.writer
-            .session
-            .push_f32_rows(self.arrays.weight, &correlations, count, &batch.weights)
-            .map_err(storage)?;
-        self.writer
-            .session
-            .push_f32_rows(self.arrays.sigma, &correlations, count, &batch.sigmas)
-            .map_err(storage)?;
+        push_common_arrays(
+            &mut self.writer,
+            &self.arrays,
+            count,
+            batch.compat.shape[0],
+            (&batch.uvw, &batch.weights, &batch.sigmas),
+        )?;
         self.push_direct_scalars(batch)
+    }
+
+    fn validate_direct_batch(
+        &self,
+        columns: &[ColumnSource],
+        batch: &super::direct_msv2::DirectBatch,
+        model_buf: &[Complex32],
+    ) -> Result<(), ObservationError> {
+        let count = batch.rows.len();
+        ensure(
+            columns.len() == self.arrays.data.len()
+                && batch.active_slots > 0
+                && batch.active_slots <= batch.slots.len()
+                && batch.active_slots <= super::direct_msv2::MAX_MULTI_SHAPE_SLOTS,
+            "direct batch columns or active_slots invalid",
+        )?;
+        let wlen = count.checked_mul(batch.compat.shape[0]);
+        let scalar_ok = [
+            batch.antenna1.len(),
+            batch.antenna2.len(),
+            batch.field.len(),
+            batch.scan.len(),
+            batch.time.len(),
+            batch.centroid.len(),
+            batch.interval.len(),
+            batch.exposure.len(),
+            batch.row_flag.len(),
+        ]
+        .into_iter()
+        .all(|n| n == count)
+            && [
+                (
+                    batch.constant_data_description,
+                    batch.data_description.len(),
+                ),
+                (batch.constant_observation, batch.observation.len()),
+                (batch.constant_processor, batch.processor.len()),
+                (batch.constant_state, batch.state.len()),
+            ]
+            .into_iter()
+            .all(|(c, n)| c.is_some() || n == count);
+        ensure(
+            scalar_ok
+                && Some(batch.uvw.len()) == count.checked_mul(3)
+                && Some(batch.weights.len()) == wlen
+                && Some(batch.sigmas.len()) == wlen,
+            "direct batch scalar or uncertainty lengths disagree with row count",
+        )?;
+        let mut slot_rows = [0usize; super::direct_msv2::MAX_MULTI_SHAPE_SLOTS];
+        if batch.active_slots == 1 {
+            slot_rows[0] = count;
+        } else {
+            ensure(
+                !columns.contains(&ColumnSource::InitialModel),
+                "multi-slot direct batches do not support InitialModel",
+            )?;
+            let mut total = 0usize;
+            for run in &batch.runs {
+                ensure(
+                    run.slot < batch.active_slots,
+                    "direct run slot out of bounds",
+                )?;
+                slot_rows[run.slot] = slot_rows[run.slot]
+                    .checked_add(run.len)
+                    .ok_or_else(|| request_error("direct slot row count overflows"))?;
+                total = total
+                    .checked_add(run.len)
+                    .ok_or_else(|| request_error("direct run row count overflows"))?;
+            }
+            ensure(total == count, "direct runs total disagrees with row count")?;
+        }
+        for (idx, slot) in batch.slots[..batch.active_slots].iter().enumerate() {
+            let cell = slot.compat.shape[0]
+                .checked_mul(slot.compat.shape[1])
+                .ok_or_else(|| request_error("direct batch cell size overflows"))?;
+            let expected = slot_rows[idx]
+                .checked_mul(cell)
+                .ok_or_else(|| request_error("direct batch payload size overflows"))?;
+            ensure(
+                slot.flags.len() == expected
+                    && slot.spectra.len() == self.arrays.spectra.len()
+                    && slot
+                        .spectra
+                        .iter()
+                        .all(|s| !s.defined || s.values.len() == expected),
+                "direct batch slot flags or spectra disagree with planned layout",
+            )?;
+            for source in columns {
+                match source {
+                    ColumnSource::Group(i) => ensure(
+                        slot.groups.get(*i).is_some_and(|g| g.len() == expected),
+                        "direct batch group payload missing or wrong length",
+                    )?,
+                    ColumnSource::InitialModel => ensure(
+                        cell == 0 || model_buf.len() >= cell,
+                        "direct batch InitialModel buffer shorter than one cell",
+                    )?,
+                }
+            }
+        }
+        Ok(())
     }
 
     fn push_direct_multi_slot_arrays(
@@ -792,199 +898,91 @@ impl MainRows {
         columns: &[ColumnSource],
         batch: &super::direct_msv2::DirectBatch,
     ) -> Result<(), ObservationError> {
-        let mut cursors = [0usize; super::direct_msv2::MAX_MULTI_SHAPE_SLOTS];
-        for (&(column, _), source) in self.arrays.data.iter().zip(columns) {
-            let ColumnSource::Group(index) = source else {
-                unreachable!("multi-slot batches are disabled for InitialModel");
-            };
-            cursors.fill(0);
-            for run in &batch.runs {
-                let slot = &batch.slots[run.slot];
-                let shape = slot.compat.shape;
-                let cell = shape[0].saturating_mul(shape[1]);
-                let start = cursors[run.slot] * cell;
-                let end = start + run.len * cell;
-                self.writer
-                    .session
-                    .push_complex32_rows(column, &shape, run.len, &slot.groups[*index][start..end])
-                    .map_err(storage)?;
-                cursors[run.slot] += run.len;
+        let session = &mut self.writer.session;
+        for (&(col, _), source) in self.arrays.data.iter().zip(columns) {
+            if let ColumnSource::Group(index) = source {
+                visit_direct_runs(batch, |slot, shape, len, range| {
+                    session
+                        .push_complex32_rows(col, &shape, len, &slot.groups[*index][range])
+                        .map_err(storage)
+                })?;
             }
         }
-        cursors.fill(0);
-        for run in &batch.runs {
-            let slot = &batch.slots[run.slot];
-            let shape = slot.compat.shape;
-            let cell = shape[0].saturating_mul(shape[1]);
-            let start = cursors[run.slot] * cell;
-            let end = start + run.len * cell;
-            self.writer
-                .session
-                .push_bool_rows(self.arrays.flag, &shape, run.len, &slot.flags[start..end])
-                .map_err(storage)?;
-            cursors[run.slot] += run.len;
-        }
-        for (spec_idx, &(column, _)) in self.arrays.spectra.iter().enumerate() {
-            cursors.fill(0);
-            for run in &batch.runs {
-                let slot = &batch.slots[run.slot];
-                let spectrum = &slot.spectra[spec_idx];
-                if spectrum.defined {
-                    let shape = slot.compat.shape;
-                    let cell = shape[0].saturating_mul(shape[1]);
-                    let start = cursors[run.slot] * cell;
-                    let end = start + run.len * cell;
-                    self.writer
-                        .session
-                        .push_f32_rows(column, &shape, run.len, &spectrum.values[start..end])
-                        .map_err(storage)?;
+        visit_direct_runs(batch, |slot, shape, len, range| {
+            session
+                .push_bool_rows(self.arrays.flag, &shape, len, &slot.flags[range])
+                .map_err(storage)
+        })?;
+        for (spec_idx, &(col, _)) in self.arrays.spectra.iter().enumerate() {
+            visit_direct_runs(batch, |slot, shape, len, range| {
+                let spec = &slot.spectra[spec_idx];
+                if spec.defined {
+                    session.push_f32_rows(col, &shape, len, &spec.values[range])
                 } else {
-                    self.writer
-                        .session
-                        .push_undefined_rows(column, run.len)
-                        .map_err(storage)?;
+                    session.push_undefined_rows(col, len)
                 }
-                cursors[run.slot] += run.len;
-            }
+                .map_err(storage)
+            })?;
         }
         Ok(())
     }
 
     /// The batch's gathered keys, and its input partition's constant ones.
     fn push_keys(&mut self, placement: &Placement) -> Result<(), ObservationError> {
-        let count = self.keys.antenna1.len();
-        let scalars = &self.scalars;
-        for (column, values) in [
-            (
-                scalars.antenna1,
-                StreamedScalarValues::Int32(&self.keys.antenna1),
-            ),
-            (
-                scalars.antenna2,
-                StreamedScalarValues::Int32(&self.keys.antenna2),
-            ),
-            (scalars.field, StreamedScalarValues::Int32(&self.keys.field)),
-            (scalars.scan, StreamedScalarValues::Int32(&self.keys.scan)),
-            (scalars.time, StreamedScalarValues::Float64(&self.keys.time)),
-            (
-                scalars.row_flag,
-                StreamedScalarValues::Bool(&self.keys.row_flag),
-            ),
-            (
-                scalars.centroid,
-                StreamedScalarValues::Float64(&self.keys.centroid),
-            ),
-            (
-                scalars.interval,
-                StreamedScalarValues::Float64(&self.keys.interval),
-            ),
-            (
-                scalars.exposure,
-                StreamedScalarValues::Float64(&self.keys.exposure),
-            ),
-        ] {
-            self.writer
-                .session
-                .push_scalar_column(column, values)
-                .map_err(storage)?;
-        }
-        push_constant_and_state_keys(
+        let out = placement.output;
+        let [f1, f2] = self.outputs[out].feeds;
+        let state = match placement.state {
+            StateIds::One(state) => Some(state),
+            StateIds::Intents => Some(self.layout.intent_states[out].unwrap_or(-1)),
+            StateIds::PerRow(_) => None,
+        };
+        let k = &self.keys;
+        push_scalars(
             &mut self.writer,
             &self.scalars,
-            &self.outputs,
-            &self.layout,
-            placement,
-            count,
-            &self.keys.state,
-        )?;
-        self.rows += count;
-        Ok(())
+            &mut self.rows,
+            [&k.antenna1, &k.antenna2, &k.field, &k.scan],
+            [&k.time, &k.centroid, &k.interval, &k.exposure],
+            &k.row_flag,
+            [
+                (Some(0), &[][..]),
+                (Some(self.layout.data_description[out]), &[][..]),
+                (Some(f1), &[][..]),
+                (Some(f2), &[][..]),
+                (Some(self.outputs[out].observation), &[][..]),
+                (Some(placement.processor), &[][..]),
+                (state, &k.state),
+            ],
+        )
     }
 
     fn push_direct_scalars(
         &mut self,
         batch: &super::direct_msv2::DirectBatch,
     ) -> Result<(), ObservationError> {
-        let count = batch.rows.len();
-        let scalars = &self.scalars;
-        for (column, values) in [
-            (
-                scalars.antenna1,
-                StreamedScalarValues::Int32(&batch.antenna1),
-            ),
-            (
-                scalars.antenna2,
-                StreamedScalarValues::Int32(&batch.antenna2),
-            ),
-            (scalars.field, StreamedScalarValues::Int32(&batch.field)),
-            (scalars.scan, StreamedScalarValues::Int32(&batch.scan)),
-            (scalars.time, StreamedScalarValues::Float64(&batch.time)),
-            (
-                scalars.row_flag,
-                StreamedScalarValues::Bool(&batch.row_flag),
-            ),
-            (
-                scalars.centroid,
-                StreamedScalarValues::Float64(&batch.centroid),
-            ),
-            (
-                scalars.interval,
-                StreamedScalarValues::Float64(&batch.interval),
-            ),
-            (
-                scalars.exposure,
-                StreamedScalarValues::Float64(&batch.exposure),
-            ),
-        ] {
-            self.writer
-                .session
-                .push_scalar_column(column, values)
-                .map_err(storage)?;
-        }
-        let [feed1, feed2] = batch.compat.feeds;
-        for (column, value) in [
-            (scalars.constant[0], ScalarValue::Int32(0)),
-            (scalars.constant[2], ScalarValue::Int32(feed1)),
-            (scalars.constant[3], ScalarValue::Int32(feed2)),
-        ] {
-            self.writer
-                .session
-                .push_repeated_scalar(column, Some(value), count)
-                .map_err(storage)?;
-        }
-        for (column, constant, slice) in [
-            (
-                scalars.constant[1],
-                batch.constant_data_description,
-                batch.data_description.as_slice(),
-            ),
-            (
-                scalars.constant[4],
-                batch.constant_observation,
-                batch.observation.as_slice(),
-            ),
-            (
-                scalars.constant[5],
-                batch.constant_processor,
-                batch.processor.as_slice(),
-            ),
-            (scalars.state, batch.constant_state, batch.state.as_slice()),
-        ] {
-            match constant {
-                Some(value) => self.writer.session.push_repeated_scalar(
-                    column,
-                    Some(ScalarValue::Int32(value)),
-                    count,
-                ),
-                None => self
-                    .writer
-                    .session
-                    .push_scalar_column(column, StreamedScalarValues::Int32(slice)),
-            }
-            .map_err(storage)?;
-        }
-        self.rows += count;
-        Ok(())
+        let [f1, f2] = batch.compat.feeds;
+        push_scalars(
+            &mut self.writer,
+            &self.scalars,
+            &mut self.rows,
+            [&batch.antenna1, &batch.antenna2, &batch.field, &batch.scan],
+            [
+                &batch.time,
+                &batch.centroid,
+                &batch.interval,
+                &batch.exposure,
+            ],
+            &batch.row_flag,
+            [
+                (Some(0), &[][..]),
+                (batch.constant_data_description, &batch.data_description),
+                (Some(f1), &[][..]),
+                (Some(f2), &[][..]),
+                (batch.constant_observation, &batch.observation),
+                (batch.constant_processor, &batch.processor),
+                (batch.constant_state, &batch.state),
+            ],
+        )
     }
 
     /// Save `ms` with MAIN's columns installed; the rows written.
@@ -1009,47 +1007,126 @@ impl MainRows {
     }
 }
 
-fn push_constant_and_state_keys(
-    writer: &mut Msv2MainWriter,
-    scalars: &Scalars,
-    outputs: &[Output],
-    layout: &Layout,
-    placement: &Placement,
+struct PushPlan<'a, 'b> {
+    placement: &'a Placement,
+    interval: f64,
+    values: Vec<Option<ArrayView3<'b, Complex32>>>,
+    shape: [usize; 2],
+    cell: usize,
+    rev: &'a [u8],
+}
+
+#[derive(Clone, Copy)]
+struct BatchSpec<'a> {
     count: usize,
-    per_row_states: &[i32],
+    shape: [usize; 2],
+    cell: usize,
+    direct: bool,
+    rev: &'a [u8],
+}
+
+fn ensure(cond: bool, message: &str) -> Result<(), ObservationError> {
+    if cond {
+        Ok(())
+    } else {
+        Err(request_error(message))
+    }
+}
+
+fn push_scalars(
+    writer: &mut Msv2MainWriter,
+    s: &Scalars,
+    total_rows: &mut usize,
+    [a1, a2, field, scan]: [&[i32]; 4],
+    [time, centroid, interval, exposure]: [&[f64]; 4],
+    row_flag: &[bool],
+    opts: [(Option<i32>, &[i32]); 7],
 ) -> Result<(), ObservationError> {
-    let output = placement.output;
-    let [feed1, feed2] = outputs[output].feeds;
-    let constants = [
-        ScalarValue::Int32(0),
-        ScalarValue::Int32(layout.data_description[output]),
-        ScalarValue::Int32(feed1),
-        ScalarValue::Int32(feed2),
-        ScalarValue::Int32(outputs[output].observation),
-        ScalarValue::Int32(placement.processor),
-    ];
-    for (column, value) in scalars.constant.iter().zip(constants) {
-        writer
-            .session
-            .push_repeated_scalar(*column, Some(value), count)
-            .map_err(storage)?;
+    let count = a1.len();
+    let session = &mut writer.session;
+    for (col, vals) in [
+        (s.antenna1, StreamedScalarValues::Int32(a1)),
+        (s.antenna2, StreamedScalarValues::Int32(a2)),
+        (s.field, StreamedScalarValues::Int32(field)),
+        (s.scan, StreamedScalarValues::Int32(scan)),
+        (s.time, StreamedScalarValues::Float64(time)),
+        (s.row_flag, StreamedScalarValues::Bool(row_flag)),
+        (s.centroid, StreamedScalarValues::Float64(centroid)),
+        (s.interval, StreamedScalarValues::Float64(interval)),
+        (s.exposure, StreamedScalarValues::Float64(exposure)),
+    ] {
+        session.push_scalar_column(col, vals).map_err(storage)?;
     }
-    let state = match placement.state {
-        StateIds::One(state) => Some(state),
-        StateIds::Intents => Some(layout.intent_states[output].unwrap_or(-1)),
-        StateIds::PerRow(_) => None,
-    };
-    match state {
-        Some(state) => writer.session.push_repeated_scalar(
-            scalars.state,
-            Some(ScalarValue::Int32(state)),
-            count,
-        ),
-        None => writer
-            .session
-            .push_scalar_column(scalars.state, StreamedScalarValues::Int32(per_row_states)),
+    for (col, (constant, slice)) in s.constant.into_iter().chain([s.state]).zip(opts) {
+        match constant {
+            Some(v) => session.push_repeated_scalar(col, Some(ScalarValue::Int32(v)), count),
+            None => session.push_scalar_column(col, StreamedScalarValues::Int32(slice)),
+        }
+        .map_err(storage)?;
     }
-    .map_err(storage)
+    *total_rows = total_rows
+        .checked_add(count)
+        .ok_or_else(|| request_error("MAIN row count overflows"))?;
+    Ok(())
+}
+
+fn push_common_arrays(
+    writer: &mut Msv2MainWriter,
+    arrays: &Arrays,
+    count: usize,
+    ncorr: usize,
+    (uvw, weights, sigmas): (&[f64], &[f32], &[f32]),
+) -> Result<(), ObservationError> {
+    let s = &mut writer.session;
+    s.push_undefined_rows(arrays.flag_category, count)
+        .map_err(storage)?;
+    s.push_f64_rows(arrays.uvw, &[3], count, uvw)
+        .map_err(storage)?;
+    s.push_f32_rows(arrays.weight, &[ncorr], count, weights)
+        .map_err(storage)?;
+    s.push_f32_rows(arrays.sigma, &[ncorr], count, sigmas)
+        .map_err(storage)
+}
+
+fn visit_direct_runs(
+    batch: &super::direct_msv2::DirectBatch,
+    mut visit: impl FnMut(
+        &super::direct_msv2::ShapeSlot,
+        [usize; 2],
+        usize,
+        std::ops::Range<usize>,
+    ) -> Result<(), ObservationError>,
+) -> Result<(), ObservationError> {
+    let mut cursors = [0usize; super::direct_msv2::MAX_MULTI_SHAPE_SLOTS];
+    for run in &batch.runs {
+        let slot = &batch.slots[run.slot];
+        let shape = slot.compat.shape;
+        let cell = shape[0] * shape[1];
+        let start = cursors[run.slot] * cell;
+        cursors[run.slot] += run.len;
+        visit(slot, shape, run.len, start..cursors[run.slot] * cell)?;
+    }
+    Ok(())
+}
+
+fn checked_row_sum(rows: &[usize]) -> Result<usize, ObservationError> {
+    rows.iter()
+        .try_fold(0usize, |acc, &count| acc.checked_add(count))
+        .ok_or_else(|| request_error("MAIN planned row count overflows"))
+}
+
+fn validate_reverse_order(order: &[u8], ncorr: usize) -> Result<&[u8], ObservationError> {
+    let slice = order
+        .get(..ncorr)
+        .ok_or_else(|| request_error("correlation reversal order shorter than correlations"))?;
+    ensure(
+        slice.iter().enumerate().all(|(target, &source)| {
+            let source = source as usize;
+            source < ncorr && slice[source] as usize == target
+        }),
+        "correlation reversal order is not a valid involution",
+    )?;
+    Ok(slice)
 }
 
 /// Gather one row's `WEIGHT` and `SIGMA` into `scratch`, scaling and
@@ -1061,80 +1138,82 @@ fn gather_row_uncertainties(
     (acquisition, scale, inv_sqrt_scale): (bool, f32, f32),
     preserved: Option<super::stored_weights::StoredSample<'_>>,
     order: &[u8],
-) {
-    let w_start = scratch.weights.len();
-    let s_start = scratch.sigmas.len();
+) -> Result<(), ObservationError> {
+    let (w_start, s_start) = (scratch.weights.len(), scratch.sigmas.len());
+    let from_batch = |dst: &mut Vec<f32>| -> Result<(), ObservationError> {
+        let first = weights
+            .outer_iter()
+            .next()
+            .ok_or_else(|| request_error("batch weights have no channels"))?;
+        dst.extend(first.iter().map(|w| w * scale));
+        Ok(())
+    };
     if let Some(stored) = preserved {
-        if let Some(stored_weights) = stored.weights {
-            scratch
-                .weights
-                .extend(stored_weights.iter().map(|weight| *weight * scale));
+        if let Some(sw) = stored.weights {
+            ensure(sw.len() == correlations, "stored WEIGHT length mismatch")?;
+            scratch.weights.extend(sw.iter().map(|w| *w * scale));
         } else {
-            scratch
-                .weights
-                .extend(weights.row(0).iter().map(|weight| weight * scale));
+            from_batch(&mut scratch.weights)?;
         }
         if let Some(sigmas) = stored.sigmas {
+            ensure(sigmas.len() == correlations, "stored SIGMA length mismatch")?;
             scratch
                 .sigmas
-                .extend(sigmas.iter().map(|sigma| *sigma * inv_sqrt_scale));
+                .extend(sigmas.iter().map(|s| *s * inv_sqrt_scale));
         }
     } else if acquisition {
-        scratch
-            .weights
-            .extend(weights.row(0).iter().map(|weight| weight * scale));
+        from_batch(&mut scratch.weights)?;
     } else {
         scratch.weights.resize(w_start + correlations, f32::NAN);
     }
     if scratch.sigmas.len() == s_start {
-        let w_slice = &scratch.weights[w_start..];
         scratch
             .sigmas
-            .extend(w_slice.iter().map(|weight| sigma(*weight)));
+            .extend(scratch.weights[w_start..].iter().map(|w| sigma(*w)));
     }
     swap_correlation_hands(&mut scratch.weights[w_start..], order);
     swap_correlation_hands(&mut scratch.sigmas[s_start..], order);
+    Ok(())
 }
 
 fn push_data_column(
     writer: &mut Msv2MainWriter,
     scratch: &mut Scratch,
     column: ArrayColumnId,
-    (count, shape, cell_elems): (usize, [usize; 2], usize),
+    spec: BatchSpec<'_>,
     values: Option<ArrayView3<'_, Complex32>>,
-    (direct_rows, reverse_order): (bool, &[u8]),
 ) -> Result<(), ObservationError> {
     if let Some(values) = values
-        && direct_rows
+        && spec.direct
         && let Some(slice) = values.as_slice()
     {
         return writer
             .session
-            .push_complex32_rows(column, &shape, count, slice)
+            .push_complex32_rows(column, &spec.shape, spec.count, slice)
             .map_err(storage);
     }
-    let chunk_rows = (MAX_SCRATCH_BYTES / (cell_elems * size_of::<Complex32>()).max(1)).max(1);
-    for start in (0..count).step_by(chunk_rows) {
-        let end = (start + chunk_rows).min(count);
+    let chunk =
+        (MAX_SCRATCH_BYTES / spec.cell.saturating_mul(size_of::<Complex32>()).max(1)).max(1);
+    for start in (0..spec.count).step_by(chunk) {
+        let end = start.saturating_add(chunk).min(spec.count);
         scratch.values.clear();
-        scratch.values.reserve((end - start) * cell_elems);
+        scratch
+            .values
+            .reserve((end - start).saturating_mul(spec.cell));
         match values {
             Some(values) => {
                 for row in start..end {
-                    let sample = scratch.samples[row];
-                    let row_view = values.index_axis(Axis(0), sample);
+                    let view = values.index_axis(Axis(0), scratch.samples[row]);
                     if scratch.reversed[row] {
-                        for channel in row_view.outer_iter() {
-                            scratch.values.extend(
-                                reverse_order
-                                    .iter()
-                                    .map(|&corr| channel[corr as usize].conj()),
-                            );
+                        for ch in view.outer_iter() {
+                            scratch
+                                .values
+                                .extend(spec.rev.iter().map(|&c| ch[c as usize].conj()));
                         }
-                    } else if let Some(slice) = row_view.to_slice() {
+                    } else if let Some(slice) = view.to_slice() {
                         scratch.values.extend_from_slice(slice);
                     } else {
-                        scratch.values.extend(row_view.iter().copied());
+                        scratch.values.extend(view.iter().copied());
                     }
                 }
             }
@@ -1146,7 +1225,7 @@ fn push_data_column(
         }
         writer
             .session
-            .push_complex32_rows(column, &shape, end - start, &scratch.values)
+            .push_complex32_rows(column, &spec.shape, end - start, &scratch.values)
             .map_err(storage)?;
     }
     Ok(())
@@ -1156,103 +1235,105 @@ fn push_flag_column(
     writer: &mut Msv2MainWriter,
     scratch: &mut Scratch,
     column: ArrayColumnId,
-    (count, shape, cell_elems): (usize, [usize; 2], usize),
-    flags: ArrayView3<'_, bool>,
-    (direct_rows, any_flag_override, reverse_order): (bool, bool, &[u8]),
-    stored: Option<&super::stored_weights::StoredWeights>,
+    spec: BatchSpec<'_>,
+    (flags, any_override, stored): (
+        ArrayView3<'_, bool>,
+        bool,
+        Option<&super::stored_weights::StoredWeights>,
+    ),
 ) -> Result<(), ObservationError> {
-    if direct_rows
-        && !any_flag_override
+    if spec.direct
+        && !any_override
         && let Some(slice) = flags.as_slice()
     {
         return writer
             .session
-            .push_bool_rows(column, &shape, count, slice)
+            .push_bool_rows(column, &spec.shape, spec.count, slice)
             .map_err(storage);
     }
-    let chunk_rows = (MAX_SCRATCH_BYTES / cell_elems.max(1)).max(1);
-    for start in (0..count).step_by(chunk_rows) {
-        let end = (start + chunk_rows).min(count);
+    let chunk = (MAX_SCRATCH_BYTES / spec.cell.max(1)).max(1);
+    for start in (0..spec.count).step_by(chunk) {
+        let end = start.saturating_add(chunk).min(spec.count);
         scratch.flags.clear();
-        scratch.flags.reserve((end - start) * cell_elems);
+        scratch
+            .flags
+            .reserve((end - start).saturating_mul(spec.cell));
         for row in start..end {
             let row_start = scratch.flags.len();
             if !scratch.acquired[row] {
-                scratch.flags.resize(row_start + cell_elems, true);
+                scratch.flags.resize(row_start + spec.cell, true);
                 continue;
             }
             let sample = scratch.samples[row];
-            let override_flags = stored
-                .and_then(|rows| rows.sample(sample))
-                .and_then(|sample| sample.flags);
-            if let Some(override_flags) = override_flags {
-                scratch.flags.extend_from_slice(override_flags);
+            if let Some(ov) = stored.and_then(|r| r.sample(sample)).and_then(|s| s.flags) {
+                ensure(ov.len() == spec.cell, "stored FLAG cell length mismatch")?;
+                scratch.flags.extend_from_slice(ov);
             } else {
-                let row_view = flags.index_axis(Axis(0), sample);
-                if let Some(slice) = row_view.to_slice() {
+                let view = flags.index_axis(Axis(0), sample);
+                if let Some(slice) = view.to_slice() {
                     scratch.flags.extend_from_slice(slice);
                 } else {
-                    scratch.flags.extend(row_view.iter().copied());
+                    scratch.flags.extend(view.iter().copied());
                 }
             }
             if scratch.reversed[row] {
-                swap_correlation_hands(&mut scratch.flags[row_start..], reverse_order);
+                swap_correlation_hands(&mut scratch.flags[row_start..], spec.rev);
             }
         }
         writer
             .session
-            .push_bool_rows(column, &shape, end - start, &scratch.flags)
+            .push_bool_rows(column, &spec.shape, end - start, &scratch.flags)
             .map_err(storage)?;
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn push_spectrum_column(
     writer: &mut Msv2MainWriter,
     scratch: &mut Scratch,
     (column, name): (ArrayColumnId, &'static str),
-    (count, shape, cell_elems): (usize, [usize; 2], usize),
-    weights: ArrayView3<'_, f32>,
-    (direct_rows, reverse_order): (bool, &[u8]),
-    (scale, inv_sqrt_scale): (f32, f32),
-    stored: Option<&super::stored_weights::StoredWeights>,
+    spec: BatchSpec<'_>,
+    (weights, scale, inv_sqrt_scale, stored): (
+        ArrayView3<'_, f32>,
+        f32,
+        f32,
+        Option<&super::stored_weights::StoredWeights>,
+    ),
 ) -> Result<(), ObservationError> {
     let Some(stored) = stored else {
         return writer
             .session
-            .push_undefined_rows(column, count)
+            .push_undefined_rows(column, spec.count)
             .map_err(storage);
     };
     let is_weight = name == "WEIGHT_SPECTRUM";
     if is_weight
-        && direct_rows
+        && spec.direct
         && scale == 1.0
         && stored.weight_spectrum_in_batch()
         && let Some(slice) = weights.as_slice()
     {
         return writer
             .session
-            .push_f32_rows(column, &shape, count, slice)
+            .push_f32_rows(column, &spec.shape, spec.count, slice)
             .map_err(storage);
     }
     let factor = if is_weight { scale } else { inv_sqrt_scale };
-    let chunk_rows = (MAX_SCRATCH_BYTES / (cell_elems * size_of::<f32>()).max(1)).max(1);
+    let chunk = (MAX_SCRATCH_BYTES / spec.cell.saturating_mul(size_of::<f32>()).max(1)).max(1);
     let mut row = 0;
-    while row < count {
-        let has_value = |r: usize| {
-            stored.sample(scratch.samples[r]).is_some_and(|sample| {
+    while row < spec.count {
+        let has = |r: usize| {
+            stored.sample(scratch.samples[r]).is_some_and(|s| {
                 if is_weight {
-                    sample.weight_spectrum_from_batch || sample.weight_spectrum.is_some()
+                    s.weight_spectrum_from_batch || s.weight_spectrum.is_some()
                 } else {
-                    sample.sigma_spectrum.is_some()
+                    s.sigma_spectrum.is_some()
                 }
             })
         };
-        if !has_value(row) {
+        if !has(row) {
             let start = row;
-            row += 1;
-            while row < count && !has_value(row) {
+            while row < spec.count && !has(row) {
                 row += 1;
             }
             writer
@@ -1261,39 +1342,38 @@ fn push_spectrum_column(
                 .map_err(storage)?;
             continue;
         }
-        let end = (row + chunk_rows).min(count);
+        let end = row.saturating_add(chunk).min(spec.count);
         let mut run_end = row;
         scratch.spectrum.clear();
-        while run_end < end && has_value(run_end) {
-            let sample_index = scratch.samples[run_end];
-            let sample = stored.sample(sample_index).expect("checked stored sample");
+        while run_end < end && has(run_end) {
+            let idx = scratch.samples[run_end];
+            let sample = stored.sample(idx).expect("checked stored sample");
             let row_start = scratch.spectrum.len();
             if is_weight && sample.weight_spectrum_from_batch {
-                scratch.spectrum.extend(
-                    weights
-                        .index_axis(Axis(0), sample_index)
-                        .iter()
-                        .map(|value| *value * factor),
-                );
+                scratch
+                    .spectrum
+                    .extend(weights.index_axis(Axis(0), idx).iter().map(|v| *v * factor));
             } else {
-                let values = if is_weight {
+                let vals = if is_weight {
                     sample.weight_spectrum
                 } else {
                     sample.sigma_spectrum
                 }
                 .expect("checked spectrum values");
-                scratch
-                    .spectrum
-                    .extend(values.iter().map(|value| *value * factor));
+                ensure(
+                    vals.len() == spec.cell,
+                    "stored spectrum cell length mismatch",
+                )?;
+                scratch.spectrum.extend(vals.iter().map(|v| *v * factor));
             }
             if scratch.reversed[run_end] {
-                swap_correlation_hands(&mut scratch.spectrum[row_start..], reverse_order);
+                swap_correlation_hands(&mut scratch.spectrum[row_start..], spec.rev);
             }
             run_end += 1;
         }
         writer
             .session
-            .push_f32_rows(column, &shape, run_end - row, &scratch.spectrum)
+            .push_f32_rows(column, &spec.shape, run_end - row, &scratch.spectrum)
             .map_err(storage)?;
         row = run_end;
     }
@@ -1305,10 +1385,12 @@ pub(super) fn swap_correlation_hands<T>(values: &mut [T], order: &[u8]) {
     if order.is_empty() {
         return;
     }
+    debug_assert_eq!(values.len() % order.len(), 0);
     for channel in values.chunks_exact_mut(order.len()) {
         for (target, &source) in order.iter().enumerate() {
-            if target < source as usize {
-                channel.swap(target, source as usize);
+            let source = source as usize;
+            if target < source && source < channel.len() {
+                channel.swap(target, source);
             }
         }
     }
@@ -1329,7 +1411,7 @@ pub(super) fn write_plan(
         column_bytes,
     )
     .ok_or_else(|| request_error("the MAIN writers' memory overflows"))?;
-    msv2_main_plan(occupancy.rows.iter().sum(), columns, resources)
+    msv2_main_plan(checked_row_sum(&occupancy.rows)?, columns, resources)
 }
 
 /// What one batch's rows hold in [`MainRows`] beside the writers: the keys
@@ -1341,8 +1423,13 @@ pub(super) fn held_bytes(samples: usize, cell: usize) -> usize {
     let scratch = 2 * size_of::<Complex32>() + size_of::<bool>() + 4 * size_of::<f32>();
     // Original row indices, sample mappings, input order, flags, row weights,
     // sigma and both spectra; the maximum cell also bounds correlation rows.
-    let stored = samples * (4 * size_of::<usize>() + size_of::<bool>() + 34 * cell);
-    samples * (keys + states) + cell * scratch + stored
+    let stored_per_sample =
+        (4 * size_of::<usize>() + size_of::<bool>()).saturating_add(cell.saturating_mul(34));
+    let stored = samples.saturating_mul(stored_per_sample);
+    samples
+        .saturating_mul(keys + states)
+        .saturating_add(cell.saturating_mul(scratch))
+        .saturating_add(stored)
 }
 
 /// MAIN's array columns for the `occupancy` of `catalogue`'s partitions
@@ -1353,15 +1440,22 @@ pub(super) fn array_columns(
     data_columns: &[&'static str],
     occupancy: &Occupancy,
 ) -> Result<Vec<MeasurementSetArrayColumnPlan>, ObservationError> {
+    ensure(
+        occupancy.rows.len() == catalogue.partitions.len(),
+        "occupancy row counts disagree with catalogue partition count",
+    )?;
     let telescope = catalogue
         .observations
         .first()
-        .map_or("", |observation| observation.telescope.as_str());
+        .map_or("", |o| o.telescope.as_str());
     let mut by_shape = BTreeMap::<(usize, usize), usize>::new();
-    for (entry, rows) in catalogue.partitions.iter().zip(&occupancy.rows) {
-        *by_shape
+    for (entry, &rows) in catalogue.partitions.iter().zip(&occupancy.rows) {
+        let total = by_shape
             .entry((entry.correlations.len(), entry.frequencies_hz.len()))
-            .or_default() += rows;
+            .or_default();
+        *total = total
+            .checked_add(rows)
+            .ok_or_else(|| request_error("MAIN shape row count overflows"))?;
     }
     msv2_array_columns(&by_shape, data_columns, telescope, 1)
 }
@@ -1370,24 +1464,32 @@ pub(super) fn array_columns(
 mod tests {
     use ndarray::array;
 
-    use super::{acquired, sigma};
+    use super::{
+        acquired, checked_row_sum, held_bytes, sigma, swap_correlation_hands,
+        validate_reverse_order,
+    };
 
     #[test]
     fn padding_is_a_sample_of_non_finite_weights_only() {
         assert!(!acquired(array![[f32::NAN, f32::NAN], [f32::NAN, f32::INFINITY]].view()).unwrap());
-        assert!(acquired(array![[1.0, f32::NAN], [1.0, f32::NAN]].view()).unwrap());
-        assert!(acquired(array![[0.0, 0.0], [0.0, 0.0]].view()).unwrap());
-        assert!(
-            acquired(array![[1.0, 2.0], [1.0, 3.0]].view()).is_err(),
-            "weights varying over channels are refused"
-        );
+        assert!(acquired(array![[1.0, f32::NAN], [1.0, -f32::NAN]].view()).unwrap());
+        assert!(acquired(array![[0.0, -0.0], [-0.0, 0.0]].view()).unwrap());
+        assert!(acquired(array![[1.0, 2.0], [1.0, 3.0]].view()).is_err());
     }
 
     #[test]
-    fn sigma_is_casas_inverse_of_the_weight() {
-        assert_eq!(sigma(4.0), 0.5);
-        assert_eq!(sigma(0.0), -1.0);
-        assert_eq!(sigma(-1.0), -1.0);
-        assert_eq!(sigma(f32::NAN), -1.0);
+    fn sigma_and_row_helpers_handle_edge_cases_without_overflow_or_panic() {
+        assert_eq!(
+            (sigma(4.0), sigma(0.0), sigma(-1.0), sigma(f32::NAN)),
+            (0.5, -1.0, -1.0, -1.0)
+        );
+        assert_eq!(held_bytes(usize::MAX, usize::MAX), usize::MAX);
+        assert!(checked_row_sum(&[usize::MAX, 1]).is_err());
+        assert!(validate_reverse_order(&[0, 2, 1, 3], 4).is_ok());
+        assert!(validate_reverse_order(&[0, 2, 0, 3], 4).is_err());
+        assert!(validate_reverse_order(&[0, 5], 2).is_err());
+        let mut vals = [10, 20, 30, 40];
+        swap_correlation_hands(&mut vals, &[0, 2, 1, 3]);
+        assert_eq!(vals, [10, 30, 20, 40]);
     }
 }
