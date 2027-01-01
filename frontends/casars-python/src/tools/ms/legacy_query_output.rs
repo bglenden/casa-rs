@@ -314,7 +314,13 @@ impl AttachedMs {
             let staged = stage.path().to_owned();
             table
                 .select_rows(rows)
-                .and_then(|view| view.save_relative_to(TableOptions::new(&staged), &output))
+                .and_then(|view| {
+                    if subtable.is_some() {
+                        view.save_relative_to(TableOptions::new(&staged), &output)
+                    } else {
+                        view.save_for_destination(TableOptions::new(&staged), &output)
+                    }
+                })
                 .map_err(runtime_error)?;
             staged
         };

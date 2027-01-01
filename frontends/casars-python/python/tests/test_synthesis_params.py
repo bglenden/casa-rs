@@ -268,7 +268,7 @@ def test_image_position_units(frame):
 
 
 @pytest.mark.parametrize("units", [("m", "m", "m"), ("m", "rad", "rad")])
-def test_image_position_cannot_drop_its_reference_offset(units):
+def test_image_position_preserves_its_reference_offset(units):
     site = {
         "type": "position",
         "refer": "ITRF",
@@ -280,5 +280,7 @@ def test_image_position_cannot_drop_its_reference_offset(units):
     params = {"imagename": "a", "obslocation_rec": site}
     assert check(params)["obslocation_rec"]["m2"] == {"value": 6371000.0, "unit": "m"}
     site["offset"] = tools.measures().position("ITRF", "90deg", "0deg", "1km")
-    with pytest.raises(RuntimeError, match="offset.*#3195"):
-        check(params)
+    kept = check(params)["obslocation_rec"]
+    assert kept["m2"] == {"value": 6371000.0, "unit": "m"}
+    assert "offset" in kept
+    assert kept["offset"]["m2"]["value"] == pytest.approx(1000.0)

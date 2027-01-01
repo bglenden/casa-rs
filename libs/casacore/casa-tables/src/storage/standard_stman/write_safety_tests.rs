@@ -659,3 +659,74 @@ fn f8_and_f9_free_space_preserved_old_rows_validated_and_fixed_2d_mismatch() {
     assert_eq!(arr.row_count(), 3);
     assert_eq!(arr.values().len(), 3 * 2 * 3);
 }
+
+#[test]
+fn zero_row_append_rewrites_stale_ssm_index_buckets() {
+    let dir = tempfile::tempdir().unwrap();
+    let table_path = dir.path().join("history.tab");
+    let schema =
+        TableSchema::new(vec![ColumnSchema::scalar("MESSAGE", PrimitiveType::String)]).unwrap();
+    Table::with_schema(schema)
+        .save(TableOptions::new(&table_path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+
+    // Mimic CASA 6.7.6-14's smooth-input.ms/HISTORY: table.dat has 0 rows,
+    // while table.f0 retains a stale SSMIndex entry (n_used=1, last_row=[20]).
+    let f0 = table_path.join("table.f0");
+    {
+        let mut rw = OpenOptions::new().read(true).write(true).open(&f0).unwrap();
+        let header = parse_ssm_header(&mut rw).unwrap();
+        let indices = parse_ssm_indices(&mut rw, &header).unwrap();
+        let first_idx = header.first_idx_bucket as usize;
+        let sink = index::IndexBucketSink::new(
+            rw.try_clone().unwrap(),
+            first_idx,
+            header.bucket_size as usize,
+        )
+        .write_index(
+            1,
+            indices[0].rows_per_bucket.max(32),
+            1,
+            &[],
+            [20u64].into_iter(),
+            [0u32].into_iter(),
+            header.big_endian,
+        )
+        .unwrap();
+        let (_, nr_idx_buckets, index_length) = sink.finish().unwrap();
+        let updated_header = serialize_ssm_header(
+            header.bucket_size,
+            (first_idx + nr_idx_buckets) as u32,
+            0,
+            -1,
+            nr_idx_buckets as u32,
+            first_idx as i32,
+            index::index_bucket_offset(index_length, header.bucket_size as usize),
+            header.last_string_bucket,
+            index_length as u32,
+            1,
+            header.pers_cache_size,
+            header.big_endian,
+        )
+        .unwrap();
+        rw.rewind().unwrap();
+        rw.write_all(&updated_header).unwrap();
+    }
+
+    let mut table = Table::open(TableOptions::new(&table_path)).unwrap();
+    assert_eq!(table.row_count(), 0);
+    table
+        .append_records_in_place(&[RecordValue::new(vec![RecordField::new(
+            "MESSAGE",
+            Value::Scalar(ScalarValue::String("appended".into())),
+        )])])
+        .unwrap();
+    let reopened = Table::open(TableOptions::new(&table_path)).unwrap();
+    assert_eq!(reopened.row_count(), 1);
+    let cells = reopened
+        .column_accessor("MESSAGE")
+        .unwrap()
+        .scalar_cells_owned()
+        .unwrap();
+    assert_eq!(cells, vec![Some(ScalarValue::String("appended".into()))]);
+}

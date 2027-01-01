@@ -373,6 +373,44 @@ mod tests {
     }
 
     #[test]
+    fn restores_wgs84_and_cross_reference_offsets_and_rejects_invalid() {
+        let mut relative = position_to_record(&MPosition::new_wgs84(0.0, 0.0, 30.0));
+        relative.upsert(
+            "offset",
+            Value::Record(position_to_record(&MPosition::new_wgs84(0.0, 0.0, 100.0))),
+        );
+        let mut rec = ObsInfo::new("Test").to_record();
+        rec.upsert("telescopeposition", Value::Record(relative));
+        let restored = ObsInfo::from_record(&rec)
+            .unwrap()
+            .telescope_position
+            .unwrap();
+        assert_eq!(restored.refer(), PositionRef::ITRF);
+        assert_eq!(restored.values(), [6_378_267.0, 0.0, 0.0]);
+
+        let mut nested = position_to_record(&MPosition::new_wgs84(0.0, 0.0, 30.0));
+        let mut middle = position_to_record(&MPosition::new_itrf(100.0, 0.0, 0.0));
+        middle.upsert(
+            "offset",
+            Value::Record(position_to_record(&MPosition::new_wgs84(0.0, 0.0, -50.0))),
+        );
+        nested.upsert("offset", Value::Record(middle));
+        rec.upsert("telescopeposition", Value::Record(nested));
+        let nested_restored = ObsInfo::from_record(&rec)
+            .unwrap()
+            .telescope_position
+            .unwrap();
+        assert!((nested_restored.values()[0] - 6_378_217.0).abs() < 1e-5);
+        assert!(nested_restored.values()[1].abs() < 1e-5);
+        assert!(nested_restored.values()[2].abs() < 1e-5);
+
+        let mut bad = position_to_record(&MPosition::new_itrf(6_371_000.0, 0.0, 0.0));
+        bad.upsert("offset", Value::Scalar(ScalarValue::String("bad".into())));
+        rec.upsert("telescopeposition", Value::Record(bad));
+        assert!(ObsInfo::from_record(&rec).is_err());
+    }
+
+    #[test]
     fn record_with_pointing_center_roundtrip() {
         let info = ObsInfo::new("ALMA").with_pointing_center(4.02298, 0.08843);
         let rec = info.to_record();

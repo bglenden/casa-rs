@@ -289,6 +289,7 @@ pub(crate) fn is_reference_descriptor(path: &Path) -> Result<bool, StorageError>
 
 mod decode_records;
 mod encode_records;
+mod ref_rows;
 
 /// Maximum nested record depth accepted when decoding or encoding casacore
 /// `TableRecord`/`Record` trees (matches `casa-aipsio::MAX_VALUE_NESTING_DEPTH`).
@@ -334,6 +335,7 @@ pub(super) fn check_record_depth(depth: usize) -> Result<(), StorageError> {
 
 pub(crate) use decode_records::read_iposition;
 pub(crate) use decode_records::read_record;
+pub(crate) use decode_records::read_ref_table_file;
 pub(crate) use decode_records::read_table_dat;
 pub(crate) use decode_records::read_table_dat_dispatch;
 pub use decode_records::read_table_record_file;
@@ -342,7 +344,6 @@ pub(crate) use decode_records::{
     TableEndianLink, TableLink, read_plain_table_keywords, read_plain_table_shape_from_bytes,
     read_table_endian_or_ref, read_table_link,
 };
-pub(crate) use decode_records::{read_ref_table_file, read_selected_ref_rows};
 pub(crate) use encode_records::deserialize_record_from_uchar;
 pub(crate) use encode_records::serialize_record_to_uchar;
 pub(crate) use encode_records::write_concat_table_dat;
@@ -351,6 +352,9 @@ pub(crate) use encode_records::write_record;
 pub(crate) use encode_records::write_ref_table_stream;
 pub use encode_records::write_table_record_file;
 use encode_records::*;
+pub(crate) use ref_rows::{
+    RefChainStep, read_first_ref_chain_step, read_ref_chain_step, read_selected_ref_rows,
+};
 
 fn is_array_data_type(dt: CasacoreDataType) -> bool {
     matches!(

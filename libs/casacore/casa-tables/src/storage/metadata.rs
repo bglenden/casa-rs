@@ -5,7 +5,7 @@ use super::*;
 /// Read and parse the `table.info` file from a table directory.
 ///
 /// Returns a default `TableInfo` if the file is missing or unreadable.
-pub(super) fn load_table_info(table_path: &Path) -> TableInfo {
+pub(crate) fn load_table_info(table_path: &Path) -> TableInfo {
     let info_path = table_path.join(TABLE_INFO_FILE);
     match fs::read_to_string(&info_path) {
         Ok(contents) => TableInfo::parse(&contents),

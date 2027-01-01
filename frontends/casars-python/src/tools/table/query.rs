@@ -165,7 +165,7 @@ pub(super) fn save_select_result(
         source.select_rows_and_columns(row_indices, columns)?
     };
     replace_with(target, |staging| {
-        view.save(TableOptions::new(staging))?;
+        view.save_for_destination(TableOptions::new(staging), target)?;
         Ok(())
     })
 }

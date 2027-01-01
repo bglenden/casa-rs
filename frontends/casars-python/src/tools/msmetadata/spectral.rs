@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use casa_core::measures::record::frequency_to_record;
 use casa_core::quanta::{Unit, casacore, constants};
 use casa_core::{ArrayValue, ScalarValue, Value};
-use casa_ms::columns::frequency_columns::ChanFreqColumn;
+use casa_ms::columns::frequency_columns::{ChanFreqColumn, MetadataFrequency};
 use casa_ms::observation_io::Msv4CatalogueSource;
 use casa_ms::{MsError, MsResult, MsSpectralWindow, SubTable};
 use numpy::IntoPyArray;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 use super::{
     Attachment, Binding, PyMsMetadata, Source, msv4_error, runtime_error, unsupported_msv4,
 };
-use crate::convert::value::CasaValue;
 
 pub(super) fn spw_row(spw: &MsSpectralWindow<'_>, id: i64) -> MsResult<usize> {
     spectral_window_index(spw.row_count(), id)
@@ -404,8 +403,7 @@ impl PyMsMetadata {
             |ms, spw| {
                 let windows = ms.spectral_window()?;
                 let row = spw_row(&windows, spw)?;
-                let frequency = ChanFreqColumn::new(windows.table()).get_ref_frequency(row)?;
-                Ok(frequency_to_record(&frequency))
+                ChanFreqColumn::ref_frequency_measure(windows.table(), row)
             },
             |source, spw| {
                 let catalogue = source.catalogue().map_err(msv4_error)?;
@@ -415,9 +413,26 @@ impl PyMsMetadata {
                     .reference_frequency
                     .as_ref()
                     .ok_or_else(|| unsupported_msv4("a missing frequency.reference_frequency"))?;
-                Ok(frequency_to_record(frequency))
+                Ok(MetadataFrequency::new(frequency.clone()))
             },
         )?;
-        CasaValue::from_record(&frequency).into_python(py)
+        Ok(frequency_to_pydict(py, &frequency)?.into_any().unbind())
     }
+}
+
+fn frequency_to_pydict<'py>(
+    py: Python<'py>,
+    measure: &MetadataFrequency,
+) -> PyResult<Bound<'py, PyDict>> {
+    let quantity = PyDict::new(py);
+    quantity.set_item("unit", "Hz")?;
+    quantity.set_item("value", measure.frequency.hz())?;
+    let record = PyDict::new(py);
+    record.set_item("m0", quantity)?;
+    if let Some(offset) = &measure.offset {
+        record.set_item("offset", frequency_to_pydict(py, offset)?)?;
+    }
+    record.set_item("refer", measure.frequency.refer().as_str())?;
+    record.set_item("type", "frequency")?;
+    Ok(record)
 }

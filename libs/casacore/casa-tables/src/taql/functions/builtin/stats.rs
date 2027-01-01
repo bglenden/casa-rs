@@ -19,16 +19,21 @@ pub(super) fn sumsqr(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlEr
 
 pub(super) fn mean(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
     check_arity(name, args, 1)?;
-    let arr = require_array(name, &args[0])?;
-    if arr.data.is_empty() {
-        return Ok(ExprValue::Null);
+    let mut acc = crate::taql::aggregate::MeanAccum::default();
+    if let Some((arr, mask)) = args[0].array_with_mask() {
+        if mask.is_some_and(|flags| flags.len() != arr.data.len()) {
+            return Err(TaqlError::TypeError {
+                message: format!("{name}() data and mask lengths differ"),
+            });
+        }
+        if arr.data.is_empty() {
+            return Ok(ExprValue::Null);
+        }
+        acc.add_array_expr(name, arr, mask)?;
+    } else {
+        acc.add_expr(name, &args[0], false)?;
     }
-    let sum = arr
-        .data
-        .iter()
-        .map(ExprValue::to_float)
-        .sum::<Result<f64, _>>()?;
-    Ok(ExprValue::Float(sum / arr.data.len() as f64))
+    Ok(acc.finish())
 }
 
 pub(super) fn dispersion(
@@ -148,9 +153,23 @@ pub(super) fn rms(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError
     }))
 }
 
-pub(super) fn median(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
-    check_arity(name, args, 1)?;
-    let (array, mask) = masked_arrays::require_array(name, &args[0])?;
+pub(super) fn order_statistic(
+    name: &str,
+    args: &[ExprValue],
+    lower: &str,
+) -> Result<ExprValue, TaqlError> {
+    check_arity(name, args, if lower == "median" { 1 } else { 2 })?;
+    let real = |value: &ExprValue| match value {
+        ExprValue::Float(x) => Ok(*x),
+        ExprValue::Int(x) => Ok(*x as f64),
+        _ => Err(TaqlError::TypeError {
+            message: format!("{name}() requires real values, got {}", value.type_name()),
+        }),
+    };
+    let fraction = args.get(1).map(real).transpose()?;
+    let Some((array, mask)) = args[0].array_with_mask() else {
+        return real(&args[0]).map(ExprValue::Float);
+    };
     let size = array.data.len();
     if mask.is_some_and(|flags| flags.len() != size) {
         return Err(TaqlError::TypeError {
@@ -158,7 +177,7 @@ pub(super) fn median(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlEr
         });
     }
     if size == 0 {
-        return Ok(ExprValue::Null);
+        return Ok(ExprValue::Float(0.0));
     }
     // UVW and per-correlation weights usually fit in four slots.
     let mut small = [0.; 4];
@@ -171,15 +190,7 @@ pub(super) fn median(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlEr
     };
     let mut count = 0;
     for (index, item) in array.data.iter().enumerate() {
-        let x = match item {
-            ExprValue::Int(n) => *n as f64,
-            ExprValue::Float(x) => *x,
-            _ => {
-                return Err(TaqlError::TypeError {
-                    message: format!("{name}() requires real elements, got {}", item.type_name()),
-                });
-            }
-        };
+        let x = real(item)?;
         if !mask.is_some_and(|flags| flags[index]) {
             values[count] = x;
             count += 1;
@@ -188,13 +199,24 @@ pub(super) fn median(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlEr
     if count == 0 {
         return Ok(ExprValue::Float(0.0));
     }
-    // MArrayMath chooses the even-pair rule before removing flagged samples.
-    let even_pair = size <= 100 && count.is_multiple_of(2);
+    let (target_rank, even_pair) = if let Some(fraction) = fraction {
+        // ArrayMath::fractile takes a Float and allows 0.01 of a rank for rounding.
+        let f = fraction as f32;
+        if !(0.0..=1.0).contains(&f) {
+            return Err(TaqlError::TypeError {
+                message: format!("{name}() fraction must be between 0 and 1"),
+            });
+        }
+        (((count - 1) as f64 * f64::from(f) + 0.01) as usize, false)
+    } else {
+        // MArrayMath chooses the even-pair rule before removing flagged samples.
+        ((count - 1) / 2, size <= 100 && count.is_multiple_of(2))
+    };
     let values = &mut values[..count];
-    let middle = (count - 1) / 2;
     // Order a short cell once for both ranks. NaNs and signed-zero
     // ties need CASA's partition order even on a four-element cell.
-    let ordered = if count <= 4
+    let ordered = if even_pair
+        && count <= 4
         && values
             .iter()
             .all(|x| !x.is_nan() && x.to_bits() != (-0.0_f64).to_bits())
@@ -213,11 +235,11 @@ pub(super) fn median(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlEr
             cell_rank(values, i)
         }
     };
-    let lower = rank(middle);
+    let lower_value = rank(target_rank);
     Ok(ExprValue::Float(if even_pair {
-        0.5 * (lower + rank(middle + 1))
+        0.5 * (lower_value + rank(target_rank + 1))
     } else {
-        lower
+        lower_value
     }))
 }
 
@@ -317,23 +339,6 @@ fn heap_rank(values: &mut [f64], rank: usize) -> f64 {
     }
     heap.swap(0, rank);
     heap[rank]
-}
-
-pub(super) fn fractile(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
-    check_arity(name, args, 2)?;
-    let arr = require_array(name, &args[0])?;
-    if arr.data.is_empty() {
-        return Ok(ExprValue::Null);
-    }
-    let fraction = args[1].to_float()?;
-    let mut vals: Vec<f64> = arr
-        .data
-        .iter()
-        .map(|v| v.to_float())
-        .collect::<Result<_, _>>()?;
-    vals.sort_by(|a, b| a.total_cmp(b));
-    let idx = ((vals.len() as f64 - 1.0) * fraction.clamp(0.0, 1.0)) as usize;
-    Ok(ExprValue::Float(vals[idx]))
 }
 
 pub(super) fn boolean_reduction(

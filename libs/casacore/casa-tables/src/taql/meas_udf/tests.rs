@@ -408,57 +408,219 @@ fn doppler_radio_to_z() {
                 assert!((scalar(name, args) - z).abs() < 1e-10, "{name} {args:?}");
             }
         }
+        assert!(
+            (scalar(name, &[s("RATIO"), f(0.3)]) - 0.7).abs() < 1e-15,
+            "{name}"
+        );
+        assert!(
+            (scalar(name, &[s("RATIO"), f(0.3), s("RADIO")]) - 0.7).abs() < 1e-15,
+            "{name}"
+        );
+        assert!(
+            scalar(name, &[s("Z"), ExprValue::Int(0)]).abs() < 1e-15,
+            "{name}"
+        );
     }
 }
 
 #[test]
 fn doppler_from_signed_velocity() {
     // C++ TaQL uses relativistic beta for a velocity quantity.
-    let ratio = scalar("meas.doppler", &[s("RATIO"), q(50.0, "km/s")]);
-    assert!((ratio - 0.999_833_231_858_207_3).abs() < 1e-14);
-    let beta = scalar(
-        "meas.redshift",
-        &[s("BETA"), q(-50_000.0, "m/s"), s("BARY")],
-    );
-    assert!((beta + 0.000_166_782_047_599_076_02).abs() < 1e-15);
+    for name in ["meas.doppler", "meas.redshift"] {
+        let ratio = scalar(name, &[s("RATIO"), q(50.0, "km/s")]);
+        assert!(
+            (ratio - 0.999_833_231_858_207_3).abs() < 1e-14,
+            "{name}: {ratio}"
+        );
+        let beta = scalar(name, &[s("BETA"), q(-50_000.0, "m/s"), s("BARY")]);
+        assert!(
+            (beta + 0.000_166_782_047_599_076_02).abs() < 1e-15,
+            "{name}: {beta}"
+        );
+    }
 }
 
 #[test]
 fn doppler_from_observed_and_rest_frequencies() {
-    let beta = scalar(
-        "meas.doppler",
-        &[s("BETA"), q(1420.0, "MHz"), q(1.5, "GHz")],
-    );
-    assert!((beta - 0.054_753_422_088_880_58).abs() < 1e-14);
-    let z = scalar(
-        "meas.doppler",
-        &[s("Z"), q(1.5, "GHz"), s("LSRK"), f(1.42e9)],
-    );
-    assert!((z + 0.053_333_333_333_333_34).abs() < 1e-14);
+    for name in ["meas.doppler", "meas.redshift"] {
+        for args in [
+            vec![s("BETA"), q(1420.0, "MHz"), q(1.5, "GHz")],
+            vec![s("BETA"), q(1420.0, "MHz"), s("LSRK"), q(1500.0, "MHz")],
+        ] {
+            let beta = scalar(name, &args);
+            assert!(
+                (beta - 0.054_753_422_088_880_58).abs() < 1e-14,
+                "{name} {args:?}: {beta}"
+            );
+        }
+        for rest in [f(1.42e9), ExprValue::Int(1_420_000_000)] {
+            let z = scalar(name, &[s("Z"), q(1.5, "GHz"), s("LSRK"), rest]);
+            assert!((z + 0.053_333_333_333_333_34).abs() < 1e-14, "{name}: {z}");
+        }
+    }
 }
 
 #[test]
 fn doppler_allows_frequency_arity_before_row_evaluation() {
     use crate::taql::functions::validate_function_call;
+    use crate::taql::{RecordExpressionType, Statement, parse, validate_record_expression};
+    use crate::{ColumnSchema, Table, TableSchema};
+    use casa_core::PrimitiveType;
 
-    validate_function_call("meas.doppler", 4).unwrap();
-    assert!(validate_function_call("meas.doppler", 5).is_err());
+    let schema =
+        TableSchema::new(vec![ColumnSchema::scalar("freq", PrimitiveType::Float64)]).unwrap();
+    let empty = Table::with_schema(schema);
+
+    for name in ["meas.doppler", "meas.redshift"] {
+        assert!(matches!(
+            validate_function_call(name, 1),
+            Err(TaqlError::ArgumentCount { .. })
+        ));
+        for arity in 2..=4 {
+            validate_function_call(name, arity).unwrap();
+        }
+        assert!(matches!(
+            validate_function_call(name, 5),
+            Err(TaqlError::ArgumentCount { .. })
+        ));
+
+        for query in [
+            format!("SELECT * WHERE {name}('RATIO', freq) < 1.0"),
+            format!("SELECT * WHERE {name}('BETA', freq, 'LSRK', 1500MHz) < 1.0"),
+        ] {
+            let Statement::Select(select) = parse(&query).unwrap() else {
+                panic!("expected Select for {query}");
+            };
+            let predicate = select.where_clause.as_ref().unwrap();
+            assert!(
+                matches!(
+                    validate_record_expression(predicate, &empty),
+                    Ok(RecordExpressionType::PossibleRowPredicate)
+                ),
+                "{query}"
+            );
+        }
+        for query in [
+            format!("SELECT * WHERE {name}('RATIO') < 1.0"),
+            format!("SELECT * WHERE {name}('BETA', freq, 'LSRK', 1500MHz, 1) < 1.0"),
+        ] {
+            let Statement::Select(select) = parse(&query).unwrap() else {
+                panic!("expected Select for {query}");
+            };
+            let predicate = select.where_clause.as_ref().unwrap();
+            assert!(
+                matches!(
+                    validate_record_expression(predicate, &empty),
+                    Err(TaqlError::ArgumentCount { .. })
+                ),
+                "{query}"
+            );
+        }
+    }
+}
+
+#[test]
+fn doppler_calc_handles_overloads_and_rejections_on_empty_table() {
+    use crate::taql::{Statement, evaluate_calc, parse};
+    use crate::{ColumnSchema, Table, TableSchema};
+    use casa_core::PrimitiveType;
+    use std::path::Path;
+
+    let schema =
+        TableSchema::new(vec![ColumnSchema::scalar("freq", PrimitiveType::Float64)]).unwrap();
+    let empty = Table::with_schema(schema);
+    let open = Some((Path::new("empty"), &empty));
+
+    for name in ["meas.doppler", "meas.redshift"] {
+        for (expr, expected) in [
+            (
+                format!("CALC {name}('RATIO', 50 'km/s') FROM empty"),
+                0.999_833_231_858_207_3,
+            ),
+            (
+                format!("CALC {name}('BETA', 1420MHz, 'LSRK', 1500MHz) FROM empty"),
+                0.054_753_422_088_880_58,
+            ),
+            (format!("CALC {name}('RATIO', 0.3) FROM empty"), 0.7),
+        ] {
+            let Statement::Calc(calc) = parse(&expr).unwrap() else {
+                panic!("expected Calc for {expr}");
+            };
+            let output = evaluate_calc(&calc, open).unwrap();
+            assert_eq!(output.values.len(), 1, "{expr}");
+            assert!(
+                (float(name, &output.values[0]) - expected).abs() < 1e-14,
+                "{expr}: {:?}",
+                output.values[0]
+            );
+        }
+        for expr in [
+            format!("CALC {name}('BETA', false) FROM empty"),
+            format!("CALC {name}('RATIO', 1420MHz, 'BAD', 1500MHz) FROM empty"),
+        ] {
+            let Statement::Calc(calc) = parse(&expr).unwrap() else {
+                panic!("expected Calc for {expr}");
+            };
+            assert!(
+                matches!(evaluate_calc(&calc, open), Err(TaqlError::TypeError { .. })),
+                "{expr}"
+            );
+        }
+        let expr = format!("CALC {name}('RATIO', 1420MHz, 'LSRK', 1500MHz, 1) FROM empty");
+        let Statement::Calc(calc) = parse(&expr).unwrap() else {
+            panic!("expected Calc for {expr}");
+        };
+        assert!(
+            matches!(
+                evaluate_calc(&calc, open),
+                Err(TaqlError::ArgumentCount { .. })
+            ),
+            "{expr}"
+        );
+    }
 }
 
 #[test]
 fn doppler_rejects_mismatched_quantity_inputs() {
-    for args in [
-        vec![s("Z"), q(1.0, "GHz")],
-        vec![s("Z"), q(1.0, "GHz"), ExprValue::Bool(true)],
-        vec![s("Z"), q(1.0, "GHz"), q(1.0, "km/s")],
-        vec![s("Z"), q(1.0, "GHz"), s("BAD"), f(1.4e9)],
-        vec![s("Z"), q(1.0, "km/s"), s("RADIO")],
-        vec![s("Z"), q(1.0, "km/s"), s("BARY"), f(1.4e9)],
-    ] {
-        assert!(
-            call_meas_function("meas.doppler", &args).is_err(),
-            "{args:?}"
-        );
+    for name in ["meas.doppler", "meas.redshift"] {
+        for args in [
+            vec![s("Z"), q(1.0, "GHz")],
+            vec![s("Z"), q(1.0, "km/s"), s("BARY"), f(1.4e9)],
+        ] {
+            assert!(
+                matches!(
+                    call_meas_function(name, &args),
+                    Err(TaqlError::ArgumentCount { .. })
+                ),
+                "{name} {args:?}"
+            );
+        }
+        for args in [
+            vec![s("Z"), q(1.0, "GHz"), ExprValue::Bool(true)],
+            vec![s("Z"), q(1.0, "GHz"), q(1.0, "km/s")],
+            vec![s("Z"), q(1.0, "GHz"), q(21.0, "cm")],
+            vec![s("Z"), q(1.0, "GHz"), s("BAD"), f(1.4e9)],
+            vec![s("Z"), q(1.0, "GHz"), s("LSRK"), ExprValue::Bool(false)],
+            vec![s("Z"), q(1.0, "km/s"), s("RADIO")],
+            vec![s("Z"), q(1.0, "km/s"), s("BAD")],
+            vec![s("BETA"), ExprValue::Bool(false)],
+            vec![s("BETA"), ExprValue::Bool(true)],
+            vec![s("BETA"), ExprValue::Bool(false), s("RADIO")],
+            vec![s("RATIO"), ExprValue::DateTime(51544.5)],
+            vec![s("RATIO"), q(0.3, "m/m")],
+            vec![s("RATIO"), q(30.0, "%")],
+            vec![s("RATIO"), f(0.3), s("BAD")],
+            vec![s("RATIO"), f(0.3), s("LSRK")],
+            vec![s("BAD"), f(0.3)],
+        ] {
+            assert!(
+                matches!(
+                    call_meas_function(name, &args),
+                    Err(TaqlError::TypeError { .. })
+                ),
+                "{name} {args:?}"
+            );
+        }
     }
 }
 

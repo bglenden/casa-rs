@@ -204,7 +204,7 @@ workflows when qualifying a final release or patch.
   documented waivers or exclusions) in the release PR or milestone before
   tagging an RC or final release.
 - **Use official CASA release binaries for authoritative reference timings.** Follow
-  [the CASA reference binary policy](../TESTING.md#casa-reference-binaries-for-performance-measurements)
+  [the CASA reference binary policy](https://github.com/bglenden/casa-rs/blob/main/TESTING.md#casa-reference-binaries-for-performance-measurements)
   for all comparative timings. Preserve exact release artifact provenance with
   the archived evidence; locally built or instrumented CASA timings are
   diagnostic only, not release baseline values. Do **not** automatically re-run

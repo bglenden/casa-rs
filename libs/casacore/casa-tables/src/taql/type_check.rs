@@ -120,175 +120,461 @@ pub enum RecordExpressionType {
     NonBoolean,
 }
 
-/// A WHERE guard can skip a row-dependent sample only after both operands
-/// are known to be scalar Booleans. Keep the general evaluator for nullable
-/// or dynamic expressions, broadcasts, and constants that can fail (including
-/// a bad subscript on a fixed-shape column).
+/// Validate a WHERE expression statically before scanning rows and return
+/// whether row-dependent Boolean `AND`/`OR`/`NOT` guards may short-circuit.
 pub(super) fn can_short_circuit(expr: &Expr, table: &Table) -> Result<bool, TaqlError> {
-    check_guard(expr, table, |_| {})
+    check_guard_with_style(expr, table, None, |_| {})
 }
 
-/// Report resolved schema positions during eligibility checking. Only a
-/// successful scalar guard guarantees that the projection is complete.
-pub(super) fn check_guard(
-    mut expr: &Expr,
+/// Validate a WHERE expression statically and report resolved schema column
+/// positions. Only a `true` result guarantees that the column projection is
+/// complete and that every row-dependent Boolean guard is scalar.
+pub(super) fn check_guard_with_style(
+    expr: &Expr,
     table: &Table,
-    mut visit: impl FnMut(usize),
+    style: Option<super::ast::IndexStyle>,
+    visit: impl FnMut(usize),
 ) -> Result<bool, TaqlError> {
-    fn supported<'a>(expr: &Expr, lookup: &mut impl FnMut(&str) -> Option<&'a ColumnType>) -> bool {
-        use BinaryOp::*;
-        match expr {
-            Expr::Literal(Literal::Bool(_) | Literal::Int(_) | Literal::Float(_) | Literal::String(_))
-            | Expr::RowNumber => true,
-            // Let check report unknown columns even on empty tables.
-            Expr::ColumnRef(column) => matches!(lookup(&column.column), None | Some(ColumnType::Scalar)),
-            Expr::ArrayIndex { array, indices } => {
-                matches!(array.as_ref(), Expr::ColumnRef(column)
-                    if matches!(lookup(&column.column),
-                        Some(ColumnType::Array(ArrayShapeContract::Variable { ndim: Some(_) }))))
-                    && indices.iter().all(|index| {
-                        matches!(index, IndexElement::Single(value) if supported(value, lookup))
-                    })
-            }
-            Expr::Unary { op: UnaryOp::Not | UnaryOp::Negate, operand } => supported(operand, lookup),
-            Expr::Binary { op: And | Or | Eq | Ne | Lt | Le | Gt | Ge, left, right } => {
-                supported(left, lookup) && supported(right, lookup)
-            }
-            _ => false,
-        }
+    let mut checker = Checker {
+        table,
+        style,
+        visit,
+        safe_projection: table.schema().is_some(),
+    };
+    let ((kind, shape), _) = checker.check(expr)?;
+    if matches!(shape, Shape::Array(_)) || !matches!(kind, Kind::Bool | Kind::Unknown) {
+        return Err(invalid("WHERE expression result is not a Bool scalar"));
     }
+    Ok(checker.safe_projection && (kind, shape) == scalar(Kind::Bool))
+}
 
-    while let Expr::Unary {
-        op: UnaryOp::Not,
-        operand,
-    } = expr
-    {
-        expr = operand;
-    }
-    if matches!(
-        expr,
-        Expr::Binary {
-            op: BinaryOp::And | BinaryOp::Or,
-            ..
-        }
-    ) && let Some(schema) = table.schema()
-    {
-        let mut lookup = |name: &str| {
-            let index = schema.column_index(name)?;
-            visit(index);
-            Some(schema.columns()[index].column_type())
-        };
-        return Ok(supported(expr, &mut lookup) && check(expr, table)? == scalar(Kind::Bool));
-    }
-    Ok(false)
+struct Checker<'a, F> {
+    table: &'a Table,
+    style: Option<super::ast::IndexStyle>,
+    visit: F,
+    safe_projection: bool,
 }
 
 fn check(expr: &Expr, table: &Table) -> Result<ExprType, TaqlError> {
-    use Expr::*;
-    let expression_type = match expr {
-        Literal(value) => scalar(literal_kind(value)),
-        RowNumber => scalar(Kind::Int),
-        ColumnRef(column) => {
-            let Some(schema) = table.schema() else {
-                return Ok((Kind::Unknown, Shape::Unknown));
-            };
-            let column =
-                schema
-                    .column(&column.column)
-                    .ok_or_else(|| TaqlError::ColumnNotFound {
+    let mut checker = Checker {
+        table,
+        style: None,
+        visit: |_| {},
+        safe_projection: table.schema().is_some(),
+    };
+    checker.check(expr).map(|(ty, _)| ty)
+}
+
+impl<F: FnMut(usize)> Checker<'_, F> {
+    fn check(&mut self, expr: &Expr) -> Result<(ExprType, bool), TaqlError> {
+        use Expr::*;
+        let result = match expr {
+            Literal(super::ast::Literal::Null) => {
+                self.safe_projection = false;
+                ((Kind::Unknown, Shape::Scalar), false)
+            }
+            Literal(value) => (scalar(literal_kind(value)), true),
+            PreparedConstant(value) => (prepared_constant_type(value), true),
+            RowNumber => (scalar(Kind::Int), false),
+            ColumnRef(column) => {
+                let Some(schema) = self.table.schema() else {
+                    self.safe_projection = false;
+                    return Ok(((Kind::Unknown, Shape::Unknown), false));
+                };
+                let index = schema.column_index(&column.column).ok_or_else(|| {
+                    TaqlError::ColumnNotFound {
                         name: column.to_string(),
-                    })?;
-            let shape = match column.column_type() {
-                ColumnType::Scalar => Shape::Scalar,
-                ColumnType::Array(ArrayShapeContract::Fixed { shape }) => {
-                    Shape::Array(Some(shape.len()))
-                }
-                ColumnType::Array(ArrayShapeContract::Variable { ndim }) => Shape::Array(*ndim),
-                ColumnType::Record => Shape::Unknown,
-            };
-            (
-                column.data_type().map_or(Kind::Unknown, primitive_kind),
-                shape,
-            )
-        }
-        Unary { op, operand } => {
-            let (kind, shape) = check(operand, table)?;
-            match op {
-                UnaryOp::Not => kind.require(&[Kind::Bool], "logical NOT")?,
-                UnaryOp::BitNot => kind.require(&[Kind::Int], "bitwise NOT")?,
-                UnaryOp::Negate => kind.require(NUMERIC, "negation")?,
-            }
-            (kind, shape)
-        }
-        Binary { left, op, right } => binary(*op, check(left, table)?, check(right, table)?)?,
-        ArrayIndex { array, indices } => index(check(array, table)?, indices, table)?,
-        ArrayLiteral(values) => {
-            let mut kinds = values
-                .iter()
-                .map(|value| check(value, table).map(|(kind, _)| kind));
-            let kind = kinds.next().transpose()?.unwrap_or(Kind::Unknown);
-            let kind = kinds.try_fold(kind, |left, right| left.combine(right?))?;
-            (kind, Shape::Array(None))
-        }
-        FunctionCall { name, args } => {
-            functions::validate_function_call(name, args.len())?;
-            let operands = args
-                .iter()
-                .map(|arg| check(arg, table))
-                .collect::<Result<Vec<_>, _>>()?;
-            function_type(name, &operands)?
-        }
-        Between {
-            expr, low, high, ..
-        } => {
-            let left = check(expr, table)?;
-            binary(BinaryOp::Ge, left, check(low, table)?)?;
-            binary(BinaryOp::Le, left, check(high, table)?)?
-        }
-        In { expr, values, .. } => {
-            let (left, shape) = check(expr, table)?;
-            for value in values {
-                left.combine(check(value, table)?.0)?;
-            }
-            (Kind::Bool, shape)
-        }
-        InSet { expr, elements, .. } => {
-            if elements.is_empty() {
-                return Err(invalid("set selection requires at least one element"));
-            }
-            let (left, shape) = check(expr, table)?;
-            for element in elements {
-                match element {
-                    InSetElement::Value(value) => {
-                        left.combine(check(value, table)?.0)?;
                     }
-                    InSetElement::Range { start, end, step } => {
-                        for value in [start, end, step].into_iter().flatten() {
-                            left.combine(check(value, table)?.0)?;
+                })?;
+                (self.visit)(index);
+                let col = &schema.columns()[index];
+                let shape = match col.column_type() {
+                    ColumnType::Scalar => Shape::Scalar,
+                    ColumnType::Array(ArrayShapeContract::Fixed { shape }) => {
+                        Shape::Array(Some(shape.len()))
+                    }
+                    ColumnType::Array(ArrayShapeContract::Variable { ndim }) => Shape::Array(*ndim),
+                    ColumnType::Record => {
+                        self.safe_projection = false;
+                        Shape::Unknown
+                    }
+                };
+                (
+                    (col.data_type().map_or(Kind::Unknown, primitive_kind), shape),
+                    false,
+                )
+            }
+            Unary { op, operand } => {
+                let ((kind, shape), is_const) = self.check(operand)?;
+                match op {
+                    UnaryOp::Not => kind.require(&[Kind::Bool], "logical NOT")?,
+                    UnaryOp::BitNot => kind.require(&[Kind::Int], "bitwise NOT")?,
+                    UnaryOp::Negate => kind.require(NUMERIC, "negation")?,
+                }
+                ((kind, shape), is_const)
+            }
+            Binary { left, op, right } => {
+                let (ltype, lconst) = self.check(left)?;
+                let (rtype, rconst) = self.check(right)?;
+                (binary(*op, ltype, rtype)?, lconst && rconst)
+            }
+            ArrayIndex { array, indices } => self.check_index(array, indices)?,
+            ArrayLiteral(values) => {
+                let mut kind = Kind::Unknown;
+                let mut is_const = true;
+                for (i, value) in values.iter().enumerate() {
+                    let ((item_kind, _), item_const) = self.check(value)?;
+                    kind = if i == 0 {
+                        item_kind
+                    } else {
+                        kind.combine(item_kind)?
+                    };
+                    is_const &= item_const;
+                }
+                ((kind, Shape::Array(None)), is_const)
+            }
+            FunctionCall { name, args } => {
+                let is_udf = functions::has_udf(name);
+                if is_udf {
+                    self.safe_projection = false;
+                }
+                let lower = name.to_ascii_lowercase();
+                if matches!(lower.as_str(), "iscolumn" | "iskeyword") {
+                    self.safe_projection = false;
+                }
+                functions::validate_function_call(name, args.len())?;
+                let mut operands = Vec::with_capacity(args.len());
+                let mut all_const = is_pure_builtin(&lower, is_udf);
+                for arg in args {
+                    let (ty, arg_const) = self.check(arg)?;
+                    operands.push(ty);
+                    all_const &= arg_const;
+                }
+                let ty = function_type(&lower, name, is_udf, &operands)?;
+                if all_const {
+                    let _ = eval_const_value(expr)?;
+                }
+                (ty, all_const)
+            }
+            Between {
+                expr: target,
+                low,
+                high,
+                ..
+            } => {
+                let (left, target_const) = self.check(target)?;
+                let (low_ty, low_const) = self.check(low)?;
+                binary(BinaryOp::Ge, left, low_ty)?;
+                let (high_ty, high_const) = self.check(high)?;
+                let ty = binary(BinaryOp::Le, left, high_ty)?;
+                (ty, target_const && low_const && high_const)
+            }
+            In {
+                expr: target,
+                values,
+                ..
+            } => {
+                let ((left, shape), mut all_const) = self.check(target)?;
+                for value in values {
+                    let ((item_kind, _), item_const) = self.check(value)?;
+                    left.combine(item_kind)?;
+                    all_const &= item_const;
+                }
+                ((Kind::Bool, shape), all_const)
+            }
+            InSet {
+                expr: target,
+                elements,
+                ..
+            } => {
+                if elements.is_empty() {
+                    return Err(invalid("set selection requires at least one element"));
+                }
+                let ((left, shape), mut all_const) = self.check(target)?;
+                for element in elements {
+                    match element {
+                        InSetElement::Value(value) => {
+                            let ((item_kind, _), item_const) = self.check(value)?;
+                            left.combine(item_kind)?;
+                            all_const &= item_const;
+                        }
+                        InSetElement::Range { start, end, step } => {
+                            for value in [start, end].into_iter().flatten() {
+                                let ((item_kind, _), item_const) = self.check(value)?;
+                                left.combine(item_kind)?;
+                                all_const &= item_const;
+                            }
+                            if let Some(step_expr) = step {
+                                let ((item_kind, _), item_const) = self.check(step_expr)?;
+                                left.combine(item_kind)?;
+                                all_const &= item_const;
+                                if item_const {
+                                    check_nonzero_range_step(step_expr)?;
+                                }
+                            }
+                        }
+                    }
+                }
+                ((Kind::Bool, shape), all_const)
+            }
+            Like {
+                expr: target,
+                pattern,
+                ..
+            } => {
+                let ((operand, shape), target_const) = self.check(target)?;
+                operand.require(&[Kind::Text], "pattern match")?;
+                let ((pat_kind, _), pat_const) = self.check(pattern)?;
+                pat_kind.require(&[Kind::Text, Kind::Regex], "pattern match")?;
+                ((Kind::Bool, shape), target_const && pat_const)
+            }
+            RegexMatch {
+                expr: target,
+                pattern,
+                ..
+            } => {
+                let ((operand, shape), target_const) = self.check(target)?;
+                operand.require(&[Kind::Text], "pattern match")?;
+                let ((pat_kind, _), pat_const) = self.check(pattern)?;
+                pat_kind.require(&[Kind::Text, Kind::Regex], "pattern match")?;
+                if pat_const {
+                    validate_const_regex(pattern)?;
+                }
+                ((Kind::Bool, shape), target_const && pat_const)
+            }
+            IsNull { expr: target, .. } => {
+                let ((_, shape), is_const) = self.check(target)?;
+                ((Kind::Bool, shape), is_const)
+            }
+            BoundRowLookup { index, .. } => {
+                self.check(index)?;
+                ((Kind::Unknown, Shape::Unknown), false)
+            }
+            Aggregate { arg, .. } => {
+                self.safe_projection = false;
+                self.check(arg)?;
+                ((Kind::Unknown, Shape::Unknown), false)
+            }
+            BoundRowFunction(_) | Star | Subquery(_) => {
+                self.safe_projection = false;
+                ((Kind::Unknown, Shape::Unknown), false)
+            }
+        };
+        Ok(result)
+    }
+
+    fn check_index(
+        &mut self,
+        array: &Expr,
+        indices: &[IndexElement],
+    ) -> Result<(ExprType, bool), TaqlError> {
+        let (array_type, _) = self.check(array)?;
+        if array_type.1 == Shape::Scalar {
+            return Err(invalid("indexing requires an array"));
+        }
+        let mut slices = 0;
+        let mut const_singles = Vec::new();
+        for (pos, element) in indices.iter().enumerate() {
+            match element {
+                IndexElement::Single(expr) => {
+                    let ((kind, shape), is_const) = self.check(expr)?;
+                    if kind == Kind::Bool && matches!(shape, Shape::Array(_)) && indices.len() == 1
+                    {
+                        return Ok(((array_type.0, Shape::Array(None)), false));
+                    }
+                    kind.require(&[Kind::Int], "array index")?;
+                    if is_const {
+                        const_singles.push((pos, expr));
+                    }
+                }
+                IndexElement::Slice { start, end, step } => {
+                    slices += 1;
+                    for expr in [start, end].into_iter().flatten() {
+                        self.check(expr)?.0.0.require(&[Kind::Int], "array slice")?;
+                    }
+                    if let Some(step_expr) = step {
+                        let ((kind, _), step_const) = self.check(step_expr)?;
+                        kind.require(&[Kind::Int], "array slice")?;
+                        if step_const
+                            && let Some(super::eval::ExprValue::Int(stride)) =
+                                eval_const_value(step_expr)?
+                            && stride <= 0
+                        {
+                            return Err(invalid("array slice stride must be positive"));
                         }
                     }
                 }
             }
-            (Kind::Bool, shape)
         }
-        Like { expr, pattern, .. } | RegexMatch { expr, pattern, .. } => {
-            let (operand, shape) = check(expr, table)?;
-            operand.require(&[Kind::Text], "pattern match")?;
-            check(pattern, table)?
-                .0
-                .require(&[Kind::Text, Kind::Regex], "pattern match")?;
-            (Kind::Bool, shape)
+        if matches!(array_type.1, Shape::Array(Some(ndim)) if ndim != indices.len()) {
+            return Err(invalid(
+                "number of subscripts does not match array dimensionality",
+            ));
         }
-        IsNull { expr, .. } => (Kind::Bool, check(expr, table)?.1),
-        BoundRowLookup { index, .. } | Aggregate { arg: index, .. } => {
-            check(index, table)?;
-            (Kind::Unknown, Shape::Unknown)
+        if !const_singles.is_empty()
+            && let Some(dims) = self.fixed_array_dims(array)
+        {
+            self.check_const_bounds(
+                &dims,
+                &const_singles,
+                matches!(array, Expr::ArrayLiteral(_)),
+            )?;
         }
-        PreparedConstant(_) | BoundRowFunction(_) | Star | Subquery(_) => {
-            (Kind::Unknown, Shape::Unknown)
+        Ok((
+            (
+                array_type.0,
+                if slices == 0 {
+                    Shape::Scalar
+                } else {
+                    Shape::Array(Some(slices))
+                },
+            ),
+            false,
+        ))
+    }
+
+    fn fixed_array_dims(&self, array: &Expr) -> Option<Vec<usize>> {
+        match array {
+            Expr::ColumnRef(column) => {
+                match self.table.schema()?.column(&column.column)?.column_type() {
+                    ColumnType::Array(ArrayShapeContract::Fixed { shape }) => Some(shape.clone()),
+                    _ => None,
+                }
+            }
+            Expr::ArrayLiteral(values) => Some(vec![values.len()]),
+            _ => None,
         }
+    }
+
+    fn check_const_bounds(
+        &mut self,
+        dims: &[usize],
+        const_singles: &[(usize, &Expr)],
+        is_literal: bool,
+    ) -> Result<(), TaqlError> {
+        for &(pos, idx_expr) in const_singles {
+            let Some(super::eval::ExprValue::Int(idx)) = eval_const_value(idx_expr)? else {
+                continue;
+            };
+            if let Some(style) = self.style {
+                let dim = if style.is_fortran_order() {
+                    pos
+                } else {
+                    dims.len() - 1 - pos
+                };
+                let Ok(len) = i64::try_from(dims[dim]) else {
+                    self.safe_projection = false;
+                    continue;
+                };
+                if is_literal || idx >= 0 {
+                    super::eval::single_index(idx, len, style)?;
+                } else if idx < -len {
+                    // Match CASA's static tolerance for negative fixed-column
+                    // subscripts while avoiding skipping any existing rejection.
+                    self.safe_projection = false;
+                }
+            } else if dims.len() == 1 {
+                let Ok(len) = i64::try_from(dims[0]) else {
+                    self.safe_projection = false;
+                    continue;
+                };
+                if idx > len {
+                    return Err(invalid(format!(
+                        "array index {idx} out of bounds (length {len})"
+                    )));
+                }
+                if !(-len..len).contains(&idx) {
+                    self.safe_projection = false;
+                }
+            } else {
+                let (Ok(max_dim), Ok(min_dim)) = (
+                    i64::try_from(dims.iter().copied().max().unwrap_or(0)),
+                    i64::try_from(dims.iter().copied().min().unwrap_or(0)),
+                ) else {
+                    self.safe_projection = false;
+                    continue;
+                };
+                if idx > max_dim {
+                    return Err(invalid(format!("array index {idx} out of bounds")));
+                }
+                if !(-min_dim..min_dim).contains(&idx) {
+                    self.safe_projection = false;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_pure_builtin(lower: &str, is_udf: bool) -> bool {
+    !is_udf
+        && !lower.starts_with("meas.")
+        && !lower.starts_with("mscal.")
+        && !lower.starts_with("derivedmscal.")
+        && !matches!(
+            lower,
+            "rownumber" | "rownr" | "rowid" | "iscolumn" | "iskeyword" | "rand"
+        )
+}
+
+fn eval_const_value(expr: &Expr) -> Result<Option<super::eval::ExprValue>, TaqlError> {
+    let row = casa_core::RecordValue::default();
+    let ctx = super::eval::EvalContext {
+        row: &row,
+        row_index: 0,
+        style: super::ast::IndexStyle::Glish,
+        measures: None,
     };
-    Ok(expression_type)
+    match super::eval::eval_expr(expr, &ctx) {
+        Ok(value) => Ok(Some(value)),
+        Err(TaqlError::DivisionByZero) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn check_nonzero_range_step(expr: &Expr) -> Result<(), TaqlError> {
+    let value = eval_const_value(expr)?;
+    if matches!(value, Some(super::eval::ExprValue::Int(0)))
+        || matches!(value, Some(super::eval::ExprValue::Float(v)) if v == 0.0)
+    {
+        return Err(invalid("Increment in a range must be non-zero"));
+    }
+    Ok(())
+}
+
+fn validate_const_regex(pattern: &Expr) -> Result<(), TaqlError> {
+    let Some(value) = eval_const_value(pattern)? else {
+        return Ok(());
+    };
+    let compiled = match value {
+        super::eval::ExprValue::Regex { pattern, flags } => {
+            if flags.contains('i') {
+                regex::Regex::new(&format!("(?i){pattern}"))
+            } else {
+                regex::Regex::new(&pattern)
+            }
+        }
+        super::eval::ExprValue::String(pattern) => regex::Regex::new(&pattern),
+        _ => return Ok(()),
+    };
+    compiled
+        .map(|_| ())
+        .map_err(|e| invalid(format!("invalid regex: {e}")))
+}
+
+fn prepared_constant_type(value: &super::eval::ExprValue) -> ExprType {
+    use super::eval::ExprValue;
+    match value {
+        ExprValue::Bool(_) => scalar(Kind::Bool),
+        ExprValue::Int(_) => scalar(Kind::Int),
+        ExprValue::Float(_) | ExprValue::Quantity(_) => scalar(Kind::Real),
+        ExprValue::Complex(_) => scalar(Kind::Complex),
+        ExprValue::String(_) => scalar(Kind::Text),
+        ExprValue::DateTime(_) => scalar(Kind::Date),
+        ExprValue::Regex { .. } => scalar(Kind::Regex),
+        ExprValue::Array(_) | ExprValue::MaskedArray(..) => (Kind::Unknown, Shape::Array(None)),
+        ExprValue::Null => (Kind::Unknown, Shape::Scalar),
+    }
 }
 
 fn primitive_kind(ty: PrimitiveType) -> Kind {
@@ -366,55 +652,150 @@ fn binary(op: BinaryOp, left: ExprType, right: ExprType) -> Result<ExprType, Taq
     Ok((kind, shape))
 }
 
-fn index(array: ExprType, indices: &[IndexElement], table: &Table) -> Result<ExprType, TaqlError> {
-    if array.1 == Shape::Scalar {
-        return Err(invalid("indexing requires an array"));
+const DATE_INPUT: &[Kind] = &[Kind::Date, Kind::Int, Kind::Real];
+
+fn require_scalar_arg(arg: ExprType, allowed: &[Kind], name: &str) -> Result<(), TaqlError> {
+    if matches!(arg.1, Shape::Array(_)) {
+        return Err(invalid(format!("{name} requires a scalar argument")));
     }
-    let mut slices = 0;
-    for element in indices {
-        match element {
-            IndexElement::Single(expr) => {
-                let (kind, shape) = check(expr, table)?;
-                if kind == Kind::Bool && matches!(shape, Shape::Array(_)) && indices.len() == 1 {
-                    return Ok((array.0, Shape::Array(None)));
-                }
-                kind.require(&[Kind::Int], "array index")?;
-            }
-            IndexElement::Slice { start, end, step } => {
-                slices += 1;
-                for expr in [start, end, step].into_iter().flatten() {
-                    check(expr, table)?.0.require(&[Kind::Int], "array slice")?;
-                }
-                if matches!(step, Some(Expr::Literal(Literal::Int(stride))) if *stride <= 0) {
-                    return Err(invalid("array slice stride must be positive"));
-                }
-            }
-        }
-    }
-    if matches!(array.1, Shape::Array(Some(ndim)) if ndim != indices.len()) {
-        return Err(invalid(
-            "number of subscripts does not match array dimensionality",
-        ));
-    }
-    Ok((
-        array.0,
-        if slices == 0 {
-            Shape::Scalar
-        } else {
-            Shape::Array(Some(slices))
-        },
-    ))
+    arg.0.require(allowed, name)
 }
 
-fn function_type(name: &str, args: &[ExprType]) -> Result<ExprType, TaqlError> {
-    if functions::has_udf(name) {
+pub(super) fn is_always_scalar_builtin(lower: &str) -> bool {
+    matches!(
+        lower,
+        "any"
+            | "all"
+            | "ntrue"
+            | "nfalse"
+            | "ndim"
+            | "nelements"
+            | "count"
+            | "rownumber"
+            | "rownr"
+            | "rowid"
+            | "iscolumn"
+            | "iskeyword"
+            | "pi"
+            | "e"
+            | "c"
+            | "rand"
+            | "isnull"
+            | "isdefined"
+    )
+}
+
+pub(super) fn is_scalar_preserving_builtin(lower: &str) -> bool {
+    matches!(
+        lower,
+        "datetime"
+            | "ctod"
+            | "date"
+            | "time"
+            | "mjd"
+            | "year"
+            | "month"
+            | "day"
+            | "cmonth"
+            | "weekday"
+            | "dow"
+            | "cdow"
+            | "week"
+            | "cdate"
+            | "ctime"
+            | "mjdtodate"
+            | "mjd2date"
+            | "upper"
+            | "upcase"
+            | "lower"
+            | "downcase"
+            | "trim"
+            | "ltrim"
+            | "rtrim"
+            | "length"
+            | "strlen"
+            | "len"
+            | "substr"
+            | "substring"
+            | "replace"
+            | "capitalize"
+            | "sreverse"
+            | "reversestring"
+            | "pattern"
+            | "sqlpattern"
+            | "abs"
+            | "norm"
+            | "arg"
+            | "phase"
+            | "imag"
+            | "asin"
+            | "acos"
+            | "atan"
+            | "sin"
+            | "cos"
+            | "tan"
+            | "sinh"
+            | "cosh"
+            | "tanh"
+            | "exp"
+            | "log"
+            | "ln"
+            | "log10"
+            | "sqrt"
+            | "conj"
+            | "square"
+            | "sqr"
+            | "cube"
+            | "floor"
+            | "ceil"
+            | "round"
+            | "sign"
+            | "isnan"
+            | "isinf"
+            | "isfinite"
+            | "real"
+            | "double"
+            | "float"
+            | "int"
+            | "integer"
+            | "bool"
+            | "boolean"
+            | "string"
+            | "str"
+            | "complex"
+            | "atan2"
+            | "pow"
+            | "fmod"
+            | "min"
+            | "max"
+            | "near"
+            | "nearabs"
+            | "iif"
+            | "hms"
+            | "dms"
+            | "hdms"
+            | "angdist"
+            | "angdistx"
+            | "normangle"
+            | "anycone"
+    )
+}
+
+fn function_type(
+    lower: &str,
+    name: &str,
+    is_udf: bool,
+    args: &[ExprType],
+) -> Result<ExprType, TaqlError> {
+    if is_udf {
         return Ok((Kind::Unknown, Shape::Unknown));
     }
-    let (first, shape) = args
+    let first_pair = args
         .first()
         .copied()
         .unwrap_or((Kind::Unknown, Shape::Unknown));
-    let result = match name.to_ascii_lowercase().as_str() {
+    let (first, shape) = first_pair;
+    let result = match lower {
         "abs" | "norm" => {
             first.require(NUMERIC, name)?;
             (
@@ -426,7 +807,7 @@ fn function_type(name: &str, args: &[ExprType]) -> Result<ExprType, TaqlError> {
                 shape,
             )
         }
-        "arg" | "imag" => {
+        "arg" | "phase" | "imag" => {
             first.require(NUMERIC, name)?;
             (Kind::Real, shape)
         }
@@ -442,7 +823,7 @@ fn function_type(name: &str, args: &[ExprType]) -> Result<ExprType, TaqlError> {
                 shape,
             )
         }
-        "square" | "cube" => {
+        "square" | "sqr" | "cube" => {
             first.require(NUMERIC, name)?;
             (first, shape)
         }
@@ -463,10 +844,83 @@ fn function_type(name: &str, args: &[ExprType]) -> Result<ExprType, TaqlError> {
             (Kind::Bool, shape)
         }
         "real" | "double" | "float" => (Kind::Real, shape),
-        "int" => (Kind::Int, shape),
-        "bool" => (Kind::Bool, shape),
-        "rownumber" | "rownr" | "rowid" | "nelements" | "ndim" => scalar(Kind::Int),
-        "date" | "datetime" => (Kind::Date, shape),
+        "int" | "integer" => (Kind::Int, shape),
+        "bool" | "boolean" => (Kind::Bool, shape),
+        "string" | "str" => (Kind::Text, shape),
+        "complex" => scalar(Kind::Complex),
+        "isnull" | "isdefined" | "near" | "nearabs" | "iscolumn" | "iskeyword" | "anycone" => {
+            scalar(Kind::Bool)
+        }
+        "rownumber" | "rownr" | "rowid" | "nelements" | "ndim" | "count" => scalar(Kind::Int),
+        "pi" | "e" | "c" | "rand" | "angdist" | "angdistx" | "normangle" => scalar(Kind::Real),
+        "hms" | "dms" | "hdms" => scalar(Kind::Text),
+        "shape" => (Kind::Int, Shape::Array(Some(1))),
+        "datetime" | "ctod" => {
+            require_scalar_arg(first_pair, &[Kind::Text], name)?;
+            scalar(Kind::Date)
+        }
+        "date" => {
+            require_scalar_arg(first_pair, DATE_INPUT, name)?;
+            scalar(Kind::Date)
+        }
+        "mjd" | "time" => {
+            require_scalar_arg(first_pair, DATE_INPUT, name)?;
+            scalar(Kind::Real)
+        }
+        "year" | "month" | "day" | "weekday" | "dow" | "week" => {
+            require_scalar_arg(first_pair, DATE_INPUT, name)?;
+            scalar(Kind::Int)
+        }
+        "mjdtodate" | "mjd2date" | "cmonth" | "cdow" | "cdate" | "ctime" => {
+            require_scalar_arg(first_pair, DATE_INPUT, name)?;
+            scalar(Kind::Text)
+        }
+        "upper" | "upcase" | "lower" | "downcase" | "trim" | "ltrim" | "rtrim" | "capitalize"
+        | "sreverse" | "reversestring" | "pattern" | "sqlpattern" => {
+            require_scalar_arg(first_pair, &[Kind::Text], name)?;
+            scalar(Kind::Text)
+        }
+        "length" | "strlen" | "len" => {
+            require_scalar_arg(first_pair, &[Kind::Text], name)?;
+            scalar(Kind::Int)
+        }
+        "substr" | "substring" => {
+            require_scalar_arg(first_pair, &[Kind::Text], name)?;
+            for &arg in &args[1..] {
+                require_scalar_arg(arg, &[Kind::Int], name)?;
+            }
+            scalar(Kind::Text)
+        }
+        "replace" => {
+            for &arg in args {
+                require_scalar_arg(arg, &[Kind::Text], name)?;
+            }
+            scalar(Kind::Text)
+        }
+        "atan2" | "pow" => {
+            for &arg in args {
+                arg.0.require(REAL, name)?;
+            }
+            scalar(Kind::Real)
+        }
+        "fmod" => {
+            for &arg in args {
+                arg.0.require(REAL, name)?;
+            }
+            if args.len() == 2 && args[0].0 == Kind::Int && args[1].0 == Kind::Int {
+                scalar(Kind::Int)
+            } else {
+                scalar(Kind::Real)
+            }
+        }
+        "min" | "max" if args.len() == 2 => (args[0].0.combine(args[1].0)?, Shape::Scalar),
+        "iif" if args.len() == 3 => {
+            args[0].0.require(&[Kind::Bool], name)?;
+            (
+                args[1].0.combine(args[2].0)?,
+                args[0].1.combine(args[1].1).combine(args[2].1),
+            )
+        }
         _ => (Kind::Unknown, Shape::Unknown),
     };
     Ok(result)

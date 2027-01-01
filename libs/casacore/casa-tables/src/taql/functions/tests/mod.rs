@@ -1378,6 +1378,7 @@ fn udf_clear_all() {
 }
 
 mod arrays;
+mod order_statistics;
 
 #[test]
 fn partial_reduction_axes_preserve_rank_precision_and_masks() {

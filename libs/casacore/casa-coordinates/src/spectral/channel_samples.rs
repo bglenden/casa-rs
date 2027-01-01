@@ -2,7 +2,7 @@
 
 use casa_core::measures::frequency::{FrequencyRef, MFrequency};
 use casa_core::measures::{
-    MeasFrame, direction_from_record, epoch_from_record, position_from_record,
+    MeasFrame, direction_from_record, epoch_from_record, position_from_record_preserving_offset,
 };
 use casa_core::{RecordValue, ScalarValue, Value};
 
@@ -52,16 +52,10 @@ pub(super) fn parse_conversion(
     let Some(Value::Record(position_rec)) = conversion.get("position") else {
         return Ok(None);
     };
-    // The conversion record must retain its original position and origin.
-    // MeasFrame alone can only serialize the resolved absolute site.
-    if position_rec.get("offset").is_some() {
-        return Err(CoordinateError::InvalidRecord(
-            "spectral conversion position with a reference offset is unsupported (#3195)".into(),
-        ));
-    }
-    let position = position_from_record(position_rec).map_err(|err| {
-        CoordinateError::InvalidRecord(format!("invalid spectral conversion position: {err}"))
-    })?;
+    let (position, position_record) = position_from_record_preserving_offset(position_rec)
+        .map_err(|err| {
+            CoordinateError::InvalidRecord(format!("invalid spectral conversion position: {err}"))
+        })?;
     let Some(Value::Scalar(ScalarValue::String(system))) = conversion.get("system") else {
         return Ok(None);
     };
@@ -89,6 +83,7 @@ pub(super) fn parse_conversion(
             .with_direction(direction)
             .with_position(position)
             .with_epoch(epoch),
+        position_record,
     }))
 }
 

@@ -3093,10 +3093,17 @@ described above. Applying that height decoder to an ITRF radius changes
 the serialized quantity. A cancelling pair of vectors also gives zero
 initially but 0.000001 m after a second restoration in CASA.
 
-For an absolute telescope site, casa-rs adds ITRF vectors and writes
-their Euclidean norm, including zero. It refuses relative WGS84 sites
-until the geodetic height and origin can be preserved reliably. See
-`test_itrf_origin_preserves_geocentric_radius`.
+For both absolute and relative `ITRF`/`WGS84` telescope sites, `casa-rs`
+now resolves cross-reference offsets via `resolve_position_record` and
+`position_from_record_preserving_offset`, sums `ITRF` Cartesian vectors
+and writes their Euclidean norm (including zero), and preserves caller
+`offset` records through `obs_info`, spectral conversions, and
+`synthesis_params`. In CASA 6.7.6.14, `WGS84(0, 0, -89m)` combined with
+offset `WGS84(0, 0, -100m)` adds the `MVPosition` encoded vector lengths,
+producing height `+1487.138 m` (and `2e-6 m` for `0 + 0`). See
+`test_itrf_origin_preserves_geocentric_radius`,
+`test_cross_reference_position_offsets_resolve_without_error`, and
+`test_image_position_preserves_its_reference_offset`.
 
 ## Ten ITRF observatories' tabulated positions disagree with themselves
 
@@ -5583,6 +5590,36 @@ kernels casa-rs applies the unit-volume Gaussian response in Fourier
 space and converts the residual to the new Jy/beam scale. The restored
 profile is 12 × 9 and integrates to −1.03125 Jy. Multiplying the
 unsmoothed residual by the area ratio alone would distort the peak.
+
+The same `SIImageStore::rescaleResolution` skip affects narrow-band
+`restoringbeam='common'` cubes such as `alma_automasking_twhya`
+(`250 × 250 × 1 × 15`, `0.10″` cells, `cell_diag = 0.141421″`). Its 15
+per-channel PSF beams span `0.614246..0.614279″ × 0.452720..0.452744″`
+(`PA = −52.3836°..−52.3766°`, `0.0071°` PA span, channel 7 area
+`31.5121 px`). Both CASA 6.7.6.14 and `casa-rs` apply one `1.001×`
+iterative tangency margin to publish the same common beam
+`0.614894″ × 0.453196″` at `−52.38017°` (`area = 31.5755 px`,
+`area_ratio = 1.002001..1.002077`), giving a deconvolving smoothing
+kernel of `0.275..0.282 × 0.202..0.208 px` (`minor <= cell_diag` on
+every channel). CASA skips both smoothing and area-scaling
+(`twhya_dirtycube.image == twhya_dirtycube.residual` bitwise,
+`NRMS = 0.0`; `twhya_base_params.image == conv(model, common_beam) + raw_residual`
+to `1.25e-8` NRMS), publishing the `1.001×`-wider beam header over the
+unscaled residual and creating a `−0.201%` residual flux deficit
+(`twhya_base_params` channel 6: `1.077687 Jy` vs true `1.079865 Jy`,
+`−0.2017%`; cleaned channel 5: `1.138152 Jy` vs `1.139735 Jy`,
+`−0.1389%`). Applying `thin_beam_response * area_ratio` in Fourier
+space (`#3386`) preserves exact integrated flux (`0.0000%` error on
+channel 7 `.psf`, peak `1.000105`) and matches an independent Python
+replay on CASA's frozen `twhya_dirtycube.residual` (`0.001765746` vs
+`0.001765759` masked NRMS). Because widening a noiseless unit-peak
+2D Gaussian by `ε = 0.001` yields an L2 NRMS difference of
+`√2 · ε ≈ 0.001414 > 1e-3`, accurate restoration to CASA's `1.001×`
+common beam necessarily differs from CASA's unscaled `.image` by
+`0.00173..0.00177` NRMS across all 9 cubes while `.psf`, `.residual`,
+`.mask`, `.model`, `.pb`, and `.sumwt` match CASA to `3.1e-7..2.3e-6`.
+`casa-rs` intentionally retains exact flux conservation rather than
+reproducing CASA's `−0.201%` residual flux deficit.
 
 ## A fresh restored image loses residual validity without a primary beam (#2960)
 
@@ -14957,6 +14994,44 @@ by up to `6.7 µs`), whereas `casa-rs`'s epoch-shifted `WeightedTime` is
 in SPW 8 and `2.34 s` / `4.67 ns` in SPW 11. `casa-rs` retains epoch-shifted
 time accumulation so constant-timestamp intervals stay exact.
 
+The same defect drives end-to-end differences in `vla_irc10216_spectral_line`,
+where `TDRW0001_10s.ms` has interleaved 3-timestamp integrations (`45` baselines
+with 10 unflagged antennas at `t − 3 s`, `280` baselines with 26 antennas at
+`t`, and `26` baselines at `t + 3 s`). Around `~5.048e9` MJD seconds (ULP
+`~0.954 µs`), CASA 6.7.6.14's unshifted `SDBList::aggregateTimeCentroid` drifts
+`27/31` SPW 0 and `22/33` SPW 1 timestamps in `cal.pbp` by up to `±4.77 µs`
+(`−3.815..+4.768 µs`) and `18,360/26,055` rows in `cal.ign` by up to `±9.54 µs`
+(`−5.722..+9.537 µs`) in the frozen Apple M2 `r11-rc1` oracle, whereas
+`casa-rs`'s epoch-shifted `WeightedTime` is `0.000 µs` exact. On every `280`-row
+timestamp where CASA drifts by even `±0.954 µs` (e.g., `14242.0`, `14266.0`,
+`14278.0`), `CTTimeInterp1::interpolate` loses exact registration, unions flags
+with the adjacent 10-antenna timestamp, and falsely flags all `280` rows
+(`71,680` samples); when CASA happens to land on `0.000 µs` (`14254.0`), `0`
+rows are flagged. Because the 1-ULP rounding pattern depends on CASA's
+host/build accumulation order, even two frozen CASA 6.7.6.14 oracles differ:
+against the Apple M2 `r11-rc1` oracle (`cal.bp` centroid shifted `+15.96 s`
+SPW 0 / `+5.09 s` SPW 1, mean `+10.52 s`; `1,111,040` CASA-only + `12,800`
+native-only = `1,123,840` flag diffs; `cal.bp` `1.711e-3`, `cal.gn` `2.056e-3`,
+`statwt.mean` `3.57933` vs native `3.58327`), all 10 post-`statwt` `.psf`/`.sumwt`
+products (`dirty`, `noise`, `interactive`, `autom`, `full`) sit at
+`1.057e-3..1.091e-3` (`15/45` passing images, identical across `v1.1.0-rc1`,
+`v1.2.0`, and `v1.3.0-rc1`; direct `v1.2.0` vs `v1.3.0-rc1` NRMS is `0.0` on
+`dirty.{psf,sumwt,image,residual}` and `<= 3.14e-13` on `cal.bp`/`cal.gn`),
+whereas against the Apple M4 oracle (`cal.bp` `+6.95 s`, `1,075,456` CASA-only
+= `1,088,256` flag diffs, `cal.bp` `1.242e-3`, `cal.gn` `1.604e-3`), those 10
+`.psf`/`.sumwt` products pass at `<= 6.02e-4` (`25/45`). Pre-`statwt`
+`IRC+10216_HC3N_cont.{psf,sumwt}` pass at `6.22e-6 / 6.87e-6`. Isolated
+`v1.3.0-rc1` controls on frozen M2 CASA intermediates confirm zero `casa-rs`
+defect: feeding CASA's `cal.dly` + `cal.pbp` into native `bandpass` drops
+`cal.bp` from `1.711e-3` to `2.100e-6` (`0` flag diffs, `mean_dt = +0.0000 s`);
+feeding CASA's `cal.dly` + `cal.bp` + `cal.ign` into native `gaincal` drops
+`cal.gn` from `2.056e-3` to `2.510e-6` (`0` flag diffs, `mean_dt = +0.0000 s`);
+and feeding CASA's `irc10216.ms` into native `uvcontsub` + `statwt` + `tclean`
+reproduces `irc10216.ms.contsub` to `1.36e-9..1.91e-9` (`statwt.mean`
+`3.579329320207` vs `3.579329320203`, `1.2e-12` rel) and
+`IRC+10216_HC3N_dirty.{psf,sumwt,image,residual}` to
+`3.00e-6 / 1.15e-7 / 1.87e-6 / 1.87e-6`.
+
 ## `SolveDataBuffer::enforceAPonData("P")` leaves unscaled weight on zero-amplitude visibilities (#171)
 
 - Status: CASA 6.7.6.14 bug; `casa-rs` zeroes weight on exact-zero phase-only visibilities
@@ -15596,3 +15671,59 @@ For dynamic non-model direction references (`AZEL`, `HADEC`, `APP`, `TOPO`, `ITR
 
 - Casacore's LEL lexer recognizes `d`/`D` exponent markers as double-precision literals, but its numeric conversion consumes only the leading mantissa (e.g., `1.5d2` evaluates to `1.5` instead of `150.0`). Preserved in `casa_scalar_literals = true` mode for CASA tool parity; native `expr_parser::parse_image_expr` evaluates `1.5d2` as `150.0`.
 - `ImageOpener::openImageExpr` ignores unknown `Version` and `DataType` fields in `imageexpr.json`, consuming only `ImageExpr` and optional `MiscInfo`. Preserved in `expr_file::read_tool_manifest` (`test_image_saved_metadata.py`, `test_image_mixed_masks.py`), while `expr_file::read_info` validates `Version == 1` and `DataType`.
+
+## Renaming a shared paged mask leaves dangling region references (#3020)
+
+- Status: CASA 6.7.6.14 bug avoided in `casa-rs`
+- Affected code: `casatools/casacore/images/Regions/RegionHandlerTable.cc`, `casatools/casacore/lattices/LRegions/LCPagedMask.cc`
+
+In CASA 6.7.6.14, renaming a paged mask that is referenced by multiple region/image entries can leave dangling table references pointing at the old mask name. `casa-rs` updates/validates paged mask references consistently so renames do not orphan shared mask entries.
+
+## `image.setmiscinfo` aborts and desynchronizes `logtable` on read-only `0444` images (#3392)
+
+- Status: CASA 6.7.6.14 crash/desync avoided in `casa-rs`
+- Affected code: `casatools/casacore/tables/Tables/Table.cc` / `image.setmiscinfo`
+
+In CASA 6.7.6.14, calling `image.setmiscinfo` on a POSIX `0444` read-only image triggers a deferred `table.dat` flush abort (`libc++abi`) and can leave `logtable` desynchronized from the image metadata. `casa-rs` refuses mutation of POSIX `0444` read-only tables cleanly up front without leaving partial writes or aborting the process.
+
+## `phaseshift` fails in `ArrayColumn::setShape` on channel selection (#2959)
+
+- Status: CASA 6.7.6.14 bug corrected in `casa-rs`
+- Affected code: `casatools/src/code/mstransform/MSTransform/MSTransformManager.cc` (`ArrayColumn::setShape`)
+
+When `phaseshift` is invoked with a channel selection that changes the per-row spectral shape, CASA 6.7.6.14 can fail inside `ArrayColumn::setShape`. `casa-rs` writes the selected channel shape consistently when constructing the output MeasurementSet.
+
+## `FRACTILE` with a `NaN` fraction invokes C++ UB via `size_t(NaN)` (#3215)
+
+- Status: casacore C++ UB avoided in `casa-rs` (`casa-tables` TaQL `FRACTILE`)
+- Affected code: `casatools/casacore/lattices/LatticeMath/LatticeFractile.tcc` / TaQL `FRACTILE`
+
+Passing `NaN` as the fraction argument to `FRACTILE` casts `NaN` to `size_t` in C++ (undefined behavior). `casa-rs` rejects non-finite `FRACTILE` fractions cleanly with an error before index conversion.
+
+## `qa.quantity("2020-01-01T")` falls back to numeric `2020` with unit `"-01-01T"` (#3071)
+
+- Status: CASA 6.7.6.14 parsing bug rejected in `casa-rs` (`casa_core::quanta::read`)
+- Affected code: `casatools/casacore/casa/Quanta/Quantum.tcc` / `Quantity::read`
+
+In CASA 6.7.6.14, calling `qa.quantity("2020-01-01T")` with an incomplete ISO timestamp falls back to parsing the leading digits as numeric value `2020` with bogus unit `"-01-01T"` instead of failing. `casa-rs` uses checked signed calendar arithmetic (`calendar_mjd`, `get_uint_checked`) and rejects incomplete ISO strings and trailing garbage cleanly.
+
+## `MeasJPL::doInitMeas` conflates `RADS`/`ASUN` bounds and truncates `MJD0`/`dMJD` (#3065)
+
+- Status: casacore bug corrected in `casa-rs` (`casa_measures::planet`)
+- Affected code: `casatools/casacore/measures/Measures/MeasJPL.cc:174-194` (`MeasJPL::doInitMeas`)
+
+`MeasJPL::doInitMeas` tests `RADS > 6e5 || ASUN > 6e5` but then uses `RADS` unconditionally, and truncates `MJD0` and `dMJD` through `Int(...)`. `casa-rs` validates bounds explicitly, requires `Rows == 3` and `Columns == 13`, and performs O(1) endpoint-only ISM MJD validation without truncating floating-point epochs.
+
+## `MeasIERS::get` drops `dUT1` on the exact final predicted row (#3070)
+
+- Status: parity handoff documented in `casa-rs` (`casa_measures::interp`)
+- Affected code: `casatools/casacore/measures/Measures/MeasIERS.cc:103` (`MeasIERS::get`)
+
+`MeasIERS::get` uses a strict `< mjds.last()` comparison, returning `dUT1 = 0.0` on the exact final predicted EOP row (for example MJD `61438.0`). For the last measured UTC day, `casa-rs` retains a single inline predicted-bracket handoff matching CASA 6.7.6.14's `MeasIERS::get` transition while preserving prior-day measured interpolation and hashing the handoff in `scientific_state_identity`.
+
+## `ScalarMeasColumn` leaks last-row frames and mishandles malformed variable-offset descriptors (#3323)
+
+- Status: casacore bugs corrected in `casa-rs` (`casa_ms::columns::frequency_columns`)
+- Affected code: `casatools/casacore/measures/TableMeasures/ScalarMeasColumn.tcc` (`RefOffMsr` / variable-offset resolution)
+
+On integer-reference variable-offset columns, CASA 6.7.6.14's `ScalarMeasColumn` reuses a shared handle so a later row's frame can leak into earlier lookups. It also crashes (exit 255) on self-referential offset cycles, silently falls back from `BOGUS` to `LSRK` in `RefOffMsr`, and silently ignores non-record nested descriptors such as `offset: 42`. `casa-rs` isolates variable-offset frames per row with zero-clone borrowed `MEASINFO`/`QuantumUnits` parsing and rejects cycles and malformed descriptors cleanly.

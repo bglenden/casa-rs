@@ -283,15 +283,15 @@ impl UnitRegistry {
         false
     }
 
-    fn resolve_immutable_unit(&self, name: &str) -> Option<UnitVal> {
-        if let Some(val) = self.lookup_immutable_builtin(name) {
+    fn resolve_fits_target(&self, name: &str) -> Option<UnitVal> {
+        if let Some(val) = self.lookup_declared_unit(name) {
             return Some(val);
         }
         for len in [1usize, 2] {
             if name.len() > len
                 && name.is_char_boundary(len)
                 && let Some(prefix) = self.prefixes.get(&name[..len])
-                && let Some(base) = self.lookup_immutable_builtin(&name[len..])
+                && let Some(base) = self.lookup_declared_unit(&name[len..])
             {
                 return Some(UnitVal::new(prefix.factor * base.factor, base.dim));
             }
@@ -406,7 +406,7 @@ impl UnitRegistry {
                 .iter()
                 .map(|&(alias, unit, description)| {
                     let val = self
-                        .resolve_immutable_unit(unit)
+                        .resolve_fits_target(unit)
                         .expect("built-in FITS base unit must be valid");
                     UnitName::new(alias, val, description)
                 })
@@ -814,5 +814,22 @@ mod tests {
             reg.cache_put(&format!("dyn_{i}"), UnitVal::NODIM);
         }
         assert!(reg.cache.read().unwrap().len() <= 4_096);
+    }
+
+    #[test]
+    fn fits_aliases_resolve_active_user_overrides() {
+        let reg = UnitRegistry::from_builtin();
+        let two_s = UnitVal::new(2.0, UnitVal::TIME.dim);
+        let four_s = UnitVal::new(4.0, UnitVal::TIME.dim);
+        reg.put_user("S", four_s, "user S");
+        reg.put_user("m", two_s, "user m");
+        reg.add_fits_units();
+        assert_eq!(reg.lookup_unit("M").unwrap(), two_s);
+        assert_eq!(reg.lookup_unit("METERS").unwrap(), two_s);
+        assert_eq!(
+            reg.lookup_unit("KM").unwrap(),
+            UnitVal::new(2000.0, UnitVal::TIME.dim)
+        );
+        assert_eq!(reg.lookup_unit("S").unwrap(), four_s);
     }
 }

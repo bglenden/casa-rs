@@ -6,7 +6,7 @@ use super::{
 };
 use casa_core::measures::{
     position::MPosition,
-    record::{position_from_record, position_to_record},
+    record::{position_from_record_preserving_offset, position_to_record},
 };
 
 fn pair<T: Clone>(v: Vec<T>, name: &str) -> Result<Vec<T>, String> {
@@ -203,16 +203,16 @@ fn sky(p: &Input<'_>, out: &mut Record) -> Result<(), String> {
     };
     out.upsert("phasecenter", text(direction(center)?));
     out.upsert("phasecenterfieldid", S::Int32(field).into());
-    let position = match p.0.get("obslocation_rec") {
-        None => MPosition::new_itrf(0., 0., 0.),
-        // Serializing an absolute MPosition would discard the supplied origin.
-        Some(V::Record(r)) if r.get("offset").is_some() => {
-            return Err("obslocation_rec with a reference offset is unsupported (#3195)".into());
+    let position_rec = match p.0.get("obslocation_rec") {
+        None => position_to_record(&MPosition::new_itrf(0., 0., 0.)),
+        Some(V::Record(r)) => {
+            let (position, retained) =
+                position_from_record_preserving_offset(r).map_err(|e| e.to_string())?;
+            retained.unwrap_or_else(|| position_to_record(&position))
         }
-        Some(V::Record(r)) => position_from_record(r).map_err(|e| e.to_string())?,
         _ => return Err("Expected obslocation_rec position measure".into()),
     };
-    out.upsert("obslocation_rec", position_to_record(&position).into());
+    out.upsert("obslocation_rec", position_rec.into());
     Ok(())
 }
 
