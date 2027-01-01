@@ -48,19 +48,14 @@ impl IdAllocator {
         let chosen = if (preferred != 0 || !reserved_zero) && !used.contains(&preferred) {
             preferred
         } else {
-            let mut candidate = match self.max_used.get(&domain) {
+            match self.max_used.get(&domain) {
                 Some(&m) => m
                     .checked_add(1)
                     .ok_or_else(|| request_error("ASDM identifier overflow (#2765)"))?,
                 None => u32::from(reserved_zero),
-            };
-            while used.contains(&candidate) || (candidate == 0 && reserved_zero) {
-                candidate = candidate
-                    .checked_add(1)
-                    .ok_or_else(|| request_error("ASDM identifier overflow (#2765)"))?;
             }
-            candidate
         };
+        debug_assert!(!used.contains(&chosen) && (chosen != 0 || !reserved_zero));
         if !domain.is_tag_domain() && i32::try_from(chosen).is_err() {
             return Err(request_error(format!(
                 "ASDM integer identifier overflow in {} (#2765)",
@@ -174,7 +169,7 @@ fn check_compatible(a: &Table, b: &Table, name: &str) -> Result<(), ObservationE
 
 impl<'a> MergeState<'a> {
     fn collect_defined_ids(&mut self) -> Result<(), ObservationError> {
-        for (&_, meta) in &self.metas {
+        for meta in self.metas.values() {
             let Some(domain) = meta.rule.defines else {
                 continue;
             };
@@ -188,7 +183,7 @@ impl<'a> MergeState<'a> {
                 let accessor = table.row_accessor();
                 for r in 0..table.row_count() {
                     let row = accessor.row(r).map_err(storage)?;
-                    let (raw_id, _) = extract_pk(row, pk_col, domain, meta.rule.name, r)?;
+                    let (raw_id, _, _) = extract_pk(row, pk_col, domain, meta.rule.name, r)?;
                     if !entry.insert(raw_id) && meta.rule.single_row_per_id {
                         return Err(request_error(format!(
                             "duplicate {} primary identifier {} in input {} (#2765)",
@@ -204,7 +199,7 @@ impl<'a> MergeState<'a> {
     }
 
     fn detect_unset_optional_zeros(&mut self) -> Result<(), ObservationError> {
-        let mut to_reserve = Vec::new();
+        let mut to_reserve = BTreeSet::new();
         for (name, meta) in &self.metas {
             for col in &meta.bound_cols {
                 let ColumnRole::ForeignKey {
@@ -218,27 +213,31 @@ impl<'a> MergeState<'a> {
                     continue;
                 }
                 let target = targets[0];
-                if !self.backed.contains(&target) {
+                if to_reserve.contains(&target) {
                     continue;
                 }
                 for (ns_idx, ns) in self.namespaces.iter().enumerate() {
                     let Some(table) = ns.tables.get(name) else {
                         continue;
                     };
-                    if self
-                        .defined_ids
-                        .get(&(ns_idx, target))
-                        .is_some_and(|set| set.contains(&0))
+                    if self.backed.contains(&target)
+                        && self
+                            .defined_ids
+                            .get(&(ns_idx, target))
+                            .is_some_and(|set| set.contains(&0))
                     {
                         continue;
                     }
                     let accessor = table.row_accessor();
                     for r in 0..table.row_count() {
                         let row = accessor.row(r).map_err(storage)?;
-                        if cell_contains_zero(row.get(&col.name), col.is_array)? {
-                            to_reserve.push(target);
+                        if cell_contains_zero(row.get(&col.name), col.is_array) {
+                            to_reserve.insert(target);
                             break;
                         }
+                    }
+                    if to_reserve.contains(&target) {
+                        break;
                     }
                 }
             }
@@ -250,17 +249,24 @@ impl<'a> MergeState<'a> {
     }
 
     fn resolve_unbacked_domains(&mut self) -> Result<(), ObservationError> {
-        let table_names: Vec<String> = self.metas.keys().cloned().collect();
-        for (ns_idx, ns) in self.namespaces.iter().enumerate() {
-            for name in &table_names {
+        let Self {
+            namespaces,
+            metas,
+            backed,
+            defined_ids,
+            resolved,
+            allocator,
+            ..
+        } = self;
+        for (ns_idx, ns) in namespaces.iter().enumerate() {
+            for (name, meta) in metas.iter() {
                 let Some(table) = ns.tables.get(name) else {
                     continue;
                 };
-                let bound_cols = self.metas[name].bound_cols.clone();
                 let accessor = table.row_accessor();
                 for r in 0..table.row_count() {
                     let row = accessor.row(r).map_err(storage)?;
-                    for col in &bound_cols {
+                    for col in &meta.bound_cols {
                         let ColumnRole::ForeignKey { targets, optional } = col.role else {
                             continue;
                         };
@@ -271,16 +277,16 @@ impl<'a> MergeState<'a> {
                             optional,
                             name,
                             r,
-                            &self.backed,
-                            &self.defined_ids,
+                            backed,
+                            defined_ids,
                             ns_idx,
                         )?;
                         for (domain, raw_id) in refs {
-                            if !self.backed.contains(&domain)
-                                && !self.resolved.contains_key(&(ns_idx, domain, raw_id))
+                            if !backed.contains(&domain)
+                                && !resolved.contains_key(&(ns_idx, domain, raw_id))
                             {
-                                let out_id = self.allocator.allocate(domain, raw_id)?;
-                                self.resolved.insert((ns_idx, domain, raw_id), out_id);
+                                let out_id = allocator.allocate(domain, raw_id)?;
+                                resolved.insert((ns_idx, domain, raw_id), out_id);
                             }
                         }
                     }
@@ -316,7 +322,7 @@ impl<'a> MergeState<'a> {
             }
         }
         for &domain in &backed_in_scc {
-            self.write_entity_table(domain, &entities, &classes, main, stage)?;
+            self.write_entity_table(domain, &scc_set, &entities, &classes, main, stage)?;
         }
         Ok(())
     }
@@ -356,7 +362,8 @@ impl<'a> MergeState<'a> {
                 let accessor = table.row_accessor();
                 for r in 0..table.row_count() {
                     let row = accessor.row(r).map_err(storage)?;
-                    let (raw_id, src_id_str) = extract_pk(row, pk_col, domain, table_name, r)?;
+                    let (raw_id, src_id_str, pk_bare_numeric) =
+                        extract_pk(row, pk_col, domain, table_name, r)?;
                     let mut rewritten_outside = row.clone();
                     for col in &meta.bound_cols {
                         let ColumnRole::ForeignKey { targets, optional } = col.role else {
@@ -375,46 +382,30 @@ impl<'a> MergeState<'a> {
                             ns_idx,
                         )?;
                     }
-                    let (base_sig, payload_cols) = CanonicalBytes::from_row_excluding(
+                    let (mut base_sig, payload_cols) = CanonicalBytes::from_row_excluding(
                         &rewritten_outside,
                         meta.schema,
                         &excluded_names,
                     );
+                    base_sig.push_bool(pk_bare_numeric);
                     let mut raw_in_scc_refs = Vec::with_capacity(in_scc_fks.len());
                     let mut any_in_scc_ref = false;
                     for fk in &in_scc_fks {
                         let ColumnRole::ForeignKey { targets, optional } = fk.role else {
                             unreachable!()
                         };
-                        let refs = extract_fk_refs(
+                        let (col_refs, saw_in_scc) = self.encode_in_scc_fk_skeleton(
                             rewritten_outside.get(&fk.name),
                             fk,
                             targets,
                             optional,
                             table_name,
                             r,
-                            &self.backed,
-                            &self.defined_ids,
                             ns_idx,
+                            scc_set,
+                            &mut base_sig,
                         )?;
-                        let mut col_refs = Vec::with_capacity(refs.len());
-                        for (tdom, tid) in refs {
-                            if scc_set.contains(&tdom) {
-                                if !self
-                                    .defined_ids
-                                    .get(&(ns_idx, tdom))
-                                    .is_some_and(|set| set.contains(&tid))
-                                {
-                                    return Err(request_error(format!(
-                                        "unresolved ASDM reference {} in {table_name}.{} row {r} (#2765)",
-                                        tdom.format_id(tid),
-                                        fk.name
-                                    )));
-                                }
-                                any_in_scc_ref = true;
-                                col_refs.push((tdom, tid));
-                            }
-                        }
+                        any_in_scc_ref |= saw_in_scc;
                         raw_in_scc_refs.push(col_refs);
                     }
                     let has_payload = payload_cols > 0 || any_in_scc_ref;
@@ -428,7 +419,6 @@ impl<'a> MergeState<'a> {
                             ns_idx,
                             domain,
                             raw_id,
-                            src_id_str: src_id_str.clone(),
                             first_src_row: r,
                             has_payload,
                             rows: Vec::new(),
@@ -438,9 +428,10 @@ impl<'a> MergeState<'a> {
                     entities[entity_idx].has_payload |= has_payload;
                     entities[entity_idx].rows.push(EntityRow {
                         src_row: r,
+                        src_id_str,
                         base_sig,
                         raw_in_scc_refs,
-                        raw_row: row.clone(),
+                        rewritten_outside,
                     });
                 }
             }
@@ -448,9 +439,198 @@ impl<'a> MergeState<'a> {
         Ok((entities, grouped))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn encode_in_scc_fk_skeleton(
+        &self,
+        cell: Option<&Value>,
+        col: &BoundColumn,
+        targets: &[Domain],
+        optional: bool,
+        table_name: &str,
+        row_idx: usize,
+        ns_idx: usize,
+        scc_set: &BTreeSet<Domain>,
+        sig: &mut CanonicalBytes,
+    ) -> Result<(Vec<(Domain, u32)>, bool), ObservationError> {
+        let ctx = format!("{table_name}.{} row {row_idx}", col.name);
+        let Some(value) = cell else {
+            if optional && col.is_array {
+                sig.push_u8(0);
+                return Ok((Vec::new(), false));
+            }
+            return Err(request_error(format!(
+                "missing required ASDM reference column {ctx} (#2765)"
+            )));
+        };
+        let allow_bare = targets.len() == 1 && !targets[0].is_tag_domain();
+        let mut col_refs = Vec::new();
+        let mut saw_in_scc = false;
+        match (col.is_array, col.is_string, value) {
+            (false, true, Value::Scalar(ScalarValue::String(s))) => {
+                sig.push_u8(1);
+                saw_in_scc |= self.encode_str_fk_slot(
+                    s,
+                    targets,
+                    optional,
+                    allow_bare,
+                    ns_idx,
+                    scc_set,
+                    &ctx,
+                    sig,
+                    &mut col_refs,
+                )?;
+            }
+            (true, true, Value::Array(ArrayValue::String(arr))) => {
+                sig.push_u8(2);
+                sig.push_shape(arr.shape());
+                for s in arr.iter() {
+                    saw_in_scc |= self.encode_str_fk_slot(
+                        s,
+                        targets,
+                        optional,
+                        allow_bare,
+                        ns_idx,
+                        scc_set,
+                        &ctx,
+                        sig,
+                        &mut col_refs,
+                    )?;
+                }
+            }
+            (false, false, Value::Scalar(ScalarValue::Int32(v))) => {
+                sig.push_u8(3);
+                saw_in_scc |= self.encode_int_fk_slot(
+                    *v,
+                    targets[0],
+                    optional,
+                    ns_idx,
+                    scc_set,
+                    &ctx,
+                    sig,
+                    &mut col_refs,
+                )?;
+            }
+            (true, false, Value::Array(ArrayValue::Int32(arr))) => {
+                sig.push_u8(4);
+                sig.push_shape(arr.shape());
+                for &v in arr.iter() {
+                    saw_in_scc |= self.encode_int_fk_slot(
+                        v,
+                        targets[0],
+                        optional,
+                        ns_idx,
+                        scc_set,
+                        &ctx,
+                        sig,
+                        &mut col_refs,
+                    )?;
+                }
+            }
+            _ => {
+                return Err(request_error(format!(
+                    "unexpected cell type in {ctx} (#2765)"
+                )));
+            }
+        }
+        Ok((col_refs, saw_in_scc))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_str_fk_slot(
+        &self,
+        raw: &str,
+        targets: &[Domain],
+        optional: bool,
+        allow_bare: bool,
+        ns_idx: usize,
+        scc_set: &BTreeSet<Domain>,
+        ctx: &str,
+        sig: &mut CanonicalBytes,
+        col_refs: &mut Vec<(Domain, u32)>,
+    ) -> Result<bool, ObservationError> {
+        let Some(parsed) = parse_tag(raw, targets, optional, allow_bare, ctx)? else {
+            sig.push_u8(0);
+            sig.push_str(raw);
+            return Ok(false);
+        };
+        if scc_set.contains(&parsed.domain) {
+            self.require_defined(ns_idx, parsed.domain, parsed.id, ctx)?;
+            sig.push_u8(1);
+            sig.push_bool(parsed.bare_numeric);
+            sig.push_str(parsed.domain.tag_prefix());
+            col_refs.push((parsed.domain, parsed.id));
+            Ok(true)
+        } else {
+            let mapped = self.lookup_resolved(ns_idx, parsed.domain, parsed.id, ctx)?;
+            sig.push_u8(2);
+            sig.push_str(&parsed.format_with_id(mapped));
+            Ok(false)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_int_fk_slot(
+        &self,
+        raw: i32,
+        target: Domain,
+        optional: bool,
+        ns_idx: usize,
+        scc_set: &BTreeSet<Domain>,
+        ctx: &str,
+        sig: &mut CanonicalBytes,
+        col_refs: &mut Vec<(Domain, u32)>,
+    ) -> Result<bool, ObservationError> {
+        let Some(u) = classify_int_fk(
+            raw,
+            target,
+            optional,
+            &self.backed,
+            &self.defined_ids,
+            ns_idx,
+            ctx,
+        )?
+        else {
+            sig.push_u8(0);
+            sig.push_i32(raw);
+            return Ok(false);
+        };
+        if scc_set.contains(&target) {
+            self.require_defined(ns_idx, target, u, ctx)?;
+            sig.push_u8(1);
+            col_refs.push((target, u));
+            Ok(true)
+        } else {
+            let mapped = self.lookup_resolved(ns_idx, target, u, ctx)?;
+            sig.push_u8(2);
+            sig.push_u32(mapped);
+            Ok(false)
+        }
+    }
+
+    fn require_defined(
+        &self,
+        ns_idx: usize,
+        domain: Domain,
+        id: u32,
+        ctx: &str,
+    ) -> Result<(), ObservationError> {
+        if !self
+            .defined_ids
+            .get(&(ns_idx, domain))
+            .is_some_and(|set| set.contains(&id))
+        {
+            return Err(request_error(format!(
+                "unresolved ASDM reference {} in {ctx} (#2765)",
+                domain.format_id(id)
+            )));
+        }
+        Ok(())
+    }
+
     fn write_entity_table(
         &mut self,
         domain: Domain,
+        scc_set: &BTreeSet<Domain>,
         entities: &[EntityRecord],
         classes: &[Vec<usize>],
         main: &mut RecordValue,
@@ -459,11 +639,21 @@ impl<'a> MergeState<'a> {
         let table_name = domain.table_name();
         let meta = &self.metas[table_name];
         let pk_col = pk_column(&meta.bound_cols)?.clone();
-        let bound_cols = meta.bound_cols.clone();
+        let in_scc_fks: Vec<BoundColumn> = meta
+            .bound_cols
+            .iter()
+            .filter(|c| match c.role {
+                ColumnRole::ForeignKey { targets, .. } => {
+                    targets.iter().any(|t| scc_set.contains(t))
+                }
+                ColumnRole::PrimaryKey(_) => false,
+            })
+            .cloned()
+            .collect();
         let schema = meta.schema;
         let composite_key = meta.composite_key.clone();
         let mut output = empty_like(meta.template)?;
-        let mut seen_pks: BTreeMap<CanonicalBytes, CanonicalBytes> = BTreeMap::new();
+        let mut seen_pks: BTreeSet<CanonicalBytes> = BTreeSet::new();
 
         for class in classes {
             let rep = &entities[class[0]];
@@ -471,12 +661,12 @@ impl<'a> MergeState<'a> {
                 continue;
             }
             let out_id = self.resolved[&(rep.ns_idx, domain, rep.raw_id)];
-            let out_id_str = domain.format_id(out_id);
             let mut rep_row_map: BTreeMap<CanonicalBytes, Vec<usize>> = BTreeMap::new();
             for erow in &rep.rows {
-                let mut row = erow.raw_row.clone();
-                rewrite_pk_cell(&mut row, &pk_col, domain, out_id, table_name, erow.src_row)?;
-                for col in &bound_cols {
+                let mut row = erow.rewritten_outside.clone();
+                let out_id_str =
+                    rewrite_pk_cell(&mut row, &pk_col, domain, out_id, table_name, erow.src_row)?;
+                for col in &in_scc_fks {
                     if let ColumnRole::ForeignKey { targets, optional } = col.role {
                         self.rewrite_fk_cell(
                             &mut row,
@@ -493,14 +683,11 @@ impl<'a> MergeState<'a> {
                 if let Some(pk_cols) = &composite_key {
                     let pk_bytes =
                         CanonicalBytes::from_columns(&row, pk_cols.iter().map(String::as_str));
-                    if let Some(prev) = seen_pks.get(&pk_bytes)
-                        && prev != &full_bytes
-                    {
+                    if !seen_pks.insert(pk_bytes) {
                         return Err(request_error(format!(
                             "conflicting composite primary key in {table_name} (#2765)"
                         )));
                     }
-                    seen_pks.insert(pk_bytes, full_bytes.clone());
                 }
                 let out_row = output.row_count();
                 output.add_row(row).map_err(storage)?;
@@ -510,8 +697,8 @@ impl<'a> MergeState<'a> {
                     table_name: table_name.to_owned(),
                     source_row: erow.src_row,
                     output_row: out_row,
-                    source_id: rep.src_id_str.clone(),
-                    output_id: out_id_str.clone(),
+                    source_id: erow.src_id_str.clone(),
+                    output_id: out_id_str,
                     deduplicated: false,
                 });
             }
@@ -520,9 +707,16 @@ impl<'a> MergeState<'a> {
                 let dup = &entities[dup_idx];
                 let mut matched_counts: BTreeMap<CanonicalBytes, usize> = BTreeMap::new();
                 for erow in &dup.rows {
-                    let mut row = erow.raw_row.clone();
-                    rewrite_pk_cell(&mut row, &pk_col, domain, out_id, table_name, erow.src_row)?;
-                    for col in &bound_cols {
+                    let mut row = erow.rewritten_outside.clone();
+                    let out_id_str = rewrite_pk_cell(
+                        &mut row,
+                        &pk_col,
+                        domain,
+                        out_id,
+                        table_name,
+                        erow.src_row,
+                    )?;
+                    for col in &in_scc_fks {
                         if let ColumnRole::ForeignKey { targets, optional } = col.role {
                             self.rewrite_fk_cell(
                                 &mut row,
@@ -542,15 +736,19 @@ impl<'a> MergeState<'a> {
                             "internal deduplication mismatch in {table_name} (#2765)"
                         ))
                     })?;
-                    let out_row = out_rows[(*slot).min(out_rows.len() - 1)];
+                    let out_row = out_rows.get(*slot).copied().ok_or_else(|| {
+                        request_error(format!(
+                            "internal deduplication mismatch in {table_name} (#2765)"
+                        ))
+                    })?;
                     *slot += 1;
                     self.provenance_rows.push(NamespaceRowMapping {
                         ns_idx: dup.ns_idx,
                         table_name: table_name.to_owned(),
                         source_row: erow.src_row,
                         output_row: out_row,
-                        source_id: dup.src_id_str.clone(),
-                        output_id: out_id_str.clone(),
+                        source_id: erow.src_id_str.clone(),
+                        output_id: out_id_str,
                         deduplicated: true,
                     });
                 }
@@ -585,15 +783,15 @@ impl<'a> MergeState<'a> {
             let schema = meta.schema;
             let composite_key = meta.composite_key.clone();
             let mut output = empty_like(meta.template)?;
-            let mut seen_pks: BTreeMap<CanonicalBytes, (BTreeSet<usize>, CanonicalBytes, usize)> =
+            let mut seen_pks: BTreeMap<CanonicalBytes, (usize, CanonicalBytes, usize)> =
                 BTreeMap::new();
-            let mut seen_rows: BTreeMap<CanonicalBytes, Vec<(usize, BTreeSet<usize>)>> =
-                BTreeMap::new();
+            let mut seen_rows: BTreeMap<CanonicalBytes, Vec<usize>> = BTreeMap::new();
 
             for (ns_idx, ns) in self.namespaces.iter().enumerate() {
                 let Some(table) = ns.tables.get(&name) else {
                     continue;
                 };
+                let mut ns_row_counts: BTreeMap<CanonicalBytes, usize> = BTreeMap::new();
                 let accessor = table.row_accessor();
                 for r in 0..table.row_count() {
                     let mut row = accessor.row(r).map_err(storage)?.clone();
@@ -608,11 +806,11 @@ impl<'a> MergeState<'a> {
                     let (out_row, deduplicated) = if let Some(pk_cols) = &composite_key {
                         let pk_bytes =
                             CanonicalBytes::from_columns(&row, pk_cols.iter().map(String::as_str));
-                        if let Some((owners, existing_full, existing_row)) =
+                        if let Some((last_ns, existing_full, existing_row)) =
                             seen_pks.get_mut(&pk_bytes)
                         {
-                            if existing_full == &full_bytes && !owners.contains(&ns_idx) {
-                                owners.insert(ns_idx);
+                            if existing_full == &full_bytes && *last_ns != ns_idx {
+                                *last_ns = ns_idx;
                                 (*existing_row, true)
                             } else {
                                 return Err(request_error(format!(
@@ -622,24 +820,20 @@ impl<'a> MergeState<'a> {
                         } else {
                             let idx = output.row_count();
                             output.add_row(row).map_err(storage)?;
-                            let mut owners = BTreeSet::new();
-                            owners.insert(ns_idx);
-                            seen_pks.insert(pk_bytes, (owners, full_bytes, idx));
+                            seen_pks.insert(pk_bytes, (ns_idx, full_bytes, idx));
                             (idx, false)
                         }
                     } else {
+                        let occ = ns_row_counts.entry(full_bytes.clone()).or_insert(0);
+                        let slot = *occ;
+                        *occ += 1;
                         let entries = seen_rows.entry(full_bytes).or_default();
-                        if let Some((existing_row, owners)) =
-                            entries.iter_mut().find(|(_, o)| !o.contains(&ns_idx))
-                        {
-                            owners.insert(ns_idx);
-                            (*existing_row, true)
+                        if let Some(&existing_row) = entries.get(slot) {
+                            (existing_row, true)
                         } else {
                             let idx = output.row_count();
                             output.add_row(row).map_err(storage)?;
-                            let mut owners = BTreeSet::new();
-                            owners.insert(ns_idx);
-                            entries.push((idx, owners));
+                            entries.push(idx);
                             (idx, false)
                         }
                     };
@@ -726,25 +920,18 @@ impl<'a> MergeState<'a> {
         ns_idx: usize,
         ctx: &str,
     ) -> Result<i32, ObservationError> {
-        if raw < 0 {
-            if optional {
-                return Ok(raw);
-            }
-            return Err(request_error(format!(
-                "negative ASDM identifier {raw} in required column {ctx} (#2765)"
-            )));
-        }
-        let u = raw as u32;
-        if u == 0 && optional {
-            let defined_zero = self.backed.contains(&target)
-                && self
-                    .defined_ids
-                    .get(&(ns_idx, target))
-                    .is_some_and(|set| set.contains(&0));
-            if !defined_zero {
-                return Ok(0);
-            }
-        }
+        let Some(u) = classify_int_fk(
+            raw,
+            target,
+            optional,
+            &self.backed,
+            &self.defined_ids,
+            ns_idx,
+            ctx,
+        )?
+        else {
+            return Ok(raw);
+        };
         let mapped = self.lookup_resolved(ns_idx, target, u, ctx)?;
         i32::try_from(mapped)
             .map_err(|_| request_error(format!("ASDM integer ID overflow in {ctx} (#2765)")))
@@ -771,16 +958,16 @@ impl<'a> MergeState<'a> {
 
 struct EntityRow {
     src_row: usize,
+    src_id_str: String,
     base_sig: CanonicalBytes,
     raw_in_scc_refs: Vec<Vec<(Domain, u32)>>,
-    raw_row: RecordValue,
+    rewritten_outside: RecordValue,
 }
 
 struct EntityRecord {
     ns_idx: usize,
     domain: Domain,
     raw_id: u32,
-    src_id_str: String,
     first_src_row: usize,
     has_payload: bool,
     rows: Vec<EntityRow>,
@@ -849,65 +1036,95 @@ fn refine_scc_entities(
         class_of[idx] = cid;
     }
 
-    // Iterative bisimulation refinement until class count converges.
+    // Outer fixed point: run bisimulation to convergence, then split any class
+    // containing multiple indistinguishable entities from the same namespace into
+    // singletons and re-refine so classes referencing split entities also split.
     loop {
-        let mut next_map: BTreeMap<_, usize> = BTreeMap::new();
-        let mut next_class = vec![0usize; n];
-        let mut next_count = 0usize;
-        for (idx, e) in entities.iter().enumerate() {
-            let mut row_keys: Vec<(&CanonicalBytes, Vec<Vec<usize>>)> = e
-                .rows
-                .iter()
-                .zip(&resolved_refs[idx])
-                .map(|(r, col_refs)| {
-                    let mapped: Vec<Vec<usize>> = col_refs
-                        .iter()
-                        .map(|targets| targets.iter().map(|&t| class_of[t]).collect())
-                        .collect();
-                    (&r.base_sig, mapped)
-                })
-                .collect();
-            row_keys.sort();
-            let key = (class_of[idx], row_keys);
-            let cid = *next_map.entry(key).or_insert_with(|| {
-                let id = next_count;
-                next_count += 1;
-                id
-            });
-            next_class[idx] = cid;
+        loop {
+            let mut next_map: BTreeMap<_, usize> = BTreeMap::new();
+            let mut next_class = vec![0usize; n];
+            let mut next_count = 0usize;
+            for (idx, e) in entities.iter().enumerate() {
+                let mut row_keys: Vec<(&CanonicalBytes, Vec<Vec<usize>>)> = e
+                    .rows
+                    .iter()
+                    .zip(&resolved_refs[idx])
+                    .map(|(r, col_refs)| {
+                        let mapped: Vec<Vec<usize>> = col_refs
+                            .iter()
+                            .map(|targets| targets.iter().map(|&t| class_of[t]).collect())
+                            .collect();
+                        (&r.base_sig, mapped)
+                    })
+                    .collect();
+                row_keys.sort();
+                let key = (class_of[idx], row_keys);
+                let cid = *next_map.entry(key).or_insert_with(|| {
+                    let id = next_count;
+                    next_count += 1;
+                    id
+                });
+                next_class[idx] = cid;
+            }
+            class_of = next_class;
+            if next_count == num_classes {
+                break;
+            }
+            num_classes = next_count;
         }
-        class_of = next_class;
-        if next_count == num_classes {
+
+        if !split_intra_namespace_dups(entities, &mut class_of, &mut num_classes) {
             break;
         }
-        num_classes = next_count;
     }
 
-    // Group members by class, rejecting any class where one namespace holds
-    // multiple indistinguishable entities (split into singletons to avoid
-    // intra-namespace collapse or ambiguous cross-namespace matching).
-    let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); num_classes];
+    let mut final_classes: Vec<Vec<usize>> = vec![Vec::new(); num_classes];
     for (idx, &cid) in class_of.iter().enumerate() {
-        buckets[cid].push(idx);
+        final_classes[cid].push(idx);
     }
-    let mut final_classes: Vec<Vec<usize>> = Vec::new();
-    for mut members in buckets {
+    final_classes.retain(|members| !members.is_empty());
+    for members in &mut final_classes {
         members.sort_by_key(|&i| (entities[i].ns_idx, entities[i].first_src_row));
-        let mut seen_ns = BTreeSet::new();
-        let has_intra_dup = members.iter().any(|&i| !seen_ns.insert(entities[i].ns_idx));
-        if has_intra_dup {
-            for idx in members {
-                final_classes.push(vec![idx]);
-            }
-        } else {
-            final_classes.push(members);
-        }
     }
     final_classes.sort_by_key(|c| {
         let rep = &entities[c[0]];
         (rep.ns_idx, rep.first_src_row, rep.domain, rep.raw_id)
     });
     final_classes
+}
+
+fn split_intra_namespace_dups(
+    entities: &[EntityRecord],
+    class_of: &mut [usize],
+    num_classes: &mut usize,
+) -> bool {
+    let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); *num_classes];
+    for (idx, &cid) in class_of.iter().enumerate() {
+        buckets[cid].push(idx);
+    }
+    let mut split_any = false;
+    let mut next_id = 0usize;
+    for members in buckets {
+        if members.is_empty() {
+            continue;
+        }
+        let mut seen_ns = BTreeSet::new();
+        let has_intra_dup = members.iter().any(|&i| !seen_ns.insert(entities[i].ns_idx));
+        if has_intra_dup {
+            split_any = true;
+            for idx in members {
+                class_of[idx] = next_id;
+                next_id += 1;
+            }
+        } else {
+            for idx in members {
+                class_of[idx] = next_id;
+            }
+            next_id += 1;
+        }
+    }
+    *num_classes = next_id;
+    split_any
 }
 
 fn pk_column(bound_cols: &[BoundColumn]) -> Result<&BoundColumn, ObservationError> {
@@ -923,14 +1140,14 @@ fn extract_pk(
     domain: Domain,
     table_name: &str,
     row_idx: usize,
-) -> Result<(u32, String), ObservationError> {
+) -> Result<(u32, String, bool), ObservationError> {
     let ctx = format!("{table_name}.{} row {row_idx}", pk_col.name);
     let allow_bare = !domain.is_tag_domain();
     match (pk_col.is_string, row.get(&pk_col.name)) {
         (true, Some(Value::Scalar(ScalarValue::String(s)))) => {
             let parsed = parse_tag(s, &[domain], false, allow_bare, &ctx)?
                 .expect("non-optional PK returns Some");
-            Ok((parsed.id, s.trim().to_owned()))
+            Ok((parsed.id, s.trim().to_owned(), parsed.bare_numeric))
         }
         (false, Some(Value::Scalar(ScalarValue::Int32(v)))) => {
             let id = u32::try_from(*v).map_err(|_| {
@@ -938,7 +1155,7 @@ fn extract_pk(
                     "negative ASDM primary identifier {v} in {ctx} (#2765)"
                 ))
             })?;
-            Ok((id, v.to_string()))
+            Ok((id, v.to_string(), false))
         }
         _ => Err(request_error(format!(
             "missing or invalid primary identifier in {ctx} (#2765)"
@@ -953,20 +1170,22 @@ fn rewrite_pk_cell(
     out_id: u32,
     table_name: &str,
     row_idx: usize,
-) -> Result<(), ObservationError> {
+) -> Result<String, ObservationError> {
     let ctx = format!("{table_name}.{} row {row_idx}", pk_col.name);
     let allow_bare = !domain.is_tag_domain();
     match (pk_col.is_string, row.get_mut(&pk_col.name)) {
         (true, Some(Value::Scalar(ScalarValue::String(s)))) => {
             let parsed: ParsedTag = parse_tag(s, &[domain], false, allow_bare, &ctx)?
                 .expect("non-optional PK returns Some");
-            *s = parsed.format_with_id(out_id);
-            Ok(())
+            let formatted = parsed.format_with_id(out_id);
+            *s = formatted.clone();
+            Ok(formatted)
         }
         (false, Some(Value::Scalar(ScalarValue::Int32(v)))) => {
-            *v = i32::try_from(out_id)
+            let out_i32 = i32::try_from(out_id)
                 .map_err(|_| request_error(format!("ASDM integer ID overflow in {ctx} (#2765)")))?;
-            Ok(())
+            *v = out_i32;
+            Ok(out_i32.to_string())
         }
         _ => Err(request_error(format!(
             "missing or invalid primary identifier in {ctx} (#2765)"
@@ -1011,29 +1230,19 @@ fn extract_fk_refs(
             }
         }
         (false, false, Value::Scalar(ScalarValue::Int32(v))) => {
-            collect_int_fk(
-                *v,
-                targets[0],
-                optional,
-                backed,
-                defined_ids,
-                ns_idx,
-                &ctx,
-                &mut out,
-            )?;
+            if let Some(u) =
+                classify_int_fk(*v, targets[0], optional, backed, defined_ids, ns_idx, &ctx)?
+            {
+                out.push((targets[0], u));
+            }
         }
         (true, false, Value::Array(ArrayValue::Int32(arr))) => {
             for &v in arr.iter() {
-                collect_int_fk(
-                    v,
-                    targets[0],
-                    optional,
-                    backed,
-                    defined_ids,
-                    ns_idx,
-                    &ctx,
-                    &mut out,
-                )?;
+                if let Some(u) =
+                    classify_int_fk(v, targets[0], optional, backed, defined_ids, ns_idx, &ctx)?
+                {
+                    out.push((targets[0], u));
+                }
             }
         }
         _ => {
@@ -1045,8 +1254,7 @@ fn extract_fk_refs(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_int_fk(
+fn classify_int_fk(
     raw: i32,
     target: Domain,
     optional: bool,
@@ -1054,11 +1262,10 @@ fn collect_int_fk(
     defined_ids: &BTreeMap<(usize, Domain), BTreeSet<u32>>,
     ns_idx: usize,
     ctx: &str,
-    out: &mut Vec<(Domain, u32)>,
-) -> Result<(), ObservationError> {
+) -> Result<Option<u32>, ObservationError> {
     if raw < 0 {
         if optional {
-            return Ok(());
+            return Ok(None);
         }
         return Err(request_error(format!(
             "negative ASDM identifier {raw} in required column {ctx} (#2765)"
@@ -1071,18 +1278,17 @@ fn collect_int_fk(
                 .get(&(ns_idx, target))
                 .is_some_and(|set| set.contains(&0));
         if !defined_zero {
-            return Ok(());
+            return Ok(None);
         }
     }
-    out.push((target, u));
-    Ok(())
+    Ok(Some(u))
 }
 
-fn cell_contains_zero(cell: Option<&Value>, is_array: bool) -> Result<bool, ObservationError> {
+fn cell_contains_zero(cell: Option<&Value>, is_array: bool) -> bool {
     match (is_array, cell) {
-        (_, None) => Ok(false),
-        (false, Some(Value::Scalar(ScalarValue::Int32(v)))) => Ok(*v == 0),
-        (true, Some(Value::Array(ArrayValue::Int32(arr)))) => Ok(arr.iter().any(|&v| v == 0)),
-        _ => Ok(false),
+        (_, None) => false,
+        (false, Some(Value::Scalar(ScalarValue::Int32(v)))) => *v == 0,
+        (true, Some(Value::Array(ArrayValue::Int32(arr)))) => arr.iter().any(|&v| v == 0),
+        _ => false,
     }
 }
