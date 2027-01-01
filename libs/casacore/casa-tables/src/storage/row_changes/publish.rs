@@ -45,6 +45,7 @@ enum Update {
         staged: PathBuf,
         target: PathBuf,
         original: Option<PathBuf>,
+        created_new: bool,
     },
     PublishFullControl {
         commit: Option<TableDatCommit>,
@@ -73,19 +74,22 @@ impl Update {
             } => file.set_len((*new_len).max(*old_len)),
             Self::Rewrite { file, updated, .. } => rewrite(file, updated),
             Self::FullRewrite(change) => change.apply(),
-            Self::AppendStandard { file, records, .. } => write_ssm(
-                file,
-                records.retained_end,
-                records.new_end,
-                &records.header,
-                &mut records.tail,
-            ),
+            Self::AppendStandard { file, records, .. } => {
+                records.tail.rewind()?;
+                write_ssm(
+                    file,
+                    records.retained_end,
+                    records.new_end,
+                    &records.header,
+                    &mut records.tail,
+                )
+            }
             Self::Replace { staged, target, .. } | Self::PublishControl { staged, target, .. } => {
                 fs::rename(staged, target)
             }
             Self::PublishFullControl { commit, .. } => commit
                 .take()
-                .expect("descriptor is published once")
+                .ok_or_else(|| io::Error::other("descriptor publication already attempted"))?
                 .publish(),
             Self::Remove { target, original } => fs::rename(target, original),
         }
@@ -134,6 +138,12 @@ impl Update {
                 original: None,
                 ..
             }
+            | Self::PublishControl {
+                target,
+                original: None,
+                created_new: true,
+                ..
+            }
             | Self::PublishFullControl {
                 target,
                 original: None,
@@ -142,8 +152,8 @@ impl Update {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 result => result,
             },
-            // The control file is the final update. A failed rename leaves
-            // its original in place, and success commits the transaction.
+            // The control file is the final update when replacing an existing
+            // descriptor non-reversibly. A failed rename leaves its original in place.
             Self::PublishControl { .. } => Ok(()),
         }
     }
@@ -206,9 +216,15 @@ impl FullRewrite {
     fn undo(&mut self) -> io::Result<()> {
         if self.started {
             rewrite(&mut self.open_target()?, &mut File::open(&self.original)?)?;
+            self.started = false;
         }
         Ok(())
     }
+}
+
+fn open_private_rw(target: &Path) -> io::Result<File> {
+    let identity = crate::publication::private_table_file_metadata(target)?;
+    open_verified_private_file(target, &identity)
 }
 
 fn open_verified_private_file(target: &Path, identity: &fs::Metadata) -> io::Result<File> {
@@ -243,11 +259,31 @@ fn open_verified_private_file(target: &Path, identity: &fs::Metadata) -> io::Res
 // Keep the header and replaced suffix together, naming the split and offset
 // so the backup is usable even if automatic restoration fails.
 fn backup_ssm(mut file: File, backup: &Path, records: StagedRecords) -> io::Result<Update> {
+    if records.header.len() != SSM_HEADER_SIZE as usize {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "invalid StandardStMan header size {}, expected {SSM_HEADER_SIZE}",
+                records.header.len()
+            ),
+        ));
+    }
+    if records.retained_end < SSM_HEADER_SIZE || records.new_end < records.retained_end {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "invalid StandardStMan append range {}..{}",
+                records.retained_end, records.new_end
+            ),
+        ));
+    }
     let old_end = file.metadata()?.len();
     let offset = records.retained_end.min(old_end);
-    let mut original = File::create_new(
-        backup.with_added_extension(format!("header{SSM_HEADER_SIZE}-tail{offset}")),
-    )?;
+    let mut original = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(backup.with_added_extension(format!("header{SSM_HEADER_SIZE}-tail{offset}")))?;
     let mut header = [0; SSM_HEADER_SIZE as usize];
     file.read_exact(&mut header)?;
     original.write_all(&header)?;
@@ -287,9 +323,12 @@ fn rewrite(file: &mut File, source: &mut File) -> io::Result<()> {
 }
 
 fn write_index(file: &mut File, offset: u64, data: &[u8]) -> std::io::Result<()> {
+    let end = offset.checked_add(data.len() as u64).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "index write offset overflow")
+    })?;
     file.seek(SeekFrom::Start(offset))?;
     file.write_all(data)?;
-    file.set_len(offset + data.len() as u64)
+    file.set_len(end)
 }
 
 fn rollback_path(staging: &Path, name: &std::ffi::OsStr) -> PathBuf {
@@ -314,6 +353,14 @@ impl StagedEdit<'_> {
             .into_iter()
             .map(|entry| (entry.path(), entry.file_name()))
             .collect();
+        if staged_files
+            .iter()
+            .any(|(_, name)| name == TABLE_CONTROL_FILE)
+        {
+            return Err(StorageError::FormatMismatch(
+                "staged manager replacement must not contain table.dat".into(),
+            ));
+        }
         let staged_names: BTreeSet<OsString> =
             staged_files.iter().map(|(_, name)| name.clone()).collect();
         let commit = control.stage_contents(contents)?;
@@ -346,8 +393,7 @@ impl StagedEdit<'_> {
             let target = self.table.join(&indirect);
             match target.symlink_metadata() {
                 Ok(_) => {
-                    let identity = crate::publication::private_table_file_metadata(&target)?;
-                    let _ = open_verified_private_file(&target, &identity)?;
+                    let _ = open_private_rw(&target)?;
                     changes.push(Update::Remove {
                         target,
                         original: rollback_path(staging, &indirect),
@@ -417,8 +463,7 @@ impl StagedEdit<'_> {
         }
         for name in original_managers {
             let target = self.table.join(&name);
-            crate::publication::private_table_file_metadata(&target)?;
-            File::options().write(true).open(&target)?;
+            let _ = open_private_rw(&target)?;
             changes.push(Update::Remove {
                 target,
                 original: rollback_path(staging, &name),
@@ -454,7 +499,7 @@ impl StagedEdit<'_> {
     ) -> Result<ReversibleEdit, StorageError> {
         let staging = self.staged.path();
         let mut files = fs::read_dir(staging)?.collect::<Result<Vec<_>, _>>()?;
-        files.sort_by_key(|file| file.file_name() == TABLE_CONTROL_FILE);
+        files.sort_by_key(|file| (file.file_name() == TABLE_CONTROL_FILE, file.file_name()));
         let mut changes = Vec::with_capacity(self.extensions.len() + files.len());
         for extension in self.extensions {
             match extension {
@@ -463,7 +508,14 @@ impl StagedEdit<'_> {
                     offset,
                     bytes,
                 } => {
-                    let mut file = File::options().read(true).write(true).open(path)?;
+                    let mut file = open_private_rw(&path)?;
+                    let old_len = file.metadata()?.len();
+                    if offset > old_len {
+                        return Err(StorageError::FormatMismatch(format!(
+                            "index offset {offset} exceeds file length {old_len} for {}",
+                            path.display()
+                        )));
+                    }
                     file.seek(SeekFrom::Start(offset))?;
                     let mut original = Vec::new();
                     file.read_to_end(&mut original)?;
@@ -475,7 +527,7 @@ impl StagedEdit<'_> {
                     });
                 }
                 Extension::Payload { path, len } => {
-                    let file = File::options().write(true).open(path)?;
+                    let file = open_private_rw(&path)?;
                     let old_len = file.metadata()?.len();
                     changes.push(Update::Extend {
                         file,
@@ -484,7 +536,7 @@ impl StagedEdit<'_> {
                     });
                 }
                 Extension::StandardAppend { path, records } => {
-                    let file = match File::options().read(true).write(true).open(&path) {
+                    let file = match open_private_rw(&path) {
                         Ok(file) => file,
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                             return Err(StorageError::MissingDataFile(path));
@@ -504,12 +556,15 @@ impl StagedEdit<'_> {
             // casacore reopens table.dat by name and publishes its own copy
             // by rename, so readers can always open a complete descriptor.
             if name == TABLE_CONTROL_FILE {
-                match File::options().write(true).open(&target) {
-                    Ok(file) => fs::set_permissions(&staged, file.metadata()?.permissions())?,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                let target_exists = match open_private_rw(&target) {
+                    Ok(file) => {
+                        fs::set_permissions(&staged, file.metadata()?.permissions())?;
+                        true
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
                     Err(error) => return Err(error.into()),
-                }
-                let original = if reversible {
+                };
+                let original = if reversible && target_exists {
                     let original = rollback_path(staging, &name);
                     fs::hard_link(&target, &original)?;
                     Some(original)
@@ -520,16 +575,13 @@ impl StagedEdit<'_> {
                     staged,
                     target,
                     original,
+                    created_new: !target_exists,
                 });
                 continue;
             }
             let retain_manager = self.preserve_file_identity;
             let backup = rollback_path(staging, &name);
-            let original = match File::options()
-                .read(retain_manager)
-                .write(true)
-                .open(&target)
-            {
+            let original = match open_private_rw(&target) {
                 Ok(file) if retain_manager => {
                     // Retained casacore readers keep manager files open and
                     // resync through those handles after the lock changes.
@@ -593,6 +645,9 @@ impl ReversibleEdit {
             #[cfg(test)]
             if FAIL_AFTER_UPDATES.get() == Some(self.applied) {
                 FAIL_AFTER_UPDATES.set(None);
+                if self.applied > 0 {
+                    tiled_stman::invalidate_shared_tile_cache_for_table(&self.table);
+                }
                 return Err(
                     std::io::Error::other("injected failure after live file update").into(),
                 );
@@ -611,7 +666,12 @@ impl ReversibleEdit {
             {
                 self.applied += 1;
             }
-            result?;
+            if let Err(error) = result {
+                if self.applied > 0 {
+                    tiled_stman::invalidate_shared_tile_cache_for_table(&self.table);
+                }
+                return Err(error.into());
+            }
         }
         tiled_stman::invalidate_shared_tile_cache_for_table(&self.table);
         Ok(())
@@ -631,7 +691,7 @@ impl ReversibleEdit {
         let mut saved_error = None;
         for change in self.changes[..self.applied].iter_mut().rev() {
             if let Err(error) = change.undo() {
-                saved_error = Some(error);
+                saved_error.get_or_insert(error);
             }
         }
         self.applied = 0;
@@ -781,5 +841,95 @@ mod tests {
             Err(StorageError::MissingDataFile(path)) if path == target
         ));
         assert!(!target.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_publication_refuses_hardlinked_and_symlinked_manager_files() {
+        let root = tempfile::tempdir().unwrap();
+        let table = root.path().join("tbl");
+        fs::create_dir(&table).unwrap();
+        let target = table.join("table.f0");
+        let external = root.path().join("shared.f0");
+        fs::write(&external, b"shared bytes").unwrap();
+        fs::hard_link(&external, &target).unwrap();
+
+        for preserve in [false, true] {
+            let mut edit = StagedEdit::new(&table).unwrap();
+            edit.preserve_file_identity = preserve;
+            fs::write(edit.staged.path().join("table.f0"), b"new bytes").unwrap();
+            assert!(edit.publish().is_err());
+            assert_eq!(fs::read(&external).unwrap(), b"shared bytes");
+        }
+
+        let mut ext_edit = StagedEdit::new(&table).unwrap();
+        ext_edit.extensions.push(Extension::Payload {
+            path: target.clone(),
+            len: 4096,
+        });
+        assert!(ext_edit.publish().is_err());
+        assert_eq!(fs::read(&external).unwrap(), b"shared bytes");
+
+        fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(&external, &target).unwrap();
+        let mut sym_edit = StagedEdit::new(&table).unwrap();
+        sym_edit.preserve_file_identity = true;
+        fs::write(sym_edit.staged.path().join("table.f0"), b"new bytes").unwrap();
+        assert!(sym_edit.publish().is_err());
+        assert_eq!(fs::read(&external).unwrap(), b"shared bytes");
+    }
+
+    #[test]
+    fn reversible_publication_removes_newly_created_control_file_on_restore() {
+        let table = tempfile::tempdir().unwrap();
+        let edit = StagedEdit::new(table.path()).unwrap();
+        let control = table.path().join(TABLE_CONTROL_FILE);
+        fs::write(edit.staged.path().join(TABLE_CONTROL_FILE), b"brand new").unwrap();
+        let mut prepared = edit.prepare_publication(true).unwrap();
+        prepared.apply().unwrap();
+        assert_eq!(fs::read(&control).unwrap(), b"brand new");
+        prepared.restore().unwrap();
+        assert!(!control.exists());
+    }
+
+    #[test]
+    fn index_and_ssm_bounds_are_validated_before_mutating_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("table.f0");
+        let original = vec![1u8; RETAINED_END + 32];
+        fs::write(&target, &original).unwrap();
+
+        let mut bad_idx = StagedEdit::new(dir.path()).unwrap();
+        bad_idx.extensions.push(Extension::Index {
+            path: target.clone(),
+            offset: (original.len() + 16) as u64,
+            bytes: vec![9; 8],
+        });
+        assert!(matches!(
+            bad_idx.publish(),
+            Err(StorageError::FormatMismatch(_))
+        ));
+        assert_eq!(fs::read(&target).unwrap(), original);
+
+        let mut file = File::options()
+            .read(true)
+            .write(true)
+            .open(&target)
+            .unwrap();
+        assert!(write_index(&mut file, u64::MAX, &[1, 2]).is_err());
+
+        // new_end < retained_end would truncate unbacked prefix bytes if unguarded.
+        let mut bad_ssm = StagedEdit::new(dir.path()).unwrap();
+        bad_ssm.extensions.push(Extension::StandardAppend {
+            path: target.clone(),
+            records: StagedRecords {
+                retained_end: RETAINED_END as u64,
+                new_end: (RETAINED_END - 8) as u64,
+                header: vec![5; HEADER],
+                tail: tempfile::spooled_tempfile(0),
+            },
+        });
+        assert!(bad_ssm.publish().is_err());
+        assert_eq!(fs::read(&target).unwrap(), original);
     }
 }

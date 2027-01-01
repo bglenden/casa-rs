@@ -53,9 +53,22 @@ impl<'a> StagedEdit<'a> {
         >,
         existing: &[DataManagerInfo],
     ) -> Result<Self, StorageError> {
+        if dat.table_desc.columns.len() != dat.column_set.columns.len() {
+            return Err(StorageError::FormatMismatch(
+                "table descriptor and column set lengths disagree".into(),
+            ));
+        }
         let edit = Self::new(table)?;
+        let mut staged_seqs = HashSet::new();
         for (columns, manager, payload) in groups {
-            edit.stage_column_group(&mut dat, columns, manager, existing, payload)?;
+            edit.stage_column_group(
+                &mut dat,
+                columns,
+                manager,
+                existing,
+                payload,
+                &mut staged_seqs,
+            )?;
         }
         edit.stage_control(&dat)?;
         Ok(edit)
@@ -68,7 +81,11 @@ impl<'a> StagedEdit<'a> {
         dminfo: Option<ManagerAddition>,
         existing: &[DataManagerInfo],
         payload: ColumnGroupPayload<'_>,
+        staged_seqs: &mut HashSet<u32>,
     ) -> Result<(), StorageError> {
+        if added.is_empty() {
+            return Ok(());
+        }
         let mut groups = BTreeSet::new();
         let mut defaults = RecordValue::default();
         let mut names: HashSet<_> = dat
@@ -92,7 +109,7 @@ impl<'a> StagedEdit<'a> {
                     dm.name
                 )));
             }
-            Some((allocate(dat, &dm.kind), dm.kind.clone(), dm.name.clone()))
+            Some((allocate(dat, &dm.kind)?, dm.kind.clone(), dm.name.clone()))
         } else {
             existing
                 .iter()
@@ -118,9 +135,13 @@ impl<'a> StagedEdit<'a> {
                     let mut suffix = 1u64;
                     while !manager_names.insert(name.clone()) {
                         name = format!("{requested}_{suffix}");
-                        suffix += 1;
+                        suffix = suffix.checked_add(1).ok_or_else(|| {
+                            StorageError::Schema(
+                                "storage manager group name space exhausted".into(),
+                            )
+                        })?;
                     }
-                    let chosen = (allocate(dat, &kind), kind, name);
+                    let chosen = (allocate(dat, &kind)?, kind, name);
                     if admits_add(&chosen.1) {
                         assigned = Some(chosen.clone());
                     }
@@ -156,6 +177,11 @@ impl<'a> StagedEdit<'a> {
             groups.insert(seq);
         }
         for seq in groups {
+            if !staged_seqs.insert(seq) {
+                return Err(StorageError::Schema(format!(
+                    "multiple column groups cannot target storage manager {seq}"
+                )));
+            }
             let columns: Vec<_> = dat
                 .table_desc
                 .columns
@@ -164,12 +190,31 @@ impl<'a> StagedEdit<'a> {
                 .filter(|(_, entry)| entry.dm_seq_nr == seq)
                 .map(|(column, _)| column.clone())
                 .collect();
+            if columns.is_empty() {
+                return Err(StorageError::FormatMismatch(format!(
+                    "storage manager {seq} has no bound columns"
+                )));
+            }
             let original = existing.iter().find(|dm| dm.seq_nr == seq);
             let output = match &payload {
                 ColumnGroupPayload::Defaults => {
                     self.write_added_columns(dat, seq, &columns, original, &defaults, spec)?
                 }
                 ColumnGroupPayload::Scalars(values) => {
+                    if original.is_some()
+                        || columns.len() != values.len()
+                        || columns[0].data_manager_type != "StandardStMan"
+                    {
+                        return Err(StorageError::Schema(
+                            "scalar column payload requires a new two-column StandardStMan".into(),
+                        ));
+                    }
+                    if values.iter().any(|col| col.len() as u64 != dat.nrrow) {
+                        return Err(StorageError::FormatMismatch(
+                            "scalar column payload row count disagrees with table descriptor"
+                                .into(),
+                        ));
+                    }
                     let path = self.staged.path().join(format!("table.f{seq}"));
                     Some(standard_stman::write_ssm_file_scalar_columns(
                         &path,
@@ -183,6 +228,17 @@ impl<'a> StagedEdit<'a> {
                     let [column] = columns.as_slice() else {
                         return Err(StorageError::Schema("expected one streamed column".into()));
                     };
+                    if original.is_some() || column.data_manager_type != "TiledShapeStMan" {
+                        return Err(StorageError::Schema(
+                            "streamed tiled payload requires a new TiledShapeStMan".into(),
+                        ));
+                    }
+                    if stream.row_count() as u64 != dat.nrrow {
+                        return Err(StorageError::FormatMismatch(
+                            "streamed tiled payload row count disagrees with table descriptor"
+                                .into(),
+                        ));
+                    }
                     if !stream.matches_descriptor(column) {
                         return Err(StorageError::Schema(
                             "streamed column type or rank differs from the schema".into(),
@@ -197,17 +253,31 @@ impl<'a> StagedEdit<'a> {
                     None
                 }
                 ColumnGroupPayload::CompressedEngine => {
+                    if original.is_some()
+                        || columns
+                            .iter()
+                            .any(|c| !super::is_virtual_engine(&c.data_manager_type))
+                    {
+                        return Err(StorageError::Schema(
+                            "compressed engine payload requires a new virtual data manager".into(),
+                        ));
+                    }
                     // The validated logical array owns no physical file.
                     None
                 }
             };
             if let Some(blob) = output {
-                dat.column_set
+                let manager = dat
+                    .column_set
                     .data_managers
                     .iter_mut()
                     .find(|dm| dm.seq_nr == seq)
-                    .expect("allocated manager")
-                    .data = blob;
+                    .ok_or_else(|| {
+                        StorageError::FormatMismatch(format!(
+                            "missing storage manager entry {seq} in table descriptor"
+                        ))
+                    })?;
+                manager.data = blob;
             }
         }
         Ok(())
@@ -239,11 +309,25 @@ impl<'a> StagedEdit<'a> {
         );
         let mut rows = if let Some(existing) = existing {
             let names: Vec<&str> = existing.columns.iter().map(String::as_str).collect();
-            CompositeStorage
+            let loaded = CompositeStorage
                 .load_selected_columns_with_row_hint(self.table, &names, Some(dat.nrrow))?
-                .rows
+                .rows;
+            if loaded.len() != nrows {
+                return Err(StorageError::FormatMismatch(format!(
+                    "existing storage manager {seq} returned {} rows, expected {nrows}",
+                    loaded.len()
+                )));
+            }
+            loaded
         } else {
-            vec![RecordValue::default(); nrows]
+            let mut rows = Vec::new();
+            rows.try_reserve_exact(nrows).map_err(|_| {
+                StorageError::FormatMismatch(format!(
+                    "column addition row buffer for {nrows} rows exceeds memory"
+                ))
+            })?;
+            rows.resize_with(nrows, RecordValue::default);
+            rows
         };
         for row in &mut rows {
             for field in defaults.fields() {
@@ -312,8 +396,8 @@ impl<'a> StagedEdit<'a> {
                     name,
                     &dat.table_desc.private_keywords,
                 )?;
-                if let Some(cache) = uint_spec(spec, "MAXIMUMCACHESIZE") {
-                    tiled_stman::append::set_cache(&dst, u64::from(cache))?;
+                if let Some(cache) = u64_spec(spec, "MAXIMUMCACHESIZE") {
+                    tiled_stman::append::set_cache(&dst, cache)?;
                 }
                 Ok(None)
             }
@@ -322,15 +406,24 @@ impl<'a> StagedEdit<'a> {
     }
 }
 
-fn allocate(dat: &mut TableDatContents, kind: &str) -> u32 {
-    let seq = dat.column_set.seq_count;
-    dat.column_set.seq_count += 1;
+fn allocate(dat: &mut TableDatContents, kind: &str) -> Result<u32, StorageError> {
+    let mut seq = dat.column_set.seq_count;
+    for dm in &dat.column_set.data_managers {
+        let after = dm.seq_nr.checked_add(1).ok_or_else(|| {
+            StorageError::FormatMismatch("storage manager sequence number overflow".into())
+        })?;
+        seq = seq.max(after);
+    }
+    let next_count = seq.checked_add(1).ok_or_else(|| {
+        StorageError::FormatMismatch("storage manager sequence number overflow".into())
+    })?;
+    dat.column_set.seq_count = next_count;
     dat.column_set.data_managers.push(DataManagerEntry {
         type_name: kind.to_string(),
         seq_nr: seq,
         data: Vec::new(),
     });
-    seq
+    Ok(seq)
 }
 
 fn admits_add(kind: &str) -> bool {
@@ -338,10 +431,14 @@ fn admits_add(kind: &str) -> bool {
 }
 
 fn uint_spec(spec: Option<&RecordValue>, key: &str) -> Option<u32> {
+    u64_spec(spec, key).and_then(|v| u32::try_from(v).ok())
+}
+
+fn u64_spec(spec: Option<&RecordValue>, key: &str) -> Option<u64> {
     match spec?.get(key)? {
-        Value::Scalar(ScalarValue::Int32(x)) => u32::try_from(*x).ok(),
-        Value::Scalar(ScalarValue::Int64(x)) => u32::try_from(*x).ok(),
-        Value::Scalar(ScalarValue::UInt32(x)) => Some(*x),
+        Value::Scalar(ScalarValue::Int32(x)) => u64::try_from(*x).ok(),
+        Value::Scalar(ScalarValue::Int64(x)) => u64::try_from(*x).ok(),
+        Value::Scalar(ScalarValue::UInt32(x)) => Some(u64::from(*x)),
         _ => None,
     }
 }
@@ -352,17 +449,211 @@ fn tile_shape(spec: Option<&RecordValue>) -> Result<Option<Vec<usize>>, StorageE
     };
     let invalid = || StorageError::Schema("DEFAULTTILESHAPE must contain positive integers".into());
     let dims: Vec<i64> = match value {
-        Value::Array(casa_core::ArrayValue::Int32(a)) => a.iter().copied().map(i64::from).collect(),
-        Value::Array(casa_core::ArrayValue::Int64(a)) => a.iter().copied().collect(),
+        Value::Array(casa_core::ArrayValue::Int32(a)) if a.ndim() == 1 => {
+            a.iter().copied().map(i64::from).collect()
+        }
+        Value::Array(casa_core::ArrayValue::Int64(a)) if a.ndim() == 1 => {
+            a.iter().copied().collect()
+        }
+        Value::Array(casa_core::ArrayValue::UInt32(a)) if a.ndim() == 1 => {
+            a.iter().copied().map(i64::from).collect()
+        }
         _ => return Err(invalid()),
     };
+    if dims.is_empty() {
+        return Err(invalid());
+    }
     dims.iter()
         .map(|&n| {
-            usize::try_from(n)
+            i32::try_from(n)
                 .ok()
                 .filter(|&size| size > 0)
+                .and_then(|size| usize::try_from(size).ok())
                 .ok_or_else(invalid)
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::table_control::{TableDatResult, read_table_dat_dispatch};
+    use crate::{ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema};
+    use casa_core::PrimitiveType;
+    use ndarray::{ArrayD, IxDyn};
+
+    fn make_base_table(dir: &Path) -> (TableDatContents, Vec<DataManagerInfo>) {
+        let schema =
+            TableSchema::new(vec![ColumnSchema::scalar("ID", PrimitiveType::Int32)]).unwrap();
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "ID",
+                Value::Scalar(ScalarValue::Int32(1)),
+            )]))
+            .unwrap();
+        table
+            .save(TableOptions::new(dir).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+        let TableDatResult::Plain(dat) =
+            read_table_dat_dispatch(&dir.join(super::super::TABLE_CONTROL_FILE)).unwrap()
+        else {
+            panic!("expected plain table");
+        };
+        let dms = CompositeStorage::extract_dm_info(dir, &dat);
+        (dat, dms)
+    }
+
+    #[test]
+    fn allocate_guards_overflow_and_lagging_seq_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut dat, _) = make_base_table(dir.path());
+        dat.column_set.seq_count = 0;
+        let seq = allocate(&mut dat, "StandardStMan").unwrap();
+        assert_eq!(seq, 1);
+        assert_eq!(dat.column_set.seq_count, 2);
+
+        dat.column_set.seq_count = u32::MAX;
+        assert!(matches!(
+            allocate(&mut dat, "StandardStMan"),
+            Err(StorageError::FormatMismatch(_))
+        ));
+    }
+
+    #[test]
+    fn empty_added_group_does_not_allocate_orphan_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut dat, dms) = make_base_table(dir.path());
+        let initial_dms = dat.column_set.data_managers.len();
+        let edit = StagedEdit::new(dir.path()).unwrap();
+        let mut staged = HashSet::new();
+        edit.stage_column_group(
+            &mut dat,
+            Vec::new(),
+            Some(ManagerAddition {
+                kind: "StandardStMan".into(),
+                name: "ORPHAN".into(),
+                spec: RecordValue::default(),
+            }),
+            &dms,
+            ColumnGroupPayload::Defaults,
+            &mut staged,
+        )
+        .unwrap();
+        assert_eq!(dat.column_set.data_managers.len(), initial_dms);
+    }
+
+    #[test]
+    fn stage_column_groups_rejects_conflicting_groups_and_bad_scalar_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dat, dms) = make_base_table(dir.path());
+        let col = |name: &str| ColumnAddition {
+            schema: ColumnSchema::scalar(name, PrimitiveType::Int32),
+            default: Some(Value::Scalar(ScalarValue::Int32(7))),
+            keywords: RecordValue::default(),
+            manager_type: None,
+            manager_group: None,
+        };
+        let err = StagedEdit::stage_column_groups(
+            dir.path(),
+            dat.clone(),
+            [
+                (vec![col("A")], None, ColumnGroupPayload::Defaults),
+                (vec![col("B")], None, ColumnGroupPayload::Defaults),
+            ],
+            &dms,
+        );
+        assert!(matches!(err, Err(StorageError::Schema(_))));
+
+        // Wrong row count for Scalars payload (2 rows for a 1-row table).
+        let vals = [
+            Some(ScalarValue::Float32(1.0)),
+            Some(ScalarValue::Float32(2.0)),
+        ];
+        let err = StagedEdit::stage_column_groups(
+            dir.path(),
+            dat,
+            [(
+                vec![
+                    ColumnAddition {
+                        schema: ColumnSchema::scalar("S1", PrimitiveType::Float32),
+                        default: None,
+                        keywords: RecordValue::default(),
+                        manager_type: None,
+                        manager_group: None,
+                    },
+                    ColumnAddition {
+                        schema: ColumnSchema::scalar("S2", PrimitiveType::Float32),
+                        default: None,
+                        keywords: RecordValue::default(),
+                        manager_type: None,
+                        manager_group: None,
+                    },
+                ],
+                Some(ManagerAddition {
+                    kind: "StandardStMan".into(),
+                    name: "NEW_SSM".into(),
+                    spec: RecordValue::default(),
+                }),
+                ColumnGroupPayload::Scalars([&vals, &vals]),
+            )],
+            &dms,
+        );
+        assert!(matches!(err, Err(StorageError::FormatMismatch(_))));
+    }
+
+    #[test]
+    fn tile_shape_and_u64_spec_validate_bounds_and_rank() {
+        let mut spec = RecordValue::default();
+        spec.upsert(
+            "DEFAULTTILESHAPE",
+            Value::Array(casa_core::ArrayValue::Int32(ArrayD::zeros(IxDyn(&[0])))),
+        );
+        assert!(matches!(
+            tile_shape(Some(&spec)),
+            Err(StorageError::Schema(_))
+        ));
+
+        spec.upsert(
+            "DEFAULTTILESHAPE",
+            Value::Array(casa_core::ArrayValue::Int32(ArrayD::from_elem(
+                IxDyn(&[2, 2]),
+                4,
+            ))),
+        );
+        assert!(matches!(
+            tile_shape(Some(&spec)),
+            Err(StorageError::Schema(_))
+        ));
+
+        spec.upsert(
+            "DEFAULTTILESHAPE",
+            Value::Array(casa_core::ArrayValue::Int64(
+                ArrayD::from_shape_vec(IxDyn(&[1]), vec![i64::from(i32::MAX) + 1]).unwrap(),
+            )),
+        );
+        assert!(matches!(
+            tile_shape(Some(&spec)),
+            Err(StorageError::Schema(_))
+        ));
+
+        spec.upsert(
+            "DEFAULTTILESHAPE",
+            Value::Array(casa_core::ArrayValue::UInt32(
+                ArrayD::from_shape_vec(IxDyn(&[2]), vec![4, 8]).unwrap(),
+            )),
+        );
+        assert_eq!(tile_shape(Some(&spec)).unwrap(), Some(vec![4, 8]));
+
+        let big_cache = (u64::from(u32::MAX) + 1024) as i64;
+        spec.upsert(
+            "MAXIMUMCACHESIZE",
+            Value::Scalar(ScalarValue::Int64(big_cache)),
+        );
+        assert_eq!(
+            u64_spec(Some(&spec), "MAXIMUMCACHESIZE"),
+            Some(big_cache as u64)
+        );
+    }
 }

@@ -13,16 +13,16 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use casa_tables::publication::exchange_directories;
-use flate2::read::GzDecoder;
-use tar::Archive;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use ureq::ResponseExt;
 
+use super::snapshot::extract_gzip_tar_reader;
 use super::{
     INSTALLED_PROVENANCE_FILE, MeasuresDataError, SnapshotProvenance, configured_measures_path,
     default_measures_path,
@@ -39,6 +39,7 @@ pub const DEFAULT_MEASURES_SITES: &[&str] =
 pub const PROVENANCE_FILENAME: &str = "casa-rs-measures-provenance.json";
 
 const UPDATER_MARKER: &str = ".casa-rs-measures-updater";
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -104,7 +105,7 @@ pub fn refresh_measures_path_with_sites(
     casarundata_site: &str,
     measures_sites: &[&str],
 ) -> Result<RefreshResult, MeasuresDataError> {
-    let parent = validate_destination(dest_root)?;
+    let (parent, normalized_dest) = validate_destination(dest_root)?;
     let index_agent = build_http_agent(INDEX_BODY_TIMEOUT);
     let archive_agent = build_http_agent(ARCHIVE_BODY_TIMEOUT);
 
@@ -120,8 +121,7 @@ pub fn refresh_measures_path_with_sites(
         MeasuresDataError::Bootstrap(format!("creating {}: {error}", parent.display()))
     })?;
 
-    let mut staging_guard =
-        TempDirGuard::create(unique_sibling_path(&parent, ".casa-rs-measures-tree"))?;
+    let mut staging_guard = TempDirGuard::create_unique(&parent, ".casa-rs-measures-tree")?;
     let mut observatories_guard = TempDirGuard::uncreated(unique_sibling_path(
         &parent,
         ".casa-rs-observatories-backup",
@@ -155,7 +155,7 @@ pub fn refresh_measures_path_with_sites(
     fs::write(&marker, b"Managed by the casa-rs measures updater\n").map_err(|error| {
         MeasuresDataError::Bootstrap(format!("writing {}: {error}", marker.display()))
     })?;
-    let previous_path = install_staged_tree(&staged_root, &parent, dest_root)?;
+    let previous_path = install_staged_tree(&staged_root, &parent, &normalized_dest)?;
     if previous_path.is_some() {
         staging_guard.disarm();
     }
@@ -169,8 +169,14 @@ pub fn refresh_measures_path_with_sites(
     })
 }
 
-fn validate_destination(dest_root: &Path) -> Result<PathBuf, MeasuresDataError> {
-    if dest_root.as_os_str().is_empty() || dest_root.file_name().is_none() {
+fn validate_destination(dest_root: &Path) -> Result<(PathBuf, PathBuf), MeasuresDataError> {
+    let Some(file_name) = dest_root.file_name() else {
+        return Err(MeasuresDataError::Bootstrap(format!(
+            "destination {} must name a directory path",
+            dest_root.display()
+        )));
+    };
+    if dest_root.as_os_str().is_empty() {
         return Err(MeasuresDataError::Bootstrap(format!(
             "destination {} must name a directory path",
             dest_root.display()
@@ -186,8 +192,18 @@ fn validate_destination(dest_root: &Path) -> Result<PathBuf, MeasuresDataError> 
             )));
         }
     };
-    destination_is_managed(dest_root)?;
-    Ok(parent)
+    // Strip trailing separators so POSIX lstat inspects the path itself rather
+    // than following a symlink destination.
+    let normalized = if dest_root
+        .parent()
+        .is_some_and(|p| !p.as_os_str().is_empty())
+    {
+        parent.join(file_name)
+    } else {
+        PathBuf::from(file_name)
+    };
+    destination_is_managed(&normalized)?;
+    Ok((parent, normalized))
 }
 
 fn destination_is_managed(dest_root: &Path) -> Result<bool, MeasuresDataError> {
@@ -234,9 +250,9 @@ fn destination_is_managed(dest_root: &Path) -> Result<bool, MeasuresDataError> {
 fn casarundata_root(staging_root: &Path, archive_name: &str) -> PathBuf {
     // NRAO archives use their versioned filename as the top-level directory.
     // Mirrors can also supply a flat tree.
-    let wrapper = archive_name.trim_end_matches(".tar.gz");
+    let wrapper = archive_name.strip_suffix(".tar.gz").unwrap_or(archive_name);
     let wrapped_root = staging_root.join(wrapper);
-    if wrapped_root.is_dir() {
+    if fs::symlink_metadata(&wrapped_root).is_ok_and(|meta| meta.is_dir()) {
         wrapped_root
     } else {
         staging_root.to_path_buf()
@@ -282,20 +298,37 @@ fn preserve_observatories(
     measures_url: &str,
 ) -> Result<(), MeasuresDataError> {
     let observatories = staging_root.join("geodetic/Observatories");
-    if observatories.is_dir() {
+    if fs::symlink_metadata(&observatories).is_ok_and(|meta| meta.is_dir()) {
         copy_tree(&observatories, observatories_backup)?;
     }
 
     download_and_extract_gzip_tar(agent, measures_url, staging_root)?;
 
-    if observatories_backup.is_dir() {
-        if observatories.exists() {
-            fs::remove_dir_all(&observatories).map_err(|error| {
-                MeasuresDataError::Bootstrap(format!(
-                    "removing {} before restore: {error}",
+    if fs::symlink_metadata(observatories_backup).is_ok_and(|meta| meta.is_dir()) {
+        match fs::symlink_metadata(&observatories) {
+            Ok(meta) if meta.is_dir() => {
+                fs::remove_dir_all(&observatories).map_err(|error| {
+                    MeasuresDataError::Bootstrap(format!(
+                        "removing {} before restore: {error}",
+                        observatories.display()
+                    ))
+                })?;
+            }
+            Ok(_) => {
+                fs::remove_file(&observatories).map_err(|error| {
+                    MeasuresDataError::Bootstrap(format!(
+                        "removing {} before restore: {error}",
+                        observatories.display()
+                    ))
+                })?;
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(MeasuresDataError::Bootstrap(format!(
+                    "inspecting {} before restore: {error}",
                     observatories.display()
-                ))
-            })?;
+                )));
+            }
         }
         copy_tree(observatories_backup, &observatories)?;
     }
@@ -386,6 +419,15 @@ fn latest_archive_name(
     suffix: &str,
 ) -> Result<(String, String), MeasuresDataError> {
     let (resolved_url, index) = download_index(agent, site_url)?;
+    let name = select_latest_archive_name(&index, prefix, suffix).ok_or_else(|| {
+        MeasuresDataError::Bootstrap(format!(
+            "no archive matching {prefix}*{suffix} found at {resolved_url}"
+        ))
+    })?;
+    Ok((resolved_url, name))
+}
+
+fn select_latest_archive_name(index: &str, prefix: &str, suffix: &str) -> Option<String> {
     let mut candidates = Vec::new();
     let mut search_start = 0usize;
 
@@ -397,9 +439,11 @@ fn latest_archive_name(
         };
         let end = start + end_rel + suffix.len();
         let candidate = &index[start..end];
-        if candidate
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+        if candidate.len() > prefix.len() + suffix.len()
+            && !candidate.contains("..")
+            && candidate
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
         {
             candidates.push(candidate.to_string());
             search_start = end;
@@ -410,12 +454,7 @@ fn latest_archive_name(
 
     candidates.sort();
     candidates.dedup();
-    let name = candidates.pop().ok_or_else(|| {
-        MeasuresDataError::Bootstrap(format!(
-            "no archive matching {prefix}*{suffix} found at {resolved_url}"
-        ))
-    })?;
-    Ok((resolved_url, name))
+    candidates.pop()
 }
 
 fn download_index(agent: &ureq::Agent, url: &str) -> Result<(String, String), MeasuresDataError> {
@@ -441,41 +480,7 @@ fn download_and_extract_gzip_tar(
         .call()
         .map_err(|error| MeasuresDataError::Bootstrap(format!("downloading {url}: {error}")))?;
     let reader = response.into_body().into_reader();
-    let decoder = GzDecoder::new(reader);
-    let mut archive = Archive::new(decoder);
-    let entries = archive.entries().map_err(|error| {
-        MeasuresDataError::Bootstrap(format!("reading archive entries from {url}: {error}"))
-    })?;
-    for entry in entries {
-        let mut entry = entry.map_err(|error| {
-            MeasuresDataError::Bootstrap(format!("reading archive entry from {url}: {error}"))
-        })?;
-        let entry_type = entry.header().entry_type();
-        if !(entry_type.is_file() || entry_type.is_dir()) {
-            return Err(MeasuresDataError::Bootstrap(format!(
-                "refusing non-regular tar entry {entry_type:?} from {url}"
-            )));
-        }
-        let path = entry.path().map_err(|error| {
-            MeasuresDataError::Bootstrap(format!("reading entry path from {url}: {error}"))
-        })?;
-        if path
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
-        {
-            return Err(MeasuresDataError::Bootstrap(format!(
-                "refusing unsafe archive path {} from {url}",
-                path.display()
-            )));
-        }
-        entry.unpack_in(dest_root).map_err(|error| {
-            MeasuresDataError::Bootstrap(format!(
-                "extracting {url} into {}: {error}",
-                dest_root.display()
-            ))
-        })?;
-    }
-    Ok(())
+    extract_gzip_tar_reader(reader, dest_root, url)
 }
 
 fn join_url(base: &str, name: &str) -> String {
@@ -498,8 +503,9 @@ fn join_url(base: &str, name: &str) -> String {
 
 fn unique_sibling_path(parent: &Path, prefix: &str) -> PathBuf {
     let mut name = OsString::from(prefix);
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     name.push(format!(
-        "-{}-{}",
+        "-{}-{}-{seq}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -531,7 +537,7 @@ fn copy_tree(src: &Path, dest: &Path) -> Result<(), MeasuresDataError> {
             })?;
             copy_tree(&entry.path(), &dest.join(entry.file_name()))?;
         }
-    } else {
+    } else if meta.is_file() {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|error| {
                 MeasuresDataError::Bootstrap(format!("creating {}: {error}", parent.display()))
@@ -544,6 +550,11 @@ fn copy_tree(src: &Path, dest: &Path) -> Result<(), MeasuresDataError> {
                 dest.display()
             ))
         })?;
+    } else {
+        return Err(MeasuresDataError::Bootstrap(format!(
+            "refusing to copy non-regular file {}",
+            src.display()
+        )));
     }
     Ok(())
 }
@@ -554,11 +565,29 @@ struct TempDirGuard {
 }
 
 impl TempDirGuard {
-    fn create(path: PathBuf) -> Result<Self, MeasuresDataError> {
-        fs::create_dir(&path).map_err(|error| {
-            MeasuresDataError::Bootstrap(format!("creating {}: {error}", path.display()))
-        })?;
-        Ok(Self { path, armed: true })
+    fn create_unique(parent: &Path, prefix: &str) -> Result<Self, MeasuresDataError> {
+        for _ in 0..64 {
+            let candidate = unique_sibling_path(parent, prefix);
+            match fs::create_dir(&candidate) {
+                Ok(()) => {
+                    return Ok(Self {
+                        path: candidate,
+                        armed: true,
+                    });
+                }
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(MeasuresDataError::Bootstrap(format!(
+                        "creating {}: {error}",
+                        candidate.display()
+                    )));
+                }
+            }
+        }
+        Err(MeasuresDataError::Bootstrap(format!(
+            "failed to create unique staging directory under {}",
+            parent.display()
+        )))
     }
 
     fn uncreated(path: PathBuf) -> Self {
@@ -589,5 +618,89 @@ impl Drop for TempDirGuard {
         if self.armed && self.path.exists() {
             let _ = fs::remove_dir_all(&self.path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use tar::{Builder, Header};
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_destination_rejects_symlink_even_with_trailing_slash() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("real-target");
+        fs::create_dir_all(&target).unwrap();
+        let link = temp.path().join("measures-link");
+        symlink(&target, &link).unwrap();
+
+        let with_slash = PathBuf::from(format!("{}/", link.display()));
+        let err = validate_destination(&with_slash).unwrap_err();
+        assert!(err.to_string().contains("symlink"), "{err}");
+    }
+
+    #[test]
+    fn extract_gzip_tar_reader_rejects_truncated_gzip_trailer_and_curdir_file() {
+        let dest = tempfile::tempdir().unwrap();
+        let mut builder = Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+        let content = b"hello";
+        let mut header = Header::new_gnu();
+        header.set_size(content.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "readme.txt", content.as_slice())
+            .unwrap();
+        let valid = builder.into_inner().unwrap().finish().unwrap();
+        let truncated = &valid[..valid.len() - 4];
+        let err =
+            extract_gzip_tar_reader(truncated, dest.path(), "http://test/a.tar.gz").unwrap_err();
+        assert!(err.to_string().contains("verifying gzip stream"), "{err}");
+
+        // Regular file entry named "." is rejected as unsafe.
+        let mut builder = Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+        let mut header = Header::new_gnu();
+        header.set_size(content.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, ".", content.as_slice())
+            .unwrap();
+        let dot_tar = builder.into_inner().unwrap().finish().unwrap();
+        let err = extract_gzip_tar_reader(dot_tar.as_slice(), dest.path(), "http://test/b.tar.gz")
+            .unwrap_err();
+        assert!(err.to_string().contains("unsafe archive path"), "{err}");
+    }
+
+    #[test]
+    fn select_latest_archive_name_rejects_empty_version_and_parent_traversal() {
+        assert_eq!(
+            select_latest_archive_name(
+                r#"<a href="casarundata-.tar.gz">empty</a><a href="casarundata-..tar.gz">dots</a>"#,
+                "casarundata-",
+                ".tar.gz"
+            ),
+            None
+        );
+        assert_eq!(
+            select_latest_archive_name(
+                r#"<a href="casarundata-2026.02.19-1.tar.gz">ok</a>"#,
+                "casarundata-",
+                ".tar.gz"
+            ),
+            Some("casarundata-2026.02.19-1.tar.gz".to_string())
+        );
+    }
+
+    #[test]
+    fn unique_sibling_path_is_monotonic_across_rapid_calls() {
+        let a = unique_sibling_path(Path::new("/tmp"), ".test");
+        let b = unique_sibling_path(Path::new("/tmp"), ".test");
+        assert_ne!(a, b);
     }
 }

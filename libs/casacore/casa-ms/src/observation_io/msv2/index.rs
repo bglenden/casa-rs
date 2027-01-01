@@ -104,42 +104,104 @@ impl KeyColumns {
         } = self;
         indices.clear();
         indices.extend(rows);
-        let mut destinations = vec![RequiredScalarColumnDestination::new(
-            "TIME",
-            RequiredScalarColumnValuesMut::Float64(time),
-        )];
-        for (name, values) in [
-            ("DATA_DESC_ID", data_description),
-            ("FIELD_ID", field),
-            ("SCAN_NUMBER", scan_number),
-            ("STATE_ID", state),
-            ("OBSERVATION_ID", observation),
-            ("ANTENNA1", antenna1),
-            ("ANTENNA2", antenna2),
-            ("FEED1", feed1),
-            ("FEED2", feed2),
-            ("PROCESSOR_ID", processor),
-            ("ARRAY_ID", array),
-        ] {
-            destinations.push(RequiredScalarColumnDestination::new(
-                name,
-                RequiredScalarColumnValuesMut::Int32(values),
-            ));
-        }
+        let mut destinations = [
+            RequiredScalarColumnDestination::new(
+                "TIME",
+                RequiredScalarColumnValuesMut::Float64(time),
+            ),
+            RequiredScalarColumnDestination::new(
+                "DATA_DESC_ID",
+                RequiredScalarColumnValuesMut::Int32(data_description),
+            ),
+            RequiredScalarColumnDestination::new(
+                "FIELD_ID",
+                RequiredScalarColumnValuesMut::Int32(field),
+            ),
+            RequiredScalarColumnDestination::new(
+                "SCAN_NUMBER",
+                RequiredScalarColumnValuesMut::Int32(scan_number),
+            ),
+            RequiredScalarColumnDestination::new(
+                "STATE_ID",
+                RequiredScalarColumnValuesMut::Int32(state),
+            ),
+            RequiredScalarColumnDestination::new(
+                "OBSERVATION_ID",
+                RequiredScalarColumnValuesMut::Int32(observation),
+            ),
+            RequiredScalarColumnDestination::new(
+                "ANTENNA1",
+                RequiredScalarColumnValuesMut::Int32(antenna1),
+            ),
+            RequiredScalarColumnDestination::new(
+                "ANTENNA2",
+                RequiredScalarColumnValuesMut::Int32(antenna2),
+            ),
+            RequiredScalarColumnDestination::new(
+                "FEED1",
+                RequiredScalarColumnValuesMut::Int32(feed1),
+            ),
+            RequiredScalarColumnDestination::new(
+                "FEED2",
+                RequiredScalarColumnValuesMut::Int32(feed2),
+            ),
+            RequiredScalarColumnDestination::new(
+                "PROCESSOR_ID",
+                RequiredScalarColumnValuesMut::Int32(processor),
+            ),
+            RequiredScalarColumnDestination::new(
+                "ARRAY_ID",
+                RequiredScalarColumnValuesMut::Int32(array),
+            ),
+        ];
         main.required_scalar_columns_for_rows_into(indices, &mut destinations)
-            .map_err(table_error)
+            .map_err(table_error)?;
+        let expected = indices.len();
+        for (name, len) in [
+            ("TIME", time.len()),
+            ("DATA_DESC_ID", data_description.len()),
+            ("FIELD_ID", field.len()),
+            ("SCAN_NUMBER", scan_number.len()),
+            ("STATE_ID", state.len()),
+            ("OBSERVATION_ID", observation.len()),
+            ("ANTENNA1", antenna1.len()),
+            ("ANTENNA2", antenna2.len()),
+            ("FEED1", feed1.len()),
+            ("FEED2", feed2.len()),
+            ("PROCESSOR_ID", processor.len()),
+            ("ARRAY_ID", array.len()),
+        ] {
+            if len != expected {
+                return Err(invalid(format!(
+                    "MAIN {name} returned {len} values for {expected} requested rows"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The baseline of chunk row `i`, MAIN row `row`.
-    fn baseline(&self, i: usize, row: usize) -> Result<OrderedBaseline, ObservationError> {
-        let antenna = |value: i32| {
-            u32::try_from(value)
+    fn baseline(
+        &self,
+        i: usize,
+        row: usize,
+        antenna_count: usize,
+    ) -> Result<OrderedBaseline, ObservationError> {
+        let antenna = |column: &str, value: i32| {
+            let index = usize::try_from(value)
+                .map_err(|_| invalid(format!("row {row} has a negative antenna {value}")))?;
+            if index >= antenna_count {
+                return Err(invalid(format!(
+                    "row {row} has {column} {value} outside ANTENNA"
+                )));
+            }
+            u32::try_from(index)
                 .map(AntennaId)
-                .map_err(|_| invalid(format!("row {row} has a negative antenna {value}")))
+                .map_err(|_| invalid(format!("row {row} has {column} {value} exceeding u32")))
         };
         Ok(OrderedBaseline {
-            antenna1: antenna(self.antenna1[i])?,
-            antenna2: antenna(self.antenna2[i])?,
+            antenna1: antenna("ANTENNA1", self.antenna1[i])?,
+            antenna2: antenna("ANTENNA2", self.antenna2[i])?,
         })
     }
 }
@@ -194,6 +256,62 @@ pub(in crate::observation_io) struct RowKey {
     split: [i32; 2],
 }
 
+/// Build the refined [`RowKey`] for one MAIN row's scalar keys.
+#[allow(clippy::too_many_arguments)]
+fn build_row_key(
+    scheme: PartitionScheme,
+    splits: &[(RowKey, PartitionScheme)],
+    field_ephemeris: &[Option<i32>],
+    state_mode: &[usize],
+    no_mode: usize,
+    data_description: i32,
+    state: i32,
+    observation: i32,
+    field: i32,
+    feeds: [i32; 2],
+    scan_number: i32,
+    processor: i32,
+    row: Option<usize>,
+) -> Result<(RowKey, FieldId), ObservationError> {
+    let ephemeris = usize::try_from(field)
+        .ok()
+        .and_then(|index| field_ephemeris.get(index))
+        .copied()
+        .ok_or_else(|| match row {
+            Some(row) => invalid(format!("row {row} has FIELD_ID {field} outside FIELD")),
+            None => invalid(format!("FIELD_ID {field} outside FIELD")),
+        })?;
+    let field_id = u32::try_from(field)
+        .map(FieldId)
+        .map_err(|_| invalid(format!("FIELD_ID {field} exceeds u32")))?;
+    let obs_mode = usize::try_from(state)
+        .ok()
+        .and_then(|index| state_mode.get(index))
+        .copied()
+        .unwrap_or(no_mode);
+    let mut key = RowKey {
+        data_description,
+        obs_mode,
+        observation,
+        ephemeris,
+        feeds,
+        field: scheme.fields.then_some(field),
+        scan: scheme.scans.then_some(scan_number),
+        processor,
+        split: [0; 2],
+    };
+    if !splits.is_empty()
+        && let Ok(index) = splits.binary_search_by_key(&key, |&(k, _)| k)
+    {
+        let split = splits[index].1;
+        key.split = [
+            if split.fields { field } else { 0 },
+            if split.scans { scan_number } else { 0 },
+        ];
+    }
+    Ok((key, field_id))
+}
+
 /// Compact, row-count-independent classifier mapping any physical MAIN row's
 /// scalar keys to the [`casa_observation::PartitionId`] assigned by
 /// [`Index::build`].
@@ -216,10 +334,20 @@ impl RowClassifier {
 
     /// Exact heap bytes retained by this classifier (`O(P + fields + states)`).
     pub(super) fn held_bytes(&self) -> usize {
-        self.splits.capacity() * size_of::<(RowKey, PartitionScheme)>()
-            + self.field_ephemeris.capacity() * size_of::<Option<i32>>()
-            + self.state_mode.capacity() * size_of::<usize>()
-            + self.order.capacity() * size_of::<RowKey>()
+        self.splits
+            .capacity()
+            .saturating_mul(size_of::<(RowKey, PartitionScheme)>())
+            .saturating_add(
+                self.field_ephemeris
+                    .capacity()
+                    .saturating_mul(size_of::<Option<i32>>()),
+            )
+            .saturating_add(
+                self.state_mode
+                    .capacity()
+                    .saturating_mul(size_of::<usize>()),
+            )
+            .saturating_add(self.order.capacity().saturating_mul(size_of::<RowKey>()))
     }
 
     /// Count of contiguous same-partition runs in physical MAIN row order.
@@ -241,36 +369,21 @@ impl RowClassifier {
         processor: i32,
         last: &mut Option<(RowKey, casa_observation::PartitionId)>,
     ) -> Result<casa_observation::PartitionId, ObservationError> {
-        let ephemeris = usize::try_from(field)
-            .ok()
-            .and_then(|index| self.field_ephemeris.get(index))
-            .copied()
-            .ok_or_else(|| invalid(format!("FIELD_ID {field} outside FIELD")))?;
-        let obs_mode = usize::try_from(state)
-            .ok()
-            .and_then(|index| self.state_mode.get(index))
-            .copied()
-            .unwrap_or(self.no_mode);
-        let mut key = RowKey {
+        let (key, _) = build_row_key(
+            self.scheme,
+            &self.splits,
+            &self.field_ephemeris,
+            &self.state_mode,
+            self.no_mode,
             data_description,
-            obs_mode,
+            state,
             observation,
-            ephemeris,
+            field,
             feeds,
-            field: self.scheme.fields.then_some(field),
-            scan: self.scheme.scans.then_some(scan_number),
+            scan_number,
             processor,
-            split: [0; 2],
-        };
-        if !self.splits.is_empty()
-            && let Ok(index) = self.splits.binary_search_by_key(&key, |&(k, _)| k)
-        {
-            let split = self.splits[index].1;
-            key.split = [
-                if split.fields { field } else { 0 },
-                if split.scans { scan_number } else { 0 },
-            ];
-        }
+            None,
+        )?;
         if let Some((known, id)) = *last
             && known == key
         {
@@ -280,7 +393,9 @@ impl RowClassifier {
             .order
             .binary_search(&key)
             .map_err(|_| invalid("MAIN row key missing from opening partition index"))?;
-        let id = casa_observation::PartitionId(index as u32);
+        let id = casa_observation::PartitionId(
+            u32::try_from(index).map_err(|_| invalid("partition index exceeds u32"))?,
+        );
         *last = Some((key, id));
         Ok(id)
     }
@@ -304,16 +419,19 @@ struct Keys<'a> {
 impl<'a> Keys<'a> {
     /// Bytes of the distinct mode pointers and each state's mode rank.
     fn mode_bytes(states: usize) -> usize {
-        (states + 1) * size_of::<&str>() + states * size_of::<usize>()
+        states
+            .saturating_add(1)
+            .saturating_mul(size_of::<&str>())
+            .saturating_add(states.saturating_mul(size_of::<usize>()))
     }
 
     fn new(
         scheme: PartitionScheme,
-        state_modes: &'a [String],
+        state_modes: &'a [&'a str],
         field_ephemeris: &'a [Option<i32>],
     ) -> Self {
-        let mut modes = Vec::with_capacity(state_modes.len() + 1);
-        modes.extend(state_modes.iter().map(String::as_str));
+        let mut modes = Vec::with_capacity(state_modes.len().saturating_add(1));
+        modes.extend(state_modes.iter().copied());
         modes.push("");
         modes.sort_unstable();
         modes.dedup();
@@ -337,41 +455,21 @@ impl<'a> Keys<'a> {
         i: usize,
         row: usize,
     ) -> Result<(RowKey, FieldId), ObservationError> {
-        let field = columns.field[i];
-        let ephemeris = usize::try_from(field)
-            .ok()
-            .and_then(|index| self.field_ephemeris.get(index))
-            .ok_or_else(|| invalid(format!("row {row} has FIELD_ID {field} outside FIELD")))?;
-        let obs_mode = usize::try_from(columns.state[i])
-            .ok()
-            .and_then(|state| self.state_mode.get(state))
-            .copied()
-            .unwrap_or(self.no_mode);
-        let mut key = RowKey {
-            data_description: columns.data_description[i],
-            obs_mode,
-            observation: columns.observation[i],
-            ephemeris: *ephemeris,
-            feeds: [columns.feed1[i], columns.feed2[i]],
-            field: self.scheme.fields.then_some(field),
-            scan: self.scheme.scans.then_some(columns.scan_number[i]),
-            processor: columns.processor[i],
-            split: [0; 2],
-        };
-        if !self.splits.is_empty()
-            && let Ok(index) = self.splits.binary_search_by_key(&key, |&(key, _)| key)
-        {
-            let split = self.splits[index].1;
-            key.split = [
-                if split.fields { field } else { 0 },
-                if split.scans {
-                    columns.scan_number[i]
-                } else {
-                    0
-                },
-            ];
-        }
-        Ok((key, FieldId(field.unsigned_abs())))
+        build_row_key(
+            self.scheme,
+            &self.splits,
+            self.field_ephemeris,
+            &self.state_mode,
+            self.no_mode,
+            columns.data_description[i],
+            columns.state[i],
+            columns.observation[i],
+            columns.field[i],
+            [columns.feed1[i], columns.feed2[i]],
+            columns.scan_number[i],
+            columns.processor[i],
+            Some(row),
+        )
     }
 
     fn partition_key(&self, key: RowKey) -> PartitionKey<'a> {
@@ -463,6 +561,12 @@ impl Gathered {
         }
     }
 
+    /// Cell count of this partition's dense time × baseline grid, refusing
+    /// dimensions whose cell array overflows address space.
+    fn checked_cell_count(&self) -> Result<usize, ObservationError> {
+        checked_grid_cells(self.times.len(), self.baselines.len())
+    }
+
     /// The bytes the partition's grid holds while its rows are placed: a
     /// cell a time and baseline, each time's and baseline's tables, and its
     /// place among the grids and their keys.
@@ -471,11 +575,42 @@ impl Gathered {
         times
             .saturating_mul(baselines)
             .saturating_mul(size_of::<u32>())
-            .saturating_add(times * PLACING_TIME_BYTES)
-            .saturating_add(baselines * size_of::<OrderedBaseline>())
-            .saturating_add(self.states.len() * size_of::<i32>())
-            .saturating_add(size_of::<Placing>() + size_of::<RowKey>())
+            .saturating_add(times.saturating_mul(PLACING_TIME_BYTES))
+            .saturating_add(baselines.saturating_mul(size_of::<OrderedBaseline>()))
+            .saturating_add(self.states.len().saturating_mul(size_of::<i32>()))
+            .saturating_add(size_of::<Placing>().saturating_add(size_of::<RowKey>()))
     }
+}
+
+fn checked_grid_cells(times: usize, baselines: usize) -> Result<usize, ObservationError> {
+    times
+        .checked_mul(baselines)
+        .filter(|&count| {
+            count
+                .checked_mul(size_of::<u32>())
+                .is_some_and(|bytes| bytes <= isize::MAX as usize)
+        })
+        .ok_or_else(|| {
+            invalid(format!(
+                "partition grid of {times} times × {baselines} baselines overflows cell addressing"
+            ))
+        })
+}
+
+fn try_vec_elem<T: Clone>(
+    len: usize,
+    value: T,
+    what: &'static str,
+) -> Result<Vec<T>, ObservationError> {
+    let mut vec = Vec::new();
+    vec.try_reserve_exact(len)
+        .map_err(|_| ObservationError::OverBudget {
+            what,
+            required: len.saturating_mul(size_of::<T>()),
+            budget: 0,
+        })?;
+    vec.resize(len, value);
+    Ok(vec)
 }
 
 /// What the first pass learns of all of MAIN.
@@ -497,7 +632,7 @@ impl Survey {
     fn gather(
         &mut self,
         keys: &Keys<'_>,
-        (columns, first): (&KeyColumns, usize),
+        (columns, first, antenna_count): (&KeyColumns, usize, usize),
         base: usize,
         ensure: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     ) -> Result<(), ObservationError> {
@@ -506,25 +641,35 @@ impl Survey {
         let mut last_scan = None;
         for i in 0..columns.time.len() {
             let row = first + i;
+            let time = columns.time[i];
+            if !time.is_finite() {
+                return Err(invalid(format!("row {row} has non-finite TIME {time}")));
+            }
             let (key, _) = keys.of(columns, i, row)?;
-            let mut added = 0;
+            let baseline = columns.baseline(i, row, antenna_count)?;
+            let mut added = 0usize;
             let first_partition = self.partitions.is_empty();
             let partition = self.partitions.entry(key).or_insert_with(|| {
-                added += entry_bytes(PARTITION) + Gathered::ROOTS;
+                added = added
+                    .saturating_add(entry_bytes(PARTITION))
+                    .saturating_add(Gathered::ROOTS);
                 if first_partition {
-                    added += node_bytes(PARTITION);
+                    added = added.saturating_add(node_bytes(PARTITION));
                 }
                 Gathered::default()
             });
-            added += partition.observe_time(
-                columns.time[i].to_bits(),
-                [columns.field[i], columns.scan_number[i]],
+            added = added.saturating_add(
+                partition.observe_time(time.to_bits(), [columns.field[i], columns.scan_number[i]]),
             );
-            added += usize::from(partition.baselines.insert(columns.baseline(i, row)?))
-                * entry_bytes(size_of::<OrderedBaseline>());
+            added = added.saturating_add(
+                usize::from(partition.baselines.insert(baseline))
+                    .saturating_mul(entry_bytes(size_of::<OrderedBaseline>())),
+            );
             if partition.last_state != Some(columns.state[i]) {
-                added += usize::from(partition.states.insert(columns.state[i]))
-                    * entry_bytes(size_of::<i32>());
+                added = added.saturating_add(
+                    usize::from(partition.states.insert(columns.state[i]))
+                        .saturating_mul(entry_bytes(size_of::<i32>())),
+                );
                 partition.last_state = Some(columns.state[i]);
             }
             partition.arrays.observe(columns.array[i]);
@@ -533,18 +678,23 @@ impl Survey {
             if last_scan != Some(scan) {
                 let first_scan = self.scan_states.is_empty();
                 let states = self.scan_states.entry(scan.0).or_insert_with(|| {
-                    added += entry_bytes(SCAN) + node_bytes(size_of::<i32>());
+                    added = added
+                        .saturating_add(entry_bytes(SCAN))
+                        .saturating_add(node_bytes(size_of::<i32>()));
                     if first_scan {
-                        added += node_bytes(SCAN);
+                        added = added.saturating_add(node_bytes(SCAN));
                     }
                     BTreeSet::new()
                 });
-                added += usize::from(states.insert(scan.1)) * entry_bytes(size_of::<i32>());
+                added = added.saturating_add(
+                    usize::from(states.insert(scan.1))
+                        .saturating_mul(entry_bytes(size_of::<i32>())),
+                );
                 last_scan = Some(scan);
             }
             if added > 0 {
-                self.bytes += added;
-                ensure(base + self.bytes)?;
+                self.bytes = self.bytes.saturating_add(added);
+                ensure(base.saturating_add(self.bytes))?;
             }
         }
         Ok(())
@@ -554,23 +704,26 @@ impl Survey {
 /// Bound the scans and their tables before building them. Up to 11
 /// decimal characters and 16 bytes of string capacity hold each name.
 /// Only one scan's borrowed intent set is live at a time.
-fn scans_bytes(states_by_number: &BTreeMap<i32, BTreeSet<i32>>, modes: &[String]) -> usize {
+fn scans_bytes(states_by_number: &BTreeMap<i32, BTreeSet<i32>>, modes: &[&str]) -> usize {
     use casa_core::memory::btree_node_bytes;
 
-    let mut entries = 0;
-    let mut scratch = 0;
-    let mut states = 0;
+    let mut entries = 0usize;
+    let mut scratch = 0usize;
+    let mut states = 0usize;
     for scan_states in states_by_number.values() {
         let (owned, temporary) =
             catalogue::intent_list_bytes(catalogue::scan_intents(scan_states, modes));
-        entries += size_of::<ScanEntry>() + 16 + owned;
+        entries = entries
+            .saturating_add(size_of::<ScanEntry>())
+            .saturating_add(16)
+            .saturating_add(owned);
         scratch = scratch.max(temporary);
-        states += scan_states.len();
+        states = states.saturating_add(scan_states.len());
     }
     entries
-        + scratch
-        + btree_node_bytes::<i32, ScanId>(states_by_number.len())
-        + btree_node_bytes::<i32, ()>(states)
+        .saturating_add(scratch)
+        .saturating_add(btree_node_bytes::<i32, ScanId>(states_by_number.len()))
+        .saturating_add(btree_node_bytes::<i32, ()>(states))
 }
 
 /// One partition's grid while the second pass places its rows.
@@ -591,54 +744,63 @@ struct Placing {
 
 impl Placing {
     /// The empty grid of a partition the first pass gathered.
-    fn new(gathered: Gathered) -> Self {
+    fn new(gathered: Gathered) -> Result<Self, ObservationError> {
+        let cell_count = gathered.checked_cell_count()?;
         let mut times_s: Vec<f64> = gathered.times.into_keys().map(f64::from_bits).collect();
         times_s.sort_by(f64::total_cmp);
         let baselines: Vec<OrderedBaseline> = gathered.baselines.into_iter().collect();
         let times = times_s.len();
-        Self {
-            cells: vec![NO_ROW; times * baselines.len()],
-            field_per_time: vec![None; times],
-            scan_per_time: vec![None; times],
+        Ok(Self {
+            cells: try_vec_elem(cell_count, NO_ROW, "MSv2 partition grid cells")?,
+            field_per_time: try_vec_elem(times, None, "MSv2 partition field_per_time")?,
+            scan_per_time: try_vec_elem(times, None, "MSv2 partition scan_per_time")?,
             times_s,
             baselines,
             rows: gathered.rows,
             last_time: None,
             states: gathered.states.into_iter().collect(),
             array: gathered.arrays.one(),
-        }
+        })
     }
 
     /// Place chunk row `i`, MAIN row `row`, of field `field`.
     ///
     /// # Errors
     ///
-    /// When its cell already holds a row, or its time already holds another
-    /// field or scan.
+    /// When its cell already holds a row, its time already holds another
+    /// field or scan, or a row changed between survey and placement.
     fn place(
         &mut self,
         columns: &KeyColumns,
         i: usize,
         row: usize,
         field: FieldId,
+        antenna_count: usize,
         scans: &BTreeMap<i32, ScanId>,
     ) -> Result<(), ObservationError> {
-        let bits = columns.time[i].to_bits();
+        let time = columns.time[i];
+        let bits = time.to_bits();
         let t = match self.last_time {
             Some((last, t)) if last == bits => t,
             _ => {
                 let t = self
                     .times_s
-                    .binary_search_by(|time| time.total_cmp(&columns.time[i]))
-                    .expect("every row's time is on the grid");
+                    .binary_search_by(|stored| stored.total_cmp(&time))
+                    .map_err(|_| {
+                        invalid(format!(
+                            "MAIN row {row} TIME {time} disappeared between survey and placement"
+                        ))
+                    })?;
                 self.last_time = Some((bits, t));
                 t
             }
         };
-        let b = self
-            .baselines
-            .binary_search(&columns.baseline(i, row)?)
-            .expect("every row's baseline is on the grid");
+        let baseline = columns.baseline(i, row, antenna_count)?;
+        let b = self.baselines.binary_search(&baseline).map_err(|_| {
+            invalid(format!(
+                "MAIN row {row} baseline {baseline:?} disappeared between survey and placement"
+            ))
+        })?;
         let cell = &mut self.cells[t * self.baselines.len() + b];
         if *cell != NO_ROW {
             return Err(ObservationError::InvalidStore {
@@ -649,10 +811,16 @@ impl Placing {
                 ),
             });
         }
-        *cell = u32::try_from(row).expect("rows are counted below NO_ROW");
-        let scan = *scans
-            .get(&columns.scan_number[i])
-            .expect("every SCAN_NUMBER is catalogued");
+        *cell = u32::try_from(row)
+            .ok()
+            .filter(|&r| r != NO_ROW)
+            .ok_or_else(|| invalid(format!("MAIN row {row} exceeds 32-bit cell index")))?;
+        let scan = *scans.get(&columns.scan_number[i]).ok_or_else(|| {
+            invalid(format!(
+                "MAIN row {row} SCAN_NUMBER {} missing from opening scan catalogue",
+                columns.scan_number[i]
+            ))
+        })?;
         one_per_time(
             &mut self.field_per_time[t],
             field,
@@ -665,25 +833,41 @@ impl Placing {
         )
     }
 
-    fn finish(self) -> Grid {
-        Grid {
+    fn finish(self) -> Result<Grid, ObservationError> {
+        let field_per_time = self
+            .field_per_time
+            .into_iter()
+            .enumerate()
+            .map(|(t, field)| {
+                field.ok_or_else(|| {
+                    invalid(format!(
+                        "partition time index {t} has no placed row after placement"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let scan_per_time = self
+            .scan_per_time
+            .into_iter()
+            .enumerate()
+            .map(|(t, scan)| {
+                scan.ok_or_else(|| {
+                    invalid(format!(
+                        "partition time index {t} has no placed scan after placement"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Grid {
             times_s: self.times_s,
-            field_per_time: self
-                .field_per_time
-                .into_iter()
-                .map(|field| field.expect("every time has a row"))
-                .collect(),
-            scan_per_time: self
-                .scan_per_time
-                .into_iter()
-                .map(|scan| scan.expect("every time has a row"))
-                .collect(),
+            field_per_time,
+            scan_per_time,
             baselines: self.baselines,
             cells: self.cells,
             rows: self.rows,
             states: self.states,
             array: self.array,
-        }
+        })
     }
 }
 
@@ -699,21 +883,25 @@ pub(super) struct Index<'a> {
     pub(super) states: BTreeSet<i32>,
     /// Row-to-partition classifier and contiguous partition run count.
     pub(super) classifier: RowClassifier,
+    /// Upper bound on bytes retained by this index after build scratch drops.
+    pub(super) held_bytes: usize,
 }
 
 impl<'a> Index<'a> {
     /// Partition `main`'s rows and place them on their grids, reading the
     /// key columns `rows_per_chunk` rows at a time.
     ///
-    /// `state_modes` is each `STATE` row's `OBS_MODE` and `field_ephemeris`
-    /// each `FIELD` row's `EPHEMERIS_ID`.
+    /// `state_modes` is each `STATE` row's `OBS_MODE`, `field_ephemeris`
+    /// each `FIELD` row's `EPHEMERIS_ID`, and `antenna_count` the `ANTENNA`
+    /// subtable row count.
     ///
     /// # Errors
     ///
-    /// When a row's field is not in `FIELD` or an antenna is negative, two
-    /// rows share a (time, baseline) cell after partitioning, or MAIN has
-    /// too many rows to number in 32 bits; whatever `grant` returns when
-    /// it refuses.
+    /// When `rows_per_chunk` is zero, a row has non-finite `TIME`, a field is
+    /// not in `FIELD`, an antenna is negative or outside `ANTENNA`, two rows
+    /// share a (time, baseline) cell after partitioning, a grid overflows, or
+    /// MAIN has too many rows to number in 32 bits; whatever `grant` returns
+    /// when it refuses.
     ///
     /// Before it allocates them, the build asks `grant` for the bytes the
     /// index will hold in all, in totals that only grow: its chunk of key
@@ -723,10 +911,13 @@ impl<'a> Index<'a> {
     pub(super) fn build(
         main: &Table,
         scheme: PartitionScheme,
-        (state_modes, field_ephemeris): (&'a [String], &'a [Option<i32>]),
+        (state_modes, field_ephemeris, antenna_count): (&'a [&'a str], &'a [Option<i32>], usize),
         rows_per_chunk: usize,
         grant: &mut OpeningGrant<'_>,
     ) -> Result<Self, ObservationError> {
+        if rows_per_chunk == 0 {
+            return Err(invalid("rows_per_chunk must be positive"));
+        }
         let rows = main.row_count();
         if rows >= NO_ROW as usize {
             return Err(invalid("more than 2^32 - 1 MAIN rows"));
@@ -735,12 +926,17 @@ impl<'a> Index<'a> {
             .step_by(rows_per_chunk)
             .map(|start| start..start.saturating_add(rows_per_chunk).min(rows))
             .collect();
-        let key_bytes =
-            rows_per_chunk.min(rows) * CHUNK_ROW_BYTES + Keys::mode_bytes(state_modes.len());
-        let mut granted = 0;
+        let mode_bytes = Keys::mode_bytes(state_modes.len());
+        let key_bytes = rows_per_chunk
+            .min(rows)
+            .saturating_mul(CHUNK_ROW_BYTES)
+            .saturating_add(mode_bytes);
+        let mut granted = 0usize;
         let mut ensure = |needed: usize| -> Result<(), ObservationError> {
             if needed > granted {
-                let step = needed.max(granted + granted / 2).max(granted + GRANT_STEP);
+                let step = needed
+                    .max(granted.saturating_add(granted / 2))
+                    .max(granted.saturating_add(GRANT_STEP));
                 if grant(step).is_err() {
                     grant(needed)?;
                     granted = needed;
@@ -753,7 +949,7 @@ impl<'a> Index<'a> {
         ensure(key_bytes)?;
         let mut keys = Keys::new(scheme, state_modes, field_ephemeris);
         let mut columns = KeyColumns::default();
-        let mut split_bytes = 0;
+        let mut split_bytes = 0usize;
         let survey = loop {
             let mut survey = Survey::default();
             for chunk in &chunks {
@@ -762,8 +958,8 @@ impl<'a> Index<'a> {
                 }
                 survey.gather(
                     &keys,
-                    (&columns, chunk.start),
-                    key_bytes + split_bytes,
+                    (&columns, chunk.start, antenna_count),
+                    key_bytes.saturating_add(split_bytes),
                     &mut ensure,
                 )?;
             }
@@ -778,15 +974,32 @@ impl<'a> Index<'a> {
             if count == 0 {
                 break survey;
             }
-            split_bytes = count * size_of::<(RowKey, PartitionScheme)>();
-            ensure(key_bytes + survey.bytes + split_bytes)?;
+            split_bytes = count.saturating_mul(size_of::<(RowKey, PartitionScheme)>());
+            ensure(
+                key_bytes
+                    .saturating_add(survey.bytes)
+                    .saturating_add(split_bytes),
+            )?;
             keys.splits = Vec::with_capacity(count);
             keys.splits
                 .extend(splits.map(|(&key, partition)| (key, partition.split)));
         };
+        for partition in survey.partitions.values() {
+            partition.checked_cell_count()?;
+        }
         let scans_bytes = scans_bytes(&survey.scan_states, state_modes);
-        let grids: usize = survey.partitions.values().map(Gathered::grid_bytes).sum();
-        ensure(key_bytes + split_bytes + survey.bytes + scans_bytes + grids)?;
+        let grids_bytes = survey
+            .partitions
+            .values()
+            .map(Gathered::grid_bytes)
+            .fold(0usize, usize::saturating_add);
+        ensure(
+            key_bytes
+                .saturating_add(split_bytes)
+                .saturating_add(survey.bytes)
+                .saturating_add(scans_bytes)
+                .saturating_add(grids_bytes),
+        )?;
         let mut states = BTreeSet::new();
         for &state in survey.scan_states.values().flatten() {
             states.insert(state);
@@ -797,7 +1010,7 @@ impl<'a> Index<'a> {
             .partitions
             .into_values()
             .map(Placing::new)
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()?;
         let mut prev_partition: Option<usize> = None;
         let mut partition_runs = 0usize;
         for chunk in &chunks {
@@ -811,9 +1024,11 @@ impl<'a> Index<'a> {
                 let partition = match last {
                     Some((known, partition)) if known == key => partition,
                     _ => {
-                        let partition = order
-                            .binary_search(&key)
-                            .expect("the first pass saw every key");
+                        let partition = order.binary_search(&key).map_err(|_| {
+                            invalid(format!(
+                                "MAIN row {row} partition key disappeared between survey and placement"
+                            ))
+                        })?;
                         last = Some((key, partition));
                         partition
                     }
@@ -822,15 +1037,15 @@ impl<'a> Index<'a> {
                     partition_runs += 1;
                     prev_partition = Some(partition);
                 }
-                grids[partition].place(&columns, i, row, field, &scan_ids)?;
+                grids[partition].place(&columns, i, row, field, antenna_count, &scan_ids)?;
             }
         }
         let partitions = order
             .iter()
             .copied()
             .zip(grids)
-            .map(|(key, grid)| (keys.partition_key(key), grid.finish()))
-            .collect();
+            .map(|(key, grid)| Ok((keys.partition_key(key), grid.finish()?)))
+            .collect::<Result<Vec<_>, ObservationError>>()?;
         let classifier = RowClassifier {
             scheme,
             splits: keys.splits,
@@ -840,11 +1055,16 @@ impl<'a> Index<'a> {
             order,
             partition_runs,
         };
+        let held_bytes = grids_bytes
+            .saturating_add(scans_bytes)
+            .saturating_add(split_bytes)
+            .saturating_add(mode_bytes);
         Ok(Self {
             partitions,
             scans,
             states,
             classifier,
+            held_bytes,
         })
     }
 }
@@ -944,10 +1164,12 @@ mod tests {
     }
 
     fn check_chunk_sizes(ms: &MeasurementSet, conflict: bool) {
-        let modes = catalogue::read_state_modes(ms).expect("modes");
+        let states = super::super::metadata::read_states(ms).expect("states");
+        let modes: Vec<&str> = states.iter().map(|s| s.obs_mode.as_str()).collect();
         let ephemerides = catalogue::fields_and_uvw(ms, &BTreeMap::new())
             .expect("fields")
             .ephemerides;
+        let antenna_count = ms.antenna().expect("antenna").row_count();
         let main = ms.main_table();
         assert!(main.row_count() > 64, "several chunks of 7 and 64");
         for scheme in [
@@ -961,7 +1183,7 @@ mod tests {
                 Index::build(
                     main,
                     scheme,
-                    (&modes, &ephemerides),
+                    (&modes, &ephemerides, antenna_count),
                     rows_per_chunk,
                     &mut |_| Ok(()),
                 )
@@ -978,5 +1200,245 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn unpack_trial_ms(root: &Path) -> std::path::PathBuf {
+        let archive =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ms_trial/ms_trial.ms.tgz");
+        tar::Archive::new(flate2::read::GzDecoder::new(
+            File::open(archive).expect("fixture"),
+        ))
+        .unpack(root)
+        .expect("unpack");
+        root.join("ms_trial.ms")
+    }
+
+    #[test]
+    fn index_rejects_non_finite_time_oob_antenna_zero_chunk_and_grid_overflow() {
+        assert_eq!(
+            super::super::Msv2Observation::opening_bytes(usize::MAX),
+            usize::MAX
+        );
+        assert!(checked_grid_cells(usize::MAX, 2).is_err());
+        assert!(checked_grid_cells(1 << 32, 1 << 32).is_err());
+
+        for bad_time in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let root = tempfile::tempdir().expect("root");
+            let path = unpack_trial_ms(root.path());
+            let mut ms = MeasurementSet::open(&path).expect("edit");
+            ms.main_table_mut()
+                .row_accessor_mut()
+                .set_cell(
+                    0,
+                    "TIME",
+                    casa_core::Value::Scalar(casa_core::ScalarValue::Float64(bad_time)),
+                )
+                .expect("set bad time");
+            ms.save().expect("save");
+            let err = super::super::Msv2Observation::open(&path)
+                .err()
+                .expect("reject non-finite TIME");
+            assert!(
+                matches!(err, ObservationError::InvalidStore { ref reason } if reason.contains("TIME")),
+                "{bad_time}: {err}"
+            );
+        }
+
+        for col in ["ANTENNA1", "ANTENNA2"] {
+            let root = tempfile::tempdir().expect("root");
+            let path = unpack_trial_ms(root.path());
+            let mut ms = MeasurementSet::open(&path).expect("edit");
+            let oob = ms.antenna().expect("antenna").row_count() as i32;
+            ms.main_table_mut()
+                .row_accessor_mut()
+                .set_cell(
+                    0,
+                    col,
+                    casa_core::Value::Scalar(casa_core::ScalarValue::Int32(oob)),
+                )
+                .expect("set oob antenna");
+            ms.save().expect("save");
+            let err = super::super::Msv2Observation::open(&path)
+                .err()
+                .expect("reject oob antenna");
+            assert!(
+                matches!(err, ObservationError::InvalidStore { ref reason } if reason.contains(col)),
+                "{col}: {err}"
+            );
+        }
+
+        let root = tempfile::tempdir().expect("root");
+        let path = unpack_trial_ms(root.path());
+        let ms = MeasurementSet::open_retained_read(&path).expect("open");
+        let err = Index::build(
+            ms.main_table(),
+            PartitionScheme::default(),
+            (&[], &[None], ms.antenna().expect("antenna").row_count()),
+            0,
+            &mut |_| Ok(()),
+        )
+        .expect_err("rows_per_chunk == 0 must fail");
+        assert!(matches!(err, ObservationError::InvalidStore { .. }));
+    }
+
+    #[test]
+    fn observation_core_time_scale_grid_cell_states_budget_and_receptors() {
+        use super::super::{Msv2Observation, OpenOptions, partition_receptors};
+        use casa_core::measures::EpochRef;
+        use casa_core::{ArrayValue, ScalarValue, Value};
+        use casa_observation::PartitionId;
+        use ndarray::ArrayD;
+
+        // 1. Empty TAI MS keeps TAI time_scale() instead of falling back to UTC.
+        let root = tempfile::tempdir().expect("root");
+        let path = unpack_trial_ms(root.path());
+        {
+            let mut ms = MeasurementSet::open(&path).expect("edit");
+            let existing: Vec<usize> = (0..ms.row_count()).collect();
+            ms.main_table_mut().remove_rows(&existing).expect("clear");
+            for col in ["TIME", "TIME_CENTROID"] {
+                let mut kw = ms.main_table().column_keywords(col).expect("kw").clone();
+                if let Some(Value::Record(info)) = kw.get_mut("MEASINFO") {
+                    info.upsert("Ref", Value::Scalar(ScalarValue::String("TAI".into())));
+                }
+                ms.main_table_mut().set_column_keywords(col, kw);
+            }
+            ms.save().expect("save");
+        }
+        let empty_obs = Msv2Observation::open(&path).expect("open empty TAI MS");
+        assert_eq!(empty_obs.time_scale(), EpochRef::TAI);
+        assert_eq!(empty_obs.earliest_time_s(), None);
+        assert_eq!(empty_obs.state_mode(-1), "");
+        assert_eq!(empty_obs.state_mode(999), "");
+        drop(empty_obs);
+
+        // 2. cell_states_into guards inverted range and unknown PartitionId; open_granted
+        //    does not leak speculative GRANT_STEP overshoot into post-index admission.
+        let root2 = tempfile::tempdir().expect("root2");
+        let path2 = unpack_trial_ms(root2.path());
+        let mut peak_granted = 0usize;
+        let obs = Msv2Observation::open_granted(&path2, &OpenOptions::default(), &mut |total| {
+            peak_granted = peak_granted.max(total);
+            Ok(())
+        })
+        .expect("open_granted");
+        // Budget equal to the exact peak seen above (which includes GRANT_STEP during Index::build)
+        // must remain sufficient and not double-charge GRANT_STEP + entries_bytes.
+        let described = Msv2Observation::opening_table_bytes(&path2);
+        let tables_read = super::super::held::read_bytes(obs.measurement_set());
+        let setups = catalogue::setups_bytes(obs.measurement_set()).expect("setups");
+        let step_ceiling = described + 2 * tables_read + setups + GRANT_STEP;
+        assert!(
+            peak_granted <= step_ceiling,
+            "post-index admission leaked speculative GRANT_STEP: peak {peak_granted} > {step_ceiling}"
+        );
+        assert_eq!(obs.state_mode(0), "TARGET.ON_SOURCE");
+        let mut scratch = (Vec::new(), Vec::new());
+        let inverted = Range { start: 2, end: 1 };
+        assert!(matches!(
+            obs.cell_states_into(PartitionId(0), inverted, (&mut scratch.0, &mut scratch.1)),
+            Err(ObservationError::InvalidStore { .. })
+        ));
+        assert!(matches!(
+            obs.cell_states_into(PartitionId(99), 0..1, (&mut scratch.0, &mut scratch.1)),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+        drop(obs);
+
+        // 3. grid() rejects NaN and +inf INTERVAL with InvalidStore (not multiple intervals).
+        for bad_interval in [f64::NAN, f64::INFINITY] {
+            let root3 = tempfile::tempdir().expect("root3");
+            let path3 = unpack_trial_ms(root3.path());
+            let mut ms = MeasurementSet::open(&path3).expect("edit");
+            let existing: Vec<usize> = (1..ms.row_count()).collect();
+            ms.main_table_mut().remove_rows(&existing).expect("one row");
+            ms.main_table_mut()
+                .row_accessor_mut()
+                .set_cell(
+                    0,
+                    "INTERVAL",
+                    Value::Scalar(ScalarValue::Float64(bad_interval)),
+                )
+                .expect("bad interval");
+            ms.save().expect("save");
+            let obs = Msv2Observation::open(&path3).expect("open");
+            let err = obs
+                .grid(PartitionId(0), "base")
+                .expect_err("non-finite INTERVAL");
+            assert!(
+                matches!(err, ObservationError::InvalidStore { ref reason } if reason.contains("INTERVAL")),
+                "{bad_interval}: {err}"
+            );
+        }
+
+        // 4. partition_receptors allows same-feed NaN receptor angles across multiple baselines
+        //    and rejects differing receptors across two distinct feeds.
+        let mut mem =
+            MeasurementSet::create_memory(crate::MeasurementSetBuilder::new()).expect("ms");
+        let feed_table = mem.subtable_mut(crate::SubtableId::Feed).expect("FEED");
+        for (feed_id, angle) in [(0, f64::NAN), (1, 0.5)] {
+            feed_table
+                .add_row(crate::subtable_rows::row_from_defs(
+                    crate::schema::feed::REQUIRED_COLUMNS,
+                    &[
+                        ("ANTENNA_ID", Value::Scalar(ScalarValue::Int32(0))),
+                        ("FEED_ID", Value::Scalar(ScalarValue::Int32(feed_id))),
+                        ("SPECTRAL_WINDOW_ID", Value::Scalar(ScalarValue::Int32(-1))),
+                        ("NUM_RECEPTORS", Value::Scalar(ScalarValue::Int32(1))),
+                        (
+                            "POLARIZATION_TYPE",
+                            Value::Array(ArrayValue::String(
+                                ArrayD::from_shape_vec(vec![1], vec!["X".into()]).unwrap(),
+                            )),
+                        ),
+                        (
+                            "RECEPTOR_ANGLE",
+                            Value::Array(ArrayValue::Float64(
+                                ArrayD::from_shape_vec(vec![1], vec![angle]).unwrap(),
+                            )),
+                        ),
+                    ],
+                ))
+                .expect("feed row");
+        }
+        let feeds = catalogue::read_feeds(&mem).expect("feeds");
+        let baselines = [
+            OrderedBaseline {
+                antenna1: AntennaId(0),
+                antenna2: AntennaId(1),
+            },
+            OrderedBaseline {
+                antenna1: AntennaId(0),
+                antenna2: AntennaId(2),
+            },
+        ];
+        assert!(partition_receptors(&feeds, &baselines, [0, 0], 0).is_ok());
+        assert!(matches!(
+            partition_receptors(
+                &feeds,
+                &[OrderedBaseline {
+                    antenna1: AntennaId(0),
+                    antenna2: AntennaId(0),
+                }],
+                [0, 1],
+                0
+            ),
+            Err(ObservationError::Unsupported { .. })
+        ));
+
+        // 5. Negative FEED1 is rejected with InvalidStore before receptor checks.
+        let root4 = tempfile::tempdir().expect("root4");
+        let path4 = unpack_trial_ms(root4.path());
+        let mut ms = MeasurementSet::open(&path4).expect("edit");
+        ms.main_table_mut()
+            .row_accessor_mut()
+            .set_cell(0, "FEED1", Value::Scalar(ScalarValue::Int32(-1)))
+            .expect("neg feed");
+        ms.save().expect("save");
+        let err = Msv2Observation::open(&path4).err().expect("neg feed");
+        assert!(
+            matches!(err, ObservationError::InvalidStore { ref reason } if reason.contains("negative feed")),
+            "{err}"
+        );
     }
 }

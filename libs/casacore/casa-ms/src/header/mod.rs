@@ -354,7 +354,10 @@ fn mutate_subtable_under_lock(
             (Some(_), VisHeadPutValue::ScalarColumn(_)) => Err(MsError::InvalidInput(
                 "vishead put with hdindex requires a scalar value".to_string(),
             )),
-            (None, VisHeadPutValue::Scalar(_)) => Ok(()),
+            (None, VisHeadPutValue::Scalar(scalar)) => {
+                coerce_scalar(scalar, target_type, spec)?;
+                Ok(())
+            }
             (None, VisHeadPutValue::ScalarColumn(values)) if values.is_empty() => Ok(()),
             (None, VisHeadPutValue::ScalarColumn(values)) => Err(MsError::InvalidInput(format!(
                 "vishead put for {}.{}: expected 0 values, got {}",
@@ -366,79 +369,8 @@ fn mutate_subtable_under_lock(
     }
 
     let current = table.column_accessor(spec.column)?.scalar_cells_owned()?;
-    let (changed_rows, replacement_values): (Vec<usize>, Vec<Option<Value>>) =
-        match (hdindex, hdvalue) {
-            (Some(row), VisHeadPutValue::Scalar(scalar)) => {
-                if row >= row_count {
-                    return Err(MsError::InvalidIndex {
-                        index: row,
-                        max: row_count,
-                        context: format!("{}.{}", spec.subtable.name(), spec.column),
-                    });
-                }
-                let coerced = coerce_scalar(scalar, target_type)?;
-                if current[row].as_ref() == Some(&coerced) {
-                    return Ok(());
-                }
-                let mut full = current
-                    .into_iter()
-                    .map(|cell| cell.map(Value::Scalar))
-                    .collect::<Vec<_>>();
-                full[row] = Some(Value::Scalar(coerced));
-                (vec![row], full)
-            }
-            (None, VisHeadPutValue::Scalar(scalar)) => {
-                let coerced = coerce_scalar(scalar, target_type)?;
-                let changed: Vec<usize> = current
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(row, cell)| (cell.as_ref() != Some(&coerced)).then_some(row))
-                    .collect();
-                let full = vec![Some(Value::Scalar(coerced)); row_count];
-                (changed, full)
-            }
-            (None, VisHeadPutValue::ScalarColumn(values)) => {
-                if values.len() == 1 && row_count > 1 {
-                    let coerced = coerce_scalar(&values[0], target_type)?;
-                    let changed: Vec<usize> = current
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(row, cell)| (cell.as_ref() != Some(&coerced)).then_some(row))
-                        .collect();
-                    let full = vec![Some(Value::Scalar(coerced)); row_count];
-                    (changed, full)
-                } else if values.len() != row_count {
-                    return Err(MsError::InvalidInput(format!(
-                        "vishead put for {}.{}: expected {} values, got {}",
-                        spec.subtable.name(),
-                        spec.column,
-                        row_count,
-                        values.len()
-                    )));
-                } else {
-                    let coerced_vals = values
-                        .iter()
-                        .map(|scalar| coerce_scalar(scalar, target_type))
-                        .collect::<MsResult<Vec<_>>>()?;
-                    let changed: Vec<usize> = current
-                        .iter()
-                        .zip(&coerced_vals)
-                        .enumerate()
-                        .filter_map(|(row, (old, new))| (old.as_ref() != Some(new)).then_some(row))
-                        .collect();
-                    let full = coerced_vals
-                        .into_iter()
-                        .map(|v| Some(Value::Scalar(v)))
-                        .collect();
-                    (changed, full)
-                }
-            }
-            (Some(_), VisHeadPutValue::ScalarColumn(_)) => {
-                return Err(MsError::InvalidInput(
-                    "vishead put with hdindex requires a scalar value".to_string(),
-                ));
-            }
-        };
+    let (changed_rows, replacement_values) =
+        build_put_replacement(&current, spec, target_type, hdindex, hdvalue)?;
 
     if changed_rows.is_empty() {
         return Ok(());
@@ -447,7 +379,11 @@ fn mutate_subtable_under_lock(
     let columns = BTreeMap::from([(spec.column.to_string(), replacement_values)]);
     if let Ok(mut edit) = table.prepare_column_replacement(&columns, None, lock) {
         if let Err(error) = edit.publish().and_then(|()| edit.synchronize()) {
-            let _ = edit.restore();
+            if let Err(restore_err) = edit.restore() {
+                return Err(MsError::InvalidInput(format!(
+                    "vishead put failed ({error}); rollback also failed ({restore_err})"
+                )));
+            }
             return Err(error.into());
         }
         return Ok(());
@@ -465,6 +401,88 @@ fn mutate_subtable_under_lock(
         .using_write_lock(Some(lock))
         .save(measurement_set_table_options(subtable_path))?;
     Ok(())
+}
+
+fn broadcast_replacement(
+    current: &[Option<ScalarValue>],
+    scalar: &ScalarValue,
+    target_type: PrimitiveType,
+    spec: VisHeadKeywordSpec,
+) -> MsResult<(Vec<usize>, Vec<Option<Value>>)> {
+    let coerced = coerce_scalar(scalar, target_type, spec)?;
+    let changed: Vec<usize> = current
+        .iter()
+        .enumerate()
+        .filter_map(|(row, cell)| (cell.as_ref() != Some(&coerced)).then_some(row))
+        .collect();
+    let full = vec![Some(Value::Scalar(coerced)); current.len()];
+    Ok((changed, full))
+}
+
+fn build_put_replacement(
+    current: &[Option<ScalarValue>],
+    spec: VisHeadKeywordSpec,
+    target_type: PrimitiveType,
+    hdindex: Option<usize>,
+    hdvalue: &VisHeadPutValue,
+) -> MsResult<(Vec<usize>, Vec<Option<Value>>)> {
+    let row_count = current.len();
+    match (hdindex, hdvalue) {
+        (Some(row), VisHeadPutValue::Scalar(scalar)) => {
+            if row >= row_count {
+                return Err(MsError::InvalidIndex {
+                    index: row,
+                    max: row_count,
+                    context: format!("{}.{}", spec.subtable.name(), spec.column),
+                });
+            }
+            let coerced = coerce_scalar(scalar, target_type, spec)?;
+            if current[row].as_ref() == Some(&coerced) {
+                return Ok((Vec::new(), Vec::new()));
+            }
+            let mut full = current
+                .iter()
+                .map(|cell| cell.clone().map(Value::Scalar))
+                .collect::<Vec<_>>();
+            full[row] = Some(Value::Scalar(coerced));
+            Ok((vec![row], full))
+        }
+        (None, VisHeadPutValue::Scalar(scalar)) => {
+            broadcast_replacement(current, scalar, target_type, spec)
+        }
+        (None, VisHeadPutValue::ScalarColumn(values)) if values.len() == 1 && row_count > 1 => {
+            broadcast_replacement(current, &values[0], target_type, spec)
+        }
+        (None, VisHeadPutValue::ScalarColumn(values)) if values.len() != row_count => {
+            Err(MsError::InvalidInput(format!(
+                "vishead put for {}.{}: expected {} values, got {}",
+                spec.subtable.name(),
+                spec.column,
+                row_count,
+                values.len()
+            )))
+        }
+        (None, VisHeadPutValue::ScalarColumn(values)) => {
+            let coerced_vals = values
+                .iter()
+                .map(|scalar| coerce_scalar(scalar, target_type, spec))
+                .collect::<MsResult<Vec<_>>>()?;
+            let changed: Vec<usize> = current
+                .iter()
+                .zip(&coerced_vals)
+                .enumerate()
+                .filter_map(|(row, (old, new))| (old.as_ref() != Some(new)).then_some(row))
+                .collect();
+            let full = coerced_vals
+                .into_iter()
+                .map(|v| Some(Value::Scalar(v)))
+                .collect();
+            Ok((changed, full))
+        }
+        (Some(_), VisHeadPutValue::ScalarColumn(_)) => Err(MsError::InvalidInput(
+            "vishead put with hdindex requires a scalar value".to_string(),
+        )),
+    }
 }
 
 fn read_keyword_entry(
@@ -569,7 +587,11 @@ fn is_variable_array_column(col: &casa_tables::ColumnSchema) -> bool {
     )
 }
 
-fn coerce_scalar(value: &ScalarValue, target: PrimitiveType) -> MsResult<ScalarValue> {
+fn coerce_scalar(
+    value: &ScalarValue,
+    target: PrimitiveType,
+    spec: VisHeadKeywordSpec,
+) -> MsResult<ScalarValue> {
     match (target, value) {
         (PrimitiveType::String, ScalarValue::String(s)) => Ok(ScalarValue::String(s.clone())),
         (PrimitiveType::Int32, ScalarValue::Int32(v)) => Ok(ScalarValue::Int32(*v)),
@@ -577,7 +599,21 @@ fn coerce_scalar(value: &ScalarValue, target: PrimitiveType) -> MsResult<ScalarV
             .map(ScalarValue::Int32)
             .map_err(|_| MsError::InvalidInput(format!("Int64 {v} overflows Int32"))),
         (PrimitiveType::Int32, ScalarValue::Float64(v)) if v.is_finite() => {
+            if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(v) {
+                return Err(MsError::InvalidInput(format!(
+                    "Float64 {v} overflows Int32"
+                )));
+            }
             Ok(ScalarValue::Int32(*v as i32))
+        }
+        (PrimitiveType::Int32, ScalarValue::Float32(v)) if v.is_finite() => {
+            let wide = f64::from(*v);
+            if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&wide) {
+                return Err(MsError::InvalidInput(format!(
+                    "Float32 {v} overflows Int32"
+                )));
+            }
+            Ok(ScalarValue::Int32(wide as i32))
         }
         (PrimitiveType::Float64, ScalarValue::Float64(v)) => Ok(ScalarValue::Float64(*v)),
         (PrimitiveType::Float64, ScalarValue::Float32(v)) => {
@@ -587,11 +623,28 @@ fn coerce_scalar(value: &ScalarValue, target: PrimitiveType) -> MsResult<ScalarV
         (PrimitiveType::Float64, ScalarValue::Int64(v)) => Ok(ScalarValue::Float64(*v as f64)),
         (PrimitiveType::Bool, ScalarValue::Bool(v)) => Ok(ScalarValue::Bool(*v)),
         _ => Err(MsError::ColumnTypeMismatch {
-            column: "vishead".into(),
-            table: "subtable".into(),
+            column: spec.column.into(),
+            table: spec.subtable.name().into(),
             expected: format!("{target:?}"),
             found: format!("{:?}", value.primitive_type()),
         }),
+    }
+}
+
+/// Safe finite MJD-day magnitude within `casa_core::quanta::format::format_time`'s `i64` arithmetic.
+const MAX_CALENDAR_MJD_DAYS: f64 = 1.0e12;
+
+fn phase_dir_pair(array: &ndarray::ArrayD<f64>) -> Option<(f64, f64)> {
+    match array.shape() {
+        [rows, cols] if *rows >= 2 && *cols >= 1 => Some((array[[0, 0]], array[[1, 0]])),
+        [n] if *n >= 2 => Some((array[[0]], array[[1]])),
+        shape if shape.len() > 2 && shape[0] >= 2 && shape[1..].iter().all(|&dim| dim >= 1) => {
+            let ra_idx = vec![0; shape.len()];
+            let mut dec_idx = vec![0; shape.len()];
+            dec_idx[0] = 1;
+            Some((array[ra_idx.as_slice()], array[dec_idx.as_slice()]))
+        }
+        _ => None,
     }
 }
 
@@ -604,10 +657,13 @@ fn format_digest(keyword: &str, value: &VisHeadValue, colkw: &RecordValue) -> St
         let formatted: Vec<String> = rows
             .iter()
             .filter_map(|(_, cell)| match cell {
-                Some(ArrayValue::Float64(a)) if a.len() >= 2 => {
-                    let mut iter = a.iter().copied();
-                    let ra = to_radians(iter.next()?, u0).unwrap_or(0.0);
-                    let dec = to_radians(iter.next()?, u1).unwrap_or(0.0);
+                Some(ArrayValue::Float64(a)) => {
+                    let (ra_raw, dec_raw) = phase_dir_pair(a)?;
+                    let ra = to_radians(ra_raw, u0).unwrap_or(0.0);
+                    let dec = to_radians(dec_raw, u1).unwrap_or(0.0);
+                    if !ra.is_finite() || !dec.is_finite() {
+                        return Some(format!("{refer} {ra} {dec}"));
+                    }
                     Some(format!(
                         "{refer} {} {}",
                         format_angle(ra, TIME, 9),
@@ -625,6 +681,9 @@ fn format_digest(keyword: &str, value: &VisHeadValue, colkw: &RecordValue) -> St
     {
         let days =
             to_days(*sec, first_quantum_unit(colkw).unwrap_or("s")).unwrap_or(*sec / 86_400.0);
+        if !days.is_finite() || days.abs() > MAX_CALENDAR_MJD_DAYS {
+            return format!("{sec}");
+        }
         return format_time(days, YMD, 0);
     }
     let body = match value {
@@ -974,5 +1033,104 @@ mod tests {
             format_digest("ptcs", &ptcs_with_none, &RecordValue::default()),
             "[]"
         );
+    }
+
+    #[test]
+    fn ptcs_digest_reads_dec_from_axis0_row1_for_polynomial_phase_dir() {
+        // Shape [2, 2]: [[ra0, ra1], [dec0, dec1]].
+        // ra0 = 0.0 rad (00:00:00), ra1 = 0.5 rad (derivative, must NOT be read as dec),
+        // dec0 = +pi/4 (+45 deg), dec1 = 0.25 rad.
+        let poly = ndarray::ArrayD::from_shape_vec(
+            ndarray::IxDyn(&[2, 2]),
+            vec![0.0, 0.5, std::f64::consts::FRAC_PI_4, 0.25],
+        )
+        .unwrap();
+        let rows = VisHeadValue::VarRows(vec![("r1".into(), Some(ArrayValue::Float64(poly)))]);
+        let digest = format_digest("ptcs", &rows, &RecordValue::default());
+        assert!(
+            digest.contains("00:00:00.000 +045.00.00.000"),
+            "expected dec0=+45deg instead of ra1 derivative, got {digest}"
+        );
+
+        let nonfinite =
+            ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[2, 1]), vec![f64::NAN, f64::INFINITY])
+                .unwrap();
+        let nf_rows =
+            VisHeadValue::VarRows(vec![("r1".into(), Some(ArrayValue::Float64(nonfinite)))]);
+        let nf_digest = format_digest("ptcs", &nf_rows, &RecordValue::default());
+        assert!(nf_digest.contains("NaN"));
+    }
+
+    #[test]
+    fn release_date_digest_handles_nonfinite_and_extreme_values_without_panic() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0e25] {
+            let value = VisHeadValue::ScalarColumn(vec![ScalarValue::Float64(bad)]);
+            let digest = format_digest("release_date", &value, &RecordValue::default());
+            assert!(!digest.is_empty());
+        }
+    }
+
+    #[test]
+    fn coerce_scalar_rejects_float_int32_overflow_and_reports_real_column() {
+        let cal_grp = lookup_vishead_spec("cal_grp").unwrap();
+        assert_eq!(
+            coerce_scalar(&ScalarValue::Float64(42.0), PrimitiveType::Int32, cal_grp).unwrap(),
+            ScalarValue::Int32(42)
+        );
+        assert_eq!(
+            coerce_scalar(&ScalarValue::Float32(-7.0), PrimitiveType::Int32, cal_grp).unwrap(),
+            ScalarValue::Int32(-7)
+        );
+        let overflow_f64 =
+            coerce_scalar(&ScalarValue::Float64(1.0e20), PrimitiveType::Int32, cal_grp)
+                .expect_err("out-of-range Float64 must fail");
+        assert!(overflow_f64.to_string().contains("overflows Int32"));
+        let overflow_f32 =
+            coerce_scalar(&ScalarValue::Float32(1.0e20), PrimitiveType::Int32, cal_grp)
+                .expect_err("out-of-range Float32 must fail");
+        assert!(overflow_f32.to_string().contains("overflows Int32"));
+        let mismatch = coerce_scalar(
+            &ScalarValue::String("bad".into()),
+            PrimitiveType::Int32,
+            cal_grp,
+        )
+        .expect_err("String into Int32 must fail");
+        assert!(matches!(
+            mismatch,
+            MsError::ColumnTypeMismatch {
+                ref table,
+                ref column,
+                ..
+            } if table == "SOURCE" && column == "CALIBRATION_GROUP"
+        ));
+    }
+
+    #[test]
+    fn vishead_put_validates_scalar_type_on_empty_subtable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ms_path = tmp.path().join("empty_subtable.ms");
+        let ms = MeasurementSet::create(
+            &ms_path,
+            crate::MeasurementSetBuilder::new().with_optional_subtable(SubtableId::Source),
+        )
+        .unwrap();
+        drop(ms);
+
+        // Empty SOURCE subtable: valid Int32 succeeds, wrong String type fails.
+        vishead_put(
+            &ms_path,
+            "cal_grp",
+            None,
+            &VisHeadPutValue::Scalar(ScalarValue::Int32(1)),
+        )
+        .unwrap();
+        let err = vishead_put(
+            &ms_path,
+            "cal_grp",
+            None,
+            &VisHeadPutValue::Scalar(ScalarValue::String("not-an-int".into())),
+        )
+        .expect_err("type mismatch must fail even on empty subtable");
+        assert!(matches!(err, MsError::ColumnTypeMismatch { .. }));
     }
 }

@@ -62,6 +62,9 @@ impl SourceCatalog {
     /// entry of that name ignoring case, else the one entry the name agrees
     /// with over the shorter of their lengths ([`unique_prefix_position`]).
     pub fn get(&self, name: &str) -> Option<&SourceEntry> {
+        if name.is_empty() {
+            return None;
+        }
         unique_prefix_position(name, &self.entries, |entry| entry.name.as_str())
             .map(|at| &self.entries[at])
     }
@@ -79,5 +82,25 @@ impl SourceCatalog {
                 .checked_add(entry.comment.capacity())?;
         }
         Some(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_name_never_matches_single_entry_catalog() {
+        let catalog = SourceCatalog::from_entries(vec![SourceEntry {
+            mjd: 0.0,
+            name: "3C286".to_owned(),
+            direction_type: "ICRS".to_owned(),
+            longitude_deg: 202.7845,
+            latitude_deg: 30.5092,
+            source: String::new(),
+            comment: String::new(),
+        }]);
+        assert!(catalog.get("").is_none());
+        assert!(catalog.get("3c286").is_some());
     }
 }

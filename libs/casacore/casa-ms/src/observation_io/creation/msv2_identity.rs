@@ -8,7 +8,7 @@
 
 use casa_core::ArrayValue;
 use casa_core::measures::direction::{DirectionRef, MDirection};
-use casa_core::measures::{EpochRef, MEpoch};
+use casa_core::measures::{EpochRef, MEpoch, MeasFrame};
 use casa_measures::table_measures::{MeasureType, TableMeasDesc, default_frequency_ref_map};
 use casa_observation::{Catalogue, FieldEntry, ObservationError, PartitionEntry};
 use casa_tables::ColumnSchema;
@@ -25,6 +25,13 @@ use crate::subtable_rows::{b, f, f64_array, i, row_from_defs, s, string_array, s
 /// Seconds per day, for MSv2 times (MJD seconds).
 const SECONDS_PER_DAY: f64 = 86_400.0;
 
+fn require_finite(value: f64, what: &str) -> Result<f64, ObservationError> {
+    if !value.is_finite() {
+        return Err(request_error(format!("{what} is not finite")));
+    }
+    Ok(value)
+}
+
 /// `epoch` as an MSv2 subtable time: MJD seconds in UTC, the scale the
 /// columns this writer writes declare.
 pub(super) fn utc_seconds(epoch: &MEpoch) -> Result<f64, ObservationError> {
@@ -33,8 +40,27 @@ pub(super) fn utc_seconds(epoch: &MEpoch) -> Result<f64, ObservationError> {
             what: "writing MSv2 subtable times in another scale than UTC",
         });
     }
-    let value = epoch.value();
-    Ok((value.day() + value.frac()) * SECONDS_PER_DAY)
+    let mut offset = epoch.offset();
+    while let Some(origin) = offset {
+        if origin.refer() != EpochRef::UTC {
+            return Err(ObservationError::Unsupported {
+                what: "writing MSv2 subtable times in another scale than UTC",
+            });
+        }
+        offset = origin.offset();
+    }
+    let value = if epoch.offset().is_some() || epoch.is_razing() {
+        epoch
+            .convert_to(EpochRef::UTC, &MeasFrame::new())
+            .map_err(|error| request_error(format!("MSv2 subtable epoch cannot convert: {error}")))?
+            .value()
+    } else {
+        epoch.value()
+    };
+    require_finite(
+        (value.day() + value.frac()) * SECONDS_PER_DAY,
+        "MSv2 subtable time",
+    )
 }
 
 /// `direction`'s angles, which an MSv2 field holds in J2000 only.
@@ -45,7 +71,10 @@ fn j2000(direction: &MDirection) -> Result<[f64; 2], ObservationError> {
         });
     }
     let (longitude, latitude) = direction.as_angles();
-    Ok([longitude, latitude])
+    Ok([
+        require_finite(longitude, "FIELD direction longitude")?,
+        require_finite(latitude, "FIELD direction latitude")?,
+    ])
 }
 
 /// The `TIME` of `field`, catalogue field `index`, and whether the field
@@ -55,7 +84,7 @@ fn j2000(direction: &MDirection) -> Result<[f64; 2], ObservationError> {
 ///
 /// # Errors
 ///
-/// An epoch in another scale than UTC.
+/// An epoch in another scale than UTC, or a non-finite time.
 pub(super) fn field_time(
     field: &FieldEntry,
     index: usize,
@@ -68,7 +97,7 @@ pub(super) fn field_time(
         .ephemeris
         .as_ref()
         .and_then(|_| first.get(index).copied().flatten());
-    Ok((own.unwrap_or(time), false))
+    Ok((require_finite(own.unwrap_or(time), "FIELD TIME")?, false))
 }
 
 /// One `FIELD` row per catalogue field, its source named by `SOURCE_ID`
@@ -97,7 +126,7 @@ pub(super) fn fields(
                 ("NAME", s(&field.name)),
                 (
                     "CODE",
-                    s(&notes.or(field.code.clone(), "FIELD CODE", String::new)),
+                    s(notes.or(field.code.as_deref(), "FIELD CODE", || "")),
                 ),
                 ("NUM_POLY", i(0)),
                 ("DELAY_DIR", direction(delay)?),
@@ -131,6 +160,13 @@ pub(super) fn observations(
     ranges: &[[f64; 2]],
     notes: &mut Notes,
 ) -> Result<(), ObservationError> {
+    if ranges.len() != catalogue.observations.len() {
+        return Err(request_error(format!(
+            "OBSERVATION time range count ({}) does not match catalogue observations ({})",
+            ranges.len(),
+            catalogue.observations.len()
+        )));
+    }
     let table = subtable_mut(ms, SubtableId::Observation).map_err(storage)?;
     for (observation, span) in catalogue.observations.iter().zip(ranges) {
         // The archive identifiers as importasdm writes them, which is how
@@ -146,6 +182,8 @@ pub(super) fn observations(
             .map(|[start, end]| Ok::<_, ObservationError>([utc_seconds(start)?, utc_seconds(end)?]))
             .transpose()?;
         let time_range = notes.or(time_range, "OBSERVATION TIME_RANGE", || *span);
+        require_finite(time_range[0], "OBSERVATION TIME_RANGE start")?;
+        require_finite(time_range[1], "OBSERVATION TIME_RANGE end")?;
         let release = observation
             .release_date
             .as_ref()
@@ -176,13 +214,60 @@ pub(super) fn observations(
     Ok(())
 }
 
+fn canonical_f64_bits(value: f64) -> u64 {
+    if value == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
+
+fn same_f64_slice(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(&x, &y)| canonical_f64_bits(x) == canonical_f64_bits(y))
+}
+
 /// Whether two partitions of one window hold its channels alike: the same
-/// frame, frequencies and widths, bit for bit.
+/// frame, frequencies and widths, canonicalizing `-0.0` to `+0.0`.
 fn same_channels(a: &PartitionEntry, b: &PartitionEntry) -> bool {
-    let bits = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
     a.frequency_frame == b.frequency_frame
-        && bits(&a.frequencies_hz) == bits(&b.frequencies_hz)
-        && bits(&a.channel_widths_hz) == bits(&b.channel_widths_hz)
+        && same_f64_slice(&a.frequencies_hz, &b.frequencies_hz)
+        && same_f64_slice(&a.channel_widths_hz, &b.channel_widths_hz)
+}
+
+fn validate_partition_channels(
+    entry: &PartitionEntry,
+    window_name: &str,
+) -> Result<(), ObservationError> {
+    if entry.frequencies_hz.is_empty() {
+        return Err(ObservationError::Unsupported {
+            what: "writing an MSv2 spectral window without channels",
+        });
+    }
+    if entry.channel_widths_hz.len() != entry.frequencies_hz.len() {
+        return Err(request_error(format!(
+            "SPECTRAL_WINDOW CHAN_WIDTH of window {window_name} holds {} values for {} channels",
+            entry.channel_widths_hz.len(),
+            entry.frequencies_hz.len()
+        )));
+    }
+    if !entry.frequencies_hz.iter().all(|value| value.is_finite()) {
+        return Err(request_error(format!(
+            "SPECTRAL_WINDOW CHAN_FREQ of window {window_name} is not finite"
+        )));
+    }
+    if !entry
+        .channel_widths_hz
+        .iter()
+        .all(|value| value.is_finite())
+    {
+        return Err(request_error(format!(
+            "SPECTRAL_WINDOW CHAN_WIDTH of window {window_name} is not finite"
+        )));
+    }
+    Ok(())
 }
 
 /// One `SPECTRAL_WINDOW` row per catalogue window a partition uses, with
@@ -207,16 +292,25 @@ pub(super) fn spectral_windows(
             rows.push(None);
             continue;
         };
-        if partitions.any(|entry| !same_channels(entry, first)) {
-            return Err(ObservationError::Unsupported {
-                what: "writing one MSv2 spectral window for partitions with different channels",
-            });
+        validate_partition_channels(first, &window.name)?;
+        for entry in partitions {
+            validate_partition_channels(entry, &window.name)?;
+            if !same_channels(entry, first) {
+                return Err(ObservationError::Unsupported {
+                    what: "writing one MSv2 spectral window for partitions with different channels",
+                });
+            }
         }
         let channels = first.frequencies_hz.len();
+        let num_chan = i32::try_from(channels)
+            .map_err(|_| request_error("SPECTRAL_WINDOW NUM_CHAN overflows i32"))?;
         let widths = &first.channel_widths_hz;
         let magnitudes: Vec<f64> = widths.iter().map(|width| width.abs()).collect();
         let reference = match &window.reference_frequency {
-            Some(frequency) if frequency.refer() == first.frequency_frame => Some(frequency.hz()),
+            Some(frequency) if frequency.refer() == first.frequency_frame => Some(require_finite(
+                frequency.hz(),
+                "SPECTRAL_WINDOW REF_FREQUENCY",
+            )?),
             Some(_) => {
                 return Err(ObservationError::Unsupported {
                     what: "writing an MSv2 reference frequency in another frame than its channels",
@@ -225,7 +319,15 @@ pub(super) fn spectral_windows(
             None => None,
         };
         let mut per_channel = |values: &Option<Vec<f64>>, column: &str| match values {
-            Some(values) if values.len() == channels => Ok(values.clone()),
+            Some(values) if values.len() == channels => {
+                if !values.iter().all(|value| value.is_finite()) {
+                    return Err(request_error(format!(
+                        "{column} of window {} is not finite",
+                        window.name
+                    )));
+                }
+                Ok(values.clone())
+            }
             Some(_) => Err(request_error(format!(
                 "{column} of window {} holds other than its {channels} channels",
                 window.name
@@ -237,10 +339,18 @@ pub(super) fn spectral_windows(
             "SPECTRAL_WINDOW EFFECTIVE_BW",
         )?;
         let resolution = per_channel(&window.resolutions_hz, "SPECTRAL_WINDOW RESOLUTION")?;
+        let total_bandwidth = require_finite(
+            notes.or(
+                window.total_bandwidth_hz,
+                "SPECTRAL_WINDOW TOTAL_BANDWIDTH",
+                || magnitudes.iter().sum(),
+            ),
+            "SPECTRAL_WINDOW TOTAL_BANDWIDTH",
+        )?;
         let row = row_from_defs(
             schema::spectral_window::REQUIRED_COLUMNS,
             &[
-                ("NUM_CHAN", i(channels as i32)),
+                ("NUM_CHAN", i(num_chan)),
                 ("NAME", s(&window.name)),
                 (
                     "REF_FREQUENCY",
@@ -248,14 +358,7 @@ pub(super) fn spectral_windows(
                         first.frequencies_hz[0]
                     })),
                 ),
-                (
-                    "TOTAL_BANDWIDTH",
-                    f(notes.or(
-                        window.total_bandwidth_hz,
-                        "SPECTRAL_WINDOW TOTAL_BANDWIDTH",
-                        || magnitudes.iter().sum(),
-                    )),
-                ),
+                ("TOTAL_BANDWIDTH", f(total_bandwidth)),
                 (
                     "CHAN_FREQ",
                     f64_array(&first.frequencies_hz, vec![channels]),
@@ -278,10 +381,10 @@ pub(super) fn spectral_windows(
                 ),
                 (
                     "FREQ_GROUP_NAME",
-                    s(&notes.or(
-                        window.frequency_group_name.clone(),
+                    s(notes.or(
+                        window.frequency_group_name.as_deref(),
                         "SPECTRAL_WINDOW FREQ_GROUP_NAME",
-                        String::new,
+                        || "",
                     )),
                 ),
                 (
@@ -295,7 +398,9 @@ pub(super) fn spectral_windows(
             ],
         );
         table.add_row(row).map_err(storage)?;
-        rows.push(Some(table.row_count() as i32 - 1));
+        let row_id = i32::try_from(table.row_count() - 1)
+            .map_err(|_| request_error("SPECTRAL_WINDOW row index overflows i32"))?;
+        rows.push(Some(row_id));
     }
     if unused > 0 {
         notes.lost(Loss::Table(format!(
@@ -335,6 +440,13 @@ pub(super) fn states(
     intents: &[bool],
     notes: &mut Notes,
 ) -> Result<States, ObservationError> {
+    if intents.len() != catalogue.partitions.len() {
+        return Err(request_error(format!(
+            "STATE intent flags count ({}) does not match catalogue partitions ({})",
+            intents.len(),
+            catalogue.partitions.len()
+        )));
+    }
     let table = subtable_mut(ms, SubtableId::State).map_err(storage)?;
     for state in &catalogue.states {
         let row = row_from_defs(
@@ -391,7 +503,13 @@ pub(super) fn states(
                     stated.len() - 1
                 }
             };
-            Some((catalogue.states.len() + index) as i32)
+            let state_id = catalogue
+                .states
+                .len()
+                .checked_add(index)
+                .and_then(|id| i32::try_from(id).ok())
+                .ok_or_else(|| request_error("STATE row index overflows i32"))?;
+            Some(state_id)
         } else {
             None
         };
@@ -441,15 +559,11 @@ pub(super) fn processors(
         let row = [
             (
                 "TYPE",
-                s(&notes.or(processor.kind.clone(), "PROCESSOR TYPE", String::new)),
+                s(notes.or(processor.kind.as_deref(), "PROCESSOR TYPE", || "")),
             ),
             (
                 "SUB_TYPE",
-                s(&notes.or(
-                    processor.sub_type.clone(),
-                    "PROCESSOR SUB_TYPE",
-                    String::new,
-                )),
+                s(notes.or(processor.sub_type.as_deref(), "PROCESSOR SUB_TYPE", || "")),
             ),
             (
                 "TYPE_ID",
@@ -481,6 +595,7 @@ pub(super) fn history(
 ) -> Result<(), ObservationError> {
     let table = subtable_mut(ms, SubtableId::History).map_err(storage)?;
     for entry in history {
+        require_finite(entry.time_s, "HISTORY TIME")?;
         let parameters: Vec<&str> = entry.parameters.iter().map(String::as_str).collect();
         let command: Vec<&str> = entry.command.iter().map(String::as_str).collect();
         let row = row_from_defs(
@@ -503,4 +618,211 @@ pub(super) fn history(
         table.add_row(row).map_err(storage)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use casa_core::Correlation;
+    use casa_core::measures::direction::{DirectionRef, MDirection};
+    use casa_core::measures::frequency::{FrequencyRef, MFrequency};
+    use casa_core::measures::{EpochRef, MEpoch, MjdHighPrec};
+    use casa_observation::{
+        Catalogue, FieldEntry, ObservationEntry, ObservationError, ObservationId, PartitionEntry,
+        WindowEntry, WindowId,
+    };
+
+    use super::{
+        SECONDS_PER_DAY, field_time, history, j2000, observations, same_channels, spectral_windows,
+        states, utc_seconds,
+    };
+    use crate::MeasurementSet;
+    use crate::builder::MeasurementSetBuilder;
+    use crate::observation_io::creation::HistoryRow;
+    use crate::observation_io::creation::msv2_tables::Notes;
+
+    fn empty_ms() -> MeasurementSet {
+        let dir = tempfile::tempdir().unwrap();
+        MeasurementSet::create_staged(dir.path(), MeasurementSetBuilder::new()).unwrap()
+    }
+
+    fn partition(freqs: Vec<f64>, widths: Vec<f64>) -> PartitionEntry {
+        PartitionEntry {
+            spectral_window: "spw0".to_string(),
+            window: WindowId(0),
+            frequencies_hz: freqs,
+            frequency_frame: FrequencyRef::TOPO,
+            channel_widths_hz: widths,
+            correlations: vec![Correlation::XX],
+            intents: Vec::new(),
+            observation: ObservationId(0),
+            feeds: None,
+            fields: Vec::new(),
+            scans: Vec::new(),
+            baselines: Vec::new(),
+            time_scale: EpochRef::UTC,
+            time_origin: MjdHighPrec::new(0.0, 0.0),
+            data_groups: Vec::new(),
+            receptors: BTreeMap::new(),
+            states: Vec::new(),
+            processor: None,
+        }
+    }
+
+    #[test]
+    fn utc_seconds_resolves_offsets_and_razing_and_rejects_bad_inputs() {
+        let plain = MEpoch::from_mjd(59_000.5, EpochRef::UTC);
+        assert_eq!(utc_seconds(&plain).unwrap(), 59_000.5 * SECONDS_PER_DAY);
+
+        // Chained UTC offset must be resolved, not dropped.
+        let origin = MEpoch::from_mjd(59_000.5, EpochRef::UTC);
+        let offset_epoch = MEpoch::from_mjd(0.25, EpochRef::UTC).with_offset(origin);
+        assert_eq!(
+            utc_seconds(&offset_epoch).unwrap(),
+            59_000.75 * SECONDS_PER_DAY
+        );
+
+        // Razing UTC epoch discards fractional day.
+        let razed = MEpoch::from_mjd(59_000.75, EpochRef::UTC).with_razing(true);
+        assert_eq!(utc_seconds(&razed).unwrap(), 59_000.0 * SECONDS_PER_DAY);
+
+        // Non-UTC offset is refused as Unsupported.
+        let tai_origin = MEpoch::from_mjd(59_000.0, EpochRef::TAI);
+        let bad_offset = MEpoch::from_mjd(0.25, EpochRef::UTC).with_offset(tai_origin);
+        assert!(matches!(
+            utc_seconds(&bad_offset),
+            Err(ObservationError::Unsupported { .. })
+        ));
+
+        // Non-finite epochs are rejected.
+        let nan_epoch = MEpoch::from_mjd(f64::NAN, EpochRef::UTC);
+        assert!(matches!(
+            utc_seconds(&nan_epoch),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+        let inf_epoch = MEpoch::from_mjd(f64::INFINITY, EpochRef::UTC);
+        assert!(matches!(
+            utc_seconds(&inf_epoch),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+    }
+
+    #[test]
+    fn j2000_field_time_and_history_reject_non_finite_values() {
+        let nan_dir = MDirection::from_angles(f64::NAN, 0.0, DirectionRef::J2000);
+        assert!(matches!(
+            j2000(&nan_dir),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        let field = FieldEntry {
+            name: "f0".to_string(),
+            phase_centre: MDirection::from_angles(0.0, 0.0, DirectionRef::J2000),
+            reference_epoch: None,
+            source_name: None,
+            source: None,
+            code: None,
+            delay_centre: None,
+            reference_centre: None,
+            flagged: None,
+            ephemeris: None,
+        };
+        assert!(matches!(
+            field_time(&field, 0, (f64::NAN, &[])),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        let mut ms = empty_ms();
+        let bad_history = [HistoryRow {
+            time_s: f64::INFINITY,
+            observation: 0,
+            message: "m".to_string(),
+            priority: "INFO".to_string(),
+            origin: "o".to_string(),
+            application: "a".to_string(),
+            command: Vec::new(),
+            parameters: Vec::new(),
+        }];
+        assert!(matches!(
+            history(&mut ms, &bad_history),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+    }
+
+    #[test]
+    fn observations_and_states_reject_slice_length_mismatch() {
+        let mut ms = empty_ms();
+        let mut catalogue = Catalogue::default();
+        catalogue.observations.push(ObservationEntry::default());
+        catalogue.observations.push(ObservationEntry::default());
+        let mut notes = Notes::default();
+        assert!(matches!(
+            observations(&mut ms, &catalogue, &[[0.0, 1.0]], &mut notes),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        catalogue
+            .partitions
+            .push(partition(vec![1.0e9], vec![1.0e6]));
+        assert!(matches!(
+            states(&mut ms, &catalogue, &[], &mut notes),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+    }
+
+    #[test]
+    fn spectral_windows_validates_channels_and_canonicalizes_negative_zero() {
+        let mut notes = Notes::default();
+        let window = WindowEntry {
+            name: "spw0".to_string(),
+            ..WindowEntry::default()
+        };
+
+        // Empty frequencies refused without panicking.
+        let mut ms = empty_ms();
+        let mut cat = Catalogue::default();
+        cat.windows.push(window.clone());
+        cat.partitions.push(partition(vec![], vec![]));
+        assert!(matches!(
+            spectral_windows(&mut ms, &cat, &mut notes),
+            Err(ObservationError::Unsupported { .. })
+        ));
+
+        // Mismatched CHAN_WIDTH length refused without panicking.
+        let mut ms = empty_ms();
+        cat.partitions[0] = partition(vec![1.0e9, 2.0e9], vec![1.0e6]);
+        assert!(matches!(
+            spectral_windows(&mut ms, &cat, &mut notes),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        // Non-finite CHAN_FREQ, CHAN_WIDTH, and REF_FREQUENCY are rejected.
+        let mut ms = empty_ms();
+        cat.partitions[0] = partition(vec![f64::NAN], vec![1.0e6]);
+        assert!(matches!(
+            spectral_windows(&mut ms, &cat, &mut notes),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        let mut ms = empty_ms();
+        cat.partitions[0] = partition(vec![1.0e9], vec![f64::INFINITY]);
+        assert!(matches!(
+            spectral_windows(&mut ms, &cat, &mut notes),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        let mut ms = empty_ms();
+        cat.partitions[0] = partition(vec![1.0e9], vec![1.0e6]);
+        cat.windows[0].reference_frequency = Some(MFrequency::new(f64::NAN, FrequencyRef::TOPO));
+        assert!(matches!(
+            spectral_windows(&mut ms, &cat, &mut notes),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        // -0.0 and +0.0 channel widths compare equal without heap allocation.
+        let pos = partition(vec![1.0e9], vec![0.0]);
+        let neg = partition(vec![1.0e9], vec![-0.0]);
+        assert!(same_channels(&pos, &neg));
+    }
 }

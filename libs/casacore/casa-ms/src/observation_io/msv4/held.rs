@@ -11,10 +11,12 @@ use std::sync::Arc;
 use casa_observation::ObservationError;
 use serde::Deserialize;
 use zarrs::array::{Array, ArrayMetadata};
-use zarrs::group::Group;
-use zarrs::storage::{ReadableStorageTraits, WritableStorageTraits, store::MemoryStore};
+use zarrs::storage::{ReadableStorageTraits, store::MemoryStore};
 
-use super::metadata::{chunk_bytes, selected_data_groups, storage};
+use super::metadata::{
+    SCHEMA_VERSION, chunk_bytes, open_group_v3, parse_v3_array_metadata, selected_data_groups,
+    storage,
+};
 use super::read_store::{ReadStore, metadata_key};
 use crate::observation_io::flag_versions::owned_flag_version_array;
 
@@ -96,12 +98,17 @@ pub(super) fn dataset_bytes(
     only_group: Option<&str>,
     omit_versions: bool,
 ) -> Result<usize, ObservationError> {
-    let groups = if only_group.is_some() || omit_versions {
-        let group = Group::open(store.clone(), dataset).map_err(storage)?;
-        selected_data_groups(group.attributes(), only_group, omit_versions)?
-    } else {
-        Vec::new()
-    };
+    let group = open_group_v3(store, dataset)?;
+    let attrs = group.attributes();
+    if attrs.get("type").and_then(serde_json::Value::as_str) != Some("visibility")
+        || attrs
+            .get("schema_version")
+            .and_then(serde_json::Value::as_str)
+            != Some(SCHEMA_VERSION)
+    {
+        return Ok(0);
+    }
+    let groups = selected_data_groups(attrs, only_group, omit_versions)?;
     let mut bytes = 0_usize;
     store.visit_directories(dataset, |name| {
         if omit_versions
@@ -111,11 +118,7 @@ pub(super) fn dataset_bytes(
             return Ok(());
         }
         let path = format!("{dataset}/{name}");
-        let field_dataset = if only_group.is_some() {
-            groups.iter().any(|group| group.field_and_source == name)
-        } else {
-            name.starts_with("field_and_source")
-        };
+        let field_dataset = groups.iter().any(|group| group.field_and_source == name);
         if name.starts_with("antenna_xds") || field_dataset {
             store.visit_directories(&path, |nested| {
                 let nested = format!("{path}/{nested}");
@@ -152,10 +155,14 @@ fn decoded(store: &ReadStore, path: &str, batched: bool) -> Result<usize, Observ
     {
         return Ok(0);
     }
-    // Use Zarr's normal metadata validation on the document already read.
-    let document = Arc::new(MemoryStore::new());
-    document.set(&key, header).map_err(storage)?;
-    let array = Array::open(document, path).map_err(storage)?;
+    // Validate element width before zarrs allocates the fill_value buffer.
+    let metadata = parse_v3_array_metadata(&header, path)?;
+    let array = Array::new_with_metadata(
+        Arc::new(MemoryStore::new()),
+        path,
+        ArrayMetadata::V3(metadata),
+    )
+    .map_err(storage)?;
     if batched && let ArrayMetadata::V3(metadata) = array.metadata() {
         let named = |dimension: &str| {
             metadata
@@ -173,9 +180,136 @@ fn decoded(store: &ReadStore, path: &str, batched: bool) -> Result<usize, Observ
     let elements = array.shape().iter().fold(1_usize, |product, extent| {
         product.saturating_mul(usize::try_from(*extent).unwrap_or(usize::MAX))
     });
+    let per_element = size
+        .saturating_mul(3)
+        .saturating_add(2 * size_of::<String>());
     Ok(elements
-        .saturating_mul(3 * size + 2 * size_of::<String>())
+        .saturating_mul(per_element)
         // A chunk may be larger than the logical array and decode beside
         // its output. Opening reads one chunk at a time.
         .saturating_add(chunk_bytes(&array)?.saturating_mul(2)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    const TRIAL: &[u8] = include_bytes!("../../../tests/fixtures/ms_trial/ms_trial.ps.zarr.tgz");
+
+    #[test]
+    fn dataset_bytes_charges_custom_field_and_source_and_skips_non_visibility_groups() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        tar::Archive::new(flate2::read::GzDecoder::new(TRIAL))
+            .unpack(scratch.path())
+            .expect("unpack");
+        let ps = scratch.path().join("ms_trial.ps.zarr");
+        let ds = ps.join("ms_trial_0");
+        // Rename field_and_source_base_xds to a custom name without the prefix.
+        fs::rename(
+            ds.join("field_and_source_base_xds"),
+            ds.join("custom_targets_xds"),
+        )
+        .expect("rename");
+        let ds_meta = ds.join("zarr.json");
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&fs::read(&ds_meta).unwrap()).unwrap();
+        doc["attributes"]["data_groups"]["base"]["field_and_source"] = "custom_targets_xds".into();
+        fs::write(&ds_meta, serde_json::to_vec(&doc).unwrap()).unwrap();
+
+        let store = Arc::new(ReadStore::open_path(&ps).unwrap());
+        let custom_bytes = dataset_bytes(&store, "/ms_trial_0", None, false).unwrap();
+        // Enlarge custom_targets_xds/FIELD_PHASE_CENTER_DIRECTION chunk and verify it is charged.
+        let pcd_meta = ds.join("custom_targets_xds/FIELD_PHASE_CENTER_DIRECTION/zarr.json");
+        let mut pcd: serde_json::Value =
+            serde_json::from_slice(&fs::read(&pcd_meta).unwrap()).unwrap();
+        pcd["chunk_grid"]["configuration"]["chunk_shape"] = serde_json::json!([1024, 2]);
+        fs::write(&pcd_meta, serde_json::to_vec(&pcd).unwrap()).unwrap();
+        let enlarged_bytes = dataset_bytes(&store, "/ms_trial_0", None, false).unwrap();
+        assert!(
+            enlarged_bytes > custom_bytes + 16_000,
+            "custom field_and_source sub-dataset must be charged ({custom_bytes} -> {enlarged_bytes})"
+        );
+
+        // Non-visibility dataset returns 0 even under Summary only_group = Some("base").
+        let notes = ps.join("notes");
+        fs::create_dir(&notes).unwrap();
+        fs::write(
+            notes.join("zarr.json"),
+            br#"{"zarr_format":3,"node_type":"group","attributes":{"type":"notes"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            dataset_bytes(&store, "/notes", Some("base"), false).unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn decoded_rejects_oom_element_widths_and_saturates_huge_shapes() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        for (dir, dtype, fill) in [
+            (
+                "bomb_utf32",
+                serde_json::json!({"name": "fixed_length_utf32", "configuration": {"length_bytes": 4_000_000_000_000_u64}}),
+                serde_json::json!(""),
+            ),
+            (
+                "bomb_raw",
+                serde_json::json!("r32000000000000"),
+                serde_json::json!([]),
+            ),
+        ] {
+            let arr = scratch.path().join(dir);
+            fs::create_dir(&arr).unwrap();
+            let meta = serde_json::json!({
+                "zarr_format": 3,
+                "node_type": "array",
+                "shape": [1],
+                "data_type": dtype,
+                "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [1]}},
+                "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+                "fill_value": fill,
+                "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+                "attributes": {},
+                "dimension_names": ["time"]
+            });
+            fs::write(arr.join("zarr.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+            let store = Arc::new(ReadStore::open_path(scratch.path()).unwrap());
+            assert!(
+                matches!(
+                    decoded(&store, &format!("/{dir}"), false),
+                    Err(ObservationError::InvalidStore { reason }) if reason.contains("element width")
+                ),
+                "{dir} must fail before fill_value allocation"
+            );
+            assert!(
+                matches!(
+                    super::super::metadata::open_array(&store, &format!("/{dir}")),
+                    Err(ObservationError::InvalidStore { reason }) if reason.contains("element width")
+                ),
+                "open_array({dir}) must also reject oversized element width"
+            );
+        }
+
+        // Valid element width with huge shape saturates without overflow.
+        let arr = scratch.path().join("huge_shape");
+        fs::create_dir(&arr).unwrap();
+        let meta = serde_json::json!({
+            "zarr_format": 3,
+            "node_type": "array",
+            "shape": [10_000_000_000_000_u64, 10_000_000_000_000_u64],
+            "data_type": {"name": "fixed_length_utf32", "configuration": {"length_bytes": 1024}},
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [1024, 1024]}},
+            "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+            "fill_value": "",
+            "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+            "attributes": {},
+            "dimension_names": ["a", "b"]
+        });
+        fs::write(arr.join("zarr.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+        let store = ReadStore::open_path(scratch.path()).unwrap();
+        assert_eq!(decoded(&store, "/huge_shape", false).unwrap(), usize::MAX);
+    }
 }

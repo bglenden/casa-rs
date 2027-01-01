@@ -417,7 +417,11 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
     }
 
     /// Return the multi-dimensional positions of the global minimum and maximum.
-    /// Ties select the first pixel in casacore order (axis zero fastest).
+    /// Ties select the first non-`NaN` pixel in casacore order (axis zero fastest).
+    ///
+    /// Returns `(None, None)` when no pixels pass the filters, all accepted pixels
+    /// are `NaN`, or axis reductions via [`set_axes`](Self::set_axes) leave
+    /// uncollapsed display axes.
     #[allow(clippy::type_complexity)]
     pub fn get_min_max_pos(
         &self,
@@ -463,20 +467,6 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
         }
     }
 
-    fn basic_execution_strategy(
-        &self,
-        per_worker_state_bytes: usize,
-    ) -> Result<ReadChunkExecutionStrategy, LatticeError> {
-        self.execution_strategy(per_worker_state_bytes)
-    }
-
-    fn order_execution_strategy(
-        &self,
-        per_worker_state_bytes: usize,
-    ) -> Result<ReadChunkExecutionStrategy, LatticeError> {
-        self.execution_strategy(per_worker_state_bytes)
-    }
-
     fn validated_layout(&self) -> Result<Option<AxisLayout>, LatticeError> {
         check(self.cancellation)?;
         let layout = match &self.axes {
@@ -498,7 +488,7 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
         let cancellation = self.cancellation;
         let filters = self.filter_state();
 
-        let strategy = self.basic_execution_strategy(std::mem::size_of::<GlobalBasicPartial>())?;
+        let strategy = self.execution_strategy(std::mem::size_of::<GlobalBasicPartial>())?;
         let partial = try_reduce_read_chunks(
             self.lattice,
             self.traversal_spec_for_strategy(strategy),
@@ -533,8 +523,11 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
         let filters = self.filter_state();
         let per_worker_state_bytes = layout
             .n_out
-            .saturating_mul(std::mem::size_of::<RunningStats>());
-        let strategy = self.basic_execution_strategy(per_worker_state_bytes)?;
+            .checked_mul(std::mem::size_of::<RunningStats>())
+            .ok_or_else(|| {
+                LatticeError::InvalidTraversal("statistics state byte overflow".into())
+            })?;
+        let strategy = self.execution_strategy(per_worker_state_bytes)?;
         let accumulators = try_reduce_read_chunks(
             self.lattice,
             self.traversal_spec_for_strategy(strategy),
@@ -564,13 +557,10 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
         let cancellation = self.cancellation;
         let filters = self.filter_state();
         let reserve = global_order_reserve(self.lattice.nelements(), self.has_sparse_filter());
-        let strategy = self.order_execution_strategy(
-            reserve
-                .checked_mul(std::mem::size_of::<f64>())
-                .ok_or_else(|| {
-                    LatticeError::InvalidTraversal("statistics state byte overflow".into())
-                })?,
-        )?;
+        let strategy =
+            self.execution_strategy(reserve.checked_mul(std::mem::size_of::<f64>()).ok_or_else(
+                || LatticeError::InvalidTraversal("statistics state byte overflow".into()),
+            )?)?;
         let mut values = try_reduce_read_chunks(
             self.lattice,
             self.traversal_spec_for_strategy(strategy),
@@ -607,7 +597,7 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
             .ok_or_else(|| {
                 LatticeError::InvalidTraversal("statistics state byte overflow".into())
             })?;
-        let strategy = self.order_execution_strategy(per_worker_state_bytes)?;
+        let strategy = self.execution_strategy(per_worker_state_bytes)?;
         let buckets = try_reduce_read_chunks(
             self.lattice,
             self.traversal_spec_for_strategy(strategy),
@@ -740,12 +730,22 @@ impl<'a, T: StatsElement> LatticeStatistics<'a, T> {
         }
 
         let out_shape: Vec<usize> = out_axes.iter().map(|&axis| shape[axis]).collect();
-        let collapsed_size = axes.iter().map(|&axis| shape[axis]).product();
+        let collapsed_size = axes.iter().try_fold(1usize, |product, &axis| {
+            product.checked_mul(shape[axis]).ok_or_else(|| {
+                LatticeError::InvalidTraversal("statistics collapsed shape overflow".into())
+            })
+        })?;
+        let n_out = out_shape.iter().try_fold(1usize, |product, &extent| {
+            product.checked_mul(extent).ok_or_else(|| {
+                LatticeError::InvalidTraversal("statistics output shape overflow".into())
+            })
+        })?;
+        let out_strides = checked_c_order_strides(&out_shape)?;
         Ok(Some(AxisLayout {
             out_axes,
-            out_shape: out_shape.clone(),
-            out_strides: c_order_strides(&out_shape),
-            n_out: out_shape.iter().product(),
+            out_shape,
+            out_strides,
+            n_out,
             collapsed_size,
         }))
     }
@@ -802,15 +802,17 @@ fn accumulate_global_basic_chunk<T: StatsElement>(
     let compare_min = compare_ties(partial.min_pos.as_deref());
     let compare_max = compare_ties(partial.max_pos.as_deref());
     for_each_accepted_value_in_chunk(chunk, filters, |idx, value| {
-        if partial.accum.npts == 0 || value < partial.accum.min {
-            store_position(&mut partial.min_pos, idx);
-        } else if compare_min && value == partial.accum.min {
-            keep_earlier_pixel(&mut partial.min_pos, idx);
-        }
-        if partial.accum.npts == 0 || value > partial.accum.max {
-            store_position(&mut partial.max_pos, idx);
-        } else if compare_max && value == partial.accum.max {
-            keep_earlier_pixel(&mut partial.max_pos, idx);
+        if !value.is_nan() {
+            if partial.accum.min.is_nan() || value < partial.accum.min {
+                store_position(&mut partial.min_pos, idx);
+            } else if compare_min && value == partial.accum.min {
+                keep_earlier_pixel(&mut partial.min_pos, idx);
+            }
+            if partial.accum.max.is_nan() || value > partial.accum.max {
+                store_position(&mut partial.max_pos, idx);
+            } else if compare_max && value == partial.accum.max {
+                keep_earlier_pixel(&mut partial.max_pos, idx);
+            }
         }
         partial.accum.push(value);
     })
@@ -983,8 +985,8 @@ impl Default for RunningStats {
             origin: 0.0,
             mean: 0.0,
             centered_sumsq: 0.0,
-            min: f64::INFINITY,
-            max: f64::NEG_INFINITY,
+            min: f64::NAN,
+            max: f64::NAN,
         }
     }
 }
@@ -1051,7 +1053,14 @@ impl RunningStats {
             Statistic::SumSq => self.sumsq,
             Statistic::Min => self.min,
             Statistic::Max => self.max,
-            Statistic::Mean => self.sum / n,
+            Statistic::Mean => {
+                let mean = self.sum / n;
+                if mean.is_finite() || !self.origin.is_finite() || !self.mean.is_finite() {
+                    mean
+                } else {
+                    self.origin + self.mean
+                }
+            }
             Statistic::Rms => (self.sumsq / n).sqrt(),
             Statistic::Variance => {
                 // casacore's `StatisticsUtilities::combine` gives a
@@ -1100,19 +1109,23 @@ impl GlobalBasicPartial {
             *self = other;
             return;
         }
-        if other.accum.min < self.accum.min {
-            self.min_pos = other.min_pos;
-        } else if other.accum.min == self.accum.min
-            && let Some(pixel) = other.min_pos.as_deref()
-        {
-            keep_earlier_pixel(&mut self.min_pos, pixel);
+        if !other.accum.min.is_nan() {
+            if self.accum.min.is_nan() || other.accum.min < self.accum.min {
+                self.min_pos = other.min_pos;
+            } else if other.accum.min == self.accum.min
+                && let Some(pixel) = other.min_pos.as_deref()
+            {
+                keep_earlier_pixel(&mut self.min_pos, pixel);
+            }
         }
-        if other.accum.max > self.accum.max {
-            self.max_pos = other.max_pos;
-        } else if other.accum.max == self.accum.max
-            && let Some(pixel) = other.max_pos.as_deref()
-        {
-            keep_earlier_pixel(&mut self.max_pos, pixel);
+        if !other.accum.max.is_nan() {
+            if self.accum.max.is_nan() || other.accum.max > self.accum.max {
+                self.max_pos = other.max_pos;
+            } else if other.accum.max == self.accum.max
+                && let Some(pixel) = other.max_pos.as_deref()
+            {
+                keep_earlier_pixel(&mut self.max_pos, pixel);
+            }
         }
         self.accum.merge(other.accum);
     }
@@ -1178,14 +1191,16 @@ fn thread_parallelism() -> usize {
         .unwrap_or(1)
 }
 
-pub(crate) fn c_order_strides(shape: &[usize]) -> Vec<usize> {
+fn checked_c_order_strides(shape: &[usize]) -> Result<Vec<usize>, LatticeError> {
     let mut strides = vec![1; shape.len()];
     let mut stride = 1usize;
     for axis in (0..shape.len()).rev() {
         strides[axis] = stride;
-        stride *= shape[axis];
+        stride = stride.checked_mul(shape[axis]).ok_or_else(|| {
+            LatticeError::InvalidTraversal("statistics output stride overflow".into())
+        })?;
     }
-    strides
+    Ok(strides)
 }
 
 fn out_flat_index(full_idx: &[usize], out_axes: &[usize], out_strides: &[usize]) -> usize {
@@ -1204,31 +1219,6 @@ fn write_global_idx(full_idx: &mut [usize], chunk_origin: &[usize], local_idx: &
     {
         *dst = origin + offset;
     }
-}
-
-/// Compute a single statistic from a non-empty slice of accepted pixel values.
-#[allow(dead_code)]
-pub(crate) fn compute_statistic(values: &[f64], stat: Statistic) -> f64 {
-    debug_assert!(!values.is_empty());
-
-    if stat.is_order_stat() {
-        let summary = compute_order_summary(&mut values.to_vec(), None)
-            .expect("no cancellation token supplied");
-        return match stat {
-            Statistic::Median => summary.median,
-            Statistic::Q1 => summary.q1,
-            Statistic::Q3 => summary.q3,
-            Statistic::Quartile => summary.quartile,
-            Statistic::MedAbsDevMed => summary.mad,
-            _ => unreachable!("order-stat dispatch"),
-        };
-    }
-
-    let mut accum = RunningStats::default();
-    for &value in values {
-        accum.push(value);
-    }
-    accum.finish(stat)
 }
 
 impl Statistic {
@@ -1250,21 +1240,7 @@ fn compute_order_summary(
 /// Median matching C++ `casacore::median(arr, takeEvenMean=true)`, returning
 /// `f64::NAN` for an empty slice and sorting `NaN`s last via `nan_last_cmp`.
 pub(crate) fn casacore_median_in_place(values: &mut [f64]) -> f64 {
-    let n = values.len();
-    if n == 0 {
-        return f64::NAN;
-    }
-    let n2 = (n - 1) / 2;
-    let (_, lower, upper) = values.select_nth_unstable_by(n2, nan_last_cmp);
-    if n.is_multiple_of(2) {
-        let upper_middle = *upper
-            .iter()
-            .min_by(|a, b| nan_last_cmp(a, b))
-            .expect("even non-empty slice has upper partition");
-        (*lower + upper_middle) / 2.0
-    } else {
-        *lower
-    }
+    selection_median(values, None).expect("no cancellation token supplied")
 }
 
 /// Fractile (percentile) matching C++ `casacore::fractile(arr, fraction)`,
@@ -1293,3 +1269,90 @@ pub(crate) fn casacore_madfm_in_place(values: &mut [f64]) -> f64 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use crate::ArrayLattice;
+    use ndarray::IxDyn;
+
+    #[test]
+    fn running_stats_handles_all_nan_and_huge_finite_mean() {
+        let mut one_nan = RunningStats::default();
+        one_nan.push(f64::NAN);
+        assert!(one_nan.statistic(Statistic::Min).unwrap().is_nan());
+        assert!(one_nan.statistic(Statistic::Max).unwrap().is_nan());
+        assert_eq!(one_nan.statistic(Statistic::Sigma), Some(0.0));
+
+        let mut two_nan = RunningStats::default();
+        two_nan.push(f64::NAN);
+        two_nan.push(-f64::NAN);
+        assert!(two_nan.statistic(Statistic::Min).unwrap().is_nan());
+        assert!(two_nan.statistic(Statistic::Max).unwrap().is_nan());
+        assert!(two_nan.statistic(Statistic::Sigma).unwrap().is_nan());
+
+        let mut huge = RunningStats::default();
+        huge.push(1.0e308);
+        huge.push(1.0e308);
+        assert_eq!(huge.statistic(Statistic::Mean), Some(1.0e308));
+        assert_eq!(huge.statistic(Statistic::Min), Some(1.0e308));
+        assert_eq!(huge.statistic(Statistic::Max), Some(1.0e308));
+    }
+
+    #[test]
+    fn lattice_stats_nan_and_infinity_extrema_positions_are_order_independent() {
+        let all_nan = ArrayLattice::new(ArrayD::from_elem(IxDyn(&[3]), f64::NAN));
+        let stats = LatticeStatistics::new(&all_nan);
+        assert!(stats.get_statistic(Statistic::Min).unwrap()[[0]].is_nan());
+        assert!(stats.get_statistic(Statistic::Max).unwrap()[[0]].is_nan());
+        assert_eq!(stats.get_min_max_pos().unwrap(), (None, None));
+
+        // Leading NaN followed by +Inf/-Inf must point min_pos/max_pos at the non-NaN pixel.
+        let nan_pos_inf = ArrayLattice::new(
+            ArrayD::from_shape_vec(IxDyn(&[2]), vec![f64::NAN, f64::INFINITY]).unwrap(),
+        );
+        let stats = LatticeStatistics::new(&nan_pos_inf);
+        assert_eq!(
+            stats.get_statistic(Statistic::Min).unwrap()[[0]],
+            f64::INFINITY
+        );
+        assert_eq!(
+            stats.get_min_max_pos().unwrap(),
+            (Some(vec![1]), Some(vec![1]))
+        );
+
+        let nan_neg_inf = ArrayLattice::new(
+            ArrayD::from_shape_vec(IxDyn(&[2]), vec![f64::NAN, f64::NEG_INFINITY]).unwrap(),
+        );
+        let stats = LatticeStatistics::new(&nan_neg_inf);
+        assert_eq!(
+            stats.get_statistic(Statistic::Max).unwrap()[[0]],
+            f64::NEG_INFINITY
+        );
+        assert_eq!(
+            stats.get_min_max_pos().unwrap(),
+            (Some(vec![1]), Some(vec![1]))
+        );
+
+        // Merging an all-NaN partial with a [+Inf] partial must not pick the NaN chunk.
+        let mut lhs = GlobalBasicPartial::default();
+        lhs.accum.push(f64::NAN);
+        let mut rhs = GlobalBasicPartial::default();
+        rhs.accum.push(f64::INFINITY);
+        rhs.min_pos = Some(vec![1]);
+        rhs.max_pos = Some(vec![1]);
+        lhs.merge(rhs);
+        assert_eq!(lhs.accum.min, f64::INFINITY);
+        assert_eq!(lhs.min_pos, Some(vec![1]));
+        assert_eq!(lhs.max_pos, Some(vec![1]));
+    }
+
+    #[test]
+    fn checked_strides_reject_overflow_and_median_handles_huge_values() {
+        assert!(matches!(
+            checked_c_order_strides(&[0, usize::MAX, 2]),
+            Err(LatticeError::InvalidTraversal(_))
+        ));
+        assert_eq!(casacore_median_in_place(&mut [1.0e308, 1.0e308]), 1.0e308);
+    }
+}

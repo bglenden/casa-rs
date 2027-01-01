@@ -207,27 +207,44 @@ impl AnyPagedImage {
         max_cache_bytes: usize,
     ) -> Result<Self, ImageError> {
         let path = path.as_ref().to_path_buf();
-        let table = Table::open_metadata_only(TableOptions::new(&path))?;
-        let pixel_type = ImagePixelType::from_primitive_type(
-            PagedImage::<f32>::map_column_primitive_type(&table, None)?,
-        )?;
-        match pixel_type {
-            ImagePixelType::Float32 => Ok(Self::Float32(PagedImage::open_with_cache(
-                &path,
-                max_cache_bytes,
-            )?)),
-            ImagePixelType::Float64 => Ok(Self::Float64(PagedImage::open_with_cache(
-                &path,
-                max_cache_bytes,
-            )?)),
-            ImagePixelType::Complex32 => Ok(Self::Complex32(PagedImage::open_with_cache(
-                &path,
-                max_cache_bytes,
-            )?)),
-            ImagePixelType::Complex64 => Ok(Self::Complex64(PagedImage::open_with_cache(
-                &path,
-                max_cache_bytes,
-            )?)),
+        let metadata = Table::open_metadata_only(TableOptions::new(&path))?;
+        let Some(data_type) = metadata
+            .schema()
+            .and_then(|schema| schema.column(MAP_COLUMN))
+            .and_then(|column| column.data_type())
+        else {
+            let table = Table::open(TableOptions::new(&path))?;
+            let pixel_type = ImagePixelType::from_primitive_type(
+                PagedImage::<f32>::map_column_primitive_type(&table, None)?,
+            )?;
+            return match pixel_type {
+                ImagePixelType::Float32 => {
+                    PagedImage::from_disk(path, table, None, max_cache_bytes).map(Self::Float32)
+                }
+                ImagePixelType::Float64 => {
+                    PagedImage::from_disk(path, table, None, max_cache_bytes).map(Self::Float64)
+                }
+                ImagePixelType::Complex32 => {
+                    PagedImage::from_disk(path, table, None, max_cache_bytes).map(Self::Complex32)
+                }
+                ImagePixelType::Complex64 => {
+                    PagedImage::from_disk(path, table, None, max_cache_bytes).map(Self::Complex64)
+                }
+            };
+        };
+        match ImagePixelType::from_primitive_type(data_type)? {
+            ImagePixelType::Float32 => {
+                PagedImage::open_with_metadata(path, metadata, max_cache_bytes).map(Self::Float32)
+            }
+            ImagePixelType::Float64 => {
+                PagedImage::open_with_metadata(path, metadata, max_cache_bytes).map(Self::Float64)
+            }
+            ImagePixelType::Complex32 => {
+                PagedImage::open_with_metadata(path, metadata, max_cache_bytes).map(Self::Complex32)
+            }
+            ImagePixelType::Complex64 => {
+                PagedImage::open_with_metadata(path, metadata, max_cache_bytes).map(Self::Complex64)
+            }
         }
     }
 
@@ -894,16 +911,17 @@ impl<T: ImagePixel> PagedImage<T> {
     /// Detects the pixel type of an image on disk without opening it as a
     /// specific `PagedImage<T>`.
     pub fn pixel_type(path: impl AsRef<Path>) -> Result<ImagePixelType, ImageError> {
-        let tiled_io = Self::open_tiled_io(path.as_ref(), 0).ok().map(RefCell::new);
-        let table = if tiled_io.is_some() {
-            Table::open_metadata_only(TableOptions::new(path.as_ref()))?
-        } else {
-            Table::open(TableOptions::new(path.as_ref()))?
-        };
-        ImagePixelType::from_primitive_type(Self::map_column_primitive_type(
-            &table,
-            tiled_io.as_ref(),
-        )?)
+        let path = path.as_ref();
+        let metadata = Table::open_metadata_only(TableOptions::new(path))?;
+        if let Some(data_type) = metadata
+            .schema()
+            .and_then(|schema| schema.column(MAP_COLUMN))
+            .and_then(|column| column.data_type())
+        {
+            return ImagePixelType::from_primitive_type(data_type);
+        }
+        let table = Table::open(TableOptions::new(path))?;
+        ImagePixelType::from_primitive_type(Self::map_column_primitive_type(&table, None)?)
     }
 
     /// Returns the shape of the image payload.
@@ -918,7 +936,10 @@ impl<T: ImagePixel> PagedImage<T> {
 
     /// Returns the number of pixels.
     pub fn nelements(&self) -> usize {
-        self.shape.iter().product()
+        self.shape
+            .iter()
+            .copied()
+            .fold(1usize, usize::saturating_mul)
     }
 
     /// Returns `true` when the image has been materialized to disk.
@@ -938,10 +959,12 @@ impl<T: ImagePixel> PagedImage<T> {
 
     fn check_writable(&self) -> Result<(), ImageError> {
         if !self.is_writable() {
-            let path = self.path.as_ref().expect("advisory image has a table path");
+            let label = self
+                .path
+                .as_deref()
+                .map_or_else(|| "<temporary>".to_string(), |p| p.display().to_string());
             return Err(ImageError::CasaSelection(format!(
-                "Table {} cannot be opened for read/write",
-                path.display()
+                "Table {label} cannot be opened for read/write"
             )));
         }
         Ok(())
@@ -1127,7 +1150,6 @@ impl<T: ImagePixel> PagedImage<T> {
         <Self as MutableImageInterface<T>>::sub_image_mut_with_stride(self, start, shape, stride)
     }
 
-    /// Creates a read-only expression by mapping a function over this image.
     /// Starts a lazy expression rooted at this image.
     pub fn expr(&self) -> Result<ImageExprBuilder<'_, T>, ImageError>
     where

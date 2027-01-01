@@ -96,7 +96,8 @@ fn may_have_mask(expr: &Expr) -> bool {
         Expr::FunctionCall { name, args } => match name.to_ascii_lowercase().as_str() {
             "marray" | "negatemask" => true,
             "arraydata" | "getarrdata" | "arraymask" | "getarrmask" | "shape" | "flatten"
-            | "arrayflatten" => false,
+            | "arrayflatten" | "any" | "all" | "ntrue" | "nfalse" | "ndim" | "nelements"
+            | "count" => false,
             _ => args.iter().any(may_have_mask),
         },
         Expr::Unary { operand, .. } | Expr::ArrayIndex { array: operand, .. } => {
@@ -265,6 +266,9 @@ impl ShapeReader<'_, '_> {
         let root = self.cache.is_empty();
         self.cache.insert(desc.col_name.clone(), None);
         let calc = virtual_taql_column::parse_expression(desc)?;
+        if may_have_mask(&calc.expr) {
+            return Err(unavailable());
+        }
         let ResultShape::Array(shapes) = self.infer(&calc.expr, calc.style)? else {
             return Err(unavailable());
         };
@@ -293,6 +297,9 @@ impl ShapeReader<'_, '_> {
                 return Err(unavailable());
             };
             let axes = self.axis_values(&args[1], style)?;
+            if shapes.len() != rows.len() || axes.len() != rows.len() {
+                return Err(unavailable());
+            }
             for (dims, axis) in shapes.iter_mut().zip(axes) {
                 if let Some(dims) = dims {
                     reduction
@@ -358,7 +365,8 @@ impl ShapeReader<'_, '_> {
             Expr::FunctionCall { name, args }
                 if name.eq_ignore_ascii_case("array") && args.len() > 1 =>
             {
-                self.constructed_shapes(&args[1..], style, None).map(Array)
+                self.constructed_array_shapes(&args[0], &args[1..], style)
+                    .map(Array)
             }
             Expr::FunctionCall { name, args }
                 if name.eq_ignore_ascii_case("nullarray") && !args.is_empty() =>
@@ -426,6 +434,7 @@ impl ShapeReader<'_, '_> {
                     function.as_str(),
                     "any" | "all" | "ntrue" | "nfalse" | "ndim" | "nelements" | "count"
                 ) {
+                    self.infer(&args[0], style)?;
                     return Ok(Scalar);
                 }
                 if !matches!(
@@ -473,6 +482,37 @@ impl ShapeReader<'_, '_> {
         }
     }
 
+    fn constructed_array_shapes(
+        &mut self,
+        fill_expr: &Expr,
+        axes: &[Expr],
+        style: IndexStyle,
+    ) -> Result<Shapes, StorageError> {
+        let fill = self.infer(fill_expr, style)?;
+        let shapes = self.constructed_shapes(axes, style, None)?;
+        if let ResultShape::Array(source) = fill {
+            if source.len() != shapes.len() {
+                return Err(unavailable());
+            }
+            for (src, dst) in source.iter().zip(&shapes) {
+                let Some(src_dims) = src else {
+                    return Err(unavailable());
+                };
+                let Some(dst_dims) = dst else {
+                    continue;
+                };
+                let dst_elems = element_count(dst_dims).map_err(StorageError::FormatMismatch)?;
+                let src_elems = element_count(src_dims).map_err(StorageError::FormatMismatch)?;
+                if dst_elems != 0 && src_elems == 0 {
+                    return Err(StorageError::FormatMismatch(
+                        "cannot fill a nonempty array from an empty array".into(),
+                    ));
+                }
+            }
+        }
+        Ok(shapes)
+    }
+
     fn sliced_shapes(
         &mut self,
         array: &Expr,
@@ -484,6 +524,9 @@ impl ShapeReader<'_, '_> {
         let Array(mut shapes) = self.infer(array, style)? else {
             return Err(unavailable());
         };
+        if shapes.len() != rows.len() {
+            return Err(unavailable());
+        }
         let bounds = indices
             .iter()
             .flat_map(|index| match index {
@@ -499,7 +542,11 @@ impl ShapeReader<'_, '_> {
         let mut computed = Vec::new();
         for bound in bounds {
             if inspects_array(bound) {
-                computed.push((bound, self.axis_values(bound, style)?));
+                let values = self.axis_values(bound, style)?;
+                if values.len() != rows.len() {
+                    return Err(unavailable());
+                }
+                computed.push((bound, values));
             } else {
                 scalar.push(bound);
             }
@@ -562,8 +609,16 @@ impl ShapeReader<'_, '_> {
         if !name.eq_ignore_ascii_case("marray") || args.len() != 2 || may_have_mask(&args[0]) {
             return Err(unavailable());
         }
+        let [Some(dims)] = shapes else {
+            return Err(unavailable());
+        };
+        let expected_total = element_count(dims).map_err(StorageError::FormatMismatch)?;
         let (masked, total) = self.true_count(&args[1], style)?;
-        shapes[0] = Some(vec![if inverted { masked } else { total - masked }]);
+        if total != expected_total {
+            return Err(unavailable());
+        }
+        let unmasked = total.checked_sub(masked).ok_or_else(unavailable)?;
+        *dims = vec![if inverted { masked } else { unmasked }];
         Ok(())
     }
 
@@ -589,6 +644,9 @@ impl ShapeReader<'_, '_> {
         match (yes, no) {
             (Scalar, other) | (other, Scalar) => Ok(other),
             (Array(mut yes), Array(no)) => {
+                if yes.len() != self.rows.len() || no.len() != self.rows.len() {
+                    return Err(unavailable());
+                }
                 if yes != no {
                     // A scalar predicate only matters when the shapes differ.
                     let predicate = self.fold_mask_reductions(&args[0], style)?;
@@ -600,6 +658,9 @@ impl ShapeReader<'_, '_> {
                         self.rows,
                         |v| v.to_bool().ok(),
                     )?;
+                    if flags.len() != self.rows.len() {
+                        return Err(unavailable());
+                    }
                     for ((dest, other), keep) in yes.iter_mut().zip(no).zip(flags) {
                         if !keep {
                             *dest = other;
@@ -625,7 +686,8 @@ impl ShapeReader<'_, '_> {
         } = expr
         {
             let (yes, total) = self.true_count(operand, style)?;
-            return Ok((total - yes, total));
+            let negated = total.checked_sub(yes).ok_or_else(unavailable)?;
+            return Ok((negated, total));
         }
         if self.grant.is_none() || self.rows.len() != 1 {
             return Err(unavailable());
@@ -752,7 +814,7 @@ impl ShapeReader<'_, '_> {
         // The stored input, decoded array and two cell-sized
         // temporaries, plus the manager's buffers and selection metadata.
         let bytes = workspace
-            .saturating_add(total.saturating_mul(width * 4))
+            .saturating_add(total.saturating_mul(width.saturating_mul(4)))
             .saturating_add(table.table_desc.columns.len().saturating_mul(64))
             .saturating_add(64 << 10);
         if !grant(bytes) {
@@ -819,11 +881,12 @@ impl ShapeReader<'_, '_> {
                 {
                     let function = name.to_ascii_lowercase();
                     let (yes, total) = self.true_count(&args[0], style)?;
+                    let false_count = total.checked_sub(yes).ok_or_else(unavailable)?;
                     *node = Expr::Literal(match function.as_str() {
                         "any" => Literal::Bool(yes != 0),
                         "all" => Literal::Bool(yes == total),
-                        "ntrue" => Literal::Int(yes as i64),
-                        _ => Literal::Int((total - yes) as i64),
+                        "ntrue" => Literal::Int(i64::try_from(yes).map_err(|_| unavailable())?),
+                        _ => Literal::Int(i64::try_from(false_count).map_err(|_| unavailable())?),
                     });
                 }
                 Expr::FunctionCall { name, args } if scalar_builtin(name) => pending.extend(args),
@@ -843,6 +906,9 @@ impl ShapeReader<'_, '_> {
             Expr::Binary { left, op, right } if inspects_array(axis) => {
                 let mut values = self.axis_values(left, style)?;
                 let rhs = self.axis_values(right, style)?;
+                if values.len() != rhs.len() {
+                    return Err(unavailable());
+                }
                 for (value, other) in values.iter_mut().zip(rhs) {
                     *value = integer(eval_binary(
                         *op,
@@ -872,6 +938,9 @@ impl ShapeReader<'_, '_> {
                 return Err(unavailable());
             };
             let positions = self.axis_values(index, style)?;
+            if shapes.len() != positions.len() {
+                return Err(unavailable());
+            }
             return shapes
                 .into_iter()
                 .zip(positions)
@@ -918,6 +987,11 @@ impl ShapeReader<'_, '_> {
         style: IndexStyle,
         input: Option<&Shapes>,
     ) -> Result<Shapes, StorageError> {
+        if let Some(rows) = input
+            && rows.len() != self.rows.len()
+        {
+            return Err(unavailable());
+        }
         let axes = match axes {
             [Expr::FunctionCall { name, args }]
                 if name.eq_ignore_ascii_case("shape")
@@ -927,6 +1001,17 @@ impl ShapeReader<'_, '_> {
                 let ResultShape::Array(shapes) = self.infer(&args[0], style)? else {
                     return Err(unavailable());
                 };
+                if shapes.len() != self.rows.len() {
+                    return Err(unavailable());
+                }
+                if let Some(input_rows) = input
+                    && input_rows.iter().any(Option::is_none)
+                {
+                    return Err(unavailable());
+                }
+                for dims in shapes.iter().flatten() {
+                    element_count(dims).map_err(StorageError::FormatMismatch)?;
+                }
                 return Ok(shapes);
             }
             [Expr::ArrayLiteral(items)] => items.as_slice(),
@@ -938,7 +1023,13 @@ impl ShapeReader<'_, '_> {
         for (index, axis) in axes.iter().enumerate() {
             let values = match axis {
                 Expr::Literal(Literal::Int(_)) => Vec::new(),
-                _ => self.axis_values(axis, style)?,
+                _ => {
+                    let values = self.axis_values(axis, style)?;
+                    if values.len() != self.rows.len() {
+                        return Err(unavailable());
+                    }
+                    values
+                }
             };
             for (slot, shape) in shapes.iter_mut().enumerate() {
                 let original = match input {
@@ -1066,6 +1157,9 @@ fn scalar_records(
                     let values = CompositeStorage
                         .selected_stored_scalars(path, table, name, rows, true)?
                         .ok_or_else(unavailable)?;
+                    if values.len() != records.len() {
+                        return Err(unavailable());
+                    }
                     for (record, value) in records.iter_mut().zip(values) {
                         record.upsert(name, Value::Scalar(value.ok_or_else(unavailable)?));
                     }
@@ -1138,11 +1232,213 @@ pub(super) fn indexed_rows(
         .table_desc
         .columns
         .iter()
-        .find(|d| d.col_name == column)
+        .find(|d| d.col_name == column && !d.is_array && !d.is_record())
         .ok_or_else(unavailable)?;
     let calc = virtual_taql_column::parse_expression(desc)?;
-    Ok(integer_rows(&calc.expr, calc.style, path, table, rows)?
-        .into_iter()
-        .map(|n| n as usize)
-        .collect())
+    let raw = integer_rows(&calc.expr, calc.style, path, table, rows)?;
+    if raw.len() != rows.len() {
+        return Err(unavailable());
+    }
+    raw.into_iter()
+        .zip(rows)
+        .map(|(n, &row)| {
+            let value = virtual_taql_column::expr_value_to_value(&ExprValue::Int(n), desc)
+                .map_err(StorageError::FormatMismatch)?;
+            match value {
+                Value::Scalar(scalar) => {
+                    Ok(super::virtual_forward::indexed_row(&scalar).unwrap_or(row))
+                }
+                _ => Err(unavailable()),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::table_control::{TableDatResult, read_table_dat_dispatch};
+    use crate::{ColumnSchema, Table, TableOptions, TableSchema};
+    use casa_core::{ArrayValue, RecordField, ScalarValue};
+    use ndarray::{ArrayD, IxDyn};
+
+    fn build_taql_table(dir: &Path) -> RetainedTableReadMetadata {
+        let mut table = Table::with_schema(
+            TableSchema::new(vec![
+                ColumnSchema::scalar("ID", PrimitiveType::Int32),
+                ColumnSchema::array_variable("DATA", PrimitiveType::Float32, Some(2)),
+                ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, Some(2)),
+                ColumnSchema::array_variable("MAYBE", PrimitiveType::Float32, Some(2)),
+                ColumnSchema::scalar("WRAP_IDX", PrimitiveType::UInt16),
+                ColumnSchema::scalar("FLOAT_IDX", PrimitiveType::Float64),
+                ColumnSchema::array_variable("MASKED_TOP", PrimitiveType::Float32, Some(2)),
+                ColumnSchema::array_variable("FILL_EMPTY", PrimitiveType::Float32, Some(2)),
+                ColumnSchema::array_variable("FILL_MISSING", PrimitiveType::Float32, Some(2)),
+                ColumnSchema::array_variable("RESIZE_UNDEF", PrimitiveType::Float32, Some(2)),
+                ColumnSchema::array_variable("FLAT_OK", PrimitiveType::Float32, Some(1)),
+                ColumnSchema::array_variable("NTRUE_MASK", PrimitiveType::Float32, Some(2)),
+            ])
+            .unwrap(),
+        );
+        table.bind_taql_column("WRAP_IDX", "ID + 65536").unwrap();
+        table.bind_taql_column("FLOAT_IDX", "ID + 1").unwrap();
+        table
+            .bind_taql_column("MASKED_TOP", "marray(DATA, FLAG)")
+            .unwrap();
+        table
+            .bind_taql_column("FILL_EMPTY", "array(DATA, 2, 2)")
+            .unwrap();
+        table
+            .bind_taql_column("FILL_MISSING", "array(NO_SUCH_COL, 2, 2)")
+            .unwrap();
+        table
+            .bind_taql_column("RESIZE_UNDEF", "resize(MAYBE, shape(DATA))")
+            .unwrap();
+        table
+            .bind_taql_column("FLAT_OK", "flatten(marray(DATA, FLAG))")
+            .unwrap();
+        table
+            .bind_taql_column("NTRUE_MASK", "array(1., 2, ntrue(marray(DATA, FLAG)))")
+            .unwrap();
+
+        // Row 0: empty DATA [2, 0], undefined MAYBE.
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("ID", Value::Scalar(ScalarValue::Int32(3))),
+                RecordField::new("WRAP_IDX", Value::Scalar(ScalarValue::UInt16(0))),
+                RecordField::new("FLOAT_IDX", Value::Scalar(ScalarValue::Float64(0.0))),
+                RecordField::new(
+                    "DATA",
+                    Value::Array(ArrayValue::Float32(ArrayD::zeros(IxDyn(&[2, 0])))),
+                ),
+                RecordField::new(
+                    "FLAG",
+                    Value::Array(ArrayValue::Bool(ArrayD::from_elem(IxDyn(&[2, 0]), false))),
+                ),
+            ]))
+            .unwrap();
+        // Row 1: non-empty DATA [2, 2], defined MAYBE [2, 1].
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("ID", Value::Scalar(ScalarValue::Int32(5))),
+                RecordField::new("WRAP_IDX", Value::Scalar(ScalarValue::UInt16(0))),
+                RecordField::new("FLOAT_IDX", Value::Scalar(ScalarValue::Float64(0.0))),
+                RecordField::new(
+                    "DATA",
+                    Value::Array(ArrayValue::Float32(ArrayD::ones(IxDyn(&[2, 2])))),
+                ),
+                RecordField::new(
+                    "FLAG",
+                    Value::Array(ArrayValue::Bool(ArrayD::from_elem(IxDyn(&[2, 2]), false))),
+                ),
+                RecordField::new(
+                    "MAYBE",
+                    Value::Array(ArrayValue::Float32(ArrayD::ones(IxDyn(&[2, 1])))),
+                ),
+            ]))
+            .unwrap();
+        table.save(TableOptions::new(dir)).unwrap();
+        let TableDatResult::Plain(dat) =
+            read_table_dat_dispatch(&dir.join(super::super::TABLE_CONTROL_FILE)).unwrap()
+        else {
+            panic!("expected plain table");
+        };
+        RetainedTableReadMetadata::open(dir, dat).unwrap()
+    }
+
+    fn col_desc<'a>(metadata: &'a RetainedTableReadMetadata, name: &str) -> &'a ColumnDescContents {
+        metadata
+            .table_dat
+            .table_desc
+            .columns
+            .iter()
+            .find(|c| c.col_name == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn rejects_top_level_masked_empty_fill_missing_fill_and_undefined_resize() {
+        let dir = tempfile::tempdir().unwrap();
+        let metadata = build_taql_table(dir.path());
+
+        assert!(matches!(
+            shapes(
+                dir.path(),
+                &metadata,
+                col_desc(&metadata, "MASKED_TOP"),
+                &[1]
+            ),
+            Err(StorageError::ArrayShapeUnavailable(_))
+        ));
+        assert!(matches!(
+            shapes(
+                dir.path(),
+                &metadata,
+                col_desc(&metadata, "FILL_EMPTY"),
+                &[0]
+            ),
+            Err(StorageError::FormatMismatch(_))
+        ));
+        assert_eq!(
+            shapes(
+                dir.path(),
+                &metadata,
+                col_desc(&metadata, "FILL_EMPTY"),
+                &[1]
+            )
+            .unwrap(),
+            vec![Some(vec![2, 2])]
+        );
+        assert!(matches!(
+            shapes(
+                dir.path(),
+                &metadata,
+                col_desc(&metadata, "FILL_MISSING"),
+                &[1]
+            ),
+            Err(StorageError::ArrayShapeUnavailable(_))
+        ));
+        assert!(matches!(
+            shapes(
+                dir.path(),
+                &metadata,
+                col_desc(&metadata, "RESIZE_UNDEF"),
+                &[0]
+            ),
+            Err(StorageError::ArrayShapeUnavailable(_))
+        ));
+        assert_eq!(
+            shapes(
+                dir.path(),
+                &metadata,
+                col_desc(&metadata, "RESIZE_UNDEF"),
+                &[1]
+            )
+            .unwrap(),
+            vec![Some(vec![2, 2])]
+        );
+        // Unmasked flatten(marray(...)) remains accepted with a grant.
+        assert_eq!(
+            probe_content(dir.path(), &metadata, "FLAT_OK", 1, &mut |_| true).unwrap(),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn indexed_rows_narrows_through_column_type_and_rejects_non_integer_or_array() {
+        let dir = tempfile::tempdir().unwrap();
+        let metadata = build_taql_table(dir.path());
+        assert_eq!(
+            indexed_rows(dir.path(), &metadata.table_dat, "WRAP_IDX", &[0, 1]).unwrap(),
+            vec![3, 5]
+        );
+        assert!(matches!(
+            indexed_rows(dir.path(), &metadata.table_dat, "FLOAT_IDX", &[0]),
+            Err(StorageError::FormatMismatch(_))
+        ));
+        assert!(matches!(
+            indexed_rows(dir.path(), &metadata.table_dat, "FLAT_OK", &[0]),
+            Err(StorageError::ArrayShapeUnavailable(_))
+        ));
+    }
 }

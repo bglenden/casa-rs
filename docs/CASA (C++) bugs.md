@@ -15758,3 +15758,31 @@ In CASA 6.7.6.14, calling `qa.quantity("2020-01-01T")` with an incomplete ISO ti
 - Affected code: `casatools/casacore/measures/TableMeasures/ScalarMeasColumn.tcc` (`RefOffMsr` / variable-offset resolution)
 
 On integer-reference variable-offset columns, CASA 6.7.6.14's `ScalarMeasColumn` reuses a shared handle so a later row's frame can leak into earlier lookups. It also crashes (exit 255) on self-referential offset cycles, silently falls back from `BOGUS` to `LSRK` in `RefOffMsr`, and silently ignores non-record nested descriptors such as `offset: 42`. `casa-rs` isolates variable-offset frames per row with zero-clone borrowed `MEASINFO`/`QuantumUnits` parsing and rejects cycles and malformed descriptors cleanly.
+
+## `BiweightStatistics` leaves the iteration-1 cutoff range stale after initial scale refinement (#3394)
+
+- Status: upstream casacore C++ bug; preserved in `casa-rs` (`casa_lattices::robust_statistics::biweight_location_scale`) for CASA scientific parity pending owner decision
+- Affected code: `casacore/scimath/StatsFramework/BiweightStatistics.tcc` (verified on CASA 6.7.7-19 `image.statistics(algorithm="biweight", ...)` on Float64 images)
+
+`BiweightStatistics` initializes `location_0 = median(x)`, `scale_0 = 1.482602218505602 * MAD(x)`, and cutoff half-width `spread_0 = 6.0 * scale_0`. For `niter >= 0`, it refines `scale_1 = _computeScale(loc_0, scale_0, spread_0)` before iteration 1 but does not update `spread` to `6.0 * scale_1` until the end of iteration 1. Consequently, iteration 1 filters samples against `|x - loc| < 6.0 * scale_0` while normalizing weights by `u = (x - loc) / (6.0 * scale_1)`. When `scale_1 < scale_0`, outliers with `|u| > 1` (such as `40.0` in `[0.0]*10 + [0.125, -0.125] + [5.0]*5 + [-5.0]*5 + [20.0, 30.0, 40.0]`, where `|u| ≈ 1.183`) pass the stale filter and receive positive Tukey weight `(1 - u^2)^2 ≈ 0.159` (`niter=1`: CASA `mean = 0.7289141671327312`, `sigma = 4.391034467785838` vs consistent-window `location = 0.4458363539479293`, `scale = 4.617274825001643`). When `scale_1 > scale_0`, inliers with `|u| < 1` (such as `55.0` in `[-10.0, -5.0, -1.0, 0.0, 0.0, 0.0, 1.0, 5.0, 10.0, 20.0, 25.0, 55.0]`, where `|u| ≈ 0.855`) are excluded on iteration 1 (`niter=1`: CASA `mean = 3.330444960586367`, `sigma = 11.011415673289978` vs consistent-window `location = 3.6877242032731763`, `scale = 12.426203946599`). `casa-rs` matches CASA 6.7.7-19 to `< 3e-15` across `niter = -1, 0, 1, 2, 3, 10` for scientific parity.
+
+## `MCDirection::doConvert` (`R_PLANET`) double-counts Earth–EMB offset for the Moon (#3394)
+
+- Status: upstream casacore C++ bug; preserved in `casa-rs` (`casa_measures::planet`) for CASA scientific parity pending owner decision
+- Affected code: `casatools/casacore/measures/Measures/MCDirection.cc` (`R_PLANET` branch for `MeasJPL::MOON`; verified on CASA 6.7.7-19 with DE200)
+
+In JPL DE200, body 9 (`MOON`) is stored as the geocentric vector `r_M - r_E`, while body 2 (`EARTH` / EMB) is the solar-system-barycentric Earth–Moon barycenter `r_EMB = r_E + (r_M - r_E) / (1 + EMRAT)`. To form the Moon's barycentric position at emission time, casacore adds `moon + emb` instead of `moon + earth`. Subtracting `earth` at reception leaves an extra `1 / (1 + EMRAT) ≈ 1.215%` (~4,700 km) of geocentric distance, shifting topocentric parallax by ~31–40 arcseconds (reproduced on CASA 6.7.7-19 at VLA: TDB MJD `58001.0` shifts `TOPO` by `40.4998"`, and TDB MJD `60000.5` shifts `TOPO` by `31.3337"` relative to `moon + earth`). `casa-rs` currently retains `body + barycentre` for exact CASA parity (`~2e-14` rad in `JNAT`, `< 1e-4"` in `TOPO`).
+
+## `MCDirection::doConvert` (`R_PLANET`) solar gravitational deflection limb guard has inverted sign (#3394)
+
+- Status: upstream casacore C++ bug; non-singular conjunction parity preserved in `casa-rs` (`casa_measures::planet`) with exact-alignment zero-denominator guard
+- Affected code: `casatools/casacore/measures/Measures/MCDirection.cc` (`R_PLANET` relativistic solar deflection guard; verified on CASA 6.7.7-19 with DE200)
+
+With `earth_unit` pointing Sun to Earth and `direction` pointing Earth to Body, a body behind the Sun has `dot(direction, earth_unit) ≈ -1`, whereas a body at opposition has `dot(direction, earth_unit) ≈ +1`. Casacore guards solar deflection with `abs(dot(direction, earth_unit) - 1.0) > 1.0 - cos(rads / earth_dist)` instead of `abs(dot + 1.0) > ...`. This skips deflection at opposition (where it is already zero) and applies divergent deflection straight through the solar disk where `1 + dot(body_unit, earth_unit) -> 0` (reproduced on CASA 6.7.7-19: `VENUS` at TDB MJD `57545.9`, 0.0146 deg from Sun center, receives `1.439e-4` rad = `29.68"` of deflection; `MARS` at `60266.25`, `JUPITER` at `60850.65`, and `MERCURY` at `58973.9` similarly receive `4.9e-6`–`1.3e-5` rad inside the 0.266 deg solar disk). `casa-rs` retains `(projection - 1.0).abs()` for exact CASA parity on non-singular conjunctions while adding a `1.0 + dot(body_unit, earth_unit) > 0.0` guard so exact alignment cannot divide by zero into `NaN`.
+
+## `vishead` (`vishead_util.dict2direction_strs`) flattens 2-D polynomial `FIELD.PHASE_DIR` in C-order (#3394)
+
+- Status: upstream CASA Python bug corrected in `casa-rs` (`casa_ms::header::format_digest`)
+- Affected code: `casatasks/private/vishead_util.py` (`dict2direction_strs`, verified on CASA 6.7.7-19)
+
+`dict2direction_strs` runs NumPy's default C-order `val = val.flatten()` with the comment `# So we don't have to do val[0][0][0] and val[1][0][0] for arrays`, then formats `val[0]` as longitude and `val[1]` as latitude. For a `FIELD.PHASE_DIR` cell with `NUM_POLY >= 1` (shape `(2, NUM_POLY + 1, 1)`), C-order flattening places `val[0, 1, 0]` (the first-order RA polynomial derivative) at index `1` instead of `val[1, 0, 0]` (the zero-order Declination), corrupting displayed Declinations in `vishead(mode='list')`. `casa-rs` indexes `[0, 0]` and `[1, 0]` directly for 2-D `PHASE_DIR` cells, matching CASA's documented intent.

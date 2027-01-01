@@ -2,16 +2,13 @@
 //! Opening an MSv4 processing set: each `VisibilityXds` dataset is a
 //! partition, with its catalogue checked against the profile once.
 
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use casa_core::measures::direction::{DirectionRef, MDirection};
 use casa_core::measures::frequency::MFrequency;
 use casa_core::measures::position::MPosition;
-use casa_core::measures::{EpochRef, MEpoch, MjdHighPrec};
-use casa_core::quanta::time::MvTime;
 use casa_observation::{
     AccessRequest, AntennaEntry, AntennaId, BoundCursor, Catalogue, Correlation, DataGroupEntry,
     Estimate, FieldEntry, FieldId, FieldSelection, GroupKey, Grouping, Observation,
@@ -26,9 +23,9 @@ use super::cursor::Msv4Cursor;
 use super::ephemeris;
 use super::metadata::{
     DataGroupRecord, SCHEMA_VERSION, WindowMetadata, array_strings, direction_frame,
-    frequency_frame, has_node, invalid, main_axis, numbers, open_array, optional_array,
-    require_layout, require_units, selected_data_groups, storage, strings, text, time_reference,
-    visibility_units,
+    frequency_frame, has_node, invalid, iso_utc, main_axis, merge_orders, open_array,
+    open_group_v3, optional_array, require_layout, require_units, selected_data_groups, storage,
+    text, time_reference, triple_axes, typed_f64_with_units, typed_strings, visibility_units,
 };
 use super::opening::{self, OpeningProfile, open_processing_set};
 use super::read_store::ReadStore;
@@ -39,6 +36,10 @@ use crate::observation_io::msv2::{metres, radians};
 pub(super) const CUBE: [&str; 4] = ["time", "baseline_id", "frequency", "polarization"];
 pub(super) const UVW: [&str; 3] = ["time", "baseline_id", "uvw_label"];
 pub(super) const TIME_BASELINE: [&str; 2] = ["time", "baseline_id"];
+
+fn id_u32(index: usize, kind: &str) -> Result<u32, ObservationError> {
+    u32::try_from(index).map_err(|_| invalid(format!("MSv4 {kind} count exceeds u32::MAX")))
+}
 
 /// One data group: its payload variables and its own context, the field
 /// of each time (from its `field_and_source` dataset) and its UVW frame.
@@ -149,18 +150,24 @@ impl Msv4Observation {
     pub fn held_bytes(&self) -> usize {
         // The catalogue's shared allocation holds two reference counts
         // beside it; the store's, its root.
-        self.root.capacity()
-            + 2 * size_of::<usize>()
-            + size_of::<Catalogue>()
-            + self.catalogue.held_bytes()
-            + 2 * size_of::<usize>()
-            + self.store.held_bytes(self.root.capacity())
-            + self.datasets.capacity() * size_of::<Dataset>()
-            + self
-                .datasets
-                .iter()
-                .map(opening::dataset_bytes)
-                .sum::<usize>()
+        self.root
+            .capacity()
+            .saturating_add(2 * size_of::<usize>())
+            .saturating_add(size_of::<Catalogue>())
+            .saturating_add(self.catalogue.held_bytes())
+            .saturating_add(2 * size_of::<usize>())
+            .saturating_add(self.store.held_bytes(self.root.capacity()))
+            .saturating_add(
+                self.datasets
+                    .capacity()
+                    .saturating_mul(size_of::<Dataset>()),
+            )
+            .saturating_add(
+                self.datasets
+                    .iter()
+                    .map(opening::dataset_bytes)
+                    .fold(0_usize, usize::saturating_add),
+            )
     }
 
     /// The name of partition `id`'s dataset in the processing set.
@@ -184,7 +191,11 @@ impl Msv4Observation {
             .zip(&self.catalogue.partitions)
             .filter_map(|(dataset, partition)| {
                 let first = dataset.times.iter().copied().reduce(f64::min)?;
-                Some(partition.time_origin.as_mjd() * 86_400.0 + first)
+                Some(
+                    partition.time_origin.day() * 86_400.0
+                        + partition.time_origin.frac() * 86_400.0
+                        + first,
+                )
             })
             .reduce(f64::min)
     }
@@ -218,25 +229,31 @@ impl Msv4Observation {
         }
         let baselines = baselines(store, path, antennas)?;
         let uvw_axes = triple_axes(store, path, "uvw_label", ["u", "v", "w"])?;
-        let observation = self.observation_info(store, path, attributes, profile)?;
-        let (times, time_attributes) = main_axis(store, path, "time")?;
-        let (time_scale, time_origin) = time_reference(&time_attributes, "time")?;
-        let interval_s = time_attributes
-            .get("integration_time")
-            .map(|quantity| {
-                let units = quantity
-                    .get("attrs")
-                    .and_then(|attrs| attrs.get("units"))
-                    .and_then(serde_json::Value::as_str);
-                match (
-                    quantity.get("data").and_then(serde_json::Value::as_f64),
-                    units,
-                ) {
-                    (Some(seconds), Some("s")) => Ok(seconds),
-                    _ => Err(invalid("time.integration_time is not a quantity in s")),
-                }
-            })
-            .transpose()?;
+        let observation =
+            self.observation_info(store, path, antennas.len(), attributes, profile)?;
+        let (times, ((time_scale, time_origin), interval_s)) =
+            main_axis(store, path, "time", |time_attributes| {
+                let reference = time_reference(time_attributes, "time")?;
+                let interval_s = time_attributes
+                    .get("integration_time")
+                    .map(|quantity| {
+                        let units = quantity
+                            .get("attrs")
+                            .and_then(|attrs| attrs.get("units"))
+                            .and_then(serde_json::Value::as_str);
+                        match (
+                            quantity.get("data").and_then(serde_json::Value::as_f64),
+                            units,
+                        ) {
+                            (Some(seconds), Some("s")) if seconds.is_finite() && seconds >= 0.0 => {
+                                Ok(seconds)
+                            }
+                            _ => Err(invalid("time.integration_time is not a quantity in s")),
+                        }
+                    })
+                    .transpose()?;
+                Ok((reference, interval_s))
+            })?;
         let auxiliary = |name: &str, time_like: bool| -> Result<_, ObservationError> {
             let variable = format!("{path}/{name}");
             let Some(array) = optional_array(store, &variable)? else {
@@ -261,18 +278,16 @@ impl Msv4Observation {
         let centroid_extra_precision =
             has_node(store, &format!("{path}/TIME_CENTROID_EXTRA_PRECISION"))?;
         let exposure = auxiliary("EFFECTIVE_INTEGRATION_TIME", false)?;
-        let (scans, intents) = self.scans(store, path)?;
+        let (scans, intents) = self.scans(store, path, times.len())?;
         let (partition, window, channel_width_hz) = self.partition(store, path)?;
         let window = self.window(window, &partition, channel_width_hz)?;
-        let processor = self.processor(attributes);
-        let field_names = strings(store, &format!("{path}/field_name"))?;
-        if field_names.len() != times.len()
-            || scans
-                .as_ref()
-                .is_some_and(|scans| scans.len() != times.len())
-        {
-            return Err(invalid("field_name and scan_name are not one per time"));
-        }
+        let processor = self.processor(attributes)?;
+        let field_names = typed_strings(
+            store,
+            &format!("{path}/field_name"),
+            &["time"],
+            Some(&[times.len() as u64]),
+        )?;
         let cube = [
             times.len(),
             baselines.len(),
@@ -289,8 +304,18 @@ impl Msv4Observation {
             profile.only_group(),
             self.open.omit_owned_flag_versions,
         )? {
-            let uvw = format!("{path}/{}", record.uvw);
-            let uvw_frame = direction_frame(open_array(store, &uvw)?.attributes(), "UVW")?;
+            let uvw_path = format!("{path}/{}", record.uvw);
+            let uvw = open_array(store, &uvw_path)?;
+            require_layout(&uvw, &uvw_path, "float64", &UVW)?;
+            let expected_uvw = [cube[0] as u64, cube[1] as u64, 3];
+            if uvw.shape() != expected_uvw {
+                return Err(invalid(format!(
+                    "{uvw_path} has shape {:?}, not {expected_uvw:?}",
+                    uvw.shape()
+                )));
+            }
+            require_units(uvw.attributes(), "m", "UVW")?;
+            let uvw_frame = direction_frame(uvw.attributes(), "UVW")?;
             let key = (record.field_and_source.clone(), uvw_frame);
             let fields = match contexts.iter().find(|(known, _)| *known == key) {
                 Some((_, fields)) => fields.clone(),
@@ -305,7 +330,7 @@ impl Msv4Observation {
                     fields
                 }
             };
-            let arrays = open_group(store, path, record, cube, fields, uvw_frame)?;
+            let arrays = open_group(store, path, record, cube, uvw, fields, uvw_frame)?;
             entries.push(DataGroupEntry {
                 name: arrays.record.name.clone(),
                 visibilities: arrays.record.correlated_data.clone(),
@@ -366,13 +391,19 @@ impl Msv4Observation {
         &mut self,
         store: &Arc<ReadStore>,
         path: &str,
+        antenna_count: usize,
         attributes: &serde_json::Map<String, serde_json::Value>,
         profile: OpeningProfile,
     ) -> Result<ObservationId, ObservationError> {
-        let telescope = strings(store, &format!("{path}/antenna_xds/telescope_name"))?
-            .into_iter()
-            .next()
-            .unwrap_or_default();
+        let telescope = typed_strings(
+            store,
+            &format!("{path}/antenna_xds/telescope_name"),
+            &["antenna_name"],
+            Some(&[antenna_count as u64]),
+        )?
+        .into_iter()
+        .next()
+        .unwrap_or_default();
         let info = attributes.get("observation_info");
         let uid = |key: &str| {
             info.and_then(|info| info.get(key))
@@ -418,9 +449,7 @@ impl Msv4Observation {
                 observations.push(entry);
                 observations.len() - 1
             });
-        Ok(ObservationId(
-            u32::try_from(index).expect("few observations"),
-        ))
+        Ok(ObservationId(id_u32(index, "observations")?))
     }
 
     /// Whether a partition records effective integration time for its samples.
@@ -458,11 +487,11 @@ impl Msv4Observation {
     ) -> Result<WindowId, ObservationError> {
         let windows = &self.catalogue.windows;
         let Some(index) = windows.iter().position(|known| known.name == entry.name) else {
-            let window = WindowId(u32::try_from(windows.len()).expect("few windows"));
+            let window = WindowId(id_u32(windows.len(), "windows")?);
             self.catalogue_mut().windows.push(entry);
             return Ok(window);
         };
-        let window = WindowId(u32::try_from(index).expect("few windows"));
+        let window = WindowId(id_u32(index, "windows")?);
         let (dataset, previous) = self
             .datasets
             .iter()
@@ -491,8 +520,10 @@ impl Msv4Observation {
     fn processor(
         &mut self,
         attributes: &serde_json::Map<String, serde_json::Value>,
-    ) -> Option<ProcessorId> {
-        let info = attributes.get("processor_info")?;
+    ) -> Result<Option<ProcessorId>, ObservationError> {
+        let Some(info) = attributes.get("processor_info") else {
+            return Ok(None);
+        };
         let text = |key: &str| {
             info.get(key)
                 .and_then(serde_json::Value::as_str)
@@ -511,7 +542,7 @@ impl Msv4Observation {
                 processors.push(entry);
                 processors.len() - 1
             });
-        Some(ProcessorId(u32::try_from(index).expect("few processors")))
+        Ok(Some(ProcessorId(id_u32(index, "processors")?)))
     }
 
     /// The partition's spectral window and correlations, the window's
@@ -522,46 +553,57 @@ impl Msv4Observation {
         store: &Arc<ReadStore>,
         path: &str,
     ) -> Result<(PartitionEntry, WindowEntry, f64), ObservationError> {
-        let (frequencies_hz, attributes) = main_axis(store, path, "frequency")?;
-        let reference_frequency = attributes
-            .get("reference_frequency")
-            .map(|quantity| {
-                let of = "frequency.reference_frequency";
-                let frame = match quantity.get("attrs").and_then(serde_json::Value::as_object) {
-                    Some(attrs) => frequency_frame(attrs, of)?,
-                    None => return Err(invalid(format!("{of} has no attributes"))),
-                };
-                quantity
+        let (frequencies_hz, (reference_frequency, frequency_frame, channel_width, name)) =
+            main_axis(store, path, "frequency", |attributes| {
+                let reference_frequency = attributes
+                    .get("reference_frequency")
+                    .map(|quantity| {
+                        let of = "frequency.reference_frequency";
+                        let frame =
+                            match quantity.get("attrs").and_then(serde_json::Value::as_object) {
+                                Some(attrs) => frequency_frame(attrs, of)?,
+                                None => return Err(invalid(format!("{of} has no attributes"))),
+                            };
+                        quantity
+                            .get("data")
+                            .and_then(serde_json::Value::as_f64)
+                            .filter(|hz| hz.is_finite())
+                            .map(|hz| MFrequency::new(hz, frame))
+                            .ok_or_else(|| invalid(format!("{of} has no value")))
+                    })
+                    .transpose()?;
+                let frequency_frame = frequency_frame(attributes, "frequency")?;
+                let width = attributes
+                    .get("channel_width")
+                    .ok_or_else(|| invalid("frequency has no channel_width"))?;
+                if width
+                    .get("attrs")
+                    .and_then(|attrs| attrs.get("units"))
+                    .and_then(serde_json::Value::as_str)
+                    != Some("Hz")
+                {
+                    return Err(invalid("frequency.channel_width is not in Hz"));
+                }
+                let channel_width = width
                     .get("data")
                     .and_then(serde_json::Value::as_f64)
-                    .map(|hz| MFrequency::new(hz, frame))
-                    .ok_or_else(|| invalid(format!("{of} has no value")))
-            })
-            .transpose()?;
-        let frequency_frame = frequency_frame(&attributes, "frequency")?;
-        let width = attributes
-            .get("channel_width")
-            .ok_or_else(|| invalid("frequency has no channel_width"))?;
-        if width
-            .get("attrs")
-            .and_then(|attrs| attrs.get("units"))
-            .and_then(serde_json::Value::as_str)
-            != Some("Hz")
-        {
-            return Err(invalid("frequency.channel_width is not in Hz"));
-        }
-        let channel_width = width
-            .get("data")
-            .and_then(serde_json::Value::as_f64)
-            .ok_or_else(|| invalid("frequency.channel_width has no value"))?;
-        let correlations = strings(store, &format!("{path}/polarization"))?
-            .iter()
-            .map(|label| {
-                Correlation::from_label(label)
-                    .ok_or_else(|| invalid(format!("unknown polarization {label}")))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let name = text(&attributes, "spectral_window_name", "frequency")?.to_string();
+                    .filter(|hz| hz.is_finite())
+                    .ok_or_else(|| invalid("frequency.channel_width has no value"))?;
+                let name = text(attributes, "spectral_window_name", "frequency")?.to_string();
+                Ok((reference_frequency, frequency_frame, channel_width, name))
+            })?;
+        let correlations = typed_strings(
+            store,
+            &format!("{path}/polarization"),
+            &["polarization"],
+            None,
+        )?
+        .iter()
+        .map(|label| {
+            Correlation::from_label(label)
+                .ok_or_else(|| invalid(format!("unknown polarization {label}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
         // XRADIO's frequency coordinate states the reference frequency; the
         // other members of an MSv2 window it does not carry.
         let window = WindowEntry {
@@ -599,11 +641,16 @@ impl Msv4Observation {
         &mut self,
         store: &Arc<ReadStore>,
         path: &str,
+        expected_times: usize,
     ) -> Result<(Option<Vec<ScanId>>, Vec<String>), ObservationError> {
         let variable = format!("{path}/scan_name");
         let Some(array) = optional_array(store, &variable)? else {
             return Ok((None, Vec::new()));
         };
+        require_layout(&array, &variable, "fixed_length_utf32", &["time"])?;
+        if array.shape() != [expected_times as u64] {
+            return Err(invalid("field_name and scan_name are not one per time"));
+        }
         let names = array_strings(&array)?;
         let mut intents: Vec<String> = array
             .attributes()
@@ -639,9 +686,9 @@ impl Msv4Observation {
                         scans[index].intents.push(intent.clone());
                     }
                 }
-                ScanId(u32::try_from(index).expect("few scans"))
+                Ok(ScanId(id_u32(index, "scans")?))
             })
-            .collect();
+            .collect::<Result<Vec<_>, ObservationError>>()?;
         Ok((Some(ids), intents))
     }
 
@@ -659,20 +706,33 @@ impl Msv4Observation {
         (times, per_time): (&[f64], &[String]),
         (uvw_frame, window): (DirectionRef, WindowId),
     ) -> Result<Vec<FieldId>, ObservationError> {
-        let group = Group::open(store.clone(), path).map_err(storage)?;
-        if text(group.attributes(), "type", path)? == ephemeris::EPHEMERIS_DATASET {
-            return self.moving_fields(store, path, (times, per_time), uvw_frame);
+        let group = open_group_v3(store, path)?;
+        match text(group.attributes(), "type", path)? {
+            ephemeris::EPHEMERIS_DATASET => {
+                return self.moving_fields(store, path, (times, per_time), uvw_frame);
+            }
+            "field_and_source" => {}
+            other => return Err(invalid(format!("{path} has unexpected type {other}"))),
         }
-        let names = strings(store, &format!("{path}/field_name"))?;
-        let sources = strings(store, &format!("{path}/source_name"))?;
+        let names = typed_strings(store, &format!("{path}/field_name"), &["field_name"], None)?;
+        let mut unique_fields = HashSet::with_capacity(names.len());
+        for name in &names {
+            if !unique_fields.insert(name.as_str()) {
+                return Err(invalid(format!("{path} contains duplicate field {name:?}")));
+            }
+        }
+        let sources = typed_strings(
+            store,
+            &format!("{path}/source_name"),
+            &["field_name"],
+            Some(&[names.len() as u64]),
+        )?;
         let fixed = super::sources::fixed_fields(store, path, names.len(), window, uvw_frame)?;
-        let mut indices = Vec::new();
+        let mut indices = Vec::with_capacity(names.len());
         for ((row, name), (phase_centre, record)) in names.iter().enumerate().zip(fixed) {
             // XRADIO's placeholder for an absent source is none.
-            let source_name = sources
-                .get(row)
-                .filter(|name| !super::is_unknown_source(name))
-                .cloned();
+            let source_name =
+                (!super::is_unknown_source(&sources[row])).then(|| sources[row].clone());
             let source = source_name.as_deref().map(|source| {
                 super::sources::add(&mut self.catalogue_mut().sources, source, record)
             });
@@ -703,7 +763,7 @@ impl Msv4Observation {
                     fields.len() - 1
                 }
             };
-            indices.push(FieldId(u32::try_from(index).expect("few fields")));
+            indices.push(FieldId(id_u32(index, "fields")?));
         }
         per_time
             .iter()
@@ -797,7 +857,7 @@ impl Msv4Observation {
                 });
                 fields.len() - 1
             });
-            indices.push(FieldId(u32::try_from(index).expect("few fields")));
+            indices.push(FieldId(id_u32(index, "fields")?));
         }
         Ok(moving
             .per_time
@@ -820,21 +880,22 @@ pub(super) fn same_field(a: &FieldEntry, b: &FieldEntry) -> bool {
 }
 
 /// Open data group `record`'s variables, checking their types, dimensions
-/// and shapes; `fields` are its times' fields and `effective` its UVW
-/// frame, checked against its fields' already.
+/// and shapes; `uvw` is already validated, `fields` are its times' fields
+/// and `effective` its UVW frame.
 fn open_group(
     store: &Arc<ReadStore>,
     path: &str,
     record: DataGroupRecord,
     cube: [usize; 4],
+    uvw: Array<ReadStore>,
     fields: Vec<FieldId>,
     effective: DirectionRef,
 ) -> Result<GroupArrays, ObservationError> {
-    let open = |name: &str, data_type: &str, dimensions: &[&str], shape: &[usize]| {
+    let expected: [u64; 4] = cube.map(|n| n as u64);
+    let open = |name: &str, data_type: &str| {
         let variable = format!("{path}/{name}");
         let array = open_array(store, &variable)?;
-        require_layout(&array, &variable, data_type, dimensions)?;
-        let expected: Vec<u64> = shape.iter().map(|n| *n as u64).collect();
+        require_layout(&array, &variable, data_type, &CUBE)?;
         if array.shape() != expected {
             return Err(invalid(format!(
                 "{variable} has shape {:?}, not {expected:?}",
@@ -843,11 +904,9 @@ fn open_group(
         }
         Ok(array)
     };
-    let values = open(&record.correlated_data, "complex64", &CUBE, &cube)?;
-    let flags = open(&record.flag, "bool", &CUBE, &cube)?;
-    let weights = open(&record.weight, "float32", &CUBE, &cube)?;
-    let uvw = open(&record.uvw, "float64", &UVW, &[cube[0], cube[1], 3])?;
-    require_units(uvw.attributes(), "m", "UVW")?;
+    let values = open(&record.correlated_data, "complex64")?;
+    let flags = open(&record.flag, "bool")?;
+    let weights = open(&record.weight, "float32")?;
     Ok(GroupArrays {
         record,
         values,
@@ -881,7 +940,7 @@ fn visibility_group(
     store: &Arc<ReadStore>,
     path: &str,
 ) -> Result<Group<ReadStore>, ObservationError> {
-    let group = Group::open(store.clone(), path).map_err(storage)?;
+    let group = open_group_v3(store, path)?;
     if text(group.attributes(), "type", path)? != "visibility" {
         return Err(ObservationError::Unsupported {
             what: "an MSv4 dataset other than a visibility dataset",
@@ -965,7 +1024,7 @@ pub(super) fn dataset_antennas(
     let order = merge_orders(ranks, |rank| *rank);
     let mut id = vec![AntennaId(0); first.len()];
     for (index, rank) in order.iter().enumerate() {
-        id[*rank] = AntennaId(u32::try_from(index).expect("few antennas"));
+        id[*rank] = AntennaId(id_u32(index, "antennas")?);
     }
     let mut entries: Vec<Option<AntennaEntry>> = first.into_iter().map(Some).collect();
     let antennas = order
@@ -1005,106 +1064,34 @@ fn baselines(
         ids.entry(name.as_str()).or_insert(*id);
     }
     let baseline_antenna = |which: &str| -> Result<Vec<AntennaId>, ObservationError> {
-        strings(store, &format!("{path}/baseline_antenna{which}_name"))?
-            .iter()
-            .map(|name| {
-                ids.get(name.as_str()).copied().ok_or_else(|| {
-                    invalid(format!("baseline antenna {name} is not in antenna_xds"))
-                })
-            })
-            .collect()
+        typed_strings(
+            store,
+            &format!("{path}/baseline_antenna{which}_name"),
+            &["baseline_id"],
+            None,
+        )?
+        .iter()
+        .map(|name| {
+            ids.get(name.as_str())
+                .copied()
+                .ok_or_else(|| invalid(format!("baseline antenna {name} is not in antenna_xds")))
+        })
+        .collect()
     };
-    Ok(baseline_antenna("1")?
+    let first = baseline_antenna("1")?;
+    let second = baseline_antenna("2")?;
+    if first.len() != second.len() {
+        return Err(invalid(format!(
+            "{path} baseline_antenna1_name ({}) and baseline_antenna2_name ({}) disagree in length",
+            first.len(),
+            second.len()
+        )));
+    }
+    Ok(first
         .into_iter()
-        .zip(baseline_antenna("2")?)
+        .zip(second)
         .map(|(antenna1, antenna2)| OrderedBaseline { antenna1, antenna2 })
         .collect())
-}
-
-/// The items of `lists`, each once (by `key`), in an order that keeps each
-/// list's: a topological order of the lists' successions, the item first
-/// seen first among those free to come next. Lists that disagree (neither
-/// converter writes them) are reconciled the same way: when none is free,
-/// the earliest seen item left goes next, which need not lie on the cycle
-/// and may break more of the lists' order than the cycle requires.
-fn merge_orders<T, K: Eq + std::hash::Hash>(lists: Vec<Vec<T>>, key: impl Fn(&T) -> K) -> Vec<T> {
-    let mut index: HashMap<K, usize> = HashMap::new();
-    let mut items: Vec<Option<T>> = Vec::new();
-    let mut ranks: Vec<Vec<usize>> = Vec::with_capacity(lists.len());
-    for list in lists {
-        let mut ranked = Vec::with_capacity(list.len());
-        for item in list {
-            let next = items.len();
-            let rank = *index.entry(key(&item)).or_insert(next);
-            if rank == next {
-                items.push(Some(item));
-            }
-            ranked.push(rank);
-        }
-        ranks.push(ranked);
-    }
-    let mut successors: Vec<HashSet<usize>> = vec![HashSet::new(); items.len()];
-    let mut predecessors = vec![0_usize; items.len()];
-    for ranked in &ranks {
-        for pair in ranked.windows(2) {
-            if pair[0] != pair[1] && successors[pair[0]].insert(pair[1]) {
-                predecessors[pair[1]] += 1;
-            }
-        }
-    }
-    let mut free: BinaryHeap<Reverse<usize>> = (0..items.len())
-        .filter(|item| predecessors[*item] == 0)
-        .map(Reverse)
-        .collect();
-    let mut merged = Vec::with_capacity(items.len());
-    while merged.len() < items.len() {
-        let Reverse(item) = free.pop().unwrap_or_else(|| {
-            // A cycle: the lists disagree; the earliest seen item left goes
-            // next.
-            let item = (0..items.len())
-                .find(|item| items[*item].is_some() && predecessors[*item] > 0)
-                .expect("an item is left");
-            Reverse(item)
-        });
-        let Some(value) = items[item].take() else {
-            continue;
-        };
-        predecessors[item] = 0;
-        for next in std::mem::take(&mut successors[item]) {
-            predecessors[next] = predecessors[next].saturating_sub(1);
-            if predecessors[next] == 0 && items[next].is_some() {
-                free.push(Reverse(next));
-            }
-        }
-        merged.push(value);
-    }
-    merged
-}
-
-/// Indices of the named components of a stored triple. Without an
-/// explicit coordinate, use the schema order.
-fn triple_axes(
-    store: &Arc<ReadStore>,
-    path: &str,
-    coordinate: &str,
-    [first, second, third]: [&str; 3],
-) -> Result<[usize; 3], ObservationError> {
-    let path = format!("{path}/{coordinate}");
-    let Some(axis) = optional_array(store, &path)? else {
-        return Ok([0, 1, 2]);
-    };
-    require_layout(&axis, &path, "fixed_length_utf32", &[coordinate])?;
-    if axis.shape() != [3] {
-        return Err(invalid(format!("{path} must have three labels")));
-    }
-    let labels = array_strings(&axis)?;
-    let index = |name: &str| {
-        labels
-            .iter()
-            .position(|label| label == name)
-            .ok_or_else(|| invalid(format!("{path} has no {name} component")))
-    };
-    Ok([index(first)?, index(second)?, index(third)?])
 }
 
 /// The antennas of the `antenna_xds` at `path`, with their receptors.
@@ -1112,20 +1099,34 @@ fn read_antennas(
     store: &Arc<ReadStore>,
     path: &str,
 ) -> Result<Vec<(AntennaEntry, Receptors)>, ObservationError> {
-    let names = strings(store, &format!("{path}/antenna_name"))?;
-    let stations = strings(store, &format!("{path}/station_name"))?;
-    let mounts = strings(store, &format!("{path}/mount"))?;
-    // For a window FEED states no receptors for, XRADIO and casa-rs's writer
-    // write polarization types named by the correlation products (XRADIO's
-    // schema requires them) but no receptor angles; such antennas have no
-    // receptors, as the MSv2 adapter reads that FEED.
-    let types = if has_node(store, &format!("{path}/polarization_type"))?
-        && has_node(store, &format!("{path}/ANTENNA_RECEPTOR_ANGLE"))?
-    {
-        strings(store, &format!("{path}/polarization_type"))?
-    } else {
-        Vec::new()
-    };
+    let names = typed_strings(
+        store,
+        &format!("{path}/antenna_name"),
+        &["antenna_name"],
+        None,
+    )?;
+    let mut unique_names = HashSet::with_capacity(names.len());
+    for name in &names {
+        if !unique_names.insert(name.as_str()) {
+            return Err(invalid(format!(
+                "{path} contains duplicate antenna {name:?}"
+            )));
+        }
+    }
+    let count = names.len();
+    let count_shape = [count as u64];
+    let stations = typed_strings(
+        store,
+        &format!("{path}/station_name"),
+        &["antenna_name"],
+        Some(&count_shape),
+    )?;
+    let mounts = typed_strings(
+        store,
+        &format!("{path}/mount"),
+        &["antenna_name"],
+        Some(&count_shape),
+    )?;
     let variable = format!("{path}/ANTENNA_POSITION");
     let position = open_array(store, &variable)?;
     require_layout(
@@ -1134,7 +1135,7 @@ fn read_antennas(
         "float64",
         &["antenna_name", "cartesian_pos_label"],
     )?;
-    if position.shape() != [names.len() as u64, 3] {
+    if position.shape() != [count as u64, 3] {
         return Err(invalid(format!("{variable} needs one triple per antenna")));
     }
     require_units(position.attributes(), "m", "ANTENNA_POSITION")?;
@@ -1144,29 +1145,67 @@ fn read_antennas(
         });
     }
     let [x, y, z] = triple_axes(store, path, "cartesian_pos_label", ["x", "y", "z"])?;
-    let positions: Vec<f64> = position
-        .retrieve_array_subset_opt(&position.subset_all(), &super::codec_options())
-        .map_err(storage)?;
-    let (diameters, attributes) = numbers::<f64>(store, &format!("{path}/ANTENNA_DISH_DIAMETER"))?;
-    require_units(&attributes, "m", "ANTENNA_DISH_DIAMETER")?;
-    let angles = if types.is_empty() {
+    let positions: Vec<f64> = if count == 0 {
         Vec::new()
     } else {
-        let (angles, attributes) =
-            numbers::<f64>(store, &format!("{path}/ANTENNA_RECEPTOR_ANGLE"))?;
-        require_units(&attributes, "rad", "ANTENNA_RECEPTOR_ANGLE")?;
-        angles
+        position
+            .retrieve_array_subset_opt(&position.subset_all(), &super::codec_options())
+            .map_err(storage)?
     };
-    let count = names.len();
-    let receptors = types.len() / count.max(1);
-    if [stations.len(), mounts.len(), diameters.len()] != [count; 3]
-        || types.len() != receptors * count
-        || angles.len() != receptors * count
-    {
+    if positions.iter().any(|value| !value.is_finite()) {
+        return Err(invalid(format!("{variable} contains non-finite values")));
+    }
+    let diameters = typed_f64_with_units(
+        store,
+        &format!("{path}/ANTENNA_DISH_DIAMETER"),
+        &["antenna_name"],
+        &count_shape,
+        "m",
+        "ANTENNA_DISH_DIAMETER",
+    )?;
+    if diameters.iter().any(|&diameter| diameter < 0.0) {
         return Err(invalid(format!(
-            "{path} variables disagree on the antennas"
+            "{path}/ANTENNA_DISH_DIAMETER contains negative values"
         )));
     }
+    // For a window FEED states no receptors for, XRADIO and casa-rs's writer
+    // write polarization types named by the correlation products (XRADIO's
+    // schema requires them) but no receptor angles; such antennas have no
+    // receptors, as the MSv2 adapter reads that FEED.
+    let (receptors, types, angles) = if has_node(store, &format!("{path}/polarization_type"))?
+        && has_node(store, &format!("{path}/ANTENNA_RECEPTOR_ANGLE"))?
+    {
+        let type_path = format!("{path}/polarization_type");
+        let type_array = open_array(store, &type_path)?;
+        require_layout(
+            &type_array,
+            &type_path,
+            "fixed_length_utf32",
+            &["antenna_name", "receptor_label"],
+        )?;
+        let type_shape = type_array.shape();
+        if type_shape[0] != count as u64 {
+            return Err(invalid(format!(
+                "{path} variables disagree on the antennas"
+            )));
+        }
+        let receptors = usize::try_from(type_shape[1])
+            .ok()
+            .filter(|&width| count.checked_mul(width).is_some())
+            .ok_or_else(|| invalid(format!("{type_path} shape overflows addressable memory")))?;
+        let angles = typed_f64_with_units(
+            store,
+            &format!("{path}/ANTENNA_RECEPTOR_ANGLE"),
+            &["antenna_name", "receptor_label"],
+            type_shape,
+            "rad",
+            "ANTENNA_RECEPTOR_ANGLE",
+        )?;
+        let types = array_strings(&type_array)?;
+        (receptors, types, angles)
+    } else {
+        (0, Vec::new(), Vec::new())
+    };
     Ok((0..count)
         .map(|index| {
             (
@@ -1404,75 +1443,5 @@ impl Msv4Observation {
                 .interval_s
                 .ok_or_else(|| lacks("time.integration_time"))?,
         })
-    }
-}
-
-/// A UTC instant as XRADIO writes one (`2026-10-24T16:32:07.399771`, with
-/// an optional `Z` or `+00:00`); `None` for any other form.
-fn iso_utc(text: &str) -> Option<MEpoch> {
-    let text = text
-        .strip_suffix('Z')
-        .or_else(|| text.strip_suffix("+00:00"))
-        .unwrap_or(text);
-    let (date, time) = text.split_once('T')?;
-    let mut date = date.splitn(3, '-').map(str::parse::<u32>);
-    let (year, month, day) = (date.next()?.ok()?, date.next()?.ok()?, date.next()?.ok()?);
-    let mut time = time.splitn(3, ':');
-    let (hour, minute) = (time.next()?.parse().ok()?, time.next()?.parse().ok()?);
-    let second: f64 = time.next()?.parse().ok()?;
-    // Parse the clock relative to MJD zero. Combining it with the date
-    // in one f64 would lose the fractional seconds on every rewrite.
-    let date = MvTime::from_ymd_hms_utc(i32::try_from(year).ok()?, month, day, 0, 0, 0.0)?;
-    let clock = MvTime::from_ymd_hms_utc(1858, 11, 17, hour, minute, second)?;
-    Some(MEpoch::new(
-        MjdHighPrec::new(date.as_mjd_days(), clock.as_mjd_days()),
-        EpochRef::UTC,
-    ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{iso_utc, merge_orders};
-
-    #[test]
-    fn xradio_instants_read_as_utc_and_others_as_none() {
-        let mjd = |text: &str| iso_utc(text).map(|epoch| epoch.value().as_mjd());
-        assert_eq!(mjd("1858-11-17T00:00:00.000000"), Some(0.0));
-        let afternoon = mjd("2026-10-24T16:32:07.399771").expect("an instant");
-        let expected = 61_337.0 + (16.0 * 3600.0 + 32.0 * 60.0 + 7.399_771) / 86_400.0;
-        assert!(
-            (afternoon - expected).abs() < 1e-9,
-            "{afternoon} against {expected}"
-        );
-        assert_eq!(mjd("2026-10-24T16:32:07Z"), mjd("2026-10-24T16:32:07"));
-        assert_eq!(mjd("2026-10-24T16:32:07+00:00"), mjd("2026-10-24T16:32:07"));
-        assert_eq!(mjd("2026-10-24T16:32:07+02:00"), None);
-        assert_eq!(mjd("24 Oct 2026"), None);
-    }
-
-    fn merged(lists: &[&[&str]]) -> Vec<String> {
-        let lists = lists
-            .iter()
-            .map(|list| list.iter().map(ToString::to_string).collect())
-            .collect();
-        merge_orders(lists, Clone::clone)
-    }
-
-    #[test]
-    fn merged_antennas_keep_every_datasets_order() {
-        // The first dataset lacks a middle antenna the second places.
-        assert_eq!(
-            merged(&[&["W08", "W16", "W32"], &["W08", "W16", "W24", "W32"]]),
-            ["W08", "W16", "W24", "W32"]
-        );
-        // Disjoint datasets keep the order they are seen in.
-        assert_eq!(merged(&[&["A", "B"], &["C", "D"]]), ["A", "B", "C", "D"]);
-        // Chains across datasets: B < C only through the third.
-        assert_eq!(
-            merged(&[&["A", "C"], &["B", "D"], &["A", "B", "C"]]),
-            ["A", "B", "C", "D"]
-        );
-        // Disagreeing lists still give each item once.
-        assert_eq!(merged(&[&["A", "B"], &["B", "A"]]), ["A", "B"]);
     }
 }

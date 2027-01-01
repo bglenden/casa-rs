@@ -16,7 +16,8 @@ fn open_read_locked_table(path: &Path, attempts: u32) -> Result<(Table, bool), I
         LockOptions::new(LockMode::AutoLocking),
         attempts,
     )?;
-    Ok((table, false))
+    let advisory_locks = table.lock_options().is_none();
+    Ok((table, advisory_locks))
 }
 
 impl AnyPagedImage {
@@ -63,9 +64,15 @@ impl<T: ImagePixel> PagedImage<T> {
         max_cache_bytes: usize,
         advisory_locks: bool,
     ) -> Result<Self, ImageError> {
-        let tiled_io = Self::open_tiled_io(&path, max_cache_bytes)
-            .ok()
-            .map(RefCell::new);
+        let tiled_io = if Self::tiled_map_sequence(&table).is_some() {
+            Some(RefCell::new(Self::open_tiled_map(
+                &path,
+                &table,
+                max_cache_bytes,
+            )?))
+        } else {
+            None
+        };
         let mut image = Self::from_disk(path, table, tiled_io, max_cache_bytes)?;
         image.advisory_locks = advisory_locks;
         Ok(image)
@@ -103,7 +110,11 @@ impl<T: ImagePixel> PagedImage<T> {
             return Ok(());
         }
         if self.has_lock(LockType::Write) {
-            if self.pending_tile_writes || self.table.holds_unflushed_changes() {
+            if self.pending_tile_writes
+                || self.table.holds_unflushed_changes()
+                || !self.temp_masks.is_empty()
+                || !self.temp_history.is_empty()
+            {
                 self.save()?;
             }
             self.table.publish_writes()?;
@@ -129,17 +140,101 @@ impl<T: ImagePixel> PagedImage<T> {
 
     fn refresh_image_cache(&mut self) -> Result<(), ImageError> {
         let (coords, units) = Self::read_table_metadata(&self.table)?;
-        if let (Some(path), Some(tile)) = (&self.path, &mut self.tiled_io) {
-            let refreshed = Self::open_tiled_io(path, self.max_cache_bytes.get())?;
-            self.shape = refreshed.cube_shape().to_vec();
-            self.tile_shape = refreshed.tile_shape().to_vec();
-            *tile.get_mut() = refreshed;
-        } else {
-            self.shape = Self::map_column_shape(&self.table)?;
-        }
+        let (shape, tile_shape, tiled_io) = match &self.path {
+            Some(path) if Self::tiled_map_sequence(&self.table).is_some() => {
+                let refreshed =
+                    Self::open_tiled_map(path, &self.table, self.max_cache_bytes.get())?;
+                let shape = refreshed.cube_shape().to_vec();
+                let tile_shape = refreshed.tile_shape().to_vec();
+                (shape, tile_shape, Some(RefCell::new(refreshed)))
+            }
+            _ => {
+                Self::validate_map_type(Self::map_column_primitive_type(&self.table, None)?)?;
+                let shape = Self::map_column_shape(&self.table)?;
+                let tile_shape = casa_lattices::TiledShape::new(shape.clone(), T::ELEM_SIZE)?
+                    .tile_shape()
+                    .to_vec();
+                (shape, tile_shape, None)
+            }
+        };
+        self.shape = shape;
+        self.tile_shape = tile_shape;
+        self.tiled_io = tiled_io;
         self.coords = coords;
         self.units = units;
         self.persistent_masks.get_mut().clear();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_coordinates::CoordinateSystem;
+    use casa_core::{ArrayD, ArrayValue, PrimitiveType, RecordField, RecordValue, Value};
+    use casa_tables::{ColumnSchema, DataManagerKind, TableSchema};
+    use ndarray::IxDyn;
+
+    #[test]
+    fn open_with_lock_propagates_corrupt_tiled_storage_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corrupt.image");
+        let mut created =
+            PagedImage::<f32>::create(vec![4, 4], CoordinateSystem::new(), &path).unwrap();
+        created.save().unwrap();
+        drop(created);
+        // Truncate the tiled payload so TiledArrayStorage::open_with_cache fails.
+        std::fs::write(path.join("table.f0_TSM0"), b"").unwrap();
+        let err = AnyPagedImage::open_with_lock(&path, 1).unwrap_err();
+        assert!(matches!(err, ImageError::Io(_)), "{err:?}");
+    }
+
+    #[test]
+    fn refresh_image_cache_updates_non_tiled_shape_and_tile_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shape_refresh.image");
+        let write_tiled_shape = |shape: &[usize], val: f32| {
+            let mut table = Table::with_schema(
+                TableSchema::new(vec![ColumnSchema::array_fixed(
+                    "map",
+                    PrimitiveType::Float32,
+                    shape.to_vec(),
+                )])
+                .unwrap(),
+            );
+            table
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "map",
+                    Value::Array(ArrayValue::Float32(ArrayD::from_elem(IxDyn(shape), val))),
+                )]))
+                .unwrap();
+            table
+                .save(
+                    TableOptions::new(&path)
+                        .with_data_manager(DataManagerKind::TiledShapeStMan)
+                        .with_tile_shape(vec![2, 2, 1]),
+                )
+                .unwrap();
+        };
+
+        write_tiled_shape(&[4, 4], 1.0);
+        let mut reader = PagedImage::<f32>::open_read_locked_with_cache(&path, 0).unwrap();
+        assert_eq!(reader.shape(), &[4, 4]);
+        reader.unlock().unwrap();
+
+        // Rewrite with a larger shape and bump lock sync data.
+        write_tiled_shape(&[6, 8], 2.5);
+        assert!(reader.lock(LockType::Read, 1).unwrap());
+        assert_eq!(reader.shape(), &[6, 8]);
+        assert_eq!(reader.tile_shape().len(), 2);
+        assert!(
+            reader
+                .tile_shape()
+                .iter()
+                .zip(reader.shape())
+                .all(|(&t, &d)| t > 0 && t <= d)
+        );
+        assert_eq!(reader.get_at(&[5, 7]).unwrap(), 2.5);
+        reader.unlock().unwrap();
     }
 }

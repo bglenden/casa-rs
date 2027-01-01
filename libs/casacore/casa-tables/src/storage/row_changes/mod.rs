@@ -94,6 +94,11 @@ impl<'a> StagedEdit<'a> {
         rows: Rows<'_>,
         caller_modified_descriptor: bool,
     ) -> Result<Self, StorageError> {
+        if dat.table_desc.columns.len() != dat.column_set.columns.len() {
+            return Err(StorageError::FormatMismatch(
+                "table descriptor and column set lengths disagree".into(),
+            ));
+        }
         let new_rows = rows.len(old_rows)?;
         let mut edit = Self::new(table)?;
         edit.preserve_file_identity =
@@ -133,8 +138,7 @@ impl<'a> StagedEdit<'a> {
         let mut descriptor_dirty = caller_modified_descriptor
             || !matches!(rows, Rows::ReplaceColumns(_))
             || dat.nrrow != new_rows
-            || dat.column_set.nrrow != new_rows
-            || !updated_manager_data.is_empty();
+            || dat.column_set.nrrow != new_rows;
         for (mgr_idx, bytes) in updated_manager_data {
             if dat.column_set.data_managers[mgr_idx].data != bytes {
                 dat.column_set.data_managers[mgr_idx].data = bytes;
@@ -230,6 +234,7 @@ impl<'a> StagedEdit<'a> {
                     .any(|column| column.is_array && !column.shape.is_empty());
                 if replacing
                     || defined
+                    || override_values
                     || (fixed
                         && matches!(
                             manager.type_name.as_str(),
@@ -367,6 +372,12 @@ impl<'a> StagedEdit<'a> {
         let mut existing = CompositeStorage
             .load_plain_selected_columns(self.table, dat, &names, Some(old_rows))?
             .rows;
+        if existing.len() as u64 != old_rows {
+            return Err(StorageError::FormatMismatch(format!(
+                "loaded {} existing rows, expected {old_rows}",
+                existing.len()
+            )));
+        }
         let project = |record: &RecordValue, defaults: &RecordValue| {
             RecordValue::new(
                 names
@@ -382,6 +393,11 @@ impl<'a> StagedEdit<'a> {
         };
         match *rows {
             Rows::Append { count, defaults } => {
+                existing.try_reserve(count).map_err(|_| {
+                    StorageError::FormatMismatch(format!(
+                        "appending {count} rows exceeds available memory"
+                    ))
+                })?;
                 existing.extend(std::iter::repeat_n(project(defaults, defaults), count));
                 Ok(existing)
             }
@@ -411,6 +427,13 @@ impl<'a> StagedEdit<'a> {
             Rows::ReplaceColumns(values) => {
                 for name in names {
                     if let Some(cells) = values.get(name) {
+                        if cells.len() != existing.len() {
+                            return Err(StorageError::FormatMismatch(format!(
+                                "column {name} has {} replacement cells for {} rows",
+                                cells.len(),
+                                existing.len()
+                            )));
+                        }
                         for (row, cell) in existing.iter_mut().zip(cells) {
                             match cell {
                                 Some(value) => row.upsert(name, value.clone()),
@@ -425,16 +448,84 @@ impl<'a> StagedEdit<'a> {
             }
             Rows::Keep(kept) => {
                 let mut original = existing.into_iter();
-                let mut next = 0;
-                let mut result = Vec::with_capacity(kept.len());
+                let mut next = 0usize;
+                let mut result = Vec::new();
+                result.try_reserve_exact(kept.len()).map_err(|_| {
+                    StorageError::FormatMismatch("retained row buffer exceeds memory".into())
+                })?;
                 for &row in kept {
-                    result.push(original.nth(row - next).ok_or_else(|| {
+                    let step = row.checked_sub(next).ok_or_else(|| {
+                        StorageError::FormatMismatch("retained rows must strictly increase".into())
+                    })?;
+                    result.push(original.nth(step).ok_or_else(|| {
                         StorageError::FormatMismatch(format!("missing row {row} during remove"))
                     })?);
-                    next = row + 1;
+                    next = row.checked_add(1).ok_or_else(|| {
+                        StorageError::FormatMismatch("retained row index overflow".into())
+                    })?;
                 }
                 Ok(result)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::table_control::{TableDatResult, read_table_dat_dispatch};
+    use crate::{ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema};
+    use casa_core::PrimitiveType;
+
+    fn plain_table(dir: &Path) -> TableDatContents {
+        let schema =
+            TableSchema::new(vec![ColumnSchema::scalar("ID", PrimitiveType::Int32)]).unwrap();
+        let mut table = Table::with_schema(schema);
+        for v in [10, 20, 30] {
+            table
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "ID",
+                    Value::Scalar(ScalarValue::Int32(v)),
+                )]))
+                .unwrap();
+        }
+        table
+            .save(TableOptions::new(dir).with_data_manager(DataManagerKind::StManAipsIO))
+            .unwrap();
+        let TableDatResult::Plain(dat) =
+            read_table_dat_dispatch(&dir.join(TABLE_CONTROL_FILE)).unwrap()
+        else {
+            panic!("expected plain table");
+        };
+        dat
+    }
+
+    #[test]
+    fn keep_rejects_unsorted_duplicate_and_usize_max_without_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        let dat = plain_table(dir.path());
+        for bad in [&[2usize, 1][..], &[1, 1], &[usize::MAX]] {
+            let err = StagedEdit::stage(dir.path(), dat.clone(), 3, Rows::Keep(bad));
+            assert!(
+                matches!(err, Err(StorageError::FormatMismatch(_))),
+                "bad={bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn replace_columns_rejects_mismatched_length_and_descriptor_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut dat = plain_table(dir.path());
+        let short = BTreeMap::from([(
+            "ID".to_string(),
+            vec![Some(Value::Scalar(ScalarValue::Int32(99)))],
+        )]);
+        let err = StagedEdit::stage(dir.path(), dat.clone(), 3, Rows::ReplaceColumns(&short));
+        assert!(matches!(err, Err(StorageError::FormatMismatch(_))));
+
+        dat.column_set.columns.pop();
+        let err = StagedEdit::stage(dir.path(), dat, 3, Rows::Keep(&[0]));
+        assert!(matches!(err, Err(StorageError::FormatMismatch(_))));
     }
 }

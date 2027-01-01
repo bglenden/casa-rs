@@ -127,9 +127,12 @@ pub fn tool_scan_summary(
             let spectral_window_ids = data_description_ids
                 .iter()
                 .map(|&id| {
-                    spectral_windows.get(id as usize).copied().ok_or_else(|| {
-                        MsError::InvalidInput(format!("invalid MAIN.DATA_DESC_ID {id}"))
-                    })
+                    usize::try_from(id)
+                        .ok()
+                        .and_then(|idx| spectral_windows.get(idx).copied())
+                        .ok_or_else(|| {
+                            MsError::InvalidInput(format!("invalid MAIN.DATA_DESC_ID {id}"))
+                        })
                 })
                 .collect::<MsResult<Vec<_>>>()?;
             let summary = ToolScanSummary {
@@ -205,6 +208,20 @@ fn read_integrations(
         let state = take_integer(&mut columns, state)?;
         let times = take_double(&mut columns, time)?;
         let exposures = take_double(&mut columns, exposure)?;
+        let expected_len = rows.len();
+        if observation.len() != expected_len
+            || array.len() != expected_len
+            || scan.len() != expected_len
+            || field.len() != expected_len
+            || description.len() != expected_len
+            || state.len() != expected_len
+            || times.len() != expected_len
+            || exposures.len() != expected_len
+        {
+            return Err(MsError::InvalidInput(
+                "MAIN scan summary columns have mismatched lengths".into(),
+            ));
+        }
         for (row, time) in times.into_iter().enumerate() {
             if !time.is_finite() {
                 return Err(MsError::InvalidInput("MAIN.TIME must be finite".into()));
@@ -241,5 +258,152 @@ pub(crate) fn take_double(
         _ => Err(MsError::InvalidInput(format!(
             "MAIN.{name} must contain Float64 scalars"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::MeasurementSetBuilder;
+    use crate::schema::{SubtableId, required_columns};
+    use crate::subtable_rows::{i, row_from_defs};
+    use crate::test_helpers::default_value;
+    use casa_core::{RecordField, RecordValue, ScalarValue, Value};
+
+    fn make_ms(spw_for_ddid: &[i32]) -> MeasurementSet {
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        let ddid_defs = required_columns(SubtableId::DataDescription);
+        for &spw in spw_for_ddid {
+            let row = row_from_defs(ddid_defs, &[("SPECTRAL_WINDOW_ID", i(spw))]);
+            ms.subtable_mut(SubtableId::DataDescription)
+                .unwrap()
+                .add_row(row)
+                .unwrap();
+        }
+        ms
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_main_row(
+        ms: &mut MeasurementSet,
+        obs: i32,
+        array: i32,
+        scan: i32,
+        field: i32,
+        ddid: i32,
+        state: i32,
+        time: f64,
+        exposure: f64,
+    ) {
+        let overrides = [
+            ("OBSERVATION_ID", Value::Scalar(ScalarValue::Int32(obs))),
+            ("ARRAY_ID", Value::Scalar(ScalarValue::Int32(array))),
+            ("SCAN_NUMBER", Value::Scalar(ScalarValue::Int32(scan))),
+            ("FIELD_ID", Value::Scalar(ScalarValue::Int32(field))),
+            ("DATA_DESC_ID", Value::Scalar(ScalarValue::Int32(ddid))),
+            ("STATE_ID", Value::Scalar(ScalarValue::Int32(state))),
+            ("TIME", Value::Scalar(ScalarValue::Float64(time))),
+            ("EXPOSURE", Value::Scalar(ScalarValue::Float64(exposure))),
+        ];
+        let schema = ms.main_table().schema().unwrap().clone();
+        let fields = schema
+            .columns()
+            .iter()
+            .map(|col| {
+                let value = overrides
+                    .iter()
+                    .find(|(name, _)| *name == col.name())
+                    .map_or_else(|| default_value(col.name()), |(_, val)| val.clone());
+                RecordField::new(col.name(), value)
+            })
+            .collect();
+        ms.main_table_mut()
+            .add_row(RecordValue::new(fields))
+            .unwrap();
+    }
+
+    #[test]
+    fn empty_ms_and_empty_selection_return_empty_map() {
+        let ms = make_ms(&[0]);
+        assert!(tool_scan_summary(&ms, None).unwrap().is_empty());
+        assert!(tool_scan_summary(&ms, Some(&[])).unwrap().is_empty());
+    }
+
+    #[test]
+    fn subscans_split_on_id_order_merge_signed_zero_and_overwrite_reused_scans() {
+        let mut ms = make_ms(&[10, 20]);
+        // Array 0, scan 7: t=0 (+0.0/-0.0 merged) and t=86400 share [ddid 1, 0],
+        // then t=172800 reverses to [ddid 0, 1] starting subscan 1.
+        add_main_row(&mut ms, 0, 0, 7, 1, 1, 2, -0.0, 2.0);
+        add_main_row(&mut ms, 0, 0, 7, 0, 0, -1, 0.0, 4.0);
+        add_main_row(&mut ms, 0, 0, 7, 1, 1, 2, 86_400.0, 6.0);
+        add_main_row(&mut ms, 0, 0, 7, 0, 0, -1, 86_400.0, 8.0);
+        add_main_row(&mut ms, 0, 0, 7, 0, 0, -1, 172_800.0, 10.0);
+        add_main_row(&mut ms, 0, 0, 7, 1, 1, 2, 172_800.0, 14.0);
+        // Array 1 reuses scan 7 with 1 subscan: overwrites subscan 0, leaves subscan 1.
+        add_main_row(&mut ms, 0, 1, 7, 0, 0, -1, 259_200.0, 24.0);
+
+        let summary = tool_scan_summary(&ms, None).unwrap();
+        let scan7 = &summary[&7];
+        assert_eq!(scan7.len(), 2);
+        assert_eq!(
+            scan7[0],
+            ToolScanSummary {
+                begin_day: 3.0,
+                end_day: 3.0,
+                field_id: 0,
+                state_id: -1,
+                row_count: 1,
+                mean_exposure: 24.0,
+                data_description_ids: vec![0],
+                spectral_window_ids: vec![10],
+            }
+        );
+        assert_eq!(
+            scan7[1],
+            ToolScanSummary {
+                begin_day: 2.0,
+                end_day: 2.0,
+                field_id: 0,
+                state_id: -1,
+                row_count: 2,
+                mean_exposure: 12.0,
+                data_description_ids: vec![0, 1],
+                spectral_window_ids: vec![10, 20],
+            }
+        );
+
+        // Selecting only array-0 rows with a repeated index counts repeated rows.
+        let selected = tool_scan_summary(&ms, Some(&[0, 1, 0])).unwrap();
+        let sub0 = &selected[&7][0];
+        assert_eq!(sub0.begin_day, 0.0);
+        assert_eq!(sub0.end_day, 0.0);
+        assert_eq!(sub0.row_count, 3);
+        assert!((sub0.mean_exposure - 8.0 / 3.0).abs() < 1e-12);
+        assert_eq!(sub0.data_description_ids, vec![1, 0]);
+        assert_eq!(sub0.spectral_window_ids, vec![20, 10]);
+    }
+
+    #[test]
+    fn rejects_nonfinite_time_and_invalid_ddid_while_propagating_nan_exposure() {
+        let mut bad_time = make_ms(&[0]);
+        add_main_row(&mut bad_time, 0, 0, 1, 0, 0, 0, f64::NAN, 1.0);
+        let err = tool_scan_summary(&bad_time, None).unwrap_err();
+        assert!(err.to_string().contains("MAIN.TIME must be finite"));
+
+        let mut neg_ddid = make_ms(&[0]);
+        add_main_row(&mut neg_ddid, 0, 0, 1, 0, -1, 0, 100.0, 1.0);
+        let err = tool_scan_summary(&neg_ddid, None).unwrap_err();
+        assert!(err.to_string().contains("invalid MAIN.DATA_DESC_ID -1"));
+
+        let mut oob_ddid = make_ms(&[0]);
+        add_main_row(&mut oob_ddid, 0, 0, 1, 0, 5, 0, 100.0, 1.0);
+        let err = tool_scan_summary(&oob_ddid, None).unwrap_err();
+        assert!(err.to_string().contains("invalid MAIN.DATA_DESC_ID 5"));
+
+        let mut nan_exp = make_ms(&[0]);
+        add_main_row(&mut nan_exp, 0, 0, 1, 0, 0, 0, 86_400.0, f64::NAN);
+        let summary = tool_scan_summary(&nan_exp, None).unwrap();
+        assert!(summary[&1][0].mean_exposure.is_nan());
     }
 }

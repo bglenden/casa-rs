@@ -502,13 +502,13 @@ pub struct RuntimeCandidate {
 pub struct MeasuresRuntime {
     root: PathBuf,
     provenance: Option<SnapshotProvenance>,
-    eop: OnceLock<Result<EopTable, String>>,
-    observatories: OnceLock<Result<ObservatoryCatalog, String>>,
-    sources: OnceLock<Result<SourceCatalog, String>>,
-    spectral_lines: OnceLock<Result<SpectralLineCatalog, String>>,
-    tai_utc: OnceLock<Result<TaiUtcTable, String>>,
-    igrf: OnceLock<Result<IgrfTable, String>>,
-    bounded_state: OnceLock<Result<MeasuresProviderState, String>>,
+    eop: OnceLock<Result<EopTable, MeasuresDataError>>,
+    observatories: OnceLock<Result<ObservatoryCatalog, MeasuresDataError>>,
+    sources: OnceLock<Result<SourceCatalog, MeasuresDataError>>,
+    spectral_lines: OnceLock<Result<SpectralLineCatalog, MeasuresDataError>>,
+    tai_utc: OnceLock<Result<TaiUtcTable, MeasuresDataError>>,
+    igrf: OnceLock<Result<IgrfTable, MeasuresDataError>>,
+    bounded_state: OnceLock<Result<MeasuresProviderState, MeasuresDataError>>,
 }
 
 impl MeasuresRuntime {
@@ -551,6 +551,11 @@ impl MeasuresRuntime {
             None
         };
         if let Some((current_mjd, maximum_days)) = policy.freshness {
+            if !current_mjd.is_finite() || maximum_days.is_nan() {
+                return Err(MeasuresDataError::Provenance(
+                    "freshness parameters must be finite".to_string(),
+                ));
+            }
             let provenance = provenance.as_ref().ok_or_else(|| {
                 MeasuresDataError::Provenance("freshness requires installed provenance".to_string())
             })?;
@@ -593,13 +598,17 @@ impl MeasuresRuntime {
                 source: "$CASA_RS_MEASURESPATH",
             });
         }
-        let path = default_measures_path()?;
-        if candidates.iter().all(|candidate| candidate.path != path) {
-            candidates.push(RuntimeCandidate {
-                complete: measures_tree_complete(&path),
-                path,
-                source: "~/.casa/data",
-            });
+        match default_measures_path() {
+            Ok(path) if candidates.iter().all(|candidate| candidate.path != path) => {
+                candidates.push(RuntimeCandidate {
+                    complete: measures_tree_complete(&path),
+                    path,
+                    source: "~/.casa/data",
+                });
+            }
+            Ok(_) => {}
+            Err(error) if candidates.is_empty() => return Err(error),
+            Err(_) => {}
         }
         Ok(candidates)
     }
@@ -626,13 +635,9 @@ impl MeasuresRuntime {
     /// `OnceLock` values, so later scientific calls cannot grow retained cache
     /// state behind a bounded operation's admission decision.
     pub fn prepare_bounded_state(&self) -> Result<MeasuresProviderState, MeasuresDataError> {
-        match self.bounded_state.get_or_init(|| {
-            self.build_bounded_state()
-                .map_err(|error| error.to_string())
-        }) {
-            Ok(state) => Ok(*state),
-            Err(error) => Err(MeasuresDataError::TableRead(error.clone())),
-        }
+        self.bounded_state
+            .get_or_init(|| self.build_bounded_state())
+            .clone()
     }
 
     fn build_bounded_state(&self) -> Result<MeasuresProviderState, MeasuresDataError> {
@@ -738,7 +743,7 @@ impl MeasuresRuntime {
     }
 
     fn tai_utc(&self) -> Result<&TaiUtcTable, MeasuresDataError> {
-        cached(&self.tai_utc, || load_tai_utc_from(&self.root))
+        cached(&self.tai_utc, || tai_utc::load_tai_utc_from(&self.root))
     }
 
     fn igrf(&self) -> Result<&IgrfTable, MeasuresDataError> {
@@ -884,12 +889,12 @@ impl ScientificStateHasher {
 }
 
 fn cached<T>(
-    cell: &OnceLock<Result<T, String>>,
+    cell: &OnceLock<Result<T, MeasuresDataError>>,
     load: impl FnOnce() -> Result<T, MeasuresDataError>,
 ) -> Result<&T, MeasuresDataError> {
-    match cell.get_or_init(|| load().map_err(|error| error.to_string())) {
+    match cell.get_or_init(load) {
         Ok(value) => Ok(value),
-        Err(error) => Err(MeasuresDataError::TableRead(error.clone())),
+        Err(error) => Err(error.clone()),
     }
 }
 
@@ -990,13 +995,14 @@ fn configured_measures_path() -> Option<PathBuf> {
 /// `CASA_RS_MEASURESPATH` and the conventional runtime directory. The caller
 /// opens the table and reports any missing or invalid files.
 pub fn discover_vla_gaincurve_table() -> Option<PathBuf> {
-    if let Ok(path) = std::env::var("CASA_RS_VLA_GAINCURVES") {
-        return Some(PathBuf::from(path));
-    }
-    let root = std::env::var(DEFAULT_MEASURES_ENV)
-        .map(PathBuf::from)
+    if let Some(path) = std::env::var("CASA_RS_VLA_GAINCURVES")
         .ok()
-        .or_else(|| default_measures_path().ok())?;
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+    {
+        return Some(path);
+    }
+    let root = configured_measures_path().or_else(|| default_measures_path().ok())?;
     Some(root.join("nrao/VLA/GainCurves"))
 }
 
@@ -1005,18 +1011,18 @@ pub fn discover_vla_gaincurve_table() -> Option<PathBuf> {
 /// precedence over `CASA_RS_MEASURESPATH` and the conventional runtime
 /// directory.
 pub fn discover_vla_surface_file() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("CASARS_EP_VLA_SURFACE") {
-        return Some(PathBuf::from(path));
+    if let Some(path) = std::env::var_os("CASARS_EP_VLA_SURFACE")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+    {
+        return Some(path);
     }
     let relative = "nrao/VLA/VLA.surface";
-    [
-        std::env::var_os(DEFAULT_MEASURES_ENV).map(PathBuf::from),
-        default_measures_path().ok(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|root| root.join(relative))
-    .find(|path| path.is_file())
+    [configured_measures_path(), default_measures_path().ok()]
+        .into_iter()
+        .flatten()
+        .map(|root| root.join(relative))
+        .find(|path| path.is_file())
 }
 
 fn default_measures_path() -> Result<PathBuf, MeasuresDataError> {
@@ -1043,7 +1049,7 @@ fn measures_tree_complete(root: &Path) -> bool {
                 && root
                     .join(relative)
                     .read_dir()
-                    .map(|mut entries| entries.next().is_some())
+                    .map(|mut entries| matches!(entries.next(), Some(Ok(_))))
                     .unwrap_or(false)
         })
 }
@@ -1066,12 +1072,16 @@ pub(crate) fn discover_complete_root() -> Result<PathBuf, MeasuresDataError> {
         }
         checked.push(path);
     }
-    let path = default_measures_path()?;
-    if !checked.contains(&path) {
-        if measures_tree_complete(&path) {
-            return Ok(path);
+    match default_measures_path() {
+        Ok(path) if !checked.contains(&path) => {
+            if measures_tree_complete(&path) {
+                return Ok(path);
+            }
+            checked.push(path);
         }
-        checked.push(path);
+        Ok(_) => {}
+        Err(error) if checked.is_empty() => return Err(error),
+        Err(_) => {}
     }
     Err(MeasuresDataError::RuntimePath(format!(
         "no complete measures runtime found; checked {}. Run `casars-update-measures` or set CASA_RS_MEASURESPATH to an existing CASA data directory",
@@ -1086,36 +1096,35 @@ pub(crate) fn discover_complete_root() -> Result<PathBuf, MeasuresDataError> {
 fn load_observatories_from(root: &Path) -> Result<ObservatoryCatalog, MeasuresDataError> {
     let table = RuntimeTable::open(&root.join("geodetic/Observatories"))?;
     let mjd = table.scalar_f64("MJD")?;
-    let name = table.scalar_string("Name")?;
-    let observatory_type = table.scalar_string("Type")?;
+    let mut name = table.scalar_string("Name")?;
+    let mut observatory_type = table.scalar_string("Type")?;
     let longitude_deg = table.scalar_f64("Long")?;
     let latitude_deg = table.scalar_f64("Lat")?;
     let height_m = table.scalar_f64("Height")?;
     let x_m = table.scalar_f64("X")?;
     let y_m = table.scalar_f64("Y")?;
     let z_m = table.scalar_f64("Z")?;
-    let source_col = table.scalar_string("Source")?;
-    let comment = table.scalar_string("Comment")?;
-    let antenna_responses = table.scalar_string("AntennaResponses")?;
-
-    let mut entries = Vec::with_capacity(table.row_count());
-    for row in 0..table.row_count() {
-        entries.push(ObservatoryEntry {
+    let mut source_col = table.scalar_string("Source")?;
+    let mut comment = table.scalar_string("Comment")?;
+    let mut antenna_responses = table.scalar_string("AntennaResponses")?;
+    let rows = 0..table.row_count();
+    drop(table);
+    let entries = rows
+        .map(|row| ObservatoryEntry {
             mjd: mjd[row],
-            name: name[row].clone(),
-            observatory_type: observatory_type[row].clone(),
+            name: std::mem::take(&mut name[row]),
+            observatory_type: std::mem::take(&mut observatory_type[row]),
             longitude_deg: longitude_deg[row],
             latitude_deg: latitude_deg[row],
             height_m: height_m[row],
             x_m: x_m[row],
             y_m: y_m[row],
             z_m: z_m[row],
-            source: source_col[row].clone(),
-            comment: comment[row].clone(),
-            antenna_responses: antenna_responses[row].clone(),
-        });
-    }
-
+            source: std::mem::take(&mut source_col[row]),
+            comment: std::mem::take(&mut comment[row]),
+            antenna_responses: std::mem::take(&mut antenna_responses[row]),
+        })
+        .collect();
     Ok(ObservatoryCatalog::from_entries(entries))
 }
 
@@ -1148,58 +1157,52 @@ fn load_sources_from(root: &Path) -> Result<SourceCatalog, MeasuresDataError> {
 fn load_spectral_lines_from(root: &Path) -> Result<SpectralLineCatalog, MeasuresDataError> {
     let table = RuntimeTable::open(&root.join("ephemerides/Lines"))?;
     let mjd = table.scalar_f64("MJD")?;
-    let name = table.scalar_string("Name")?;
-    let frequency_type = table.scalar_string("Type")?;
+    let mut name = table.scalar_string("Name")?;
+    let mut frequency_type = table.scalar_string("Type")?;
     let frequency_ghz = table.scalar_f64("Freq")?;
-    let source_col = table.scalar_string("Source")?;
-    let comment = table.scalar_string("Comment")?;
-
-    let mut entries = Vec::with_capacity(table.row_count());
-    for row in 0..table.row_count() {
-        entries.push(SpectralLineEntry {
+    let mut source_col = table.scalar_string("Source")?;
+    let mut comment = table.scalar_string("Comment")?;
+    let rows = 0..table.row_count();
+    drop(table);
+    let entries = rows
+        .map(|row| SpectralLineEntry {
             mjd: mjd[row],
-            name: name[row].clone(),
-            frequency_type: frequency_type[row].clone(),
+            name: std::mem::take(&mut name[row]),
+            frequency_type: std::mem::take(&mut frequency_type[row]),
             frequency_ghz: frequency_ghz[row],
-            source: source_col[row].clone(),
-            comment: comment[row].clone(),
-        });
-    }
-
+            source: std::mem::take(&mut source_col[row]),
+            comment: std::mem::take(&mut comment[row]),
+        })
+        .collect();
     Ok(SpectralLineCatalog::from_entries(entries))
 }
 
-fn load_tai_utc_from(root: &Path) -> Result<TaiUtcTable, MeasuresDataError> {
-    let table = RuntimeTable::open(&root.join("geodetic/TAI_UTC"))?;
-    let mjd = table.scalar_f64("MJD")?;
-    let d_utc = table.scalar_f64("dUTC")?;
-    let offset = table.scalar_f64("Offset")?;
-    let multiplier = table.scalar_f64("Multiplier")?;
-    let mut entries = Vec::with_capacity(table.row_count());
-    for row in 0..table.row_count() {
-        entries.push(TaiUtcEntry {
-            mjd: mjd[row],
-            d_utc: d_utc[row],
-            offset: offset[row],
-            multiplier: multiplier[row],
-        });
-    }
-    Ok(TaiUtcTable { entries })
-}
-
 fn parse_measures_version_mjd_age(version: &str, current_mjd: f64) -> Option<f64> {
+    if !current_mjd.is_finite() {
+        return None;
+    }
     let marker = "_Measures_";
     let idx = version.find(marker)?;
     let date = version.get(idx + marker.len()..idx + marker.len() + 8)?;
-    let year = date.get(0..4)?.parse::<i32>().ok()?;
-    let month = date.get(4..6)?.parse::<u32>().ok()?;
-    let day = date.get(6..8)?.parse::<u32>().ok()?;
+    if !date.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let year = date[0..4].parse::<i32>().ok()?;
+    let month = date[4..6].parse::<u32>().ok()?;
+    let day = date[6..8].parse::<u32>().ok()?;
     let mjd = mjd_from_calendar(year, month, day)?;
     Some(current_mjd - mjd)
 }
 
 fn mjd_from_calendar(year: i32, month: u32, day: u32) -> Option<f64> {
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=max_day).contains(&day) {
         return None;
     }
     let a = (14 - month as i32) / 12;
@@ -1272,6 +1275,7 @@ mod tests {
         let (coeffs, nmax) = runtime.igrf_coefficients(2012.5).expect("IGRF");
         assert_eq!(nmax, 13);
         assert_eq!(coeffs.len(), 195);
+        assert!(runtime.igrf_coefficients(1900.0).is_ok());
     }
 
     #[test]
@@ -1355,9 +1359,9 @@ mod tests {
             std::env::remove_var("HOME");
             std::env::remove_var(DEFAULT_MEASURES_ENV);
         }
-
-        let result = MeasuresRuntime::discover_candidates();
-
+        let missing = MeasuresRuntime::discover_candidates();
+        unsafe { std::env::set_var(DEFAULT_MEASURES_ENV, "/tmp/explicit-measures") };
+        let explicit = MeasuresRuntime::discover_candidates().expect("explicit without HOME");
         unsafe {
             match old_home {
                 Some(value) => std::env::set_var("HOME", value),
@@ -1368,12 +1372,32 @@ mod tests {
                 None => std::env::remove_var(DEFAULT_MEASURES_ENV),
             }
         }
-        assert!(matches!(result, Err(MeasuresDataError::RuntimePath(_))));
+        assert!(matches!(missing, Err(MeasuresDataError::RuntimePath(_))));
+        assert_eq!(explicit.len(), 1);
+        assert_eq!(explicit[0].path, Path::new("/tmp/explicit-measures"));
     }
 
     #[test]
     fn freshness_errors_preserve_invalid_provenance_and_stale_state() {
         let (temp, _runtime) = installed_runtime();
+        for bad in [
+            (f64::NAN, 180.0),
+            (60_000.0, f64::NAN),
+            (f64::INFINITY, 1.0),
+        ] {
+            assert!(matches!(
+                MeasuresRuntime::open(
+                    temp.path(),
+                    RuntimePolicy {
+                        require_provenance: true,
+                        freshness: Some(bad),
+                    }
+                ),
+                Err(MeasuresDataError::Provenance(_))
+            ));
+        }
+        assert!(parse_measures_version_mjd_age("WSRT_Measures_20260230", 61_000.0).is_none());
+        assert!(parse_measures_version_mjd_age("WSRT_Measures_+202+2+9", 61_000.0).is_none());
         assert!(matches!(
             MeasuresRuntime::open(
                 temp.path(),
@@ -1425,30 +1449,36 @@ mod tests {
         std::fs::write(&explicit, b"explicit").unwrap();
 
         let old_surface = std::env::var_os("CASARS_EP_VLA_SURFACE");
+        let old_gain = std::env::var_os("CASA_RS_VLA_GAINCURVES");
         let old_measures = std::env::var_os(DEFAULT_MEASURES_ENV);
         unsafe {
             std::env::set_var(DEFAULT_MEASURES_ENV, temp.path().join("measures"));
-            std::env::remove_var("CASARS_EP_VLA_SURFACE");
+            std::env::set_var("CASARS_EP_VLA_SURFACE", "");
+            std::env::set_var("CASA_RS_VLA_GAINCURVES", "");
         }
         assert_eq!(
             discover_vla_surface_file().as_deref(),
             Some(fallback.as_path())
         );
-        unsafe {
-            std::env::set_var("CASARS_EP_VLA_SURFACE", &explicit);
-        }
+        assert_eq!(
+            discover_vla_gaincurve_table(),
+            Some(temp.path().join("measures/nrao/VLA/GainCurves"))
+        );
+        unsafe { std::env::set_var("CASARS_EP_VLA_SURFACE", &explicit) };
         assert_eq!(
             discover_vla_surface_file().as_deref(),
             Some(explicit.as_path())
         );
         unsafe {
-            match old_surface {
-                Some(value) => std::env::set_var("CASARS_EP_VLA_SURFACE", value),
-                None => std::env::remove_var("CASARS_EP_VLA_SURFACE"),
-            }
-            match old_measures {
-                Some(value) => std::env::set_var(DEFAULT_MEASURES_ENV, value),
-                None => std::env::remove_var(DEFAULT_MEASURES_ENV),
+            for (key, old) in [
+                ("CASARS_EP_VLA_SURFACE", old_surface),
+                ("CASA_RS_VLA_GAINCURVES", old_gain),
+                (DEFAULT_MEASURES_ENV, old_measures),
+            ] {
+                match old {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
             }
         }
     }

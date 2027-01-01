@@ -38,6 +38,9 @@ pub(super) fn paged_image_put_slice_view<T: ImagePixel>(
                 .collect(),
         });
     }
+    if data.is_empty() {
+        return Ok(());
+    }
     if let Some(ref tio) = image.tiled_io {
         #[cfg(unix)]
         {
@@ -103,9 +106,25 @@ pub(super) fn view_is_fortran_contiguous<T>(data: &ArrayViewD<'_, T>) -> bool {
         if stride != expected {
             return false;
         }
-        expected = expected.saturating_mul(dim as isize);
+        let Ok(dim_isize) = isize::try_from(dim) else {
+            return false;
+        };
+        let Some(next) = expected.checked_mul(dim_isize) else {
+            return false;
+        };
+        expected = next;
     }
     true
+}
+
+pub(super) fn paths_refer_to_same_dir(a: &Path, b: &Path) -> bool {
+    if casa_tables::lexical_absolute(a) == casa_tables::lexical_absolute(b) {
+        return true;
+    }
+    std::fs::canonicalize(a)
+        .ok()
+        .zip(std::fs::canonicalize(b).ok())
+        .is_some_and(|(lhs, rhs)| lhs == rhs)
 }
 
 pub(super) fn to_array_value<T: ImagePixel>(array: &ArrayD<T>) -> ArrayValue {
@@ -240,7 +259,7 @@ impl<T: ImagePixel> PagedImage<T> {
         Self::open_tiled_map(path, &table, max_cache_bytes)
     }
 
-    fn tiled_map_sequence(table: &Table) -> Option<u32> {
+    pub(super) fn tiled_map_sequence(table: &Table) -> Option<u32> {
         // The direct reader treats the first cube as the whole image.
         // Row-oriented managers must resolve the map cell through the table.
         table
@@ -250,7 +269,7 @@ impl<T: ImagePixel> PagedImage<T> {
             .map(|manager| manager.seq_nr)
     }
 
-    fn open_tiled_map(
+    pub(super) fn open_tiled_map(
         path: &Path,
         table: &Table,
         max_cache_bytes: usize,
@@ -304,6 +323,7 @@ impl<T: ImagePixel> PagedImage<T> {
         };
         let table = Table::open_metadata_only(TableOptions::new(path))?;
         if let Some(sequence) = Self::tiled_map_sequence(&table) {
+            Self::validate_map_type(Self::map_column_primitive_type(&table, None)?)?;
             let layout =
                 TiledArrayStorageLayout::read_header::<T>(path, sequence, MAP_COLUMN, cache)
                     .map_err(|error| ImageError::Io(error.to_string()))?;
@@ -343,7 +363,10 @@ impl<T: ImagePixel> PagedImage<T> {
     }
 
     pub(super) fn tile_pixels(&self) -> usize {
-        self.tile_shape.iter().product()
+        self.tile_shape
+            .iter()
+            .copied()
+            .fold(1usize, usize::saturating_mul)
     }
 
     pub(super) fn element_size_bytes() -> usize {
@@ -407,10 +430,11 @@ impl<T: ImagePixel> PagedImage<T> {
         if !self.persistent_masks.borrow().contains_key(name) {
             let image_path = self.path.as_deref().ok_or(ImageError::NotPersistent)?;
             let relative_path = Self::persistent_mask_relative_path(record)?;
-            let mask = PagedArray::<bool>::open_with_cache(
-                casa_tables::add_directory(&relative_path, image_path),
-                self.cache_bytes(),
-            )?;
+            let resolved =
+                casa_tables::try_add_directory(&relative_path, image_path).ok_or_else(|| {
+                    ImageError::InvalidMetadata("mask table reference is empty".into())
+                })?;
+            let mask = PagedArray::<bool>::open_with_cache(resolved, self.cache_bytes())?;
             self.persistent_masks
                 .borrow_mut()
                 .insert(name.to_string(), mask);
@@ -450,7 +474,40 @@ impl<T: ImagePixel> PagedImage<T> {
         coords: CoordinateSystem,
         path: impl AsRef<Path>,
     ) -> Result<Self, ImageError> {
+        Self::create_with_tile_shape_and_cache(shape, tile_shape, coords, path, 0)
+    }
+
+    /// Creates a new on-disk image with an explicit tile shape and cache size limit.
+    ///
+    /// When `max_cache_bytes > 0` and smaller than the total image data,
+    /// tile I/O uses an LRU cache, forcing real disk I/O.
+    pub fn create_with_tile_shape_and_cache(
+        shape: Vec<usize>,
+        tile_shape: Vec<usize>,
+        coords: CoordinateSystem,
+        path: impl AsRef<Path>,
+        max_cache_bytes: usize,
+    ) -> Result<Self, ImageError> {
         let path = path.as_ref().to_path_buf();
+        let cache_bytes = if max_cache_bytes == 0 {
+            DEFAULT_TILED_ARRAY_CACHE_BYTES
+        } else {
+            max_cache_bytes
+        };
+        let big_endian = cfg!(target_endian = "big");
+        // Validate shape, tile_shape, pixel type, and cache budget before
+        // touching the filesystem so invalid layouts never leak or clobber dirs.
+        TiledShape::with_tile_shape(shape.clone(), tile_shape.clone())?;
+        casa_tables::TiledArrayStorageLayout::new(
+            &shape,
+            &tile_shape,
+            T::PRIMITIVE_TYPE,
+            big_endian,
+            0,
+            MAP_COLUMN,
+            cache_bytes,
+        )
+        .map_err(|e| ImageError::Io(e.to_string()))?;
 
         // Use a variable-shape column schema to avoid allocating the full cube.
         // The actual pixel data lives in the TSM tile file, not in the table cell.
@@ -466,7 +523,6 @@ impl<T: ImagePixel> PagedImage<T> {
             LOGTABLE_KEYWORD,
             Value::TableRef(subtable_reference(LOGTABLE_NAME)),
         );
-        // Mark this image as using tile-aware I/O so open() can detect it.
         table
             .keywords_mut()
             .upsert("_tiled_io", Value::Scalar(ScalarValue::Bool(true)));
@@ -482,104 +538,17 @@ impl<T: ImagePixel> PagedImage<T> {
             MAP_COLUMN,
             Value::Array(to_array_value(&placeholder)),
         )]))?;
-
-        // Save the table skeleton with a CASA-visible tiled data manager for
-        // the map column. The typed tiled seam overwrites this same DM sequence below
-        // with the full target cube shape while avoiding a full in-memory map.
         table.save(
             TableOptions::new(&path)
                 .with_data_manager(DataManagerKind::TiledCellStMan)
                 .with_tile_shape(tile_shape.clone()),
         )?;
 
-        // Create the typed tiled storage which writes the TSM header + allocates
-        // a zeroed data file for the same TiledCellStMan sequence registered
-        // in table.dat.
-        let tiled_io = TiledArrayStorage::create::<T>(
-            &path,
-            &shape,
-            &tile_shape,
-            cfg!(target_endian = "big"), // native endian, matching C++ default
-            0,
-            MAP_COLUMN,
-        )
-        .map_err(|e| ImageError::Io(e.to_string()))?;
-
-        Ok(Self {
-            table,
-            shape,
-            tile_shape,
-            coords,
-            path: Some(path),
-            units: String::new(),
-            temp_masks: BTreeMap::new(),
-            persistent_masks: RefCell::new(BTreeMap::new()),
-            temp_history: Vec::new(),
-            tiled_io: Some(RefCell::new(tiled_io)),
-            max_cache_bytes: Cell::new(DEFAULT_TILED_ARRAY_CACHE_BYTES),
-            #[cfg(unix)]
-            cached_modify_counter: None,
-            advisory_locks: false,
-            #[cfg(unix)]
-            pending_tile_writes: false,
-            _pixel: PhantomData,
-        })
-    }
-
-    /// Creates a new on-disk image with an explicit tile shape and cache size limit.
-    ///
-    /// When `max_cache_bytes > 0` and smaller than the total image data,
-    /// tile I/O uses an LRU cache, forcing real disk I/O.
-    pub fn create_with_tile_shape_and_cache(
-        shape: Vec<usize>,
-        tile_shape: Vec<usize>,
-        coords: CoordinateSystem,
-        path: impl AsRef<Path>,
-        max_cache_bytes: usize,
-    ) -> Result<Self, ImageError> {
-        let path = path.as_ref().to_path_buf();
-
-        let schema = TableSchema::new(vec![ColumnSchema::array_variable(
-            MAP_COLUMN,
-            T::PRIMITIVE_TYPE,
-            Some(shape.len()),
-        )])
-        .map_err(|e| ImageError::Table(e.to_string()))?;
-        let mut table = Table::with_schema(schema);
-        Self::initialize_keywords(&mut table, &coords);
-        table.keywords_mut().upsert(
-            LOGTABLE_KEYWORD,
-            Value::TableRef(subtable_reference(LOGTABLE_NAME)),
-        );
-        table
-            .keywords_mut()
-            .upsert("_tiled_io", Value::Scalar(ScalarValue::Bool(true)));
-        table.set_info(TableInfo {
-            table_type: "Image".into(),
-            sub_type: "PAGEDIMAGE".into(),
-            readme: Vec::new(),
-        });
-        let placeholder = ArrayD::from_elem(IxDyn(&tile_shape), T::default());
-        table.add_row(RecordValue::new(vec![RecordField::new(
-            MAP_COLUMN,
-            Value::Array(to_array_value(&placeholder)),
-        )]))?;
-        table.save(
-            TableOptions::new(&path)
-                .with_data_manager(DataManagerKind::TiledCellStMan)
-                .with_tile_shape(tile_shape.clone()),
-        )?;
-
-        let cache_bytes = if max_cache_bytes == 0 {
-            DEFAULT_TILED_ARRAY_CACHE_BYTES
-        } else {
-            max_cache_bytes
-        };
         let tiled_io = TiledArrayStorage::create_with_cache::<T>(
             &path,
             &shape,
             &tile_shape,
-            cfg!(target_endian = "big"),
+            big_endian,
             0,
             MAP_COLUMN,
             cache_bytes,
@@ -614,6 +583,14 @@ impl<T: ImagePixel> PagedImage<T> {
     ) -> Result<Self, ImageError> {
         let path = path.as_ref().to_path_buf();
         let metadata = Table::open_metadata_only(TableOptions::new(&path))?;
+        Self::open_with_metadata(path, metadata, max_cache_bytes)
+    }
+
+    pub(super) fn open_with_metadata(
+        path: PathBuf,
+        metadata: Table,
+        max_cache_bytes: usize,
+    ) -> Result<Self, ImageError> {
         if Self::tiled_map_sequence(&metadata).is_some() {
             let tiled_io = Self::open_tiled_map(&path, &metadata, max_cache_bytes)?;
             return Self::from_disk(
@@ -670,7 +647,7 @@ impl<T: ImagePixel> PagedImage<T> {
         })
     }
 
-    fn validate_map_type(pixel_type: PrimitiveType) -> Result<(), ImageError> {
+    pub(super) fn validate_map_type(pixel_type: PrimitiveType) -> Result<(), ImageError> {
         if pixel_type != T::PRIMITIVE_TYPE {
             return Err(ImageError::InvalidMetadata(format!(
                 "image pixel type mismatch: requested {:?}, found {pixel_type:?}",
@@ -740,9 +717,12 @@ impl<T: ImagePixel> PagedImage<T> {
             }
             if !self.temp_history.is_empty() {
                 self.ensure_logtable()?;
-                for entry in self.temp_history.drain(..) {
-                    Self::append_logtable_row(&Self::logtable_path(&path), &entry)?;
-                }
+                Self::append_logtable_rows(
+                    &Self::logtable_path(&path),
+                    "casa-images",
+                    &self.temp_history,
+                )?;
+                self.temp_history.clear();
             }
             self.flush_table()?;
         }
@@ -756,10 +736,25 @@ impl<T: ImagePixel> PagedImage<T> {
 
     /// Saves the image to a new path and makes it persistent.
     pub fn save_as(&mut self, path: impl AsRef<Path>) -> Result<(), ImageError> {
-        let path = path.as_ref().to_path_buf();
-        self.materialize_to_path(&path)?;
-        self.path = Some(path);
-        self.persistent_masks.borrow_mut().clear();
+        let dest_path = path.as_ref().to_path_buf();
+        if self
+            .path
+            .as_deref()
+            .is_some_and(|existing| paths_refer_to_same_dir(existing, &dest_path))
+        {
+            return self.save();
+        }
+        let existed_before = dest_path.symlink_metadata().is_ok();
+        let dest = match self.copy_to_path(&dest_path) {
+            Ok(dest) => dest,
+            Err(error) => {
+                if !existed_before {
+                    let _ = std::fs::remove_dir_all(&dest_path);
+                }
+                return Err(error);
+            }
+        };
+        *self = dest;
         Ok(())
     }
 
@@ -810,9 +805,12 @@ impl<T: ImagePixel> PagedImage<T> {
         }
         if !self.temp_history.is_empty() {
             self.ensure_logtable()?;
-            for entry in self.temp_history.drain(..) {
-                Self::append_logtable_row(&Self::logtable_path(path), &entry)?;
-            }
+            Self::append_logtable_rows(
+                &Self::logtable_path(path),
+                "casa-images",
+                &self.temp_history,
+            )?;
+            self.temp_history.clear();
         }
         self.table.save_metadata_only(TableOptions::new(path))?;
         Ok(())
@@ -831,23 +829,252 @@ impl<T: ImagePixel> PagedImage<T> {
             .with_tile_shape(self.tile_shape.clone())
     }
 
-    pub(super) fn materialize_to_path(&mut self, path: &Path) -> Result<(), ImageError> {
-        self.table.keywords_mut().upsert(
+    fn copy_to_path(&self, dest_path: &Path) -> Result<Self, ImageError> {
+        let mut dest = Self::create_with_tile_shape_and_cache(
+            self.shape.clone(),
+            self.tile_shape.clone(),
+            self.coords.clone(),
+            dest_path,
+            self.cache_bytes(),
+        )?;
+        dest.table.set_info(self.table.info().clone());
+        dest.units = self.units.clone();
+        for field in self.table.keywords().fields() {
+            if field.name == MASKS_KEYWORD || field.name == LOGTABLE_KEYWORD {
+                continue;
+            }
+            dest.table
+                .keywords_mut()
+                .upsert(field.name.clone(), field.value.clone());
+        }
+        dest.table.keywords_mut().upsert(
             LOGTABLE_KEYWORD,
             Value::TableRef(subtable_reference(LOGTABLE_NAME)),
         );
-        if let Some(Value::Record(masks)) = self.table.keywords_mut().get_mut(MASKS_KEYWORD) {
-            point_mask_references_inside(masks);
+        dest.table
+            .keywords_mut()
+            .upsert("_tiled_io", Value::Scalar(ScalarValue::Bool(true)));
+        if let Some(col_kw) = self.table.column_keywords(MAP_COLUMN) {
+            dest.table.set_column_keywords(MAP_COLUMN, col_kw.clone());
         }
-        let has_masks = !self.temp_masks.is_empty();
-        let has_history = !self.temp_history.is_empty();
-        if has_masks || has_history {
-            // First save creates the image dir for mask/history sub-tables.
-            self.table.save(self.save_options(path))?;
-            self.write_all_masks(path)?;
-            self.write_history_to_path(path)?;
+
+        self.copy_pixels_to(&mut dest)?;
+        self.copy_masks_to(&mut dest, dest_path)?;
+        self.copy_history_to(&mut dest)?;
+        dest.save()?;
+        Ok(dest)
+    }
+
+    fn copy_pixels_to(&self, dest: &mut Self) -> Result<(), ImageError> {
+        let ones = vec![1; self.shape.len()];
+        for cursor in TraversalCursorIter::new(
+            self.shape.clone(),
+            self.tile_shape.clone(),
+            TraversalSpec::tiles(),
+        ) {
+            let cursor = cursor?;
+            let slice =
+                <Self as Lattice<T>>::get_slice(self, &cursor.position, &cursor.shape, &ones)?;
+            dest.put_slice(&slice, &cursor.position)?;
         }
-        self.table.save(self.save_options(path))?;
         Ok(())
+    }
+
+    fn copy_masks_to(&self, dest: &mut Self, dest_path: &Path) -> Result<(), ImageError> {
+        let mut copied_temp = std::collections::BTreeSet::new();
+        if let Some(Value::Record(masks)) = self.table.keywords().get(MASKS_KEYWORD) {
+            let mut dest_masks = masks.clone();
+            point_mask_references_inside(&mut dest_masks);
+            for field in masks.fields() {
+                let Value::Record(region) = &field.value else {
+                    continue;
+                };
+                if Path::new(&field.name)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    != Some(field.name.as_str())
+                {
+                    return Err(ImageError::InvalidMetadata(format!(
+                        "Invalid mask name {}",
+                        field.name
+                    )));
+                }
+                if let Some(mask) = self.temp_masks.get(&field.name) {
+                    dest.put_mask(&field.name, mask)?;
+                    copied_temp.insert(field.name.clone());
+                } else {
+                    let target_mask = dest_path.join(&field.name);
+                    self.with_persistent_mask(&field.name, region, |src_mask| {
+                        copy_paged_mask(src_mask, &target_mask, self.cache_bytes())
+                    })?;
+                }
+            }
+            dest.table
+                .keywords_mut()
+                .upsert(MASKS_KEYWORD, Value::Record(dest_masks));
+        }
+        for (name, mask) in &self.temp_masks {
+            if !copied_temp.contains(name) {
+                dest.put_mask(name, mask)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn copy_history_to(&self, dest: &mut Self) -> Result<(), ImageError> {
+        if let Some(src_path) = &self.path
+            && Self::logtable_path(src_path).exists()
+        {
+            let rows = crate::image::image_history_rows(src_path)?;
+            dest.append_history_entries(&rows)?;
+        }
+        if !self.temp_history.is_empty() {
+            dest.append_history_at("casa-images", &self.temp_history)?;
+        }
+        Ok(())
+    }
+}
+
+fn copy_paged_mask(
+    source: &PagedArray<bool>,
+    dest_path: &Path,
+    cache_bytes: usize,
+) -> Result<(), ImageError> {
+    let shape = source.shape().to_vec();
+    let tile_shape = source.tile_shape().to_vec();
+    let mut dest = PagedArray::<bool>::create_with_cache(
+        TiledShape::with_tile_shape(shape.clone(), tile_shape.clone())?,
+        dest_path,
+        cache_bytes,
+    )?;
+    let ones = vec![1; shape.len()];
+    for cursor in TraversalCursorIter::new(shape, tile_shape, TraversalSpec::tiles()) {
+        let cursor = cursor?;
+        let slice = source.get_slice(&cursor.position, &cursor.shape, &ones)?;
+        dest.put_slice(&slice, &cursor.position)?;
+    }
+    dest.flush()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_validates_layout_before_touching_filesystem() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, shape, tile) in [
+            ("empty_rank", vec![], vec![]),
+            ("zero_dim", vec![0, 4], vec![1, 2]),
+            ("zero_tile", vec![4, 4], vec![2, 0]),
+            ("rank_mismatch", vec![4, 4], vec![2]),
+        ] {
+            let path = dir.path().join(name);
+            let err = PagedImage::<f32>::create_with_tile_shape_and_cache(
+                shape,
+                tile,
+                CoordinateSystem::new(),
+                &path,
+                4096,
+            )
+            .unwrap_err();
+            assert!(
+                !path.exists(),
+                "{name}: invalid layout leaked dir ({err:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn save_as_preserves_tiled_pixels_metadata_masks_history_and_retargts_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_path = dir.path().join("src.image");
+        let dst_path = dir.path().join("dst.image");
+        let shape = vec![4, 3];
+        let pixels = ArrayD::from_shape_fn(IxDyn(&shape), |p| (10 * p[1] + p[0] + 1) as f32);
+        let mask = ArrayD::from_shape_fn(IxDyn(&shape), |p| (p[0] + p[1]) % 2 == 0);
+
+        let mut created = PagedImage::<f32>::create_with_tile_shape(
+            shape.clone(),
+            vec![2, 2],
+            CoordinateSystem::new(),
+            &src_path,
+        )
+        .unwrap();
+        created.put_slice(&pixels, &[0, 0]).unwrap();
+        created.set_units("Jy/beam").unwrap();
+        created
+            .set_misc_info(RecordValue::new(vec![RecordField::new(
+                "tag",
+                Value::Scalar(ScalarValue::String("orig".into())),
+            )]))
+            .unwrap();
+        created.put_mask("mask0", &mask).unwrap();
+        created.set_default_mask("mask0").unwrap();
+        created.add_history("created").unwrap();
+        created.save().unwrap();
+        drop(created);
+
+        // Open via metadata-only fast path (0 rows in self.table!) and save_as.
+        let mut opened = PagedImage::<f32>::open(&src_path).unwrap();
+        assert_eq!(opened.table().row_count(), 0);
+        // Same-path save_as must preserve the source image rather than clobbering it.
+        opened.save_as(&src_path).unwrap();
+        assert_eq!(
+            PagedImage::<f32>::open(&src_path).unwrap().get().unwrap(),
+            pixels
+        );
+
+        opened.save_as(&dst_path).unwrap();
+        assert_eq!(opened.name(), Some(dst_path.as_path()));
+        // Subsequent edits must write to dst_path without mutating src_path.
+        opened.put_at(999.0, &[0, 0]).unwrap();
+        opened.save().unwrap();
+        drop(opened);
+
+        let reopened_src = PagedImage::<f32>::open(&src_path).unwrap();
+        assert_eq!(reopened_src.get().unwrap(), pixels);
+
+        let reopened_dst = PagedImage::<f32>::open(&dst_path).unwrap();
+        let mut expected_dst = pixels;
+        expected_dst[[0, 0]] = 999.0;
+        assert_eq!(reopened_dst.get().unwrap(), expected_dst);
+        assert_eq!(reopened_dst.units(), "Jy/beam");
+        assert_eq!(reopened_dst.default_mask_name().as_deref(), Some("mask0"));
+        assert_eq!(reopened_dst.get_mask().unwrap(), Some(mask));
+        assert_eq!(reopened_dst.history().unwrap(), vec!["created".to_string()]);
+        assert_eq!(
+            crate::image::image_history_rows(&dst_path).unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn put_slice_view_accepts_valid_zero_sized_slice_on_tiled_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty_put.image");
+        let mut image =
+            PagedImage::<f32>::create(vec![4, 4], CoordinateSystem::new(), &path).unwrap();
+        let empty = ArrayD::<f32>::zeros(IxDyn(&[0, 4]));
+        image.put_slice_view(empty.view(), &[0, 0]).unwrap();
+        image.put_slice_view(empty.view(), &[4, 0]).unwrap();
+        assert!(image.put_slice_view(empty.view(), &[5, 0]).is_err());
+    }
+
+    #[test]
+    fn with_persistent_mask_rejects_degenerate_reference() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("degen_mask.image");
+        let mut image =
+            PagedImage::<f32>::create(vec![2, 2], CoordinateSystem::new(), &path).unwrap();
+        let mut masks = RecordValue::default();
+        masks.upsert("bad", Value::Record(make_paged_mask_record("", &[2, 2])));
+        image
+            .table
+            .keywords_mut()
+            .upsert(MASKS_KEYWORD, Value::Record(masks));
+        let err = image.get_named_mask("bad").unwrap_err();
+        assert!(matches!(err, ImageError::InvalidMetadata(_)), "{err:?}");
     }
 }

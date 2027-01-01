@@ -13,17 +13,18 @@
 //! data type. Array handles hold their metadata, which the count takes
 //! from its serialized size.
 
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
 use casa_observation::{Catalogue, FieldId, ObservationError, OrderedBaseline, ScanId};
 use zarrs::array::Array;
-use zarrs::group::Group;
 
 use super::ephemeris::{self, EPHEMERIS_DATASET};
 use super::held;
 use super::metadata::{
-    has_node, invalid, open_array, optional_array, selected_data_groups, storage, text,
+    has_node, invalid, open_array, open_group_v3, optional_array, selected_data_groups, storage,
+    text,
 };
 use super::read::{Dataset, GroupArrays, Msv4Observation, dataset_antennas};
 use super::read_store::ReadStore;
@@ -166,7 +167,7 @@ impl Msv4Observation {
         profile: OpeningProfile,
     ) -> Result<Self, ObservationError> {
         #[cfg(unix)]
-        let directory = Arc::new(std::fs::File::open(path).map_err(storage)?);
+        let directory = Arc::new(super::bound_root::open_directory(path).map_err(storage)?);
         #[cfg(unix)]
         let generation = expected
             .map(|expected| required_generation(expected, &directory))
@@ -190,16 +191,21 @@ impl Msv4Observation {
         let metadata = held::metadata_summary(&store)?;
         grant(metadata.root)?;
         let names = processing_set_names(&store)?;
+        grant(metadata.max_doc)?;
         let only_group = profile.only_group();
         let omit_versions = options.omit_owned_flag_versions;
         let projections: Vec<Projection> = names
             .iter()
             .map(|name| project(&store, &format!("/{name}"), only_group, omit_versions))
             .collect();
-        let decoded = names
-            .iter()
-            .map(|name| held::dataset_bytes(&store, &format!("/{name}"), only_group, omit_versions))
-            .sum::<Result<usize, _>>()?;
+        let decoded = names.iter().try_fold(0_usize, |total, name| {
+            Ok::<_, ObservationError>(total.saturating_add(held::dataset_bytes(
+                &store,
+                &format!("/{name}"),
+                only_group,
+                omit_versions,
+            )?))
+        })?;
         grant(
             metadata
                 .max_doc
@@ -226,7 +232,7 @@ impl Msv4Observation {
             .zip(&observation.catalogue.partitions)
             .filter_map(|(dataset, entry)| {
                 let origin = entry.time_origin.day() + entry.time_origin.frac();
-                let last = dataset.times.last()?;
+                let last = dataset.times.iter().copied().reduce(f64::max)?;
                 Some((
                     entry.fields.clone(),
                     origin + last / ephemeris::SECONDS_PER_DAY,
@@ -283,7 +289,7 @@ pub(super) fn open_processing_set(
 }
 
 fn processing_set_names(store: &Arc<ReadStore>) -> Result<Vec<String>, ObservationError> {
-    let root = Group::open(store.clone(), "/").map_err(storage)?;
+    let root = open_group_v3(store, "/")?;
     if text(root.attributes(), "type", "the processing set")? != "processing_set" {
         return Err(invalid("the root group is not a processing_set"));
     }
@@ -335,13 +341,17 @@ pub(super) struct Projection {
 /// The opening of the processing set whose datasets `projections` are: what
 /// it holds once open and, at its peak, while the largest dataset decodes.
 pub(super) fn opening_bytes(projections: &[Projection]) -> usize {
-    projections.iter().map(|each| each.held).sum::<usize>()
-        + projections
-            .iter()
-            .map(|each| each.transient)
-            .max()
-            .unwrap_or(0)
-        + WORKSPACE_BYTES
+    projections
+        .iter()
+        .fold(0_usize, |total, each| total.saturating_add(each.held))
+        .saturating_add(
+            projections
+                .iter()
+                .map(|each| each.transient)
+                .max()
+                .unwrap_or(0),
+        )
+        .saturating_add(WORKSPACE_BYTES)
 }
 
 /// Dataset `path`'s opening, projected from its metadata. A dataset whose
@@ -369,7 +379,7 @@ fn project(
             .flatten();
         (array.is_some(), string_bytes(array.as_ref(), times))
     };
-    let records = Group::open(store.clone(), path)
+    let records = open_group_v3(store, path)
         .ok()
         .and_then(|group| selected_data_groups(group.attributes(), only_group, omit_versions).ok())
         .unwrap_or_default();
@@ -395,15 +405,16 @@ fn project(
         .collect();
     field_datasets.sort_unstable();
     field_datasets.dedup();
-    let (mut ephemeris_held, mut ephemeris_transient) = (0, 0);
+    let (mut ephemeris_held, mut ephemeris_transient) = (0_usize, 0_usize);
     for name in field_datasets {
         let dataset = format!("{path}/{name}");
-        let moving = Group::open(store.clone(), &dataset).is_ok_and(|group| {
+        let moving = open_group_v3(store, &dataset).is_ok_and(|group| {
             text(group.attributes(), "type", &dataset).is_ok_and(|kind| kind == EPHEMERIS_DATASET)
         });
         let names = open_array(store, &format!("{dataset}/field_name")).ok();
         let fields = names.as_ref().and_then(first_extent).unwrap_or(0);
-        ephemeris_transient += 2 * string_bytes(names.as_ref(), fields);
+        ephemeris_transient = ephemeris_transient
+            .saturating_add(string_bytes(names.as_ref(), fields).saturating_mul(2));
         if moving {
             let samples = shape(store, &format!("{dataset}/time_ephemeris"), times);
             // Times, directions (and their pairs), distances and radial
@@ -412,24 +423,38 @@ fn project(
             let disk = usize::from(
                 open_array(store, &format!("{dataset}/SUB_OBSERVER_DIRECTION")).is_ok(),
             );
-            ephemeris_held += samples * (5 + 2 * disk) * size_of::<f64>();
-            ephemeris_transient +=
-                samples * (7 + 4 * disk) * size_of::<f64>() + times * 2 * size_of::<f64>();
+            ephemeris_held = ephemeris_held.saturating_add(
+                samples
+                    .saturating_mul(5 + 2 * disk)
+                    .saturating_mul(size_of::<f64>()),
+            );
+            ephemeris_transient = ephemeris_transient
+                .saturating_add(
+                    samples
+                        .saturating_mul(7 + 4 * disk)
+                        .saturating_mul(size_of::<f64>()),
+                )
+                .saturating_add(times.saturating_mul(2 * size_of::<f64>()));
         }
     }
     let per_time = size_of::<f64>()
-        + usize::from(scans) * size_of::<ScanId>()
-        + records.len().max(1) * size_of::<FieldId>();
+        .saturating_add(usize::from(scans).saturating_mul(size_of::<ScanId>()))
+        .saturating_add(records.len().max(1).saturating_mul(size_of::<FieldId>()));
     Projection {
-        held: times * per_time
-            + baselines * size_of::<OrderedBaseline>()
+        held: times
+            .saturating_mul(per_time)
+            .saturating_add(baselines.saturating_mul(size_of::<OrderedBaseline>()))
             // The partition's frequencies and widths, and its window's.
-            + channels * 4 * size_of::<f64>()
-            + ephemeris_held
-            + retained_handles
-            + DATASET_BYTES,
+            .saturating_add(channels.saturating_mul(4 * size_of::<f64>()))
+            .saturating_add(ephemeris_held)
+            .saturating_add(retained_handles)
+            .saturating_add(DATASET_BYTES),
         // The time coordinate as decoded beside its copy, and the names.
-        transient: times * size_of::<f64>() + names + scan_names + ephemeris_transient,
+        transient: times
+            .saturating_mul(size_of::<f64>())
+            .saturating_add(names)
+            .saturating_add(scan_names)
+            .saturating_add(ephemeris_transient),
     }
 }
 
@@ -455,7 +480,7 @@ fn shape(store: &Arc<ReadStore>, path: &str, missing: usize) -> usize {
 }
 
 fn first_extent(array: &Array<ReadStore>) -> Option<usize> {
-    usize::try_from(*array.shape().first()?).ok()
+    Some(usize::try_from(*array.shape().first()?).unwrap_or(usize::MAX))
 }
 
 /// What decoding `elements` names of a `fixed_length_utf32` array
@@ -465,16 +490,33 @@ fn string_bytes(array: Option<&Array<ReadStore>>, elements: usize) -> usize {
     let Some(fixed) = array.and_then(|array| array.data_type().fixed_size()) else {
         return 0;
     };
-    elements * (3 * fixed + size_of::<Vec<char>>() + size_of::<String>())
+    let per_element = fixed
+        .saturating_mul(3)
+        .saturating_add(size_of::<Vec<char>>())
+        .saturating_add(size_of::<String>());
+    elements.saturating_mul(per_element)
+}
+
+struct ByteCounter(usize);
+
+impl io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// What array handle `array` holds: the handle, its metadata as parsed, at
 /// [`METADATA_FACTOR`] times its document's serialized bytes, and its codec
 /// chain.
 pub(super) fn handle_bytes<S>(array: &Array<S>) -> usize {
-    handle_bytes_from_document(
-        serde_json::to_vec(&array.metadata()).map_or(0, |document| document.len()),
-    )
+    let mut counter = ByteCounter(0);
+    let encoded = serde_json::to_writer(&mut counter, array.metadata()).map_or(0, |()| counter.0);
+    handle_bytes_from_document(encoded)
 }
 
 pub(super) fn handle_bytes_from_document(encoded: usize) -> usize {
@@ -484,25 +526,46 @@ pub(super) fn handle_bytes_from_document(encoded: usize) -> usize {
 
 /// What `dataset` holds beyond its catalogue entries, by capacity.
 pub(super) fn dataset_bytes(dataset: &Dataset) -> usize {
-    dataset.path.capacity()
-        + dataset.times.capacity() * size_of::<f64>()
-        + dataset
-            .scans
-            .as_ref()
-            .map_or(0, |scans| scans.capacity() * size_of::<ScanId>())
-        + [&dataset.centroid, &dataset.exposure]
-            .into_iter()
-            .flatten()
-            .map(handle_bytes)
-            .sum::<usize>()
-        + dataset.groups.capacity() * size_of::<GroupArrays>()
-        + dataset.groups.iter().map(group_bytes).sum::<usize>()
-        + dataset.antennas.capacity() * size_of::<(String, casa_observation::AntennaId)>()
-        + dataset
-            .antennas
-            .iter()
-            .map(|(name, _)| name.capacity())
-            .sum::<usize>()
+    dataset
+        .path
+        .capacity()
+        .saturating_add(dataset.times.capacity().saturating_mul(size_of::<f64>()))
+        .saturating_add(dataset.scans.as_ref().map_or(0, |scans| {
+            scans.capacity().saturating_mul(size_of::<ScanId>())
+        }))
+        .saturating_add(
+            [&dataset.centroid, &dataset.exposure]
+                .into_iter()
+                .flatten()
+                .map(handle_bytes)
+                .fold(0_usize, usize::saturating_add),
+        )
+        .saturating_add(
+            dataset
+                .groups
+                .capacity()
+                .saturating_mul(size_of::<GroupArrays>()),
+        )
+        .saturating_add(
+            dataset
+                .groups
+                .iter()
+                .map(group_bytes)
+                .fold(0_usize, usize::saturating_add),
+        )
+        .saturating_add(
+            dataset
+                .antennas
+                .capacity()
+                .saturating_mul(size_of::<(String, casa_observation::AntennaId)>()),
+        )
+        .saturating_add(
+            dataset
+                .antennas
+                .iter()
+                .map(|(name, _)| name.capacity())
+                .fold(0_usize, usize::saturating_add),
+        )
 }
 
 /// What data group `group` holds: its record's names, each time's field
@@ -519,10 +582,81 @@ fn group_bytes(group: &GroupArrays) -> usize {
     ]
     .into_iter()
     .map(String::capacity)
-    .sum::<usize>()
-        + group.fields.capacity() * size_of::<FieldId>()
-        + [&group.values, &group.flags, &group.weights, &group.uvw]
+    .fold(0_usize, usize::saturating_add)
+    .saturating_add(group.fields.capacity().saturating_mul(size_of::<FieldId>()))
+    .saturating_add(
+        [&group.values, &group.flags, &group.weights, &group.uvw]
             .into_iter()
             .map(handle_bytes)
-            .sum::<usize>()
+            .fold(0_usize, usize::saturating_add),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    const TRIAL: &[u8] = include_bytes!("../../../tests/fixtures/ms_trial/ms_trial.ps.zarr.tgz");
+
+    #[test]
+    fn opening_bytes_saturates_without_overflow() {
+        let huge = [
+            Projection {
+                held: usize::MAX - 10,
+                transient: usize::MAX - 5,
+            },
+            Projection {
+                held: 100,
+                transient: 200,
+            },
+        ];
+        assert_eq!(opening_bytes(&huge), usize::MAX);
+    }
+
+    #[test]
+    fn open_granted_refuses_oversized_child_metadata_before_parsing_it() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        tar::Archive::new(flate2::read::GzDecoder::new(TRIAL))
+            .unpack(scratch.path())
+            .expect("unpack");
+        let ps = scratch.path().join("ms_trial.ps.zarr");
+        let ds_meta = ps.join("ms_trial_0/zarr.json");
+        // Write malformed huge JSON (> 64 KiB) in child dataset zarr.json.
+        // If open_granted parsed it before granting metadata.max_doc, it would
+        // return Storage/InvalidStore instead of OverBudget.
+        fs::write(&ds_meta, vec![b'{'; 128 << 10]).expect("corrupt huge child");
+
+        let root_size = fs::metadata(ps.join("zarr.json")).unwrap().len() as usize;
+        let budget = root_size * 32 + 4096;
+        let mut grants = Vec::new();
+        let result = Msv4Observation::open_granted(&ps, &OpenOptions::default(), &mut |bytes| {
+            grants.push(bytes);
+            if bytes > budget {
+                Err(ObservationError::OverBudget {
+                    what: "test",
+                    required: bytes,
+                    budget,
+                })
+            } else {
+                Ok(())
+            }
+        });
+        let error = result.err();
+        assert!(
+            matches!(error, Some(ObservationError::OverBudget { required, .. }) if required >= (128 << 10) * 16),
+            "expected OverBudget before parsing child zarr.json, got {error:?} (grants: {grants:?})"
+        );
+    }
+
+    #[test]
+    fn zarr_v2_root_without_v3_zarr_json_is_refused() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let ps = scratch.path().join("v2.ps.zarr");
+        fs::create_dir(&ps).unwrap();
+        fs::write(ps.join(".zgroup"), br#"{"zarr_format": 2}"#).unwrap();
+        fs::write(ps.join(".zattrs"), br#"{"type": "processing_set"}"#).unwrap();
+        assert!(Msv4Observation::open(&ps).is_err());
+    }
 }

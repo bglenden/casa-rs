@@ -104,17 +104,27 @@ impl CometTable {
         let origin_mjd = number("MJD0")?;
         let step_days = number("dMJD")?;
         let count = table.row_count();
-        if origin_mjd < 10_000.0 || step_days <= 0.0 || count == 0 {
+        let first_mjd = origin_mjd + step_days;
+        let end_mjd = origin_mjd + count as f64 * step_days;
+        if origin_mjd < 10_000.0
+            || step_days <= 0.0
+            || count == 0
+            || !first_mjd.is_finite()
+            || first_mjd <= origin_mjd
+            || !end_mjd.is_finite()
+            || (count > 1 && end_mjd <= first_mjd)
+        {
             return Err(invalid("invalid MJD sampling grid"));
         }
         let last_mjd = scalar(&table, "MJD", count - 1)?;
-        if !last_mjd.is_finite()
-            || (last_mjd - (origin_mjd + count as f64 * step_days)).abs() > step_days * 0.1
-        {
+        if (last_mjd - end_mjd).abs() > step_days * 0.1 {
             return Err(invalid("invalid MJD sampling grid"));
         }
 
         let distance_km = number("GeoDist")?;
+        if distance_km < 0.0 {
+            return Err(invalid("GeoDist"));
+        }
         let longitude = number("GeoLong")?.to_radians();
         let latitude = number("GeoLat")?.to_radians();
         let explicit = match keywords.get("posrefsys") {
@@ -148,6 +158,7 @@ impl CometTable {
                             .ok()
                             .and_then(|radius| casacore::convert(&radius, Some(&au)).ok())
                             .map(|radius| radius.value())
+                            .filter(|radius| radius.is_finite() && *radius > 0.0)
                     }
                     _ => None,
                 }
@@ -275,7 +286,7 @@ fn comet_reference(reference: &str) -> DirectionRef {
 }
 
 fn norm(xyz: [f64; 3]) -> f64 {
-    xyz.iter().map(|part| part * part).sum::<f64>().sqrt()
+    xyz[0].hypot(xyz[1]).hypot(xyz[2])
 }
 
 // RecordInterface::asDouble promotes integer and float scalar keywords.
@@ -295,7 +306,10 @@ fn keyword_double(value: Option<&Value>) -> Option<f64> {
 
 fn scalar(table: &RuntimeTable, name: &str, row: usize) -> Result<f64, MeasuresDataError> {
     match table.table.row_accessor().scalar_cell(row, name)? {
-        ScalarValue::Float64(value) => Ok(*value),
+        ScalarValue::Float64(value) if value.is_finite() => Ok(*value),
+        ScalarValue::Float64(_) => Err(MeasuresDataError::TableRead(format!(
+            "comet column {name} row {row} must be finite"
+        ))),
         _ => Err(MeasuresDataError::TableRead(format!(
             "comet column {name} row {row} must contain a double"
         ))),
@@ -323,4 +337,66 @@ fn cartesian(distance: f64, longitude: f64, latitude: f64) -> [f64; 3] {
         distance * cos_lat * sin_lon,
         distance * sin_lat,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_tables::{Table, TableOptions};
+
+    #[test]
+    fn norm_avoids_squaring_overflow() {
+        let huge = 1e200_f64;
+        assert!(norm([huge, huge, huge]).is_finite());
+    }
+
+    #[test]
+    fn comet_open_rejects_collapsed_step_negative_geodist_and_nan_cells() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = std::env::var_os("CASA_RS_PACKAGED_SNAPSHOT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("data/casa-measures-runtime.tar.gz")
+            });
+        crate::install_packaged_snapshot(&archive, temp.path()).unwrap();
+        let source = temp
+            .path()
+            .join("ephemerides/JPL-Horizons/Mars_55437-56293dUTC.tab");
+
+        // Negative GeoDist is rejected.
+        let neg_path = temp.path().join("neg_geodist.tab");
+        let mut table = Table::open(TableOptions::new(&source)).unwrap();
+        table
+            .keywords_mut()
+            .upsert("GeoDist", Value::Scalar(ScalarValue::Float64(-1.0)));
+        table.save(TableOptions::new(&neg_path)).unwrap();
+        assert!(CometTable::open(&neg_path).is_err());
+
+        // Collapsed subnormal step is rejected.
+        let sub_path = temp.path().join("sub_step.tab");
+        let mut table = Table::open(TableOptions::new(&source)).unwrap();
+        table
+            .keywords_mut()
+            .upsert("dMJD", Value::Scalar(ScalarValue::Float64(1e-320)));
+        let last = table.row_count() - 1;
+        table
+            .cell_accessor_mut(last, "MJD")
+            .unwrap()
+            .set(Value::Scalar(ScalarValue::Float64(55_436.0)))
+            .unwrap();
+        table.save(TableOptions::new(&sub_path)).unwrap();
+        assert!(CometTable::open(&sub_path).is_err());
+
+        // Non-finite interior cell is rejected at lookup.
+        let nan_path = temp.path().join("nan_cell.tab");
+        let mut table = Table::open(TableOptions::new(&source)).unwrap();
+        table
+            .cell_accessor_mut(0, "RadVel")
+            .unwrap()
+            .set(Value::Scalar(ScalarValue::Float64(f64::NAN)))
+            .unwrap();
+        table.save(TableOptions::new(&nan_path)).unwrap();
+        let comet = CometTable::open(&nan_path).unwrap();
+        assert!(comet.radial_velocity_m_s(55_437.5).is_err());
+    }
 }

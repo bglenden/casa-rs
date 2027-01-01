@@ -96,6 +96,9 @@ impl ObservatoryCatalog {
     /// entry of that name ignoring case, else the one entry the name agrees
     /// with over the shorter of their lengths ([`unique_prefix_position`]).
     pub fn get(&self, name: &str) -> Option<&ObservatoryEntry> {
+        if name.is_empty() {
+            return None;
+        }
         unique_prefix_position(name, &self.entries, |entry| entry.name.as_str())
             .map(|at| &self.entries[at])
     }
@@ -174,5 +177,12 @@ mod tests {
             })
         );
         assert_eq!(entry("J2000", [0.0; 3], [0.0; 3]).position(), None);
+    }
+
+    #[test]
+    fn empty_name_never_matches_single_entry_catalog() {
+        let catalog = ObservatoryCatalog::from_entries(vec![entry("WGS84", [0.0; 3], [0.0; 3])]);
+        assert!(catalog.get("").is_none());
+        assert!(catalog.get("SMA").is_some());
     }
 }

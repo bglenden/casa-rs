@@ -45,41 +45,6 @@ impl CompositeStorage {
         Ok(output)
     }
 
-    pub(super) fn load_concat_named_scalars(
-        &self,
-        path: &Path,
-        concat: &ConcatTableDatContents,
-        names: &HashSet<&str>,
-    ) -> Result<ScalarColumnSnapshot, StorageError> {
-        let mut result = ScalarColumnSnapshot {
-            row_count: 0,
-            columns: HashMap::new(),
-        };
-        for member in &concat.table_paths {
-            let path = add_directory_for_link(member, path);
-            let part = self.load_named_scalar_columns_with_row_hint(&path, names, None)?;
-            result.row_count += part.row_count;
-            for (column, values) in part.columns {
-                result.columns.entry(column).or_default().extend(values);
-            }
-        }
-        Ok(result)
-    }
-
-    pub(super) fn load_concat_scalar_column(
-        &self,
-        path: &Path,
-        concat: &ConcatTableDatContents,
-        column: &str,
-    ) -> Result<Vec<Option<ScalarValue>>, StorageError> {
-        let mut values = Vec::new();
-        for member in &concat.table_paths {
-            let path = add_directory_for_link(member, path);
-            values.extend(self.load_scalar_column_with_row_hint(&path, column, None)?);
-        }
-        Ok(values)
-    }
-
     pub(super) fn load_concat_rows<T>(
         &self,
         path: &Path,
@@ -131,6 +96,12 @@ impl CompositeStorage {
                     .map(|&(_, row)| row - offset)
                     .collect::<Vec<_>>();
                 let loaded = read(member, &local)?;
+                if loaded.len() != count {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "concat member returned {} rows, expected {count}",
+                        loaded.len()
+                    )));
+                }
                 for ((slot, _), value) in pending[..count].iter().copied().zip(loaded) {
                     values[slot] = value;
                 }
@@ -154,4 +125,56 @@ pub(super) fn merge_member_schema(
     Err(StorageError::Schema(
         "incompatible concatenated table columns".into(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_member_rows_preserves_order_duplicates_and_oob_slots() {
+        let mut members = [(0usize, 2usize), (1, 3), (2, 10)].into_iter();
+        let mut visited = Vec::new();
+        let out = CompositeStorage
+            .load_member_rows(
+                &[4, 1, 4, 0, 99],
+                || Ok(members.next()),
+                |id, local| {
+                    visited.push((id, local.to_vec()));
+                    Ok(local.iter().map(|&r| Some(id * 100 + r)).collect())
+                },
+            )
+            .unwrap();
+        assert_eq!(out, vec![Some(102), Some(1), Some(102), Some(0), None]);
+        assert_eq!(visited, vec![(0, vec![0, 1]), (1, vec![2, 2])]);
+    }
+
+    #[test]
+    fn load_member_rows_rejects_short_or_overlong_member_results_and_overflow() {
+        let mut members = [(0usize, 3usize)].into_iter();
+        let err = CompositeStorage
+            .load_member_rows::<usize, _>(&[0, 2], || Ok(members.next()), |_, _| Ok(vec![Some(1)]))
+            .unwrap_err();
+        assert!(matches!(err, StorageError::FormatMismatch(_)));
+
+        let mut members = [(0usize, 3usize)].into_iter();
+        let err = CompositeStorage
+            .load_member_rows::<usize, _>(
+                &[0],
+                || Ok(members.next()),
+                |_, _| Ok(vec![Some(1), Some(2)]),
+            )
+            .unwrap_err();
+        assert!(matches!(err, StorageError::FormatMismatch(_)));
+
+        let mut overflow = [(0usize, usize::MAX), (1, 1)].into_iter();
+        let err = CompositeStorage
+            .load_member_rows::<usize, _>(
+                &[usize::MAX],
+                || Ok(overflow.next()),
+                |_, local| Ok(vec![None; local.len()]),
+            )
+            .unwrap_err();
+        assert!(matches!(err, StorageError::FormatMismatch(_)));
+    }
 }

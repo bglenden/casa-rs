@@ -97,7 +97,7 @@ pub use ephemeris::{
 };
 pub use error::{MsError, MsResult};
 pub use fixplanets::{FixplanetsError, FixplanetsReport, FixplanetsRequest, apply_fixplanets};
-pub use grouping::{DEFAULT_SORT_COLUMNS, iter_ms, iter_ms_by};
+pub use grouping::{DEFAULT_SORT_COLUMNS, MsGroup, MsIterator, iter_ms, iter_ms_by};
 pub use header::{
     VISHEAD_KEYWORDS, VisHeadEntry, VisHeadKeywordSpec, VisHeadListResult, VisHeadPutValue,
     VisHeadValue, vishead_get, vishead_get_path, vishead_keyword_spec, vishead_list,
@@ -248,7 +248,46 @@ pub fn open_staged_subtable_for_write(
 }
 /// Return the sibling directory holding the flag snapshots for an MS.
 pub fn flagversions_dir(path: &std::path::Path) -> std::path::PathBuf {
+    if let Some(name) = path.file_name() {
+        let mut sibling = std::ffi::OsString::from(name);
+        sibling.push(".flagversions");
+        return match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join(sibling),
+            _ => std::path::PathBuf::from(sibling),
+        };
+    }
     let mut os = std::ffi::OsString::from(path.as_os_str());
     os.push(".flagversions");
     std::path::PathBuf::from(os)
+}
+
+#[cfg(test)]
+mod lib_tests {
+    use std::path::{Path, PathBuf};
+
+    use super::flagversions_dir;
+
+    #[test]
+    fn flagversions_dir_returns_sibling_even_with_trailing_separators() {
+        assert_eq!(
+            flagversions_dir(Path::new("/tmp/obs.ms")),
+            PathBuf::from("/tmp/obs.ms.flagversions")
+        );
+        assert_eq!(
+            flagversions_dir(Path::new("/tmp/obs.ms/")),
+            PathBuf::from("/tmp/obs.ms.flagversions")
+        );
+        assert_eq!(
+            flagversions_dir(Path::new("/tmp/obs.ms///")),
+            PathBuf::from("/tmp/obs.ms.flagversions")
+        );
+        assert_eq!(
+            flagversions_dir(Path::new("obs.ms/")),
+            PathBuf::from("obs.ms.flagversions")
+        );
+        assert_eq!(
+            flagversions_dir(Path::new("obs.ms")),
+            PathBuf::from("obs.ms.flagversions")
+        );
+    }
 }
