@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Column overrides for the subtables a MeasurementSet save writes.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use casa_tables::ColumnOverrides;
 
@@ -21,7 +21,7 @@ use crate::schema::SubtableId;
 /// [`MeasurementSet::save_with_column_overrides`](crate::MeasurementSet::save_with_column_overrides).
 #[derive(Clone, Debug, Default)]
 pub struct SubtableColumnOverrides {
-    tables: HashMap<SubtableId, ColumnOverrides>,
+    tables: BTreeMap<SubtableId, ColumnOverrides>,
 }
 
 impl SubtableColumnOverrides {
@@ -50,10 +50,40 @@ impl SubtableColumnOverrides {
         self.tables.is_empty()
     }
 
-    /// The overridden subtables and their overrides, in no set order.
+    /// The overridden subtables and their overrides, in [`SubtableId`] order.
     pub fn iter(&self) -> impl Iterator<Item = (SubtableId, &ColumnOverrides)> {
         self.tables
             .iter()
             .map(|(subtable, overrides)| (*subtable, overrides))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iterates_in_deterministic_subtable_id_order() {
+        let mut overrides = SubtableColumnOverrides::new();
+        assert!(overrides.is_empty());
+        assert!(
+            overrides
+                .insert(SubtableId::Weather, ColumnOverrides::default())
+                .is_none()
+        );
+        assert!(
+            overrides
+                .insert(SubtableId::Antenna, ColumnOverrides::default())
+                .is_none()
+        );
+        assert!(
+            overrides
+                .insert(SubtableId::Weather, ColumnOverrides::default())
+                .is_some()
+        );
+        assert!(!overrides.is_empty());
+        assert!(overrides.get(SubtableId::Antenna).is_some());
+        let ids: Vec<_> = overrides.iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, vec![SubtableId::Antenna, SubtableId::Weather]);
     }
 }

@@ -35,7 +35,7 @@ pub struct MsGroup {
 }
 
 impl MsGroup {
-    fn from_table_group(group: &TableGroup) -> Self {
+    fn from_table_group(group: TableGroup) -> Self {
         use casa_core::{ScalarValue, Value};
 
         let get_i32 = |name: &str| -> Option<i32> {
@@ -49,7 +49,7 @@ impl MsGroup {
             array_id: get_i32("ARRAY_ID"),
             field_id: get_i32("FIELD_ID"),
             data_desc_id: get_i32("DATA_DESC_ID"),
-            row_indices: group.row_indices.clone(),
+            row_indices: group.row_indices,
         }
     }
 }
@@ -69,13 +69,7 @@ impl<'a> MsIterator<'a> {
     /// Create an iterator with the default canonical sort order:
     /// ARRAY_ID, FIELD_ID, DATA_DESC_ID, TIME (all ascending).
     pub fn new(table: &'a Table) -> MsResult<Self> {
-        use casa_tables::SortOrder;
-        let keys: Vec<(&str, SortOrder)> = DEFAULT_SORT_COLUMNS
-            .iter()
-            .map(|&col| (col, SortOrder::Ascending))
-            .collect();
-        let inner = table.iter_groups(&keys)?;
-        Ok(Self { inner })
+        Self::with_columns(table, DEFAULT_SORT_COLUMNS)
     }
 
     /// Create an iterator with custom grouping columns (all ascending).
@@ -94,7 +88,7 @@ impl<'a> Iterator for MsIterator<'a> {
     type Item = MsGroup;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().map(|g| MsGroup::from_table_group(&g))
+        self.inner.next().map(MsGroup::from_table_group)
     }
 }
 
