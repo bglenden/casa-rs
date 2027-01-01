@@ -62,7 +62,16 @@ impl PlanetaryEphemeris {
                 }
             }
         }
-        Ok(dot(relative[0], relative[1]) / norm(relative[0]) * table.au_km * 1000. / 86400.)
+        let distance = norm(relative[0]);
+        let projected = dot(relative[0], relative[1]);
+        if !(distance > 0.0 && distance.is_finite()) || !projected.is_finite() {
+            return Err(invalid("degenerate or non-finite planetary state"));
+        }
+        let velocity = projected / distance * table.au_km * 1000. / 86400.;
+        if !velocity.is_finite() {
+            return Err(invalid("non-finite planetary radial velocity"));
+        }
+        Ok(velocity)
     }
 
     /// Evaluate the light-time and parallax corrected direction at the
@@ -162,6 +171,11 @@ impl PlanetaryTable {
     ) -> Result<(MDirection, f64), MeasuresDataError> {
         let body = body_index(model.refer().as_str())?;
         let offset = (model.cosines()[2] != 1.).then(|| model.as_angles());
+        if let Some((lon, lat)) = offset
+            && (!lon.is_finite() || !lat.is_finite())
+        {
+            return Err(invalid("planetary direction offset must be finite"));
+        }
         let (direction, distance_au) = self.geocentric(body, offset, frame)?;
         Ok((
             MDirection::from_cosines(direction, DirectionRef::JNAT),
@@ -195,6 +209,9 @@ impl PlanetaryTable {
         let earth = std::array::from_fn(|axis| emb[axis] - moon[axis] / self.earth_moon_ratio);
         let earth_sun = subtract(earth, position(10, time)?);
         let earth_distance = norm(earth_sun);
+        if !(earth_distance > 0.0 && earth_distance.is_finite()) {
+            return Err(invalid("degenerate Earth-Sun distance in DE200"));
+        }
         let mut light_time = 0.;
         for _ in 0..16 {
             let emission = time - light_time;
@@ -206,6 +223,9 @@ impl PlanetaryTable {
             let body_sun = subtract(body, position(10, emission)?);
             let delta = subtract(body, earth);
             let distance = norm(delta);
+            if !(distance > 0.0 && distance.is_finite()) {
+                return Err(invalid("degenerate geocentric distance in DE200"));
+            }
             let elongation_sum = earth_distance + norm(body_sun);
             let delay = if body_index == 10 {
                 distance
@@ -239,13 +259,16 @@ impl PlanetaryTable {
                     && (projection - 1.).abs() > 1. - (self.sun_radius / earth_distance).cos()
                 {
                     let body_unit = body_sun.map(|coordinate| coordinate / body_distance);
-                    let scale =
-                        2. * self.sun_mass / (earth_distance * (1. + dot(body_unit, earth_unit)));
-                    let forward = dot(direction, body_unit);
-                    direction = std::array::from_fn(|axis| {
-                        direction[axis]
-                            + scale * (forward * earth_unit[axis] - projection * body_unit[axis])
-                    });
+                    let deflect_denom = earth_distance * (1. + dot(body_unit, earth_unit));
+                    if deflect_denom > 0. && deflect_denom.is_finite() {
+                        let scale = 2. * self.sun_mass / deflect_denom;
+                        let forward = dot(direction, body_unit);
+                        direction = std::array::from_fn(|axis| {
+                            direction[axis]
+                                + scale
+                                    * (forward * earth_unit[axis] - projection * body_unit[axis])
+                        });
+                    }
                 }
                 return Ok((direction, distance));
             }
@@ -281,12 +304,13 @@ impl PlanetaryTable {
             return Err(invalid("invalid JPL coefficients for body"));
         }
         let subinterval = block.fract() * subdivisions as f64;
+        let sub_idx = (subinterval as usize).min(subdivisions - 1);
         let x = 2. * subinterval.fract() - 1.;
-        let start = offset - 3 + 3 * order * subinterval as usize;
-        let values = values
-            .as_slice()
-            .and_then(|v| v.get(start..start + 3 * order))
+        let values = slice_jpl_coefficients(values.as_slice(), offset, order, sub_idx)
             .ok_or_else(|| invalid("truncated JPL data row"))?;
+        if values.iter().any(|value| !value.is_finite()) {
+            return Err(invalid("non-finite JPL Chebyshev coefficient"));
+        }
         let mut chebyshev = [0.; 18];
         chebyshev[0] = 1.;
         chebyshev[1] = x;
@@ -319,11 +343,27 @@ impl PlanetaryTable {
     }
 }
 
+fn slice_jpl_coefficients(
+    row: Option<&[f64]>,
+    offset: usize,
+    order: usize,
+    sub_idx: usize,
+) -> Option<&[f64]> {
+    let span = 3usize.checked_mul(order)?;
+    let base = offset.checked_sub(3)?;
+    let start = base.checked_add(span.checked_mul(sub_idx)?)?;
+    let end = start.checked_add(span)?;
+    row?.get(start..end)
+}
+
 fn topocentric(
     direction: [f64; 3],
     distance_m: f64,
     frame: &MeasFrame,
 ) -> Result<MDirection, MeasuresDataError> {
+    if !(distance_m > 0.0 && distance_m.is_finite()) {
+        return Err(invalid("degenerate planetary parallax distance"));
+    }
     let apparent = MDirection::from_cosines(direction, DirectionRef::JNAT)
         .convert_to(DirectionRef::APP, frame)
         .map_err(scientific_error)?;
@@ -332,7 +372,9 @@ fn topocentric(
         .ok_or_else(|| invalid("planetary direction needs an observatory"))?;
     let [x, y, z] = position.as_itrf();
     let radius = x.hypot(y);
-    let epoch = frame.epoch().expect("planetary epoch");
+    let epoch = frame
+        .epoch()
+        .ok_or_else(|| invalid("planetary direction needs an epoch"))?;
     let last = epoch
         .convert_to(EpochRef::LAST, frame)
         .map_err(scientific_error)?
@@ -434,4 +476,63 @@ fn invalid(reason: impl Into<String>) -> MeasuresDataError {
 
 fn scientific_error(error: casa_core::measures::MeasureError) -> MeasuresDataError {
     invalid(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slice_jpl_coefficients_guards_overflow_and_bounds() {
+        let row = [1.0_f64; 12];
+        assert_eq!(
+            slice_jpl_coefficients(Some(&row), 3, 2, 0),
+            Some(&row[0..6])
+        );
+        assert_eq!(
+            slice_jpl_coefficients(Some(&row), 3, 2, 1),
+            Some(&row[6..12])
+        );
+        assert!(slice_jpl_coefficients(Some(&row), 2, 2, 0).is_none());
+        assert!(slice_jpl_coefficients(Some(&row), 3, 2, 2).is_none());
+        assert!(slice_jpl_coefficients(Some(&row), usize::MAX, 18, 1).is_none());
+        assert!(slice_jpl_coefficients(Some(&row), 3, 18, usize::MAX).is_none());
+    }
+
+    #[test]
+    fn topocentric_rejects_zero_and_non_finite_distance() {
+        let frame = MeasFrame::new();
+        assert!(topocentric([1.0, 0.0, 0.0], 0.0, &frame).is_err());
+        assert!(topocentric([1.0, 0.0, 0.0], -1.0, &frame).is_err());
+        assert!(topocentric([1.0, 0.0, 0.0], f64::NAN, &frame).is_err());
+        assert!(topocentric([1.0, 0.0, 0.0], f64::INFINITY, &frame).is_err());
+    }
+
+    #[test]
+    fn geocentric_direction_rejects_non_finite_offset() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = std::env::var_os("CASA_RS_PACKAGED_SNAPSHOT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("data/casa-measures-runtime.tar.gz")
+            });
+        crate::install_packaged_snapshot(&archive, temp.path()).unwrap();
+        let _guard = crate::tests::ENV_LOCK.lock().unwrap();
+        let prev = std::env::var_os("CASA_RS_MEASURESPATH");
+        unsafe { std::env::set_var("CASA_RS_MEASURESPATH", temp.path()) };
+        let table = PlanetaryTable::open_discovered().unwrap();
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var("CASA_RS_MEASURESPATH", v),
+                None => std::env::remove_var("CASA_RS_MEASURESPATH"),
+            }
+        }
+        let frame = MeasFrame::new().with_epoch(casa_core::measures::MEpoch::from_mjd(
+            58_001.0,
+            EpochRef::TDB,
+        ));
+        let bad_mars = MDirection::from_cosines([f64::NAN, 0.0, 0.0], DirectionRef::MARS);
+        assert!(table.geocentric_direction(&bad_mars, &frame).is_err());
+    }
 }

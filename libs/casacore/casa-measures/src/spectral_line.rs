@@ -31,7 +31,7 @@ impl SpectralLineEntry {
     /// takes from its constant `QC::HI()` whatever the table holds (the
     /// measures data's own `HI` row agrees with it).
     pub fn frequency_hz(&self) -> f64 {
-        if self.name == "HI" {
+        if self.name.eq_ignore_ascii_case("HI") {
             HI_HZ
         } else {
             self.frequency_ghz * 1.0e9
@@ -65,6 +65,9 @@ impl SpectralLineCatalog {
     /// entry of that name ignoring case, else the one entry the name agrees
     /// with over the shorter of their lengths ([`unique_prefix_position`]).
     pub fn get(&self, name: &str) -> Option<&SpectralLineEntry> {
+        if name.is_empty() {
+            return None;
+        }
         unique_prefix_position(name, &self.entries, |entry| entry.name.as_str())
             .map(|at| &self.entries[at])
     }
@@ -82,5 +85,26 @@ impl SpectralLineCatalog {
                 .checked_add(entry.comment.capacity())?;
         }
         Some(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_name_rejected_and_hi_constant_is_case_insensitive() {
+        let hi = SpectralLineEntry {
+            mjd: 0.0,
+            name: "hi".to_owned(),
+            frequency_type: "REST".to_owned(),
+            frequency_ghz: 1.0,
+            source: String::new(),
+            comment: String::new(),
+        };
+        assert_eq!(hi.frequency_hz(), HI_HZ);
+        let catalog = SpectralLineCatalog::from_entries(vec![hi]);
+        assert!(catalog.get("").is_none());
+        assert!(catalog.get("HI").is_some());
     }
 }

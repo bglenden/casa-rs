@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Create and verify the independently distributed CASA measures snapshot.
 
+use std::ffi::OsString;
 use std::fs;
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{
     INSTALLED_PROVENANCE_FILE, MeasuresDataError, PACKAGED_SNAPSHOT_PATHS, REQUIRED_NONEMPTY_DIRS,
@@ -22,6 +24,7 @@ use time::format_description::well_known::Rfc3339;
 
 const SNAPSHOT_MANIFEST_JSON: &str = include_str!("../data/casa-measures-runtime.provenance.json");
 static SNAPSHOT_MANIFEST: OnceLock<Result<SnapshotManifest, String>> = OnceLock::new();
+static STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Serialize, Deserialize)]
 struct SnapshotManifest {
@@ -49,15 +52,16 @@ pub fn packaged_snapshot_provenance() -> Result<&'static SnapshotProvenance, Mea
 ///
 /// Supply the gzip-compressed archive from the corresponding source release.
 /// The library checks its size and SHA-256 against the packaged provenance
-/// before writing any files, then validates the extracted CASA table tree.
-/// Existing files at `root` may be replaced. This operation performs no
-/// network I/O and does not change runtime discovery settings.
+/// before writing any files, stages and validates the extracted CASA table
+/// tree, and then installs it at `root`. Existing files at `root` may be
+/// replaced. This operation performs no network I/O and does not change
+/// runtime discovery settings.
 ///
 /// # Errors
 ///
 /// Returns an error for unreadable or mismatched archive bytes, an invalid
-/// packaged manifest, or any failure to extract and validate the tables or
-/// write their provenance in `root`.
+/// packaged manifest, a symlink or non-directory destination, or any failure
+/// to extract and validate the tables or write their provenance in `root`.
 pub fn install_packaged_snapshot(
     archive_path: &Path,
     root: &Path,
@@ -81,20 +85,19 @@ pub fn install_packaged_snapshot(
         )));
     }
 
-    fs::create_dir_all(root).map_err(|error| {
-        MeasuresDataError::Bootstrap(format!("creating {}: {error}", root.display()))
+    let (parent, normalized_root) = normalize_install_target(root)?;
+    let target_state = inspect_install_target(&normalized_root)?;
+    fs::create_dir_all(&parent).map_err(|error| {
+        MeasuresDataError::Bootstrap(format!("creating {}: {error}", parent.display()))
     })?;
 
-    let decoder = GzDecoder::new(archive_bytes.as_slice());
-    let mut archive = Archive::new(decoder);
-    archive.unpack(root).map_err(|error| {
-        MeasuresDataError::Bootstrap(format!(
-            "extracting packaged snapshot into {}: {error}",
-            root.display()
-        ))
-    })?;
-
-    if !measures_tree_complete(root) {
+    let mut staging = TempDirGuard::create_unique(&parent, ".casa-rs-snapshot-stage")?;
+    extract_gzip_tar_reader(
+        archive_bytes.as_slice(),
+        staging.path(),
+        &archive_path.display().to_string(),
+    )?;
+    if !measures_tree_complete(staging.path()) {
         return Err(MeasuresDataError::Bootstrap(format!(
             "packaged snapshot extracted into {} but required tables are still missing",
             root.display()
@@ -103,10 +106,317 @@ pub fn install_packaged_snapshot(
     let provenance = manifest.provenance.clone();
     let provenance_bytes = serde_json::to_vec_pretty(&provenance)
         .map_err(|error| MeasuresDataError::Provenance(error.to_string()))?;
-    fs::write(root.join(INSTALLED_PROVENANCE_FILE), provenance_bytes).map_err(|error| {
-        MeasuresDataError::Bootstrap(format!("writing installed provenance: {error}"))
-    })?;
+
+    match target_state {
+        InstallTargetState::Missing => {
+            write_installed_provenance(staging.path(), &provenance_bytes)?;
+            fs::rename(staging.path(), &normalized_root).map_err(|error| {
+                MeasuresDataError::Bootstrap(format!(
+                    "installing packaged snapshot at {}: {error}",
+                    root.display()
+                ))
+            })?;
+            staging.disarm();
+        }
+        InstallTargetState::EmptyDir => {
+            write_installed_provenance(staging.path(), &provenance_bytes)?;
+            if fs::rename(staging.path(), &normalized_root).is_ok() {
+                staging.disarm();
+            } else {
+                let _ = fs::remove_file(staging.path().join(INSTALLED_PROVENANCE_FILE));
+                overlay_tree(staging.path(), &normalized_root)?;
+                write_installed_provenance_atomic(&normalized_root, &provenance_bytes)?;
+            }
+        }
+        InstallTargetState::NonEmptyDir => {
+            overlay_tree(staging.path(), &normalized_root)?;
+            write_installed_provenance_atomic(&normalized_root, &provenance_bytes)?;
+        }
+    }
+
     Ok(provenance)
+}
+
+fn write_installed_provenance(root: &Path, bytes: &[u8]) -> Result<(), MeasuresDataError> {
+    fs::write(root.join(INSTALLED_PROVENANCE_FILE), bytes).map_err(|error| {
+        MeasuresDataError::Bootstrap(format!("writing installed provenance: {error}"))
+    })
+}
+
+fn write_installed_provenance_atomic(root: &Path, bytes: &[u8]) -> Result<(), MeasuresDataError> {
+    let tmp = unique_sibling_path(root, ".casa-rs-provenance-tmp");
+    if let Err(error) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(MeasuresDataError::Bootstrap(format!(
+            "writing installed provenance: {error}"
+        )));
+    }
+    if let Err(error) = fs::rename(&tmp, root.join(INSTALLED_PROVENANCE_FILE)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(MeasuresDataError::Bootstrap(format!(
+            "installing provenance: {error}"
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstallTargetState {
+    Missing,
+    EmptyDir,
+    NonEmptyDir,
+}
+
+fn normalize_install_target(root: &Path) -> Result<(PathBuf, PathBuf), MeasuresDataError> {
+    if root.as_os_str().is_empty() {
+        return Err(MeasuresDataError::Bootstrap(
+            "snapshot destination path cannot be empty".to_string(),
+        ));
+    }
+    let Some(name) = root.file_name() else {
+        let canonical = root.canonicalize().map_err(|error| {
+            MeasuresDataError::Bootstrap(format!("resolving {}: {error}", root.display()))
+        })?;
+        let name = canonical.file_name().ok_or_else(|| {
+            MeasuresDataError::Bootstrap(format!(
+                "destination {} has no parent directory",
+                root.display()
+            ))
+        })?;
+        let parent = canonical.parent().ok_or_else(|| {
+            MeasuresDataError::Bootstrap(format!(
+                "destination {} has no parent directory",
+                root.display()
+            ))
+        })?;
+        return Ok((parent.to_path_buf(), parent.join(name)));
+    };
+    let parent = match root.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        Some(_) => PathBuf::from("."),
+        None => {
+            return Err(MeasuresDataError::Bootstrap(format!(
+                "destination {} has no parent directory",
+                root.display()
+            )));
+        }
+    };
+    let normalized = if root.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
+        parent.join(name)
+    } else {
+        PathBuf::from(name)
+    };
+    Ok((parent, normalized))
+}
+
+fn inspect_install_target(root: &Path) -> Result<InstallTargetState, MeasuresDataError> {
+    match fs::symlink_metadata(root) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(MeasuresDataError::Bootstrap(format!(
+            "destination {} is a symlink; pass its target directory or remove the symlink first",
+            root.display()
+        ))),
+        Ok(meta) if !meta.is_dir() => Err(MeasuresDataError::Bootstrap(format!(
+            "destination {} already exists and is not a directory",
+            root.display()
+        ))),
+        Ok(_) => {
+            let first = fs::read_dir(root)
+                .and_then(|mut entries| entries.next().transpose())
+                .map_err(|error| {
+                    MeasuresDataError::Bootstrap(format!("reading {}: {error}", root.display()))
+                })?;
+            Ok(if first.is_none() {
+                InstallTargetState::EmptyDir
+            } else {
+                InstallTargetState::NonEmptyDir
+            })
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(InstallTargetState::Missing),
+        Err(error) => Err(MeasuresDataError::Bootstrap(format!(
+            "inspecting {}: {error}",
+            root.display()
+        ))),
+    }
+}
+
+pub(crate) fn extract_gzip_tar_reader<R: Read>(
+    reader: R,
+    dest_root: &Path,
+    label: &str,
+) -> Result<(), MeasuresDataError> {
+    let decoder = GzDecoder::new(reader);
+    let mut archive = Archive::new(decoder);
+    let entries = archive.entries().map_err(|error| {
+        MeasuresDataError::Bootstrap(format!("reading archive entries from {label}: {error}"))
+    })?;
+    for entry in entries {
+        let mut entry = entry.map_err(|error| {
+            MeasuresDataError::Bootstrap(format!("reading archive entry from {label}: {error}"))
+        })?;
+        let entry_type = entry.header().entry_type();
+        if !(entry_type.is_file() || entry_type.is_dir()) {
+            return Err(MeasuresDataError::Bootstrap(format!(
+                "refusing non-regular tar entry {entry_type:?} from {label}"
+            )));
+        }
+        let path = entry.path().map_err(|error| {
+            MeasuresDataError::Bootstrap(format!("reading entry path from {label}: {error}"))
+        })?;
+        let invalid_component = path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir));
+        let missing_file_name = entry_type.is_file()
+            && !path
+                .components()
+                .any(|component| matches!(component, Component::Normal(_)));
+        if invalid_component || missing_file_name {
+            return Err(MeasuresDataError::Bootstrap(format!(
+                "refusing unsafe archive path {} from {label}",
+                path.display()
+            )));
+        }
+        entry.unpack_in(dest_root).map_err(|error| {
+            MeasuresDataError::Bootstrap(format!(
+                "extracting {label} into {}: {error}",
+                dest_root.display()
+            ))
+        })?;
+    }
+    // Drain the remaining gzip stream so flate2 reads and verifies the CRC32
+    // and ISIZE trailer instead of silently accepting truncated streams.
+    let mut decoder = archive.into_inner();
+    io::copy(&mut decoder, &mut io::sink()).map_err(|error| {
+        MeasuresDataError::Bootstrap(format!("verifying gzip stream from {label}: {error}"))
+    })?;
+    Ok(())
+}
+
+fn overlay_tree(src: &Path, dest: &Path) -> Result<(), MeasuresDataError> {
+    let meta = fs::symlink_metadata(src).map_err(|error| {
+        MeasuresDataError::Bootstrap(format!("inspecting {}: {error}", src.display()))
+    })?;
+    if meta.is_dir() {
+        match fs::symlink_metadata(dest) {
+            Ok(dest_meta) if dest_meta.file_type().is_symlink() || !dest_meta.is_dir() => {
+                return Err(MeasuresDataError::Bootstrap(format!(
+                    "refusing to extract directory over non-directory {}",
+                    dest.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                fs::create_dir(dest).map_err(|error| {
+                    MeasuresDataError::Bootstrap(format!("creating {}: {error}", dest.display()))
+                })?;
+            }
+            Err(error) => {
+                return Err(MeasuresDataError::Bootstrap(format!(
+                    "inspecting {}: {error}",
+                    dest.display()
+                )));
+            }
+        }
+        for entry in fs::read_dir(src).map_err(|error| {
+            MeasuresDataError::Bootstrap(format!("reading {}: {error}", src.display()))
+        })? {
+            let entry = entry.map_err(|error| {
+                MeasuresDataError::Bootstrap(format!("reading {}: {error}", src.display()))
+            })?;
+            overlay_tree(&entry.path(), &dest.join(entry.file_name()))?;
+        }
+    } else if meta.is_file() {
+        match fs::symlink_metadata(dest) {
+            Ok(dest_meta) if dest_meta.file_type().is_symlink() || dest_meta.is_dir() => {
+                return Err(MeasuresDataError::Bootstrap(format!(
+                    "refusing to replace symlink or directory at {}",
+                    dest.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(MeasuresDataError::Bootstrap(format!(
+                    "inspecting {}: {error}",
+                    dest.display()
+                )));
+            }
+        }
+        fs::copy(src, dest).map_err(|error| {
+            MeasuresDataError::Bootstrap(format!(
+                "copying {} -> {}: {error}",
+                src.display(),
+                dest.display()
+            ))
+        })?;
+    } else {
+        return Err(MeasuresDataError::Bootstrap(format!(
+            "refusing non-regular staged entry {}",
+            src.display()
+        )));
+    }
+    Ok(())
+}
+
+struct TempDirGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempDirGuard {
+    fn create_unique(parent: &Path, prefix: &str) -> Result<Self, MeasuresDataError> {
+        for _ in 0..64 {
+            let candidate = unique_sibling_path(parent, prefix);
+            match fs::create_dir(&candidate) {
+                Ok(()) => {
+                    return Ok(Self {
+                        path: candidate,
+                        armed: true,
+                    });
+                }
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(MeasuresDataError::Bootstrap(format!(
+                        "creating {}: {error}",
+                        candidate.display()
+                    )));
+                }
+            }
+        }
+        Err(MeasuresDataError::Bootstrap(format!(
+            "failed to create unique staging directory under {}",
+            parent.display()
+        )))
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if self.armed && self.path.exists() {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn unique_sibling_path(parent: &Path, prefix: &str) -> PathBuf {
+    let mut name = OsString::from(prefix);
+    let seq = STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    name.push(format!(
+        "-{}-{}-{seq}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    parent.join(name)
 }
 
 fn archive_sha256(bytes: &[u8]) -> String {
@@ -140,7 +450,7 @@ pub fn validate_runtime_root(root: &Path) -> Result<(), String> {
         let path = root.join(relative);
         let nonempty = path
             .read_dir()
-            .map(|mut entries| entries.next().is_some())
+            .map(|mut entries| matches!(entries.next(), Some(Ok(_))))
             .unwrap_or(false);
         if !path.is_dir() || !nonempty {
             return Err(format!(
@@ -161,26 +471,6 @@ pub fn create_packaged_snapshot(
 ) -> Result<(), String> {
     validate_runtime_root(runtime_root)?;
 
-    if let Some(parent) = archive_path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    if let Some(parent) = provenance_path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-
-    let archive_file = fs::File::create(archive_path).map_err(|error| error.to_string())?;
-    let encoder = GzEncoder::new(archive_file, Compression::default());
-    let mut builder = Builder::new(encoder);
-    for relative in PACKAGED_SNAPSHOT_PATHS {
-        let path = runtime_root.join(relative);
-        append_snapshot_path(&mut builder, runtime_root, &path)?;
-    }
-    builder
-        .into_inner()
-        .and_then(GzEncoder::finish)
-        .map_err(|error| error.to_string())?;
-    let archive_bytes = fs::read(archive_path).map_err(|error| error.to_string())?;
-
     let provenance = crate::SnapshotProvenance {
         generated_at_utc: OffsetDateTime::now_utc()
             .format(&Rfc3339)
@@ -196,28 +486,132 @@ pub fn create_packaged_snapshot(
             .map(|path| (*path).to_string())
             .collect(),
     };
+
+    ensure_parent_dir(archive_path)?;
+    ensure_parent_dir(provenance_path)?;
+
+    let archive_parent = non_empty_parent(archive_path);
+    let archive_tmp = unique_sibling_path(&archive_parent, ".casa-rs-snapshot-archive");
+    let write_result = (|| -> Result<(u64, String), String> {
+        let archive_file = fs::File::create(&archive_tmp).map_err(|error| error.to_string())?;
+        let encoder = GzEncoder::new(HashingWriter::new(archive_file), Compression::default());
+        let mut builder = Builder::new(encoder);
+        for relative in PACKAGED_SNAPSHOT_PATHS {
+            let path = runtime_root.join(relative);
+            append_snapshot_path(&mut builder, runtime_root, &path)?;
+        }
+        let hashing = builder
+            .into_inner()
+            .and_then(GzEncoder::finish)
+            .map_err(|error| error.to_string())?;
+        Ok(hashing.finish())
+    })();
+    let (archive_size_bytes, archive_hash) = match write_result {
+        Ok(result) => result,
+        Err(error) => {
+            let _ = fs::remove_file(&archive_tmp);
+            return Err(error);
+        }
+    };
+
     let manifest = SnapshotManifest {
         provenance,
-        archive_size_bytes: archive_bytes.len() as u64,
-        archive_sha256: archive_sha256(&archive_bytes),
+        archive_size_bytes,
+        archive_sha256: archive_hash,
     };
     let provenance_json =
         serde_json::to_string_pretty(&manifest).map_err(|error| error.to_string())?;
-    fs::write(provenance_path, provenance_json).map_err(|error| error.to_string())
+    let prov_parent = non_empty_parent(provenance_path);
+    let prov_tmp = unique_sibling_path(&prov_parent, ".casa-rs-snapshot-prov");
+    if let Err(error) = fs::write(&prov_tmp, provenance_json) {
+        let _ = fs::remove_file(&archive_tmp);
+        let _ = fs::remove_file(&prov_tmp);
+        return Err(error.to_string());
+    }
+    if let Err(error) = fs::rename(&archive_tmp, archive_path) {
+        let _ = fs::remove_file(&archive_tmp);
+        let _ = fs::remove_file(&prov_tmp);
+        return Err(error.to_string());
+    }
+    if let Err(error) = fs::rename(&prov_tmp, provenance_path) {
+        let _ = fs::remove_file(&prov_tmp);
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
-fn append_snapshot_path(
-    builder: &mut Builder<GzEncoder<fs::File>>,
+fn ensure_parent_dir(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn non_empty_parent(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+struct HashingWriter<W> {
+    inner: W,
+    hasher: Sha256,
+    bytes: u64,
+}
+
+impl<W> HashingWriter<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+            bytes: 0,
+        }
+    }
+
+    fn finish(self) -> (u64, String) {
+        (self.bytes, format!("{:x}", self.hasher.finalize()))
+    }
+}
+
+impl<W: Write> Write for HashingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        self.bytes += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn append_snapshot_path<W: Write>(
+    builder: &mut Builder<GzEncoder<W>>,
     runtime_root: &Path,
     path: &Path,
 ) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if metadata.file_type().is_symlink() {
+        return Err(format!("refusing symlink {}", path.display()));
+    }
     if metadata.is_dir() {
+        let mut entries = Vec::new();
         for entry in fs::read_dir(path).map_err(|error| error.to_string())? {
             let entry = entry.map_err(|error| error.to_string())?;
+            entries.push(entry);
+        }
+        entries.sort_by_key(fs::DirEntry::file_name);
+        for entry in entries {
             append_snapshot_path(builder, runtime_root, &entry.path())?;
         }
         return Ok(());
+    }
+    if !metadata.is_file() {
+        return Err(format!("refusing non-regular file {}", path.display()));
     }
 
     let relative = path
@@ -257,7 +651,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use std::time::{SystemTime, UNIX_EPOCH};
-    use tar::Archive;
+    use tar::{Archive, EntryType, Header};
 
     fn write_file(path: &Path, contents: &str) {
         if let Some(parent) = path.parent() {
@@ -271,7 +665,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("{name}-{}-{stamp}", std::process::id()))
+        let seq = STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("{name}-{}-{stamp}-{seq}", std::process::id()))
     }
 
     fn write_runtime_root(
@@ -395,5 +790,85 @@ mod tests {
             provenance["included_paths"].as_array().unwrap().len(),
             PACKAGED_SNAPSHOT_PATHS.len()
         );
+    }
+
+    #[test]
+    fn ensure_parent_dir_accepts_bare_filename() {
+        ensure_parent_dir(Path::new("snapshot.tar.gz")).unwrap();
+        assert_eq!(
+            non_empty_parent(Path::new("snapshot.tar.gz")),
+            Path::new(".")
+        );
+    }
+
+    #[test]
+    fn create_packaged_snapshot_validates_readme_before_writing_archive() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        write_runtime_root(root, true, true);
+        fs::write(root.join("readme.txt"), "no version here\n").unwrap();
+
+        let archive_path = root.join("should-not-exist.tar.gz");
+        let provenance_path = root.join("should-not-exist.json");
+        assert!(create_packaged_snapshot(root, &archive_path, &provenance_path).is_err());
+        assert!(!archive_path.exists());
+        assert!(!provenance_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_packaged_snapshot_rejects_symlinks_and_install_rejects_symlink_dest() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        write_runtime_root(root, true, true);
+        symlink("/etc/hosts", root.join("geodetic/escape")).unwrap();
+
+        let archive_path = root.join("sym.tar.gz");
+        let provenance_path = root.join("sym.json");
+        let err = create_packaged_snapshot(root, &archive_path, &provenance_path).unwrap_err();
+        assert!(err.contains("refusing symlink"), "{err}");
+        assert!(!archive_path.exists());
+
+        let target = root.join("real-dest");
+        fs::create_dir_all(&target).unwrap();
+        let link = root.join("link-dest");
+        symlink(&target, &link).unwrap();
+        let link_with_slash = PathBuf::from(format!("{}/", link.display()));
+        let (_, normalized) = normalize_install_target(&link_with_slash).unwrap();
+        let inspect_err = inspect_install_target(&normalized).unwrap_err();
+        assert!(inspect_err.to_string().contains("symlink"), "{inspect_err}");
+    }
+
+    #[test]
+    fn extract_validated_gzip_tar_rejects_symlink_traversal_and_truncated_gzip() {
+        let dest = tempfile::tempdir().unwrap();
+
+        // 1. Symlink entry rejected.
+        let mut builder = Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+        let mut header = Header::new_gnu();
+        header.set_entry_type(EntryType::Symlink);
+        header.set_size(0);
+        header.set_mode(0o777);
+        builder
+            .append_link(&mut header, "geodetic/escape", "/etc/passwd")
+            .unwrap();
+        let sym_tar = builder.into_inner().unwrap().finish().unwrap();
+        assert!(extract_gzip_tar_reader(sym_tar.as_slice(), dest.path(), "sym").is_err());
+
+        // 2. Truncated gzip stream (missing CRC32/ISIZE trailer) rejected.
+        let mut builder = Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+        let payload = b"hello";
+        let mut header = Header::new_gnu();
+        header.set_size(payload.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "readme.txt", payload.as_slice())
+            .unwrap();
+        let valid = builder.into_inner().unwrap().finish().unwrap();
+        let truncated = &valid[..valid.len() - 4];
+        assert!(extract_gzip_tar_reader(truncated, dest.path(), "trunc").is_err());
     }
 }
