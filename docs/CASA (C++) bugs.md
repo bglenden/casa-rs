@@ -3947,6 +3947,37 @@ CASA wrote 22 rows under a space-free path and stopped at `a` under
 worked. Native `concat` uses the full path and wrote 22 rows in all three
 cases. Spaces in a directory name do not change the MS or its subtables.
 
+**Still present in official CASA 6.7.7-19 (2027-01-01).** The ARM64
+macOS 26 release's installed `casatasks/private/mslisthelper.py:118–125`
+still splits the descriptor keyword with `split(' ')` and calls
+`tb.open(subtbpath[1])`; its SHA-256 is
+`165bbd5d79501fe63610fe5ddeef6d4860e6b6f3c6a8b53132eee0f9bac49b5e`.
+Both `concat` (`task_concat.py:171`) and multi-MS `tclean`
+(`imagerhelpers/input_parameters.py:594`) call this helper, as does
+`tsdimaging` (`task_tsdimaging.py:296`).
+On the M2 Mac mini, four tutorial runs using an absolute path containing
+spaces reported `Table /Volumes/Extra does not exist`:
+
+- M100 data weights: three `concat` gaps.
+- M100 combination: both dirty and combined `tclean` gaps.
+- M100 single dish: `tsdimaging` gap; the bandpass plot also reported
+  the same path error (its internal call chain was not established).
+- W49A data combination: `tclean` raised the error in
+  `check_mslist` at `tb.open(subtbpath[1])` and the guide exited 1.
+
+The first three scripts catch task errors and exit 0 despite missing
+scientific products. Their abbreviated timings must not be used as
+performance measurements. A symlink to a space-free alias is insufficient
+if the guide or table tool resolves the physical path back to one
+containing spaces. Use a genuine whitespace-free working path and
+re-run the affected guide, verifying task gaps and products; do not patch
+the installed authoritative CASA executable. A different filesystem
+or storage topology must be recorded separately in benchmark provenance.
+The contemporaneous M4 official-binary runs at space-free paths completed
+all four guides without recorded task gaps. This is a confirmation of
+the existing CASA bug, not a new casa-rs deviation or a change of the
+pinned reference version. See [the performance archive](tutorial-parity/README.md#performance-history).
+
 ## `tclean` reads a `uvtaper` with no unit as radians
 
 - Status: CASA bug; casa-rs refuses the value (#841 Phase 6b)
