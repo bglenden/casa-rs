@@ -10,7 +10,7 @@ use casa_core::quanta::{Quantity, Unit};
 use casa_images::ImageError;
 
 use super::crtf::{from_text, from_text_file, parse_spectral_range_endpoints};
-use super::records::{AbsRelMode, wc_box_record, wc_compound_record};
+use super::records::{AbsRelMode, validate_region_record, wc_box_record, wc_compound_record};
 use super::table_io::from_file_to_record;
 use crate::analysis::{parse_image_channel_selection, parse_stokes_names};
 
@@ -81,9 +81,12 @@ pub fn selected_channels(
             "spectral axis has length 0".into(),
         ));
     }
+    let nchan_i32 = i32::try_from(nchan).map_err(|_| {
+        ImageError::CasaSelection(format!("spectral axis length {nchan} exceeds i32::MAX"))
+    })?;
     let trimmed = specification.trim();
     if trimmed.is_empty() {
-        return Ok((0..nchan as i32).collect());
+        return Ok((0..nchan_i32).collect());
     }
     let indices = if let Some((_, rhs)) = trimmed
         .split_once('=')
@@ -99,7 +102,14 @@ pub fn selected_channels(
             "no channels selected by {specification:?}"
         )));
     }
-    Ok(indices.into_iter().map(|i| i as i32).collect())
+    indices
+        .into_iter()
+        .map(|i| {
+            i32::try_from(i).map_err(|_| {
+                ImageError::CasaSelection(format!("channel index {i} exceeds i32::MAX"))
+            })
+        })
+        .collect()
 }
 
 /// Build a CASA world region record (`WCBox` or `WCUnion`) from `box`, `chans`, `stokes`,
@@ -145,6 +155,7 @@ pub fn from_bcs(
                     "regionPtr and regionName, chans, and/or stokes cannot be simultaneously specified.".into(),
                 ));
             }
+            validate_region_record(region_rec)?;
             return Ok(region_rec.clone());
         }
         BcsRegion::Text(text) if !text.trim().is_empty() => {
@@ -156,7 +167,9 @@ pub fn from_bcs(
             let trimmed = text.trim();
             let path = Path::new(trimmed);
             if path.is_file() {
-                if let Ok(rec_file) = from_file_to_record(path, None) {
+                if let Ok(rec_file) = from_file_to_record(path, None)
+                    && validate_region_record(&rec_file).is_ok()
+                {
                     return Ok(rec_file);
                 }
                 return from_text_file(path, shape, csys, Some(rec));
@@ -182,6 +195,12 @@ pub fn from_bcs(
             return from_text(trimmed, shape, csys, Some(rec));
         }
         _ => {}
+    }
+
+    if shape.contains(&0) {
+        return Err(ImageError::CasaSelection(format!(
+            "image shape {shape:?} contains a zero-length axis"
+        )));
     }
 
     let boxes = resolve_bcs_boxes(csys, shape, options.box_pixels)?;
@@ -311,7 +330,6 @@ pub fn parse_box_quadruplets(text: &str) -> Result<Vec<[usize; 4]>, ImageError> 
     let nums: Vec<usize> = text
         .split(',')
         .map(str::trim)
-        .filter(|s| !s.is_empty())
         .map(|s| {
             s.parse::<usize>().map_err(|err| {
                 ImageError::InvalidMetadata(format!("invalid box coordinate {s:?}: {err}"))
@@ -396,8 +414,12 @@ pub fn parse_stokes_indices(
     nstokes: usize,
     selection: &str,
 ) -> Result<Vec<usize>, ImageError> {
-    let mut indices = parse_stokes_names(csys, stokes_axis, selection)?;
-    indices.retain(|&idx| idx < nstokes);
+    let indices = parse_stokes_names(csys, stokes_axis, selection)?;
+    if let Some(&oob) = indices.iter().find(|&&idx| idx >= nstokes) {
+        return Err(ImageError::CasaSelection(format!(
+            "Stokes index {oob} exceeds axis length {nstokes} for selection {selection:?}"
+        )));
+    }
     if indices.is_empty() {
         return Err(ImageError::InvalidMetadata("empty Stokes selection".into()));
     }
@@ -410,7 +432,7 @@ pub fn coalesce_contiguous(sorted: &[usize]) -> Vec<[usize; 2]> {
     let mut runs: Vec<[usize; 2]> = Vec::new();
     for &idx in sorted {
         match runs.last_mut() {
-            Some(last) if idx == last[1] + 1 => last[1] = idx,
+            Some(last) if last[1].checked_add(1) == Some(idx) => last[1] = idx,
             Some(last) if idx <= last[1] => {}
             _ => runs.push([idx, idx]),
         }
@@ -425,10 +447,15 @@ pub(crate) fn quantity_to_hz(text: &str) -> Result<Option<f64>, ImageError> {
     })?;
     let hz = Unit::new("Hz").expect("built-in Hz");
     if q.unit().conformant(&hz) {
-        return q
+        let value = q
             .get_value_in(&hz)
-            .map(Some)
-            .map_err(|err| ImageError::CasaSelection(err.to_string()));
+            .map_err(|err| ImageError::CasaSelection(err.to_string()))?;
+        if !value.is_finite() {
+            return Err(ImageError::CasaSelection(format!(
+                "non-finite spectral value {text:?}"
+            )));
+        }
+        return Ok(Some(value));
     }
     Ok(None)
 }
