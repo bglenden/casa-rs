@@ -56,9 +56,68 @@ impl LimbDarkening {
             .map_err(refused)?
             .re;
         let log_scale = self.log_gamma + self.order * (2. / radius).ln();
-        if bessel == 0. && log_scale > 0. {
-            return Err(refused("Bessel underflow prevents normalized evaluation"));
+        if bessel == 0. {
+            return if log_scale > 0. {
+                Err(refused("Bessel underflow prevents normalized evaluation"))
+            } else {
+                Ok(0.)
+            };
         }
-        Ok(bessel.signum() * (log_scale + bessel.abs().ln()).exp())
+        let value = bessel.signum() * (log_scale + bessel.abs().ln()).exp();
+        if !value.is_finite() {
+            return Err(refused("normalized Bessel evaluation overflowed"));
+        }
+        Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invalid_exponents_and_radii() {
+        for bad_n in [-2.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0e40] {
+            assert!(LimbDarkening::new(bad_n).is_err(), "n={bad_n}");
+        }
+        let limb = LimbDarkening::new(0.05).unwrap();
+        for bad_r in [-1.0e-6, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(limb.at_radius(bad_r).is_err(), "r={bad_r}");
+        }
+    }
+
+    #[test]
+    fn order_zero_and_series_switchover_are_continuous() {
+        // n = -2 -> order = 0 -> J_0(r).
+        let order_zero = LimbDarkening::new(-2.0).unwrap();
+        assert_eq!(order_zero.at_radius(0.0).unwrap(), 1.0);
+        for r in [0.5, 2.0, 2.001, 10.0] {
+            let actual = order_zero.at_radius(r).unwrap();
+            let expected = libm::j0(r);
+            assert!(
+                (actual - expected).abs() < 1e-13,
+                "r={r}: {actual} vs {expected}"
+            );
+        }
+        // Continuity across r = 2 * sqrt(order + 1) switchover between series and AMOS.
+        for n in [0.0, 0.05, 1.0, 8.0] {
+            let limb = LimbDarkening::new(n).unwrap();
+            let order = 1.0 + f64::from(n as f32) / 2.0;
+            let switch = 2.0 * (order + 1.0).sqrt();
+            let below = limb.at_radius(switch * (1.0 - 1.0e-12)).unwrap();
+            let above = limb.at_radius(switch * (1.0 + 1.0e-12)).unwrap();
+            assert!(
+                (below - above).abs() < 1e-10,
+                "n={n}: below={below}, above={above}"
+            );
+        }
+    }
+
+    #[test]
+    fn deep_tunneling_bessel_underflow_returns_error() {
+        // Large order (n = 1000 -> order = 501) at r = 50 > 2*sqrt(502) ≈ 44.8:
+        // unnormalized J_501(50) underflows to 0.0 while log_scale > 0.
+        let steep = LimbDarkening::new(1000.0).unwrap();
+        assert!(steep.at_radius(50.0).is_err());
     }
 }

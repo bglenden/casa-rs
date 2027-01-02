@@ -55,10 +55,28 @@ pub struct PixelGrid {
 }
 
 impl PixelGrid {
+    fn longitude_size(&self) -> f64 {
+        self.longitude_size_rad.abs()
+    }
+
+    fn latitude_size(&self) -> f64 {
+        self.latitude_size_rad.abs()
+    }
+
     /// The pixel's solid angle, sr, as CASA forms it
     /// (`pixelLatSize.radian() * pixelLongSize.radian()`).
     fn area(&self) -> f64 {
-        self.latitude_size_rad * self.longitude_size_rad
+        self.latitude_size() * self.longitude_size()
+    }
+}
+
+/// Normalise a non-zero direction cosine vector to unit length.
+fn unit_direction(xyz: [f64; 3]) -> [f64; 3] {
+    let length = (xyz[0] * xyz[0] + xyz[1] * xyz[1] + xyz[2] * xyz[2]).sqrt();
+    if length > 0.0 {
+        [xyz[0] / length, xyz[1] / length, xyz[2] / length]
+    } else {
+        xyz
     }
 }
 
@@ -74,26 +92,24 @@ fn longitude(xyz: [f64; 3]) -> f64 {
 /// `MVDirection::separation`: the angle from the unit vector `from` to
 /// `to` (normalised first).
 fn separation(from: [f64; 3], to: [f64; 3]) -> f64 {
-    let length = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
-    let length = if length > 0.0 { length } else { 1.0 };
-    let half = ((from[0] - to[0] / length).powi(2)
-        + (from[1] - to[1] / length).powi(2)
-        + (from[2] - to[2] / length).powi(2))
-    .sqrt()
+    let to = unit_direction(to);
+    let half = ((from[0] - to[0]).powi(2) + (from[1] - to[1]).powi(2) + (from[2] - to[2]).powi(2))
+        .sqrt()
         / 2.0;
     2.0 * half.min(1.0).asin()
 }
 
-/// `MVDirection::positionAngle`: the position angle of `to` seen from the
-/// unit vector `from`, north through east.
+/// `MVDirection::positionAngle`: the position angle of `to` (normalised first)
+/// seen from the unit vector `from`, north through east.
 fn position_angle(from: [f64; 3], to: [f64; 3]) -> f64 {
+    let to = unit_direction(to);
     let longitude_difference = longitude(from) - longitude(to);
     let sin_lat1 = from[2];
+    let cos_lat1 = from[0].hypot(from[1]);
     let sin_lat2 = to[2];
-    let cos_lat2 = (1.0 - sin_lat2 * sin_lat2).abs().sqrt();
+    let cos_lat2 = to[0].hypot(to[1]);
     let s1 = -cos_lat2 * longitude_difference.sin();
-    let c1 = (1.0 - sin_lat1 * sin_lat1).abs().sqrt() * sin_lat2
-        - sin_lat1 * cos_lat2 * longitude_difference.cos();
+    let c1 = cos_lat1 * sin_lat2 - sin_lat1 * cos_lat2 * longitude_difference.cos();
     if s1 != 0.0 || c1 != 0.0 {
         s1.atan2(c1)
     } else {
@@ -122,18 +138,19 @@ impl ComponentShape {
         let centre = self.direction_in(grid.frame)?;
         Ok(match self.kind() {
             ShapeKind::Point => {
-                let near = grid.latitude_size_rad.max(grid.longitude_size_rad);
+                let lon_size = grid.longitude_size();
+                let lat_size = grid.latitude_size();
+                let near = lat_size.max(lon_size);
                 directions
                     .iter()
                     .map(|&direction| {
-                        let separation = separation(centre, direction).abs();
+                        let separation = separation(centre, direction);
                         if separation > near {
                             return 0.0;
                         }
                         let angle = position_angle(centre, direction);
-                        let inside = (separation * angle.sin()).abs()
-                            <= grid.longitude_size_rad / 2.0
-                            && (separation * angle.cos()).abs() <= grid.latitude_size_rad / 2.0;
+                        let inside = (separation * angle.sin()).abs() <= lon_size / 2.0
+                            && (separation * angle.cos()).abs() <= lat_size / 2.0;
                         if inside { 1.0 } else { 0.0 }
                     })
                     .collect()
@@ -143,7 +160,7 @@ impl ComponentShape {
                 let width = fwhm_to_width();
                 let major = axes.major_axis();
                 let ratio = axes.minor_axis() / major;
-                let height = 1.0 / ((major * major * ratio * PI).abs() * width * width);
+                let height = 1.0 / (major * major * ratio * PI * width * width);
                 let (sin_pa, cos_pa) = axes.position_angle().sin_cos();
                 let area = grid.area();
                 let cutoff = 4.0 * major;
@@ -184,7 +201,8 @@ impl ComponentShape {
                         let inside = along <= major_radius
                             && across <= minor_radius
                             && across
-                                <= minor_radius * (1.0 - (along / major_radius).powi(2)).sqrt();
+                                <= minor_radius
+                                    * (1.0 - (along / major_radius).powi(2)).max(0.0).sqrt();
                         if inside { value } else { 0.0 }
                     })
                     .collect()
@@ -254,3 +272,74 @@ impl SkyComponent {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use crate::Ellipse;
+
+    const ARCSEC: f64 = PI / 180.0 / 3600.0;
+
+    #[test]
+    fn unnormalized_directions_and_signed_pixel_sizes_match_canonical_inputs() {
+        let centre = MDirection::from_angles(1.2, -0.3, DirectionRef::J2000);
+        let axes = Ellipse::new(4.0 * ARCSEC, 2.0 * ARCSEC, 30.0_f64.to_radians()).unwrap();
+        let probe = MDirection::from_angles(
+            1.2 + (0.6 * ARCSEC) / (-0.3_f64).cos(),
+            -0.3 + 0.8 * ARCSEC,
+            DirectionRef::J2000,
+        )
+        .cosines();
+        let scaled_probe = [probe[0] * 3.5, probe[1] * 3.5, probe[2] * 3.5];
+        let exact_scaled_probe = [probe[0] * 4.0, probe[1] * 4.0, probe[2] * 4.0];
+
+        let pos_grid = PixelGrid {
+            frame: DirectionRef::J2000,
+            longitude_size_rad: 2.0 * ARCSEC,
+            latitude_size_rad: 2.0 * ARCSEC,
+        };
+        let signed_grid = PixelGrid {
+            frame: DirectionRef::J2000,
+            longitude_size_rad: -2.0 * ARCSEC,
+            latitude_size_rad: -2.0 * ARCSEC,
+        };
+        for kind in [
+            ShapeKind::Point,
+            ShapeKind::Gaussian {
+                axes,
+                errors: Default::default(),
+            },
+            ShapeKind::Disk {
+                axes,
+                errors: Default::default(),
+            },
+        ] {
+            let shape = ComponentShape::new(centre.clone(), kind).unwrap();
+            let canonical = shape.pixel_scales(&[probe], &pos_grid).unwrap()[0];
+            let unnormalized = shape.pixel_scales(&[scaled_probe], &pos_grid).unwrap()[0];
+            let exact_unnormalized = shape
+                .pixel_scales(&[exact_scaled_probe], &pos_grid)
+                .unwrap()[0];
+            let signed = shape.pixel_scales(&[probe], &signed_grid).unwrap()[0];
+            assert!(canonical > 0.0);
+            assert_eq!(canonical, exact_unnormalized);
+            assert!(
+                (canonical - unnormalized).abs() < 1e-11,
+                "{canonical} vs {unnormalized}"
+            );
+            assert_eq!(canonical, signed);
+        }
+    }
+
+    #[test]
+    fn position_angle_retains_precision_near_celestial_pole() {
+        let dec = 89.999_f64.to_radians();
+        let from = MDirection::from_angles(0.0, dec, DirectionRef::J2000).cosines();
+        // Move strictly due north (+dec) along RA=0: PA must be 0 rad.
+        let north = MDirection::from_angles(0.0, dec + 0.5 * ARCSEC, DirectionRef::J2000).cosines();
+        assert!(position_angle(from, north).abs() < 1e-12);
+        // Move strictly due south (-dec) along RA=0: PA must be ±π rad.
+        let south = MDirection::from_angles(0.0, dec - 0.5 * ARCSEC, DirectionRef::J2000).cosines();
+        assert!((position_angle(from, south).abs() - PI).abs() < 1e-12);
+    }
+}

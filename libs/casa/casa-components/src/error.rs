@@ -42,9 +42,9 @@ pub enum ComponentError {
     /// (`FluxRep::_getConversionUnit`).
     #[error("the flux unit {0:?} has dimensions that are not supported")]
     FluxUnit(String),
-    /// An error that is negative, or not an angle (direction errors) or a
-    /// frequency (reference-frequency errors).
-    #[error("{what} must be a non-negative {kind}, got {value} {unit:?}")]
+    /// An error that is non-finite, negative, or not an angle (direction
+    /// errors) or a frequency (reference-frequency errors).
+    #[error("{what} must be a finite non-negative {kind}, got {value} {unit:?}")]
     BadError {
         /// The error that failed.
         what: &'static str,
@@ -55,8 +55,9 @@ pub enum ComponentError {
         /// Its unit.
         unit: String,
     },
-    /// Shape axes CASA refuses: a non-positive axis, a minor axis longer than
-    /// the major axis, or a Gaussian position angle outside ±2π.
+    /// Shape axes CASA refuses: a non-finite or non-positive axis, a minor
+    /// axis longer than the major axis, a non-finite position angle, or a
+    /// Gaussian position angle outside ±2π.
     #[error("invalid {shape} axes: {reason}")]
     Axes {
         /// The shape.
@@ -75,10 +76,10 @@ pub enum ComponentError {
         /// The length supplied.
         actual: usize,
     },
-    /// A spectral-model value CASA refuses: a negative spectral-index or
-    /// power-log-polynomial error, mismatched tabulation lengths, or a tabular
-    /// spectrum whose reference frequency cannot be expressed in its
-    /// tabulation frame.
+    /// A spectral-model value CASA refuses: a non-finite or negative
+    /// spectral-index or power-log-polynomial error, mismatched tabulation
+    /// lengths, non-finite frequencies, or a tabular spectrum whose reference
+    /// frequency cannot be expressed in its tabulation frame.
     #[error("invalid {spectrum} spectrum: {reason}")]
     Spectrum {
         /// The spectral model.
@@ -94,8 +95,7 @@ pub enum ComponentError {
         /// Why.
         reason: String,
     },
-    /// A shape casa-rs does not sample on an image's pixels (a limb-darkened
-    /// disk).
+    /// A shape casa-rs does not sample on an image's pixels.
     #[error("sampling a {shape} on an image is not yet implemented in casa-rs: {reason}")]
     ImageSample {
         /// The shape.

@@ -111,13 +111,14 @@
 //! records CASA's `toRecord` does, which the `cl` tool's `torecord` and
 //! `getcomponent` return; the flux, shape and spectrum each have their own
 //! (`Flux::to_record`, `ComponentShape::to_record`,
-//! `SpectralModel::to_record`).
+//! `SpectralModel::to_record`). [`ComponentList::from_record`],
+//! [`ComponentList::from_import_record`] and [`SkyComponent::from_record`]
+//! decode component records back into the domain model.
 //!
 //! # Deliberately not here
 //!
 //! - **The `cl` tool** itself: its argument conventions, its selection state
 //!   and when it writes its table belong to `casars.tools.componentlist`.
-//!   Reading records back (`fromrecord`) is not here either.
 //! - **Display units:** CASA remembers the units each shape axis was given in;
 //!   tables do not store them, and casa-rs keeps radians. Records give a
 //!   shape's axes in the units CASA gives one read from a table.

@@ -40,15 +40,13 @@ impl ComponentList {
     ///
     /// # Errors
     ///
+    /// [`ComponentError::Record`] when the list length exceeds `i32::MAX`, and
     /// [`ComponentError::Spectrum`] for a tabular spectrum CASA could not
     /// write (see [`SpectralModel::to_record`]).
     pub fn to_record(&self) -> Result<RecordValue, ComponentError> {
-        let mut fields = vec![field(
-            "nelements",
-            Value::Scalar(ScalarValue::Int32(
-                i32::try_from(self.len()).unwrap_or(i32::MAX),
-            )),
-        )];
+        let count = i32::try_from(self.len())
+            .map_err(|_| ComponentError::Record("nelements exceeds Int32 range".to_string()))?;
+        let mut fields = vec![field("nelements", Value::Scalar(ScalarValue::Int32(count)))];
         for (index, component) in self.iter().enumerate() {
             fields.push(field(
                 &format!("component{index}"),
