@@ -36,17 +36,40 @@ impl ImportedScanTable {
     /// can discard the stage before publishing it.
     pub fn write_stage(&mut self, path: &Path) -> MsResult<()> {
         for (name, _) in &self.auxiliary_tables {
+            if !is_safe_subtable_name(name) {
+                return Err(MsError::InvalidInput(format!(
+                    "Invalid auxiliary table name {name:?}"
+                )));
+            }
+        }
+        let previous_keywords = self.measurement_set.main_table().keywords().clone();
+        for (name, _) in &self.auxiliary_tables {
             self.measurement_set
                 .main_table_mut()
                 .keywords_mut()
                 .upsert(name, Value::TableRef(format!("././{name}")));
         }
-        self.measurement_set.save_as_standard(path)?;
+        if let Err(error) = self.measurement_set.save_as_standard(path) {
+            *self.measurement_set.main_table_mut().keywords_mut() = previous_keywords;
+            return Err(error);
+        }
         for (name, table) in &self.auxiliary_tables {
-            table.save(TableOptions::new(path.join(name)))?;
+            if let Err(error) = table.save(TableOptions::new(path.join(name))) {
+                let _ = std::fs::remove_dir_all(path);
+                *self.measurement_set.main_table_mut().keywords_mut() = previous_keywords;
+                return Err(error.into());
+            }
         }
         Ok(())
     }
+}
+
+fn is_safe_subtable_name(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
 }
 
 struct Antenna {
@@ -133,7 +156,7 @@ struct Direction {
     rate: [f64; 2],
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 struct Weather([f32; 5]);
 
 struct Integration {
@@ -204,5 +227,113 @@ impl TimeGroups {
             }
         }
         Ok(())
+    }
+
+    fn flush(
+        &mut self,
+        writer: &mut writer::Writer,
+        mut channels_for: impl FnMut(i32) -> MsResult<usize>,
+    ) -> MsResult<()> {
+        for (row, planes) in std::mem::take(&mut self.current).into_values() {
+            let channels = channels_for(row.window)?;
+            writer.write(&row, planes, channels)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::PrimitiveType;
+    use casa_ms::{MeasurementSetBuilder, OptionalMainColumn};
+    use casa_tables::{ColumnSchema, TableSchema};
+
+    #[test]
+    fn write_stage_rejects_unsafe_aux_name_and_rolls_back_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let ms = MeasurementSet::create_memory(
+            MeasurementSetBuilder::new().with_main_column(OptionalMainColumn::FloatData),
+        )
+        .unwrap();
+        let schema =
+            TableSchema::new(vec![ColumnSchema::scalar("A", PrimitiveType::Int32)]).unwrap();
+        let aux = Table::with_schema(schema);
+        let mut imported = ImportedScanTable {
+            measurement_set: ms,
+            input_tables: Vec::new(),
+            auxiliary_tables: vec![(String::from("../escape"), aux)],
+        };
+        let stage = dir.path().join("stage.ms");
+        assert!(imported.write_stage(&stage).is_err());
+        assert!(!stage.exists());
+        assert!(
+            imported
+                .measurement_set
+                .main_table()
+                .keywords()
+                .get("../escape")
+                .is_none()
+        );
+
+        // A regular file as parent fails save_as_standard and restores keywords.
+        let file_parent = dir.path().join("file_parent");
+        std::fs::write(&file_parent, b"x").unwrap();
+        let under_file = file_parent.join("stage.ms");
+        imported.auxiliary_tables[0].0 = String::from("NRO_ARRAY");
+        assert!(imported.write_stage(&under_file).is_err());
+        assert!(
+            imported
+                .measurement_set
+                .main_table()
+                .keywords()
+                .get("NRO_ARRAY")
+                .is_none()
+        );
+
+        // Colliding auxiliary name 'table.dat' fails after save_as_standard, removes the
+        // partial stage directory, and restores the in-memory main-table keywords.
+        imported.auxiliary_tables[0].0 = String::from("table.dat");
+        assert!(imported.write_stage(&stage).is_err());
+        assert!(!stage.exists());
+        assert!(
+            imported
+                .measurement_set
+                .main_table()
+                .keywords()
+                .get("table.dat")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn polarization_correlations_and_antenna_diameters() {
+        assert_eq!(
+            Basis::Linear.correlations(&[0, 1, 2, 3]).unwrap(),
+            vec![(9, 0), (10, 2), (11, 3), (12, 1)]
+        );
+        assert_eq!(
+            Basis::Circular.correlations(&[0, 1, 2, 3]).unwrap(),
+            vec![(5, 0), (6, 2), (7, 3), (8, 1)]
+        );
+        assert_eq!(
+            Basis::Stokes.correlations(&[0, 1, 2, 3]).unwrap(),
+            vec![(1, 0), (2, 1), (3, 2), (4, 3)]
+        );
+        assert_eq!(
+            Basis::LinearPolarization.correlations(&[0, 1]).unwrap(),
+            vec![(29, 0), (32, 1)]
+        );
+        assert!(Basis::Linear.correlations(&[0, 1, 2]).is_err());
+        assert!(Basis::Stokes.correlations(&[0, 1]).is_err());
+        assert!(Basis::LinearPolarization.correlations(&[1]).is_err());
+        assert!(Basis::parse("unknown").is_err());
+
+        assert_eq!(antenna_diameter("DV01"), 12.0);
+        assert_eq!(antenna_diameter("CM02"), 7.0);
+        assert_eq!(antenna_diameter("NRO"), 45.0);
+        assert_eq!(antenna_diameter("ASTE"), 10.0);
+        assert_eq!(antenna_diameter("PARKS"), 64.0);
+        assert_eq!(antenna_diameter("PARKES"), 0.0);
     }
 }

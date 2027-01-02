@@ -4,14 +4,17 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use casa_core::RecordValue;
 use casa_core::measures::frequency::CasaFrequencyFrame;
 use casa_tables::Table;
 
 use super::super::{Antenna, ImportHeader, Window, antenna_diameter};
-use super::asap_row::{doubles, flags, integer, invalid, number, string, subtable};
+use super::asap_row::{
+    finite_doubles, finite_number, flag_len, integer, invalid, string, subtable,
+};
 use casa_ms::MsResult;
 
-pub(super) fn header(path: &Path, table: &Table) -> MsResult<ImportHeader> {
+pub(super) fn header(path: &Path, table: &Table, rows: &[&RecordValue]) -> MsResult<ImportHeader> {
     let keywords = table.keywords();
     let raw_name = string(keywords, "AntennaName")?;
     let (observatory, antenna) = raw_name.split_once("//").unwrap_or_else(|| {
@@ -19,17 +22,18 @@ pub(super) fn header(path: &Path, table: &Table) -> MsResult<ImportHeader> {
         (observatory, raw_name)
     });
     let (name, station) = antenna.split_once('@').unwrap_or((antenna, ""));
-    let position = doubles(keywords, "AntennaPosition")?
+    let position = finite_doubles(keywords, "AntennaPosition")?
         .try_into()
         .map_err(|_| invalid("AntennaPosition"))?;
-    let times = (0..table.row_count())
-        .map(|index| number(table.row_accessor().row(index)?, "TIME"))
-        .collect::<MsResult<Vec<_>>>()?;
-    let range = times
-        .into_iter()
-        .fold([f64::INFINITY, f64::NEG_INFINITY], |[min, max], time| {
-            [min.min(time), max.max(time)]
-        });
+    let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+    for &row in rows {
+        let seconds = finite_number(row, "TIME")? * super::DAY;
+        if !seconds.is_finite() {
+            return Err(invalid("TIME"));
+        }
+        range[0] = range[0].min(seconds);
+        range[1] = range[1].max(seconds);
+    }
     Ok(ImportHeader {
         antenna: vec![Antenna {
             name: name.into(),
@@ -41,13 +45,13 @@ pub(super) fn header(path: &Path, table: &Table) -> MsResult<ImportHeader> {
         telescope: observatory.into(),
         observer: string(keywords, "Observer")?.into(),
         project: string(keywords, "Project")?.into(),
-        range: range.map(|time| time * super::DAY),
+        range,
         data_unit: string(keywords, "FluxUnit")?.into(),
-        windows: windows(path, table)?,
+        windows: windows(path, table, rows)?,
     })
 }
 
-fn windows(path: &Path, table: &Table) -> MsResult<BTreeMap<i32, Window>> {
+fn windows(path: &Path, table: &Table, rows: &[&RecordValue]) -> MsResult<BTreeMap<i32, Window>> {
     let frequencies = subtable(path, table.keywords(), "FREQUENCIES")?;
     let frame = string(frequencies.keywords(), "BASEFRAME")?.parse::<CasaFrequencyFrame>();
     let frame_code = match frame {
@@ -62,19 +66,18 @@ fn windows(path: &Path, table: &Table) -> MsResult<BTreeMap<i32, Window>> {
         })
         .collect::<MsResult<BTreeMap<_, _>>>()?;
     let mut iter = BTreeMap::new();
-    for index in 0..table.row_count() {
-        let row = table.row_accessor().row(index)?;
+    for &row in rows {
         let window = integer(row, "IFNO")?;
         if let std::collections::btree_map::Entry::Vacant(entry) = iter.entry(window) {
             let frequency = by_id
                 .get(&integer(row, "FREQ_ID")?)
                 .ok_or_else(|| invalid("FREQ_ID"))?;
             entry.insert(Window {
-                channels: flags(row, "FLAGTRA")?.len(),
+                channels: flag_len(row, "FLAGTRA")?,
                 frame: frame_code,
-                reference_channel: number(frequency, "REFPIX")?,
-                reference_frequency: number(frequency, "REFVAL")?,
-                increment: number(frequency, "INCREMENT")?,
+                reference_channel: finite_number(frequency, "REFPIX")?,
+                reference_frequency: finite_number(frequency, "REFVAL")?,
+                increment: finite_number(frequency, "INCREMENT")?,
             });
         }
     }

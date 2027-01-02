@@ -43,9 +43,19 @@ pub(super) fn number(row: &RecordValue, name: &str) -> MsResult<f64> {
     }
 }
 
-pub(super) fn doubles(row: &RecordValue, name: &str) -> MsResult<Vec<f64>> {
+pub(super) fn finite_number(row: &RecordValue, name: &str) -> MsResult<f64> {
+    let value = number(row, name)?;
+    value
+        .is_finite()
+        .then_some(value)
+        .ok_or_else(|| invalid(name))
+}
+
+pub(super) fn finite_doubles(row: &RecordValue, name: &str) -> MsResult<Vec<f64>> {
     match row.get(name) {
-        Some(Value::Array(ArrayValue::Float64(values))) if values.ndim() == 1 => {
+        Some(Value::Array(ArrayValue::Float64(values)))
+            if values.ndim() == 1 && values.iter().all(|value| value.is_finite()) =>
+        {
             Ok(values.iter().copied().collect())
         }
         _ => Err(invalid(name)),
@@ -61,10 +71,33 @@ pub(super) fn floats(row: &RecordValue, name: &str) -> MsResult<Vec<f32>> {
     }
 }
 
+pub(super) fn optional_floats(row: &RecordValue, name: &str) -> MsResult<Vec<f32>> {
+    if row.get(name).is_none() {
+        return Ok(Vec::new());
+    }
+    floats(row, name)
+}
+
 pub(super) fn flags(row: &RecordValue, name: &str) -> MsResult<Vec<bool>> {
     match row.get(name) {
         Some(Value::Array(ArrayValue::UInt8(values))) if values.ndim() == 1 => {
             Ok(values.iter().map(|&value| value != 0).collect())
+        }
+        _ => Err(invalid(name)),
+    }
+}
+
+pub(super) fn flag_len(row: &RecordValue, name: &str) -> MsResult<usize> {
+    match row.get(name) {
+        Some(Value::Array(ArrayValue::UInt8(values))) if values.ndim() == 1 => Ok(values.len()),
+        _ => Err(invalid(name)),
+    }
+}
+
+pub(super) fn strings(row: &RecordValue, name: &str) -> MsResult<Vec<String>> {
+    match row.get(name) {
+        Some(Value::Array(ArrayValue::String(values))) if values.ndim() == 1 => {
+            Ok(values.iter().cloned().collect())
         }
         _ => Err(invalid(name)),
     }

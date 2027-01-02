@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Integration and calibration records for single-dish MeasurementSets.
 
+use std::cmp::Ordering;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
 
 use casa_core::Complex32;
 use casa_core::{ArrayValue, RecordValue, ScalarValue, Value};
@@ -16,6 +19,107 @@ use casa_ms::subtable_rows::{
 };
 use casa_ms::{MeasurementSet, MsError, MsResult, OptionalMainColumn};
 
+#[derive(Clone, Copy)]
+struct OrderedF64(f64);
+
+impl OrderedF64 {
+    fn new(value: f64) -> Self {
+        Self(if value == 0.0 { 0.0 } else { value })
+    }
+}
+
+impl PartialEq for OrderedF64 {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0) == Ordering::Equal
+    }
+}
+
+impl Eq for OrderedF64 {}
+
+impl PartialOrd for OrderedF64 {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OrderedF64 {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+fn canonical_f32_bits(value: f32) -> u32 {
+    if value == 0.0 {
+        0.0_f32.to_bits()
+    } else if value.is_nan() {
+        f32::NAN.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
+
+impl PartialEq for Weather {
+    fn eq(&self, other: &Self) -> bool {
+        self.0
+            .iter()
+            .zip(other.0)
+            .all(|(&a, b)| canonical_f32_bits(a) == canonical_f32_bits(b))
+    }
+}
+
+impl Eq for Weather {}
+
+impl Hash for Weather {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for value in self.0 {
+            canonical_f32_bits(value).hash(state);
+        }
+    }
+}
+
+struct UniqueSpans<T> {
+    entries: Vec<(T, TimeSpan)>,
+    buckets: HashMap<u64, Vec<usize>>,
+}
+
+impl<T> Default for UniqueSpans<T> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            buckets: HashMap::new(),
+        }
+    }
+}
+
+impl<T: Eq + Hash> UniqueSpans<T> {
+    fn update(&mut self, value: T, span: TimeSpan) {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        let key = hasher.finish();
+        if let Some(indices) = self.buckets.get(&key)
+            && let Some(&index) = indices
+                .iter()
+                .find(|&&index| self.entries[index].0 == value)
+        {
+            let previous = &mut self.entries[index].1;
+            let lower = previous.time - previous.interval / 2.;
+            let upper = previous.time + previous.interval / 2.;
+            let start = lower.min(span.time - span.interval / 2.);
+            let end = upper.max(span.time + span.interval / 2.);
+            if start != lower || end != upper {
+                *previous = TimeSpan {
+                    time: (start + end) / 2.,
+                    interval: end - start,
+                };
+            }
+            return;
+        }
+        let index = self.entries.len();
+        self.entries.push((value, span));
+        self.buckets.entry(key).or_default().push(index);
+    }
+}
+
 pub(super) struct Writer {
     pub(super) ms: MeasurementSet,
     column: OptionalMainColumn,
@@ -24,9 +128,9 @@ pub(super) struct Writer {
     states: HashMap<(&'static str, i32), i32>,
     feeds: HashMap<(i32, i32, i32, Basis), i32>,
     reference_feed: Option<i32>,
-    pointing: BTreeMap<(i32, u64), (Direction, f64)>,
-    weather: Vec<((i32, Weather), TimeSpan)>,
-    calibration: Vec<(Calibration, TimeSpan)>,
+    pointing: BTreeMap<(i32, OrderedF64), (Direction, f64)>,
+    weather: UniqueSpans<(i32, Weather)>,
+    calibration: UniqueSpans<Calibration>,
 }
 
 #[derive(Clone, Copy)]
@@ -35,7 +139,6 @@ struct TimeSpan {
     interval: f64,
 }
 
-#[derive(PartialEq)]
 struct Temperatures {
     spectral: bool,
     width: usize,
@@ -43,7 +146,35 @@ struct Temperatures {
     values: Vec<f32>,
 }
 
-#[derive(PartialEq)]
+impl PartialEq for Temperatures {
+    fn eq(&self, other: &Self) -> bool {
+        self.spectral == other.spectral
+            && self.width == other.width
+            && self.count == other.count
+            && self.values.len() == other.values.len()
+            && self
+                .values
+                .iter()
+                .zip(&other.values)
+                .all(|(&a, &b)| canonical_f32_bits(a) == canonical_f32_bits(b))
+    }
+}
+
+impl Eq for Temperatures {}
+
+impl Hash for Temperatures {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.spectral.hash(state);
+        self.width.hash(state);
+        self.count.hash(state);
+        self.values.len().hash(state);
+        for &value in &self.values {
+            canonical_f32_bits(value).hash(state);
+        }
+    }
+}
+
+#[derive(Eq, Hash, PartialEq)]
 struct Calibration {
     antenna: i32,
     feed: i32,
@@ -63,8 +194,8 @@ impl Writer {
             feeds: HashMap::new(),
             reference_feed: None,
             pointing: BTreeMap::new(),
-            weather: Vec::new(),
-            calibration: Vec::new(),
+            weather: UniqueSpans::default(),
+            calibration: UniqueSpans::default(),
         }
     }
 
@@ -113,7 +244,7 @@ impl Writer {
             &planes,
             channels,
             self.column,
-        );
+        )?;
         self.ms.main_table_mut().add_row(data)?;
         Ok(())
     }
@@ -123,6 +254,8 @@ impl Writer {
             return Ok(id);
         }
         let n = codes.len();
+        let num_corr = i32::try_from(n)
+            .map_err(|_| MsError::InvalidInput("Imported polarization count exceeds i32".into()))?;
         let pairs = codes
             .iter()
             .map(|&code| match code {
@@ -141,7 +274,7 @@ impl Writer {
             &[
                 ("CORR_TYPE", i32_array(codes, vec![n])),
                 ("CORR_PRODUCT", i32_array(&receptors, vec![2, n])),
-                ("NUM_CORR", i(n as i32)),
+                ("NUM_CORR", i(num_corr)),
             ],
         )?;
         self.polarizations.insert(codes.to_vec(), id);
@@ -204,7 +337,7 @@ impl Writer {
     fn record_pointing(&mut self, row: &Integration) {
         if self.reference_feed == Some(row.feed) {
             self.pointing
-                .entry((row.antenna, row.time.to_bits()))
+                .entry((row.antenna, OrderedF64::new(row.time)))
                 .or_insert((row.direction, row.interval));
         }
     }
@@ -221,7 +354,7 @@ impl Writer {
             interval: row.interval,
         };
         if let Some(weather) = row.weather {
-            update_unique(&mut self.weather, (row.antenna, weather), time);
+            self.weather.update((row.antenna, weather), time);
         }
         if !row.basis.has_parallel_hands() {
             return;
@@ -248,7 +381,7 @@ impl Writer {
                     temperature.reduce_to_scalars();
                 }
             }
-            update_unique(&mut self.calibration, calibration, time);
+            self.calibration.update(calibration, time);
         }
     }
 
@@ -260,7 +393,7 @@ impl Writer {
                 schema::pointing::REQUIRED_COLUMNS,
                 &[
                     ("ANTENNA_ID", i(antenna)),
-                    ("TIME", f(f64::from_bits(time))),
+                    ("TIME", f(time.0)),
                     ("INTERVAL", f(interval)),
                     ("NUM_POLY", i(degree)),
                     ("DIRECTION", direction),
@@ -269,7 +402,7 @@ impl Writer {
             pointing.add_row(without(record, &["TARGET"]))?;
         }
         let weather = subtable_mut(&mut self.ms, SubtableId::Weather)?;
-        for ((antenna, sample), span) in self.weather {
+        for ((antenna, sample), span) in self.weather.entries {
             let mut row = row_from_defs(
                 schema::weather::REQUIRED_COLUMNS,
                 &[
@@ -293,7 +426,7 @@ impl Writer {
             weather.add_row(row)?;
         }
         let syscal = subtable_mut(&mut self.ms, SubtableId::SysCal)?;
-        for (sample, span) in self.calibration {
+        for (sample, span) in self.calibration.entries {
             let mut row = row_from_defs(
                 schema::syscal::REQUIRED_COLUMNS,
                 &[
@@ -322,14 +455,14 @@ fn main_row(
     planes: &BTreeMap<usize, Plane>,
     channels: usize,
     column: OptionalMainColumn,
-) -> RecordValue {
+) -> MsResult<RecordValue> {
     let ordered = correlations
         .iter()
         .map(|&(_, plane)| &planes[&plane])
         .collect::<Vec<_>>();
     let count = ordered.len();
     let full = count == 4 && row.basis.has_parallel_hands();
-    let data = visibility_data(&ordered, channels, full, column);
+    let data = visibility_data(&ordered, channels, full, column)?;
     let flags = if ordered.iter().all(|plane| plane.flag.is_none()) {
         Array2::<bool>::default((count, channels).f()).into_dyn()
     } else {
@@ -341,9 +474,9 @@ fn main_row(
             } else {
                 flagged(plane, channel)
             }
-        })
+        })?
     };
-    let noise = f32_array(&vec![1.; count], vec![count]);
+    let noise = f32_array(&[1.; 4][..count], vec![count]);
     let mut record = row_from_defs(
         schema::main_table::REQUIRED_COLUMNS,
         &[
@@ -367,7 +500,7 @@ fn main_row(
     );
     record.upsert("FLAG", Value::Array(ArrayValue::Bool(flags)));
     record.upsert(column.name(), data);
-    record
+    Ok(record)
 }
 
 fn visibility_data(
@@ -375,16 +508,15 @@ fn visibility_data(
     channels: usize,
     full: bool,
     column: OptionalMainColumn,
-) -> Value {
+) -> MsResult<Value> {
     if column == OptionalMainColumn::FloatData {
-        let data = channel_major(planes, channels, |plane, channel| {
-            if full && plane.index == 3 {
-                planes[1].data[channel]
-            } else {
-                plane.data[channel]
-            }
-        });
-        return Value::Array(ArrayValue::Float32(data));
+        if full {
+            return Err(MsError::InvalidInput(
+                "Full-polarization cross-hand spectra require complex DATA column".into(),
+            ));
+        }
+        let data = channel_major(planes, channels, |plane, channel| plane.data[channel])?;
+        return Ok(Value::Array(ArrayValue::Float32(data)));
     }
     let data = channel_major(planes, channels, |plane, channel| {
         match (full, plane.index) {
@@ -392,8 +524,8 @@ fn visibility_data(
             (true, 3) => Complex32::new(planes[1].data[channel], -planes[2].data[channel]),
             _ => Complex32::new(plane.data[channel], 0.),
         }
-    });
-    Value::Array(ArrayValue::Complex32(data))
+    })?;
+    Ok(Value::Array(ArrayValue::Complex32(data)))
 }
 
 /// Construct contiguous casacore-order cells directly from the input planes.
@@ -401,31 +533,21 @@ fn channel_major<T>(
     planes: &[&Plane],
     channels: usize,
     sample: impl Fn(&Plane, usize) -> T,
-) -> ArrayD<T> {
-    let mut values = Vec::with_capacity(planes.len() * channels);
+) -> MsResult<ArrayD<T>> {
+    let total = planes
+        .len()
+        .checked_mul(channels)
+        .ok_or_else(|| MsError::InvalidInput("Visibility cell size overflow".into()))?;
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(total)
+        .map_err(|_| MsError::InvalidInput("Cannot allocate visibility cell".into()))?;
     for channel in 0..channels {
         values.extend(planes.iter().map(|plane| sample(plane, channel)));
     }
     Array2::from_shape_vec((planes.len(), channels).f(), values)
-        .expect("one value per correlation and channel")
-        .into_dyn()
-}
-
-fn update_unique<T: PartialEq>(records: &mut Vec<(T, TimeSpan)>, value: T, span: TimeSpan) {
-    if let Some((_, previous)) = records.iter_mut().find(|(existing, _)| *existing == value) {
-        let lower = previous.time - previous.interval / 2.;
-        let upper = previous.time + previous.interval / 2.;
-        let start = lower.min(span.time - span.interval / 2.);
-        let end = upper.max(span.time + span.interval / 2.);
-        if start != lower || end != upper {
-            *previous = TimeSpan {
-                time: (start + end) / 2.,
-                interval: end - start,
-            };
-        }
-    } else {
-        records.push((value, span));
-    }
+        .map(Array2::into_dyn)
+        .map_err(|error| MsError::InvalidInput(error.to_string()))
 }
 
 fn temperatures(
@@ -482,5 +604,145 @@ impl Temperatures {
         self.values = self.values.iter().step_by(self.width).copied().collect();
         self.spectral = false;
         self.width = 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::single_dish_import::{Antenna, ImportHeader, Window, metadata};
+
+    fn test_writer(column: OptionalMainColumn) -> Writer {
+        let mut windows = BTreeMap::new();
+        windows.insert(
+            0,
+            Window {
+                channels: 2,
+                frame: 1,
+                reference_channel: 0.0,
+                reference_frequency: 1.0e11,
+                increment: 1.0e6,
+            },
+        );
+        let header = ImportHeader {
+            antenna: vec![Antenna {
+                name: String::from("NRO-BEAM0"),
+                station: String::new(),
+                position: [0.0; 3],
+                diameter: 45.0,
+            }],
+            direction_frame: "J2000",
+            telescope: String::from("NRO"),
+            observer: String::new(),
+            project: String::new(),
+            range: [-200.0, 50.0],
+            data_unit: String::from("K"),
+            windows,
+        };
+        let ms = metadata::create(&header, column, &[], &[]).unwrap();
+        Writer::new(ms, column)
+    }
+
+    fn integration(time: f64, weather: Option<Weather>) -> Integration {
+        Integration {
+            time,
+            interval: 2.0,
+            scan: 1,
+            antenna: 0,
+            field: 0,
+            feed: 0,
+            window: 0,
+            basis: Basis::Linear,
+            state: ("OBSERVE_TARGET#ON_SOURCE,POSITION_SWITCH", 1),
+            direction: Direction {
+                position: [1.0, 0.5],
+                rate: [0.0, 0.0],
+            },
+            weather,
+        }
+    }
+
+    fn plane(index: usize, value: f32) -> Plane {
+        Plane {
+            index,
+            data: vec![value, value + 1.0],
+            flag: None,
+            flag_row: false,
+            system_temperature: vec![100.0],
+            calibration_temperature: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn pointing_orders_negative_and_zero_timestamps_chronologically() {
+        let mut writer = test_writer(OptionalMainColumn::FloatData);
+        for time in [50.0, -10.0, -0.0, -200.0, 0.0] {
+            let planes = BTreeMap::from([(0, plane(0, 1.0))]);
+            writer.write(&integration(time, None), planes, 2).unwrap();
+        }
+        let ms = writer.finish().unwrap();
+        let pointing = ms.pointing().unwrap();
+        assert_eq!(pointing.row_count(), 4);
+        let times = (0..pointing.row_count())
+            .map(|row| {
+                match pointing
+                    .table()
+                    .row_accessor()
+                    .row(row)
+                    .unwrap()
+                    .get("TIME")
+                {
+                    Some(Value::Scalar(ScalarValue::Float64(v))) => *v,
+                    other => panic!("unexpected TIME cell: {other:?}"),
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(times, vec![-200.0, -10.0, 0.0, 50.0]);
+    }
+
+    #[test]
+    fn unique_spans_merges_canonical_floats_and_preserves_insertion_order() {
+        let mut spans = UniqueSpans::default();
+        let w_pos = (0, Weather([0.0, 1000.0, 50.0, f32::NAN, 1.0]));
+        let w_neg = (0, Weather([-0.0, 1000.0, 50.0, f32::NAN, 1.0]));
+        let w_other = (0, Weather([10.0, 1000.0, 50.0, 2.0, 1.0]));
+        spans.update(
+            w_pos,
+            TimeSpan {
+                time: 10.0,
+                interval: 2.0,
+            },
+        );
+        spans.update(
+            w_other,
+            TimeSpan {
+                time: 12.0,
+                interval: 2.0,
+            },
+        );
+        spans.update(
+            w_neg,
+            TimeSpan {
+                time: 20.0,
+                interval: 2.0,
+            },
+        );
+        assert_eq!(spans.entries.len(), 2);
+        assert_eq!(spans.entries[0].0, w_pos);
+        assert_eq!(spans.entries[0].1.time, 15.0);
+        assert_eq!(spans.entries[0].1.interval, 12.0);
+        assert_eq!(spans.entries[1].0, w_other);
+    }
+
+    #[test]
+    fn writer_rejects_full_cross_hands_in_float_data_column() {
+        let mut writer = test_writer(OptionalMainColumn::FloatData);
+        let planes = BTreeMap::from([
+            (0, plane(0, 1.0)),
+            (1, plane(1, 2.0)),
+            (2, plane(2, 3.0)),
+            (3, plane(3, 4.0)),
+        ]);
+        assert!(writer.write(&integration(10.0, None), planes, 2).is_err());
     }
 }

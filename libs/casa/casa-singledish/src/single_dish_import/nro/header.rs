@@ -80,11 +80,21 @@ impl Header {
         }
         let direction_frame = direction_frame(record)?;
         let velocity = record.f64(456);
+        if !velocity.is_finite() {
+            return Err(invalid("source velocity"));
+        }
         let doppler_factor = match record.text(468, 4)? {
             "RAD" => 1. - velocity / SPEED_OF_LIGHT,
             "OPT" => (1. + velocity / SPEED_OF_LIGHT).recip(),
             _ => 1.,
         };
+        if !doppler_factor.is_finite() || doppler_factor <= 0. {
+            return Err(invalid("Doppler factor"));
+        }
+        let direction = [record.f64(296), record.f64(304)];
+        if !direction.iter().all(|value| value.is_finite()) {
+            return Err(invalid("source direction"));
+        }
         let mut arrays = [None; ARRAYS];
         for (index, item) in arrays.iter_mut().enumerate() {
             *item = array_mapping(record, index, n_beam, n_windows)?;
@@ -100,7 +110,7 @@ impl Header {
             interval,
             arrays,
             direction_frame,
-            direction: [record.f64(296), record.f64(304)],
+            direction,
             frequency_frame: match record.text(464, 4)? {
                 "LSR" => 1,
                 "HEL" => 3,
@@ -141,22 +151,39 @@ fn array_mapping(
         _ => return Err(invalid("array polarization")),
     };
     let calibration = index * 10 * 8;
+    let scale = record.f64(4576 + 8 * index);
+    let rest = record.f64(6256 + 8 * index);
+    let frequency = [
+        record.f64(6536 + calibration),
+        record.f64(6544 + calibration),
+    ];
+    let channel = [
+        record.f64(9336 + calibration),
+        record.f64(9344 + calibration),
+    ];
+    if ![
+        scale,
+        rest,
+        frequency[0],
+        frequency[1],
+        channel[0],
+        channel[1],
+    ]
+    .into_iter()
+    .all(f64::is_finite)
+    {
+        return Err(invalid("array calibration"));
+    }
     Ok(Some(Array {
         beam,
         window,
         code,
         plane,
         name,
-        scale: record.f64(4576 + 8 * index),
-        rest: record.f64(6256 + 8 * index),
-        frequency: [
-            record.f64(6536 + calibration),
-            record.f64(6544 + calibration),
-        ],
-        channel: [
-            record.f64(9336 + calibration),
-            record.f64(9344 + calibration),
-        ],
+        scale,
+        rest,
+        frequency,
+        channel,
     }))
 }
 

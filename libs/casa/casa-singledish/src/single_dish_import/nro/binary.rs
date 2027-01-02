@@ -75,15 +75,36 @@ impl<'a> Record<'a> {
             .map_err(|_| invalid("text field"))
     }
 
-    pub(super) fn spectrum(self, count: usize, array_scale: f64) -> Vec<f32> {
+    pub(super) fn spectrum(self, count: usize, array_scale: f64) -> MsResult<Vec<f32>> {
         let scale = self.f64(408);
         let offset = self.f64(416);
-        if scale == 0. && offset == 0. {
-            return vec![0.; count];
+        if !array_scale.is_finite() || !scale.is_finite() || !offset.is_finite() {
+            return Err(invalid("spectrum calibration"));
         }
-        let values = &self.bytes[SCAN_HEADER_BYTES..];
+        let required = count
+            .checked_mul(12)
+            .ok_or_else(|| invalid("spectrum size"))?
+            .div_ceil(8);
+        let payload_end = SCAN_HEADER_BYTES
+            .checked_add(required)
+            .ok_or_else(|| invalid("spectrum size"))?;
+        if self.bytes.len() < payload_end {
+            return Err(invalid("truncated spectrum payload"));
+        }
+        let mut samples = Vec::new();
+        samples
+            .try_reserve_exact(count)
+            .map_err(|_| invalid("spectrum allocation"))?;
+        if scale == 0. && offset == 0. {
+            samples.resize(count, 0.);
+            return Ok(samples);
+        }
         let scaled = |code: u16| ((f64::from(code) * scale + offset) * array_scale) as f32;
-        let mut samples = Vec::with_capacity(count);
+        // Linear in 12-bit code in 0..=4095, so endpoint finiteness guarantees all samples are finite.
+        if !scaled(0).is_finite() || !scaled(0xfff).is_finite() {
+            return Err(invalid("spectrum range"));
+        }
+        let values = &self.bytes[SCAN_HEADER_BYTES..payload_end];
         for bytes in values.as_chunks::<3>().0.iter().take(count / 2) {
             samples.push(scaled(u16::from_be_bytes([bytes[0], bytes[1]]) >> 4));
             samples.push(scaled(u16::from_be_bytes([bytes[1], bytes[2]]) & 0xfff));
@@ -92,7 +113,7 @@ impl<'a> Record<'a> {
             let last = &values[(count / 2) * 3..];
             samples.push(scaled(u16::from_be_bytes([last[0], last[1]]) >> 4));
         }
-        samples
+        Ok(samples)
     }
 }
 
