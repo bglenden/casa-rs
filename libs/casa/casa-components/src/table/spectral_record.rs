@@ -26,6 +26,8 @@ use casa_core::measures::frequency::FrequencyRef;
 use casa_core::quanta::{Dimension, Unit, UnitDim};
 use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
 
+use super::measures::{array_f64, array_f64_len, scalar_f64};
+use super::{field, real, reals, string};
 use crate::error::ComponentError;
 use crate::spectrum::{FREQUENCY_DIM, SpectralKind, SpectralModel, TabularSpectrum};
 
@@ -131,8 +133,9 @@ pub(crate) fn spectral_record(model: &SpectralModel) -> Result<RecordValue, Comp
 ///
 /// # Errors
 ///
-/// [`ComponentError::Spectrum`] for a negative error, which CASA's setters
-/// throw on, and for a tabulation whose columns differ in length.
+/// [`ComponentError::Spectrum`] for a negative or non-finite error, for a
+/// tabulation whose columns differ in length or have malformed Stokes arrays,
+/// or for non-finite tabulation bounds.
 pub(crate) fn apply_spectral_record(
     kind: &mut SpectralKind,
     record: &RecordValue,
@@ -163,19 +166,45 @@ pub(crate) fn apply_spectral_record(
             };
             let frame = frame_of(frame).unwrap_or(tabular.frame());
             let frequencies = record.get("tabFreqVal").and_then(real_array);
-            let ival = record.get("ival").filter(|v| real_array_len(v).is_some());
+            let ival = record.get("ival").and_then(real_array_len);
             *tabular = match (frequencies, ival) {
-                (Some(frequencies), Some(ival)) => {
-                    let count = real_array_len(ival).expect("checked real array");
+                (Some(frequencies), Some(count)) => {
+                    if frequencies.len() != count {
+                        return Err(ComponentError::Spectrum {
+                            spectrum: "tabular",
+                            reason: format!(
+                                "{} frequencies but {} fluxes",
+                                frequencies.len(),
+                                count
+                            ),
+                        });
+                    }
+                    for column in ["qval", "uval", "vval"] {
+                        if let Some(value) = record.get(column) {
+                            match real_array_len(value) {
+                                Some(len) if len == count => {}
+                                Some(_) => {
+                                    return Err(ComponentError::Spectrum {
+                                        spectrum: "tabular",
+                                        reason: "the record's Stokes columns differ in length"
+                                            .to_string(),
+                                    });
+                                }
+                                None => {
+                                    return Err(ComponentError::Spectrum {
+                                        spectrum: "tabular",
+                                        reason: format!(
+                                            "the record's {column} field must be a real array"
+                                        ),
+                                    });
+                                }
+                            }
+                        }
+                    }
                     let mut flux = vec![[0.0; 4]; count];
                     for (stokes, column) in [(0, "ival"), (1, "qval"), (2, "uval"), (3, "vval")] {
-                        if let Some(value) = record.get(column)
-                            && !fill_stokes_column(value, stokes, &mut flux)
-                        {
-                            return Err(ComponentError::Spectrum {
-                                spectrum: "tabular",
-                                reason: "the record's Stokes columns differ in length".to_string(),
-                            });
+                        if let Some(value) = record.get(column) {
+                            fill_stokes_column(value, stokes, &mut flux);
                         }
                     }
                     TabularSpectrum::new(frame, frequencies, flux)?
@@ -190,6 +219,12 @@ pub(crate) fn apply_spectral_record(
                 record.get("maxFreq").and_then(scalar_real),
                 record.get("minFreq").and_then(scalar_real),
             ) {
+                if !max.is_finite() || !min.is_finite() {
+                    return Err(ComponentError::Spectrum {
+                        spectrum: "tabular",
+                        reason: "frequency bounds must be finite".to_string(),
+                    });
+                }
                 tabular.set_record_range_hz(max, min);
             }
         }
@@ -242,33 +277,30 @@ fn has_frequency(record: &RecordValue) -> bool {
 /// quantity it cannot convert (an unknown unit, a complex value, a
 /// non-`Double` array); casa-rs refuses those records too.
 fn frequency_measure(value: &Value) -> Option<&RecordValue> {
-    let Value::Record(measure) = value else {
+    let Value::Record(root) = value else {
         return None;
     };
-    let (
-        Some(Value::Scalar(ScalarValue::String(kind))),
-        Some(Value::Scalar(ScalarValue::String(_))),
-    ) = (measure.get("type"), measure.get("refer"))
-    else {
-        return None;
-    };
-    if !kind.eq_ignore_ascii_case("frequency") {
-        return None;
-    }
-    if let Some(offset @ Value::Record(_)) = measure.get("offset") {
-        frequency_measure(offset)?;
-    }
-    let quantities: Vec<&RecordValue> = ["m0", "m1", "m2"]
-        .into_iter()
-        .map_while(|name| match measure.get(name) {
-            Some(Value::Record(quantity)) => Some(quantity),
-            _ => None,
-        })
-        .collect();
-    match quantities.as_slice() {
-        [] => Some(measure),
-        [quantity] => is_frequency_quantity(quantity).then_some(measure),
-        _ => None,
+    let mut current = root;
+    loop {
+        let (
+            Some(Value::Scalar(ScalarValue::String(kind))),
+            Some(Value::Scalar(ScalarValue::String(_))),
+        ) = (current.get("type"), current.get("refer"))
+        else {
+            return None;
+        };
+        if !kind.eq_ignore_ascii_case("frequency") {
+            return None;
+        }
+        match (current.get("m0"), current.get("m1")) {
+            (Some(Value::Record(_)), Some(Value::Record(_))) => return None,
+            (Some(Value::Record(m0)), _) if !is_frequency_quantity(m0) => return None,
+            _ => {}
+        }
+        match current.get("offset") {
+            Some(Value::Record(offset)) => current = offset,
+            _ => return Some(root),
+        }
     }
 }
 
@@ -278,9 +310,7 @@ fn frequency_measure(value: &Value) -> Option<&RecordValue> {
 /// wavelength, wavenumber, energy, or casacore's `Impuls` (mass × length).
 fn is_frequency_quantity(quantity: &RecordValue) -> bool {
     let value = match quantity.get("value") {
-        Some(Value::Scalar(
-            ScalarValue::Float64(_) | ScalarValue::Float32(_) | ScalarValue::Int32(_),
-        )) => true,
+        Some(Value::Scalar(scalar)) => scalar_f64(scalar).is_some(),
         Some(Value::Array(ArrayValue::Float64(values))) => !values.is_empty(),
         _ => false,
     };
@@ -313,77 +343,40 @@ fn frame_of(record: &RecordValue) -> Option<FrequencyRef> {
     }
 }
 
-fn field(name: &str, value: Value) -> RecordField {
-    RecordField::new(name, value)
-}
-
-fn string(text: &str) -> Value {
-    Value::Scalar(ScalarValue::String(text.to_string()))
-}
-
-fn real(value: f64) -> Value {
-    Value::Scalar(ScalarValue::Float64(value))
-}
-
-fn reals(values: Vec<f64>) -> Value {
-    Value::Array(ArrayValue::from_f64_vec(values))
-}
-
 fn scalar_real(value: &Value) -> Option<f64> {
     match value {
-        Value::Scalar(ScalarValue::Float64(value)) => Some(*value),
-        Value::Scalar(ScalarValue::Float32(value)) => Some(f64::from(*value)),
-        Value::Scalar(ScalarValue::Int32(value)) => Some(f64::from(*value)),
+        Value::Scalar(scalar) => scalar_f64(scalar),
         _ => None,
     }
 }
 
 fn real_array(value: &Value) -> Option<Vec<f64>> {
     match value {
-        Value::Array(array) => super::measures::array_f64(array),
+        Value::Array(array) => array_f64(array),
         _ => None,
     }
 }
 
 fn real_array_len(value: &Value) -> Option<usize> {
     match value {
-        Value::Array(ArrayValue::Float64(values)) => Some(values.len()),
-        Value::Array(ArrayValue::Float32(values)) => Some(values.len()),
-        Value::Array(ArrayValue::Int32(values)) => Some(values.len()),
+        Value::Array(array) => array_f64_len(array),
         _ => None,
     }
 }
 
-fn fill_stokes_column(value: &Value, stokes: usize, flux: &mut [[f64; 4]]) -> bool {
+fn fill_stokes_column(value: &Value, stokes: usize, flux: &mut [[f64; 4]]) {
+    fn copy(flux: &mut [[f64; 4]], stokes: usize, values: impl Iterator<Item = f64>) {
+        for (dst, v) in flux.iter_mut().zip(values) {
+            dst[stokes] = v;
+        }
+    }
     match value {
-        Value::Array(ArrayValue::Float64(values)) => {
-            if values.len() != flux.len() {
-                return false;
-            }
-            for (dst, &v) in flux.iter_mut().zip(values.iter()) {
-                dst[stokes] = v;
-            }
-            true
-        }
-        Value::Array(ArrayValue::Float32(values)) => {
-            if values.len() != flux.len() {
-                return false;
-            }
-            for (dst, &v) in flux.iter_mut().zip(values.iter()) {
-                dst[stokes] = f64::from(v);
-            }
-            true
-        }
-        Value::Array(ArrayValue::Int32(values)) => {
-            if values.len() != flux.len() {
-                return false;
-            }
-            for (dst, &v) in flux.iter_mut().zip(values.iter()) {
-                dst[stokes] = f64::from(v);
-            }
-            true
-        }
-        _ => true,
+        Value::Array(ArrayValue::Float64(v)) => copy(flux, stokes, v.iter().copied()),
+        Value::Array(ArrayValue::Float32(v)) => copy(flux, stokes, v.iter().map(|&x| f64::from(x))),
+        Value::Array(ArrayValue::Int32(v)) => copy(flux, stokes, v.iter().map(|&x| f64::from(x))),
+        Value::Array(ArrayValue::Int64(v)) => copy(flux, stokes, v.iter().map(|&x| x as f64)),
+        Value::Array(ArrayValue::UInt32(v)) => copy(flux, stokes, v.iter().map(|&x| f64::from(x))),
+        _ => {}
     }
 }
 
@@ -637,5 +630,107 @@ mod tests {
             ),
         );
         assert!(spectral_record(&model).is_err());
+    }
+
+    #[test]
+    fn accepts_int64_and_uint32_scalars_and_arrays_for_high_hz_values() {
+        // W12-3 handoff: integer Hz > i32::MAX (e.g. 3 GHz) in frequency.m0,
+        // index, error, minFreq/maxFreq, tabFreqVal, and Stokes arrays.
+        let mut si = index_record();
+        si.upsert(
+            "frequency",
+            record(vec![
+                field("type", string("frequency")),
+                field("refer", string("LSRK")),
+                field(
+                    "m0",
+                    record(vec![
+                        field("unit", string("Hz")),
+                        field("value", Value::Scalar(ScalarValue::Int64(3_000_000_000))),
+                    ]),
+                ),
+            ]),
+        );
+        si.upsert("index", Value::Scalar(ScalarValue::Int64(-2)));
+        si.upsert("error", Value::Scalar(ScalarValue::UInt32(1)));
+        let applied = applied_to_default(&si, SpectralType::SpectralIndex);
+        let SpectralKind::SpectralIndex(index) = applied else {
+            panic!("expected SpectralIndex");
+        };
+        assert_eq!(index.index(), -2.0);
+        assert_eq!(index.error(), 1.0);
+        assert_eq!(index.stokes_indices(), Some([2.0, 3.0, 4.0, 5.0]));
+
+        let mut tab = tabular_record();
+        tab.upsert(
+            "frequency",
+            record(vec![
+                field("type", string("frequency")),
+                field("refer", string("BARY")),
+                field(
+                    "m0",
+                    record(vec![
+                        field("unit", string("Hz")),
+                        field("value", Value::Scalar(ScalarValue::UInt32(3_000_000_000))),
+                    ]),
+                ),
+            ]),
+        );
+        tab.upsert(
+            "tabFreqVal",
+            Value::Array(ArrayValue::from_i64_vec(vec![3_000_000_000, 4_000_000_000])),
+        );
+        tab.upsert("ival", Value::Array(ArrayValue::from_i64_vec(vec![10, 20])));
+        tab.upsert("qval", Value::Array(ArrayValue::from_u32_vec(vec![1, 2])));
+        tab.upsert("minFreq", Value::Scalar(ScalarValue::Int64(3_000_000_000)));
+        tab.upsert("maxFreq", Value::Scalar(ScalarValue::UInt32(4_000_000_000)));
+        let applied = applied_to_default(&tab, SpectralType::Tabular);
+        let SpectralKind::Tabular(tabular) = applied else {
+            panic!("expected Tabular");
+        };
+        assert_eq!(tabular.frequencies_hz(), &[3.0e9, 4.0e9]);
+        assert_eq!(
+            tabular.stokes_flux(),
+            &[[10.0, 1.0, 0.0, 0.0], [20.0, 2.0, 0.0, 0.0]]
+        );
+        assert_eq!(tabular.frequency_range_hz(), (4.0e9, 3.0e9));
+    }
+
+    #[test]
+    fn rejects_malformed_tabular_stokes_columns_and_non_finite_bounds() {
+        let mut bad_qval = tabular_record();
+        bad_qval.upsert("qval", string("not_an_array"));
+        let mut kind = SpectralKind::casa_default(SpectralType::Tabular);
+        assert!(apply_spectral_record(&mut kind, &bad_qval).is_err());
+
+        let mut mismatch_qval = tabular_record();
+        mismatch_qval.upsert("qval", reals(vec![0.1, 0.2, 0.3]));
+        assert!(apply_spectral_record(&mut kind, &mismatch_qval).is_err());
+
+        let mut nan_bound = tabular_record();
+        nan_bound.upsert("minFreq", real(f64::NAN));
+        assert!(apply_spectral_record(&mut kind, &nan_bound).is_err());
+
+        let mut inf_bound = tabular_record();
+        inf_bound.upsert("maxFreq", real(f64::INFINITY));
+        assert!(apply_spectral_record(&mut kind, &inf_bound).is_err());
+    }
+
+    #[test]
+    fn frequency_measure_handles_nested_offsets_iteratively() {
+        let mut nested = record(vec![
+            field("type", string("frequency")),
+            field("refer", string("LSRK")),
+            quantity("m0", "GHz"),
+        ]);
+        for _ in 0..128 {
+            nested = record(vec![
+                field("type", string("frequency")),
+                field("refer", string("LSRK")),
+                quantity("m0", "GHz"),
+                field("offset", nested),
+            ]);
+        }
+        assert!(frequency_measure(&nested).is_some());
     }
 }
