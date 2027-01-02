@@ -574,7 +574,7 @@ fn write_polynomial_rows(
     // two extra diagnostic columns. Keep that layout when appending to one.
     let casa_layout = mode != crate::output::CalibrationOutputMode::Append
         || !request.output_table.exists()
-        || !Table::open(TableOptions::new(&request.output_table))
+        || !Table::open_metadata_only(TableOptions::new(&request.output_table))
             .map_err(|source| BandpassSolveError::SaveCalibrationTable {
                 path: request.output_table.display().to_string(),
                 source: Box::new(source),
@@ -826,35 +826,43 @@ fn fit_bpoly_rows(
                     .unwrap_or_else(|| "<in-memory>".to_string()),
                 source,
             })?;
+    let mut frequencies_by_spw = BTreeMap::<i32, Vec<f64>>::new();
     rows.iter()
         .map(|row| {
             control.check()?;
-            let spw_row = usize::try_from(row.spw_id).map_err(|_| {
-                BandpassSolveError::UnsupportedParameterShape {
-                    path: "SPECTRAL_WINDOW row id".to_string(),
-                    shape: vec![row.spw_id as usize],
+            let channel_frequencies_hz = match frequencies_by_spw.entry(row.spw_id) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let spw_row = usize::try_from(row.spw_id).map_err(|_| {
+                        BandpassSolveError::UnsupportedParameterShape {
+                            path: "SPECTRAL_WINDOW row id".to_string(),
+                            shape: vec![row.spw_id as usize],
+                        }
+                    })?;
+                    let channel_frequencies_hz =
+                        spectral_window.chan_freq(spw_row).map_err(|source| {
+                            BandpassSolveError::OpenMeasurementSet {
+                                path: ms
+                                    .path()
+                                    .map(|path| path.display().to_string())
+                                    .unwrap_or_else(|| "<in-memory>".to_string()),
+                                source,
+                            }
+                        })?;
+                    let selected = selection.channel_selection_for_spw(row.spw_id);
+                    let selected_frequencies = crate::solve::grouping::selected_channels(
+                        selected.as_ref(),
+                        channel_frequencies_hz.len(),
+                    )?
+                    .into_iter()
+                    .map(|channel| channel_frequencies_hz[channel])
+                    .collect::<Vec<_>>();
+                    entry.insert(selected_frequencies)
                 }
-            })?;
-            let channel_frequencies_hz = spectral_window.chan_freq(spw_row).map_err(|source| {
-                BandpassSolveError::OpenMeasurementSet {
-                    path: ms
-                        .path()
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_else(|| "<in-memory>".to_string()),
-                    source,
-                }
-            })?;
-            let selected = selection.channel_selection_for_spw(row.spw_id);
-            let channel_frequencies_hz = crate::solve::grouping::selected_channels(
-                selected.as_ref(),
-                channel_frequencies_hz.len(),
-            )?
-            .into_iter()
-            .map(|channel| channel_frequencies_hz[channel])
-            .collect::<Vec<_>>();
+            };
             fit_bpoly_row(
                 row,
-                &channel_frequencies_hz,
+                channel_frequencies_hz,
                 [amplitude_degree, phase_degree],
                 cuts,
             )
@@ -872,23 +880,40 @@ pub(super) fn fit_bpoly_row(
     degrees: [usize; 2],
     cuts: Option<BandpassSolveCuts>,
 ) -> Result<BPolySolutionRow, BandpassSolveError> {
-    if channel_frequencies_hz.len() != row.channel_count || row.channel_count == 0 {
+    let receptor_count = 2;
+    let expected_cells = row.channel_count.checked_mul(receptor_count);
+    if channel_frequencies_hz.len() != row.channel_count
+        || row.channel_count == 0
+        || expected_cells != Some(row.gains.len())
+        || expected_cells != Some(row.flags.len())
+    {
         return Err(BandpassSolveError::UnsupportedParameterShape {
             path: "BPOLY fit channel grid".to_string(),
             shape: vec![channel_frequencies_hz.len(), row.channel_count],
         });
     }
-    let valid_domain_hz = [
-        channel_frequencies_hz.first().copied().unwrap_or(0.0),
-        channel_frequencies_hz.last().copied().unwrap_or(0.0),
-    ];
+    let mut min_freq = f64::INFINITY;
+    let mut max_freq = f64::NEG_INFINITY;
+    for &frequency_hz in channel_frequencies_hz {
+        if !frequency_hz.is_finite() {
+            return Err(BandpassSolveError::FitPolynomial {
+                antenna_id: row.antenna_id,
+                field_id: row.field_id,
+                spw_id: row.spw_id,
+                reason: "non-finite channel frequency in BPOLY grid".to_string(),
+            });
+        }
+        min_freq = min_freq.min(frequency_hz);
+        max_freq = max_freq.max(frequency_hz);
+    }
+    let valid_domain_hz = [min_freq, max_freq];
     // Both receptors take as many coefficients, as the table holds one count.
     let [amplitude_count, phase_count] =
         degrees.map(|degree| degree.saturating_add(1).min(row.channel_count));
-    let receptor_count = 2;
     let mut amp_coefficients = Vec::with_capacity(receptor_count);
     let mut phase_coefficients = Vec::with_capacity(receptor_count);
     for receptor in 0..receptor_count {
+        let mut channel_indices = Vec::with_capacity(row.channel_count);
         let mut frequencies_hz = Vec::with_capacity(row.channel_count);
         let mut log_amplitudes = Vec::with_capacity(row.channel_count);
         let mut phases = Vec::with_capacity(row.channel_count);
@@ -900,11 +925,21 @@ pub(super) fn fit_bpoly_row(
                 continue;
             }
             let gain = row.gains[index];
+            if !gain.is_finite() {
+                continue;
+            }
+            let amp = f64::from(gain.re).hypot(f64::from(gain.im));
+            let log_amp = amp.max(f64::from(f32::EPSILON)).ln();
+            let phase = f64::from(gain.im).atan2(f64::from(gain.re));
+            if !log_amp.is_finite() || !phase.is_finite() {
+                continue;
+            }
+            channel_indices.push(channel);
             frequencies_hz.push(frequency_hz);
-            log_amplitudes.push(gain.norm().max(f32::EPSILON).ln() as f64);
-            phases.push((gain.im as f64).atan2(gain.re as f64));
+            log_amplitudes.push(log_amp);
+            phases.push(phase);
         }
-        let unwrapped_phases = unwrap_phases(&phases);
+        let unwrapped_phases = unwrap_phases(&channel_indices, &phases);
         amp_coefficients.push(fit_legacy_bpoly_coefficients(
             &frequencies_hz,
             &log_amplitudes,
@@ -980,10 +1015,22 @@ fn legacy_bpoly_basis(x_start: f64, x_end: f64, x: f64, basis: &mut [f64]) {
     }
     basis.fill(0.0);
     basis[0] = 0.5_f64;
-    if basis.len() == 1 || (x_end - x_start).abs() <= f64::EPSILON {
+    if basis.len() == 1
+        || !x_start.is_finite()
+        || !x_end.is_finite()
+        || !x.is_finite()
+        || x_end == x_start
+    {
         return;
     }
-    let xcap = ((x - x_start) - (x_end - x)) / (x_end - x_start);
+    let span = x_end - x_start;
+    if !span.is_finite() || span == 0.0 {
+        return;
+    }
+    let xcap = ((x - x_start) - (x_end - x)) / span;
+    if !xcap.is_finite() {
+        return;
+    }
     let mut t_prev = 1.0_f64;
     let mut t_curr = xcap;
     basis[1] = t_curr;
@@ -995,22 +1042,50 @@ fn legacy_bpoly_basis(x_start: f64, x_end: f64, x: f64, basis: &mut [f64]) {
     }
 }
 
-fn unwrap_phases(phases: &[f64]) -> Vec<f64> {
-    let mut unwrapped = Vec::with_capacity(phases.len());
-    let mut offset = 0.0_f64;
-    let mut previous = None;
-    for phase in phases.iter().copied() {
-        if let Some(previous_phase) = previous {
-            let delta = phase - previous_phase;
-            if delta > std::f64::consts::PI {
-                offset -= 2.0_f64 * std::f64::consts::PI;
-            } else if delta < -std::f64::consts::PI {
-                offset += 2.0_f64 * std::f64::consts::PI;
-            }
+fn wrap_to_pi(delta: f64) -> f64 {
+    let tau = std::f64::consts::TAU;
+    delta - tau * (delta / tau).round()
+}
+
+/// Unwrap phases along strictly increasing unflagged channel indices.
+/// Contiguous channels use nearest-branch unwrapping; flagged gaps extrapolate
+/// using the local (or fallback median) per-channel phase slope before snapping
+/// to the nearest `2*pi` branch so ramps do not slip cycles across gaps.
+fn unwrap_phases(channels: &[usize], phases: &[f64]) -> Vec<f64> {
+    if phases.is_empty() {
+        return Vec::new();
+    }
+    let mut adjacent_steps = Vec::new();
+    for (chan_pair, phase_pair) in channels.windows(2).zip(phases.windows(2)) {
+        if chan_pair[1] == chan_pair[0] + 1 {
+            adjacent_steps.push(wrap_to_pi(phase_pair[1] - phase_pair[0]));
         }
-        let adjusted = phase + offset;
-        unwrapped.push(adjusted);
-        previous = Some(phase);
+    }
+    let fallback_slope = super::postprocess::median_f64(&mut adjacent_steps);
+
+    let mut unwrapped = Vec::with_capacity(phases.len());
+    unwrapped.push(phases[0]);
+    let mut run_steps = Vec::new();
+    for index in 1..phases.len() {
+        let gap = channels[index].saturating_sub(channels[index - 1]);
+        let previous = unwrapped[index - 1];
+        let next = if gap <= 1 {
+            let step = wrap_to_pi(phases[index] - phases[index - 1]);
+            run_steps.push(step);
+            previous + step
+        } else {
+            let slope = if run_steps.is_empty() {
+                fallback_slope
+            } else {
+                let tail_start = run_steps.len().saturating_sub(4);
+                let mut tail = run_steps[tail_start..].to_vec();
+                super::postprocess::median_f64(&mut tail)
+            };
+            let predicted = previous + slope * gap as f64;
+            run_steps.clear();
+            predicted + wrap_to_pi(phases[index] - predicted)
+        };
+        unwrapped.push(next);
     }
     unwrapped
 }
@@ -1093,9 +1168,147 @@ pub(crate) fn write_legacy_cal_desc(
                 Value::Scalar(ScalarValue::String(ms_name.to_string())),
             ));
         }
-        table
-            .add_row(RecordValue::new(fields))
-            .expect("insert BPOLY CAL_DESC row");
+        table.add_row(RecordValue::new(fields))?;
     }
     table.save(TableOptions::new(&path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_numerics::legacy_bpoly_chebyshev_value;
+
+    fn make_row(gains: Vec<Complex32>, flags: Vec<bool>) -> BandpassSolutionRow {
+        let channel_count = gains.len() / 2;
+        BandpassSolutionRow {
+            time_seconds: 0.0,
+            interval_seconds: 1.0,
+            field_id: 0,
+            spw_id: 0,
+            antenna_id: 1,
+            refant_id: 0,
+            scan_number: 1,
+            observation_id: 0,
+            channel_count,
+            gains,
+            flags,
+            param_errors: vec![0.0; 2 * channel_count],
+            snrs: vec![10.0; 2 * channel_count],
+        }
+    }
+
+    #[test]
+    fn fit_bpoly_row_descending_frequencies_produce_ascending_valid_domain_and_evaluate() {
+        let channels = 16usize;
+        let frequencies: Vec<f64> = (0..channels)
+            .map(|ch| 100.0e9 - 1.0e6 * ch as f64)
+            .collect();
+        let low = frequencies[channels - 1];
+        let high = frequencies[0];
+        let mut gains = Vec::with_capacity(2 * channels);
+        for &freq in &frequencies {
+            let x = (2.0 * freq - low - high) / (high - low);
+            let amp = (0.3 + 0.2 * x).exp() as f32;
+            let phase = (0.1 + 0.5 * x) as f32;
+            let g = Complex32::from_polar(amp, phase);
+            gains.push(g);
+            gains.push(g);
+        }
+        let row = make_row(gains, vec![false; 2 * channels]);
+        let fitted = fit_bpoly_row(&row, &frequencies, [2, 2], None).unwrap();
+        assert_eq!(fitted.valid_domain_hz, [low, high]);
+        assert!(fitted.valid_domain_hz[0] < fitted.valid_domain_hz[1]);
+
+        for &freq in &frequencies {
+            assert!(freq >= fitted.valid_domain_hz[0] && freq <= fitted.valid_domain_hz[1]);
+            let x = (2.0 * freq - low - high) / (high - low);
+            let eval_amp = legacy_bpoly_chebyshev_value(
+                &fitted.amp_coefficients[0],
+                fitted.valid_domain_hz[0],
+                fitted.valid_domain_hz[1],
+                freq,
+            );
+            let eval_phase = legacy_bpoly_chebyshev_value(
+                &fitted.phase_coefficients[0],
+                fitted.valid_domain_hz[0],
+                fitted.valid_domain_hz[1],
+                freq,
+            );
+            assert!((eval_amp - (0.3 + 0.2 * x)).abs() < 1e-4);
+            assert!((eval_phase - (0.1 + 0.5 * x)).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn fit_bpoly_row_unwraps_phase_ramp_across_flagged_gaps_without_cycle_slip() {
+        let channels = 30usize;
+        let frequencies: Vec<f64> = (0..channels)
+            .map(|ch| 100.0e9 + 1.0e6 * ch as f64)
+            .collect();
+        // Steep linear phase ramp: +0.8 rad/ch (below Nyquist, but +4.0 rad > pi across a 4-channel gap).
+        let slope = 0.8_f64;
+        let true_phase = |ch: usize| 0.2 + slope * ch as f64;
+        // Flag a 4-channel interior gap (10..=13) AND an early gap right after channel 0 (1..=4).
+        let flagged: BTreeSet<usize> = [1, 2, 3, 4, 10, 11, 12, 13].into_iter().collect();
+        let mut gains = Vec::with_capacity(2 * channels);
+        let mut flags = Vec::with_capacity(2 * channels);
+        for ch in 0..channels {
+            let g = Complex32::from_polar(1.0, true_phase(ch) as f32);
+            gains.push(g);
+            gains.push(g);
+            flags.push(flagged.contains(&ch));
+            flags.push(flagged.contains(&ch));
+        }
+        let row = make_row(gains, flags);
+        let fitted = fit_bpoly_row(&row, &frequencies, [1, 1], None).unwrap();
+        for (ch, &freq) in frequencies.iter().enumerate() {
+            let eval = legacy_bpoly_chebyshev_value(
+                &fitted.phase_coefficients[0],
+                fitted.valid_domain_hz[0],
+                fitted.valid_domain_hz[1],
+                freq,
+            );
+            assert!(
+                (eval - true_phase(ch)).abs() < 1e-4,
+                "ch={ch}: eval={eval} expected={}",
+                true_phase(ch)
+            );
+        }
+    }
+
+    #[test]
+    fn fit_bpoly_row_guards_nonfinite_inputs_and_narrow_span_basis() {
+        let frequencies = [100.0e9, 100.001e9, 100.002e9, 100.003e9];
+        let mut gains = vec![Complex32::from_polar(2.0, 0.3); 8];
+        gains[2] = Complex32::new(f32::NAN, 0.0);
+        gains[4] = Complex32::new(f32::INFINITY, 0.0);
+        let row = make_row(gains, vec![false; 8]);
+        let fitted = fit_bpoly_row(&row, &frequencies, [1, 1], None).unwrap();
+        assert!(fitted.amp_coefficients[0].iter().all(|v| v.is_finite()));
+        assert!(fitted.phase_coefficients[0].iter().all(|v| v.is_finite()));
+
+        // Non-finite channel frequency returns FitPolynomial error.
+        assert!(matches!(
+            fit_bpoly_row(
+                &row,
+                &[100.0e9, f64::NAN, 100.002e9, 100.003e9],
+                [1, 1],
+                None
+            ),
+            Err(BandpassSolveError::FitPolynomial { .. })
+        ));
+
+        // Mismatched gains/flags length returns UnsupportedParameterShape instead of panicking.
+        let mut bad_row = row;
+        bad_row.gains.pop();
+        assert!(matches!(
+            fit_bpoly_row(&bad_row, &frequencies, [1, 1], None),
+            Err(BandpassSolveError::UnsupportedParameterShape { .. })
+        ));
+
+        // Narrow positive span < f64::EPSILON matches casa-numerics evaluation.
+        let mut basis = [0.0; 2];
+        legacy_bpoly_basis(0.0, 1.0e-17, 1.0e-17, &mut basis);
+        assert_eq!(basis, [0.5, 1.0]);
+    }
 }

@@ -22,7 +22,7 @@ use crate::solve_stats::SolveStats;
 use super::{
     BandpassIntervals, BandpassSolveCombine, BandpassSolveControls, BandpassSolveError,
     BandpassSolveReport, BandpassSolveRequest, BandpassType, empty_report,
-    validate_bandpass_request, write_bandpass_caltable,
+    validate_bandpass_request, validate_output_not_overlapping_ms, write_bandpass_caltable,
 };
 
 pub(crate) fn supports(request: &BandpassSolveRequest, mode: CalibrationOutputMode) -> bool {
@@ -50,6 +50,8 @@ pub(crate) fn solve(
     controls: BandpassSolveControls,
     control: SolveControl<'_>,
 ) -> Result<Option<BandpassSolveReport>, BandpassSolveError> {
+    validate_bandpass_request(request)?;
+    validate_output_not_overlapping_ms(path, &request.output_table)?;
     let is_msv4 = is_msv4_store(path);
     // Keep MSv2 scan solves on their existing iterator and grouping rules.
     if !is_msv4 && request.solve_interval == crate::solve::GainSolveInterval::Infinite {
@@ -675,5 +677,48 @@ pub(crate) mod tests {
             assert!(!disjoint.output_table.exists());
         })
         .unwrap();
+    }
+
+    #[test]
+    fn observation_solve_fails_fast_on_invalid_request_and_ms_overlap() {
+        let root = trial_ms();
+        let path = root.path().join("ms_trial.ms");
+
+        let empty_out = point_source_request(std::path::PathBuf::new());
+        assert!(matches!(
+            solve(
+                &path,
+                &empty_out,
+                CalibrationOutputMode::Create,
+                BandpassSolveControls::default(),
+                SolveControl::default(),
+            ),
+            Err(BandpassSolveError::PrepareOutput { .. })
+        ));
+
+        let overlapping = point_source_request(path.clone());
+        assert!(matches!(
+            solve(
+                &path,
+                &overlapping,
+                CalibrationOutputMode::Create,
+                BandpassSolveControls::default(),
+                SolveControl::default(),
+            ),
+            Err(BandpassSolveError::PrepareOutput { .. })
+        ));
+
+        let mut nan_snr = point_source_request(root.path().join("out.cal"));
+        nan_snr.cuts.as_mut().unwrap().min_snr = f32::NAN;
+        assert!(matches!(
+            solve(
+                &path,
+                &nan_snr,
+                CalibrationOutputMode::Create,
+                BandpassSolveControls::default(),
+                SolveControl::default(),
+            ),
+            Err(BandpassSolveError::UnsupportedConfiguration { .. })
+        ));
     }
 }
