@@ -29,10 +29,32 @@ pub(super) fn read_cells_from_parts(
     column: &str,
     rows: &[usize],
 ) -> MsResult<Vec<Option<ArrayValue>>> {
+    read_cells_from_parts_inner(parts, column, rows, false)
+}
+
+/// Read an optional column from pre-opened physical parts, returning `None` for
+/// rows whose part does not define `column`.
+pub(super) fn read_optional_cells_from_parts(
+    parts: &[PhysicalPart],
+    column: &str,
+    rows: &[usize],
+) -> MsResult<Vec<Option<ArrayValue>>> {
+    read_cells_from_parts_inner(parts, column, rows, true)
+}
+
+fn read_cells_from_parts_inner(
+    parts: &[PhysicalPart],
+    column: &str,
+    rows: &[usize],
+    optional: bool,
+) -> MsResult<Vec<Option<ArrayValue>>> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    if let Some(part) = find_single_part(parts, rows) {
+    if let Some(part) = find_single_part_by(parts, rows, |&r| r) {
+        if optional && !table_has_column(&part.table, column) {
+            return Ok(vec![None; rows.len()]);
+        }
         let local: Vec<usize> = rows.iter().map(|&r| r - part.start_row).collect();
         return Ok(part
             .table
@@ -54,6 +76,8 @@ pub(super) fn read_cells_from_parts(
     for (part, local) in parts.iter().zip(&per_part_rows) {
         if local.is_empty() {
             per_part_cells.push(Vec::new());
+        } else if optional && !table_has_column(&part.table, column) {
+            per_part_cells.push(vec![None; local.len()]);
         } else {
             per_part_cells.push(
                 part.table
@@ -70,13 +94,32 @@ pub(super) fn read_cells_from_parts(
     Ok(output)
 }
 
+fn table_has_column(table: &Table, column: &str) -> bool {
+    table
+        .schema()
+        .is_some_and(|schema| schema.column(column).is_some())
+}
+
 #[derive(Clone, Copy)]
-enum PackedKind<'a> {
-    Complex(&'a str, super::spec::ComplexComponent),
+pub(super) struct PackedProgress {
+    pub(super) consumed_rows: usize,
+    pub(super) consumed_datasets: usize,
+}
+
+impl PackedProgress {
+    pub(super) const NONE: Self = Self {
+        consumed_rows: 0,
+        consumed_datasets: 0,
+    };
+}
+
+#[derive(Clone, Copy)]
+enum PackedKind {
+    Complex(&'static str, super::spec::ComplexComponent),
     Flag,
 }
 
-impl PackedKind<'_> {
+impl PackedKind {
     fn element_bytes(self, use_flags: bool) -> usize {
         match self {
             Self::Complex(_, _) => size_of::<Complex32>() + usize::from(use_flags),
@@ -86,12 +129,7 @@ impl PackedKind<'_> {
 
     fn column_name(self) -> &'static str {
         match self {
-            Self::Complex(name, _) => match name {
-                "DATA" => "DATA",
-                "CORRECTED_DATA" => "CORRECTED_DATA",
-                "MODEL_DATA" => "MODEL_DATA",
-                _ => unreachable!("unsupported packed column name"),
-            },
+            Self::Complex(name, _) => name,
             Self::Flag => "FLAG",
         }
     }
@@ -111,8 +149,8 @@ impl TypedData {
     }
 }
 
-/// Return the number of integration buffers consumed, or `None` when
-/// the storage/selection needs the general cell reader.
+/// Consume as many leading integration-aligned blocks as the packed reader supports,
+/// returning how many rows and integration datasets were reduced into `moments`.
 pub(super) fn reduce(
     reduction: &CubeReduction,
     target: PackedTarget<'_>,
@@ -121,28 +159,31 @@ pub(super) fn reduce(
     column: Column,
     first_dataset: usize,
     moments: &mut Moments,
-) -> MsResult<Option<usize>> {
+) -> MsResult<PackedProgress> {
     if reduction.legacy || reduction.weighting != Weighting::Unweighted || rows.is_empty() {
-        return Ok(None);
+        return Ok(PackedProgress::NONE);
     }
     let kind = match column {
         Column::Complex(name, component) if name != "FLOAT_DATA" => {
             PackedKind::Complex(name, component)
         }
         Column::Flag => PackedKind::Flag,
-        _ => return Ok(None),
+        _ => return Ok(PackedProgress::NONE),
     };
     let Some(&first_channel) = axes.channels.first() else {
-        return Ok(None);
+        return Ok(PackedProgress::NONE);
     };
     // Read the same contiguous physical range even when a later segment
     // revisits earlier channels. Gaps still need the general cell reader.
     let mut end_channel = first_channel;
     for &channel in &axes.channels {
+        let Some(next_end) = channel.checked_add(1) else {
+            return Ok(PackedProgress::NONE);
+        };
         if channel < first_channel || channel > end_channel {
-            return Ok(None);
+            return Ok(PackedProgress::NONE);
         }
-        end_channel = end_channel.max(channel + 1);
+        end_channel = end_channel.max(next_end);
     }
     let channel_count = end_channel - first_channel;
     let bytes_per_row = channel_count
@@ -154,34 +195,31 @@ pub(super) fn reduce(
     let plan = MsReadPlan::new(rows.len(), budget)
         .map_err(|error| MsError::InvalidInput(error.to_string()))?;
     if plan.rows_per_block == 0 {
-        return Ok(None);
+        return Ok(PackedProgress::NONE);
     }
     if rows.len() > plan.rows_per_block
         && rows
             .chunk_by(|left, right| left.compare(right, Axis::Integration).is_eq())
             .any(|group| group.len() > plan.rows_per_block)
     {
-        return Ok(None);
+        return Ok(PackedProgress::NONE);
     }
 
     // Verify column presence on every touched part before reading/mutating moments.
     let col_name = kind.column_name();
+    let need_flag_col = reduction.use_flags && !matches!(kind, PackedKind::Flag);
+    let has_required = |table: &Table| {
+        table_has_column(table, col_name) && (!need_flag_col || table_has_column(table, "FLAG"))
+    };
     match target {
         PackedTarget::Plain(table) => {
-            if table
-                .schema()
-                .is_none_or(|schema| schema.column(col_name).is_none())
-            {
-                return Ok(None);
+            if !has_required(table) {
+                return Ok(PackedProgress::NONE);
             }
         }
         PackedTarget::Parts(parts) => {
-            if parts.iter().any(|p| {
-                p.table
-                    .schema()
-                    .is_none_or(|s| s.column(col_name).is_none())
-            }) {
-                return Ok(None);
+            if parts.iter().any(|p| !has_required(&p.table)) {
+                return Ok(PackedProgress::NONE);
             }
         }
     }
@@ -195,7 +233,7 @@ pub(super) fn reduce(
                 end -= 1;
             }
             if end == start {
-                return Ok(None);
+                break;
             }
         }
         let block = &rows[start..end];
@@ -211,17 +249,15 @@ pub(super) fn reduce(
             moments,
         )?
         else {
-            if start == 0 {
-                return Ok(None);
-            }
-            return Err(MsError::InvalidInput(
-                "inconsistent packed visibility shape across blocks".into(),
-            ));
+            break;
         };
         dataset += consumed;
         start = end;
     }
-    Ok(Some(dataset - first_dataset))
+    Ok(PackedProgress {
+        consumed_rows: start,
+        consumed_datasets: dataset - first_dataset,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -230,7 +266,7 @@ fn reduce_block(
     target: PackedTarget<'_>,
     rows: &[Row],
     axes: &SampleAxes,
-    kind: PackedKind<'_>,
+    kind: PackedKind,
     first_channel: usize,
     channel_count: usize,
     first_dataset: usize,
@@ -253,7 +289,7 @@ fn reduce_block(
             )
         }
         PackedTarget::Parts(parts) => {
-            if let Some(part) = find_single_part_rows(parts, rows) {
+            if let Some(part) = find_single_part_by(parts, rows, |r| r.physical) {
                 let local: Vec<usize> = rows.iter().map(|r| r.physical - part.start_row).collect();
                 return reduce_single_table(
                     reduction,
@@ -290,7 +326,7 @@ fn reduce_single_table(
     rows: &[Row],
     physical: &[usize],
     axes: &SampleAxes,
-    kind: PackedKind<'_>,
+    kind: PackedKind,
     first_channel: usize,
     channel_count: usize,
     first_dataset: usize,
@@ -309,13 +345,17 @@ fn reduce_single_table(
         return Ok(None);
     };
 
-    let values_per_row = channel_count * axes.stored_correlations;
+    let values_per_row = channel_count
+        .checked_mul(axes.stored_correlations)
+        .ok_or_else(|| MsError::InvalidInput("packed visibility shape overflow".into()))?;
     let mut row_offset = 0;
     let mut dataset = first_dataset;
     for group in rows.chunk_by(|left, right| left.compare(right, Axis::Integration).is_eq()) {
         let mut index = 0;
         for row in row_offset..row_offset + group.len() {
-            let row_base = row * values_per_row;
+            let row_base = row
+                .checked_mul(values_per_row)
+                .ok_or_else(|| MsError::InvalidInput("packed visibility offset overflow".into()))?;
             push_row_samples(
                 &data,
                 &flags,
@@ -341,7 +381,7 @@ fn reduce_multi_part(
     parts: &[PhysicalPart],
     rows: &[Row],
     axes: &SampleAxes,
-    kind: PackedKind<'_>,
+    kind: PackedKind,
     first_channel: usize,
     channel_count: usize,
     first_dataset: usize,
@@ -378,7 +418,9 @@ fn reduce_multi_part(
         part_blocks.push(Some(block));
     }
 
-    let values_per_row = channel_count * axes.stored_correlations;
+    let values_per_row = channel_count
+        .checked_mul(axes.stored_correlations)
+        .ok_or_else(|| MsError::InvalidInput("packed visibility shape overflow".into()))?;
     let mut row_offset = 0;
     let mut dataset = first_dataset;
     for group in rows.chunk_by(|left, right| left.compare(right, Axis::Integration).is_eq()) {
@@ -387,7 +429,9 @@ fn reduce_multi_part(
             let (data, flags) = part_blocks[part_idx]
                 .as_ref()
                 .expect("populated part block");
-            let row_base = slot * values_per_row;
+            let row_base = slot
+                .checked_mul(values_per_row)
+                .ok_or_else(|| MsError::InvalidInput("packed visibility offset overflow".into()))?;
             push_row_samples(
                 data,
                 flags,
@@ -413,7 +457,7 @@ fn read_typed_block(
     stored_correlations: usize,
     first_channel: usize,
     channel_count: usize,
-    kind: PackedKind<'_>,
+    kind: PackedKind,
     use_flags: bool,
 ) -> MsResult<Option<(TypedData, Vec<bool>)>> {
     let expected_shape = SelectedArray2DShape {
@@ -471,7 +515,11 @@ fn read_typed_block(
         }
     }
 
-    let expected_values = physical.len() * channel_count * stored_correlations;
+    let expected_values = physical
+        .len()
+        .checked_mul(channel_count)
+        .and_then(|v| v.checked_mul(stored_correlations))
+        .ok_or_else(|| MsError::InvalidInput("packed visibility shape overflow".into()))?;
     if data.len() != expected_values || (need_flag_col && flags.len() != expected_values) {
         return Err(MsError::InvalidInput(
             "invalid packed visibility shape".into(),
@@ -487,7 +535,7 @@ fn push_row_samples(
     row_base: usize,
     first_channel: usize,
     axes: &SampleAxes,
-    kind: PackedKind<'_>,
+    kind: PackedKind,
     use_flags: bool,
     dataset: usize,
     index: &mut usize,
@@ -525,31 +573,20 @@ fn push_row_samples(
     }
 }
 
-fn find_single_part<'a>(parts: &'a [PhysicalPart], rows: &[usize]) -> Option<&'a PhysicalPart> {
-    let first = *rows.first()?;
+fn find_single_part_by<'a, T>(
+    parts: &'a [PhysicalPart],
+    rows: &[T],
+    row_of: impl Fn(&T) -> usize,
+) -> Option<&'a PhysicalPart> {
+    let first = row_of(rows.first()?);
     let idx = parts.partition_point(|p| p.end_row <= first);
     let part = parts.get(idx)?;
     if first >= part.start_row
         && first < part.end_row
-        && rows
-            .iter()
-            .all(|&r| r >= part.start_row && r < part.end_row)
-    {
-        Some(part)
-    } else {
-        None
-    }
-}
-
-fn find_single_part_rows<'a>(parts: &'a [PhysicalPart], rows: &[Row]) -> Option<&'a PhysicalPart> {
-    let first = rows.first()?.physical;
-    let idx = parts.partition_point(|p| p.end_row <= first);
-    let part = parts.get(idx)?;
-    if first >= part.start_row
-        && first < part.end_row
-        && rows
-            .iter()
-            .all(|r| r.physical >= part.start_row && r.physical < part.end_row)
+        && rows.iter().all(|item| {
+            let row = row_of(item);
+            row >= part.start_row && row < part.end_row
+        })
     {
         Some(part)
     } else {

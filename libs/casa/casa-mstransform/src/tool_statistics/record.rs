@@ -78,14 +78,22 @@ pub(super) fn legacy_record(mut moments: Moments) -> MsResult<RecordValue> {
     let quantiles = moments
         .quantiles()
         .ok_or_else(|| MsError::InvalidInput("All selected rows are flagged.".into()))?;
+    let min = moments
+        .min
+        .ok_or_else(|| MsError::InvalidInput("All selected rows are flagged.".into()))?
+        .value;
+    let max = moments
+        .max
+        .ok_or_else(|| MsError::InvalidInput("All selected rows are flagged.".into()))?
+        .value;
     let variance = moments.variance();
     Ok(RecordValue::new(
         [
-            ("max", moments.max.unwrap().value),
+            ("max", max),
             ("mean", moments.mean),
             ("medabsdevmed", quantiles.median_deviation),
             ("median", quantiles.median),
-            ("min", moments.min.unwrap().value),
+            ("min", min),
             ("npts", moments.count as f64),
             ("quartile", quantiles.third - quantiles.first),
             ("rms", moments.rms()),
@@ -102,4 +110,51 @@ pub(super) fn legacy_record(mut moments: Moments) -> MsResult<RecordValue> {
 
 fn field(name: &str, value: ScalarValue) -> RecordField {
     RecordField::new(name, Value::Scalar(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modern_record_handles_empty_and_boolean_schemas() {
+        let empty_q = modern_record(Moments::new(true), true, true, true, false);
+        assert!(empty_q.get("min").is_none());
+        assert!(empty_q.get("max").is_none());
+        assert_eq!(
+            empty_q.get("npts"),
+            Some(&Value::Scalar(ScalarValue::Float64(0.0)))
+        );
+        assert_eq!(
+            empty_q.get("isMasked"),
+            Some(&Value::Scalar(ScalarValue::Bool(false)))
+        );
+        assert!(matches!(
+            empty_q.get("mean"),
+            Some(Value::Scalar(ScalarValue::Float64(v))) if v.is_nan()
+        ));
+
+        let empty_no_q = modern_record(Moments::new(false), true, false, false, false);
+        assert_eq!(
+            empty_no_q.get("mean"),
+            Some(&Value::Scalar(ScalarValue::Float64(0.0)))
+        );
+        assert!(empty_no_q.get("median").is_none());
+
+        let mut flags = Moments::new(true);
+        flags.push(0.0, 0.0, 1.0, 0, 0);
+        flags.push(1.0, 1.0, 1.0, 0, 1);
+        let rec = modern_record(flags, false, false, true, true);
+        assert_eq!(
+            rec.get("npts"),
+            Some(&Value::Scalar(ScalarValue::Float64(2.0)))
+        );
+        assert_eq!(rec.get("sum"), Some(&Value::Scalar(ScalarValue::Int64(1))));
+        assert_eq!(rec.get("mean"), Some(&Value::Scalar(ScalarValue::Int64(0))));
+    }
+
+    #[test]
+    fn legacy_record_errors_when_empty() {
+        assert!(legacy_record(Moments::new(true)).is_err());
+    }
 }

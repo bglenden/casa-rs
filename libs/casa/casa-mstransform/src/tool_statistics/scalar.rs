@@ -33,6 +33,9 @@ pub(super) fn reduce(
             let Some(RequiredScalarColumnValues::Int32(values)) = values.remove(name) else {
                 return Err(invalid_column(name));
             };
+            if values.len() != rows.len() {
+                return Err(invalid_column(name));
+            }
             extra = values;
         }
         Column::UvDistance => {
@@ -61,10 +64,10 @@ pub(super) fn reduce(
                 else {
                     return Err(invalid_column("UVW"));
                 };
-                let Some([u, v, _]) = values.as_slice() else {
+                if values.shape() != [3] {
                     return Err(invalid_column("UVW"));
-                };
-                (u * u + v * v).sqrt()
+                }
+                values[[0]].hypot(values[[1]])
             }
             _ => unreachable!("this reducer handles scalar statistics columns"),
         };
@@ -83,6 +86,8 @@ fn push_sample(moments: &mut Moments, value: f64, legacy: bool, dataset: usize, 
     moments.push(value, square, 1.0, dataset, index);
 }
 
+const VECTOR_BLOCK_ROWS: usize = 65_536;
+
 pub(super) fn reduce_vector(
     ms: &MeasurementSet,
     parts: Option<&[PhysicalPart]>,
@@ -90,37 +95,52 @@ pub(super) fn reduce_vector(
     rows: &[Row],
     column: &str,
 ) -> MsResult<Vec<Moments>> {
-    let physical: Vec<_> = rows.iter().map(|row| row.physical).collect();
-    let cells = read_cells_layout(ms.main_table(), parts, column, &physical)?;
     let mut result = Vec::new();
+    let mut initialized = false;
     let mut grid = BTreeMap::new();
-    for (index, row) in rows.iter().enumerate() {
-        let cell = required(&cells, index, row.physical, column)?;
-        match (column, cell) {
-            ("UVW", ArrayValue::Float64(values)) if values.len() == 3 => {
-                add_components(&mut result, values.iter().copied(), index)?;
+    for (block_start, chunk) in rows.chunks(VECTOR_BLOCK_ROWS).enumerate() {
+        let base = block_start * VECTOR_BLOCK_ROWS;
+        let physical: Vec<_> = chunk.iter().map(|row| row.physical).collect();
+        let cells = read_cells_layout(ms.main_table(), parts, column, &physical)?;
+        for (local_index, row) in chunk.iter().enumerate() {
+            let index = base + local_index;
+            let cell = required(&cells, local_index, row.physical, column)?;
+            match (column, cell) {
+                ("UVW", ArrayValue::Float64(values)) if values.shape() == [3] => {
+                    add_components(
+                        &mut result,
+                        &mut initialized,
+                        [values[[0]], values[[1]], values[[2]]].into_iter(),
+                        index,
+                    )?;
+                }
+                ("WEIGHT" | "SIGMA", ArrayValue::Float32(values)) => {
+                    let axes = match grid.entry(row.data_description) {
+                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                            SampleAxes::for_description(ms, selection, row.data_description)?,
+                        ),
+                    };
+                    let projections = axes
+                        .correlations
+                        .iter()
+                        .map(|&correlation| {
+                            values
+                                .get([correlation])
+                                .copied()
+                                .map(f64::from)
+                                .ok_or_else(|| invalid_column(column))
+                        })
+                        .collect::<MsResult<Vec<_>>>()?;
+                    add_components(
+                        &mut result,
+                        &mut initialized,
+                        projections.into_iter(),
+                        index,
+                    )?;
+                }
+                _ => return Err(invalid_column(column)),
             }
-            ("WEIGHT" | "SIGMA", ArrayValue::Float32(values)) => {
-                let axes = match grid.entry(row.data_description) {
-                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
-                        SampleAxes::for_description(ms, selection, row.data_description)?,
-                    ),
-                };
-                let projections = axes
-                    .correlations
-                    .iter()
-                    .map(|&correlation| {
-                        values
-                            .get([correlation])
-                            .copied()
-                            .map(f64::from)
-                            .ok_or_else(|| invalid_column(column))
-                    })
-                    .collect::<MsResult<Vec<_>>>()?;
-                add_components(&mut result, projections.into_iter(), index)?;
-            }
-            _ => return Err(invalid_column(column)),
         }
     }
     Ok(result)
@@ -128,11 +148,13 @@ pub(super) fn reduce_vector(
 
 fn add_components(
     moments: &mut Vec<Moments>,
+    initialized: &mut bool,
     values: impl ExactSizeIterator<Item = f64>,
     index: usize,
 ) -> MsResult<()> {
-    if index == 0 {
+    if !*initialized {
         moments.resize_with(values.len(), || Moments::new(true));
+        *initialized = true;
     } else if moments.len() != values.len() {
         return Err(MsError::InvalidInput(
             "statisticsold requires a uniform selected vector shape".into(),

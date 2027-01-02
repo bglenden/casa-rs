@@ -5,7 +5,7 @@ use casa_tables::{Table, TableError};
 use ndarray::ArrayD;
 use num_complex::Complex32;
 
-use super::packed::{PhysicalPart, read_cells_from_parts};
+use super::packed::{PhysicalPart, read_cells_from_parts, read_optional_cells_from_parts};
 use super::reduction::Moments;
 use super::rows::Row;
 use super::spec::{Column, Weighting};
@@ -257,13 +257,13 @@ impl WeightCells {
         let mut spectrum = Vec::new();
         let mut vector = Vec::new();
         if let Some(name) = spectrum_name {
-            if table
-                .schema()
-                .is_some_and(|schema| schema.column(name).is_some())
+            spectrum = read_optional_cells_layout(table, parts, name, rows)?;
+            if spectrum
+                .iter()
+                .filter(|cell| has_populated_spectrum_cell(cell))
+                .count()
+                < rows.len()
             {
-                spectrum = read_cells_layout(table, parts, name, rows)?;
-            }
-            if spectrum.iter().filter(|cell| cell.is_some()).count() < rows.len() {
                 let vector_name = if weighting == Weighting::InverseSigmaSquared {
                     "SIGMA"
                 } else {
@@ -286,6 +286,19 @@ impl WeightCells {
             vector: self.vector.get(index).and_then(Option::as_ref),
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn from_test_vectors(weighting: Weighting, vector: Vec<Option<ArrayValue>>) -> Self {
+        Self {
+            weighting,
+            spectrum: Vec::new(),
+            vector,
+        }
+    }
+}
+
+fn has_populated_spectrum_cell(cell: &Option<ArrayValue>) -> bool {
+    matches!(cell, Some(ArrayValue::Float32(values)) if !values.is_empty())
 }
 
 pub(super) struct WeightRow<'a> {
@@ -298,8 +311,10 @@ impl WeightRow<'_> {
     pub(super) fn get(&self, correlation: usize, channel: usize) -> MsResult<f64> {
         let value = match (self.weighting, self.spectrum, self.vector) {
             (Weighting::Unweighted, _, _) => return Ok(1.0),
-            (_, Some(ArrayValue::Float32(values)), _) => values.get([correlation, channel]),
-            (_, None, Some(ArrayValue::Float32(values))) => values.get([correlation]),
+            (_, Some(ArrayValue::Float32(values)), _) if !values.is_empty() => {
+                values.get([correlation, channel])
+            }
+            (_, _, Some(ArrayValue::Float32(values))) => values.get([correlation]),
             _ => None,
         }
         .copied()
@@ -307,10 +322,17 @@ impl WeightRow<'_> {
             MsError::InvalidInput("visibility weights do not match the cell shape".into())
         })?;
         let weight = match self.weighting {
-            Weighting::InverseSigmaSquared => crate::transform::weight_from_sigma(value),
-            _ => value,
+            Weighting::InverseSigmaSquared => {
+                if value.is_finite() && value > f32::MIN_POSITIVE {
+                    let sigma = f64::from(value);
+                    1.0 / (sigma * sigma)
+                } else {
+                    0.0
+                }
+            }
+            _ => f64::from(value),
         };
-        Ok(f64::from(weight))
+        Ok(weight)
     }
 }
 
@@ -323,6 +345,27 @@ pub(super) fn read_cells_layout(
     match parts {
         Some(parts) => read_cells_from_parts(parts, name, rows),
         None => read_cells(table, name, rows),
+    }
+}
+
+fn read_optional_cells_layout(
+    table: &Table,
+    parts: Option<&[PhysicalPart]>,
+    name: &str,
+    rows: &[usize],
+) -> MsResult<Vec<Option<ArrayValue>>> {
+    match parts {
+        Some(parts) => read_optional_cells_from_parts(parts, name, rows),
+        None => {
+            if table
+                .schema()
+                .is_some_and(|schema| schema.column(name).is_some())
+            {
+                read_cells(table, name, rows)
+            } else {
+                Ok(Vec::new())
+            }
+        }
     }
 }
 
@@ -351,4 +394,47 @@ pub(super) fn required<'a>(
 
 fn invalid_cell(name: &str) -> MsError {
     MsError::InvalidInput(format!("unexpected visibility cell type for {name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::IxDyn;
+
+    #[test]
+    fn empty_spectrum_cell_falls_back_to_vector_weight() {
+        let empty = ArrayValue::Float32(ArrayD::from_shape_vec(IxDyn(&[0, 0]), vec![]).unwrap());
+        let vector =
+            ArrayValue::Float32(ArrayD::from_shape_vec(IxDyn(&[2]), vec![4.0, 9.0]).unwrap());
+        let row = WeightRow {
+            weighting: Weighting::VisibilityWeight,
+            spectrum: Some(&empty),
+            vector: Some(&vector),
+        };
+        assert_eq!(row.get(0, 0).unwrap(), 4.0);
+        assert_eq!(row.get(1, 3).unwrap(), 9.0);
+        assert!(!has_populated_spectrum_cell(&Some(empty)));
+    }
+
+    #[test]
+    fn inverse_sigma_squared_stays_finite_for_small_normal_sigma() {
+        let vector = ArrayValue::Float32(
+            ArrayD::from_shape_vec(
+                IxDyn(&[5]),
+                vec![1e-25_f32, 0.0_f32, -2.0_f32, f32::NAN, f32::INFINITY],
+            )
+            .unwrap(),
+        );
+        let row = WeightRow {
+            weighting: Weighting::InverseSigmaSquared,
+            spectrum: None,
+            vector: Some(&vector),
+        };
+        let w = row.get(0, 0).unwrap();
+        assert!(w.is_finite());
+        assert!((w - 1.0 / (f64::from(1e-25_f32).powi(2))).abs() / w < 1e-12);
+        for corr in 1..5 {
+            assert_eq!(row.get(corr, 0).unwrap(), 0.0, "corr={corr}");
+        }
+    }
 }
