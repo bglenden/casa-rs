@@ -195,9 +195,13 @@ impl BatchScales {
     /// phasors), of at most `channels` channels holds while it is built and
     /// read: their values, and the room reserved for them.
     pub(crate) fn bytes((scales, phasors): (usize, usize), channels: usize) -> u64 {
-        ((scales * size_of::<f32>() + phasors * size_of::<Complex32>()) * channels) as u64
-            + TableBuilder::<ScaleKey, ScaleEntry<'static>>::reserved_bytes(scales)
-            + TableBuilder::<PhaseKey, PhaseEntry<'static>>::reserved_bytes(phasors)
+        let per_channel = (scales as u64)
+            .saturating_mul(size_of::<f32>() as u64)
+            .saturating_add((phasors as u64).saturating_mul(size_of::<Complex32>() as u64));
+        per_channel
+            .saturating_mul(channels as u64)
+            .saturating_add(TableBuilder::<ScaleKey, ScaleEntry<'static>>::reserved_bytes(scales))
+            .saturating_add(TableBuilder::<PhaseKey, PhaseEntry<'static>>::reserved_bytes(phasors))
     }
 
     /// The most entries a batch of `rows` rows needs for `terms` terms: two
@@ -210,11 +214,13 @@ impl BatchScales {
         rows: usize,
         integrations: Option<(usize, usize)>,
     ) -> usize {
-        let by_rows = 2 * rows;
+        let by_rows = rows.saturating_mul(2);
         let by_integrations = integrations.map_or(by_rows, |(smallest, antennas)| {
-            (rows / smallest.max(1) + 2) * antennas
+            (rows / smallest.max(1))
+                .saturating_add(2)
+                .saturating_mul(antennas)
         });
-        terms * by_rows.min(by_integrations)
+        terms.saturating_mul(by_rows.min(by_integrations))
     }
 
     /// The scales of antenna `end` (0 or 1) of `row` for `model` in
@@ -285,10 +291,20 @@ impl<K: Eq + Hash, P: Entry> TableBuilder<K, P> {
         if entries == 0 {
             return 0;
         }
-        let buckets = (entries * 8).div_ceil(7).next_power_of_two().max(4);
-        (buckets * (size_of::<(K, usize)>() + 1)
-            + INDEX_GROUP_BYTES
-            + entries * (size_of::<P>() + size_of::<BatchJob<'static, 'static>>())) as u64
+        let entries_u64 = entries as u64;
+        let scaled = entries_u64.saturating_mul(8).div_ceil(7);
+        let buckets = scaled
+            .checked_next_power_of_two()
+            .unwrap_or(u64::MAX)
+            .max(4);
+        buckets
+            .saturating_mul((size_of::<(K, usize)>() + 1) as u64)
+            .saturating_add(INDEX_GROUP_BYTES as u64)
+            .saturating_add(
+                entries_u64.saturating_mul(
+                    (size_of::<P>() + size_of::<BatchJob<'static, 'static>>()) as u64,
+                ),
+            )
     }
 
     /// Add the entry of `key`, `width` values worked out by what `entry`
@@ -308,7 +324,7 @@ impl<K: Eq + Hash, P: Entry> TableBuilder<K, P> {
 
     /// The values, and the pending entries in about `jobs` runs of
     /// consecutive ones.
-    fn runs(&self, jobs: usize) -> (Vec<P::Value>, impl Iterator<Item = &[P]>) {
+    fn runs(&self, jobs: usize) -> (Vec<P::Value>, std::slice::Chunks<'_, P>) {
         let per_job = self.pending.len().div_ceil(jobs.max(1)).max(1);
         (
             vec![P::Value::default(); self.values],
@@ -377,6 +393,9 @@ impl<'a> BatchScalesBuilder<'a> {
         let Some(phase) = term.tropospheric_phase() else {
             return;
         };
+        if !term.covers(window) {
+            return;
+        }
         let width = phase.channels(window).unwrap_or(0);
         for (time_s, antenna1, antenna2) in rows {
             let block = term.block_at(window, time_s);
@@ -411,7 +430,8 @@ impl<'a> BatchScalesBuilder<'a> {
     ) -> Result<BatchScales, E> {
         let (mut scales, scale_runs) = self.scales.runs(jobs);
         let (mut phasors, phase_runs) = self.phasors.runs(jobs);
-        let mut work: Vec<BatchJob<'_, 'a>> = Vec::with_capacity(2 * jobs.max(1));
+        let mut work: Vec<BatchJob<'_, 'a>> =
+            Vec::with_capacity(scale_runs.len() + phase_runs.len());
         split(&mut scales, scale_runs, |job| {
             work.push(BatchJob::Scales(job))
         });
@@ -485,3 +505,57 @@ impl BatchJob<'_, '_> {
 #[cfg(test)]
 #[path = "batch_scales_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    use crate::corrupt::jones::{Chunks, tropospheric};
+    use crate::corrupt::troposphere::TroposphericPhase;
+
+    #[test]
+    fn admission_helpers_saturate_without_panicking_on_huge_inputs() {
+        assert_eq!(
+            BatchScales::most_entries(usize::MAX, usize::MAX, None),
+            usize::MAX
+        );
+        assert_eq!(
+            BatchScales::most_entries(usize::MAX, usize::MAX, Some((1, usize::MAX))),
+            usize::MAX
+        );
+        assert_eq!(
+            BatchScales::bytes((usize::MAX, usize::MAX), usize::MAX),
+            u64::MAX
+        );
+        assert_eq!(
+            TableBuilder::<ScaleKey, ScaleEntry<'static>>::reserved_bytes(usize::MAX),
+            u64::MAX
+        );
+    }
+
+    #[test]
+    fn add_phase_rows_skips_uncovered_window_and_build_caps_work_to_entries() {
+        let mut chunks = Chunks::with_capacity(&[1]);
+        chunks.push(0, 0.0, 0);
+        let term = tropospheric(
+            2,
+            (chunks, None),
+            TroposphericPhase::new(vec![0.1, 0.2], vec![Some(vec![1.0])]),
+        );
+        let mut builder = BatchScalesBuilder::with_capacity((0, 4));
+        // Window 1 is uncovered: must be a no-op rather than panicking.
+        builder.add_phase_rows((&term, 1), [(0.0, 0, 1)].into_iter());
+        assert!(builder.is_empty());
+
+        // Add one unique antenna entry (autocorrelation) and request 32 jobs.
+        builder.add_phase_rows((&term, 0), [(0.0, 0, 0)].into_iter());
+        let mut observed_jobs = 0;
+        let _ = builder
+            .build(32, |jobs| {
+                observed_jobs = jobs.len();
+                jobs.iter_mut().for_each(BatchJob::run);
+                Ok::<_, ()>(())
+            })
+            .expect("built");
+        assert_eq!(observed_jobs, 1);
+    }
+}

@@ -158,18 +158,21 @@ impl JonesTerm {
     /// the integrations (gains, troposphere) or windows (leakage) times the
     /// antennas, and a tropospheric term's delays, with the channels.
     pub(crate) fn bytes(&self) -> u64 {
-        self.solutions.capacity() as u64 * WINDOW_BYTES
-            + self
-                .solutions
-                .iter()
-                .map(|times| times.capacity() as u64 * SOLUTION_BYTES)
-                .sum::<u64>()
-            + match &self.values {
-                JonesValues::Receptors(values) => values.capacity() as u64 * VALUE_BYTES,
-                JonesValues::Troposphere(phase) => phase.bytes(),
-                JonesValues::Frequency(values) => values.bytes(),
-                JonesValues::Matrices(values) => values.bytes(),
+        let solution_entries = self.solutions.iter().fold(0_u64, |acc, times| {
+            acc.saturating_add((times.capacity() as u64).saturating_mul(SOLUTION_BYTES))
+        });
+        let value_bytes = match &self.values {
+            JonesValues::Receptors(values) => {
+                (values.capacity() as u64).saturating_mul(VALUE_BYTES)
             }
+            JonesValues::Troposphere(phase) => phase.bytes(),
+            JonesValues::Frequency(values) => values.bytes(),
+            JonesValues::Matrices(values) => values.bytes(),
+        };
+        (self.solutions.capacity() as u64)
+            .saturating_mul(WINDOW_BYTES)
+            .saturating_add(solution_entries)
+            .saturating_add(value_bytes)
     }
 
     /// The receptors' values, `[block · antennas + antenna]`, of a gain or
@@ -194,8 +197,11 @@ impl JonesTerm {
 
     /// The rows of its calibration table: one per solution and antenna.
     pub(crate) fn table_rows(&self) -> u64 {
-        let solutions: usize = self.solutions.iter().map(Vec::len).sum();
-        (solutions * self.antennas) as u64
+        let solutions = self
+            .solutions
+            .iter()
+            .fold(0_u64, |acc, times| acc.saturating_add(times.len() as u64));
+        solutions.saturating_mul(self.antennas as u64)
     }
 
     /// The values its calibration table's CPARAMs hold: two receptors' a
@@ -203,17 +209,21 @@ impl JonesTerm {
     /// for the troposphere.
     pub(crate) fn table_values(&self) -> u64 {
         match &self.values {
-            JonesValues::Receptors(_) => 2 * self.table_rows(),
-            JonesValues::Frequency(values) => 2 * values.values.len() as u64,
-            JonesValues::Matrices(values) => 4 * values.values.len() as u64,
-            JonesValues::Troposphere(phase) => self
-                .solutions
-                .iter()
-                .enumerate()
-                .map(|(window, solutions)| {
-                    (solutions.len() * self.antennas * phase.channels(window).unwrap_or(0)) as u64
-                })
-                .sum(),
+            JonesValues::Receptors(_) => self.table_rows().saturating_mul(2),
+            JonesValues::Frequency(values) => (values.values.len() as u64).saturating_mul(2),
+            JonesValues::Matrices(values) => (values.values.len() as u64).saturating_mul(4),
+            JonesValues::Troposphere(phase) => {
+                self.solutions
+                    .iter()
+                    .enumerate()
+                    .fold(0_u64, |acc, (window, solutions)| {
+                        acc.saturating_add(
+                            (solutions.len() as u64)
+                                .saturating_mul(self.antennas as u64)
+                                .saturating_mul(phase.channels(window).unwrap_or(0) as u64),
+                        )
+                    })
+            }
         }
     }
 
@@ -259,15 +269,18 @@ impl JonesTerm {
     /// of two as near (`CalCorruptor::setCurrTime`).
     pub(crate) fn block_at(&self, window: usize, time_s: f64) -> usize {
         self.block_for_scan(window, time_s, 0)
+            .expect("covered spectral window")
     }
 
-    fn block_for_scan(&self, window: usize, time_s: f64, scan: usize) -> usize {
-        let mut times = self.solutions[window].as_slice();
-        if times[0].scan != u32::MAX {
-            let scan = scan as u32;
-            let start = times.partition_point(|solution| solution.scan < scan);
-            let end = times.partition_point(|solution| solution.scan <= scan);
+    fn block_for_scan(&self, window: usize, time_s: f64, scan: usize) -> Option<usize> {
+        let mut times = self.solutions.get(window)?.as_slice();
+        if times.first()?.scan != u32::MAX {
+            let start = times.partition_point(|solution| (solution.scan as usize) < scan);
+            let end = times.partition_point(|solution| (solution.scan as usize) <= scan);
             times = &times[start..end];
+        }
+        if times.is_empty() {
+            return None;
         }
         let after = times.partition_point(|solution| solution.time_s < time_s);
         let nearest = match (after.checked_sub(1), times.get(after)) {
@@ -281,7 +294,7 @@ impl JonesTerm {
             (Some(before), None) => before,
             (None, _) => 0,
         };
-        times[nearest].block as usize
+        Some(times[nearest].block as usize)
     }
 
     /// The term's antennas.
@@ -323,7 +336,12 @@ impl JonesTerm {
         first_channel: usize,
         cell: &mut [Complex32],
     ) {
-        let block = self.block_for_scan(window, time_s, scan);
+        if receptors.is_empty() || antenna1 >= self.antennas || antenna2 >= self.antennas {
+            return;
+        }
+        let Some(block) = self.block_for_scan(window, time_s, scan) else {
+            return;
+        };
         let correlations = receptors.len();
         let values = match &self.values {
             JonesValues::Receptors(values) => values,
@@ -352,8 +370,13 @@ impl JonesTerm {
             }
             JonesValues::Troposphere(_) => {
                 // A scalar per channel, the same for every correlation.
-                let p = &table.phasors(self, (window, block), antenna1)[first_channel..];
-                let q = &table.phasors(self, (window, block), antenna2)[first_channel..];
+                let p_all = table.phasors(self, (window, block), antenna1);
+                let q_all = table.phasors(self, (window, block), antenna2);
+                if first_channel >= p_all.len() || first_channel >= q_all.len() {
+                    return;
+                }
+                let p = &p_all[first_channel..];
+                let q = &q_all[first_channel..];
                 for ((sample, p), q) in cell.chunks_exact_mut(correlations).zip(p).zip(q) {
                     let factor = *p * q.conj();
                     for value in sample {
@@ -425,24 +448,34 @@ impl TermBytes {
     pub(crate) fn fbm(per_window: &[usize], slots: usize, antennas: usize) -> Self {
         let spectrum = slots / 2 + 1;
         let transform = if slots >= MINIMUM_SCREEN_SLOTS {
-            casa_fft::owned_plan_bytes([1, slots], 1) as u64
-                + casa_fft::planning_bytes::<f64>(spectrum)
-                + (spectrum * size_of::<Complex64>()) as u64
+            (casa_fft::owned_plan_bytes([1, slots], 1) as u64)
+                .saturating_add(casa_fft::planning_bytes::<f64>(spectrum))
+                .saturating_add((spectrum as u64).saturating_mul(size_of::<Complex64>() as u64))
         } else {
             0
         };
         Self {
-            kept: solutions_bytes(per_window) + (slots * antennas) as u64 * VALUE_BYTES,
-            forming: transform + 32 * slots as u64,
+            kept: solutions_bytes(per_window).saturating_add(
+                (slots as u64)
+                    .saturating_mul(antennas as u64)
+                    .saturating_mul(VALUE_BYTES),
+            ),
+            forming: transform.saturating_add((slots as u64).saturating_mul(32)),
         }
     }
 
     /// [`random_gains`] and [`leakages`] for chunks counted `per_window`:
     /// the chunks become the solutions, and each has a value per antenna.
     pub(crate) fn per_chunk(per_window: &[usize], antennas: usize) -> Self {
-        let chunks: usize = per_window.iter().sum();
+        let chunks = per_window
+            .iter()
+            .fold(0_u64, |acc, &count| acc.saturating_add(count as u64));
         Self {
-            kept: solutions_bytes(per_window) + (chunks * antennas) as u64 * VALUE_BYTES,
+            kept: solutions_bytes(per_window).saturating_add(
+                chunks
+                    .saturating_mul(antennas as u64)
+                    .saturating_mul(VALUE_BYTES),
+            ),
             forming: 0,
         }
     }
@@ -459,7 +492,7 @@ impl TermBytes {
     ) -> Self {
         Self {
             kept: solutions_bytes(per_window)
-                + TroposphericPhase::bytes_for(slots, antennas, channels),
+                .saturating_add(TroposphericPhase::bytes_for(slots, antennas, channels)),
             forming,
         }
     }
@@ -468,8 +501,12 @@ impl TermBytes {
 /// Heap bytes of the solutions of chunks counted `per_window`, in vectors
 /// sized to them ([`Chunks::with_capacity`]).
 fn solutions_bytes(per_window: &[usize]) -> u64 {
-    per_window.len() as u64 * WINDOW_BYTES
-        + per_window.iter().sum::<usize>() as u64 * SOLUTION_BYTES
+    let total = per_window
+        .iter()
+        .fold(0_u64, |acc, &count| acc.saturating_add(count as u64));
+    (per_window.len() as u64)
+        .saturating_mul(WINDOW_BYTES)
+        .saturating_add(total.saturating_mul(SOLUTION_BYTES))
 }
 
 /// The even slots of a screen of fractional Brownian motion
@@ -487,16 +524,29 @@ impl Slots {
     /// whole widths fit in it, and one more.
     pub(crate) fn spanning(span: Option<[f64; 2]>, width_s: f64) -> Self {
         let [start, stop] = span.unwrap_or([0.0, 0.0]);
+        let count = if width_s.is_finite()
+            && width_s > 0.0
+            && start.is_finite()
+            && stop.is_finite()
+            && stop >= start
+        {
+            (((stop - start) / width_s + 1.0) as usize).max(1)
+        } else {
+            1
+        };
         Self {
             start_s: start,
             width_s,
-            count: (((stop - start) / width_s + 1.0) as usize).max(1),
+            count,
         }
     }
 
     /// The slot nearest `time_s`, the earlier of two as near
     /// (`CalCorruptor::setCurrTime`).
     pub(crate) fn nearest(&self, time_s: f64) -> usize {
+        if self.count <= 1 || !(self.width_s.is_finite() && self.width_s > 0.0) {
+            return 0;
+        }
         let position = (time_s - self.start_s) / self.width_s - 0.5;
         let slot = (position - 0.5).ceil().max(0.0) as usize;
         slot.min(self.count - 1)
@@ -509,9 +559,10 @@ pub(crate) fn screen_slots(span: Option<[f64; 2]>) -> usize {
     Slots::spanning(span, SCREEN_SLOT_S).count
 }
 
-/// The fewest slots a screen has a spectrum for; on fewer CASA's screen is
-/// flat.
-const MINIMUM_SCREEN_SLOTS: usize = 4;
+/// The fewest slots on which a screen's spectrum (`i < N/2 − 1`) holds at
+/// least one non-DC bin; on fewer than six slots only the DC bin exists and
+/// the screen is flat (matching `troposphere::FEWEST_SERIES_SLOTS`).
+const MINIMUM_SCREEN_SLOTS: usize = 6;
 
 /// The solution chunks of a term: per spectral window, the chunks in time
 /// order, each its own block, and how many chunks there are.
@@ -782,7 +833,11 @@ impl ScreenFft {
                 .with_estimated_plan()
                 .with_owned_plan()
         });
-        let storage = vec![Complex64::new(0.0, 0.0); slots / 2 + 1];
+        let storage = if fft.is_some() {
+            vec![Complex64::new(0.0, 0.0); slots / 2 + 1]
+        } else {
+            Vec::new()
+        };
         Self {
             slots,
             fft,
@@ -802,15 +857,19 @@ impl ScreenFft {
         (beta, scale): (f64, f64),
     ) -> Vec<f64> {
         let Some(fft) = &mut self.fft else {
-            // Too few slots for a spectrum: CASA's screen is flat.
+            // Too few slots for a non-DC spectrum: CASA's screen is flat.
             return vec![0.0; self.slots];
         };
+        if scale == 0.0 {
+            return vec![0.0; self.slots];
+        }
         self.storage.fill(Complex64::new(0.0, 0.0));
-        // Amplitudes relative to the largest, so that a negative exponent
-        // overflows nothing (#899 review): the screen is scaled after, and
-        // for `beta` ≥ 0 the largest is the first bin's, 1.
+        // Anchor amplitudes on the largest AC bin (bin 1 at wavenumber 2 for
+        // `beta` >= 0, or the highest bin for `beta` < 0) so neither extreme
+        // negative nor extreme positive exponents overflow or underflow the AC
+        // spectrum (#899 review).
         let bins = self.slots / 2 - 1;
-        let reference = if beta < 0.0 { bins as f64 } else { 1.0 };
+        let reference = if beta < 0.0 { bins as f64 } else { 2.0 };
         // `F(i)` for `i < N/2 - 1`, the rest zero.
         for (bin, storage) in self.storage[..bins].iter_mut().enumerate() {
             let mut bin_counter = counter;
@@ -821,25 +880,49 @@ impl ScreenFft {
             let amplitude = ((bin + 1) as f64 / reference).powf(-0.5 * beta) * normal;
             *storage = Complex64::from_polar(amplitude, phase);
         }
+        // Keep the DC component out of the inverse transform so zero or tiny AC
+        // spectra cannot lose precision to DC roundoff or amplify 1-ULP FFT
+        // noise when normalising about the mean.
+        let dc = self.storage[0].re;
+        self.storage[0] = Complex64::new(0.0, 0.0);
+        if !self.storage[1..bins]
+            .iter()
+            .any(|bin| bin.re != 0.0 || bin.im != 0.0)
+        {
+            return vec![0.0; self.slots];
+        }
         fft.inverse(&mut self.storage)
             .expect("a one-row real transform");
-        let reals: Vec<f64> = self
+        let mut ac: Vec<f64> = self
             .storage
             .iter()
             .flat_map(|value| [value.re, value.im])
             .take(self.slots)
             .collect();
-        let mean = reals.iter().sum::<f64>() / self.slots as f64;
-        let rms = (reals
+        let ac_mean = ac.iter().sum::<f64>() / self.slots as f64;
+        let rms = (ac
             .iter()
-            .map(|value| (value - mean).powi(2))
+            .map(|value| (value - ac_mean).powi(2))
             .sum::<f64>()
             / self.slots as f64)
             .sqrt();
-        if rms == 0.0 {
+        if !rms.is_finite() || rms == 0.0 {
             return vec![0.0; self.slots];
         }
-        reals.iter().map(|value| value * scale / rms).collect()
+        let factor = scale / rms;
+        let dc_scaled = dc * factor;
+        // Keep the random DC mean for physical exponents, but drop it when an
+        // extreme positive exponent would overflow f32 or swamp the AC wave's
+        // 24-bit f32 significand.
+        let offset = if dc_scaled.is_finite() && dc_scaled.abs() <= 1e4 * scale.abs() {
+            dc_scaled
+        } else {
+            0.0
+        };
+        for value in &mut ac {
+            *value = offset + *value * factor;
+        }
+        ac
     }
 }
 
@@ -855,12 +938,16 @@ fn apply_receptors(
     cell: &mut [Complex32],
 ) {
     let correlations = receptors.len();
+    if correlations == 0 {
+        return;
+    }
     match kind {
         JonesKind::Troposphere | JonesKind::General | JonesKind::SkyGeneral => {
             unreachable!("this term has its own values")
         }
         JonesKind::Gain | JonesKind::SkyGain => {
             // A cell has at most four correlations.
+            debug_assert!(correlations <= 4);
             let mut factors = [Complex32::new(1.0, 0.0); 4];
             for (factor, &[r1, r2]) in factors.iter_mut().zip(receptors) {
                 *factor = p[r1] * q[r2].conj();
@@ -889,5 +976,127 @@ fn apply_receptors(
                 sample[yx] += p[1] * vxx + q[0].conj() * vyy;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn short_fbm_tracks_under_six_slots_stay_flat_unit_gains() {
+        // 3 integrations of 10 s span 20 s -> 5 slots of 5 s (slots = 4 and 5
+        // have bins = slots/2 - 1 = 1, i.e., DC only; previously 1-ULP mean
+        // rounding blew up gain magnitudes to ~10^14).
+        for span_s in [0.0, 10.0, 15.0, 20.0] {
+            let mut chunks = Chunks::default();
+            chunks.push(0, 0.0, 0);
+            chunks.push(0, span_s, 0);
+            for seed in 0..32 {
+                let term = fbm_gains(seed, 0.05, 4, chunks.clone());
+                assert!(
+                    term.receptor_values()
+                        .iter()
+                        .flatten()
+                        .all(|&g| g == Complex32::new(1.0, 0.0)),
+                    "span {span_s}s seed {seed}: {:?}",
+                    term.receptor_values()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn normalised_fbm_handles_zero_scale_and_extreme_exponents_with_exact_rms() {
+        let mut fft = ScreenFft::new(16);
+        assert_eq!(
+            fft.normalised_fbm([7, 0x0200_0000], [0, 0, 0, 0], (1.1, 0.0)),
+            vec![0.0; 16]
+        );
+        // Extreme positive and negative exponents keep finite f32-representable
+        // variation with RMS equal to scale instead of overflowing or amplifying
+        // DC roundoff.
+        for beta in [1_000.0, 10_000.0, -1_000.0] {
+            let series = fft.normalised_fbm([7, 0x0200_0000], [0, 0, 0, 0], (beta, 0.1));
+            assert!(
+                series
+                    .iter()
+                    .all(|v| v.is_finite() && (*v as f32).is_finite())
+            );
+            let mean = series.iter().sum::<f64>() / series.len() as f64;
+            let rms = (series.iter().map(|v| (v - mean).powi(2)).sum::<f64>()
+                / series.len() as f64)
+                .sqrt();
+            assert!((rms - 0.1).abs() < 1e-6, "beta={beta} rms={rms}");
+        }
+    }
+
+    #[test]
+    fn slots_and_apply_channels_handle_degenerate_and_oob_inputs_cleanly() {
+        assert_eq!(Slots::spanning(Some([10.0, 5.0]), 5.0).count, 1);
+        assert_eq!(Slots::spanning(Some([0.0, 10.0]), 0.0).count, 1);
+        assert_eq!(Slots::spanning(Some([0.0, f64::NAN]), 5.0).count, 1);
+        let degenerate = Slots {
+            start_s: 0.0,
+            width_s: 0.0,
+            count: 0,
+        };
+        assert_eq!(degenerate.nearest(5.0), 0);
+
+        let mut chunks = Chunks::default();
+        chunks.push_for_scan(0, 10.0, 0, 1);
+        let term = applied(
+            JonesKind::Gain,
+            2,
+            chunks,
+            vec![[Complex32::new(2.0, 0.0); 2]; 2],
+        );
+        let start = [Complex32::new(3.0, -1.0); 2];
+        let mut cell = start;
+        // Missing scan 0, uncovered window 1, empty receptors, out-of-range antenna.
+        term.apply_channels(
+            (0, 10.0, 0),
+            (0, 1),
+            (&[[0, 0], [1, 1]], &BatchScales::default()),
+            0,
+            &mut cell,
+        );
+        assert_eq!(cell, start);
+        term.apply_channels(
+            (1, 10.0, 1),
+            (0, 1),
+            (&[[0, 0], [1, 1]], &BatchScales::default()),
+            0,
+            &mut cell,
+        );
+        assert_eq!(cell, start);
+        term.apply_channels(
+            (0, 10.0, 1),
+            (0, 1),
+            (&[], &BatchScales::default()),
+            0,
+            &mut cell,
+        );
+        assert_eq!(cell, start);
+        term.apply_channels(
+            (0, 10.0, 1),
+            (0, 2),
+            (&[[0, 0], [1, 1]], &BatchScales::default()),
+            0,
+            &mut cell,
+        );
+        assert_eq!(cell, start);
+    }
+
+    #[test]
+    fn term_bytes_and_table_counts_saturate_without_overflow() {
+        let fbm = TermBytes::fbm(&[usize::MAX], usize::MAX, usize::MAX);
+        assert_eq!(fbm.kept, u64::MAX);
+        assert_eq!(fbm.forming, u64::MAX);
+        let per = TermBytes::per_chunk(&[usize::MAX, usize::MAX], usize::MAX);
+        assert_eq!(per.kept, u64::MAX);
+        let trop =
+            TermBytes::troposphere((&[usize::MAX], &[usize::MAX]), (usize::MAX, usize::MAX), 1);
+        assert_eq!(trop.kept, u64::MAX);
     }
 }
