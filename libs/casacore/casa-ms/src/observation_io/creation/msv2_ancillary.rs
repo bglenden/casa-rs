@@ -117,9 +117,10 @@ impl Ids {
             return Err(request_error(format!("invalid {key} in ancillary table")));
         };
         if *id != -1 {
-            *id = *ids
-                .get(*id as usize)
-                .filter(|id| **id >= 0)
+            *id = usize::try_from(*id)
+                .ok()
+                .and_then(|index| ids.get(index).copied())
+                .filter(|mapped| *mapped >= 0)
                 .ok_or_else(|| request_error(format!("unmapped {key} {id} in ancillary table")))?;
         }
         Ok(())
@@ -136,11 +137,22 @@ pub(super) fn write(
     if !applicable(inputs) {
         return Ok(());
     }
+    if inputs.len() != combined.rows.len() {
+        return Err(request_error(
+            "ancillary input count does not match combined row maps",
+        ));
+    }
     let mut seen = std::collections::BTreeSet::new();
     let mut mappings = Vec::new();
     for (input, map) in inputs.iter().zip(&combined.rows) {
         let source = input.msv2().expect("MSv2").measurement_set();
         let provenance = has_asdm(source);
+        let partitions = &input.observation().catalogue().partitions;
+        if partitions.len() != map.partitions.len() {
+            return Err(request_error(
+                "ancillary partition count does not match row placements",
+            ));
+        }
         let mut observations =
             Vec::with_capacity(if provenance { map.partitions.len() } else { 0 });
         let mut windows = vec![
@@ -149,23 +161,30 @@ pub(super) fn write(
                 .subtable(SubtableId::SpectralWindow)
                 .map_or(0, Table::row_count)
         ];
-        for (part, placement) in input
-            .observation()
-            .catalogue()
-            .partitions
-            .iter()
-            .zip(&map.partitions)
-        {
+        for (part, placement) in partitions.iter().zip(&map.partitions) {
             if provenance {
-                let dest = combined.catalogue.partitions[placement.output]
+                let dest = combined
+                    .catalogue
+                    .partitions
+                    .get(placement.output)
+                    .ok_or_else(|| request_error("invalid MSv2 output partition"))?
                     .observation
                     .0;
-                observations.push((part.observation.0 as i32, dest as i32));
+                let src_obs = i32::try_from(part.observation.0)
+                    .map_err(|_| request_error("MSv2 source OBSERVATION_ID overflows i32"))?;
+                let dst_obs = i32::try_from(dest)
+                    .map_err(|_| request_error("MSv2 output OBSERVATION_ID overflows i32"))?;
+                observations.push((src_obs, dst_obs));
             }
             let slot = windows
                 .get_mut(part.window.0 as usize)
                 .ok_or_else(|| request_error("invalid MSv2 spectral window"))?;
-            let mapped = layout.spectral_window[placement.output];
+            let mapped = layout
+                .spectral_window
+                .get(placement.output)
+                .copied()
+                .filter(|id| *id >= 0)
+                .ok_or_else(|| request_error("invalid MSv2 output spectral window"))?;
             if *slot >= 0 && *slot != mapped {
                 return Err(request_error("ambiguous MSv2 spectral window"));
             }
@@ -324,6 +343,41 @@ fn write_segments(
     Ok(())
 }
 
+fn validate_offset_units(src: &Table) -> Result<(), ObservationError> {
+    let Some(units) = src
+        .column_keywords("OFFSET")
+        .and_then(|kw| kw.get("QuantumUnits"))
+    else {
+        return Ok(());
+    };
+    let valid = match units {
+        Value::Scalar(ScalarValue::String(unit)) => unit == "m",
+        Value::Array(casa_core::ArrayValue::String(values)) => {
+            !values.is_empty() && values.iter().all(|unit| unit == "m")
+        }
+        _ => false,
+    };
+    if !valid {
+        return Err(request_error(
+            "unsupported non-metre ANTENNA OFFSET units in ancillary table",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_offset_value(value: &Value) -> Result<(), ObservationError> {
+    match value {
+        Value::Array(casa_core::ArrayValue::Float64(values))
+            if values.iter().all(|v| v.is_finite()) =>
+        {
+            Ok(())
+        }
+        _ => Err(request_error(
+            "ANTENNA OFFSET is not finite float64 array in ancillary table",
+        )),
+    }
+}
+
 fn copy_column(
     src: &Table,
     dst: &mut Table,
@@ -335,11 +389,33 @@ fn copy_column(
         .schema()
         .and_then(|s| s.column(key))
         .expect("selected column");
-    if !dst.schema().is_some_and(|s| s.contains_column(key)) {
-        let default = match key {
-            "SDM_WINDOW_FUNCTION" => Value::Scalar(ScalarValue::String(String::new())),
-            _ => Value::Scalar(ScalarValue::Int32(0)),
+    if key == "OFFSET" {
+        validate_offset_units(src)?;
+    }
+    if let Some(existing) = dst.schema().and_then(|s| s.column(key)) {
+        if existing.column_type() != col.column_type() || existing.data_type() != col.data_type() {
+            return Err(request_error(format!(
+                "incompatible {key} column schema in ancillary table"
+            )));
+        }
+    } else {
+        let (expected_type, default) = match key {
+            "SDM_WINDOW_FUNCTION" => (
+                casa_core::PrimitiveType::String,
+                Value::Scalar(ScalarValue::String(String::new())),
+            ),
+            _ => (
+                casa_core::PrimitiveType::Int32,
+                Value::Scalar(ScalarValue::Int32(0)),
+            ),
         };
+        if !matches!(col.column_type(), ColumnType::Scalar)
+            || col.data_type() != Some(expected_type)
+        {
+            return Err(request_error(format!(
+                "incompatible {key} column schema in ancillary table"
+            )));
+        }
         dst.add_column(col.clone(), Some(default))
             .map_err(storage)?;
         if let Some(kw) = src.column_keywords(key) {
@@ -369,6 +445,9 @@ fn copy_column(
                 return Err(request_error(format!(
                     "unsupported non-J2000 FIELD {key} (#168)"
                 )));
+            }
+            if key == "OFFSET" {
+                validate_offset_value(value)?;
             }
             if !seen.insert((key, target as usize)) {
                 continue;
@@ -415,8 +494,13 @@ fn append_standard(
     }
     for row in src.rows().map_err(storage)? {
         let mut row = row.clone();
-        if let Some(Value::Scalar(value)) = row.get_mut("ANTENNA_ID") {
-            ids.remap("ANTENNA_ID", value)?;
+        if let Some(value) = row.get_mut("ANTENNA_ID") {
+            match value {
+                Value::Scalar(scalar) => ids.remap("ANTENNA_ID", scalar)?,
+                _ => {
+                    return Err(request_error("invalid ANTENNA_ID in ancillary table"));
+                }
+            }
         }
         dst.add_row(row).map_err(storage)?;
     }
@@ -447,7 +531,7 @@ fn generator<T: Send + 'static>(
         let index = sources.partition_point(|s| s.start <= row) - 1;
         let src = &sources[index];
         let local = row - src.start;
-        let end = src.table.row_count().min(local + BATCH);
+        let end = src.table.row_count().min(local.saturating_add(BATCH));
         match block
             .lock()
             .expect("ancillary block")
@@ -496,6 +580,11 @@ fn write_extra(
                 columns.insert_generated_scalar(col.name(), GeneratedScalarColumn::new(rows, read));
             }
             ColumnType::Array(_) => {
+                if matches!(key.as_str(), "ANTENNA_ID" | "SPECTRAL_WINDOW_ID") {
+                    return Err(request_error(format!(
+                        "invalid {key} column type in ancillary table"
+                    )));
+                }
                 let read = generator(&sources, &failed, move |src, indices| {
                     src.table
                         .column_accessor(&key)
@@ -519,4 +608,128 @@ fn write_extra(
         return Err(error);
     }
     saved.map_err(storage)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+    use casa_tables::{ColumnSchema, Table, TableSchema};
+    use ndarray::ArrayD;
+
+    use super::{Ids, Segment, append_standard, copy_column, write_extra};
+    use crate::{MeasurementSet, MeasurementSetBuilder, SubtableId};
+
+    #[test]
+    fn ids_remap_rejects_negative_and_unmapped_indices() {
+        let ids = Ids {
+            antennas: vec![2, -1],
+            windows: vec![0],
+        };
+        let mut val = ScalarValue::Int32(-1);
+        ids.remap("ANTENNA_ID", &mut val).expect("-1 passes");
+        assert_eq!(val, ScalarValue::Int32(-1));
+
+        let mut val = ScalarValue::Int32(0);
+        ids.remap("ANTENNA_ID", &mut val).expect("mapped");
+        assert_eq!(val, ScalarValue::Int32(2));
+
+        for bad in [-2, 1, 5] {
+            let mut val = ScalarValue::Int32(bad);
+            assert!(ids.remap("ANTENNA_ID", &mut val).is_err());
+        }
+        let mut wrong = ScalarValue::Float64(0.0);
+        assert!(ids.remap("SPECTRAL_WINDOW_ID", &mut wrong).is_err());
+    }
+
+    #[test]
+    fn copy_column_rejects_non_finite_or_non_metre_offset() {
+        let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
+            "OFFSET",
+            PrimitiveType::Float64,
+            vec![3],
+        )])
+        .expect("schema");
+        let make_table = |vals: [f64; 3], unit: Option<&str>| {
+            let mut t = Table::with_schema(schema.clone());
+            t.add_row(RecordValue::new(vec![RecordField::new(
+                "OFFSET",
+                Value::Array(ArrayValue::Float64(
+                    ArrayD::from_shape_vec(vec![3], vals.to_vec()).expect("shape"),
+                )),
+            )]))
+            .expect("row");
+            if let Some(u) = unit {
+                t.set_column_keywords(
+                    "OFFSET",
+                    RecordValue::new(vec![RecordField::new(
+                        "QuantumUnits",
+                        Value::Scalar(ScalarValue::String(u.to_string())),
+                    )]),
+                );
+            }
+            t
+        };
+        let mut dst = make_table([0.0, 0.0, 0.0], Some("m"));
+        let bad_unit = make_table([1.0, 2.0, 3.0], Some("km"));
+        let mut seen = BTreeSet::new();
+        assert!(copy_column(&bad_unit, &mut dst, "OFFSET", &[0], &mut seen).is_err());
+
+        let bad_nan = make_table([f64::NAN, 0.0, 0.0], Some("m"));
+        assert!(copy_column(&bad_nan, &mut dst, "OFFSET", &[0], &mut seen).is_err());
+    }
+
+    #[test]
+    fn append_standard_rejects_non_scalar_antenna_id() {
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).expect("ms");
+        let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
+            "ANTENNA_ID",
+            PrimitiveType::Int32,
+            vec![1],
+        )])
+        .expect("schema");
+        let mut src = Table::with_schema(schema);
+        src.add_row(RecordValue::new(vec![RecordField::new(
+            "ANTENNA_ID",
+            Value::Array(ArrayValue::Int32(
+                ArrayD::from_shape_vec(vec![1], vec![0]).expect("shape"),
+            )),
+        )]))
+        .expect("row");
+        let ids = Ids {
+            antennas: vec![0],
+            windows: vec![],
+        };
+        assert!(append_standard(&mut ms, SubtableId::Weather, &src, &ids).is_err());
+    }
+
+    #[test]
+    fn write_extra_rejects_array_foreign_key_columns() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
+            "ANTENNA_ID",
+            PrimitiveType::Int32,
+            vec![1],
+        )])
+        .expect("schema");
+        let mut src = Table::with_schema(schema);
+        src.add_row(RecordValue::new(vec![RecordField::new(
+            "ANTENNA_ID",
+            Value::Array(ArrayValue::Int32(
+                ArrayD::from_shape_vec(vec![1], vec![0]).expect("shape"),
+            )),
+        )]))
+        .expect("row");
+        let seg = Segment {
+            start: 0,
+            ids: Arc::new(Ids {
+                antennas: vec![0],
+                windows: vec![],
+            }),
+            table: src,
+        };
+        assert!(write_extra(&root.path().join("SYSPOWER"), "SYSPOWER", vec![seg], 1).is_err());
+    }
 }

@@ -17,8 +17,8 @@ use std::mem::size_of;
 use std::sync::{Arc, Mutex};
 
 use casa_core::measures::direction::DirectionRef;
-use casa_core::measures::{EpochView, MjdHighPrec};
-use casa_core::{ArrayValue, PrimitiveType, ScalarValue};
+use casa_core::measures::{EpochRef, EpochView, MjdHighPrec};
+use casa_core::{ArrayValue, PrimitiveType, ScalarValue, Value};
 use casa_measures::table_measures::{MeasureType, TableMeasDesc};
 use casa_observation::{AntennaId, Observation, ObservationError, PointingSeries};
 use casa_tables::{
@@ -33,12 +33,21 @@ use crate::schema::{self, SubtableId};
 use crate::subtable_rows::subtable_mut;
 use crate::{MeasurementSet, SubtableColumnOverrides};
 
+fn canonical_f64_bits(value: f64) -> u64 {
+    if value == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
+
 /// One gathered `POINTING` row, its times in MJD seconds; its coefficients,
 /// `[axis][term]`, are `terms` per axis from `start` in the gathered
 /// coefficients.
 #[derive(Clone, Copy, Debug)]
 struct Row {
-    /// The time's bit pattern, so that equal times compare equal.
+    /// The time's canonical bit pattern, so that equal times (including `-0.0`
+    /// and `+0.0`) compare equal.
     time_bits: u64,
     antenna: AntennaId,
     /// The row's place among its antenna's samples at its time.
@@ -127,7 +136,7 @@ impl Gathered {
 
     fn direction(&self, row: &Row, terms: usize) -> ArrayValue {
         // Each axis is padded to the largest polynomial in this input.
-        let mut direction = Vec::with_capacity(2 * terms);
+        let mut direction = Vec::with_capacity(terms.saturating_mul(2));
         for axis in 0..2 {
             let start = row.start + axis * row.terms;
             direction.extend_from_slice(&self.coefficients[start..start + row.terms]);
@@ -163,6 +172,11 @@ impl Preserved {
             .ok_or_else(|| request_error("preserved MSv2 POINTING table has no path"))?;
         let table = Arc::new(Table::open(TableOptions::new(path)).map_err(storage)?);
         let rows = source.row_count();
+        if table.row_count() != rows {
+            return Err(request_error(
+                "preserved MSv2 POINTING row count changed on reopen",
+            ));
+        }
         let dm_info = table.data_manager_info();
         let manager_for = |name: &str| {
             dm_info
@@ -233,9 +247,13 @@ impl Preserved {
         array_index: usize,
         local_row: usize,
     ) -> Result<Vec<Option<ArrayValue>>, ObservationError> {
+        if local_row >= self.rows {
+            return Ok(Vec::new());
+        }
         let accessor = self.table.column_accessor(column).map_err(storage)?;
         let count = if self.probe_shapes[array_index] {
-            let candidates: Vec<usize> = (local_row..self.rows.min(local_row + 64)).collect();
+            let end = self.rows.min(local_row.saturating_add(64));
+            let candidates: Vec<usize> = (local_row..end).collect();
             let shapes = accessor
                 .array_shapes_uncached(&candidates)
                 .map_err(storage)?;
@@ -250,7 +268,8 @@ impl Preserved {
         } else {
             (self.rows - local_row).min(ARRAY_BLOCK_ROWS)
         };
-        let indices: Vec<usize> = (local_row..local_row + count).collect();
+        let end = self.rows.min(local_row.saturating_add(count));
+        let indices: Vec<usize> = (local_row..end).collect();
         accessor
             .array_cells_owned_uncached(&indices)
             .map_err(storage)
@@ -259,7 +278,11 @@ impl Preserved {
 
 enum Segment {
     Preserved(Preserved),
-    Gathered { gathered: Gathered, terms: usize },
+    Gathered {
+        gathered: Gathered,
+        terms: usize,
+        num_poly: i32,
+    },
 }
 
 impl Segment {
@@ -278,18 +301,20 @@ struct Sources {
 }
 
 impl Sources {
-    fn new(segments: Vec<Segment>) -> Self {
+    fn new(segments: Vec<Segment>) -> Result<Self, ObservationError> {
         let mut starts = Vec::with_capacity(segments.len());
         let mut total_rows = 0usize;
         for segment in &segments {
             starts.push(total_rows);
-            total_rows += segment.rows();
+            total_rows = total_rows
+                .checked_add(segment.rows())
+                .ok_or_else(|| request_error("POINTING total row count overflows usize"))?;
         }
-        Self {
+        Ok(Self {
             starts,
             segments,
             total_rows,
-        }
+        })
     }
 
     fn locate(&self, row: usize) -> (usize, &Segment, usize) {
@@ -316,18 +341,26 @@ pub(super) fn write(
     if let Some(first) = inputs.first()
         && first.plan.empty_optional_schema()
     {
+        if inputs[1..].iter().any(|input| input.plan.gathered().0 > 0) {
+            return Err(request_error(
+                "appending POINTING rows to a table with optional columns is outside #939",
+            ));
+        }
         return copy_empty_optional_schema(ms, first);
     }
     let mut segments = Vec::with_capacity(inputs.len());
     let mut had_rows = false;
+    let mut missing_kw_mask = 0u16;
     let mut frame = None;
     for input in inputs {
         if input.plan.preserved() {
-            if let Some(segment) = prepare_preserved(ms, input, had_rows, &mut frame)? {
+            if let Some(segment) =
+                prepare_preserved(ms, input, had_rows, &mut missing_kw_mask, &mut frame)?
+            {
                 segments.push(Segment::Preserved(segment));
                 had_rows = true;
             }
-        } else if let Some(segment) = prepare_gathered(ms, input, &mut frame)? {
+        } else if let Some(segment) = prepare_gathered(ms, input, had_rows, &mut frame)? {
             segments.push(segment);
             had_rows = true;
         }
@@ -335,7 +368,7 @@ pub(super) fn write(
     if segments.is_empty() {
         return Ok(GeneratedPointing::empty());
     }
-    let sources = Arc::new(Sources::new(segments));
+    let sources = Arc::new(Sources::new(segments)?);
     let failure = Arc::new(Failure::default());
     let columns = if sources.all_gathered() {
         gathered_only_overrides(&sources)
@@ -368,6 +401,7 @@ fn prepare_preserved(
     ms: &mut MeasurementSet,
     input: &Pointed<'_>,
     had_rows: bool,
+    missing_kw_mask: &mut u16,
     frame: &mut Option<DirectionRef>,
 ) -> Result<Option<Preserved>, ObservationError> {
     let source = input
@@ -389,47 +423,112 @@ fn prepare_preserved(
         *frame = Some(own_frame);
     }
     let table = subtable_mut(ms, SubtableId::Pointing).map_err(storage)?;
-    for column in schema::pointing::REQUIRED_COLUMNS {
-        if let Some(keywords) = source.column_keywords(column.name) {
-            if had_rows && table.column_keywords(column.name) != Some(keywords) {
+    for (col_idx, column) in schema::pointing::REQUIRED_COLUMNS.iter().enumerate() {
+        let bit = 1u16 << col_idx;
+        let src_kw = source.column_keywords(column.name);
+        if had_rows {
+            let matches = if *missing_kw_mask & bit != 0 {
+                src_kw.is_none()
+            } else {
+                table.column_keywords(column.name) == src_kw
+            };
+            if !matches {
                 return Err(request_error(
                     "POINTING column metadata differs between inputs (#939)",
                 ));
             }
+        } else if let Some(keywords) = src_kw {
             table.set_column_keywords(column.name, keywords.clone());
+        } else {
+            *missing_kw_mask |= bit;
         }
     }
     Ok(Some(Preserved::open(source, input.antennas)?))
 }
 
+fn check_gathered_compatible_metadata(table: &Table) -> Result<(), ObservationError> {
+    for (column, expected_unit) in [
+        ("TIME", "s"),
+        ("INTERVAL", "s"),
+        ("TIME_ORIGIN", "s"),
+        ("DIRECTION", "rad"),
+        ("TARGET", "rad"),
+    ] {
+        if let Some(units) = table
+            .column_keywords(column)
+            .and_then(|kw| kw.get("QuantumUnits"))
+        {
+            let matches = match units {
+                Value::Scalar(ScalarValue::String(unit)) => unit == expected_unit,
+                Value::Array(ArrayValue::String(values)) => {
+                    !values.is_empty() && values.iter().all(|unit| unit == expected_unit)
+                }
+                _ => false,
+            };
+            if !matches {
+                return Err(request_error(format!(
+                    "POINTING {column} units differ from gathered MSv4 pointing (#939)"
+                )));
+            }
+        }
+    }
+    for column in ["TIME", "TIME_ORIGIN"] {
+        if let Some(Value::Record(meas)) = table
+            .column_keywords(column)
+            .and_then(|kw| kw.get("MEASINFO"))
+            && let Some(Value::Scalar(ScalarValue::String(refer))) = meas.get("Ref")
+            && refer != "UTC"
+        {
+            return Err(request_error(format!(
+                "POINTING {column} time scale {refer} differs from gathered UTC pointing (#939)"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn prepare_gathered(
     ms: &mut MeasurementSet,
     input: &Pointed<'_>,
+    had_rows: bool,
     frame: &mut Option<DirectionRef>,
 ) -> Result<Option<Segment>, ObservationError> {
     let (gathered, own_frame) = gather_input(input)?;
     let Some(own_frame) = own_frame else {
         return Ok(None);
     };
+    if gathered.rows.is_empty() {
+        return Ok(None);
+    }
     if frame.is_some_and(|known| known != own_frame) {
         return Err(ObservationError::Unsupported {
             what: "writing MSv2 pointing of inputs in different frames",
         });
     }
-    *frame = Some(own_frame);
-    write_frame(
-        subtable_mut(ms, SubtableId::Pointing).map_err(storage)?,
-        own_frame,
-    )?;
-    if gathered.rows.is_empty() {
-        return Ok(None);
+    let table = subtable_mut(ms, SubtableId::Pointing).map_err(storage)?;
+    if had_rows {
+        check_gathered_compatible_metadata(table)?;
     }
+    *frame = Some(own_frame);
+    write_frame(table, own_frame)?;
     let terms = gathered.terms();
-    Ok(Some(Segment::Gathered { gathered, terms }))
+    let num_poly = terms
+        .checked_sub(1)
+        .and_then(|order| i32::try_from(order).ok())
+        .filter(|_| terms.checked_mul(2).is_some())
+        .ok_or_else(|| request_error("POINTING NUM_POLY overflows i32"))?;
+    Ok(Some(Segment::Gathered {
+        gathered,
+        terms,
+        num_poly,
+    }))
 }
 
 fn gathered_scalar(segment: &Segment, local_row: usize, column: &str) -> ScalarValue {
-    let Segment::Gathered { gathered, terms } = segment else {
+    let Segment::Gathered {
+        gathered, num_poly, ..
+    } = segment
+    else {
         unreachable!("gathered scalar extracted from preserved segment");
     };
     let row = &gathered.rows[local_row];
@@ -439,7 +538,7 @@ fn gathered_scalar(segment: &Segment, local_row: usize, column: &str) -> ScalarV
         "INTERVAL" => ScalarValue::Float64(row.interval_s),
         "TIME_ORIGIN" => ScalarValue::Float64(row.origin_s),
         "NAME" => ScalarValue::String(String::new()),
-        "NUM_POLY" => ScalarValue::Int32(*terms as i32 - 1),
+        "NUM_POLY" => ScalarValue::Int32(*num_poly),
         "TRACKING" => ScalarValue::Bool(true),
         _ => unreachable!("unknown gathered pointing column {column}"),
     }
@@ -457,19 +556,18 @@ fn gathered_only_overrides(sources: &Arc<Sources>) -> ColumnOverrides {
             GeneratedScalarColumn::constant(total_rows, Some(value)),
         );
     }
-    let first_terms = match sources.segments.first() {
-        Some(Segment::Gathered { terms, .. }) => Some(*terms),
+    let first_num_poly = match sources.segments.first() {
+        Some(Segment::Gathered { num_poly, .. }) => Some(*num_poly),
         _ => None,
     };
-    if let Some(terms) = first_terms
-        && sources
-            .segments
-            .iter()
-            .all(|segment| matches!(segment, Segment::Gathered { terms: t, .. } if *t == terms))
+    if let Some(num_poly) = first_num_poly
+        && sources.segments.iter().all(
+            |segment| matches!(segment, Segment::Gathered { num_poly: n, .. } if *n == num_poly),
+        )
     {
         columns.insert_generated_scalar(
             "NUM_POLY",
-            GeneratedScalarColumn::constant(total_rows, Some(ScalarValue::Int32(terms as i32 - 1))),
+            GeneratedScalarColumn::constant(total_rows, Some(ScalarValue::Int32(num_poly))),
         );
     } else {
         let sources = Arc::clone(sources);
@@ -497,7 +595,10 @@ fn gathered_only_overrides(sources: &Arc<Sources>) -> ColumnOverrides {
             column,
             GeneratedArrayColumn::new(total_rows, move |row| {
                 let (_, segment, local_row) = sources.locate(row);
-                let Segment::Gathered { gathered, terms } = segment else {
+                let Segment::Gathered {
+                    gathered, terms, ..
+                } = segment
+                else {
                     unreachable!("gathered array extracted from preserved segment");
                 };
                 Some(gathered.direction(&gathered.rows[local_row], *terms))
@@ -540,9 +641,13 @@ fn antenna_id_override(sources: &Arc<Sources>, failure: &Arc<Failure>) -> Genera
                         return None;
                     }
                 };
-                if id < 0 {
-                    Some(ScalarValue::Int32(id))
-                } else if let Some(&mapped) = preserved.antennas.get(id as usize) {
+                if id == -1 {
+                    Some(ScalarValue::Int32(-1))
+                } else if let Some(mapped) = usize::try_from(id)
+                    .ok()
+                    .and_then(|idx| preserved.antennas.get(idx).copied())
+                    .filter(|&mapped| mapped >= 0)
+                {
                     Some(ScalarValue::Int32(mapped))
                 } else {
                     failure.record(request_error("POINTING names an unknown antenna"));
@@ -617,7 +722,9 @@ fn streamed_overrides(sources: &Arc<Sources>, failure: &Arc<Failure>) -> ColumnO
                 let (seg_idx, segment, local_row) = sources.locate(row);
                 let mut guard = block.lock().expect("pointing array block");
                 match segment {
-                    Segment::Gathered { gathered, terms } => {
+                    Segment::Gathered {
+                        gathered, terms, ..
+                    } => {
                         guard.clear();
                         Some(gathered.direction(&gathered.rows[local_row], *terms))
                     }
@@ -674,7 +781,7 @@ fn gather_input(input: &Pointed<'_>) -> Result<(Gathered, Option<DirectionRef>),
         }
         frame = Some(series.frame);
         let entry = catalogue.partition(read.partition);
-        gather(&series, entry, &mut rows, &mut coefficients);
+        gather(&series, entry, &mut rows, &mut coefficients)?;
     }
     rows.sort_unstable_by(|a, b| {
         f64::from_bits(a.time_bits)
@@ -702,7 +809,13 @@ fn gather_input(input: &Pointed<'_>) -> Result<(Gathered, Option<DirectionRef>),
     }
     rows.truncate(kept);
     for row in &mut rows {
-        row.antenna = AntennaId(input.antennas[row.antenna.0 as usize] as u32);
+        let mapped = input
+            .antennas
+            .get(row.antenna.0 as usize)
+            .copied()
+            .filter(|&id| id >= 0)
+            .ok_or_else(|| request_error("POINTING names an unknown antenna"))?;
+        row.antenna = AntennaId(mapped as u32);
     }
     Ok((Gathered { rows, coefficients }, frame))
 }
@@ -714,41 +827,85 @@ fn gather(
     entry: &casa_observation::PartitionEntry,
     rows: &mut Vec<Row>,
     coefficients: &mut Vec<f64>,
-) {
+) -> Result<(), ObservationError> {
+    if entry.time_scale != EpochRef::UTC {
+        return Err(ObservationError::Unsupported {
+            what: "writing MSv2 pointing times in another scale than UTC",
+        });
+    }
     // Times in the MSv2's own system: MJD seconds.
-    let mjd = |times: &[f64]| -> Vec<f64> {
+    let mjd = |times: &[f64]| -> Result<Vec<f64>, ObservationError> {
         let view = EpochView::new(entry.time_scale, entry.time_origin, ArrayView1::from(times));
         (0..times.len())
-            .map(|time| view.seconds_since(time, MjdHighPrec::new(0.0, 0.0)))
+            .map(|time| {
+                let value = view.seconds_since(time, MjdHighPrec::new(0.0, 0.0));
+                if !value.is_finite() {
+                    return Err(request_error("POINTING time is not finite"));
+                }
+                Ok(value)
+            })
             .collect()
     };
     for (antenna, samples) in &series.antennas {
-        let times = mjd(samples.times_s());
-        let origins = mjd(samples.origins_s());
+        let times = mjd(samples.times_s())?;
+        let origins = mjd(samples.origins_s())?;
         let terms = samples.terms();
-        let mut repeat = 0;
-        for (sample, time) in times.iter().enumerate() {
-            repeat = if sample > 0 && times[sample - 1].to_bits() == time.to_bits() {
-                repeat + 1
+        let stride = terms
+            .checked_mul(2)
+            .filter(|&s| s > 0)
+            .ok_or_else(|| request_error("POINTING polynomial term count is invalid"))?;
+        let expected_coeffs = times
+            .len()
+            .checked_mul(stride)
+            .ok_or_else(|| request_error("POINTING coefficient count overflows usize"))?;
+        if origins.len() != times.len()
+            || samples.coefficients().len() != expected_coeffs
+            || samples
+                .intervals_s()
+                .is_some_and(|intervals| intervals.len() != times.len())
+        {
+            return Err(request_error("POINTING sample arrays differ in length"));
+        }
+        let mut repeat = 0u32;
+        let mut prev_bits = 0u64;
+        for (sample, (&time, coeff_slice)) in times
+            .iter()
+            .zip(samples.coefficients().chunks_exact(stride))
+            .enumerate()
+        {
+            let time_bits = canonical_f64_bits(time);
+            repeat = if sample > 0 && prev_bits == time_bits {
+                repeat
+                    .checked_add(1)
+                    .ok_or_else(|| request_error("too many repeated POINTING rows at one time"))?
             } else {
                 0
             };
+            prev_bits = time_bits;
+            let interval_s = samples
+                .intervals_s()
+                .map_or(0.0, |intervals| intervals[sample]);
+            if !interval_s.is_finite() {
+                return Err(request_error("POINTING INTERVAL is not finite"));
+            }
+            if !coeff_slice.iter().all(|v| v.is_finite()) {
+                return Err(request_error(
+                    "POINTING direction coefficient is not finite",
+                ));
+            }
             rows.push(Row {
-                time_bits: time.to_bits(),
+                time_bits,
                 antenna: *antenna,
                 repeat,
-                interval_s: samples
-                    .intervals_s()
-                    .map_or(0.0, |intervals| intervals[sample]),
+                interval_s,
                 origin_s: origins[sample],
                 start: coefficients.len(),
                 terms,
             });
-            coefficients.extend_from_slice(
-                &samples.coefficients()[sample * 2 * terms..(sample + 1) * 2 * terms],
-            );
+            coefficients.extend_from_slice(coeff_slice);
         }
     }
+    Ok(())
 }
 
 /// Whether two gathered rows are one sample: the same interval, origin and
@@ -763,25 +920,31 @@ fn same_sample(a: &Row, b: &Row, coefficients: &[f64]) -> bool {
         }
     };
     let terms = a.terms.max(b.terms);
-    a.interval_s.to_bits() == b.interval_s.to_bits()
-        && a.origin_s.to_bits() == b.origin_s.to_bits()
+    canonical_f64_bits(a.interval_s) == canonical_f64_bits(b.interval_s)
+        && canonical_f64_bits(a.origin_s) == canonical_f64_bits(b.origin_s)
         && (0..2).all(|axis| {
-            (0..terms).all(|index| term(a, axis, index).to_bits() == term(b, axis, index).to_bits())
+            (0..terms).all(|index| {
+                canonical_f64_bits(term(a, axis, index)) == canonical_f64_bits(term(b, axis, index))
+            })
         })
 }
 
 #[cfg(test)]
 mod tests {
-    use casa_observation::AntennaId;
+    use std::collections::BTreeMap;
 
-    use super::{Row, same_sample};
+    use casa_core::measures::direction::DirectionRef;
+    use casa_core::measures::{EpochRef, MjdHighPrec};
+    use casa_observation::{AntennaId, AntennaPointing, PartitionEntry, PointingSeries, WindowId};
+
+    use super::{Row, canonical_f64_bits, gather, same_sample};
 
     /// One sample read with its antenna's own terms and with terms padded
     /// to another antenna's is the same sample; a different term is not.
     #[test]
     fn padding_does_not_make_a_different_sample() {
         let row = |start, terms| Row {
-            time_bits: 1.0_f64.to_bits(),
+            time_bits: canonical_f64_bits(1.0),
             antenna: AntennaId(1),
             repeat: 0,
             interval_s: 1.0,
@@ -789,9 +952,120 @@ mod tests {
             start,
             terms,
         };
-        // [ra, dec]; [ra, 0, dec, 0]; [ra, 1e-6, dec, 0].
-        let coefficients = [1.0, -0.5, 1.0, 0.0, -0.5, 0.0, 1.0, 1e-6, -0.5, 0.0];
+        // [ra, dec]; [ra, -0.0, dec, -0.0]; [ra, 1e-6, dec, 0].
+        let coefficients = [1.0, -0.5, 1.0, -0.0, -0.5, -0.0, 1.0, 1e-6, -0.5, 0.0];
         assert!(same_sample(&row(0, 1), &row(2, 2), &coefficients));
         assert!(!same_sample(&row(0, 1), &row(6, 2), &coefficients));
+    }
+
+    fn partition_entry(time_scale: EpochRef) -> PartitionEntry {
+        PartitionEntry {
+            spectral_window: "spw0".to_string(),
+            window: WindowId(0),
+            observation: casa_observation::ObservationId(0),
+            processor: None,
+            feeds: None,
+            frequencies_hz: vec![1.0e9],
+            channel_widths_hz: vec![1.0e6],
+            frequency_frame: casa_core::measures::frequency::FrequencyRef::LSRK,
+            correlations: vec![],
+            intents: vec![],
+            receptors: BTreeMap::new(),
+            baselines: vec![],
+            time_scale,
+            time_origin: MjdHighPrec::new(0.0, 0.0),
+            data_groups: vec![],
+            fields: vec![],
+            scans: vec![],
+            states: vec![],
+        }
+    }
+
+    #[test]
+    fn gather_rejects_non_utc_and_non_finite_coefficients_or_origins() {
+        let good = AntennaPointing::new(
+            vec![-0.0, 0.0],
+            None,
+            vec![0.0, 0.0],
+            1,
+            vec![0.1, 0.2, 0.1, 0.2],
+        )
+        .expect("pointing");
+        let mut antennas = BTreeMap::new();
+        antennas.insert(AntennaId(0), good);
+        let series = PointingSeries {
+            frame: DirectionRef::J2000,
+            terms: 1,
+            antennas,
+            store_has_pointing: true,
+        };
+        let mut rows = Vec::new();
+        let mut coeffs = Vec::new();
+        // Non-UTC scale is refused.
+        assert!(
+            gather(
+                &series,
+                &partition_entry(EpochRef::TAI),
+                &mut rows,
+                &mut coeffs
+            )
+            .is_err()
+        );
+
+        // -0.0 and +0.0 canonicalize to the same time_bits and increment repeat.
+        gather(
+            &series,
+            &partition_entry(EpochRef::UTC),
+            &mut rows,
+            &mut coeffs,
+        )
+        .expect("utc");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].time_bits, rows[1].time_bits);
+        assert_eq!(rows[0].repeat, 0);
+        assert_eq!(rows[1].repeat, 1);
+
+        // Non-finite origin is rejected.
+        let bad_origin =
+            AntennaPointing::new(vec![1.0], None, vec![f64::NAN], 1, vec![0.1, 0.2]).expect("bad");
+        let mut antennas = BTreeMap::new();
+        antennas.insert(AntennaId(0), bad_origin);
+        let bad_series = PointingSeries {
+            frame: DirectionRef::J2000,
+            terms: 1,
+            antennas,
+            store_has_pointing: true,
+        };
+        assert!(
+            gather(
+                &bad_series,
+                &partition_entry(EpochRef::UTC),
+                &mut rows,
+                &mut coeffs
+            )
+            .is_err()
+        );
+
+        // Non-finite direction coefficient is rejected.
+        let bad_coeff =
+            AntennaPointing::new(vec![1.0], None, vec![1.0], 1, vec![f64::INFINITY, 0.2])
+                .expect("bad");
+        let mut antennas = BTreeMap::new();
+        antennas.insert(AntennaId(0), bad_coeff);
+        let bad_series = PointingSeries {
+            frame: DirectionRef::J2000,
+            terms: 1,
+            antennas,
+            store_has_pointing: true,
+        };
+        assert!(
+            gather(
+                &bad_series,
+                &partition_entry(EpochRef::UTC),
+                &mut rows,
+                &mut coeffs
+            )
+            .is_err()
+        );
     }
 }

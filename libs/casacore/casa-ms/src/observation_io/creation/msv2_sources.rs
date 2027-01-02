@@ -30,6 +30,28 @@ use crate::subtable_rows::{f, f64_array, i, row_from_defs, s, string_array, subt
 /// Seconds per day, for MSv2 `TIME` (MJD seconds).
 const SECONDS_PER_DAY: f64 = 86_400.0;
 
+fn require_finite(value: f64, what: &str) -> Result<f64, ObservationError> {
+    if !value.is_finite() {
+        return Err(request_error(format!("{what} is not finite")));
+    }
+    Ok(value)
+}
+
+fn require_finite_pair(pair: [f64; 2], what: &str) -> Result<[f64; 2], ObservationError> {
+    Ok([
+        require_finite(pair[0], what)?,
+        require_finite(pair[1], what)?,
+    ])
+}
+
+fn safe_span_and_midpoint(time_range: [f64; 2]) -> Result<(f64, f64), ObservationError> {
+    let start = require_finite(time_range[0], "SOURCE time range start")?;
+    let end = require_finite(time_range[1], "SOURCE time range end")?;
+    let span = require_finite(end - start, "SOURCE INTERVAL")?;
+    let midpoint = require_finite(start + 0.5 * span, "SOURCE TIME")?;
+    Ok((span, midpoint))
+}
+
 /// The sources a catalogue that states none has its fields name: each
 /// name once, at its first field's direction ([`source_direction`]).
 pub(super) struct NamedSources(Vec<(String, [f64; 2])>);
@@ -65,9 +87,15 @@ pub(super) fn named(
 /// follows at that time (clamped to its samples), in J2000 as the column
 /// states it. The source is the body; its fields are offsets from it.
 fn source_direction(field: &FieldEntry, field_time: f64) -> Result<[f64; 2], ObservationError> {
+    let field_time = require_finite(field_time, "SOURCE field time")?;
     let Some(ephemeris) = field.ephemeris.as_deref() else {
+        if field.phase_centre.refer() != DirectionRef::J2000 {
+            return Err(ObservationError::Unsupported {
+                what: "writing MSv2 source directions in another frame than J2000",
+            });
+        }
         let (longitude, latitude) = field.phase_centre.as_angles();
-        return Ok([longitude, latitude]);
+        return require_finite_pair([longitude, latitude], "SOURCE DIRECTION");
     };
     let times = ephemeris.times_mjd();
     let mjd = (field_time / SECONDS_PER_DAY).clamp(times[0], times[times.len() - 1]);
@@ -78,7 +106,7 @@ fn source_direction(field: &FieldEntry, field_time: f64) -> Result<[f64; 2], Obs
         })
         .map_err(storage)?;
     let (longitude, latitude) = body.as_angles();
-    Ok([longitude, latitude])
+    require_finite_pair([longitude, latitude], "SOURCE DIRECTION")
 }
 
 /// The `SOURCE_ID` of `field`: its logical source's, or in a catalogue
@@ -110,26 +138,19 @@ pub(super) fn write(
     if catalogue.sources.is_empty() {
         return from_fields(ms, named, window_rows, time_range, notes);
     }
-    let table = subtable_mut(ms, SubtableId::Source).map_err(storage)?;
-    let columns = Columns::add(table, catalogue)?;
-    if catalogue
-        .sources
-        .iter()
-        .flat_map(|source| &source.records)
-        .any(|record| record.model.is_some())
-    {
-        table
-            .add_column(ColumnSchema::record("SOURCE_MODEL"), None)
-            .map_err(storage)?;
-    }
-    let mut dropped = 0;
+    let mut retained: Vec<(i32, &str, i32, &SourceRecord)> = Vec::new();
+    let mut dropped = 0usize;
     for (id, source) in catalogue.sources.iter().enumerate() {
+        let source_id = i32::try_from(id).map_err(|_| request_error("SOURCE_ID overflows i32"))?;
         for record in &source.records {
             let window = match record.window {
                 SourceWindow::All => -1,
                 SourceWindow::Window(window) => {
                     match window_rows.get(window.0 as usize).copied().flatten() {
-                        Some(row) => row,
+                        Some(row) if row >= 0 => row,
+                        Some(_) => {
+                            return Err(request_error("SOURCE spectral window row is negative"));
+                        }
                         None => {
                             dropped += 1;
                             continue;
@@ -137,19 +158,31 @@ pub(super) fn write(
                     }
                 }
             };
-            let mut row = row_from_defs(
-                schema::source::REQUIRED_COLUMNS,
-                &required((id as i32, &source.name, window), record, time_range, notes)?,
-            );
-            columns.optional(&mut row, record, notes)?;
-            if let Some(model) = &record.model {
-                row.push(RecordField::new(
-                    "SOURCE_MODEL",
-                    casa_core::Value::Record((**model).clone()),
-                ));
-            }
-            table.add_row(row).map_err(storage)?;
+            retained.push((source_id, &source.name, window, record));
         }
+    }
+    let table = subtable_mut(ms, SubtableId::Source).map_err(storage)?;
+    let retained_records: Vec<&SourceRecord> =
+        retained.iter().map(|(_, _, _, record)| *record).collect();
+    let columns = Columns::add(table, &retained_records)?;
+    if retained_records.iter().any(|record| record.model.is_some()) {
+        table
+            .add_column(ColumnSchema::record("SOURCE_MODEL"), None)
+            .map_err(storage)?;
+    }
+    for (source_id, name, window, record) in retained {
+        let mut row = row_from_defs(
+            schema::source::REQUIRED_COLUMNS,
+            &required((source_id, name, window), record, time_range, notes)?,
+        );
+        columns.optional(&mut row, record, notes)?;
+        if let Some(model) = &record.model {
+            row.push(RecordField::new(
+                "SOURCE_MODEL",
+                casa_core::Value::Record((**model).clone()),
+            ));
+        }
+        table.add_row(row).map_err(storage)?;
     }
     if dropped > 0 {
         notes.lost(Loss::Table(format!(
@@ -168,10 +201,27 @@ fn required(
     notes: &mut Notes,
 ) -> Result<Vec<(&'static str, casa_core::Value)>, ObservationError> {
     let time = record.time.as_ref().map(utc_seconds).transpose()?;
-    let direction = record.direction.as_ref().map(|direction| {
-        let (longitude, latitude) = direction.as_angles();
-        [longitude, latitude]
-    });
+    let direction = record
+        .direction
+        .as_ref()
+        .map(|direction| {
+            let (longitude, latitude) = direction.as_angles();
+            require_finite_pair([longitude, latitude], "SOURCE DIRECTION")
+        })
+        .transpose()?;
+    let interval_s = record
+        .interval_s
+        .map(|value| require_finite(value, "SOURCE INTERVAL"))
+        .transpose()?;
+    let proper_motion = record
+        .proper_motion_rad_s
+        .map(|pair| require_finite_pair(pair, "SOURCE PROPER_MOTION"))
+        .transpose()?;
+    let (default_interval, default_time) = if interval_s.is_none() || time.is_none() {
+        safe_span_and_midpoint(time_range)?
+    } else {
+        (0.0, 0.0)
+    };
     Ok(vec![
         (
             "CALIBRATION_GROUP",
@@ -190,9 +240,7 @@ fn required(
         ),
         (
             "INTERVAL",
-            f(notes.or(record.interval_s, "SOURCE INTERVAL", || {
-                time_range[1] - time_range[0]
-            })),
+            f(notes.or(interval_s, "SOURCE INTERVAL", || default_interval)),
         ),
         ("NAME", s(name)),
         (
@@ -202,20 +250,13 @@ fn required(
         (
             "PROPER_MOTION",
             f64_array(
-                &notes.or(record.proper_motion_rad_s, "SOURCE PROPER_MOTION", || {
-                    [0.0, 0.0]
-                }),
+                &notes.or(proper_motion, "SOURCE PROPER_MOTION", || [0.0, 0.0]),
                 vec![2],
             ),
         ),
         ("SOURCE_ID", i(id)),
         ("SPECTRAL_WINDOW_ID", i(window)),
-        (
-            "TIME",
-            f(notes.or(time, "SOURCE TIME", || {
-                0.5 * (time_range[0] + time_range[1])
-            })),
-        ),
+        ("TIME", f(notes.or(time, "SOURCE TIME", || default_time))),
     ])
 }
 
@@ -232,14 +273,9 @@ struct Columns {
 }
 
 impl Columns {
-    /// Add to `table` the optional columns `catalogue`'s records state,
+    /// Add to `table` the optional columns the retained `records` state,
     /// refusing a measure column whose records are in several frames.
-    fn add(table: &mut Table, catalogue: &Catalogue) -> Result<Self, ObservationError> {
-        let records: Vec<&SourceRecord> = catalogue
-            .sources
-            .iter()
-            .flat_map(|source| &source.records)
-            .collect();
+    fn add(table: &mut Table, records: &[&SourceRecord]) -> Result<Self, ObservationError> {
         let direction = one_frame(
             records
                 .iter()
@@ -322,7 +358,8 @@ impl Columns {
         record: &SourceRecord,
         notes: &mut Notes,
     ) -> Result<(), ObservationError> {
-        let lines = record.num_lines as usize;
+        let lines = usize::try_from(record.num_lines)
+            .map_err(|_| request_error("SOURCE NUM_LINES overflows usize"))?;
         let length = |count: usize, column: &str| {
             if count == lines {
                 Ok(())
@@ -342,7 +379,10 @@ impl Columns {
         }
         if let Some(frequencies) = &record.rest_frequencies {
             length(frequencies.len(), "REST_FREQUENCY")?;
-            let hz: Vec<f64> = frequencies.iter().map(|frequency| frequency.hz()).collect();
+            let hz: Vec<f64> = frequencies
+                .iter()
+                .map(|frequency| require_finite(frequency.hz(), "SOURCE REST_FREQUENCY"))
+                .collect::<Result<_, _>>()?;
             row.push(RecordField::new(
                 "REST_FREQUENCY",
                 f64_array(&hz, vec![lines]),
@@ -352,12 +392,22 @@ impl Columns {
             length(velocities.len(), "SYSVEL")?;
             let values: Vec<f64> = velocities
                 .iter()
-                .map(|velocity| velocity.value_m_s)
-                .collect();
+                .map(|velocity| require_finite(velocity.value_m_s, "SOURCE SYSVEL"))
+                .collect::<Result<_, _>>()?;
             row.push(RecordField::new("SYSVEL", f64_array(&values, vec![lines])));
         }
         if self.positions {
-            let position = record.position.as_ref().map(|position| position.as_itrf());
+            let position = record
+                .position
+                .as_ref()
+                .map(|position| {
+                    let xyz = position.as_itrf();
+                    if !xyz.iter().all(|v| v.is_finite()) {
+                        return Err(request_error("SOURCE POSITION is not finite"));
+                    }
+                    Ok(xyz)
+                })
+                .transpose()?;
             let position = notes.or(position, "SOURCE POSITION", || [0.0; 3]);
             row.push(RecordField::new("POSITION", f64_array(&position, vec![3])));
         }
@@ -433,23 +483,29 @@ fn from_fields(
     if named.0.is_empty() {
         return Ok(());
     }
+    let (interval, time) = safe_span_and_midpoint(time_range)?;
     notes.defaulted("SOURCE (rows written from the fields' source names)");
     let table = subtable_mut(ms, SubtableId::Source).map_err(storage)?;
     for (id, (name, direction)) in named.0.iter().enumerate() {
-        for window in window_rows.iter().flatten() {
+        let source_id = i32::try_from(id).map_err(|_| request_error("SOURCE_ID overflows i32"))?;
+        let direction = require_finite_pair(*direction, "SOURCE DIRECTION")?;
+        for &window in window_rows.iter().flatten() {
+            if window < 0 {
+                return Err(request_error("SOURCE spectral window row is negative"));
+            }
             let row = row_from_defs(
                 schema::source::REQUIRED_COLUMNS,
                 &[
                     ("CALIBRATION_GROUP", i(-1)),
                     ("CODE", s("")),
-                    ("DIRECTION", f64_array(direction, vec![2])),
-                    ("INTERVAL", f(time_range[1] - time_range[0])),
+                    ("DIRECTION", f64_array(&direction, vec![2])),
+                    ("INTERVAL", f(interval)),
                     ("NAME", s(name)),
                     ("NUM_LINES", i(0)),
                     ("PROPER_MOTION", f64_array(&[0.0, 0.0], vec![2])),
-                    ("SOURCE_ID", i(id as i32)),
-                    ("SPECTRAL_WINDOW_ID", i(*window)),
-                    ("TIME", f(0.5 * (time_range[0] + time_range[1]))),
+                    ("SOURCE_ID", i(source_id)),
+                    ("SPECTRAL_WINDOW_ID", i(window)),
+                    ("TIME", f(time)),
                 ],
             );
             table.add_row(row).map_err(storage)?;
@@ -520,6 +576,138 @@ mod tests {
         close(
             source_direction(&fixed, 0.0).expect("a direction"),
             [longitude, latitude],
+        );
+
+        // Non-finite field_time and non-J2000 fixed fields must be rejected.
+        assert!(source_direction(&fixed, f64::NAN).is_err());
+        let icrs_fixed = FieldEntry {
+            phase_centre: MDirection::from_angles(1.0, 0.2, DirectionRef::ICRS),
+            ..fixed
+        };
+        assert!(source_direction(&icrs_fixed, 0.0).is_err());
+    }
+
+    #[test]
+    fn dropped_window_records_do_not_poison_frames_or_optional_columns() {
+        use casa_core::measures::position::MPosition;
+        use casa_observation::{Catalogue, SourceEntry, SourceRecord, SourceWindow, WindowId};
+
+        use super::super::msv2_tables::Notes;
+        use super::{NamedSources, write};
+        use crate::{MeasurementSet, MeasurementSetBuilder, SubtableId};
+
+        let mut ms = MeasurementSet::create_memory(
+            MeasurementSetBuilder::new().with_optional_subtable(SubtableId::Source),
+        )
+        .expect("ms");
+        let kept = SourceRecord {
+            window: SourceWindow::Window(WindowId(0)),
+            time: None,
+            interval_s: Some(10.0),
+            calibration_group: Some(0),
+            code: Some("CAL".to_string()),
+            direction: Some(MDirection::from_angles(0.5, -0.25, DirectionRef::J2000)),
+            proper_motion_rad_s: Some([0.0, 0.0]),
+            num_lines: 0,
+            transitions: None,
+            rest_frequencies: None,
+            systemic_velocities: None,
+            position: None,
+            pulsar_id: None,
+            model: None,
+        };
+        let dropped = SourceRecord {
+            window: SourceWindow::Window(WindowId(1)),
+            direction: Some(MDirection::from_angles(0.5, -0.25, DirectionRef::ICRS)),
+            position: Some(MPosition::new_itrf(1.0, 2.0, 3.0)),
+            pulsar_id: Some(7),
+            ..kept.clone()
+        };
+        let catalogue = Catalogue {
+            sources: vec![SourceEntry {
+                name: "src0".to_string(),
+                records: vec![kept, dropped],
+            }],
+            ..Catalogue::default()
+        };
+        let mut notes = Notes::default();
+        write(
+            &mut ms,
+            &catalogue,
+            (&NamedSources(Vec::new()), &[Some(0), None]),
+            [100.0, 110.0],
+            &mut notes,
+        )
+        .expect("dropped ICRS/POSITION record must not fail or add columns");
+        let src = ms.subtable(SubtableId::Source).expect("SOURCE");
+        assert_eq!(src.row_count(), 1);
+        let schema = src.schema().expect("schema");
+        assert!(!schema.contains_column("POSITION"));
+        assert!(!schema.contains_column("PULSAR_ID"));
+        assert!(!schema.contains_column("SOURCE_MODEL"));
+    }
+
+    #[test]
+    fn write_rejects_non_finite_source_values_and_overflowing_time_range() {
+        use casa_observation::{Catalogue, SourceEntry, SourceRecord, SourceWindow};
+
+        use super::super::msv2_tables::Notes;
+        use super::{NamedSources, write};
+        use crate::{MeasurementSet, MeasurementSetBuilder, SubtableId};
+
+        let make_ms = || {
+            MeasurementSet::create_memory(
+                MeasurementSetBuilder::new().with_optional_subtable(SubtableId::Source),
+            )
+            .expect("ms")
+        };
+        let bad_record = SourceRecord {
+            window: SourceWindow::All,
+            time: None,
+            interval_s: Some(f64::NAN),
+            calibration_group: None,
+            code: None,
+            direction: None,
+            proper_motion_rad_s: None,
+            num_lines: 0,
+            transitions: None,
+            rest_frequencies: None,
+            systemic_velocities: None,
+            position: None,
+            pulsar_id: None,
+            model: None,
+        };
+        let catalogue = Catalogue {
+            sources: vec![SourceEntry {
+                name: "bad".to_string(),
+                records: vec![bad_record],
+            }],
+            ..Catalogue::default()
+        };
+        let mut notes = Notes::default();
+        assert!(
+            write(
+                &mut make_ms(),
+                &catalogue,
+                (&NamedSources(Vec::new()), &[Some(0)]),
+                [0.0, 10.0],
+                &mut notes,
+            )
+            .is_err()
+        );
+        // Overflowing time_range in from_fields must error rather than write Inf.
+        assert!(
+            write(
+                &mut make_ms(),
+                &Catalogue::default(),
+                (
+                    &NamedSources(vec![("s".to_string(), [0.0, 0.0])]),
+                    &[Some(0)]
+                ),
+                [-f64::MAX, f64::MAX],
+                &mut notes,
+            )
+            .is_err()
         );
     }
 }

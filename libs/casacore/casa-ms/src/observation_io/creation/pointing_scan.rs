@@ -16,10 +16,18 @@ use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut
 use super::losses::Store;
 use crate::derived::engine::resolve_direction_reference_selected;
 use crate::observation_io::msv2::POLYNOMIAL_TERMS;
-use crate::observation_io::update::storage;
+use crate::observation_io::update::{request_error, storage};
 
 /// `POINTING` rows scanned at a time.
 const SCAN_ROWS: usize = 1 << 16;
+
+fn canonical_f64_bits(value: f64) -> u64 {
+    if value == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
 
 /// The most [`scan`] holds for partitions naming `antennas` antennas in
 /// all across `rows` `POINTING` rows: a block of rows (each one's number,
@@ -28,7 +36,10 @@ const SCAN_ROWS: usize = 1 << 16;
 pub(super) fn scan_bytes(antennas: usize, rows: Option<usize>) -> usize {
     let row = size_of::<usize>() + 2 * size_of::<i32>() + 3 * size_of::<f64>();
     let antenna = size_of::<[Option<Candidate>; 2]>() + 2 * size_of::<(AntennaId, usize)>();
-    rows.unwrap_or(SCAN_ROWS).min(SCAN_ROWS) * row + antennas * antenna
+    rows.unwrap_or(SCAN_ROWS)
+        .min(SCAN_ROWS)
+        .saturating_mul(row)
+        .saturating_add(antennas.saturating_mul(antenna))
 }
 
 /// One partition as the scan sees it: the antennas its baselines name and
@@ -96,7 +107,8 @@ pub(super) struct Scan {
     /// as the MSv2 adapter picks them: the latest before and the earliest
     /// after, the lowest row of a tie.
     nearest: Vec<Vec<[Option<Candidate>; 2]>>,
-    /// The (antenna, time, partition) of each row a partition reads.
+    /// The (antenna, canonical time bits, partition) of each row a partition
+    /// reads, retained only for `Store::Msv4` repeat accounting.
     keys: Vec<(i32, u64, usize)>,
 }
 
@@ -120,7 +132,7 @@ impl Scan {
             named = true;
             if candidate.within(times, destination) {
                 self.within[index] += 1;
-                self.read_by(index, candidate, frame)?;
+                self.read_by(index, candidate, destination, frame)?;
                 read = true;
                 continue;
             }
@@ -170,6 +182,7 @@ impl Scan {
         &mut self,
         index: usize,
         candidate: Candidate,
+        destination: Store,
         frame: &impl Fn(usize) -> Result<DirectionRef, ObservationError>,
     ) -> Result<(), ObservationError> {
         let own = frame(candidate.row)?;
@@ -177,8 +190,10 @@ impl Scan {
             self.frames[index].push(own);
         }
         self.most_terms = self.most_terms.max(candidate.terms);
-        self.keys
-            .push((candidate.antenna, candidate.time.to_bits(), index));
+        if destination == Store::Msv4 {
+            self.keys
+                .push((candidate.antenna, canonical_f64_bits(candidate.time), index));
+        }
         Ok(())
     }
 
@@ -203,7 +218,7 @@ impl Scan {
             .collect();
         let mut beyond = Vec::new();
         for (index, candidate) in nearest {
-            self.read_by(index, candidate, frame)?;
+            self.read_by(index, candidate, destination, frame)?;
             let read_within = partitions.iter().any(|partition| {
                 partition.slot(candidate.antenna).is_some()
                     && partition
@@ -217,13 +232,15 @@ impl Scan {
         }
         beyond.sort_unstable();
         beyond.dedup();
-        self.outside -= beyond.len();
-        self.keys.sort_unstable();
-        self.repeated = self
-            .keys
-            .windows(2)
-            .filter(|pair| pair[0] == pair[1])
-            .count();
+        self.outside = self.outside.saturating_sub(beyond.len());
+        if destination == Store::Msv4 {
+            self.keys.sort_unstable();
+            self.repeated = self
+                .keys
+                .windows(2)
+                .filter(|pair| pair[0] == pair[1])
+                .count();
+        }
         self.keys = Vec::new();
         Ok(())
     }
@@ -236,6 +253,25 @@ pub(super) fn scan(
     partitions: &[Partition],
     destination: Store,
 ) -> Result<Scan, ObservationError> {
+    for partition in partitions {
+        if let Some(times) = &partition.times
+            && !(times.start().is_finite()
+                && times.end().is_finite()
+                && times.start() <= times.end())
+        {
+            return Err(request_error(
+                "pointing scan partition time span is invalid",
+            ));
+        }
+    }
+    let rows = table.row_count();
+    if rows == 0 {
+        return Ok(Scan {
+            frames: vec![Vec::new(); partitions.len()],
+            within: vec![0; partitions.len()],
+            ..Scan::default()
+        });
+    }
     let fixed = match TableMeasDesc::reconstruct(table, "DIRECTION") {
         Some(description) => matches!(description.ref_desc(), MeasRefDesc::Fixed { .. }),
         None => true,
@@ -254,11 +290,10 @@ pub(super) fn scan(
             .collect(),
         ..Scan::default()
     };
-    let rows = table.row_count();
     let (mut antennas, mut orders) = (Vec::new(), Vec::new());
     let (mut times, mut intervals, mut origins) = (Vec::new(), Vec::new(), Vec::new());
     for start in (0..rows).step_by(SCAN_ROWS) {
-        let chunk: Vec<usize> = (start..rows.min(start + SCAN_ROWS)).collect();
+        let chunk: Vec<usize> = (start..rows.min(start.saturating_add(SCAN_ROWS))).collect();
         for values in [&mut antennas, &mut orders] {
             values.clear();
         }
@@ -301,11 +336,78 @@ pub(super) fn scan(
                 } else {
                     f64::NAN
                 },
-                terms: usize::try_from(orders[slot]).map_or(usize::MAX, |order| order + 1),
+                terms: usize::try_from(orders[slot])
+                    .map_or(usize::MAX, |order| order.saturating_add(1)),
             };
             scan.add(candidate, partitions, destination, &frame)?;
         }
     }
     scan.finish(partitions, destination, &frame)?;
     Ok(scan)
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
+    use casa_observation::AntennaId;
+    use ndarray::arr2;
+
+    use super::{Partition, Store, scan, scan_bytes};
+    use crate::{MeasurementSet, MeasurementSetBuilder, SubtableId};
+
+    fn pointing_row(antenna: i32, time: f64) -> RecordValue {
+        let dir = || Value::Array(ArrayValue::Float64(arr2(&[[0.1], [0.2]]).into_dyn()));
+        RecordValue::new(vec![
+            RecordField::new("ANTENNA_ID", Value::Scalar(ScalarValue::Int32(antenna))),
+            RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(time))),
+            RecordField::new("INTERVAL", Value::Scalar(ScalarValue::Float64(1.0))),
+            RecordField::new("NAME", Value::Scalar(ScalarValue::String(String::new()))),
+            RecordField::new("NUM_POLY", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("TIME_ORIGIN", Value::Scalar(ScalarValue::Float64(time))),
+            RecordField::new("DIRECTION", dir()),
+            RecordField::new("TARGET", dir()),
+            RecordField::new("TRACKING", Value::Scalar(ScalarValue::Bool(true))),
+        ])
+    }
+
+    #[test]
+    fn scan_handles_empty_table_and_rejects_invalid_partition_spans() {
+        let ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).expect("ms");
+        let table = ms.subtable(SubtableId::Pointing).expect("POINTING");
+        let valid = [Partition {
+            antennas: vec![AntennaId(0)],
+            times: Some(0.0..=10.0),
+        }];
+        let empty = scan(table, &valid, Store::Msv4).expect("empty table scans cleanly");
+        assert_eq!(empty.outside, 0);
+        assert_eq!(empty.within, [0]);
+
+        for bad in [10.0..=0.0, f64::NAN..=10.0, 0.0..=f64::INFINITY] {
+            let invalid = [Partition {
+                antennas: vec![AntennaId(0)],
+                times: Some(bad),
+            }];
+            assert!(scan(table, &invalid, Store::Msv4).is_err());
+        }
+    }
+
+    #[test]
+    fn scan_counts_signed_zero_repeats_only_for_msv4_and_saturates_bytes() {
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).expect("ms");
+        let table = ms.subtable_mut(SubtableId::Pointing).expect("POINTING");
+        table.add_row(pointing_row(0, -0.0)).expect("row 0");
+        table.add_row(pointing_row(0, 0.0)).expect("row 1");
+        let partitions = [Partition {
+            antennas: vec![AntennaId(0)],
+            times: Some(-1.0..=1.0),
+        }];
+        let msv4 = scan(table, &partitions, Store::Msv4).expect("msv4 scan");
+        assert_eq!(msv4.repeated, 1);
+
+        let msv2 = scan(table, &partitions, Store::Msv2).expect("msv2 scan");
+        assert_eq!(msv2.repeated, 0);
+        assert_eq!(msv2.antenna_rows.get(&AntennaId(0)), Some(&2));
+
+        assert_eq!(scan_bytes(usize::MAX, Some(10)), usize::MAX);
+    }
 }
