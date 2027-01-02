@@ -26,192 +26,83 @@ pub fn decode_u32(bytes: &[u8]) -> Result<u32, String> {
 }
 
 /// Decode a 32-bit ModComp floating-point value into IEEE `f32`.
+///
+/// Matches casacore `ModcompConversion::toLocal(float*, ...)` bit-for-bit:
+/// ModComp stores negative values as full-word two's complement, uses a 9-bit
+/// exponent (bias 256) and explicit-leading-bit 22-bit mantissa, truncates
+/// subnormals toward zero, overflows exponents `> 384` to `±inf`, and
+/// underflows exponents `< 108` to `±0.0`.
 pub fn decode_f32(bytes: &[u8]) -> Result<f32, String> {
     let source = exact(bytes, 4, "f32")?;
-    let mut converted = [0_u8; 4];
-    converted.copy_from_slice(source);
+    let raw = u32::from_be_bytes([source[0], source[1], source[2], source[3]]);
+    let sign_bit = raw & 0x8000_0000;
+    let mag = if sign_bit != 0 {
+        raw.wrapping_neg()
+    } else {
+        raw
+    };
 
-    let is_negative = (converted[0] & 0x80) != 0;
-    if is_negative {
-        twos_complement_in_place(&mut converted);
+    let mut mantissa = mag & 0x003f_ffff;
+    if mantissa == 0 {
+        return Ok(f32::from_bits(sign_bit));
     }
 
-    let is_zero = (converted[1] & 0x3f) == 0 && converted[2..].iter().all(|&byte| byte == 0);
-    if is_zero {
-        let bits = if is_negative { 0x8000_0000 } else { 0 };
-        return Ok(f32::from_bits(bits));
-    }
-
-    let mut exponent =
-        (((converted[0] & 0x7f) as i32) << 2) | (((converted[1] & 0xc0) >> 6) as i32);
-
-    while (converted[1] & 0x20) == 0 {
-        let mut index = converted.len() - 1;
-        let mut msb_is_set = (converted[index] & 0x80) != 0;
-        converted[index] <<= 1;
-        index -= 1;
-        while index > 1 {
-            let prev_msb_is_set = msb_is_set;
-            msb_is_set = (converted[index] & 0x80) != 0;
-            converted[index] <<= 1;
-            if prev_msb_is_set {
-                converted[index] |= 0x01;
-            }
-            index -= 1;
-        }
-        converted[1] = ((converted[1] & 0x3f) << 1) | (converted[1] & 0xc0);
-        if msb_is_set {
-            converted[1] |= 0x01;
-        }
-        exponent -= 1;
-    }
+    let mut exponent = ((mag >> 22) & 0x1ff) as i32;
+    let norm_shift = mantissa.leading_zeros() - 10;
+    mantissa <<= norm_shift;
+    exponent -= norm_shift as i32;
 
     if exponent > 384 {
-        converted[2..].fill(0);
-        converted[1] = 0x80;
-        converted[0] = if is_negative { 0xff } else { 0x7f };
-        return Ok(f32::from_be_bytes(converted));
+        return Ok(f32::from_bits(sign_bit | 0x7f80_0000));
     }
-
     if exponent < 108 {
-        converted[1..].fill(0);
-        converted[0] = if is_negative { 0x80 } else { 0x00 };
-        return Ok(f32::from_be_bytes(converted));
+        return Ok(f32::from_bits(sign_bit));
     }
-
     if exponent > 130 {
-        exponent -= 130;
-        let mut index = converted.len() - 1;
-        let mut msbits = converted[index] >> 6;
-        converted[index] <<= 2;
-        index -= 1;
-        while index > 1 {
-            let prev_msbits = msbits;
-            msbits = converted[index] >> 6;
-            converted[index] <<= 2;
-            converted[index] |= prev_msbits;
-            index -= 1;
-        }
-        converted[1] = (converted[1] << 2) | msbits;
-        if (exponent & 0x0001) == 0 {
-            converted[1] &= 0x7f;
-        } else {
-            converted[1] |= 0x80;
-        }
-        converted[0] = (exponent as u8) >> 1;
-        if is_negative {
-            converted[0] |= 0x80;
-        }
-        return Ok(f32::from_be_bytes(converted));
+        let ieee_exp = (exponent - 130) as u32;
+        let frac = (mantissa << 2) & 0x007f_ffff;
+        return Ok(f32::from_bits(sign_bit | (ieee_exp << 23) | frac));
     }
 
-    if exponent < 129 {
-        let mut shift = 129 - exponent;
-        while shift > 0 {
-            let this_shift = shift.min(8) as u8;
-            let comp_shift = 8 - this_shift;
-            converted[1] &= 0x3f;
-            let mut lsbits = ((converted[1] as u16) << comp_shift) as u8;
-            converted[1] = ((converted[1] as u16) >> this_shift) as u8;
-            let mut index = 2;
-            while index < converted.len() - 1 {
-                let prev_lsbits = lsbits;
-                lsbits = ((converted[index] as u16) << comp_shift) as u8;
-                converted[index] = ((converted[index] as u16) >> this_shift) as u8;
-                converted[index] |= prev_lsbits;
-                index += 1;
-            }
-            let last = converted.len() - 1;
-            converted[last] = ((converted[last] as u16) >> this_shift) as u8;
-            converted[last] |= lsbits;
-            shift -= i32::from(this_shift);
-        }
-    } else if exponent == 130 {
-        let mut index = converted.len() - 1;
-        let mut msb_is_set = (converted[index] & 0x80) != 0;
-        converted[index] <<= 1;
-        index -= 1;
-        while index > 1 {
-            let prev_msb_is_set = msb_is_set;
-            msb_is_set = (converted[index] & 0x80) != 0;
-            converted[index] <<= 1;
-            if prev_msb_is_set {
-                converted[index] |= 0x01;
-            }
-            index -= 1;
-        }
-        converted[1] = (converted[1] & 0x3f) << 1;
-        if msb_is_set {
-            converted[1] |= 0x01;
-        }
+    let frac = if exponent == 130 {
+        mantissa << 1
     } else {
-        converted[1] &= 0x3f;
-    }
-
-    converted[0] = if is_negative { 0x80 } else { 0x00 };
-    Ok(f32::from_be_bytes(converted))
+        mantissa >> (129 - exponent)
+    };
+    Ok(f32::from_bits(sign_bit | frac))
 }
 
 /// Decode a 64-bit ModComp floating-point value into IEEE `f64`.
+///
+/// Matches casacore `ModcompConversion::toLocal(double*, ...)` bit-for-bit:
+/// every non-zero ModComp 64-bit value (9-bit exponent, 54-bit mantissa) maps
+/// to a normal IEEE `f64` (exponent range `713..=1277`), truncating the least
+/// significant fractional bit toward zero.
 pub fn decode_f64(bytes: &[u8]) -> Result<f64, String> {
     let source = exact(bytes, 8, "f64")?;
-    let mut converted = [0_u8; 8];
-    converted.copy_from_slice(source);
-
-    let is_negative = (converted[0] & 0x80) != 0;
-    if is_negative {
-        twos_complement_in_place(&mut converted);
-    }
-
-    let is_zero = (converted[1] & 0x3f) == 0 && converted[2..].iter().all(|&byte| byte == 0);
-    if is_zero {
-        let bits = if is_negative {
-            0x8000_0000_0000_0000
-        } else {
-            0
-        };
-        return Ok(f64::from_bits(bits));
-    }
-
-    let mut exponent =
-        (((converted[0] & 0x7f) as i32) << 2) | (((converted[1] & 0xc0) >> 6) as i32);
-
-    while (converted[1] & 0x20) == 0 {
-        let mut index = converted.len() - 1;
-        let mut msb_is_set = (converted[index] & 0x80) != 0;
-        converted[index] <<= 1;
-        index -= 1;
-        while index > 1 {
-            let prev_msb_is_set = msb_is_set;
-            msb_is_set = (converted[index] & 0x80) != 0;
-            converted[index] <<= 1;
-            if prev_msb_is_set {
-                converted[index] |= 0x01;
-            }
-            index -= 1;
-        }
-        converted[1] = ((converted[1] & 0x3f) << 1) | (converted[1] & 0xc0);
-        if msb_is_set {
-            converted[1] |= 0x01;
-        }
-        exponent -= 1;
-    }
-
-    exponent += 766;
-    for index in (2..converted.len()).rev() {
-        converted[index] >>= 1;
-        converted[index] |= (converted[index - 1] & 0x01) << 7;
-    }
-    converted[1] >>= 1;
-    converted[1] &= 0x0f;
-    converted[1] |= ((exponent & 0x000f) as u8) << 4;
-    converted[0] = (exponent >> 4) as u8;
-    if is_negative {
-        converted[0] |= 0x80;
+    let raw = u64::from_be_bytes([
+        source[0], source[1], source[2], source[3], source[4], source[5], source[6], source[7],
+    ]);
+    let sign_bit = raw & 0x8000_0000_0000_0000;
+    let mag = if sign_bit != 0 {
+        raw.wrapping_neg()
     } else {
-        converted[0] &= 0x7f;
+        raw
+    };
+
+    let mut mantissa = mag & 0x003f_ffff_ffff_ffff;
+    if mantissa == 0 {
+        return Ok(f64::from_bits(sign_bit));
     }
-    Ok(f64::from_be_bytes(converted))
+
+    let mut exponent = ((mag >> 54) & 0x1ff) as i32;
+    let norm_shift = mantissa.leading_zeros() - 10;
+    mantissa <<= norm_shift;
+    exponent -= norm_shift as i32;
+
+    let ieee_exp = (exponent + 766) as u64;
+    let frac = (mantissa >> 1) & 0x000f_ffff_ffff_ffff;
+    Ok(f64::from_bits(sign_bit | (ieee_exp << 52) | frac))
 }
 
 fn exact<'a>(bytes: &'a [u8], expected: usize, ty: &str) -> Result<&'a [u8], String> {
@@ -222,19 +113,6 @@ fn exact<'a>(bytes: &'a [u8], expected: usize, ty: &str) -> Result<&'a [u8], Str
         ));
     }
     Ok(bytes)
-}
-
-fn twos_complement_in_place(bytes: &mut [u8]) {
-    for byte in bytes.iter_mut() {
-        *byte = !*byte;
-    }
-    for index in (0..bytes.len()).rev() {
-        let (value, carry) = bytes[index].overflowing_add(1);
-        bytes[index] = value;
-        if !carry {
-            break;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -335,6 +213,47 @@ mod tests {
     }
 
     #[test]
+    fn decodes_modcomp_float_exponent_boundaries_and_carry_cases() {
+        let pack = |exp: u32, mantissa: u32| ((exp << 22) | mantissa).to_be_bytes();
+
+        // Exponent 107 underflows to +0.0/-0.0; 108 is smallest IEEE subnormal (2^-149).
+        assert_eq!(decode_f32(&pack(107, 0x20_0000)).unwrap().to_bits(), 0);
+        assert_eq!(
+            decode_f32(&((107_u32 << 22) | 0x20_0000).wrapping_neg().to_be_bytes())
+                .unwrap()
+                .to_bits(),
+            0x8000_0000
+        );
+        assert_eq!(decode_f32(&pack(108, 0x20_0000)).unwrap().to_bits(), 1);
+        assert_eq!(
+            decode_f32(&pack(129, 0x20_0000)).unwrap().to_bits(),
+            0x0020_0000
+        );
+        assert_eq!(
+            decode_f32(&pack(130, 0x20_0000)).unwrap().to_bits(),
+            0x0040_0000
+        );
+        assert_eq!(
+            decode_f32(&pack(131, 0x20_0000)).unwrap().to_bits(),
+            0x0080_0000
+        );
+        assert_eq!(
+            decode_f32(&pack(384, 0x3f_ffff)).unwrap().to_bits(),
+            0x7f7f_fffc
+        );
+        assert_eq!(decode_f32(&pack(385, 0x20_0000)).unwrap(), f32::INFINITY);
+        assert_eq!(
+            decode_f32(&[0x80, 0x00, 0x00, 0x01]).unwrap(),
+            f32::NEG_INFINITY
+        );
+        // 0xffff_ffff negates with carry through all 4 bytes to exp=0, mantissa=1 -> -0.0.
+        assert_eq!(
+            decode_f32(&[0xff, 0xff, 0xff, 0xff]).unwrap().to_bits(),
+            (-0.0_f32).to_bits()
+        );
+    }
+
+    #[test]
     fn decodes_modcomp_double_examples_from_casacore() {
         let mut data = [0_u8; 8];
         data[7] = 0x02;
@@ -385,6 +304,15 @@ mod tests {
             decode_f64(&[0xbf, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]).unwrap(),
             -0.25
         );
+        // Smallest non-zero ModComp double: exp=0, mantissa=1 -> 2^-310 (normal IEEE f64).
+        assert_eq!(
+            decode_f64(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]).unwrap(),
+            2_f64.powi(-310)
+        );
+        assert_eq!(
+            decode_f64(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]).unwrap(),
+            -2_f64.powi(-310)
+        );
     }
 
     #[test]
@@ -401,5 +329,15 @@ mod tests {
             assert_eq!(plus.to_bits(), 0.0f64.to_bits());
             assert_eq!(minus.to_bits(), (-0.0f64).to_bits());
         }
+    }
+
+    #[test]
+    fn rejects_wrong_slice_lengths_for_all_decoders() {
+        assert!(decode_i16(&[0]).is_err());
+        assert!(decode_u16(&[0, 1, 2]).is_err());
+        assert!(decode_i32(&[0; 3]).is_err());
+        assert!(decode_u32(&[0; 5]).is_err());
+        assert!(decode_f32(&[0; 2]).is_err());
+        assert!(decode_f64(&[0; 7]).is_err());
     }
 }

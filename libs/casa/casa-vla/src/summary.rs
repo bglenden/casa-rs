@@ -51,8 +51,8 @@ pub fn scan_disk_archive_files(paths: &[PathBuf]) -> Result<ArchiveSummary, VlaE
     let mut logical_bytes = 0_u64;
     for path in paths {
         let file_summary = scan_one(path)?;
-        logical_records += file_summary.logical_records;
-        logical_bytes += file_summary.logical_bytes;
+        logical_records = logical_records.saturating_add(file_summary.logical_records);
+        logical_bytes = logical_bytes.saturating_add(file_summary.logical_bytes);
         summaries.push(file_summary);
     }
     Ok(ArchiveSummary {
@@ -84,8 +84,8 @@ fn scan_one(path: &Path) -> Result<ArchiveFileSummary, VlaError> {
     let mut used_cda_histogram = BTreeMap::<usize, u64>::new();
 
     while let Some(record) = reader.next_record()? {
-        logical_records += 1;
-        logical_bytes += record.bytes().len() as u64;
+        logical_records = logical_records.saturating_add(1);
+        logical_bytes = logical_bytes.saturating_add(record.bytes().len() as u64);
         let rca = record.rca();
         let revision = rca
             .revision()
@@ -136,20 +136,32 @@ mod tests {
         block
     }
 
-    fn logical_record_bytes(length_bytes: usize, revision: u16, obs_day: u32) -> Vec<u8> {
+    fn logical_record_bytes(
+        length_bytes: usize,
+        revision: u16,
+        obs_day: u32,
+        n_antennas: u16,
+        used_cdas: usize,
+    ) -> Vec<u8> {
         let mut bytes = vec![0_u8; length_bytes];
         bytes[0..4].copy_from_slice(&((length_bytes / 2) as i32).to_be_bytes());
         bytes[2 * 3..2 * 3 + 2].copy_from_slice(&revision.to_be_bytes());
         bytes[2 * 4..2 * 4 + 4].copy_from_slice(&obs_day.to_be_bytes());
-        bytes[2 * 17..2 * 17 + 2].copy_from_slice(&27_u16.to_be_bytes());
+        bytes[2 * 17..2 * 17 + 2].copy_from_slice(&n_antennas.to_be_bytes());
+        for which in 0..used_cdas {
+            let offset = 2 * (which * 4 + 18);
+            bytes[offset..offset + 4].copy_from_slice(&(100_u32 + which as u32).to_be_bytes());
+        }
         bytes
     }
 
-    fn synthetic_archive_file() -> NamedTempFile {
-        let logical = logical_record_bytes(64, 26, 49_999);
-        let block = physical_block(1, 1, &logical);
+    fn synthetic_archive_file(records: &[Vec<u8>]) -> NamedTempFile {
+        let mut bytes = Vec::new();
+        for logical in records {
+            bytes.extend_from_slice(&physical_block(1, 1, logical));
+        }
         let file = NamedTempFile::new().expect("temp archive");
-        std::fs::write(file.path(), block).expect("write temp archive");
+        std::fs::write(file.path(), bytes).expect("write temp archive");
         file
     }
 
@@ -162,24 +174,56 @@ mod tests {
     }
 
     #[test]
-    fn scan_disk_archive_files_summarizes_real_archive_when_available() {
-        let file = synthetic_archive_file();
-        let path = file.path().to_path_buf();
-        let summary = scan_disk_archive_files(std::slice::from_ref(&path)).expect("scan archive");
-        assert_eq!(summary.files.len(), 1);
-        assert_eq!(summary.logical_records, summary.files[0].logical_records);
-        assert_eq!(summary.logical_bytes, summary.files[0].logical_bytes);
-        assert!(summary.logical_records > 0);
-        assert!(summary.logical_bytes > 0);
-        assert!(summary.files[0].revision_range.is_some());
-        assert!(summary.files[0].obs_day_range.is_some());
-        assert!(summary.files[0].max_antennas > 0);
-        assert!(!summary.files[0].used_cda_histogram.is_empty());
+    fn scan_disk_archive_files_summarizes_multi_record_and_multi_file_archives() {
+        let file1 = synthetic_archive_file(&[
+            logical_record_bytes(64, 26, 49_999, 25, 1),
+            logical_record_bytes(80, 28, 50_002, 27, 2),
+        ]);
+        let file2 = synthetic_archive_file(&[logical_record_bytes(64, 25, 49_990, 18, 0)]);
+        let paths = vec![file1.path().to_path_buf(), file2.path().to_path_buf()];
+        let summary = scan_disk_archive_files(&paths).expect("scan archive");
+
+        assert_eq!(summary.files.len(), 2);
+        assert_eq!(summary.logical_records, 3);
+        assert_eq!(summary.logical_bytes, 64 + 80 + 64);
+        assert_eq!(summary.files[0].logical_records, 2);
+        assert_eq!(summary.files[0].logical_bytes, 144);
+        assert_eq!(summary.files[0].revision_range, Some((26, 28)));
+        assert_eq!(summary.files[0].obs_day_range, Some((49_999, 50_002)));
+        assert_eq!(summary.files[0].max_antennas, 27);
+        assert_eq!(
+            summary.files[0].used_cda_histogram,
+            BTreeMap::from([(1, 1), (2, 1)])
+        );
+        assert_eq!(summary.files[1].revision_range, Some((25, 25)));
+        assert_eq!(summary.files[1].obs_day_range, Some((49_990, 49_990)));
+        assert_eq!(summary.files[1].max_antennas, 18);
+        assert_eq!(
+            summary.files[1].used_cda_histogram,
+            BTreeMap::from([(0, 1)])
+        );
     }
 
     #[test]
-    fn scan_disk_archive_files_from_options_propagates_vis_when_available() {
-        let file = synthetic_archive_file();
+    fn scan_disk_archive_files_handles_empty_archive_and_rejects_directories() {
+        let empty = NamedTempFile::new().expect("empty archive");
+        let summary =
+            scan_disk_archive_files(&[empty.path().to_path_buf()]).expect("scan empty archive");
+        assert_eq!(summary.logical_records, 0);
+        assert_eq!(summary.logical_bytes, 0);
+        assert_eq!(summary.files[0].revision_range, None);
+        assert_eq!(summary.files[0].obs_day_range, None);
+        assert_eq!(summary.files[0].max_antennas, 0);
+        assert!(summary.files[0].used_cda_histogram.is_empty());
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let error = scan_disk_archive_files(&[dir.path().to_path_buf()]).unwrap_err();
+        assert!(error.to_string().contains("not a regular file"));
+    }
+
+    #[test]
+    fn scan_disk_archive_files_from_options_propagates_vis() {
+        let file = synthetic_archive_file(&[logical_record_bytes(64, 26, 49_999, 27, 0)]);
         let options = ImportVlaOptions {
             archivefiles: vec![file.path().to_path_buf()],
             vis: Some(PathBuf::from("planned.ms")),

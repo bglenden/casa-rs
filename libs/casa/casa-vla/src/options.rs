@@ -117,12 +117,12 @@ impl FromStr for ImportVlaFormat {
     type Err = VlaError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
+        match value.trim().to_ascii_lowercase().as_str() {
             "msv2" => Ok(Self::Msv2),
             "msv4" => Ok(Self::Msv4),
             _ => Err(VlaError::InvalidArgument {
                 argument: "outformat",
-                message: "expected msv2 or msv4".into(),
+                message: format!("expected `msv2` or `msv4`, got `{value}`"),
             }),
         }
     }
@@ -191,12 +191,21 @@ impl ImportVlaOptions {
             argument: "frequencytol",
             message: error.to_string(),
         })?;
-        parsed
+        let value = parsed
             .get_value_in(&hz)
             .map_err(|error| VlaError::InvalidArgument {
                 argument: "frequencytol",
                 message: error.to_string(),
-            })
+            })?;
+        if !value.is_finite() || value < 0.0 {
+            return Err(VlaError::InvalidArgument {
+                argument: "frequencytol",
+                message: format!(
+                    "frequency tolerance must be finite and non-negative, got `{quantity}`"
+                ),
+            });
+        }
+        Ok(if value == 0.0 { 0.0 } else { value })
     }
 
     /// Return the configured archive files, rejecting empty input.
@@ -342,15 +351,49 @@ mod tests {
             ImportVlaOptions::parse_frequencytol("200 Hz").unwrap(),
             200.0
         );
+        assert_eq!(
+            ImportVlaOptions::parse_frequencytol("0 Hz")
+                .unwrap()
+                .to_bits(),
+            0.0_f64.to_bits()
+        );
 
-        let error = ImportVlaOptions::parse_frequencytol("bogus").unwrap_err();
+        for invalid in ["bogus", "5 m", "-100 Hz", "1e309 Hz", "1e308 MHz"] {
+            let error = ImportVlaOptions::parse_frequencytol(invalid).unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    VlaError::InvalidArgument {
+                        argument: "frequencytol",
+                        ..
+                    }
+                ),
+                "input={invalid:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn import_vla_format_trims_ignores_ascii_case_and_reports_bad_values() {
+        use super::ImportVlaFormat;
+
+        assert_eq!(
+            ImportVlaFormat::from_str(" msv2 ").unwrap(),
+            ImportVlaFormat::Msv2
+        );
+        assert_eq!(
+            ImportVlaFormat::from_str("MSV4").unwrap(),
+            ImportVlaFormat::Msv4
+        );
+        let error = ImportVlaFormat::from_str("uvfits").unwrap_err();
         assert!(matches!(
             error,
             VlaError::InvalidArgument {
-                argument: "frequencytol",
+                argument: "outformat",
                 ..
             }
         ));
+        assert!(error.to_string().contains("uvfits"));
     }
 
     #[test]
@@ -387,6 +430,8 @@ mod tests {
 
     #[test]
     fn default_vis_path_in_uses_first_archive_stem_in_cwd() {
+        use super::ImportVlaFormat;
+
         let options = ImportVlaOptions {
             archivefiles: vec![
                 PathBuf::from("/data/AG189_1_46182.76468_46183.09488.exp"),
@@ -399,5 +444,28 @@ mod tests {
             options.default_vis_path_in(Path::new("/work")).unwrap(),
             PathBuf::from("/work/AG189_1_46182.76468_46183.09488.ms")
         );
+
+        let msv4 = ImportVlaOptions {
+            outformat: ImportVlaFormat::Msv4,
+            ..options
+        };
+        assert_eq!(
+            msv4.default_vis_path_in(Path::new("/work")).unwrap(),
+            PathBuf::from("/work/AG189_1_46182.76468_46183.09488.ps.zarr")
+        );
+
+        let unusable = ImportVlaOptions {
+            archivefiles: vec![PathBuf::from("/")],
+            ..ImportVlaOptions::default()
+        };
+        assert!(matches!(
+            unusable
+                .default_vis_path_in(Path::new("/work"))
+                .unwrap_err(),
+            VlaError::InvalidArgument {
+                argument: "vis",
+                ..
+            }
+        ));
     }
 }

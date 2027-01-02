@@ -2,14 +2,14 @@
 //! Disk-based VLA logical-record reassembly.
 
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
+use crate::VlaError;
 use crate::record::{
     AntennaDataArea, CdaId, CircularPolarization, CorrelatorDataArea, RecordControlArea,
     StokesProduct, SubarrayDataArea,
 };
-use crate::{VlaError, record::invalid_record};
 
 /// Physical archive record size in bytes.
 pub const PHYSICAL_RECORD_SIZE: usize = 2048;
@@ -21,6 +21,12 @@ pub const PHYSICAL_RECORD_HEADER_SIZE: usize = 4;
 pub const PHYSICAL_RECORD_DATA_BYTES: usize = PHYSICAL_RECORD_SIZE - PHYSICAL_RECORD_HEADER_SIZE;
 /// Maximum logical-record payload accepted by the native reader.
 pub const MAX_LOGICAL_RECORD_SIZE: usize = 850_000;
+
+/// Maximum payload bytes carried by one variable-length on-disk physical record.
+const DISK_PHYSICAL_RECORD_DATA_BYTES: usize =
+    DISK_PHYSICAL_RECORD_SIZE - PHYSICAL_RECORD_HEADER_SIZE;
+/// Minimum logical-record length in bytes (the 4-byte RCA length word itself).
+const MIN_LOGICAL_RECORD_SIZE: usize = 4;
 
 /// Header at the front of each 2048-byte physical record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,11 +140,20 @@ enum PhysicalRecordMode {
 }
 
 impl VlaDiskReader<BufReader<File>> {
-    /// Open a disk archive file.
+    /// Open a disk archive file (following symlinks to regular files).
     pub fn open(path: impl AsRef<Path>) -> Result<Self, VlaError> {
         let path = path.as_ref().to_path_buf();
         let file = File::open(&path)
             .map_err(|source| VlaError::io(format!("open {}", path.display()), source))?;
+        let metadata = file
+            .metadata()
+            .map_err(|source| VlaError::io(format!("stat {}", path.display()), source))?;
+        if !metadata.is_file() {
+            return Err(VlaError::invalid_archive(
+                &path,
+                "archive path is not a regular file",
+            ));
+        }
         Ok(Self::with_physical_record_size(
             path,
             BufReader::new(file),
@@ -178,6 +193,42 @@ impl<R: Read> VlaDiskReader<R> {
         }
     }
 
+    fn parse_initial_block(
+        &self,
+        block: &[u8],
+    ) -> Result<Option<(DiskPhysicalRecordHeader, usize)>, VlaError> {
+        let header = DiskPhysicalRecordHeader::parse(block);
+        if header.current != 1 || header.total == 0 || header.total > 39 {
+            return Ok(None);
+        }
+        let logical_words = i32::from_be_bytes([block[4], block[5], block[6], block[7]]);
+        if logical_words <= 0 {
+            return Ok(None);
+        }
+        let logical_len = usize::try_from(logical_words)
+            .ok()
+            .and_then(|words| words.checked_mul(2))
+            .ok_or_else(|| {
+                VlaError::invalid_archive(
+                    &self.path,
+                    format!("logical record exceeds limit: {logical_words} words"),
+                )
+            })?;
+        if logical_len < MIN_LOGICAL_RECORD_SIZE {
+            return Err(VlaError::invalid_archive(
+                &self.path,
+                format!("logical record too short: {logical_len} bytes"),
+            ));
+        }
+        if logical_len > MAX_LOGICAL_RECORD_SIZE {
+            return Err(VlaError::invalid_archive(
+                &self.path,
+                format!("logical record exceeds limit: {logical_len} bytes"),
+            ));
+        }
+        Ok(Some((header, logical_len)))
+    }
+
     fn next_record_fixed(
         &mut self,
         physical_record_size: usize,
@@ -187,30 +238,23 @@ impl<R: Read> VlaDiskReader<R> {
                 Some(block) => block,
                 None => return Ok(None),
             };
-            let header = DiskPhysicalRecordHeader::parse(&first_block);
-            if header.current != 1 || header.total == 0 || header.total > 39 {
+            let Some((header, logical_len)) = self.parse_initial_block(&first_block)? else {
                 continue;
-            }
+            };
 
-            let logical_words = i32::from_be_bytes([
-                first_block[4],
-                first_block[5],
-                first_block[6],
-                first_block[7],
-            ]);
-            if logical_words <= 0 {
-                continue;
-            }
-            let logical_len = (logical_words as usize) * 2;
-            if logical_len > MAX_LOGICAL_RECORD_SIZE {
-                return Err(invalid_record(
+            let physical_record_data_bytes = physical_record_size - PHYSICAL_RECORD_HEADER_SIZE;
+            let max_capacity = usize::from(header.total).saturating_mul(physical_record_data_bytes);
+            if logical_len > max_capacity {
+                return Err(VlaError::invalid_archive(
                     &self.path,
-                    format!("logical record exceeds limit: {logical_len} bytes"),
+                    format!(
+                        "logical record truncated: {logical_len} bytes exceeds capacity {max_capacity} bytes across {} physical records",
+                        header.total
+                    ),
                 ));
             }
 
             let mut bytes = vec![0_u8; logical_len];
-            let physical_record_data_bytes = physical_record_size - PHYSICAL_RECORD_HEADER_SIZE;
             let first_copy = logical_len.min(physical_record_data_bytes);
             bytes[..first_copy].copy_from_slice(&first_block[4..4 + first_copy]);
             let mut written = first_copy;
@@ -219,7 +263,7 @@ impl<R: Read> VlaDiskReader<R> {
                 let block = self
                     .read_fixed_block(physical_record_size)?
                     .ok_or_else(|| {
-                        invalid_record(
+                        VlaError::invalid_archive(
                             &self.path,
                             format!(
                                 "unexpected EOF while reading logical record at block {}",
@@ -229,7 +273,7 @@ impl<R: Read> VlaDiskReader<R> {
                     })?;
                 let next_header = DiskPhysicalRecordHeader::parse(&block);
                 if next_header.current != expected || next_header.total != header.total {
-                    return Err(invalid_record(
+                    return Err(VlaError::invalid_archive(
                         &self.path,
                         format!(
                             "physical-record sequence mismatch: expected ({expected},{}) got ({},{})",
@@ -243,7 +287,7 @@ impl<R: Read> VlaDiskReader<R> {
             }
 
             if written != logical_len {
-                return Err(invalid_record(
+                return Err(VlaError::invalid_archive(
                     &self.path,
                     format!("logical record truncated: copied {written} of {logical_len} bytes"),
                 ));
@@ -263,25 +307,18 @@ impl<R: Read> VlaDiskReader<R> {
                 Some(block) => block,
                 None => return Ok(None),
             };
-            let header = DiskPhysicalRecordHeader::parse(&first_sector);
-            if header.current != 1 || header.total == 0 || header.total > 39 {
+            let Some((header, logical_len)) = self.parse_initial_block(&first_sector)? else {
                 continue;
-            }
+            };
 
-            let logical_words = i32::from_be_bytes([
-                first_sector[4],
-                first_sector[5],
-                first_sector[6],
-                first_sector[7],
-            ]);
-            if logical_words <= 0 {
-                continue;
-            }
-            let logical_len = (logical_words as usize) * 2;
-            if logical_len > MAX_LOGICAL_RECORD_SIZE {
-                return Err(invalid_record(
+            let expected_records = logical_len.div_ceil(DISK_PHYSICAL_RECORD_DATA_BYTES);
+            if usize::from(header.total) != expected_records {
+                return Err(VlaError::invalid_archive(
                     &self.path,
-                    format!("logical record exceeds limit: {logical_len} bytes"),
+                    format!(
+                        "physical-record count mismatch: header claims {} records for {logical_len} bytes (expected {expected_records})",
+                        header.total
+                    ),
                 ));
             }
 
@@ -307,7 +344,7 @@ impl<R: Read> VlaDiskReader<R> {
                 let first_sector =
                     self.read_fixed_block(PHYSICAL_RECORD_SIZE)?
                         .ok_or_else(|| {
-                            invalid_record(
+                            VlaError::invalid_archive(
                                 &self.path,
                                 format!(
                                     "unexpected EOF while reading logical record at block {}",
@@ -315,10 +352,9 @@ impl<R: Read> VlaDiskReader<R> {
                                 ),
                             )
                         })?;
-                let block = self.finish_disk_block(first_sector, record_size)?;
-                let next_header = DiskPhysicalRecordHeader::parse(&block);
+                let next_header = DiskPhysicalRecordHeader::parse(&first_sector);
                 if next_header.current != expected || next_header.total != header.total {
-                    return Err(invalid_record(
+                    return Err(VlaError::invalid_archive(
                         &self.path,
                         format!(
                             "physical-record sequence mismatch: expected ({expected},{}) got ({},{})",
@@ -326,13 +362,14 @@ impl<R: Read> VlaDiskReader<R> {
                         ),
                     ));
                 }
+                let block = self.finish_disk_block(first_sector, record_size)?;
                 let copy = remaining.min(block.len() - PHYSICAL_RECORD_HEADER_SIZE);
                 bytes[written..written + copy].copy_from_slice(&block[4..4 + copy]);
                 written += copy;
             }
 
             if written != logical_len {
-                return Err(invalid_record(
+                return Err(VlaError::invalid_archive(
                     &self.path,
                     format!("logical record truncated: copied {written} of {logical_len} bytes"),
                 ));
@@ -350,15 +387,21 @@ impl<R: Read> VlaDiskReader<R> {
         let mut block = vec![0_u8; block_size];
         let mut filled = 0;
         while filled < block_size {
-            let n = self
-                .reader
-                .read(&mut block[filled..])
-                .map_err(|source| VlaError::io("read VLA physical record", source))?;
+            let n = match self.reader.read(&mut block[filled..]) {
+                Ok(n) => n,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(source) => {
+                    return Err(VlaError::io(
+                        format!("read VLA physical record {}", self.path.display()),
+                        source,
+                    ));
+                }
+            };
             if n == 0 {
                 if filled == 0 {
                     return Ok(None);
                 }
-                return Err(invalid_record(
+                return Err(VlaError::invalid_archive(
                     &self.path,
                     format!("partial physical record: read {filled} bytes"),
                 ));
@@ -374,8 +417,10 @@ impl<R: Read> VlaDiskReader<R> {
         mut first_sector: Vec<u8>,
         total_size: usize,
     ) -> Result<Vec<u8>, VlaError> {
-        if total_size < PHYSICAL_RECORD_SIZE || !total_size.is_multiple_of(PHYSICAL_RECORD_SIZE) {
-            return Err(invalid_record(
+        if !(PHYSICAL_RECORD_SIZE..=DISK_PHYSICAL_RECORD_SIZE).contains(&total_size)
+            || !total_size.is_multiple_of(PHYSICAL_RECORD_SIZE)
+        {
+            return Err(VlaError::invalid_archive(
                 &self.path,
                 format!("invalid disk physical-record size: {total_size} bytes"),
             ));
@@ -386,7 +431,7 @@ impl<R: Read> VlaDiskReader<R> {
         let remainder = self
             .read_fixed_block(total_size - PHYSICAL_RECORD_SIZE)?
             .ok_or_else(|| {
-                invalid_record(
+                VlaError::invalid_archive(
                     &self.path,
                     format!(
                         "unexpected EOF while finishing disk physical record at block {}",
@@ -400,12 +445,15 @@ impl<R: Read> VlaDiskReader<R> {
 }
 
 fn disk_physical_record_size_for_payload(payload_bytes: usize) -> usize {
-    payload_bytes.div_ceil(PHYSICAL_RECORD_SIZE) * PHYSICAL_RECORD_SIZE
+    payload_bytes
+        .saturating_add(PHYSICAL_RECORD_HEADER_SIZE)
+        .div_ceil(PHYSICAL_RECORD_SIZE)
+        * PHYSICAL_RECORD_SIZE
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::{self, Cursor, Read};
 
     use super::*;
 
@@ -496,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn fixed_reader_reports_truncated_and_oversized_records() {
+    fn fixed_reader_reports_truncated_short_and_oversized_records() {
         let logical = logical_record_bytes(PHYSICAL_RECORD_DATA_BYTES + 10, 12, 34);
         let block1 = physical_block(1, 2, &logical[..PHYSICAL_RECORD_DATA_BYTES]);
         let error = VlaDiskReader::new("eof.xp1", Cursor::new(block1.to_vec()))
@@ -514,6 +562,21 @@ mod tests {
             .next_record()
             .unwrap_err();
         assert!(error.to_string().contains("logical record exceeds limit"));
+
+        let mut too_short = physical_block(1, 1, &[0_u8; 8]);
+        too_short[4..8].copy_from_slice(&1_i32.to_be_bytes());
+        let error = VlaDiskReader::new("short.xp1", Cursor::new(too_short.to_vec()))
+            .next_record()
+            .unwrap_err();
+        assert!(error.to_string().contains("logical record too short"));
+
+        let mut over_capacity = physical_block(1, 1, &[0_u8; 8]);
+        over_capacity[4..8]
+            .copy_from_slice(&(((PHYSICAL_RECORD_DATA_BYTES + 4) / 2) as i32).to_be_bytes());
+        let error = VlaDiskReader::new("overcap.xp1", Cursor::new(over_capacity.to_vec()))
+            .next_record()
+            .unwrap_err();
+        assert!(error.to_string().contains("logical record truncated"));
     }
 
     #[test]
@@ -534,41 +597,78 @@ mod tests {
 
     #[test]
     fn disk_variable_reader_reassembles_single_record_spanning_multiple_sectors() {
-        let logical = logical_record_bytes(PHYSICAL_RECORD_DATA_BYTES + 300, 30, 50_555);
-        let sector1 = physical_block(1, 1, &logical[..PHYSICAL_RECORD_DATA_BYTES]);
-        let mut sector2 = [0_u8; PHYSICAL_RECORD_SIZE];
-        sector2[..logical.len() - PHYSICAL_RECORD_DATA_BYTES]
-            .copy_from_slice(&logical[PHYSICAL_RECORD_DATA_BYTES..]);
+        for length in [
+            PHYSICAL_RECORD_DATA_BYTES,
+            PHYSICAL_RECORD_DATA_BYTES + 2,
+            PHYSICAL_RECORD_SIZE,
+            PHYSICAL_RECORD_DATA_BYTES + 300,
+        ] {
+            let logical = logical_record_bytes(length, 30, 50_555);
+            let total_size = disk_physical_record_size_for_payload(length);
+            let mut bytes = vec![0_u8; total_size];
+            bytes[0..2].copy_from_slice(&1_u16.to_be_bytes());
+            bytes[2..4].copy_from_slice(&1_u16.to_be_bytes());
+            bytes[4..4 + logical.len()].copy_from_slice(&logical);
 
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&sector1);
-        bytes.extend_from_slice(&sector2);
-
-        let mut reader = VlaDiskReader::with_physical_record_size(
-            "variable.xp1",
-            Cursor::new(bytes),
-            PhysicalRecordMode::DiskVariable,
-        );
-        let record = reader.next_record().unwrap().unwrap();
-        assert_eq!(record.bytes(), logical.as_slice());
-        assert_eq!(record.path(), Path::new("variable.xp1"));
+            let mut reader = VlaDiskReader::with_physical_record_size(
+                "variable.xp1",
+                Cursor::new(bytes),
+                PhysicalRecordMode::DiskVariable,
+            );
+            let record = reader.next_record().unwrap().unwrap();
+            assert_eq!(record.bytes(), logical.as_slice(), "length={length}");
+            assert_eq!(record.path(), Path::new("variable.xp1"));
+            assert!(reader.next_record().unwrap().is_none());
+        }
     }
 
     #[test]
-    fn disk_variable_reader_reports_invalid_sizes_and_missing_remainder() {
+    fn disk_variable_reader_reports_invalid_sizes_record_count_and_missing_remainder() {
         let mut reader = VlaDiskReader::with_physical_record_size(
             "invalid-size.xp1",
             Cursor::new(Vec::<u8>::new()),
             PhysicalRecordMode::DiskVariable,
         );
-        let error = reader
-            .finish_disk_block(vec![0_u8; PHYSICAL_RECORD_SIZE], PHYSICAL_RECORD_SIZE + 1)
-            .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("invalid disk physical-record size")
-        );
+        for bad_size in [
+            0,
+            PHYSICAL_RECORD_SIZE + 1,
+            DISK_PHYSICAL_RECORD_SIZE + PHYSICAL_RECORD_SIZE,
+        ] {
+            let error = reader
+                .finish_disk_block(vec![0_u8; PHYSICAL_RECORD_SIZE], bad_size)
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("invalid disk physical-record size"),
+                "bad_size={bad_size}: {error}"
+            );
+        }
+
+        // Single physical record claiming more payload than 13 sectors can hold.
+        let mut too_big_for_one = physical_block(1, 1, &[0_u8; 8]);
+        too_big_for_one[4..8]
+            .copy_from_slice(&(((DISK_PHYSICAL_RECORD_DATA_BYTES + 2) / 2) as i32).to_be_bytes());
+        let error = VlaDiskReader::with_physical_record_size(
+            "bad-total.xp1",
+            Cursor::new(too_big_for_one.to_vec()),
+            PhysicalRecordMode::DiskVariable,
+        )
+        .next_record()
+        .unwrap_err();
+        assert!(error.to_string().contains("physical-record count mismatch"));
+
+        // Two physical records claimed for a 64-byte logical record (would leave remaining=0).
+        let mut too_many = physical_block(1, 2, &logical_record_bytes(64, 26, 49_999));
+        too_many[2..4].copy_from_slice(&2_u16.to_be_bytes());
+        let error = VlaDiskReader::with_physical_record_size(
+            "too-many.xp1",
+            Cursor::new(too_many.to_vec()),
+            PhysicalRecordMode::DiskVariable,
+        )
+        .next_record()
+        .unwrap_err();
+        assert!(error.to_string().contains("physical-record count mismatch"));
 
         let logical = logical_record_bytes(PHYSICAL_RECORD_DATA_BYTES + 10, 22, 44);
         let sector1 = physical_block(1, 1, &logical[..PHYSICAL_RECORD_DATA_BYTES]);
@@ -586,8 +686,8 @@ mod tests {
     }
 
     #[test]
-    fn disk_variable_reader_reports_sequence_mismatch_for_followup_records() {
-        let logical = logical_record_bytes(DISK_PHYSICAL_RECORD_SIZE + 10, 21, 88);
+    fn disk_variable_reader_reports_sequence_mismatch_before_reading_remainder() {
+        let logical = logical_record_bytes(DISK_PHYSICAL_RECORD_SIZE + 4_000, 21, 88);
         let mut first_record = vec![0_u8; DISK_PHYSICAL_RECORD_SIZE];
         let first_sector = physical_block(1, 2, &logical[..PHYSICAL_RECORD_DATA_BYTES]);
         let first_record_remainder = DISK_PHYSICAL_RECORD_SIZE - PHYSICAL_RECORD_SIZE;
@@ -597,13 +697,13 @@ mod tests {
                 [PHYSICAL_RECORD_DATA_BYTES..PHYSICAL_RECORD_DATA_BYTES + first_record_remainder],
         );
 
-        let mut second_record = vec![0_u8; DISK_PHYSICAL_RECORD_SIZE];
+        // Only supply the first sector of the second record so sequence mismatch
+        // must be detected before trying to finish the remaining sectors.
         let bad_second = physical_block(3, 2, &[0_u8; PHYSICAL_RECORD_DATA_BYTES]);
-        second_record[..PHYSICAL_RECORD_SIZE].copy_from_slice(&bad_second);
 
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&first_record);
-        bytes.extend_from_slice(&second_record);
+        bytes.extend_from_slice(&bad_second);
 
         let mut reader = VlaDiskReader::with_physical_record_size(
             "variable-mismatch.xp1",
@@ -619,14 +719,85 @@ mod tests {
     }
 
     #[test]
-    fn disk_physical_record_size_rounds_up_to_sector_multiple() {
+    fn disk_physical_record_size_accounts_for_header_and_rounds_to_sector_multiple() {
         assert_eq!(
             disk_physical_record_size_for_payload(1),
             PHYSICAL_RECORD_SIZE
         );
         assert_eq!(
+            disk_physical_record_size_for_payload(PHYSICAL_RECORD_DATA_BYTES),
+            PHYSICAL_RECORD_SIZE
+        );
+        assert_eq!(
+            disk_physical_record_size_for_payload(PHYSICAL_RECORD_DATA_BYTES + 2),
+            PHYSICAL_RECORD_SIZE * 2
+        );
+        assert_eq!(
+            disk_physical_record_size_for_payload(PHYSICAL_RECORD_SIZE),
+            PHYSICAL_RECORD_SIZE * 2
+        );
+        assert_eq!(
             disk_physical_record_size_for_payload(PHYSICAL_RECORD_SIZE + 1),
             PHYSICAL_RECORD_SIZE * 2
         );
+        assert_eq!(
+            disk_physical_record_size_for_payload(DISK_PHYSICAL_RECORD_DATA_BYTES),
+            DISK_PHYSICAL_RECORD_SIZE
+        );
+    }
+
+    #[test]
+    fn open_rejects_directories_and_follows_regular_file_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = VlaDiskReader::open(dir.path())
+            .err()
+            .expect("directory must fail");
+        assert!(error.to_string().contains("not a regular file"));
+
+        let archive = dir.path().join("real.xp1");
+        let logical = logical_record_bytes(64, 26, 49_999);
+        std::fs::write(&archive, physical_block(1, 1, &logical)).unwrap();
+
+        #[cfg(unix)]
+        {
+            let link_file = dir.path().join("link.xp1");
+            std::os::unix::fs::symlink(&archive, &link_file).unwrap();
+            let mut reader = VlaDiskReader::open(&link_file).unwrap();
+            assert_eq!(reader.next_record().unwrap().unwrap().bytes(), logical);
+
+            let link_dir = dir.path().join("link-dir");
+            std::os::unix::fs::symlink(dir.path(), &link_dir).unwrap();
+            let err = VlaDiskReader::open(&link_dir)
+                .err()
+                .expect("dir symlink must fail");
+            assert!(err.to_string().contains("not a regular file"));
+        }
+    }
+
+    #[test]
+    fn read_fixed_block_retries_interrupted_reads() {
+        struct InterruptedOnce<R> {
+            inner: R,
+            interrupted: bool,
+        }
+
+        impl<R: Read> Read for InterruptedOnce<R> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(io::Error::new(ErrorKind::Interrupted, "signal"));
+                }
+                self.inner.read(buf)
+            }
+        }
+
+        let logical = logical_record_bytes(64, 26, 49_999);
+        let block = physical_block(1, 1, &logical);
+        let reader = InterruptedOnce {
+            inner: Cursor::new(block.to_vec()),
+            interrupted: false,
+        };
+        let mut disk_reader = VlaDiskReader::new("eintr.xp1", reader);
+        assert_eq!(disk_reader.next_record().unwrap().unwrap().bytes(), logical);
     }
 }

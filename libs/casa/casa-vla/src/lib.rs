@@ -17,8 +17,8 @@
 //!
 //! - task-style option types mirroring CASA `importvla`
 //! - logical-record reassembly for VLA disk export files
-//! - Record Control Area (RCA) decoding
-//! - archive scan summaries suitable for later importer planning/parity work
+//! - ModComp numeric decoding and RCA/SDA/ADA/CDA/baseline record views
+//! - archive scan summaries and native disk-to-MSv2/MSv4 import workflows
 //!
 //! </details>
 
