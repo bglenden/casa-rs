@@ -108,7 +108,8 @@ impl VisibilityPolarization {
             let pol_id = usize::try_from(descriptions.polarization_id(id)?)
                 .map_err(|_| input("negative POLARIZATION_ID"))?;
             let codes = polarization.corr_type(pol_id)?;
-            plans.insert(id as i32, Conversion::new(&codes, &types));
+            let id = i32::try_from(id).map_err(|_| input("DATA_DESCRIPTION row exceeds i32"))?;
+            plans.insert(id, Conversion::new(&codes, &types));
         }
         Ok(Self {
             project: Projection::Converted {
@@ -280,10 +281,15 @@ impl VisibilityPolarization {
             ));
         };
         let width = types.len();
-        let [_, channels, _] = flags.shape() else {
+        let &[in_corr, channels, rows] = flags.shape() else {
             return Err(input("polarization averaging requires a FLAG cube"));
         };
-        let row_size = width * channels;
+        if weights.shape() != [in_corr, rows] {
+            return Err(input(
+                "WEIGHT does not match the polarization averaging axes",
+            ));
+        }
+        let row_size = super::baseline_axis::element_count(&[width, channels])?;
         if row_size == 0 {
             return Err(input(
                 "polarization averaging requires nonempty correlation and channel axes",
@@ -293,10 +299,10 @@ impl VisibilityPolarization {
         let weights = project_rows(&weights, ids, width, plans, Conversion::append_weights)?;
         let flags_mem = flags
             .as_slice_memory_order_mut()
-            .expect("projected flags are contiguous");
+            .ok_or_else(|| input("projected flags are not contiguous"))?;
         let weights_mem = weights
             .as_slice_memory_order()
-            .expect("projected weights are contiguous");
+            .ok_or_else(|| input("projected weights are not contiguous"))?;
         for (row_flags, row_weights) in flags_mem
             .chunks_exact_mut(row_size)
             .zip(weights_mem.chunks_exact(width))
@@ -358,16 +364,20 @@ fn project_rows<T: Copy, P>(
     let memory = values
         .as_slice_memory_order()
         .ok_or_else(|| input("visibility correlation array is not contiguous"))?;
-    let cells_per_row = shape[1..shape.len() - 1].iter().product::<usize>();
+    let cells_per_row = super::baseline_axis::element_count(&shape[1..shape.len() - 1])?;
+    let row_stride = input_width
+        .checked_mul(cells_per_row)
+        .ok_or_else(|| input("visibility shape is too large"))?;
     shape[0] = width;
-    let mut output = Vec::with_capacity(super::baseline_axis::element_count(&shape)?);
+    let total = super::baseline_axis::element_count(&shape)?;
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(total)
+        .map_err(|_| input("cannot allocate polarization-projected visibility array"))?;
     if cells_per_row == 0 {
         return shaped(&shape, output);
     }
-    for (&id, row) in ids
-        .iter()
-        .zip(memory.chunks_exact(input_width * cells_per_row))
-    {
+    for (&id, row) in ids.iter().zip(memory.chunks_exact(row_stride)) {
         let plan = plans.get(&id).ok_or_else(|| missing_description(id))?;
         for samples in row.chunks_exact(input_width) {
             project(plan, samples, &mut output)?;
@@ -380,4 +390,70 @@ fn missing_description(id: i32) -> casa_ms::MsError {
     input(format!(
         "no polarization selection for data description {id}"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+    use casa_tables::{ColumnSchema, Table, TableSchema};
+
+    use super::*;
+    use crate::tool_visibility::{VisibilityChannels, VisibilityReadOptions, read_tool_visibility};
+
+    #[test]
+    fn averaging_inputs_rejects_mismatched_weight_rank() {
+        let plan = VisibilityPolarization::legacy_selected(1, &[5, 8], vec![StokesType::I]);
+        let flags = ArrayValue::Bool(shaped(&[2, 4, 1], vec![false; 8]).unwrap());
+        let bad_weights = ArrayValue::Float32(shaped(&[2, 2, 1], vec![1.0; 4]).unwrap());
+        let err = plan.averaging_inputs(flags, bad_weights, &[0]).unwrap_err();
+        assert!(err.to_string().contains("WEIGHT"), "{err}");
+    }
+
+    #[test]
+    fn empty_correlation_flag_row_channel_averaging_does_not_panic() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("DATA_DESC_ID", PrimitiveType::Int32),
+            ColumnSchema::array_fixed("FLAG", PrimitiveType::Bool, vec![2, 4]),
+            ColumnSchema::scalar("TIME", PrimitiveType::Float64),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema_memory(schema);
+        for _ in 0..2 {
+            table
+                .add_row(RecordValue::new(vec![
+                    RecordField::new("DATA_DESC_ID", Value::Scalar(ScalarValue::Int32(0))),
+                    RecordField::new(
+                        "FLAG",
+                        Value::Array(ArrayValue::Bool(shaped(&[2, 4], vec![false; 8]).unwrap())),
+                    ),
+                    RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(100.0))),
+                ]))
+                .unwrap();
+        }
+        let pol = VisibilityPolarization::stored(vec![ToolCorrelationSelection {
+            description_id: 0,
+            indices: Vec::new(),
+            types: Vec::new(),
+        }]);
+        let channels = VisibilityChannels::new(2, 0, 2, 2, 4).unwrap();
+        let record = read_tool_visibility(
+            &table,
+            &[],
+            None,
+            &[0, 1],
+            &["flag_row".to_owned()],
+            None,
+            VisibilityReadOptions {
+                channels: Some(channels),
+                polarization: Some(&pol),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let Some(Value::Array(ArrayValue::Bool(flags))) = record.get("flag_row") else {
+            panic!("expected flag_row");
+        };
+        assert_eq!(flags.shape(), &[2]);
+        assert!(flags.iter().all(|&flagged| flagged));
+    }
 }

@@ -103,7 +103,7 @@ impl VisibilityChannels {
                 if self.width == 1 {
                     widths[span.start]
                 } else {
-                    (widths[self.first] + widths[last]) * 0.5
+                    (widths[span.start] + widths[last]) * 0.5
                         + (frequencies[last] - frequencies[span.start]).abs()
                 }
             })
@@ -139,7 +139,7 @@ impl VisibilityChannels {
             .map(|weights| weights.view(correlations, channels, rows))
             .transpose()?;
         let flags = memory(flags)?;
-        let plane = correlations * channels;
+        let plane = element_count(&[correlations, channels])?;
         self.map_bins(values, |row, samples, correlations, correlation, span| {
             let mut sum = T::default();
             let mut total = 0.0;
@@ -171,9 +171,10 @@ impl VisibilityChannels {
         self.check_bounds(channels)?;
         let weights = weights.view(correlations, channels, rows)?;
         let memory = memory(flags)?;
+        let plane = element_count(&[correlations, channels])?;
         let shape = [correlations, rows];
         let mut result = filled(element_count(&shape)?, 0.0)?;
-        for (row, samples) in memory.chunks_exact(correlations * channels).enumerate() {
+        for (row, samples) in memory.chunks_exact(plane).enumerate() {
             for correlation in 0..correlations {
                 let bins = self.ranges().map(|span| {
                     let mut sums = [0.0, 0.0];
@@ -214,15 +215,13 @@ impl VisibilityChannels {
     ) -> MsResult<ArrayD<R>> {
         let [correlations, channels, rows] = cube_shape(values)?;
         self.check_bounds(channels)?;
+        let plane = element_count(&[correlations, channels])?;
         let shape = [correlations, self.count, rows];
         let mut output = Vec::new();
         output
             .try_reserve_exact(element_count(&shape)?)
             .map_err(|_| input("cannot allocate channel-selected visibility array"))?;
-        for (row, samples) in memory(values)?
-            .chunks_exact(correlations * channels)
-            .enumerate()
-        {
+        for (row, samples) in memory(values)?.chunks_exact(plane).enumerate() {
             for span in self.ranges() {
                 for correlation in 0..correlations {
                     output.push(evaluate(
@@ -286,7 +285,7 @@ impl ChannelWeights {
         let channels = if self.spectral { channels } else { 1 };
         Ok(WeightView {
             values: memory(&self.values)?,
-            width: correlations * channels,
+            width: element_count(&[correlations, channels])?,
             spectral: self.spectral,
         })
     }
@@ -458,5 +457,15 @@ mod tests {
         assert!(VisibilityChannels::new(0, 0, 1, 1, 4).is_none());
         assert!(VisibilityChannels::new(1, 0, 0, 1, 4).is_none());
         assert!(VisibilityChannels::new(i64::MAX, 0, 1, 4, 4).is_none());
+    }
+
+    #[test]
+    fn legacy_resolution_uses_each_bins_starting_channel_width() {
+        let view = VisibilityChannels::new(2, 0, 2, 2, 4).unwrap();
+        let freqs = [1.0e9, 1.0e9 + 1500.0, 1.0e9 + 5000.0, 1.0e9 + 12500.0];
+        let widths = [1000.0, 2000.0, 5000.0, 10000.0];
+        let resolved = view.legacy_resolution(&freqs, &widths).unwrap();
+        // Bin 0: (1000 + 2000)/2 + 1500 = 3000; Bin 1: (5000 + 10000)/2 + 7500 = 15000.
+        assert_eq!(resolved, vec![3000.0, 15000.0]);
     }
 }
