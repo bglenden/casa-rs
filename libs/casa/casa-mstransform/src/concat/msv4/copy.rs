@@ -13,6 +13,7 @@ use casa_observation::{
 use ndarray::ArrayView3;
 use num_complex::Complex32;
 
+use super::super::invalid;
 use super::{PartitionSpec, scan_intents_key};
 
 #[expect(
@@ -31,7 +32,12 @@ pub(super) fn write_remapped_batches(
     field_map: &[FieldId],
     out_scan_lookup: &BTreeMap<(i32, Vec<String>), ScanId>,
 ) -> Result<usize, ObservationError> {
-    let primary = &batches[0];
+    let primary = batches
+        .first()
+        .ok_or_else(|| invalid("concat batch tuple has no primary data group"))?;
+    if in_entry.data_group("base").is_none() || primary.group.entry.name != "base" {
+        return Err(invalid("concat input partition lacks base data group"));
+    }
     let times = primary.times();
     let samples = primary.samples();
     let channels = primary.channel_count();
@@ -47,16 +53,28 @@ pub(super) fn write_remapped_batches(
     let mut next_read = 0usize;
     for group in out_groups {
         if in_entry.data_group(group).is_some() {
+            if next_read >= batches.len() {
+                return Err(invalid("concat batch tuple missing expected data group"));
+            }
             read_index_for_group.insert(group.as_str(), Some(next_read));
             next_read += 1;
         } else if group == "corrected" {
             read_index_for_group.insert(group.as_str(), Some(0));
-        } else {
+        } else if group == "model" {
             read_index_for_group.insert(group.as_str(), None);
+        } else {
+            return Err(invalid(format!(
+                "concat input partition lacks required data group {group}"
+            )));
         }
     }
 
     let time_offsets = primary.time.offsets_s();
+    if time_offsets.len() < times || primary.field.len() < times {
+        return Err(invalid(
+            "concat batch time or field axis shorter than batch times",
+        ));
+    }
     let mut buffers = Vec::with_capacity(out_groups.len());
     for (dg_idx, group_name) in out_groups.iter().enumerate() {
         let mut buf = BatchBuffers::default();
@@ -90,60 +108,92 @@ pub(super) fn write_remapped_batches(
         let mut fill = buf.begin(header, out_catalogue)?;
         let arrays = fill.arrays();
         if let Some(src_idx) = read_index_for_group[group_name.as_str()] {
-            copy_values(
-                batches[src_idx]
-                    .group
-                    .values
-                    .expect("requested values role"),
-                &mut arrays.values,
-            );
+            let values = batches[src_idx]
+                .group
+                .values
+                .ok_or_else(|| invalid("concat batch missing requested visibilities"))?;
+            copy_values(values, &mut arrays.values);
         } else {
             fill_initial_model(
                 &mut arrays.values,
                 &out_catalogue.partition(spec.out_partition).correlations,
                 samples,
                 channels,
-            );
+            )?;
         }
-        arrays.time_offsets_s.resize(times, 0.0);
-        for (t, slot) in arrays.time_offsets_s.iter_mut().enumerate() {
-            *slot = time_offsets[t];
-        }
-        arrays.field.resize(times, FieldId(0));
-        for (t, slot) in arrays.field.iter_mut().enumerate() {
-            *slot = field_map[primary.field[t].0 as usize];
+        arrays.time_offsets_s.clear();
+        arrays
+            .time_offsets_s
+            .extend(time_offsets.iter().take(times).copied());
+        arrays.field.clear();
+        arrays.field.reserve(times);
+        for t in 0..times {
+            let mapped = field_map
+                .get(primary.field[t].0 as usize)
+                .copied()
+                .ok_or_else(|| invalid("concat batch field ID is out of range"))?;
+            arrays.field.push(mapped);
         }
         if dg_idx == 0 {
-            copy_flags(
-                primary.group.flags.expect("requested flags role"),
-                &mut arrays.flags,
-            );
+            let flags = primary
+                .group
+                .flags
+                .ok_or_else(|| invalid("concat batch missing requested flags"))?;
+            let weights = primary
+                .group
+                .weights
+                .ok_or_else(|| invalid("concat batch missing requested weights"))?;
+            let uvw = primary
+                .group
+                .uvw
+                .ok_or_else(|| invalid("concat batch missing requested UVW"))?;
+            copy_flags(flags, &mut arrays.flags);
             copy_scaled_weights(
-                primary.group.weights.expect("requested weights role"),
+                weights,
                 weight_scale,
                 per_channel_weights,
                 &mut arrays.weights,
-            );
-            copy_uvw(
-                primary.group.uvw.expect("requested uvw role"),
-                &mut arrays.uvw,
-            );
+            )?;
+            copy_uvw(uvw, &mut arrays.uvw);
             if let Some(centroid) = timing.centroid {
                 let centroid_offsets = centroid.offsets_s();
-                arrays.centroid_offsets_s.resize(samples, 0.0);
-                for (s, slot) in arrays.centroid_offsets_s.iter_mut().enumerate() {
-                    *slot = centroid_offsets[s];
+                if centroid_offsets.len() < samples {
+                    return Err(invalid(
+                        "concat batch time centroid axis shorter than batch samples",
+                    ));
                 }
+                arrays.centroid_offsets_s.clear();
+                arrays
+                    .centroid_offsets_s
+                    .extend(centroid_offsets.iter().take(samples).copied());
             }
             copy_shared(timing.interval_s, samples, &mut arrays.interval_s);
             copy_shared(timing.exposure_s, samples, &mut arrays.exposure_s);
-            arrays.scan.resize(times, ScanId(0));
-            let in_scans = primary.scan.expect("requested scan role");
-            for (t, slot) in arrays.scan.iter_mut().enumerate() {
-                let orig = &in_cat.scans[in_scans[t].0 as usize];
-                let num = orig.number.expect("checked scan number") + spec.scan_offset;
+            let in_scans = primary
+                .scan
+                .ok_or_else(|| invalid("concat batch missing requested scan"))?;
+            if in_scans.len() < times {
+                return Err(invalid("concat batch scan axis shorter than batch times"));
+            }
+            arrays.scan.clear();
+            arrays.scan.reserve(times);
+            for t in 0..times {
+                let orig = in_cat
+                    .scans
+                    .get(in_scans[t].0 as usize)
+                    .ok_or_else(|| invalid("concat batch scan ID is out of range"))?;
+                let base = orig.number.ok_or_else(|| {
+                    invalid("a scan without a casacore number cannot be offset in concat")
+                })?;
+                let num = base
+                    .checked_add(spec.scan_offset)
+                    .ok_or_else(|| invalid("offset scan number overflows i32"))?;
                 let key = (num, scan_intents_key(orig, in_entry));
-                *slot = out_scan_lookup[&key];
+                let mapped = out_scan_lookup
+                    .get(&key)
+                    .copied()
+                    .ok_or_else(|| invalid(format!("missing remapped scan {num}")))?;
+                arrays.scan.push(mapped);
             }
         }
         fill.finish()?;
@@ -151,8 +201,8 @@ pub(super) fn write_remapped_batches(
     }
     let out_batches: Vec<VisibilityBatch<'_>> = buffers
         .iter()
-        .map(|b| b.batch().expect("filled batch"))
-        .collect();
+        .map(|b| b.batch().ok_or_else(|| invalid("unfilled concat batch")))
+        .collect::<Result<_, _>>()?;
     writer.write_groups(&out_batches)?;
     Ok(samples)
 }
@@ -181,7 +231,7 @@ fn copy_scaled_weights(
     scale: f32,
     per_channel: bool,
     out: &mut Vec<f32>,
-) {
+) -> Result<(), ObservationError> {
     out.clear();
     if per_channel {
         out.extend(
@@ -189,8 +239,14 @@ fn copy_scaled_weights(
                 .map(|&w| if w.is_finite() { w * scale } else { w }),
         );
     } else {
-        let (samples, _, corrs) = view.dim();
-        out.reserve(samples * corrs);
+        let (samples, channels, corrs) = view.dim();
+        if samples > 0 && corrs > 0 && channels == 0 {
+            return Err(invalid("concat weight view has zero channels"));
+        }
+        let len = samples
+            .checked_mul(corrs)
+            .ok_or_else(|| invalid("concat weight buffer size overflows usize"))?;
+        out.reserve(len);
         for s in 0..samples {
             for c in 0..corrs {
                 let w = view[[s, 0, c]];
@@ -198,6 +254,7 @@ fn copy_scaled_weights(
             }
         }
     }
+    Ok(())
 }
 
 fn copy_uvw(uvw: casa_core::measures::UvwView<'_>, out: &mut Vec<f64>) {
@@ -225,14 +282,65 @@ fn fill_initial_model(
     corrs: &[casa_core::Correlation],
     samples: usize,
     channels: usize,
-) {
+) -> Result<(), ObservationError> {
     let proto: Vec<Complex32> = corrs
         .iter()
         .map(|c| initial_model_visibility(c.casacore_code()))
         .collect();
+    let count = samples
+        .checked_mul(channels)
+        .ok_or_else(|| invalid("concat model sample count overflows usize"))?;
+    let total = count
+        .checked_mul(corrs.len())
+        .ok_or_else(|| invalid("concat model buffer size overflows usize"))?;
     out.clear();
-    out.reserve(samples * channels * corrs.len());
-    for _ in 0..(samples * channels) {
+    out.reserve(total);
+    for _ in 0..count {
         out.extend_from_slice(&proto);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::Array3;
+
+    #[test]
+    fn copy_scaled_weights_scales_finite_and_preserves_padding_nan() {
+        let arr = Array3::from_shape_vec(
+            (2, 2, 2),
+            vec![
+                1.0,
+                f32::NAN,
+                1.0,
+                f32::NAN,
+                2.0,
+                f32::INFINITY,
+                2.0,
+                f32::INFINITY,
+            ],
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        copy_scaled_weights(arr.view(), 3.0, true, &mut out).unwrap();
+        assert_eq!(out[0], 3.0);
+        assert!(out[1].is_nan());
+        assert_eq!(out[4], 6.0);
+        assert!(out[5].is_infinite());
+
+        copy_scaled_weights(arr.view(), 0.5, false, &mut out).unwrap();
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[0], 0.5);
+        assert!(out[1].is_nan());
+        assert_eq!(out[2], 1.0);
+        assert!(out[3].is_infinite());
+    }
+
+    #[test]
+    fn copy_scaled_weights_rejects_zero_channel_broadcast_view() {
+        let arr = Array3::<f32>::zeros((1, 0, 2));
+        let mut out = Vec::new();
+        assert!(copy_scaled_weights(arr.view(), 2.0, false, &mut out).is_err());
     }
 }

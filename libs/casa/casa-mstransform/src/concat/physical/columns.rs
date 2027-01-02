@@ -100,9 +100,36 @@ pub(super) fn validated_union(sources: &[Source<'_>]) -> Result<[bool; 2], Obser
             }
         }
     }
+    for name in [
+        "SYSCAL",
+        "WEATHER",
+        "GAIN_CURVE",
+        "PHASE_CAL",
+        "EARTH_ORIENTATION",
+    ] {
+        if subtable_row_count(&sources[0], name)? != 0 {
+            continue;
+        }
+        for source in &sources[1..] {
+            if subtable_row_count(source, name)? != 0 {
+                return Err(invalid(format!(
+                    "cannot preserve donor {name} in physical concat (#2782)"
+                )));
+            }
+        }
+    }
     Ok(std::array::from_fn(|i| {
         sources.iter().any(|s| scratch(&s.main)[i])
     }))
+}
+
+fn subtable_row_count(source: &Source<'_>, name: &str) -> Result<usize, ObservationError> {
+    if !matches!(source.main.keywords().get(name), Some(Value::TableRef(_))) {
+        return Ok(0);
+    }
+    Ok(casa_ms::held_subtable_reader(&source.path().join(name))
+        .map_err(storage)?
+        .row_count())
 }
 
 fn first_defined(table: &Table, name: &str) -> Result<bool, ObservationError> {
@@ -196,9 +223,8 @@ pub(super) fn scale(path: &Path, scale: f32) -> Result<(), ObservationError> {
     for name in ["WEIGHT", "SIGMA", "WEIGHT_SPECTRUM", "SIGMA_SPECTRUM"] {
         let factor = weight_factor(name, scale);
         let is_2d = matches!(name, "WEIGHT_SPECTRUM" | "SIGMA_SPECTRUM");
-        let patched = try_scale_column_chunked(path, name, row_count, factor, is_2d)?;
-        if !patched {
-            scale_column_replacement(path, name, row_count, factor)?;
+        if let Some(start_row) = try_scale_column_chunked(path, name, row_count, factor, is_2d)? {
+            scale_column_replacement(path, name, row_count, factor, start_row)?;
         }
     }
     Ok(())
@@ -234,22 +260,29 @@ fn uniform_defined_shape(
     Ok(uniform)
 }
 
+/// Scales `name` in place in bounded chunks when stored as uniform tiled cells.
+/// Returns `Ok(None)` when finished (or absent), or `Ok(Some(start_row))` when
+/// rows `0..start_row` are already scaled on disk and `start_row..row_count`
+/// must finish via column replacement without double-scaling `0..start_row`.
 fn try_scale_column_chunked(
     path: &Path,
     name: &str,
     row_count: usize,
     factor: f32,
     is_2d: bool,
-) -> Result<bool, ObservationError> {
+) -> Result<Option<usize>, ObservationError> {
     let mut table = Table::open(TableOptions::new(path)).map_err(storage)?;
     if !table.schema().is_some_and(|s| s.contains_column(name)) {
-        return Ok(true);
+        return Ok(None);
     }
     let rank = if is_2d { 2 } else { 1 };
     let Some(shape) = uniform_defined_shape(&table, name, row_count, rank)? else {
-        return Ok(false);
+        return Ok(Some(0));
     };
-    let elems_per_row: usize = shape.iter().product();
+    let elems_per_row = shape
+        .iter()
+        .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
+        .ok_or_else(|| invalid(format!("{name} cell shape overflows usize")))?;
     let row_bytes = elems_per_row.saturating_mul(size_of::<f32>()).max(1);
     let chunk_rows = (SCALE_TARGET_BYTES / row_bytes).clamp(1, SHAPE_SCAN_ROWS);
     let mut buf = Vec::new();
@@ -259,6 +292,10 @@ fn try_scale_column_chunked(
         let end = row_count.min(start + chunk_rows);
         rows.clear();
         rows.extend(start..end);
+        let expected_len = rows
+            .len()
+            .checked_mul(elems_per_row)
+            .ok_or_else(|| invalid(format!("{name} chunk buffer size overflows usize")))?;
         let ok = if is_2d {
             let cell_shape = [shape[0], shape[1]];
             let read = table
@@ -274,21 +311,14 @@ fn try_scale_column_chunked(
                 })
                 .map_err(storage)?;
             let Some(got) = read else {
-                return if start == 0 {
-                    Ok(false)
-                } else {
-                    Err(invalid(format!("{name} lost uniform shape during scaling")))
-                };
+                return Ok(Some(start));
             };
             if got.row_count != rows.len()
                 || got.axis0_count != cell_shape[0]
                 || got.channel_count != cell_shape[1]
+                || buf.len() != expected_len
             {
-                return if start == 0 {
-                    Ok(false)
-                } else {
-                    Err(invalid(format!("{name} shape changed during scaling")))
-                };
+                return Ok(Some(start));
             }
             for x in &mut buf {
                 *x *= factor;
@@ -310,12 +340,11 @@ fn try_scale_column_chunked(
                     )
                 })
                 .map_err(storage)?;
-            if got.row_count != rows.len() || got.axis0_count != cell_len {
-                return if start == 0 {
-                    Ok(false)
-                } else {
-                    Err(invalid(format!("{name} shape changed during scaling")))
-                };
+            if got.row_count != rows.len()
+                || got.axis0_count != cell_len
+                || buf.len() != expected_len
+            {
+                return Ok(Some(start));
             }
             for x in &mut buf {
                 *x *= factor;
@@ -327,14 +356,10 @@ fn try_scale_column_chunked(
                 .map_err(storage)?
         };
         if !ok {
-            return if start == 0 {
-                Ok(false)
-            } else {
-                Err(invalid(format!("{name} patch failed mid-column")))
-            };
+            return Ok(Some(start));
         }
     }
-    Ok(true)
+    Ok(None)
 }
 
 fn scale_column_replacement(
@@ -342,6 +367,7 @@ fn scale_column_replacement(
     name: &str,
     row_count: usize,
     factor: f32,
+    start_row: usize,
 ) -> Result<(), ObservationError> {
     let mut lock = TableWriteLock::acquire_to_reread(path, 1).map_err(storage)?;
     let table = Table::open(TableOptions::new(path)).map_err(storage)?;
@@ -357,10 +383,12 @@ fn scale_column_replacement(
         return lock.release().map_err(storage);
     }
     let mut output = Vec::with_capacity(cells.len());
-    for cell in cells {
+    for (row, cell) in cells.into_iter().enumerate() {
         output.push(match cell {
             Some(ArrayValue::Float32(mut a)) => {
-                a.mapv_inplace(|x| x * factor);
+                if row >= start_row {
+                    a.mapv_inplace(|x| x * factor);
+                }
                 Some(Value::Array(ArrayValue::Float32(a)))
             }
             None => None,
@@ -375,4 +403,62 @@ fn scale_column_replacement(
     edit.synchronize().map_err(storage)?;
     drop(edit);
     lock.release().map_err(storage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::{PrimitiveType, RecordField, RecordValue};
+    use casa_tables::{ColumnSchema, TableSchema};
+    use ndarray::{ArrayD, IxDyn};
+
+    #[test]
+    fn scale_column_replacement_respects_start_row_without_double_scaling() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("weights.tab");
+        let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+            "WEIGHT",
+            PrimitiveType::Float32,
+            Some(1),
+        )])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        for val in [10.0_f32, 20.0, 3.0, 4.0] {
+            table
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "WEIGHT",
+                    Value::Array(ArrayValue::Float32(
+                        ArrayD::from_shape_vec(IxDyn(&[2]), vec![val, val + 1.0]).unwrap(),
+                    )),
+                )]))
+                .unwrap();
+        }
+        table.save(TableOptions::new(&path)).unwrap();
+
+        // Rows 0..2 simulate already-patched prefix; only rows 2..4 should scale by 5.0.
+        scale_column_replacement(&path, "WEIGHT", 4, 5.0, 2).unwrap();
+
+        let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        let cells = reopened
+            .column_accessor("WEIGHT")
+            .unwrap()
+            .array_cells_owned_uncached(&[0, 1, 2, 3])
+            .unwrap();
+        let got: Vec<Vec<f32>> = cells
+            .into_iter()
+            .map(|c| match c.unwrap() {
+                ArrayValue::Float32(a) => a.into_raw_vec_and_offset().0,
+                other => panic!("expected Float32, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                vec![10.0, 11.0],
+                vec![20.0, 21.0],
+                vec![15.0, 20.0],
+                vec![20.0, 25.0],
+            ]
+        );
+    }
 }

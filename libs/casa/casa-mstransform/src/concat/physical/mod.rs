@@ -16,7 +16,7 @@ use crate::tool_concatenate::{
 };
 use crate::transform::task_history::append_history_messages;
 use casa_ms::observation_io::creation::{
-    CreationInput, Msv2InputMapping, Replacement, Stage, write_msv2_ancillary,
+    CreationInput, Loss, Msv2InputMapping, Replacement, Stage, write_msv2_ancillary,
 };
 use casa_ms::{MeasurementSetTimeRange, held_subtable_reader};
 use casa_observation::{MergeTolerance, ObservationError};
@@ -24,6 +24,16 @@ use casa_tables::{Table, TableOptions, TableWriteLock, publication::copy_locked_
 use input::Source;
 
 pub(super) use input::required;
+
+pub(super) fn requires_physical_loss(loss: &Loss) -> bool {
+    match loss {
+        Loss::FlagCategories => true,
+        Loss::Table(name) => {
+            input::supported(name) && !matches!(name.as_str(), "HISTORY" | "SORTED_TABLE")
+        }
+        _ => false,
+    }
+}
 
 fn storage(error: impl std::error::Error + Send + Sync + 'static) -> ObservationError {
     ObservationError::Storage(Box::new(error))
@@ -36,36 +46,80 @@ pub(super) fn time_range(path: &Path) -> Result<MeasurementSetTimeRange, Observa
         .map_err(storage)
 }
 
+#[cfg(unix)]
+fn directory_inode(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.is_dir())
+        .map(|meta| (meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn directory_inode(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+fn stage_holds_displaced_foreign(path: &Path, expected_inode: Option<(u64, u64)>) -> bool {
+    match (expected_inode, directory_inode(path)) {
+        (Some(expected), Some(actual)) => actual != expected,
+        _ => false,
+    }
+}
+
 pub(super) fn write(
     request: &ConcatRequest,
+    output: &Path,
+    destination_exists: bool,
     inputs: &[CreationInput],
     tolerance: MergeTolerance,
 ) -> Result<ConcatReport, ObservationError> {
-    let output = &request.concatvis;
-    let replacement = output
-        .exists()
+    let replacement = destination_exists
         .then(|| Replacement::hold(output))
         .transpose()?;
     let stage = Stage::reserve(output, "concat")?;
-    let result = build(stage.path(), request, inputs, tolerance).and_then(|mut report| {
-        if let Some(old) = replacement {
-            if let Some(leftover) = old.publish(stage.path())? {
-                report.notices.push(format!(
-                    "previous output retained at {}",
-                    leftover.display()
-                ));
-            }
-        } else {
-            stage.publish_new(output)?;
+    let mut report = match build(stage.path(), request, inputs, tolerance) {
+        Ok(report) => report,
+        Err(err) => {
+            stage.remove();
+            return Err(err);
         }
-        Ok(report)
-    });
-    if result.is_ok() {
-        stage.release();
+    };
+    let staged_inode = directory_inode(stage.path());
+    if let Some(old) = replacement {
+        match old.publish(stage.path()) {
+            Ok(leftover) => {
+                if let Some(leftover) = leftover {
+                    report.notices.push(format!(
+                        "previous output retained at {}",
+                        leftover.display()
+                    ));
+                }
+                stage.release();
+                Ok(report)
+            }
+            Err(err) => {
+                // Only remove the stage if it still holds our staged output (or was
+                // already cleared). Preserve any foreign directory displaced during
+                // a failed rollback (PublishOutcome::PreserveStage).
+                if !stage_holds_displaced_foreign(stage.path(), staged_inode) {
+                    stage.remove();
+                }
+                Err(err)
+            }
+        }
     } else {
-        stage.remove();
+        match stage.publish_new(output) {
+            Ok(()) => {
+                stage.release();
+                Ok(report)
+            }
+            Err(err) => {
+                stage.remove();
+                Err(err)
+            }
+        }
     }
-    result
 }
 
 fn build(
@@ -139,7 +193,10 @@ fn build(
     let written = Table::open(TableOptions::new(destination))
         .map_err(storage)?
         .row_count();
-    let rows = sources.iter().map(|s| s.main.row_count()).sum::<usize>();
+    let rows = sources
+        .iter()
+        .try_fold(0usize, |acc, s| acc.checked_add(s.main.row_count()))
+        .ok_or_else(|| invalid("concat row count overflows usize"))?;
     if rows != written {
         return Err(invalid(format!(
             "concat wrote {written} rows, expected {rows}"
@@ -200,4 +257,28 @@ fn ancillary(
         .map_err(storage)?;
     lock.record_write();
     lock.release().map_err(storage)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_holds_displaced_foreign_distinguishes_same_vs_replaced_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let staged = root.path().join("staged.ms");
+        let foreign = root.path().join("foreign.ms");
+        std::fs::create_dir(&staged).unwrap();
+        std::fs::create_dir(&foreign).unwrap();
+
+        let original_inode = directory_inode(&staged);
+        assert!(original_inode.is_some());
+        assert!(!stage_holds_displaced_foreign(&staged, original_inode));
+
+        std::fs::remove_dir(&staged).unwrap();
+        assert!(!stage_holds_displaced_foreign(&staged, original_inode));
+
+        std::fs::rename(&foreign, &staged).unwrap();
+        assert!(stage_holds_displaced_foreign(&staged, original_inode));
+    }
 }

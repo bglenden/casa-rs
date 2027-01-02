@@ -169,11 +169,10 @@ impl BandpassSolveCuts {
     }
 
     fn masks_polynomial_channel(&self, channel: usize, count: usize) -> bool {
-        let center_count = self.mask_center_channels.min(count) as i64;
-        let center_start = count as i64 / 2 - center_count / 2;
+        let center_count = self.mask_center_channels.min(count);
+        let center_start = count / 2 - center_count / 2;
         let center_end = center_start + center_count;
-        self.masks_edge_channel(channel, count)
-            || (center_start..center_end).contains(&(channel as i64))
+        self.masks_edge_channel(channel, count) || (center_start..center_end).contains(&channel)
     }
 }
 
@@ -394,6 +393,9 @@ pub(crate) fn solve_bandpass(
 ) -> Result<BandpassSolveReport, BandpassSolveError> {
     control.check()?;
     validate_bandpass_request(request)?;
+    if let Some(ms_path) = ms.path() {
+        validate_output_not_overlapping_ms(ms_path, &request.output_table)?;
+    }
     let use_casa_solve = request.band_type == BandpassType::B || request.cuts.is_some();
     let polynomial_bandpass = request.band_type == BandpassType::BPoly
         && request.cuts.is_some()
@@ -621,12 +623,16 @@ impl<'a> BandpassIntervals<'a> {
         if group.single_parallel_hand && request.band_type == BandpassType::B {
             stages.with_data[1] = stages.with_data[0].clone();
         }
+        let solve_mode = match request.band_type {
+            BandpassType::B => self.controls.solve_mode,
+            BandpassType::BPoly => GainSolveMode::AmplitudePhase,
+        };
         let (mut rows, refants) = solve_bandpass_group(
             &group,
             self.available_antennas,
             self.refant_id,
             request,
-            self.controls.solve_mode,
+            solve_mode,
             (
                 self.correlation_dependent_flags,
                 request.correlation_dependent_flags,
@@ -634,7 +640,7 @@ impl<'a> BandpassIntervals<'a> {
             control,
         )?;
         if request.band_type == BandpassType::BPoly && request.normalize_average_amplitude {
-            normalize_bandpass_rows(&mut rows, group.solution_channels);
+            normalize_bandpass_rows(&mut rows);
         }
         Ok((stages, rows, refants))
     }
@@ -761,11 +767,50 @@ fn selection_rejected(error: &crate::solve::GainSolveError) -> bool {
 }
 
 fn validate_bandpass_request(request: &BandpassSolveRequest) -> Result<(), BandpassSolveError> {
+    if request.output_table.as_os_str().is_empty() {
+        return Err(BandpassSolveError::PrepareOutput {
+            path: String::new(),
+            reason: "output table path must not be empty".to_string(),
+        });
+    }
     crate::solve::validate_smodel(
         request.smodel,
         request.band_type == BandpassType::B || request.cuts.is_some(),
     )?;
     crate::solve::validate_solve_interval(request.solve_interval)?;
+    if let GainSolveInterval::Seconds(seconds) = request.solve_interval
+        && !seconds.is_finite()
+    {
+        return Err(crate::solve::GainSolveError::UnsupportedSolveInterval {
+            solve_interval: request.solve_interval,
+        }
+        .into());
+    }
+    match request.frequency_interval {
+        Some(BandpassFrequencyInterval::Channels(count)) if !count.is_finite() => {
+            return Err(BandpassSolveError::UnsupportedConfiguration {
+                reason: format!("non-finite channel frequency interval: {count}"),
+            });
+        }
+        Some(BandpassFrequencyInterval::Hertz(hertz)) if !hertz.is_finite() || hertz <= 0.0 => {
+            return Err(BandpassSolveError::UnsupportedConfiguration {
+                reason: format!("frequency interval must be finite and positive: {hertz} Hz"),
+            });
+        }
+        _ => {}
+    }
+    if let Some(cuts) = request.cuts {
+        if !cuts.min_snr.is_finite() {
+            return Err(BandpassSolveError::UnsupportedConfiguration {
+                reason: format!("minsnr must be finite, got {}", cuts.min_snr),
+            });
+        }
+        if !cuts.mask_edge_percent.is_finite() {
+            return Err(BandpassSolveError::UnsupportedConfiguration {
+                reason: format!("maskedge must be finite, got {}", cuts.mask_edge_percent),
+            });
+        }
+    }
     if request.band_type == BandpassType::BPoly
         && request.cuts.is_none()
         && request.frequency_interval.is_some()
@@ -791,6 +836,28 @@ fn validate_bandpass_request(request: &BandpassSolveRequest) -> Result<(), Bandp
     {
         return Err(BandpassSolveError::UnsupportedConfiguration {
             reason: "BPOLY degree must be <= 31".to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_output_not_overlapping_ms(
+    ms_path: &Path,
+    output_table: &Path,
+) -> Result<(), BandpassSolveError> {
+    let overlaps = crate::paths::overlap(ms_path, output_table).map_err(|error| {
+        BandpassSolveError::PrepareOutput {
+            path: output_table.display().to_string(),
+            reason: error.to_string(),
+        }
+    })?;
+    if overlaps {
+        return Err(BandpassSolveError::PrepareOutput {
+            path: output_table.display().to_string(),
+            reason: format!(
+                "output table overlaps input MeasurementSet {}",
+                ms_path.display()
+            ),
         });
     }
     Ok(())
@@ -851,6 +918,12 @@ fn solve_bandpass_group(
         ..
     } = *request;
     let channel_count = group.solution_channels;
+    if group.channel_graphs.len() != channel_count {
+        return Err(BandpassSolveError::UnsupportedParameterShape {
+            path: "bandpass solve channel graphs".to_string(),
+            shape: vec![group.channel_graphs.len(), channel_count],
+        });
+    }
     // CASA solves the last channel first and starts each channel from the
     // last solution found (`Calibrater::genericGatherAndSolve`).
     let mut solved_channels = vec![None; channel_count];
@@ -949,11 +1022,15 @@ fn solve_bandpass_group(
                         .as_ref()
                         .and_then(|solved| solved.receptors.get(receptor_index));
                     let snr = receptor.and_then(|fit| fit.snr.get(&antenna_id)).copied();
-                    let solution = receptor.and_then(|fit| fit.gains.get(&antenna_id));
-                    let solved = receptor.is_some_and(|fit| fit.solved.contains(&antenna_id));
+                    let solution = receptor
+                        .and_then(|fit| fit.gains.get(&antenna_id))
+                        .copied()
+                        .filter(|gain| gain.is_finite());
+                    let solved = receptor.is_some_and(|fit| fit.solved.contains(&antenna_id))
+                        && solution.is_some();
                     let above_min_snr =
                         cuts.is_none_or(|cuts| snr.is_some_and(|snr| snr > cuts.min_snr));
-                    gains.push(solution.copied().unwrap_or(Complex32::new(1.0, 0.0)));
+                    gains.push(solution.unwrap_or(Complex32::new(1.0, 0.0)));
                     flags.push(!solved || !above_min_snr);
                     let estimates = estimates.and_then(|fit| fit.receptors.get(receptor_index));
                     param_errors.push(
@@ -1148,3 +1225,95 @@ fn write_bandpass_caltable(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    fn valid_request(output_table: PathBuf) -> BandpassSolveRequest {
+        BandpassSolveRequest {
+            selection: MsSelection::default(),
+            output_table,
+            refant: RefAntSelector::AntennaId(0),
+            prior_calibration_tables: Vec::new(),
+            parang: false,
+            combine: BandpassSolveCombine::default(),
+            band_type: BandpassType::B,
+            normalize_average_amplitude: false,
+            amplitude_degree: 3,
+            phase_degree: 3,
+            model_source: GainSolveModelSource::PointSource,
+            solve_interval: GainSolveInterval::Infinite,
+            frequency_interval: None,
+            correlation_dependent_flags: false,
+            smodel: [1.0, 0.0, 0.0, 0.0],
+            cuts: Some(BandpassSolveCuts::CASA_DEFAULTS),
+        }
+    }
+
+    #[test]
+    fn validate_bandpass_request_rejects_empty_output_nonfinite_intervals_and_cuts() {
+        assert!(validate_bandpass_request(&valid_request(PathBuf::from("out.bcal"))).is_ok());
+
+        let empty_out = valid_request(PathBuf::new());
+        assert!(matches!(
+            validate_bandpass_request(&empty_out),
+            Err(BandpassSolveError::PrepareOutput { .. })
+        ));
+
+        let mut inf_time = valid_request(PathBuf::from("out.bcal"));
+        inf_time.solve_interval = GainSolveInterval::Seconds(f64::INFINITY);
+        assert!(validate_bandpass_request(&inf_time).is_err());
+
+        for bad_freq in [
+            BandpassFrequencyInterval::Channels(f64::NAN),
+            BandpassFrequencyInterval::Channels(f64::INFINITY),
+            BandpassFrequencyInterval::Hertz(0.0),
+            BandpassFrequencyInterval::Hertz(-1.0e6),
+            BandpassFrequencyInterval::Hertz(f64::INFINITY),
+        ] {
+            let mut req = valid_request(PathBuf::from("out.bcal"));
+            req.frequency_interval = Some(bad_freq);
+            assert!(validate_bandpass_request(&req).is_err(), "{bad_freq:?}");
+        }
+
+        let mut nan_snr = valid_request(PathBuf::from("out.bcal"));
+        nan_snr.cuts.as_mut().unwrap().min_snr = f32::NAN;
+        assert!(validate_bandpass_request(&nan_snr).is_err());
+
+        let mut inf_edge = valid_request(PathBuf::from("out.bcal"));
+        inf_edge.cuts.as_mut().unwrap().mask_edge_percent = f32::INFINITY;
+        assert!(validate_bandpass_request(&inf_edge).is_err());
+    }
+
+    #[test]
+    fn validate_output_not_overlapping_ms_rejects_same_and_nested_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let ms_path = dir.path().join("input.ms");
+        std::fs::create_dir_all(&ms_path).unwrap();
+        assert!(validate_output_not_overlapping_ms(&ms_path, &ms_path).is_err());
+        assert!(validate_output_not_overlapping_ms(&ms_path, &ms_path.join("out.bcal")).is_err());
+        assert!(validate_output_not_overlapping_ms(&ms_path, &dir.path().join("out.bcal")).is_ok());
+    }
+
+    #[test]
+    fn solve_bandpass_group_rejects_mismatched_channel_graphs() {
+        let mut group = SolveAccumulator::new(0, 0, 0);
+        group.solution_channels = 2;
+        let request = valid_request(PathBuf::from("out.bcal"));
+        let err = solve_bandpass_group(
+            &group,
+            &BTreeSet::from([0, 1]),
+            0,
+            &request,
+            GainSolveMode::AmplitudePhase,
+            (false, false),
+            SolveControl::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            BandpassSolveError::UnsupportedParameterShape { .. }
+        ));
+    }
+}

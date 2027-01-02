@@ -184,9 +184,11 @@ impl Curve {
     }
 
     pub(super) fn valid_widths(&self, parameters: &[f64]) -> bool {
-        self.lines
-            .iter()
-            .all(|line| line.values[2].value(parameters).abs() > 0.)
+        parameters.iter().all(|value| value.is_finite())
+            && self.lines.iter().all(|line| {
+                let values = line.parameters(parameters);
+                values.iter().all(|value| value.is_finite()) && values[2].abs() > 0.
+            })
     }
 }
 

@@ -124,22 +124,31 @@ impl TroposphericPhase {
 
     /// The heap the phases keep.
     pub(crate) fn bytes(&self) -> u64 {
-        (self.excess.capacity() * size_of::<f32>()
-            + self.delays.capacity() * size_of::<Option<Vec<f64>>>()
-            + self
-                .delays
-                .iter()
-                .flatten()
-                .map(|delays| delays.capacity() * size_of::<f64>())
-                .sum::<usize>()) as u64
+        let delay_values = self.delays.iter().flatten().fold(0_u64, |acc, delays| {
+            acc.saturating_add((delays.capacity() as u64).saturating_mul(size_of::<f64>() as u64))
+        });
+        (self.excess.capacity() as u64)
+            .saturating_mul(size_of::<f32>() as u64)
+            .saturating_add(
+                (self.delays.capacity() as u64)
+                    .saturating_mul(size_of::<Option<Vec<f64>>>() as u64),
+            )
+            .saturating_add(delay_values)
     }
 
     /// The heap phases of `blocks` blocks of `antennas` antennas keep for
     /// windows of `channels` channels each.
     pub(crate) fn bytes_for(blocks: usize, antennas: usize, channels: &[usize]) -> u64 {
-        (blocks * antennas * size_of::<f32>()
-            + channels.len() * size_of::<Option<Vec<f64>>>()
-            + channels.iter().sum::<usize>() * size_of::<f64>()) as u64
+        let total_channels = channels
+            .iter()
+            .fold(0_u64, |acc, &c| acc.saturating_add(c as u64));
+        (blocks as u64)
+            .saturating_mul(antennas as u64)
+            .saturating_mul(size_of::<f32>() as u64)
+            .saturating_add(
+                (channels.len() as u64).saturating_mul(size_of::<Option<Vec<f64>>>() as u64),
+            )
+            .saturating_add(total_channels.saturating_mul(size_of::<f64>() as u64))
     }
 
     /// Spectral window `window`'s channels, when the term has its delays.
@@ -159,6 +168,7 @@ impl TroposphericPhase {
         let delays = self.delays[window]
             .as_ref()
             .expect("a tropospheric term has the delays of every window it has solutions in");
+        debug_assert_eq!(phasors.len(), delays.len());
         for (phasor, &delay) in phasors.iter_mut().zip(delays) {
             let (sin, cos) = (excess * delay).sin_cos();
             *phasor = Complex32::new(cos as f32, sin as f32);
@@ -229,15 +239,42 @@ impl ScreenLayout {
     ///
     /// # Errors
     ///
-    /// A pixel that is not a positive length (a dish of no size), or a
-    /// screen of more than [`LARGEST_SCREEN_ELEMENTS`] spectrum elements or
-    /// whose sides are not finite (a wind run past single precision), which
-    /// CASA would make or index beyond (#899 review).
+    /// A pixel that is not a positive length (a dish of no size), non-finite
+    /// antenna coordinates or dish diameters, negative/non-finite wind speed
+    /// or track length, or a screen of more than [`LARGEST_SCREEN_ELEMENTS`]
+    /// spectrum elements or whose sides are not finite (a wind run past
+    /// single precision), which CASA would make or index beyond (#899 review).
     pub(crate) fn new(
         positions_itrf_m: &[[f64; 3]],
         diameters_m: &[f64],
         (windspeed_m_s, track_s): (f64, f64),
     ) -> Result<Self, String> {
+        if positions_itrf_m.is_empty() || positions_itrf_m.len() != diameters_m.len() {
+            return Err(format!(
+                "a screen needs matching non-empty antenna positions ({}) and diameters ({})",
+                positions_itrf_m.len(),
+                diameters_m.len()
+            ));
+        }
+        if !diameters_m.iter().all(|d| d.is_finite() && *d > 0.0) {
+            return Err("a screen's dish diameters must all be finite and positive".into());
+        }
+        if !positions_itrf_m
+            .iter()
+            .all(|pos| pos.iter().all(|coord| coord.is_finite()))
+        {
+            return Err("a screen's antenna positions must all be finite".into());
+        }
+        if !windspeed_m_s.is_finite() || windspeed_m_s < 0.0 {
+            return Err(format!(
+                "a screen's wind speed must be finite and non-negative, not {windspeed_m_s} m/s"
+            ));
+        }
+        if !track_s.is_finite() || track_s < 0.0 {
+            return Err(format!(
+                "a screen's track duration must be finite and non-negative, not {track_s} s"
+            ));
+        }
         let pixel_m = 0.5 * diameters_m.iter().copied().fold(f64::INFINITY, f64::min);
         if !(pixel_m.is_finite() && pixel_m > 0.0) {
             return Err(format!(
@@ -271,7 +308,7 @@ impl ScreenLayout {
         // Both sides below 2³¹ (FFTW's), so their product is exact.
         if !sides
             .iter()
-            .all(|&side| side.is_finite() && side < f64::from(i32::MAX))
+            .all(|&side| side.is_finite() && side > 0.0 && side < f64::from(i32::MAX))
         {
             return Err(format!(
                 "a screen of {} by {} pixels cannot be made",
@@ -283,7 +320,13 @@ impl ScreenLayout {
         if columns > LONGEST_ASPECT * rows {
             rows = columns / LONGEST_ASPECT;
         }
-        let layout = Self {
+        let spectrum_elements = (rows as u64).saturating_mul((columns / 2 + 1) as u64);
+        if spectrum_elements > LARGEST_SCREEN_ELEMENTS as u64 {
+            return Err(format!(
+                "a screen of {rows} by {columns} pixels is too large to make"
+            ));
+        }
+        Ok(Self {
             pixel_m,
             shape: [rows, columns],
             antennas: north
@@ -291,13 +334,7 @@ impl ScreenLayout {
                 .zip(&east)
                 .map(|(&row, &column)| [row as usize, column as usize])
                 .collect(),
-        };
-        if layout.spectrum_len() > LARGEST_SCREEN_ELEMENTS {
-            return Err(format!(
-                "a screen of {rows} by {columns} pixels is too large to make"
-            ));
-        }
-        Ok(layout)
+        })
     }
 
     /// The real transform's elements: the screen's spectrum, which the
@@ -309,7 +346,9 @@ impl ScreenLayout {
     /// The columns the wind has moved the screen by in slot `slot` of
     /// `slots` at `windspeed_m_s`.
     fn blown(&self, slots: &Slots, slot: usize, windspeed_m_s: f64) -> usize {
-        ((slot as f64 * slots.width_s * windspeed_m_s) / self.pixel_m).floor() as usize
+        ((slot as f64 * slots.width_s * windspeed_m_s) / self.pixel_m)
+            .floor()
+            .max(0.0) as usize
     }
 }
 
@@ -392,6 +431,10 @@ pub(crate) fn screen_excess(
     let mut fft = RealFft2::<f32>::with_threads([rows, columns], threads.max(1))?
         .with_estimated_plan()
         .with_owned_plan();
+    let antennas = layout.antennas.len();
+    if scale == 0.0 {
+        return Ok(vec![0.0; slots.count * antennas]);
+    }
     let mut plane = vec![Complex32::new(0.0, 0.0); layout.spectrum_len()];
     let spectrum = ScreenSpectrum::new(seed, beta, [rows, columns]);
     // The half spectrum's first column, and its last when the width is
@@ -418,6 +461,10 @@ pub(crate) fn screen_excess(
     // real or imaginary part.
     debug_assert_eq!(fft.real_row_stride(), 2 * half);
     let pixel = |row: usize, column: usize| -> f64 {
+        assert!(
+            row < rows && column < columns,
+            "screen pixel ({row}, {column}) out of bounds for {rows}x{columns} screen"
+        );
         let value = plane[row * half + column / 2];
         f64::from(if column.is_multiple_of(2) {
             value.re
@@ -436,12 +483,10 @@ pub(crate) fn screen_excess(
         .map(|(row, column)| (pixel(row, column) - mean).powi(2))
         .sum::<f64>()
         / count;
-    let factor = if variance > 0.0 {
-        scale / variance.sqrt()
-    } else {
-        0.0
-    };
-    let antennas = layout.antennas.len();
+    if !variance.is_finite() || variance <= 0.0 {
+        return Ok(vec![0.0; slots.count * antennas]);
+    }
+    let factor = scale / variance.sqrt();
     let mut excess = vec![0.0; slots.count * antennas];
     for slot in 0..slots.count {
         let blown = layout.blown(slots, slot, windspeed_m_s);
@@ -455,3 +500,74 @@ pub(crate) fn screen_excess(
 #[cfg(test)]
 #[path = "troposphere_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn screen_layout_rejects_nan_non_finite_negative_and_mismatched_inputs() {
+        let pos = [[2_225_000.0, -5_440_000.0, -2_481_000.0]; 2];
+        // NaN diameter alongside a valid diameter must be rejected (f64::min ignores NaN).
+        assert!(ScreenLayout::new(&pos, &[12.0, f64::NAN], (7.0, 100.0)).is_err());
+        assert!(ScreenLayout::new(&pos, &[12.0, f64::INFINITY], (7.0, 100.0)).is_err());
+        assert!(ScreenLayout::new(&pos, &[12.0, -1.0], (7.0, 100.0)).is_err());
+        // Non-finite positions must be rejected rather than mapped to pixel [0, 0].
+        assert!(
+            ScreenLayout::new(&[pos[0], [f64::NAN, 0.0, 0.0]], &[12.0; 2], (7.0, 100.0)).is_err()
+        );
+        assert!(
+            ScreenLayout::new(
+                &[pos[0], [f64::INFINITY, 0.0, 0.0]],
+                &[12.0; 2],
+                (7.0, 100.0)
+            )
+            .is_err()
+        );
+        // Negative or non-finite wind speed / track duration must be rejected.
+        assert!(ScreenLayout::new(&pos, &[12.0; 2], (-7.0, 100.0)).is_err());
+        assert!(ScreenLayout::new(&pos, &[12.0; 2], (f64::NAN, 100.0)).is_err());
+        assert!(ScreenLayout::new(&pos, &[12.0; 2], (7.0, -10.0)).is_err());
+        assert!(ScreenLayout::new(&pos, &[12.0; 2], (7.0, f64::INFINITY)).is_err());
+        // Empty or mismatched slices must be rejected.
+        assert!(ScreenLayout::new(&[], &[], (7.0, 100.0)).is_err());
+        assert!(ScreenLayout::new(&pos, &[12.0], (7.0, 100.0)).is_err());
+    }
+
+    #[test]
+    fn screen_excess_zero_scale_and_bytes_saturation() {
+        let layout = ScreenLayout {
+            pixel_m: 6.0,
+            shape: [8, 8],
+            antennas: vec![[1, 1], [2, 3]],
+        };
+        let slots = Slots {
+            start_s: 0.0,
+            width_s: 10.0,
+            count: 3,
+        };
+        let zero = screen_excess(1, (1.1, 0.0), &layout, (&slots, 0.0), 1).expect("zero scale");
+        assert_eq!(zero, vec![0.0; 6]);
+        assert_eq!(
+            TroposphericPhase::bytes_for(usize::MAX, usize::MAX, &[usize::MAX]),
+            u64::MAX
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "out of bounds")]
+    fn screen_excess_panics_rather_than_reading_fftw_padding_on_overshot_wind() {
+        let layout = ScreenLayout {
+            pixel_m: 1.0,
+            shape: [4, 4],
+            antennas: vec![[0, 3]],
+        };
+        let slots = Slots {
+            start_s: 0.0,
+            width_s: 1.0,
+            count: 2,
+        };
+        // At slot 1, column 3 + blown 1 == 4 == columns (padding slot).
+        let _ = screen_excess(1, (1.1, 0.1), &layout, (&slots, 1.0), 1);
+    }
+}

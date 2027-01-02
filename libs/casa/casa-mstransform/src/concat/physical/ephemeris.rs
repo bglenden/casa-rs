@@ -2,15 +2,16 @@
 //! CASA concatephem.py joins regular grids before the normal FIELD match.
 //! Keep the earlier samples on overlap and fill integral gaps with dummy rows.
 
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::path::{Component, Path, PathBuf};
 
-use casa_core::{RecordField, RecordValue, ScalarValue, Value};
+use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
 use casa_ms::{
     find_ephemeris_in_field, held_subtable_reader,
     subtables::{MsField, get_f64},
 };
 use casa_observation::ObservationError;
-use casa_tables::{Table, TableOptions};
+use casa_tables::{ColumnType, Table, TableOptions};
 use serde_json::Value as Selector;
 
 use super::{Source, invalid, storage};
@@ -22,24 +23,48 @@ pub(super) fn combine(
     inputs: &[Source<'_>],
     selection: &Selector,
 ) -> Result<(), ObservationError> {
-    if selection == "" {
+    if !super::super::has_forced_ephem_fields(selection) {
         return Ok(());
+    }
+    if inputs.is_empty() {
+        return Err(invalid("forcesingleephemfield requires at least one input"));
     }
     let fields = selection
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_else(|| std::slice::from_ref(selection));
+    let mut seen_targets = BTreeSet::new();
     for field in fields {
         let paths = inputs
             .iter()
             .map(|i| resolve(i.path(), field))
             .collect::<Result<Vec<_>, _>>()?;
-        let target = destination
-            .join("FIELD")
-            .join(paths[0].file_name().expect("ephemeris file"));
+        let name = single_component_name(&paths[0])?;
+        let target = destination.join("FIELD").join(name);
+        if !seen_targets.insert(target.clone()) {
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(&target).map_err(storage)?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(invalid(format!(
+                "forcesingleephemfield target {} is not a local ephemeris directory",
+                target.display()
+            )));
+        }
         join(&target, &paths[1..])?;
     }
     Ok(())
+}
+
+fn single_component_name(path: &Path) -> Result<&std::ffi::OsStr, ObservationError> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| invalid("ephemeris path has no file name"))?;
+    let mut components = Path::new(name).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(segment)), None) if segment == name => Ok(name),
+        _ => Err(invalid("ephemeris table name is not a single path segment")),
+    }
 }
 
 fn resolve(input: &Path, field: &Selector) -> Result<PathBuf, ObservationError> {
@@ -90,16 +115,21 @@ impl Grid {
         if table.row_count() < 2
             || !table.schema().is_some_and(|s| {
                 s.columns().len() == COLUMNS.len()
-                    && COLUMNS.iter().all(|name| s.contains_column(name))
+                    && COLUMNS.iter().all(|name| {
+                        s.column(name).is_some_and(|col| {
+                            *col.column_type() == ColumnType::Scalar
+                                && col.data_type() == Some(PrimitiveType::Float64)
+                        })
+                    })
             })
         {
             return Err(invalid(
-                "expected at least two rows of the seven-column CASA ephemeris (#2782)",
+                "expected at least two rows of the seven-column Float64 CASA ephemeris (#2782)",
             ));
         }
         let first = get_f64(table, 0, "MJD").map_err(storage)?;
         let step = get_f64(table, 1, "MJD").map_err(storage)? - first;
-        if !step.is_finite() || step <= 0.0 {
+        if !first.is_finite() || !step.is_finite() || step <= 0.0 {
             return Err(invalid("invalid ephemeris MJD step"));
         }
         for (name, expected) in [("MJD0", first - step), ("dMJD", step)] {
@@ -166,19 +196,38 @@ fn join(target: &Path, donors: &[PathBuf]) -> Result<(), ObservationError> {
                 return Err(invalid(format!("incompatible ephemeris {key}")));
             }
         }
+        for col in COLUMNS {
+            let out_units = output
+                .column_keywords(col)
+                .and_then(|kw| kw.get("QuantumUnits"));
+            let donor_units = table
+                .column_keywords(col)
+                .and_then(|kw| kw.get("QuantumUnits"));
+            if donor_units != out_units {
+                return Err(invalid(format!("incompatible ephemeris {col} units")));
+            }
+        }
         let offset = grid.offset(&next)?;
         if next.last <= grid.last {
             continue;
         }
         let gap = offset.max(0) as usize;
         let skip = (-offset).max(0) as usize;
-        let count = gap + table.row_count().saturating_sub(skip);
+        let donor_rows = table.row_count().saturating_sub(skip);
+        if gap == 0 && donor_rows == 0 {
+            continue;
+        }
+        let count = gap
+            .checked_add(donor_rows)
+            .ok_or_else(|| invalid("combined ephemeris row count overflows usize"))?;
         if count > i32::MAX as usize - output.row_count().min(i32::MAX as usize) {
             return Err(invalid("combined ephemeris exceeds the table row limit"));
         }
         // An integral time gap can describe billions of dummy records.
         // Check the minimum payload against this volume before filling it.
-        let bytes = (count as u64) * (COLUMNS.len() * size_of::<f64>()) as u64;
+        let bytes = (count as u64)
+            .checked_mul((COLUMNS.len() * size_of::<f64>()) as u64)
+            .ok_or_else(|| invalid("combined ephemeris size overflows u64"))?;
         if bytes > fs2::available_space(target).map_err(storage)? {
             return Err(invalid(
                 "insufficient disk space for the combined ephemeris",
@@ -221,8 +270,9 @@ fn dummy(mjd: f64) -> RecordValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use casa_core::PrimitiveType;
+    use casa_core::ArrayValue;
     use casa_tables::{ColumnSchema, TableSchema};
+    use ndarray::{ArrayD, IxDyn};
 
     fn samples(times: &[f64], ra: f64) -> Table {
         let schema = TableSchema::new(
@@ -287,6 +337,99 @@ mod tests {
                 .keywords_mut()
                 .upsert(key, Value::Scalar(ScalarValue::Float64(2.)));
             assert!(Grid::read(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn reject_mismatched_column_units_and_non_float64_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let deg_path = dir.path().join("deg.tab");
+        let rad_path = dir.path().join("rad.tab");
+        let mut deg = samples(&[5., 6.], 180.0);
+        let mut rad = samples(&[7., 8.], std::f64::consts::PI);
+        let unit_kw = |u: &str| {
+            let mut kw = RecordValue::default();
+            kw.upsert(
+                "QuantumUnits",
+                Value::Array(ArrayValue::String(
+                    ArrayD::from_shape_vec(IxDyn(&[1]), vec![u.to_string()]).unwrap(),
+                )),
+            );
+            kw
+        };
+        deg.set_column_keywords("RA", unit_kw("deg"));
+        rad.set_column_keywords("RA", unit_kw("rad"));
+        deg.save(TableOptions::new(&deg_path)).unwrap();
+        rad.save(TableOptions::new(&rad_path)).unwrap();
+        let err = join(&deg_path, &[rad_path]).unwrap_err().to_string();
+        assert!(err.contains("incompatible ephemeris RA units"), "{err}");
+
+        let bad_schema = TableSchema::new(
+            COLUMNS
+                .iter()
+                .map(|&name| {
+                    let ty = if name == "RA" {
+                        PrimitiveType::Float32
+                    } else {
+                        PrimitiveType::Float64
+                    };
+                    ColumnSchema::scalar(name, ty)
+                })
+                .collect(),
+        )
+        .unwrap();
+        let mut bad = Table::with_schema(bad_schema);
+        for mjd in [5.0, 6.0] {
+            let fields = COLUMNS
+                .iter()
+                .map(|&name| {
+                    let value = if name == "MJD" {
+                        Value::Scalar(ScalarValue::Float64(mjd))
+                    } else if name == "RA" {
+                        Value::Scalar(ScalarValue::Float32(0.0))
+                    } else {
+                        Value::Scalar(ScalarValue::Float64(0.0))
+                    };
+                    RecordField::new(name, value)
+                })
+                .collect();
+            bad.add_row(RecordValue::new(fields)).unwrap();
+        }
+        assert!(Grid::read(&bad).is_err());
+    }
+
+    #[test]
+    fn drift_skip_beyond_donor_does_not_desync_grid_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let base_path = dir.path().join("base.tab");
+        let drift_path = dir.path().join("drift.tab");
+        let next_path = dir.path().join("next.tab");
+        samples(&[5.0, 6.0, 7.0], 11.0)
+            .save(TableOptions::new(&base_path))
+            .unwrap();
+        // Same 3 rows with tiny positive step drift within tolerance: skip == 3 == row_count.
+        samples(&[5.0, 6.0 + 1e-12, 7.0 + 2e-12], 12.0)
+            .save(TableOptions::new(&drift_path))
+            .unwrap();
+        samples(&[8.0, 9.0], 13.0)
+            .save(TableOptions::new(&next_path))
+            .unwrap();
+
+        join(&base_path, &[drift_path, next_path]).unwrap();
+        let result = Table::open(TableOptions::new(&base_path)).unwrap();
+        assert_eq!(result.row_count(), 5);
+        for (i, (mjd, ra)) in [
+            (5.0, 11.0),
+            (6.0, 11.0),
+            (7.0, 11.0),
+            (8.0, 13.0),
+            (9.0, 13.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(get_f64(&result, i, "MJD").unwrap(), mjd);
+            assert_eq!(get_f64(&result, i, "RA").unwrap(), ra);
         }
     }
 }

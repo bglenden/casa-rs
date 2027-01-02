@@ -186,6 +186,9 @@ impl LineEstimate {
 fn validate_ties(components: &[LineEstimate], ties: &[[f64; 3]]) -> Result<(), ImageError> {
     for (secondary, tie) in components[1..].iter().zip(ties) {
         for (index, &constraint) in tie.iter().enumerate() {
+            if !constraint.is_finite() {
+                return Err(invalid("Multiplet constraints must be finite"));
+            }
             if constraint != 0. && secondary.fixed[index] && !components[0].fixed[index] {
                 let parameter = ["amplitude", "center", "width"][index];
                 return Err(invalid(format!(
@@ -217,6 +220,11 @@ impl PolynomialEstimate {
                 "Number of elements in the spectral polynomial estimates list must be at least 2",
             ));
         }
+        if matches!(kind, SpectralPolynomial::PowerLog) && values[0] == 0. {
+            return Err(invalid(
+                "PowerLogarithmicPolynomialParam constructor: p0 cannot be zero",
+            ));
+        }
         let fixed = if fixed.is_empty() {
             vec![false; values.len()]
         } else if fixed.len() == values.len() {
@@ -236,4 +244,34 @@ impl PolynomialEstimate {
 
 fn invalid(message: impl Into<String>) -> ImageError {
     ImageError::CasaSelection(message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_zero_plp_p0_and_non_finite_multiplet_ties() {
+        let err = PolynomialEstimate::new("plp", &[0.0, -0.5], &[])
+            .err()
+            .expect("plp p0 == 0 must fail");
+        assert!(
+            err.to_string().contains("p0 cannot be zero"),
+            "unexpected error: {err}"
+        );
+        assert!(PolynomialEstimate::new("ltp", &[0.0, -0.5], &[]).is_ok());
+
+        let peaks = PeakLists {
+            amplitudes: &[5.0, 2.5],
+            centers: &[10.0, 20.0],
+            widths: &[3.0, 3.0],
+            fixed: &[],
+        };
+        assert!(peaks.multiplets(&[2], [&[f64::NAN], &[], &[]]).is_err());
+        assert!(
+            peaks
+                .multiplets(&[2], [&[], &[f64::INFINITY], &[]])
+                .is_err()
+        );
+    }
 }

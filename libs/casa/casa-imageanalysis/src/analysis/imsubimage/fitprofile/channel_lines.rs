@@ -51,7 +51,7 @@ pub fn fit_channel_lines(
         .zip(mask)
         .enumerate()
         .filter_map(|(channel, (&value, &include))| {
-            include.then_some(Sample {
+            (include && value.is_finite()).then_some(Sample {
                 x: channel as f64,
                 y: f64::from(value),
                 weight: 1.,
@@ -65,10 +65,71 @@ pub fn fit_channel_lines(
             errors: vec![[f64::NAN; 3]; estimates.len()],
             converged: false,
         },
-        |fit| ChannelLineFit {
-            parameters: fit.values.as_chunks::<3>().0.to_vec(),
-            errors: fit.errors.as_chunks::<3>().0.to_vec(),
-            converged: fit.converged,
+        |fit| {
+            ChannelLineFit {
+                parameters: fit
+                    .values
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|&[amp, center, width]| [amp, center, width.abs()])
+                    .collect(),
+                errors: fit.errors.as_chunks::<3>().0.to_vec(),
+                converged: fit.converged,
+            }
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::LN_2;
+
+    use super::*;
+
+    #[test]
+    fn fit_channel_lines_handles_non_finite_negative_fwhm_zero_width_and_empty_mask() {
+        let mut spectrum: Vec<f32> = (0..31)
+            .map(|ch| {
+                let z = (ch as f64 - 15.0) / 4.0;
+                (5.0 * (-4.0 * LN_2 * z * z).exp()) as f32
+            })
+            .collect();
+        spectrum[3] = f32::NAN;
+        spectrum[27] = f32::INFINITY;
+        let mask = vec![true; spectrum.len()];
+
+        let fit = fit_channel_lines(
+            &spectrum,
+            &mask,
+            ChannelLineShape::Gaussian,
+            &[[4.5, 14.5, -3.5]],
+        )
+        .expect("valid input lengths");
+        assert!(fit.converged);
+        let [amp, center, width] = fit.parameters[0];
+        assert!((amp - 5.0).abs() < 1e-4, "amp={amp}");
+        assert!((center - 15.0).abs() < 1e-4, "center={center}");
+        assert!(width > 0.0 && (width - 4.0).abs() < 1e-4, "width={width}");
+
+        let zero_w = fit_channel_lines(
+            &spectrum,
+            &mask,
+            ChannelLineShape::Gaussian,
+            &[[5.0, 15.5, 0.0]],
+        )
+        .expect("zero-width returns non-converged fit");
+        assert!(!zero_w.converged);
+        assert!(zero_w.parameters[0].iter().all(|v| v.is_nan()));
+
+        let all_masked = fit_channel_lines(
+            &spectrum,
+            &vec![false; spectrum.len()],
+            ChannelLineShape::Gaussian,
+            &[[5.0, 15.0, 4.0]],
+        )
+        .expect("empty mask returns non-converged fit");
+        assert!(!all_masked.converged);
+        assert!(all_masked.parameters[0].iter().all(|v| v.is_nan()));
+    }
 }

@@ -189,6 +189,7 @@ pub struct StatWtOptions {
 
 impl StatWtOptions {
     fn validate(&self) -> Result<(), &'static str> {
+        self.algorithm.validate()?;
         if self.minimum_samples < 2 {
             return Err("minsamp must be at least 2");
         }
@@ -201,6 +202,11 @@ impl StatWtOptions {
             || matches!(self.channel_bin, StatWtChannelBin::Hertz(value) if value <= 0.0 || !value.is_finite())
         {
             return Err("statwt channel bin must be positive");
+        }
+        if let Some([low, high]) = self.weight_range
+            && !(low >= 0.0 && high > low)
+        {
+            return Err("wtrange requires two distinct nonnegative bounds");
         }
         Ok(())
     }
@@ -295,6 +301,50 @@ fn validate_statwt_options(
         .map_err(|reason| MsError::InvalidInput(reason.into()))
 }
 
+fn read_correlation_counts(ms: &StatWtMs) -> MsResult<Vec<usize>> {
+    let polarizations = ms.metadata().polarization()?;
+    (0..polarizations.row_count())
+        .map(|row| {
+            usize::try_from(polarizations.num_corr(row)?)
+                .map_err(|_| MsError::InvalidInput(format!("negative NUM_CORR at row {row}")))
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_first_batch(
+    ms: &StatWtMs,
+    read_state: &mut StatWtReadState,
+    data_column: StatWtDataColumn,
+    models: Option<&[VisibilityModels]>,
+    groups: &[grouping::Group<'_>],
+    channel_plans: &BTreeMap<i32, Channels>,
+    correlation_count: &[usize],
+    cell_bytes: usize,
+    effective_batch_bytes: usize,
+) -> MsResult<Option<(usize, Option<OwnedSamples>)>> {
+    if groups.is_empty() {
+        return Ok(None);
+    }
+    let count = batch_len(
+        groups,
+        channel_plans,
+        correlation_count,
+        cell_bytes,
+        effective_batch_bytes,
+    )?;
+    let owned = read_samples(
+        ms,
+        read_state,
+        data_column,
+        models,
+        &groups[..count],
+        channel_plans,
+        correlation_count,
+    )?;
+    Ok(Some((count, owned)))
+}
+
 /// Run [`estimate_statwt`] with read batches of at most `batch_bytes`
 /// projected sample bytes.
 fn estimate_in_batches(
@@ -325,12 +375,16 @@ fn estimate_in_batches(
     } else {
         1
     };
-    let mut parallel_io = ms.open_parallel_io(&output, locks.as_deref())?;
+    let single_spw = ms.metadata().spectral_window()?.row_count() <= 1;
+    let mut parallel_io = ms.open_parallel_io(
+        &output,
+        options.data_column.visibility_column(),
+        models.is_some(),
+        single_spw,
+        locks.as_deref(),
+    )?;
     let suffix_min_row = parallel_io::build_suffix_min_rows(&groups);
-    let polarizations = ms.metadata().polarization()?;
-    let correlation_count = (0..polarizations.row_count())
-        .map(|row| polarizations.num_corr(row).map(|count| count as usize))
-        .collect::<MsResult<Vec<_>>>()?;
+    let correlation_count = read_correlation_counts(ms)?;
     let cell_bytes =
         size_of::<Complex32>() * (1 + usize::from(models.is_some())) + size_of::<bool>();
     let persist = locks.is_some();
@@ -348,28 +402,17 @@ fn estimate_in_batches(
     let mut write_scratch = StatWtWriteScratch::default();
     let mut offset = 0usize;
     let mut cur_slot = 0usize;
-    let mut cur_owned = if offset < groups.len() {
-        let count = batch_len(
-            &groups[offset..],
-            &channel_plans,
-            &correlation_count,
-            cell_bytes,
-            effective_batch_bytes,
-        )?;
-        let batch = &groups[offset..offset + count];
-        let owned = read_samples(
-            ms,
-            &mut read_states[cur_slot],
-            options.data_column,
-            models.as_deref(),
-            batch,
-            &channel_plans,
-            &correlation_count,
-        )?;
-        Some((count, owned))
-    } else {
-        None
-    };
+    let mut cur_owned = read_first_batch(
+        ms,
+        &mut read_states[cur_slot],
+        options.data_column,
+        models.as_deref(),
+        &groups,
+        &channel_plans,
+        &correlation_count,
+        cell_bytes,
+        effective_batch_bytes,
+    )?;
     while let Some((count, owned)) = cur_owned.take() {
         let batch = &groups[offset..offset + count];
         let next_offset = offset + count;
@@ -412,6 +455,7 @@ fn estimate_in_batches(
             next_batch,
             next_packed_shape,
             saving_per_row.is_empty(),
+            flush_flags_now,
             saving_packed.as_ref(),
         );
         let [state_a, state_b] = &mut read_states;
@@ -667,10 +711,13 @@ fn batch_len(
             .get(row.polarization_id as usize)
             .copied()
             .ok_or_else(|| MsError::InvalidInput("invalid POLARIZATION_ID".into()))?;
-        let group_bytes = group
-            .rows
-            .len()
-            .saturating_mul(128 + channels * correlations * cell_bytes);
+        let group_bytes = group.rows.len().saturating_mul(
+            128usize.saturating_add(
+                channels
+                    .saturating_mul(correlations)
+                    .saturating_mul(cell_bytes),
+            ),
+        );
         if count > 0
             && (bytes.saturating_add(group_bytes) > limit
                 || rows + group.rows.len() > MAX_BATCH_ROWS)
@@ -845,6 +892,12 @@ fn persist_packed_updates(
         (fallback_cols, !packed.flag_rows.is_empty())
     };
     if !fallback_cols.is_empty() {
+        if fallback_cols.contains(&"SIGMA") {
+            fill_sigma_buffer(&packed.scalar_weights, &mut scratch.sigma_scalar);
+        }
+        if fallback_cols.contains(&"SIGMA_SPECTRUM") {
+            fill_sigma_buffer(&packed.spectra, &mut scratch.sigma_spec);
+        }
         for &col in &fallback_cols {
             table.reserve_array_cell_updates(col, rows.len());
         }
@@ -1344,6 +1397,7 @@ fn read_samples_per_row(
     let data = cells.next().expect("visibility column");
     let flags = cells.next().expect("FLAG column");
     let scratch = cells.next();
+    let mut ddid_codes = std::collections::HashMap::<(usize, i32), Vec<i32>>::new();
     let mut samples = Vec::with_capacity(integration.len());
     for (index, (values, flags)) in data.into_iter().zip(flags).enumerate() {
         let row = integration[index];
@@ -1361,12 +1415,20 @@ fn read_samples_per_row(
                 row.row_index
             )));
         }
-        let model = if let Some(models) = models {
+        if let Some(models) = models {
             let (part, physical_ms, physical_row) = ms.by_row(row.row_index);
             let model = &models[part];
             if model.reads_column(row.field_id) {
                 match &scratch.as_ref().expect("read scratch model for its field")[index] {
-                    Some(ArrayValue::Complex32(model)) => Some(std::borrow::Cow::Borrowed(model)),
+                    Some(ArrayValue::Complex32(model)) => {
+                        if model.shape() != values.shape() {
+                            return Err(MsError::InvalidInput(format!(
+                                "MODEL_DATA has a different shape at row {}",
+                                row.row_index
+                            )));
+                        }
+                        values -= model;
+                    }
                     _ => {
                         return Err(MsError::InvalidInput(format!(
                             "MODEL_DATA is undefined at row {}",
@@ -1375,24 +1437,41 @@ fn read_samples_per_row(
                     }
                 }
             } else {
-                let codes = correlation_types_for_ddid(physical_ms, row.data_desc_id)
-                    .map_err(|error| MsError::InvalidInput(error.to_string()))?;
-                model
-                    .predict(physical_ms, physical_row, &codes, &flags)
+                let codes = match ddid_codes.entry((part, row.data_desc_id)) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                        correlation_types_for_ddid(physical_ms, row.data_desc_id)
+                            .map_err(|error| MsError::InvalidInput(error.to_string()))?,
+                    ),
+                };
+                if let Some(predicted) = model
+                    .predict(physical_ms, physical_row, codes, &flags)
                     .map_err(|error| MsError::InvalidInput(error.to_string()))?
-                    .map(std::borrow::Cow::Owned)
+                {
+                    if predicted.shape() != values.shape() {
+                        return Err(MsError::InvalidInput(format!(
+                            "MODEL_DATA has a different shape at row {}",
+                            row.row_index
+                        )));
+                    }
+                    values -= &predicted;
+                } else {
+                    if codes.len() != values.shape()[0] {
+                        return Err(MsError::InvalidInput(format!(
+                            "visibility correlations disagree with POLARIZATION at row {}",
+                            row.row_index
+                        )));
+                    }
+                    for (corr, &code) in codes.iter().enumerate() {
+                        let unity = casa_ms::schema::main_table::initial_model_visibility(code);
+                        if unity != Complex32::default() {
+                            for chan in 0..values.shape()[1] {
+                                values[[corr, chan]] -= unity;
+                            }
+                        }
+                    }
+                }
             }
-        } else {
-            None
-        };
-        if let Some(model) = model {
-            if model.shape() != values.shape() {
-                return Err(MsError::InvalidInput(format!(
-                    "MODEL_DATA has a different shape at row {}",
-                    row.row_index
-                )));
-            }
-            values -= model.as_ref();
         }
         samples.push(Samples::from_arrays(values, flags).expect("checked two-dimensional cells"));
     }

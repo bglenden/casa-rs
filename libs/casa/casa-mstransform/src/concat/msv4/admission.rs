@@ -183,7 +183,11 @@ pub(super) fn declaration_transient_bytes(
     let coord_work = usize::try_from(coord_work).unwrap_or(usize::MAX);
     let mut fields_work = out_cat.partition(out_pid).fields.len().saturating_mul(64);
     for field_id in &out_cat.partition(out_pid).fields {
-        if let Some(ephem) = out_cat.fields[field_id.0 as usize].ephemeris.as_ref() {
+        if let Some(ephem) = out_cat
+            .fields
+            .get(field_id.0 as usize)
+            .and_then(|field| field.ephemeris.as_ref())
+        {
             let samples = ephem.times_mjd().len();
             fields_work = fields_work.max(
                 samples
@@ -262,7 +266,10 @@ pub(super) fn working_set_bytes(
     out_groups: usize,
 ) -> usize {
     let [total_times, baselines, channels, corrs] = out_extents;
-    let ct = (out_chunks[0].max(1) as usize).min(total_times.max(1));
+    let ct = usize::try_from(out_chunks[0])
+        .unwrap_or(usize::MAX)
+        .max(1)
+        .min(total_times.max(1));
     let aligned_whole =
         batch_times >= ct && (batch_times.is_multiple_of(ct) || batch_times == total_times);
     let held = if aligned_whole {
@@ -315,7 +322,10 @@ pub(super) fn choose_batch_times(
 ) -> Result<ChosenBatch, ObservationError> {
     let available = budget.saturating_sub(fixed_held);
     let total_times = shape.out_extents[0];
-    let ct = (shape.out_chunks[0].max(1) as usize).min(total_times.max(1));
+    let ct = usize::try_from(shape.out_chunks[0])
+        .unwrap_or(usize::MAX)
+        .max(1)
+        .min(total_times.max(1));
     let in_per_time = sizing.integration();
     let target_batch_bytes = (16 << 20).min(budget / 8).max(1 << 20);
     let ws = |t: usize| {

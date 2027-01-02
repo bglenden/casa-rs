@@ -9,7 +9,7 @@ mod read;
 mod spectral_record;
 mod write;
 
-use casa_core::PrimitiveType;
+use casa_core::{ArrayValue, PrimitiveType, RecordField, ScalarValue, Value};
 use casa_tables::{ColumnOptions, ColumnSchema, TableDescHeader, TableSchema};
 
 pub(crate) use measures::casacore_angles;
@@ -18,48 +18,48 @@ pub(crate) use spectral_record::{apply_spectral_record, spectral_record};
 pub(crate) use write::{rewrite_component_list, write_component_list};
 
 /// The table description's name, version and comment (`createTable`).
-pub(crate) const DESCRIPTION_NAME: &str = "ComponentListDescription";
-pub(crate) const DESCRIPTION_VERSION: &str = "4";
-pub(crate) const DESCRIPTION_COMMENT: &str = "A description of a component list";
+const DESCRIPTION_NAME: &str = "ComponentListDescription";
+const DESCRIPTION_VERSION: &str = "4";
+const DESCRIPTION_COMMENT: &str = "A description of a component list";
 
 /// `TableInfo::type(TableInfo::COMPONENTLIST)`, with no subtype.
-pub(crate) const TABLE_INFO_TYPE: &str = "Component List";
+pub(super) const TABLE_INFO_TYPE: &str = "Component List";
 /// The readme lines `createTable` adds.
-pub(crate) const TABLE_INFO_README: [&str; 2] = [
+pub(super) const TABLE_INFO_README: [&str; 2] = [
     "This is a ComponentList Table containing parameterised representations",
     "of the sky brightness.",
 ];
 
-pub(crate) const FLUX: &str = "Flux";
-pub(crate) const FLUX_UNIT: &str = "Flux_Unit";
-pub(crate) const FLUX_POLARISATION: &str = "Flux_Polarisation";
-pub(crate) const FLUX_ERROR: &str = "Flux_Error";
-pub(crate) const SHAPE: &str = "Shape";
-pub(crate) const REFERENCE_DIRECTION: &str = "Reference_Direction";
-pub(crate) const DIRECTION_FRAME: &str = "Direction_Frame";
-pub(crate) const DIRECTION_ERROR: &str = "Direction_Error";
-pub(crate) const DIRECTION_ERROR_UNITS: &str = "Direction_Error_Units";
-pub(crate) const SHAPE_PARAMETERS: &str = "Shape_Parameters";
-pub(crate) const SHAPE_ERROR: &str = "Shape_Error";
-pub(crate) const SPECTRUM_SHAPE: &str = "Spectrum_Shape";
-pub(crate) const REFERENCE_FREQUENCY: &str = "Reference_Frequency";
-pub(crate) const FREQUENCY_FRAME: &str = "Frequency_Frame";
-pub(crate) const FREQUENCY_ERROR: &str = "Frequency_Error";
-pub(crate) const FREQUENCY_ERROR_UNITS: &str = "Frequency_Error_Units";
-pub(crate) const SPECTRAL_PARAMETERS: &str = "Spectral_Parameters";
-pub(crate) const SPECTRAL_ERROR: &str = "Spectral_Error";
-pub(crate) const LABEL: &str = "Label";
-pub(crate) const OPTIONAL_PARAMETERS: &str = "Optional_Parameters";
-pub(crate) const SPECTRAL_RECORD: &str = "Spectral_Record";
+pub(super) const FLUX: &str = "Flux";
+pub(super) const FLUX_UNIT: &str = "Flux_Unit";
+pub(super) const FLUX_POLARISATION: &str = "Flux_Polarisation";
+pub(super) const FLUX_ERROR: &str = "Flux_Error";
+pub(super) const SHAPE: &str = "Shape";
+pub(super) const REFERENCE_DIRECTION: &str = "Reference_Direction";
+pub(super) const DIRECTION_FRAME: &str = "Direction_Frame";
+pub(super) const DIRECTION_ERROR: &str = "Direction_Error";
+pub(super) const DIRECTION_ERROR_UNITS: &str = "Direction_Error_Units";
+pub(super) const SHAPE_PARAMETERS: &str = "Shape_Parameters";
+pub(super) const SHAPE_ERROR: &str = "Shape_Error";
+pub(super) const SPECTRUM_SHAPE: &str = "Spectrum_Shape";
+pub(super) const REFERENCE_FREQUENCY: &str = "Reference_Frequency";
+pub(super) const FREQUENCY_FRAME: &str = "Frequency_Frame";
+pub(super) const FREQUENCY_ERROR: &str = "Frequency_Error";
+pub(super) const FREQUENCY_ERROR_UNITS: &str = "Frequency_Error_Units";
+pub(super) const SPECTRAL_PARAMETERS: &str = "Spectral_Parameters";
+pub(super) const SPECTRAL_ERROR: &str = "Spectral_Error";
+pub(super) const LABEL: &str = "Label";
+pub(super) const OPTIONAL_PARAMETERS: &str = "Optional_Parameters";
+pub(super) const SPECTRAL_RECORD: &str = "Spectral_Record";
 
 /// The tile shape of CASA's `TiledCellStMan` for `Optional_Parameters`.
-pub(crate) const OPTIONAL_PARAMETERS_TILE: [usize; 1] = [1];
+pub(super) const OPTIONAL_PARAMETERS_TILE: [usize; 1] = [1];
 
 /// The columns `createTable` describes, in its order, then the
 /// `Spectral_Record` column `writeTable` adds. `Optional_Parameters` is
 /// described only for a list holding a limb-darkened disk, as CASA describes
 /// it only when such a component was added.
-pub(crate) fn component_list_schema(optional_parameters: bool) -> TableSchema {
+pub(super) fn component_list_schema(optional_parameters: bool) -> TableSchema {
     let direct = ColumnOptions {
         direct: true,
         undefined: false,
@@ -171,4 +171,20 @@ pub(crate) fn component_list_schema(optional_parameters: bool) -> TableSchema {
             version: DESCRIPTION_VERSION.to_string(),
             comment: DESCRIPTION_COMMENT.to_string(),
         })
+}
+
+pub(super) fn field(name: &str, value: Value) -> RecordField {
+    RecordField::new(name, value)
+}
+
+pub(super) fn string(text: &str) -> Value {
+    Value::Scalar(ScalarValue::String(text.to_string()))
+}
+
+pub(super) fn real(value: f64) -> Value {
+    Value::Scalar(ScalarValue::Float64(value))
+}
+
+pub(super) fn reals(values: Vec<f64>) -> Value {
+    Value::Array(ArrayValue::from_f64_vec(values))
 }

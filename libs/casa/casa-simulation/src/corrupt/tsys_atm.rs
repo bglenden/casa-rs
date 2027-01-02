@@ -102,7 +102,11 @@ impl AtmosphereSpec {
     /// reads them (`asFloat`).
     pub(crate) fn resolved(&self, ground_k: f64) -> ProfileParameters {
         let pick = |value: f64, unset: bool, default: f64| {
-            if unset { default } else { single(value) }
+            if value.is_finite() && unset {
+                default
+            } else {
+                single(value)
+            }
         };
         ProfileParameters {
             altitude_m: pick(self.altitude_m, self.altitude_m <= 0.0, 5000.0),
@@ -149,11 +153,11 @@ impl WindowAtmosphere {
     /// The heap a window of `channels` channels keeps for an atmosphere of
     /// `layers` layers.
     pub(crate) fn bytes(channels: usize, layers: usize) -> u64 {
-        channels as u64
-            * (size_of::<SkyColumn>() as u64
-                + SkyColumn::heap_bytes(layers)
-                + size_of::<f32>() as u64
-                + size_of::<f64>() as u64)
+        let per_channel = (size_of::<SkyColumn>() as u64)
+            .saturating_add(SkyColumn::heap_bytes(layers))
+            .saturating_add(size_of::<f32>() as u64)
+            .saturating_add(size_of::<f64>() as u64);
+        (channels as u64).saturating_mul(per_channel)
     }
 
     /// The window of `profile`'s channels, the sky seen through `pwv_m` of
@@ -245,8 +249,12 @@ impl TsysAtm {
         let h_nu_over_k = window.h_nu_over_k[channel];
         let tau = f64::from(window.opacity[channel] * airmass);
         let tebb = window.columns[channel].tebb(f64::from(airmass));
-        let radiance = tau.exp()
-            * (1.0 / ((h_nu_over_k / tebb).exp() - 1.0) + f64::from(self.receiver_k) / h_nu_over_k);
+        let sky_radiance = if tebb == 0.0 {
+            0.0
+        } else {
+            1.0 / (h_nu_over_k / tebb).exp_m1()
+        };
+        let radiance = tau.exp() * (sky_radiance + f64::from(self.receiver_k) / h_nu_over_k);
         (h_nu_over_k * radiance * self.sidebands) as f32
     }
 
@@ -306,12 +314,10 @@ impl TsysAtm {
         for (channel, parameter) in parameters.iter_mut().enumerate() {
             let tsys = self.tsys(window, channel, airmass);
             let jones = (diameter_m / factor / f64::from(tsys.sqrt())) as f32;
-            *parameter = if !inverse {
-                jones
-            } else if jones.is_nan() || jones == 0.0 {
-                1.0
+            *parameter = if inverse {
+                super::tsys::invert_gain(jones)
             } else {
-                1.0 / jones
+                jones
             };
         }
     }
@@ -389,5 +395,72 @@ mod tests {
         assert_eq!(resolved.water_vapour_scale_height_km, single(1.2345));
         assert_eq!(resolved.ground_temperature_k, single(269.9));
         assert_ne!(resolved.ground_pressure_hpa, 555.1);
+    }
+
+    #[test]
+    fn negative_infinity_site_values_are_not_silently_defaulted() {
+        use casa_atmosphere::AtmosphereProfile;
+
+        for bad in [
+            AtmosphereSpec {
+                ground_pressure_hpa: f64::NEG_INFINITY,
+                ..AtmosphereSpec::default()
+            },
+            AtmosphereSpec {
+                relative_humidity_percent: f64::NEG_INFINITY,
+                ..AtmosphereSpec::default()
+            },
+            AtmosphereSpec {
+                altitude_m: f64::NEG_INFINITY,
+                ..AtmosphereSpec::default()
+            },
+            AtmosphereSpec {
+                water_scale_height_m: f64::NEG_INFINITY,
+                ..AtmosphereSpec::default()
+            },
+        ] {
+            let resolved = bad.resolved(270.0);
+            assert!(
+                AtmosphereProfile::new(&resolved).is_err(),
+                "expected -inf to be rejected: {resolved:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn window_atmosphere_bytes_saturates_and_low_freq_tsys_matches_casa() {
+        use casa_atmosphere::{AbsorptionProfile, AtmosphereProfile};
+        use casa_imaging_runtime::Reservation;
+
+        use super::{TsysAtm, WindowAtmosphere, channel_totals, window_grid};
+        use crate::corrupt::TsysParameters;
+
+        assert_eq!(WindowAtmosphere::bytes(usize::MAX, usize::MAX), u64::MAX);
+        assert_eq!(WindowAtmosphere::bytes(1, usize::MAX), u64::MAX);
+
+        // CASA 6.7.7-19 probe at 100 MHz (1 mm PWV, defaults): zenith Tsys = 93.0058 K.
+        let atmosphere = AtmosphereProfile::new(&ProfileParameters::default()).expect("profile");
+        let freqs = [100e6, 1e3];
+        let grid = window_grid(&freqs).expect("grid");
+        let totals = channel_totals(&atmosphere, &freqs);
+        let profile = AbsorptionProfile::from_channels(atmosphere, grid, totals).expect("abs");
+        let window = WindowAtmosphere::new(&profile, 1e-3, (0.85, 270.0)).expect("window");
+        let model = TsysAtm::new(
+            &TsysParameters::default(),
+            vec![Some(window)],
+            Reservation::none(),
+        );
+        let t100 = model.tsys(model.window(0), 0, 1.0);
+        assert!((t100 - 93.0058).abs() < 0.05, "100 MHz ATM Tsys={t100}");
+        let t1k = model.tsys(model.window(0), 1, 1.0);
+        assert!(
+            t1k.is_finite() && t1k > 80.0 && t1k < 110.0,
+            "1 kHz ATM Tsys={t1k}"
+        );
+
+        // Zero exposure yields T=0 -> neutralized to 1.0 in antenna_scales.
+        let mut scales = [0.0; 2];
+        model.antenna_scales(model.window(0), (12.0, 1.0), (1e6, 0.0), &mut scales);
+        assert_eq!(scales, [1.0, 1.0]);
     }
 }

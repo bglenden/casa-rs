@@ -189,13 +189,29 @@ pub(crate) struct RowNoise {
 
 /// The airmass CASA gives an antenna at elevation `elevation_rad`:
 /// `1/sin(e)` with `e` and its sine in single precision, held in single
-/// precision; 1000 when `e` is not positive.
+/// precision; 1000 when `e` is not positive, not finite, or its reciprocal
+/// overflows single precision.
 pub(crate) fn airmass(elevation_rad: f64) -> f32 {
     let elevation = elevation_rad as f32;
-    if elevation > 0.0 {
-        (1.0 / f64::from(elevation.sin())) as f32
+    if elevation.is_finite() && elevation > 0.0 {
+        let sine = elevation.sin();
+        if sine > 0.0 {
+            let mass = (1.0 / f64::from(sine)) as f32;
+            if mass.is_finite() {
+                return mass;
+            }
+        }
+    }
+    BELOW_HORIZON_AIRMASS
+}
+
+/// Invert a scalar T/Tf noise-scale Jones parameter, neutralizing `0` and
+/// `NaN` to `1` as CASA's `JonesScal::invert` and `setMatByOk` do.
+pub(crate) fn invert_gain(jones: f32) -> f32 {
+    if jones.is_nan() || jones == 0.0 {
+        1.0
     } else {
-        BELOW_HORIZON_AIRMASS
+        1.0 / jones
     }
 }
 
@@ -216,11 +232,7 @@ impl TsysManual {
             float(parameters.antenna_efficiency) * float(parameters.correlator_efficiency);
         let amplitude = (8.0 * BOLTZMANN_ERG_PER_K * 1e23 * 1e-4
             / (f64::from(efficiencies) * std::f64::consts::PI)) as f32;
-        let receiver_type = if parameters.receiver_type >= 0 {
-            parameters.receiver_type as i32
-        } else {
-            0
-        };
+        let receiver_type = parameters.receiver_type.max(0);
         Self {
             tau: float(parameters.tau),
             atmosphere_k: if atmosphere_k > UNSET_ATMOSPHERE_K {
@@ -233,7 +245,7 @@ impl TsysManual {
             receiver_k: float(parameters.receiver_k),
             spillover: float(parameters.spillover_efficiency),
             jansky_per_kelvin: sensitivity * amplitude,
-            sidebands: 1.0 + f64::from(receiver_type),
+            sidebands: 1.0 + receiver_type as f64,
         }
     }
 
@@ -256,8 +268,13 @@ impl TsysManual {
     /// The band at frequency `frequency_hz`.
     fn band(&self, frequency_hz: f64) -> Band {
         let h_nu_over_k = PLANCK_OVER_BOLTZMANN_RADIANCE * frequency_hz;
-        let radiance =
-            |temperature_k: f32| 1.0 / ((h_nu_over_k / f64::from(temperature_k)).exp() - 1.0);
+        let radiance = |temperature_k: f32| {
+            if temperature_k == 0.0 {
+                0.0
+            } else {
+                1.0 / (h_nu_over_k / f64::from(temperature_k)).exp_m1()
+            }
+        };
         Band {
             h_nu_over_k: PLANCK_OVER_BOLTZMANN_TSYS * frequency_hz,
             cmb: radiance(self.cmb_k),
@@ -273,7 +290,7 @@ impl TsysManual {
         let spillover = f64::from(self.spillover);
         let radiance = spillover * band.cmb
             + tau.exp()
-                * (spillover * (1.0 - (-tau).exp()) * band.atmosphere
+                * (spillover * -(-tau).exp_m1() * band.atmosphere
                     + (1.0 - spillover) * band.ground
                     + f64::from(self.receiver_k) / band.h_nu_over_k);
         (band.h_nu_over_k * radiance * self.sidebands) as f32
@@ -331,15 +348,8 @@ impl WindowTsys {
     /// σ of each real and imaginary draw of `row`, Jy: s_i s_j.
     pub(crate) fn sigma(&self, row: &RowNoise) -> f32 {
         let factor = self.factor(row.exposure_s);
-        let scale = |diameter_m: f64, airmass: f32| {
-            let jones = self.gain(factor, diameter_m, airmass);
-            // A zero or NaN `T` is bad, and a bad `T` applies as 1.
-            if jones.is_nan() || jones == 0.0 {
-                1.0
-            } else {
-                1.0 / jones
-            }
-        };
+        let scale =
+            |diameter_m: f64, airmass: f32| invert_gain(self.gain(factor, diameter_m, airmass));
         scale(row.diameters_m[0], row.airmass[0]) * scale(row.diameters_m[1], row.airmass[1])
     }
 }
@@ -511,5 +521,68 @@ mod tests {
         });
         let tsys = model.zenith_tsys(230e9, 1e9, 64);
         assert!((tsys - 193.986).abs() < 0.001, "{tsys}");
+    }
+
+    #[test]
+    fn airmass_guards_non_finite_past_pi_and_subnormal_elevations() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 4.0, 1e-39, -0.0] {
+            assert_eq!(airmass(bad), BELOW_HORIZON_AIRMASS, "el={bad}");
+        }
+    }
+
+    #[test]
+    fn large_receiver_type_does_not_wrap_negative() {
+        let model = TsysManual::new(&TsysParameters {
+            receiver_type: i64::from(i32::MAX) + 1,
+            ..TsysParameters::default()
+        });
+        assert!(model.sidebands() > f64::from(i32::MAX));
+    }
+
+    #[test]
+    fn low_frequency_and_zero_boundary_conditions_stay_accurate_and_finite() {
+        // CASA 6.7.7-19 probe at 100 MHz (tau=0.1, defaults): zenith Tsys = 124.716 K.
+        let model = TsysManual::new(&TsysParameters::default());
+        let t100 = model.zenith_tsys(100e6, 4e6, 4);
+        assert!((t100 - 124.716).abs() < 0.01, "100 MHz Tsys={t100}");
+        // At 1 kHz (Rayleigh-Jeans limit), Tsys converges cleanly without exp()-1 cancellation.
+        let t1k = model.zenith_tsys(1e3, 100.0, 1);
+        assert!(
+            t1k.is_finite() && (t1k - 124.716).abs() < 0.05,
+            "1 kHz Tsys={t1k}"
+        );
+
+        // Negative zero temperature must produce 0 radiance, not -1.
+        let neg_zero = TsysManual::new(&TsysParameters {
+            tau: 0.0,
+            cmb_k: -0.0,
+            ground_k: -0.0,
+            receiver_k: 50.0,
+            ..TsysParameters::default()
+        });
+        assert!((neg_zero.zenith_tsys(230e9, 1e9, 1) - 50.0).abs() < 1e-3);
+
+        // Zero bandwidth or zero exposure yields T=0 -> neutralized to 1.0 (not Inf/NaN).
+        let zero_bw = WindowNoise {
+            channel_bandwidth_hz: 0.0,
+            ..BAND6
+        };
+        assert_eq!(
+            model
+                .for_window(&zero_bw)
+                .sigma(&row([12.0, 12.0], [1.0, 1.0], 10.0)),
+            1.0
+        );
+        assert_eq!(
+            model
+                .for_window(&BAND6)
+                .sigma(&row([12.0, 12.0], [1.0, 1.0], 0.0)),
+            1.0
+        );
+        assert_eq!(invert_gain(0.0), 1.0);
+        assert_eq!(invert_gain(-0.0), 1.0);
+        assert_eq!(invert_gain(f32::NAN), 1.0);
+        assert_eq!(invert_gain(f32::INFINITY), 0.0);
+        assert_eq!(invert_gain(2.0), 0.5);
     }
 }

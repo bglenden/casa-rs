@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! MeasurementSet metadata shared by single-dish imports.
 
-use casa_core::{RecordValue, ScalarValue, Value};
+use casa_core::{ArrayValue, RecordValue, ScalarValue, Value};
 use casa_measures::table_measures::{MeasureType, TableMeasDesc};
 use casa_tables::{Table, table_quantum::TableQuantumDesc};
+use ndarray::ArrayD;
 
 use super::{Direction, Field, ImportHeader, Source};
 use casa_ms::schema::{self, SubtableId};
 use casa_ms::subtable_rows::{b, f, f64_array, i, row_from_defs, s, string_array, subtable_mut};
 use casa_ms::{ColumnKind, column_schema};
 use casa_ms::{MeasurementSet, MeasurementSetBuilder, MsError, MsResult, OptionalMainColumn};
+
+/// Upper bound on sparse spectral-window ID padding to prevent OOM on crafted inputs.
+const MAX_SPECTRAL_WINDOW_ID: i32 = 65_536;
 
 pub(super) fn create(
     header: &ImportHeader,
@@ -99,9 +103,33 @@ fn add_fixed_tables(ms: &mut MeasurementSet, header: &ImportHeader) -> MsResult<
 fn add_windows(ms: &mut MeasurementSet, header: &ImportHeader) -> MsResult<()> {
     let table = subtable_mut(ms, SubtableId::SpectralWindow)?;
     for (&index, window) in &header.windows {
-        if index < 0 || window.channels == 0 {
+        if !(0..=MAX_SPECTRAL_WINDOW_ID).contains(&index) || window.channels == 0 {
             return Err(MsError::InvalidInput(format!(
                 "Invalid imported spectral window {index}"
+            )));
+        }
+        let num_chan = i32::try_from(window.channels).map_err(|_| {
+            MsError::InvalidInput(format!(
+                "Imported spectral window {index} exceeds i32 channel count"
+            ))
+        })?;
+        let center = window.reference_frequency - window.reference_channel * window.increment;
+        let last_frequency = center + ((window.channels - 1) as f64) * window.increment;
+        let bandwidth = window.increment.abs();
+        let total_bandwidth = window.channels as f64 * bandwidth;
+        if ![
+            window.reference_channel,
+            window.reference_frequency,
+            window.increment,
+            center,
+            last_frequency,
+            total_bandwidth,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+        {
+            return Err(MsError::InvalidInput(format!(
+                "Non-finite frequency axis for imported spectral window {index}"
             )));
         }
         while table.row_count() < index as usize {
@@ -110,28 +138,38 @@ fn add_windows(ms: &mut MeasurementSet, header: &ImportHeader) -> MsResult<()> {
                 &[("NUM_CHAN", i(1))],
             ))?;
         }
-        let center = window.reference_frequency - window.reference_channel * window.increment;
-        let mut frequencies = Vec::with_capacity(window.channels);
-        let mut frequency = center;
-        for _ in 0..window.channels {
-            frequencies.push(frequency);
-            frequency += window.increment;
+        let mut frequencies = Vec::new();
+        frequencies
+            .try_reserve_exact(window.channels)
+            .map_err(|_| {
+                MsError::InvalidInput(format!(
+                    "Cannot allocate channel frequencies for spectral window {index}"
+                ))
+            })?;
+        for channel in 0..window.channels {
+            frequencies.push(center + (channel as f64) * window.increment);
         }
-        let bandwidth = window.increment.abs();
-        let channels = vec![window.channels];
-        let spacing = f64_array(&vec![window.increment; window.channels], channels.clone());
-        let resolution = f64_array(&vec![bandwidth; window.channels], channels.clone());
+        let shape = vec![window.channels];
+        let chan_freq = Value::Array(ArrayValue::Float64(
+            ArrayD::from_shape_vec(shape.clone(), frequencies)
+                .map_err(|error| MsError::InvalidInput(error.to_string()))?,
+        ));
+        let spacing = Value::Array(ArrayValue::Float64(ArrayD::from_elem(
+            shape.clone(),
+            window.increment,
+        )));
+        let resolution = Value::Array(ArrayValue::Float64(ArrayD::from_elem(shape, bandwidth)));
         let row = row_from_defs(
             schema::spectral_window::REQUIRED_COLUMNS,
             &[
                 ("MEAS_FREQ_REF", i(window.frame)),
-                ("NUM_CHAN", i(window.channels as i32)),
+                ("NUM_CHAN", i(num_chan)),
                 ("REF_FREQUENCY", f(center)),
-                ("CHAN_FREQ", f64_array(&frequencies, channels)),
+                ("CHAN_FREQ", chan_freq),
                 ("CHAN_WIDTH", spacing),
                 ("EFFECTIVE_BW", resolution.clone()),
                 ("RESOLUTION", resolution),
-                ("TOTAL_BANDWIDTH", f(window.channels as f64 * bandwidth)),
+                ("TOTAL_BANDWIDTH", f(total_bandwidth)),
                 ("NET_SIDEBAND", i(i32::from(window.increment < 0.0))),
             ],
         );
@@ -142,7 +180,12 @@ fn add_windows(ms: &mut MeasurementSet, header: &ImportHeader) -> MsResult<()> {
 
 fn add_fields(ms: &mut MeasurementSet, fields: &[Field]) -> MsResult<()> {
     for field in fields {
-        debug_assert_eq!(ms.field()?.row_count(), field.id as usize);
+        if usize::try_from(field.id).ok() != Some(ms.field()?.row_count()) {
+            return Err(MsError::InvalidInput(format!(
+                "Non-contiguous imported field id {}",
+                field.id
+            )));
+        }
         let (degree, direction) = direction_cell(field.direction);
         insert(
             ms,
@@ -169,6 +212,9 @@ fn add_sources(ms: &mut MeasurementSet, sources: &[Source]) -> MsResult<()> {
         &["REST_FREQUENCY", "SYSVEL", "TRANSITION"],
     )?;
     for source in sources {
+        let num_lines = i32::try_from(source.rest_frequencies.len()).map_err(|_| {
+            MsError::InvalidInput("Imported source rest-frequency count exceeds i32".into())
+        })?;
         let mut row = row_from_defs(
             schema::source::REQUIRED_COLUMNS,
             &[
@@ -177,7 +223,7 @@ fn add_sources(ms: &mut MeasurementSet, sources: &[Source]) -> MsResult<()> {
                 ("NAME", s(&source.name)),
                 ("SOURCE_ID", i(source.id)),
                 ("SPECTRAL_WINDOW_ID", i(source.window)),
-                ("NUM_LINES", i(source.rest_frequencies.len() as i32)),
+                ("NUM_LINES", i(num_lines)),
                 ("CALIBRATION_GROUP", i(-1)),
                 ("DIRECTION", f64_array(&source.direction, vec![2])),
                 ("PROPER_MOTION", f64_array(&source.proper_motion, vec![2])),
@@ -191,7 +237,10 @@ fn add_sources(ms: &mut MeasurementSet, sources: &[Source]) -> MsResult<()> {
             );
             row.upsert(
                 "SYSVEL",
-                f64_array(&vec![source.velocity; lines], vec![lines]),
+                Value::Array(ArrayValue::Float64(ArrayD::from_elem(
+                    vec![lines],
+                    source.velocity,
+                ))),
             );
         }
         if !source.transitions.is_empty() {
@@ -239,7 +288,9 @@ pub(super) fn insert(
     cells: &[(&str, Value)],
 ) -> MsResult<i32> {
     let table = subtable_mut(ms, id)?;
-    let row = table.row_count() as i32;
+    let row = i32::try_from(table.row_count()).map_err(|_| {
+        MsError::InvalidInput(format!("Imported subtable {id:?} exceeds i32 row count"))
+    })?;
     table.add_row(row_from_defs(schema::required_columns(id), cells))?;
     Ok(row)
 }
@@ -276,4 +327,136 @@ pub(super) fn state_row(ms: &mut MeasurementSet, intent: &str, subscan: i32) -> 
             ("REF", b(!signal)),
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::single_dish_import::{Antenna, Window};
+    use casa_ms::SubTable;
+
+    fn sample_header(windows: BTreeMap<i32, Window>) -> ImportHeader {
+        ImportHeader {
+            antenna: vec![Antenna {
+                name: String::from("NRO-BEAM0"),
+                station: String::new(),
+                position: [-3_871_023.5, 3_428_106.8, 3_724_039.5],
+                diameter: 45.0,
+            }],
+            direction_frame: "J2000",
+            telescope: String::from("NRO"),
+            observer: String::from("obs"),
+            project: String::from("proj"),
+            range: [100.0, 200.0],
+            data_unit: String::from("K"),
+            windows,
+        }
+    }
+
+    #[test]
+    fn rejects_excessive_spw_id_nonfinite_axis_and_noncontiguous_fields() {
+        let mut absurd = BTreeMap::new();
+        absurd.insert(
+            MAX_SPECTRAL_WINDOW_ID + 1,
+            Window {
+                channels: 4,
+                frame: 1,
+                reference_channel: 0.0,
+                reference_frequency: 1.0e11,
+                increment: 1.0e6,
+            },
+        );
+        assert!(
+            create(
+                &sample_header(absurd),
+                OptionalMainColumn::FloatData,
+                &[],
+                &[]
+            )
+            .is_err()
+        );
+
+        let mut bad_freq = BTreeMap::new();
+        bad_freq.insert(
+            0,
+            Window {
+                channels: 4,
+                frame: 1,
+                reference_channel: f64::INFINITY,
+                reference_frequency: 1.0e11,
+                increment: 0.0,
+            },
+        );
+        assert!(
+            create(
+                &sample_header(bad_freq),
+                OptionalMainColumn::FloatData,
+                &[],
+                &[]
+            )
+            .is_err()
+        );
+
+        let mut ok_win = BTreeMap::new();
+        ok_win.insert(
+            0,
+            Window {
+                channels: 4,
+                frame: 1,
+                reference_channel: 1.0,
+                reference_frequency: 100.0e9,
+                increment: 2.0e6,
+            },
+        );
+        let bad_fields = [Field {
+            id: 2,
+            name: String::from("SRC"),
+            source_id: 0,
+            time: 100.0,
+            direction: Direction {
+                position: [0.0, 0.0],
+                rate: [0.0, 0.0],
+            },
+        }];
+        assert!(
+            create(
+                &sample_header(ok_win),
+                OptionalMainColumn::FloatData,
+                &bad_fields,
+                &[],
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn sparse_spw_pads_rows_and_computes_exact_channel_frequencies() {
+        let mut windows = BTreeMap::new();
+        windows.insert(
+            2,
+            Window {
+                channels: 3,
+                frame: 1,
+                reference_channel: 1.0,
+                reference_frequency: 100.0,
+                increment: 0.25,
+            },
+        );
+        let ms = create(
+            &sample_header(windows),
+            OptionalMainColumn::FloatData,
+            &[],
+            &[],
+        )
+        .unwrap();
+        let spw = ms.spectral_window().unwrap();
+        assert_eq!(spw.row_count(), 3);
+        let row = spw.table().row_accessor().row(2).unwrap();
+        let Some(Value::Array(ArrayValue::Float64(freqs))) = row.get("CHAN_FREQ") else {
+            panic!("expected CHAN_FREQ array");
+        };
+        assert_eq!(freqs.as_slice().unwrap(), &[99.75, 100.0, 100.25]);
+    }
 }

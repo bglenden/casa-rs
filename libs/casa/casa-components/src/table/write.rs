@@ -6,8 +6,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
+use casa_core::{ArrayValue, RecordValue, Value};
 use casa_measures::table_measures::{MeasureType, TableMeasDesc};
 use casa_tables::table_quantum::TableQuantumDesc;
 use casa_tables::{
@@ -21,12 +22,19 @@ use super::{
     FLUX_UNIT, FREQUENCY_ERROR, FREQUENCY_ERROR_UNITS, FREQUENCY_FRAME, LABEL, OPTIONAL_PARAMETERS,
     OPTIONAL_PARAMETERS_TILE, REFERENCE_DIRECTION, REFERENCE_FREQUENCY, SHAPE, SHAPE_ERROR,
     SHAPE_PARAMETERS, SPECTRAL_ERROR, SPECTRAL_PARAMETERS, SPECTRAL_RECORD, SPECTRUM_SHAPE,
-    TABLE_INFO_README, TABLE_INFO_TYPE, component_list_schema,
+    TABLE_INFO_README, TABLE_INFO_TYPE, component_list_schema, field, real, reals, string,
 };
 use crate::component::SkyComponent;
 use crate::component_type::ShapeType;
 use crate::error::{ComponentError, ComponentListError};
 use crate::list::ComponentList;
+
+static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Whether `path` already has a directory entry, including a dangling symlink.
+fn path_exists(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
 
 /// Write `list` as a new component-list table at `path`.
 pub(crate) fn write_component_list(
@@ -34,7 +42,7 @@ pub(crate) fn write_component_list(
     path: &Path,
     spectral_records: &BTreeMap<usize, RecordValue>,
 ) -> Result<(), ComponentListError> {
-    if path.exists() {
+    if path_exists(path) {
         return Err(ComponentListError::Exists(path.to_path_buf()));
     }
     let staging = staged(list, path, spectral_records)?;
@@ -52,37 +60,28 @@ pub(crate) fn rewrite_component_list(
     path: &Path,
     spectral_records: &BTreeMap<usize, RecordValue>,
 ) -> Result<(), ComponentListError> {
-    if !path.exists() {
+    if !path_exists(path) {
         return write_component_list(list, path, spectral_records);
     }
     let table_error = |source| ComponentListError::Table {
         path: path.to_path_buf(),
         source,
     };
+    let optional_parameters = has_limb_darkened_disk(list);
     // Built first, so that a component CASA could not write is refused
     // before the table is locked or touched.
-    let mut table = build_table(list, path, spectral_records)?;
-    let lock = lock_existing(path).map_err(table_error)?;
+    let mut table = build_table(list, path, spectral_records, optional_parameters)?;
+    // Rewriting replaces every row from memory and re-reads table keywords
+    // under the lock, so a write published while waiting is not stale.
+    let lock = TableWriteLock::acquire_to_reread(path, 0).map_err(table_error)?;
     // Read the current keyword record only after acquiring the write lock:
     // another writer may have updated it since this list was opened. CASA's
     // writeTable replaces the component rows without dropping those values.
     let existing = Table::open_metadata_only(TableOptions::new(path)).map_err(table_error)?;
     *table.keywords_mut() = existing.keywords().clone();
-    let saved = save(&mut table, path, has_limb_darkened_disk(list), Some(&lock));
+    let saved = save(&mut table, path, optional_parameters, Some(&lock));
     let released = lock.release();
     saved.and(released).map_err(table_error)
-}
-
-/// casacore's write lock on the existing table at `path`, waited for while
-/// another process holds it, as `writeTable`'s `AutoLocking` waits.
-///
-/// [`TableWriteLock`] refuses a lock it had to wait for when another process
-/// wrote the table meanwhile, because a writer that read the table first
-/// would overwrite that write with stale rows. A list's rewrite replaces
-/// every row from memory, as CASA's does after it re-reads the table, so the
-/// refusal is answered by taking the lock again.
-fn lock_existing(path: &Path) -> Result<TableWriteLock, TableError> {
-    TableWriteLock::acquire(path, 0).or_else(|_| TableWriteLock::acquire(path, 0))
 }
 
 /// `list` built and saved as a table in a staging directory beside `path`.
@@ -91,9 +90,10 @@ fn staged(
     path: &Path,
     spectral_records: &BTreeMap<usize, RecordValue>,
 ) -> Result<PathBuf, ComponentListError> {
-    let mut table = build_table(list, path, spectral_records)?;
+    let optional_parameters = has_limb_darkened_disk(list);
+    let mut table = build_table(list, path, spectral_records, optional_parameters)?;
     let staging = prepare_staging(path)?;
-    let saved = save(&mut table, &staging, has_limb_darkened_disk(list), None);
+    let saved = save(&mut table, &staging, optional_parameters, None);
     if let Err(source) = saved {
         let _ = fs::remove_dir_all(&staging);
         return Err(ComponentListError::Table {
@@ -117,12 +117,12 @@ fn build_table(
     list: &ComponentList,
     path: &Path,
     spectral_records: &BTreeMap<usize, RecordValue>,
+    optional_parameters: bool,
 ) -> Result<Table, ComponentListError> {
     let table_error = |source| ComponentListError::Table {
         path: path.to_path_buf(),
         source,
     };
-    let optional_parameters = has_limb_darkened_disk(list);
     let mut table = Table::with_schema(component_list_schema(optional_parameters));
     table.set_info(TableInfo {
         table_type: TABLE_INFO_TYPE.to_string(),
@@ -290,7 +290,11 @@ fn prepare_staging(path: &Path) -> Result<PathBuf, ComponentListError> {
         .file_name()
         .ok_or_else(|| publish_error("the output path must name a table".to_string()))?
         .to_string_lossy();
-    let staging = parent.join(format!(".{name}.casa-rs-incomplete-{}", std::process::id()));
+    let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let staging = parent.join(format!(
+        ".{name}.casa-rs-incomplete-{}-{seq}",
+        std::process::id()
+    ));
     fs::create_dir(&staging).map_err(|error| {
         publish_error(format!(
             "cannot reserve staging path {} (an interrupted or concurrent write may exist): {error}",
@@ -303,7 +307,7 @@ fn prepare_staging(path: &Path) -> Result<PathBuf, ComponentListError> {
 /// Move the finished table into place, refusing a destination that
 /// appeared meanwhile.
 fn publish(staging: &Path, path: &Path) -> Result<(), ComponentListError> {
-    if path.exists() {
+    if path_exists(path) {
         let _ = fs::remove_dir_all(staging);
         return Err(ComponentListError::Exists(path.to_path_buf()));
     }
@@ -316,18 +320,76 @@ fn publish(staging: &Path, path: &Path) -> Result<(), ComponentListError> {
     })
 }
 
-fn field(name: &str, value: Value) -> RecordField {
-    RecordField::new(name, value)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flux::Flux;
+    use crate::shape::{ComponentShape, Ellipse, EllipseErrors, ShapeKind};
+    use crate::spectrum::{SpectralKind, SpectralModel, TabularSpectrum};
+    use casa_core::measures::direction::{DirectionRef, MDirection};
+    use casa_core::measures::frequency::{FrequencyRef, MFrequency};
 
-fn string(text: &str) -> Value {
-    Value::Scalar(ScalarValue::String(text.to_string()))
-}
+    #[cfg(unix)]
+    #[test]
+    fn write_refuses_dangling_symlink_as_exists_without_leaving_staging() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let link = scratch.path().join("dangling.cl");
+        std::os::unix::fs::symlink(scratch.path().join("nowhere"), &link).expect("symlink");
+        let err = ComponentList::new().write_table(&link).unwrap_err();
+        assert!(matches!(err, ComponentListError::Exists(_)), "{err}");
+        let entries: Vec<_> = fs::read_dir(scratch.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, ["dangling.cl"]);
+    }
 
-fn real(value: f64) -> Value {
-    Value::Scalar(ScalarValue::Float64(value))
-}
+    #[test]
+    fn unwritable_component_refuses_before_touching_existing_or_creating_staging() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let path = scratch.path().join("bad.cl");
+        let mut bad = ComponentList::new();
+        bad.push(SkyComponent::new(
+            Flux::stokes_jy(1.0, 0.0, 0.0, 0.0),
+            ComponentShape::point(MDirection::from_angles(0.0, 0.0, DirectionRef::J2000)),
+            SpectralModel::new(
+                MFrequency::new(1.4e9, FrequencyRef::LSRK),
+                SpectralKind::Tabular(
+                    TabularSpectrum::new(
+                        FrequencyRef::BARY,
+                        vec![1.0e9, 2.0e9],
+                        vec![[1.0, 0.0, 0.0, 0.0]; 2],
+                    )
+                    .unwrap(),
+                ),
+            ),
+        ));
+        assert!(matches!(
+            bad.write_table(&path),
+            Err(ComponentListError::Unwritable { index: 0, .. })
+        ));
+        assert!(fs::read_dir(scratch.path()).unwrap().next().is_none());
 
-fn reals(values: Vec<f64>) -> Value {
-    Value::Array(ArrayValue::from_f64_vec(values))
+        // Existing table remains untouched when rewrite is refused.
+        let mut good = ComponentList::new();
+        good.push(SkyComponent::new(
+            Flux::stokes_jy(2.5, 0.0, 0.0, 0.0),
+            ComponentShape::new(
+                MDirection::from_angles(0.0, 0.0, DirectionRef::J2000),
+                ShapeKind::LimbDarkenedDisk {
+                    axes: Ellipse::new(2.0e-4, 1.0e-4, 0.0).unwrap(),
+                    errors: EllipseErrors::default(),
+                },
+            )
+            .unwrap(),
+            SpectralModel::constant(MFrequency::new(1.4e9, FrequencyRef::LSRK)),
+        ));
+        good.write_table(&path).expect("write good");
+        assert!(matches!(
+            bad.rewrite_table(&path),
+            Err(ComponentListError::Unwritable { index: 0, .. })
+        ));
+        let back = ComponentList::read_table(&path).expect("read unchanged");
+        assert_eq!(back.get(0).unwrap().flux().values()[0].re, 2.5);
+    }
 }

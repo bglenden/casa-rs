@@ -117,6 +117,14 @@ fn ordered_from_map<'a>(
 ) -> MsResult<Vec<Group<'a>>> {
     let mut ordered = Vec::new();
     for rows in groups.values_mut() {
+        for &(row, _, _, _) in rows.iter() {
+            if !row.time_mjd_seconds.is_finite() {
+                return Err(casa_ms::MsError::InvalidInput(format!(
+                    "non-finite TIME at row {}",
+                    row.row_index
+                )));
+            }
+        }
         rows.sort_unstable_by(|left, right| {
             left.0
                 .time_mjd_seconds
@@ -132,9 +140,15 @@ fn ordered_from_map<'a>(
             // casacore's MSInterval anchors the comparison 10 ms before
             // the first timestamp and resets that anchor for each chunk.
             let anchor = start_time - 0.01;
-            let duration_elapsed = matches!(time_bin, StatWtTimeBin::Seconds(width)
-                if !sliding && ((time - anchor) / width).floor()
-                    > ((start_time - anchor) / width).floor());
+            let duration_elapsed = matches!(time_bin, StatWtTimeBin::Seconds(width) if !sliding && {
+                let start_slot = (start_time - anchor) / width;
+                let time_slot = (time - anchor) / width;
+                if start_slot.is_finite() && time_slot.is_finite() {
+                    time_slot.floor() > start_slot.floor()
+                } else {
+                    time != start_time
+                }
+            });
             let single_timestamp_bin_elapsed =
                 matches!(time_bin, StatWtTimeBin::Timestamps(1)) && time != start_time;
             if boundary_changed || duration_elapsed || single_timestamp_bin_elapsed {
@@ -181,4 +195,59 @@ fn baseline_groups<'a>(
         group.timestamp_count = timestamp + 1;
         group
     }));
+}
+
+#[cfg(test)]
+mod grouping_tests {
+    use super::*;
+
+    fn row(row_index: usize, time_mjd_seconds: f64) -> ResolvedMsSelectionRow {
+        ResolvedMsSelectionRow {
+            row_index,
+            field_id: 0,
+            data_desc_id: 0,
+            spectral_window_id: 0,
+            polarization_id: 0,
+            antenna1_id: 0,
+            antenna2_id: 1,
+            flag_row: false,
+            time_mjd_seconds,
+        }
+    }
+
+    #[test]
+    fn rejects_non_finite_time_before_sliding_window_partition() {
+        let rows = [row(0, 100.0), row(1, f64::NAN)];
+        let boundary = Boundary {
+            scan: 1,
+            state: 0,
+            field: 0,
+        };
+        let mut map: GroupedRows<'_> = BTreeMap::new();
+        map.insert(
+            (0, 0),
+            vec![(&rows[0], boundary, 1.0), (&rows[1], boundary, 1.0)],
+        );
+        let err = split_groups(map, StatWtTimeBin::Seconds(10.0), true)
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("non-finite TIME"), "{err}");
+    }
+
+    #[test]
+    fn subnormal_duration_width_still_splits_distinct_timestamps() {
+        let rows = [row(0, 100.0), row(1, 110.0)];
+        let boundary = Boundary {
+            scan: 1,
+            state: 0,
+            field: 0,
+        };
+        let mut map: GroupedRows<'_> = BTreeMap::new();
+        map.insert(
+            (0, 0),
+            vec![(&rows[0], boundary, 1.0), (&rows[1], boundary, 1.0)],
+        );
+        let groups = split_groups(map, StatWtTimeBin::Seconds(f64::MIN_POSITIVE), false).unwrap();
+        assert_eq!(groups.len(), 2);
+    }
 }

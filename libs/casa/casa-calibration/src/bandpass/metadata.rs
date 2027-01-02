@@ -16,33 +16,57 @@ pub(crate) fn bin_widths(
     interval: Option<BandpassFrequencyInterval>,
 ) -> Result<BTreeMap<i32, usize>, BandpassSolveError> {
     match interval {
-        Some(BandpassFrequencyInterval::Channels(count)) if count > 1.0 => Ok(rows
-            .iter()
-            .map(|row| (row.data_spw_id, count as usize))
-            .collect()),
-        Some(BandpassFrequencyInterval::Hertz(hertz)) => bandwidth_bin_widths(ms, hertz),
-        _ => Ok(BTreeMap::new()),
+        Some(BandpassFrequencyInterval::Channels(count)) => {
+            if !count.is_finite() {
+                return Err(metadata_error(format!(
+                    "non-finite channel frequency interval: {count}"
+                )));
+            }
+            if count > 1.0 {
+                Ok(rows
+                    .iter()
+                    .map(|row| (row.data_spw_id, (count as usize).max(1)))
+                    .collect())
+            } else {
+                Ok(BTreeMap::new())
+            }
+        }
+        Some(BandpassFrequencyInterval::Hertz(hertz)) => {
+            if !hertz.is_finite() || hertz <= 0.0 {
+                return Err(metadata_error(format!(
+                    "frequency interval must be finite and positive: {hertz} Hz"
+                )));
+            }
+            bandwidth_bin_widths(ms, rows, hertz)
+        }
+        None => Ok(BTreeMap::new()),
     }
 }
 
 fn bandwidth_bin_widths(
     ms: &MeasurementSet,
+    rows: &[SelectedSolveRow],
     hertz: f64,
 ) -> Result<BTreeMap<i32, usize>, BandpassSolveError> {
+    let selected_spws: BTreeSet<i32> = rows.iter().map(|row| row.data_spw_id).collect();
+    if selected_spws.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let fail = |reason: String| BandpassSolveError::UnsupportedConfiguration { reason };
     let window = ms
         .spectral_window()
         .map_err(|error| fail(error.to_string()))?;
     let mut widths = BTreeMap::new();
-    for spw in 0..window.row_count() {
+    for spw in selected_spws {
+        let spw_row = usize::try_from(spw).map_err(|_| fail(format!("invalid SPW id {spw}")))?;
         let channels = window
-            .chan_width(spw)
+            .chan_width(spw_row)
             .map_err(|error| fail(error.to_string()))?;
         let width = channels
             .first()
             .filter(|width| width.is_finite() && **width != 0.0)
             .ok_or_else(|| fail(format!("SPW {spw} has no valid first channel width")))?;
-        widths.insert(spw as i32, (hertz / width.abs()).floor().max(1.0) as usize);
+        widths.insert(spw, (hertz / width.abs()).floor().max(1.0) as usize);
     }
     // Once the layer is installed, even windows with a width of one use
     // the frequency averager's scalar weights for the time centroid.
@@ -168,13 +192,15 @@ pub(crate) fn check_gather_frequency(
         GatherFrequencyLayout::Channelized(interval) => bin_widths(ms, rows, interval)?,
         _ => BTreeMap::new(),
     };
-    let grid = |spw| {
+    let grid = |spw: i32| {
+        let spw_row =
+            usize::try_from(spw).map_err(|_| metadata_error(format!("invalid SPW id {spw}")))?;
         let width = match layout {
             GatherFrequencyLayout::Collapsed => usize::MAX,
             GatherFrequencyLayout::WidthWeighted => 1,
             GatherFrequencyLayout::Channelized(_) => widths.get(&spw).copied().unwrap_or(1),
         };
-        let grid = select_grid(source, spw as usize, selections[&spw], width)?;
+        let grid = select_grid(source, spw_row, selections[&spw], width)?;
         if matches!(layout, GatherFrequencyLayout::WidthWeighted) {
             grid.collapse_weighted()
         } else {
@@ -185,7 +211,8 @@ pub(crate) fn check_gather_frequency(
         let Some(existing) = &existing else {
             return Ok(());
         };
-        let row = spw as usize;
+        let row =
+            usize::try_from(spw).map_err(|_| metadata_error(format!("invalid SPW id {spw}")))?;
         let scalar = |column| {
             existing
                 .cell_accessor(row, column)
@@ -200,7 +227,7 @@ pub(crate) fn check_gather_frequency(
             .cell_accessor(row, "CHAN_FREQ")
             .and_then(|cell| cell.array())
             .map_err(metadata_error)?;
-        let matches_grid = matches!(count, ScalarValue::Int32(n) if *n as usize == grid.frequencies.len())
+        let matches_grid = matches!(count, ScalarValue::Int32(n) if usize::try_from(*n) == Ok(grid.frequencies.len()))
             && matches!(frequencies, ArrayValue::Float64(values) if values.iter().copied().eq(grid.frequencies));
         if matches_grid {
             Ok(())
@@ -225,31 +252,87 @@ fn combine_grids(
     mut selected: impl Iterator<Item = i32>,
     grid: impl Fn(i32) -> Result<ChannelGrid, BandpassSolveError>,
 ) -> Result<(i32, ChannelGrid), BandpassSolveError> {
-    let reference = selected.next().expect("nonempty windows");
-    let mut combined = grid(reference)?;
-    let frequency_offset = combined.frequencies[0];
-    let width_scale = combined.widths[0];
-    for index in 0..combined.frequencies.len() {
-        let width = combined.widths[index] / width_scale;
-        combined.frequencies[index] = (combined.frequencies[index] - frequency_offset) * width;
-        combined.effective_bandwidths[index] = width;
-        combined.widths[index] = width * width;
+    let reference = selected
+        .next()
+        .ok_or_else(|| metadata_error("Cannot combine empty spectral window list"))?;
+    let first_grid = grid(reference)?;
+    let channel_count = first_grid.frequencies.len();
+    if channel_count == 0 {
+        return Err(metadata_error("Cannot combine empty spectral windows"));
     }
+    let mut grids = vec![first_grid];
     for spw in selected {
-        combined.accumulate(&grid(spw)?, frequency_offset, width_scale)?;
+        let next = grid(spw)?;
+        if next.frequencies.len() != channel_count {
+            return Err(metadata_error(
+                "Cannot combine spectral windows with different channel counts",
+            ));
+        }
+        grids.push(next);
     }
-    for index in 0..combined.frequencies.len() {
-        let bandwidth = combined.effective_bandwidths[index];
-        if !bandwidth.is_finite() || bandwidth <= 0.0 {
+    let frequency_offset = grids[0].frequencies[0];
+    if !frequency_offset.is_finite() {
+        return Err(metadata_error(
+            "Cannot combine windows with non-finite channel frequencies",
+        ));
+    }
+    let mut frequencies = Vec::with_capacity(channel_count);
+    let mut widths = Vec::with_capacity(channel_count);
+    let mut effective_bandwidths = Vec::with_capacity(channel_count);
+    for index in 0..channel_count {
+        let width_scale = grids
+            .iter()
+            .map(|g| g.widths[index])
+            .fold(
+                0.0_f64,
+                |acc, w| if w.is_finite() { acc.max(w) } else { acc },
+            );
+        if !width_scale.is_finite() || width_scale <= 0.0 {
             return Err(metadata_error(
                 "Cannot combine windows with invalid channel widths",
             ));
         }
-        combined.frequencies[index] = combined.frequencies[index] / bandwidth + frequency_offset;
-        combined.widths[index] = combined.widths[index] / bandwidth * width_scale;
-        combined.effective_bandwidths[index] *= width_scale;
+        let mut weighted_freq = 0.0_f64;
+        let mut weighted_width_sq = 0.0_f64;
+        let mut scaled_bw = 0.0_f64;
+        for g in &grids {
+            let raw_width = g.widths[index];
+            let raw_freq = g.frequencies[index];
+            if !raw_width.is_finite() || raw_width < 0.0 || !raw_freq.is_finite() {
+                return Err(metadata_error(
+                    "Cannot combine windows with invalid channel widths",
+                ));
+            }
+            let width = raw_width / width_scale;
+            weighted_freq += (raw_freq - frequency_offset) * width;
+            weighted_width_sq += width * width;
+            scaled_bw += width;
+        }
+        if !scaled_bw.is_finite() || scaled_bw <= 0.0 {
+            return Err(metadata_error(
+                "Cannot combine windows with invalid channel widths",
+            ));
+        }
+        let combined_freq = weighted_freq / scaled_bw + frequency_offset;
+        let combined_width = weighted_width_sq / scaled_bw * width_scale;
+        let combined_ebw = scaled_bw * width_scale;
+        if !combined_freq.is_finite() || !combined_width.is_finite() || !combined_ebw.is_finite() {
+            return Err(metadata_error(
+                "Combined spectral window metadata is non-finite",
+            ));
+        }
+        frequencies.push(combined_freq);
+        widths.push(combined_width);
+        effective_bandwidths.push(combined_ebw);
     }
-    Ok((reference, combined))
+    Ok((
+        reference,
+        ChannelGrid {
+            frequencies,
+            widths,
+            effective_bandwidths,
+        },
+    ))
 }
 
 struct ChannelGrid {
@@ -264,6 +347,9 @@ fn select_grid(
     selection: Option<&ChannelSelection>,
     bin_width: usize,
 ) -> Result<ChannelGrid, BandpassSolveError> {
+    if bin_width == 0 {
+        return Err(metadata_error("channel bin width must be positive"));
+    }
     let array = |column| -> Result<Vec<f64>, BandpassSolveError> {
         let ArrayValue::Float64(values) = table
             .cell_accessor(row, column)
@@ -280,11 +366,28 @@ fn select_grid(
         return Err(metadata_error("SPW channel width shape mismatch"));
     }
     let channels = crate::solve::grouping::selected_channels(selection, frequencies.len())?;
+    if channels
+        .iter()
+        .any(|&channel| !frequencies[channel].is_finite() || !widths[channel].is_finite())
+    {
+        return Err(metadata_error(format!(
+            "SPW {row} has non-finite channel frequencies or widths"
+        )));
+    }
     let bins = channels.chunks(bin_width);
     let frequencies = average_frequencies(&frequencies, &channels, bin_width);
     let widths = bins
-        .map(|bin| bin.iter().map(|&channel| widths[channel].abs()).sum())
+        .map(|bin| {
+            bin.iter()
+                .map(|&channel| widths[channel].abs())
+                .sum::<f64>()
+        })
         .collect::<Vec<_>>();
+    if frequencies.iter().any(|v| !v.is_finite()) || widths.iter().any(|v| !v.is_finite()) {
+        return Err(metadata_error(format!(
+            "SPW {row} binned channel grid is non-finite"
+        )));
+    }
     Ok(ChannelGrid {
         frequencies,
         effective_bandwidths: widths.clone(),
@@ -297,6 +400,7 @@ pub(super) fn average_frequencies(
     channels: &[usize],
     bin_width: usize,
 ) -> Vec<f64> {
+    let bin_width = bin_width.max(1);
     channels
         .chunks(bin_width)
         .map(|bin| bin.iter().map(|&channel| frequencies[channel]).sum::<f64>() / bin.len() as f64)
@@ -311,7 +415,7 @@ impl ChannelGrid {
             .first()
             .copied()
             .ok_or_else(|| metadata_error("empty frequency grid"))?;
-        if !width.is_finite() || width <= 0.0 {
+        if !first.is_finite() || !width.is_finite() || width <= 0.0 {
             return Err(metadata_error("invalid total channel width"));
         }
         let offset = self
@@ -320,36 +424,24 @@ impl ChannelGrid {
             .zip(&self.widths)
             .map(|(frequency, width)| (frequency - first) * width)
             .sum::<f64>();
+        let collapsed = first + offset / width;
+        if !offset.is_finite() || !collapsed.is_finite() {
+            return Err(metadata_error("collapsed frequency grid is non-finite"));
+        }
         Ok(Self {
-            frequencies: vec![first + offset / width],
+            frequencies: vec![collapsed],
             widths: vec![width],
             effective_bandwidths: vec![width],
         })
     }
 
-    fn accumulate(
-        &mut self,
-        other: &Self,
-        frequency_offset: f64,
-        width_scale: f64,
-    ) -> Result<(), BandpassSolveError> {
-        if self.frequencies.len() != other.frequencies.len() {
-            return Err(metadata_error(
-                "Cannot combine spectral windows with different channel counts",
-            ));
-        }
-        for index in 0..self.frequencies.len() {
-            let width = other.widths[index] / width_scale;
-            self.frequencies[index] += (other.frequencies[index] - frequency_offset) * width;
-            self.widths[index] += width * width;
-            self.effective_bandwidths[index] += width;
-        }
-        Ok(())
-    }
-
     fn write(&self, table: &mut Table, row: usize) -> Result<(), BandpassSolveError> {
-        let count = self.frequencies.len();
+        let count = i32::try_from(self.frequencies.len())
+            .map_err(|_| metadata_error("channel count exceeds i32"))?;
         let total: f64 = self.frequencies.iter().sum();
+        if !total.is_finite() {
+            return Err(metadata_error("SPW frequency sum is non-finite"));
+        }
         // SolvableVisCal::setCTFrequencies aliases resolution to frequency
         // and sums frequencies as bandwidth. CASA requires exact agreement
         // when appending; these fields are not used to apply the solutions.
@@ -365,7 +457,7 @@ impl ChannelGrid {
                 .map_err(metadata_error)?;
         }
         for (column, value) in [
-            ("NUM_CHAN", Value::Scalar(ScalarValue::Int32(count as i32))),
+            ("NUM_CHAN", Value::Scalar(ScalarValue::Int32(count))),
             (
                 "TOTAL_BANDWIDTH",
                 Value::Scalar(ScalarValue::Float64(total)),
@@ -383,5 +475,188 @@ impl ChannelGrid {
 fn metadata_error(error: impl std::fmt::Display) -> BandpassSolveError {
     BandpassSolveError::UnsupportedConfiguration {
         reason: error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::{PrimitiveType, RecordField, RecordValue};
+    use casa_tables::{ColumnSchema, TableSchema};
+
+    fn spw_table(rows: &[(Vec<f64>, Vec<f64>)]) -> Table {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::array_variable("CHAN_FREQ", PrimitiveType::Float64, Some(1)),
+            ColumnSchema::array_variable("CHAN_WIDTH", PrimitiveType::Float64, Some(1)),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        for (freqs, widths) in rows {
+            table
+                .add_row(RecordValue::new(vec![
+                    RecordField::new(
+                        "CHAN_FREQ",
+                        Value::Array(ArrayValue::from_f64_vec(freqs.clone())),
+                    ),
+                    RecordField::new(
+                        "CHAN_WIDTH",
+                        Value::Array(ArrayValue::from_f64_vec(widths.clone())),
+                    ),
+                ]))
+                .unwrap();
+        }
+        table
+    }
+
+    fn dummy_row(spw: i32) -> SelectedSolveRow {
+        SelectedSolveRow {
+            row_index: 0,
+            array_id: 0,
+            field_id: 0,
+            observation_id: 0,
+            data_desc_id: spw,
+            data_spw_id: spw,
+            channel_selection: None,
+            antenna1: 0,
+            antenna2: 1,
+            time_seconds: 0.0,
+            time_centroid_seconds: 0.0,
+            interval_seconds: 1.0,
+            scan_number: 1,
+            flag_row: false,
+        }
+    }
+
+    #[test]
+    fn bin_widths_rejects_nonfinite_and_ignores_invalid_unselected_spw() {
+        let root = crate::solve::observation_gain::tests::trial_ms();
+        let ms_path = root.path().join("ms_trial.ms");
+        // Append an unselected SPW 1 whose CHAN_WIDTH is all zero (invalid).
+        {
+            let spw_path = ms_path.join("SPECTRAL_WINDOW");
+            let mut tbl = Table::open(TableOptions::new(&spw_path)).unwrap();
+            let row = tbl.rows().unwrap()[0].clone();
+            tbl.add_row(row).unwrap();
+            let count = match tbl.cell_accessor(0, "CHAN_WIDTH").unwrap().array().unwrap() {
+                ArrayValue::Float64(v) => v.len(),
+                _ => panic!("expected Float64 CHAN_WIDTH"),
+            };
+            tbl.cell_accessor_mut(1, "CHAN_WIDTH")
+                .and_then(|mut c| c.set(Value::Array(ArrayValue::from_f64_vec(vec![0.0; count]))))
+                .unwrap();
+            tbl.save(TableOptions::new(&spw_path)).unwrap();
+        }
+        let ms = MeasurementSet::open(&ms_path).unwrap();
+        let selected = [dummy_row(0)];
+        let spw0_width = ms.spectral_window().unwrap().chan_width(0).unwrap()[0].abs();
+
+        // Selecting only SPW 0 succeeds despite unselected SPW 1 having zero width.
+        let widths = bin_widths(
+            &ms,
+            &selected,
+            Some(BandpassFrequencyInterval::Hertz(2.0 * spw0_width)),
+        )
+        .unwrap();
+        assert_eq!(widths, BTreeMap::from([(0, 2)]));
+
+        // Selecting SPW 1 still rejects its zero channel width.
+        assert!(
+            bin_widths(
+                &ms,
+                &[dummy_row(1)],
+                Some(BandpassFrequencyInterval::Hertz(2.0 * spw0_width)),
+            )
+            .is_err()
+        );
+
+        // Non-finite or non-positive frequency intervals are rejected.
+        for bad in [
+            BandpassFrequencyInterval::Channels(f64::NAN),
+            BandpassFrequencyInterval::Channels(f64::INFINITY),
+            BandpassFrequencyInterval::Hertz(f64::NAN),
+            BandpassFrequencyInterval::Hertz(f64::INFINITY),
+            BandpassFrequencyInterval::Hertz(0.0),
+            BandpassFrequencyInterval::Hertz(-1.0e6),
+        ] {
+            assert!(bin_widths(&ms, &selected, Some(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn combine_grids_guards_empty_zero_width_overflow_and_nonfinite_inputs() {
+        // Empty grid returns Err instead of panicking.
+        let empty = combine_grids([0, 1].into_iter(), |_| {
+            Ok(ChannelGrid {
+                frequencies: vec![],
+                widths: vec![],
+                effective_bandwidths: vec![],
+            })
+        });
+        assert!(empty.is_err());
+
+        // Zero width in SPW 0 channel 0 must not poison combination when SPW 1 has valid width.
+        let (_, combined) = combine_grids([0, 1].into_iter(), |spw| {
+            Ok(if spw == 0 {
+                ChannelGrid {
+                    frequencies: vec![100.0e9, 100.001e9],
+                    widths: vec![0.0, 1.0e6],
+                    effective_bandwidths: vec![0.0, 1.0e6],
+                }
+            } else {
+                ChannelGrid {
+                    frequencies: vec![100.030e9, 100.031e9],
+                    widths: vec![2.0e6, 2.0e6],
+                    effective_bandwidths: vec![2.0e6, 2.0e6],
+                }
+            })
+        })
+        .unwrap();
+        assert_eq!(combined.frequencies[0], 100.030e9);
+        assert_eq!(combined.widths[0], 2.0e6);
+        assert!((combined.frequencies[1] - 100.021e9).abs() < 1e-6);
+
+        // Huge finite widths stay finite via per-channel normalization.
+        let (_, huge) = combine_grids([0, 1].into_iter(), |spw| {
+            let w = if spw == 0 { 1.0e200 } else { 2.0e200 };
+            Ok(ChannelGrid {
+                frequencies: vec![1.0e9 + spw as f64 * 3.0e6],
+                widths: vec![w],
+                effective_bandwidths: vec![w],
+            })
+        })
+        .unwrap();
+        assert!(huge.frequencies[0].is_finite());
+        assert!(huge.widths[0].is_finite());
+
+        // Non-finite frequency is rejected.
+        let bad_freq = combine_grids([0, 1].into_iter(), |spw| {
+            Ok(ChannelGrid {
+                frequencies: vec![if spw == 0 { f64::NAN } else { 100.0e9 }],
+                widths: vec![1.0e6],
+                effective_bandwidths: vec![1.0e6],
+            })
+        });
+        assert!(bad_freq.is_err());
+    }
+
+    #[test]
+    fn select_grid_and_collapse_guard_zero_bin_width_and_nonfinite() {
+        let valid = spw_table(&[(vec![100.0e9, 101.0e9], vec![1.0e6, 1.0e6])]);
+        assert!(select_grid(&valid, 0, None, 0).is_err());
+        assert_eq!(
+            average_frequencies(&[100.0e9, 101.0e9], &[0, 1], 0).len(),
+            2
+        );
+
+        let nan_freq = spw_table(&[(vec![100.0e9, f64::NAN], vec![1.0e6, 1.0e6])]);
+        assert!(select_grid(&nan_freq, 0, None, 1).is_err());
+
+        let bad_collapse = ChannelGrid {
+            frequencies: vec![100.0e9, f64::INFINITY],
+            widths: vec![1.0e6, 1.0e6],
+            effective_bandwidths: vec![1.0e6, 1.0e6],
+        }
+        .collapse_weighted();
+        assert!(bad_collapse.is_err());
     }
 }

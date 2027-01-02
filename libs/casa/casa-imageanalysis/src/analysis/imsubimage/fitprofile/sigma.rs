@@ -51,11 +51,13 @@ impl<'a> Sigma<'a> {
             }
         }
         let mut maximum: f32 = 0.;
-        let mut include = |value| {
+        let mut include = |value: f32| {
             if value < 0. {
                 return Err(invalid("All sigma values must be non-negative"));
             }
-            maximum = maximum.max(value);
+            if value.is_finite() {
+                maximum = maximum.max(value);
+            }
             Ok(())
         };
         match &input {
@@ -83,6 +85,10 @@ impl<'a> Sigma<'a> {
             broadcast,
             maximum,
         })
+    }
+
+    pub(super) fn is_broadcast(&self) -> bool {
+        self.broadcast
     }
 
     pub(super) fn full_size_image(&self) -> Option<&dyn ImageInterface<f32>> {
@@ -179,4 +185,30 @@ impl ProfileSigma<'_> {
 
 fn invalid(message: impl Into<String>) -> ImageError {
     ImageError::CasaSelection(message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use ndarray::IxDyn;
+
+    use super::*;
+
+    #[test]
+    fn sigma_ignores_pos_inf_in_maximum_and_rejects_neg_inf() {
+        let arr = ArrayD::from_shape_vec(IxDyn(&[4]), vec![f32::INFINITY, 2.0, 4.0, 2.0]).unwrap();
+        let sigma = Sigma::new(ProfileSigma::Values(&arr), &[2, 2, 4], 2).unwrap();
+        assert!(sigma.is_broadcast());
+        let lane = sigma.read(&[0, 0, 0], 2, 4, 1).unwrap();
+        assert_eq!(lane.valid, vec![false, true, true, true]);
+        assert_eq!(lane.values, vec![0.0, 0.5, 1.0, 0.5]);
+
+        let neg_inf = ArrayD::from_shape_vec(IxDyn(&[2]), vec![f32::NEG_INFINITY, 1.0]).unwrap();
+        assert!(Sigma::new(ProfileSigma::Values(&neg_inf), &[1, 1, 2], 2).is_err());
+
+        let all_inf = ArrayD::from_shape_vec(IxDyn(&[2]), vec![f32::INFINITY, f32::NAN]).unwrap();
+        let sigma_all_inf = Sigma::new(ProfileSigma::Values(&all_inf), &[1, 1, 2], 2).unwrap();
+        let lane_all_inf = sigma_all_inf.read(&[0, 0, 0], 2, 2, 1).unwrap();
+        assert_eq!(lane_all_inf.valid, vec![false, false]);
+        assert_eq!(lane_all_inf.values, vec![0.0, 0.0]);
+    }
 }

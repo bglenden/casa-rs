@@ -189,8 +189,8 @@ impl NoiseApplication {
             NoiseLevel::Fixed(_)
             | NoiseLevel::ScaledFixed { .. }
             | NoiseLevel::TsysManual(_)
-            | NoiseLevel::TsysAtm(_) => None,
-            NoiseLevel::Snapshot(_) => None,
+            | NoiseLevel::TsysAtm(_)
+            | NoiseLevel::Snapshot(_) => None,
         }
     }
 
@@ -226,9 +226,10 @@ impl NoiseApplication {
 
     pub(crate) fn covers(&self, window: usize) -> bool {
         self.domain.covers(window)
+            && self.fixed().is_none_or(|field| field.covers(window))
             && match self.physical_level() {
                 NoiseLevel::Snapshot(snapshot) => snapshot.covers(window),
-                NoiseLevel::Fixed(field) => field.covers(window),
+                NoiseLevel::TsysAtm(model) => model.covers(window),
                 _ => true,
             }
     }
@@ -252,8 +253,8 @@ impl NoiseApplication {
             NoiseLevel::Fixed(_)
             | NoiseLevel::ScaledFixed { .. }
             | NoiseLevel::Simple(_)
-            | NoiseLevel::TsysManual(_) => None,
-            NoiseLevel::Snapshot(_) => None,
+            | NoiseLevel::TsysManual(_)
+            | NoiseLevel::Snapshot(_) => None,
         }
     }
 
@@ -341,7 +342,7 @@ impl<'s> NoiseScratch<'s> {
 
     /// The most a scratch for windows of at most `channels` channels holds.
     pub(crate) fn bytes(channels: usize) -> u64 {
-        (channels * (size_of::<f32>() + 4 * size_of::<Complex32>())) as u64
+        (channels as u64).saturating_mul((size_of::<f32>() + 4 * size_of::<Complex32>()) as u64)
     }
 
     /// σ per channel of a row of `row`'s antennas: s_i(c)·s_j(c).
@@ -366,8 +367,12 @@ impl<'s> NoiseScratch<'s> {
     ) -> &[f32] {
         let (first, second) = snapshot.gains(window, row.time_s, row.antennas);
         self.sigma.clear();
-        self.sigma
-            .extend(first.iter().zip(second).map(|(p, q)| 1. / (p * q)));
+        self.sigma.extend(
+            first
+                .iter()
+                .zip(second)
+                .map(|(&p, &q)| tsys::invert_gain(p) * tsys::invert_gain(q)),
+        );
         &self.sigma
     }
 }
@@ -392,7 +397,9 @@ impl ScanNoise<'_> {
                     FixedSigma::Channels(scratch.snapshot_sigma(snapshot, *window, inputs))
                 } else {
                     let (p, q) = snapshot.gains(*window, inputs.time_s, inputs.antennas);
-                    FixedSigma::Uniform(1. / (p[0] * q[0]))
+                    let p = p.first().copied().unwrap_or(0.0);
+                    let q = q.first().copied().unwrap_or(0.0);
+                    FixedSigma::Uniform(tsys::invert_gain(p) * tsys::invert_gain(q))
                 }
             }
         }
@@ -474,5 +481,136 @@ impl FixedSigma<'_> {
             Self::Uniform(sigma) => *sigma,
             Self::Channels(sigma) => sigma[channel],
         }
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    use casa_calibration::table::{SimulatedJones, SimulatedTableMetadata};
+    use casa_imaging_runtime::Reservation;
+
+    fn snapshot_with(
+        kind: SimulatedJones,
+        channels: usize,
+        values: Vec<f32>,
+    ) -> Arc<tsys_snapshot::TsysSnapshot> {
+        let mut snap = tsys_snapshot::TsysSnapshot {
+            metadata: SimulatedTableMetadata {
+                fields: 1,
+                spectral_windows: 1,
+            },
+            kind,
+            antennas: 2,
+            chunks: vec![tsys_snapshot::Chunk {
+                time_s: 0.0,
+                field: 0,
+                window: 0,
+                channels,
+                offset: 0,
+            }],
+            values,
+            order: Vec::new(),
+            reservation: Reservation::none(),
+        };
+        snap.finish_index();
+        Arc::new(snap)
+    }
+
+    #[test]
+    fn snapshot_neutralizes_zero_and_nan_antenna_gains_like_casa() {
+        let row = RowNoise {
+            time_s: 0.0,
+            antennas: [0, 1],
+            diameters_m: [12.0; 2],
+            airmass: [1.0, 1000.0],
+            exposure_s: 10.0,
+        };
+        let window = WindowNoise {
+            spectral_window_id: 0,
+            reference_frequency_hz: 230e9,
+            channel_bandwidth_hz: 15.625e6,
+        };
+        let scales = BatchScales::default();
+        let mut scratch = NoiseScratch::new(&scales);
+
+        // Scalar T snapshot: antenna 0 has T = 2.0 (scale 0.5), antenna 1 has T = 0.0 (bad -> 1.0).
+        let scalar = NoiseApplication {
+            domain: noise_domain::NoiseDomain::unrestricted(),
+            seed: 1,
+            level: NoiseLevel::Snapshot(snapshot_with(
+                SimulatedJones::ScalarGain,
+                1,
+                vec![2.0, 0.0],
+            )),
+            ordinal: 0,
+            baseline: Vec::new(),
+        };
+        let FixedSigma::Uniform(sigma) = scalar.for_window(&window).fixed_sigma(&row, &mut scratch)
+        else {
+            panic!("scalar snapshot should produce uniform sigma");
+        };
+        assert_eq!(sigma, 0.5);
+
+        // Frequency-dependent Tf snapshot: channel 0 has (2.0, 0.0) -> 0.5,
+        // channel 1 has (NaN, 4.0) -> 0.25, channel 2 has (0.0, NaN) -> 1.0.
+        let spectral = NoiseApplication {
+            domain: noise_domain::NoiseDomain::unrestricted(),
+            seed: 1,
+            level: NoiseLevel::Snapshot(snapshot_with(
+                SimulatedJones::Troposphere,
+                3,
+                vec![2.0, f32::NAN, 0.0, 0.0, 4.0, f32::NAN],
+            )),
+            ordinal: 0,
+            baseline: Vec::new(),
+        };
+        let FixedSigma::Channels(sigmas) =
+            spectral.for_window(&window).fixed_sigma(&row, &mut scratch)
+        else {
+            panic!("spectral snapshot should produce per-channel sigma");
+        };
+        assert_eq!(sigmas, &[0.5, 0.25, 1.0]);
+    }
+
+    #[test]
+    fn covers_checks_both_offline_field_and_tsys_atm_windows() {
+        let meta = SimulatedTableMetadata {
+            fields: 1,
+            spectral_windows: 2,
+        };
+        // Window 0 has a chunk, window 1 has none.
+        let mut field = offline::OfflineNoise::new(2, &[1, 0], &[1, 1], Reservation::none(), meta);
+        field.push(0, 0.0, 0, 1, 1.0);
+        let field = Arc::new(field.sorted());
+        let scaled = NoiseApplication {
+            domain: noise_domain::NoiseDomain::unrestricted(),
+            seed: 1,
+            level: NoiseLevel::ScaledFixed {
+                field,
+                scale: Arc::new(NoiseLevel::TsysManual(TsysManual::new(
+                    &TsysParameters::default(),
+                ))),
+            },
+            ordinal: 0,
+            baseline: Vec::new(),
+        };
+        assert!(scaled.covers(0));
+        assert!(!scaled.covers(1));
+
+        let atm = Arc::new(TsysAtm::new(
+            &TsysParameters::default(),
+            vec![None],
+            Reservation::none(),
+        ));
+        let atm_app = NoiseApplication {
+            domain: noise_domain::NoiseDomain::unrestricted(),
+            seed: 1,
+            level: NoiseLevel::TsysAtm(atm),
+            ordinal: 0,
+            baseline: Vec::new(),
+        };
+        assert!(!atm_app.covers(0));
+        assert_eq!(NoiseScratch::bytes(usize::MAX), u64::MAX);
     }
 }

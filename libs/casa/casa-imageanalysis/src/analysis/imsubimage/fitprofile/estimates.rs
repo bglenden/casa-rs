@@ -50,11 +50,8 @@ fn parse(row: &str) -> Result<LineEstimate, String> {
             .ok_or_else(|| format!("{name} value {input:?} is not numeric"))?;
     }
     let flags = rest.first().copied().unwrap_or("");
-    if let Some(flag) = flags.bytes().find(|flag| !b"pcf".contains(flag)) {
-        return Err(format!(
-            "fixed parameter ID {:?} is not recognized",
-            char::from(flag)
-        ));
+    if let Some(flag) = flags.chars().find(|flag| !matches!(flag, 'p' | 'c' | 'f')) {
+        return Err(format!("fixed parameter ID {flag:?} is not recognized"));
     }
     LineEstimate::new(
         LineKind::Gaussian,
@@ -64,10 +61,14 @@ fn parse(row: &str) -> Result<LineEstimate, String> {
     .map_err(|error| error.to_string())
 }
 
-pub(super) fn automatic(profile: &[f32], maximum: usize) -> Vec<LineEstimate> {
-    if profile.len() < 3 || maximum == 0 {
+pub(super) fn automatic(profile: &[f32], included: &[bool], maximum: usize) -> Vec<LineEstimate> {
+    if profile.len() < 3 || profile.len() != included.len() || maximum == 0 {
         return Vec::new();
     }
+    let Some(clean) = sanitize_profile(profile, included) else {
+        return Vec::new();
+    };
+    let profile = clean.as_ref();
     // ProfileFit1D uses five neighboring channels on each side for its
     // smoothed second derivative.
     const HALF_WINDOW: isize = 5;
@@ -109,6 +110,48 @@ pub(super) fn automatic(profile: &[f32], maximum: usize) -> Vec<LineEstimate> {
     estimates.sort_by(|a, b| b.values[0].total_cmp(&a.values[0]));
     estimates.truncate(maximum);
     estimates
+}
+
+fn sanitize_profile<'a>(
+    profile: &'a [f32],
+    included: &[bool],
+) -> Option<std::borrow::Cow<'a, [f32]>> {
+    if profile
+        .iter()
+        .zip(included)
+        .all(|(&value, &keep)| keep && value.is_finite())
+    {
+        return Some(std::borrow::Cow::Borrowed(profile));
+    }
+    let mut valid_indices = profile
+        .iter()
+        .zip(included)
+        .enumerate()
+        .filter_map(|(idx, (&value, &keep))| (keep && value.is_finite()).then_some(idx));
+    let first = valid_indices.next()?;
+    let mut clean = vec![0_f32; profile.len()];
+    clean[..=first].fill(profile[first]);
+    let mut prev = first;
+    let mut valid_count = 1usize;
+    for curr in valid_indices {
+        valid_count += 1;
+        let left = f64::from(profile[prev]);
+        let right = f64::from(profile[curr]);
+        let span = (curr - prev) as f64;
+        for (offset, slot) in clean[prev + 1..curr].iter_mut().enumerate() {
+            let weight = (offset + 1) as f64 / span;
+            *slot = (left * (1. - weight) + right * weight) as f32;
+        }
+        clean[curr] = profile[curr];
+        prev = curr;
+    }
+    if valid_count < 3 {
+        return None;
+    }
+    if prev + 1 < clean.len() {
+        clean[prev + 1..].fill(profile[prev]);
+    }
+    Some(std::borrow::Cow::Owned(clean))
 }
 
 fn estimate_between(
@@ -155,9 +198,44 @@ fn estimate_between(
     } else {
         0.
     };
-    (height > 0.).then_some([height, center, sigma * (8. * LN_2).sqrt()])
+    (height.is_finite() && height > 0.).then_some([height, center, sigma * (8. * LN_2).sqrt()])
 }
 
 fn invalid(message: impl Into<String>) -> ImageError {
     ImageError::CasaSelection(message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_reports_utf8_flag_char_and_automatic_ignores_masked_spikes_and_nans() {
+        let err = parse("5.0, 15.0, 4.0, é")
+            .err()
+            .expect("invalid UTF-8 flag");
+        assert!(err.contains("'é'"), "unexpected error: {err}");
+
+        let mut profile: Vec<f32> = (0..31)
+            .map(|ch| {
+                let z = (ch as f64 - 15.0) / 4.0;
+                (10.0 + 5.0 * (-4.0 * LN_2 * z * z).exp()) as f32
+            })
+            .collect();
+        let mut included = vec![true; profile.len()];
+        profile[8] = 1e6;
+        included[8] = false;
+        profile[14] = f32::NAN;
+        included[14] = false;
+
+        let found = automatic(&profile, &included, 1);
+        assert_eq!(found.len(), 1);
+        let [amp, center, fwhm] = found[0].values;
+        assert!(amp.is_finite() && amp > 1.0 && amp < 15.0, "amp={amp}");
+        assert!((center - 15.0).abs() < 1.5, "center={center}");
+        assert!(fwhm.is_finite() && fwhm > 1.0 && fwhm < 10.0, "fwhm={fwhm}");
+
+        let too_few = vec![false; profile.len()];
+        assert!(automatic(&profile, &too_few, 1).is_empty());
+    }
 }

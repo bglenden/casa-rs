@@ -131,11 +131,12 @@ fn run(
     standalone: bool,
 ) -> Result<ConcatReport, ObservationError> {
     validate(request)?;
-    let target_format = resolve_format(request)?;
+    let concatvis = clean_destination(&request.concatvis)?;
+    let (target_format, destination_exists) = resolve_format(request, &concatvis)?;
     let physical = standalone
         && target_format == ConcatFormat::Msv2
         && request.vis.iter().all(|path| !is_msv4_store(path));
-    if !physical && request.forcesingleephemfield != "" {
+    if !physical && has_forced_ephem_fields(&request.forcesingleephemfield) {
         return Err(invalid(
             "forcesingleephemfield requires physical MSv2 inputs and output (#2782)",
         ));
@@ -151,19 +152,35 @@ fn run(
         ..MergeTolerance::default()
     };
     if target_format == ConcatFormat::Msv4 {
-        let (output, inputs) = validate_paths(request)?;
-        return write_msv4_dispatch(request, inputs, output, tolerance, memory_bytes);
+        let (output, inputs) = validate_paths(request, &concatvis, destination_exists)?;
+        return write_msv4_dispatch(request, &concatvis, inputs, output, tolerance, memory_bytes);
     }
     let mut ranges = std::collections::BTreeMap::new();
-    let inputs = ordered_inputs(request, memory_bytes, physical.then_some(&mut ranges))?;
+    let inputs = ordered_inputs(
+        request,
+        &concatvis,
+        destination_exists,
+        memory_bytes,
+        physical.then_some(&mut ranges),
+    )?;
     if physical && physical::required(request, &inputs, &ranges)? {
-        return physical::write(request, &inputs, tolerance);
+        return physical::write(request, &concatvis, destination_exists, &inputs, tolerance);
     }
-    write_msv2(request, inputs, tolerance, memory_bytes, physical)
+    write_msv2(
+        request,
+        &concatvis,
+        destination_exists,
+        inputs,
+        tolerance,
+        memory_bytes,
+        physical,
+    )
 }
 
 fn write_msv2(
     request: &ConcatRequest,
+    concatvis: &Path,
+    destination_exists: bool,
     inputs: Vec<CreationInput>,
     tolerance: MergeTolerance,
     memory_bytes: usize,
@@ -196,23 +213,35 @@ fn write_msv2(
         history: vec![history],
         creation_date: String::new(),
     };
-    let destination = if request.concatvis.exists() {
-        Destination::Replace(request.concatvis.clone())
+    let destination = if destination_exists {
+        Destination::Replace(concatvis.to_path_buf())
     } else {
-        Destination::New(request.concatvis.clone())
+        Destination::New(concatvis.to_path_buf())
     };
     // A physical MSv2 can represent irregular integration intervals, frame
     // references and receptor products outside the regular observation grid.
     // Only switch writers at admission, never after a write or an I/O failure.
     let plan = match CreationPlan::new(&inputs, &options, destination) {
         Err(ObservationError::Unsupported { .. }) if physical => {
-            return physical::write(request, &inputs, options.tolerance);
+            return physical::write(
+                request,
+                concatvis,
+                destination_exists,
+                &inputs,
+                options.tolerance,
+            );
         }
         result => result?,
     };
-    if physical && plan.losses().contains(&Loss::FlagCategories) {
+    if physical && plan.losses().iter().any(physical::requires_physical_loss) {
         drop(plan);
-        return physical::write(request, &inputs, options.tolerance);
+        return physical::write(
+            request,
+            concatvis,
+            destination_exists,
+            &inputs,
+            options.tolerance,
+        );
     }
     check_concat_losses(plan.losses(), has_msv4_input, false, request.copypointing)?;
     let report = plan.write()?;
@@ -229,17 +258,26 @@ fn write_msv2(
 #[cfg(all(unix, feature = "msv4"))]
 fn write_msv4_dispatch(
     request: &ConcatRequest,
+    concatvis: &Path,
     inputs: Vec<CreationInput>,
     existing_output: Option<PathBuf>,
     tolerance: MergeTolerance,
     memory_bytes: usize,
 ) -> Result<ConcatReport, ObservationError> {
-    msv4::write_msv4(request, inputs, existing_output, tolerance, memory_bytes)
+    msv4::write_msv4(
+        request,
+        concatvis,
+        inputs,
+        existing_output,
+        tolerance,
+        memory_bytes,
+    )
 }
 
 #[cfg(not(all(unix, feature = "msv4")))]
 fn write_msv4_dispatch(
     _request: &ConcatRequest,
+    _concatvis: &Path,
     _inputs: Vec<CreationInput>,
     _existing_output: Option<PathBuf>,
     _tolerance: MergeTolerance,
@@ -250,31 +288,101 @@ fn write_msv4_dispatch(
     })
 }
 
-fn resolve_format(request: &ConcatRequest) -> Result<ConcatFormat, ObservationError> {
-    let requested = request.outformat.trim().to_ascii_lowercase();
-    let existing = request.concatvis.exists().then(|| {
-        if is_msv4_store(&request.concatvis) {
-            ConcatFormat::Msv4
-        } else {
-            ConcatFormat::Msv2
-        }
-    });
-    match (requested.as_str(), existing) {
-        ("", Some(fmt)) => Ok(fmt),
-        ("", None) | ("msv2", None) => Ok(ConcatFormat::Msv2),
-        ("msv4", None) => Ok(ConcatFormat::Msv4),
-        ("msv2", Some(ConcatFormat::Msv2)) => Ok(ConcatFormat::Msv2),
-        ("msv4", Some(ConcatFormat::Msv4)) => Ok(ConcatFormat::Msv4),
-        ("msv2", Some(ConcatFormat::Msv4)) => Err(invalid(
-            "outformat: existing concatvis is an MSv4 processing set; pass outformat='msv4' or '' to append",
-        )),
-        ("msv4", Some(ConcatFormat::Msv2)) => Err(invalid(
-            "outformat: existing concatvis is an MSv2 MeasurementSet; pass outformat='msv2' or '' to append",
-        )),
-        (other, _) => Err(invalid(format!(
-            "outformat: unsupported value {other:?}; expected '', msv2, or msv4"
-        ))),
+pub(super) fn has_forced_ephem_fields(selection: &Value) -> bool {
+    !matches!(
+        selection,
+        Value::String(text) if text.is_empty()
+    ) && !matches!(selection, Value::Array(items) if items.is_empty())
+}
+
+#[cfg(unix)]
+fn clean_destination(path: &Path) -> Result<PathBuf, ObservationError> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut bytes = path.as_os_str().as_bytes();
+    while bytes.len() > 1 && bytes.ends_with(b"/") {
+        bytes = &bytes[..bytes.len() - 1];
     }
+    if bytes.is_empty()
+        || bytes == b"/"
+        || bytes == b"."
+        || bytes == b".."
+        || bytes.ends_with(b"/.")
+        || bytes.ends_with(b"/..")
+    {
+        return Err(invalid("concatvis must name a MeasurementSet"));
+    }
+    let cleaned = PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
+    if cleaned.file_name().is_none() {
+        return Err(invalid("concatvis must name a MeasurementSet"));
+    }
+    Ok(cleaned)
+}
+
+#[cfg(not(unix))]
+fn clean_destination(path: &Path) -> Result<PathBuf, ObservationError> {
+    if path.as_os_str().is_empty() || path.file_name().is_none() {
+        return Err(invalid("concatvis must name a MeasurementSet"));
+    }
+    Ok(path.to_path_buf())
+}
+
+fn inspect_existing_destination(
+    concatvis: &Path,
+) -> Result<Option<ConcatFormat>, ObservationError> {
+    let meta = match std::fs::symlink_metadata(concatvis) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(invalid(format!("{}: {err}", concatvis.display()))),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(invalid(format!(
+            "{} is not a MeasurementSet to replace: it is a link",
+            concatvis.display()
+        )));
+    }
+    if !meta.is_dir() || !casa_ms::observation_io::is_measurement_set(concatvis) {
+        return Err(invalid(format!(
+            "{} is not a MeasurementSet to replace",
+            concatvis.display()
+        )));
+    }
+    Ok(Some(if is_msv4_store(concatvis) {
+        ConcatFormat::Msv4
+    } else {
+        ConcatFormat::Msv2
+    }))
+}
+
+fn resolve_format(
+    request: &ConcatRequest,
+    concatvis: &Path,
+) -> Result<(ConcatFormat, bool), ObservationError> {
+    let requested = request.outformat.trim().to_ascii_lowercase();
+    if !matches!(requested.as_str(), "" | "msv2" | "msv4") {
+        return Err(invalid(format!(
+            "outformat: unsupported value {requested:?}; expected '', msv2, or msv4"
+        )));
+    }
+    let existing = inspect_existing_destination(concatvis)?;
+    let target = match (requested.as_str(), existing) {
+        ("", Some(fmt)) => fmt,
+        ("", None) | ("msv2", None) => ConcatFormat::Msv2,
+        ("msv4", None) => ConcatFormat::Msv4,
+        ("msv2", Some(ConcatFormat::Msv2)) => ConcatFormat::Msv2,
+        ("msv4", Some(ConcatFormat::Msv4)) => ConcatFormat::Msv4,
+        ("msv2", Some(ConcatFormat::Msv4)) => {
+            return Err(invalid(
+                "outformat: existing concatvis is an MSv4 processing set; pass outformat='msv4' or '' to append",
+            ));
+        }
+        ("msv4", Some(ConcatFormat::Msv2)) => {
+            return Err(invalid(
+                "outformat: existing concatvis is an MSv2 MeasurementSet; pass outformat='msv2' or '' to append",
+            ));
+        }
+        _ => unreachable!("requested validated above"),
+    };
+    Ok((target, existing.is_some()))
 }
 
 fn validate(request: &ConcatRequest) -> Result<(), ObservationError> {
@@ -303,14 +411,15 @@ fn validate(request: &ConcatRequest) -> Result<(), ObservationError> {
 
 fn validate_paths(
     request: &ConcatRequest,
+    concatvis: &Path,
+    destination_exists: bool,
 ) -> Result<(Option<PathBuf>, Vec<CreationInput>), ObservationError> {
-    let output = if request.concatvis.exists() {
-        Some(std::fs::canonicalize(&request.concatvis).map_err(|e| invalid(e.to_string()))?)
+    let output = if destination_exists {
+        Some(std::fs::canonicalize(concatvis).map_err(|e| invalid(e.to_string()))?)
     } else {
         None
     };
-    let parent = request
-        .concatvis
+    let parent = concatvis
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
@@ -318,8 +427,7 @@ fn validate_paths(
         .canonicalize()
         .map_err(|e| invalid(e.to_string()))?
         .join(
-            request
-                .concatvis
+            concatvis
                 .file_name()
                 .ok_or_else(|| invalid("concatvis must name a MeasurementSet"))?,
         );
@@ -343,10 +451,12 @@ fn validate_paths(
 
 fn ordered_inputs(
     request: &ConcatRequest,
+    concatvis: &Path,
+    destination_exists: bool,
     budget: usize,
     mut ranges: Option<&mut std::collections::BTreeMap<PathBuf, casa_ms::MeasurementSetTimeRange>>,
 ) -> Result<Vec<CreationInput>, ObservationError> {
-    let (output, inputs) = validate_paths(request)?;
+    let (output, inputs) = validate_paths(request, concatvis, destination_exists)?;
     let mut timed = Vec::with_capacity(inputs.len());
     for input in inputs {
         let time = if let Some(ranges) = ranges.as_deref_mut() {
@@ -480,6 +590,9 @@ pub(super) fn earliest_of(
             ArrayView1::from(&[offset_s]),
         )
         .seconds_since(0, mjd0);
+        if !time.is_finite() {
+            return Err(invalid("concat input has non-finite integration time"));
+        }
         earliest = Some(earliest.map_or(time, |known| known.min(time)));
     }
     earliest.ok_or_else(|| invalid("concat input has no integrations"))
@@ -518,6 +631,12 @@ pub(crate) fn invalid(message: impl Into<String>) -> ObservationError {
     }
 }
 
+fn is_pointing_table_loss(name: &str) -> bool {
+    matches!(name, "POINTING" | "pointing_xds")
+        || name.starts_with("POINTING ")
+        || name.starts_with("pointing_xds ")
+}
+
 pub(super) fn check_concat_losses(
     losses: &[Loss],
     allow_msv4_source_losses: bool,
@@ -537,8 +656,10 @@ pub(super) fn check_concat_losses(
             {
                 false
             }
-            Loss::Table(_)
-                if (allow_msv4_source_losses || destination_is_msv4) && !copypointing =>
+            Loss::Table(name)
+                if (allow_msv4_source_losses || destination_is_msv4)
+                    && !copypointing
+                    && is_pointing_table_loss(name) =>
             {
                 false
             }
@@ -572,4 +693,178 @@ pub(super) fn check_concat_losses(
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue};
+    use casa_ms::MeasurementSet;
+    use casa_tables::{ColumnSchema, Table, TableOptions, TableSchema};
+    use serde_json::json;
+
+    fn unpack_concat_fixtures() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        tar::Archive::new(flate2::read::GzDecoder::new(
+            &include_bytes!(
+                "../../../../casacore/casa-ms/tests/fixtures/concat/concat_inputs.tar.gz"
+            )[..],
+        ))
+        .unpack(root.path())
+        .unwrap();
+        let a = root.path().join("seven.ms");
+        let b = root.path().join("twelve.ms");
+        (root, a, b)
+    }
+
+    fn base_request(vis: Vec<PathBuf>, concatvis: PathBuf) -> ConcatRequest {
+        ConcatRequest {
+            vis,
+            concatvis,
+            freqtol: json!(""),
+            dirtol: json!(""),
+            respectname: false,
+            timesort: false,
+            copypointing: true,
+            visweightscale: vec![],
+            forcesingleephemfield: json!(""),
+            outformat: String::new(),
+        }
+    }
+
+    fn attach_syscal(path: &Path, ant: i32, spw: i32) {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("ANTENNA_ID", PrimitiveType::Int32),
+            ColumnSchema::scalar("SPECTRAL_WINDOW_ID", PrimitiveType::Int32),
+            ColumnSchema::scalar("TIME", PrimitiveType::Float64),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new(
+                    "ANTENNA_ID",
+                    casa_core::Value::Scalar(ScalarValue::Int32(ant)),
+                ),
+                RecordField::new(
+                    "SPECTRAL_WINDOW_ID",
+                    casa_core::Value::Scalar(ScalarValue::Int32(spw)),
+                ),
+                RecordField::new("TIME", casa_core::Value::Scalar(ScalarValue::Float64(1.0))),
+            ]))
+            .unwrap();
+        table.save(TableOptions::new(path.join("SYSCAL"))).unwrap();
+        let mut main = Table::open(TableOptions::new(path)).unwrap();
+        main.keywords_mut()
+            .upsert("SYSCAL", casa_core::Value::table_ref("././SYSCAL"));
+        main.save_keywords_atomically(path).unwrap();
+    }
+
+    #[test]
+    fn check_concat_losses_only_exempts_pointing_tables_when_copypointing_false() {
+        for pointing in [
+            Loss::Table("POINTING".into()),
+            Loss::Table("POINTING rows beyond every partition".into()),
+            Loss::Table("pointing_xds".into()),
+            Loss::Table("pointing_xds POINTING_TARGET".into()),
+        ] {
+            check_concat_losses(std::slice::from_ref(&pointing), true, false, false).unwrap();
+            check_concat_losses(&[pointing], false, true, false).unwrap();
+        }
+        for non_pointing in [
+            Loss::Table("WEATHER".into()),
+            Loss::Table("SYSCAL".into()),
+            Loss::Table("FLAG_CMD".into()),
+            Loss::Table("ASDM_ANTENNA".into()),
+            Loss::Table("weather_xds".into()),
+            Loss::Table("system_calibration_xds".into()),
+        ] {
+            assert!(
+                check_concat_losses(std::slice::from_ref(&non_pointing), false, true, false)
+                    .is_err(),
+                "{non_pointing} must not be swallowed when copypointing=false"
+            );
+            assert!(
+                check_concat_losses(&[non_pointing], true, false, false).is_err(),
+                "MSv4 source + copypointing=false must not swallow non-pointing table loss"
+            );
+        }
+    }
+
+    #[test]
+    fn concat_rejects_symlinks_non_ms_and_dot_destinations_up_front() {
+        let (root, a, b) = unpack_concat_fixtures();
+
+        // Non-MS regular file and empty directory must not be mislabeled as MSv2.
+        let file = root.path().join("plain.txt");
+        std::fs::write(&file, b"not an ms").unwrap();
+        let mut req = base_request(vec![a.clone(), b.clone()], file);
+        req.outformat = "msv4".into();
+        let err = concat(&req).unwrap_err().to_string();
+        assert!(err.contains("is not a MeasurementSet to replace"), "{err}");
+
+        let empty_dir = root.path().join("empty_dir");
+        std::fs::create_dir(&empty_dir).unwrap();
+        req.concatvis = empty_dir;
+        let err = concat(&req).unwrap_err().to_string();
+        assert!(err.contains("is not a MeasurementSet to replace"), "{err}");
+
+        // Path ending in /. is rejected cleanly.
+        req.outformat.clear();
+        req.concatvis = root.path().join("out.ms/.");
+        assert!(concat(&req).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let dangling = root.path().join("dangling.ms");
+            symlink(root.path().join("missing_target"), &dangling).unwrap();
+            req.concatvis = dangling.clone();
+            let err = concat(&req).unwrap_err().to_string();
+            assert!(err.contains("is a link"), "{err}");
+            assert!(std::fs::symlink_metadata(&dangling).is_ok());
+
+            // Trailing slash on a symlink must still be caught as a link.
+            let live = root.path().join("live_link.ms");
+            symlink(&a, &live).unwrap();
+            req.concatvis = PathBuf::from(format!("{}/", live.display()));
+            let err = concat(&req).unwrap_err().to_string();
+            assert!(err.contains("is a link"), "{err}");
+        }
+    }
+
+    #[test]
+    fn regular_grid_syscal_routes_to_physical_and_refuses_asymmetric_donor() {
+        let (root, a, b) = unpack_concat_fixtures();
+        attach_syscal(&a, 0, 0);
+        attach_syscal(&b, 0, 0);
+        let out = root.path().join("with_syscal.ms");
+        let req = base_request(vec![a, b], out.clone());
+        let report = concat(&req).unwrap();
+        assert!(report.rows > 0);
+        let syscal = Table::open(TableOptions::new(out.join("SYSCAL"))).unwrap();
+        assert_eq!(syscal.row_count(), 2);
+
+        // Asymmetric donor SYSCAL (absent on earlier input) must be refused instead of dropped.
+        let (root2, a2, b2) = unpack_concat_fixtures();
+        let t_a = physical::time_range(&a2).unwrap().min_seconds;
+        let t_b = physical::time_range(&b2).unwrap().min_seconds;
+        let later = if t_a <= t_b { &b2 } else { &a2 };
+        attach_syscal(later, 0, 0);
+        let out2 = root2.path().join("asym_syscal.ms");
+        let req2 = base_request(vec![a2, b2], out2.clone());
+        let err = concat(&req2).unwrap_err().to_string();
+        assert!(err.contains("cannot preserve donor SYSCAL"), "{err}");
+        assert!(!out2.exists());
+    }
+
+    #[test]
+    fn empty_forcesingleephemfield_list_is_noop_for_non_physical_concat() {
+        let (root, a, b) = unpack_concat_fixtures();
+        let out = root.path().join("empty_ephem.ms");
+        let mut req = base_request(vec![a, b], out.clone());
+        req.forcesingleephemfield = json!([]);
+        let report = concat_with_memory(&req, 256 << 20).unwrap();
+        assert_eq!(MeasurementSet::open(&out).unwrap().row_count(), report.rows);
+    }
 }
