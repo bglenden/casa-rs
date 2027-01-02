@@ -21,7 +21,7 @@ use super::msv2_ephemeris;
 use super::msv2_rows::{self, Occupancy};
 use super::pointing_plan::PointingPlan;
 use super::{HistoryRow, PaddingRows};
-use crate::observation_io::update::storage;
+use crate::observation_io::update::{request_error, storage};
 use crate::write_session::MeasurementSetWritePlan;
 
 /// Bytes allowed the created MeasurementSet's tables beside their rows,
@@ -56,6 +56,11 @@ fn batches(
     combined: &Combined,
     batch_bytes: usize,
 ) -> Result<Batches, ObservationError> {
+    if inputs.len() != combined.rows.len() {
+        return Err(request_error(
+            "writing input count does not match combined row maps",
+        ));
+    }
     let mut batches = Batches {
         bytes: 0,
         staging: 0,
@@ -65,13 +70,19 @@ fn batches(
     for (input, map) in inputs.iter().zip(&combined.rows) {
         let observation = input.observation();
         for id in observation.catalogue().partition_ids() {
-            let placement = &map.partitions[id.0 as usize];
+            let placement = map.partitions.get(id.0 as usize).ok_or_else(|| {
+                request_error(format!("missing placement for partition {}", id.0))
+            })?;
             let sizing = Sizing::of(observation, id, &placement.groups, Roles::ALL)?;
             batches.integration = batches.integration.max(sizing.integration());
             batches.staging = batches.staging.max(sizing.staging());
             let times = sizing.times_per_batch(batch_bytes, None);
-            batches.bytes = batches.bytes.max(times * sizing.integration());
-            batches.samples = batches.samples.max(times * sizing.samples_per_time);
+            batches.bytes = batches
+                .bytes
+                .max(times.saturating_mul(sizing.integration()));
+            batches.samples = batches
+                .samples
+                .max(times.saturating_mul(sizing.samples_per_time));
         }
     }
     if batches.integration > batch_bytes {
@@ -104,6 +115,11 @@ pub(super) fn admit(
     ),
     batch_bytes: usize,
 ) -> Result<Writing, ObservationError> {
+    if pointing.len() != inputs.len() {
+        return Err(request_error(
+            "pointing plan count does not match input count",
+        ));
+    }
     let (planning, kept) = (ledger.peak(), ledger.held());
     let Batches {
         bytes: batch,
@@ -120,9 +136,8 @@ pub(super) fn admit(
     // Partition-wise paths (MSv4 or flagged padding) emit at most one run per
     // input partition, plus one for undefined cells.
     let has_spectra = data_columns.iter().any(|name| name.ends_with("_SPECTRUM"));
-    let runs = 1 + inputs
-        .iter()
-        .map(|input| match input.msv2() {
+    let runs = inputs.iter().fold(1usize, |total, input| {
+        let added = match input.msv2() {
             Some(msv2) if padding == PaddingRows::Omitted => {
                 let parts = &msv2.catalogue().partitions;
                 let distinct_shapes = parts
@@ -137,21 +152,31 @@ pub(super) fn admit(
                 }
             }
             _ => input.observation().catalogue().partitions.len(),
-        })
-        .sum::<usize>();
+        };
+        total.saturating_add(added)
+    });
     let (least, buffered) =
         MeasurementSetWritePlan::variable_array_column_bytes(&columns, runs).map_err(storage)?;
     let cell = catalogue
         .partitions
         .iter()
-        .map(|entry| entry.frequencies_hz.len() * entry.correlations.len())
+        .map(|entry| {
+            entry
+                .frequencies_hz
+                .len()
+                .saturating_mul(entry.correlations.len())
+        })
         .max()
         .unwrap_or(0);
     let rows = msv2_rows::held_bytes(samples, cell);
-    let held = CREATED_TABLES_BYTES + subtables_bytes(catalogue) + history_table_bytes(history);
+    let held = CREATED_TABLES_BYTES
+        .saturating_add(subtables_bytes(catalogue))
+        .saturating_add(history_table_bytes(history));
     // The ephemeris tables are written once MAIN's writers are done.
     let ephemerides = msv2_ephemeris::tables_bytes(catalogue);
-    let empty_pointing_schema: usize = pointing.iter().map(PointingPlan::empty_schema_bytes).sum();
+    let empty_pointing_schema = pointing.iter().fold(0usize, |total, plan| {
+        total.saturating_add(plan.empty_schema_bytes())
+    });
     let mut retained_pointing = 0usize;
     let mut pointing_gather_peak = 0usize;
     for plan in pointing {
@@ -166,23 +191,24 @@ pub(super) fn admit(
         .max()
         .unwrap_or(0);
     let writing = |plan: &MeasurementSetWritePlan| {
-        let writer = plan.maximum_resident_bytes() + rows;
+        let writer = plan.maximum_resident_bytes().saturating_add(rows);
+        let stream_peak = writer
+            .saturating_add(retained_pointing)
+            .saturating_add(batch.saturating_add(staging).max(pointing_save_workspace));
         (
             writer,
-            held + empty_pointing_schema
-                + pointing_gather_peak
-                    .max(
-                        writer
-                            + retained_pointing
-                            + batch.saturating_add(staging).max(pointing_save_workspace),
-                    )
-                    .max(ephemerides),
+            held.saturating_add(empty_pointing_schema)
+                .saturating_add(pointing_gather_peak.max(stream_peak).max(ephemerides)),
         )
     };
     let least_plan = msv2_rows::write_plan(columns.clone(), occupancy, least)?;
     let buffered_plan = msv2_rows::write_plan(columns, occupancy, buffered)?;
     let least_writing = writing(&least_plan).1;
-    let plan = if kept + writing(&buffered_plan).1 <= ledger.budget() {
+    let buffered_writing = writing(&buffered_plan).1;
+    let plan = if kept
+        .checked_add(buffered_writing)
+        .is_some_and(|total| total <= ledger.budget())
+    {
         buffered_plan
     } else {
         least_plan
@@ -197,9 +223,72 @@ pub(super) fn admit(
             writing: total,
             writer,
             batch,
-            least: planning.max(kept + least_writing),
+            least: planning.max(kept.saturating_add(least_writing)),
             integration,
         },
         direct_buffer_bytes: batch.saturating_add(rows),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_observation::{Catalogue, ObservationError};
+
+    use super::{admit, batches};
+    use crate::observation_io::creation::PaddingRows;
+    use crate::observation_io::creation::combine::Combined;
+    use crate::observation_io::creation::memory::Ledger;
+    use crate::observation_io::creation::msv2_rows::{Occupancy, RowMap, Spans};
+    use crate::observation_io::creation::pointing_plan::PointingPlan;
+
+    fn empty_combined(row_maps: Vec<RowMap>) -> Combined {
+        Combined {
+            catalogue: Catalogue::default(),
+            rows: row_maps,
+            intents: Vec::new(),
+            modes: Vec::new(),
+            contributors: Vec::new(),
+            units: Vec::new(),
+            losses: Vec::new(),
+            notices: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn writing_rejects_mismatched_input_row_map_and_pointing_counts() {
+        let row_map = RowMap {
+            antennas: Vec::new(),
+            fields: Vec::new(),
+            scans: Vec::new(),
+            states: Vec::new(),
+            partitions: Vec::new(),
+            weight_scale: 1.0,
+            baseline_order: crate::observation_io::creation::msv2_rows::BaselineOrder::Preserve,
+        };
+        let combined = empty_combined(vec![row_map]);
+        assert!(matches!(
+            batches(&[], &combined, 1024),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        let mut ledger = Ledger::new(1 << 24);
+        let occupancy = Occupancy {
+            rows: Vec::new(),
+            intervals: Vec::new(),
+            spans: Spans {
+                time_range: [0.0, 0.0],
+                observation_ranges: Vec::new(),
+                field_first: Vec::new(),
+            },
+        };
+        assert!(matches!(
+            admit(
+                &mut ledger,
+                (&[], &empty_combined(Vec::new()), &[PointingPlan::default()]),
+                (&[], &occupancy, &[], PaddingRows::Omitted),
+                1024,
+            ),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+    }
 }

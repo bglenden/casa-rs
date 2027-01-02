@@ -104,7 +104,13 @@ impl Ledger {
     ///
     /// [`ObservationError::OverBudget`] when `held + bytes` exceeds `budget`.
     pub fn admit(&mut self, what: &'static str, bytes: usize) -> Result<(), ObservationError> {
-        let required = self.held.saturating_add(bytes);
+        let Some(required) = self.held.checked_add(bytes) else {
+            return Err(ObservationError::OverBudget {
+                what,
+                required: usize::MAX,
+                budget: self.budget,
+            });
+        };
         if required > self.budget {
             return Err(ObservationError::OverBudget {
                 what,
@@ -206,9 +212,14 @@ pub fn default_memory_bytes() -> Result<usize, ObservationError> {
 #[must_use]
 pub fn grid_bytes(times: usize, baselines: usize) -> usize {
     let per_time = size_of::<f64>() + size_of::<FieldId>() + size_of::<ScanId>();
-    let read = times.saturating_mul(baselines).min(GRID_READ_ROWS)
-        * (size_of::<usize>() + size_of::<f64>());
-    times * per_time + baselines * size_of::<OrderedBaseline>() + read
+    let read = times
+        .saturating_mul(baselines)
+        .min(GRID_READ_ROWS)
+        .saturating_mul(size_of::<usize>() + size_of::<f64>());
+    times
+        .saturating_mul(per_time)
+        .saturating_add(baselines.saturating_mul(size_of::<OrderedBaseline>()))
+        .saturating_add(read)
 }
 
 /// What the merge and the combination of catalogues holding
@@ -218,7 +229,7 @@ pub fn grid_bytes(times: usize, baselines: usize) -> usize {
 /// it matches, appends or combines as clones.
 #[must_use]
 pub fn merge_bound(catalogues: usize) -> usize {
-    3 * catalogues
+    catalogues.saturating_mul(3)
 }
 
 /// What the subtables written from `catalogue` hold in memory, until
@@ -228,20 +239,22 @@ pub fn merge_bound(catalogues: usize) -> usize {
 /// arrays again.
 pub(in crate::observation_io) fn subtables_bytes(catalogue: &Catalogue) -> usize {
     let windows = catalogue.windows.len();
-    let records: usize = catalogue
-        .sources
-        .iter()
-        .map(|source| source.records.len())
-        .sum();
-    let rows = catalogue.antennas.len() * (2 + windows)
-        + catalogue.fields.len()
-        + windows
-        + 3 * catalogue.partitions.len()
-        + records
-        + catalogue.states.len()
-        + catalogue.processors.len()
-        + catalogue.observations.len();
-    rows * SUBTABLE_ROW_BYTES + catalogue_bytes(catalogue)
+    let records = catalogue.sources.iter().fold(0usize, |total, source| {
+        total.saturating_add(source.records.len())
+    });
+    let rows = catalogue
+        .antennas
+        .len()
+        .saturating_mul(windows.saturating_add(2))
+        .saturating_add(catalogue.fields.len())
+        .saturating_add(windows)
+        .saturating_add(catalogue.partitions.len().saturating_mul(3))
+        .saturating_add(records)
+        .saturating_add(catalogue.states.len())
+        .saturating_add(catalogue.processors.len())
+        .saturating_add(catalogue.observations.len());
+    rows.saturating_mul(SUBTABLE_ROW_BYTES)
+        .saturating_add(catalogue_bytes(catalogue))
 }
 
 /// What the catalogue a plan states it writes may hold
@@ -249,14 +262,17 @@ pub(in crate::observation_io) fn subtables_bytes(catalogue: &Catalogue) -> usize
 /// a state for each partition's intents, twice for the capacities reading
 /// them back leaves.
 pub(super) fn written_bound(combined: &Combined) -> usize {
-    let states: usize = combined
+    let states = combined
         .intents
         .iter()
         .zip(&combined.modes)
         .filter(|(intents, _)| **intents)
-        .map(|(_, mode)| size_of::<StateEntry>() + mode.len())
-        .sum();
-    2 * (catalogue_bytes(&combined.catalogue) + states)
+        .fold(0usize, |total, (_, mode)| {
+            total.saturating_add(size_of::<StateEntry>().saturating_add(mode.len()))
+        });
+    catalogue_bytes(&combined.catalogue)
+        .saturating_add(states)
+        .saturating_mul(2)
 }
 
 /// The heap `combined` holds: its catalogue ([`catalogue_bytes`]), each
@@ -274,7 +290,7 @@ pub(super) fn combined_bytes(combined: &Combined) -> usize {
         notices,
     } = combined;
     catalogue_bytes(catalogue)
-        + entries(rows, |map| {
+        .saturating_add(entries(rows, |map| {
             let RowMap {
                 antennas,
                 fields,
@@ -285,16 +301,16 @@ pub(super) fn combined_bytes(combined: &Combined) -> usize {
                 baseline_order: _,
             } = map;
             plain(antennas)
-                + plain(fields)
-                + plain(scans)
-                + plain(states)
-                + entries(partitions, placement_bytes)
-        })
-        + plain(intents)
-        + strings(modes)
-        + entries(contributors, plain)
-        + entries(units, units_bytes)
-        + entries(losses, |loss| match loss {
+                .saturating_add(plain(fields))
+                .saturating_add(plain(scans))
+                .saturating_add(plain(states))
+                .saturating_add(entries(partitions, placement_bytes))
+        }))
+        .saturating_add(plain(intents))
+        .saturating_add(strings(modes))
+        .saturating_add(entries(contributors, plain))
+        .saturating_add(entries(units, units_bytes))
+        .saturating_add(entries(losses, |loss| match loss {
             Loss::DataGroup(what)
             | Loss::Table(what)
             | Loss::Column(what)
@@ -304,8 +320,8 @@ pub(super) fn combined_bytes(combined: &Combined) -> usize {
             | Loss::RowFlags
             | Loss::FlagCategories
             | Loss::UnusedAntennas(_) => 0,
-        })
-        + strings(notices)
+        }))
+        .saturating_add(strings(notices))
 }
 
 fn placement_bytes(placement: &Placement) -> usize {
@@ -322,50 +338,53 @@ fn placement_bytes(placement: &Placement) -> usize {
         StateIds::PerRow(states) => plain(states),
         StateIds::One(_) | StateIds::Intents => 0,
     };
-    states + strings(groups) + plain(columns)
+    states
+        .saturating_add(strings(groups))
+        .saturating_add(plain(columns))
 }
 
 /// The heap a copy of `history` holds: its rows and their strings.
 pub(super) fn history_bytes(history: &[HistoryRow]) -> usize {
-    history
-        .iter()
-        .map(|row| {
-            let HistoryRow {
-                time_s: _,
-                observation: _,
-                message,
-                priority,
-                origin,
-                application,
-                parameters,
-                command,
-            } = row;
+    history.iter().fold(0usize, |total, row| {
+        let HistoryRow {
+            time_s: _,
+            observation: _,
+            message,
+            priority,
+            origin,
+            application,
+            parameters,
+            command,
+        } = row;
+        let list_bytes = parameters.iter().chain(command).fold(0usize, |acc, line| {
+            acc.saturating_add(size_of::<String>().saturating_add(line.len()))
+        });
+        total.saturating_add(
             size_of::<HistoryRow>()
-                + message.len()
-                + priority.len()
-                + origin.len()
-                + application.len()
-                + parameters
-                    .iter()
-                    .chain(command)
-                    .map(|line| size_of::<String>() + line.len())
-                    .sum::<usize>()
-        })
-        .sum()
+                .saturating_add(message.len())
+                .saturating_add(priority.len())
+                .saturating_add(origin.len())
+                .saturating_add(application.len())
+                .saturating_add(list_bytes),
+        )
+    })
 }
 
 /// What the created `HISTORY` table holds of `history` until it is saved:
 /// each row's record ([`HISTORY_ROW_BYTES`]) and its strings, and the
 /// strings again as the save encodes them.
 pub(super) fn history_table_bytes(history: &[HistoryRow]) -> usize {
-    history.len() * HISTORY_ROW_BYTES + 2 * history_bytes(history)
+    history
+        .len()
+        .saturating_mul(HISTORY_ROW_BYTES)
+        .saturating_add(history_bytes(history).saturating_mul(2))
 }
 
 #[cfg(test)]
 mod tests {
     use casa_observation::ObservationError;
 
-    use super::Ledger;
+    use super::{Ledger, grid_bytes, merge_bound};
 
     #[test]
     fn a_ledger_refuses_beyond_its_budget_with_nothing_more_held() {
@@ -395,5 +414,27 @@ mod tests {
         assert_eq!(ledger.held(), 70);
         ledger.release(70);
         assert_eq!(ledger.held(), 0);
+    }
+
+    #[test]
+    fn ledger_admit_refuses_usize_overflow_even_at_max_budget() {
+        let mut ledger = Ledger::new(usize::MAX);
+        ledger.admit("first", usize::MAX - 10).expect("within");
+        let refused = ledger.admit("overflow", 11);
+        assert!(matches!(
+            refused,
+            Err(ObservationError::OverBudget {
+                what: "overflow",
+                required: usize::MAX,
+                budget: usize::MAX
+            })
+        ));
+        assert_eq!(ledger.held(), usize::MAX - 10);
+    }
+
+    #[test]
+    fn memory_bounds_saturate_on_extreme_dimensions() {
+        assert_eq!(grid_bytes(usize::MAX, usize::MAX), usize::MAX);
+        assert_eq!(merge_bound(usize::MAX), usize::MAX);
     }
 }

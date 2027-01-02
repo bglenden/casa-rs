@@ -25,11 +25,13 @@
 //! polynomial in time are refused: the catalogue would hold a constant term
 //! as the phase centre.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use casa_core::Value;
 use casa_observation::{Catalogue, FieldEphemeris, ObservationError};
 use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut};
+use serde::Deserialize;
 
 use super::{Loss, LossKind};
 #[cfg(feature = "msv4")]
@@ -112,15 +114,12 @@ pub enum Store {
     Msv4,
 }
 
-/// Everything `source` holds that converting `groups` into `destination`
-/// would not carry.
-pub fn inventory(
-    source: &Path,
+fn catalogue_losses(
     catalogue: &Catalogue,
     groups: &[String],
     destination: Store,
-) -> Result<Vec<Loss>, ObservationError> {
-    let mut losses = Vec::new();
+    losses: &mut Vec<Loss>,
+) {
     if destination == Store::Msv4
         && catalogue
             .sources
@@ -138,7 +137,19 @@ pub fn inventory(
             }
         }
     }
-    if source.join("zarr.json").is_file() {
+}
+
+/// Everything `source` holds that converting `groups` into `destination`
+/// would not carry.
+pub fn inventory(
+    source: &Path,
+    catalogue: &Catalogue,
+    groups: &[String],
+    destination: Store,
+) -> Result<Vec<Loss>, ObservationError> {
+    let mut losses = Vec::new();
+    catalogue_losses(catalogue, groups, destination, &mut losses);
+    if crate::observation_io::is_msv4_store(source) {
         msv4(source, &mut losses)?;
         // An MSv4 holds no sigma: an MSv2 destination states one.
         if destination == Store::Msv2 {
@@ -175,23 +186,7 @@ pub fn inventory_msv2(
 ) -> Result<Vec<Loss>, ObservationError> {
     let catalogue = observation.catalogue();
     let mut losses = Vec::new();
-    if destination == Store::Msv4
-        && catalogue
-            .sources
-            .iter()
-            .flat_map(|source| &source.records)
-            .any(|record| record.model.is_some())
-    {
-        losses.push(Loss::Column("SOURCE SOURCE_MODEL".into()));
-    }
-    for entry in &catalogue.partitions {
-        for group in &entry.data_groups {
-            let loss = Loss::DataGroup(group.name.clone());
-            if !groups.contains(&group.name) && !losses.contains(&loss) {
-                losses.push(loss);
-            }
-        }
-    }
+    catalogue_losses(catalogue, groups, destination, &mut losses);
     let positive_array_id = positive_array_id(observation);
     msv2_on(
         source,
@@ -208,6 +203,9 @@ pub fn inventory_msv2(
 
 fn positive_array_id(observation: &crate::observation_io::Msv2Observation) -> Option<bool> {
     let ids = observation.catalogue().partition_ids();
+    if ids.is_empty() {
+        return (observation.measurement_set().main_table().row_count() == 0).then_some(false);
+    }
     if ids
         .iter()
         .any(|&id| observation.array_id(id).is_some_and(|array| array > 0))
@@ -284,24 +282,27 @@ pub fn msv4_scan_bytes(source: &Path) -> usize {
 }
 
 fn category_scan_bytes(catalogue: &Catalogue) -> usize {
-    let widest = |each: fn(&casa_observation::PartitionEntry) -> usize| {
-        catalogue.partitions.iter().map(each).max().unwrap_or(0)
-    };
-    let cell = widest(|entry| entry.frequencies_hz.len() * entry.correlations.len());
-    let cells = CATEGORY_CHUNK * (3 * cell + size_of::<Option<casa_core::ArrayValue>>());
-    let shapes = CATEGORY_SHAPE_CHUNK
-        * (size_of::<usize>() + size_of::<Option<Vec<usize>>>() + 3 * size_of::<usize>());
+    let cell = catalogue
+        .partitions
+        .iter()
+        .map(|entry| {
+            entry
+                .frequencies_hz
+                .len()
+                .saturating_mul(entry.correlations.len())
+        })
+        .max()
+        .unwrap_or(0);
+    let cells = CATEGORY_CHUNK.saturating_mul(
+        cell.saturating_mul(3)
+            .saturating_add(size_of::<Option<casa_core::ArrayValue>>()),
+    );
+    let shapes = CATEGORY_SHAPE_CHUNK.saturating_mul(
+        size_of::<usize>()
+            .saturating_add(size_of::<Option<Vec<usize>>>())
+            .saturating_add(3 * size_of::<usize>()),
+    );
     cells.max(shapes)
-}
-
-/// The most [`inventory`] holds reading an MSv2 of `catalogue`: a block of
-/// MAIN's row keys, and a block of `FLAG_CATEGORY` cells of three
-/// categories (casacore's `FLAG_CMD`, `ORIGINAL` and `USER`) of its widest
-/// partition.
-#[allow(dead_code)]
-pub(super) fn scan_bytes(catalogue: &Catalogue) -> usize {
-    let keys = ROW_CHUNK * (size_of::<usize>() + size_of::<bool>() + 2 * size_of::<i32>());
-    keys.max(category_scan_bytes(catalogue))
 }
 
 /// The antennas of `catalogue` that no partition's baselines name, as a
@@ -470,7 +471,7 @@ fn msv2_on(
     }
     subtables(ms, destination, losses)?;
     if destination == Store::Msv2 {
-        super::preservation::inventory(ms, losses);
+        super::preservation::inventory(ms, losses)?;
     }
     Ok(())
 }
@@ -499,7 +500,13 @@ fn refuse_polynomial_fields(
     let fields = ms.field().map_err(storage)?;
     let named = written_fields(catalogue, destination, fields.row_count());
     for row in (0..fields.row_count()).filter(|row| named[*row]) {
-        if fields.num_poly(row).map_err(storage)? > 0 {
+        let num_poly = fields.num_poly(row).map_err(storage)?;
+        if num_poly < 0 {
+            return Err(request_error(format!(
+                "FIELD row {row} has negative NUM_POLY ({num_poly})"
+            )));
+        }
+        if num_poly > 0 {
             return Err(ObservationError::Unsupported {
                 what: "converting fields whose direction is a polynomial in time (FIELD NUM_POLY)",
             });
@@ -546,6 +553,7 @@ fn ephemeris_tables(
             .unwrap_or(&path)
             .display()
             .to_string();
+        let has_disk = crate::ephemeris::has_disk_columns(&table);
         let columns: Vec<String> = table
             .schema()
             .map(|schema| {
@@ -555,8 +563,7 @@ fn ephemeris_tables(
                     .map(|column| column.name().to_string())
                     .filter(|column| {
                         !["MJD", "RA", "DEC", "Rho", "RadVel"].contains(&column.as_str())
-                            && !(crate::ephemeris::has_disk_columns(&table)
-                                && matches!(column.as_str(), "DiskLong" | "DiskLat"))
+                            && !(has_disk && matches!(column.as_str(), "DiskLong" | "DiskLat"))
                     })
                     .collect()
             })
@@ -604,7 +611,7 @@ fn main_keys(
             let mut chunk = Vec::new();
             for start in (0..rows).step_by(ROW_CHUNK) {
                 chunk.clear();
-                chunk.extend(start..rows.min(start + ROW_CHUNK));
+                chunk.extend(start..rows.min(start.saturating_add(ROW_CHUNK)));
                 arrays.clear();
                 let mut destinations = [RequiredScalarColumnDestination::new(
                     "ARRAY_ID",
@@ -626,7 +633,7 @@ fn main_keys(
     let (mut flags, mut arrays, mut processors) = (Vec::new(), Vec::new(), Vec::new());
     let (mut flagged, mut processor) = (false, false);
     for start in (0..rows).step_by(ROW_CHUNK) {
-        let chunk: Vec<usize> = (start..rows.min(start + ROW_CHUNK)).collect();
+        let chunk: Vec<usize> = (start..rows.min(start.saturating_add(ROW_CHUNK))).collect();
         flags.clear();
         processors.clear();
         if positive_array_id.is_none() {
@@ -771,8 +778,9 @@ fn flag_categories_held(main: &casa_tables::Table) -> Result<bool, ObservationEr
     if rows == 0 {
         return Ok(false);
     }
+    let edges: &[usize] = if rows == 1 { &[0] } else { &[0, rows - 1] };
     let column = main.column_accessor("FLAG_CATEGORY").map_err(storage)?;
-    if let Ok(edge_shapes) = column.array_shapes_uncached(&[0, rows - 1]) {
+    if let Ok(edge_shapes) = column.array_shapes_uncached(edges) {
         if edge_shapes
             .iter()
             .flatten()
@@ -784,7 +792,7 @@ fn flag_categories_held(main: &casa_tables::Table) -> Result<bool, ObservationEr
         let mut shape_fallback = None;
         for start in (1..rows.saturating_sub(1)).step_by(CATEGORY_SHAPE_CHUNK) {
             chunk.clear();
-            chunk.extend(start..(rows - 1).min(start + CATEGORY_SHAPE_CHUNK));
+            chunk.extend(start..(rows - 1).min(start.saturating_add(CATEGORY_SHAPE_CHUNK)));
             match column.array_shapes_uncached(&chunk) {
                 Ok(shapes) => {
                     if shapes
@@ -811,7 +819,8 @@ fn flag_categories_held(main: &casa_tables::Table) -> Result<bool, ObservationEr
                 .map_err(storage)
         };
         for start in (fallback_start..rows.saturating_sub(1)).step_by(CATEGORY_CHUNK) {
-            let chunk: Vec<usize> = (start..(rows - 1).min(start + CATEGORY_CHUNK)).collect();
+            let chunk: Vec<usize> =
+                (start..(rows - 1).min(start.saturating_add(CATEGORY_CHUNK))).collect();
             if held(&chunk)? {
                 return Ok(true);
             }
@@ -825,11 +834,12 @@ fn flag_categories_held(main: &casa_tables::Table) -> Result<bool, ObservationEr
             .map(|cells| cells.iter().flatten().any(|cell| !cell.is_empty()))
             .map_err(storage)
     };
-    if held(&[0, rows - 1])? {
+    if held(edges)? {
         return Ok(true);
     }
     for start in (1..rows.saturating_sub(1)).step_by(CATEGORY_CHUNK) {
-        let chunk: Vec<usize> = (start..(rows - 1).min(start + CATEGORY_CHUNK)).collect();
+        let chunk: Vec<usize> =
+            (start..(rows - 1).min(start.saturating_add(CATEGORY_CHUNK))).collect();
         if held(&chunk)? {
             return Ok(true);
         }
@@ -855,6 +865,20 @@ const CARRIED_VARIABLES: &[&str] = &[
     "EFFECTIVE_INTEGRATION_TIME",
 ];
 
+#[derive(Deserialize)]
+struct ZarrChildHeader<'a> {
+    #[serde(borrow)]
+    node_type: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    attributes: Option<ZarrChildAttributes<'a>>,
+}
+
+#[derive(Deserialize)]
+struct ZarrChildAttributes<'a> {
+    #[serde(borrow, rename = "type")]
+    kind: Option<Cow<'a, str>>,
+}
+
 fn msv4(source: &Path, losses: &mut Vec<Loss>) -> Result<(), ObservationError> {
     let datasets = std::fs::read_dir(source).map_err(storage)?;
     for dataset in datasets {
@@ -870,24 +894,45 @@ fn msv4(source: &Path, losses: &mut Vec<Loss>) -> Result<(), ObservationError> {
             else {
                 continue;
             };
-            if !child.join("zarr.json").is_file() {
+            let meta_path = child.join("zarr.json");
+            if !meta_path.is_file() {
                 continue;
             }
-            let is_group = std::fs::read_to_string(child.join("zarr.json")).is_ok_and(|metadata| {
-                metadata.contains("\"node_type\": \"group\"")
-                    || metadata.contains("\"node_type\":\"group\"")
-            });
-            if is_group {
-                if name == "pointing_xds" {
-                    pointing_variables(&child, losses)?;
-                } else if name.starts_with("field_and_source_") {
-                    ephemeris_variables(&child, losses)?;
-                } else if name != "antenna_xds" {
-                    losses.push(Loss::Table(name));
+            let bytes = std::fs::read(&meta_path).map_err(storage)?;
+            let header: ZarrChildHeader<'_> = serde_json::from_slice(&bytes).map_err(|error| {
+                request_error(format!(
+                    "invalid Zarr metadata at {}: {error}",
+                    meta_path.display()
+                ))
+            })?;
+            match header.node_type.as_deref() {
+                Some("group") => {
+                    if name == "pointing_xds" {
+                        pointing_variables(&child, losses)?;
+                    } else if name.starts_with("field_and_source_") {
+                        let moving = header
+                            .attributes
+                            .as_ref()
+                            .and_then(|attrs| attrs.kind.as_deref())
+                            == Some("field_and_source_ephemeris");
+                        ephemeris_variables(&child, moving, losses)?;
+                    } else if name != "antenna_xds" {
+                        losses.push(Loss::Table(name));
+                    }
                 }
-            } else if !CARRIED_VARIABLES.contains(&name.as_str()) && !name.starts_with("VISIBILITY")
-            {
-                losses.push(Loss::Column(name));
+                Some("array") => {
+                    if !CARRIED_VARIABLES.contains(&name.as_str())
+                        && !name.starts_with("VISIBILITY")
+                    {
+                        losses.push(Loss::Column(name));
+                    }
+                }
+                other => {
+                    return Err(request_error(format!(
+                        "unsupported Zarr node_type {other:?} at {}",
+                        meta_path.display()
+                    )));
+                }
             }
         }
     }
@@ -913,7 +958,11 @@ const EPHEMERIS_EXTRAS: [&str; 6] = [
 /// evaluated there (`MeasComet::fillMeas` puts a time on a table's first
 /// row at row −1 for some roundings). Their end, the last time, the
 /// reader extends ([`extrapolated`]).
-fn ephemeris_variables(path: &Path, losses: &mut Vec<Loss>) -> Result<(), ObservationError> {
+fn ephemeris_variables(
+    path: &Path,
+    moving: bool,
+    losses: &mut Vec<Loss>,
+) -> Result<(), ObservationError> {
     let name = |path: &Path| {
         path.file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -924,8 +973,6 @@ fn ephemeris_variables(path: &Path, losses: &mut Vec<Loss>) -> Result<(), Observ
         path.parent().map(name).unwrap_or_default(),
         name(path)
     );
-    let moving = std::fs::read_to_string(path.join("zarr.json"))
-        .is_ok_and(|metadata| metadata.contains("field_and_source_ephemeris"));
     if moving && !path.join("time_ephemeris").join("zarr.json").is_file() {
         losses.push(Loss::Column(format!(
             "{label} ephemeris samples (interpolated by XRADIO onto the visibility times; the \
@@ -1012,6 +1059,69 @@ mod tests {
         assert!(
             error.contains("accept rowflags, tables to convert anyway"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn msv4_inventory_parses_zarr_json_headers_and_rejects_malformed_metadata() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let ps = root.path().join("sample.ps.zarr");
+        let ds = ps.join("sample_0");
+        std::fs::create_dir_all(&ds).expect("mkdir ds");
+        std::fs::write(ps.join("zarr.json"), r#"{"node_type":"group"}"#).expect("root");
+        std::fs::write(ds.join("zarr.json"), r#"{"node_type":"group"}"#).expect("ds");
+
+        // Pretty-printed group with whitespace around ':' must still classify as a group.
+        let weather = ds.join("weather_xds");
+        std::fs::create_dir(&weather).expect("mkdir weather");
+        std::fs::write(
+            weather.join("zarr.json"),
+            "{\n  \"node_type\" :\n    \"group\"\n}\n",
+        )
+        .expect("weather meta");
+
+        // Interpolated ephemeris group without time_ephemeris must report ephemeris sample loss.
+        let ephem = ds.join("field_and_source_base_xds");
+        std::fs::create_dir(&ephem).expect("mkdir ephem");
+        std::fs::write(
+            ephem.join("zarr.json"),
+            "{\n  \"node_type\" : \"group\",\n  \"attributes\": {\"type\": \"field_and_source_ephemeris\"}\n}",
+        )
+        .expect("ephem meta");
+
+        // Array whose attribute text mentions `"node_type":"group"` must remain a Column loss.
+        let extra = ds.join("EXTRA_VAR");
+        std::fs::create_dir(&extra).expect("mkdir extra");
+        std::fs::write(
+            extra.join("zarr.json"),
+            r#"{"node_type":"array","attributes":{"note":"\"node_type\":\"group\""}}"#,
+        )
+        .expect("extra meta");
+
+        let mut found = Vec::new();
+        msv4(&ps, &mut found).expect("msv4 inventory");
+        assert!(
+            found.contains(&Loss::Table("weather_xds".to_string())),
+            "{found:?}"
+        );
+        assert!(
+            found.contains(&Loss::Column("EXTRA_VAR".to_string())),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|loss| matches!(
+                loss,
+                Loss::Column(desc) if desc.contains("ephemeris samples")
+            )),
+            "{found:?}"
+        );
+
+        // Corrupt zarr.json must propagate an error instead of silently misclassifying.
+        std::fs::write(weather.join("zarr.json"), "{not valid json").expect("corrupt");
+        let err = msv4(&ps, &mut Vec::new()).expect_err("corrupt zarr.json must fail");
+        assert!(
+            matches!(err, ObservationError::InvalidRequest { .. }),
+            "{err:?}"
         );
     }
 
