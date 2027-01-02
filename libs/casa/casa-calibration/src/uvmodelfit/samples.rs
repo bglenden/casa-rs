@@ -36,7 +36,9 @@ impl<'a> FitSamples<'a> {
         for row in &selected.selected_rows {
             let window = row.spectral_window_id;
             if let std::collections::btree_map::Entry::Vacant(entry) = frequencies.entry(window) {
-                let values = spectral_windows.chan_freq(window as usize)?;
+                let window_index =
+                    usize::try_from(window).map_err(|_| invalid("negative SPECTRAL_WINDOW_ID"))?;
+                let values = spectral_windows.chan_freq(window_index)?;
                 let indices = selected
                     .channel_selections
                     .get(&window)
@@ -50,7 +52,9 @@ impl<'a> FitSamples<'a> {
             }
             let id = row.polarization_id;
             if let std::collections::btree_map::Entry::Vacant(entry) = parallel.entry(id) {
-                let correlations = polarization.corr_type(id as usize)?;
+                let pol_index =
+                    usize::try_from(id).map_err(|_| invalid("negative POLARIZATION_ID"))?;
+                let correlations = polarization.corr_type(pol_index)?;
                 entry.insert(
                     correlations
                         .iter()
@@ -130,10 +134,19 @@ impl<'a> FitSamples<'a> {
     ) -> MsResult<()> {
         let window = &self.frequencies[&row.spectral_window_id];
         let parallel = &self.parallel[&row.polarization_id];
-        if sample.flags.shape() != sample.data.shape() || sample.data.shape()[1] != window.len() {
+        if sample.flags.shape() != sample.data.shape()
+            || sample.data.shape()[1] != window.len()
+            || parallel.iter().any(|&pol| pol >= sample.data.shape()[0])
+        {
             return Err(invalid(
                 "visibility arrays do not match the MeasurementSet layout",
             ));
+        }
+        if !sample.weight.is_finite()
+            || sample.weight <= 0.0
+            || !sample.uvw.iter().all(|v| v.is_finite())
+        {
+            return Ok(());
         }
         let baseline = transform.at_baseline(sample.uvw);
         for channel in self.channels[&row.spectral_window_id].clone() {
@@ -150,6 +163,9 @@ impl<'a> FitSamples<'a> {
             let (predicted, slopes) = model.derivatives(sample.uvw, frequency, shape);
             for &polarization in parallel {
                 let value = sample.data[[polarization, channel]];
+                if !value.is_finite() {
+                    continue;
+                }
                 let measured = Complex64::new(f64::from(value.re), f64::from(value.im));
                 equations.add(measured - predicted, &slopes, sample.weight, vary);
             }
@@ -160,9 +176,13 @@ impl<'a> FitSamples<'a> {
 
 fn read_uvw(table: &Table, rows: &[usize]) -> MsResult<Vec<[f64; 3]>> {
     let column = table.column_accessor("UVW")?;
+    let expected = rows
+        .len()
+        .checked_mul(3)
+        .ok_or_else(|| invalid("UVW batch size overflow"))?;
     // The typed selected-row reader avoids a whole-column read for IncrementalStMan.
     if let Ok(SelectedArray1DCells::Float64(values)) = column.array_cells_1d_typed_uncached(rows) {
-        if values.axis0_count() != 3 {
+        if values.axis0_count() != 3 || values.values().len() != expected {
             return Err(invalid("a visibility fit row has an invalid cell shape"));
         }
         return Ok(values.values().as_chunks::<3>().0.to_vec());
@@ -206,7 +226,7 @@ impl Batch {
         }
         let first = weights[[0]];
         let last = weights[[weights.len() - 1]];
-        let weight = f64::from((first + last) * 0.5);
+        let weight = 0.5 * f64::from(first) + 0.5 * f64::from(last);
         Ok(Sample {
             data,
             flags,
@@ -221,4 +241,166 @@ struct Sample<'a> {
     flags: &'a ArrayD<bool>,
     weight: f64,
     uvw: [f64; 3],
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::Value;
+    use casa_ms::{MsSelection, build_table_schema, schema::main_table::OptionalMainColumn};
+    use ndarray::{ArrayD, IxDyn, arr1};
+
+    use crate::session::resolve_casa_calibration_selection;
+    use crate::solve::observation_gain::tests::trial_ms;
+    use crate::uvmodelfit::{VisibilityFitRequest, VisibilityFitShape, fit_visibility_component};
+
+    use super::*;
+
+    #[test]
+    fn msv2_fit_skips_zero_weight_nan_negative_weight_and_nan_uvw() {
+        let root = trial_ms();
+        let path = root.path().join("ms_trial.ms");
+        let mut ms = MeasurementSet::open(&path).unwrap();
+        let selection = resolve_casa_calibration_selection(&ms, &MsSelection::default()).unwrap();
+        let cross_rows: Vec<usize> = selection
+            .selected_rows
+            .iter()
+            .filter(|r| !r.flag_row && r.antenna1_id != r.antenna2_id)
+            .map(|r| r.row_index)
+            .collect();
+        assert!(cross_rows.len() >= 4);
+
+        let data0 = ms
+            .main_table()
+            .cell_accessor(cross_rows[0], "DATA")
+            .unwrap()
+            .array()
+            .unwrap()
+            .clone();
+        let ArrayValue::Complex32(template) = data0 else {
+            panic!("complex DATA");
+        };
+        let shape = template.shape().to_vec();
+        let schema =
+            build_table_schema(&[*OptionalMainColumn::CorrectedData.column_def()]).unwrap();
+        let col_def = schema.column("CORRECTED_DATA").unwrap().clone();
+        let default_val = Value::Array(ArrayValue::Complex32(ArrayD::from_elem(
+            IxDyn(&shape),
+            Complex32::new(7.5, 0.0),
+        )));
+        ms.main_table_mut()
+            .add_column(col_def, Some(default_val))
+            .unwrap();
+
+        // Row 0: zero weight + NaN visibility.
+        let wt_len = shape[0];
+        ms.main_table_mut()
+            .cell_accessor_mut(cross_rows[0], "WEIGHT")
+            .unwrap()
+            .set(Value::Array(ArrayValue::Float32(ArrayD::from_elem(
+                IxDyn(&[wt_len]),
+                0.0_f32,
+            ))))
+            .unwrap();
+        ms.main_table_mut()
+            .cell_accessor_mut(cross_rows[0], "CORRECTED_DATA")
+            .unwrap()
+            .set(Value::Array(ArrayValue::Complex32(ArrayD::from_elem(
+                IxDyn(&shape),
+                Complex32::new(f32::NAN, f32::NAN),
+            ))))
+            .unwrap();
+        // Row 1: negative weight + huge outlier.
+        ms.main_table_mut()
+            .cell_accessor_mut(cross_rows[1], "WEIGHT")
+            .unwrap()
+            .set(Value::Array(ArrayValue::Float32(ArrayD::from_elem(
+                IxDyn(&[wt_len]),
+                -50.0_f32,
+            ))))
+            .unwrap();
+        ms.main_table_mut()
+            .cell_accessor_mut(cross_rows[1], "CORRECTED_DATA")
+            .unwrap()
+            .set(Value::Array(ArrayValue::Complex32(ArrayD::from_elem(
+                IxDyn(&shape),
+                Complex32::new(999.0, 0.0),
+            ))))
+            .unwrap();
+        // Row 2: NaN UVW.
+        ms.main_table_mut()
+            .cell_accessor_mut(cross_rows[2], "UVW")
+            .unwrap()
+            .set(Value::Array(ArrayValue::Float64(
+                arr1(&[f64::NAN, 0.0, 0.0]).into_dyn(),
+            )))
+            .unwrap();
+        ms.save().unwrap();
+
+        let reopened = MeasurementSet::open(&path).unwrap();
+        let resolved =
+            resolve_casa_calibration_selection(&reopened, &MsSelection::default()).unwrap();
+        let fit = fit_visibility_component(
+            &reopened,
+            &resolved,
+            VisibilityFitRequest {
+                shape: VisibilityFitShape::Point,
+                initial: &[2.0, 0.0, 0.0],
+                vary: &[true, false, false],
+                iterations: 5,
+            },
+        )
+        .unwrap();
+        assert!(
+            (fit.parameters[0] - 7.5).abs() < 1.0e-5,
+            "got {:?}",
+            fit.parameters
+        );
+        assert!(fit.formal_errors[0].is_finite() && fit.formal_errors[0] > 0.0);
+    }
+
+    #[test]
+    fn msv2_fit_rejects_mismatched_correlation_layout_without_panicking() {
+        let root = trial_ms();
+        let path = root.path().join("ms_trial.ms");
+        let ms = MeasurementSet::open(&path).unwrap();
+        let selection = resolve_casa_calibration_selection(&ms, &MsSelection::default()).unwrap();
+        let samples = FitSamples::new(&ms, &selection).unwrap();
+        let row = selection
+            .selected_rows
+            .iter()
+            .find(|r| !r.flag_row && r.antenna1_id != r.antenna2_id)
+            .unwrap();
+        let nchan = samples.frequencies[&row.spectral_window_id].len();
+        // Provide only 1 correlation row while ms_trial POLARIZATION has 4 (parallel indices [0, 3]).
+        assert!(
+            samples.parallel[&row.polarization_id]
+                .iter()
+                .any(|&p| p >= 1)
+        );
+        let narrow_data = ArrayD::from_elem(IxDyn(&[1, nchan]), Complex32::new(1.0, 0.0));
+        let narrow_flags = ArrayD::from_elem(IxDyn(&[1, nchan]), false);
+        let sample = Sample {
+            data: &narrow_data,
+            flags: &narrow_flags,
+            weight: 1.0,
+            uvw: [10.0, 20.0, 0.0],
+        };
+        let model = FitModel {
+            shape: VisibilityFitShape::Point,
+            values: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let transform = model.transform().unwrap();
+        let mut eq = Equations::default();
+        let err = samples
+            .accumulate(
+                &mut eq,
+                row,
+                sample,
+                &transform,
+                model,
+                &[true, false, false, false, false, false],
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("layout"));
+    }
 }
