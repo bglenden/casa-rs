@@ -15834,3 +15834,27 @@ Reproduced in CASA 6.7.7-19 with 1-D float images `z = [1.0, -1.0]` (mask `[Fals
 2. `VLASDA::correlatedBandwidth` and `VLASDA::filterBandwidth` write `if ((cda == VLAEnum::CDA0) || (VLAEnum::CDA2))`, evaluating enum constant `CDA2` (`2`) as always true and always extracting the upper nibble `(byte & 0xf0) >> 4` even for `CDA1` and `CDA3`.
 3. `VLAADA::u`/`v`/`w` read overlapping 8-byte ModComp `Double`s at 4-byte `Float` word offsets (words 28, 30, 32), incorporating the next coordinate's bytes into the lower 32 mantissa bits.
 4. `VLABaselineRecord::ant1` combines `(byte[0] & 0xe0) >> 5` (bits `2..0`) with `(byte[1] & 0x03) << 2` (bits `3..2`), overlapping bit 2 instead of shifting by 3 and capping `ant1` at 15 rather than 31 (unused by `VLAFiller` and `casa-vla::importer`).
+
+## `AtmProfile` humidity threshold, unbounded `hx`/`px` `SIGSEGV`, `rwat` boiling-point `NaN`, and `wgr0` overflow (#3394)
+
+- Status: `relativeHumidityThreshold_ = 100%` quirk preserved in `casa-rs` (`casa_atmosphere::session::site_changed`) for `at.updateAtmProfile` parity; `mkAtmProfile` OOB read / `wgr0` overflow and `rwat` boiling-point `NaN` corrected in `casa-rs` (`casa_atmosphere::profile`)
+- Affected code: `atmosphere/ATM/ATMProfile.cc:615`, `:1131-1133`, `:1653`, `:1698`, `:1738-1761`, `:1787` (verified on CASA 6.7.7-19 `casatools.atmosphere`)
+
+1. `AtmProfile::updateAtmProfile` initializes `relativeHumidityThreshold_` to `Humidity(100., Percent::UnitPercent)` (`1.0`), so humidity-only updates within `±100%` (e.g., `20% -> 55%` or `20% -> 120%`) do not trigger a profile rebuild unless another weather parameter exceeds its threshold (reproduced: `ΔRH = +100.0%` did not rebuild; `ΔRH = +100.1%` rebuilt to `120.1%`). `casa-rs` preserves this threshold for `at.updateAtmProfile` parity.
+2. `AtmProfile::mkAtmProfile` writes `if (fabs(next > 1.05 * px[typeAtm_ - 1][k]) && ...)` (misplacing the closing parenthesis of `fabs` around the boolean comparison), and advances `j` past the 20-element `hx`/`px` tables with no upper-bound check: at low ground pressure (`0.001 mbar`, `altitude = 90 km`, `maxAltitude = 100 km`), CASA 6.7.7-19 terminates with `SIGSEGV` (`rc = -11`). `casa-rs` aligns the comparison to `next > 1.05 * level` and bounds `reference_level < HX.len()`.
+3. `AtmProfile::rwat` computes `e = 1.0 - (1.0 - u/100) * es / p`, which goes negative above water's boiling point at `ground_pressure` (e.g., `T = 400 K, P = 560 mbar, RH = 20%`), yielding negative ground water vapour and turning `log(v_layerWaterVapor)` and `getGroundWH2O()` into `NaN`. `casa-rs` refuses negative/non-finite ground water with `AtmosphereError::InvalidParameter`.
+4. `AtmProfile::mkAtmProfile` computes `wgr0 = wgr * exp(alti / h0)` before multiplying by `exp(-height / (1000 * h0))`: when `alti / h0 > 709.78` (e.g., `altitude = 5000 m, h0 = 0.001 km`), `wgr0` overflows to `+inf` and `+inf * 0.0 = NaN` poisons thicknesses, temperatures, and water vapour from layer 1 onward. `casa-rs` falls back to overflow-free `ground_water * exp((altitude_m - height_m) / (1000 * h0))`.
+
+## `FluxRep::isPhysical` / `SkyCompRep::isPhysical` returns `True` for real `NaN`, `±Inf`, and overflowing unphysical Stokes fluxes (#3394)
+
+- Status: upstream casacore/CASA C++ bug corrected in `casa-rs` (`casa_components::Flux::is_physical`)
+- Affected code: `casatools/src/code/components/ComponentModels/Flux.tcc` / `SkyCompRep.cc` (verified on CASA 6.7.7-19 `casatools.componentlist.isphysical`)
+
+In CASA 6.7.7-19, `cl.isphysical` returns `True` for real Stokes `[nan, 0, 0, 0]`, `[1, nan, 0, 0]`, `[inf, 0, 0, 0]`, Linear complex `[complex(nan, 0), 0, 0, complex(nan, 0)]` / `[complex(inf, 0), 0, 0, complex(inf, 0)]`, and overflowing unphysical fluxes `[1e200, 1e200, 1e200, 0]` (`141%` polarized, $I^2 < Q^2 + U^2$), because squaring overflows both sides of `i*i < q*q + u*u + v*v` to `+inf` (`inf < inf` and `nan < x` are `false`). `casa-rs` requires all real Stokes components to be finite alongside `im.abs() <= 1e-13` and normalizes by `max(|I|, |Q|, |U|, |V|)` before checking $I^2 \ge Q^2 + U^2 + V^2$.
+
+## `LimbDarkenedDiskShape::fromRecord` aborts CASA (`SIGABRT`) when `minoraxis > majoraxis` (#3394)
+
+- Status: upstream casacore/CASA C++ crash corrected in `casa-rs` (`casa_components::Ellipse::new` / `SkyComponent::from_record`)
+- Affected code: `casatools/src/code/components/ComponentModels/LimbDarkenedDiskShape.cc:108` (verified on CASA 6.7.7-19 `casatools.componentlist.fromrecord`)
+
+Passing a `Limbdarkeneddisk` record with `minoraxis > majoraxis` (e.g., `majoraxis = 1.0 arcmin`, `minoraxis = 1.0 arcmin + 5e-18 rad`) aborts CASA 6.7.7-19 with `terminating due to uncaught exception of type casacore::AipsError: (LimbDarkenedDiskShape.cc : 108) Failed Assertion: ok()` (parallel to the already-documented `GaussianShape.cc:101` abort). `casa-rs` rejects `minor_axis > major_axis` cleanly with `ComponentError::Axes`.
