@@ -51,8 +51,7 @@ impl<'a> ChannelBins<'a> {
         let input = matrix(flags);
         let shape = (input.nrows(), channels.len().div_ceil(width));
         let averaged = Array2::from_shape_fn(shape, |(plane, bin)| {
-            let start = bin * width;
-            channels[start..(start + width).min(channels.len())]
+            bin_members(channels, width, bin)
                 .iter()
                 .all(|&channel| input[(plane, channel)])
         });
@@ -152,8 +151,9 @@ impl<'a> ChannelBins<'a> {
 }
 
 pub(super) fn bin_members(channels: &[usize], width: usize, bin: usize) -> &[usize] {
-    let start = bin * width;
-    &channels[start..(start + width).min(channels.len())]
+    let start = bin.saturating_mul(width).min(channels.len());
+    let end = start.saturating_add(width).min(channels.len());
+    &channels[start..end]
 }
 
 #[derive(Clone, Copy)]
@@ -217,5 +217,22 @@ impl SpectralWeights<'_> {
             }
             Self::Double(weights, false) => weights[index],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bin_members_saturates_on_oversized_widths_without_overflow() {
+        let channels = [0, 1, 2, 3];
+        assert_eq!(bin_members(&channels, u32::MAX as usize, 0), &[0, 1, 2, 3]);
+        assert_eq!(
+            bin_members(&channels, u32::MAX as usize, 1),
+            &[] as &[usize]
+        );
+        assert_eq!(bin_members(&channels, usize::MAX, 2), &[] as &[usize]);
+        assert_eq!(bin_members(&channels, 0, 0), &[] as &[usize]);
     }
 }

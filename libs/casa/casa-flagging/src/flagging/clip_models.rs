@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use casa_components::{ComponentList, Polarisation};
-use casa_core::measures::{MEpoch, MeasFrame, UvwMachine};
+use casa_core::cancellation::Cancellation;
+use casa_core::measures::UvwMachine;
+use casa_core::measures::direction::MDirection;
 use casa_core::{ArrayValue, Complex32, Complex64, RecordValue, ScalarValue, Value};
 use casa_tables::Table;
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
@@ -14,7 +16,7 @@ use casa_ms::selection::{MsSelectionRowBlock, ResolvedMsSelectionRow, resolve_se
 use casa_ms::virtual_model_fields;
 use casa_ms::{MeasurementSet, VirtualModelEntry, VirtualModelKind, virtual_model};
 
-use super::{FlagDataColumn, FlaggingError, load_i32_cells};
+use super::{FlagDataColumn, FlaggingError, check_cancelled, load_i32_cells};
 
 /// Construct the existing full visibility predictor for rows of fields with
 /// Fourier recipes. The MeasurementSet supplies their original flags and geometry.
@@ -40,8 +42,10 @@ pub(super) struct ClipModels {
     fields: BTreeMap<i32, Vec<Recipe>>,
     first_buffer_states: BTreeMap<BufferKey, i32>,
     geometry: Option<MsCalEngine>,
+    static_directions: BTreeMap<usize, MDirection>,
     physical: bool,
     fourier: Option<Box<dyn FlagDataModelPredictor>>,
+    cancellation: Option<Cancellation>,
 }
 
 pub(super) struct ReadClipModels {
@@ -88,6 +92,18 @@ impl ClipModels {
         factory: Option<FlagDataModelFactory>,
         path: &str,
     ) -> Result<Option<Self>, FlaggingError> {
+        Self::for_selection_with_cancellation(ms, column, rows, factory, path, None)
+    }
+
+    pub(super) fn for_selection_with_cancellation(
+        ms: &MeasurementSet,
+        column: FlagDataColumn,
+        rows: &[usize],
+        factory: Option<FlagDataModelFactory>,
+        path: &str,
+        cancellation: Option<&Cancellation>,
+    ) -> Result<Option<Self>, FlaggingError> {
+        check_cancelled(cancellation)?;
         if !matches!(
             column,
             FlagDataColumn::ModelData | FlagDataColumn::Residual | FlagDataColumn::ResidualData
@@ -109,6 +125,7 @@ impl ClipModels {
         let mut first_buffer_states = BTreeMap::new();
         let mut fourier_rows = Vec::new();
         for block in rows.chunks(65_536) {
+            check_cancelled(cancellation)?;
             for (&row, (key, state)) in block.iter().zip(buffer_rows(ms.main_table(), block, path)?)
             {
                 let field = key.field;
@@ -131,6 +148,7 @@ impl ClipModels {
                 }
             }
         }
+        check_cancelled(cancellation)?;
         let fourier = factory
             .filter(|_| !fourier_rows.is_empty())
             .map(|factory| {
@@ -152,8 +170,10 @@ impl ClipModels {
             fields,
             first_buffer_states,
             geometry: None,
+            static_directions: BTreeMap::new(),
             physical,
             fourier,
+            cancellation: cancellation.cloned(),
         }))
     }
 
@@ -164,6 +184,7 @@ impl ClipModels {
         flags: &[ArrayD<bool>],
         path: &str,
     ) -> Result<ReadClipModels, FlaggingError> {
+        check_cancelled(self.cancellation.as_ref())?;
         let table = ms.main_table();
         let mut cells = vec![None; rows.len()];
         let mut fourier = vec![false; rows.len()];
@@ -185,7 +206,7 @@ impl ClipModels {
                 physical.push(slot);
                 continue;
             }
-            let ddid = buffer.description as usize;
+            let ddid = non_negative_index(buffer.description, "DATA_DESC_ID", rows[slot], path)?;
             let spw = descriptions
                 .spectral_window_id(ddid)
                 .map_err(|error| failure(path, error))?;
@@ -220,15 +241,18 @@ impl ClipModels {
                 .as_ref()
                 .expect("Fourier rows require a predictor");
             for (slot, buffer, spw) in fourier_rows {
+                check_cancelled(self.cancellation.as_ref())?;
                 let row = rows[slot];
+                let ddid = non_negative_index(buffer.description, "DATA_DESC_ID", row, path)?;
                 let polarization = descriptions
-                    .polarization_id(buffer.description as usize)
+                    .polarization_id(ddid)
                     .map_err(|error| failure(path, error))?;
-                let labels = cached(&mut labels, polarization, |id| pol.corr_type(id as usize))
+                let pol_idx = non_negative_index(polarization, "POLARIZATION_ID", row, path)?;
+                let spw_idx = non_negative_index(spw, "SPECTRAL_WINDOW_ID", row, path)?;
+                let labels = cached(&mut labels, polarization, |_| pol.corr_type(pol_idx))
                     .map_err(|error| failure(path, error))?;
-                let frequencies =
-                    cached(&mut frequencies, spw, |id| windows.chan_freq(id as usize))
-                        .map_err(|error| failure(path, error))?;
+                let frequencies = cached(&mut frequencies, spw, |_| windows.chan_freq(spw_idx))
+                    .map_err(|error| failure(path, error))?;
                 let model = predictor
                     .predict(ms, row, labels, &flags[slot])
                     .map_err(|error| failure(path, error))?;
@@ -239,6 +263,7 @@ impl ClipModels {
             }
         }
         if !physical.is_empty() {
+            check_cancelled(self.cancellation.as_ref())?;
             let physical_rows = physical.iter().map(|&slot| rows[slot]).collect::<Vec<_>>();
             let values = table
                 .column_accessor("MODEL_DATA")
@@ -251,6 +276,7 @@ impl ClipModels {
         let mut baselines = if prediction_rows.is_empty() {
             Vec::new().into_iter()
         } else {
+            check_cancelled(self.cancellation.as_ref())?;
             if self.geometry.is_none() {
                 self.geometry = Some(
                     MsCalEngine::new(ms)
@@ -265,15 +291,20 @@ impl ClipModels {
                 .into_iter()
         };
         for (slot, buffer, spw, components) in plans {
+            check_cancelled(self.cancellation.as_ref())?;
             let row = rows[slot];
+            let ddid = non_negative_index(buffer.description, "DATA_DESC_ID", row, path)?;
             let polarization = descriptions
-                .polarization_id(buffer.description as usize)
+                .polarization_id(ddid)
                 .map_err(|error| failure(path, error))?;
-            let labels = cached(&mut labels, polarization, |id| pol.corr_type(id as usize))
+            let pol_idx = non_negative_index(polarization, "POLARIZATION_ID", row, path)?;
+            let spw_idx = non_negative_index(spw, "SPECTRAL_WINDOW_ID", row, path)?;
+            let labels = cached(&mut labels, polarization, |_| pol.corr_type(pol_idx))
                 .map_err(|error| failure(path, error))?;
-            let frequencies = cached(&mut frequencies, spw, |id| windows.chan_freq(id as usize))
+            let frequencies = cached(&mut frequencies, spw, |_| windows.chan_freq(spw_idx))
                 .map_err(|error| failure(path, error))?;
             let model = if let Some(components) = components {
+                let field = non_negative_index(buffer.field, "FIELD_ID", row, path)?;
                 let Some(Some(ArrayValue::Float64(uvw))) = baselines.next() else {
                     return Err(failure(
                         path,
@@ -286,12 +317,27 @@ impl ClipModels {
                         format!("UVW row {row} must contain three coordinates"),
                     ));
                 }
+                let engine = self.geometry.as_ref().expect("geometry loaded");
+                let direction = if engine.field_moves(field) {
+                    engine
+                        .observation_direction_j2000(f64::from_bits(buffer.time), field)
+                        .map_err(|cause| failure(path, cause))?
+                } else {
+                    match self.static_directions.entry(field) {
+                        std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
+                        std::collections::btree_map::Entry::Vacant(entry) => entry
+                            .insert(
+                                raw_field_phase_direction(ms, field)
+                                    .map_err(|cause| failure(path, cause))?,
+                            )
+                            .clone(),
+                    }
+                };
                 component_model(
-                    ms,
-                    self.geometry.as_ref().expect("geometry loaded"),
+                    engine,
+                    &direction,
                     ModelRow {
                         row,
-                        field: buffer.field as usize,
                         correlations: labels,
                         frequencies,
                         time: f64::from_bits(buffer.time),
@@ -307,6 +353,15 @@ impl ClipModels {
         }
         Ok(ReadClipModels { cells, fourier })
     }
+}
+
+fn non_negative_index(
+    id: i32,
+    column: &str,
+    row: usize,
+    path: &str,
+) -> Result<usize, FlaggingError> {
+    usize::try_from(id).map_err(|_| failure(path, format!("negative {column} {id} at row {row}")))
 }
 
 fn has_fourier(recipes: &[Recipe]) -> bool {
@@ -344,6 +399,17 @@ fn buffer_rows(
                     format!("TIME row {} must contain seconds", rows[slot]),
                 ));
             };
+            if !time.is_finite() {
+                return Err(failure(
+                    path,
+                    format!("TIME row {} must be a finite Double", rows[slot]),
+                ));
+            }
+            let time_bits = if time == 0.0 {
+                0.0_f64.to_bits()
+            } else {
+                time.to_bits()
+            };
             Ok((
                 BufferKey {
                     observation: observation[slot],
@@ -351,7 +417,7 @@ fn buffer_rows(
                     scan: scan[slot],
                     field: field[slot],
                     description: description[slot],
-                    time: time.to_bits(),
+                    time: time_bits,
                 },
                 state[slot],
             ))
@@ -432,7 +498,6 @@ fn recipe(
 
 struct ModelRow<'a> {
     row: usize,
-    field: usize,
     correlations: &'a [i32],
     frequencies: &'a [f64],
     time: f64,
@@ -440,31 +505,23 @@ struct ModelRow<'a> {
 }
 
 fn component_model(
-    ms: &MeasurementSet,
     engine: &MsCalEngine,
+    direction: &MDirection,
     selected: ModelRow<'_>,
     components: &ComponentList,
     path: &str,
 ) -> Result<ArrayD<Complex32>, FlaggingError> {
     let ModelRow {
         row,
-        field,
         correlations,
         frequencies,
         time,
         uvw,
     } = selected;
     let error = |reason| failure(path, reason);
-    let direction = if engine.field_moves(field) {
-        engine.observation_direction_j2000(time, field)
-    } else {
-        raw_field_phase_direction(ms, field)
-    }
-    .map_err(|cause| error(cause.to_string()))?;
-    let frame = MeasFrame::new()
-        .with_epoch(MEpoch::from_mjd(time / 86_400.0, engine.time_reference()))
-        .with_position(engine.observatory_position().clone())
-        .with_direction(direction.clone());
+    let frame = engine
+        .spectral_frame_observatory_direction(time, direction.clone())
+        .map_err(|cause| error(cause.to_string()))?;
     let (basis, offset) = match correlations.first() {
         Some(1..=4) => (Polarisation::Stokes, 1),
         Some(5..=8) => (Polarisation::Circular, 5),
@@ -486,7 +543,7 @@ fn component_model(
     let mut model = ArrayD::<Complex32>::zeros(IxDyn(&[correlations.len(), frequencies.len()]).f());
     for component in components.iter() {
         let projection =
-            UvwMachine::with_frame(component.shape().reference_direction(), &direction, &frame)
+            UvwMachine::with_frame(component.shape().reference_direction(), direction, &frame)
                 .map_err(|cause| error(cause.to_string()))?;
         let (rotated, distance) = projection.convert_projected(uvw);
         let baseline = [-rotated[0], -rotated[1], rotated[2]];
@@ -523,5 +580,93 @@ fn failure(path: &str, reason: impl std::fmt::Display) -> FlaggingError {
     FlaggingError::MutateFlags {
         path: path.to_string(),
         reason: format!("read clipping model: {reason}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_components::{ComponentList, ComponentShape, Flux, SkyComponent, SpectralModel};
+    use casa_core::measures::direction::DirectionRef;
+    use casa_core::measures::frequency::{FrequencyRef, MFrequency};
+    use casa_ms::put_virtual_model;
+    use tempfile::TempDir;
+
+    use super::super::tile_scan_tests::build_fixture_ms;
+
+    #[test]
+    fn non_negative_index_rejects_negative_ids() {
+        assert_eq!(non_negative_index(0, "FIELD_ID", 0, "x.ms").unwrap(), 0);
+        let err = non_negative_index(-1, "DATA_DESC_ID", 3, "x.ms").unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("negative DATA_DESC_ID -1 at row 3")
+        );
+    }
+
+    #[test]
+    fn component_model_evaluates_apparent_frame_with_measures_and_rejects_non_finite_time() {
+        let tmp = TempDir::new().unwrap();
+        let ms_path = build_fixture_ms(tmp.path(), "virt_app.ms", false);
+        {
+            let mut ms = MeasurementSet::open(&ms_path).unwrap();
+            let mut list = ComponentList::new();
+            // DirectionRef::APP requires epoch + measures provider during UvwMachine::with_frame.
+            list.push(SkyComponent::new(
+                Flux::stokes_jy(2.5, 0.0, 0.0, 0.0),
+                ComponentShape::point(MDirection::from_angles(0.5, 0.3, DirectionRef::APP)),
+                SpectralModel::constant(MFrequency::new(1.4e9, FrequencyRef::LSRK)),
+            ));
+            let entry = VirtualModelEntry {
+                kind: VirtualModelKind::ComponentList,
+                index_combination: vec![[0, 0, 1, 0]],
+                channel_selection: vec![],
+                container: list.to_record().unwrap(),
+            };
+            put_virtual_model(&mut ms, &entry, false).unwrap();
+        }
+        let mut ms = MeasurementSet::open(&ms_path).unwrap();
+        let path = ms_path.display().to_string();
+        let mut models = ClipModels::for_selection_with_cancellation(
+            &ms,
+            FlagDataColumn::ResidualData,
+            &[0],
+            None,
+            &path,
+            None,
+        )
+        .unwrap()
+        .expect("virtual model loaded");
+        let flags = vec![ArrayD::from_elem(IxDyn(&[4, 16]).f(), false)];
+        let read = models.read(&ms, &[0], &flags, &path).unwrap();
+        let Some(ArrayValue::Complex32(vis)) = &read.cells[0] else {
+            panic!("expected Complex32 virtual model");
+        };
+        assert_eq!(vis.shape(), &[4, 16]);
+        assert!((vis[[0, 0]].norm() - 2.5).abs() < 1e-3);
+
+        // Non-finite TIME must be rejected cleanly by buffer_rows.
+        let mut writer = ms
+            .main_table_mut()
+            .row_accessor_mut()
+            .prepare(&["TIME"])
+            .unwrap();
+        let slot = writer.column_index("TIME").unwrap();
+        writer.seek(0).unwrap();
+        writer
+            .set_value_at(slot, Value::Scalar(ScalarValue::Float64(f64::NAN)))
+            .unwrap();
+        drop(writer);
+        let err = ClipModels::for_selection_with_cancellation(
+            &ms,
+            FlagDataColumn::ResidualData,
+            &[0],
+            None,
+            &path,
+            None,
+        )
+        .err()
+        .expect("non-finite TIME should error");
+        assert!(err.to_string().contains("finite Double"), "{err}");
     }
 }
