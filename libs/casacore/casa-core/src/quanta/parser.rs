@@ -80,13 +80,16 @@ pub(super) fn parse_unit_with_definitions(
     })
 }
 
+/// Maximum nested parenthesis depth accepted by the unit parser.
+const MAX_PAREN_DEPTH: usize = 64;
+
 fn parse_complete(
     input: &str,
     resolve: &impl Fn(&str) -> Option<UnitVal>,
 ) -> Result<UnitVal, UnitError> {
     let bytes = input.as_bytes();
     let mut pos = 0;
-    let unit = parse_expr(bytes, &mut pos, resolve)?;
+    let unit = parse_expr(bytes, &mut pos, resolve, 0)?;
     if pos != bytes.len() {
         return Err(UnitError::InvalidUnit {
             input: input.to_owned(),
@@ -101,11 +104,12 @@ fn parse_expr(
     bytes: &[u8],
     pos: &mut usize,
     resolve: &impl Fn(&str) -> Option<UnitVal>,
+    depth: usize,
 ) -> Result<UnitVal, UnitError> {
     let mut result = if matches!(bytes.get(*pos), Some(b'.' | b'/')) {
         UnitVal::NODIM
     } else {
-        parse_term(bytes, pos, resolve)?
+        parse_term(bytes, pos, resolve, depth)?
     };
 
     while let Some(&op @ (b'.' | b'/')) = bytes.get(*pos) {
@@ -118,7 +122,7 @@ fn parse_expr(
         if bytes.get(*pos) == Some(&b')') {
             break;
         }
-        let term = parse_term(bytes, pos, resolve)?;
+        let term = parse_term(bytes, pos, resolve, depth)?;
         result = if op == b'/' {
             result / term
         } else {
@@ -133,6 +137,7 @@ fn parse_term(
     bytes: &[u8],
     pos: &mut usize,
     resolve: &impl Fn(&str) -> Option<UnitVal>,
+    depth: usize,
 ) -> Result<UnitVal, UnitError> {
     if *pos >= bytes.len() {
         return Ok(UnitVal::NODIM);
@@ -148,13 +153,18 @@ fn parse_term(
             *pos += 1;
         }
         if bytes.get(*pos).is_some_and(|&b| is_field_char(b)) {
-            parse_term(bytes, pos, resolve)?
+            parse_term(bytes, pos, resolve, depth)?
         } else {
             UnitVal::NODIM
         }
     } else if bytes[*pos] == b'(' {
+        if depth >= MAX_PAREN_DEPTH {
+            return Err(UnitError::InvalidUnit {
+                input: String::from_utf8_lossy(bytes).into_owned(),
+            });
+        }
         *pos += 1;
-        let inner = parse_expr(bytes, pos, resolve)?;
+        let inner = parse_expr(bytes, pos, resolve, depth + 1)?;
         if *pos >= bytes.len() || bytes[*pos] != b')' {
             return Err(UnitError::InvalidUnit {
                 input: String::from_utf8_lossy(bytes).into_owned(),
@@ -468,5 +478,33 @@ mod tests {
             }
         });
         reg.remove_user("casaRaceUnit");
+    }
+
+    #[test]
+    fn deeply_nested_parentheses_are_bounded_without_stack_overflow() {
+        let at_limit = format!(
+            "{}m{}",
+            "(".repeat(MAX_PAREN_DEPTH),
+            ")".repeat(MAX_PAREN_DEPTH)
+        );
+        let parsed = parse_unit(&at_limit).expect("at limit should succeed");
+        assert_eq!(parsed.dim, UnitVal::LENGTH.dim);
+        assert_eq!(parsed.factor, 1.0);
+
+        let over_limit = format!(
+            "{}m{}",
+            "(".repeat(MAX_PAREN_DEPTH + 1),
+            ")".repeat(MAX_PAREN_DEPTH + 1)
+        );
+        assert!(matches!(
+            parse_unit(&over_limit),
+            Err(UnitError::InvalidUnit { .. })
+        ));
+
+        let unclosed_deep = "(".repeat(10_000);
+        assert!(matches!(
+            parse_unit(&unclosed_deep),
+            Err(UnitError::InvalidUnit { .. })
+        ));
     }
 }

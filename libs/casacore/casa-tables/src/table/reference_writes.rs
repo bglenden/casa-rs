@@ -16,7 +16,6 @@ use crate::table_path::rebase_table_keywords;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReferenceRoot {
-    LockPath,
     Plain,
     Any,
 }
@@ -27,31 +26,29 @@ fn reference_chain(
     mut path: PathBuf,
     root: ReferenceRoot,
 ) -> Result<(PathBuf, Vec<RefTableDatContents>), TableError> {
+    use crate::storage::table_control::{TableLink, read_table_link};
+
     let mut seen = std::collections::HashSet::new();
     let mut chain = Vec::new();
     loop {
         let control = path.join(TABLE_CONTROL_FILE);
         if !control.is_file() {
-            if root == ReferenceRoot::LockPath && path.join("table.lock").is_file() {
-                return Ok((path, chain));
-            }
             if !path.exists() {
                 return Err(crate::storage::StorageError::MissingPath(path).into());
             }
             return Err(crate::storage::StorageError::MissingControlFile(control).into());
         }
-        match crate::storage::table_control::is_reference_descriptor(&control) {
-            // The descriptor of a plain base may be absent or incomplete
-            // while its writer holds the lock. Wait at that directory and
-            // defer validation to the locked open.
-            Ok(false) if root != ReferenceRoot::Plain || chain.is_empty() => {
+        match read_table_link(&control)? {
+            TableLink::Plain => return Ok((path, chain)),
+            TableLink::Concatenation if root == ReferenceRoot::Any || chain.is_empty() => {
                 return Ok((path, chain));
             }
-            Err(_) if root == ReferenceRoot::LockPath && path.join("table.lock").is_file() => {
-                return Ok((path, chain));
+            TableLink::Concatenation => {
+                return Err(TableError::Storage(
+                    "reference base is a concatenated table".into(),
+                ));
             }
-            Err(error) => return Err(error.into()),
-            Ok(_) => {}
+            TableLink::Reference { .. } => {}
         }
         let real = std::fs::canonicalize(&path).map_err(crate::storage::StorageError::from)?;
         if !seen.insert(real) {
@@ -66,7 +63,9 @@ fn reference_chain(
                 chain.push(reference);
             }
             TableDatResult::Plain(_) => return Ok((path, chain)),
-            TableDatResult::Concat(_) if chain.is_empty() => return Ok((path, chain)),
+            TableDatResult::Concat(_) if root == ReferenceRoot::Any || chain.is_empty() => {
+                return Ok((path, chain));
+            }
             TableDatResult::Concat(_) => {
                 return Err(TableError::Storage(
                     "reference base is a concatenated table".into(),
@@ -76,8 +75,41 @@ fn reference_chain(
     }
 }
 
+/// Resolve the backing directory that owns `table.lock` for `path`, reading
+/// only the bounded link header of each RefTable hop without loading row maps.
 pub(super) fn reference_lock_path(path: &Path) -> Result<PathBuf, TableError> {
-    reference_chain(path.to_path_buf(), ReferenceRoot::LockPath).map(|(root, _)| root)
+    use crate::storage::table_control::{TableLink, read_table_link};
+
+    let mut path = path.to_path_buf();
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let control = path.join(TABLE_CONTROL_FILE);
+        if !control.is_file() {
+            if path.join("table.lock").is_file() {
+                return Ok(path);
+            }
+            if !path.exists() {
+                return Err(crate::storage::StorageError::MissingPath(path).into());
+            }
+            return Err(crate::storage::StorageError::MissingControlFile(control).into());
+        }
+        match read_table_link(&control) {
+            Ok(TableLink::Plain | TableLink::Concatenation) => return Ok(path),
+            Ok(TableLink::Reference { parent, .. }) => {
+                let real =
+                    std::fs::canonicalize(&path).map_err(crate::storage::StorageError::from)?;
+                if !seen.insert(real) {
+                    return Err(TableError::Storage("reference table cycle".into()));
+                }
+                path = crate::table_path::add_directory_for_link(&parent, &path);
+            }
+            // The descriptor of a plain base may be absent or incomplete
+            // while its writer holds the lock. Wait at that directory and
+            // defer validation to the locked open.
+            Err(_) if path.join("table.lock").is_file() => return Ok(path),
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 /// Resolve the lock directory and whether the pre-lock probe already observed
@@ -189,8 +221,10 @@ impl ReferenceColumnLayer {
         use std::os::unix::fs::MetadataExt;
         let io = crate::storage::StorageError::from;
         let captured = self.directory.metadata().map_err(io)?;
-        let current = std::fs::metadata(&self.path).map_err(io)?;
-        if (captured.dev(), captured.ino()) != (current.dev(), current.ino()) {
+        let current = std::fs::symlink_metadata(&self.path).map_err(io)?;
+        if !current.file_type().is_dir()
+            || (captured.dev(), captured.ino()) != (current.dev(), current.ino())
+        {
             return Err(TableError::Storage(
                 "saved reference directory was replaced".into(),
             ));
@@ -271,6 +305,8 @@ impl Table {
         columns: &[&str],
         lock: &TableWriteLock,
     ) -> Result<Option<ReferenceColumnPublication>, TableError> {
+        use crate::storage::table_control::{TableLink, read_table_link};
+
         if !self.is_reference_table()? {
             return Ok(None);
         }
@@ -292,6 +328,24 @@ impl Table {
                 &layer.path,
             );
             layers.push(layer);
+        }
+        if layers.is_empty() {
+            return Err(TableError::Storage(
+                "saved reference descriptor changed".into(),
+            ));
+        }
+        match read_table_link(&path.join(TABLE_CONTROL_FILE))? {
+            TableLink::Plain => {}
+            TableLink::Concatenation => {
+                return Err(TableError::Storage(
+                    "reference base is a concatenated table".into(),
+                ));
+            }
+            TableLink::Reference { .. } => {
+                return Err(TableError::Storage(
+                    "saved reference descriptor changed".into(),
+                ));
+            }
         }
         if !lock.matches_table_path(&path) {
             return Err(TableError::NotLocked {
@@ -361,10 +415,10 @@ impl Table {
         let Some(source) = &self.source_path else {
             return Ok(None);
         };
-        if !self.is_reference_table()? {
+        let (root, chain) = reference_chain(source.clone(), root)?;
+        if chain.is_empty() {
             return Ok(None);
         }
-        let (root, chain) = reference_chain(source.clone(), root)?;
         let rows = rows
             .iter()
             .map(|&row| base_row(&chain, row))
@@ -482,11 +536,13 @@ impl Table {
         &self,
         column: &str,
     ) -> Result<Option<String>, TableError> {
-        if !self.is_reference_table()? {
+        let Some(source) = self.source_path.as_ref() else {
+            return Ok(None);
+        };
+        let (root, chain) = reference_chain(source.clone(), ReferenceRoot::Plain)?;
+        if chain.is_empty() {
             return Ok(None);
         }
-        let source = self.source_path.as_ref().expect("saved reference");
-        let (root, chain) = reference_chain(source.clone(), ReferenceRoot::Plain)?;
         let root_table = Table::open_metadata_only(TableOptions::new(root))?;
         let name = base_name(&chain, column);
         Ok(root_table
@@ -504,14 +560,25 @@ impl Table {
         changed_rows: &[usize],
         allow_rewrite: bool,
     ) -> Result<bool, TableError> {
-        if !self.is_reference_table()? {
+        let Some(source) = self.source_path.clone() else {
             return Ok(false);
+        };
+        let (root, chain) = reference_chain(source, ReferenceRoot::Plain)?;
+        if chain.is_empty() {
+            return Ok(false);
+        }
+        if columns
+            .iter()
+            .any(|name| self.virtual_columns.contains(*name))
+            || !self.virtual_bindings.is_empty()
+        {
+            return Err(TableError::Storage(
+                "partial in-place save takes physical column values".to_string(),
+            ));
         }
         for column in columns {
             self.require_writable_column(column)?;
         }
-        let source = self.source_path.as_ref().expect("saved reference");
-        let (root, chain) = reference_chain(source.clone(), ReferenceRoot::Plain)?;
         self.check_reference_base(&root)?;
         let mut base = Table::open_without_lock(TableOptions::new(&root))?;
         let mut selected_columns: Vec<_> =
@@ -554,6 +621,12 @@ impl Table {
             }
             selected_rows.push(index);
         }
+        if selected_rows.is_empty() {
+            // Avoid passing an empty row slice to `persist_selected_rows_in_place`,
+            // which interprets `&[]` as "rewrite every row of `base`".
+            self.inner.note_selected_cells_saved(columns, &[]);
+            return Ok(true);
+        }
         selected_rows.sort_unstable();
         selected_rows.dedup();
         self.note_persisted_write(&root);
@@ -562,7 +635,7 @@ impl Table {
             && matches!(&result, Err(TableError::Storage(message)) if message.starts_with("partial in-place save does not support"))
             && let Some(options) = base.single_rewrite_options()?
         {
-            base.save(options)?;
+            self.save_reference_base_under_held_lock(&mut base, options)?;
         } else {
             result?;
         }
@@ -570,6 +643,38 @@ impl Table {
         changed_rows.sort_unstable();
         self.inner.note_selected_cells_saved(columns, &changed_rows);
         Ok(true)
+    }
+
+    /// Save a single-manager reference base using this view's already-held
+    /// root lock state so `Table::save` does not attempt a second in-process
+    /// write lock acquisition on the same directory.
+    fn save_reference_base_under_held_lock(
+        &mut self,
+        base: &mut Table,
+        options: TableOptions,
+    ) -> Result<(), TableError> {
+        #[cfg(unix)]
+        {
+            struct RestoreLock<'a> {
+                owner: &'a mut Option<LockState>,
+                base: &'a mut Table,
+            }
+            impl Drop for RestoreLock<'_> {
+                fn drop(&mut self) {
+                    *self.owner = self.base.lock_state.take();
+                }
+            }
+            base.lock_state = self.lock_state.take();
+            let guard = RestoreLock {
+                owner: &mut self.lock_state,
+                base,
+            };
+            guard.base.save(options)
+        }
+        #[cfg(not(unix))]
+        {
+            base.save(options)
+        }
     }
 
     fn check_reference_base(&self, base: &Path) -> Result<(), TableError> {
@@ -592,31 +697,239 @@ impl Table {
         &self,
         destination: &Path,
     ) -> Result<bool, TableError> {
-        if !self.is_reference_table()?
-            || !self
-                .source_path
-                .as_deref()
-                .is_some_and(|path| locking::same_directory(path, destination))
+        if !self
+            .source_path
+            .as_deref()
+            .is_some_and(|path| locking::same_directory(path, destination))
         {
             return Ok(false);
         }
         let (root, chain) = reference_chain(destination.to_path_buf(), ReferenceRoot::Plain)?;
+        let Some(top) = chain.first() else {
+            return Ok(false);
+        };
         self.check_reference_base(&root)?;
         let mut table = Table::open_without_lock(TableOptions::new(&root))?;
         let view = self.source_path.as_deref().expect("saved reference");
         let mut keywords = self.keywords().clone();
         rebase_table_keywords(&mut keywords, view, &root);
         *table.keywords_mut() = keywords;
-        for column in &chain[0].column_names {
+        for column in &top.column_names {
             let mut keywords = self.column_keywords(column).cloned().unwrap_or_default();
             rebase_table_keywords(&mut keywords, view, &root);
             table.set_column_keywords(base_name(&chain, column), keywords);
         }
         self.note_persisted_write(&root);
         table.save_metadata_under_lock(TableOptions::new(&root))?;
-        std::fs::write(destination.join(TABLE_INFO_FILE), self.info().to_string())
-            .map_err(crate::storage::StorageError::from)?;
+        write_table_info_atomically(destination, self.info())?;
         self.inner.note_metadata_saved();
         Ok(true)
+    }
+}
+
+fn write_table_info_atomically(
+    destination: &Path,
+    info: &crate::TableInfo,
+) -> Result<(), TableError> {
+    use std::io::Write;
+    let io = crate::storage::StorageError::from;
+    let info_path = destination.join(TABLE_INFO_FILE);
+    if let Ok(meta) = std::fs::symlink_metadata(&info_path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(TableError::Storage(
+            "refusing to overwrite symlinked table.info".into(),
+        ));
+    }
+    let mut staged = tempfile::Builder::new()
+        .prefix("table.info_tmp.")
+        .tempfile_in(destination)
+        .map_err(io)?;
+    staged.write_all(info.to_string().as_bytes()).map_err(io)?;
+    crate::publication::sync_publication_file(staged.as_file()).map_err(io)?;
+    staged
+        .persist(&info_path)
+        .map_err(|error| io(error.error))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{ColumnSchema, TableSchema};
+    use crate::{DataManagerKind, LockMode, LockOptions};
+    use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+
+    fn make_record_table(path: &Path) {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::record("meta"),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        for i in 0..3_i32 {
+            let meta = RecordValue::new(vec![RecordField::new(
+                "tag",
+                Value::Scalar(ScalarValue::Int32(i * 10)),
+            )]);
+            table
+                .add_row(RecordValue::new(vec![
+                    RecordField::new("id", Value::Scalar(ScalarValue::Int32(i))),
+                    RecordField::new("meta", Value::Record(meta)),
+                ]))
+                .unwrap();
+        }
+        table
+            .save(TableOptions::new(path).with_data_manager(DataManagerKind::StManAipsIO))
+            .unwrap();
+    }
+
+    #[test]
+    fn locked_ref_table_record_rewrite_does_not_self_deadlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let base_path = dir.path().join("base.tab");
+        let ref_path = dir.path().join("ref.tab");
+        make_record_table(&base_path);
+
+        let base = Table::open(TableOptions::new(&base_path)).unwrap();
+        base.select_rows(&[2, 0])
+            .unwrap()
+            .save(TableOptions::new(&ref_path))
+            .unwrap();
+        drop(base);
+
+        let mut view = Table::open_with_lock(
+            TableOptions::new(&ref_path),
+            LockOptions::new(LockMode::UserLocking),
+        )
+        .unwrap();
+        assert!(view.lock(LockType::Write, 1).unwrap());
+        let updated = RecordValue::new(vec![RecordField::new(
+            "tag",
+            Value::Scalar(ScalarValue::Int32(999)),
+        )]);
+        view.set_cell(0, "meta", Value::Record(updated)).unwrap();
+        view.unlock().unwrap();
+        drop(view);
+
+        let reopened = Table::open(TableOptions::new(&base_path)).unwrap();
+        assert_eq!(
+            reopened.record_cell(2, "meta").unwrap().get("tag"),
+            Some(&Value::Scalar(ScalarValue::Int32(999)))
+        );
+        assert_eq!(
+            reopened.record_cell(0, "meta").unwrap().get("tag"),
+            Some(&Value::Scalar(ScalarValue::Int32(0)))
+        );
+    }
+
+    #[test]
+    fn empty_ref_table_save_selected_columns_does_not_rewrite_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let base_path = dir.path().join("base.tab");
+        let ref_path = dir.path().join("empty_ref.tab");
+        make_record_table(&base_path);
+
+        let base = Table::open(TableOptions::new(&base_path)).unwrap();
+        base.select_rows(&[])
+            .unwrap()
+            .save(TableOptions::new(&ref_path))
+            .unwrap();
+        drop(base);
+
+        let before = std::fs::read(base_path.join(TABLE_CONTROL_FILE)).unwrap();
+        let mut view = Table::open(TableOptions::new(&ref_path)).unwrap();
+        assert!(view.try_save_reference_cells(&["id"], &[], false).unwrap());
+        let after = std::fs::read(base_path.join(TABLE_CONTROL_FILE)).unwrap();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn try_save_reference_cells_rejects_virtual_columns_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let base_path = dir.path().join("base.tab");
+        let ref_path = dir.path().join("ref.tab");
+        make_record_table(&base_path);
+
+        let base = Table::open(TableOptions::new(&base_path)).unwrap();
+        base.select_rows(&[0])
+            .unwrap()
+            .save(TableOptions::new(&ref_path))
+            .unwrap();
+        drop(base);
+
+        let mut view = Table::open(TableOptions::new(&ref_path)).unwrap();
+        view.virtual_columns.insert("id".into());
+        let err = view
+            .try_save_reference_cells(&["id"], &[0], false)
+            .expect_err("virtual columns must be rejected");
+        assert!(err.to_string().contains("physical column values"), "{err}");
+    }
+
+    #[test]
+    fn prepare_reference_columns_rejects_concat_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let part_a = dir.path().join("part_a.tab");
+        let part_b = dir.path().join("part_b.tab");
+        let concat_path = dir.path().join("concat.tab");
+        let ref_path = dir.path().join("ref_concat.tab");
+        make_record_table(&part_a);
+        make_record_table(&part_b);
+
+        let a = Table::open(TableOptions::new(&part_a)).unwrap();
+        let b = Table::open(TableOptions::new(&part_b)).unwrap();
+        let concat = Table::concat(vec![a, b]).unwrap();
+        concat.save(TableOptions::new(&concat_path)).unwrap();
+        drop(concat);
+
+        let concat_disk = Table::open(TableOptions::new(&concat_path)).unwrap();
+        concat_disk
+            .select_rows(&[0, 3])
+            .unwrap()
+            .save(TableOptions::new(&ref_path))
+            .unwrap();
+        drop(concat_disk);
+
+        let lock = TableWriteLock::acquire(&concat_path, 1).unwrap();
+        let view = Table::open(TableOptions::new(&ref_path)).unwrap();
+        let err = view
+            .prepare_reference_columns_holding(&["scratch"], &lock)
+            .err()
+            .expect("concat base must be rejected");
+        assert!(err.to_string().contains("concatenated table"), "{err}");
+        lock.release().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn try_save_reference_metadata_refuses_symlinked_table_info() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base_path = dir.path().join("base.tab");
+        let ref_path = dir.path().join("ref.tab");
+        let victim = dir.path().join("victim.txt");
+        std::fs::write(&victim, "original").unwrap();
+        make_record_table(&base_path);
+
+        let base = Table::open(TableOptions::new(&base_path)).unwrap();
+        base.select_rows(&[0])
+            .unwrap()
+            .save(TableOptions::new(&ref_path))
+            .unwrap();
+        drop(base);
+
+        let info_path = ref_path.join(TABLE_INFO_FILE);
+        if info_path.exists() {
+            std::fs::remove_file(&info_path).unwrap();
+        }
+        symlink(&victim, &info_path).unwrap();
+
+        let view = Table::open(TableOptions::new(&ref_path)).unwrap();
+        let err = view
+            .save_metadata_only(TableOptions::new(&ref_path))
+            .expect_err("symlinked table.info must be rejected");
+        assert!(err.to_string().contains("symlinked table.info"), "{err}");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "original");
     }
 }
