@@ -26,11 +26,17 @@ struct ExtendChunkCounts {
     total: Vec<usize>,
 }
 
-/// Sliding 3-time halo slice (`prev`, `cur`, `next`) per baseline, reused in place.
+/// Compact per-time slice for one selected integration across kept baselines.
 struct TimeSlice {
-    flags: Vec<bool>,              // [kept_bl * sel_chan * sel_corr]
-    valid: Vec<bool>,              // false for padding / unselected
-    batch_offsets: (usize, usize), // (first_t_in_chunk, chunk_key)
+    flags: Vec<bool>, // [kept_bl * sel_chan * sel_corr]
+    valid: Vec<bool>, // false for padding / unselected
+    chunk_id: usize,
+}
+
+impl TimeSlice {
+    fn byte_len(&self) -> usize {
+        self.flags.len().saturating_add(self.valid.len())
+    }
 }
 
 pub(crate) fn run_extend(
@@ -73,6 +79,7 @@ pub(crate) fn run_extend(
     let mut total_samples = 0usize;
 
     for (&pid, sel_chans) in &selection.channels_by_partition {
+        request.check_cancelled()?;
         let mut chunk_counts = collect_extend_chunk_counts(
             obs,
             selection,
@@ -144,7 +151,7 @@ fn collect_extend_chunk_counts(
     mjd0: MjdHighPrec,
     tracker: &mut MemoryTracker,
 ) -> Result<BTreeMap<(usize, usize), ExtendChunkCounts>, FlaggingError> {
-    if request.growtime <= 0.0 {
+    if request.growtime <= 0.0 || request.growtime.is_nan() {
         return Ok(BTreeMap::new());
     }
     let cat = obs.catalogue();
@@ -158,17 +165,19 @@ fn collect_extend_chunk_counts(
     let n_ch = sel_chans.len();
     let n_p = corr_indices.len();
 
+    let r = roles(selection);
     let eff_batch_bytes =
-        effective_batch_bytes(obs, pid, &plan.data_group, roles(), policy.batch_bytes)?;
+        super::streaming::effective_batch_bytes(obs, pid, &plan.data_group, r, policy.batch_bytes)?;
     let req = access_req(
         pid,
         &plan.data_group,
+        r,
         eff_batch_bytes,
         entry.frequencies_hz.len(),
     );
     let mut chunk_counts: BTreeMap<(usize, usize), ExtendChunkCounts> = BTreeMap::new();
-    let slice_bytes = n_bl * n_ch * n_p;
-    tracker.set_masks("extend 3-time halo", slice_bytes * 3 * 2)?;
+    let slice_bytes = n_bl.saturating_mul(n_ch).saturating_mul(n_p);
+    tracker.set_masks("extend 3-time halo", slice_bytes.saturating_mul(6))?;
 
     let mut chunks = super::TimeChunkTracker::default();
     let mut trav = obs
@@ -176,11 +185,12 @@ fn collect_extend_chunk_counts(
         .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
     let mut buf = BatchBuffers::default();
     let mut halo: [Option<TimeSlice>; 3] = [None, None, None];
-    let mut time_idx = 0usize;
+    let grow_neighbors = request.action.value();
     while let Some(ev) = trav
         .next(&mut buf)
         .map_err(|e| map_obs_error("<obs>".as_ref(), e))?
     {
+        request.check_cancelled()?;
         let ReadEvent::Batch(b) = ev else { continue };
         let scans = b.scan.expect("scan");
         let weights = b.group.weights.expect("weights");
@@ -188,24 +198,21 @@ fn collect_extend_chunk_counts(
         let in_b = b.samples_per_time();
         tracker.set_payload(
             "extend payload",
-            b.samples() * entry.frequencies_hz.len() * entry.correlations.len() * 5,
+            b.samples()
+                .saturating_mul(entry.frequencies_hz.len())
+                .saturating_mul(entry.correlations.len())
+                .saturating_mul(5),
         )?;
         for t in 0..b.times() {
             let field = b.field[t];
             let scan = scans[t];
             let mjd_s = b.time.seconds_since(t, mjd0);
-            if !selection.field_selected(field)
-                || !selection.scan_selected(cat, scan)
-                || !selection.scan_intent_selected(cat, pid, scan)
-                || !selection.time_selected(mjd_s)
-            {
+            if !super::rflag_growtime::is_time_selected(selection, cat, pid, field, scan, mjd_s) {
                 continue;
             }
             let (cid, _) = chunks.advance(field, scan, mjd_s, request);
             let cur = extract_slice(
-                time_idx,
                 cid,
-                n_bl,
                 sel_chans,
                 &corr_indices,
                 kept_bls,
@@ -217,12 +224,12 @@ fn collect_extend_chunk_counts(
                 pid,
                 selection,
             );
-            time_idx += 1;
             push_halo(&mut halo, cur);
             if halo[1].is_some() {
                 accumulate_center_counts(
                     &halo,
                     request,
+                    grow_neighbors,
                     n_bl,
                     n_ch,
                     n_p,
@@ -234,7 +241,16 @@ fn collect_extend_chunk_counts(
     }
     push_halo_end(&mut halo);
     if halo[1].is_some() {
-        accumulate_center_counts(&halo, request, n_bl, n_ch, n_p, &mut chunk_counts, tracker)?;
+        accumulate_center_counts(
+            &halo,
+            request,
+            grow_neighbors,
+            n_bl,
+            n_ch,
+            n_p,
+            &mut chunk_counts,
+            tracker,
+        )?;
     }
     Ok(chunk_counts)
 }
@@ -266,11 +282,13 @@ fn patch_extend_partition(
         .map(<[usize]>::to_vec)
         .unwrap_or_else(|| (0..entry.correlations.len()).collect());
 
+    let r = roles(selection);
     let eff_batch_bytes =
-        effective_batch_bytes(obs, pid, &plan.data_group, roles(), policy.batch_bytes)?;
+        super::streaming::effective_batch_bytes(obs, pid, &plan.data_group, r, policy.batch_bytes)?;
     let req = access_req(
         pid,
         &plan.data_group,
+        r,
         eff_batch_bytes,
         entry.frequencies_hz.len(),
     );
@@ -284,109 +302,112 @@ fn patch_extend_partition(
     };
 
     let mut chunks = super::TimeChunkTracker::default();
-    let mut time_idx = 0usize;
     let mut prev_slice: Option<TimeSlice> = None;
-    let mut cur_slice: Option<TimeSlice> = None;
     let mut cur_buf = BatchBuffers::default();
-    let mut cur_slices: Vec<(usize, TimeSlice)> = Vec::new();
     let mut next_buf = BatchBuffers::default();
-    let mut has_cur_batch = false;
-
     let mut trav = obs
         .bind_read(&req)
         .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
     let mut patch_mask = Array3::<bool>::from_elem((0, 0, 0), false);
+    let mut after_neighbor = Vec::new();
+    let mut row_grown = Vec::new();
     let target_val = request.action.value();
 
-    loop {
-        let next_ev = trav
-            .next(&mut next_buf)
-            .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
-        let lookahead_slice = match &next_ev {
-            Some(ReadEvent::Batch(nb)) => first_valid_slice(
-                nb,
-                cat,
-                pid,
-                sel_chans,
-                &corr_indices,
-                kept_bls,
-                selection,
-                request,
-                time_idx,
-                &mut chunks.clone(),
-                mjd0,
-            ),
-            _ => None,
-        };
+    let Some(mut cur_slices) = read_next_selected_batch(
+        &mut trav,
+        &mut cur_buf,
+        cat,
+        pid,
+        sel_chans,
+        &corr_indices,
+        kept_bls,
+        selection,
+        request,
+        &mut chunks,
+        mjd0,
+    )?
+    else {
+        return finish_extend_partition(updater, chunk_counts, tracker);
+    };
 
-        if has_cur_batch {
-            let b = cur_buf.batch().expect("valid current batch");
-            let patch = process_and_patch_batch(
-                &b,
-                sel_chans,
-                &corr_indices,
-                kept_bls,
-                request,
-                chunk_counts,
-                &mut prev_slice,
-                &mut cur_slice,
-                std::mem::take(&mut cur_slices),
-                lookahead_slice.as_ref(),
-                &mut patch_mask,
-                target_val,
-                tracker,
-            )?;
-            *totals.0 += patch.selected_rows;
-            *totals.1 += patch.changed_rows;
-            *totals.2 += patch.changed_samples;
-            *totals.3 += patch.flagged_samples;
-            *totals.4 += patch.total_samples;
-            if write_flags
-                && patch.any_changed
-                && let Some(up) = updater.as_deref_mut()
-            {
-                tracker.set_queued("extend updater window", patch_mask.len())?;
-                let pv = if target_val {
-                    PatchValues::Flags {
-                        set: Some(patch_mask.view()),
-                        clear: None,
-                    }
-                } else {
-                    PatchValues::Flags {
-                        set: None,
-                        clear: Some(patch_mask.view()),
-                    }
-                };
-                up.write(&b, &[pv])
-                    .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
-            }
-            has_cur_batch = false;
+    loop {
+        let next_slices = read_next_selected_batch(
+            &mut trav,
+            &mut next_buf,
+            cat,
+            pid,
+            sel_chans,
+            &corr_indices,
+            kept_bls,
+            selection,
+            request,
+            &mut chunks,
+            mjd0,
+        )?;
+        let lookahead_slice = next_slices
+            .as_ref()
+            .and_then(|s| s.first())
+            .map(|(_, sl)| sl);
+
+        let b = cur_buf.batch().expect("valid current batch");
+        let patch = process_and_patch_batch(
+            &b,
+            sel_chans,
+            &corr_indices,
+            kept_bls,
+            request,
+            chunk_counts,
+            &mut prev_slice,
+            std::mem::take(&mut cur_slices),
+            lookahead_slice,
+            &mut patch_mask,
+            &mut after_neighbor,
+            &mut row_grown,
+            target_val,
+            tracker,
+        )?;
+        *totals.0 += patch.selected_rows;
+        *totals.1 += patch.changed_rows;
+        *totals.2 += patch.changed_samples;
+        *totals.3 += patch.flagged_samples;
+        *totals.4 += patch.total_samples;
+        if write_flags
+            && patch.any_changed
+            && let Some(up) = updater.as_deref_mut()
+        {
+            tracker.set_queued("extend updater window", patch_mask.len())?;
+            let pv = if target_val {
+                PatchValues::Flags {
+                    set: Some(patch_mask.view()),
+                    clear: None,
+                }
+            } else {
+                PatchValues::Flags {
+                    set: None,
+                    clear: Some(patch_mask.view()),
+                }
+            };
+            up.write(&b, &[pv])
+                .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
         }
 
-        match next_ev {
-            Some(ReadEvent::Batch(_)) => {
+        match next_slices {
+            Some(slices) => {
                 std::mem::swap(&mut cur_buf, &mut next_buf);
-                let b = cur_buf.batch().expect("valid next batch");
-                cur_slices = extract_batch_slices(
-                    &b,
-                    cat,
-                    pid,
-                    sel_chans,
-                    &corr_indices,
-                    kept_bls,
-                    selection,
-                    request,
-                    &mut time_idx,
-                    &mut chunks,
-                    mjd0,
-                );
-                has_cur_batch = true;
+                cur_slices = slices;
             }
-            Some(_) => continue,
             None => break,
         }
     }
 
+    finish_extend_partition(updater, chunk_counts, tracker)
+}
+
+fn finish_extend_partition(
+    mut updater: Option<Box<dyn casa_observation::Updater + '_>>,
+    chunk_counts: &mut BTreeMap<(usize, usize), ExtendChunkCounts>,
+    tracker: &mut MemoryTracker,
+) -> Result<(), FlaggingError> {
     tracker.set_payload("extend payload released", 0)?;
     tracker.set_masks("extend masks released", 0)?;
     if let Some(up) = updater.take() {
@@ -399,12 +420,12 @@ fn patch_extend_partition(
     tracker.release_partition_scratch()
 }
 
-fn roles() -> Roles {
+fn roles(selection: &ObservationSelection) -> Roles {
     Roles {
         values: false,
         flags: true,
         weights: true,
-        uvw: true,
+        uvw: selection.uv_intervals.is_some(),
         time_centroid: false,
         interval: false,
         exposure: false,
@@ -415,13 +436,14 @@ fn roles() -> Roles {
 fn access_req(
     pid: PartitionId,
     data_group: &str,
+    roles: Roles,
     batch_bytes: usize,
     n_ch: usize,
 ) -> AccessRequest {
     AccessRequest {
         partitions: vec![pid],
         data_group: data_group.to_string(),
-        roles: roles(),
+        roles,
         channels: 0..n_ch,
         times: TimeSelection::All,
         fields: casa_observation::FieldSelection::All,
@@ -432,40 +454,12 @@ fn access_req(
     }
 }
 
-fn effective_batch_bytes(
-    obs: &dyn Observation,
-    pid: PartitionId,
-    group: &str,
-    r: Roles,
-    requested: usize,
-) -> Result<usize, FlaggingError> {
-    let n_ch = obs.catalogue().partition(pid).frequencies_hz.len();
-    let probe = AccessRequest {
-        partitions: vec![pid],
-        data_group: group.to_string(),
-        roles: r,
-        channels: 0..n_ch,
-        times: TimeSelection::All,
-        fields: casa_observation::FieldSelection::All,
-        weights: WeightRequest::Stored,
-        correlations: CorrelationRequest::ALL,
-        grouping: Grouping::None,
-        batch_bytes: usize::MAX,
-    };
-    let est = obs
-        .estimate(&probe)
-        .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
-    Ok(requested.max(est.partitions[0].held_bytes_per_time().max(1)))
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "extracts compact per-time extend state"
 )]
 fn extract_slice(
-    _time_idx: usize,
     chunk_id: usize,
-    n_bl: usize,
     sel_chans: &[usize],
     corr_indices: &[usize],
     kept_bls: &[usize],
@@ -477,20 +471,23 @@ fn extract_slice(
     pid: PartitionId,
     selection: &ObservationSelection,
 ) -> TimeSlice {
+    let n_bl = kept_bls.len();
     let n_ch = sel_chans.len();
     let n_p = corr_indices.len();
     let len = n_bl * n_ch * n_p;
-    let _ = len;
-    let mut out_fl = vec![false; n_bl * n_ch * n_p];
-    let mut out_ok = vec![false; n_bl * n_ch * n_p];
+    let mut out_fl = vec![false; len];
+    let mut out_ok = vec![false; len];
     for (ob, &ib) in kept_bls.iter().enumerate() {
         let s = t * in_b + ib;
-        let row_ok = super::any_finite_weight(weights, s, sel_chans, corr_indices)
-            && (selection.uv_intervals.is_none()
-                || b.group.uvw.is_none_or(|uvw| {
-                    let m = uvw.metres();
-                    selection.uv_selected(pid, m[[s, 0]], m[[s, 1]])
-                }));
+        let row_ok = super::rflag_growtime::row_selected_at(
+            b,
+            weights,
+            s,
+            pid,
+            sel_chans,
+            corr_indices,
+            selection,
+        );
         for (ci, &ch) in sel_chans.iter().enumerate() {
             for (pi, &corr) in corr_indices.iter().enumerate() {
                 let idx = (ob * n_ch + ci) * n_p + pi;
@@ -503,7 +500,7 @@ fn extract_slice(
     TimeSlice {
         flags: out_fl,
         valid: out_ok,
-        batch_offsets: (0, chunk_id),
+        chunk_id,
     }
 }
 
@@ -528,6 +525,7 @@ fn neighbor_grown_at(
     cur: &TimeSlice,
     next: Option<&TimeSlice>,
     request: &FlagDataRequest,
+    grow_neighbors: bool,
     ob: usize,
     ci: usize,
     pi: usize,
@@ -541,10 +539,13 @@ fn neighbor_grown_at(
     if cur.flags[idx] {
         return true;
     }
-    let cid = cur.batch_offsets.1;
+    if !grow_neighbors {
+        return false;
+    }
+    let cid = cur.chunk_id;
     let slice_flag = |slice: Option<&TimeSlice>, tc: usize| -> bool {
         let Some(sl) = slice else { return false };
-        if sl.batch_offsets.1 != cid {
+        if sl.chunk_id != cid {
             return false;
         }
         let k = (ob * n_ch + tc) * n_p + pi;
@@ -574,9 +575,14 @@ fn neighbor_grown_at(
                 > 4)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "accumulates center slice Pass 1 chunk counts"
+)]
 fn accumulate_center_counts(
     halo: &[Option<TimeSlice>; 3],
     request: &FlagDataRequest,
+    grow_neighbors: bool,
     n_bl: usize,
     n_ch: usize,
     n_p: usize,
@@ -586,7 +592,7 @@ fn accumulate_center_counts(
     let cur = halo[1].as_ref().expect("center");
     let prev = halo[0].as_ref();
     let next = halo[2].as_ref();
-    let cid = cur.batch_offsets.1;
+    let cid = cur.chunk_id;
     for ob in 0..n_bl {
         let entry = counts
             .entry((cid, ob))
@@ -600,24 +606,40 @@ fn accumulate_center_counts(
                 if !cur.valid[idx] {
                     continue;
                 }
-                let g = neighbor_grown_at(prev, cur, next, request, ob, ci, pi, n_ch, n_p);
+                let g = neighbor_grown_at(
+                    prev,
+                    cur,
+                    next,
+                    request,
+                    grow_neighbors,
+                    ob,
+                    ci,
+                    pi,
+                    n_ch,
+                    n_p,
+                );
                 let cidx = ci * n_p + pi;
                 entry.total[cidx] += 1;
                 entry.flagged[cidx] += usize::from(g);
             }
         }
     }
-    let agg_bytes = counts.len() * (n_ch * n_p * 16 + 64);
+    let agg_bytes = counts.len().saturating_mul(
+        n_ch.saturating_mul(n_p)
+            .saturating_mul(16)
+            .saturating_add(64),
+    );
     tracker.set_aggregate("extend chunk counts", agg_bytes)?;
     Ok(())
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "extracts lookahead first valid time slice for batch lookahead"
+    reason = "reads next batch with at least one selected integration"
 )]
-fn first_valid_slice(
-    b: &casa_observation::VisibilityBatch<'_>,
+fn read_next_selected_batch(
+    trav: &mut casa_observation::Traversal<'_>,
+    buf: &mut BatchBuffers,
     cat: &Catalogue,
     pid: PartitionId,
     sel_chans: &[usize],
@@ -625,42 +647,34 @@ fn first_valid_slice(
     kept_bls: &[usize],
     selection: &ObservationSelection,
     request: &FlagDataRequest,
-    time_idx: usize,
     chunks: &mut super::TimeChunkTracker,
     mjd0: MjdHighPrec,
-) -> Option<TimeSlice> {
-    let scans = b.scan.expect("scan");
-    let weights = b.group.weights.expect("weights");
-    let flags = b.group.flags.expect("flags");
-    let in_b = b.samples_per_time();
-    for t in 0..b.times() {
-        let mjd_s = b.time.seconds_since(t, mjd0);
-        if !selection.field_selected(b.field[t])
-            || !selection.scan_selected(cat, scans[t])
-            || !selection.scan_intent_selected(cat, pid, scans[t])
-            || !selection.time_selected(mjd_s)
-        {
+) -> Result<Option<Vec<(usize, TimeSlice)>>, FlaggingError> {
+    while let Some(ev) = trav
+        .next(buf)
+        .map_err(|e| map_obs_error("<obs>".as_ref(), e))?
+    {
+        request.check_cancelled()?;
+        let ReadEvent::Batch(b) = ev else {
             continue;
-        }
-        let (cid, _) = chunks.advance(b.field[t], scans[t], mjd_s, request);
-        let sl = extract_slice(
-            time_idx,
-            cid,
-            kept_bls.len(),
+        };
+        let slices = extract_batch_slices(
+            &b,
+            cat,
+            pid,
             sel_chans,
             corr_indices,
             kept_bls,
-            in_b,
-            t,
-            flags,
-            weights,
-            b,
-            pid,
             selection,
+            request,
+            chunks,
+            mjd0,
         );
-        return Some(sl);
+        if !slices.is_empty() {
+            return Ok(Some(slices));
+        }
     }
-    None
+    Ok(None)
 }
 
 #[expect(
@@ -676,11 +690,9 @@ fn extract_batch_slices(
     kept_bls: &[usize],
     selection: &ObservationSelection,
     request: &FlagDataRequest,
-    time_idx: &mut usize,
     chunks: &mut super::TimeChunkTracker,
     mjd0: MjdHighPrec,
 ) -> Vec<(usize, TimeSlice)> {
-    let n_bl = kept_bls.len();
     let in_b = b.samples_per_time();
     let scans = b.scan.expect("scan");
     let weights = b.group.weights.expect("weights");
@@ -688,18 +700,14 @@ fn extract_batch_slices(
     let mut slices = Vec::new();
     for t in 0..b.times() {
         let mjd_s = b.time.seconds_since(t, mjd0);
-        if !selection.field_selected(b.field[t])
-            || !selection.scan_selected(cat, scans[t])
-            || !selection.scan_intent_selected(cat, pid, scans[t])
-            || !selection.time_selected(mjd_s)
-        {
+        if !super::rflag_growtime::is_time_selected(
+            selection, cat, pid, b.field[t], scans[t], mjd_s,
+        ) {
             continue;
         }
         let (cid, _) = chunks.advance(b.field[t], scans[t], mjd_s, request);
         let sl = extract_slice(
-            *time_idx,
             cid,
-            n_bl,
             sel_chans,
             corr_indices,
             kept_bls,
@@ -711,7 +719,6 @@ fn extract_batch_slices(
             pid,
             selection,
         );
-        *time_idx += 1;
         slices.push((t, sl));
     }
     slices
@@ -738,20 +745,29 @@ fn process_and_patch_batch(
     request: &FlagDataRequest,
     chunk_counts: &BTreeMap<(usize, usize), ExtendChunkCounts>,
     prev_slice: &mut Option<TimeSlice>,
-    cur_slice: &mut Option<TimeSlice>,
     mut slices: Vec<(usize, TimeSlice)>,
     lookahead_next: Option<&TimeSlice>,
     patch_mask: &mut Array3<bool>,
+    after_neighbor: &mut Vec<bool>,
+    row_grown: &mut Vec<bool>,
     target_val: bool,
     tracker: &mut MemoryTracker,
 ) -> Result<PatchOutcome, FlaggingError> {
     let shape = b.shape();
+    let patch_len = shape[0].saturating_mul(shape[1]).saturating_mul(shape[2]);
+    let halo_bytes: usize = slices
+        .iter()
+        .map(|(_, s)| s.byte_len())
+        .sum::<usize>()
+        .saturating_add(prev_slice.as_ref().map_or(0, TimeSlice::byte_len))
+        .saturating_add(lookahead_next.map_or(0, TimeSlice::byte_len));
+    tracker.set_payload("extend pass2 payload", patch_len.saturating_mul(5))?;
+    tracker.set_masks("extend pass2 masks", patch_len.saturating_add(halo_bytes))?;
     if patch_mask.dim() != (shape[0], shape[1], shape[2]) {
         *patch_mask = Array3::from_elem((shape[0], shape[1], shape[2]), false);
     } else {
         patch_mask.fill(false);
     }
-    tracker.set_payload("extend pass2 payload", shape[0] * shape[1] * shape[2] * 5)?;
     let n_bl = kept_bls.len();
     let n_ch = sel_chans.len();
     let n_p = corr_indices.len();
@@ -775,14 +791,16 @@ fn process_and_patch_batch(
             Some(&slices[i - 1].1)
         };
         let (t, ref cur) = slices[i];
-        let cid = cur.batch_offsets.1;
-        let mut after_neighbor = vec![false; cur.flags.len()];
+        let cid = cur.chunk_id;
+        after_neighbor.clear();
+        after_neighbor.resize(cur.flags.len(), false);
         for ob in 0..n_bl {
             for ci in 0..n_ch {
                 for pi in 0..n_p {
                     let idx = (ob * n_ch + ci) * n_p + pi;
-                    after_neighbor[idx] =
-                        neighbor_grown_at(prev_ref, cur, next_ref, request, ob, ci, pi, n_ch, n_p);
+                    after_neighbor[idx] = neighbor_grown_at(
+                        prev_ref, cur, next_ref, request, target_val, ob, ci, pi, n_ch, n_p,
+                    );
                 }
             }
         }
@@ -796,7 +814,9 @@ fn process_and_patch_batch(
             }
             out.selected_rows += 1;
             let cc = chunk_counts.get(&(cid, ob));
-            let mut row_grown = after_neighbor[(ob * n_ch * n_p)..((ob + 1) * n_ch * n_p)].to_vec();
+            row_grown.clear();
+            row_grown
+                .extend_from_slice(&after_neighbor[(ob * n_ch * n_p)..((ob + 1) * n_ch * n_p)]);
             if request.growfreq > 0.0 || request.growtime > 0.0 {
                 for pi in 0..n_p {
                     let (mut fl_cnt, mut tot_cnt) = (0usize, 0usize);
@@ -866,6 +886,162 @@ fn process_and_patch_batch(
     if let Some((_, last)) = slices.pop() {
         *prev_slice = Some(last);
     }
-    let _ = cur_slice;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::cancellation::Cancellation;
+    use casa_ms::selection::MsSelection;
+    use tempfile::tempdir;
+
+    use super::super::rflag_growtime::test_util::{
+        SyntheticRowSpec, build_synthetic_ms, read_flags_by_row,
+    };
+    use super::super::{FlaggingRunPolicy, run_observation_flagdata_with_policy};
+    use crate::{FlagDataAction, FlagDataMode, FlagDataRequest, FlaggingError};
+
+    #[test]
+    fn extend_lookahead_survives_unselected_middle_batch() {
+        // F1: t=0 (scan 1, unflagged), t=1 (scan 2, unselected!), t=2 (scan 1, ch=1 flagged).
+        // With batch_bytes=1 (one time per batch) and scan="1", t=0 must still see t=2 via lookahead.
+        let tmp = tempdir().unwrap();
+        let rows = vec![
+            SyntheticRowSpec::new(0, 1, 0, 1, 0.0, vec![false; 4]),
+            SyntheticRowSpec::new(0, 1, 0, 2, 10.0, vec![false; 4]),
+            SyntheticRowSpec::new(0, 1, 0, 1, 20.0, vec![false, true, false, false]),
+        ];
+        let tiny = build_synthetic_ms(tmp.path(), "ext_tiny.ms", 4, 1, &rows);
+        let huge = build_synthetic_ms(tmp.path(), "ext_huge.ms", 4, 1, &rows);
+
+        let req = FlagDataRequest {
+            mode: FlagDataMode::Extend,
+            selection: MsSelection {
+                scan: Some("1".into()),
+                ..MsSelection::new()
+            },
+            flagneartime: true,
+            flagbackup: false,
+            ..FlagDataRequest::default()
+        };
+        let r_tiny = run_observation_flagdata_with_policy(
+            &tiny,
+            &req,
+            true,
+            FlaggingRunPolicy {
+                budget_bytes: 32 << 20,
+                batch_bytes: 1,
+            },
+        )
+        .unwrap();
+        let r_huge = run_observation_flagdata_with_policy(
+            &huge,
+            &req,
+            true,
+            FlaggingRunPolicy {
+                budget_bytes: 32 << 20,
+                batch_bytes: 64 << 20,
+            },
+        )
+        .unwrap();
+
+        let fl_tiny = read_flags_by_row(&tiny);
+        let fl_huge = read_flags_by_row(&huge);
+        assert_eq!(fl_tiny, fl_huge);
+        assert!(
+            fl_tiny[0][1],
+            "t=0 ch=1 must grow from t=2 across skipped batch"
+        );
+        assert!(
+            !fl_tiny[1][1],
+            "unselected scan 2 row must remain unflagged"
+        );
+        assert_eq!(r_tiny.report.changed_samples, 1);
+        assert_eq!(r_huge.report.changed_samples, 1);
+    }
+
+    #[test]
+    fn extend_unflag_does_not_run_neighbor_growth() {
+        // F2: 1/4 channels flagged (25% < 50%) with flagnearfreq=true, growfreq=50, action=Unflag.
+        // Without neighbor growth, 25% < 50% so ch=1 must stay flagged; buggy neighbor growth
+        // inflated count to 3/4 (75%) and cleared ch=1.
+        let tmp = tempdir().unwrap();
+        let rows = vec![SyntheticRowSpec::new(
+            0,
+            1,
+            0,
+            1,
+            0.0,
+            vec![false, true, false, false],
+        )];
+        let ms = build_synthetic_ms(tmp.path(), "ext_unflag.ms", 4, 1, &rows);
+        let req = FlagDataRequest {
+            mode: FlagDataMode::Extend,
+            action: FlagDataAction::Unflag,
+            flagnearfreq: true,
+            growfreq: 50.0,
+            flagbackup: false,
+            ..FlagDataRequest::default()
+        };
+        let rep =
+            run_observation_flagdata_with_policy(&ms, &req, true, FlaggingRunPolicy::default())
+                .unwrap();
+        assert_eq!(rep.report.changed_samples, 0);
+        assert_eq!(read_flags_by_row(&ms)[0], vec![false, true, false, false]);
+    }
+
+    #[test]
+    fn extend_nan_growtime_skips_pass1_and_preserves_neighbor_growth() {
+        // F3: growtime=NaN disables percentage growth while flagnearfreq still runs cleanly.
+        let tmp = tempdir().unwrap();
+        let rows = vec![
+            SyntheticRowSpec::new(0, 1, 0, 1, 0.0, vec![false, true, false, false]),
+            SyntheticRowSpec::new(0, 1, 0, 1, 10.0, vec![false; 4]),
+        ];
+        let ms = build_synthetic_ms(tmp.path(), "ext_nan.ms", 4, 1, &rows);
+        let req = FlagDataRequest {
+            mode: FlagDataMode::Extend,
+            growtime: f64::NAN,
+            flagnearfreq: true,
+            flagbackup: false,
+            ..FlagDataRequest::default()
+        };
+        let rep =
+            run_observation_flagdata_with_policy(&ms, &req, true, FlaggingRunPolicy::default())
+                .unwrap();
+        assert_eq!(rep.peak_memory.aggregate_state_bytes, 0);
+        assert_eq!(rep.report.changed_samples, 2);
+        let fl = read_flags_by_row(&ms);
+        assert_eq!(fl[0], vec![true, true, true, false]);
+        assert_eq!(fl[1], vec![false; 4]);
+    }
+
+    #[test]
+    fn extend_respects_cancellation() {
+        // F5: pre-cancelled token aborts before mutating flags.
+        let tmp = tempdir().unwrap();
+        let rows = vec![SyntheticRowSpec::new(
+            0,
+            1,
+            0,
+            1,
+            0.0,
+            vec![false, true, false, false],
+        )];
+        let ms = build_synthetic_ms(tmp.path(), "ext_cancel.ms", 4, 1, &rows);
+        let cancel = Cancellation::new();
+        cancel.cancel();
+        let req = FlagDataRequest {
+            mode: FlagDataMode::Extend,
+            flagnearfreq: true,
+            flagbackup: false,
+            cancellation: Some(cancel),
+            ..FlagDataRequest::default()
+        };
+        let err =
+            run_observation_flagdata_with_policy(&ms, &req, true, FlaggingRunPolicy::default())
+                .expect_err("cancelled request must abort");
+        assert!(matches!(err, FlaggingError::Interrupted));
+        assert_eq!(read_flags_by_row(&ms)[0], vec![false, true, false, false]);
+    }
 }

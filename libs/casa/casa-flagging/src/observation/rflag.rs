@@ -7,12 +7,13 @@ use super::FlaggingUpdate;
 use casa_core::measures::MjdHighPrec;
 use casa_ms::observation_io::selection::ObservationSelection;
 use casa_observation::{
-    AccessRequest, BatchBuffers, CorrelationRequest, FieldId, Grouping, Observation, PartitionId,
-    ReadEvent, Roles, TimeSelection, Updater, WeightRequest,
+    AccessRequest, BatchBuffers, FieldId, Observation, PartitionId, ReadEvent, Roles, Traversal,
+    Updater, VisibilityBatch,
 };
+use ndarray::ArrayView3;
 use num_complex::Complex32;
 
-use crate::flagging::rflag::{ChannelHistogram, rflag_clamped_deviation, rflag_time_window_at};
+use crate::flagging::rflag::{ChannelHistogram, rflag_time_window_at};
 use crate::flagging::tfcrop::{median, median_in_place};
 use crate::{
     FlagDataColumn, FlagDataMode, FlagDataReport, FlagDataRequest, FlaggingError,
@@ -21,27 +22,83 @@ use crate::{
 
 use super::memory::{FlaggingRunPolicy, MemoryTracker, ObservationFlagReport};
 use super::plan::FlaggingPlan;
-use super::rflag_growtime::{GrowtimeTracker, Pass2Totals, apply_rflag_growtime_pass};
+use super::rflag_growtime::{
+    GrowtimeTracker, Pass2Totals, apply_rflag_growtime_pass, check_matrix_scale_for_key,
+    complement_indices, is_time_selected, needs_matrix_scale_check, rflag_access_req, rflag_roles,
+    row_selected_at, validate_matrix_scales_preflight, validate_rflag_columns,
+};
 use super::{
-    PendingBatchPatch, TimeChunkTracker, any_finite_weight, flush_completed_batches, map_obs_error,
-    mark_skipped_time, sync_model_batch, update_pending_queued,
+    PendingBatchPatch, TimeChunkTracker, flush_completed_batches, map_obs_error, sync_model_batch,
+    update_pending_queued,
 };
 
 type Key = (i32, i32); // (field_id, spw_id)
 type ChunkKey = (usize, i32, i32); // (chunk_id, field_id, spw_id)
 
-#[derive(Clone)]
-struct RFlagTimeSlice {
+/// Per-baseline, per-integration slice held inside that baseline's sliding halo.
+struct BaselineRFlagSlice {
     batch_ord: usize,
     sample_base_t: usize,
+    t_in_chunk: usize,
     in_b: usize,
     chunk_id: usize,
     field_id: FieldId,
-    /// `[ob * n_ch * n_p + ci * n_p + pi]`
+    /// `[ci * n_p + pi]`; raw complex visibility (or `(w, 0)`) when `valid`, else `0`.
     vals: Vec<Complex32>,
+    /// `[ci * n_p + pi]`; true stored flag for valid cells (`!valid || orig_flag`).
     flags: Vec<bool>,
+    /// `[ci * n_p + pi]`; finite weight (`w.is_finite()`).
     valid: Vec<bool>,
+    /// `[ci * n_p + pi]`; newly flagged by Pass 2 (empty in Pass 1).
     out_flags: Vec<bool>,
+    /// `[pi]` -> `(flagged, total)` across unselected channels (empty if unsubsetted).
+    unsel_chan_counts: Vec<(u32, u32)>,
+    /// `[ci]` -> true if any unselected correlation is flagged or hit 80% growfreq.
+    unsel_pol_flagged: Vec<bool>,
+    /// `[ci * n_unsel_p + upi]` -> `(valid, flagged)` for unselected pol growtime tracking.
+    unsel_pol_cells: Vec<(bool, bool)>,
+}
+
+impl BaselineRFlagSlice {
+    fn byte_len(&self) -> usize {
+        self.vals
+            .len()
+            .saturating_mul(8)
+            .saturating_add(self.flags.len())
+            .saturating_add(self.valid.len())
+            .saturating_add(self.out_flags.len())
+            .saturating_add(self.unsel_chan_counts.len().saturating_mul(8))
+            .saturating_add(self.unsel_pol_flagged.len())
+            .saturating_add(self.unsel_pol_cells.len().saturating_mul(2))
+    }
+}
+
+struct RflagRunCtx<'a> {
+    obs: &'a dyn Observation,
+    selection: &'a ObservationSelection,
+    request: &'a FlagDataRequest,
+    plan: &'a FlaggingPlan,
+    policy: FlaggingRunPolicy,
+    window_size: usize,
+    active: bool,
+    do_extend: bool,
+    casa_arith: bool,
+    mjd0: MjdHighPrec,
+}
+
+struct RflagPartitionCtx<'a> {
+    pid: PartitionId,
+    spw_id: i32,
+    sel_chans: &'a [usize],
+    kept_bls: &'a [usize],
+    corr_indices: Vec<usize>,
+    unsel_chans: Vec<usize>,
+    unsel_corrs: Vec<usize>,
+    n_ch_full: usize,
+    n_corr_full: usize,
+    eff_batch: usize,
+    roles: Roles,
+    needs_model: bool,
 }
 
 #[expect(
@@ -59,66 +116,66 @@ pub(crate) fn run_rflag(
     session: Option<&FlaggingUpdate<'_>>,
 ) -> Result<ObservationFlagReport, FlaggingError> {
     let mut tracker = MemoryTracker::new(policy.budget_bytes);
-    let Some(window_size) = request.rflag_window else {
-        let (peak_memory, peak_total_bytes) = tracker.peak();
-        return Ok(ObservationFlagReport {
-            report: FlagDataReport {
-                mode: FlagDataMode::Rflag,
-                selected_rows: 0,
-                changed_rows: 0,
-                changed_samples: 0,
-                flagged_samples: 0,
-                total_samples: 0,
-                backup_version: None,
-                timedev: None,
-                freqdev: None,
-                rflag_report: None,
-                summary: None,
-            },
-            plan: plan.clone(),
-            peak_memory,
-            peak_total_bytes,
-        });
-    };
+    validate_rflag_columns(obs, selection, request, plan)?;
 
-    let window_size = if window_size <= 1 {
-        1
-    } else {
-        2 * ((window_size - 1) / 2) + 1
-    };
-    let mjd0 = MjdHighPrec::new(0.0, 0.0);
-    let casa_arith = request.casa_row_selection;
+    let active = request.rflag_window.is_some();
+    let do_extend = request.extendflags && request.extension_enabled;
+    if !active && !do_extend {
+        return Ok(finish_report(empty_rflag_report(None), plan, &tracker));
+    }
+    if !active && !write_flags {
+        let rep = build_calculate_report(request, &BTreeMap::new(), &BTreeMap::new(), false);
+        return Ok(finish_report(rep, plan, &tracker));
+    }
 
-    let mut unscaled_timedev = BTreeMap::new();
-    let mut unscaled_freqdev = BTreeMap::new();
-    let mut selected_rows = 0usize;
-    let mut changed_rows = 0usize;
-    let mut changed_samples = 0usize;
-    let mut flagged_samples = 0usize;
-    let mut total_samples = 0usize;
+    let run = RflagRunCtx {
+        obs,
+        selection,
+        request,
+        plan,
+        policy,
+        window_size: match request.rflag_window {
+            Some(w) if w > 1 => 2 * ((w - 1) / 2) + 1,
+            _ => 1,
+        },
+        active,
+        do_extend,
+        casa_arith: request.casa_row_selection,
+        mjd0: MjdHighPrec::new(0.0, 0.0),
+    };
 
     let mut pids_by_spw: BTreeMap<i32, Vec<PartitionId>> = BTreeMap::new();
     for &pid in selection.channels_by_partition.keys() {
         pids_by_spw.entry(spw_ids[&pid]).or_default().push(pid);
     }
+    if write_flags && run.casa_arith && run.active && needs_matrix_scale_check(request) {
+        validate_matrix_scales_preflight(
+            obs,
+            selection,
+            &pids_by_spw,
+            request,
+            plan,
+            policy,
+            run.mjd0,
+        )?;
+    }
+
+    let mut unscaled_timedev = BTreeMap::new();
+    let mut unscaled_freqdev = BTreeMap::new();
+    let (mut selected_rows, mut changed_rows, mut changed_samples) = (0, 0, 0);
+    let (mut flagged_samples, mut total_samples) = (0, 0);
 
     for (&spw_id, pids) in &pids_by_spw {
+        request.check_cancelled()?;
         if !write_flags {
-            let mut time_hists: BTreeMap<Key, ChannelHistogram> = BTreeMap::new();
-            let mut freq_hists: BTreeMap<Key, ChannelHistogram> = BTreeMap::new();
-            let mut active_keys: BTreeMap<Key, ()> = BTreeMap::new();
+            let mut time_hists = BTreeMap::new();
+            let mut freq_hists = BTreeMap::new();
+            let mut active_keys = BTreeMap::new();
             for &pid in pids {
+                let ctx = prepare_partition_ctx(&run, pid, spw_id)?;
                 run_rflag_pass1_partition(
-                    obs,
-                    selection,
-                    pid,
-                    spw_id,
-                    request,
-                    plan,
-                    policy,
-                    window_size,
-                    casa_arith,
-                    mjd0,
+                    &run,
+                    &ctx,
                     &mut time_hists,
                     &mut freq_hists,
                     &mut active_keys,
@@ -128,41 +185,31 @@ pub(crate) fn run_rflag(
             }
             for &key in active_keys.keys() {
                 let (th_t, th_f, _, _) =
-                    threshold_pair_for_key(key, request, &time_hists, &freq_hists, casa_arith);
+                    threshold_pair_for_key(key, request, &time_hists, &freq_hists, run.casa_arith);
                 unscaled_timedev.insert(key, th_t);
                 unscaled_freqdev.insert(key, th_f);
             }
-            time_hists.clear();
-            freq_hists.clear();
             tracker.set_aggregate("rflag histograms", 0)?;
             continue;
         }
 
         for &pid in pids {
-            let mut time_hists: BTreeMap<Key, ChannelHistogram> = BTreeMap::new();
-            let mut freq_hists: BTreeMap<Key, ChannelHistogram> = BTreeMap::new();
-            let mut active_keys: BTreeMap<Key, ()> = BTreeMap::new();
+            let ctx = prepare_partition_ctx(&run, pid, spw_id)?;
             let mut chunk_thresholds = ChunkThresholdMaps::default();
-            run_rflag_pass1_partition(
-                obs,
-                selection,
-                pid,
-                spw_id,
-                request,
-                plan,
-                policy,
-                window_size,
-                casa_arith,
-                mjd0,
-                &mut time_hists,
-                &mut freq_hists,
-                &mut active_keys,
-                Some(&mut chunk_thresholds),
-                &mut tracker,
-            )?;
-            time_hists.clear();
-            freq_hists.clear();
-
+            if run.active {
+                let mut time_hists = BTreeMap::new();
+                let mut freq_hists = BTreeMap::new();
+                let mut active_keys = BTreeMap::new();
+                run_rflag_pass1_partition(
+                    &run,
+                    &ctx,
+                    &mut time_hists,
+                    &mut freq_hists,
+                    &mut active_keys,
+                    Some(&mut chunk_thresholds),
+                    &mut tracker,
+                )?;
+            }
             let mut totals = Pass2Totals {
                 selected_rows: &mut selected_rows,
                 changed_rows: &mut changed_rows,
@@ -171,16 +218,8 @@ pub(crate) fn run_rflag(
                 total_samples: &mut total_samples,
             };
             run_rflag_pass2_partition(
-                obs,
-                selection,
-                pid,
-                spw_id,
-                request,
-                plan,
-                policy,
-                window_size,
-                casa_arith,
-                mjd0,
+                &run,
+                &ctx,
                 &chunk_thresholds,
                 session,
                 &mut tracker,
@@ -190,54 +229,142 @@ pub(crate) fn run_rflag(
         }
     }
 
-    if !write_flags {
-        let (peak_memory, peak_total_bytes) = tracker.peak();
-        return Ok(ObservationFlagReport {
-            report: build_calculate_report(request, &unscaled_timedev, &unscaled_freqdev),
-            plan: plan.clone(),
-            peak_memory,
-            peak_total_bytes,
-        });
-    }
-
-    let (peak_memory, peak_total_bytes) = tracker.peak();
-    Ok(ObservationFlagReport {
-        report: FlagDataReport {
-            mode: FlagDataMode::Rflag,
+    let report = if !write_flags {
+        build_calculate_report(request, &unscaled_timedev, &unscaled_freqdev, active)
+    } else {
+        FlagDataReport {
             selected_rows,
             changed_rows,
             changed_samples,
             flagged_samples,
             total_samples,
-            backup_version: None,
-            timedev: None,
-            freqdev: None,
-            rflag_report: None,
-            summary: None,
-        },
+            ..empty_rflag_report(None)
+        }
+    };
+    Ok(finish_report(report, plan, &tracker))
+}
+
+fn finish_report(
+    report: FlagDataReport,
+    plan: &FlaggingPlan,
+    tracker: &MemoryTracker,
+) -> ObservationFlagReport {
+    let (peak_memory, peak_total_bytes) = tracker.peak();
+    ObservationFlagReport {
+        report,
         plan: plan.clone(),
         peak_memory,
         peak_total_bytes,
+    }
+}
+
+fn empty_rflag_report(rflag_report: Option<RFlagThresholdReport>) -> FlagDataReport {
+    FlagDataReport {
+        mode: FlagDataMode::Rflag,
+        selected_rows: 0,
+        changed_rows: 0,
+        changed_samples: 0,
+        flagged_samples: 0,
+        total_samples: 0,
+        backup_version: None,
+        timedev: None,
+        freqdev: None,
+        rflag_report,
+        summary: None,
+    }
+}
+
+fn prepare_partition_ctx<'a>(
+    run: &RflagRunCtx<'a>,
+    pid: PartitionId,
+    spw_id: i32,
+) -> Result<RflagPartitionCtx<'a>, FlaggingError> {
+    let entry = run.obs.catalogue().partition(pid);
+    let sel_chans = run.selection.channels_by_partition[&pid].as_slice();
+    let kept_bls = run.selection.baseline_indices(pid);
+    let corr_indices: Vec<usize> = run
+        .selection
+        .correlation_indices(pid)
+        .map(<[usize]>::to_vec)
+        .unwrap_or_else(|| (0..entry.correlations.len()).collect());
+    let track_unsel = run.casa_arith && run.do_extend;
+    let unsel_chans = if track_unsel && sel_chans.len() < entry.frequencies_hz.len() {
+        complement_indices(entry.frequencies_hz.len(), sel_chans)
+    } else {
+        Vec::new()
+    };
+    let unsel_corrs = if track_unsel && corr_indices.len() < entry.correlations.len() {
+        complement_indices(entry.correlations.len(), &corr_indices)
+    } else {
+        Vec::new()
+    };
+    let roles = rflag_roles(run.request, run.selection, run.active);
+    let eff_batch = super::streaming::effective_batch_bytes(
+        run.obs,
+        pid,
+        &run.plan.data_group,
+        roles,
+        run.policy.batch_bytes,
+    )?;
+    let needs_model = run.active
+        && matches!(
+            run.request.data_column,
+            FlagDataColumn::Residual | FlagDataColumn::ResidualData
+        );
+    Ok(RflagPartitionCtx {
+        pid,
+        spw_id,
+        sel_chans,
+        kept_bls,
+        corr_indices,
+        unsel_chans,
+        unsel_corrs,
+        n_ch_full: entry.frequencies_hz.len(),
+        n_corr_full: entry.correlations.len(),
+        eff_batch,
+        roles,
+        needs_model,
     })
+}
+
+fn bind_rflag_traversals<'o>(
+    obs: &'o dyn Observation,
+    req: &AccessRequest,
+    needs_model: bool,
+) -> Result<(Traversal<'o>, Option<Traversal<'o>>), FlaggingError> {
+    let model_trav = if needs_model {
+        let m_req = AccessRequest {
+            data_group: "model".to_string(),
+            ..req.clone()
+        };
+        Some(
+            obs.bind_read(&m_req)
+                .map_err(|e| map_obs_error("<obs>".as_ref(), e))?,
+        )
+    } else {
+        None
+    };
+    let trav = obs
+        .bind_read(req)
+        .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
+    Ok((trav, model_trav))
 }
 
 fn build_calculate_report(
     request: &FlagDataRequest,
     unscaled_timedev: &BTreeMap<Key, f64>,
     unscaled_freqdev: &BTreeMap<Key, f64>,
+    active: bool,
 ) -> FlagDataReport {
-    let rep_t = if unscaled_timedev.is_empty() {
-        None
-    } else {
-        Some(median(unscaled_timedev.values().copied().collect()))
-    };
-    let rep_f = if unscaled_freqdev.is_empty() {
-        None
-    } else {
-        Some(median(unscaled_freqdev.values().copied().collect()))
-    };
+    let rep_t = (!unscaled_timedev.is_empty())
+        .then(|| median(unscaled_timedev.values().copied().collect()));
+    let rep_f = (!unscaled_freqdev.is_empty())
+        .then(|| median(unscaled_freqdev.values().copied().collect()));
     let threshold_rows =
         |values: &BTreeMap<Key, f64>, scalar: Option<f64>, supplied: &BTreeMap<Key, f64>| {
+            if !active {
+                return Vec::new();
+            }
             let mut rows = supplied.clone();
             if !scalar.is_some_and(|v| v > 0.0) {
                 rows.extend(values.iter().map(|(&k, &v)| (k, v)));
@@ -247,13 +374,6 @@ fn build_calculate_report(
                 .collect::<Vec<_>>()
         };
     FlagDataReport {
-        mode: FlagDataMode::Rflag,
-        selected_rows: 0,
-        changed_rows: 0,
-        changed_samples: 0,
-        flagged_samples: 0,
-        total_samples: 0,
-        backup_version: None,
         timedev: rep_t,
         freqdev: rep_f,
         rflag_report: Some(RFlagThresholdReport {
@@ -268,7 +388,7 @@ fn build_calculate_report(
                 &request.freqdev_by_field_spw,
             ),
         }),
-        summary: None,
+        ..empty_rflag_report(None)
     }
 }
 
@@ -280,7 +400,10 @@ struct ChunkThresholdMaps {
 
 impl ChunkThresholdMaps {
     fn byte_len(&self) -> usize {
-        (self.scaled_timedev.len() + self.scaled_freqdev.len()) * 64
+        self.scaled_timedev
+            .len()
+            .saturating_add(self.scaled_freqdev.len())
+            .saturating_mul(64)
     }
 }
 
@@ -344,22 +467,7 @@ fn seal_chunk_thresholds(
     };
     for &key in active_keys.keys() {
         if casa_arith {
-            if request
-                .timedev_by_field_spw
-                .get(&key)
-                .is_some_and(|&v| v > 0.0)
-                && request.timedevscale <= 0.0
-            {
-                return Err(FlaggingError::InvalidRFlagScale("timedevscale"));
-            }
-            if request
-                .freqdev_by_field_spw
-                .get(&key)
-                .is_some_and(|&v| v > 0.0)
-                && request.freqdevscale <= 0.0
-            {
-                return Err(FlaggingError::InvalidRFlagScale("freqdevscale"));
-            }
+            check_matrix_scale_for_key(key, request)?;
         }
         let (_, _, st, sf) =
             threshold_pair_for_key(key, request, time_hists, freq_hists, casa_arith);
@@ -372,209 +480,159 @@ fn seal_chunk_thresholds(
     Ok(out.byte_len())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "runs bounded Pass 1 histogram accumulation for one partition"
-)]
 fn run_rflag_pass1_partition(
-    obs: &dyn Observation,
-    selection: &ObservationSelection,
-    pid: PartitionId,
-    spw_id: i32,
-    request: &FlagDataRequest,
-    plan: &FlaggingPlan,
-    policy: FlaggingRunPolicy,
-    window_size: usize,
-    casa_arith: bool,
-    mjd0: MjdHighPrec,
+    run: &RflagRunCtx<'_>,
+    ctx: &RflagPartitionCtx<'_>,
     time_hists: &mut BTreeMap<Key, ChannelHistogram>,
     freq_hists: &mut BTreeMap<Key, ChannelHistogram>,
     active_keys: &mut BTreeMap<Key, ()>,
     mut chunk_thresholds: Option<&mut ChunkThresholdMaps>,
     tracker: &mut MemoryTracker,
 ) -> Result<(), FlaggingError> {
-    let cat = obs.catalogue();
-    let sel_chans = &selection.channels_by_partition[&pid];
-    let entry = cat.partition(pid);
-    let needs_model = matches!(
-        request.data_column,
-        FlagDataColumn::Residual | FlagDataColumn::ResidualData
+    let (n_bl, n_ch, n_p) = (
+        ctx.kept_bls.len(),
+        ctx.sel_chans.len(),
+        ctx.corr_indices.len(),
     );
-    if entry.data_group(&plan.data_group).is_none()
-        || (needs_model && entry.data_group("model").is_none())
-    {
-        return Err(FlaggingError::MissingRflagColumn);
+    if n_bl == 0 || n_ch == 0 || n_p == 0 {
+        return Ok(());
     }
-    let kept_bls = selection.baseline_indices(pid);
-    let corr_indices: Vec<usize> = selection
-        .correlation_indices(pid)
-        .map(<[usize]>::to_vec)
-        .unwrap_or_else(|| (0..entry.correlations.len()).collect());
-    let n_bl = kept_bls.len();
-    let n_ch = sel_chans.len();
-    let n_p = corr_indices.len();
-
-    let eff_batch = super::streaming::effective_batch_bytes(
-        obs,
-        pid,
-        &plan.data_group,
-        rflag_roles(request),
-        policy.batch_bytes,
-    )?;
+    let cat = run.obs.catalogue();
     let pass1_req = rflag_access_req(
-        pid,
-        &plan.data_group,
-        entry.frequencies_hz.len(),
-        eff_batch,
-        request,
+        ctx.pid,
+        &run.plan.data_group,
+        ctx.n_ch_full,
+        ctx.eff_batch,
+        ctx.roles,
     );
-    let mut model_trav = if needs_model {
-        let m_req = AccessRequest {
-            data_group: "model".to_string(),
-            ..pass1_req.clone()
-        };
-        Some(
-            obs.bind_read(&m_req)
-                .map_err(|e| map_obs_error("<obs>".as_ref(), e))?,
-        )
-    } else {
-        None
-    };
-    let mut trav = obs
-        .bind_read(&pass1_req)
-        .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
-    let mut buf = BatchBuffers::default();
-    let mut model_buf = BatchBuffers::default();
-    let mut halo: VecDeque<RFlagTimeSlice> = VecDeque::with_capacity(window_size);
+    let (mut trav, mut model_trav) = bind_rflag_traversals(run.obs, &pass1_req, ctx.needs_model)?;
+    let (mut buf, mut model_buf) = (BatchBuffers::default(), BatchBuffers::default());
+    let mut halos: Vec<VecDeque<BaselineRFlagSlice>> = (0..n_bl)
+        .map(|_| VecDeque::with_capacity(run.window_size))
+        .collect();
+    let mut bl_times_seen = vec![0usize; n_bl];
     let mut chunk_tracker = TimeChunkTracker::default();
     let mut active_chunk_id: Option<usize> = None;
-    let mut scan_times_seen = 0usize;
 
     while let Some(ev) = trav
         .next(&mut buf)
         .map_err(|e| map_obs_error("<obs>".as_ref(), e))?
     {
+        run.request.check_cancelled()?;
         let ReadEvent::Batch(b) = ev else { continue };
         let has_model = sync_model_batch(&mut model_trav, &mut model_buf, b.times())?;
-        let model_vals = if has_model {
-            model_buf.batch().expect("synced model batch").group.values
-        } else {
-            None
-        };
-        let scans = b.scan.expect("scan");
-        let flags = b.group.flags.expect("flags");
-        let weights = b.group.weights.expect("weights");
-        let vals = b.group.values;
-        let in_b = b.samples_per_time();
+        let model_vals = has_model
+            .then(|| model_buf.batch().expect("synced model batch").group.values)
+            .flatten();
+        let (scans, flags, weights) = (
+            b.scan.expect("scan"),
+            b.group.flags.expect("flags"),
+            b.group.weights.expect("weights"),
+        );
+        let (vals, in_b) = (b.group.values, b.samples_per_time());
         tracker.set_payload(
             "rflag pass1 payload",
             b.samples()
-                * entry.frequencies_hz.len()
-                * entry.correlations.len()
-                * 12
-                * if has_model { 2 } else { 1 },
+                .saturating_mul(ctx.n_ch_full)
+                .saturating_mul(ctx.n_corr_full)
+                .saturating_mul(12)
+                .saturating_mul(if has_model { 2 } else { 1 }),
         )?;
 
         for t in 0..b.times() {
-            let field_id = b.field[t];
-            let scan_id = scans[t];
-            let mjd_s = b.time.seconds_since(t, mjd0);
-            if !selection.field_selected(field_id)
-                || !selection.scan_selected(cat, scan_id)
-                || !selection.scan_intent_selected(cat, pid, scan_id)
-                || !selection.time_selected(mjd_s)
-            {
+            let (field_id, scan_id, mjd_s) =
+                (b.field[t], scans[t], b.time.seconds_since(t, run.mjd0));
+            if !is_time_selected(run.selection, cat, ctx.pid, field_id, scan_id, mjd_s) {
                 continue;
             }
-            let (cid, broke) = chunk_tracker.advance(field_id, scan_id, mjd_s, request);
+            let (cid, broke) = chunk_tracker.advance(field_id, scan_id, mjd_s, run.request);
             if broke {
-                flush_pass1_halo(
-                    &halo,
-                    window_size,
-                    scan_times_seen,
-                    spw_id,
-                    n_bl,
+                flush_pass1_halos(
+                    &mut halos,
+                    &mut bl_times_seen,
+                    run.window_size,
+                    ctx.spw_id,
                     n_ch,
                     n_p,
-                    casa_arith,
+                    run.casa_arith,
                     time_hists,
-                    freq_hists,
                 );
                 seal_chunk_thresholds(
                     active_chunk_id.take(),
-                    request,
-                    casa_arith,
+                    run.request,
+                    run.casa_arith,
                     time_hists,
                     freq_hists,
                     active_keys,
                     chunk_thresholds.as_deref_mut(),
                 )?;
-                halo.clear();
-                scan_times_seen = 0;
             }
             active_chunk_id = Some(cid);
-            scan_times_seen += 1;
-            active_keys.insert((field_id.0 as i32, spw_id), ());
+            let mut any_row_ok = false;
 
-            let sl = extract_rflag_slice(
-                0,
-                t,
-                in_b,
-                cid,
-                field_id,
-                n_bl,
-                sel_chans,
-                &corr_indices,
-                kept_bls,
-                t,
-                vals,
-                model_vals,
-                flags,
-                weights,
-                &b,
-                pid,
-                selection,
-            );
-            accumulate_spectral_for_slice(&sl, spw_id, n_bl, n_ch, n_p, casa_arith, freq_hists);
-            halo.push_back(sl);
-            if halo.len() == window_size {
-                accumulate_time_window_stats(
-                    halo.make_contiguous(),
-                    spw_id,
-                    n_bl,
-                    n_ch,
-                    n_p,
-                    casa_arith,
-                    time_hists,
+            for (ob, &ib) in ctx.kept_bls.iter().enumerate() {
+                let s = t * in_b + ib;
+                if !row_selected_at(
+                    &b,
+                    weights,
+                    s,
+                    ctx.pid,
+                    ctx.sel_chans,
+                    &ctx.corr_indices,
+                    run.selection,
+                ) {
+                    continue;
+                }
+                any_row_ok = true;
+                bl_times_seen[ob] += 1;
+                let sl = extract_baseline_slice(
+                    0, t, 0, in_b, cid, field_id, s, ctx, vals, model_vals, flags, weights, false,
+                    false,
                 );
-                halo.pop_front();
+                accumulate_spectral_for_slice(&sl, ctx.spw_id, n_ch, n_p, freq_hists);
+                halos[ob].push_back(sl);
+                if halos[ob].len() == run.window_size {
+                    accumulate_time_window_stats(
+                        halos[ob].make_contiguous(),
+                        ctx.spw_id,
+                        n_ch,
+                        n_p,
+                        run.casa_arith,
+                        time_hists,
+                    );
+                    halos[ob].pop_front();
+                }
             }
-            let halo_bytes = halo.len() * n_bl * n_ch * n_p * 10;
+            if any_row_ok {
+                active_keys.insert((field_id.0 as i32, ctx.spw_id), ());
+            }
+            let halo_bytes = total_halo_bytes(&halos);
             tracker.set_masks("rflag pass1 halo", halo_bytes)?;
-            let sealed_bytes = chunk_thresholds.as_ref().map_or(0, |m| m.byte_len());
-            let agg_bytes = (time_hists.len() + freq_hists.len()) * (n_ch * 16 + 32) + sealed_bytes;
+            let sealed_bytes = chunk_thresholds
+                .as_deref()
+                .map_or(0, ChunkThresholdMaps::byte_len);
+            let agg_bytes = time_hists
+                .len()
+                .saturating_add(freq_hists.len())
+                .saturating_mul(n_ch.saturating_mul(16).saturating_add(32))
+                .saturating_add(sealed_bytes);
             tracker.set_aggregate("rflag histograms", agg_bytes)?;
         }
     }
-    if !halo.is_empty() {
-        flush_pass1_halo(
-            &halo,
-            window_size,
-            scan_times_seen,
-            spw_id,
-            n_bl,
-            n_ch,
-            n_p,
-            casa_arith,
-            time_hists,
-            freq_hists,
-        );
-        halo.clear();
-    }
+    flush_pass1_halos(
+        &mut halos,
+        &mut bl_times_seen,
+        run.window_size,
+        ctx.spw_id,
+        n_ch,
+        n_p,
+        run.casa_arith,
+        time_hists,
+    );
     let after_sealed = seal_chunk_thresholds(
         active_chunk_id.take(),
-        request,
-        casa_arith,
+        run.request,
+        run.casa_arith,
         time_hists,
         freq_hists,
         active_keys,
@@ -586,86 +644,48 @@ fn run_rflag_pass1_partition(
     tracker.release_partition_scratch()
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "runs bounded Pass 2 sliding-halo flagging and patching for one partition"
-)]
 fn run_rflag_pass2_partition(
-    obs: &dyn Observation,
-    selection: &ObservationSelection,
-    pid: PartitionId,
-    spw_id: i32,
-    request: &FlagDataRequest,
-    plan: &FlaggingPlan,
-    policy: FlaggingRunPolicy,
-    window_size: usize,
-    casa_arith: bool,
-    mjd0: MjdHighPrec,
+    run: &RflagRunCtx<'_>,
+    ctx: &RflagPartitionCtx<'_>,
     chunk_thresholds: &ChunkThresholdMaps,
     session: Option<&FlaggingUpdate<'_>>,
     tracker: &mut MemoryTracker,
     totals: &mut Pass2Totals<'_>,
 ) -> Result<(), FlaggingError> {
-    let cat = obs.catalogue();
-    let sel_chans = &selection.channels_by_partition[&pid];
-    let entry = cat.partition(pid);
-    let kept_bls = selection.baseline_indices(pid);
-    let corr_indices: Vec<usize> = selection
-        .correlation_indices(pid)
-        .map(<[usize]>::to_vec)
-        .unwrap_or_else(|| (0..entry.correlations.len()).collect());
-    let n_bl = kept_bls.len();
-    let n_ch = sel_chans.len();
-    let n_p = corr_indices.len();
-
-    let eff_batch = super::streaming::effective_batch_bytes(
-        obs,
-        pid,
-        &plan.data_group,
-        rflag_roles(request),
-        policy.batch_bytes,
-    )?;
-    let needs_model = matches!(
-        request.data_column,
-        FlagDataColumn::Residual | FlagDataColumn::ResidualData
+    let (n_bl, n_ch, n_p) = (
+        ctx.kept_bls.len(),
+        ctx.sel_chans.len(),
+        ctx.corr_indices.len(),
     );
+    if n_bl == 0 || n_ch == 0 || n_p == 0 {
+        return Ok(());
+    }
     let pass2_req = rflag_access_req(
-        pid,
-        &plan.data_group,
-        entry.frequencies_hz.len(),
-        eff_batch,
-        request,
+        ctx.pid,
+        &run.plan.data_group,
+        ctx.n_ch_full,
+        ctx.eff_batch,
+        ctx.roles,
     );
-    let mut model_trav = if needs_model {
-        let m_req = AccessRequest {
-            data_group: "model".to_string(),
-            ..pass2_req.clone()
-        };
-        Some(
-            obs.bind_read(&m_req)
-                .map_err(|e| map_obs_error("<obs>".as_ref(), e))?,
-        )
-    } else {
-        None
-    };
+    let (mut trav, mut model_trav) = bind_rflag_traversals(run.obs, &pass2_req, ctx.needs_model)?;
     let mut updater = session
         .map(|s| s.updater(&pass2_req))
         .transpose()
         .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
-    let mut trav = obs
-        .bind_read(&pass2_req)
-        .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
-    let mut buf = BatchBuffers::default();
-    let mut model_buf = BatchBuffers::default();
+    let (mut buf, mut model_buf) = (BatchBuffers::default(), BatchBuffers::default());
     let threshold_bytes = chunk_thresholds.byte_len();
     tracker.set_aggregate("rflag pass2 aggregate", threshold_bytes)?;
     let mut pass2 = RflagPass2State {
-        halo: VecDeque::with_capacity(window_size),
+        halos: (0..n_bl)
+            .map(|_| VecDeque::with_capacity(run.window_size))
+            .collect(),
+        bl_times_seen: vec![0; n_bl],
         pending_batches: VecDeque::new(),
-        growtime: (request.extendflags && request.extension_enabled)
-            .then(|| GrowtimeTracker::new(n_bl, n_ch, n_p)),
+        growtime: run
+            .do_extend
+            .then(|| GrowtimeTracker::new(n_bl, n_ch, n_p, ctx.unsel_corrs.len())),
         chunks: TimeChunkTracker::default(),
-        scan_times_seen: 0,
+        chunk_time_idx: 0,
         batch_ord: 0,
     };
 
@@ -673,27 +693,19 @@ fn run_rflag_pass2_partition(
         .next(&mut buf)
         .map_err(|e| map_obs_error("<obs>".as_ref(), e))?
     {
+        run.request.check_cancelled()?;
         let ReadEvent::Batch(b) = ev else { continue };
         let has_model = sync_model_batch(&mut model_trav, &mut model_buf, b.times())?;
-        let model_vals = if has_model {
-            model_buf.batch().expect("synced model batch").group.values
-        } else {
-            None
-        };
+        let model_vals = has_model
+            .then(|| model_buf.batch().expect("synced model batch").group.values)
+            .flatten();
         process_rflag_pass2_batch(
+            run,
+            ctx,
             &b,
             model_vals,
             has_model,
-            cat,
-            selection,
-            pid,
-            spw_id,
-            window_size,
-            casa_arith,
-            mjd0,
-            request,
-            &chunk_thresholds.scaled_timedev,
-            &chunk_thresholds.scaled_freqdev,
+            chunk_thresholds,
             threshold_bytes,
             &mut updater,
             tracker,
@@ -702,32 +714,13 @@ fn run_rflag_pass2_partition(
         )?;
     }
 
-    if !pass2.halo.is_empty() {
-        finalize_pass2_halo(
-            &mut pass2.halo,
-            window_size,
-            pass2.scan_times_seen,
-            spw_id,
-            n_bl,
-            n_ch,
-            n_p,
-            sel_chans,
-            &corr_indices,
-            kept_bls,
-            request,
-            &chunk_thresholds.scaled_timedev,
-            &chunk_thresholds.scaled_freqdev,
-            &mut pass2.pending_batches,
-            pass2.growtime.as_mut(),
-            totals,
-        );
-        flush_completed_batches(
-            &mut pass2.pending_batches,
-            &mut updater,
-            tracker,
-            "rflag pending batch masks",
-        )?;
-    }
+    finalize_pass2_halos(run, ctx, chunk_thresholds, &mut pass2, totals);
+    flush_completed_batches(
+        &mut pass2.pending_batches,
+        &mut updater,
+        tracker,
+        "rflag pending batch masks",
+    )?;
     tracker.set_payload("rflag pass2 payload released", 0)?;
     tracker.set_masks("rflag pass2 masks released", 0)?;
     if let Some(up) = updater.take() {
@@ -738,21 +731,24 @@ fn run_rflag_pass2_partition(
     }
     if let Some(mut gt) = pass2.growtime {
         gt.flush_chunk();
-        tracker.set_aggregate("rflag growtime state", threshold_bytes + gt.held_bytes())?;
+        tracker.set_aggregate(
+            "rflag growtime state",
+            threshold_bytes.saturating_add(gt.held_bytes()),
+        )?;
         if !gt.chunks.is_empty() {
             apply_rflag_growtime_pass(
-                obs,
-                selection,
-                pid,
-                &plan.data_group,
-                sel_chans,
-                &corr_indices,
-                kept_bls,
-                mjd0,
-                request,
+                run.obs,
+                run.selection,
+                ctx.pid,
+                &run.plan.data_group,
+                ctx.sel_chans,
+                &ctx.corr_indices,
+                ctx.kept_bls,
+                run.mjd0,
+                run.request,
                 &gt.chunks,
                 session,
-                eff_batch,
+                ctx.eff_batch,
                 tracker,
                 totals,
             )?;
@@ -762,11 +758,12 @@ fn run_rflag_pass2_partition(
 }
 
 struct RflagPass2State {
-    halo: VecDeque<RFlagTimeSlice>,
+    halos: Vec<VecDeque<BaselineRFlagSlice>>,
+    bl_times_seen: Vec<usize>,
     pending_batches: VecDeque<PendingBatchPatch>,
     growtime: Option<GrowtimeTracker>,
     chunks: TimeChunkTracker,
-    scan_times_seen: usize,
+    chunk_time_idx: usize,
     batch_ord: usize,
 }
 
@@ -775,34 +772,43 @@ struct RflagPass2State {
     reason = "processes one delivered batch during RFlag Pass 2"
 )]
 fn process_rflag_pass2_batch(
-    b: &casa_observation::VisibilityBatch<'_>,
-    model_vals: Option<ndarray::ArrayView3<'_, Complex32>>,
+    run: &RflagRunCtx<'_>,
+    ctx: &RflagPartitionCtx<'_>,
+    b: &VisibilityBatch<'_>,
+    model_vals: Option<ArrayView3<'_, Complex32>>,
     has_model: bool,
-    cat: &casa_observation::Catalogue,
-    selection: &ObservationSelection,
-    pid: PartitionId,
-    spw_id: i32,
-    window_size: usize,
-    casa_arith: bool,
-    mjd0: MjdHighPrec,
-    request: &FlagDataRequest,
-    scaled_timedev: &BTreeMap<ChunkKey, f64>,
-    scaled_freqdev: &BTreeMap<ChunkKey, f64>,
+    chunk_thresholds: &ChunkThresholdMaps,
     threshold_bytes: usize,
     updater: &mut Option<Box<dyn Updater + '_>>,
     tracker: &mut MemoryTracker,
     totals: &mut Pass2Totals<'_>,
     state: &mut RflagPass2State,
 ) -> Result<(), FlaggingError> {
-    let entry = cat.partition(pid);
-    let sel_chans = &selection.channels_by_partition[&pid];
-    let kept_bls = selection.baseline_indices(pid);
-    let corr_indices: Vec<usize> = selection
-        .correlation_indices(pid)
-        .map(<[usize]>::to_vec)
-        .unwrap_or_else(|| (0..entry.correlations.len()).collect());
-    let (n_bl, n_ch, n_p) = (kept_bls.len(), sel_chans.len(), corr_indices.len());
+    let cat = run.obs.catalogue();
+    let (n_bl, n_ch, n_p) = (
+        ctx.kept_bls.len(),
+        ctx.sel_chans.len(),
+        ctx.corr_indices.len(),
+    );
     let shape = b.shape();
+    let mask_len = shape[0].saturating_mul(shape[1]).saturating_mul(shape[2]);
+    let next_queued: usize = state
+        .pending_batches
+        .iter()
+        .map(|p| p.mask.len().saturating_add(128))
+        .sum::<usize>()
+        .saturating_add(mask_len)
+        .saturating_add(128);
+    tracker.set_queued("rflag pending batch masks", next_queued)?;
+    let bytes_per_sample = if ctx.roles.values { 12usize } else { 5usize };
+    tracker.set_payload(
+        "rflag pass2 payload",
+        b.samples()
+            .saturating_mul(ctx.n_ch_full)
+            .saturating_mul(ctx.n_corr_full)
+            .saturating_mul(bytes_per_sample)
+            .saturating_mul(if has_model { 2 } else { 1 }),
+    )?;
     let cur_ord = state.batch_ord;
     state.batch_ord += 1;
     state.pending_batches.push_back(PendingBatchPatch {
@@ -811,32 +817,21 @@ fn process_rflag_pass2_batch(
         mask: ndarray::Array3::from_elem((shape[0], shape[1], shape[2]), false),
         any_changed: false,
         released_times: 0,
-        total_times: b.times(),
+        total_times: b.times().saturating_mul(n_bl),
     });
     update_pending_queued(&state.pending_batches, tracker, "rflag pending batch masks")?;
-    tracker.set_payload(
-        "rflag pass2 payload",
-        b.samples()
-            * entry.frequencies_hz.len()
-            * entry.correlations.len()
-            * 12
-            * if has_model { 2 } else { 1 },
-    )?;
+
     let (scans, flags, weights) = (
         b.scan.expect("scan"),
         b.group.flags.expect("flags"),
         b.group.weights.expect("weights"),
     );
     let (vals, in_b) = (b.group.values, b.samples_per_time());
-    let slice_bytes = n_bl * n_ch * n_p * 12;
+    let track_unsel = run.casa_arith && run.do_extend;
     for t in 0..b.times() {
-        let (field_id, scan_id, mjd_s) = (b.field[t], scans[t], b.time.seconds_since(t, mjd0));
-        if !selection.field_selected(field_id)
-            || !selection.scan_selected(cat, scan_id)
-            || !selection.scan_intent_selected(cat, pid, scan_id)
-            || !selection.time_selected(mjd_s)
-        {
-            mark_skipped_time(&mut state.pending_batches, cur_ord);
+        let (field_id, scan_id, mjd_s) = (b.field[t], scans[t], b.time.seconds_since(t, run.mjd0));
+        if !is_time_selected(run.selection, cat, ctx.pid, field_id, scan_id, mjd_s) {
+            release_batch_slots(&mut state.pending_batches, cur_ord, n_bl);
             flush_completed_batches(
                 &mut state.pending_batches,
                 updater,
@@ -845,104 +840,117 @@ fn process_rflag_pass2_batch(
             )?;
             continue;
         }
-        let (cid, broke) = state.chunks.advance(field_id, scan_id, mjd_s, request);
+        let (cid, broke) = state.chunks.advance(field_id, scan_id, mjd_s, run.request);
         if broke {
-            finalize_pass2_halo(
-                &mut state.halo,
-                window_size,
-                state.scan_times_seen,
-                spw_id,
-                n_bl,
-                n_ch,
-                n_p,
-                sel_chans,
-                &corr_indices,
-                kept_bls,
-                request,
-                scaled_timedev,
-                scaled_freqdev,
-                &mut state.pending_batches,
-                state.growtime.as_mut(),
-                totals,
-            );
+            finalize_pass2_halos(run, ctx, chunk_thresholds, state, totals);
             flush_completed_batches(
                 &mut state.pending_batches,
                 updater,
                 tracker,
                 "rflag pending batch masks",
             )?;
-            state.scan_times_seen = 0;
+            state.chunk_time_idx = 0;
         }
-        state.scan_times_seen += 1;
-        let sl = extract_rflag_slice(
-            cur_ord,
-            t,
-            in_b,
-            cid,
-            field_id,
-            n_bl,
-            sel_chans,
-            &corr_indices,
-            kept_bls,
-            t,
-            vals,
-            model_vals,
-            flags,
-            weights,
-            b,
-            pid,
-            selection,
-        );
-        state.halo.push_back(sl);
-        if state.halo.len() == window_size {
-            flag_time_window_on_halo(
-                state.halo.make_contiguous(),
-                spw_id,
-                n_bl,
-                n_ch,
-                n_p,
-                scaled_timedev,
-                casa_arith,
+        let t_in_chunk = state.chunk_time_idx;
+        state.chunk_time_idx += 1;
+
+        for (ob, &ib) in ctx.kept_bls.iter().enumerate() {
+            let s = t * in_b + ib;
+            if !row_selected_at(
+                b,
+                weights,
+                s,
+                ctx.pid,
+                ctx.sel_chans,
+                &ctx.corr_indices,
+                run.selection,
+            ) {
+                release_batch_slots(&mut state.pending_batches, cur_ord, 1);
+                continue;
+            }
+            state.bl_times_seen[ob] += 1;
+            let sl = extract_baseline_slice(
+                cur_ord,
+                t,
+                t_in_chunk,
+                in_b,
+                cid,
+                field_id,
+                s,
+                ctx,
+                vals,
+                model_vals,
+                flags,
+                weights,
+                true,
+                track_unsel,
             );
-            let mut done = state.halo.pop_front().expect("nonempty halo");
-            flag_spectral_on_slice(
-                &mut done,
-                spw_id,
-                n_bl,
-                n_ch,
-                n_p,
-                request,
-                scaled_freqdev,
-                casa_arith,
-            );
-            commit_slice_to_pending(
-                &done,
-                n_bl,
-                n_ch,
-                n_p,
-                sel_chans,
-                &corr_indices,
-                kept_bls,
-                request,
-                &mut state.pending_batches,
-                state.growtime.as_mut(),
-                totals,
-            );
-            flush_completed_batches(
-                &mut state.pending_batches,
-                updater,
-                tracker,
-                "rflag pending batch masks",
-            )?;
+            state.halos[ob].push_back(sl);
+            if state.halos[ob].len() == run.window_size {
+                if run.active {
+                    flag_time_window_on_halo(
+                        state.halos[ob].make_contiguous(),
+                        ctx.spw_id,
+                        n_ch,
+                        n_p,
+                        &chunk_thresholds.scaled_timedev,
+                        run.casa_arith,
+                    );
+                }
+                let mut done = state.halos[ob].pop_front().expect("nonempty halo");
+                if run.active {
+                    flag_spectral_on_slice(
+                        &mut done,
+                        ctx.spw_id,
+                        n_ch,
+                        n_p,
+                        run.request,
+                        &chunk_thresholds.scaled_freqdev,
+                        run.casa_arith,
+                    );
+                }
+                commit_slice_to_pending(
+                    &done,
+                    ob,
+                    ctx,
+                    run.request,
+                    &mut state.pending_batches,
+                    state.growtime.as_mut(),
+                    totals,
+                );
+            }
         }
-        tracker.set_masks("rflag pass2 halo", state.halo.len() * slice_bytes)?;
+        flush_completed_batches(
+            &mut state.pending_batches,
+            updater,
+            tracker,
+            "rflag pending batch masks",
+        )?;
+        tracker.set_masks("rflag pass2 halo", total_halo_bytes(&state.halos))?;
         let grow_bytes = state
             .growtime
             .as_ref()
             .map_or(0, GrowtimeTracker::held_bytes);
-        tracker.set_aggregate("rflag pass2 aggregate", threshold_bytes + grow_bytes)?;
+        tracker.set_aggregate(
+            "rflag pass2 aggregate",
+            threshold_bytes.saturating_add(grow_bytes),
+        )?;
     }
     Ok(())
+}
+
+fn total_halo_bytes(halos: &[VecDeque<BaselineRFlagSlice>]) -> usize {
+    halos
+        .iter()
+        .flat_map(|h| h.iter())
+        .map(BaselineRFlagSlice::byte_len)
+        .fold(0usize, usize::saturating_add)
+}
+
+fn release_batch_slots(pending: &mut VecDeque<PendingBatchPatch>, batch_ord: usize, count: usize) {
+    if let Some(target) = pending.iter_mut().find(|b| b.batch_ord == batch_ord) {
+        target.released_times += count;
+    }
 }
 
 fn scale_threshold(
@@ -967,82 +975,123 @@ fn scale_threshold(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "extracts compact per-time slice for RFlag"
+    reason = "extracts compact per-baseline integration slice for RFlag"
 )]
-fn extract_rflag_slice(
+fn extract_baseline_slice(
     batch_ord: usize,
     sample_base_t: usize,
+    t_in_chunk: usize,
     in_b: usize,
     chunk_id: usize,
     field_id: FieldId,
-    n_bl: usize,
-    sel_chans: &[usize],
-    corr_indices: &[usize],
-    kept_bls: &[usize],
-    t: usize,
-    vals: Option<ndarray::ArrayView3<'_, Complex32>>,
-    model_vals: Option<ndarray::ArrayView3<'_, Complex32>>,
-    flags: ndarray::ArrayView3<'_, bool>,
-    weights: ndarray::ArrayView3<'_, f32>,
-    b: &casa_observation::VisibilityBatch<'_>,
-    pid: PartitionId,
-    selection: &ObservationSelection,
-) -> RFlagTimeSlice {
-    let n_ch = sel_chans.len();
-    let n_p = corr_indices.len();
-    let len = n_bl * n_ch * n_p;
+    s: usize,
+    ctx: &RflagPartitionCtx<'_>,
+    vals: Option<ArrayView3<'_, Complex32>>,
+    model_vals: Option<ArrayView3<'_, Complex32>>,
+    flags: ArrayView3<'_, bool>,
+    weights: ArrayView3<'_, f32>,
+    allocate_out_flags: bool,
+    track_unsel: bool,
+) -> BaselineRFlagSlice {
+    let (n_ch, n_p) = (ctx.sel_chans.len(), ctx.corr_indices.len());
+    let len = n_ch * n_p;
     let mut out_v = vec![Complex32::new(0.0, 0.0); len];
     let mut out_fl = vec![false; len];
     let mut out_ok = vec![false; len];
-    for (ob, &ib) in kept_bls.iter().enumerate() {
-        let s = t * in_b + ib;
-        let row_ok = any_finite_weight(weights, s, sel_chans, corr_indices)
-            && (selection.uv_intervals.is_none()
-                || b.group.uvw.is_none_or(|uvw| {
-                    let m = uvw.metres();
-                    selection.uv_selected(pid, m[[s, 0]], m[[s, 1]])
-                }));
-        for (ci, &ch) in sel_chans.iter().enumerate() {
-            for (pi, &corr) in corr_indices.iter().enumerate() {
-                let idx = (ob * n_ch + ci) * n_p + pi;
-                let w = weights[[s, ch, corr]];
-                let ok = row_ok && w.is_finite();
-                let z = vals.map_or(Complex32::new(w, 0.0), |v| {
-                    if let Some(mv) = model_vals {
-                        v[[s, ch, corr]] - mv[[s, ch, corr]]
-                    } else {
-                        v[[s, ch, corr]]
-                    }
-                });
-                let ok_val = ok && z.is_finite();
-                out_ok[idx] = ok;
-                out_v[idx] = if ok_val { z } else { Complex32::new(0.0, 0.0) };
-                out_fl[idx] = !ok_val || flags[[s, ch, corr]];
-            }
+    for (ci, &ch) in ctx.sel_chans.iter().enumerate() {
+        for (pi, &corr) in ctx.corr_indices.iter().enumerate() {
+            let idx = ci * n_p + pi;
+            let w = weights[[s, ch, corr]];
+            let ok = w.is_finite();
+            let z = vals.map_or(Complex32::new(w, 0.0), |v| {
+                model_vals.map_or(v[[s, ch, corr]], |mv| v[[s, ch, corr]] - mv[[s, ch, corr]])
+            });
+            out_ok[idx] = ok;
+            out_v[idx] = if ok { z } else { Complex32::new(0.0, 0.0) };
+            out_fl[idx] = !ok || flags[[s, ch, corr]];
         }
     }
-    RFlagTimeSlice {
+    let unsel_chan_counts = if track_unsel && !ctx.unsel_chans.is_empty() {
+        ctx.corr_indices
+            .iter()
+            .map(|&corr| {
+                ctx.unsel_chans
+                    .iter()
+                    .fold((0u32, 0u32), |(ufl, utot), &ch| {
+                        if weights[[s, ch, corr]].is_finite() {
+                            (
+                                ufl.saturating_add(u32::from(flags[[s, ch, corr]])),
+                                utot.saturating_add(1),
+                            )
+                        } else {
+                            (ufl, utot)
+                        }
+                    })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let (unsel_pol_flagged, unsel_pol_cells) = if track_unsel && !ctx.unsel_corrs.is_empty() {
+        let n_unsel_p = ctx.unsel_corrs.len();
+        let mut pol_fl = vec![false; n_ch];
+        let mut pol_cells = vec![(false, false); n_ch * n_unsel_p];
+        for (upi, &uc) in ctx.unsel_corrs.iter().enumerate() {
+            let (fl_all, tot_all) = (0..ctx.n_ch_full).fold((0usize, 0usize), |(fl, tot), ch| {
+                if weights[[s, ch, uc]].is_finite() {
+                    (fl + usize::from(flags[[s, ch, uc]]), tot + 1)
+                } else {
+                    (fl, tot)
+                }
+            });
+            if tot_all > 0 && 100.0 * fl_all as f64 / tot_all as f64 >= 80.0 {
+                pol_fl.fill(true);
+            }
+            for (ci, &ch) in ctx.sel_chans.iter().enumerate() {
+                let u_ok = weights[[s, ch, uc]].is_finite();
+                let u_fl = u_ok && flags[[s, ch, uc]];
+                pol_cells[ci * n_unsel_p + upi] = (u_ok, u_fl);
+                pol_fl[ci] |= u_fl;
+            }
+        }
+        (pol_fl, pol_cells)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    BaselineRFlagSlice {
         batch_ord,
         sample_base_t,
+        t_in_chunk,
         in_b,
         chunk_id,
         field_id,
         vals: out_v,
         flags: out_fl,
         valid: out_ok,
-        out_flags: vec![false; len],
+        out_flags: if allocate_out_flags {
+            vec![false; len]
+        } else {
+            Vec::new()
+        },
+        unsel_chan_counts,
+        unsel_pol_flagged,
+        unsel_pol_cells,
     }
 }
 
-fn window_time_dev(slices: &[RFlagTimeSlice], k: usize, casa_arith: bool) -> Option<f64> {
+fn window_time_dev(slices: &[BaselineRFlagSlice], k: usize, casa_arith: bool) -> Option<f64> {
     let mut count = 0usize;
     let (mut sr, mut si, mut ssr, mut ssi) = (0.0, 0.0, 0.0, 0.0);
     for sl in slices {
         if sl.flags[k] {
             continue;
         }
+        let v = sl.vals[k];
+        if !v.is_finite() {
+            return None;
+        }
         count += 1;
-        let (r, im) = (sl.vals[k].re, sl.vals[k].im);
+        let (r, im) = (v.re, v.im);
         sr += f64::from(r);
         si += f64::from(im);
         if casa_arith {
@@ -1064,67 +1113,65 @@ fn window_time_dev(slices: &[RFlagTimeSlice], k: usize, casa_arith: bool) -> Opt
 }
 
 fn accumulate_time_window_stats(
-    slices: &[RFlagTimeSlice],
+    slices: &[BaselineRFlagSlice],
     spw_id: i32,
-    n_bl: usize,
     n_ch: usize,
     n_p: usize,
     casa_arith: bool,
     time_hists: &mut BTreeMap<Key, ChannelHistogram>,
 ) {
-    let field_id = slices[0].field_id.0 as i32;
     let hist = time_hists
-        .entry((field_id, spw_id))
+        .entry((slices[0].field_id.0 as i32, spw_id))
         .or_insert_with(|| ChannelHistogram::new(n_ch));
-    for ob in 0..n_bl {
-        for pi in 0..n_p {
-            for ci in 0..n_ch {
-                let k = (ob * n_ch + ci) * n_p + pi;
-                if let Some(dev) = window_time_dev(slices, k, casa_arith) {
-                    hist.add(ci, dev);
-                }
+    for pi in 0..n_p {
+        for ci in 0..n_ch {
+            if let Some(dev) = window_time_dev(slices, ci * n_p + pi, casa_arith)
+                && dev.is_finite()
+            {
+                hist.add(ci, dev);
             }
         }
     }
 }
 
 fn accumulate_spectral_for_slice(
-    sl: &RFlagTimeSlice,
+    sl: &BaselineRFlagSlice,
     spw_id: i32,
-    n_bl: usize,
     n_ch: usize,
     n_p: usize,
-    casa_arith: bool,
     freq_hists: &mut BTreeMap<Key, ChannelHistogram>,
 ) {
-    let key = (sl.field_id.0 as i32, spw_id);
     let hist = freq_hists
-        .entry(key)
+        .entry((sl.field_id.0 as i32, spw_id))
         .or_insert_with(|| ChannelHistogram::new(n_ch));
     let mut reals = Vec::with_capacity(n_ch);
     let mut imags = Vec::with_capacity(n_ch);
-    for ob in 0..n_bl {
-        for pi in 0..n_p {
-            reals.clear();
-            imags.clear();
-            for ci in 0..n_ch {
-                let k = (ob * n_ch + ci) * n_p + pi;
-                if !sl.flags[k] {
-                    reals.push(f64::from(sl.vals[k].re));
-                    imags.push(f64::from(sl.vals[k].im));
+    for pi in 0..n_p {
+        reals.clear();
+        imags.clear();
+        for ci in 0..n_ch {
+            let k = ci * n_p + pi;
+            if !sl.flags[k] && sl.vals[k].is_finite() {
+                reals.push(f64::from(sl.vals[k].re));
+                imags.push(f64::from(sl.vals[k].im));
+            }
+        }
+        if reals.is_empty() {
+            continue;
+        }
+        let (avg_r, avg_i) = (median_in_place(&mut reals), median_in_place(&mut imags));
+        for ci in 0..n_ch {
+            let k = ci * n_p + pi;
+            if !sl.flags[k] && sl.vals[k].is_finite() {
+                let (dr, di) = (
+                    (f64::from(sl.vals[k].re) - avg_r).abs(),
+                    (f64::from(sl.vals[k].im) - avg_i).abs(),
+                );
+                if dr.is_finite() {
+                    hist.add(ci, dr);
                 }
-            }
-            if reals.is_empty() {
-                continue;
-            }
-            let avg_r = median_in_place(&mut reals);
-            let avg_i = median_in_place(&mut imags);
-            let _ = casa_arith;
-            for ci in 0..n_ch {
-                let k = (ob * n_ch + ci) * n_p + pi;
-                if !sl.flags[k] {
-                    hist.add(ci, (f64::from(sl.vals[k].re) - avg_r).abs());
-                    hist.add(ci, (f64::from(sl.vals[k].im) - avg_i).abs());
+                if di.is_finite() {
+                    hist.add(ci, di);
                 }
             }
         }
@@ -1133,48 +1180,43 @@ fn accumulate_spectral_for_slice(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "flushes remaining tail slices on scan/chunk boundary"
+    reason = "flushes remaining per-baseline tail slices on scan/chunk boundary"
 )]
-fn flush_pass1_halo(
-    halo: &VecDeque<RFlagTimeSlice>,
+fn flush_pass1_halos(
+    halos: &mut [VecDeque<BaselineRFlagSlice>],
+    bl_times_seen: &mut [usize],
     window_size: usize,
-    scan_times_seen: usize,
     spw_id: i32,
-    n_bl: usize,
     n_ch: usize,
     n_p: usize,
     casa_arith: bool,
     time_hists: &mut BTreeMap<Key, ChannelHistogram>,
-    freq_hists: &mut BTreeMap<Key, ChannelHistogram>,
 ) {
-    if scan_times_seen < window_size && !halo.is_empty() {
-        let len = halo.len();
-        let cont: Vec<_> = halo.iter().cloned().collect();
-        for center in 0..len {
-            if let Some((a, b)) = rflag_time_window_at(len, window_size, center) {
-                accumulate_time_window_stats(
-                    &cont[a..=b],
-                    spw_id,
-                    n_bl,
-                    n_ch,
-                    n_p,
-                    casa_arith,
-                    time_hists,
-                );
+    for (halo, seen) in halos.iter_mut().zip(bl_times_seen.iter_mut()) {
+        if *seen < window_size && !halo.is_empty() {
+            let len = halo.len();
+            let cont = halo.make_contiguous();
+            for center in 0..len {
+                if let Some((a, b)) = rflag_time_window_at(len, window_size, center) {
+                    accumulate_time_window_stats(
+                        &cont[a..=b],
+                        spw_id,
+                        n_ch,
+                        n_p,
+                        casa_arith,
+                        time_hists,
+                    );
+                }
             }
         }
+        halo.clear();
+        *seen = 0;
     }
-    let _ = freq_hists;
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "evaluates spectral deviations on one integration slice"
-)]
 fn flag_spectral_on_slice(
-    sl: &mut RFlagTimeSlice,
+    sl: &mut BaselineRFlagSlice,
     spw_id: i32,
-    n_bl: usize,
     n_ch: usize,
     n_p: usize,
     request: &FlagDataRequest,
@@ -1183,65 +1225,72 @@ fn flag_spectral_on_slice(
 ) {
     let key = (sl.chunk_id, sl.field_id.0 as i32, spw_id);
     let freqdev = scaled_freqdev.get(&key).copied().unwrap_or(f64::INFINITY);
-    if freqdev < 0.0 && casa_arith {
+    if casa_arith && (freqdev < 0.0 || freqdev.is_nan()) {
         return;
     }
-    let mut reals = Vec::with_capacity(n_ch);
-    let mut imags = Vec::with_capacity(n_ch);
-    let mut r_res = Vec::with_capacity(n_ch);
-    let mut i_res = Vec::with_capacity(n_ch);
-    for ob in 0..n_bl {
-        for pi in 0..n_p {
-            reals.clear();
-            imags.clear();
-            for ci in 0..n_ch {
-                let k = (ob * n_ch + ci) * n_p + pi;
-                if !sl.flags[k] {
+    let (mut reals, mut imags) = (Vec::with_capacity(n_ch), Vec::with_capacity(n_ch));
+    let (mut r_res, mut i_res) = (Vec::with_capacity(n_ch), Vec::with_capacity(n_ch));
+    for pi in 0..n_p {
+        reals.clear();
+        imags.clear();
+        let mut any_unflagged = false;
+        for ci in 0..n_ch {
+            let k = ci * n_p + pi;
+            if !sl.flags[k] {
+                any_unflagged = true;
+                if sl.vals[k].is_finite() {
                     reals.push(f64::from(sl.vals[k].re));
                     imags.push(f64::from(sl.vals[k].im));
                 }
             }
-            if reals.is_empty() {
-                continue;
-            }
-            let avg_r = median_in_place(&mut reals);
-            let avg_i = median_in_place(&mut imags);
+        }
+        if !any_unflagged {
+            continue;
+        }
+        let (avg_r, avg_i, flag_all) = if reals.is_empty() {
+            (0.0, 0.0, false)
+        } else {
+            let (avg_r, avg_i) = (median_in_place(&mut reals), median_in_place(&mut imags));
             r_res.clear();
             i_res.clear();
             for ci in 0..n_ch {
-                let k = (ob * n_ch + ci) * n_p + pi;
-                if !sl.flags[k] {
-                    let dr = f64::from(sl.vals[k].re) - avg_r;
-                    let di = f64::from(sl.vals[k].im) - avg_i;
+                let k = ci * n_p + pi;
+                if !sl.flags[k] && sl.vals[k].is_finite() {
+                    let (dr, di) = (
+                        f64::from(sl.vals[k].re) - avg_r,
+                        f64::from(sl.vals[k].im) - avg_i,
+                    );
                     r_res.push(if casa_arith { dr } else { dr.abs() });
                     i_res.push(if casa_arith { di } else { di.abs() });
                 }
             }
-            let std_r = 1.4826 * median_in_place(&mut r_res);
-            let std_i = 1.4826 * median_in_place(&mut i_res);
+            let (std_r, std_i) = (
+                1.4826 * median_in_place(&mut r_res),
+                1.4826 * median_in_place(&mut i_res),
+            );
             let flag_all = std_r > request.spectralmax
                 || std_i > request.spectralmax
                 || std_r < request.spectralmin
                 || std_i < request.spectralmin;
-            for ci in 0..n_ch {
-                let k = (ob * n_ch + ci) * n_p + pi;
-                if sl.flags[k] || sl.out_flags[k] {
-                    continue;
-                }
-                let dev_r = rflag_clamped_deviation((f64::from(sl.vals[k].re) - avg_r).abs(), 0.0);
-                let dev_i = rflag_clamped_deviation((f64::from(sl.vals[k].im) - avg_i).abs(), 0.0);
-                if flag_all || dev_r > freqdev || dev_i > freqdev {
-                    sl.out_flags[k] = true;
-                }
+            (avg_r, avg_i, flag_all)
+        };
+        for ci in 0..n_ch {
+            let k = ci * n_p + pi;
+            if sl.flags[k] || sl.out_flags[k] {
+                continue;
+            }
+            let dev_r = (f64::from(sl.vals[k].re) - avg_r).abs();
+            let dev_i = (f64::from(sl.vals[k].im) - avg_i).abs();
+            if flag_all || dev_r > freqdev || dev_i > freqdev {
+                sl.out_flags[k] = true;
             }
         }
     }
 }
 
 fn flag_time_window_on_halo(
-    slices: &mut [RFlagTimeSlice],
+    slices: &mut [BaselineRFlagSlice],
     spw_id: i32,
-    n_bl: usize,
     n_ch: usize,
     n_p: usize,
     scaled_timedev: &BTreeMap<ChunkKey, f64>,
@@ -1252,19 +1301,16 @@ fn flag_time_window_on_halo(
         .get(&(first.chunk_id, first.field_id.0 as i32, spw_id))
         .copied()
         .unwrap_or(f64::INFINITY);
-    if timedev < 0.0 && casa_arith {
+    if casa_arith && (timedev < 0.0 || timedev.is_nan()) {
         return;
     }
-    for ob in 0..n_bl {
-        for pi in 0..n_p {
-            for ci in 0..n_ch {
-                let k = (ob * n_ch + ci) * n_p + pi;
-                let dev = window_time_dev(slices, k, casa_arith);
-                if dev.is_some_and(|d| d > timedev) {
-                    for sl in slices.iter_mut() {
-                        if !sl.flags[k] {
-                            sl.out_flags[k] = true;
-                        }
+    for pi in 0..n_p {
+        for ci in 0..n_ch {
+            let k = ci * n_p + pi;
+            if window_time_dev(slices, k, casa_arith).is_some_and(|d| d > timedev) {
+                for sl in slices.iter_mut() {
+                    if !sl.flags[k] {
+                        sl.out_flags[k] = true;
                     }
                 }
             }
@@ -1272,213 +1318,157 @@ fn flag_time_window_on_halo(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "drains trailing Pass 2 halo entries cleanly"
-)]
-fn finalize_pass2_halo(
-    halo: &mut VecDeque<RFlagTimeSlice>,
-    window_size: usize,
-    scan_times_seen: usize,
-    spw_id: i32,
-    n_bl: usize,
-    n_ch: usize,
-    n_p: usize,
-    sel_chans: &[usize],
-    corr_indices: &[usize],
-    kept_bls: &[usize],
-    request: &FlagDataRequest,
-    scaled_timedev: &BTreeMap<ChunkKey, f64>,
-    scaled_freqdev: &BTreeMap<ChunkKey, f64>,
-    pending_batches: &mut VecDeque<PendingBatchPatch>,
-    mut growtime: Option<&mut GrowtimeTracker>,
+fn finalize_pass2_halos(
+    run: &RflagRunCtx<'_>,
+    ctx: &RflagPartitionCtx<'_>,
+    chunk_thresholds: &ChunkThresholdMaps,
+    state: &mut RflagPass2State,
     totals: &mut Pass2Totals<'_>,
 ) {
-    if scan_times_seen < window_size && !halo.is_empty() {
-        let len = halo.len();
-        let cont = halo.make_contiguous();
-        for center in 0..len {
-            if let Some((a, b)) = rflag_time_window_at(len, window_size, center) {
-                flag_time_window_on_halo(
-                    &mut cont[a..=b],
-                    spw_id,
-                    n_bl,
+    let (n_ch, n_p) = (ctx.sel_chans.len(), ctx.corr_indices.len());
+    for (ob, (halo, seen)) in state
+        .halos
+        .iter_mut()
+        .zip(state.bl_times_seen.iter_mut())
+        .enumerate()
+    {
+        if run.active && *seen < run.window_size && !halo.is_empty() {
+            let len = halo.len();
+            let cont = halo.make_contiguous();
+            for center in 0..len {
+                if let Some((a, b)) = rflag_time_window_at(len, run.window_size, center) {
+                    flag_time_window_on_halo(
+                        &mut cont[a..=b],
+                        ctx.spw_id,
+                        n_ch,
+                        n_p,
+                        &chunk_thresholds.scaled_timedev,
+                        run.casa_arith,
+                    );
+                }
+            }
+        }
+        while let Some(mut done) = halo.pop_front() {
+            if run.active {
+                flag_spectral_on_slice(
+                    &mut done,
+                    ctx.spw_id,
                     n_ch,
                     n_p,
-                    scaled_timedev,
-                    request.casa_row_selection,
+                    run.request,
+                    &chunk_thresholds.scaled_freqdev,
+                    run.casa_arith,
                 );
             }
+            commit_slice_to_pending(
+                &done,
+                ob,
+                ctx,
+                run.request,
+                &mut state.pending_batches,
+                state.growtime.as_mut(),
+                totals,
+            );
         }
-    }
-    while let Some(mut done) = halo.pop_front() {
-        flag_spectral_on_slice(
-            &mut done,
-            spw_id,
-            n_bl,
-            n_ch,
-            n_p,
-            request,
-            scaled_freqdev,
-            request.casa_row_selection,
-        );
-        commit_slice_to_pending(
-            &done,
-            n_bl,
-            n_ch,
-            n_p,
-            sel_chans,
-            corr_indices,
-            kept_bls,
-            request,
-            pending_batches,
-            growtime.as_deref_mut(),
-            totals,
-        );
+        *seen = 0;
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "writes finalized slice flags into PendingBatchPatch"
-)]
 fn commit_slice_to_pending(
-    sl: &RFlagTimeSlice,
-    n_bl: usize,
-    n_ch: usize,
-    n_p: usize,
-    sel_chans: &[usize],
-    corr_indices: &[usize],
-    kept_bls: &[usize],
+    sl: &BaselineRFlagSlice,
+    ob: usize,
+    ctx: &RflagPartitionCtx<'_>,
     request: &FlagDataRequest,
     pending_batches: &mut VecDeque<PendingBatchPatch>,
-    mut growtime: Option<&mut GrowtimeTracker>,
+    growtime: Option<&mut GrowtimeTracker>,
     totals: &mut Pass2Totals<'_>,
 ) {
-    let mut final_flags = sl.flags.clone();
-    for (dst, &out_fl) in final_flags.iter_mut().zip(&sl.out_flags) {
-        *dst |= out_fl;
-    }
+    let (n_ch, n_p) = (ctx.sel_chans.len(), ctx.corr_indices.len());
+    let mut newly = sl.out_flags.clone();
     if request.extendflags && request.extension_enabled {
-        for ob in 0..n_bl {
-            let start = ob * n_ch * n_p;
-            let end = start + n_ch * n_p;
-            let valid = &sl.valid[start..end];
-            let orig = &sl.flags[start..end];
-            let mut newly = sl.out_flags[start..end].to_vec();
-            for pi in 0..n_p {
-                let (fl, tot) = (0..n_ch).fold((0usize, 0usize), |(fl, tot), ci| {
+        for pi in 0..n_p {
+            let (mut fl, mut tot) = (0..n_ch).fold((0usize, 0usize), |(fl, tot), ci| {
+                let k = ci * n_p + pi;
+                if sl.valid[k] {
+                    (fl + usize::from(sl.flags[k] || newly[k]), tot + 1)
+                } else {
+                    (fl, tot)
+                }
+            });
+            if !sl.unsel_chan_counts.is_empty() {
+                let (ufl, utot) = sl.unsel_chan_counts[pi];
+                fl += ufl as usize;
+                tot += utot as usize;
+            }
+            if tot > 0 && 100.0 * fl as f64 / tot as f64 >= 80.0 {
+                for ci in 0..n_ch {
                     let k = ci * n_p + pi;
-                    if valid[k] {
-                        (fl + usize::from(orig[k] || newly[k]), tot + 1)
-                    } else {
-                        (fl, tot)
-                    }
-                });
-                if tot > 0 && 100.0 * fl as f64 / tot as f64 >= 80.0 {
-                    for ci in 0..n_ch {
-                        let k = ci * n_p + pi;
-                        if valid[k] {
-                            newly[k] = true;
-                        }
+                    if sl.valid[k] {
+                        newly[k] = true;
                     }
                 }
             }
-            if let Some(gt) = growtime.as_deref_mut() {
-                gt.record_slice(sl.chunk_id, ob, valid, orig, &sl.out_flags[start..end]);
-            }
-            for ci in 0..n_ch {
-                if (0..n_p).any(|pi| {
+        }
+        for ci in 0..n_ch {
+            let unsel_hit = !sl.unsel_pol_flagged.is_empty() && sl.unsel_pol_flagged[ci];
+            if unsel_hit
+                || (0..n_p).any(|pi| {
                     let k = ci * n_p + pi;
-                    valid[k] && (orig[k] || newly[k])
-                }) {
-                    for pi in 0..n_p {
-                        let k = ci * n_p + pi;
-                        if valid[k] {
-                            final_flags[start + k] = true;
-                        }
+                    sl.valid[k] && (sl.flags[k] || newly[k])
+                })
+            {
+                for pi in 0..n_p {
+                    let k = ci * n_p + pi;
+                    if sl.valid[k] {
+                        newly[k] = true;
                     }
                 }
             }
         }
     }
-    let Some(target) = pending_batches
+
+    let mut row_changed = false;
+    if let Some(target) = pending_batches
         .iter_mut()
         .find(|b| b.batch_ord == sl.batch_ord)
-    else {
-        return;
-    };
-    for (ob, &ib) in kept_bls.iter().enumerate() {
-        let s = sl.sample_base_t * sl.in_b + ib;
-        let has_valid =
-            (0..n_ch).any(|ci| (0..n_p).any(|pi| sl.valid[(ob * n_ch + ci) * n_p + pi]));
-        if !has_valid {
-            continue;
-        }
-        *totals.selected_rows += 1;
-        let mut row_changed = false;
-        for (ci, &ch) in sel_chans.iter().enumerate() {
-            for (pi, &corr) in corr_indices.iter().enumerate() {
-                let idx = (ob * n_ch + ci) * n_p + pi;
-                if !sl.valid[idx] {
-                    continue;
+    {
+        let s = sl.sample_base_t * sl.in_b + ctx.kept_bls[ob];
+        if sl.valid.iter().any(|&v| v) {
+            *totals.selected_rows += 1;
+            for (ci, &ch) in ctx.sel_chans.iter().enumerate() {
+                for (pi, &corr) in ctx.corr_indices.iter().enumerate() {
+                    let idx = ci * n_p + pi;
+                    if !sl.valid[idx] {
+                        continue;
+                    }
+                    let orig = sl.flags[idx];
+                    let new_fl = orig || newly[idx];
+                    *totals.total_samples += 1;
+                    if new_fl && !orig {
+                        target.mask[[s, ch, corr]] = true;
+                        target.any_changed = true;
+                        *totals.changed_samples += 1;
+                        row_changed = true;
+                    }
+                    *totals.flagged_samples += usize::from(new_fl);
                 }
-                let orig = sl.flags[idx];
-                let new_fl = final_flags[idx];
-                *totals.total_samples += 1;
-                if new_fl && !orig {
-                    target.mask[[s, ch, corr]] = true;
-                    target.any_changed = true;
-                    *totals.changed_samples += 1;
-                    row_changed = true;
-                }
-                *totals.flagged_samples += usize::from(orig || new_fl);
+            }
+            if row_changed {
+                *totals.changed_rows += 1;
             }
         }
-        if row_changed {
-            *totals.changed_rows += 1;
-        }
+        target.released_times += 1;
     }
-    target.released_times += 1;
-}
-
-fn rflag_roles(request: &FlagDataRequest) -> Roles {
-    Roles {
-        values: !matches!(
-            request.data_column,
-            FlagDataColumn::Weight | FlagDataColumn::WeightSpectrum
-        ),
-        flags: true,
-        weights: true,
-        uvw: request
-            .selection
-            .uvrange
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty() && s.trim() != "*"),
-        time_centroid: false,
-        interval: false,
-        exposure: false,
-        scan: true,
-    }
-}
-
-fn rflag_access_req(
-    pid: PartitionId,
-    data_group: &str,
-    n_ch: usize,
-    batch_bytes: usize,
-    request: &FlagDataRequest,
-) -> AccessRequest {
-    AccessRequest {
-        partitions: vec![pid],
-        data_group: data_group.to_string(),
-        roles: rflag_roles(request),
-        channels: 0..n_ch,
-        times: TimeSelection::All,
-        fields: casa_observation::FieldSelection::All,
-        weights: WeightRequest::Stored,
-        correlations: CorrelationRequest::ALL,
-        grouping: Grouping::None,
-        batch_bytes,
+    if let Some(gt) = growtime {
+        gt.record_slice(
+            sl.chunk_id,
+            sl.t_in_chunk,
+            ob,
+            &sl.valid,
+            &sl.flags,
+            &sl.out_flags,
+            &sl.unsel_pol_cells,
+            row_changed,
+        );
     }
 }
