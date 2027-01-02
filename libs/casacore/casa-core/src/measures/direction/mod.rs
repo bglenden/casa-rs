@@ -196,7 +196,7 @@ pub enum DirectionRef {
     COMET,
 }
 
-/// Total number of DirectionRef variants.
+/// Number of coordinate-system references in [`DirectionRef::ALL`] (excluding dynamical labels).
 const NUM_DIR_REFS: usize = 22;
 
 /// Resolve a CASA direction-frame name or unique prefix to its canonical name.
@@ -424,8 +424,10 @@ impl FromStr for DirectionRef {
             ("TECLIPTIC", Self::TECLIPTIC),
             ("HADEC", Self::HADEC),
             ("AZEL", Self::AZEL),
+            ("AZELNE", Self::AZEL),
             ("AZELSW", Self::AZELSW),
             ("AZELGEO", Self::AZELGEO),
+            ("AZELNEGEO", Self::AZELGEO),
             ("AZELSWGEO", Self::AZELSWGEO),
             ("ITRF", Self::ITRF),
             ("TOPO", Self::TOPO),
@@ -514,7 +516,20 @@ impl MDirection {
     ///
     /// The input is normalized to unit length.
     pub fn from_cosines(cosines: [f64; 3], refer: DirectionRef) -> Self {
-        let (_, unit) = sofars::vm::pn(&cosines);
+        let (norm, unit) = sofars::vm::pn(&cosines);
+        let unit = if norm.is_finite() && norm > 0.0 {
+            unit
+        } else {
+            let max = cosines.iter().map(|c| c.abs()).fold(0.0_f64, |acc, v| {
+                if v.is_nan() || v > acc { v } else { acc }
+            });
+            if max.is_finite() && max > 0.0 {
+                let scaled = cosines.map(|c| c / max);
+                sofars::vm::pn(&scaled).1
+            } else {
+                unit
+            }
+        };
         Self {
             cosines: unit,
             refer,
@@ -545,7 +560,13 @@ impl MDirection {
     /// Longitude is in [0, 2π), latitude in [−π/2, π/2].
     pub fn as_angles(&self) -> (f64, f64) {
         let (lon, lat) = sofars::vm::c2s(&self.cosines);
-        (sofars::vm::anp(lon), lat)
+        let lon = sofars::vm::anp(lon);
+        let lon = if lon == 0.0 || lon >= std::f64::consts::TAU {
+            0.0
+        } else {
+            lon
+        };
+        (lon, lat)
     }
 
     /// Returns the longitude in radians, in [0, 2π).
@@ -611,6 +632,14 @@ impl MDirection {
         frame: &MeasFrame,
         distance_m: f64,
     ) -> Result<MDirection, MeasureError> {
+        if !distance_m.is_finite() || distance_m < 0.0 {
+            return Err(MeasureError::ModelError {
+                model: "direction",
+                reason: format!(
+                    "geocentric distance must be finite and non-negative, got {distance_m}"
+                ),
+            });
+        }
         if self.refer == target {
             return Ok(self.clone());
         }
@@ -618,7 +647,16 @@ impl MDirection {
             if self.refer == DirectionRef::COMET {
                 return Err(MeasureError::MissingFrameData { what: "comet" });
             }
-            return Self::from_source_name(self.refer.as_str(), frame)?.convert_to(target, frame);
+            let (resolved, body_distance_m) = resolve_named_direction_with_distance(
+                &parse_named_direction(self.refer.as_str(), frame)?,
+                frame,
+            )?;
+            let effective_distance_m = if distance_m == 0.0 {
+                body_distance_m
+            } else {
+                distance_m
+            };
+            return resolved.convert_with_parallax(target, frame, effective_distance_m);
         }
         if target.casacore_code() >= 32 {
             // MCDirection routes a dynamical output through J2000 and keeps
@@ -691,7 +729,7 @@ impl MDirection {
     /// guess and the sidereal-day wrap adjustment.
     pub fn rise_set_times(&self, frame: &MeasFrame) -> Result<RiseSetTimes, MeasureError> {
         calc_rise_set(
-            &|_trial_frame| Ok(self.clone()),
+            &|_trial_frame| Ok((self.clone(), 0.0)),
             default_rise_set_horizon_rad(&NamedDirectionKind::Fixed(self.clone())),
             frame,
         )
@@ -720,7 +758,7 @@ pub fn rise_set_times_from_name(
 ) -> Result<RiseSetTimes, MeasureError> {
     let parsed = parse_named_direction(source_name, frame)?;
     calc_rise_set(
-        &|trial_frame| resolve_named_direction(&parsed, trial_frame),
+        &|trial_frame| resolve_named_direction_with_distance(&parsed, trial_frame),
         parsed.rise_set_horizon_rad,
         frame,
     )

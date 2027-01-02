@@ -461,11 +461,30 @@ pub(super) fn apparent_parallax(
     if signed_distance_m == 0.0 {
         return Ok(cosines);
     }
+    if !signed_distance_m.is_finite() {
+        return Err(MeasureError::ModelError {
+            model: "direction",
+            reason: format!("non-finite parallax distance {signed_distance_m}"),
+        });
+    }
     let last = get_last(frame, ctx)?;
     let zenith = sofars::vm::s2c(last, get_geocentric_latitude(frame)?);
     let scale = get_geocentric_radius(frame)? / signed_distance_m;
+    if !scale.is_finite() {
+        return Err(MeasureError::ModelError {
+            model: "direction",
+            reason: "non-finite topocentric parallax scale".into(),
+        });
+    }
     let shifted = std::array::from_fn(|i| cosines[i] + scale * zenith[i]);
-    Ok(sofars::vm::pn(&shifted).1)
+    let norm = shifted[0].hypot(shifted[1]).hypot(shifted[2]);
+    if !norm.is_finite() || norm <= 0.0 {
+        return Err(MeasureError::ModelError {
+            model: "direction",
+            reason: "degenerate topocentric parallax direction".into(),
+        });
+    }
+    Ok(shifted.map(|component| component / norm))
 }
 
 /// TOPO → HADEC hop (diurnal aberration + polar motion + sidereal time),
@@ -495,8 +514,8 @@ pub(super) fn topocentric_to_hadec(
     // Polar motion + LAST rotation + y-negate via Euler matrix
     // C++ uses: in *= R(xp, Ry, yp, Rx, LAST, Rz); in.y = -in.y
     // which is: in = R^T * in, then negate y
-    let (_, ut2) = get_ut1_jd(frame, ctx)?;
-    let (xp, yp) = get_polar_motion_rad(frame, ut2)?;
+    let (ut1, ut2) = get_ut1_jd(frame, ctx)?;
+    let (xp, yp) = get_polar_motion_rad(frame, (ut1 - MJD_OFFSET) + ut2)?;
     let r = polar_motion_euler(-xp, -yp, last);
     let result = rotate_t(&r, &unit);
     Ok([result[0], -result[1], result[2]])
@@ -511,8 +530,8 @@ pub(super) fn hadec_to_topocentric(
     let last = get_last(frame, ctx)?;
 
     // applyPolarMotion: negate y, then apply R
-    let (_, ut2) = get_ut1_jd(frame, ctx)?;
-    let (xp, yp) = get_polar_motion_rad(frame, ut2)?;
+    let (ut1, ut2) = get_ut1_jd(frame, ctx)?;
+    let (xp, yp) = get_polar_motion_rad(frame, (ut1 - MJD_OFFSET) + ut2)?;
     let r = polar_motion_euler(-xp, -yp, last);
     let negated = [cosines[0], -cosines[1], cosines[2]];
     let rotated = rotate(&r, &negated);
@@ -541,15 +560,7 @@ impl MDirection {
     /// Casacore uses its direct FK4 precession, nutation, and aberration
     /// for a B1950 input. Other references use the normal APP conversion.
     pub fn to_apparent(&self, frame: &MeasFrame) -> Result<Self, MeasureError> {
-        if self.refer != DirectionRef::B1950 {
-            return self.convert_to(DirectionRef::APP, frame);
-        }
-        let cosines =
-            vector_rotation::fk4_apparent_direction(self.cosines, DirectionRef::APP, frame)?;
-        Ok(Self {
-            refer: DirectionRef::APP,
-            cosines,
-        })
+        self.convert_to(DirectionRef::APP, frame)
     }
 
     /// Returns this direction converted to J2000 cosines.

@@ -91,7 +91,7 @@ pub struct NamedSourceDirection {
 
 /// Pure, immutable input-data boundary used by measure algorithms.
 ///
-/// Implementations may load files or cache data, but `casa-types` depends only
+/// Implementations may load files or cache data, but `casa-core` depends only
 /// on these scientific values and never performs discovery or I/O itself.
 pub trait MeasuresProvider: Debug + Send + Sync {
     /// Prepare this provider for a bounded retained operation and return its

@@ -228,7 +228,7 @@ pub(super) fn get_geocentric_radius(frame: &MeasFrame) -> Result<f64, MeasureErr
         what: "position (for geocentric radius)",
     })?;
     let xyz = pos.as_itrf();
-    Ok((xyz[0] * xyz[0] + xyz[1] * xyz[1] + xyz[2] * xyz[2]).sqrt())
+    Ok(xyz[0].hypot(xyz[1]).hypot(xyz[2]))
 }
 
 /// Compute the diurnal aberration factor v/c for an observer.
