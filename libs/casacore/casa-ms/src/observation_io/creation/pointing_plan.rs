@@ -280,8 +280,12 @@ impl PointingPlan {
         }
         let (rows, coefficients) = self.gathered;
         // The plan allocates the maximum coefficient count for every row.
-        let cell_coefficients = coefficients / rows;
-        GENERATED_TABLE_WORKSPACE_BYTES.saturating_add(2 * cell_coefficients * size_of::<f64>())
+        let cell_coefficients = coefficients.div_ceil(rows);
+        GENERATED_TABLE_WORKSPACE_BYTES.saturating_add(
+            cell_coefficients
+                .saturating_mul(2)
+                .saturating_mul(size_of::<f64>()),
+        )
     }
     /// The one frame of the directions an MSv2 destination's reads carry.
     pub(super) fn frame(&self) -> Option<DirectionRef> {
@@ -336,7 +340,7 @@ pub fn planning_bytes_for(
     budget: usize,
 ) -> Result<usize, ObservationError> {
     let catalogue = observation.catalogue();
-    let (mut grid, mut antennas) = (0, 0);
+    let (mut grid, mut antennas) = (0usize, 0usize);
     for id in catalogue.partition_ids() {
         let entry = catalogue.partition(id);
         let Some(group) = entry.data_groups.first() else {
@@ -344,14 +348,24 @@ pub fn planning_bytes_for(
         };
         let times = Sizing::of(observation, id, slice::from_ref(&group.name), WEIGHTS)?.times;
         grid = grid.max(grid_bytes(times, entry.baselines.len()));
-        antennas += 2 * entry.baselines.len();
+        let pair_antennas = entry
+            .baselines
+            .len()
+            .checked_mul(2)
+            .ok_or_else(|| request_error("pointing antenna count overflows usize"))?;
+        antennas = antennas
+            .checked_add(pair_antennas)
+            .ok_or_else(|| request_error("pointing antenna count overflows usize"))?;
     }
     let reading = if source.join("zarr.json").is_file() {
         budget
     } else {
         pointing_scan::scan_bytes(antennas, pointing_rows)
     };
-    Ok(antennas * size_of::<AntennaId>() + grid.max(reading))
+    antennas
+        .checked_mul(size_of::<AntennaId>())
+        .and_then(|bytes| bytes.checked_add(grid.max(reading)))
+        .ok_or_else(|| request_error("pointing planning byte count overflows usize"))
 }
 
 /// A conversion that carries no pointing, as XRADIO's
@@ -364,10 +378,19 @@ pub fn planning_bytes_for(
 #[cfg(feature = "msv4")]
 pub fn omitted(source: &Path) -> Result<(PointingPlan, Vec<Loss>), ObservationError> {
     let held = if source.join("zarr.json").is_file() {
-        std::fs::read_dir(source)
-            .map_err(storage)?
-            .filter_map(Result::ok)
-            .any(|dataset| dataset.path().join("pointing_xds/zarr.json").is_file())
+        let mut found = false;
+        for entry in std::fs::read_dir(source).map_err(storage)? {
+            if entry
+                .map_err(storage)?
+                .path()
+                .join("pointing_xds/zarr.json")
+                .is_file()
+            {
+                found = true;
+                break;
+            }
+        }
+        found
     } else {
         let ms = crate::MeasurementSet::open_retained_read(source).map_err(storage)?;
         return Ok(omitted_msv2(&ms));
@@ -465,11 +488,20 @@ fn partitions(observation: &dyn Observation) -> Result<Vec<Partition>, Observati
                 .collect();
             antennas.sort_unstable();
             antennas.dedup();
-            let times = grid
-                .times_s
-                .first()
-                .zip(grid.times_s.last())
-                .map(|(first, last)| *first..=*last);
+            let times = if grid.times_s.is_empty() {
+                None
+            } else {
+                let mut first = f64::INFINITY;
+                let mut last = f64::NEG_INFINITY;
+                for &time in &grid.times_s {
+                    if !time.is_finite() {
+                        return Err(request_error("partition grid timestamp is not finite"));
+                    }
+                    first = first.min(time);
+                    last = last.max(time);
+                }
+                Some(first..=last)
+            };
             Ok(Partition { antennas, times })
         })
         .collect()
@@ -513,10 +545,13 @@ fn msv4(
     let mut reads = Vec::new();
     let mut frames = Vec::new();
     let mut samples = 0_usize;
-    let mut repeated = 0;
+    let mut coefficients = 0_usize;
+    let mut repeated = 0_usize;
     for (index, partition) in partitions.iter().enumerate() {
+        let partition_id = u32::try_from(index)
+            .map_err(|_| request_error("pointing partition index overflows u32"))?;
         let request = PointingRequest {
-            partition: PartitionId(index as u32),
+            partition: PartitionId(partition_id),
             direction: PointingDirection::Beam,
             antennas: partition.antennas.clone(),
             times: f64::MIN..=f64::MAX,
@@ -529,28 +564,36 @@ fn msv4(
             }
             Err(error) => return Err(error),
         };
-        if series.antennas.is_empty() {
+        if series.antennas.is_empty()
+            || series.antennas.values().all(|own| own.times_s().is_empty())
+        {
             continue;
         }
         if destination == Store::Msv4 {
             // The writer keeps the first sample at each antenna and time.
             // Count on each antenna's sorted series, after removing NaN gaps.
             for own in series.antennas.values() {
-                repeated += own
+                let dups = own
                     .times_s()
                     .windows(2)
-                    .filter(|pair| pair[0].to_bits() == pair[1].to_bits())
+                    .filter(|pair| pair[0] == pair[1])
                     .count();
+                repeated = repeated
+                    .checked_add(dups)
+                    .ok_or_else(|| request_error("pointing repeat count overflows usize"))?;
             }
         } else {
             if !frames.contains(&series.frame) {
                 frames.push(series.frame);
             }
-            samples += series
-                .antennas
-                .values()
-                .map(|own| own.times_s().len())
-                .sum::<usize>();
+            for own in series.antennas.values() {
+                samples = samples
+                    .checked_add(own.times_s().len())
+                    .ok_or_else(|| request_error("pointing sample count overflows usize"))?;
+                coefficients = coefficients
+                    .checked_add(own.coefficients().len())
+                    .ok_or_else(|| request_error("pointing coefficient count overflows usize"))?;
+            }
         }
         reads.push(request);
     }
@@ -566,16 +609,18 @@ fn msv4(
     if frames.len() > 1 {
         return Ok(lost_whole("pointing_xds", "directions in several frames"));
     }
-    // Each read beside the gathered samples (one term each): read again
-    // within what they leave.
-    let left = read_budget(samples, 2 * samples, budget)?;
+    if reads.is_empty() || samples == 0 {
+        return Ok((PointingPlan::default(), Vec::new()));
+    }
+    // Each read beside the gathered samples: read again within what they leave.
+    let left = read_budget(samples, coefficients, budget)?;
     for read in &mut reads {
         read.budget_bytes = left;
         observation.pointing(read)?;
     }
     let plan = PointingPlan {
         reads,
-        gathered: (samples, 2 * samples),
+        gathered: (samples, coefficients),
         peak: budget,
         frame: frames.first().copied(),
         ..PointingPlan::default()
@@ -618,18 +663,32 @@ fn msv2(
             ..PointingPlan::default()
         },
         Store::Msv2 => {
-            let samples: usize = scan.antenna_rows.values().sum();
-            let coefficients = samples * 2 * scan.most_terms.max(1);
-            let left = read_budget(samples, coefficients, budget)?;
-            let (reads, largest) = antenna_reads(&scan, partitions, left)?;
-            PointingPlan {
-                frame: (!reads.is_empty())
-                    .then(|| frames.first().copied())
-                    .flatten(),
-                reads,
-                gathered: (samples, coefficients),
-                peak: gathered_bytes(samples, coefficients) + largest,
-                ..PointingPlan::default()
+            let samples = scan
+                .antenna_rows
+                .values()
+                .try_fold(0usize, |acc, &rows| acc.checked_add(rows))
+                .ok_or_else(|| request_error("pointing sample count overflows usize"))?;
+            if samples == 0 {
+                PointingPlan::default()
+            } else {
+                let coefficients = samples
+                    .checked_mul(2)
+                    .and_then(|n| n.checked_mul(scan.most_terms.max(1)))
+                    .ok_or_else(|| request_error("pointing coefficient count overflows usize"))?;
+                let left = read_budget(samples, coefficients, budget)?;
+                let (reads, largest) = antenna_reads(&scan, partitions, left)?;
+                let peak = gathered_bytes(samples, coefficients)
+                    .checked_add(largest)
+                    .ok_or_else(|| request_error("pointing peak byte count overflows usize"))?;
+                PointingPlan {
+                    frame: (!reads.is_empty())
+                        .then(|| frames.first().copied())
+                        .flatten(),
+                    reads,
+                    gathered: (samples, coefficients),
+                    peak,
+                    ..PointingPlan::default()
+                }
             }
         }
     };
@@ -694,6 +753,11 @@ fn partition_reads(
     partitions: &[Partition],
     budget: usize,
 ) -> Result<Vec<PointingRequest>, ObservationError> {
+    if scan.within.len() != partitions.len() {
+        return Err(request_error(
+            "pointing scan partition count does not match partitions",
+        ));
+    }
     let mut reads = Vec::new();
     for (index, partition) in partitions.iter().enumerate() {
         let Some(times) = partition.times.clone() else {
@@ -702,6 +766,8 @@ fn partition_reads(
         if partition.antennas.is_empty() {
             continue;
         }
+        let partition_id = u32::try_from(index)
+            .map_err(|_| request_error("pointing partition index overflows u32"))?;
         let bytes = catalog_peak_bytes(
             scan.within[index],
             partition.antennas.len(),
@@ -716,7 +782,7 @@ fn partition_reads(
             )));
         }
         reads.push(PointingRequest {
-            partition: PartitionId(index as u32),
+            partition: PartitionId(partition_id),
             direction: PointingDirection::Beam,
             antennas: partition.antennas.clone(),
             times,
@@ -739,38 +805,51 @@ fn antenna_reads(
     let Some((first, last)) = scan.times else {
         return Ok((Vec::new(), 0));
     };
+    if !(first.is_finite() && last.is_finite() && first <= last) {
+        return Err(request_error("scanned POINTING time span is invalid"));
+    }
     let bytes = |rows: usize, antennas: usize| {
         catalog_peak_bytes(rows, antennas, scan_rows(budget), POLYNOMIAL_TERMS)
             .unwrap_or(usize::MAX)
     };
     let mut reads: Vec<PointingRequest> = Vec::new();
-    let (mut held, mut largest) = (0, 0);
-    for (antenna, rows) in &scan.antenna_rows {
-        let grows = reads
-            .last()
-            .is_some_and(|read| bytes(held + rows, read.antennas.len() + 1) <= budget);
+    let (mut held, mut largest) = (0usize, 0usize);
+    for (antenna, &rows) in &scan.antenna_rows {
+        let grows = reads.last().is_some_and(|read| {
+            held.checked_add(rows)
+                .zip(read.antennas.len().checked_add(1))
+                .is_some_and(|(next_rows, next_ants)| bytes(next_rows, next_ants) <= budget)
+        });
         if grows {
-            held += rows;
+            held = held
+                .checked_add(rows)
+                .ok_or_else(|| request_error("pointing row count overflows usize"))?;
             let read = reads.last_mut().expect("a read");
             read.antennas.push(*antenna);
             largest = largest.max(bytes(held, read.antennas.len()));
             continue;
         }
-        if bytes(*rows, 1) > budget {
+        let own_bytes = bytes(rows, 1);
+        if own_bytes > budget {
             return Err(request_error(format!(
-                "reading the pointing of {antenna:?} needs up to {} bytes, beyond the batch \
-                 budget of {budget}",
-                bytes(*rows, 1)
+                "reading the pointing of {antenna:?} needs up to {own_bytes} bytes, beyond the \
+                 batch budget of {budget}"
             )));
         }
         let partition = partitions
             .iter()
             .position(|partition| partition.antennas.binary_search(antenna).is_ok())
-            .expect("a scanned antenna is named");
-        held = *rows;
-        largest = largest.max(bytes(held, 1));
+            .ok_or_else(|| {
+                request_error(format!(
+                    "scanned pointing antenna {antenna:?} is not named by any partition"
+                ))
+            })?;
+        let partition_id = u32::try_from(partition)
+            .map_err(|_| request_error("pointing partition index overflows u32"))?;
+        held = rows;
+        largest = largest.max(own_bytes);
         reads.push(PointingRequest {
-            partition: PartitionId(partition as u32),
+            partition: PartitionId(partition_id),
             direction: PointingDirection::Beam,
             antennas: vec![*antenna],
             times: first..=last,
@@ -889,5 +968,36 @@ mod tests {
             ]
         );
         assert!(antenna_reads(&scan, &partitions, 1024).is_err());
+    }
+
+    #[test]
+    fn antenna_reads_and_partition_reads_reject_invalid_spans_and_mismatches() {
+        let partitions = [Partition {
+            antennas: vec![AntennaId(0)],
+            times: Some(0.0..=10.0),
+        }];
+        // Mismatched scan.within length is rejected rather than panicking.
+        assert!(partition_reads(&Scan::default(), &partitions, 1 << 20).is_err());
+
+        // Inverted or non-finite scan.times is rejected.
+        for bad_times in [(10.0, 0.0), (f64::NAN, 10.0), (0.0, f64::INFINITY)] {
+            let mut scan = Scan::default();
+            scan.times = Some(bad_times);
+            scan.antenna_rows.insert(AntennaId(0), 1);
+            assert!(antenna_reads(&scan, &partitions, 1 << 20).is_err());
+        }
+
+        // Scanned antenna absent from partitions returns an error rather than panicking.
+        let mut scan = Scan::default();
+        scan.times = Some((0.0, 10.0));
+        scan.antenna_rows.insert(AntennaId(99), 1);
+        assert!(antenna_reads(&scan, &partitions, 1 << 20).is_err());
+
+        // Overflowing coefficients in save_workspace_bytes saturate cleanly.
+        let huge = super::PointingPlan {
+            gathered: (1, usize::MAX),
+            ..super::PointingPlan::default()
+        };
+        assert_eq!(huge.save_workspace_bytes(), usize::MAX);
     }
 }

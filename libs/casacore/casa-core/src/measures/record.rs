@@ -58,7 +58,12 @@ fn extract_quantity_value(rec: &RecordValue) -> Result<f64, MeasureError> {
     match rec.get("value") {
         Some(Value::Scalar(ScalarValue::Float64(v))) => Ok(*v),
         Some(Value::Scalar(ScalarValue::Float32(v))) => Ok(f64::from(*v)),
+        Some(Value::Scalar(ScalarValue::Int64(v))) => Ok(*v as f64),
         Some(Value::Scalar(ScalarValue::Int32(v))) => Ok(f64::from(*v)),
+        Some(Value::Scalar(ScalarValue::Int16(v))) => Ok(f64::from(*v)),
+        Some(Value::Scalar(ScalarValue::UInt32(v))) => Ok(f64::from(*v)),
+        Some(Value::Scalar(ScalarValue::UInt16(v))) => Ok(f64::from(*v)),
+        Some(Value::Scalar(ScalarValue::UInt8(v))) => Ok(f64::from(*v)),
         _ => Err(MeasureError::InvalidRecord {
             reason: "quantity sub-record missing 'value' field".to_owned(),
         }),
@@ -334,7 +339,7 @@ fn position_components(
     rec: &RecordValue,
 ) -> Result<(PositionRef, PositionComponents), MeasureError> {
     let type_str = extract_string(rec, "type")?;
-    if type_str != "position" {
+    if !type_str.eq_ignore_ascii_case("position") {
         return Err(MeasureError::InvalidRecord {
             reason: format!("expected type 'position', got '{type_str}'"),
         });
@@ -423,8 +428,17 @@ pub fn direction_to_record(dir: &MDirection) -> RecordValue {
 /// add any offset in the parent frame. Frame-dependent offset conversions
 /// return an error here because no frame is available.
 pub fn direction_from_record(rec: &RecordValue) -> Result<MDirection, MeasureError> {
+    read_direction_record(rec, 0)
+}
+
+fn read_direction_record(rec: &RecordValue, depth: usize) -> Result<MDirection, MeasureError> {
+    if depth > MAX_OFFSET_DEPTH {
+        return Err(MeasureError::InvalidRecord {
+            reason: "direction offsets are too deeply nested".into(),
+        });
+    }
     let type_str = extract_string(rec, "type")?;
-    if type_str != "direction" {
+    if !type_str.eq_ignore_ascii_case("direction") {
         return Err(MeasureError::InvalidRecord {
             reason: format!("expected type 'direction', got '{type_str}'"),
         });
@@ -440,13 +454,16 @@ pub fn direction_from_record(rec: &RecordValue) -> Result<MDirection, MeasureErr
                 reason: "direction offset must be a record".into(),
             });
         };
-        let offset = direction_from_record(offset)?.convert_to(refer, &super::MeasFrame::new())?;
+        let offset = read_direction_record(offset, depth + 1)?
+            .convert_to(refer, &super::MeasFrame::new())?;
         let a = direction.cosines();
         let b = offset.cosines();
-        return Ok(MDirection::from_cosines(
-            std::array::from_fn(|i| a[i] + b[i]),
-            refer,
-        ));
+        // MVDirection::adjust() maps a zero-norm sum (exact antipodes) to [0, 0, 1].
+        let mut sum = std::array::from_fn(|i| a[i] + b[i]);
+        if sum.iter().all(|v| v * v == 0.0) {
+            sum[2] = 1.0;
+        }
+        return Ok(MDirection::from_cosines(sum, refer));
     }
     Ok(direction)
 }
@@ -530,6 +547,15 @@ pub fn frequency_to_record(freq: &MFrequency) -> RecordValue {
 /// Deserialize a frequency-like quantity and recursively add any offset in
 /// its parent frame. Conversions requiring an unavailable frame return an error.
 pub fn frequency_from_record(rec: &RecordValue) -> Result<MFrequency, MeasureError> {
+    read_frequency_record(rec, 0)
+}
+
+fn read_frequency_record(rec: &RecordValue, depth: usize) -> Result<MFrequency, MeasureError> {
+    if depth > MAX_OFFSET_DEPTH {
+        return Err(MeasureError::InvalidRecord {
+            reason: "frequency offsets are too deeply nested".into(),
+        });
+    }
     let (refer, m0) = spectral_m0(rec, "frequency")?;
     let quantity = scalar_quantity(m0)?;
     let mut hz = crate::quanta::casacore::frequency_hz(&quantity).ok_or_else(|| {
@@ -543,7 +569,7 @@ pub fn frequency_from_record(rec: &RecordValue) -> Result<MFrequency, MeasureErr
                 reason: "frequency offset must be a record".into(),
             });
         };
-        hz += frequency_from_record(offset)?
+        hz += read_frequency_record(offset, depth + 1)?
             .convert_to(refer, &super::MeasFrame::new())?
             .hz();
     }
@@ -907,5 +933,108 @@ mod tests {
             Value::Scalar(ScalarValue::String("direction".to_owned())),
         )]);
         assert!(epoch_from_record(&rec).is_err());
+    }
+
+    #[test]
+    fn direction_and_frequency_records_reject_excessive_offset_depth() {
+        use crate::measures::frequency::FrequencyRef;
+
+        let mut dir = direction_to_record(&MDirection::from_angles(0.1, 0.2, DirectionRef::J2000));
+        let mut freq = frequency_to_record(&MFrequency::new(1.0e9, FrequencyRef::LSRK));
+        for _ in 0..130 {
+            let mut next_dir =
+                direction_to_record(&MDirection::from_angles(0.1, 0.2, DirectionRef::J2000));
+            next_dir.push(RecordField::new("offset", Value::Record(dir)));
+            dir = next_dir;
+
+            let mut next_freq = frequency_to_record(&MFrequency::new(1.0e9, FrequencyRef::LSRK));
+            next_freq.push(RecordField::new("offset", Value::Record(freq)));
+            freq = next_freq;
+        }
+        assert!(matches!(
+            direction_from_record(&dir),
+            Err(MeasureError::InvalidRecord { .. })
+        ));
+        assert!(matches!(
+            frequency_from_record(&freq),
+            Err(MeasureError::InvalidRecord { .. })
+        ));
+    }
+
+    #[test]
+    fn direction_and_position_records_accept_case_insensitive_types_and_integer_scalars() {
+        let dir_rec = RecordValue::new(vec![
+            RecordField::new("type", ScalarValue::String("Direction".into()).into()),
+            RecordField::new("refer", ScalarValue::String("AZELNE".into()).into()),
+            RecordField::new(
+                "m0",
+                RecordValue::new(vec![
+                    RecordField::new("value", ScalarValue::Int64(90).into()),
+                    RecordField::new("unit", ScalarValue::String("deg".into()).into()),
+                ])
+                .into(),
+            ),
+            RecordField::new(
+                "m1",
+                RecordValue::new(vec![
+                    RecordField::new("value", ScalarValue::UInt16(45).into()),
+                    RecordField::new("unit", ScalarValue::String("deg".into()).into()),
+                ])
+                .into(),
+            ),
+        ]);
+        let dir = direction_from_record(&dir_rec).unwrap();
+        assert_eq!(dir.refer(), DirectionRef::AZEL);
+        assert!((dir.longitude_rad() - std::f64::consts::FRAC_PI_2).abs() < 1e-14);
+        assert!((dir.latitude_rad() - std::f64::consts::FRAC_PI_4).abs() < 1e-14);
+
+        let pos_rec = RecordValue::new(vec![
+            RecordField::new("type", ScalarValue::String("Position".into()).into()),
+            RecordField::new("refer", ScalarValue::String("ITRF".into()).into()),
+            RecordField::new(
+                "m0",
+                RecordValue::new(vec![
+                    RecordField::new("value", ScalarValue::UInt32(6_371_000).into()),
+                    RecordField::new("unit", ScalarValue::String("m".into()).into()),
+                ])
+                .into(),
+            ),
+            RecordField::new(
+                "m1",
+                RecordValue::new(vec![
+                    RecordField::new("value", ScalarValue::Int16(0).into()),
+                    RecordField::new("unit", ScalarValue::String("m".into()).into()),
+                ])
+                .into(),
+            ),
+            RecordField::new(
+                "m2",
+                RecordValue::new(vec![
+                    RecordField::new("value", ScalarValue::UInt8(0).into()),
+                    RecordField::new("unit", ScalarValue::String("m".into()).into()),
+                ])
+                .into(),
+            ),
+        ]);
+        let pos = position_from_record(&pos_rec).unwrap();
+        assert_eq!(pos.values(), [6_371_000.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn direction_record_antipodal_offset_adjusts_to_north_pole() {
+        // CASA 6.7.7-19 me.measure: [1,0,0] + [-1,0,0] adjusts to [0,0,1] (lat = pi/2).
+        let cos_rec = |x: f64| {
+            RecordValue::new(vec![
+                RecordField::new("type", ScalarValue::String("direction".into()).into()),
+                RecordField::new("refer", ScalarValue::String("J2000".into()).into()),
+                RecordField::new("m0", quantity_record(x, "").into()),
+                RecordField::new("m1", quantity_record(0.0, "").into()),
+                RecordField::new("m2", quantity_record(0.0, "").into()),
+            ])
+        };
+        let mut rec = cos_rec(1.0);
+        rec.push(RecordField::new("offset", Value::Record(cos_rec(-1.0))));
+        let resolved = direction_from_record(&rec).unwrap();
+        assert_eq!(resolved.cosines(), [0.0, 0.0, 1.0]);
     }
 }

@@ -200,6 +200,12 @@ impl MRadialVelocity {
         target: RadialVelocityRef,
         frame: &MeasFrame,
     ) -> Result<MRadialVelocity, MeasureError> {
+        if !self.ms.is_finite() {
+            return Err(MeasureError::ModelError {
+                model: "radial_velocity",
+                reason: format!("non-finite radial velocity: {} m/s", self.ms),
+            });
+        }
         if self.refer == target {
             return Ok(self.clone());
         }
@@ -348,9 +354,21 @@ fn apply_rv_hop(
         }
     };
 
+    if !frame_beta.is_finite() || frame_beta.abs() >= 1.0 {
+        return Err(MeasureError::ModelError {
+            model: "radial_velocity",
+            reason: format!("invalid frame velocity beta {frame_beta} for {from} → {to}"),
+        });
+    }
     // Positive frame motion towards the source reduces its recession speed.
     // Converting through a frequency ratio loses small residuals near unity.
     let source_beta = ms / C_M_PER_S;
+    if !source_beta.is_finite() || source_beta.abs() > 1.0 {
+        return Err(MeasureError::ModelError {
+            model: "radial_velocity",
+            reason: format!("radial velocity {ms} m/s exceeds the speed of light"),
+        });
+    }
     Ok((source_beta - frame_beta) / (1.0 - source_beta * frame_beta) * C_M_PER_S)
 }
 
@@ -443,5 +461,64 @@ mod tests {
         assert_eq!(RadialVelocityRef::BARY.casacore_code(), 2);
         assert_eq!(RadialVelocityRef::TOPO.casacore_code(), 4);
         assert_eq!(RadialVelocityRef::CMB.casacore_code(), 7);
+    }
+
+    #[test]
+    fn radial_velocity_static_frames_match_casa_677() {
+        let dir = MDirection::from_angles(1.0, 0.5, DirectionRef::J2000);
+        let frame = MeasFrame::new().with_direction(dir);
+        let rv = MRadialVelocity::new(100_000.0, RadialVelocityRef::LSRK);
+        // CASA 6.7.7-19 me.measure(me.radialvelocity('LSRK', '100000m/s'), target)
+        for (target, expected_ms) in [
+            (RadialVelocityRef::LSRD, 100_522.336_473_876_58),
+            (RadialVelocityRef::BARY, 107_855.644_973_724_76),
+            (RadialVelocityRef::GALACTO, 158_584.645_674_982_2),
+            (RadialVelocityRef::LGROUP, 269_960.697_764_584_56),
+            (RadialVelocityRef::CMB, -28_653.077_424_850_715),
+        ] {
+            let converted = rv.convert_to(target, &frame).unwrap();
+            assert!(
+                (converted.ms() - expected_ms).abs() < 1e-6,
+                "{target}: got {}, expected {expected_ms}",
+                converted.ms()
+            );
+        }
+    }
+
+    #[test]
+    fn radial_velocity_rejects_non_finite_superluminal_and_superluminal_frame() {
+        use crate::measures::epoch::{EpochRef, MEpoch};
+        use crate::measures::position::MPosition;
+        use crate::measures::provider::test_measures;
+
+        let dir = MDirection::from_angles(0.0, 0.0, DirectionRef::J2000);
+        let frame = MeasFrame::new().with_direction(dir);
+        for bad in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            2.0 * C_M_PER_S,
+            -2.0 * C_M_PER_S,
+        ] {
+            assert!(
+                matches!(
+                    MRadialVelocity::new(bad, RadialVelocityRef::LSRK)
+                        .convert_to(RadialVelocityRef::BARY, &frame),
+                    Err(MeasureError::ModelError { .. })
+                ),
+                "expected ModelError for ms={bad}"
+            );
+        }
+
+        let superluminal_site = MeasFrame::new()
+            .with_measures(test_measures())
+            .with_epoch(MEpoch::from_mjd(59_000.0, EpochRef::UTC))
+            .with_position(MPosition::new_itrf(1.0e15, 0.0, 0.0))
+            .with_direction(MDirection::from_angles(1.0, 0.0, DirectionRef::APP));
+        assert!(matches!(
+            MRadialVelocity::new(0.0, RadialVelocityRef::GEO)
+                .convert_to(RadialVelocityRef::TOPO, &superluminal_site),
+            Err(MeasureError::ModelError { .. })
+        ));
     }
 }

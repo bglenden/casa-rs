@@ -294,7 +294,7 @@ impl MPosition {
                     Ok((_lon, lat, _h)) => lat,
                     Err(_) => {
                         // Fallback: geocentric latitude
-                        let r = (self.values[0].powi(2) + self.values[1].powi(2)).sqrt();
+                        let r = self.values[0].hypot(self.values[1]);
                         self.values[2].atan2(r)
                     }
                 }
@@ -311,7 +311,16 @@ impl MPosition {
     pub fn geocentric_latitude_rad(&self) -> f64 {
         let xyz = self.as_itrf();
         let r = (xyz[0] * xyz[0] + xyz[1] * xyz[1] + xyz[2] * xyz[2]).sqrt();
-        if r == 0.0 { 0.0 } else { (xyz[2] / r).asin() }
+        if r.is_finite() && r > 0.0 {
+            (xyz[2] / r).clamp(-1.0, 1.0).asin()
+        } else {
+            let rxy = xyz[0].hypot(xyz[1]);
+            if rxy == 0.0 && xyz[2] == 0.0 {
+                0.0
+            } else {
+                xyz[2].atan2(rxy)
+            }
+        }
     }
 
     /// Returns the ITRF (x, y, z) coordinates in metres.
@@ -344,9 +353,9 @@ impl MPosition {
     /// ```
     pub fn as_spherical(&self) -> (f64, f64, f64) {
         let [x, y, z] = self.as_itrf();
-        let r = (x * x + y * y + z * z).sqrt();
+        let rxy = x.hypot(y);
+        let r = rxy.hypot(z);
         let lon = y.atan2(x);
-        let rxy = (x * x + y * y).sqrt();
         let lat = z.atan2(rxy);
         (lon, lat, r)
     }
@@ -362,17 +371,41 @@ impl MPosition {
                 values: casacore_itrf_to_wgs84(self.values)?,
                 refer: PositionRef::WGS84,
             }),
-            (PositionRef::WGS84, PositionRef::ITRF) => Ok(MPosition {
-                values: casacore_wgs84_to_itrf(self.values[0], self.values[1], self.values[2]),
-                refer: PositionRef::ITRF,
-            }),
+            (PositionRef::WGS84, PositionRef::ITRF) => {
+                if !self.values.iter().all(|v| v.is_finite()) {
+                    return Err(MeasureError::ModelError {
+                        model: "ITRF",
+                        reason: "WGS84 position has non-finite coordinates".into(),
+                    });
+                }
+                let values = casacore_wgs84_to_itrf(self.values[0], self.values[1], self.values[2]);
+                if !values.iter().all(|v| v.is_finite()) {
+                    return Err(MeasureError::ModelError {
+                        model: "ITRF",
+                        reason: "converted ITRF position is non-finite".into(),
+                    });
+                }
+                Ok(MPosition {
+                    values,
+                    refer: PositionRef::ITRF,
+                })
+            }
             _ => unreachable!("only two position reference types exist"),
         }
     }
 }
 
 fn casacore_itrf_to_wgs84([x, y, z]: [f64; 3]) -> Result<[f64; 3], MeasureError> {
-    let radius = (x * x + y * y + z * z).sqrt();
+    const MAX_CASACORE_ITERS: usize = 64;
+
+    if ![x, y, z].iter().all(|v| v.is_finite()) {
+        return Err(MeasureError::ModelError {
+            model: "WGS84",
+            reason: "ITRF position has non-finite coordinates".into(),
+        });
+    }
+    let planar_radius = x.hypot(y);
+    let radius = planar_radius.hypot(z);
     if !radius.is_finite() {
         return Err(MeasureError::ModelError {
             model: "WGS84",
@@ -383,12 +416,12 @@ fn casacore_itrf_to_wgs84([x, y, z]: [f64; 3]) -> Result<[f64; 3], MeasureError>
     let mut latitude = if radius == 0.0 {
         0.0
     } else {
-        (z / radius).clamp(-1.0, 1.0).asin()
+        z.atan2(planar_radius)
     };
-    let planar_radius = radius * latitude.cos();
-    // For finite positions the iteration is monotone and bounded by ±π/2.
-    // Near the equatorial evolute convergence can take many steps.
-    loop {
+    // Match casacore MCPosition's fixed-point iteration where it converges
+    // rapidly, and fall back to convex bisection on [0, π/2] near the
+    // equatorial evolute cusp so extreme interior points cannot hang.
+    for _ in 0..MAX_CASACORE_ITERS {
         let previous = latitude;
         let sine = previous.sin();
         let normal_radius =
@@ -404,16 +437,65 @@ fn casacore_itrf_to_wgs84([x, y, z]: [f64; 3]) -> Result<[f64; 3], MeasureError>
             (axial / planar_radius).atan()
         };
         if (latitude - previous).abs() <= 1.0e-10 {
-            // Both ratios give the normal radius plus height. Near the poles,
-            // use the axial component to avoid dividing by a vanishing cosine.
-            let height = if z.abs() > planar_radius {
-                axial / latitude.sin()
+            // Both ratios give the normal radius plus height. Near the poles
+            // (including the geocenter where latitude = +π/2 and z = 0), use
+            // the axial component to avoid dividing by a vanishing cosine.
+            let (sin_lat, cos_lat) = latitude.sin_cos();
+            let height = if sin_lat.abs() > cos_lat.abs() {
+                axial / sin_lat
             } else {
-                planar_radius / latitude.cos()
+                planar_radius / cos_lat
             } - normal_radius;
+            if !height.is_finite() {
+                return Err(MeasureError::ModelError {
+                    model: "WGS84",
+                    reason: "converted WGS84 height is non-finite".into(),
+                });
+            }
             return Ok([longitude, latitude, height]);
         }
     }
+    // Fallback for slow convergence near the equatorial evolute cusp:
+    // F(phi) = r_xy*sin(phi) - |z|*cos(phi) - N(phi)*e^2*sin(phi)*cos(phi)
+    // divided by cos(phi) is strictly convex in u = tan(phi) on [0, inf) with
+    // F(0) <= 0 and F(pi/2) >= 0, so bisection on [0, pi/2] finds the unique
+    // geodetic latitude to 53-bit precision in 60 steps.
+    let abs_z = z.abs();
+    let (mut lo, mut hi) = (0.0_f64, std::f64::consts::FRAC_PI_2);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        let (sin_m, cos_m) = mid.sin_cos();
+        let n =
+            CASACORE_WGS84_A_M / (1.0 - CASACORE_WGS84_ECCENTRICITY_SQUARED * sin_m * sin_m).sqrt();
+        let residual = planar_radius * sin_m
+            - abs_z * cos_m
+            - n * CASACORE_WGS84_ECCENTRICITY_SQUARED * sin_m * cos_m;
+        if residual < 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let mut lat = 0.5 * (lo + hi);
+    if z < 0.0 {
+        lat = -lat;
+    }
+    let (sin_lat, cos_lat) = lat.sin_cos();
+    let normal_radius =
+        CASACORE_WGS84_A_M / (1.0 - CASACORE_WGS84_ECCENTRICITY_SQUARED * sin_lat * sin_lat).sqrt();
+    let axial = z + normal_radius * CASACORE_WGS84_ECCENTRICITY_SQUARED * sin_lat;
+    let height = if sin_lat.abs() > cos_lat.abs() {
+        axial / sin_lat
+    } else {
+        planar_radius / cos_lat
+    } - normal_radius;
+    if !height.is_finite() {
+        return Err(MeasureError::ModelError {
+            model: "WGS84",
+            reason: "converted WGS84 position is non-finite".into(),
+        });
+    }
+    Ok([longitude, lat, height])
 }
 
 fn casacore_wgs84_to_itrf(longitude_rad: f64, latitude_rad: f64, height_m: f64) -> [f64; 3] {
@@ -533,5 +615,91 @@ mod tests {
             .expect("VLA in catalog");
         assert_eq!(alma.refer(), PositionRef::WGS84);
         assert_eq!(vla.refer(), PositionRef::ITRF);
+    }
+
+    #[test]
+    fn itrf_to_wgs84_geocenter_and_poles_roundtrip() {
+        let b = CASACORE_WGS84_A_M * (1.0 - CASACORE_WGS84_FLATTENING);
+        let geocenter = MPosition::new_itrf(0.0, 0.0, 0.0)
+            .convert_to(PositionRef::WGS84)
+            .unwrap();
+        assert!((geocenter.values()[1] - std::f64::consts::FRAC_PI_2).abs() < 1e-15);
+        assert!(
+            (geocenter.values()[2] + b).abs() < 1e-6,
+            "geocenter height = {}, expected -b = {}",
+            geocenter.values()[2],
+            -b
+        );
+        let back = geocenter.convert_to(PositionRef::ITRF).unwrap();
+        for c in back.values() {
+            assert!(c.abs() < 1e-6, "geocenter roundtrip component {c}");
+        }
+
+        for sign in [-1.0, 1.0] {
+            let pole = MPosition::new_itrf(0.0, 0.0, sign * b)
+                .convert_to(PositionRef::WGS84)
+                .unwrap();
+            assert!((pole.values()[1] - sign * std::f64::consts::FRAC_PI_2).abs() < 1e-15);
+            assert!(
+                pole.values()[2].abs() < 1e-9,
+                "pole height = {}",
+                pole.values()[2]
+            );
+        }
+    }
+
+    #[test]
+    fn itrf_to_wgs84_evolute_cusp_and_extreme_vectors_avoid_hang_and_overflow() {
+        let cusp_x = CASACORE_WGS84_A_M * CASACORE_WGS84_ECCENTRICITY_SQUARED;
+        for xyz in [
+            [cusp_x, 0.0, 1.0e-4],
+            [cusp_x - 1.0, 0.0, 1.0e-3],
+            [1.0e200, 0.0, 0.0],
+        ] {
+            let pos = MPosition::new_itrf(xyz[0], xyz[1], xyz[2]);
+            let wgs = pos.convert_to(PositionRef::WGS84).unwrap();
+            assert!(
+                wgs.values().iter().all(|v| v.is_finite()),
+                "{xyz:?} -> {wgs:?}"
+            );
+            let back = wgs.convert_to(PositionRef::ITRF).unwrap();
+            let tol = (xyz[0].abs() * 1e-12).max(1e-6);
+            for i in 0..3 {
+                assert!(
+                    (back.values()[i] - xyz[i]).abs() < tol,
+                    "xyz={xyz:?} coord {i}: {} vs {}",
+                    back.values()[i],
+                    xyz[i]
+                );
+            }
+        }
+
+        let tiny = MPosition::new_itrf(0.0, 0.0, 1.0e-200);
+        assert!((tiny.geocentric_latitude_rad() - std::f64::consts::FRAC_PI_2).abs() < 1e-15);
+        assert_eq!(tiny.as_spherical().2, 1.0e-200);
+        let huge = MPosition::new_itrf(0.0, 0.0, 1.0e200);
+        assert!((huge.geocentric_latitude_rad() - std::f64::consts::FRAC_PI_2).abs() < 1e-15);
+        assert_eq!(huge.as_spherical().2, 1.0e200);
+        let tiny_wgs = MPosition::from_wgs84_vector([1.0e-200, 0.0, 0.0]);
+        assert_eq!(tiny_wgs.values()[1], 0.0);
+        assert_eq!(tiny_wgs.values()[2], 1.0e-200);
+    }
+
+    #[test]
+    fn position_convert_rejects_non_finite_coordinates() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(
+                MPosition::new_itrf(bad, 0.0, 0.0).convert_to(PositionRef::WGS84),
+                Err(MeasureError::ModelError { .. })
+            ));
+            assert!(matches!(
+                MPosition::new_wgs84(0.0, 0.0, bad).convert_to(PositionRef::ITRF),
+                Err(MeasureError::ModelError { .. })
+            ));
+            assert!(matches!(
+                MPosition::new_wgs84(bad, 0.0, 0.0).convert_to(PositionRef::ITRF),
+                Err(MeasureError::ModelError { .. })
+            ));
+        }
     }
 }

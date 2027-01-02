@@ -23,7 +23,7 @@ use casa_tables::{ColumnSchema, RowRange, Table, TableInfo, TableOptions, TableS
 
 use super::Loss;
 use crate::ephemeris::AU_METRES;
-use crate::observation_io::update::storage;
+use crate::observation_io::update::{request_error, storage};
 use crate::schema::SubtableId;
 use crate::{MeasurementSet, MsError};
 
@@ -123,24 +123,42 @@ struct TableGrid {
 /// most [`MOST_ROWS`] rows.
 fn table_grid(ephemeris: &FieldEphemeris) -> Option<TableGrid> {
     let times = ephemeris.times_mjd();
+    if times.len() < 2 {
+        return None;
+    }
     let first = times[0];
     let smallest = times
         .windows(2)
         .map(|pair| pair[1] - pair[0])
         .fold(f64::INFINITY, f64::min);
+    if !(smallest.is_finite() && smallest > 0.0) {
+        return None;
+    }
     // The step from the whole span, which rounding disturbs least.
-    let span = ((times[times.len() - 1] - first) / smallest).round();
+    let total_span = times[times.len() - 1] - first;
+    let span = (total_span / smallest).round();
     if !(span.is_finite() && span >= 1.0 && span < MOST_ROWS as f64) {
         return None;
     }
-    let step = (times[times.len() - 1] - first) / span;
+    let step = total_span / span;
+    if !(step.is_finite() && step > 0.0 && (first - step).is_finite()) {
+        return None;
+    }
     let mut rows = vec![None; span as usize + 1];
     for (sample, time) in times.iter().enumerate() {
         let row = ((time - first) / step).round();
-        if (time - (first + row * step)).abs() > SPACING_TOLERANCE_DAYS {
+        if !(row.is_finite() && row >= 0.0 && row <= span) {
             return None;
         }
-        rows[row as usize] = Some(sample);
+        let delta = (time - (first + row * step)).abs();
+        if !delta.is_finite() || delta > SPACING_TOLERANCE_DAYS {
+            return None;
+        }
+        let row_idx = row as usize;
+        if rows[row_idx].is_some() {
+            return None;
+        }
+        rows[row_idx] = Some(sample);
     }
     Some(TableGrid { step, rows })
 }
@@ -183,25 +201,27 @@ fn table_row(ephemeris: &FieldEphemeris, mjd: f64, sample: Option<usize>) -> Opt
         None => {
             let at = ephemeris.sample(mjd)?;
             let [x, y, z] = at.position_m;
-            let distance = (x * x + y * y + z * z).sqrt();
+            let xy = x.hypot(y);
+            let distance = xy.hypot(z);
+            if !(distance.is_finite() && distance > 0.0) {
+                return None;
+            }
             (
                 mjd,
-                [
-                    y.atan2(x).rem_euclid(std::f64::consts::TAU),
-                    (z / distance).asin(),
-                ],
+                [y.atan2(x).rem_euclid(std::f64::consts::TAU), z.atan2(xy)],
                 distance,
                 at.radial_velocity_m_s,
             )
         }
     };
-    Some([
+    let row = [
         time,
         ra.to_degrees(),
         dec.to_degrees(),
         distance / AU_METRES,
-        velocity * 86_400.0 / AU_METRES,
-    ])
+        velocity * (86_400.0 / AU_METRES),
+    ];
+    row.iter().all(|v| v.is_finite()).then_some(row)
 }
 
 /// Give `ms`'s `FIELD` rows (one per catalogue field, in order) the
@@ -229,13 +249,13 @@ pub(super) fn mark_fields(
         .map_err(storage)?;
     for (row, id) in ids.iter().enumerate() {
         if let Some(id) = id {
+            let ephemeris_id =
+                i32::try_from(*id).map_err(|_| request_error("EPHEMERIS_ID overflows i32"))?;
             field
                 .fill_column_range(
                     "EPHEMERIS_ID",
                     RowRange::new(row, row + 1),
-                    Value::Scalar(ScalarValue::Int32(
-                        i32::try_from(*id).expect("few ephemerides"),
-                    )),
+                    Value::Scalar(ScalarValue::Int32(ephemeris_id)),
                 )
                 .map_err(storage)?;
         }
@@ -261,7 +281,13 @@ pub(super) fn tables_bytes(catalogue: &Catalogue) -> usize {
             } else {
                 0
             };
-            Some(grid.rows.len() * (ROW_BYTES + extra + size_of::<Option<usize>>()))
+            Some(
+                grid.rows.len().saturating_mul(
+                    ROW_BYTES
+                        .saturating_add(extra)
+                        .saturating_add(size_of::<Option<usize>>()),
+                ),
+            )
         })
         .max()
         .unwrap_or(0)
@@ -340,7 +366,11 @@ fn write_table(
                         what: "writing an MSv2 disk centre outside its samples",
                     })?,
             };
-            Some(pair.map(f64::to_degrees))
+            let degrees = pair.map(f64::to_degrees);
+            if !degrees.iter().all(|v| v.is_finite()) {
+                return Err(request_error("ephemeris disk angle is not finite"));
+            }
+            Some(degrees)
         } else {
             None
         };
@@ -365,7 +395,12 @@ fn write_table(
     let stamp = measures_date(creation_date);
     let posrefsys = match ephemeris.frame() {
         DirectionRef::J2000 => "ICRF/J2000.0",
-        _ => "ICRF/ICRS",
+        DirectionRef::ICRS => "ICRF/ICRS",
+        _ => {
+            return Err(ObservationError::Unsupported {
+                what: "writing an MSv2 ephemeris in a frame other than ICRS or J2000",
+            });
+        }
     };
     for (keyword, value) in [
         ("VS_CREATE", string(&stamp)),
@@ -458,6 +493,51 @@ mod tests {
         let mut uneven = even;
         uneven[2] += 10.0 / 86_400.0;
         assert!(table_grid(&ephemeris(uneven)).is_none());
+    }
+
+    #[test]
+    fn table_grid_rejects_slot_collision_and_non_finite_mjd0() {
+        // Gaps 1.70e-10, 1.00e-10, 1.79e-10 -> smallest=1.00e-10, span=4, step=1.1225e-10:
+        // samples 1 and 2 both round to slot 2 within SPACING_TOLERANCE_DAYS and must be rejected.
+        let colliding = FieldEphemeris::new(
+            "Colliding",
+            vec![0.0, 1.70e-10, 2.70e-10, 4.49e-10],
+            vec![[0.0, 0.0]; 4],
+            DirectionRef::ICRS,
+            vec![1.0e8; 4],
+            (vec![0.0; 4], RadialVelocityRef::GEO),
+        )
+        .expect("colliding");
+        assert!(table_grid(&colliding).is_none());
+
+        // MJD0 = first - step overflows to -inf.
+        let extreme = FieldEphemeris::new(
+            "Extreme",
+            vec![-f64::MAX, -f64::MAX * 0.5],
+            vec![[0.0, 0.0]; 2],
+            DirectionRef::ICRS,
+            vec![1.0e8; 2],
+            (vec![0.0; 2], RadialVelocityRef::GEO),
+        )
+        .expect("extreme");
+        assert!(table_grid(&extreme).is_none());
+    }
+
+    #[test]
+    fn table_row_handles_poles_large_distance_and_large_velocity() {
+        let pole = FieldEphemeris::new(
+            "Pole",
+            vec![60_000.0, 60_002.0],
+            vec![[0.0, std::f64::consts::FRAC_PI_2]; 2],
+            DirectionRef::J2000,
+            vec![1.0e160, 1.0e160],
+            (vec![1.0e306, 1.0e306], RadialVelocityRef::GEO),
+        )
+        .expect("pole");
+        let row = table_row(&pole, 60_001.0, None).expect("interpolated pole");
+        assert!(row.iter().all(|v| v.is_finite()), "got {row:?}");
+        assert!((row[2] - 90.0).abs() < 1e-12);
+        assert!((row[3] - 1.0e160 / AU_METRES).abs() / (1.0e160 / AU_METRES) < 1e-12);
     }
 
     #[test]

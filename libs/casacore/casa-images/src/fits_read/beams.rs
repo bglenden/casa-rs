@@ -16,7 +16,25 @@ pub(super) fn read_beams(
     if primary.header.get("CASAMBM") != Some(&casa_coordinates::FitsValue::Logical(true)) {
         return Ok(None);
     }
-    let fits = &mut primary.fits;
+    let primary_hdu = primary.hdu.number;
+    let result = read_beams_inner(&mut primary.fits);
+    let restore = primary
+        .fits
+        .hdu(primary_hdu)
+        .map(|_| ())
+        .map_err(|error| ImageError::Io(error.to_string()));
+    match result {
+        Ok(value) => {
+            restore?;
+            Ok(value)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn read_beams_inner(
+    fits: &mut fitsio::FitsFile,
+) -> Result<Option<(ImageBeamSet, RecordValue)>, ImageError> {
     let count = fits
         .num_hdus()
         .map_err(|error| ImageError::Io(error.to_string()))?;
@@ -55,7 +73,10 @@ pub(super) fn read_beams(
             let unit = hdu
                 .read_key::<String>(fits, &format!("TUNIT{}", column + 1))
                 .map_err(|error| ImageError::Io(error.to_string()))?;
-            Unit::new(unit.trim()).map_err(|error| ImageError::InvalidMetadata(error.to_string()))
+            let trimmed = unit.trim();
+            Unit::new(trimmed)
+                .or_else(|_| Unit::new(&casa_coordinates::fits::canonical_unit_name(trimmed)))
+                .map_err(|error| ImageError::InvalidMetadata(error.to_string()))
         });
         let [major_unit, minor_unit, angle_unit] = units;
         let (major_unit, minor_unit, angle_unit) = (major_unit?, minor_unit?, angle_unit?);
@@ -74,10 +95,23 @@ pub(super) fn read_beams(
         let polarization = hdu
             .read_col::<i32>(fits, "POL")
             .map_err(|error| ImageError::Io(error.to_string()))?;
+        if major.len() != num_rows
+            || minor.len() != num_rows
+            || angle.len() != num_rows
+            || channel.len() != num_rows
+            || polarization.len() != num_rows
+        {
+            return Err(ImageError::InvalidMetadata(
+                "FITS BEAMS columns must have one scalar value per row".into(),
+            ));
+        }
+        let mut seen = Vec::new();
+        seen.try_reserve_exact(size)
+            .map_err(|_| ImageError::InvalidMetadata("FITS BEAMS table is too large".into()))?;
+        seen.resize(size, false);
         let mut beams =
             ImageBeamSet::with_shape(channels, stokes, GaussianBeam::new(0.0, 0.0, 0.0));
         let mut records = RecordValue::default();
-        let mut seen = vec![false; size];
         for row in 0..num_rows {
             let chan = usize::try_from(channel[row]).unwrap_or(usize::MAX);
             let pol = usize::try_from(polarization[row]).unwrap_or(usize::MAX);

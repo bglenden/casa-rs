@@ -6,9 +6,11 @@ use std::collections::BTreeMap;
 use casa_core::measures::direction::{DirectionRef, MDirection};
 use casa_core::measures::{EpochRef, MEpoch, MeasFrame};
 
-use crate::derived::engine::{MsCalEngine, detect_epoch_reference};
+use crate::MsError;
+use crate::derived::engine::MsCalEngine;
 
-use super::{MsPointing, MsResult};
+use super::super::metadata_measure::epoch_reference;
+use super::{MsPointing, MsResult, ensure_finite};
 
 #[derive(Clone, Copy)]
 struct PointingSample {
@@ -22,6 +24,11 @@ struct AntennaPointings {
     samples: Vec<PointingSample>,
     last: usize,
     curve: Option<PointingCurve>,
+}
+
+fn checked_antenna_index(antenna: i32) -> MsResult<usize> {
+    usize::try_from(antenna)
+        .map_err(|_| MsError::InvalidInput(format!("Negative antenna ID {antenna}")))
 }
 
 impl MsPointing<'_> {
@@ -39,11 +46,14 @@ impl MsPointing<'_> {
         let Some(&(first_antenna, first_time)) = requests.first() else {
             return Ok(Vec::new());
         };
-        let pointing_reference = detect_epoch_reference(self.table(), "TIME", EpochRef::UTC);
         let mut antennas = requests
             .iter()
-            .map(|&(id, _)| (id, Vec::new()))
-            .collect::<BTreeMap<_, _>>();
+            .map(|&(id, time)| {
+                checked_antenna_index(id)?;
+                ensure_finite(time, "POINTING request time")?;
+                Ok((id, Vec::new()))
+            })
+            .collect::<MsResult<BTreeMap<_, _>>>()?;
         let mut shared = Vec::new();
         let mut sample_counts = BTreeMap::<_, usize>::new();
         for row in 0..self.row_count() {
@@ -55,19 +65,24 @@ impl MsPointing<'_> {
                 antennas.get_mut(&antenna)
             };
             if let Some(samples) = samples {
-                let time = self.f64(row, "TIME")?;
+                let raw_time = ensure_finite(self.f64(row, "TIME")?, "POINTING TIME")?;
+                let pointing_reference = epoch_reference(self.table(), "TIME", row, 0)?;
                 let time = if pointing_reference == EpochRef::UTC {
-                    time
+                    raw_time
                 } else {
                     let antenna = if antenna == -1 {
                         first_antenna
                     } else {
                         antenna
                     };
-                    let frame = engine.antenna_frame(first_time, antenna as usize)?;
-                    utc_seconds(time, pointing_reference, &frame)?
+                    let frame =
+                        engine.antenna_frame(first_time, checked_antenna_index(antenna)?)?;
+                    ensure_finite(
+                        utc_seconds(raw_time, pointing_reference, &frame)?,
+                        "POINTING UTC TIME",
+                    )?
                 };
-                let interval = self.f64(row, "INTERVAL")?;
+                let interval = ensure_finite(self.f64(row, "INTERVAL")?, "POINTING INTERVAL")?;
                 let direction = self.read_direction(row, None)?;
                 samples.push((time, interval, direction));
             }
@@ -110,8 +125,11 @@ impl MsPointing<'_> {
             .iter()
             .map(|&(antenna, time)| {
                 let (samples, curve, linear) = &curves[&antenna];
-                let frame = engine.antenna_frame(time, antenna as usize)?;
-                let time = utc_seconds(time, engine.time_reference(), &frame)?;
+                let frame = engine.antenna_frame(time, checked_antenna_index(antenna)?)?;
+                let time = ensure_finite(
+                    utc_seconds(time, engine.time_reference(), &frame)?,
+                    "UTC time",
+                )?;
                 let index = samples.partition_point(|&(epoch, _, _)| epoch < time);
                 let direction = if let Some((_, _, direction)) = samples
                     .get(index)
@@ -137,12 +155,16 @@ impl MsPointing<'_> {
                             left_lat + part * (right_lat - left_lat),
                         )
                     } else {
-                        let [lon, lat] = curve.at(time).expect("interior pointing sample");
+                        let [lon, lat] = curve.at(time).ok_or_else(|| {
+                            MsError::InvalidInput(format!(
+                                "Cannot interpolate pointing for antenna {antenna} at time {time}"
+                            ))
+                        })?;
                         (lon, lat)
                     };
                     MDirection::from_angles(lon, lat, left.2.refer())
                 } else {
-                    return Err(crate::MsError::InvalidInput(format!(
+                    return Err(MsError::InvalidInput(format!(
                         "No pointing for antenna {antenna}"
                     )));
                 };
@@ -169,14 +191,23 @@ impl MsPointing<'_> {
     ) -> MsResult<Vec<Option<MDirection>>> {
         let mut antennas: BTreeMap<_, _> = requests
             .iter()
-            .map(|&(antenna, _, _)| (antenna, AntennaPointings::default()))
-            .collect();
+            .map(|&(antenna, time, interval)| {
+                if convert_first.is_some() {
+                    checked_antenna_index(antenna)?;
+                }
+                ensure_finite(time, "POINTING request time")?;
+                ensure_finite(interval, "POINTING request interval")?;
+                Ok((antenna, AntennaPointings::default()))
+            })
+            .collect::<MsResult<_>>()?;
         for row in 0..self.row_count() {
             if let Some(antenna) = antennas.get_mut(&self.i32(row, "ANTENNA_ID")?) {
+                let time = ensure_finite(self.f64(row, "TIME")?, "POINTING TIME")?;
+                let interval = ensure_finite(self.f64(row, "INTERVAL")?, "POINTING INTERVAL")?;
                 antenna.samples.push(PointingSample {
                     row,
-                    time: self.f64(row, "TIME")?,
-                    interval: self.f64(row, "INTERVAL")?,
+                    time,
+                    interval,
                 });
             }
         }
@@ -197,9 +228,17 @@ impl MsPointing<'_> {
                     if let Some(direction) = directions.get(&sample.row) {
                         return Ok(MDirection::clone(direction));
                     }
-                    let mut direction = self.read_direction_column(sample.row, column, None)?;
+                    let target_col = if column != "DIRECTION"
+                        && !self.table().is_cell_defined(sample.row, column)?
+                    {
+                        "DIRECTION"
+                    } else {
+                        column
+                    };
+                    let mut direction = self.read_direction_column(sample.row, target_col, None)?;
                     if let Some((engine, target)) = convert_first {
-                        let frame = engine.antenna_frame(sample.time, id as usize)?;
+                        let frame =
+                            engine.antenna_frame(sample.time, checked_antenna_index(id)?)?;
                         direction = direction.convert_to(target, &frame)?;
                     }
                     directions.insert(sample.row, direction.clone());
@@ -284,6 +323,9 @@ struct PointingCurve {
 
 impl PointingCurve {
     fn new(mut knots: Vec<(f64, [f64; 2])>) -> Self {
+        knots.retain(|(time, angles)| {
+            time.is_finite() && angles[0].is_finite() && angles[1].is_finite()
+        });
         knots.sort_by(|left, right| left.0.total_cmp(&right.0));
         knots.dedup_by(|left, right| left.0 == right.0);
         let mut second_derivatives = vec![[0.; 2]; knots.len()];
@@ -291,6 +333,7 @@ impl PointingCurve {
         // more pointings. The shorter curve has zero second derivatives.
         if knots.len() >= 4 {
             let mut upper = vec![0.; knots.len()];
+            let mut valid = true;
             for index in 1..knots.len() - 1 {
                 let (earlier, prev) = knots[index - 1];
                 let (time, middle) = knots[index];
@@ -298,18 +341,32 @@ impl PointingCurve {
                 let left = time - earlier;
                 let right = later - time;
                 let pivot = 2. * (left + right) - left * upper[index - 1];
+                if !left.is_finite() || !right.is_finite() || !pivot.is_finite() || pivot == 0.0 {
+                    valid = false;
+                    break;
+                }
                 upper[index] = right / pivot;
                 second_derivatives[index] = std::array::from_fn(|axis| {
                     let slopes =
                         (next[axis] - middle[axis]) / right - (middle[axis] - prev[axis]) / left;
                     (6. * slopes - left * second_derivatives[index - 1][axis]) / pivot
                 });
-            }
-            for index in (1..knots.len() - 1).rev() {
-                let next = second_derivatives[index + 1];
-                for (current, next) in second_derivatives[index].iter_mut().zip(next) {
-                    *current -= upper[index] * next;
+                if !second_derivatives[index][0].is_finite()
+                    || !second_derivatives[index][1].is_finite()
+                {
+                    valid = false;
+                    break;
                 }
+            }
+            if valid {
+                for index in (1..knots.len() - 1).rev() {
+                    let next = second_derivatives[index + 1];
+                    for (current, next) in second_derivatives[index].iter_mut().zip(next) {
+                        *current -= upper[index] * next;
+                    }
+                }
+            } else {
+                second_derivatives.fill([0.0; 2]);
             }
         }
         Self {
@@ -319,7 +376,7 @@ impl PointingCurve {
     }
 
     fn at(&self, epoch: f64) -> Option<[f64; 2]> {
-        if self.knots.len() < 2 {
+        if !epoch.is_finite() || self.knots.len() < 2 {
             return None;
         }
         let left = self
@@ -330,14 +387,95 @@ impl PointingCurve {
         let (start, first) = self.knots[left];
         let (end, last) = self.knots[left + 1];
         let width = end - start;
+        if !width.is_finite() || width <= 0.0 {
+            return None;
+        }
         let b = (epoch - start) / width;
         let a = 1. - b;
-        let cubic = |weight: f64| (weight.powi(3) - weight) * width * width / 6.;
-        Some(std::array::from_fn(|axis| {
+        let cubic_term = |weight: f64, sd: f64| {
+            if sd == 0.0 {
+                0.0
+            } else {
+                ((weight.powi(3) - weight) / 6.) * width * (width * sd)
+            }
+        };
+        let result = std::array::from_fn(|axis| {
             a * first[axis]
                 + b * last[axis]
-                + cubic(a) * self.second_derivatives[left][axis]
-                + cubic(b) * self.second_derivatives[left + 1][axis]
-        }))
+                + cubic_term(a, self.second_derivatives[left][axis])
+                + cubic_term(b, self.second_derivatives[left + 1][axis])
+        });
+        (result[0].is_finite() && result[1].is_finite()).then_some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::column_def::build_table_schema;
+    use crate::schema;
+    use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
+    use casa_tables::Table;
+    use ndarray::ArrayD;
+
+    #[test]
+    fn pointing_curve_handles_nonfinite_and_wide_spacing_without_nan() {
+        let curve = PointingCurve::new(vec![
+            (0.0, [0.0, 0.0]),
+            (1e200, [1.0, 0.5]),
+            (f64::NAN, [9.0, 9.0]),
+        ]);
+        assert!(curve.at(f64::NAN).is_none());
+        let mid = curve.at(0.5e200).unwrap();
+        assert!((mid[0] - 0.5).abs() < 1e-12);
+        assert!((mid[1] - 0.25).abs() < 1e-12);
+
+        // Extreme knot separation that overflows tridiagonal pivots degrades to finite linear segments.
+        let wide = PointingCurve::new(vec![
+            (-1e308, [0.0, 0.0]),
+            (0.0, [0.2, 0.1]),
+            (1e308, [0.4, 0.2]),
+            (1.5e308, [0.5, 0.25]),
+        ]);
+        let sample = wide.at(0.5e308).unwrap();
+        assert!(sample[0].is_finite() && sample[1].is_finite());
+        assert!(checked_antenna_index(-1).is_err());
+    }
+
+    #[test]
+    fn single_dish_directions_rejects_nonfinite_and_falls_back_on_undefined_target() {
+        let schema = build_table_schema(schema::pointing::REQUIRED_COLUMNS).unwrap();
+        let mut table = Table::with_schema(schema);
+        let dir = ArrayValue::Float64(ArrayD::from_shape_vec(vec![2, 1], vec![0.4, 0.2]).unwrap());
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("ANTENNA_ID", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("DIRECTION", Value::Array(dir)),
+                RecordField::new("INTERVAL", Value::Scalar(ScalarValue::Float64(10.0))),
+                RecordField::new("NAME", Value::Scalar(ScalarValue::String("P0".into()))),
+                RecordField::new("NUM_POLY", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(100.0))),
+                RecordField::new("TIME_ORIGIN", Value::Scalar(ScalarValue::Float64(100.0))),
+                RecordField::new("TRACKING", Value::Scalar(ScalarValue::Bool(true))),
+            ]))
+            .unwrap();
+
+        let pointing = MsPointing::new(&table);
+        let res = pointing
+            .single_dish_directions(&[(0, 100.0, 10.0)], "TARGET", None)
+            .unwrap();
+        let (lon, lat) = res[0].as_ref().unwrap().as_angles();
+        assert!((lon - 0.4).abs() < 1e-12 && (lat - 0.2).abs() < 1e-12);
+
+        assert!(
+            pointing
+                .single_dish_directions(&[(0, f64::NAN, 10.0)], "DIRECTION", None)
+                .is_err()
+        );
+        assert!(
+            pointing
+                .single_dish_directions(&[(0, 100.0, f64::INFINITY)], "DIRECTION", None)
+                .is_err()
+        );
     }
 }

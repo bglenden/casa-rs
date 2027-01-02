@@ -9,10 +9,10 @@
 use casa_core::{ArrayValue, ScalarValue};
 use casa_tables::Table;
 
-use crate::error::MsResult;
+use crate::error::{MsError, MsResult};
 use crate::schema::SubtableId;
 use crate::subtables::{
-    SubTable, get_array, get_bool, get_f64, get_i32, get_string, set_array, set_scalar,
+    SubTable, get_array, get_bool, get_f64, get_i32, get_string, has_column, set_array, set_scalar,
 };
 
 /// Read-only typed wrapper for the FIELD subtable.
@@ -78,11 +78,17 @@ impl<'a> MsField<'a> {
 
     /// FIELD-linked ephemeris identifier, when the optional column is present.
     pub fn ephemeris_id(&self, row: usize) -> MsResult<Option<i32>> {
-        let present = self
-            .table
-            .schema()
-            .is_some_and(|schema| schema.contains_column("EPHEMERIS_ID"));
-        if !present || !self.table.is_cell_defined(row, "EPHEMERIS_ID")? {
+        if !has_column(self.table, "EPHEMERIS_ID") {
+            if row >= self.row_count() {
+                return Err(MsError::InvalidIndex {
+                    context: "EPHEMERIS_ID".into(),
+                    index: row,
+                    max: self.row_count(),
+                });
+            }
+            return Ok(None);
+        }
+        if !self.table.is_cell_defined(row, "EPHEMERIS_ID")? {
             return Ok(None);
         }
         get_i32(self.table, row, "EPHEMERIS_ID").map(Some)
@@ -213,5 +219,34 @@ mod tests {
         assert_eq!(field.num_poly(0).unwrap(), 0);
         assert_eq!(field.source_id(0).unwrap(), 0);
         assert!(!field.flag_row(0).unwrap());
+    }
+
+    #[test]
+    fn ephemeris_id_rejects_out_of_bounds_when_column_absent() {
+        let mut table = make_field_table();
+        let dir = make_dir_array(1.0, 0.5);
+        let row = RecordValue::new(vec![
+            RecordField::new("CODE", Value::Scalar(ScalarValue::String("T".to_string()))),
+            RecordField::new("DELAY_DIR", Value::Array(dir.clone())),
+            RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            RecordField::new("NAME", Value::Scalar(ScalarValue::String("F0".to_string()))),
+            RecordField::new("NUM_POLY", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("PHASE_DIR", Value::Array(dir.clone())),
+            RecordField::new("REFERENCE_DIR", Value::Array(dir)),
+            RecordField::new("SOURCE_ID", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(4.8e9))),
+        ]);
+        table.add_row(row).unwrap();
+        let field = MsField::new(&table);
+        assert_eq!(field.ephemeris_id(0).unwrap(), None);
+        assert!(matches!(
+            field.ephemeris_id(1),
+            Err(MsError::InvalidIndex {
+                index: 1,
+                max: 1,
+                ..
+            })
+        ));
+        assert!(field.metadata_radial_velocity_at_seconds(1, 0.0).is_err());
     }
 }

@@ -22,9 +22,7 @@
 //!
 //! The unit after a value is checked with this crate's unit parser and named
 //! as casacore's `Unit` names it (`" MHz"` becomes `MHz`, `km s-1` becomes
-//! `km.s-1`). casacore's unit grammar is wider than the parser's in a few
-//! corners (`h:`, a leading digit or repeated signs before a unit); those
-//! strings are rejected here.
+//! `km.s-1`).
 //!
 //! Other readers in the workspace parse subsets of these forms for their own
 //! inputs: `parse_sexagesimal` in casa-imaging's phase-centre
@@ -162,6 +160,12 @@ pub fn unique_prefix_index(input: &str, names: &[&str]) -> Option<usize> {
 /// by name this way, so `ALM` and `ALMAX` are `ALMA`, and `VL` is neither
 /// `VLA` nor `VLBA`. Spaces are part of a name: `ALMA ` agrees with `ALMA`
 /// over its four characters, ` ALMA` does not.
+///
+/// Matching casacore's `MUString::minimaxNC`, an empty `input` shares a
+/// zero-byte prefix with every entry, so it returns `Some(0)` when
+/// `items.len() == 1` and `None` when `items.len() != 1` (unless an entry is
+/// itself empty). Callers that reject empty queries on single-entry catalogs
+/// should guard `input.is_empty()` explicitly.
 pub fn unique_prefix_position<T>(
     input: &str,
     items: &[T],
@@ -338,7 +342,7 @@ enum TimeRead {
 /// casacore's `MVTime::read` in days.
 fn read_time(mut cursor: Cursor<'_>, now_mjd: f64) -> TimeRead {
     let sign = cursor.get_sign();
-    let days = if cursor.t_skip_string_nc("today")
+    let fraction = if cursor.t_skip_string_nc("today")
         || cursor.t_skip_string_nc("now")
         || cursor.test_char(b'/')
     {
@@ -346,17 +350,33 @@ fn read_time(mut cursor: Cursor<'_>, now_mjd: f64) -> TimeRead {
             let Some(fraction) = read_day_fraction(&mut cursor, true) else {
                 return TimeRead::NoMatch;
             };
-            fraction + f64::from(now_mjd as i32)
+            Some(fraction)
         } else {
-            now_mjd
+            None
         }
     } else {
         return read_calendar(&mut cursor, sign);
     };
-    if cursor.at_end() {
-        TimeRead::Days(days * sign)
+    if !cursor.at_end() {
+        return TimeRead::NoMatch;
+    }
+    if !now_mjd.is_finite() {
+        return TimeRead::Overflow;
+    }
+    let days = match fraction {
+        Some(fraction) => {
+            if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&now_mjd.trunc()) {
+                return TimeRead::Overflow;
+            }
+            fraction + f64::from(now_mjd as i32)
+        }
+        None => now_mjd,
+    };
+    let signed = days * sign;
+    if signed.is_finite() {
+        TimeRead::Days(signed)
     } else {
-        TimeRead::NoMatch
+        TimeRead::Overflow
     }
 }
 
@@ -693,3 +713,26 @@ impl<'a> Cursor<'a> {
 #[cfg(test)]
 #[path = "read_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn today_and_now_reject_non_finite_or_out_of_range_clock() {
+        for clock in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for text in ["today", "now", "today/12:00", "now 06:00", "/12:00"] {
+                let err = Quantity::read_at(text, clock).expect_err(text);
+                assert_eq!(err.input(), text);
+            }
+        }
+        // Out-of-i32-range finite clock cannot add a day fraction via i32 truncation.
+        for text in ["today/12:00", "/12:00"] {
+            let err = Quantity::read_at(text, 1.0e20).expect_err(text);
+            assert_eq!(err.input(), text);
+        }
+        // Unrelated non-time inputs still read normally even if now_mjd is NaN.
+        let freq = Quantity::read_at("1.4GHz", f64::NAN).unwrap();
+        assert_eq!((freq.value(), freq.unit().name()), (1.4, "GHz"));
+    }
+}

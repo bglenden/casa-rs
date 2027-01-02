@@ -209,13 +209,38 @@ impl MDoppler {
         target: DopplerRef,
         _frame: &MeasFrame,
     ) -> Result<MDoppler, MeasureError> {
+        if !self.value.is_finite() {
+            return Err(MeasureError::ModelError {
+                model: "Doppler",
+                reason: format!("non-finite {} Doppler value: {}", self.refer, self.value),
+            });
+        }
         if self.refer == target {
             return Ok(self.clone());
         }
+        validate_doppler_domain(self.value, self.refer)?;
 
         // Convert to RATIO first, then to target.
         let ratio = to_ratio(self.value, self.refer);
+        if !ratio.is_finite() || ratio < 0.0 {
+            return Err(MeasureError::ModelError {
+                model: "Doppler",
+                reason: format!(
+                    "Doppler conversion {}({}) → {} yields invalid frequency ratio {ratio}",
+                    self.refer, self.value, target
+                ),
+            });
+        }
         let out = from_ratio(ratio, target);
+        if !out.is_finite() {
+            return Err(MeasureError::ModelError {
+                model: "Doppler",
+                reason: format!(
+                    "Doppler conversion {}({}) → {} is not finite",
+                    self.refer, self.value, target
+                ),
+            });
+        }
 
         Ok(MDoppler {
             value: out,
@@ -234,6 +259,23 @@ impl fmt::Display for MDoppler {
 // Conversion formulas
 // ---------------------------------------------------------------------------
 
+fn validate_doppler_domain(value: f64, from: DopplerRef) -> Result<(), MeasureError> {
+    let valid = match from {
+        DopplerRef::RADIO => value <= 1.0,
+        DopplerRef::Z => value > -1.0,
+        DopplerRef::RATIO => value >= 0.0,
+        DopplerRef::BETA => value > -1.0 && value <= 1.0,
+        DopplerRef::GAMMA => value >= 1.0,
+    };
+    if !valid {
+        return Err(MeasureError::ModelError {
+            model: "Doppler",
+            reason: format!("{from} Doppler value {value} is outside its physical domain"),
+        });
+    }
+    Ok(())
+}
+
 /// Converts a value in the given convention to RATIO (f/f₀).
 fn to_ratio(value: f64, from: DopplerRef) -> f64 {
     match from {
@@ -241,7 +283,15 @@ fn to_ratio(value: f64, from: DopplerRef) -> f64 {
         DopplerRef::RADIO => 1.0 - value,
         DopplerRef::Z => 1.0 / (1.0 + value),
         DopplerRef::BETA => ((1.0 - value) / (1.0 + value)).sqrt(),
-        DopplerRef::GAMMA => value * (1.0 - (1.0 - 1.0 / value / value).sqrt()),
+        DopplerRef::GAMMA => {
+            let inv = 1.0 / value;
+            let root = (1.0 - inv * inv).sqrt();
+            if value >= 0.0 {
+                1.0 / (value * (1.0 + root))
+            } else {
+                value * (1.0 - root)
+            }
+        }
     }
 }
 
@@ -252,10 +302,16 @@ fn from_ratio(ratio: f64, to: DopplerRef) -> f64 {
         DopplerRef::RADIO => 1.0 - ratio,
         DopplerRef::Z => 1.0 / ratio - 1.0,
         DopplerRef::BETA => {
-            let r2 = ratio * ratio;
-            (1.0 - r2) / (1.0 + r2)
+            if ratio.abs() > 1.0 {
+                let inv = 1.0 / ratio;
+                let i2 = inv * inv;
+                (i2 - 1.0) / (i2 + 1.0)
+            } else {
+                let r2 = ratio * ratio;
+                (1.0 - r2) / (1.0 + r2)
+            }
         }
-        DopplerRef::GAMMA => (1.0 + ratio * ratio) / 2.0 / ratio,
+        DopplerRef::GAMMA => 0.5 * (ratio + 1.0 / ratio),
     }
 }
 
@@ -354,5 +410,85 @@ mod tests {
         assert_eq!(DopplerRef::RADIO.casacore_code(), 0);
         assert_eq!(DopplerRef::Z.casacore_code(), 1);
         assert_eq!(DopplerRef::GAMMA.casacore_code(), 4);
+    }
+
+    #[test]
+    fn large_gamma_and_large_ratio_avoid_cancellation_and_overflow() {
+        let frame = MeasFrame::new();
+        let gamma = MDoppler::new(1.0e9, DopplerRef::GAMMA);
+        let ratio = gamma.convert_to(DopplerRef::RATIO, &frame).unwrap();
+        assert!(
+            (ratio.value() - 5.0e-10).abs() < 1.0e-22,
+            "ratio = {}",
+            ratio.value()
+        );
+        let z = gamma.convert_to(DopplerRef::Z, &frame).unwrap();
+        assert!(
+            (z.value() - (2.0e9 - 1.0)).abs() < 1.0e-5,
+            "z = {}",
+            z.value()
+        );
+
+        let huge_ratio = MDoppler::new(1.0e200, DopplerRef::RATIO);
+        let beta = huge_ratio.convert_to(DopplerRef::BETA, &frame).unwrap();
+        assert_eq!(beta.value(), -1.0);
+        let out_gamma = huge_ratio.convert_to(DopplerRef::GAMMA, &frame).unwrap();
+        assert!((out_gamma.value() - 5.0e199).abs() / 5.0e199 < 1e-15);
+    }
+
+    #[test]
+    fn doppler_preserves_valid_limits_and_rejects_unphysical_domains() {
+        let frame = MeasFrame::new();
+        assert_eq!(
+            MDoppler::new(1.0, DopplerRef::RADIO)
+                .convert_to(DopplerRef::RATIO, &frame)
+                .unwrap()
+                .value(),
+            0.0
+        );
+        assert_eq!(
+            MDoppler::new(1.0, DopplerRef::BETA)
+                .convert_to(DopplerRef::RATIO, &frame)
+                .unwrap()
+                .value(),
+            0.0
+        );
+        assert_eq!(
+            MDoppler::new(0.0, DopplerRef::RATIO)
+                .convert_to(DopplerRef::BETA, &frame)
+                .unwrap()
+                .value(),
+            1.0
+        );
+        assert_eq!(
+            MDoppler::new(0.0, DopplerRef::RATIO)
+                .convert_to(DopplerRef::RADIO, &frame)
+                .unwrap()
+                .value(),
+            1.0
+        );
+
+        for (val, from, to) in [
+            (2.0, DopplerRef::RADIO, DopplerRef::BETA),
+            (-1.0, DopplerRef::RATIO, DopplerRef::BETA),
+            (0.5, DopplerRef::GAMMA, DopplerRef::RATIO),
+            (-2.0, DopplerRef::GAMMA, DopplerRef::RATIO),
+            (1.5, DopplerRef::BETA, DopplerRef::RATIO),
+            (-1.0, DopplerRef::BETA, DopplerRef::RATIO),
+            (-1.0, DopplerRef::Z, DopplerRef::RATIO),
+            (-2.0, DopplerRef::Z, DopplerRef::BETA),
+            (0.0, DopplerRef::RATIO, DopplerRef::Z),
+            (0.0, DopplerRef::RATIO, DopplerRef::GAMMA),
+            (f64::NAN, DopplerRef::RADIO, DopplerRef::RADIO),
+            (f64::INFINITY, DopplerRef::Z, DopplerRef::RATIO),
+        ] {
+            assert!(
+                matches!(
+                    MDoppler::new(val, from).convert_to(to, &frame),
+                    Err(MeasureError::ModelError { .. })
+                ),
+                "expected ModelError for {from}({val}) -> {to}"
+            );
+        }
     }
 }

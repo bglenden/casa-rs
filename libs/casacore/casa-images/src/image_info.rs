@@ -244,7 +244,12 @@ impl ImageInfo {
 
         let object_name = match rec.get("objectname") {
             Some(Value::Scalar(ScalarValue::String(s))) => s.clone(),
-            _ => String::new(),
+            None => String::new(),
+            Some(_) => {
+                return Err(ImageError::InvalidMetadata(
+                    "incorrect data type for imageinfo.objectname".into(),
+                ));
+            }
         };
 
         Ok(Self {
@@ -258,7 +263,8 @@ impl ImageInfo {
     pub fn first_beam_record(rec: &RecordValue) -> Option<&RecordValue> {
         let (record, keys): (_, &[_]) = match rec.get("perplanebeams") {
             Some(Value::Record(grid)) => (grid, &["*0", "*0_0"]),
-            _ => (rec, &["restoringbeam"]),
+            Some(_) => return None,
+            None => (rec, &["restoringbeam"]),
         };
         keys.iter().find_map(|key| match record.get(key) {
             Some(Value::Record(beam)) => Some(beam),
@@ -353,5 +359,23 @@ mod tests {
         let back = ImageInfo::from_record(&rec).unwrap();
         assert_eq!(back.beam_set, beams);
         assert_eq!(back.image_type, ImageType::Velocity);
+    }
+
+    #[test]
+    fn record_rejects_non_string_object_name_as_casacore_does() {
+        let mut record = RecordValue::default();
+        record.upsert("objectname", Value::Scalar(ScalarValue::Int32(123)));
+        assert!(ImageInfo::from_record(&record).is_err());
+    }
+
+    #[test]
+    fn first_beam_record_does_not_fall_back_past_non_record_perplanebeams() {
+        let mut record = RecordValue::default();
+        record.upsert(
+            "restoringbeam",
+            Value::Record(GaussianBeam::new(1e-4, 5e-5, 0.0).to_record()),
+        );
+        record.upsert("perplanebeams", Value::Scalar(ScalarValue::Int32(1)));
+        assert!(ImageInfo::first_beam_record(&record).is_none());
     }
 }

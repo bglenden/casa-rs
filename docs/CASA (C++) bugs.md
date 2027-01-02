@@ -15771,7 +15771,7 @@ On integer-reference variable-offset columns, CASA 6.7.6.14's `ScalarMeasColumn`
 - Status: upstream casacore C++ bug; preserved in `casa-rs` (`casa_measures::planet`) for CASA scientific parity pending owner decision
 - Affected code: `casatools/casacore/measures/Measures/MCDirection.cc` (`R_PLANET` branch for `MeasJPL::MOON`; verified on CASA 6.7.7-19 with DE200)
 
-In JPL DE200, body 9 (`MOON`) is stored as the geocentric vector `r_M - r_E`, while body 2 (`EARTH` / EMB) is the solar-system-barycentric Earth–Moon barycenter `r_EMB = r_E + (r_M - r_E) / (1 + EMRAT)`. To form the Moon's barycentric position at emission time, casacore adds `moon + emb` instead of `moon + earth`. Subtracting `earth` at reception leaves an extra `1 / (1 + EMRAT) ≈ 1.215%` (~4,700 km) of geocentric distance, shifting topocentric parallax by ~31–40 arcseconds (reproduced on CASA 6.7.7-19 at VLA: TDB MJD `58001.0` shifts `TOPO` by `40.4998"`, and TDB MJD `60000.5` shifts `TOPO` by `31.3337"` relative to `moon + earth`). `casa-rs` currently retains `body + barycentre` for exact CASA parity (`~2e-14` rad in `JNAT`, `< 1e-4"` in `TOPO`).
+In JPL DE200, body 9 (`MOON`) is stored as the geocentric vector `r_M - r_E`, while body 2 (`EARTH` / EMB) is the solar-system-barycentric Earth–Moon barycenter `r_EMB = r_E + (r_M - r_E) / (1 + EMRAT)`. To form the Moon's barycentric position at emission time, casacore adds `moon + emb` instead of `moon + earth`. Subtracting `earth` at reception leaves an extra `1 / (1 + EMRAT) ≈ 1.215%` (~4,700 km) of geocentric distance, shifting topocentric parallax by ~31–40 arcseconds (reproduced on CASA 6.7.7-19 at VLA: TDB MJD `58001.0` shifts `TOPO` by `40.4998"`, and TDB MJD `60000.5` shifts `TOPO` by `31.3337"` relative to `moon + earth`; at WSRT perigee UTC MJD `55418.55`, CASA yields `0.012597 rad` vs physical `0.012752 rad`, a `32"` deficit). `casa_measures::planet` retains `body + barycentre` for exact DE200 CASA parity (`~2e-14` rad in `JNAT`, `< 1e-4"` in `TOPO`), while `casa_core::measures::direction::named` (`resolve_solar_system_body_with_distance`) uses `sofars::eph::moon98`'s true geocentric vector directly.
 
 ## `MCDirection::doConvert` (`R_PLANET`) solar gravitational deflection limb guard has inverted sign (#3394)
 
@@ -15786,3 +15786,51 @@ With `earth_unit` pointing Sun to Earth and `direction` pointing Earth to Body, 
 - Affected code: `casatasks/private/vishead_util.py` (`dict2direction_strs`, verified on CASA 6.7.7-19)
 
 `dict2direction_strs` runs NumPy's default C-order `val = val.flatten()` with the comment `# So we don't have to do val[0][0][0] and val[1][0][0] for arrays`, then formats `val[0]` as longitude and `val[1]` as latitude. For a `FIELD.PHASE_DIR` cell with `NUM_POLY >= 1` (shape `(2, NUM_POLY + 1, 1)`), C-order flattening places `val[0, 1, 0]` (the first-order RA polynomial derivative) at index `1` instead of `val[1, 0, 0]` (the zero-order Declination), corrupting displayed Declinations in `vishead(mode='list')`. `casa-rs` indexes `[0, 0]` and `[1, 0]` directly for 2-D `PHASE_DIR` cells, matching CASA's documented intent.
+
+## `MVPosition` corrupts WGS84 heights below `-10,000 m` and the geocenter (#3394)
+
+- Status: upstream casacore C++ bug corrected in `casa-rs` (`casa_core::measures::position`)
+- Affected code: `casatools/casacore/casa/Quanta/MVPosition.cc` & `measures/Measures/MCPosition.cc` (verified on CASA 6.7.7-19 `casatools.measures`)
+
+`MVPosition` encodes negative WGS84 heights in `(-7e6, 0)` as vector length `h / 1e7 + 743.569` ∈ `(742.869, 743.569)` while `getLength()` only decodes `(743.568, 743.569)` = `(-10,000 m, 0)`. Consequently, `me.position('WGS84', '0rad', '0rad', '-50000m')` converted to `ITRF` returns `r = 6,378,880.564 m` (off by `50.74 km` from `6,328,137 m`), and `ITRF(0, 0, 0) -> WGS84` returns `h = +742.931186 m` instead of `-b = -6,356,752.314 m`. `casa-rs` stores signed WGS84 heights directly without sentinel corruption, computes exact `h = 0.0 m` at both poles and `h = -b` at the geocenter (round-tripping to ITRF `[0, 0, 0]`), and falls back to exact 60-step convex bisection near the equatorial evolute cusp where fixed-point iteration stalls.
+
+## `MCDoppler` cancels large `GAMMA`, overflows large `RATIO`, and silently zeroes negative `RATIO` (#3394)
+
+- Status: upstream casacore C++ bug corrected in `casa-rs` (`casa_core::measures::doppler`)
+- Affected code: `casatools/casacore/measures/Measures/MCDoppler.cc` (verified on CASA 6.7.7-19 `casatools.measures`)
+
+In CASA 6.7.7-19, `me.measure(me.doppler('GAMMA', '1e9'), 'RATIO')` cancels to `0.0 m/s` (true `5e-10 * c`) and `-> 'Z'` returns `inf` (true `(2e9 - 1) * c`); `me.measure(me.doppler('RATIO', '1e200'), 'BETA')` overflows `ratio * ratio` to `nan` (true `-c`) and `-> 'GAMMA'` returns `inf` (true `5e199 * c`); and unphysical inputs `me.measure(me.doppler('RADIO', '2.0'), 'BETA')` and `me.measure(me.doppler('RATIO', '-1.0'), 'BETA')` silently return `0.0 m/s` because `ratio = -1` squares to `+1` in `(1 - r^2) / (1 + r^2)`. `casa-rs` uses rationalized `GAMMA -> RATIO` and overflow-safe `RATIO -> BETA`/`GAMMA` formulas and rejects unphysical/non-finite Doppler domains with `MeasureError::ModelError`.
+
+## `MeasMath::applyTOPOtoHADEC` shifts diurnal aberration along local zenith instead of local east (#3394)
+
+- Status: upstream casacore C++ quirk; preserved in `casa-rs` (`casa_core::measures::direction::conversion`) for CASA scientific parity
+- Affected code: `casatools/casacore/measures/Measures/MeasMath.cc` (`applyTOPOtoHADEC` / `deapplyTOPOtoHADEC`; verified on CASA 6.7.7-19 at WSRT MJD `55418.55`)
+
+Casacore's `TOPO <-> HADEC` diurnal aberration shifts along the local zenith `s2c(LAST, geocentric_lat)` with amplitude `(2 * pi * r / 86400) * 1.0027379 / c` rather than along local east `cos(lat) * (-sin(LAST), cos(LAST), 0)` (differing from physical east by `~0.35"`). `casa-rs` retains casacore's formulation and agrees with CASA 6.7.7-19 to `~1e-6"` (1 µas).
+
+## `qa.formxxx` wraps negative digit counts to `'00:00:nan'` (#3394)
+
+- Status: upstream casacore C++ bug corrected in `casa-rs` (`casa_core::quanta::casacore::formxxx`)
+- Affected code: `casatools/src/tools/quanta/quanta_cmpt.cc` (`ang_as_formatted_str`, `Int ndig = 6 + precision` passed as unsigned; verified on CASA 6.7.7-19)
+
+In CASA 6.7.7-19, `qa.formxxx('12h', 'hms', -7)` wraps `6 + (-7) = -1` to an unsigned digit count and produces `'00:00:nan'`. `casa-rs` clamps `6 + precision + extra` via saturating arithmetic to `0..=300` (mapping negative counts to `0` = `STREAM_PRECISION`, matching `precision = -6` for `hms` / `-7` for `dms` without overflow or multi-gigabyte allocations).
+
+## Casacore LEL drops invalid-scalar masks with unmasked lattices, asserts on scalar `iif` persistence, and has order-dependent `NaN` reductions (#3394)
+
+- Status: upstream casacore C++ bugs corrected in `casa-rs` (`casa_images::image_expr::compiled`)
+- Affected code: `casatools/casacore/lattices/LEL/LELCoordinates.cc:67`, `LELFunction1D.tcc`, and LEL scalar-lattice mask propagation (verified on CASA 6.7.7-19 `casatools.image.imagecalc`)
+
+Reproduced in CASA 6.7.7-19 with 1-D float images `z = [1.0, -1.0]` (mask `[False, False]`), `x = [5.0, 6.0]` (unmasked), and `m = [5.0, 6.0]` (mask `[True, False]`):
+1. `ia.imagecalc('iif((mean("z") > 0) && ("m" > 0), 1.0, 2.0)')` returns `mask = [False, False]`, whereas replacing masked `"m"` with unmasked `"x"` returns `vals = [1.0, 1.0], mask = [True, True]` (`hasmask = False`), dropping the invalid scalar mask of `mean("z") > 0`; similarly `mean("z") + "x"` and `iif(mean("z") > 0, "x", -"x")` silently produce unmasked zeros. `casa-rs` propagates 0-D scalar invalidity through Kleene 3-valued logic consistently regardless of whether the lattice operand carries a mask.
+2. Persisting `iif(mask(mean("z") > 0), 1.0, 0.0)`, `iif(!(mean("z") > 0), 1.0, 2.0)`, or `iif(isnan(mean("z")), 1.0, 2.0)` to `outfile` aborts with `Failed AlwaysAssert !isNull()` at `LELCoordinates.cc:67`. `casa-rs` evaluates and persists scalar-derived `iif` expressions cleanly.
+3. On unmasked `[1.0, NaN, 5.0]` vs `[NaN, 1.0, 5.0]`, CASA's `min`/`max`/`median` return `(1.0, 5.0, 5.0)` when `NaN` is in the middle vs `(NaN, NaN, NaN)` when `NaN` is first, because running extrema initialize to pixel 0 and use C++ `<`/`>`. `casa-rs` uses order-independent IEEE `minNum`/`maxNum` and `f64::total_cmp`.
+
+## `importvla` archive framing and record-decoding defects (`nreal.cc`, `VLASDA`, `VLAADA`, `VLABaselineRecord`) (#3394)
+
+- Status: `nreal.cc` framing bug corrected in `casa-rs` (`casa_vla::disk`); `VLASDA`/`VLAADA`/`VLABaselineRecord` quirks preserved in `casa_vla::record` for CASA parity
+- Affected code: `casatools/src/code/nrao/VLA/nreal.cc:352-360`, `VLASDA.cc:765,791`, `VLAADA.cc:1392-1415`, `VLABaselineRecord.cc:640-644`
+
+1. `nreal.cc::diskread_` computes `LastSize` from `LRSize % 26620` while omitting the 4-byte `TapeHeader`, under-reading valid records whose final payload satisfies `payload % 2048` in `2045..=2048` and mis-sizing exact multiples of `26620` as `26620` instead of `26624` (breaking 2048-byte sector alignment). `casa-rs` includes `PHYSICAL_RECORD_HEADER_SIZE` (4 bytes) in `disk_physical_record_size_for_payload` and validates `header.total == logical_len.div_ceil(26620)` (verified with 0 mismatches across `6,737` logical records in 3 real NRAO `AG189` archives).
+2. `VLASDA::correlatedBandwidth` and `VLASDA::filterBandwidth` write `if ((cda == VLAEnum::CDA0) || (VLAEnum::CDA2))`, evaluating enum constant `CDA2` (`2`) as always true and always extracting the upper nibble `(byte & 0xf0) >> 4` even for `CDA1` and `CDA3`.
+3. `VLAADA::u`/`v`/`w` read overlapping 8-byte ModComp `Double`s at 4-byte `Float` word offsets (words 28, 30, 32), incorporating the next coordinate's bytes into the lower 32 mantissa bits.
+4. `VLABaselineRecord::ant1` combines `(byte[0] & 0xe0) >> 5` (bits `2..0`) with `(byte[1] & 0x03) << 2` (bits `3..2`), overlapping bit 2 instead of shifting by 3 and capping `ant1` at 15 rather than 31 (unused by `VLAFiller` and `casa-vla::importer`).

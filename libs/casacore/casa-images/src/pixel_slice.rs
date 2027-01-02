@@ -44,12 +44,11 @@ fn positions(x: &[f64], y: &[f64], npts: usize) -> Result<Vec<[f32; 2]>, ImageEr
     } else {
         npts
     };
+    if count == 1 {
+        return Ok(vec![[x[0] as f32, y[0] as f32]]);
+    }
     if length == 0.0 {
-        return if count == 1 {
-            Ok(vec![[x[0] as f32, y[0] as f32]])
-        } else {
-            Err(failed("Failed AlwaysAssert np == npoints"))
-        };
+        return Err(failed("Failed AlwaysAssert np == npoints"));
     }
 
     let mut output = Vec::new();
@@ -172,19 +171,23 @@ pub fn get_slice<T: RegridPixel>(
             count[axis] = length;
         } else if coord != [-1] {
             let requested = coord[axis];
+            let invalid_coord = || {
+                failed(format!(
+                    "slice coordinate on axis {axis} falls outside of lattice"
+                ))
+            };
             let requested = if requested < 0 {
-                requested + length as i64
+                i64::try_from(length)
+                    .ok()
+                    .and_then(|len| requested.checked_add(len))
+                    .ok_or_else(invalid_coord)?
             } else {
                 requested
             };
             start[axis] = usize::try_from(requested)
                 .ok()
                 .filter(|&index| index < length)
-                .ok_or_else(|| {
-                    failed(format!(
-                        "slice coordinate on axis {axis} falls outside of lattice"
-                    ))
-                })?;
+                .ok_or_else(invalid_coord)?;
         }
     }
     let origin = crop_plane(&mut start, &mut count, &positions, method);
@@ -236,7 +239,7 @@ pub fn get_slice<T: RegridPixel>(
     for (index, pair) in positions.windows(2).enumerate() {
         let dx = pair[1][0] - pair[0][0];
         let dy = pair[1][1] - pair[0][1];
-        distance[index + 1] = distance[index] + (dx * dx + dy * dy).sqrt();
+        distance[index + 1] = distance[index] + dx.hypot(dy);
     }
     Ok(PixelSlice {
         pixels: samples,
@@ -244,4 +247,90 @@ pub fn get_slice<T: RegridPixel>(
         positions,
         distance,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_coordinates::{CoordinateSystem, LinearCoordinate};
+    use casa_lattices::TempStoragePolicy;
+
+    use super::*;
+    use crate::TempImage;
+
+    #[test]
+    fn npts_one_on_nonzero_curve_returns_start_sample_cleanly() {
+        let mut coords = CoordinateSystem::new();
+        coords.add_coordinate(LinearCoordinate::new(
+            2,
+            vec!["X".into(), "Y".into()],
+            vec!["".into(); 2],
+        ));
+        let mut img = TempImage::<f32>::new(vec![6, 6], coords, TempStoragePolicy::Memory).unwrap();
+        for y in 0..6 {
+            for x in 0..6 {
+                img.put_at((x + 10 * y) as f32, &[x, y]).unwrap();
+            }
+        }
+        let slice = get_slice(
+            &img,
+            &[1.0, 4.0],
+            &[2.0, 2.0],
+            [0, 1],
+            &[-1],
+            1,
+            RegridMethod::Linear,
+        )
+        .unwrap();
+        assert_eq!(slice.pixels, vec![21.0]);
+        assert_eq!(slice.mask, vec![true]);
+        assert_eq!(slice.positions, vec![[1.0, 2.0]]);
+        assert_eq!(slice.distance, vec![0.0]);
+    }
+
+    #[test]
+    fn negative_coord_min_i64_fails_without_overflow() {
+        let mut coords = CoordinateSystem::new();
+        coords.add_coordinate(LinearCoordinate::new(
+            3,
+            vec!["X".into(), "Y".into(), "Z".into()],
+            vec!["".into(); 3],
+        ));
+        let img = TempImage::<f32>::new(vec![4, 4, 3], coords, TempStoragePolicy::Memory).unwrap();
+        assert!(
+            get_slice(
+                &img,
+                &[0.0, 2.0],
+                &[0.0, 2.0],
+                [0, 1],
+                &[0, 0, i64::MIN],
+                3,
+                RegridMethod::Nearest,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn large_finite_positions_do_not_overflow_distance_via_squaring() {
+        let mut coords = CoordinateSystem::new();
+        coords.add_coordinate(LinearCoordinate::new(
+            2,
+            vec!["X".into(), "Y".into()],
+            vec!["".into(); 2],
+        ));
+        let img = TempImage::<f32>::new(vec![4, 4], coords, TempStoragePolicy::Memory).unwrap();
+        // Starts at 1e20 (passes >= -0.5) and ends at 1.0 (passes <= 3.5).
+        let slice = get_slice(
+            &img,
+            &[1e20, 1.0],
+            &[1.0, 1.0],
+            [0, 1],
+            &[-1],
+            2,
+            RegridMethod::Nearest,
+        )
+        .unwrap();
+        assert!(slice.distance[1].is_finite());
+        assert!((slice.distance[1] - 1e20_f32).abs() / 1e20_f32 < 1e-6);
+    }
 }

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::ffi::{CStr, c_long};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
@@ -35,7 +34,7 @@ use super::{
         FITS_RECORD_BYTES, attachment_file_length, open_disk_file, unable_to_open_image,
         unreadable_fits,
     },
-    history::{history_from_cards, restoring_beam_from_history},
+    history::{history_from_cards, read_hdu_cards, restoring_beam_from_history},
     image_info_from_fits_header, read_fits_axis_shape,
 };
 use crate::{
@@ -358,7 +357,9 @@ impl FitsToolImport {
             && let Some((beams, records)) = source.beam_set()?
         {
             if beams.is_single() {
-                if let Some(beam) = records.get("*0") {
+                if beams.single_beam().is_some_and(|beam| !beam.is_null())
+                    && let Some(beam) = records.get("*0")
+                {
                     info.upsert("restoringbeam", beam.clone());
                 }
             } else {
@@ -393,11 +394,15 @@ impl FitsToolImport {
 
     /// Whether this HDU defines invalid pixels through NaN or integer BLANK.
     pub fn has_implicit_mask(&self) -> bool {
-        self.source
-            .header
-            .get_int("BITPIX")
-            .is_some_and(|bitpix| bitpix < 0)
+        let compressed = self.is_tile_compressed();
+        let bitpix = if compressed {
+            self.source.header.get_int("ZBITPIX")
+        } else {
+            self.source.header.get_int("BITPIX")
+        };
+        bitpix.is_some_and(|bitpix| bitpix < 0)
             || self.source.header.get("BLANK").is_some()
+            || (compressed && self.source.header.get("ZBLANK").is_some())
     }
 
     /// Coordinate system selected from the FITS header.
@@ -468,6 +473,9 @@ impl FitsToolImport {
             .iter()
             .try_fold(1usize, |product, &length| product.checked_mul(length))
             .ok_or_else(|| ImageError::InvalidMetadata("FITS image shape is too large".into()))?;
+        if ndim == 0 || total == 0 {
+            return Ok(());
+        }
         let quota = 1_048_576;
         let mut stride = 1;
         let mut axis = 0;
@@ -480,7 +488,7 @@ impl FitsToolImport {
         let mut origin = vec![0; axes.len()];
         let mut output_origin = origin.clone();
         let mut start = 0;
-        let mut mask = None;
+        let mut has_mask = false;
         while start < total {
             let mut offset = start;
             for (position, length) in origin.iter_mut().zip(&shape) {
@@ -495,23 +503,32 @@ impl FitsToolImport {
             let count = run * stride;
             let (mut values, valid) = self.source.read_pixels(start, count)?;
             if valid.iter().any(|bit| !bit) {
-                let mask = mask.get_or_insert_with(|| vec![true; total]);
-                mask[start..start + count].copy_from_slice(&valid);
-                for (value, valid) in values.iter_mut().zip(valid) {
-                    if !valid {
+                if !has_mask {
+                    if image.mask_names().iter().any(|name| name == "mask0") {
+                        image.remove_mask("mask0")?;
+                    }
+                    image.create_filled_mask("mask0", true)?;
+                    has_mask = true;
+                }
+                for (value, &is_valid) in values.iter_mut().zip(&valid) {
+                    if !is_valid {
                         *value = if zero_blanks { 0.0 } else { f32::NAN };
                     }
                 }
+                let block_mask = ArrayD::from_shape_vec(IxDyn(&block_shape).f(), valid)
+                    .map_err(|error| ImageError::InvalidMetadata(error.to_string()))?;
+                image.put_mask_slice(
+                    "mask0",
+                    &block_mask.permuted_axes(IxDyn(axes)),
+                    &output_origin,
+                )?;
             }
             let block = ArrayD::from_shape_vec(IxDyn(&block_shape).f(), values)
                 .map_err(|error| ImageError::InvalidMetadata(error.to_string()))?;
             image.put_slice(&block.permuted_axes(IxDyn(axes)), &output_origin)?;
             start += count;
         }
-        if let Some(mask) = mask {
-            let mask = ArrayD::from_shape_vec(IxDyn(&shape).f(), mask)
-                .map_err(|error| ImageError::InvalidMetadata(error.to_string()))?;
-            image.put_mask("mask0", &mask.permuted_axes(IxDyn(axes)))?;
+        if has_mask {
             image.set_default_mask("mask0")?;
         }
         Ok(())
@@ -589,6 +606,7 @@ pub struct FitsSectionReader {
     file: ThreadsafeFitsFile,
     shape: Vec<usize>,
     bitpix: i32,
+    blank_collision: Option<(f64, f64)>,
 }
 
 impl FitsSectionReader {
@@ -601,25 +619,30 @@ impl FitsSectionReader {
     pub fn open(path: &Path, hdu_index: usize, shape: &[usize]) -> Result<Self, ImageError> {
         let mut file = open_disk_file(path).map_err(fits_error)?;
         let hdu = file.hdu(hdu_index).map_err(fits_error)?;
-        let HduInfo::ImageInfo { shape: actual, .. } = hdu.info else {
+        let HduInfo::ImageInfo {
+            shape: ref actual, ..
+        } = hdu.info
+        else {
             return Err(ImageError::InvalidMetadata(
                 "selected FITS HDU is not an image".into(),
             ));
         };
-        if shape.is_empty() || shape.len() > 9 || !actual.iter().rev().eq(shape) {
+        if shape.is_empty()
+            || shape.len() > 9
+            || shape.contains(&0)
+            || !actual.iter().rev().eq(shape)
+        {
             return Err(ImageError::InvalidMetadata(
                 "FITS pixel source has incompatible image dimensions".into(),
             ));
         }
-        let (mut bitpix, mut status) = (0, 0);
-        // SAFETY: the handle is on the selected image and both outputs are
-        // valid. CFITSIO reports the logical BITPIX for compressed images.
-        unsafe { fitsio::sys::ffgidt(file.as_raw(), &mut bitpix, &mut status) };
-        check_status(status).map_err(fits_error)?;
+        let bitpix = super::logical_bitpix(&mut file)?;
+        let blank_collision = super::integer_blank_collision(&mut file, &hdu, bitpix)?;
         Ok(Self {
             file: file.threadsafe(),
             shape: shape.to_vec(),
             bitpix,
+            blank_collision,
         })
     }
 
@@ -635,7 +658,15 @@ impl FitsSectionReader {
         stride: &[usize],
     ) -> Result<ArrayD<f32>, ImageError> {
         let mut file = self.file.lock().map_err(fits_error)?;
-        read_section(&mut file, &self.shape, self.bitpix, start, count, stride)
+        super::read_section(
+            &mut file,
+            &self.shape,
+            self.bitpix,
+            self.blank_collision,
+            start,
+            count,
+            stride,
+        )
     }
 }
 
@@ -828,6 +859,10 @@ where
                 return Err(invalid());
             }
         }
+        let mask_len = shape
+            .iter()
+            .try_fold(1usize, |product, &length| product.checked_mul(length))
+            .ok_or_else(invalid)?;
         let mut full_mask = None;
         let cursors = TraversalCursorIter::new(
             shape.to_vec(),
@@ -845,8 +880,16 @@ where
                 .collect::<Vec<_>>();
             let pixels = (self.read)(&source, &cursor.shape, stride)?;
             if pixels.iter().any(|value| value.is_nan()) {
-                let mask =
-                    full_mask.get_or_insert_with(|| ArrayD::from_elem(IxDyn(shape).f(), true));
+                let mask = match full_mask.as_mut() {
+                    Some(mask) => mask,
+                    None => {
+                        let buffer =
+                            super::try_filled_vec(mask_len, true, "FITS pixel mask is too large")?;
+                        let array = ArrayD::from_shape_vec(IxDyn(shape).f(), buffer)
+                            .map_err(|error| ImageError::InvalidMetadata(error.to_string()))?;
+                        full_mask.insert(array)
+                    }
+                };
                 let mut window = mask.slice_each_axis_mut(|axis| {
                     let dim = axis.axis.index();
                     let offset = cursor.position[dim];
@@ -859,67 +902,6 @@ where
         }
         Ok(full_mask)
     }
-}
-
-fn read_section(
-    file: &mut FitsFile,
-    shape: &[usize],
-    bitpix: i32,
-    start: &[usize],
-    count: &[usize],
-    stride: &[usize],
-) -> Result<ArrayD<f32>, ImageError> {
-    let invalid = || ImageError::InvalidMetadata("FITS pixel section is outside the image".into());
-    let dims = shape.len();
-    if start.len() != dims || count.len() != dims || stride.len() != dims {
-        return Err(invalid());
-    }
-    let mut begin = Vec::with_capacity(dims);
-    let mut end = Vec::with_capacity(dims);
-    let mut increment = Vec::with_capacity(dims);
-    let mut size = 1usize;
-    for axis in 0..dims {
-        if stride[axis] == 0 || count[axis] == 0 {
-            return Err(invalid());
-        }
-        let last = (count[axis] - 1)
-            .checked_mul(stride[axis])
-            .and_then(|width| start[axis].checked_add(width))
-            .filter(|last| *last < shape[axis])
-            .ok_or_else(invalid)?;
-        begin.push(c_long::try_from(start[axis] + 1).map_err(|_| invalid())?);
-        end.push(c_long::try_from(last + 1).map_err(|_| invalid())?);
-        increment.push(c_long::try_from(stride[axis]).map_err(|_| invalid())?);
-        size = size.checked_mul(count[axis]).ok_or_else(invalid)?;
-    }
-    let mut values = vec![0.0_f32; size];
-    let mut null = f32::NAN;
-    // FITS float pixels already encode blanks as NaN. Asking CFITSIO to
-    // substitute them would also turn valid infinities into blanks.
-    let null_value = if bitpix < 0 {
-        std::ptr::null_mut()
-    } else {
-        (&mut null as *mut f32).cast()
-    };
-    let (mut any_null, mut status) = (0, 0);
-    // SAFETY: the FITS handle is on the selected image and the coordinate
-    // vectors and output buffer match the checked section above.
-    unsafe {
-        fitsio::sys::ffgsv(
-            file.as_raw(),
-            fitsio::sys::TFLOAT as i32,
-            begin.as_mut_ptr(),
-            end.as_mut_ptr(),
-            increment.as_mut_ptr(),
-            null_value,
-            values.as_mut_ptr().cast(),
-            &mut any_null,
-            &mut status,
-        );
-    }
-    check_status(status).map_err(fits_error)?;
-    ArrayD::from_shape_vec(IxDyn(count).f(), values)
-        .map_err(|error| ImageError::InvalidMetadata(error.to_string()))
 }
 
 fn group_linear_wcs(
@@ -1032,14 +1014,33 @@ fn fits_coordinate_record(
                 let value = if matches!(field, "pixelmap" | "worldmap")
                     && let Value::Array(ArrayValue::Int32(map)) = value
                 {
-                    Value::Array(ArrayValue::Int32(map.mapv(|axis| {
-                        let pixel = axis_order[axis as usize];
-                        if field == "worldmap" {
-                            world_order.map_or(pixel, |order| order[pixel]) as i32
-                        } else {
-                            pixel as i32
+                    let mut remapped = Vec::with_capacity(map.len());
+                    for &axis in map {
+                        if axis < 0 {
+                            remapped.push(axis);
+                            continue;
                         }
-                    })))
+                        let pixel = *axis_order.get(axis as usize).ok_or_else(|| {
+                            ImageError::InvalidMetadata("invalid coordinate axis map".into())
+                        })?;
+                        let target = if field == "worldmap" {
+                            *world_order
+                                .map_or(Some(&pixel), |order| order.get(pixel))
+                                .ok_or_else(|| {
+                                    ImageError::InvalidMetadata(
+                                        "invalid coordinate world map".into(),
+                                    )
+                                })?
+                        } else {
+                            pixel
+                        };
+                        remapped.push(i32::try_from(target).map_err(|_| {
+                            ImageError::InvalidMetadata("coordinate axis index overflow".into())
+                        })?);
+                    }
+                    let array = ArrayD::from_shape_vec(map.raw_dim(), remapped)
+                        .map_err(|error| ImageError::InvalidMetadata(error.to_string()))?;
+                    Value::Array(ArrayValue::Int32(array))
                 } else {
                     value.clone()
                 };
@@ -1050,7 +1051,7 @@ fn fits_coordinate_record(
             let pixel_axes = coordinate
                 .pixel_axes
                 .iter()
-                .map(|axis| axis.map(|axis| axis_order[axis]))
+                .map(|axis| axis.and_then(|axis| axis_order.get(axis).copied()))
                 .collect::<Vec<_>>();
             if kind == "direction" {
                 set_fits_pole_and_projection(&mut fields, &pixel_axes, header);
@@ -1113,6 +1114,9 @@ fn normalize_direction_matrix(record: &mut RecordValue) {
     let Some(Value::Array(ArrayValue::Float64(mut matrix))) = record.get("pc").cloned() else {
         return;
     };
+    if matrix.ndim() < 2 {
+        return;
+    }
     let Some(Value::Array(ArrayValue::Float64(mut increments))) = record.get("cdelt").cloned()
     else {
         return;
@@ -1181,42 +1185,10 @@ fn has_image_data(hdu: &FitsHdu) -> bool {
     matches!(&hdu.info, HduInfo::ImageInfo { shape, .. } if !shape.is_empty() && !shape.contains(&0))
 }
 
-fn read_hdu_cards(fits: &mut FitsFile) -> Result<Vec<String>, ImageError> {
-    let (mut count, mut more, mut status) = (0, 0, 0);
-    // SAFETY: the fitsio file is open on the image HDU and all outputs are live.
-    unsafe { fitsio::sys::ffghsp(fits.as_raw(), &mut count, &mut more, &mut status) };
-    check_status(status).map_err(fits_error)?;
-    let mut cards = Vec::with_capacity(count as usize);
-    for index in 1..=count {
-        let mut buffer = [0; 81];
-        // SAFETY: CFITSIO writes one card, at most 80 bytes and a terminator.
-        unsafe { fitsio::sys::ffgrec(fits.as_raw(), index, buffer.as_mut_ptr(), &mut status) };
-        check_status(status).map_err(fits_error)?;
-        // SAFETY: a successful ffgrec NUL-terminates its output.
-        cards.push(
-            unsafe { CStr::from_ptr(buffer.as_ptr()) }
-                .to_string_lossy()
-                .into_owned(),
-        );
-    }
-    Ok(cards)
-}
-
 fn wcs_key(name: &str) -> bool {
-    let prefix = name.trim_end_matches(|ch: char| ch.is_ascii_digit() || ch == '_');
-    matches!(
-        prefix,
-        "CTYPE"
-            | "CRPIX"
-            | "CRVAL"
-            | "CDELT"
-            | "CUNIT"
-            | "CROTA"
-            | "PV"
-            | "PS"
-            | "PC"
-            | "CD"
-            | "WCSAXES"
+    if matches!(
+        name,
+        "WCSAXES"
             | "WCSNAME"
             | "RADESYS"
             | "RADECSYS"
@@ -1230,7 +1202,23 @@ fn wcs_key(name: &str) -> bool {
             | "RESTFREQ"
             | "RESTWAV"
             | "VELREF"
-    )
+    ) {
+        return true;
+    }
+    let prefix = name.trim_end_matches(|ch: char| ch.is_ascii_digit() || ch == '_');
+    let suffix = &name[prefix.len()..];
+    match prefix {
+        "CTYPE" | "CRPIX" | "CRVAL" | "CDELT" | "CUNIT" | "CROTA" => {
+            !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+        }
+        "PV" | "PS" | "PC" | "CD" => suffix.split_once('_').is_some_and(|(row, col)| {
+            !row.is_empty()
+                && !col.is_empty()
+                && row.bytes().all(|b| b.is_ascii_digit())
+                && col.bytes().all(|b| b.is_ascii_digit())
+        }),
+        _ => false,
+    }
 }
 
 fn alternate_wcs_key(name: &str) -> Option<(&str, u8)> {

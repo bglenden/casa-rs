@@ -39,22 +39,22 @@ impl<'a> MsSpectralWindow<'a> {
 
     /// Channel center frequencies in Hz.
     pub fn chan_freq(&self, row: usize) -> MsResult<Vec<f64>> {
-        extract_f64_vec(get_array(self.table, row, "CHAN_FREQ")?)
+        extract_f64_vec(get_array(self.table, row, "CHAN_FREQ")?, "CHAN_FREQ")
     }
 
     /// Channel widths in Hz.
     pub fn chan_width(&self, row: usize) -> MsResult<Vec<f64>> {
-        extract_f64_vec(get_array(self.table, row, "CHAN_WIDTH")?)
+        extract_f64_vec(get_array(self.table, row, "CHAN_WIDTH")?, "CHAN_WIDTH")
     }
 
     /// Effective noise bandwidth per channel in Hz.
     pub fn effective_bw(&self, row: usize) -> MsResult<Vec<f64>> {
-        extract_f64_vec(get_array(self.table, row, "EFFECTIVE_BW")?)
+        extract_f64_vec(get_array(self.table, row, "EFFECTIVE_BW")?, "EFFECTIVE_BW")
     }
 
     /// Resolution per channel in Hz.
     pub fn resolution(&self, row: usize) -> MsResult<Vec<f64>> {
-        extract_f64_vec(get_array(self.table, row, "RESOLUTION")?)
+        extract_f64_vec(get_array(self.table, row, "RESOLUTION")?, "RESOLUTION")
     }
 
     /// Reference frequency in Hz.
@@ -192,11 +192,21 @@ impl SubTable for MsSpectralWindowMut<'_> {
     }
 }
 
-fn extract_f64_vec(arr: &ArrayValue) -> MsResult<Vec<f64>> {
+fn extract_f64_vec(arr: &ArrayValue, column: &str) -> MsResult<Vec<f64>> {
     match arr {
-        ArrayValue::Float64(a) => Ok(a.iter().copied().collect()),
+        ArrayValue::Float64(a) => {
+            if a.ndim() != 1 {
+                return Err(MsError::ColumnTypeMismatch {
+                    column: column.to_string(),
+                    table: "SPECTRAL_WINDOW".to_string(),
+                    expected: "1-D Float64 array".to_string(),
+                    found: format!("Float64 array with shape {:?}", a.shape()),
+                });
+            }
+            Ok(a.iter().copied().collect())
+        }
         other => Err(MsError::ColumnTypeMismatch {
-            column: "array".to_string(),
+            column: column.to_string(),
             table: "SPECTRAL_WINDOW".to_string(),
             expected: "Float64 array".to_string(),
             found: format!("{:?}", other.primitive_type()),
@@ -263,5 +273,47 @@ mod tests {
         assert_eq!(spw.total_bandwidth(0).unwrap(), 4.0e6);
         assert_eq!(spw.meas_freq_ref(0).unwrap(), 5);
         assert_eq!(spw.name(0).unwrap(), "SPW0");
+    }
+
+    #[test]
+    fn spectral_arrays_reject_non_1d_shape() {
+        use casa_core::PrimitiveType;
+        use casa_tables::{ColumnSchema, TableSchema};
+
+        let schema = TableSchema::new(vec![
+            ColumnSchema::array_variable("CHAN_FREQ", PrimitiveType::Float64, None),
+            ColumnSchema::array_variable("CHAN_WIDTH", PrimitiveType::Float64, None),
+            ColumnSchema::array_variable("EFFECTIVE_BW", PrimitiveType::Float64, None),
+            ColumnSchema::array_variable("RESOLUTION", PrimitiveType::Float64, None),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        let bad_2d = ArrayValue::Float64(
+            ArrayD::from_shape_vec(vec![2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap(),
+        );
+        let row = RecordValue::new(vec![
+            RecordField::new("CHAN_FREQ", Value::Array(bad_2d.clone())),
+            RecordField::new("CHAN_WIDTH", Value::Array(bad_2d.clone())),
+            RecordField::new("EFFECTIVE_BW", Value::Array(bad_2d.clone())),
+            RecordField::new("RESOLUTION", Value::Array(bad_2d)),
+        ]);
+        table.add_row(row).unwrap();
+        let spw = MsSpectralWindow::new(&table);
+        assert!(matches!(
+            spw.chan_freq(0),
+            Err(MsError::ColumnTypeMismatch { ref column, .. }) if column == "CHAN_FREQ"
+        ));
+        assert!(matches!(
+            spw.chan_width(0),
+            Err(MsError::ColumnTypeMismatch { ref column, .. }) if column == "CHAN_WIDTH"
+        ));
+        assert!(matches!(
+            spw.effective_bw(0),
+            Err(MsError::ColumnTypeMismatch { ref column, .. }) if column == "EFFECTIVE_BW"
+        ));
+        assert!(matches!(
+            spw.resolution(0),
+            Err(MsError::ColumnTypeMismatch { ref column, .. }) if column == "RESOLUTION"
+        ));
     }
 }

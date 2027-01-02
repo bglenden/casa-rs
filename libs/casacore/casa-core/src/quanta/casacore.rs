@@ -26,6 +26,15 @@ use super::{Dimension, Quantity, Unit, UnitDim, UnitVal};
 const CIRCLE: f64 = 2.0 * std::f64::consts::PI;
 /// casacore's `C::day`, s.
 const DAY_S: f64 = 86_400.0;
+/// The speed of light, m/s (casacore's `QC::c`).
+const SPEED_OF_LIGHT_M_S: f64 = 299_792_458.0;
+/// Planck's constant, J s, as casacore's `QC::h` gives it (the 1986 CODATA
+/// value).
+const PLANCK_J_S: f64 = 6.626_075_5e-34;
+/// Upper bound on total digit width passed from `formxxx` to `format_angle`:
+/// above ~314, `10^(digits - 6)` overflows `f64` to infinity and huge widths
+/// risk multi-gigabyte allocations.
+const MAX_FORMXXX_DIGITS: i64 = 300;
 
 /// A casacore `Quantum` error, with casacore's message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,7 +189,7 @@ pub fn get_values_in_place(
         || (source.dim == length && destination.dim == frequency)
     {
         for value in values {
-            *value = 299_792_458.0 / *value / source.factor / destination.factor;
+            *value = SPEED_OF_LIGHT_M_S / *value / source.factor / destination.factor;
         }
         return Ok(());
     } else if require_conform && source.dim != destination.dim {
@@ -279,9 +288,9 @@ pub fn mvangle_radians(value: &Quantity) -> Result<f64, QuantumError> {
 /// into `[norm, norm + 1)` turns, but only when it lies outside them, so an
 /// angle already inside is left exactly as it is.
 pub fn mvangle_normalized(radians: f64, norm: f64) -> f64 {
-    let t = radians / (2.0 * std::f64::consts::PI) - norm;
+    let t = radians / CIRCLE - norm;
     if t < 0.0 || t >= 1.0 {
-        radians - t.floor() * (2.0 * std::f64::consts::PI)
+        radians - t.floor() * CIRCLE
     } else {
         radians
     }
@@ -324,11 +333,15 @@ pub fn stream_double_precision(value: f64, precision: usize) -> String {
             digits.to_string()
         }
     };
-    if exponent < -4 || exponent >= precision as i32 {
+    if exponent < -4 || i32::try_from(precision).is_ok_and(|p| exponent >= p) {
         let sign = if exponent < 0 { '-' } else { '+' };
         format!("{}e{sign}{:02}", trim(mantissa), exponent.abs())
     } else {
-        let decimals = usize::try_from(precision as i32 - 1 - exponent).unwrap_or(0);
+        let decimals = if exponent >= 0 {
+            (precision - 1).saturating_sub(exponent as usize)
+        } else {
+            (precision - 1).saturating_add(exponent.unsigned_abs() as usize)
+        };
         trim(&format!("{value:.decimals$}"))
     }
 }
@@ -346,8 +359,16 @@ pub fn formxxx(
     precision: i64,
 ) -> Result<Option<String>, QuantumError> {
     let radians = mvangle_radians(value)?;
-    // casacore's `Int ndig = 6 + precision`, passed on as an unsigned count.
-    let digits = |extra: i64| u32::try_from(6 + precision + extra).unwrap_or(u32::MAX);
+    // casacore's `Int ndig = 6 + precision`; clamp negative counts to 0
+    // (`STREAM_PRECISION`) instead of wrapping to `u32::MAX` (which would
+    // request a ~4 GiB formatted string), and bound huge positive counts
+    // below `f64` overflow.
+    let digits = |extra: i64| {
+        precision
+            .saturating_add(6)
+            .saturating_add(extra)
+            .clamp(0, MAX_FORMXXX_DIGITS) as u32
+    };
     // `MVAngle::degree()` divides by `C::degree` (π/180).
     let degrees = |radians: f64| radians / (std::f64::consts::PI / 180.0);
     let out = match format.to_ascii_lowercase().as_str() {
@@ -371,12 +392,6 @@ pub fn tos(value: &Quantity, precision: i64) -> String {
 #[cfg(test)]
 #[path = "casacore_tests.rs"]
 mod tests;
-
-/// The speed of light, m/s (casacore's `QC::c`).
-const SPEED_OF_LIGHT_M_S: f64 = 299_792_458.0;
-/// Planck's constant, J s, as casacore's `QC::h` gives it (the 1986 CODATA
-/// value).
-const PLANCK_J_S: f64 = 6.626_075_5e-34;
 
 /// Convert a frequency, period, angular rate, wavelength, wavenumber or
 /// energy to Hz using casacore’s `MVFrequency::makeF` conventions.
@@ -409,5 +424,70 @@ pub fn frequency_hz(quantity: &Quantity) -> Option<f64> {
         Some(value * (factor * SPEED_OF_LIGHT_M_S / PLANCK_J_S))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn formxxx_handles_extreme_negative_and_positive_precisions_without_oom_or_panic() {
+        let hms = Quantity::read("12h").unwrap();
+        let dms = Quantity::read("10deg").unwrap();
+
+        for prec in [-7, -8, -100, i64::MIN] {
+            assert_eq!(
+                formxxx(&hms, "hms", prec).unwrap().as_deref(),
+                Some("12:00:00"),
+                "hms prec={prec}"
+            );
+            assert_eq!(
+                formxxx(&dms, "dms", prec).unwrap().as_deref(),
+                Some("+010.00.00"),
+                "dms prec={prec}"
+            );
+        }
+
+        // Preserve existing negative precisions where 6 + prec (+ extra) > 0.
+        assert_eq!(formxxx(&hms, "hms", -5).unwrap().as_deref(), Some("12::"));
+        assert_eq!(
+            formxxx(&hms, "hms", -6).unwrap().as_deref(),
+            Some("12:00:00")
+        );
+        assert_eq!(formxxx(&dms, "dms", -6).unwrap().as_deref(), Some("+010.."));
+        assert_eq!(
+            formxxx(&dms, "dms", -7).unwrap().as_deref(),
+            Some("+010.00.00")
+        );
+
+        // Huge positive precisions clamp without overflowing i64 or allocating GiB.
+        for prec in [300, 10_000, i64::MAX] {
+            let formatted = formxxx(&hms, "hms", prec).unwrap().unwrap();
+            assert!(
+                formatted.starts_with("12:00:00.") || formatted.starts_with("11:59:59."),
+                "{prec}: {formatted}"
+            );
+            assert!(!formatted.contains("NaN"), "{prec}: {formatted}");
+            assert!(formatted.len() < 400, "{prec}: len={}", formatted.len());
+        }
+    }
+
+    #[test]
+    fn frequency_hz_covers_all_mvfrequency_dimensions() {
+        assert_eq!(frequency_hz(&Quantity::read("2GHz").unwrap()), Some(2.0e9));
+        assert_eq!(frequency_hz(&Quantity::read("0.5s").unwrap()), Some(2.0));
+        let omega = Quantity::new(CIRCLE, "rad/s").unwrap();
+        assert!((frequency_hz(&omega).unwrap() - 1.0).abs() < 1e-12);
+        let lambda = Quantity::new(1.0, "m").unwrap();
+        assert_eq!(frequency_hz(&lambda), Some(SPEED_OF_LIGHT_M_S));
+        let wavenumber = Quantity::new(CIRCLE, "m-1").unwrap();
+        assert!((frequency_hz(&wavenumber).unwrap() - SPEED_OF_LIGHT_M_S).abs() < 1e-6);
+        let energy = Quantity::new(PLANCK_J_S, "J").unwrap();
+        assert!((frequency_hz(&energy).unwrap() - 1.0).abs() < 1e-12);
+        let impulse = Quantity::new(PLANCK_J_S / SPEED_OF_LIGHT_M_S, "kg.m").unwrap();
+        assert!((frequency_hz(&impulse).unwrap() - 1.0).abs() < 1e-12);
+        assert_eq!(frequency_hz(&Quantity::new(1.0, "kg.m/s").unwrap()), None);
+        assert_eq!(frequency_hz(&Quantity::new(1.0, "Jy").unwrap()), None);
     }
 }

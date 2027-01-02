@@ -195,13 +195,20 @@ impl FromStr for CasaFrequencyFrame {
     /// Parse as casacore's `MFrequency::getType`: exact case-insensitive
     /// matches take precedence, then an unambiguous prefix in either direction.
     fn from_str(input: &str) -> Result<Self, Self::Err> {
-        let frames: Vec<_> = FrequencyRef::ALL
-            .into_iter()
-            .map(Self::Defined)
-            .chain([Self::Undefined])
-            .collect();
-        crate::quanta::unique_prefix_position(input, &frames, |frame| frame.as_str())
-            .map(|index| frames[index])
+        const FRAMES: [CasaFrequencyFrame; NUM_FREQ_REFS + 1] = [
+            CasaFrequencyFrame::Defined(FrequencyRef::REST),
+            CasaFrequencyFrame::Defined(FrequencyRef::LSRK),
+            CasaFrequencyFrame::Defined(FrequencyRef::LSRD),
+            CasaFrequencyFrame::Defined(FrequencyRef::BARY),
+            CasaFrequencyFrame::Defined(FrequencyRef::GEO),
+            CasaFrequencyFrame::Defined(FrequencyRef::TOPO),
+            CasaFrequencyFrame::Defined(FrequencyRef::GALACTO),
+            CasaFrequencyFrame::Defined(FrequencyRef::LGROUP),
+            CasaFrequencyFrame::Defined(FrequencyRef::CMB),
+            CasaFrequencyFrame::Undefined,
+        ];
+        crate::quanta::unique_prefix_position(input, &FRAMES, |frame| frame.as_str())
+            .map(|index| FRAMES[index])
             .ok_or_else(|| MeasureError::UnknownRefType {
                 input: input.to_owned(),
             })
@@ -280,12 +287,19 @@ impl CasacoreDut1Interpolation {
         utc_mjd: f64,
         frame: &MeasFrame,
     ) -> Result<Option<f64>, MeasureError> {
+        if !utc_mjd.is_finite() {
+            return Err(MeasureError::ModelError {
+                model: "frequency",
+                reason: format!("non-finite UTC MJD {utc_mjd} for dUT1 interpolation"),
+            });
+        }
         let refresh = self
             .anchor_utc_mjd
             .is_none_or(|anchor| (utc_mjd - anchor).abs() > Self::INTERVAL_DAYS);
         if refresh {
+            let dut1 = frame.dut1_for_mjd(utc_mjd)?;
             self.anchor_utc_mjd = Some(utc_mjd);
-            self.dut1_seconds = frame.dut1_for_mjd(utc_mjd)?;
+            self.dut1_seconds = dut1;
         }
         Ok(self.dut1_seconds)
     }
@@ -294,19 +308,27 @@ impl CasacoreDut1Interpolation {
 impl CasacoreAberrationInterpolation {
     const INTERVAL_DAYS: f64 = 0.04;
 
-    fn velocity_ms(&mut self, tdb_mjd: f64) -> [f64; 3] {
+    fn velocity_ms(&mut self, tdb_mjd: f64) -> Result<[f64; 3], MeasureError> {
+        if !tdb_mjd.is_finite() {
+            return Err(MeasureError::ModelError {
+                model: "frequency",
+                reason: format!("non-finite TDB MJD {tdb_mjd} for Earth orbital velocity"),
+            });
+        }
         let refresh = self
             .anchor_tdb_mjd
             .is_none_or(|anchor| (tdb_mjd - anchor).abs() > Self::INTERVAL_DAYS);
         if refresh {
-            self.anchor_tdb_mjd = Some(tdb_mjd);
-            (self.velocity_ms, self.derivative_ms_per_day) =
+            let (velocity_ms, derivative_ms_per_day) =
                 earth_barycentric_velocity_and_derivative(tdb_mjd);
+            self.anchor_tdb_mjd = Some(tdb_mjd);
+            self.velocity_ms = velocity_ms;
+            self.derivative_ms_per_day = derivative_ms_per_day;
         }
         let delta_days = tdb_mjd - self.anchor_tdb_mjd.expect("anchor set above");
-        std::array::from_fn(|axis| {
+        Ok(std::array::from_fn(|axis| {
             self.velocity_ms[axis] + delta_days * self.derivative_ms_per_day[axis]
-        })
+        }))
     }
 }
 
@@ -327,26 +349,31 @@ impl MFrequencyConverter {
         frequency_hz: f64,
         frame: &MeasFrame,
     ) -> Result<MFrequency, MeasureError> {
+        if !frequency_hz.is_finite() {
+            return Err(MeasureError::ModelError {
+                model: "frequency",
+                reason: format!("non-finite frequency: {frequency_hz} Hz"),
+            });
+        }
         if self.source == self.target {
             return Ok(MFrequency::new(frequency_hz, self.target));
         }
         let path = find_freq_path(self.source, self.target)?;
-        let uses_aberration = path
-            .iter()
-            .scan(self.source, |current, &next| {
-                let edge = (*current, next);
-                *current = next;
-                Some(edge)
-            })
-            .any(|edge| {
-                matches!(
-                    edge,
-                    (FrequencyRef::BARY, FrequencyRef::GEO)
-                        | (FrequencyRef::GEO, FrequencyRef::BARY)
-                        | (FrequencyRef::GEO, FrequencyRef::TOPO)
-                        | (FrequencyRef::TOPO, FrequencyRef::GEO)
-                )
-            });
+        let (mut uses_aberration, mut uses_diurnal) = (false, false);
+        let mut prev = self.source;
+        for &next in &path {
+            match (prev, next) {
+                (FrequencyRef::BARY, FrequencyRef::GEO)
+                | (FrequencyRef::GEO, FrequencyRef::BARY) => uses_aberration = true,
+                (FrequencyRef::GEO, FrequencyRef::TOPO)
+                | (FrequencyRef::TOPO, FrequencyRef::GEO) => {
+                    uses_aberration = true;
+                    uses_diurnal = true;
+                }
+                _ => {}
+            }
+            prev = next;
+        }
         let mut effective_frame = if uses_aberration {
             let epoch = frame.epoch().ok_or(MeasureError::MissingFrameData {
                 what: "epoch (for Earth orbital velocity)",
@@ -354,33 +381,22 @@ impl MFrequencyConverter {
             let tdb_mjd = epoch.convert_to(EpochRef::TDB, frame)?.value().as_mjd();
             frame
                 .clone()
-                .with_cached_earth_velocity_ms(self.aberration.velocity_ms(tdb_mjd))
+                .with_cached_earth_velocity_ms(self.aberration.velocity_ms(tdb_mjd)?)
         } else {
             frame.clone()
         };
-        let uses_diurnal = path
-            .iter()
-            .scan(self.source, |current, &next| {
-                let edge = (*current, next);
-                *current = next;
-                Some(edge)
-            })
-            .any(|edge| {
-                matches!(
-                    edge,
-                    (FrequencyRef::GEO, FrequencyRef::TOPO)
-                        | (FrequencyRef::TOPO, FrequencyRef::GEO)
-                )
-            });
         if uses_diurnal {
             let epoch = frame.epoch().ok_or(MeasureError::MissingFrameData {
                 what: "epoch (for Earth rotation angle)",
             })?;
-            let utc_mjd = if epoch.refer() == EpochRef::UTC {
-                epoch.value().as_mjd()
-            } else {
-                epoch.convert_to(EpochRef::UTC, frame)?.value().as_mjd()
-            };
+            // Resolve any offset or razing even when the epoch is already UTC.
+            let utc_mjd =
+                if epoch.refer() == EpochRef::UTC && epoch.offset().is_none() && !epoch.is_razing()
+                {
+                    epoch.value().as_mjd()
+                } else {
+                    epoch.convert_to(EpochRef::UTC, frame)?.value().as_mjd()
+                };
             if let Some(dut1_seconds) = self.dut1.value_seconds(utc_mjd, frame)? {
                 effective_frame = effective_frame.with_dut1(dut1_seconds);
             }
@@ -441,6 +457,12 @@ impl MFrequency {
         target: FrequencyRef,
         frame: &MeasFrame,
     ) -> Result<MFrequency, MeasureError> {
+        if !self.hz.is_finite() {
+            return Err(MeasureError::ModelError {
+                model: "frequency",
+                reason: format!("non-finite frequency: {} Hz", self.hz),
+            });
+        }
         if self.refer == target {
             return Ok(self.clone());
         }
@@ -523,8 +545,27 @@ pub(super) const CMB_VELOCITY: [f64; 3] = [
 ///
 /// `beta` is the radial velocity in units of c (positive = approaching).
 /// Returns `f_out = f_in * sqrt((1 + beta) / (1 - beta))`.
-pub(super) fn doppler_shift(f_in: f64, beta: f64) -> f64 {
-    f_in * ((1.0 + beta) / (1.0 - beta)).sqrt()
+pub(super) fn doppler_shift(f_in: f64, beta: f64) -> Result<f64, MeasureError> {
+    if !f_in.is_finite() {
+        return Err(MeasureError::ModelError {
+            model: "frequency",
+            reason: format!("non-finite frequency: {f_in} Hz"),
+        });
+    }
+    if !beta.is_finite() || beta.abs() >= 1.0 {
+        return Err(MeasureError::ModelError {
+            model: "frequency",
+            reason: format!("invalid Doppler beta {beta} (must satisfy |beta| < 1)"),
+        });
+    }
+    let shifted = f_in * ((1.0 + beta) / (1.0 - beta)).sqrt();
+    if !shifted.is_finite() {
+        return Err(MeasureError::ModelError {
+            model: "frequency",
+            reason: format!("shifted frequency overflowed for {f_in} Hz at beta {beta}"),
+        });
+    }
+    Ok(shifted)
 }
 
 /// Compute the radial velocity beta = v · d̂ / c for a constant velocity vector.
@@ -579,7 +620,7 @@ fn diurnal_aberration_factor(radius_m: f64, tdb_mjd: f64) -> f64 {
 ///
 /// Casacore does not model this hop as a J2000 observer-velocity projection.
 /// It uses the apparent source direction together with LAST, TDB, the
-/// observatory radius, and geodetic latitude. Matching that formulation keeps
+/// observatory radius, and geocentric latitude. Matching that formulation keeps
 /// TOPO↔LSRK conversions in the sub-Hz regime required by spectral regridding.
 pub(super) fn geo_topo_beta(
     frame: &MeasFrame,
@@ -607,7 +648,12 @@ pub(super) fn geo_topo_beta(
         1e-6
     } else {
         let xyz = pos.as_itrf();
-        let radius = (xyz[0] * xyz[0] + xyz[1] * xyz[1] + xyz[2] * xyz[2]).sqrt();
+        let r2_sqrt = (xyz[0] * xyz[0] + xyz[1] * xyz[1] + xyz[2] * xyz[2]).sqrt();
+        let radius = if r2_sqrt.is_finite() && r2_sqrt > 0.0 {
+            r2_sqrt
+        } else {
+            xyz[0].hypot(xyz[1]).hypot(xyz[2])
+        };
         diurnal_aberration_factor(radius, tdb_mjd) * pos.geocentric_latitude_rad().cos()
     };
     let app_dir = get_direction_app(frame)?;
@@ -727,7 +773,7 @@ fn apply_freq_hop(
             let rv_lsrk = rv.convert_to(super::radial_velocity::RadialVelocityRef::LSRK, frame)?;
             let beta = rv_lsrk.ms() / C_M_PER_S;
             // Source receding (positive velocity) → frequency decreases → negative beta for doppler_shift
-            Ok(doppler_shift(hz, -beta))
+            doppler_shift(hz, -beta)
         }
         (LSRK, REST) => {
             let rv = frame
@@ -737,67 +783,67 @@ fn apply_freq_hop(
                 })?;
             let rv_lsrk = rv.convert_to(super::radial_velocity::RadialVelocityRef::LSRK, frame)?;
             let beta = rv_lsrk.ms() / C_M_PER_S;
-            Ok(doppler_shift(hz, beta))
+            doppler_shift(hz, beta)
         }
 
         // LSRK ↔ BARY: 20 km/s solar motion
         (LSRK, BARY) => {
             let d = get_direction_j2000(frame)?;
             let beta = compute_beta(&LSRK_VELOCITY, &d);
-            Ok(doppler_shift(hz, beta))
+            doppler_shift(hz, beta)
         }
         (BARY, LSRK) => {
             let d = get_direction_j2000(frame)?;
             let beta = compute_beta(&LSRK_VELOCITY, &d);
-            Ok(doppler_shift(hz, -beta))
+            doppler_shift(hz, -beta)
         }
 
         // LSRD ↔ BARY: dynamical solar motion
         (LSRD, BARY) => {
             let d = get_direction_j2000(frame)?;
             let beta = compute_beta(&LSRD_VELOCITY, &d);
-            Ok(doppler_shift(hz, beta))
+            doppler_shift(hz, beta)
         }
         (BARY, LSRD) => {
             let d = get_direction_j2000(frame)?;
             let beta = compute_beta(&LSRD_VELOCITY, &d);
-            Ok(doppler_shift(hz, -beta))
+            doppler_shift(hz, -beta)
         }
 
         // LSRD ↔ GALACTO: galactic rotation
         (LSRD, GALACTO) => {
             let d = get_direction_j2000(frame)?;
             let beta = compute_beta(&GALACTO_VELOCITY, &d);
-            Ok(doppler_shift(hz, -beta))
+            doppler_shift(hz, -beta)
         }
         (GALACTO, LSRD) => {
             let d = get_direction_j2000(frame)?;
             let beta = compute_beta(&GALACTO_VELOCITY, &d);
-            Ok(doppler_shift(hz, beta))
+            doppler_shift(hz, beta)
         }
 
         // BARY ↔ LGROUP
         (LGROUP, BARY) => {
             let d = get_direction_j2000(frame)?;
             let beta = compute_beta(&LGROUP_VELOCITY, &d);
-            Ok(doppler_shift(hz, beta))
+            doppler_shift(hz, beta)
         }
         (BARY, LGROUP) => {
             let d = get_direction_j2000(frame)?;
             let beta = compute_beta(&LGROUP_VELOCITY, &d);
-            Ok(doppler_shift(hz, -beta))
+            doppler_shift(hz, -beta)
         }
 
         // BARY ↔ CMB
         (CMB, BARY) => {
             let d = get_direction_j2000(frame)?;
             let beta = compute_beta(&CMB_VELOCITY, &d);
-            Ok(doppler_shift(hz, beta))
+            doppler_shift(hz, beta)
         }
         (BARY, CMB) => {
             let d = get_direction_j2000(frame)?;
             let beta = compute_beta(&CMB_VELOCITY, &d);
-            Ok(doppler_shift(hz, -beta))
+            doppler_shift(hz, -beta)
         }
 
         // BARY ↔ GEO: Earth orbital velocity (epoch-dependent)
@@ -805,23 +851,23 @@ fn apply_freq_hop(
             let d = get_direction_j2000(frame)?;
             let v_earth = earth_velocity_ms(frame)?;
             let beta = compute_earth_beta(&v_earth, &d);
-            Ok(doppler_shift(hz, beta))
+            doppler_shift(hz, beta)
         }
         (GEO, BARY) => {
             let d = get_direction_j2000(frame)?;
             let v_earth = earth_velocity_ms(frame)?;
             let beta = compute_earth_beta(&v_earth, &d);
-            Ok(doppler_shift(hz, -beta))
+            doppler_shift(hz, -beta)
         }
 
         // GEO ↔ TOPO: diurnal rotation velocity
         (GEO, TOPO) => {
             let beta = geo_topo_beta(frame, frame.setjy_default_observer)?;
-            Ok(doppler_shift(hz, beta))
+            doppler_shift(hz, beta)
         }
         (TOPO, GEO) => {
             let beta = geo_topo_beta(frame, frame.setjy_default_observer)?;
-            Ok(doppler_shift(hz, -beta))
+            doppler_shift(hz, -beta)
         }
 
         _ => Err(MeasureError::NotYetImplemented {
@@ -1153,5 +1199,176 @@ mod tests {
             .unwrap();
 
         assert_eq!(refreshed.hz().to_bits(), stateless.hz().to_bits());
+    }
+
+    #[test]
+    fn dut1_and_aberration_caches_survive_errors_and_reject_non_finite_epochs() {
+        #[derive(Debug)]
+        struct FailingEopProvider;
+        impl MeasuresProvider for FailingEopProvider {
+            fn eop_values(
+                &self,
+                _utc_mjd: f64,
+            ) -> Result<Option<crate::measures::EopValues>, String> {
+                Err("transient EOP read failure".to_string())
+            }
+        }
+
+        let mut dut1 = CasacoreDut1Interpolation::default();
+        let good_first = MeasFrame::new().with_dut1(0.1);
+        let failing = MeasFrame::new().with_measures(std::sync::Arc::new(FailingEopProvider));
+        let good_second = MeasFrame::new().with_dut1(0.25);
+
+        assert_eq!(
+            dut1.value_seconds(59_000.0, &good_first).unwrap(),
+            Some(0.1)
+        );
+        assert!(dut1.value_seconds(59_001.0, &failing).is_err());
+        // Failed refresh must not advance anchor_utc_mjd to 59_001.0.
+        assert_eq!(
+            dut1.value_seconds(59_001.0, &good_second).unwrap(),
+            Some(0.25)
+        );
+        // Non-finite MJD must error without poisoning the cache.
+        assert!(matches!(
+            dut1.value_seconds(f64::NAN, &good_second),
+            Err(MeasureError::ModelError { .. })
+        ));
+        assert_eq!(
+            dut1.value_seconds(59_001.01, &good_first).unwrap(),
+            Some(0.25)
+        );
+
+        let mut aberration = CasacoreAberrationInterpolation::default();
+        assert!(matches!(
+            aberration.velocity_ms(f64::NAN),
+            Err(MeasureError::ModelError { .. })
+        ));
+        let v = aberration.velocity_ms(59_000.0).unwrap();
+        assert!(v.iter().all(|c| c.is_finite()));
+        assert!(matches!(
+            aberration.velocity_ms(f64::INFINITY),
+            Err(MeasureError::ModelError { .. })
+        ));
+        let v2 = aberration.velocity_ms(59_000.01).unwrap();
+        assert!(v2.iter().all(|c| c.is_finite()));
+    }
+
+    #[test]
+    fn converter_resolves_utc_epoch_offset_for_dut1_lookup() {
+        use crate::measures::position::MPosition;
+        use std::sync::Mutex;
+
+        #[derive(Debug)]
+        struct RecordingProvider {
+            seen_eop_mjds: Mutex<Vec<f64>>,
+        }
+        impl MeasuresProvider for RecordingProvider {
+            fn eop_values(
+                &self,
+                utc_mjd: f64,
+            ) -> Result<Option<crate::measures::EopValues>, String> {
+                self.seen_eop_mjds.lock().unwrap().push(utc_mjd);
+                Ok(Some(crate::measures::EopValues {
+                    dut1_seconds: -0.1,
+                    x_arcsec: 0.0,
+                    y_arcsec: 0.0,
+                    dx_mas: 0.0,
+                    dy_mas: 0.0,
+                    is_predicted: false,
+                }))
+            }
+            fn tai_minus_utc_seconds(&self, _utc_mjd: f64) -> Result<f64, String> {
+                Ok(37.0)
+            }
+            fn utc_from_tai_mjd(&self, tai_mjd: f64) -> Result<f64, String> {
+                Ok(tai_mjd - 37.0 / 86_400.0)
+            }
+        }
+
+        let provider = std::sync::Arc::new(RecordingProvider {
+            seen_eop_mjds: Mutex::new(Vec::new()),
+        });
+        let offset_epoch = MEpoch::from_mjd(0.01, EpochRef::UTC)
+            .with_offset(MEpoch::from_mjd(59_000.0, EpochRef::UTC));
+        let frame = MeasFrame::new()
+            .with_measures(provider.clone())
+            .with_epoch(offset_epoch)
+            .with_position(MPosition::new_itrf(-1_601_185.0, -5_041_977.0, 3_554_875.0))
+            .with_direction(MDirection::from_angles(1.0, 0.5, DirectionRef::APP));
+
+        let mut converter = MFrequencyConverter::new(FrequencyRef::TOPO, FrequencyRef::GEO);
+        let converted = converter.convert_hz(1.42e9, &frame).unwrap();
+        assert!(converted.hz().is_finite());
+
+        let mjds = provider.seen_eop_mjds.lock().unwrap();
+        assert!(
+            mjds.iter().all(|&m| (m - 59_000.01).abs() < 1e-6),
+            "expected all EOP lookups near 59000.01, saw {mjds:?}"
+        );
+    }
+
+    #[test]
+    fn frequency_static_frames_match_casa_677_and_reject_invalid_shifts() {
+        use crate::measures::position::MPosition;
+        use crate::measures::radial_velocity::{MRadialVelocity, RadialVelocityRef};
+
+        let dir = MDirection::from_angles(1.0, 0.5, DirectionRef::J2000);
+        let frame = MeasFrame::new()
+            .with_direction(dir)
+            .with_radial_velocity(MRadialVelocity::new(100_000.0, RadialVelocityRef::LSRK));
+        let f = MFrequency::new(1.42e9, FrequencyRef::LSRK);
+        // CASA 6.7.7-19 me.measure(me.frequency('LSRK', '1.42e9Hz'), target)
+        for (target, expected_hz) in [
+            (FrequencyRef::REST, 1_420_473_740.039_693),
+            (FrequencyRef::LSRD, 1_419_997_525.897_633_8),
+            (FrequencyRef::BARY, 1_419_962_791.355_297_3),
+            (FrequencyRef::GALACTO, 1_419_722_534.431_74),
+            (FrequencyRef::LGROUP, 1_419_195_190.261_681_8),
+            (FrequencyRef::CMB, 1_420_609_510.263_985),
+        ] {
+            let out = f.convert_to(target, &frame).unwrap();
+            assert!(
+                (out.hz() - expected_hz).abs() < 1e-3,
+                "{target}: got {}, expected {expected_hz}",
+                out.hz()
+            );
+        }
+
+        // Zero rest frequency remains zero under subluminal shifts.
+        let zero = MFrequency::new(0.0, FrequencyRef::REST)
+            .convert_to(FrequencyRef::LSRK, &frame)
+            .unwrap();
+        assert_eq!(zero.hz(), 0.0);
+
+        // Non-finite frequencies and |rv| >= c shifts fail cleanly.
+        assert!(matches!(
+            MFrequency::new(f64::NAN, FrequencyRef::LSRK).convert_to(FrequencyRef::BARY, &frame),
+            Err(MeasureError::ModelError { .. })
+        ));
+        for bad_rv in [C_M_PER_S, -C_M_PER_S, 2.0 * C_M_PER_S, f64::NAN] {
+            let bad_frame = frame
+                .clone()
+                .with_radial_velocity(MRadialVelocity::new(bad_rv, RadialVelocityRef::LSRK));
+            assert!(
+                matches!(
+                    MFrequency::new(1.0e9, FrequencyRef::REST)
+                        .convert_to(FrequencyRef::LSRK, &bad_frame),
+                    Err(MeasureError::ModelError { .. })
+                ),
+                "expected ModelError for rv={bad_rv}"
+            );
+        }
+
+        // Superluminal synthetic observer radius on GEO->TOPO fails cleanly.
+        let superluminal = MeasFrame::new()
+            .with_measures(test_measures())
+            .with_epoch(MEpoch::from_mjd(59_000.0, EpochRef::UTC))
+            .with_position(MPosition::new_itrf(1.0e15, 0.0, 0.0))
+            .with_direction(MDirection::from_angles(1.0, 0.0, DirectionRef::APP));
+        assert!(matches!(
+            MFrequency::new(1.4e9, FrequencyRef::GEO).convert_to(FrequencyRef::TOPO, &superluminal),
+            Err(MeasureError::ModelError { .. })
+        ));
     }
 }

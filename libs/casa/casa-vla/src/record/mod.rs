@@ -3,7 +3,6 @@
 
 use casa_core::Complex32;
 
-use crate::VlaError;
 use crate::modcomp::{decode_f32, decode_f64, decode_i16, decode_i32, decode_u16, decode_u32};
 
 /// A minimal random-access cursor over VLA logical-record bytes.
@@ -70,10 +69,12 @@ impl<'a> ModcompCursor<'a> {
     }
 
     fn slice(&self, offset: usize, len: usize) -> Result<&'a [u8], String> {
-        self.bytes.get(offset..offset + len).ok_or_else(|| {
+        let end = offset
+            .checked_add(len)
+            .ok_or_else(|| format!("logical record slice overflow: offset {offset} + len {len}"))?;
+        self.bytes.get(offset..end).ok_or_else(|| {
             format!(
-                "logical record too short: need bytes [{offset}..{}), have {}",
-                offset + len,
+                "logical record too short: need bytes [{offset}..{end}), have {}",
                 self.bytes.len()
             )
         })
@@ -118,7 +119,10 @@ impl<'a> RecordControlArea<'a> {
 
     /// Offset to the SDA in bytes.
     pub fn sda_offset_bytes(&self) -> Result<u32, String> {
-        Ok(self.cursor.u32_at(2 * 12)? * 2)
+        self.cursor
+            .u32_at(2 * 12)?
+            .checked_mul(2)
+            .ok_or_else(|| "SDA offset overflow".to_string())
     }
 
     /// Offset to the selected ADA in bytes.
@@ -128,15 +132,28 @@ impl<'a> RecordControlArea<'a> {
             return Err(format!("ADA index out of range: {which} >= {antennas}"));
         }
         let offset = self.cursor.u32_at(2 * 14)?;
-        if which == 0 {
-            return Ok(offset * 2);
-        }
-        Ok((offset + which as u32 * self.ada_size_words()? as u32) * 2)
+        let words = if which == 0 {
+            offset
+        } else {
+            let ada_size = u32::from(self.ada_size_words()?);
+            let stride = u32::try_from(which)
+                .ok()
+                .and_then(|index| index.checked_mul(ada_size))
+                .ok_or_else(|| "ADA offset overflow".to_string())?;
+            offset
+                .checked_add(stride)
+                .ok_or_else(|| "ADA offset overflow".to_string())?
+        };
+        words
+            .checked_mul(2)
+            .ok_or_else(|| "ADA offset overflow".to_string())
     }
 
     /// Size of each ADA in bytes.
     pub fn ada_size_bytes(&self) -> Result<u16, String> {
-        Ok(self.ada_size_words()? * 2)
+        self.ada_size_words()?
+            .checked_mul(2)
+            .ok_or_else(|| "ADA size overflow".to_string())
     }
 
     /// Number of antennas in this logical record.
@@ -149,7 +166,10 @@ impl<'a> RecordControlArea<'a> {
         if which >= 4 {
             return Err(format!("CDA index out of range: {which}"));
         }
-        Ok(self.cursor.u32_at(2 * (which * 4 + 18))? * 2)
+        self.cursor
+            .u32_at(2 * (which * 4 + 18))?
+            .checked_mul(2)
+            .ok_or_else(|| format!("CDA {which} offset overflow"))
     }
 
     /// Header size of the selected CDA baseline record in bytes.
@@ -157,7 +177,10 @@ impl<'a> RecordControlArea<'a> {
         if which >= 4 {
             return Err(format!("CDA index out of range: {which}"));
         }
-        Ok(self.cursor.u16_at(2 * (which * 4 + 20))? * 2)
+        self.cursor
+            .u16_at(2 * (which * 4 + 20))?
+            .checked_mul(2)
+            .ok_or_else(|| format!("CDA {which} header size overflow"))
     }
 
     /// Total size of the selected CDA baseline record in bytes.
@@ -165,7 +188,10 @@ impl<'a> RecordControlArea<'a> {
         if which >= 4 {
             return Err(format!("CDA index out of range: {which}"));
         }
-        Ok(self.cursor.u16_at(2 * (which * 4 + 21))? * 2)
+        self.cursor
+            .u16_at(2 * (which * 4 + 21))?
+            .checked_mul(2)
+            .ok_or_else(|| format!("CDA {which} baseline size overflow"))
     }
 
     /// Count the number of CDAs present in the logical record.
@@ -400,11 +426,12 @@ impl<'a> SubarrayDataArea<'a> {
         }
 
         if self.n_channels(cda)? > 1 {
+            let channel_width = self.channel_width_hz(cda)?;
             let offset = self.cursor.u16_at(2 * (162 + which))?;
             if offset > 0 {
-                edge += f64::from(offset) * self.channel_width_hz(cda)?;
+                edge += f64::from(offset) * channel_width;
             }
-            edge += 0.5 * self.channel_width_hz(cda)?;
+            edge += 0.5 * channel_width;
         }
         Ok(edge)
     }
@@ -452,6 +479,11 @@ impl<'a> SubarrayDataArea<'a> {
             return self.correlated_bandwidth_hz(cda);
         }
         let exponent = self.cursor.i16_at(2 * (166 + cda.index()))?;
+        if !(0..31).contains(&exponent) {
+            return Err(format!(
+                "invalid channel width exponent for {cda:?}: {exponent}"
+            ));
+        }
         Ok(50.0 / f64::from(1_i32 << exponent) * 1.0e6)
     }
 
@@ -487,8 +519,8 @@ impl<'a> SubarrayDataArea<'a> {
     /// Correlator mode for the record.
     pub fn correlator_mode(&self) -> Result<CorrelatorMode, String> {
         let raw = self.cursor.ascii_at(2 * 157, 4)?;
-        let trimmed = raw.trim_end_matches(' ');
-        Ok(match trimmed {
+        let canonical = raw.trim_end_matches(' ').to_ascii_uppercase();
+        Ok(match canonical.as_str() {
             "" => CorrelatorMode::Continuum,
             "1A" => CorrelatorMode::A,
             "1B" => CorrelatorMode::B,
@@ -514,171 +546,35 @@ impl<'a> SubarrayDataArea<'a> {
 
     /// IF usage per correlation product for the CDA.
     pub fn if_usage(&self, cda: CdaId) -> Result<Vec<IfUsage>, String> {
-        Ok(match self.correlator_mode()? {
-            CorrelatorMode::Continuum => match cda {
-                CdaId::Cda0 => vec![
-                    IfUsage {
-                        ant1: IfId::A,
-                        ant2: IfId::A,
-                    },
-                    IfUsage {
-                        ant1: IfId::C,
-                        ant2: IfId::C,
-                    },
-                    IfUsage {
-                        ant1: IfId::A,
-                        ant2: IfId::C,
-                    },
-                    IfUsage {
-                        ant1: IfId::C,
-                        ant2: IfId::A,
-                    },
-                ],
-                CdaId::Cda1 => vec![
-                    IfUsage {
-                        ant1: IfId::B,
-                        ant2: IfId::B,
-                    },
-                    IfUsage {
-                        ant1: IfId::D,
-                        ant2: IfId::D,
-                    },
-                    IfUsage {
-                        ant1: IfId::B,
-                        ant2: IfId::D,
-                    },
-                    IfUsage {
-                        ant1: IfId::D,
-                        ant2: IfId::B,
-                    },
-                ],
-                _ => Vec::new(),
-            },
-            CorrelatorMode::A => single_if_usage(cda, CdaId::Cda0, IfId::A),
-            CorrelatorMode::B => single_if_usage(cda, CdaId::Cda1, IfId::B),
-            CorrelatorMode::C => single_if_usage(cda, CdaId::Cda2, IfId::C),
-            CorrelatorMode::D => single_if_usage(cda, CdaId::Cda3, IfId::D),
-            CorrelatorMode::Ab => match cda {
-                CdaId::Cda0 => vec![IfUsage {
-                    ant1: IfId::A,
-                    ant2: IfId::A,
-                }],
-                CdaId::Cda1 => vec![IfUsage {
-                    ant1: IfId::B,
-                    ant2: IfId::B,
-                }],
-                _ => Vec::new(),
-            },
-            CorrelatorMode::Ac => match cda {
-                CdaId::Cda0 => vec![IfUsage {
-                    ant1: IfId::A,
-                    ant2: IfId::A,
-                }],
-                CdaId::Cda2 => vec![IfUsage {
-                    ant1: IfId::C,
-                    ant2: IfId::C,
-                }],
-                _ => Vec::new(),
-            },
-            CorrelatorMode::Ad => match cda {
-                CdaId::Cda0 => vec![IfUsage {
-                    ant1: IfId::A,
-                    ant2: IfId::A,
-                }],
-                CdaId::Cda3 => vec![IfUsage {
-                    ant1: IfId::D,
-                    ant2: IfId::D,
-                }],
-                _ => Vec::new(),
-            },
-            CorrelatorMode::Bc => match cda {
-                CdaId::Cda1 => vec![IfUsage {
-                    ant1: IfId::B,
-                    ant2: IfId::B,
-                }],
-                CdaId::Cda2 => vec![IfUsage {
-                    ant1: IfId::C,
-                    ant2: IfId::C,
-                }],
-                _ => Vec::new(),
-            },
-            CorrelatorMode::Bd => match cda {
-                CdaId::Cda1 => vec![IfUsage {
-                    ant1: IfId::B,
-                    ant2: IfId::B,
-                }],
-                CdaId::Cda3 => vec![IfUsage {
-                    ant1: IfId::D,
-                    ant2: IfId::D,
-                }],
-                _ => Vec::new(),
-            },
-            CorrelatorMode::Cd => match cda {
-                CdaId::Cda2 => vec![IfUsage {
-                    ant1: IfId::C,
-                    ant2: IfId::C,
-                }],
-                CdaId::Cda3 => vec![IfUsage {
-                    ant1: IfId::D,
-                    ant2: IfId::D,
-                }],
-                _ => Vec::new(),
-            },
-            CorrelatorMode::Abcd => match cda {
-                CdaId::Cda0 => vec![IfUsage {
-                    ant1: IfId::A,
-                    ant2: IfId::A,
-                }],
-                CdaId::Cda1 => vec![IfUsage {
-                    ant1: IfId::B,
-                    ant2: IfId::B,
-                }],
-                CdaId::Cda2 => vec![IfUsage {
-                    ant1: IfId::C,
-                    ant2: IfId::C,
-                }],
-                CdaId::Cda3 => vec![IfUsage {
-                    ant1: IfId::D,
-                    ant2: IfId::D,
-                }],
-            },
-            CorrelatorMode::Pa => match cda {
-                CdaId::Cda0 => vec![IfUsage {
-                    ant1: IfId::A,
-                    ant2: IfId::A,
-                }],
-                CdaId::Cda1 => vec![IfUsage {
-                    ant1: IfId::C,
-                    ant2: IfId::C,
-                }],
-                CdaId::Cda2 => vec![IfUsage {
-                    ant1: IfId::A,
-                    ant2: IfId::C,
-                }],
-                CdaId::Cda3 => vec![IfUsage {
-                    ant1: IfId::C,
-                    ant2: IfId::A,
-                }],
-            },
-            CorrelatorMode::Pb => match cda {
-                CdaId::Cda0 => vec![IfUsage {
-                    ant1: IfId::B,
-                    ant2: IfId::B,
-                }],
-                CdaId::Cda1 => vec![IfUsage {
-                    ant1: IfId::D,
-                    ant2: IfId::D,
-                }],
-                CdaId::Cda2 => vec![IfUsage {
-                    ant1: IfId::B,
-                    ant2: IfId::D,
-                }],
-                CdaId::Cda3 => vec![IfUsage {
-                    ant1: IfId::D,
-                    ant2: IfId::B,
-                }],
-            },
-            CorrelatorMode::Unknown => Vec::new(),
+        use CdaId::{Cda0, Cda1, Cda2, Cda3};
+        use CorrelatorMode as Mode;
+        use IfId::{A, B, C, D};
+
+        let one = |ant1, ant2| vec![IfUsage { ant1, ant2 }];
+        let quad = |p0, p1| {
+            vec![
+                IfUsage { ant1: p0, ant2: p0 },
+                IfUsage { ant1: p1, ant2: p1 },
+                IfUsage { ant1: p0, ant2: p1 },
+                IfUsage { ant1: p1, ant2: p0 },
+            ]
+        };
+
+        Ok(match (self.correlator_mode()?, cda) {
+            (Mode::Continuum, Cda0) => quad(A, C),
+            (Mode::Continuum, Cda1) => quad(B, D),
+            (Mode::A | Mode::Ab | Mode::Ac | Mode::Ad | Mode::Abcd | Mode::Pa, Cda0) => one(A, A),
+            (Mode::B | Mode::Ab | Mode::Bc | Mode::Bd | Mode::Abcd, Cda1) => one(B, B),
+            (Mode::C | Mode::Ac | Mode::Bc | Mode::Cd | Mode::Abcd, Cda2) => one(C, C),
+            (Mode::D | Mode::Ad | Mode::Bd | Mode::Cd | Mode::Abcd, Cda3) => one(D, D),
+            (Mode::Pa, Cda1) => one(C, C),
+            (Mode::Pa, Cda2) => one(A, C),
+            (Mode::Pa, Cda3) => one(C, A),
+            (Mode::Pb, Cda0) => one(B, B),
+            (Mode::Pb, Cda1) => one(D, D),
+            (Mode::Pb, Cda2) => one(B, D),
+            (Mode::Pb, Cda3) => one(D, B),
+            _ => Vec::new(),
         })
     }
 
@@ -817,14 +713,10 @@ impl<'a> SubarrayDataArea<'a> {
     fn bandwidth_nibble(&self, cda: CdaId, base_offset: usize) -> Result<u8, String> {
         let offset = base_offset + if cda.index() > 1 { 1 } else { 0 };
         let byte = self.cursor.u8_at(offset)?;
-        // Match CASA's current `VLASDA` implementation exactly, including the
-        // upstream typo that always selects the upper nibble.
-        let code = if matches!(cda, CdaId::Cda0) || (CdaId::Cda2.index() != 0) {
-            (byte & 0xf0) >> 4
-        } else {
-            byte & 0x0f
-        };
-        Ok(code)
+        // Match CASA's `VLASDA::correlatedBandwidth`/`filterBandwidth`
+        // (`VLASDA.cc:765,791`) exactly: `if ((cda == CDA0) || (CDA2))`
+        // evaluates `CDA2` as always true, so the upper nibble is always used.
+        Ok((byte & 0xf0) >> 4)
     }
 }
 
@@ -1089,6 +981,9 @@ impl<'a> CorrelatorDataArea<'a> {
         if offset == 0 {
             return Err("CDA is not present in this logical record".to_string());
         }
+        if n_channels_true == 0 {
+            return Err("CDA true channel count must be positive".to_string());
+        }
         let end = offset
             .checked_add(baseline_size_bytes as usize)
             .ok_or_else(|| "CDA baseline size overflow".to_string())?;
@@ -1137,7 +1032,12 @@ impl<'a> CorrelatorDataArea<'a> {
                 self.n_antennas
             ));
         }
-        self.baseline_at(self.offset + self.baseline_size_bytes * which)
+        let baseline_offset = self
+            .baseline_size_bytes
+            .checked_mul(which)
+            .and_then(|delta| self.offset.checked_add(delta))
+            .ok_or_else(|| "auto-correlation baseline offset overflow".to_string())?;
+        self.baseline_at(baseline_offset)
     }
 
     /// Decode the selected cross-correlation baseline.
@@ -1148,8 +1048,17 @@ impl<'a> CorrelatorDataArea<'a> {
                 "cross-correlation index out of range: {which} >= {total}"
             ));
         }
-        let start = self.offset + self.baseline_size_bytes * self.n_antennas;
-        self.baseline_at(start + self.baseline_size_bytes * which)
+        let start = self
+            .baseline_size_bytes
+            .checked_mul(self.n_antennas)
+            .and_then(|delta| self.offset.checked_add(delta))
+            .ok_or_else(|| "cross-correlation start offset overflow".to_string())?;
+        let baseline_offset = self
+            .baseline_size_bytes
+            .checked_mul(which)
+            .and_then(|delta| start.checked_add(delta))
+            .ok_or_else(|| "cross-correlation baseline offset overflow".to_string())?;
+        self.baseline_at(baseline_offset)
     }
 
     fn baseline_at(&self, offset: usize) -> Result<BaselineRecord<'a>, String> {
@@ -1285,29 +1194,38 @@ pub struct SpectralLineRecord<'a> {
 impl<'a> SpectralLineRecord<'a> {
     /// Scale factor for the archived visibility integers.
     pub fn scale(&self) -> Result<u32, String> {
-        baseline_scale(&self.cursor, self.header_offset_bytes())
+        baseline_scale(&self.cursor, self.header_offset_bytes()?)
     }
 
     /// Zero-based antenna index for antenna 1.
     pub fn ant1(&self) -> Result<u8, String> {
-        baseline_ant1(&self.cursor, self.header_offset_bytes() + 2)
+        let offset = self
+            .header_offset_bytes()?
+            .checked_add(2)
+            .ok_or_else(|| "spectral-line header offset overflow".to_string())?;
+        baseline_ant1(&self.cursor, offset)
     }
 
     /// Zero-based antenna index for antenna 2.
     pub fn ant2(&self) -> Result<u8, String> {
-        baseline_ant2(&self.cursor, self.header_offset_bytes() + 2)
+        let offset = self
+            .header_offset_bytes()?
+            .checked_add(2)
+            .ok_or_else(|| "spectral-line header offset overflow".to_string())?;
+        baseline_ant2(&self.cursor, offset)
     }
 
     /// Spectral-line correlations, excluding the archived channel-zero average.
     pub fn data(&self) -> Result<Vec<Complex32>, String> {
         let true_channels = self.true_channels_without_average();
         let scale = self.scale()? as f32;
-        let base = 2 * (self.header_words() + 4);
+        // Validate the payload slice against the baseline buffer before
+        // allocating so malformed channel counts cannot trigger OOM.
+        let raw = self.data_slice()?;
         let mut values = Vec::with_capacity(true_channels);
-        let raw = self.cursor.bytes_at(base, true_channels * 4)?;
         for chunk in raw.as_chunks::<4>().0 {
-            let real = decode_i16(&chunk[..2])? as f32 / scale;
-            let imag = decode_i16(&chunk[2..])? as f32 / scale;
+            let real = i16::from_be_bytes([chunk[0], chunk[1]]) as f32 / scale;
+            let imag = i16::from_be_bytes([chunk[2], chunk[3]]) as f32 / scale;
             values.push(Complex32::new(real, imag));
         }
         Ok(values)
@@ -1315,15 +1233,31 @@ impl<'a> SpectralLineRecord<'a> {
 
     /// CASA currently exposes spectral flags as all-false.
     pub fn flags(&self) -> Result<Vec<bool>, String> {
+        let _ = self.data_slice()?;
         Ok(vec![false; self.true_channels_without_average()])
+    }
+
+    fn data_slice(&self) -> Result<&'a [u8], String> {
+        let base = self
+            .header_words()
+            .checked_add(4)
+            .and_then(|words| words.checked_mul(2))
+            .ok_or_else(|| "spectral-line header offset overflow".to_string())?;
+        let byte_len = self
+            .true_channels_without_average()
+            .checked_mul(4)
+            .ok_or_else(|| "spectral-line channel byte count overflow".to_string())?;
+        self.cursor.bytes_at(base, byte_len)
     }
 
     fn header_words(&self) -> usize {
         self.n_channels_true.div_ceil(16)
     }
 
-    fn header_offset_bytes(&self) -> usize {
-        2 * self.header_words()
+    fn header_offset_bytes(&self) -> Result<usize, String> {
+        self.header_words()
+            .checked_mul(2)
+            .ok_or_else(|| "spectral-line header offset overflow".to_string())
     }
 
     fn true_channels_without_average(&self) -> usize {
@@ -1331,19 +1265,11 @@ impl<'a> SpectralLineRecord<'a> {
     }
 }
 
-fn single_if_usage(cda: CdaId, expected: CdaId, if_id: IfId) -> Vec<IfUsage> {
-    if cda == expected {
-        vec![IfUsage {
-            ant1: if_id,
-            ant2: if_id,
-        }]
-    } else {
-        Vec::new()
-    }
-}
-
 fn baseline_scale(cursor: &ModcompCursor<'_>, header_offset: usize) -> Result<u32, String> {
-    let exponent = cursor.i8_at(header_offset + 1)? as i32;
+    let offset = header_offset
+        .checked_add(1)
+        .ok_or_else(|| "baseline scale offset overflow".to_string())?;
+    let exponent = cursor.i8_at(offset)? as i32;
     Ok(1_u32.wrapping_shl((exponent + 8) as u32))
 }
 
@@ -1355,16 +1281,101 @@ fn baseline_ant1(cursor: &ModcompCursor<'_>, header_offset: usize) -> Result<u8,
 }
 
 fn baseline_ant2(cursor: &ModcompCursor<'_>, header_offset: usize) -> Result<u8, String> {
-    Ok(cursor.u8_at(header_offset + 1)? & 0x1f)
+    let offset = header_offset
+        .checked_add(1)
+        .ok_or_else(|| "baseline antenna offset overflow".to_string())?;
+    Ok(cursor.u8_at(offset)? & 0x1f)
 }
 
 fn meters_per_nanosecond() -> f64 {
     299_792_458.0 / 1.0e9
 }
 
-pub(crate) fn invalid_record(path: &std::path::Path, message: impl Into<String>) -> VlaError {
-    VlaError::invalid_archive(path, message)
-}
-
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod guard_tests {
+    use super::{
+        CdaId, CorrelatorDataArea, CorrelatorMode, ModcompCursor, RecordControlArea,
+        SubarrayDataArea,
+    };
+
+    #[test]
+    fn cursor_rejects_slice_addition_overflow() {
+        let cursor = ModcompCursor::new(&[0_u8; 16]);
+        assert!(
+            cursor
+                .bytes_at(usize::MAX, 1)
+                .unwrap_err()
+                .contains("overflow")
+        );
+        assert!(
+            cursor
+                .f64_at(usize::MAX - 2)
+                .unwrap_err()
+                .contains("overflow")
+        );
+    }
+
+    #[test]
+    fn rca_rejects_word_to_byte_and_ada_offset_overflows() {
+        let mut bytes = vec![0_u8; 128];
+        bytes[2 * 12..2 * 12 + 4].copy_from_slice(&0x8000_0001_u32.to_be_bytes());
+        bytes[2 * 14..2 * 14 + 4].copy_from_slice(&0x8000_0000_u32.to_be_bytes());
+        bytes[2 * 16..2 * 16 + 2].copy_from_slice(&0x8000_u16.to_be_bytes());
+        bytes[2 * 17..2 * 17 + 2].copy_from_slice(&2_u16.to_be_bytes());
+        bytes[2 * 18..2 * 18 + 4].copy_from_slice(&0x8000_0000_u32.to_be_bytes());
+        bytes[2 * 20..2 * 20 + 2].copy_from_slice(&0x8000_u16.to_be_bytes());
+        bytes[2 * 21..2 * 21 + 2].copy_from_slice(&0x8000_u16.to_be_bytes());
+
+        let rca = RecordControlArea::new(&bytes);
+        assert!(rca.sda_offset_bytes().unwrap_err().contains("overflow"));
+        assert!(rca.ada_offset_bytes(0).unwrap_err().contains("overflow"));
+        assert!(rca.ada_offset_bytes(1).unwrap_err().contains("overflow"));
+        assert!(rca.ada_size_bytes().unwrap_err().contains("overflow"));
+        assert!(rca.cda_offset_bytes(0).unwrap_err().contains("overflow"));
+        assert!(rca.cda_header_bytes(0).unwrap_err().contains("overflow"));
+        assert!(rca.cda_baseline_bytes(0).unwrap_err().contains("overflow"));
+    }
+
+    #[test]
+    fn sda_rejects_out_of_range_channel_width_exponents_and_parses_lowercase_modes() {
+        let mut bytes = vec![0_u8; 512];
+        bytes[2 * 18] = 0x20; // 4 true channels on CDA0
+        bytes[2 * 157..2 * 157 + 4].copy_from_slice(b"pa  ");
+
+        let sda = SubarrayDataArea::new(&bytes, 0).unwrap();
+        assert_eq!(sda.correlator_mode().unwrap(), CorrelatorMode::Pa);
+
+        for bad_exp in [-1_i16, i16::MIN, 31, 32, i16::MAX] {
+            bytes[2 * 166..2 * 166 + 2].copy_from_slice(&bad_exp.to_be_bytes());
+            let sda = SubarrayDataArea::new(&bytes, 0).unwrap();
+            assert!(
+                sda.channel_width_hz(CdaId::Cda0)
+                    .unwrap_err()
+                    .contains("invalid channel width exponent"),
+                "bad_exp={bad_exp}"
+            );
+        }
+
+        bytes[2 * 166..2 * 166 + 2].copy_from_slice(&30_i16.to_be_bytes());
+        let sda = SubarrayDataArea::new(&bytes, 0).unwrap();
+        assert!(sda.channel_width_hz(CdaId::Cda0).unwrap() > 0.0);
+    }
+
+    #[test]
+    fn cda_and_spectral_line_reject_zero_and_oversized_channel_counts_without_oom() {
+        let bytes = vec![0_u8; 64];
+        assert!(
+            CorrelatorDataArea::new(&bytes, 4, 28, 1, 0)
+                .unwrap_err()
+                .contains("positive")
+        );
+
+        let cda = CorrelatorDataArea::new(&bytes, 4, 28, 1, u32::MAX).unwrap();
+        let baseline = cda.auto_corr(0).unwrap();
+        assert!(baseline.data().is_err());
+        assert!(baseline.flags().is_err());
+    }
+}

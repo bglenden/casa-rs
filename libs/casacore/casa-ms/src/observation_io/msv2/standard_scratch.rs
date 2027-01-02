@@ -19,6 +19,61 @@ use crate::schema::main_table::initial_model_visibility;
 
 const CORRECTED_BATCH_ROWS: usize = 256;
 
+pub(super) const STANDARD_SCRATCH_COLUMNS: [&str; 2] = ["MODEL_DATA", "CORRECTED_DATA"];
+
+pub(super) fn is_standard_scratch(main: &Table, column: &str) -> bool {
+    STANDARD_SCRATCH_COLUMNS.contains(&column)
+        && main
+            .schema()
+            .and_then(|schema| schema.column(column))
+            .and_then(|column| column.data_type())
+            == Some(PrimitiveType::Complex32)
+        && main.data_manager_info().iter().any(|manager| {
+            manager.dm_type == "StandardStMan" && manager.columns.iter().any(|name| name == column)
+        })
+}
+
+pub(super) fn standard_scratch_workspace(
+    main: &Table,
+    column: &str,
+    rows: usize,
+) -> Result<Option<usize>, ObservationError> {
+    if !is_standard_scratch(main, column) {
+        return Ok(None);
+    }
+    main.column_accessor(column)
+        .and_then(|column| column.standard_array_write_workspace_bytes(rows))
+        .map_err(storage)
+}
+
+/// A column that became StandardStMan after opening, or now has a larger
+/// index or bucket workspace, cannot use the session's existing allowance.
+pub(super) fn bounded_standard_scratch_workspace(
+    main: &Table,
+    column: &str,
+    limits: &[Option<usize>; STANDARD_SCRATCH_COLUMNS.len()],
+    rows: usize,
+) -> Result<Option<usize>, ObservationError> {
+    let Some(initial) = STANDARD_SCRATCH_COLUMNS
+        .iter()
+        .position(|name| *name == column)
+        .and_then(|slot| limits[slot])
+    else {
+        return Ok(None);
+    };
+    let Some(fixed) = standard_scratch_workspace(main, column, 0)? else {
+        return Ok(None);
+    };
+    if fixed > initial {
+        return Ok(None);
+    }
+    if rows == 0 {
+        return Ok(Some(initial));
+    }
+    let current = standard_scratch_workspace(main, column, rows)?;
+    Ok(current.map(|total| initial.saturating_add(total.saturating_sub(fixed))))
+}
+
 // Bound the variable part of a corrected-data read by the normal MS
 // batch target, or one row when a single cell exceeds it. Admission and
 // execution use the same largest cell even for interleaved partitions.
@@ -89,6 +144,11 @@ impl<'a> StandardScratch<'a> {
             return Ok(None);
         };
         let rows = table.row_count();
+        if catalogue.partitions.len() != observation.partitions.len() {
+            return Err(request_error(
+                "catalogue partition count disagrees with indexed MSv2 partitions",
+            ));
+        }
         let mixed = catalogue.partitions.iter().skip(1).any(|entry| {
             cell_shape(entry) != cell_shape(first)
                 || (column == "MODEL_DATA" && entry.correlations != first.correlations)
@@ -96,7 +156,18 @@ impl<'a> StandardScratch<'a> {
         let shapes = if mixed {
             mixed_shapes(observation, rows)?
         } else {
-            let telescope = &catalogue.observations[first.observation.0 as usize].telescope;
+            let placed = observation
+                .partitions
+                .iter()
+                .try_fold(0usize, |acc, partition| {
+                    acc.checked_add(partition.grid.rows)
+                });
+            if placed != Some(rows) {
+                return Err(request_error(
+                    "not every MAIN row has a scratch column shape",
+                ));
+            }
+            let telescope = telescope_name(catalogue, first.observation)?;
             let [correlations, channels] = cell_shape(first);
             vec![MeasurementSetArrayShapePlan::visibility(
                 correlations,
@@ -113,7 +184,10 @@ impl<'a> StandardScratch<'a> {
         )
         .map_err(storage)?;
         // Leave room for the staging directory suffix and the cube filename.
-        let path_bytes = table.path().map_or(0, |path| path.as_os_str().len()) + 64;
+        let path_bytes = table
+            .path()
+            .map_or(0, |path| path.as_os_str().len())
+            .saturating_add(64);
         let writer_layout_bytes = StreamingTiledShapeWriter::layout_workspace_bytes(
             StreamedTiledShapeValueType::Complex32,
             &layouts,
@@ -176,7 +250,14 @@ impl<'a> StandardScratch<'a> {
     pub(super) fn tile_bytes(&self) -> usize {
         self.shapes
             .iter()
-            .map(|shape| shape.tile_shape.iter().product::<usize>() * size_of::<Complex32>())
+            .map(|shape| {
+                shape
+                    .tile_shape
+                    .iter()
+                    .copied()
+                    .fold(1usize, usize::saturating_mul)
+                    .saturating_mul(size_of::<Complex32>())
+            })
             .max()
             .unwrap_or(0)
     }
@@ -233,8 +314,16 @@ impl<'a> StandardScratch<'a> {
             // MAIN reopen refreshes its headers even when the current batch
             // writes another column. Keep the open and decoded copies charged.
             let header = path.join(format!("table.f{}", manager.seq_nr));
-            let size = match std::fs::metadata(header) {
-                Ok(metadata) => usize::try_from(metadata.len()).unwrap_or(usize::MAX),
+            let size = match std::fs::symlink_metadata(&header) {
+                Ok(metadata) if metadata.file_type().is_file() => {
+                    usize::try_from(metadata.len()).unwrap_or(usize::MAX)
+                }
+                Ok(_) => {
+                    return Err(request_error(format!(
+                        "scratch column header {} is not a regular file",
+                        header.display()
+                    )));
+                }
                 // New independent scratch columns have separate manager files.
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(storage(error)),
@@ -247,7 +336,13 @@ impl<'a> StandardScratch<'a> {
     fn max_samples(&self) -> usize {
         self.shapes
             .iter()
-            .map(|shape| shape.cell_shape.iter().product())
+            .map(|shape| {
+                shape
+                    .cell_shape
+                    .iter()
+                    .copied()
+                    .fold(1usize, usize::saturating_mul)
+            })
             .max()
             .unwrap_or(0)
     }
@@ -303,7 +398,14 @@ impl<'a> StandardScratch<'a> {
         }
         // Msv2Observation retains read locks on MAIN and its subtables.
         // Scratch writes under the session's MAIN lock keep those row keys.
-        let mut order = vec![u32::MAX; self.rows];
+        let mut order = Vec::new();
+        order.try_reserve_exact(self.rows).map_err(|_| {
+            request_error(format!(
+                "scratch column row map for {} rows exceeds available memory",
+                self.rows
+            ))
+        })?;
+        order.resize(self.rows, u32::MAX);
         for (index, partition) in self.observation.partitions.iter().enumerate() {
             let index = u32::try_from(index)
                 .map_err(|_| request_error("too many scratch column partitions"))?;
@@ -352,16 +454,32 @@ impl StagedScratch {
             0
         };
         lock.record_write();
-        table
-            .prepare_patch()
-            .and_then(|patch| {
-                patch
-                    .using_write_lock(Some(lock))
-                    .add_streamed_tiled_shape_column(self.column, self.seeded)
-            })
-            .map_err(storage)?;
+        if let Err(error) = table.prepare_patch().and_then(|patch| {
+            patch
+                .using_write_lock(Some(lock))
+                .add_streamed_tiled_shape_column(self.column, self.seeded)
+        }) {
+            let _ = table.resync_or_discard();
+            return Err(storage(error));
+        }
         Ok(seeded_rows)
     }
+}
+
+fn telescope_name(
+    catalogue: &casa_observation::Catalogue,
+    observation: casa_observation::ObservationId,
+) -> Result<&str, ObservationError> {
+    usize::try_from(observation.0)
+        .ok()
+        .and_then(|index| catalogue.observations.get(index))
+        .map(|entry| entry.telescope.as_str())
+        .ok_or_else(|| {
+            request_error(format!(
+                "scratch column partition references missing observation {}",
+                observation.0
+            ))
+        })
 }
 
 fn cell_shape(entry: &PartitionEntry) -> [usize; 2] {
@@ -375,19 +493,25 @@ fn mixed_shapes(
     let catalogue = observation.catalogue();
     let mut by_shape = BTreeMap::new();
     for (entry, partition) in catalogue.partitions.iter().zip(&observation.partitions) {
-        let shape = by_shape.entry(cell_shape(entry)).or_insert_with(|| {
-            let telescope = &catalogue.observations[entry.observation.0 as usize].telescope;
-            let [correlations, channels] = cell_shape(entry);
-            MeasurementSetArrayShapePlan::visibility(correlations, channels, 0, telescope)
-        });
-        shape.row_count += partition.grid.rows;
+        let key = cell_shape(entry);
+        let shape = if let Some(existing) = by_shape.get_mut(&key) {
+            existing
+        } else {
+            let telescope = telescope_name(catalogue, entry.observation)?;
+            let [correlations, channels] = key;
+            by_shape.entry(key).or_insert_with(|| {
+                MeasurementSetArrayShapePlan::visibility(correlations, channels, 0, telescope)
+            })
+        };
+        shape.row_count = shape
+            .row_count
+            .checked_add(partition.grid.rows)
+            .ok_or_else(|| request_error("scratch column row count overflows usize"))?;
     }
-    if by_shape
+    let total = by_shape
         .values()
-        .map(|shape| shape.row_count)
-        .sum::<usize>()
-        != rows
-    {
+        .try_fold(0usize, |acc, shape| acc.checked_add(shape.row_count));
+    if total != Some(rows) {
         return Err(request_error(
             "not every MAIN row has a scratch column shape",
         ));
@@ -401,15 +525,30 @@ fn seed_model<'a>(
     entry_for_row: impl Fn(usize) -> &'a PartitionEntry,
     writer: &mut StreamingTiledShapeWriter,
 ) -> Result<(), ObservationError> {
-    let mut seed = Vec::with_capacity(max_samples);
+    let mut seed = Vec::new();
+    seed.try_reserve_exact(max_samples).map_err(|_| {
+        request_error(format!(
+            "MODEL_DATA seed buffer for {max_samples} samples exceeds available memory"
+        ))
+    })?;
     let mut previous: Option<&PartitionEntry> = None;
     for row in 0..row_count {
         let entry = entry_for_row(row);
         let shape = cell_shape(entry);
+        let expected_samples = shape[0]
+            .checked_mul(shape[1])
+            .ok_or_else(|| request_error("MODEL_DATA cell shape overflows usize"))?;
         if !previous
             .is_some_and(|old| cell_shape(old) == shape && old.correlations == entry.correlations)
         {
             seed.clear();
+            if seed.capacity() < expected_samples {
+                seed.try_reserve_exact(expected_samples).map_err(|_| {
+                    request_error(format!(
+                        "MODEL_DATA seed buffer for {expected_samples} samples exceeds available memory"
+                    ))
+                })?;
+            }
             seed.extend((0..shape[1]).flat_map(|_| {
                 entry
                     .correlations
@@ -449,6 +588,13 @@ fn seed_corrected<'a>(
         let cells = source
             .read_checked_array_cells_with_shape(&rows, &shape)
             .map_err(storage)?;
+        if cells.len() != rows.len() {
+            return Err(super::invalid(format!(
+                "MAIN DATA returned {} cells for {} requested rows",
+                cells.len(),
+                rows.len()
+            )));
+        }
         for (row, cell) in rows.iter().zip(cells) {
             let Some(ArrayValue::Complex32(cell)) = cell else {
                 return Err(request_error(format!(
@@ -522,5 +668,132 @@ mod tests {
         assert_eq!(direct.as_ptr(), stored.as_ptr());
         assert_eq!(packed.capacity(), 0);
         assert_eq!(visibility_samples(&ordinary, &mut packed, 6), expected);
+    }
+
+    #[test]
+    fn telescope_name_refuses_oob_observation_id() {
+        let catalogue = casa_observation::Catalogue {
+            antennas: Vec::new(),
+            fields: Vec::new(),
+            scans: Vec::new(),
+            observations: Vec::new(),
+            partitions: Vec::new(),
+            windows: Vec::new(),
+            sources: Vec::new(),
+            states: Vec::new(),
+            processors: Vec::new(),
+        };
+        let err = telescope_name(&catalogue, casa_observation::ObservationId(0))
+            .expect_err("missing observation must fail");
+        assert!(err.to_string().contains("missing observation"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stored_header_bytes_refuses_symlinked_tiled_header() {
+        use std::os::unix::fs::symlink;
+
+        use crate::observation_io::OpenOptions;
+        use casa_observation::{UpdateTarget, WritableRole};
+        use casa_simulation::synthetic::{
+            Antenna, Field, ObservationRequest, SpectralSetup, generate_unflagged,
+        };
+        use casa_tables::{ColumnBinding, DataManagerKind, TableOptions};
+
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("mixed_symlink.ms");
+        let mut spec = ObservationRequest::vla_ppdisk(
+            root.path().join("unused.fits"),
+            &path,
+            vec![
+                Antenna::vla("VLA01", "N01", [-1_601_185.4, -5_041_977.5, 3_554_875.9]),
+                Antenna::vla("VLA02", "N02", [-1_601_085.4, -5_041_977.5, 3_554_875.9]),
+            ],
+        );
+        spec.predict_model = false;
+        spec.duration_seconds = 10.0;
+        spec.integration_seconds = 10.0;
+        spec.fields = vec![Field {
+            name: "target".to_string(),
+            phase_center_rad: [0.5, -0.25],
+        }];
+        spec.spectral_windows = vec![
+            SpectralSetup {
+                name: "spw0".to_string(),
+                start_frequency_hz: 1.0e9,
+                channel_width_hz: 1.0e6,
+                channel_count: 2,
+            },
+            SpectralSetup {
+                name: "spw1".to_string(),
+                start_frequency_hz: 2.0e9,
+                channel_width_hz: 1.0e6,
+                channel_count: 4,
+            },
+        ];
+        generate_unflagged(&spec).expect("simulate");
+
+        // Relayout DATA into StandardStMan, then create tiled MODEL_DATA.
+        let mut main = Table::open(TableOptions::new(&path)).expect("open MAIN");
+        main.rows().expect("rows");
+        main.prepare_write()
+            .save_with_bindings(
+                TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan),
+                &std::collections::HashMap::from([(
+                    "DATA".to_string(),
+                    ColumnBinding {
+                        data_manager: DataManagerKind::StandardStMan,
+                        tile_shape: None,
+                    },
+                )]),
+            )
+            .expect("relayout DATA");
+        drop(main);
+
+        let target = UpdateTarget {
+            create: true,
+            ..UpdateTarget::new("model", WritableRole::Visibilities)
+        };
+        let session = crate::observation_io::open_update(&path, &OpenOptions::default(), &[target])
+            .expect("session");
+        let req = casa_observation::AccessRequest {
+            partitions: vec![casa_observation::PartitionId(0)],
+            data_group: "base".to_string(),
+            roles: casa_observation::Roles::ALL,
+            channels: 0..2,
+            times: casa_observation::TimeSelection::All,
+            fields: casa_observation::FieldSelection::All,
+            weights: casa_observation::WeightRequest::Stored,
+            correlations: casa_observation::CorrelationRequest::ALL,
+            grouping: casa_observation::Grouping::None,
+            batch_bytes: usize::MAX,
+        };
+        session
+            .updater(&req, &[0])
+            .expect("updater")
+            .finish()
+            .expect("finish");
+        drop(session);
+
+        // Replace MODEL_DATA's tiled manager header with a symlink.
+        let main = Table::open(TableOptions::new(&path)).expect("reopen MAIN");
+        let seq_nr = main
+            .data_manager_info()
+            .iter()
+            .find(|dm| {
+                dm.dm_type == "TiledShapeStMan"
+                    && dm.columns.iter().any(|name| name == "MODEL_DATA")
+            })
+            .expect("MODEL_DATA TiledShapeStMan")
+            .seq_nr;
+        let header = path.join(format!("table.f{seq_nr}"));
+        let moved = root.path().join("moved_header");
+        std::fs::rename(&header, &moved).expect("rename header");
+        symlink(&moved, &header).expect("symlink header");
+
+        let obs = Msv2Observation::open_with(&path, &OpenOptions::default()).expect("obs");
+        let err = StandardScratch::stored_header_bytes(&main, &obs)
+            .expect_err("symlinked scratch header must be refused");
+        assert!(err.to_string().contains("not a regular file"), "{err}");
     }
 }
