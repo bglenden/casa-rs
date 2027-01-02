@@ -4,7 +4,7 @@ use std::path::Path;
 
 use casa_coordinates::{CoordinateSystem, CoordinateType};
 use casa_core::{ArrayD, ArrayValue, RecordValue, Value};
-use casa_lattices::TiledShape;
+use casa_lattices::{TiledShape, TraversalCursorIter, TraversalSpec};
 use ndarray::{Axis, IxDyn, ShapeBuilder};
 
 use casa_images::{Image, ImageError, MutableImageInterface};
@@ -62,6 +62,29 @@ impl Group {
             Self::Multiplet(index) => format!("gm{index}"),
         }
     }
+}
+
+pub(super) fn bounded_tile_cursor(
+    full_shape: &[usize],
+    axis: usize,
+    preferred: &[usize],
+    stride: &[usize],
+) -> Vec<usize> {
+    let ndim = full_shape.len();
+    let length = full_shape.get(axis).copied().unwrap_or(1).max(1);
+    let mut budget = (1_048_576 / length).max(1);
+    let mut cursor = vec![1; ndim];
+    for ax in 0..ndim {
+        if ax != axis {
+            let step = preferred.get(ax).copied().unwrap_or(1).max(1);
+            let s = stride.get(ax).copied().unwrap_or(1).max(1);
+            let desired = step.div_ceil(s).max(1).min(full_shape[ax].max(1));
+            let capped = desired.min(budget).max(1);
+            cursor[ax] = capped;
+            budget /= capped;
+        }
+    }
+    cursor
 }
 
 pub(super) fn destinations(
@@ -173,6 +196,7 @@ impl ProfileProducts {
     pub(super) fn new(
         fit: &ImageProfileFit<'_>,
         staged: &[Option<&Path>],
+        tile_cursor: &[usize],
     ) -> Result<Self, ImageError> {
         if fit.products.len() != staged.len() {
             return Err(invalid(
@@ -227,6 +251,7 @@ impl ProfileProducts {
                     image,
                     output.shape.clone(),
                     fit.selection.axis,
+                    tile_cursor,
                 ));
                 if matches!(product.kind, Kind::Model) {
                     output.model = spectrum;
@@ -268,22 +293,27 @@ impl ProfileProducts {
         let valid: Vec<bool> =
             fit.map_or_else(|| vec![false; data.values.len()], |fit| fit.mask.clone());
         if let Some(output) = &mut self.model {
-            let model: Vec<f32> = values.iter().map(|&value| value as f32).collect();
-            output.put_lane(position, axis, &model, &valid)?;
+            let mut model = Vec::with_capacity(values.len());
+            let mut model_valid = Vec::with_capacity(values.len());
+            for (&value, &keep) in values.iter().zip(&valid) {
+                let sample = value as f32;
+                model.push(sample);
+                model_valid.push(keep && sample.is_finite());
+            }
+            output.put_lane(position, axis, &model, &model_valid)?;
         }
         if let Some(output) = &mut self.residual {
             let log = fit.is_some_and(|fit| fit.logarithmic);
-            let residual: Vec<f32> = data
-                .values
-                .iter()
-                .zip(&values)
-                .map(|(&datum, &prediction)| {
-                    let datum = f64::from(datum);
-                    let ordinate = if log { datum.ln() } else { datum };
-                    (ordinate - prediction) as f32
-                })
-                .collect();
-            output.put_lane(position, axis, &residual, &valid)?;
+            let mut residual = Vec::with_capacity(values.len());
+            let mut residual_valid = Vec::with_capacity(values.len());
+            for ((&datum, &prediction), &keep) in data.values.iter().zip(&values).zip(&valid) {
+                let datum = f64::from(datum);
+                let ordinate = if log { datum.ln() } else { datum };
+                let diff = (ordinate - prediction) as f32;
+                residual.push(diff);
+                residual_valid.push(keep && diff.is_finite());
+            }
+            output.put_lane(position, axis, &residual, &residual_valid)?;
         }
         Ok(())
     }
@@ -334,7 +364,14 @@ impl ProfileProducts {
                     let unit = match field {
                         0 | 1 => fit.source.units().into(),
                         2..=5 => axis_unit.to_owned(),
-                        _ => format!("{axis_unit}.{}", fit.source.units()),
+                        _ => {
+                            let bunit = fit.source.units();
+                            if axis_unit.is_empty() || bunit.is_empty() {
+                                format!("{axis_unit}{bunit}")
+                            } else {
+                                format!("{axis_unit}.{bunit}")
+                            }
+                        }
                     };
                     let values = result_array(record, &group.key(), FIELDS[field])?;
                     write_field(
@@ -387,17 +424,9 @@ struct SpectrumProduct {
 }
 
 impl SpectrumProduct {
-    fn new(image: Image, full_shape: Vec<usize>, axis: usize) -> Self {
-        let mut geometry = vec![1; full_shape.len()];
-        let length = full_shape[axis];
-        geometry[axis] = length;
-        let mut budget = (1_048_576 / length.max(1)).max(1);
-        for (dim, size) in geometry.iter_mut().enumerate() {
-            if dim != axis {
-                *size = full_shape[dim].min(budget);
-                budget /= *size;
-            }
-        }
+    fn new(image: Image, full_shape: Vec<usize>, axis: usize, tile_cursor: &[usize]) -> Self {
+        let mut geometry: Vec<usize> = tile_cursor.iter().map(|&size| size.max(1)).collect();
+        geometry[axis] = full_shape[axis];
         Self {
             image,
             mask: None,
@@ -494,22 +523,6 @@ impl SpectrumProduct {
         }
         Ok(())
     }
-
-    fn put(
-        &mut self,
-        pixels: &ArrayD<f32>,
-        mask: &ArrayD<bool>,
-        position: &[usize],
-    ) -> Result<(), ImageError> {
-        self.image.put_slice(pixels, position)?;
-        if self.mask.is_none() && mask.iter().any(|&value| !value) {
-            self.mask = Some(self.image.create_filled_pixel_mask(true)?);
-        }
-        if let Some(name) = &self.mask {
-            self.image.put_mask_slice(name, mask, position)?;
-        }
-        Ok(())
-    }
 }
 
 fn create(shape: Vec<usize>, coordinates: &RecordValue, path: &Path) -> Result<Image, ImageError> {
@@ -555,10 +568,19 @@ fn write_sigma(
     let shape = fit.source.shape().to_vec();
     let rank = shape.len();
     let axis = fit.selection.axis;
+    let mut row = shape.clone();
+    row[axis] = 1;
+    row.iter()
+        .try_fold(1_usize, |size, &len| size.checked_mul(len))
+        .ok_or_else(|| invalid("Sigma image geometry exceeds supported size"))?;
+    let ones = vec![1; rank];
+    let nice = fit.source.nice_cursor_shape();
+    let tile_cursor = bounded_tile_cursor(&shape, axis, &nice, &ones);
     let mut output = SpectrumProduct::new(
         create(shape.clone(), &fit.original_coordinates, path)?,
         shape.clone(),
         axis,
+        &tile_cursor,
     );
     if let Some(image) = sigma.full_size_image() {
         output.image.set_units(image.units())?;
@@ -574,31 +596,22 @@ fn write_sigma(
                 .append_history_at("::ImageProfileFitter::fit", &image.history()?)?;
         }
     }
-    let mut row = shape.clone();
-    row[axis] = 1;
-    let count = row
-        .iter()
-        .try_fold(1_usize, |size, &len| size.checked_mul(len))
-        .ok_or_else(|| invalid("Sigma image geometry exceeds supported size"))?;
-    let mut lane_shape = vec![1; rank];
-    lane_shape[axis] = shape[axis];
-    for mut lane in 0..count {
-        let position: Vec<_> = row
-            .iter()
-            .map(|&len| {
-                let pixel = lane % len;
-                lane /= len;
-                pixel
-            })
-            .collect();
-        let values = sigma.read(&position, axis, shape[axis], 1)?;
-        let dims = IxDyn(&lane_shape);
-        output.put(
-            &array(dims.clone(), values.values),
-            &array(dims, values.valid),
-            &position,
-        )?;
+    for tile in TraversalCursorIter::new(row, tile_cursor, TraversalSpec::tiles()) {
+        let tile = tile?;
+        let tile_lanes: usize = tile.shape.iter().product();
+        for inner_lane in 0..tile_lanes {
+            let mut rem = inner_lane;
+            let mut position = vec![0; rank];
+            for (ax, coordinate) in position.iter_mut().enumerate() {
+                let len = tile.shape[ax];
+                *coordinate = tile.position[ax] + rem % len;
+                rem /= len;
+            }
+            let values = sigma.read(&position, axis, shape[axis], 1)?;
+            output.put_lane(&position, axis, &values.values, &values.valid)?;
+        }
     }
+    output.flush()?;
     output.image.save()
 }
 
@@ -617,6 +630,81 @@ fn result_array<'a>(
     )))
 }
 
-fn array<T>(dim: IxDyn, values: Vec<T>) -> ArrayD<T> {
-    ArrayD::from_shape_vec(dim, values).expect("profile element count agrees with its lane shape")
+#[cfg(test)]
+mod tests {
+    use casa_coordinates::{
+        CoordinateSystem, DirectionCoordinate, Projection, ProjectionType, SpectralCoordinate,
+    };
+    use casa_core::measures::direction::DirectionRef;
+    use casa_core::measures::frequency::FrequencyRef;
+
+    use super::*;
+
+    #[test]
+    fn spectrum_product_aligned_with_bounded_tile_cursor_preserves_all_tiles_and_masks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tiles.im");
+        let mut coords = CoordinateSystem::new();
+        coords.add_coordinate(DirectionCoordinate::new(
+            DirectionRef::J2000,
+            Projection::new(ProjectionType::SIN),
+            [0.0, 0.0],
+            [-1e-4, 1e-4],
+            [0.0, 0.0],
+        ));
+        coords.add_coordinate(SpectralCoordinate::new(
+            FrequencyRef::LSRK,
+            1.4e9,
+            1e6,
+            0.0,
+            1.420405751786e9,
+        ));
+        let full_shape = vec![7, 5, 11];
+        let axis = 2;
+        let tile_cursor = bounded_tile_cursor(&full_shape, axis, &[3, 2, 11], &[1, 1, 1]);
+        assert_eq!(tile_cursor, vec![3, 2, 1]);
+
+        let img = create(full_shape.clone(), &coords.to_record(), &path).unwrap();
+        let mut product = SpectrumProduct::new(img, full_shape.clone(), axis, &tile_cursor);
+        let row = vec![7, 5, 1];
+        for tile in TraversalCursorIter::new(row, tile_cursor, TraversalSpec::tiles()) {
+            let tile = tile.unwrap();
+            let lanes: usize = tile.shape.iter().product();
+            for inner in 0..lanes {
+                let mut rem = inner;
+                let mut pos = vec![0; 3];
+                for (ax, coord) in pos.iter_mut().enumerate() {
+                    let len = tile.shape[ax];
+                    *coord = tile.position[ax] + rem % len;
+                    rem /= len;
+                }
+                let base = (pos[0] * 100 + pos[1] * 10 + 1) as f32;
+                let vals: Vec<f32> = (0..11).map(|c| base + c as f32).collect();
+                let valid: Vec<bool> = (0..11)
+                    .map(|c| !(pos[0] == 1 && pos[1] == 0 && c == 4))
+                    .collect();
+                product.put_lane(&pos, axis, &vals, &valid).unwrap();
+            }
+        }
+        product.flush().unwrap();
+        product.image.save().unwrap();
+        drop(product);
+
+        let reopened = Image::open(&path).unwrap();
+        let pixels = reopened.get().unwrap();
+        let mask = reopened.get_mask().unwrap().expect("pixel mask created");
+        for x in 0..7 {
+            for y in 0..5 {
+                let base = (x * 100 + y * 10 + 1) as f32;
+                for c in 0..11 {
+                    assert_eq!(pixels[[x, y, c]], base + c as f32, "at [{x},{y},{c}]");
+                    assert_eq!(
+                        mask[[x, y, c]],
+                        !(x == 1 && y == 0 && c == 4),
+                        "mask at [{x},{y},{c}]"
+                    );
+                }
+            }
+        }
+    }
 }

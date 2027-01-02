@@ -62,7 +62,7 @@ pub(in crate::analysis) fn fit_gaussian_profile(
     let values = solver::solve_moment_gaussian(&curve, &samples)?;
     let mut fit = std::array::from_fn(|index| values.get(index).copied().unwrap_or(0.));
     fit[2] = fit[2].abs();
-    (fit[2] > 0.).then_some(fit)
+    (fit.iter().all(|value| value.is_finite()) && fit[2] > 0.).then_some(fit)
 }
 
 /// Pixel selection and fit controls for a set of image profiles.
@@ -344,6 +344,16 @@ impl<'a> ImageProfileFit<'a> {
                 "There is nothing to fit. Specify a line or polynomial model",
             ));
         }
+        for (name, range) in ["goodamprange", "goodcenterrange", "goodfwhmrange"]
+            .into_iter()
+            .zip(options.good_ranges)
+        {
+            if let Some([low, high]) = range
+                && (low.is_nan() || high.is_nan())
+            {
+                return Err(invalid(format!("{name} bounds must not be NaN")));
+            }
+        }
         let products = products::destinations(
             &names,
             &models,
@@ -396,14 +406,26 @@ impl<'a> ImageProfileFit<'a> {
             .sigma
             .map(|input| Sigma::new(input, self.source.shape(), self.selection.axis))
             .transpose()?;
-        let mut products = ProfileProducts::new(&self, staged)?;
-        let shape = if self.options.multifit {
+        let ndim = self.source.ndim();
+        let row_shape = if self.options.multifit {
             self.selection.row_shape.clone()
         } else {
-            vec![1; self.source.ndim()]
+            vec![1; ndim]
         };
+        let nice = self.source.nice_cursor_shape();
+        let tile_cursor = if self.options.multifit {
+            products::bounded_tile_cursor(
+                &self.selection.plan.shape,
+                self.selection.axis,
+                &nice,
+                &self.selection.stride,
+            )
+        } else {
+            vec![1; ndim]
+        };
+        let mut products = ProfileProducts::new(&self, staged, &tile_cursor)?;
         let mut results = ProfileResults::new(
-            shape,
+            row_shape.clone(),
             &self.models,
             self.automatic,
             self.options.polynomial.is_some(),
@@ -414,24 +436,9 @@ impl<'a> ImageProfileFit<'a> {
         } else {
             1
         };
-        let ndim = self.source.ndim();
-        let row_shape = if self.options.multifit {
-            self.selection.row_shape.clone()
-        } else {
-            vec![1; ndim]
-        };
-        let nice = self.source.nice_cursor_shape();
-        let mut tile_cursor = vec![1; ndim];
-        if self.options.multifit {
-            for ax in 0..ndim {
-                if ax != self.selection.axis {
-                    let step = nice.get(ax).copied().unwrap_or(1).max(1);
-                    let stride = self.selection.stride[ax].max(1);
-                    tile_cursor[ax] = step.div_ceil(stride).max(1).min(row_shape[ax]);
-                }
-            }
-        }
-        let mut previous = PreviousFits::new(&row_shape, lanes, &tile_cursor);
+        let use_previous =
+            self.options.multifit && self.automatic == 0 && self.has_supplied_models();
+        let mut previous = PreviousFits::new(&row_shape, lanes, &tile_cursor, use_previous);
         let cached_abscissa = if self.models.spectral_polynomial.is_some()
             && axis.is_independent_spectral()
             && lanes > 0
@@ -595,6 +602,18 @@ impl<'a> ImageProfileFit<'a> {
         let data = reader.mean()?;
         let mean_sigma = sigma
             .map(|sigma| {
+                if sigma.is_broadcast() {
+                    let lane_pixel = self.selection.position(0);
+                    let mut weights = sigma.lane(&self.selection, &lane_pixel)?;
+                    for (valid, value) in weights.valid.iter_mut().zip(&mut weights.values) {
+                        if !(*valid && *value > 0.) {
+                            *valid = false;
+                            *value = 0.;
+                        }
+                    }
+                    weights.has_mask = weights.valid.iter().any(|&v| !v);
+                    return Ok::<_, ImageError>(weights);
+                }
                 let mut mean = MeanLane::new(data.values.len());
                 for lane in 0..self.selection.lanes {
                     let lane_pixel = self.selection.position(lane);
@@ -639,13 +658,13 @@ impl<'a> ImageProfileFit<'a> {
                 (Arc::from(vec_x), divisor)
             }
         };
-        let logarithmic = matches!(
-            self.models
-                .spectral_polynomial
-                .as_ref()
-                .map(|poly| poly.kind),
-            Some(SpectralPolynomial::LogTransformed)
-        );
+        let spectral_kind = self
+            .models
+            .spectral_polynomial
+            .as_ref()
+            .map(|poly| poly.kind);
+        let logarithmic = matches!(spectral_kind, Some(SpectralPolynomial::LogTransformed));
+        let power_log = matches!(spectral_kind, Some(SpectralPolynomial::PowerLog));
         let mut mask = vec![false; x.len()];
         let mut samples = Vec::with_capacity(x.len());
         for (index, &x) in x.iter().enumerate() {
@@ -658,13 +677,23 @@ impl<'a> ImageProfileFit<'a> {
                     0.
                 }
             });
-            mask[index] = data.valid[index] && x.is_finite() && y.is_finite();
+            mask[index] =
+                data.valid[index] && x.is_finite() && (!power_log || x > 0.) && y.is_finite();
             if planes[index] && mask[index] && weight > 0. {
                 samples.push(Sample { x, y, weight });
             }
         }
 
-        let automatic = estimates::automatic(&data.values, self.automatic);
+        let automatic = if self.automatic > 0 {
+            let auto_included: Vec<bool> = mask
+                .iter()
+                .zip(planes)
+                .map(|(&keep, &plane)| keep && plane)
+                .collect();
+            estimates::automatic(&data.values, &auto_included, self.automatic)
+        } else {
+            Vec::new()
+        };
         let mut curve = Curve::new(&self.models, &automatic, self.options.polynomial);
         if let Some(near) = previous {
             curve.parameters.copy_from_slice(near);
@@ -673,7 +702,7 @@ impl<'a> ImageProfileFit<'a> {
         let solution = attempted.then(|| solver::solve(&curve, &samples)).flatten();
         let valid = solution
             .as_ref()
-            .is_some_and(|solution| self.accepts(&curve, solution));
+            .is_some_and(|solution| self.accepts(&curve, solution, axis, world_pixel));
         Ok(Some(FitLane {
             x,
             divisor,
@@ -718,41 +747,59 @@ impl<'a> ImageProfileFit<'a> {
         let log_x = matches!(law.kind, SpectralPolynomial::LogTransformed);
         for value in &mut x {
             *value /= divisor;
-            if log_x && divisor != 1. {
+            if log_x {
                 *value = value.ln();
             }
         }
         Ok((x, divisor))
     }
 
-    fn accepts(&self, curve: &Curve, solution: &Solution) -> bool {
-        solution.converged
-            && solution
+    fn accepts(
+        &self,
+        curve: &Curve,
+        solution: &Solution,
+        axis: &ProfileAxis<'_>,
+        world_pixel: &[f64],
+    ) -> bool {
+        if !solution.converged
+            || !solution
                 .values
                 .iter()
                 .chain(&solution.errors)
                 .all(|value| value.is_finite())
-            && curve.lines.iter().all(|line| {
-                let values = line.parameters(&solution.values);
-                let errors = line.errors(&solution.errors);
-                self.options
-                    .good_ranges
-                    .iter()
-                    .enumerate()
-                    .all(|(index, range)| {
-                        let Some([low, high]) = *range else {
-                            return true;
-                        };
-                        let value = if index == 2 {
-                            values[index].abs()
-                        } else {
-                            values[index]
-                        };
-                        value >= low.min(high)
-                            && value <= high.max(low)
-                            && (index == 1 || value == 0. || (errors[index] / value).abs() <= 100.)
-                    })
-            })
+        {
+            return false;
+        }
+        if !curve.lines.is_empty() && !axis.signed_increment(world_pixel).is_ok_and(f64::is_finite)
+        {
+            return false;
+        }
+        curve.lines.iter().all(|line| {
+            let values = line.parameters(&solution.values);
+            let errors = line.errors(&solution.errors);
+            if !values.iter().chain(&errors).all(|value| value.is_finite())
+                || !axis.world(world_pixel, values[1]).is_ok_and(f64::is_finite)
+            {
+                return false;
+            }
+            self.options
+                .good_ranges
+                .iter()
+                .enumerate()
+                .all(|(index, range)| {
+                    let Some([low, high]) = *range else {
+                        return true;
+                    };
+                    let value = if index == 2 {
+                        values[index].abs()
+                    } else {
+                        values[index]
+                    };
+                    value >= low.min(high)
+                        && value <= high.max(low)
+                        && (index == 1 || value == 0. || (errors[index] / value).abs() <= 100.)
+                })
+        })
     }
 }
 
@@ -763,6 +810,13 @@ impl ProfilePolynomialFit {
             .zip(errors)
             .map(|(&value, &error)| [value, error])
             .collect();
+        if coefficients.len() > 1 && (!increment.is_finite() || increment == 0.) {
+            let mut world = vec![[f64::NAN; 2]; coefficients.len()];
+            if let Some(&first) = pixel.first() {
+                world[0] = first;
+            }
+            return Self { pixel, world };
+        }
         let mut world = vec![[0_f64; 2]; coefficients.len()];
         // Substitute p = (x - origin) / increment and expand by the
         // binomial theorem. CASA reports marginal errors without covariance.
@@ -805,7 +859,7 @@ struct PreviousFits {
 }
 
 impl PreviousFits {
-    fn new(row_shape: &[usize], lanes: usize, tile_cursor: &[usize]) -> Self {
+    fn new(row_shape: &[usize], lanes: usize, tile_cursor: &[usize], enabled: bool) -> Self {
         let mut stride = 1usize;
         let axis_strides: Vec<usize> = row_shape
             .iter()
@@ -826,7 +880,11 @@ impl PreviousFits {
             tile_hi,
             positions: Vec::new(),
             values: Vec::new(),
-            slot_of_coord: vec![u32::MAX; lanes],
+            slot_of_coord: if enabled {
+                vec![u32::MAX; lanes]
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -929,4 +987,343 @@ fn models(options: &mut ProfileFitOptions<'_>) -> Result<ProfileModels, ImageErr
 
 fn invalid(message: impl Into<String>) -> ImageError {
     ImageError::CasaSelection(message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::LN_2;
+
+    use casa_coordinates::{
+        CoordinateSystem, DirectionCoordinate, Projection, ProjectionType, SpectralCoordinate,
+    };
+    use casa_core::measures::direction::DirectionRef;
+    use casa_core::measures::doppler::DopplerRef;
+    use casa_core::measures::frequency::FrequencyRef;
+    use casa_core::{ArrayD, ArrayValue, Value};
+    use casa_images::{Image, PagedImage};
+    use ndarray::ShapeBuilder;
+
+    use super::*;
+
+    fn spectral_coords(spec: SpectralCoordinate) -> CoordinateSystem {
+        let mut coords = CoordinateSystem::new();
+        coords.add_coordinate(DirectionCoordinate::new(
+            DirectionRef::J2000,
+            Projection::new(ProjectionType::SIN),
+            [0.0, 0.0],
+            [-1e-4, 1e-4],
+            [0.0, 0.0],
+        ));
+        coords.add_coordinate(spec);
+        coords
+    }
+
+    fn default_options<'a>() -> ProfileFitOptions<'a> {
+        ProfileFitOptions {
+            selection: ProfileRegion::default(),
+            axis: -1,
+            mask: None,
+            stretch: false,
+            multifit: true,
+            min_points: 1,
+            gaussians: 0,
+            polynomial: None,
+            estimates_file: None,
+            estimates: ProfileEstimates::default(),
+            good_ranges: [None, None, None],
+            planes: &[],
+            divisor: ProfileDivisor::Automatic,
+            sigma: None,
+            other_artifact: None,
+            beam_record: None,
+            log_details: false,
+        }
+    }
+
+    #[test]
+    fn ltp_divisor_one_and_plp_zero_frequency_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        // GHz spectral axis (1.3..1.9 GHz) -> automatic_divisor == 1.0
+        let ghz_path = dir.path().join("ghz.im");
+        let spec_ghz =
+            SpectralCoordinate::new(FrequencyRef::LSRK, 1.3, 0.03, 0.0, 1.42).with_unit("GHz");
+        let coords_ghz = spectral_coords(spec_ghz);
+        let mut img =
+            PagedImage::<f32>::create(vec![1, 1, 21], coords_ghz.clone(), &ghz_path).unwrap();
+        let data = ArrayD::from_shape_fn(IxDyn(&[1, 1, 21]).f(), |idx| {
+            let f = 1.3 + idx[2] as f64 * 0.03;
+            (7.5 * f.powf(-0.61)) as f32
+        });
+        img.put_slice(&data, &[0, 0, 0]).unwrap();
+        img.save().unwrap();
+        let mut opts = default_options();
+        opts.estimates.spectral_kind = "ltp";
+        opts.estimates.spectral_values = &[1.0, -0.5];
+        let fit = ImageProfileFit::new(
+            &img,
+            coords_ghz.to_record(),
+            opts,
+            ProfileOutputNames::default(),
+        )
+        .unwrap();
+        let out = fit.fit(&[]).unwrap();
+        let Some(Value::Record(ltp)) = out.record.get("ltp") else {
+            panic!("missing ltp record");
+        };
+        let Some(Value::Array(ArrayValue::Float64(sol))) = ltp.get("solution") else {
+            panic!("missing ltp solution");
+        };
+        assert!((sol[[0, 0, 0, 0]] - 7.5_f64.ln()).abs() < 1e-5);
+        assert!((sol[[0, 0, 0, 1]] + 0.61).abs() < 1e-5);
+
+        // Hz spectral axis with channel 0 at 0.0 Hz under plp: channel 0 must be masked cleanly.
+        let zero_path = dir.path().join("zero_freq.im");
+        let mod_path = dir.path().join("zero_mod.im");
+        let spec_zero = SpectralCoordinate::new(FrequencyRef::LSRK, 0.0, 1e8, 0.0, 0.0);
+        let coords_zero = spectral_coords(spec_zero);
+        let mut img_z =
+            PagedImage::<f32>::create(vec![1, 1, 11], coords_zero.clone(), &zero_path).unwrap();
+        let data_z = ArrayD::from_shape_fn(IxDyn(&[1, 1, 11]).f(), |idx| {
+            if idx[2] == 0 {
+                5.0_f32
+            } else {
+                let x = idx[2] as f64;
+                (4.0 * x.powf(-0.7)) as f32
+            }
+        });
+        img_z.put_slice(&data_z, &[0, 0, 0]).unwrap();
+        img_z.save().unwrap();
+        let mut opts_z = default_options();
+        opts_z.estimates.spectral_kind = "plp";
+        opts_z.estimates.spectral_values = &[4.0, -0.5];
+        opts_z.divisor = ProfileDivisor::Number(1e8);
+        let mod_name = mod_path.to_string_lossy().into_owned();
+        let names = ProfileOutputNames {
+            spectra: [&mod_name, ""],
+            ..Default::default()
+        };
+        let fit_z = ImageProfileFit::new(&img_z, coords_zero.to_record(), opts_z, names).unwrap();
+        let out_z = fit_z.fit(&[Some(&mod_path)]).unwrap();
+        let Some(Value::Array(ArrayValue::Bool(valid_z))) = out_z.record.get("valid") else {
+            panic!("missing valid");
+        };
+        assert!(valid_z[[0, 0, 0]]);
+        let mod_img = Image::open(&mod_path).unwrap();
+        let mod_mask = mod_img.get_mask().unwrap().expect("channel 0 masked");
+        assert!(!mod_mask[[0, 0, 0]]);
+        assert!(mod_mask[[0, 0, 1]]);
+    }
+
+    #[test]
+    fn integral_empty_bunit_and_tiled_multifit_outsigma() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_path = dir.path().join("tiled.im");
+        let mod_path = dir.path().join("tiled.mod");
+        let int_path = dir.path().join("tiled.int_0");
+        let sig_path = dir.path().join("tiled.sig");
+        let coords = spectral_coords(SpectralCoordinate::new(
+            FrequencyRef::LSRK,
+            1.4e9,
+            1e6,
+            0.0,
+            1.420405751786e9,
+        ));
+        let mut img = PagedImage::<f32>::create_with_tile_shape(
+            vec![5, 4, 21],
+            vec![2, 3, 21],
+            coords.clone(),
+            &src_path,
+        )
+        .unwrap();
+        let data = ArrayD::from_shape_fn(IxDyn(&[5, 4, 21]).f(), |idx| {
+            let amp = (idx[0] + idx[1] + 2) as f64;
+            let z = (idx[2] as f64 - 10.0) / 4.0;
+            (amp * (-4.0 * LN_2 * z * z).exp()) as f32
+        });
+        img.put_slice(&data, &[0, 0, 0]).unwrap();
+        img.set_units("").unwrap();
+        img.save().unwrap();
+
+        let sigma_arr = ArrayD::from_shape_fn(IxDyn(&[21]), |idx| {
+            if idx[0] == 0 { f32::INFINITY } else { 2.0_f32 }
+        });
+        let mut opts = default_options();
+        opts.estimates.singlets = ProfilePeaks {
+            amplitudes: &[3.0],
+            centers: &[10.0],
+            widths: &[4.0],
+            fixed: &[],
+        };
+        opts.sigma = Some(ProfileSigma::Values(&sigma_arr));
+        let mod_str = mod_path.to_string_lossy().into_owned();
+        let int_prefix = dir.path().join("tiled.int").to_string_lossy().into_owned();
+        let sig_str = sig_path.to_string_lossy().into_owned();
+        let names = ProfileOutputNames {
+            spectra: [&mod_str, ""],
+            lines: ["", "", "", "", "", "", &int_prefix, ""],
+            coefficients: ["", ""],
+            sigma: &sig_str,
+        };
+        let fit = ImageProfileFit::new(&img, coords.to_record(), opts, names).unwrap();
+        let out = fit
+            .fit(&[Some(&mod_path), Some(&int_path), Some(&sig_path)])
+            .unwrap();
+        let Some(Value::Array(ArrayValue::Bool(valid))) = out.record.get("valid") else {
+            panic!("missing valid");
+        };
+        assert!(valid.iter().all(|&v| v));
+
+        let int_img = Image::open(&int_path).unwrap();
+        assert_eq!(int_img.units(), "km/s");
+
+        let mod_img = Image::open(&mod_path).unwrap().get().unwrap();
+        for x in 0..5 {
+            for y in 0..4 {
+                assert!(
+                    (mod_img[[x, y, 10]] - (x + y + 2) as f32).abs() < 1e-3,
+                    "pixel [{x},{y}] corrupted: {}",
+                    mod_img[[x, y, 10]]
+                );
+            }
+        }
+        let sig_img = Image::open(&sig_path).unwrap();
+        let sig_vals = sig_img.get().unwrap();
+        let sig_mask = sig_img.get_mask().unwrap().expect("inf sigma masked");
+        assert!(!sig_mask[[4, 3, 0]]);
+        assert!(sig_mask[[4, 3, 1]]);
+        assert_eq!(sig_vals[[4, 3, 1]], 1.0);
+    }
+
+    #[test]
+    fn optical_zero_freq_rejects_single_pixel_and_guards_good_ranges_and_auto_mask() {
+        let dir = tempfile::tempdir().unwrap();
+        let opt_path = dir.path().join("opt.im");
+        let spec_opt = SpectralCoordinate::new(FrequencyRef::LSRK, 1e8, 1e7, 0.0, 1.42e9)
+            .with_velocity_convention(DopplerRef::Z);
+        let coords_opt = spectral_coords(spec_opt);
+        let mut img =
+            PagedImage::<f32>::create(vec![2, 1, 21], coords_opt.clone(), &opt_path).unwrap();
+        let data = ArrayD::from_shape_fn(IxDyn(&[2, 1, 21]).f(), |idx| {
+            let center = if idx[0] == 0 { 10.0 } else { -10.0 };
+            let z = (idx[2] as f64 - center) / 4.0;
+            (5.0 * (-4.0 * LN_2 * z * z).exp()) as f32
+        });
+        img.put_slice(&data, &[0, 0, 0]).unwrap();
+        img.save().unwrap();
+
+        // NaN goodamprange must be rejected upfront.
+        let mut bad_range = default_options();
+        bad_range.polynomial = Some(0);
+        bad_range.good_ranges[0] = Some([f64::NAN, 10.0]);
+        assert!(
+            ImageProfileFit::new(
+                &img,
+                coords_opt.to_record(),
+                bad_range,
+                ProfileOutputNames::default(),
+            )
+            .is_err()
+        );
+
+        // Pixel 1 has fixed center=-10 -> freq=0 Hz -> optical Doppler Err; fit must converge
+        // and be rejected as invalid rather than aborting the whole multifit cube.
+        let mut opts = default_options();
+        let pfix = ["c".to_owned()];
+        opts.estimates.singlets = ProfilePeaks {
+            amplitudes: &[5.0],
+            centers: &[-10.0],
+            widths: &[4.0],
+            fixed: &pfix,
+        };
+        let fit = ImageProfileFit::new(
+            &img,
+            coords_opt.to_record(),
+            opts,
+            ProfileOutputNames::default(),
+        )
+        .unwrap();
+        let out = fit.fit(&[]).unwrap();
+        let Some(Value::Array(ArrayValue::Bool(converged))) = out.record.get("converged") else {
+            panic!("missing converged");
+        };
+        let Some(Value::Array(ArrayValue::Bool(valid))) = out.record.get("valid") else {
+            panic!("missing valid");
+        };
+        assert!(converged[[1, 0, 0]]);
+        assert!(!valid[[0, 0, 0]] && !valid[[1, 0, 0]]);
+
+        // Zero-increment polynomial conversion does not divide by zero.
+        let poly = ProfilePolynomialFit::new(&[2.0, 3.0], &[0.1, 0.2], 100.0, 0.0);
+        assert_eq!(poly.world[0], [2.0, 0.1]);
+        assert!(poly.world[1][0].is_nan());
+
+        // End-to-end automatic seeding recovers Gaussian despite masked spike + masked NaN,
+        // and !multifit broadcast sigma with +Inf matches weighted mean.
+        let auto_path = dir.path().join("auto.im");
+        let coords_auto = spectral_coords(SpectralCoordinate::new(
+            FrequencyRef::LSRK,
+            1.4e9,
+            1e6,
+            0.0,
+            1.420405751786e9,
+        ));
+        let mut img_a =
+            PagedImage::<f32>::create(vec![2, 1, 31], coords_auto.clone(), &auto_path).unwrap();
+        let mut data_a = ArrayD::from_shape_fn(IxDyn(&[2, 1, 31]).f(), |idx| {
+            let z = (idx[2] as f64 - 15.0) / 4.0;
+            (10.0 + 5.0 * (-4.0 * LN_2 * z * z).exp()) as f32
+        });
+        let mut mask_a = ArrayD::from_elem(IxDyn(&[2, 1, 31]).f(), true);
+        for x in 0..2 {
+            data_a[[x, 0, 8]] = 1e6;
+            mask_a[[x, 0, 8]] = false;
+            data_a[[x, 0, 14]] = f32::NAN;
+            mask_a[[x, 0, 14]] = false;
+        }
+        img_a.put_slice(&data_a, &[0, 0, 0]).unwrap();
+        img_a.put_mask("mask0", &mask_a).unwrap();
+        img_a.set_default_mask("mask0").unwrap();
+        img_a.save().unwrap();
+        let mut sig_vec = vec![1.0_f32; 31];
+        sig_vec[0] = f32::INFINITY;
+        let sig_arr = ArrayD::from_shape_vec(IxDyn(&[31]), sig_vec).unwrap();
+        let mut opts_a = default_options();
+        opts_a.multifit = false;
+        opts_a.gaussians = 1;
+        opts_a.polynomial = Some(0);
+        opts_a.sigma = Some(ProfileSigma::Values(&sig_arr));
+        let fit_a = ImageProfileFit::new(
+            &img_a,
+            coords_auto.to_record(),
+            opts_a,
+            ProfileOutputNames::default(),
+        )
+        .unwrap();
+        let out_a = fit_a.fit(&[]).unwrap();
+        let Some(Value::Record(gs)) = out_a.record.get("gs") else {
+            panic!("missing gs");
+        };
+        let Some(Value::Array(ArrayValue::Float64(amp))) = gs.get("amp") else {
+            panic!("missing amp");
+        };
+        assert!(
+            (amp[[0, 0, 0, 0]] - 5.0).abs() < 1e-3,
+            "amp={}",
+            amp[[0, 0, 0, 0]]
+        );
+
+        // fit_gaussian_profile rejects zero width / non-finite input safely.
+        assert!(
+            fit_gaussian_profile([(0.0, 1.0), (1.0, 5.0), (2.0, 1.0)], [5.0, 1.0, 0.0], None)
+                .is_none()
+        );
+        assert!(
+            fit_gaussian_profile(
+                [(0.0, f64::NAN), (1.0, 5.0), (2.0, 1.0)],
+                [5.0, 1.0, 2.0],
+                None
+            )
+            .is_none()
+        );
+    }
 }

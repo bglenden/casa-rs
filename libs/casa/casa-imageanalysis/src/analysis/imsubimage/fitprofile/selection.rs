@@ -36,7 +36,12 @@ impl ProfileSelection {
         let axis = if axis < 0 {
             input.find_axis(CoordinateType::Spectral).unwrap_or(0)
         } else {
-            axis as usize
+            usize::try_from(axis).map_err(|_| {
+                ImageError::CasaSelection(format!(
+                    "Specified fit axis {axis} must be less than the number of image axes ({})",
+                    input.ndim(),
+                ))
+            })?
         };
         if axis >= input.ndim() {
             return Err(ImageError::CasaSelection(format!(
@@ -71,7 +76,6 @@ impl ProfileSelection {
             region.chans,
             stokes,
         )?;
-        let resolved_stokes = stokes.map(str::to_owned).or(default_stokes);
         let plan = SubimagePlan::from_selection(
             input,
             Some(coordinates),
@@ -80,6 +84,13 @@ impl ProfileSelection {
             &[],
             beam_record,
         )?;
+        let resolved_stokes = stokes.map(str::to_owned).or_else(|| {
+            let ax = stokes_axis?;
+            stokes_for_axis(&plan.coordinates, ax)
+                .ok()
+                .and_then(|list| list.first().map(|s| s.name().to_owned()))
+                .or(default_stokes)
+        });
         let mut out = Self::from_plan(plan, axis)?;
         out.stokes = resolved_stokes;
         Ok(out)
@@ -89,11 +100,27 @@ impl ProfileSelection {
         plan: SubimagePlan,
         axis: usize,
     ) -> Result<Self, ImageError> {
+        if axis >= plan.shape.len() {
+            return Err(ImageError::CasaSelection(format!(
+                "Specified fit axis {axis} must be less than the number of image axes ({})",
+                plan.shape.len(),
+            )));
+        }
+        if plan.shape.contains(&0) {
+            return Err(ImageError::CasaSelection(
+                "Profile selection must have non-zero extent along every axis".into(),
+            ));
+        }
         let stride = plan
             .selection
             .stride
             .clone()
             .unwrap_or_else(|| vec![1; plan.shape.len()]);
+        if stride.len() != plan.shape.len() || stride.contains(&0) {
+            return Err(ImageError::CasaSelection(
+                "Profile selection strides must be positive".into(),
+            ));
+        }
         let mut row_shape = plan.shape.clone();
         row_shape[axis] = 1;
         let lanes = row_shape
@@ -183,7 +210,9 @@ impl ProfileSelection {
         let start = self.plan.selection.start[self.axis];
         let stride = self.stride[self.axis];
         for &plane in good {
-            if let Some(offset) = (plane as usize).checked_sub(start)
+            if let Some(offset) = usize::try_from(plane)
+                .ok()
+                .and_then(|plane| plane.checked_sub(start))
                 && offset.is_multiple_of(stride)
                 && let Some(selected) = valid.get_mut(offset / stride)
             {
@@ -367,5 +396,87 @@ impl MeanLane {
             valid,
             has_mask,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_coordinates::{
+        CoordinateSystem, DirectionCoordinate, Projection, ProjectionType, SpectralCoordinate,
+        StokesCoordinate, StokesType,
+    };
+    use casa_core::measures::direction::DirectionRef;
+    use casa_core::measures::frequency::FrequencyRef;
+    use casa_images::PagedImage;
+    use ndarray::{IxDyn, ShapeBuilder};
+
+    use super::*;
+    use crate::analysis::imsubimage::SubimageRegion;
+    use crate::regions::lc_slicer_record;
+
+    #[test]
+    fn from_plan_rejects_invalid_axis_zero_extent_and_zero_stride_and_tracks_region_stokes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stokes.im");
+        let mut coords = CoordinateSystem::new();
+        coords.add_coordinate(DirectionCoordinate::new(
+            DirectionRef::J2000,
+            Projection::new(ProjectionType::SIN),
+            [0.0, 0.0],
+            [-1e-4, 1e-4],
+            [0.0, 0.0],
+        ));
+        coords.add_coordinate(StokesCoordinate::new(vec![StokesType::I, StokesType::Q]));
+        coords.add_coordinate(SpectralCoordinate::new(
+            FrequencyRef::LSRK,
+            1.4e9,
+            1e6,
+            0.0,
+            1.42e9,
+        ));
+        let mut img = PagedImage::<f32>::create(vec![2, 2, 2, 6], coords.clone(), &path).unwrap();
+        let pixels = ArrayD::from_elem(IxDyn(&[2, 2, 2, 6]).f(), 1.0_f32);
+        img.put_slice(&pixels, &[0, 0, 0, 0]).unwrap();
+        img.save().unwrap();
+
+        // Region selecting Stokes index 1 ("Q") with stokes=None must resolve stokes=Some("Q").
+        // LCSlicer uses 1-based pixel coordinates.
+        let region_rec = lc_slicer_record(
+            vec![1.0, 1.0, 2.0, 1.0],
+            vec![2.0, 2.0, 2.0, 6.0],
+            vec![1.0; 4],
+            vec![false; 4],
+            vec![false; 4],
+            vec![false; 4],
+            vec![1; 4],
+            vec![1; 4],
+            "",
+        );
+        let make_sel = || {
+            ProfileSelection::new(
+                &img,
+                coords.to_record(),
+                ProfileRegion {
+                    region: Some(SubimageRegion::Record(&region_rec)),
+                    ..Default::default()
+                },
+                -1,
+                None,
+            )
+            .unwrap()
+        };
+        let sel = make_sel();
+        assert_eq!(sel.stokes.as_deref(), Some("Q"));
+
+        // Invalid axis, zero-extent shape, and zero stride must error cleanly without panicking.
+        assert!(ProfileSelection::from_plan(sel.plan, 99).is_err());
+
+        let mut zero_shape = make_sel().plan;
+        zero_shape.shape[3] = 0;
+        assert!(ProfileSelection::from_plan(zero_shape, 3).is_err());
+
+        let mut zero_stride = make_sel().plan;
+        zero_stride.selection.stride = Some(vec![1, 1, 1, 0]);
+        assert!(ProfileSelection::from_plan(zero_stride, 3).is_err());
     }
 }

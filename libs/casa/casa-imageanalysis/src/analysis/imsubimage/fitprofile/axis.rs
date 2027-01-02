@@ -60,6 +60,7 @@ impl<'a> ProfileAxis<'a> {
             spectral
                 .map(SpectralCoordinate::rest_frequency_hz)
                 .transpose()?
+                .filter(|value| value.is_finite() && *value > 0.)
                 .unwrap_or(0.)
         };
         let (speed_scale, unit) = if rest_hz > 0. {
@@ -68,6 +69,9 @@ impl<'a> ProfileAxis<'a> {
                 .map_err(|error| invalid(error.to_string()))?
                 .val()
                 .factor;
+            if !scale.is_finite() || scale <= 0. {
+                return Err(invalid(format!("Invalid velocity unit {unit:?}")));
+            }
             (299_792_458. / scale, unit)
         } else {
             (0., coordinates.world_axis_units()[world_axis].clone())
