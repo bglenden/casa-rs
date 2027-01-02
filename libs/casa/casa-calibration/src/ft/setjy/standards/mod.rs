@@ -208,6 +208,9 @@ impl FluxCatalog {
         time_mjd: f64,
         interpolation: Curve,
     ) -> MsResult<CatalogMatch<'_>> {
+        if !time_mjd.is_finite() {
+            return Err(invalid("flux standard epoch must be finite"));
+        }
         let Some(name) = sources::identify(field, direction, self.cone_table.as_deref())? else {
             return Ok(CatalogMatch::UnknownSource);
         };
@@ -271,7 +274,9 @@ impl TabulatedCoefficients {
         }
         let coefficients = (0..count)
             .map(|row| match column.array_cell(row)? {
-                ArrayValue::Float32(coefficients) if !coefficients.is_empty() => {
+                ArrayValue::Float32(coefficients)
+                    if !coefficients.is_empty() && coefficients.iter().all(|c| c.is_finite()) =>
+                {
                     Ok(coefficients.iter().copied().collect())
                 }
                 _ => Err(invalid(format!(
@@ -303,6 +308,9 @@ impl CalibratorSpectrum<'_> {
 
 impl TabulatedSpectrum<'_> {
     fn flux(&self, frequency_hz: f64) -> f64 {
+        if !frequency_hz.is_finite() || frequency_hz <= 0. {
+            return f64::NAN;
+        }
         if self.scale == CatalogScale::ScaifeHeald2012 {
             let log_freq = (frequency_hz / 150e6).log10();
             let coefficients = &self.coefficients[0];
@@ -377,7 +385,7 @@ fn read_epochs(table: &Table) -> MsResult<Vec<f64>> {
                 "flux standard Epoch must be a double-precision fractional year",
             ));
         };
-        if !epoch.is_finite() {
+        if !epoch.is_finite() || *epoch < 0. || epoch.trunc() > f64::from(i32::MAX) {
             return Err(invalid("invalid flux standard epoch"));
         }
         let year = epoch.trunc() as i32;
@@ -387,10 +395,152 @@ fn read_epochs(table: &Table) -> MsResult<Vec<f64>> {
             days_in_year = 366.;
         }
         let days = (epoch.fract() * days_in_year) as f32;
-        epochs.push(f64::from(start.to_julian_day() - 2_400_001) + f64::from(days));
+        let mjd = f64::from(start.to_julian_day() - 2_400_001) + f64::from(days);
+        if !mjd.is_finite() {
+            return Err(invalid("invalid flux standard epoch"));
+        }
+        epochs.push(mjd);
     }
     if epochs.is_empty() || !epochs.is_sorted_by(|a, b| a < b) {
         return Err(invalid("invalid flux standard epoch grid"));
     }
     Ok(epochs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::measures::direction::DirectionRef;
+    use casa_core::{PrimitiveType, RecordField, RecordValue, Value};
+    use casa_tables::{ColumnSchema, TableSchema};
+    use ndarray::Array1;
+
+    fn write_coeff_table(path: &Path, epochs: &[f64], col_name: &str, coeffs: &[Vec<f32>]) {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("Epoch", PrimitiveType::Float64),
+            ColumnSchema::array_variable(col_name, PrimitiveType::Float32, Some(1)),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        for (&epoch, values) in epochs.iter().zip(coeffs) {
+            table
+                .add_row(RecordValue::new(vec![
+                    RecordField::new("Epoch", Value::Scalar(ScalarValue::Float64(epoch))),
+                    RecordField::new(
+                        col_name,
+                        Value::Array(ArrayValue::Float32(
+                            Array1::from_vec(values.clone()).into_dyn(),
+                        )),
+                    ),
+                ]))
+                .unwrap();
+        }
+        table.save(TableOptions::new(path)).unwrap();
+    }
+
+    #[test]
+    fn canonical_tool_standard_and_named_scales() {
+        assert_eq!(
+            canonical_tool_standard("Perley & Butler 17"),
+            Some("Perley-Butler 2017")
+        );
+        assert_eq!(canonical_tool_standard("BAARS 77"), Some("Baars"));
+        assert_eq!(
+            canonical_tool_standard("Butler-JPL-Horizons 2012"),
+            Some("Butler-JPL-Horizons 2010")
+        );
+        assert_eq!(canonical_tool_standard("Perley-Butler"), None);
+        assert!(
+            FluxScale::named("Perley-Butler 2017")
+                .unwrap()
+                .time_interpolation()
+        );
+        assert!(
+            !FluxScale::named("Scaife-Heald 2012")
+                .unwrap()
+                .time_interpolation()
+        );
+        assert!(!FluxScale::named("Baars").unwrap().time_interpolation());
+    }
+
+    #[test]
+    fn tabulated_spectrum_nearest_half_day_rule_and_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let table_path = dir.path().join("PerleyButler2017Coeffs");
+        write_coeff_table(
+            &table_path,
+            &[2010.0, 2011.0, 2012.0, 2017.0],
+            "3C48_coeffs",
+            &[vec![1.0], vec![1.1], vec![1.2], vec![1.3]],
+        );
+        let coeffs = TabulatedCoefficients::open(
+            CatalogScale::PerleyButler2017,
+            &[dir.path().to_path_buf()],
+        )
+        .unwrap();
+        let catalog = FluxCatalog {
+            cone_table: None,
+            coefficients: Coefficients::Table(coeffs),
+        };
+        let origin = MDirection::from_angles(0., 0., DirectionRef::J2000);
+
+        // Non-finite MJD must be rejected instead of silently picking epoch 0.
+        assert!(
+            catalog
+                .spectrum("3C48", &origin, f64::NAN, Curve::Nearest)
+                .is_err()
+        );
+        assert!(
+            catalog
+                .spectrum("3C48", &origin, f64::INFINITY, Curve::Nearest)
+                .is_err()
+        );
+
+        // Epoch 2017.0 is MJD 57754.0: 0.6d prior stays on 2012.0, 0.4d prior switches to 2017.0.
+        let CatalogMatch::Spectrum(before) = catalog
+            .spectrum("3C48", &origin, 57753.4, Curve::Nearest)
+            .unwrap()
+        else {
+            panic!("expected 3C48 spectrum");
+        };
+        let CatalogMatch::Spectrum(after) = catalog
+            .spectrum("3C48", &origin, 57753.6, Curve::Nearest)
+            .unwrap()
+        else {
+            panic!("expected 3C48 spectrum");
+        };
+        assert!((before.flux(1e9) - 10_f64.powf(1.2)).abs() < 1e-4);
+        assert!((after.flux(1e9) - 10_f64.powf(1.3)).abs() < 1e-4);
+
+        // Non-positive and non-finite frequencies return NaN.
+        for bad in [0.0, -1e9, f64::NAN, f64::INFINITY] {
+            assert!(before.flux(bad).is_nan(), "expected NaN for {bad}");
+        }
+    }
+
+    #[test]
+    fn tabulated_coefficients_reject_nonfinite_coeffs_and_bad_epochs() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad_coeff_path = dir.path().join("ScaifeHeald2012Coeffs");
+        write_coeff_table(
+            &bad_coeff_path,
+            &[2012.0],
+            "3C286_coeffs",
+            &[vec![27.477, f32::NAN]],
+        );
+        let coeffs =
+            TabulatedCoefficients::open(CatalogScale::ScaifeHeald2012, &[dir.path().to_path_buf()])
+                .unwrap();
+        assert!(coeffs.spectrum("3C286", 58000.0, Curve::Nearest).is_err());
+
+        let neg_epoch_path = dir.path().join("PerleyButler2013Coeffs");
+        write_coeff_table(&neg_epoch_path, &[-2010.5], "3C286_coeffs", &[vec![1.0]]);
+        assert!(
+            TabulatedCoefficients::open(
+                CatalogScale::PerleyButler2013,
+                &[dir.path().to_path_buf()],
+            )
+            .is_err()
+        );
+    }
 }

@@ -232,6 +232,9 @@ pub(super) fn identify(
     let dec = table.column_accessor("Dec_J2000")?;
     let lon = direction.longitude_rad();
     let lat = direction.latitude_rad();
+    if !lon.is_finite() || !lat.is_finite() {
+        return Ok(None);
+    }
     let cone = (0.5_f64.to_radians() / 3600.).sin().powi(2);
     for row in 0..table.row_count() {
         let (ScalarValue::Float64(ra), ScalarValue::Float64(dec)) =
@@ -241,18 +244,24 @@ pub(super) fn identify(
                 "flux calibrator direction must be in double-precision radians",
             ));
         };
+        if !ra.is_finite() || !dec.is_finite() {
+            return Err(invalid("flux calibrator direction must be finite"));
+        }
         let haversine = ((dec - lat) * 0.5).sin().powi(2)
             + dec.cos() * lat.cos() * ((ra - lon) * 0.5).sin().powi(2);
-        if haversine > cone {
+        if !haversine.is_finite() || haversine > cone {
             continue;
         }
         let ScalarValue::String(name) = name.scalar_cell(row)? else {
             return Err(invalid("flux calibrator Name must be a string"));
         };
-        return Ok(CALIBRATORS
+        if let Some(known) = CALIBRATORS
             .iter()
             .map(|(known, _)| *known)
-            .find(|known| name == known));
+            .find(|known| name == known)
+        {
+            return Ok(Some(known));
+        }
     }
     Ok(None)
 }
@@ -298,4 +307,73 @@ pub fn source_direction(field: &str) -> Option<MDirection> {
         _ => return None,
     };
     Some(MDirection::from_angles(ra, dec, DirectionRef::J2000))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::measures::direction::DirectionRef;
+    use casa_core::{PrimitiveType, RecordField, RecordValue, Value};
+    use casa_tables::{ColumnSchema, TableSchema};
+
+    fn write_cone_table(path: &Path, rows: &[(&str, f64, f64)]) {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("Name", PrimitiveType::String),
+            ColumnSchema::scalar("RA_J2000", PrimitiveType::Float64),
+            ColumnSchema::scalar("Dec_J2000", PrimitiveType::Float64),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        for &(name, ra, dec) in rows {
+            table
+                .add_row(RecordValue::new(vec![
+                    RecordField::new("Name", Value::Scalar(ScalarValue::String(name.into()))),
+                    RecordField::new("RA_J2000", Value::Scalar(ScalarValue::Float64(ra))),
+                    RecordField::new("Dec_J2000", Value::Scalar(ScalarValue::Float64(dec))),
+                ]))
+                .unwrap();
+        }
+        table.save(TableOptions::new(path)).unwrap();
+    }
+
+    #[test]
+    fn named_and_source_direction_match_casa_aliases() {
+        assert_eq!(named("j1331+3030"), Some("3C286"));
+        assert_eq!(named("CAS-A"), Some("CASSIOPEIA_A"));
+        assert_eq!(named("CASA_TEST"), None);
+        assert!(source_direction("3C286").is_some());
+        assert!(source_direction("UNKNOWN").is_none());
+    }
+
+    #[test]
+    fn cone_search_rejects_nan_direction_and_skips_unknown_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fluxcalibrator.data");
+        let target = source_direction("3C286").unwrap();
+        let ra = target.longitude_rad();
+        let dec = target.latitude_rad();
+        write_cone_table(&path, &[("UNKNOWN_ENTRY", ra, dec), ("3C286", ra, dec)]);
+
+        // NaN direction must not match row 0 or 3C286.
+        let nan_dir = MDirection::from_angles(f64::NAN, dec, DirectionRef::J2000);
+        assert_eq!(identify("POS_ONLY", &nan_dir, Some(&path)).unwrap(), None);
+
+        // Within 1 arcsec skips unrecognized row 0 and finds 3C286 on row 1.
+        let near =
+            MDirection::from_angles(ra, dec + 0.5_f64.to_radians() / 3600., DirectionRef::J2000);
+        assert_eq!(
+            identify("POS_ONLY", &near, Some(&path)).unwrap(),
+            Some("3C286")
+        );
+
+        // Outside 1 arcsec does not match.
+        let far =
+            MDirection::from_angles(ra, dec + 2.0_f64.to_radians() / 3600., DirectionRef::J2000);
+        assert_eq!(identify("POS_ONLY", &far, Some(&path)).unwrap(), None);
+
+        // Corrupt non-finite table cell returns an error.
+        let bad_path = dir.path().join("bad.data");
+        write_cone_table(&bad_path, &[("3C286", f64::NAN, dec)]);
+        assert!(identify("POS_ONLY", &near, Some(&bad_path)).is_err());
+    }
 }

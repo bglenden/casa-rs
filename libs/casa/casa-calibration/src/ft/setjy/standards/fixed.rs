@@ -82,11 +82,80 @@ impl FixedScale {
 
 impl FixedSpectrum {
     pub(super) fn flux(&self, frequency_hz: f64) -> f64 {
+        if !frequency_hz.is_finite() || frequency_hz <= 0. {
+            return f64::NAN;
+        }
         let coefficients = self
             .upper
             .filter(|(limit, _)| frequency_hz > *limit)
             .map_or(self.coefficients, |(_, coefficients)| coefficients);
         let log_frequency = (frequency_hz / self.reference_hz).log10();
         10_f64.powf(super::log_polynomial(coefficients, log_frequency))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_scales_match_casa_677_values_and_break_frequencies() {
+        let cases = [
+            (FixedScale::Baars, "3C286", 1.4e9, 14.8355049072),
+            (FixedScale::Baars, "1934-638", 1.4e9, 16.2146658724),
+            (FixedScale::Perley90, "3C48", 1.4e9, 16.2174988710),
+            (FixedScale::PerleyTaylor95, "3C147", 1.4e9, 22.1203973609),
+            (FixedScale::PerleyTaylor99, "3C138", 1.4e9, 8.3926161032),
+            (FixedScale::PerleyTaylor99, "1934-638", 10.0e9, 2.3696054976),
+            (
+                FixedScale::PerleyTaylor99,
+                "1934-638",
+                10.0001e9,
+                2.3686160366,
+            ),
+            (FixedScale::PerleyButler2010, "3C196", 1.4e9, 14.2601714733),
+            (
+                FixedScale::PerleyButler2010,
+                "1934-638",
+                10.0e9,
+                2.3696054976,
+            ),
+            (
+                FixedScale::PerleyButler2010,
+                "1934-638",
+                10.0001e9,
+                2.3686160366,
+            ),
+            (
+                FixedScale::StevensReynolds2016,
+                "1934-638",
+                11.1496e9,
+                2.0737534765,
+            ),
+            (
+                FixedScale::StevensReynolds2016,
+                "1934-638",
+                11.1497e9,
+                2.0737277483,
+            ),
+        ];
+        for (scale, source, hz, expected) in cases {
+            let spectrum = scale.spectrum(source).expect("supported source");
+            let actual = spectrum.flux(hz);
+            assert!(
+                (actual - expected).abs() / expected < 1e-9,
+                "{source}@{hz}: actual={actual}, expected={expected}"
+            );
+        }
+        assert!(FixedScale::StevensReynolds2016.spectrum("3C286").is_none());
+        assert!(FixedScale::PerleyTaylor99.spectrum("3C196").is_none());
+    }
+
+    #[test]
+    fn fixed_spectrum_returns_nan_for_nonpositive_or_nonfinite_frequencies() {
+        let spectrum = FixedScale::PerleyTaylor99.spectrum("3C138").unwrap();
+        for bad in [0.0, -1.4e9, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(spectrum.flux(bad).is_nan(), "expected NaN for {bad}");
+        }
     }
 }
