@@ -11,8 +11,11 @@ use casa_imaging::Cancel;
 use casa_ms::observation_io::{copy_held_msv4, is_msv4_store};
 
 use super::antennas::Array;
+use super::parameters::SimobserveParameters;
 use super::sky::Sky;
-use super::{Run, SimobserveError, check_cancel, copy_tree, make_way, python, remove};
+use super::{
+    Run, SimobserveError, check_cancel, copy_tree, entry_exists, make_way, python, remove,
+};
 use crate::session::Simulator;
 use crate::session::from_observation::verify_directory;
 use crate::simutil::analysis::{self, AnalysisError};
@@ -39,6 +42,12 @@ pub(super) fn corrupt(
     cancel: &Cancel,
 ) -> Result<(), SimobserveError> {
     let parameters = run.parameters;
+    if !parameters.leakage.is_finite() {
+        return Err(SimobserveError::raised(format!(
+            "leakage must be finite, not {}",
+            parameters.leakage
+        )));
+    }
     if !run.uvmode && parameters.leakage > 0. {
         tracing::warn!("Can't corrupt SD data with polarization leakage");
     }
@@ -49,6 +58,32 @@ pub(super) fn corrupt(
         add_noise(run, sky, array, fullpol.as_deref(), cancel)?;
     }
     Ok(())
+}
+
+/// Validate thermal-noise numeric parameters and RNG seed before deleting or
+/// copying an existing MeasurementSet.
+fn validate_noise_parameters(parameters: &SimobserveParameters) -> Result<i32, SimobserveError> {
+    let check = |name: &str, value: f64| -> Result<(), SimobserveError> {
+        if !value.is_finite() {
+            return Err(SimobserveError::raised(format!(
+                "{name} must be finite, not {value}"
+            )));
+        }
+        Ok(())
+    };
+    check("t_ground", parameters.t_ground)?;
+    if parameters.thermalnoise == "tsys-manual" {
+        check("tau0", parameters.tau0)?;
+        check("t_sky", parameters.t_sky)?;
+    } else {
+        check("user_pwv", parameters.user_pwv)?;
+    }
+    i32::try_from(parameters.seed).map_err(|_| {
+        SimobserveError::raised(format!(
+            "seed {} does not fit a 32-bit integer",
+            parameters.seed
+        ))
+    })
 }
 
 /// Copy the MeasurementSet to `<stem>.fullpol.ms` and corrupt it by
@@ -93,6 +128,7 @@ fn add_noise(
     fullpol: Option<&Path>,
     cancel: &Cancel,
 ) -> Result<(), SimobserveError> {
+    let seed = validate_noise_parameters(run.parameters)?;
     let msv4 = run.parameters.outformat == SimulatorFormat::Msv4;
     let fresh_dish = run.predict && !run.uvmode;
     tracing::warn!("Applying thermal noise ...");
@@ -116,6 +152,12 @@ fn add_noise(
             source.display()
         )));
     }
+    if msv4 && !run.parameters.overwrite && entry_exists(&noisy) {
+        return Err(SimobserveError::raised(format!(
+            "{} exists but overwrite=F",
+            noisy.display()
+        )));
+    }
     tracing::warn!(
         "Copying {} to {} and adding thermal noise ...",
         source.display(),
@@ -136,14 +178,14 @@ fn add_noise(
             held_dish,
             &run.request.options.resources,
             |destination, interferometric| {
-                apply_noise(run, sky, array, destination, &noisy, interferometric)?;
+                apply_noise(run, sky, array, destination, &noisy, interferometric, seed)?;
                 check_cancel(cancel)
             },
         )?;
     } else {
         remove(&noisy)?;
         copy_tree(&source, &noisy)?;
-        apply_noise(run, sky, array, &noisy, &noisy, run.uvmode)?;
+        apply_noise(run, sky, array, &noisy, &noisy, run.uvmode, seed)?;
     }
     run.wrote(&noisy);
     if run.parameters.verbose {
@@ -199,6 +241,7 @@ fn apply_noise(
     destination: &Path,
     product: &Path,
     interferometric: bool,
+    seed: i32,
 ) -> Result<(), SimobserveError> {
     let mut sm = Simulator::open_from_ms(destination, run.request.options.clone())?;
     if !interferometric && run.parameters.outformat == SimulatorFormat::Msv4 {
@@ -266,12 +309,6 @@ fn apply_noise(
             },
         )
     };
-    let seed = i32::try_from(parameters.seed).map_err(|_| {
-        SimobserveError::raised(format!(
-            "seed {} does not fit a 32-bit integer",
-            parameters.seed
-        ))
-    })?;
     sm.set_data(&[], &[], "")?;
     sm.set_seed(seed);
     sm.set_noise(&spec)?;
@@ -537,5 +574,53 @@ mod tests {
             assert_eq!(fs::read_to_string(path.join("sentinel")).unwrap(), marker);
         }
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn validate_noise_parameters_rejects_non_finite_floats_and_out_of_range_seed() {
+        let mut params = SimobserveParameters::default();
+        assert_eq!(validate_noise_parameters(&params).unwrap(), 11_111);
+
+        params.thermalnoise = "tsys-manual".into();
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                validate_noise_parameters(&SimobserveParameters {
+                    tau0: bad,
+                    ..params.clone()
+                })
+                .is_err()
+            );
+            assert!(
+                validate_noise_parameters(&SimobserveParameters {
+                    t_sky: bad,
+                    ..params.clone()
+                })
+                .is_err()
+            );
+            assert!(
+                validate_noise_parameters(&SimobserveParameters {
+                    t_ground: bad,
+                    ..params.clone()
+                })
+                .is_err()
+            );
+        }
+        params.thermalnoise = "tsys-atm".into();
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                validate_noise_parameters(&SimobserveParameters {
+                    user_pwv: bad,
+                    ..params.clone()
+                })
+                .is_err()
+            );
+        }
+        assert!(
+            validate_noise_parameters(&SimobserveParameters {
+                seed: i64::from(i32::MAX) + 1,
+                ..params
+            })
+            .is_err()
+        );
     }
 }

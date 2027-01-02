@@ -30,6 +30,12 @@ fn image_size(
     frequency_ghz: f64,
     resources: crate::SessionResources,
 ) -> Result<usize, SimobserveError> {
+    if !(cell_arcsec.is_finite() && cell_arcsec > 0.0) {
+        return Err(failure(format!("invalid cell size {cell_arcsec}arcsec")));
+    }
+    if !(frequency_ghz.is_finite() && frequency_ghz > 0.0) {
+        return Err(failure(format!("invalid frequency {frequency_ghz}GHz")));
+    }
     charge_process_caches(resources.host(), resources.policy()).map_err(failure)?;
     let mut maximum = f64::NEG_INFINITY;
     visit_simulation_uvw(ms, &resources, &mut |[u, v, _]| {
@@ -44,7 +50,7 @@ fn image_size(
     }
     let resolution = 0.3 / frequency_ghz / maximum * 3600.0 * 180.0 / PI;
     let elements = (resolution / cell_arcsec).floor();
-    if !elements.is_finite() || elements < 0.0 || elements > (usize::MAX / 8) as f64 {
+    if !elements.is_finite() || elements < 0.0 || elements >= (usize::MAX / 8) as f64 {
         return Err(failure("the requested PSF size is not representable"));
     }
     (elements as usize)
@@ -123,4 +129,20 @@ pub(super) fn prepare(
     casa_imaging_products::publish_staged_image(&source, &absolute_target).map_err(failure)?;
     run.wrote(&target);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_size_refuses_non_positive_or_non_finite_cell_and_frequency() {
+        let resources =
+            crate::SessionResources::from_controls(&crate::ExecutionControls::default()).unwrap();
+        let unused = Path::new("/nonexistent");
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(image_size(unused, bad, 230.0, resources).is_err());
+            assert!(image_size(unused, 0.1, bad, resources).is_err());
+        }
+    }
 }

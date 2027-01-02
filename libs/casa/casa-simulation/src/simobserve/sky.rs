@@ -10,7 +10,7 @@ use casa_components::ComponentList;
 use casa_core::quanta::Quantity;
 
 use super::antennas::Array;
-use super::{Run, SimobserveError, entry_exists, exists, make_way, python, remove};
+use super::{Run, SimobserveError, entry_exists, exists, make_way, python, remove, same_file};
 use crate::simutil::qa;
 use crate::simutil::skymodel::{
     ComponentModel, ModelOverrides, SkyModelError, flat_image, modify_model,
@@ -43,10 +43,10 @@ pub(super) struct SkyInput {
     /// `components_only`: no model image, a component list alone.
     pub(super) components_only: bool,
     pub(super) model: Model,
-    kind: InputKind,
+    pub(super) kind: InputKind,
 }
 
-enum InputKind {
+pub(super) enum InputKind {
     /// The model image written (`newmodel`) and its flat image.
     Image { image: PathBuf, flat: PathBuf },
     /// The component-only model and its list.
@@ -54,6 +54,16 @@ enum InputKind {
         model: Box<ComponentModel>,
         list: ComponentList,
     },
+}
+
+#[cfg(test)]
+impl InputKind {
+    pub(super) fn for_test() -> Self {
+        Self::Image {
+            image: PathBuf::new(),
+            flat: PathBuf::new(),
+        }
+    }
 }
 
 /// The sky model the task observes.
@@ -83,6 +93,11 @@ pub(super) fn prepare(run: &mut Run<'_>) -> Result<SkyInput, SimobserveError> {
         && let Some(given) = mapsize.first().filter(|size| !size.is_empty())
     {
         let map_arcsec = qa::value_in(&qa::read(given)?, "arcsec")?;
+        if !map_arcsec.is_finite() {
+            return Err(SimobserveError::raised(format!(
+                "mapsize {given} must be finite"
+            )));
+        }
         let model_arcsec = qa::value_in(&input.model.size[0], "arcsec")?;
         if map_arcsec > model_arcsec {
             let size = format!("{map_arcsec:.6}arcsec");
@@ -183,14 +198,6 @@ fn flat_of(image: &Path) -> PathBuf {
     PathBuf::from(format!("{}.flat", image.display()))
 }
 
-/// Whether `a` and `b` are the same file.
-fn same_file(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
-}
-
 /// The component-only model `simobserve` makes of `complist`.
 fn component_model(run: &Run<'_>) -> Result<SkyInput, SimobserveError> {
     tracing::info!("component-only simulation");
@@ -254,14 +261,19 @@ pub(super) fn complete(
         } => {
             let cell = qa::read(&format!("{}arcsec", python(array.resolution_arcsec / 20.)))?;
             model.cell = [cell.clone(), cell];
+            let image_size = components.image_size(&model.cell[0])?;
+            if image_size == 0 {
+                return Err(SimobserveError::raised(
+                    "component model image size is 0 pixels; increase mapsize or array resolution",
+                ));
+            }
             let image = run.file(".compskymodel");
             if entry_exists(&image) {
                 if !run.parameters.overwrite {
                     return Err(SimobserveError::raised(format!(
-                        "{} exists and is inconsistent with required size={} and direction. \
-                         Please set overwrite=True",
+                        "{} exists and is inconsistent with required size={image_size} and \
+                         direction. Please set overwrite=True",
                         image.display(),
-                        components.image_size(&model.cell[0])?
                     )));
                 }
                 remove(&image)?;
@@ -275,9 +287,16 @@ pub(super) fn complete(
     };
     let resolution = array.resolution_arcsec;
     let cell_arcsec = qa::value_in(&model.cell[0], "arcsec")?;
+    if !(cell_arcsec.is_finite() && cell_arcsec > 0.0) {
+        return Err(SimobserveError::raised(format!(
+            "Sky model cell {cell_arcsec}arcsec must be positive and finite"
+        )));
+    }
     if resolution < cell_arcsec {
-        remove(&flat)?;
-        run.products.retain(|known| *known != flat);
+        if run.products.contains(&flat) {
+            remove(&flat)?;
+            run.products.retain(|known| *known != flat);
+        }
         return Err(SimobserveError::raised(format!(
             "Sky model cell of {} asec is very large compared to highest resolution {} asec - \
              this will lead to blank or erroneous output. (Did you set incell?)",
