@@ -332,7 +332,7 @@ pub(crate) fn fluxscale_tool(
     let windows = subtable(casa_ms::SubtableId::SpectralWindow)?;
     let spw_names = (0..windows.row_count())
         .map(|row| get_string(windows, row, "NAME"))
-        .collect::<Result<_, _>>()
+        .collect::<Result<Vec<_>, _>>()
         .map_err(failure)?;
     let mode = if request.append {
         crate::output::CalibrationOutputMode::Append
@@ -346,7 +346,18 @@ pub(crate) fn fluxscale_tool(
     };
     let mut report =
         fluxscale_with_fields(request, mode, Some((fields, history))).map_err(failure)?;
-    report.spw_names = spw_names;
+    report.spw_names = report
+        .spw_ids
+        .iter()
+        .enumerate()
+        .map(|(index, &spw_id)| {
+            usize::try_from(spw_id)
+                .ok()
+                .and_then(|row| spw_names.get(row).cloned())
+                .or_else(|| report.spw_names.get(index).cloned())
+                .unwrap_or_default()
+        })
+        .collect();
     Ok(report)
 }
 
@@ -379,7 +390,7 @@ pub fn fluxscale_with_output_mode(
 }
 
 struct FluxScaleFields {
-    info: HashMap<i32, FieldInfo>,
+    info: Vec<FieldInfo>,
     reference: BTreeSet<i32>,
     transfer: Option<BTreeSet<i32>>,
 }
@@ -425,7 +436,7 @@ fn fluxscale_with_fields(
         })
         .map_err(|error| FluxScaleError::Observation(Box::new(error)))??
     } else {
-        let info = load_field_info(&request.input_table)?;
+        let info = load_field_info(&input, &request.input_table)?;
         let reference = resolve_field_selectors(&request.reference_fields, &info)?;
         let transfer = (!request.transfer_fields.is_empty())
             .then(|| resolve_field_selectors(&request.transfer_fields, &info))
@@ -459,7 +470,7 @@ fn fluxscale_with_fields(
         if preloaded_rows.is_none() {
             validate_input_table(&input, &request.input_table)?;
         }
-        let spw_info = load_spw_info(&request.input_table)?;
+        let spw_info = load_spw_info(&input, &request.input_table)?;
         let rows = match preloaded_rows {
             Some(rows) => rows,
             None => input::read(&input, &request.input_table)?,
@@ -471,6 +482,7 @@ fn fluxscale_with_fields(
             .copied()
             .collect();
         let masks = selection::sample_masks(
+            &input,
             &request.input_table,
             &rows,
             &request.options,
@@ -489,9 +501,9 @@ fn fluxscale_with_fields(
         )?;
 
         drop(compute_phase);
-        let publish = || {
+        let stage = || {
             let _phase = crate::timing::Phase::start("fluxscale_write");
-            write_scaled_output(
+            stage_scaled_output(
                 request,
                 &input,
                 &rows,
@@ -501,9 +513,11 @@ fn fluxscale_with_fields(
                 incremental_ms.as_ref(),
             )
         };
-        if history_path.is_none() {
-            publish()?;
-        }
+        let staged = if history_path.is_none() {
+            Some(stage()?)
+        } else {
+            None
+        };
         let report = build_report(
             request,
             &transfer_field_ids,
@@ -519,7 +533,9 @@ fn fluxscale_with_fields(
         if request.options.display {
             tracing::debug!("CASA fluxscale display hooks do not produce a plot");
         }
-        if let Some(path) = history_path {
+        if let Some(staged) = staged {
+            staged.commit()?;
+        } else if let Some(path) = history_path {
             history::record_tool_output(path, request)?;
             if let Some(parent) = request.output_table.parent()
                 && !parent.as_os_str().is_empty()
@@ -530,7 +546,7 @@ fn fluxscale_with_fields(
                     reason: "output directory does not exist".into(),
                 });
             }
-            publish()?;
+            stage()?.commit()?;
         }
         Ok(report)
     })();
@@ -583,15 +599,16 @@ fn resolve_namespace_fields(
                 .map_err(wrap)?
                 .into_iter()
                 .collect::<BTreeSet<_>>();
-            let transfer = (!request.transfer_fields.is_empty())
+            let transfer_selector = request.transfer_fields.join(",");
+            let transfer = (!transfer_selector.trim().is_empty())
                 .then(|| {
                     selection
-                        .select(&request.input_table, &request.transfer_fields.join(","))
+                        .select(&request.input_table, &transfer_selector)
                         .map(|ids| ids.into_iter().collect::<BTreeSet<_>>())
                 })
                 .transpose()
                 .map_err(wrap)?;
-            let info = load_field_info(&request.input_table)?;
+            let info = load_field_info(input, &request.input_table)?;
             validate_input_table(input, &request.input_table)?;
             let rows = input::read(input, &request.input_table)?;
             if transfer.is_none() {
@@ -622,10 +639,83 @@ fn resolve_namespace_fields(
 }
 
 fn validate_request(request: &FluxScaleRequest) -> Result<(), FluxScaleError> {
+    if request.output_table.as_os_str().is_empty() {
+        return Err(FluxScaleError::PrepareOutput {
+            path: String::new(),
+            reason: "output_table must not be empty".to_string(),
+        });
+    }
     if request.reference_fields.is_empty() {
         return Err(FluxScaleError::MissingReferenceFields);
     }
+    if let Some(threshold) = request.gainthreshold
+        && !threshold.is_finite()
+    {
+        return Err(FluxScaleError::UnsupportedInput {
+            path: request.input_table.display().to_string(),
+            reason: format!("gainthreshold must be finite, got {threshold}"),
+        });
+    }
+    if request.options.fitorder > fit::MAX_FITORDER {
+        return Err(FluxScaleError::UnsupportedInput {
+            path: request.input_table.display().to_string(),
+            reason: format!(
+                "fitorder {} exceeds maximum supported polynomial degree {}",
+                request.options.fitorder,
+                fit::MAX_FITORDER
+            ),
+        });
+    }
     listing::validate(request)?;
+    Ok(())
+}
+
+pub(super) fn resolve_subtable_path(table: &Table, root: &Path, name: &str) -> PathBuf {
+    let owner = crate::paths::subtable_owner(table, root).unwrap_or_else(|_| root.to_path_buf());
+    let reference = match table.keywords().get(name) {
+        Some(Value::TableRef(value) | Value::Scalar(ScalarValue::String(value))) => Some(value),
+        _ => None,
+    };
+    reference
+        .map(|value| casa_tables::add_directory(value, &owner))
+        .filter(|path| path.exists())
+        .unwrap_or_else(|| root.join(name))
+}
+
+pub(super) fn linked_subtable_paths(root: &Path) -> Vec<PathBuf> {
+    let Ok(table) = Table::open_metadata_only(TableOptions::new(root)) else {
+        return Vec::new();
+    };
+    let owner = crate::paths::subtable_owner(&table, root).unwrap_or_else(|_| root.to_path_buf());
+    table
+        .keywords()
+        .fields()
+        .iter()
+        .filter_map(|field| match &field.value {
+            Value::TableRef(link) => Some(casa_tables::add_directory(link, &owner)),
+            _ => None,
+        })
+        .filter(|path| path.exists())
+        .collect()
+}
+
+pub(super) fn set_subtable_keywords(table: &mut Table, stage: &Path) {
+    for name in crate::constants::STANDARD_SUBTABLE_KEYWORDS {
+        table.keywords_mut().upsert(
+            *name,
+            Value::table_ref(casa_tables::strip_directory(&stage.join(name), stage)),
+        );
+    }
+}
+
+pub(super) fn save_clean_subtable(table: &Table, path: &Path) -> Result<(), FluxScaleError> {
+    if path.exists() {
+        std::fs::remove_dir_all(path)
+            .map_err(|e| crate::output_merge::invalid(path, e.to_string()))?;
+    }
+    table
+        .save(TableOptions::new(path))
+        .map_err(|e| crate::output_merge::invalid(path, e.to_string()))?;
     Ok(())
 }
 
@@ -659,18 +749,18 @@ fn validate_input_table(table: &Table, path: &Path) -> Result<(), FluxScaleError
     }
 }
 
-fn load_field_info(root: &Path) -> Result<HashMap<i32, FieldInfo>, FluxScaleError> {
-    let table = Table::open(TableOptions::new(root.join("FIELD"))).map_err(|source| {
-        FluxScaleError::MutateOutput {
-            path: root.join("FIELD").display().to_string(),
+fn load_field_info(input: &Table, root: &Path) -> Result<Vec<FieldInfo>, FluxScaleError> {
+    let path = resolve_subtable_path(input, root, "FIELD");
+    let table =
+        Table::open(TableOptions::new(&path)).map_err(|source| FluxScaleError::MutateOutput {
+            path: path.display().to_string(),
             source: Box::new(source),
-        }
-    })?;
+        })?;
     read_field_info(&table)
 }
 
-fn read_field_info(table: &Table) -> Result<HashMap<i32, FieldInfo>, FluxScaleError> {
-    let mut out = HashMap::new();
+fn read_field_info(table: &Table) -> Result<Vec<FieldInfo>, FluxScaleError> {
+    let mut out = Vec::with_capacity(table.row_count());
     for row in 0..table.row_count() {
         let name = get_string(table, row, "NAME")?;
         let code = get_string(table, row, "CODE").ok();
@@ -680,25 +770,22 @@ fn read_field_info(table: &Table) -> Result<HashMap<i32, FieldInfo>, FluxScaleEr
                 .and_then(|cell| cell.value()),
             Ok(Some(Value::Scalar(ScalarValue::Bool(true))))
         );
-        out.insert(
-            row as i32,
-            FieldInfo {
-                name,
-                code,
-                flagged,
-            },
-        );
+        out.push(FieldInfo {
+            name,
+            code,
+            flagged,
+        });
     }
     Ok(out)
 }
 
-fn load_spw_info(root: &Path) -> Result<HashMap<i32, SpwInfo>, FluxScaleError> {
-    let table = Table::open(TableOptions::new(root.join("SPECTRAL_WINDOW"))).map_err(|source| {
-        FluxScaleError::MutateOutput {
-            path: root.join("SPECTRAL_WINDOW").display().to_string(),
+fn load_spw_info(input: &Table, root: &Path) -> Result<HashMap<i32, SpwInfo>, FluxScaleError> {
+    let path = resolve_subtable_path(input, root, "SPECTRAL_WINDOW");
+    let table =
+        Table::open(TableOptions::new(&path)).map_err(|source| FluxScaleError::MutateOutput {
+            path: path.display().to_string(),
             source: Box::new(source),
-        }
-    })?;
+        })?;
     let mut out = HashMap::new();
     for row in 0..table.row_count() {
         let ref_frequency_hz = get_ref_frequency(&table, row)?;
@@ -716,13 +803,14 @@ fn load_spw_info(root: &Path) -> Result<HashMap<i32, SpwInfo>, FluxScaleError> {
 
 fn resolve_field_selectors(
     selectors: &[String],
-    field_info: &HashMap<i32, FieldInfo>,
+    field_info: &[FieldInfo],
 ) -> Result<BTreeSet<i32>, FluxScaleError> {
-    let fields = (0..field_info.len())
-        .map(|id| casa_ms::selection::FieldSelectorRow {
-            name: &field_info[&(id as i32)].name,
-            code: field_info[&(id as i32)].code.as_deref(),
-            flagged: field_info[&(id as i32)].flagged,
+    let fields = field_info
+        .iter()
+        .map(|info| casa_ms::selection::FieldSelectorRow {
+            name: &info.name,
+            code: info.code.as_deref(),
+            flagged: info.flagged,
         })
         .collect::<Vec<_>>();
     casa_ms::selection::resolve_field_selector_rows(&fields, &selectors.join(","))
@@ -756,7 +844,7 @@ fn resolve_transfer_fields(
     Ok(transfer)
 }
 
-fn write_scaled_output(
+fn stage_scaled_output(
     request: &FluxScaleRequest,
     input: &Table,
     rows: &[GainSampleRow],
@@ -764,7 +852,7 @@ fn write_scaled_output(
     mode: crate::output::CalibrationOutputMode,
     masks: &selection::SampleMasks,
     incremental_ms: Option<&casa_ms::MeasurementSet>,
-) -> Result<(), FluxScaleError> {
+) -> Result<crate::output::CalibrationOutput, FluxScaleError> {
     let input_root = &request.input_table;
     let output_root = &request.output_table;
     let incremental = request.incremental;
@@ -777,6 +865,17 @@ fn write_scaled_output(
         return Err(FluxScaleError::PrepareOutput {
             path: output_root.display().to_string(),
             reason: "input_table and output_table must differ".to_string(),
+        });
+    }
+    if let Some(vis) = &request.options.measurement_set
+        && crate::paths::overlap(vis, output_root).map_err(|e| FluxScaleError::PrepareOutput {
+            path: output_root.display().to_string(),
+            reason: e.to_string(),
+        })?
+    {
+        return Err(FluxScaleError::PrepareOutput {
+            path: output_root.display().to_string(),
+            reason: "measurement_set and output_table must differ".to_string(),
         });
     }
     if mode == crate::output::CalibrationOutputMode::Create && output_root.exists() {
@@ -792,8 +891,7 @@ fn write_scaled_output(
         && full_output::ordered(rows);
     if sorted && full_output::save(input, input_root, &target.staging, rows, estimates)? {
         mark_output_windows(&target.staging, rows, false)?;
-        target.commit()?;
-        return Ok(());
+        return Ok(target);
     }
     let mut table = if incremental {
         empty_output(input)
@@ -805,15 +903,7 @@ fn write_scaled_output(
                 source: Box::new(source),
             })?
     };
-    for name in crate::constants::STANDARD_SUBTABLE_KEYWORDS {
-        table.keywords_mut().upsert(
-            *name,
-            Value::table_ref(casa_tables::strip_directory(
-                &target.staging.join(name),
-                &target.staging,
-            )),
-        );
-    }
+    set_subtable_keywords(&mut table, &target.staging);
     if incremental {
         let metadata = request
             .options
@@ -852,29 +942,14 @@ fn write_scaled_output(
                 })?;
         }
     }
-    if !incremental && rows.len() != table.row_count() {
-        let selected = rows
-            .iter()
-            .map(|row| row.row_index)
-            .collect::<BTreeSet<_>>();
-        let removed = (0..table.row_count())
-            .filter(|index| !selected.contains(index))
-            .collect::<Vec<_>>();
-        table
-            .remove_rows(&removed)
-            .map_err(|source| FluxScaleError::MutateOutput {
-                path: output_root.display().to_string(),
-                source: Box::new(source),
-            })?;
-    }
     mark_output_windows(&target.staging, rows, incremental)?;
     if mode == crate::output::CalibrationOutputMode::Append && output_root.exists() {
         let spw = crate::output_merge::merge_spw(output_root, &target.staging)?;
         let mut old = crate::output_merge::open(output_root)?;
         crate::output_merge::append(&mut old, &table, output_root)?;
         crate::output_merge::preserve_subtables(output_root, &target.staging)?;
-        spw.save(TableOptions::new(target.staging.join("SPECTRAL_WINDOW")))
-            .map_err(|e| crate::output_merge::invalid(output_root, e.to_string()))?;
+        save_clean_subtable(&spw, &target.staging.join("SPECTRAL_WINDOW"))?;
+        set_subtable_keywords(&mut old, &target.staging);
         table = old;
     }
     if sorted {
@@ -887,8 +962,7 @@ fn write_scaled_output(
     } else {
         crate::output_merge::save_sorted(&mut table, &target.staging)?;
     }
-    target.commit()?;
-    Ok(())
+    Ok(target)
 }
 
 fn empty_output(input: &Table) -> Table {
@@ -914,11 +988,13 @@ fn mark_output_windows(
     let mut table = Table::open(TableOptions::new(&path)).map_err(failed)?;
     let used = rows.iter().map(|row| row.spw_id).collect::<BTreeSet<_>>();
     for index in 0..table.row_count() {
+        let spw_id = i32::try_from(index)
+            .map_err(|_| crate::output_merge::invalid(&path, "SPW index exceeds i32::MAX"))?;
         table
             .cell_accessor_mut(index, "FLAG_ROW")
             .and_then(|mut cell| {
                 cell.set(Value::Scalar(ScalarValue::Bool(
-                    !incremental && !used.contains(&(index as i32)),
+                    !incremental && !used.contains(&spw_id),
                 )))
             })
             .map_err(failed)?;
@@ -930,7 +1006,7 @@ fn mark_output_windows(
 fn build_report(
     request: &FluxScaleRequest,
     transfer_field_ids: &BTreeSet<i32>,
-    field_info: &HashMap<i32, FieldInfo>,
+    field_info: &[FieldInfo],
     spw_info: &HashMap<i32, SpwInfo>,
     estimates: &HashMap<(i32, i32), FluxScaleEstimate>,
     rows: &[GainSampleRow],
@@ -983,8 +1059,9 @@ fn build_report(
         fields.insert(
             *field_id,
             FluxScaleFieldResult {
-                field_name: field_info
-                    .get(field_id)
+                field_name: usize::try_from(*field_id)
+                    .ok()
+                    .and_then(|id| field_info.get(id))
                     .map(|info| info.name.clone())
                     .unwrap_or_default(),
                 spw_results,
@@ -1055,30 +1132,317 @@ fn get_string(table: &Table, row: usize, column: &str) -> Result<String, FluxSca
 }
 
 fn get_ref_frequency(table: &Table, row: usize) -> Result<f64, FluxScaleError> {
-    let chan_freq = table
+    // CASA's solution frequency, `solFreq`, is the window's middle channel.
+    if let Ok(ArrayValue::Float64(values)) = table
         .cell_accessor(row, "CHAN_FREQ")
         .and_then(|cell| cell.array())
+        && !values.is_empty()
+    {
+        return Ok(values.iter().copied().nth(values.len() / 2).unwrap_or(0.0));
+    }
+    match table
+        .cell_accessor(row, "REF_FREQUENCY")
+        .and_then(|cell| cell.value())
         .map_err(|source| FluxScaleError::MutateOutput {
-            path: "CHAN_FREQ".to_string(),
+            path: "REF_FREQUENCY".to_string(),
             source: Box::new(source),
-        })?;
-    // CASA's solution frequency, `solFreq`, is the window's middle channel.
-    match chan_freq {
-        ArrayValue::Float64(values) if !values.is_empty() => {
-            Ok(values.iter().copied().nth(values.len() / 2).unwrap_or(0.0))
+        })? {
+        Some(Value::Scalar(ScalarValue::Float64(value))) => Ok(*value),
+        Some(Value::Array(ArrayValue::Float64(values))) if values.len() == 1 => {
+            Ok(values.iter().copied().next().unwrap_or(0.0))
         }
-        _ => match table
-            .cell_accessor(row, "REF_FREQUENCY")
-            .and_then(|cell| cell.value())
-            .map_err(|source| FluxScaleError::MutateOutput {
-                path: "REF_FREQUENCY".to_string(),
-                source: Box::new(source),
-            })? {
-            Some(Value::Scalar(ScalarValue::Float64(value))) => Ok(*value),
-            Some(Value::Array(ArrayValue::Float64(values))) if values.len() == 1 => {
-                Ok(values.iter().copied().next().unwrap_or(0.0))
+        Some(_) | None => Ok(0.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::{PrimitiveType, RecordValue};
+    use casa_tables::{ColumnSchema, TableInfo, TableSchema};
+    use ndarray::{ArrayD, IxDyn};
+
+    fn make_minimal_gain_caltable(path: &Path) {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("TIME", PrimitiveType::Float64),
+            ColumnSchema::scalar("FIELD_ID", PrimitiveType::Int32),
+            ColumnSchema::scalar("SPECTRAL_WINDOW_ID", PrimitiveType::Int32),
+            ColumnSchema::scalar("ANTENNA1", PrimitiveType::Int32),
+            ColumnSchema::scalar("ANTENNA2", PrimitiveType::Int32),
+            ColumnSchema::scalar("INTERVAL", PrimitiveType::Float64),
+            ColumnSchema::scalar("SCAN_NUMBER", PrimitiveType::Int32),
+            ColumnSchema::array_variable("CPARAM", PrimitiveType::Complex32, None),
+            ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, None),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema_memory(schema);
+        table.set_info(TableInfo {
+            table_type: crate::constants::TABLE_INFO_TYPE.to_string(),
+            sub_type: "G Jones".to_string(),
+            readme: vec![],
+        });
+        table.keywords_mut().upsert(
+            "VisCal",
+            Value::Scalar(ScalarValue::String("G Jones".into())),
+        );
+        table.keywords_mut().upsert(
+            "ParType",
+            Value::Scalar(ScalarValue::String("Complex".into())),
+        );
+        table.keywords_mut().upsert(
+            "MSName",
+            Value::Scalar(ScalarValue::String("test.ms".into())),
+        );
+        for (field, time, amp) in [(0, 10.0, 1.0_f32), (1, 20.0, 2.0_f32)] {
+            let mut row = RecordValue::new(Vec::new());
+            for (c, v) in [
+                ("FIELD_ID", field),
+                ("SPECTRAL_WINDOW_ID", 0),
+                ("ANTENNA1", 0),
+                ("ANTENNA2", -1),
+                ("SCAN_NUMBER", 1),
+            ] {
+                row.upsert(c, Value::Scalar(ScalarValue::Int32(v)));
             }
-            Some(_) | None => Ok(0.0),
-        },
+            row.upsert("TIME", Value::Scalar(ScalarValue::Float64(time)));
+            row.upsert("INTERVAL", Value::Scalar(ScalarValue::Float64(10.0)));
+            row.upsert(
+                "CPARAM",
+                Value::Array(ArrayValue::Complex32(ArrayD::from_elem(
+                    IxDyn(&[2, 1]),
+                    Complex32::new(amp, 0.0),
+                ))),
+            );
+            row.upsert(
+                "FLAG",
+                Value::Array(ArrayValue::Bool(ArrayD::from_elem(IxDyn(&[2, 1]), false))),
+            );
+            table.add_row(row).unwrap();
+        }
+        set_subtable_keywords(&mut table, path);
+        table.save(TableOptions::new(path)).unwrap();
+
+        let field_schema = TableSchema::new(vec![
+            ColumnSchema::scalar("NAME", PrimitiveType::String),
+            ColumnSchema::scalar("FLAG_ROW", PrimitiveType::Bool),
+        ])
+        .unwrap();
+        let mut field = Table::with_schema_memory(field_schema);
+        for name in ["REF0", "TARGET0"] {
+            let mut row = RecordValue::new(Vec::new());
+            row.upsert("NAME", Value::Scalar(ScalarValue::String(name.into())));
+            row.upsert("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false)));
+            field.add_row(row).unwrap();
+        }
+        field.save(TableOptions::new(path.join("FIELD"))).unwrap();
+
+        let spw_schema = TableSchema::new(vec![
+            ColumnSchema::scalar("NAME", PrimitiveType::String),
+            ColumnSchema::scalar("NUM_CHAN", PrimitiveType::Int32),
+            ColumnSchema::scalar("REF_FREQUENCY", PrimitiveType::Float64),
+            ColumnSchema::scalar("TOTAL_BANDWIDTH", PrimitiveType::Float64),
+            ColumnSchema::scalar("MEAS_FREQ_REF", PrimitiveType::Int32),
+            ColumnSchema::scalar("NET_SIDEBAND", PrimitiveType::Int32),
+            ColumnSchema::scalar("IF_CONV_CHAIN", PrimitiveType::Int32),
+            ColumnSchema::scalar("FREQ_GROUP", PrimitiveType::Int32),
+            ColumnSchema::scalar("FREQ_GROUP_NAME", PrimitiveType::String),
+            ColumnSchema::scalar("FLAG_ROW", PrimitiveType::Bool),
+            ColumnSchema::array_variable("CHAN_FREQ", PrimitiveType::Float64, None),
+            ColumnSchema::array_variable("CHAN_WIDTH", PrimitiveType::Float64, None),
+            ColumnSchema::array_variable("RESOLUTION", PrimitiveType::Float64, None),
+            ColumnSchema::array_variable("EFFECTIVE_BW", PrimitiveType::Float64, None),
+        ])
+        .unwrap();
+        let mut spw = Table::with_schema_memory(spw_schema);
+        let mut row = RecordValue::new(Vec::new());
+        row.upsert("NAME", Value::Scalar(ScalarValue::String("SPW0".into())));
+        row.upsert("NUM_CHAN", Value::Scalar(ScalarValue::Int32(1)));
+        row.upsert(
+            "REF_FREQUENCY",
+            Value::Scalar(ScalarValue::Float64(100.0e9)),
+        );
+        row.upsert(
+            "TOTAL_BANDWIDTH",
+            Value::Scalar(ScalarValue::Float64(1.0e6)),
+        );
+        for c in [
+            "MEAS_FREQ_REF",
+            "NET_SIDEBAND",
+            "IF_CONV_CHAIN",
+            "FREQ_GROUP",
+        ] {
+            row.upsert(c, Value::Scalar(ScalarValue::Int32(0)));
+        }
+        row.upsert(
+            "FREQ_GROUP_NAME",
+            Value::Scalar(ScalarValue::String(String::new())),
+        );
+        row.upsert("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false)));
+        row.upsert(
+            "CHAN_FREQ",
+            Value::Array(ArrayValue::from_f64_vec(vec![100.0e9])),
+        );
+        for c in ["CHAN_WIDTH", "RESOLUTION", "EFFECTIVE_BW"] {
+            row.upsert(c, Value::Array(ArrayValue::from_f64_vec(vec![1.0e6])));
+        }
+        spw.add_row(row).unwrap();
+        spw.save(TableOptions::new(path.join("SPECTRAL_WINDOW")))
+            .unwrap();
+
+        let simple =
+            TableSchema::new(vec![ColumnSchema::scalar("NAME", PrimitiveType::String)]).unwrap();
+        for sub in ["ANTENNA", "OBSERVATION", "HISTORY"] {
+            Table::with_schema_memory(simple.clone())
+                .save(TableOptions::new(path.join(sub)))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn validate_request_rejects_empty_output_non_finite_threshold_and_excessive_fitorder() {
+        let base = FluxScaleRequest {
+            options: FluxScaleOptions::default(),
+            input_table: PathBuf::from("in.gcal"),
+            output_table: PathBuf::from("out.gcal"),
+            reference_fields: vec!["REF0".into()],
+            transfer_fields: Vec::new(),
+            refspwmap: Vec::new(),
+            gainthreshold: None,
+            incremental: false,
+            append: false,
+        };
+        let mut empty_out = base.clone();
+        empty_out.output_table = PathBuf::new();
+        assert!(matches!(
+            validate_request(&empty_out),
+            Err(FluxScaleError::PrepareOutput { .. })
+        ));
+        for bad_threshold in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut req = base.clone();
+            req.gainthreshold = Some(bad_threshold);
+            assert!(matches!(
+                validate_request(&req),
+                Err(FluxScaleError::UnsupportedInput { .. })
+            ));
+        }
+        let mut huge_order = base;
+        huge_order.options.fitorder = fit::MAX_FITORDER + 1;
+        assert!(matches!(
+            validate_request(&huge_order),
+            Err(FluxScaleError::UnsupportedInput { .. })
+        ));
+    }
+
+    #[test]
+    fn listfile_write_failure_leaves_output_uncreated_and_unappended() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in.gcal");
+        make_minimal_gain_caltable(&input);
+        let bad_listfile = dir.path().join("listfile-is-a-dir");
+        std::fs::create_dir(&bad_listfile).unwrap();
+
+        let output = dir.path().join("out.gcal");
+        let mut req = FluxScaleRequest {
+            options: FluxScaleOptions {
+                listfile: Some(bad_listfile.clone()),
+                ..Default::default()
+            },
+            input_table: input.clone(),
+            output_table: output.clone(),
+            reference_fields: vec!["REF0".into()],
+            transfer_fields: vec!["TARGET0".into()],
+            refspwmap: Vec::new(),
+            gainthreshold: None,
+            incremental: false,
+            append: false,
+        };
+        assert!(matches!(
+            fluxscale(&req),
+            Err(FluxScaleError::PrepareOutput { .. })
+        ));
+        assert!(!output.exists(), "failed listfile must not publish output");
+
+        // Now succeed without listfile, then fail under append=True with unwritable listfile.
+        req.options.listfile = None;
+        fluxscale(&req).unwrap();
+        let initial_rows = Table::open(TableOptions::new(&output)).unwrap().row_count();
+        req.append = true;
+        req.options.listfile = Some(bad_listfile);
+        assert!(matches!(
+            fluxscale(&req),
+            Err(FluxScaleError::PrepareOutput { .. })
+        ));
+        assert_eq!(
+            Table::open(TableOptions::new(&output)).unwrap().row_count(),
+            initial_rows,
+            "failed listfile under append=True must not duplicate rows"
+        );
+    }
+
+    #[test]
+    fn ref_frequency_falls_back_when_chan_freq_is_undefined() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("REF_FREQUENCY", PrimitiveType::Float64),
+            ColumnSchema::array_variable("CHAN_FREQ", PrimitiveType::Float64, None),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema_memory(schema);
+        let mut row = RecordValue::new(Vec::new());
+        row.upsert("REF_FREQUENCY", Value::Scalar(ScalarValue::Float64(86.0e9)));
+        table.add_row(row).unwrap();
+        assert_eq!(get_ref_frequency(&table, 0).unwrap(), 86.0e9);
+    }
+
+    #[test]
+    fn output_overlapping_measurement_set_is_refused_and_linked_subtables_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in.gcal");
+        make_minimal_gain_caltable(&input);
+
+        // Relocate FIELD and SPECTRAL_WINDOW outside input and link via TableRef keywords.
+        let ext_field = dir.path().join("ext_FIELD");
+        let ext_spw = dir.path().join("ext_SPW");
+        std::fs::rename(input.join("FIELD"), &ext_field).unwrap();
+        std::fs::rename(input.join("SPECTRAL_WINDOW"), &ext_spw).unwrap();
+        let mut t = Table::open(TableOptions::new(&input)).unwrap();
+        t.keywords_mut()
+            .upsert("FIELD", Value::table_ref(ext_field.display().to_string()));
+        t.keywords_mut().upsert(
+            "SPECTRAL_WINDOW",
+            Value::table_ref(ext_spw.display().to_string()),
+        );
+        t.save_metadata_only(TableOptions::new(&input)).unwrap();
+        let opened = Table::open(TableOptions::new(&input)).unwrap();
+        assert_eq!(load_field_info(&opened, &input).unwrap().len(), 2);
+        assert_eq!(load_spw_info(&opened, &input).unwrap().len(), 1);
+
+        // Output overlapping measurement_set must fail before touching measurement_set.
+        let ms_dir = dir.path().join("obs.ms");
+        std::fs::create_dir_all(&ms_dir).unwrap();
+        let req = FluxScaleRequest {
+            options: FluxScaleOptions {
+                measurement_set: Some(ms_dir.clone()),
+                ..Default::default()
+            },
+            input_table: input,
+            output_table: ms_dir.join("nested.gcal"),
+            reference_fields: vec!["REF0".into()],
+            transfer_fields: vec!["TARGET0".into()],
+            refspwmap: Vec::new(),
+            gainthreshold: None,
+            incremental: false,
+            append: false,
+        };
+        let err = stage_scaled_output(
+            &req,
+            &opened,
+            &[],
+            &HashMap::new(),
+            crate::output::CalibrationOutputMode::Create,
+            &selection::SampleMasks::all(0),
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(err, FluxScaleError::PrepareOutput { .. }));
     }
 }

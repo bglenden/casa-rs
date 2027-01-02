@@ -39,6 +39,7 @@ fn invalid(error: impl std::fmt::Display) -> FluxScaleError {
 }
 
 pub(super) fn sample_masks(
+    input: &Table,
     root: &Path,
     rows: &[GainSampleRow],
     options: &FluxScaleOptions,
@@ -53,14 +54,13 @@ pub(super) fn sample_masks(
         }
         return Ok(masks);
     }
-    let partial = options.antenna.starts_with('!')
-        && (!options.timerange.is_empty() || !options.scan.is_empty());
-    let antenna = if partial {
-        options.antenna.trim_start_matches('!')
-    } else {
-        &options.antenna
-    };
-    let antenna_mask = antenna_mask(root, rows, antenna)?;
+    let partial_target = (!options.timerange.is_empty() || !options.scan.is_empty())
+        .then(|| options.antenna.strip_prefix('!'))
+        .flatten()
+        .filter(|rest| !rest.trim().is_empty() && !rest.starts_with('!'));
+    let partial = partial_target.is_some();
+    let antenna = partial_target.unwrap_or(&options.antenna);
+    let antenna_mask = antenna_mask(input, root, rows, antenna)?;
     let scan_ranges = if options.scan.is_empty() {
         None
     } else {
@@ -94,7 +94,7 @@ pub(super) fn sample_masks(
         for (row, selected) in rows.iter().zip(&selected) {
             if *selected {
                 antennas.insert(row.antenna_id);
-                times.insert(row.time_seconds.to_bits());
+                times.insert(super::stats::canonical_time_bits(row.time_seconds));
             }
         }
         let data = rows
@@ -103,7 +103,7 @@ pub(super) fn sample_masks(
                 fields.contains(&row.field_id)
                     && (times.is_empty()
                         || !antennas.contains(&row.antenna_id)
-                        || times.contains(&row.time_seconds.to_bits()))
+                        || times.contains(&super::stats::canonical_time_bits(row.time_seconds)))
             })
             .collect::<Vec<_>>();
         return Ok(SampleMasks {
@@ -171,6 +171,7 @@ fn time_selection(
 }
 
 fn antenna_mask(
+    input: &Table,
     root: &Path,
     rows: &[GainSampleRow],
     expression: &str,
@@ -178,7 +179,8 @@ fn antenna_mask(
     if expression.is_empty() {
         return Ok(vec![true; rows.len()]);
     }
-    let table = Table::open(TableOptions::new(root.join("ANTENNA"))).map_err(invalid)?;
+    let path = super::resolve_subtable_path(input, root, "ANTENNA");
+    let table = Table::open(TableOptions::new(path)).map_err(invalid)?;
     let mut metadata = Vec::new();
     for index in 0..table.row_count() {
         let position = table
@@ -213,4 +215,103 @@ fn antenna_mask(
         .iter()
         .map(|row| selection.holds(row.antenna_id as usize, row.antenna2_id as usize))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::{Complex32, PrimitiveType, RecordValue, ScalarValue, Value};
+    use casa_tables::{ColumnSchema, TableSchema};
+
+    fn make_antenna_table(path: &Path, names: &[&str]) {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("NAME", PrimitiveType::String),
+            ColumnSchema::scalar("STATION", PrimitiveType::String),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema_memory(schema);
+        for name in names {
+            let mut row = RecordValue::new(Vec::new());
+            row.upsert("NAME", Value::Scalar(ScalarValue::String((*name).into())));
+            row.upsert("STATION", Value::Scalar(ScalarValue::String("S0".into())));
+            table.add_row(row).unwrap();
+        }
+        table.save(TableOptions::new(path)).unwrap();
+    }
+
+    fn make_row(antenna_id: i32, scan_number: i32, time_seconds: f64) -> GainSampleRow {
+        GainSampleRow {
+            row_index: 0,
+            field_id: 0,
+            spw_id: 0,
+            antenna_id,
+            antenna2_id: -1,
+            time_seconds,
+            interval_seconds: 10.0,
+            scan_number,
+            gains: super::super::GainCell::from_slice(&[Complex32::new(1.0, 0.0)], true),
+            flags: super::super::GainCell::from_slice(&[false], true),
+        }
+    }
+
+    #[test]
+    fn partial_mode_rejects_bare_bang_and_double_bang() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("in.gcal");
+        let main = Table::with_schema_memory(
+            TableSchema::new(vec![ColumnSchema::scalar("TIME", PrimitiveType::Float64)]).unwrap(),
+        );
+        main.save(TableOptions::new(&root)).unwrap();
+        make_antenna_table(&root.join("ANTENNA"), &["A0", "A1"]);
+        let opened = Table::open(TableOptions::new(&root)).unwrap();
+        let rows = vec![make_row(0, 1, 10.0), make_row(1, 2, 20.0)];
+        let fields = BTreeSet::from([0]);
+
+        for expr in ["!", "!!0"] {
+            let opts = FluxScaleOptions {
+                antenna: expr.into(),
+                scan: "1".into(),
+                ..Default::default()
+            };
+            let err = sample_masks(&opened, &root, &rows, &opts, &fields)
+                .err()
+                .expect("invalid antenna expression must fail");
+            assert!(
+                matches!(err, FluxScaleError::UnsupportedInput { .. }),
+                "{expr}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn partial_mode_canonicalizes_signed_zero_and_resolves_linked_antenna() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("in.gcal");
+        let external_ant = dir.path().join("external_ANTENNA");
+        make_antenna_table(&external_ant, &["EXT_A0", "EXT_A1"]);
+        let mut main = Table::with_schema_memory(
+            TableSchema::new(vec![ColumnSchema::scalar("TIME", PrimitiveType::Float64)]).unwrap(),
+        );
+        main.keywords_mut().upsert(
+            "ANTENNA",
+            Value::table_ref(external_ant.display().to_string()),
+        );
+        main.save(TableOptions::new(&root)).unwrap();
+        let opened = Table::open(TableOptions::new(&root)).unwrap();
+
+        let rows = vec![
+            make_row(0, 1, 0.0),
+            make_row(0, 2, -0.0),
+            make_row(0, 2, 50.0),
+            make_row(1, 2, 50.0),
+        ];
+        let opts = FluxScaleOptions {
+            antenna: "!EXT_A0".into(),
+            scan: "1".into(),
+            ..Default::default()
+        };
+        let masks = sample_masks(&opened, &root, &rows, &opts, &BTreeSet::from([0])).unwrap();
+        // EXT_A0 at -0.0 matches scan-1 timestamp 0.0; EXT_A0 at 50.0 is excluded; EXT_A1 kept.
+        assert_eq!(masks.data, vec![true, true, false, true]);
+    }
 }
