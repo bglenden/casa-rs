@@ -20,7 +20,7 @@ impl Moments {
     }
 
     pub(super) fn add_weighted(&mut self, value: f64, weight: f64) {
-        if weight <= 0.0 {
+        if !(weight > 0.0 && weight.is_finite()) {
             return;
         }
         self.count += 1;
@@ -28,6 +28,9 @@ impl Moments {
         let delta = value - self.mean;
         self.mean += delta * weight / self.total_weight;
         self.squared_deviation += weight * delta * (value - self.mean);
+        if self.squared_deviation < 0.0 {
+            self.squared_deviation = 0.0;
+        }
     }
 
     pub(super) fn mean(self) -> f64 {
@@ -61,5 +64,33 @@ impl VisibilityMoments {
         // below uses the sample variance instead.
         (self.real.squared_deviation + self.imaginary.squared_deviation)
             / (2.0 * self.real.count as f64)
+    }
+}
+
+#[cfg(test)]
+mod classic_tests {
+    use super::*;
+
+    #[test]
+    fn ignores_non_finite_and_non_positive_weights() {
+        let mut moments = Moments::default();
+        moments.add_weighted(1.0, 2.0);
+        moments.add_weighted(99.0, 0.0);
+        moments.add_weighted(99.0, -3.0);
+        moments.add_weighted(99.0, f64::NAN);
+        moments.add_weighted(99.0, f64::INFINITY);
+        moments.add_weighted(3.0, 2.0);
+        assert_eq!(moments.count, 2);
+        assert_eq!(moments.total_weight, 4.0);
+        assert_eq!(moments.mean(), 2.0);
+        assert_eq!(moments.squared_deviation, 4.0);
+    }
+
+    #[test]
+    fn zero_exposure_only_preserves_nan_variance() {
+        let mut vis = VisibilityMoments::default();
+        vis.add(Complex32::new(1.0, 2.0), 0.0);
+        vis.add(Complex32::new(3.0, 4.0), 0.0);
+        assert!(vis.variance().is_nan());
     }
 }

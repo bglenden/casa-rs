@@ -20,14 +20,16 @@ use ndarray::{Array3, s};
 
 use super::channels::Channels;
 use super::classic::Moments;
-use super::compute::GroupSamples;
+use super::compute::{GroupSamples, is_weight_rejected, variance_to_weight};
 use super::grouping::Boundary;
 use super::{Samples, StatWtOptions, StatWtSummary, add_summary, estimate_variances};
 use crate::solve::observation_selection::GainObservationSelection;
 
 struct SampleRecord {
     row: ResolvedMsSelectionRow,
+    array: i32,
     scan: i32,
+    state: i32,
     partition: PartitionId,
     slot: usize,
     exposure: f64,
@@ -63,19 +65,22 @@ pub fn estimate_statwt_msv4(
     let mut grouped: super::grouping::GroupedRows<'_> = BTreeMap::new();
     let mut computed = Vec::with_capacity(records.len());
     for rec in &records {
-        grouped.entry((0, rec.row.data_desc_id)).or_default().push((
-            &rec.row,
-            Boundary {
-                scan: rec.scan,
-                state: 0,
-                field: if options.combine.fields {
-                    0
-                } else {
-                    rec.row.field_id
+        grouped
+            .entry((rec.array, rec.row.data_desc_id))
+            .or_default()
+            .push((
+                &rec.row,
+                Boundary {
+                    scan: rec.scan,
+                    state: rec.state,
+                    field: if options.combine.fields {
+                        0
+                    } else {
+                        rec.row.field_id
+                    },
                 },
-            },
-            rec.exposure,
-        ));
+                rec.exposure,
+            ));
         computed.push(ComputedRow {
             spw_id: rec.row.spectral_window_id,
             partition: rec.partition,
@@ -120,13 +125,7 @@ pub fn estimate_statwt_msv4(
             let exposure = group.exposures[index];
             let weights: Vec<_> = variances
                 .iter()
-                .map(|&variance| {
-                    if variance == 0.0 {
-                        0.0
-                    } else {
-                        (exposure / variance) as f32
-                    }
-                })
+                .map(|&variance| variance_to_weight(exposure, variance))
                 .collect();
             add_summary(
                 &mut |weight, count| summary.add_repeated(f64::from(weight), count),
@@ -230,15 +229,26 @@ fn collect_records_and_channels(
                 }
             })?;
 
+            let mut state_ids: BTreeMap<&[String], i32> = BTreeMap::new();
             let mut records = Vec::new();
             for &id in &selected_partitions {
-                let part_has_model = options.data_column.residual()
-                    && catalogue.partition(id).data_group("model").is_some();
+                let partition = catalogue.partition(id);
+                let part_has_model =
+                    options.data_column.residual() && partition.data_group("model").is_some();
+                let state = if options.combine.states {
+                    0
+                } else {
+                    let next_id = i32::try_from(state_ids.len()).unwrap_or(i32::MAX);
+                    *state_ids
+                        .entry(partition.intents.as_slice())
+                        .or_insert(next_id)
+                };
                 collect_partition_records(
                     &input,
                     id,
                     read_group,
                     part_has_model,
+                    state,
                     &resolved,
                     &ddid_table,
                     options,
@@ -270,6 +280,7 @@ fn collect_partition_records(
     id: PartitionId,
     read_group: &str,
     has_model: bool,
+    state: i32,
     resolved: &GainObservationSelection,
     ddid_table: &casa_ms::MsDataDescription<'_>,
     options: &StatWtOptions,
@@ -278,6 +289,7 @@ fn collect_partition_records(
     let catalogue = input.observation.catalogue();
     let partition = catalogue.partition(id);
     let persisted = &input.partitions[id.0 as usize];
+    let array = persisted.array.unwrap_or(0);
     let pol_id = ddid_table
         .polarization_id(persisted.data_description as usize)
         .map_err(|err| ObservationError::InvalidRequest {
@@ -375,10 +387,11 @@ fn collect_partition_records(
             };
             for (baseline_offset, baseline) in batch.baselines.iter().enumerate() {
                 let sample = time_index * per_time + baseline_offset;
-                if !weights
+                if !flags
                     .slice(s![sample, .., ..])
                     .iter()
-                    .any(|w| w.is_finite())
+                    .zip(weights.slice(s![sample, .., ..]).iter())
+                    .any(|(&flagged, &weight)| !flagged || weight.is_finite())
                 {
                     continue;
                 }
@@ -410,7 +423,9 @@ fn collect_partition_records(
                 };
                 records.push(SampleRecord {
                     row,
+                    array,
                     scan,
+                    state,
                     partition: id,
                     slot: first_slot + sample,
                     exposure,
@@ -511,10 +526,7 @@ fn persist_msv4_updates(
                     let bin_set = &mut set[start..end];
                     for corr in 0..n_corr {
                         let weight = row.weights[bin * n_corr + corr];
-                        let rejected = weight == 0.0
-                            || options.weight_range.is_some_and(|[low, high]| {
-                                f64::from(weight) < low || f64::from(weight) > high
-                            });
+                        let rejected = is_weight_rejected(weight, options.weight_range);
                         for ((weights, flags), set) in bin_weights
                             .chunks_exact_mut(n_corr)
                             .zip(bin_flags.chunks_exact(n_corr))
@@ -553,4 +565,57 @@ fn persist_msv4_updates(
         updater.finish()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod observation_tests {
+    use super::*;
+    use crate::statwt::{
+        StatWtAlgorithm, StatWtChannelBin, StatWtCombine, StatWtDataColumn, StatWtTimeBin,
+    };
+
+    #[test]
+    fn msv4_rejects_invalid_weight_range_and_nan_algorithm_options_before_open() {
+        let missing = Path::new("/nonexistent/msv4.ps.zarr");
+        let base = StatWtOptions {
+            data_column: StatWtDataColumn::Data,
+            algorithm: StatWtAlgorithm::Classic,
+            minimum_samples: 2,
+            combine: StatWtCombine::default(),
+            time_bin: StatWtTimeBin::Timestamps(1),
+            sliding: false,
+            channel_bin: StatWtChannelBin::Window,
+            fit_spw: String::new(),
+            exclude_channels: false,
+            weight_range: None,
+        };
+        for opts in [
+            StatWtOptions {
+                weight_range: Some([2.0, 1.0]),
+                ..base.clone()
+            },
+            StatWtOptions {
+                weight_range: Some([f64::NAN, 1.0]),
+                ..base.clone()
+            },
+            StatWtOptions {
+                algorithm: StatWtAlgorithm::HingesFences { fence: f64::NAN },
+                ..base.clone()
+            },
+            StatWtOptions {
+                algorithm: StatWtAlgorithm::Chauvenet {
+                    zscore: f64::NAN,
+                    maxiter: -1,
+                },
+                ..base
+            },
+        ] {
+            let err =
+                estimate_statwt_msv4(missing, &MsSelection::new(), &opts, true, false).unwrap_err();
+            assert!(
+                matches!(err, ObservationError::InvalidRequest { .. }),
+                "unexpected error: {err}"
+            );
+        }
+    }
 }

@@ -520,15 +520,12 @@ fn evaluate_group(
         }
         let exposure = group.exposures[index];
         scratch.weights.clear();
-        scratch
-            .weights
-            .extend(scratch.variances.iter().map(|&variance| {
-                if variance == 0.0 {
-                    0.0
-                } else {
-                    (exposure / variance) as f32
-                }
-            }));
+        scratch.weights.extend(
+            scratch
+                .variances
+                .iter()
+                .map(|&variance| variance_to_weight(exposure, variance)),
+        );
         add_summary_with_scratch(
             &mut |weight, count| {
                 let count = u32::try_from(count).expect("channel bin count fits u32");
@@ -580,6 +577,19 @@ fn evaluate_group(
         terms: outcome_terms,
         updates,
     })
+}
+
+pub(super) fn variance_to_weight(exposure: f64, variance: f64) -> f32 {
+    if variance == 0.0 {
+        0.0
+    } else {
+        (exposure / variance) as f32
+    }
+}
+
+pub(super) fn is_weight_rejected(weight: f32, weight_range: Option<[f64; 2]>) -> bool {
+    weight == 0.0
+        || weight_range.is_some_and(|[low, high]| !(low..=high).contains(&f64::from(weight)))
 }
 
 /// Report each estimated weight with the number of previously unflagged
@@ -689,12 +699,7 @@ fn append_packed_row(
 ) {
     let correlations = sample.correlations();
     let cell_len = sample.flags.len();
-    let is_rejected = |weight: f32| {
-        weight == 0.0
-            || options
-                .weight_range
-                .is_some_and(|[low, high]| f64::from(weight) < low || f64::from(weight) > high)
-    };
+    let is_rejected = |weight: f32| is_weight_rejected(weight, options.weight_range);
     let flag_changed =
         any_flag_rejected(sample.flags, weights, channels, correlations, is_rejected);
     let flag_start = if flag_changed {
@@ -807,25 +812,9 @@ impl RowUpdate {
         duration_scalar: Option<(&[f64], f64)>,
     ) -> Self {
         let correlations = sample.correlations();
-        let is_rejected = |weight: f32| {
-            weight == 0.0
-                || options
-                    .weight_range
-                    .is_some_and(|[low, high]| f64::from(weight) < low || f64::from(weight) > high)
-        };
-        let mut flag_changed = false;
-        'check: for (bin, bounds) in channels.bins.iter().enumerate() {
-            for correlation in 0..correlations {
-                if is_rejected(weights[bin * correlations + correlation])
-                    && bounds
-                        .clone()
-                        .any(|channel| !sample.flags[channel * correlations + correlation])
-                {
-                    flag_changed = true;
-                    break 'check;
-                }
-            }
-        }
+        let is_rejected = |weight: f32| is_weight_rejected(weight, options.weight_range);
+        let flag_changed =
+            any_flag_rejected(sample.flags, weights, channels, correlations, is_rejected);
         let mut updated_flags = flag_changed.then(|| sample.flags.to_vec());
         let mut spectrum = output.spectral.then(|| vec![0.0_f32; sample.flags.len()]);
         if updated_flags.is_some() || spectrum.is_some() {
@@ -1205,5 +1194,18 @@ mod packed_tests {
         assert_eq!(rest.flag_rows, vec![5]);
         assert_eq!(rest.flag_data, vec![false, true, false, true]);
         assert!(packed.is_empty());
+    }
+
+    #[test]
+    fn weight_range_rejects_nan_while_preserving_unconstrained_nan() {
+        assert!(!super::is_weight_rejected(f32::NAN, None));
+        assert!(super::is_weight_rejected(f32::NAN, Some([0.1, 10.0])));
+        assert!(super::is_weight_rejected(f32::INFINITY, Some([0.1, 10.0])));
+        assert!(!super::is_weight_rejected(
+            f32::INFINITY,
+            Some([0.1, f64::INFINITY])
+        ));
+        assert!(super::is_weight_rejected(0.0, None));
+        assert!(!super::is_weight_rejected(1.0, Some([1.0, 2.0])));
     }
 }

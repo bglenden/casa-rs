@@ -167,6 +167,7 @@ impl StatWtMs {
     pub fn write_locks(paths: &[PathBuf]) -> MsResult<BTreeMap<PathBuf, TableWriteLock>> {
         let mut paths = paths.iter().collect::<Vec<_>>();
         paths.sort_unstable();
+        paths.dedup();
         let attempts = if paths.len() == 1 { 0 } else { 1 };
         paths
             .into_iter()
@@ -247,12 +248,23 @@ impl StatWtMs {
     pub(super) fn open_parallel_io(
         &self,
         output: &Output,
+        data_column: &str,
+        read_model: bool,
+        single_spw: bool,
         locks: Option<&BTreeMap<PathBuf, TableWriteLock>>,
     ) -> MsResult<Option<super::parallel_io::ParallelIo>> {
         let [part] = self.parts.as_slice() else {
             return Ok(None);
         };
-        super::parallel_io::open_if_single_part(&part.path, part.ms.main_table(), output, locks)
+        super::parallel_io::open_if_single_part(
+            &part.path,
+            part.ms.main_table(),
+            output,
+            data_column,
+            read_model,
+            single_spw,
+            locks,
+        )
     }
 
     pub(super) fn fill_packed_2d_slice_on_table(
@@ -428,14 +440,14 @@ impl StatWtMs {
             let (Some(weight), Some(sigma)) = (weight, sigma) else {
                 return Err(invalid("saved reference is missing WEIGHT or SIGMA"));
             };
-            return root.write_legacy(updates.into_iter(), &[weight, sigma], locks);
+            return root.write_legacy(updates.into_iter().collect(), &[weight, sigma], locks);
         }
-        self.write_legacy(updates.into_iter(), &LEGACY_COLUMNS, locks)
+        self.write_legacy(updates, &LEGACY_COLUMNS, locks)
     }
 
     fn write_legacy(
         &mut self,
-        updates: impl Iterator<Item = super::legacy::LegacyOutputRow>,
+        updates: Vec<super::legacy::LegacyOutputRow>,
         columns: &[&str; 2],
         locks: &mut BTreeMap<PathBuf, TableWriteLock>,
     ) -> MsResult<()> {
@@ -450,7 +462,16 @@ impl StatWtMs {
                 )));
             }
         }
-        let mut remaining = updates.peekable();
+        let total_rows = self
+            .parts
+            .last()
+            .map_or(0, |part| part.offset + part.ms.main_table().row_count());
+        if updates.iter().any(|(row, _)| *row >= total_rows) {
+            return Err(invalid(
+                "oldstatwt physical row count changed before publication",
+            ));
+        }
+        let mut remaining = updates.into_iter().peekable();
         for part in &mut self.parts {
             let table = part.ms.main_table_mut();
             let limit = part.offset + table.row_count();
@@ -480,11 +501,6 @@ impl StatWtMs {
                 .save_selected_rows(columns, &rows)?;
             table.discard_persisted_cell_updates(columns, &rows);
         }
-        if remaining.next().is_some() {
-            return Err(invalid(
-                "oldstatwt physical row count changed before publication",
-            ));
-        }
         Ok(())
     }
 
@@ -497,23 +513,17 @@ impl StatWtMs {
                 .map(|models| vec![models])
                 .map_err(invalid);
         }
+        let mut by_part = vec![Vec::new(); self.parts.len()];
+        for row in rows {
+            let (part_idx, _, physical_row) = self.by_row(row.row_index);
+            let mut local = row.clone();
+            local.row_index = physical_row;
+            by_part[part_idx].push(local);
+        }
         self.parts
             .iter()
-            .map(|part| {
-                let start = rows.partition_point(|row| row.row_index < part.offset);
-                let end = rows.partition_point(|row| {
-                    row.row_index < part.offset + part.ms.main_table().row_count()
-                });
-                let local = rows[start..end]
-                    .iter()
-                    .map(|row| {
-                        let mut row = row.clone();
-                        row.row_index -= part.offset;
-                        row
-                    })
-                    .collect::<Vec<_>>();
-                VisibilityModels::new(&part.ms, &local).map_err(invalid)
-            })
+            .zip(by_part)
+            .map(|(part, local)| VisibilityModels::new(&part.ms, &local).map_err(invalid))
             .collect()
     }
 
@@ -524,41 +534,60 @@ impl StatWtMs {
         mut locks: Option<&mut BTreeMap<PathBuf, TableWriteLock>>,
     ) -> MsResult<Output> {
         let split = !matches!(options.channel_bin, StatWtChannelBin::Window);
-        let mut output = None;
-        for part in &mut self.parts {
-            let start = rows.partition_point(|row| row.row_index < part.offset);
-            let end = rows.partition_point(|row| {
-                row.row_index < part.offset + part.ms.main_table().row_count()
-            });
-            let selected = rows[start..end]
-                .iter()
-                .map(|row| row.row_index - part.offset)
-                .collect::<Vec<_>>();
-            let lock = locks
-                .as_deref_mut()
-                .map(|locks| {
-                    locks
-                        .get_mut(&part.path)
-                        .ok_or_else(|| invalid("missing statwt write lock"))
-                })
-                .transpose()?;
-            let planned = Output::prepare(
-                part.ms.main_table_mut(),
+        let persist = locks.is_some();
+        let mut selected_by_part = vec![Vec::new(); self.parts.len()];
+        for row in rows {
+            let (part_idx, _, physical_row) = self.by_row(row.row_index);
+            selected_by_part[part_idx].push(physical_row);
+        }
+        if let Some(locks) = locks.as_deref() {
+            for part in &self.parts {
+                if !locks.contains_key(&part.path) {
+                    return Err(invalid("missing statwt write lock"));
+                }
+            }
+        }
+        let mut plans = Vec::with_capacity(self.parts.len());
+        let mut non_empty_output: Option<&Output> = None;
+        for (part, selected) in self.parts.iter().zip(&selected_by_part) {
+            let planned = Output::plan(
+                part.ms.main_table(),
                 options.data_column,
                 split,
-                &selected,
-                lock,
+                selected,
+                persist,
             )?;
-            if let Some(previous) = &output
-                && previous != &planned
+            plans.push(planned);
+        }
+        for plan in &plans {
+            if plan.empty_table {
+                continue;
+            }
+            if let Some(previous) = non_empty_output
+                && previous != &plan.output
             {
                 return Err(invalid(
                     "inconsistent spectrum initialization across Multi-MS partitions",
                 ));
             }
-            output = Some(planned);
+            non_empty_output = Some(&plan.output);
         }
-        output.ok_or_else(|| invalid("statwt requires a physical MAIN table"))
+        let mut resolved = None;
+        for (part, plan) in self.parts.iter_mut().zip(plans) {
+            let empty_table = plan.empty_table;
+            let output = if let Some(locks) = locks.as_deref_mut() {
+                let lock = locks
+                    .get_mut(&part.path)
+                    .ok_or_else(|| invalid("missing statwt write lock"))?;
+                plan.initialize(part.ms.main_table_mut(), lock)?
+            } else {
+                plan.output
+            };
+            if !empty_table || resolved.is_none() {
+                resolved = Some(output);
+            }
+        }
+        resolved.ok_or_else(|| invalid("statwt requires a physical MAIN table"))
     }
 
     pub(super) fn persist_packed(
@@ -623,15 +652,18 @@ impl StatWtMs {
                 .ok_or_else(|| invalid("missing statwt write lock"))?;
             return persist_updates(part.ms.main_table_mut(), columns, updates, lock);
         }
-        let mut remaining = updates.drain(..).peekable();
-        for part in &mut self.parts {
-            let limit = part.offset + part.ms.main_table().row_count();
-            let mut local = Vec::new();
-            while remaining.peek().is_some_and(|update| update.row < limit) {
-                let mut update = remaining.next().expect("row inside partition");
-                update.row -= part.offset;
-                local.push(update);
+        let mut by_part: Vec<Vec<RowUpdate>> = (0..self.parts.len()).map(|_| Vec::new()).collect();
+        for mut update in updates.drain(..) {
+            let (part_idx, _, physical_row) = self.by_row(update.row);
+            update.row = physical_row;
+            by_part[part_idx].push(update);
+        }
+        for (part, local) in self.parts.iter().zip(&by_part) {
+            if !local.is_empty() && !locks.contains_key(&part.path) {
+                return Err(invalid("missing statwt write lock"));
             }
+        }
+        for (part, mut local) in self.parts.iter_mut().zip(by_part) {
             if !local.is_empty() {
                 let lock = locks
                     .get_mut(&part.path)
@@ -774,5 +806,452 @@ mod legacy_tests {
                 assert_eq!(base.array_cells(column, &[0]).unwrap(), [Some(cell(value))]);
             }
         }
+    }
+
+    #[test]
+    fn write_locks_deduplicates_duplicate_paths_and_write_legacy_fails_before_mutate() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("single.ms");
+        let cell = |value| ArrayValue::Float32(ArrayD::from_elem(IxDyn(&[1]), value));
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        let row = REQUIRED_COLUMNS
+            .iter()
+            .map(|column| {
+                let value = match (column.data_type, column.column_kind) {
+                    (PrimitiveType::Int32, ColumnKind::Scalar) => {
+                        Value::Scalar(ScalarValue::Int32(0))
+                    }
+                    (PrimitiveType::Float64, ColumnKind::Scalar) => {
+                        Value::Scalar(ScalarValue::Float64(0.0))
+                    }
+                    (PrimitiveType::Bool, ColumnKind::Scalar) => {
+                        Value::Scalar(ScalarValue::Bool(false))
+                    }
+                    (PrimitiveType::Bool, ColumnKind::VariableArray { ndim }) => Value::Array(
+                        ArrayValue::Bool(ArrayD::from_elem(IxDyn(&vec![1; ndim]), false)),
+                    ),
+                    (PrimitiveType::Float64, ColumnKind::FixedArray { shape }) => {
+                        Value::Array(ArrayValue::Float64(ArrayD::zeros(IxDyn(shape))))
+                    }
+                    (PrimitiveType::Float32, ColumnKind::VariableArray { ndim: 1 }) => {
+                        Value::Array(cell(2.0))
+                    }
+                    _ => unreachable!("unexpected MAIN column {}", column.name),
+                };
+                RecordField::new(column.name, value)
+            })
+            .collect();
+        ms.main_table_mut().add_row(RecordValue::new(row)).unwrap();
+        ms.save_as(&path).unwrap();
+        let canonical = path.canonicalize().unwrap();
+
+        let mut locks = StatWtMs::write_locks(&[canonical.clone(), canonical.clone()]).unwrap();
+        assert_eq!(locks.len(), 1);
+        let mut statwt_ms = StatWtMs::open_legacy(&canonical).unwrap();
+        let err = statwt_ms
+            .persist_legacy(
+                vec![(0, [cell(99.0), cell(88.0)]), (5, [cell(99.0), cell(88.0)])],
+                &mut locks,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("row count changed"), "{err}");
+        drop(statwt_ms);
+        for lock in locks.into_values() {
+            lock.release().unwrap();
+        }
+        let check = StatWtMs::open_legacy(&canonical).unwrap();
+        assert_eq!(
+            check.array_cells("WEIGHT", &[0]).unwrap(),
+            [Some(cell(2.0))]
+        );
+    }
+
+    #[test]
+    fn residual_without_model_data_subtracts_unity_stokes_i_model() {
+        use casa_core::Complex32;
+        use casa_lattices::robust_statistics::FitHalfCenter;
+        use casa_tables::ColumnSchema;
+        use ndarray::ShapeBuilder;
+
+        use crate::statwt::{
+            StatWtAlgorithm, StatWtCombine, StatWtDataColumn, StatWtTimeBin, estimate_statwt,
+        };
+
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("full_stokes_no_model.ms");
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        let freqs: Vec<f64> = (0..8).map(|i| 1.0e9 + i as f64 * 1.0e6).collect();
+        ms.subtable_mut(casa_ms::SubtableId::SpectralWindow)
+            .unwrap()
+            .add_row(RecordValue::new(vec![
+                RecordField::new("NUM_CHAN", Value::Scalar(ScalarValue::Int32(8))),
+                RecordField::new("NAME", Value::Scalar(ScalarValue::String("S0".into()))),
+                RecordField::new("REF_FREQUENCY", Value::Scalar(ScalarValue::Float64(1.0e9))),
+                RecordField::new(
+                    "CHAN_FREQ",
+                    Value::Array(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(IxDyn(&[8]), freqs).unwrap(),
+                    )),
+                ),
+                RecordField::new(
+                    "CHAN_WIDTH",
+                    Value::Array(ArrayValue::Float64(ArrayD::from_elem(IxDyn(&[8]), 1e6))),
+                ),
+                RecordField::new(
+                    "EFFECTIVE_BW",
+                    Value::Array(ArrayValue::Float64(ArrayD::from_elem(IxDyn(&[8]), 1e6))),
+                ),
+                RecordField::new(
+                    "RESOLUTION",
+                    Value::Array(ArrayValue::Float64(ArrayD::from_elem(IxDyn(&[8]), 1e6))),
+                ),
+                RecordField::new("MEAS_FREQ_REF", Value::Scalar(ScalarValue::Int32(5))),
+                RecordField::new("TOTAL_BANDWIDTH", Value::Scalar(ScalarValue::Float64(8e6))),
+                RecordField::new("NET_SIDEBAND", Value::Scalar(ScalarValue::Int32(1))),
+                RecordField::new("IF_CONV_CHAIN", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("FREQ_GROUP", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new(
+                    "FREQ_GROUP_NAME",
+                    Value::Scalar(ScalarValue::String(String::new())),
+                ),
+                RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ]))
+            .unwrap();
+        // Full-Stokes circular [RR=5, RL=6, LR=7, LL=8].
+        ms.subtable_mut(casa_ms::SubtableId::Polarization)
+            .unwrap()
+            .add_row(RecordValue::new(vec![
+                RecordField::new("NUM_CORR", Value::Scalar(ScalarValue::Int32(4))),
+                RecordField::new(
+                    "CORR_TYPE",
+                    Value::Array(ArrayValue::Int32(
+                        ArrayD::from_shape_vec(IxDyn(&[4]), vec![5, 6, 7, 8]).unwrap(),
+                    )),
+                ),
+                RecordField::new(
+                    "CORR_PRODUCT",
+                    Value::Array(ArrayValue::Int32(ArrayD::zeros(IxDyn(&[2, 4])))),
+                ),
+                RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ]))
+            .unwrap();
+        ms.subtable_mut(casa_ms::SubtableId::DataDescription)
+            .unwrap()
+            .add_row(RecordValue::new(vec![
+                RecordField::new("SPECTRAL_WINDOW_ID", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("POLARIZATION_ID", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ]))
+            .unwrap();
+        ms.main_table_mut()
+            .add_column(
+                ColumnSchema::array_variable("DATA", PrimitiveType::Complex32, Some(2)),
+                None,
+            )
+            .unwrap();
+        let mut fields: Vec<RecordField> = REQUIRED_COLUMNS
+            .iter()
+            .map(|column| {
+                let value = match (column.name, column.data_type, column.column_kind) {
+                    ("ANTENNA2", _, _) => Value::Scalar(ScalarValue::Int32(1)),
+                    (_, PrimitiveType::Int32, ColumnKind::Scalar) => {
+                        Value::Scalar(ScalarValue::Int32(0))
+                    }
+                    (_, PrimitiveType::Float64, ColumnKind::Scalar) => {
+                        Value::Scalar(ScalarValue::Float64(1.0))
+                    }
+                    (_, PrimitiveType::Bool, ColumnKind::Scalar) => {
+                        Value::Scalar(ScalarValue::Bool(false))
+                    }
+                    (_, PrimitiveType::Bool, ColumnKind::VariableArray { ndim }) => {
+                        let shape = if ndim == 2 { vec![4, 8] } else { vec![1; ndim] };
+                        Value::Array(ArrayValue::Bool(ArrayD::from_elem(IxDyn(&shape), false)))
+                    }
+                    (_, PrimitiveType::Float64, ColumnKind::FixedArray { shape }) => {
+                        Value::Array(ArrayValue::Float64(ArrayD::zeros(IxDyn(shape))))
+                    }
+                    (_, PrimitiveType::Float32, ColumnKind::VariableArray { ndim: 1 }) => {
+                        Value::Array(ArrayValue::Float32(ArrayD::from_elem(IxDyn(&[4]), 1.0)))
+                    }
+                    _ => unreachable!("unexpected MAIN column {}", column.name),
+                };
+                RecordField::new(column.name, value)
+            })
+            .collect();
+        // RR/LL centered at 1.0, RL/LR centered at 0.0, all with scatter 0.1 * (ch - 3.5).
+        let mut vals = Vec::with_capacity(32);
+        for ch in 0..8 {
+            let d = 0.1 * (ch as f32 - 3.5);
+            vals.push(Complex32::new(1.0 + d, d));
+            vals.push(Complex32::new(d, d));
+            vals.push(Complex32::new(d, d));
+            vals.push(Complex32::new(1.0 + d, d));
+        }
+        fields.push(RecordField::new(
+            "DATA",
+            Value::Array(ArrayValue::Complex32(
+                ArrayD::from_shape_vec(IxDyn(&[4, 8]).f(), vals).unwrap(),
+            )),
+        ));
+        ms.main_table_mut()
+            .add_row(RecordValue::new(fields))
+            .unwrap();
+        ms.save_as(&path).unwrap();
+        let canonical = path.canonicalize().unwrap();
+
+        let mut statwt_ms = StatWtMs::open(&canonical, false).unwrap();
+        let selection = statwt_ms.select(&MsSelection::default()).unwrap();
+
+        // 1) combine="corr" matches CASA 6.7.7.19: 1 / 0.0525 = 19.047619.
+        let combined = StatWtOptions {
+            data_column: StatWtDataColumn::ResidualData,
+            algorithm: StatWtAlgorithm::Classic,
+            minimum_samples: 2,
+            combine: StatWtCombine::parse("corr"),
+            time_bin: StatWtTimeBin::Timestamps(1),
+            sliding: false,
+            channel_bin: StatWtChannelBin::Window,
+            fit_spw: String::new(),
+            exclude_channels: false,
+            weight_range: None,
+        };
+        let summary = estimate_statwt(&mut statwt_ms, &selection, &combined, None).unwrap();
+        let expected = 1.0 / 0.0525_f64;
+        assert!(
+            (summary.mean - expected).abs() <= 1e-5 * expected,
+            "combine=corr residual_data mean={} expected={expected}",
+            summary.mean
+        );
+
+        // 2) fit-half center="zero" lower=true on RR/LL recovers 19.047619 instead of flagging.
+        let fit_half = StatWtOptions {
+            algorithm: StatWtAlgorithm::FitToHalf {
+                center: FitHalfCenter::Zero,
+                lower: true,
+            },
+            combine: StatWtCombine::default(),
+            ..combined.clone()
+        };
+        let fh_summary = estimate_statwt(&mut statwt_ms, &selection, &fit_half, None).unwrap();
+        assert!(
+            (fh_summary.mean - expected).abs() <= 1e-5 * expected,
+            "fit-half center=zero residual_data mean={} expected={expected}",
+            fh_summary.mean
+        );
+
+        // 3) Invalid weight_range in StatWtOptions is rejected directly by estimate_statwt.
+        for bad in [[2.0, 1.0], [1.0, 1.0], [-1.0, 1.0], [f64::NAN, 1.0]] {
+            let invalid_opts = StatWtOptions {
+                weight_range: Some(bad),
+                ..combined.clone()
+            };
+            assert!(
+                estimate_statwt(&mut statwt_ms, &selection, &invalid_opts, None).is_err(),
+                "expected rejection of bad weight_range {bad:?}"
+            );
+        }
+    }
+
+    fn make_multi_ms_part(dir: &Path, name: &str, define_first_row_spectrum: bool) -> PathBuf {
+        use casa_core::Complex32;
+        use casa_tables::ColumnSchema;
+        use ndarray::ShapeBuilder;
+
+        let path = dir.join(name);
+        let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+        let freqs = vec![1.0e9, 1.001e9, 1.002e9, 1.003e9];
+        ms.subtable_mut(casa_ms::SubtableId::SpectralWindow)
+            .unwrap()
+            .add_row(RecordValue::new(vec![
+                RecordField::new("NUM_CHAN", Value::Scalar(ScalarValue::Int32(4))),
+                RecordField::new("NAME", Value::Scalar(ScalarValue::String("S0".into()))),
+                RecordField::new("REF_FREQUENCY", Value::Scalar(ScalarValue::Float64(1.0e9))),
+                RecordField::new(
+                    "CHAN_FREQ",
+                    Value::Array(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(IxDyn(&[4]), freqs).unwrap(),
+                    )),
+                ),
+                RecordField::new(
+                    "CHAN_WIDTH",
+                    Value::Array(ArrayValue::Float64(ArrayD::from_elem(IxDyn(&[4]), 1e6))),
+                ),
+                RecordField::new(
+                    "EFFECTIVE_BW",
+                    Value::Array(ArrayValue::Float64(ArrayD::from_elem(IxDyn(&[4]), 1e6))),
+                ),
+                RecordField::new(
+                    "RESOLUTION",
+                    Value::Array(ArrayValue::Float64(ArrayD::from_elem(IxDyn(&[4]), 1e6))),
+                ),
+                RecordField::new("MEAS_FREQ_REF", Value::Scalar(ScalarValue::Int32(5))),
+                RecordField::new("TOTAL_BANDWIDTH", Value::Scalar(ScalarValue::Float64(4e6))),
+                RecordField::new("NET_SIDEBAND", Value::Scalar(ScalarValue::Int32(1))),
+                RecordField::new("IF_CONV_CHAIN", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("FREQ_GROUP", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new(
+                    "FREQ_GROUP_NAME",
+                    Value::Scalar(ScalarValue::String(String::new())),
+                ),
+                RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ]))
+            .unwrap();
+        ms.subtable_mut(casa_ms::SubtableId::Polarization)
+            .unwrap()
+            .add_row(RecordValue::new(vec![
+                RecordField::new("NUM_CORR", Value::Scalar(ScalarValue::Int32(2))),
+                RecordField::new(
+                    "CORR_TYPE",
+                    Value::Array(ArrayValue::Int32(
+                        ArrayD::from_shape_vec(IxDyn(&[2]), vec![5, 8]).unwrap(),
+                    )),
+                ),
+                RecordField::new(
+                    "CORR_PRODUCT",
+                    Value::Array(ArrayValue::Int32(ArrayD::zeros(IxDyn(&[2, 2])))),
+                ),
+                RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ]))
+            .unwrap();
+        ms.subtable_mut(casa_ms::SubtableId::DataDescription)
+            .unwrap()
+            .add_row(RecordValue::new(vec![
+                RecordField::new("SPECTRAL_WINDOW_ID", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("POLARIZATION_ID", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ]))
+            .unwrap();
+        ms.main_table_mut()
+            .add_column(
+                ColumnSchema::array_variable("DATA", PrimitiveType::Complex32, Some(2)),
+                None,
+            )
+            .unwrap();
+        ms.main_table_mut()
+            .add_column(
+                ColumnSchema::array_variable("WEIGHT_SPECTRUM", PrimitiveType::Float32, Some(2)),
+                None,
+            )
+            .unwrap();
+        for row_idx in 0..2 {
+            let mut fields: Vec<RecordField> = REQUIRED_COLUMNS
+                .iter()
+                .map(|column| {
+                    let value = match (column.name, column.data_type, column.column_kind) {
+                        ("ANTENNA2", _, _) => Value::Scalar(ScalarValue::Int32(1)),
+                        ("TIME" | "TIME_CENTROID", _, _) => {
+                            Value::Scalar(ScalarValue::Float64(100.0 + row_idx as f64 * 10.0))
+                        }
+                        (_, PrimitiveType::Int32, ColumnKind::Scalar) => {
+                            Value::Scalar(ScalarValue::Int32(0))
+                        }
+                        (_, PrimitiveType::Float64, ColumnKind::Scalar) => {
+                            Value::Scalar(ScalarValue::Float64(1.0))
+                        }
+                        (_, PrimitiveType::Bool, ColumnKind::Scalar) => {
+                            Value::Scalar(ScalarValue::Bool(false))
+                        }
+                        (_, PrimitiveType::Bool, ColumnKind::VariableArray { ndim }) => {
+                            let shape = if ndim == 2 { vec![2, 4] } else { vec![1; ndim] };
+                            Value::Array(ArrayValue::Bool(ArrayD::from_elem(IxDyn(&shape), false)))
+                        }
+                        (_, PrimitiveType::Float64, ColumnKind::FixedArray { shape }) => {
+                            Value::Array(ArrayValue::Float64(ArrayD::zeros(IxDyn(shape))))
+                        }
+                        (_, PrimitiveType::Float32, ColumnKind::VariableArray { ndim: 1 }) => {
+                            Value::Array(ArrayValue::Float32(ArrayD::from_elem(IxDyn(&[2]), 1.0)))
+                        }
+                        _ => unreachable!("unexpected MAIN column {}", column.name),
+                    };
+                    RecordField::new(column.name, value)
+                })
+                .collect();
+            let cell = ArrayD::from_shape_vec(
+                IxDyn(&[2, 4]).f(),
+                (0..8)
+                    .map(|i| Complex32::new(i as f32, -(i as f32)))
+                    .collect(),
+            )
+            .unwrap();
+            fields.push(RecordField::new(
+                "DATA",
+                Value::Array(ArrayValue::Complex32(cell)),
+            ));
+            if define_first_row_spectrum && row_idx == 0 {
+                fields.push(RecordField::new(
+                    "WEIGHT_SPECTRUM",
+                    Value::Array(ArrayValue::Float32(ArrayD::from_elem(IxDyn(&[2, 4]), 1.0))),
+                ));
+            }
+            ms.main_table_mut()
+                .add_row(RecordValue::new(fields))
+                .unwrap();
+        }
+        ms.save_as_standard(&path).unwrap();
+        path.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn multi_ms_output_planning_fails_before_initializing_first_partition() {
+        use crate::statwt::{
+            StatWtAlgorithm, StatWtCombine, StatWtDataColumn, StatWtTimeBin, estimate_statwt,
+        };
+
+        let scratch = tempfile::tempdir().unwrap();
+        // Part 0 has uninitialized WEIGHT_SPECTRUM (would be initialized on write);
+        // Part 1 has row 0 defined and row 1 undefined -> planning must fail before mutating Part 0.
+        let p0 = make_multi_ms_part(scratch.path(), "part0.ms", false);
+        let p1 = make_multi_ms_part(scratch.path(), "part1.ms", true);
+        let mms = scratch.path().join("inconsistent.mms");
+        let members = vec![
+            Table::open(TableOptions::new(&p0)).unwrap(),
+            Table::open(TableOptions::new(&p1)).unwrap(),
+        ];
+        let info = TableInfo {
+            table_type: "MeasurementSet".into(),
+            sub_type: "CONCATENATED".into(),
+            readme: Vec::new(),
+        };
+        Table::concat(members)
+            .unwrap()
+            .save_with_info(TableOptions::new(&mms), &info)
+            .unwrap();
+        let mut locks = StatWtMs::write_locks(&[p0.clone(), p1.clone()]).unwrap();
+        let mut ms = StatWtMs::open(&mms, false).unwrap();
+        let selection = ms.select(&MsSelection::default()).unwrap();
+        let opts = StatWtOptions {
+            data_column: StatWtDataColumn::Data,
+            algorithm: StatWtAlgorithm::Classic,
+            minimum_samples: 2,
+            combine: StatWtCombine::default(),
+            time_bin: StatWtTimeBin::Timestamps(1),
+            sliding: false,
+            channel_bin: StatWtChannelBin::Channels(2),
+            fit_spw: String::new(),
+            exclude_channels: false,
+            weight_range: None,
+        };
+        let err = estimate_statwt(&mut ms, &selection, &opts, Some(&mut locks)).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("WEIGHT_SPECTRUM is undefined at row 1"),
+            "{err}"
+        );
+        drop(ms);
+        for lock in locks.into_values() {
+            lock.release().unwrap();
+        }
+        // Part 0 must remain completely unmutated (WEIGHT_SPECTRUM row 0 still undefined, no SIGMA_SPECTRUM).
+        let after0 = MeasurementSet::open(&p0).unwrap();
+        assert!(
+            after0
+                .main_table()
+                .column_accessor("WEIGHT_SPECTRUM")
+                .unwrap()
+                .array_cells_owned_uncached(&[0])
+                .unwrap()[0]
+                .is_none()
+        );
+        assert!(!has_column(after0.main_table(), "SIGMA_SPECTRUM"));
     }
 }
