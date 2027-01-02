@@ -28,6 +28,19 @@ impl FlaggingMemoryBuckets {
             .saturating_add(self.queued_updates_bytes)
     }
 
+    const fn checked_total(self) -> Option<usize> {
+        let Some(sum) = self
+            .payload_and_fit_windows_bytes
+            .checked_add(self.masks_and_halos_bytes)
+        else {
+            return None;
+        };
+        let Some(sum) = sum.checked_add(self.aggregate_state_bytes) else {
+            return None;
+        };
+        sum.checked_add(self.queued_updates_bytes)
+    }
+
     fn record_max(&mut self, live: Self) {
         self.payload_and_fit_windows_bytes = self
             .payload_and_fit_windows_bytes
@@ -144,7 +157,13 @@ impl MemoryTracker {
         what: &'static str,
         next: FlaggingMemoryBuckets,
     ) -> Result<(), FlaggingError> {
-        let total = next.total();
+        let Some(total) = next.checked_total() else {
+            return Err(FlaggingError::ObservationOverBudget {
+                what,
+                required: usize::MAX,
+                budget: self.budget_bytes,
+            });
+        };
         if total > self.budget_bytes {
             return Err(FlaggingError::ObservationOverBudget {
                 what,
@@ -160,5 +179,50 @@ impl MemoryTracker {
 
     pub(crate) fn peak(&self) -> (FlaggingMemoryBuckets, usize) {
         (self.peak, self.peak_total_bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_refuses_usize_overflow_even_at_max_budget() {
+        let mut tracker = MemoryTracker::new(usize::MAX);
+        tracker.set_payload("payload", usize::MAX - 10).unwrap();
+        let err = tracker
+            .set_masks("masks", 11)
+            .expect_err("overflowing bucket sum must refuse even at usize::MAX budget");
+        assert!(matches!(
+            err,
+            FlaggingError::ObservationOverBudget {
+                what: "masks",
+                required: usize::MAX,
+                budget: usize::MAX,
+            }
+        ));
+        // Failed commit must not mutate live or peak state.
+        let (peak, peak_total) = tracker.peak();
+        assert_eq!(peak.masks_and_halos_bytes, 0);
+        assert_eq!(peak_total, usize::MAX - 10);
+    }
+
+    #[test]
+    fn tracker_peaks_and_scratch_release_preserve_aggregate() {
+        let mut tracker = MemoryTracker::new(1024);
+        tracker.set_aggregate("agg", 200).unwrap();
+        tracker.set_payload("pay", 300).unwrap();
+        tracker.set_masks("mask", 100).unwrap();
+        tracker.set_queued("queue", 50).unwrap();
+        assert!(tracker.set_payload("too_big", 900).is_err());
+
+        tracker.release_partition_scratch().unwrap();
+        tracker.set_payload("next_pay", 700).unwrap();
+        let (peak, peak_total) = tracker.peak();
+        assert_eq!(peak.aggregate_state_bytes, 200);
+        assert_eq!(peak.payload_and_fit_windows_bytes, 700);
+        assert_eq!(peak.masks_and_halos_bytes, 100);
+        assert_eq!(peak.queued_updates_bytes, 50);
+        assert_eq!(peak_total, 900);
     }
 }

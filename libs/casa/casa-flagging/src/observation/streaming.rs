@@ -1,29 +1,119 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Observation-boundary flagging execution (`Manual`, `Clip`, `Quack`, `Shadow`, `Elevation`, `Antint`, `Summary`, and multi-pass delegates).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use casa_core::Complex32;
 use casa_core::measures::MjdHighPrec;
 use casa_ms::observation_io::selection::ObservationSelection;
 use casa_ms::observation_io::{OpenOptions, UpdateSession, open, open_update};
 use casa_observation::{
     AccessRequest, AliasScope, BatchBuffers, Catalogue, CorrelationRequest, FieldSelection,
     Grouping, Observation, ObservationError, PartitionId, PatchValues, ReadEvent, Roles,
-    TimeSelection, UpdateTarget, WeightRequest, WritableRole,
+    TimeSelection, UpdateTarget, VisibilityBatch, WeightRequest, WritableRole,
 };
-use ndarray::Array3;
+use ndarray::{Array3, ArrayView3};
 
 use crate::{
     FlagDataAction, FlagDataColumn, FlagDataMode, FlagDataReport, FlagDataRequest, FlaggingError,
 };
 
-use super::FlaggingUpdate;
-use super::geometry::{ElevationEvaluator, QuackScanBounds, shadowed_antennas_for_time};
-use super::map_obs_error;
+use super::geometry::{ElevationEvaluator, QuackScanBounds, ShadowEvaluator, quack_disabled};
 use super::memory::{FlaggingRunPolicy, MemoryTracker, ObservationFlagReport};
-use super::plan::{FlaggingPlan, resolve_primary_group, roles_for_mode};
+use super::plan::{
+    FlaggingPlan, partition_needs_scan, preflight_rflag_scales, resolve_primary_group,
+    roles_for_mode, shadow_supports_time_centroid, validate_requested_data_groups,
+};
+use super::rflag_growtime::{is_time_selected, row_selected_at};
 use super::summary::SummaryAccumulator;
+use super::{
+    ClipCorrelationPlan, ClipMetric, ClipProjection, FlaggingUpdate, apply_autoflag_correlation,
+    map_obs_error, resolve_clip_correlations, resolve_stored_agent_correlations,
+};
+
+struct PreparedAgent {
+    selection: ObservationSelection,
+    plan: FlaggingPlan,
+    clip_correlations: Option<ClipCorrelationPlan>,
+    direct_correlations: Option<BTreeMap<PartitionId, Vec<usize>>>,
+    summary: Option<SummaryAccumulator>,
+}
+
+struct OpenedStore {
+    session: Option<UpdateSession>,
+    ro_obs: Option<Box<dyn Observation>>,
+    bindings: Vec<Option<usize>>,
+    open_update_err: Option<ObservationError>,
+}
+
+impl OpenedStore {
+    fn observation(&self) -> &dyn Observation {
+        match (&self.session, &self.ro_obs) {
+            (Some(s), _) => s.observation(),
+            (_, Some(o)) => o.as_ref(),
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn open_for_requests(
+    path: &Path,
+    requests: &[FlagDataRequest],
+    write_flags: bool,
+) -> Result<OpenedStore, FlaggingError> {
+    let options = flagging_open_options();
+    let mut targets = Vec::new();
+    let bindings: Vec<Option<usize>> = requests
+        .iter()
+        .map(|req| {
+            if !write_flags || req.mode == FlagDataMode::Summary {
+                return None;
+            }
+            let target = update_target(req);
+            let idx = targets
+                .iter()
+                .position(|existing| *existing == target)
+                .unwrap_or_else(|| {
+                    targets.push(target);
+                    targets.len() - 1
+                });
+            Some(idx)
+        })
+        .collect();
+
+    if !write_flags || targets.is_empty() {
+        let obs = open(path, &options).map_err(|e| map_obs_error(path, e))?;
+        return Ok(OpenedStore {
+            session: None,
+            ro_obs: Some(obs),
+            bindings,
+            open_update_err: None,
+        });
+    }
+
+    let any_non_base = targets.iter().any(|t| t.data_group != "base");
+    match open_update(path, &options, &targets) {
+        Ok(session) => Ok(OpenedStore {
+            session: Some(session),
+            ro_obs: None,
+            bindings,
+            open_update_err: None,
+        }),
+        Err(err @ ObservationError::InvalidRequest { .. }) if any_non_base => {
+            // Non-base target data group (e.g. "corrected") may be missing; open
+            // read-only first so validate_requested_data_groups emits Missing*Column.
+            let obs = open(path, &options).map_err(|e| map_obs_error(path, e))?;
+            Ok(OpenedStore {
+                session: None,
+                ro_obs: Some(obs),
+                bindings,
+                open_update_err: Some(err),
+            })
+        }
+        Err(err) => Err(map_obs_error(path, err)),
+    }
+}
 
 pub(crate) fn run_single(
     path: &Path,
@@ -31,81 +121,118 @@ pub(crate) fn run_single(
     write_flags: bool,
     policy: FlaggingRunPolicy,
 ) -> Result<ObservationFlagReport, FlaggingError> {
-    let read_only = !write_flags || request.mode == FlagDataMode::Summary;
-    let options = flagging_open_options();
+    let mut reports = run_requests(path, std::slice::from_ref(request), write_flags, policy)?;
+    Ok(reports.pop().expect("single request produces one report"))
+}
 
-    let mut open_update_err = None;
-    let (mut session, ro_obs) = if read_only {
-        let obs = open(path, &options).map_err(|e| map_obs_error(path, e))?;
-        (None, Some(obs))
-    } else {
-        let target = update_target(request);
-        let non_base = target.data_group != "base";
-        match open_update(path, &options, &[target]) {
-            Ok(session) => (Some(session), None),
-            Err(err @ ObservationError::InvalidRequest { .. }) if non_base => {
-                // Non-base target data group (e.g. "corrected") may be missing; open
-                // read-only first so validate_requested_data_groups emits Missing*Column.
-                open_update_err = Some(err);
-                let obs = open(path, &options).map_err(|e| map_obs_error(path, e))?;
-                (None, Some(obs))
-            }
-            Err(err) => return Err(map_obs_error(path, err)),
-        }
-    };
+pub(super) fn run_program(
+    path: &Path,
+    requests: &[FlagDataRequest],
+    write_flags: bool,
+    policy: FlaggingRunPolicy,
+) -> Result<Vec<Option<FlagDataReport>>, FlaggingError> {
+    Ok(run_requests(path, requests, write_flags, policy)?
+        .into_iter()
+        .map(|r| Some(r.report))
+        .collect())
+}
 
-    let obs: &dyn Observation = match (&session, &ro_obs) {
-        (Some(s), _) => s.observation(),
-        (_, Some(o)) => o.as_ref(),
-        _ => unreachable!(),
-    };
-    let (selection, plan) = prepare_agent(path, obs, request, write_flags, policy)?;
-    if !read_only && session.is_none() {
-        return Err(map_obs_error(
-            path,
-            open_update_err.expect("open_update failure retained"),
-        ));
-    }
+fn run_requests(
+    path: &Path,
+    requests: &[FlagDataRequest],
+    write_flags: bool,
+    policy: FlaggingRunPolicy,
+) -> Result<Vec<ObservationFlagReport>, FlaggingError> {
+    let is_msv4 = casa_ms::observation_io::is_msv4_store(path);
+    let mut opened = open_for_requests(path, requests, write_flags)?;
+    let mut prepared_list = Vec::with_capacity(requests.len());
+    let mut selected_for_backup = BTreeSet::new();
 
-    if request.flagbackup
-        && let Some(session) = &mut session
-        && session.is_msv4()
-    {
+    for (request, &binding) in requests.iter().zip(&opened.bindings) {
         request.check_cancelled()?;
-        save_flag_backup(
+        let agent_write = binding.is_some();
+        let prepared = prepare_agent(
             path,
-            session,
-            selection
-                .channels_by_partition
-                .keys()
-                .map(|&partition| (partition, 0)),
+            opened.observation(),
+            is_msv4,
+            request,
+            agent_write,
             policy,
         )?;
+        if requests.len() > 1 && request.mode == FlagDataMode::Rflag {
+            preflight_rflag_scales(
+                opened.observation(),
+                &prepared.selection,
+                request,
+                &prepared.plan,
+                policy,
+            )?;
+        }
+        if let Some(index) = binding {
+            selected_for_backup.extend(
+                prepared
+                    .selection
+                    .channels_by_partition
+                    .keys()
+                    .map(|&partition| (partition, index)),
+            );
+        }
+        prepared_list.push(prepared);
+    }
+    if let Some(err) = opened.open_update_err.take() {
+        return Err(map_obs_error(path, err));
     }
 
-    match (&session, &ro_obs) {
-        (Some(session), _) => run_prepared(
+    let any_backed = requests
+        .iter()
+        .any(|r| r.flagbackup && r.mode != FlagDataMode::Summary);
+    let mut backup_version = if write_flags
+        && any_backed
+        && let Some(session) = &mut opened.session
+        && session.is_msv4()
+    {
+        if let Some(first) = requests.first() {
+            first.check_cancelled()?;
+        }
+        Some(save_flag_backup(
             path,
-            session.observation(),
-            &selection,
-            request,
-            &plan,
-            write_flags,
+            session,
+            selected_for_backup,
             policy,
-            Some(&FlaggingUpdate { session, index: 0 }),
-        ),
-        (_, Some(obs)) => run_prepared(
+        )?)
+    } else {
+        None
+    };
+
+    let mut reports = Vec::with_capacity(requests.len());
+    for ((request, prepared), binding) in requests
+        .iter()
+        .zip(prepared_list)
+        .zip(opened.bindings.iter().copied())
+    {
+        request.check_cancelled()?;
+        let update = binding.and_then(|index| {
+            opened
+                .session
+                .as_ref()
+                .map(|session| FlaggingUpdate { session, index })
+        });
+        let mut result = run_prepared(
             path,
-            obs.as_ref(),
-            &selection,
+            opened.observation(),
+            is_msv4,
             request,
-            &plan,
-            write_flags,
+            prepared,
+            binding.is_some(),
             policy,
-            None,
-        ),
-        _ => unreachable!(),
+            update.as_ref(),
+        )?;
+        if backup_version.is_some() {
+            result.report.backup_version = backup_version.take();
+        }
+        reports.push(result);
     }
+    Ok(reports)
 }
 
 fn flagging_open_options() -> OpenOptions {
@@ -127,16 +254,60 @@ fn update_target(request: &FlagDataRequest) -> UpdateTarget {
 fn prepare_agent(
     path: &Path,
     obs: &dyn Observation,
+    is_msv4: bool,
     request: &FlagDataRequest,
     write_flags: bool,
     policy: FlaggingRunPolicy,
-) -> Result<(ObservationSelection, FlaggingPlan), FlaggingError> {
-    let spw = request.spw.as_deref().unwrap_or("");
-    let selection = ObservationSelection::resolve(obs, spw, &request.selection)
+) -> Result<PreparedAgent, FlaggingError> {
+    request.check_cancelled()?;
+    let cat = obs.catalogue();
+    let spw = request
+        .spw
+        .as_deref()
+        .or(request.selection.spw.as_deref())
+        .unwrap_or("");
+    let mut selection = ObservationSelection::resolve(obs, spw, &request.selection)
         .map_err(|e| map_obs_error(path, e))?;
+    if matches!(
+        request.mode,
+        FlagDataMode::Clip | FlagDataMode::Tfcrop | FlagDataMode::Rflag
+    ) && let Some(bins) = request.clip_channel_bins.as_deref()
+        && bins.len() != 1
+        && bins.len() != cat.windows.len()
+    {
+        return Err(FlaggingError::InvalidClipChannelBins);
+    }
+
+    let summary = (request.mode == FlagDataMode::Summary)
+        .then(|| SummaryAccumulator::new(request, is_msv4, cat))
+        .transpose()?;
+    let clip_correlations = (request.mode == FlagDataMode::Clip)
+        .then(|| resolve_clip_correlations(path, cat, &selection, request))
+        .transpose()?;
+    let direct_correlations = if matches!(
+        request.mode,
+        FlagDataMode::Manual
+            | FlagDataMode::Quack
+            | FlagDataMode::Shadow
+            | FlagDataMode::Elevation
+            | FlagDataMode::Antint
+    ) {
+        resolve_stored_agent_correlations(cat, &selection, request.correlation.as_deref())
+    } else {
+        None
+    };
+    apply_autoflag_correlation(cat, &mut selection, request)?;
+
+    let primary_group = resolve_primary_group(request);
+    validate_requested_data_groups(cat, &selection, request, primary_group)?;
     let plan = FlaggingPlan::build(obs, &selection, request, write_flags, policy)?;
-    validate_requested_data_groups(obs.catalogue(), &selection, request, &plan)?;
-    Ok((selection, plan))
+    Ok(PreparedAgent {
+        selection,
+        plan,
+        clip_correlations,
+        direct_correlations,
+        summary,
+    })
 }
 
 fn save_flag_backup(
@@ -165,71 +336,6 @@ fn save_flag_backup(
         })
 }
 
-pub(super) fn run_backed_program(
-    path: &Path,
-    requests: &[FlagDataRequest],
-    policy: FlaggingRunPolicy,
-) -> Result<Vec<Option<FlagDataReport>>, FlaggingError> {
-    let mut targets = Vec::new();
-    let bindings: Vec<_> = requests
-        .iter()
-        .map(|request| {
-            if request.mode == FlagDataMode::Summary {
-                return None;
-            }
-            let target = update_target(request);
-            let index = targets
-                .iter()
-                .position(|existing| *existing == target)
-                .unwrap_or_else(|| {
-                    targets.push(target);
-                    targets.len() - 1
-                });
-            Some(index)
-        })
-        .collect();
-    let mut session = open_update(path, &flagging_open_options(), &targets)
-        .map_err(|error| map_obs_error(path, error))?;
-    let mut selected = std::collections::BTreeSet::new();
-    for (request, index) in requests.iter().zip(&bindings) {
-        request.check_cancelled()?;
-        let (selection, _) = prepare_agent(path, session.observation(), request, true, policy)?;
-        if let Some(index) = index {
-            selected.extend(
-                selection
-                    .channels_by_partition
-                    .keys()
-                    .map(|&partition| (partition, *index)),
-            );
-        }
-    }
-    save_flag_backup(path, &mut session, selected, policy)?;
-
-    requests
-        .iter()
-        .zip(bindings)
-        .map(|(request, index)| {
-            let obs = session.observation();
-            let (selection, plan) = prepare_agent(path, obs, request, true, policy)?;
-            let update = index.map(|index| FlaggingUpdate {
-                session: &session,
-                index,
-            });
-            let result = run_prepared(
-                path,
-                obs,
-                &selection,
-                request,
-                &plan,
-                index.is_some(),
-                policy,
-                update.as_ref(),
-            )?;
-            Ok(Some(result.report))
-        })
-        .collect()
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "executes an admitted agent against the selected observation and update"
@@ -237,33 +343,46 @@ pub(super) fn run_backed_program(
 fn run_prepared(
     path: &Path,
     obs: &dyn Observation,
-    selection: &ObservationSelection,
+    is_msv4: bool,
     request: &FlagDataRequest,
-    plan: &FlaggingPlan,
+    prepared: PreparedAgent,
     write_flags: bool,
     policy: FlaggingRunPolicy,
     session: Option<&FlaggingUpdate<'_>>,
 ) -> Result<ObservationFlagReport, FlaggingError> {
     let cat = obs.catalogue();
-    let spw_ids: BTreeMap<PartitionId, i32> = selection
+    let spw_ids: BTreeMap<PartitionId, i32> = prepared
+        .selection
         .channels_by_partition
         .keys()
         .map(|&pid| (pid, cat.partition(pid).window.0 as i32))
         .collect();
 
     match request.mode {
-        FlagDataMode::Extend => {
-            super::extend::run_extend(obs, selection, request, plan, write_flags, policy, session)
-        }
-        FlagDataMode::Tfcrop => {
-            super::tfcrop::run_tfcrop(obs, selection, request, plan, write_flags, policy, session)
-        }
+        FlagDataMode::Extend => super::extend::run_extend(
+            obs,
+            &prepared.selection,
+            request,
+            &prepared.plan,
+            write_flags,
+            policy,
+            session,
+        ),
+        FlagDataMode::Tfcrop => super::tfcrop::run_tfcrop(
+            obs,
+            &prepared.selection,
+            request,
+            &prepared.plan,
+            write_flags,
+            policy,
+            session,
+        ),
         FlagDataMode::Rflag => super::rflag::run_rflag(
             obs,
-            selection,
+            &prepared.selection,
             &spw_ids,
             request,
-            plan,
+            &prepared.plan,
             write_flags,
             policy,
             session,
@@ -271,14 +390,40 @@ fn run_prepared(
         _ => run_direct_modes(
             path,
             obs,
-            selection,
+            is_msv4,
             &spw_ids,
             request,
-            plan,
+            prepared,
             write_flags,
             policy,
             session,
         ),
+    }
+}
+
+fn empty_direct_report(
+    mode: FlagDataMode,
+    plan: &FlaggingPlan,
+    tracker: &MemoryTracker,
+) -> ObservationFlagReport {
+    let (peak_memory, peak_total_bytes) = tracker.peak();
+    ObservationFlagReport {
+        report: FlagDataReport {
+            mode,
+            selected_rows: 0,
+            changed_rows: 0,
+            changed_samples: 0,
+            flagged_samples: 0,
+            total_samples: 0,
+            backup_version: None,
+            timedev: None,
+            freqdev: None,
+            rflag_report: None,
+            summary: None,
+        },
+        plan: plan.clone(),
+        peak_memory,
+        peak_total_bytes,
     }
 }
 
@@ -289,93 +434,78 @@ fn run_prepared(
 fn run_direct_modes(
     path: &Path,
     obs: &dyn Observation,
-    selection: &ObservationSelection,
+    is_msv4: bool,
     spw_ids: &BTreeMap<PartitionId, i32>,
     request: &FlagDataRequest,
-    plan: &FlaggingPlan,
+    mut prepared: PreparedAgent,
     write_flags: bool,
     policy: FlaggingRunPolicy,
     session: Option<&FlaggingUpdate<'_>>,
 ) -> Result<ObservationFlagReport, FlaggingError> {
+    request.check_cancelled()?;
     let mut tracker = MemoryTracker::new(policy.budget_bytes);
     let cat = obs.catalogue();
     let mjd0 = MjdHighPrec::new(0.0, 0.0);
 
-    let quack_bounds = if request.mode == FlagDataMode::Quack {
-        Some(QuackScanBounds::scan(
-            obs,
-            selection,
-            &plan.data_group,
-            request,
-            policy.batch_bytes,
-            &mut tracker,
-        )?)
-    } else {
-        None
-    };
-    let mut elev_eval = if request.mode == FlagDataMode::Elevation {
-        Some(ElevationEvaluator::new(cat)?)
-    } else {
-        None
-    };
-    let is_msv4 = casa_ms::observation_io::is_msv4_store(path);
-    let mut summary = (request.mode == FlagDataMode::Summary)
-        .then(|| SummaryAccumulator::new(request, is_msv4, cat))
-        .transpose()?;
-
-    let clip_spec = if request.mode == FlagDataMode::Clip {
-        Some(prepare_clip_spec(request))
-    } else {
-        None
-    };
-    if clip_spec.as_ref().is_some_and(|s| s.disabled) {
-        let (peak_memory, peak_total_bytes) = tracker.peak();
-        return Ok(ObservationFlagReport {
-            report: FlagDataReport {
-                mode: request.mode,
-                selected_rows: 0,
-                changed_rows: 0,
-                changed_samples: 0,
-                flagged_samples: 0,
-                total_samples: 0,
-                backup_version: None,
-                timedev: None,
-                freqdev: None,
-                rflag_report: None,
-                summary: None,
-            },
-            plan: plan.clone(),
-            peak_memory,
-            peak_total_bytes,
-        });
+    let clip_spec = (request.mode == FlagDataMode::Clip).then(|| prepare_clip_spec(request));
+    if clip_spec.as_ref().is_some_and(|s| s.disabled)
+        || (request.mode == FlagDataMode::Quack && quack_disabled(request))
+        || (request.mode == FlagDataMode::Shadow && !request.shadow.enabled)
+    {
+        return Ok(empty_direct_report(request.mode, &prepared.plan, &tracker));
     }
 
-    let mut totals = DirectTotals {
-        selected_rows: 0,
-        changed_rows: 0,
-        changed_samples: 0,
-        flagged_samples: 0,
-        total_samples: 0,
+    let quack_bounds = (request.mode == FlagDataMode::Quack)
+        .then(|| {
+            QuackScanBounds::scan(
+                obs,
+                &prepared.selection,
+                &prepared.plan.data_group,
+                request,
+                policy.batch_bytes,
+                &mut tracker,
+            )
+        })
+        .transpose()?;
+    let mut shadow_eval = (request.mode == FlagDataMode::Shadow)
+        .then(|| ShadowEvaluator::new(cat, &request.shadow))
+        .transpose()?;
+    let mut elev_eval = (request.mode == FlagDataMode::Elevation)
+        .then(|| ElevationEvaluator::new(cat))
+        .transpose()?;
+    let antint_ref_id = if request.mode == FlagDataMode::Antint {
+        resolve_antint_ref_antenna(cat, &request.antint.reference_antenna, is_msv4)
+    } else {
+        None
     };
+
+    let mut summary = prepared.summary.take();
+    let mut totals = DirectTotals::default();
+    let mut shadow_hits = Vec::new();
     let mut ctx = DirectModeCtx {
         path,
         obs,
-        selection,
+        selection: &prepared.selection,
         spw_ids,
         request,
-        plan,
+        plan: &prepared.plan,
         write_flags,
         policy,
         session,
         mjd0,
         quack_bounds: quack_bounds.as_ref(),
+        shadow_eval: shadow_eval.as_mut(),
+        shadow_hits: &mut shadow_hits,
         elev_eval: elev_eval.as_mut(),
+        antint_ref_id,
         summary: summary.as_mut(),
         clip_spec: clip_spec.as_ref(),
+        clip_correlations: prepared.clip_correlations.as_ref(),
+        direct_correlations: prepared.direct_correlations.as_ref(),
         tracker: &mut tracker,
         totals: &mut totals,
     };
-    for (&pid, sel_chans) in &selection.channels_by_partition {
+    for (&pid, sel_chans) in &prepared.selection.channels_by_partition {
         run_direct_partition(&mut ctx, pid, sel_chans)?;
     }
 
@@ -386,11 +516,11 @@ fn run_direct_modes(
                 reason: "MSSelectionNullSelection : The selected table has zero rows.".into(),
             });
         }
-        let rep = acc.finish(totals.selected_rows);
+        let rep = acc.finish(path, totals.selected_rows)?;
         let (peak_memory, peak_total_bytes) = tracker.peak();
         return Ok(ObservationFlagReport {
             report: rep,
-            plan: plan.clone(),
+            plan: prepared.plan,
             peak_memory,
             peak_total_bytes,
         });
@@ -411,12 +541,13 @@ fn run_direct_modes(
             rflag_report: None,
             summary: None,
         },
-        plan: plan.clone(),
+        plan: prepared.plan,
         peak_memory,
         peak_total_bytes,
     })
 }
 
+#[derive(Default)]
 struct DirectTotals {
     selected_rows: usize,
     changed_rows: usize,
@@ -437,9 +568,14 @@ struct DirectModeCtx<'a> {
     session: Option<&'a FlaggingUpdate<'a>>,
     mjd0: MjdHighPrec,
     quack_bounds: Option<&'a QuackScanBounds>,
+    shadow_eval: Option<&'a mut ShadowEvaluator>,
+    shadow_hits: &'a mut Vec<bool>,
     elev_eval: Option<&'a mut ElevationEvaluator>,
+    antint_ref_id: Option<usize>,
     summary: Option<&'a mut SummaryAccumulator>,
     clip_spec: Option<&'a ClipSpec>,
+    clip_correlations: Option<&'a ClipCorrelationPlan>,
+    direct_correlations: Option<&'a BTreeMap<PartitionId, Vec<usize>>>,
     tracker: &'a mut MemoryTracker,
     totals: &'a mut DirectTotals,
 }
@@ -449,38 +585,59 @@ fn run_direct_partition(
     pid: PartitionId,
     sel_chans: &[usize],
 ) -> Result<(), FlaggingError> {
+    ctx.request.check_cancelled()?;
     let cat = ctx.obs.catalogue();
     let entry = cat.partition(pid);
     let request = ctx.request;
     let plan = ctx.plan;
     let selection = ctx.selection;
-    if matches!(request.mode, FlagDataMode::Clip | FlagDataMode::Antint)
-        && entry.data_group(&plan.data_group).is_none()
-    {
-        return Err(match request.mode {
-            FlagDataMode::Clip => FlaggingError::MissingClipColumn,
-            _ => FlaggingError::CalibrationAntint,
-        });
-    }
     let kept_bls = selection.baseline_indices(pid);
-    let corr_indices: Vec<usize> = selection
+    let row_corrs: Vec<usize> = selection
         .correlation_indices(pid)
         .map(<[usize]>::to_vec)
         .unwrap_or_else(|| (0..entry.correlations.len()).collect());
-
+    let write_corrs: &[usize] = ctx
+        .direct_correlations
+        .and_then(|map| map.get(&pid))
+        .map_or(&row_corrs, Vec::as_slice);
     let summary_planes = ctx
         .summary
         .as_ref()
-        .and_then(|summary| summary.planes(&entry.correlations, &corr_indices));
+        .and_then(|summary| summary.planes(&entry.correlations, &row_corrs));
 
     let needs_model = matches!(request.mode, FlagDataMode::Clip)
         && matches!(
             request.data_column,
             FlagDataColumn::Residual | FlagDataColumn::ResidualData
         );
-    let r = roles_for_mode(request);
-    let eff_batch =
+    let mut r = roles_for_mode(
+        request,
+        selection,
+        partition_needs_scan(request, selection, !entry.scans.is_empty()),
+    );
+    if request.mode == FlagDataMode::Shadow
+        && shadow_supports_time_centroid(
+            ctx.obs,
+            pid,
+            &plan.data_group,
+            r,
+            entry.frequencies_hz.len(),
+        )
+    {
+        r.time_centroid = true;
+    }
+
+    let mut eff_batch =
         effective_batch_bytes(ctx.obs, pid, &plan.data_group, r, ctx.policy.batch_bytes)?;
+    if needs_model {
+        eff_batch = eff_batch.max(effective_batch_bytes(
+            ctx.obs,
+            pid,
+            "model",
+            r,
+            ctx.policy.batch_bytes,
+        )?);
+    }
     let req = AccessRequest {
         partitions: vec![pid],
         data_group: plan.data_group.clone(),
@@ -503,9 +660,6 @@ fn run_direct_partition(
         None
     };
     let mut model_trav = if needs_model {
-        if entry.data_group("model").is_none() {
-            return Err(FlaggingError::MissingClipColumn);
-        }
         let m_req = AccessRequest {
             data_group: "model".to_string(),
             ..req.clone()
@@ -530,52 +684,74 @@ fn run_direct_partition(
         .next(&mut buf)
         .map_err(|e| map_obs_error(ctx.path, e))?
     {
+        request.check_cancelled()?;
         let ReadEvent::Batch(b) = ev else {
             continue;
         };
         let has_model = super::sync_model_batch(&mut model_trav, &mut model_buf, b.times())?;
         let model_vals = if has_model {
-            model_buf.batch().expect("synced model batch").group.values
+            let mv = model_buf
+                .batch()
+                .expect("synced model batch")
+                .group
+                .values
+                .expect("validated model values");
+            if mv.shape() != b.shape() {
+                return Err(FlaggingError::MutateFlags {
+                    path: ctx.path.display().to_string(),
+                    reason: format!(
+                        "model batch shape {:?} diverged from visibility batch shape {:?}",
+                        mv.shape(),
+                        b.shape()
+                    ),
+                });
+            }
+            Some(mv)
         } else {
             None
         };
 
         let shape = b.shape();
-        let batch_bytes = shape[0] * shape[1] * shape[2] * if r.values { 13 } else { 5 };
-        ctx.tracker.set_payload(
-            "streaming batch payload",
-            batch_bytes * if has_model { 2 } else { 1 },
-        )?;
+        let mask_len = shape[0].saturating_mul(shape[1]).saturating_mul(shape[2]);
+        let bytes_per_elem = if r.values { 13usize } else { 5usize };
+        let payload_bytes = mask_len
+            .saturating_mul(bytes_per_elem)
+            .saturating_mul(if has_model { 2 } else { 1 });
+        ctx.tracker
+            .set_payload("streaming batch payload", payload_bytes)?;
 
         if let Some(acc) = ctx.summary.as_deref_mut() {
-            ctx.totals.selected_rows += acc.record_batch(
+            let rows = acc.record_batch(
+                ctx.path,
                 &b,
                 cat,
                 pid,
                 ctx.spw_ids[&pid],
                 sel_chans,
-                &corr_indices,
-                summary_planes.as_deref().unwrap_or(&corr_indices),
+                &row_corrs,
+                summary_planes.as_deref().unwrap_or(&row_corrs),
                 selection,
-            );
+            )?;
+            ctx.totals.selected_rows += rows;
+            ctx.tracker
+                .set_aggregate("summary breakdown", acc.held_bytes())?;
             continue;
         }
 
+        ctx.tracker.set_masks("batch patch mask", mask_len)?;
         if patch_mask.dim() != (shape[0], shape[1], shape[2]) {
             patch_mask = Array3::from_elem((shape[0], shape[1], shape[2]), false);
         } else {
             patch_mask.fill(false);
         }
-        ctx.tracker
-            .set_masks("batch patch mask", shape[0] * shape[1] * shape[2])?;
-        let unflag = matches!(request.mode, FlagDataMode::Manual)
-            && matches!(request.action, FlagDataAction::Unflag);
+        let unflag = matches!(request.action, FlagDataAction::Unflag);
         let any_changed = process_direct_batch(
             ctx,
             pid,
             sel_chans,
             kept_bls,
-            &corr_indices,
+            &row_corrs,
+            write_corrs,
             &b,
             model_vals,
             unflag,
@@ -585,6 +761,7 @@ fn run_direct_partition(
             && any_changed
             && let Some(up) = updater.as_deref_mut()
         {
+            request.check_cancelled()?;
             ctx.tracker
                 .set_queued("direct updater window", patch_mask.len())?;
             let pv = if unflag {
@@ -621,48 +798,87 @@ fn process_direct_batch(
     pid: PartitionId,
     sel_chans: &[usize],
     kept_bls: &[usize],
-    corr_indices: &[usize],
-    b: &casa_observation::VisibilityBatch<'_>,
-    model_vals: Option<ndarray::ArrayView3<'_, num_complex::Complex32>>,
+    row_corrs: &[usize],
+    write_corrs: &[usize],
+    b: &VisibilityBatch<'_>,
+    model_vals: Option<ArrayView3<'_, Complex32>>,
     unflag: bool,
     patch_mask: &mut Array3<bool>,
 ) -> Result<bool, FlaggingError> {
     let cat = ctx.obs.catalogue();
+    let entry = cat.partition(pid);
+    let n_ch_full = entry.frequencies_hz.len();
+    let n_corr_full = entry.correlations.len();
     let selection = ctx.selection;
     let request = ctx.request;
-    let scans = b.scan.expect("scan");
+    let scans = b.scan;
     let flags = b.group.flags.expect("flags");
     let weights = b.group.weights.expect("weights");
     let vals = b.group.values;
     let in_b = b.samples_per_time();
     let mut any_changed = false;
+    let clip_plan = ctx.clip_correlations;
+    let clip_projs = clip_plan.and_then(|plan| plan.by_partition.get(&pid).map(Vec::as_slice));
+    let mut clip_plane_hits = vec![false; n_corr_full];
 
     for t in 0..b.times() {
         let field_id = b.field[t];
-        let scan_id = scans[t];
         let mjd_s = b.time.seconds_since(t, ctx.mjd0);
-        if !selection.field_selected(field_id)
-            || !selection.scan_selected(cat, scan_id)
-            || !selection.scan_intent_selected(cat, pid, scan_id)
-            || !selection.time_selected(mjd_s)
-        {
-            continue;
+        let scan_id = if let Some(scans) = scans {
+            let sid = scans[t];
+            if !is_time_selected(selection, cat, pid, field_id, sid, mjd_s) {
+                continue;
+            }
+            Some(sid)
+        } else {
+            if !selection.field_selected(field_id)
+                || !selection.time_selected(mjd_s)
+                || selection.scan_ranges.is_some()
+            {
+                continue;
+            }
+            None
+        };
+        if let Some(shadow_eval) = ctx.shadow_eval.as_deref_mut() {
+            shadow_eval.eval_integration(
+                b,
+                t,
+                field_id,
+                cat,
+                pid,
+                kept_bls,
+                sel_chans,
+                row_corrs,
+                selection,
+                mjd_s,
+                ctx.mjd0,
+                ctx.shadow_hits,
+            )?;
         }
-        let shadowed = (request.mode == FlagDataMode::Shadow)
-            .then(|| {
-                shadowed_antennas_for_time(b, t, field_id, cat, sel_chans, corr_indices, request)
-            })
-            .transpose()?;
-        let quack_hit = ctx
-            .quack_bounds
-            .is_some_and(|qb| qb.integration_selected(scan_id, mjd_s, request));
+        let quack_hit = scan_id.is_some_and(|sid| {
+            ctx.quack_bounds
+                .is_some_and(|qb| qb.integration_selected(cat, sid, mjd_s, request))
+        });
         let antint_flagged = if request.mode == FlagDataMode::Antint {
-            ref_ant_flagged_integration(b, cat, t, kept_bls, sel_chans, corr_indices, request)
+            ctx.antint_ref_id.is_some_and(|ref_ant_id| {
+                ref_ant_flagged_integration(
+                    b,
+                    cat,
+                    pid,
+                    t,
+                    kept_bls,
+                    n_ch_full,
+                    n_corr_full,
+                    selection,
+                    ref_ant_id,
+                    request.antint.min_channel_fraction,
+                )
+            })
         } else {
             false
         };
 
-        for &bl_idx in kept_bls {
+        for (bl_pos, &bl_idx) in kept_bls.iter().enumerate() {
             let s = t * in_b + bl_idx;
             let bl = b.baselines[bl_idx];
             if request.mode == FlagDataMode::Manual
@@ -672,100 +888,243 @@ fn process_direct_batch(
             {
                 continue;
             }
-            let has_finite = corr_indices
-                .iter()
-                .any(|&p| sel_chans.iter().any(|&c| weights[[s, c, p]].is_finite()));
-            if !has_finite {
+            if !row_selected_at(b, weights, s, pid, sel_chans, row_corrs, selection) {
                 continue;
-            }
-            if selection.uv_intervals.is_some()
-                && let Some(uvw) = b.group.uvw
-            {
-                let m = uvw.metres();
-                if !selection.uv_selected(pid, m[[s, 0]], m[[s, 1]]) {
-                    continue;
-                }
             }
             ctx.totals.selected_rows += 1;
 
-            let row_hit = match request.mode {
-                FlagDataMode::Manual => true,
-                FlagDataMode::Quack => quack_hit,
-                FlagDataMode::Shadow => shadowed
-                    .as_ref()
-                    .is_some_and(|sh| sh[bl.antenna1.0 as usize] || sh[bl.antenna2.0 as usize]),
-                FlagDataMode::Elevation => ctx
-                    .elev_eval
-                    .as_deref_mut()
-                    .expect("elev evaluator")
-                    .sample_outside_limits(
-                        cat,
-                        pid,
-                        field_id,
-                        b.time.reference(),
-                        mjd_s,
-                        bl.antenna1.0 as usize,
-                        bl.antenna2.0 as usize,
-                        request.elevation_limits_deg,
-                    )?,
-                FlagDataMode::Antint => antint_flagged,
-                _ => false,
+            let row_changed = if let Some(spec) = ctx.clip_spec {
+                eval_clip_row(
+                    s,
+                    sel_chans,
+                    row_corrs,
+                    flags,
+                    weights,
+                    vals,
+                    model_vals,
+                    request.data_column,
+                    spec,
+                    clip_plan.and_then(|p| p.metric),
+                    clip_projs.unwrap_or(&[]),
+                    unflag,
+                    &mut clip_plane_hits,
+                    patch_mask,
+                    ctx.totals,
+                    &mut any_changed,
+                )
+            } else {
+                let row_hit = match request.mode {
+                    FlagDataMode::Manual => true,
+                    FlagDataMode::Quack => quack_hit,
+                    FlagDataMode::Shadow => ctx.shadow_hits.get(bl_pos).copied().unwrap_or(false),
+                    FlagDataMode::Elevation => ctx
+                        .elev_eval
+                        .as_deref_mut()
+                        .expect("elev evaluator")
+                        .sample_outside_limits(
+                            cat,
+                            field_id,
+                            b.time.reference(),
+                            mjd_s,
+                            bl.antenna1.0 as usize,
+                            bl.antenna2.0 as usize,
+                            request.elevation_limits_deg,
+                        )?,
+                    FlagDataMode::Antint => antint_flagged,
+                    _ => false,
+                };
+                apply_row_hit(
+                    s,
+                    sel_chans,
+                    write_corrs,
+                    flags,
+                    weights,
+                    row_hit,
+                    unflag,
+                    patch_mask,
+                    ctx.totals,
+                    &mut any_changed,
+                )
             };
-
-            let mut row_changed = false;
-            for &c in sel_chans {
-                for &p in corr_indices {
-                    let w = weights[[s, c, p]];
-                    if !w.is_finite() {
-                        continue;
-                    }
-                    ctx.totals.total_samples += 1;
-                    let cur_fl = flags[[s, c, p]];
-                    let hit = if let Some(spec) = ctx.clip_spec {
-                        let metric = if matches!(
-                            request.data_column,
-                            FlagDataColumn::Weight | FlagDataColumn::WeightSpectrum
-                        ) {
-                            f64::from(w)
-                        } else {
-                            let v = vals.expect("values")[[s, c, p]];
-                            let z = if let Some(mv) = model_vals {
-                                v - mv[[s, c, p]]
-                            } else {
-                                v
-                            };
-                            f64::from(z.norm())
-                        };
-                        clip_cell_hit(metric, spec)
-                    } else {
-                        row_hit
-                    };
-
-                    if unflag {
-                        if hit && cur_fl {
-                            patch_mask[[s, c, p]] = true;
-                            ctx.totals.changed_samples += 1;
-                            row_changed = true;
-                            any_changed = true;
-                        }
-                        ctx.totals.flagged_samples += usize::from(cur_fl && !hit);
-                    } else {
-                        if hit && !cur_fl {
-                            patch_mask[[s, c, p]] = true;
-                            ctx.totals.changed_samples += 1;
-                            row_changed = true;
-                            any_changed = true;
-                        }
-                        ctx.totals.flagged_samples += usize::from(cur_fl || hit);
-                    }
-                }
-            }
             if row_changed {
                 ctx.totals.changed_rows += 1;
             }
         }
     }
     Ok(any_changed)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "applies a uniform row-level hit mask to selected channels and correlations"
+)]
+fn apply_row_hit(
+    s: usize,
+    sel_chans: &[usize],
+    write_corrs: &[usize],
+    flags: ArrayView3<'_, bool>,
+    weights: ArrayView3<'_, f32>,
+    row_hit: bool,
+    unflag: bool,
+    patch_mask: &mut Array3<bool>,
+    totals: &mut DirectTotals,
+    any_changed: &mut bool,
+) -> bool {
+    let mut row_changed = false;
+    for &c in sel_chans {
+        for &p in write_corrs {
+            if unflag && !weights[[s, c, p]].is_finite() {
+                continue;
+            }
+            totals.total_samples += 1;
+            let cur_fl = flags[[s, c, p]];
+            record_cell_change(
+                s,
+                c,
+                p,
+                cur_fl,
+                row_hit,
+                unflag,
+                patch_mask,
+                totals,
+                &mut row_changed,
+                any_changed,
+            );
+        }
+    }
+    row_changed
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "evaluates clip projections (stored and derived Stokes) without overlap double-counting"
+)]
+fn eval_clip_row(
+    s: usize,
+    sel_chans: &[usize],
+    row_corrs: &[usize],
+    flags: ArrayView3<'_, bool>,
+    weights: ArrayView3<'_, f32>,
+    vals: Option<ArrayView3<'_, Complex32>>,
+    model_vals: Option<ArrayView3<'_, Complex32>>,
+    data_column: FlagDataColumn,
+    spec: &ClipSpec,
+    metric: Option<ClipMetric>,
+    projections: &[ClipProjection],
+    unflag: bool,
+    plane_hits: &mut [bool],
+    patch_mask: &mut Array3<bool>,
+    totals: &mut DirectTotals,
+    any_changed: &mut bool,
+) -> bool {
+    let is_weight = matches!(
+        data_column,
+        FlagDataColumn::Weight | FlagDataColumn::WeightSpectrum
+    );
+    let mut row_changed = false;
+    for &c in sel_chans {
+        plane_hits.fill(false);
+        for &proj in projections {
+            let hit = if is_weight {
+                let scalar = match proj {
+                    ClipProjection::Stored(p) => f64::from(weights[[s, c, p]]),
+                    ClipProjection::Stokes(l, r, comb) => {
+                        f64::from(comb.apply_real(weights[[s, c, l]], weights[[s, c, r]]))
+                    }
+                };
+                clip_scalar_hit(scalar, spec)
+            } else {
+                let v_arr = vals.expect("values");
+                let sample = |p: usize| {
+                    let v = v_arr[[s, c, p]];
+                    if let Some(mv) = model_vals {
+                        v - mv[[s, c, p]]
+                    } else {
+                        v
+                    }
+                };
+                let z = match proj {
+                    ClipProjection::Stored(p) => sample(p),
+                    ClipProjection::Stokes(l, r, comb) => comb.apply32(sample(l), sample(r)),
+                };
+                clip_complex_hit(z, metric, spec)
+            };
+            if hit {
+                match proj {
+                    ClipProjection::Stored(p) => {
+                        if let Some(slot) = plane_hits.get_mut(p) {
+                            *slot = true;
+                        }
+                    }
+                    ClipProjection::Stokes(l, r, _) => {
+                        if let Some(slot) = plane_hits.get_mut(l) {
+                            *slot = true;
+                        }
+                        if let Some(slot) = plane_hits.get_mut(r) {
+                            *slot = true;
+                        }
+                    }
+                }
+            }
+        }
+        for &p in row_corrs {
+            if unflag && !weights[[s, c, p]].is_finite() {
+                continue;
+            }
+            totals.total_samples += 1;
+            let cur_fl = flags[[s, c, p]];
+            let hit = plane_hits.get(p).copied().unwrap_or(false);
+            record_cell_change(
+                s,
+                c,
+                p,
+                cur_fl,
+                hit,
+                unflag,
+                patch_mask,
+                totals,
+                &mut row_changed,
+                any_changed,
+            );
+        }
+    }
+    row_changed
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "updates patch mask and report counters for one cell transition"
+)]
+#[inline]
+fn record_cell_change(
+    s: usize,
+    c: usize,
+    p: usize,
+    cur_fl: bool,
+    hit: bool,
+    unflag: bool,
+    patch_mask: &mut Array3<bool>,
+    totals: &mut DirectTotals,
+    row_changed: &mut bool,
+    any_changed: &mut bool,
+) {
+    if unflag {
+        if hit && cur_fl {
+            patch_mask[[s, c, p]] = true;
+            totals.changed_samples += 1;
+            *row_changed = true;
+            *any_changed = true;
+        }
+        totals.flagged_samples += usize::from(cur_fl && !hit);
+    } else {
+        if hit && !cur_fl {
+            patch_mask[[s, c, p]] = true;
+            totals.changed_samples += 1;
+            *row_changed = true;
+            *any_changed = true;
+        }
+        totals.flagged_samples += usize::from(cur_fl || hit);
+    }
 }
 
 pub(crate) fn effective_batch_bytes(
@@ -791,7 +1150,12 @@ pub(crate) fn effective_batch_bytes(
     let est = obs
         .estimate(&probe)
         .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
-    Ok(requested.max(est.partitions[0].held_bytes_per_time().max(1)))
+    let min_time = est
+        .partitions
+        .first()
+        .map_or(1, casa_observation::PartitionEstimate::held_bytes_per_time)
+        .max(1);
+    Ok(requested.max(min_time))
 }
 
 struct ClipSpec {
@@ -818,87 +1182,82 @@ fn prepare_clip_spec(request: &FlagDataRequest) -> ClipSpec {
     }
 }
 
-fn clip_cell_hit(metric: f64, spec: &ClipSpec) -> bool {
-    if !metric.is_finite() {
-        return true;
-    }
-    if spec.zeros && metric <= f64::from(f32::EPSILON) {
-        return true;
-    }
-    if let Some([lo, hi]) = spec.bounds {
-        let inside = metric >= lo && metric <= hi;
-        if spec.outside { !inside } else { inside }
+fn clip_matches_bounds(value: f64, [lo, hi]: [f64; 2], outside: bool) -> bool {
+    if outside {
+        value < lo || value > hi
     } else {
-        false
+        value >= lo && value <= hi
     }
 }
 
-fn validate_requested_data_groups(
-    cat: &Catalogue,
-    selection: &ObservationSelection,
-    request: &FlagDataRequest,
-    plan: &FlaggingPlan,
-) -> Result<(), FlaggingError> {
-    let needs_data_group = matches!(
-        request.mode,
-        FlagDataMode::Clip | FlagDataMode::Tfcrop | FlagDataMode::Rflag | FlagDataMode::Antint
-    ) && !matches!(
-        request.data_column,
-        FlagDataColumn::Weight | FlagDataColumn::WeightSpectrum
-    );
-    let needs_model = matches!(
-        request.mode,
-        FlagDataMode::Clip | FlagDataMode::Tfcrop | FlagDataMode::Rflag
-    ) && matches!(
-        request.data_column,
-        FlagDataColumn::Residual | FlagDataColumn::ResidualData
-    );
-    for &pid in selection.channels_by_partition.keys() {
-        let entry = cat.partition(pid);
-        if needs_data_group && entry.data_group(&plan.data_group).is_none() {
-            return Err(match request.mode {
-                FlagDataMode::Clip => FlaggingError::MissingClipColumn,
-                FlagDataMode::Tfcrop => FlaggingError::MissingTfcropColumn,
-                FlagDataMode::Rflag => FlaggingError::MissingRflagColumn,
-                _ => FlaggingError::CalibrationAntint,
-            });
-        }
-        if needs_model && entry.data_group("model").is_none() {
-            return Err(match request.mode {
-                FlagDataMode::Clip => FlaggingError::MissingClipColumn,
-                FlagDataMode::Tfcrop => FlaggingError::MissingTfcropColumn,
-                _ => FlaggingError::MissingRflagColumn,
-            });
-        }
+fn clip_scalar_hit(value: f64, spec: &ClipSpec) -> bool {
+    if !value.is_finite() {
+        return true;
     }
-    Ok(())
+    if spec.zeros && value.abs() <= f64::from(f32::EPSILON) {
+        return true;
+    }
+    spec.bounds
+        .is_some_and(|bounds| clip_matches_bounds(value, bounds, spec.outside))
 }
 
+fn clip_complex_hit(value: Complex32, metric: Option<ClipMetric>, spec: &ClipSpec) -> bool {
+    if let Some(metric) = metric {
+        return clip_scalar_hit(f64::from(metric.apply32(value)), spec);
+    }
+    let norm = f64::from(value.norm());
+    if !norm.is_finite() {
+        return true;
+    }
+    let eps = f64::from(f32::EPSILON);
+    if spec.zeros && f64::from(value.re * value.re + value.im * value.im) <= eps * eps {
+        return true;
+    }
+    spec.bounds
+        .is_some_and(|bounds| clip_matches_bounds(norm, bounds, spec.outside))
+}
+
+fn resolve_antint_ref_antenna(cat: &Catalogue, raw: &str, is_msv4: bool) -> Option<usize> {
+    let target = raw.trim();
+    if target.is_empty() || cat.antennas.len() < 2 {
+        return None;
+    }
+    if let Some(pos) = cat.antennas.iter().position(|ant| ant.name == target) {
+        return Some(pos);
+    }
+    if is_msv4 {
+        // XRADIO names MSv4 antennas "<name>_<station>". Match bare "<name>" without
+        // colliding with unrelated names sharing a prefix.
+        return cat.antennas.iter().position(|ant| {
+            !ant.station.is_empty()
+                && ant
+                    .name
+                    .strip_suffix(&ant.station)
+                    .and_then(|prefix| prefix.strip_suffix('_'))
+                    == Some(target)
+        });
+    }
+    None
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "evaluates CASA reference-antenna integration flagging across all SPW channels and correlations"
+)]
 fn ref_ant_flagged_integration(
-    b: &casa_observation::VisibilityBatch<'_>,
+    b: &VisibilityBatch<'_>,
     cat: &Catalogue,
+    pid: PartitionId,
     t: usize,
     kept_bls: &[usize],
-    sel_chans: &[usize],
-    corr_indices: &[usize],
-    request: &FlagDataRequest,
+    n_ch_full: usize,
+    n_corr_full: usize,
+    selection: &ObservationSelection,
+    ref_ant_id: usize,
+    min_channel_fraction: f64,
 ) -> bool {
-    let target = request.antint.reference_antenna.trim();
-    if target.is_empty() || sel_chans.is_empty() {
-        return false;
-    }
-    let Some(ref_ant_id) = cat.antennas.iter().position(|ant| {
-        ant.name.eq_ignore_ascii_case(target)
-            || ant
-                .name
-                .split('_')
-                .next()
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(target))
-    }) else {
-        return false;
-    };
     let antenna_count = cat.antennas.len();
-    if antenna_count < 2 {
+    if antenna_count < 2 || n_ch_full == 0 || n_corr_full == 0 {
         return false;
     }
     let flags = b.group.flags.expect("flags");
@@ -909,33 +1268,49 @@ fn ref_ant_flagged_integration(
         let bl = b.baselines[bl_idx];
         let a1 = bl.antenna1.0 as usize;
         let a2 = bl.antenna2.0 as usize;
+        if a1 >= antenna_count || a2 >= antenna_count {
+            continue;
+        }
         let other = match (a1 == ref_ant_id, a2 == ref_ant_id) {
             (true, false) => a2,
             (false, true) => a1,
             _ => continue,
         };
         let s = t * in_b + bl_idx;
+        let has_finite =
+            (0..n_ch_full).any(|ch| (0..n_corr_full).any(|p| weights[[s, ch, p]].is_finite()));
+        if !has_finite {
+            continue;
+        }
+        if selection.uv_intervals.is_some()
+            && let Some(uvw) = b.group.uvw
+        {
+            let m = uvw.metres();
+            if !selection.uv_selected(pid, m[[s, 0]], m[[s, 1]]) {
+                continue;
+            }
+        }
         let entry = flags_by_other
             .entry(other)
-            .or_insert_with(|| vec![false; sel_chans.len()]);
-        for (ci, &ch) in sel_chans.iter().enumerate() {
-            entry[ci] |= corr_indices
-                .iter()
-                .any(|&corr| weights[[s, ch, corr]].is_finite() && flags[[s, ch, corr]]);
+            .or_insert_with(|| vec![false; n_ch_full]);
+        for (ch, slot) in entry.iter_mut().enumerate() {
+            if !*slot {
+                *slot = (0..n_corr_full).any(|corr| flags[[s, ch, corr]]);
+            }
         }
     }
     if flags_by_other.len() < antenna_count - 1 {
         return false;
     }
-    let common = (0..sel_chans.len())
-        .filter(|&ci| flags_by_other.values().all(|baseline| baseline[ci]))
+    let common = (0..n_ch_full)
+        .filter(|&ch| flags_by_other.values().all(|baseline| baseline[ch]))
         .count();
-    let fraction = common as f64 / sel_chans.len() as f64;
-    if sel_chans.len() == 1 {
+    if n_ch_full == 1 {
         common == 1
     } else {
+        let fraction = common as f64 / n_ch_full as f64;
         fraction
-            .partial_cmp(&request.antint.min_channel_fraction)
+            .partial_cmp(&min_channel_fraction)
             .is_none_or(|order| order.is_gt())
     }
 }
