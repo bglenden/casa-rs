@@ -3,7 +3,7 @@
 //! Stateful `ImagePolTool` (`imagepol` / `po`) engine.
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use casa_images::ImageError;
 
@@ -12,12 +12,12 @@ use super::frm::{FourierRmOptions, run_fourier_rm};
 use super::rm::{RotationMeasureOptions, run_rotation_measure};
 use super::sigma::{
     compute_depolratio, compute_sigma_depolratio, compute_sigma_frac_pol,
-    compute_sigma_linpolposang, resolve_sigma, sigma_default, sigma_linpolint, sigma_stokes,
+    compute_sigma_linpolposang, sigma_default, sigma_linpolint, sigma_stokes, sigma_totpolint,
 };
 use super::stokes::{
-    PolComponent, check_beams_equal_across_stokes, compute_frac_pol, compute_linpolint,
-    compute_linpolposang, compute_totpolint, finalize_f32_product, generate_test_image,
-    make_complex_image, stokes_axis_and_types, write_complex_linpol,
+    PolComponent, check_source_outfile, compute_frac_pol, compute_linpolint, compute_linpolposang,
+    compute_totpolint, finalize_f32_product, generate_test_image, make_complex_image,
+    validate_stokes_for_imagepol, write_complex_linpol,
 };
 use crate::analysis::{imhead, imhead_summary_log};
 use crate::tool::ImageHandle;
@@ -44,15 +44,20 @@ impl ImagePolTool {
 
     /// Attach an already-open [`ImageHandle`] to this `ImagePolTool`.
     pub fn open_handle(&mut self, handle: ImageHandle) -> Result<(), ImageError> {
-        stokes_axis_and_types(handle.coordinates())?;
-        self.cache.get_mut().unwrap().clear();
+        if matches!(handle, ImageHandle::Complex(_) | ImageHandle::DComplex(_)) {
+            return Err(ImageError::InvalidMetadata(
+                "imagepol requires real-valued pixel images".into(),
+            ));
+        }
+        validate_stokes_for_imagepol(handle.coordinates())?;
+        self.clear_cache();
         self.handle = Some(handle);
         Ok(())
     }
 
     /// Close the attached image (`po.close`).
     pub fn close(&mut self) {
-        self.cache.get_mut().unwrap().clear();
+        self.clear_cache();
         self.handle = None;
     }
 
@@ -96,7 +101,7 @@ impl ImagePolTool {
         bw_hz: f64,
     ) -> Result<(), ImageError> {
         let handle = generate_test_image(outfile, rm, pa0_deg, sigma, nx, ny, nf, f0_hz, bw_hz)?;
-        self.cache.get_mut().unwrap().clear();
+        self.clear_cache();
         self.handle = Some(handle);
         Ok(())
     }
@@ -104,6 +109,7 @@ impl ImagePolTool {
     /// Extract Stokes plane `"I"`, `"Q"`, `"U"`, or `"V"` (`po.stokes`).
     pub fn stokes(&self, which: &str, outfile: Option<&Path>) -> Result<ImageHandle, ImageError> {
         let source = self.source()?;
+        check_source_outfile(&source, outfile)?;
         let comp = PolComponent::parse(which)?;
         let (plane, coords, units, info) = source.get_plane(comp, None, None, false)?;
         finalize_f32_product(
@@ -149,12 +155,7 @@ impl ImagePolTool {
         stretch: bool,
     ) -> Result<ImageHandle, ImageError> {
         let source = self.source()?;
-        let sig = if debias {
-            resolve_sigma(&source, clip, sigma)?
-        } else {
-            0.0
-        };
-        compute_linpolint(&source, debias, sig, region, mask, stretch, outfile)
+        compute_linpolint(&source, debias, clip, sigma, region, mask, stretch, outfile)
     }
 
     /// Total polarized intensity (`po.totpolint`).
@@ -170,12 +171,7 @@ impl ImagePolTool {
         stretch: bool,
     ) -> Result<ImageHandle, ImageError> {
         let source = self.source()?;
-        let sig = if debias {
-            resolve_sigma(&source, clip, sigma)?
-        } else {
-            0.0
-        };
-        compute_totpolint(&source, debias, sig, region, mask, stretch, outfile)
+        compute_totpolint(&source, debias, clip, sigma, region, mask, stretch, outfile)
     }
 
     /// Linear polarization position angle in degrees (`po.linpolposang`).
@@ -199,12 +195,7 @@ impl ImagePolTool {
         outfile: Option<&Path>,
     ) -> Result<ImageHandle, ImageError> {
         let source = self.source()?;
-        let sig = if debias {
-            resolve_sigma(&source, clip, sigma)?
-        } else {
-            0.0
-        };
-        compute_frac_pol(&source, false, debias, sig, outfile)
+        compute_frac_pol(&source, false, debias, clip, sigma, outfile)
     }
 
     /// Fractional total polarization (`po.fractotpol`).
@@ -216,12 +207,7 @@ impl ImagePolTool {
         outfile: Option<&Path>,
     ) -> Result<ImageHandle, ImageError> {
         let source = self.source()?;
-        let sig = if debias {
-            resolve_sigma(&source, clip, sigma)?
-        } else {
-            0.0
-        };
-        compute_frac_pol(&source, true, debias, sig, outfile)
+        compute_frac_pol(&source, true, debias, clip, sigma, outfile)
     }
 
     /// Unified polarized quantity selector (`po.pol`).
@@ -233,21 +219,15 @@ impl ImagePolTool {
         sigma: f64,
         outfile: Option<&Path>,
     ) -> Result<ImageHandle, ImageError> {
-        let lower = which.trim().to_ascii_lowercase();
-        if lower.starts_with("lpi") {
-            self.lin_pol_int(debias, clip, sigma, outfile, None, None, false)
-        } else if lower.starts_with("tpi") {
-            self.tot_pol_int(debias, clip, sigma, outfile, None, None, false)
-        } else if lower.starts_with("lppa") {
-            self.lin_pol_pos_ang(outfile, None, None, false)
-        } else if lower.starts_with("flp") {
-            self.frac_lin_pol(debias, clip, sigma, outfile)
-        } else if lower.starts_with("ftp") {
-            self.frac_tot_pol(debias, clip, sigma, outfile)
-        } else {
-            Err(ImageError::InvalidMetadata(format!(
+        match which.trim().to_ascii_lowercase().as_str() {
+            "lpi" => self.lin_pol_int(debias, clip, sigma, outfile, None, None, false),
+            "tpi" => self.tot_pol_int(debias, clip, sigma, outfile, None, None, false),
+            "lppa" => self.lin_pol_pos_ang(outfile, None, None, false),
+            "flp" => self.frac_lin_pol(debias, clip, sigma, outfile),
+            "ftp" => self.frac_tot_pol(debias, clip, sigma, outfile),
+            _ => Err(ImageError::InvalidMetadata(format!(
                 "unsupported po.pol type {which:?}"
-            )))
+            ))),
         }
     }
 
@@ -329,19 +309,7 @@ impl ImagePolTool {
     /// Noise in total polarization intensity (`po.sigmatotpolint`).
     pub fn sigma_tot_pol_int(&self, clip: f64, sigma: f64) -> Result<f64, ImageError> {
         let source = self.source()?;
-        let (_, _, types) = stokes_axis_and_types(source.handle.coordinates())?;
-        let mut indices = Vec::new();
-        for t in [
-            casa_coordinates::StokesType::Q,
-            casa_coordinates::StokesType::U,
-            casa_coordinates::StokesType::V,
-        ] {
-            if let Some(pos) = types.iter().position(|&x| x == t) {
-                indices.push(pos);
-            }
-        }
-        check_beams_equal_across_stokes(&source.info()?, &indices)?;
-        resolve_sigma(&source, clip, sigma)
+        sigma_totpolint(&source, clip, sigma)
     }
 
     /// Error image for linear polarization position angle in degrees (`po.sigmalinpolposang`).
@@ -400,6 +368,13 @@ impl ImagePolTool {
     pub fn fourier_rotation_measure(&self, opts: &FourierRmOptions) -> Result<(), ImageError> {
         let source = self.source()?;
         run_fourier_rm(&source, opts)
+    }
+
+    fn clear_cache(&mut self) {
+        self.cache
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     fn require_open(&self) -> Result<&ImageHandle, ImageError> {

@@ -3,10 +3,10 @@
 //! Weighted linear least-squares Rotation Measure solver (Leahy et al. 1986 Appendix A.1).
 
 use std::f64::consts::PI;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use casa_coordinates::{
-    Coordinate, CoordinateModel, CoordinateSystem, CoordinateType, StokesCoordinate, StokesType,
+    CoordinateModel, CoordinateSystem, CoordinateType, StokesCoordinate, StokesType,
 };
 use casa_core::ArrayD;
 use casa_numerics::fit_weighted_line;
@@ -14,10 +14,10 @@ use ndarray::{IxDyn, ShapeBuilder};
 use rayon::prelude::*;
 
 use super::cache::{PolSource, precheck_stokes_beams};
-use super::sigma::{position_angle_error, resolve_sigma};
+use super::sigma::{position_angle_error, resolve_sigma, validate_sigma};
 use super::stokes::{
-    PolComponent, SPEED_OF_LIGHT_M_S, combine_opt_masks, finalize_f32_product,
-    stokes_axis_and_types,
+    PolComponent, SPEED_OF_LIGHT_M_S, combine_opt_masks, ensure_output_paths_valid,
+    finalize_f32_product, stokes_axis_and_types,
 };
 use casa_images::{ImageError, ImageInfo};
 
@@ -70,11 +70,54 @@ struct RmPixelScratch {
     unwrapped: Vec<f64>,
 }
 
+struct RmOutputChunk<'a> {
+    start_idx: usize,
+    mask: &'a mut [bool],
+    rm: Option<&'a mut [f32]>,
+    rmerr: Option<&'a mut [f32]>,
+    pa0: Option<&'a mut [f32]>,
+    pa0err: Option<&'a mut [f32]>,
+    nturns: Option<&'a mut [f32]>,
+    chisq: Option<&'a mut [f32]>,
+}
+
+/// Validate `RotationMeasureOptions` and check output paths against `inputs`.
+pub(super) fn validate_rm_options(
+    opts: &RotationMeasureOptions,
+    inputs: &[&Path],
+) -> Result<(), ImageError> {
+    validate_sigma(opts.sigma)?;
+    if !opts.rmfg.is_finite() || !opts.rmmax.is_finite() || !opts.maxpaerr.is_finite() {
+        return Err(ImageError::InvalidMetadata(
+            "rotationmeasure requires finite rmfg, rmmax, and maxpaerr".into(),
+        ));
+    }
+    let outputs: Vec<&Path> = [
+        &opts.rm,
+        &opts.rmerr,
+        &opts.pa0,
+        &opts.pa0err,
+        &opts.nturns,
+        &opts.chisq,
+    ]
+    .into_iter()
+    .filter_map(|p| p.as_deref().filter(|b| !b.as_os_str().is_empty()))
+    .collect();
+    if outputs.is_empty() {
+        return Err(ImageError::InvalidMetadata(
+            "No output images specified.".into(),
+        ));
+    }
+    ensure_output_paths_valid(&outputs, inputs)
+}
+
 /// Solve per-pixel Rotation Measure and intrinsic PA0 across frequency channels.
 pub(super) fn run_rotation_measure(
     source: &PolSource<'_>,
     opts: &RotationMeasureOptions,
 ) -> Result<(), ImageError> {
+    let inputs: Vec<&Path> = source.handle.path().into_iter().collect();
+    validate_rm_options(opts, &inputs)?;
     precheck_stokes_beams(source, &[PolComponent::Q, PolComponent::U])?;
     let coords = source.handle.coordinates().clone();
     let spec_coord_idx = coords
@@ -97,25 +140,11 @@ pub(super) fn run_rotation_measure(
             "Expected spectral coordinate".into(),
         ));
     };
+    let lam2 = compute_lam2_grid(spec_coord, nchan)?;
     let half_sigma = (0.5 * resolve_sigma(source, 10.0, opts.sigma)?) as f32;
     source.warm_planes(&[PolComponent::Q, PolComponent::U])?;
     let (q, _, _, _) = source.get_plane(PolComponent::Q, None, None, false)?;
     let (u, _, _, _) = source.get_plane(PolComponent::U, None, None, false)?;
-
-    let lam2: Vec<f64> = (0..nchan)
-        .map(|c| {
-            let f_hz = spec_coord.to_world(&[c as f64])?[0];
-            // ImagePolarimetry stores the wavelength grid in Float before
-            // sorting and taking the discrete nπ decisions. Keep the sums f64.
-            let lambda_sq = (SPEED_OF_LIGHT_M_S / f_hz).powi(2) as f32;
-            if !lambda_sq.is_finite() || lambda_sq <= 0.0 {
-                return Err(ImageError::InvalidMetadata(
-                    "rotationmeasure requires finite, nonzero wavelengths".into(),
-                ));
-            }
-            Ok(f64::from(lambda_sq))
-        })
-        .collect::<Result<_, ImageError>>()?;
 
     let q_shape = q.data.shape().to_vec();
     let (_, stokes_axis, _) = stokes_axis_and_types(&coords)?;
@@ -125,6 +154,11 @@ pub(super) fn run_rotation_measure(
         .filter(|&(ax, _)| ax != stokes_axis && ax != spec_axis)
         .map(|(_, &len)| len)
         .collect();
+    if out_shape_no_stokes.is_empty() {
+        return Err(ImageError::InvalidMetadata(
+            "rotationmeasure requires at least one non-Stokes, non-spectral axis".into(),
+        ));
+    }
     let out_shape_pa0: Vec<usize> = q_shape
         .iter()
         .enumerate()
@@ -145,10 +179,7 @@ pub(super) fn run_rotation_measure(
     chan_order.sort_by(|&a, &b| lam2[a].total_cmp(&lam2[b]));
     chan_order.dedup_by(|a, b| lam2[*a] == lam2[*b]);
     let span = lam2[*chan_order.last().unwrap()] - lam2[chan_order[0]];
-    if !opts.rmfg.is_finite()
-        || !opts.rmmax.is_finite()
-        || (opts.rmmax.abs() + opts.rmfg.abs()) * span / PI >= f64::from(i32::MAX - 1)
-    {
+    if (opts.rmmax.abs() + opts.rmfg.abs()) * span / PI >= f64::from(i32::MAX - 1) {
         return Err(ImageError::InvalidMetadata(
             "rotationmeasure requires finite bounds with representable turn counts".into(),
         ));
@@ -164,79 +195,27 @@ pub(super) fn run_rotation_measure(
     let mut mask_out = vec![true; n_spatial];
 
     let maxpaerr_rad = opts.maxpaerr.abs().to_radians() as f32;
-    let spatial_dims = out_shape_no_stokes.clone();
-
-    let rm_ptr = rm_out.as_deref_mut().map(|s| s.as_mut_ptr() as usize);
-    let rme_ptr = rmerr_out.as_deref_mut().map(|s| s.as_mut_ptr() as usize);
-    let pa_ptr = pa0_out.as_deref_mut().map(|s| s.as_mut_ptr() as usize);
-    let pae_ptr = pa0err_out.as_deref_mut().map(|s| s.as_mut_ptr() as usize);
-    let nt_ptr = nturns_out.as_deref_mut().map(|s| s.as_mut_ptr() as usize);
-    let csq_ptr = chisq_out.as_deref_mut().map(|s| s.as_mut_ptr() as usize);
-
-    mask_out.par_iter_mut().enumerate().for_each_init(
-        || RmPixelScratch {
-            t_pts: Vec::with_capacity(nchan),
-            y_pts: Vec::with_capacity(nchan),
-            w_pts: Vec::with_capacity(nchan),
-            unwrapped: Vec::with_capacity(nchan),
-        },
-        |scratch, (idx, ok_dst)| {
-            let base = spatial_base_offset(idx, &spatial_dims, &spatial_strides);
-            scratch.t_pts.clear();
-            scratch.y_pts.clear();
-            scratch.w_pts.clear();
-            for &ch in &chan_order {
-                let off = base + ch * spec_stride;
-                if let Some(ms) = m_s
-                    && !ms[off]
-                {
-                    continue;
-                }
-                let (qv, uv) = (q_s[off], u_s[off]);
-                let Some(pa_err) = position_angle_error(qv, uv, half_sigma) else {
-                    continue;
-                };
-                if pa_err >= maxpaerr_rad {
-                    continue;
-                }
-                let chi = 0.5 * f64::from(uv).atan2(f64::from(qv)) - opts.rmfg * lam2[ch];
-                scratch.t_pts.push(lam2[ch]);
-                scratch.y_pts.push(chi);
-                let err_safe = f64::from(pa_err).max(1e-12);
-                scratch.w_pts.push(1.0 / (err_safe * err_safe));
-            }
-            let Some(fit) = fit_rm_pixel(
-                &scratch.t_pts,
-                &scratch.y_pts,
-                &scratch.w_pts,
-                opts.rmmax,
-                opts.rmfg,
-                &mut scratch.unwrapped,
-            ) else {
-                *ok_dst = false;
-                return;
-            };
-            // SAFETY: each index `idx` in `0..n_spatial` is visited by at most one rayon iteration.
-            unsafe {
-                if let Some(p) = rm_ptr {
-                    *(p as *mut f32).add(idx) = fit.rm as f32;
-                }
-                if let Some(p) = rme_ptr {
-                    *(p as *mut f32).add(idx) = fit.rm_err as f32;
-                }
-                if let Some(p) = pa_ptr {
-                    *(p as *mut f32).add(idx) = fit.pa0_deg as f32;
-                }
-                if let Some(p) = pae_ptr {
-                    *(p as *mut f32).add(idx) = fit.pa0_err_deg as f32;
-                }
-                if let Some(p) = nt_ptr {
-                    *(p as *mut f32).add(idx) = fit.nturns as f32;
-                }
-                if let Some(p) = csq_ptr {
-                    *(p as *mut f32).add(idx) = fit.chisq as f32;
-                }
-            }
+    solve_rm_chunks(
+        &mut mask_out,
+        rm_out.as_deref_mut(),
+        rmerr_out.as_deref_mut(),
+        pa0_out.as_deref_mut(),
+        pa0err_out.as_deref_mut(),
+        nturns_out.as_deref_mut(),
+        chisq_out.as_deref_mut(),
+        &RmCubeInputs {
+            q_s,
+            u_s,
+            m_s,
+            lam2: &lam2,
+            chan_order: &chan_order,
+            spatial_dims: &out_shape_no_stokes,
+            spatial_strides: &spatial_strides,
+            spec_stride,
+            half_sigma,
+            maxpaerr_rad,
+            rmmax: opts.rmmax,
+            rmfg: opts.rmfg,
         },
     );
 
@@ -289,6 +268,162 @@ pub(super) fn run_rotation_measure(
     Ok(())
 }
 
+fn compute_lam2_grid(
+    spec_coord: &casa_coordinates::SpectralCoordinate,
+    nchan: usize,
+) -> Result<Vec<f64>, ImageError> {
+    (0..nchan)
+        .map(|c| {
+            let f_hz = spec_coord.world_frequency_hz(c as f64)?;
+            if !f_hz.is_finite() || f_hz <= 0.0 {
+                return Err(ImageError::InvalidMetadata(
+                    "rotationmeasure requires finite, positive frequencies".into(),
+                ));
+            }
+            // ImagePolarimetry stores the wavelength grid in Float before
+            // sorting and taking the discrete n*pi decisions. Keep the sums f64.
+            let lambda_sq = (SPEED_OF_LIGHT_M_S / f_hz).powi(2) as f32;
+            if !lambda_sq.is_finite() || lambda_sq <= 0.0 {
+                return Err(ImageError::InvalidMetadata(
+                    "rotationmeasure requires finite, nonzero wavelengths".into(),
+                ));
+            }
+            Ok(f64::from(lambda_sq))
+        })
+        .collect()
+}
+
+struct RmCubeInputs<'a> {
+    q_s: &'a [f32],
+    u_s: &'a [f32],
+    m_s: Option<&'a [bool]>,
+    lam2: &'a [f64],
+    chan_order: &'a [usize],
+    spatial_dims: &'a [usize],
+    spatial_strides: &'a [usize],
+    spec_stride: usize,
+    half_sigma: f32,
+    maxpaerr_rad: f32,
+    rmmax: f64,
+    rmfg: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solve_rm_chunks(
+    mask_out: &mut [bool],
+    rm_out: Option<&mut [f32]>,
+    rmerr_out: Option<&mut [f32]>,
+    pa0_out: Option<&mut [f32]>,
+    pa0err_out: Option<&mut [f32]>,
+    nturns_out: Option<&mut [f32]>,
+    chisq_out: Option<&mut [f32]>,
+    inputs: &RmCubeInputs<'_>,
+) {
+    const CHUNK: usize = 256;
+    let mut rm_it = rm_out.map(|s| s.chunks_mut(CHUNK));
+    let mut rme_it = rmerr_out.map(|s| s.chunks_mut(CHUNK));
+    let mut pa_it = pa0_out.map(|s| s.chunks_mut(CHUNK));
+    let mut pae_it = pa0err_out.map(|s| s.chunks_mut(CHUNK));
+    let mut nt_it = nturns_out.map(|s| s.chunks_mut(CHUNK));
+    let mut csq_it = chisq_out.map(|s| s.chunks_mut(CHUNK));
+
+    let chunks: Vec<RmOutputChunk<'_>> = mask_out
+        .chunks_mut(CHUNK)
+        .enumerate()
+        .map(|(chunk_idx, mask)| RmOutputChunk {
+            start_idx: chunk_idx * CHUNK,
+            mask,
+            rm: rm_it.as_mut().and_then(Iterator::next),
+            rmerr: rme_it.as_mut().and_then(Iterator::next),
+            pa0: pa_it.as_mut().and_then(Iterator::next),
+            pa0err: pae_it.as_mut().and_then(Iterator::next),
+            nturns: nt_it.as_mut().and_then(Iterator::next),
+            chisq: csq_it.as_mut().and_then(Iterator::next),
+        })
+        .collect();
+
+    let nchan = inputs.chan_order.len();
+    chunks.into_par_iter().for_each_init(
+        || RmPixelScratch {
+            t_pts: Vec::with_capacity(nchan),
+            y_pts: Vec::with_capacity(nchan),
+            w_pts: Vec::with_capacity(nchan),
+            unwrapped: Vec::with_capacity(nchan),
+        },
+        |scratch, mut chunk| {
+            for (local_idx, ok_dst) in chunk.mask.iter_mut().enumerate() {
+                let idx = chunk.start_idx + local_idx;
+                let base = spatial_base_offset(idx, inputs.spatial_dims, inputs.spatial_strides);
+                scratch.t_pts.clear();
+                scratch.y_pts.clear();
+                scratch.w_pts.clear();
+                for &ch in inputs.chan_order {
+                    let off = base + ch * inputs.spec_stride;
+                    if let Some(ms) = inputs.m_s
+                        && !ms[off]
+                    {
+                        continue;
+                    }
+                    let (qv, uv) = (inputs.q_s[off], inputs.u_s[off]);
+                    let Some(pa_err) = position_angle_error(qv, uv, inputs.half_sigma) else {
+                        continue;
+                    };
+                    if pa_err >= inputs.maxpaerr_rad {
+                        continue;
+                    }
+                    let chi =
+                        0.5 * f64::from(uv).atan2(f64::from(qv)) - inputs.rmfg * inputs.lam2[ch];
+                    scratch.t_pts.push(inputs.lam2[ch]);
+                    scratch.y_pts.push(chi);
+                    let err_safe = f64::from(pa_err).max(1e-12);
+                    scratch.w_pts.push(1.0 / (err_safe * err_safe));
+                }
+                let Some(fit) = fit_rm_pixel(
+                    &scratch.t_pts,
+                    &scratch.y_pts,
+                    &scratch.w_pts,
+                    inputs.rmmax,
+                    inputs.rmfg,
+                    &mut scratch.unwrapped,
+                ) else {
+                    *ok_dst = false;
+                    continue;
+                };
+                let vals = [
+                    fit.rm as f32,
+                    fit.rm_err as f32,
+                    fit.pa0_deg as f32,
+                    fit.pa0_err_deg as f32,
+                    fit.nturns as f32,
+                    fit.chisq as f32,
+                ];
+                if !vals.into_iter().all(f32::is_finite) {
+                    *ok_dst = false;
+                    continue;
+                }
+                if let Some(dst) = chunk.rm.as_deref_mut() {
+                    dst[local_idx] = vals[0];
+                }
+                if let Some(dst) = chunk.rmerr.as_deref_mut() {
+                    dst[local_idx] = vals[1];
+                }
+                if let Some(dst) = chunk.pa0.as_deref_mut() {
+                    dst[local_idx] = vals[2];
+                }
+                if let Some(dst) = chunk.pa0err.as_deref_mut() {
+                    dst[local_idx] = vals[3];
+                }
+                if let Some(dst) = chunk.nturns.as_deref_mut() {
+                    dst[local_idx] = vals[4];
+                }
+                if let Some(dst) = chunk.chisq.as_deref_mut() {
+                    dst[local_idx] = vals[5];
+                }
+            }
+        },
+    );
+}
+
 struct RmFitSolution {
     rm: f64,
     rm_err: f64,
@@ -313,6 +448,9 @@ fn fit_rm_pixel(
         return None;
     }
     let span = t[n - 1] - t[0];
+    if !span.is_finite() || span <= 0.0 {
+        return None;
+    }
     let residual = y[0] - y[n - 1];
     let bound = rmmax.abs() * span;
     let turns = if n == 2 {

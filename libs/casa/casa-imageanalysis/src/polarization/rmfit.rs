@@ -2,11 +2,11 @@
 
 //! CASA `rmfit` task implementation (single or concatenated multi-image Rotation Measure fitting).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use casa_images::{ImageError, add_image_history};
 
-use super::rm::RotationMeasureOptions;
+use super::rm::{RotationMeasureOptions, validate_rm_options};
 use super::tool::ImagePolTool;
 use crate::tool::concatenate::{build_paged_concat, virtual_image::VirtualConcatOptions};
 
@@ -81,6 +81,21 @@ pub fn rmfit(request: &RmfitRequest) -> Result<RmfitSummary, ImageError> {
         ));
     }
 
+    let opts = RotationMeasureOptions {
+        rm: request.rm.clone(),
+        rmerr: request.rmerr.clone(),
+        pa0: request.pa0.clone(),
+        pa0err: request.pa0err.clone(),
+        nturns: request.nturns.clone(),
+        chisq: request.chisq.clone(),
+        sigma: request.sigma,
+        rmfg: request.rmfg,
+        rmmax: request.rmmax,
+        maxpaerr: request.maxpaerr,
+    };
+    let input_refs: Vec<&Path> = inputs.iter().map(PathBuf::as_path).collect();
+    validate_rm_options(&opts, &input_refs)?;
+
     let mut po = ImagePolTool::new();
     if inputs.len() == 1 {
         po.open_path(&inputs[0])?;
@@ -102,18 +117,6 @@ pub fn rmfit(request: &RmfitRequest) -> Result<RmfitSummary, ImageError> {
         po.open_handle(concat_handle)?;
     }
 
-    let opts = RotationMeasureOptions {
-        rm: request.rm.clone(),
-        rmerr: request.rmerr.clone(),
-        pa0: request.pa0.clone(),
-        pa0err: request.pa0err.clone(),
-        nturns: request.nturns.clone(),
-        chisq: request.chisq.clone(),
-        sigma: request.sigma,
-        rmfg: request.rmfg,
-        rmmax: request.rmmax,
-        maxpaerr: request.maxpaerr,
-    };
     po.rotation_measure(&opts)?;
 
     let mut outputs = Vec::new();
