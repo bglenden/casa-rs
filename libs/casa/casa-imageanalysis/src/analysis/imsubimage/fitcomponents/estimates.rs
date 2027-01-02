@@ -75,12 +75,9 @@ fn parse_row(fields: &[&str]) -> Result<Estimate, String> {
     };
     let mut fixed = [false; 6];
     if let Some(flags) = optional.first() {
-        for flag in flags.bytes() {
-            let Some(index) = b"fxyabp".iter().position(|&key| key == flag) else {
-                return Err(format!(
-                    "fixed parameter ID {:?} is not recognized",
-                    char::from(flag)
-                ));
+        for flag in flags.chars() {
+            let Some(index) = "fxyabp".find(flag) else {
+                return Err(format!("fixed parameter ID {flag:?} is not recognized"));
             };
             fixed[index] = true;
         }
@@ -93,4 +90,17 @@ fn parse_row(fields: &[&str]) -> Result<Estimate, String> {
         angle: quantity(angle, "position angle")?,
         fixed,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_row;
+
+    #[test]
+    fn parse_row_reports_unicode_flag_cleanly() {
+        let err = parse_row(&["1.0", "5", "6", "4arcsec", "3arcsec", "0deg", "é"])
+            .err()
+            .expect("unknown unicode flag must fail");
+        assert!(err.contains("'é'"), "garbled diagnostic: {err}");
+    }
 }

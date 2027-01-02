@@ -141,9 +141,20 @@ impl FitSelection {
         if let Some(axis) = selection.stokes_axis {
             start[axis] = self.stokes_pixel;
         }
+        let Some(plane_len) = width.checked_mul(height) else {
+            return Err(ImageError::InvalidMetadata(
+                "Selected sky plane exceeds supported allocation size".into(),
+            ));
+        };
         let mut values = Vec::new();
+        values.try_reserve_exact(plane_len).map_err(|_| {
+            ImageError::InvalidMetadata("Selected sky plane exceeds available memory".into())
+        })?;
         let mut validity = Vec::new();
-        let block = (64 * 1024_usize).div_ceil(x_step);
+        validity.try_reserve_exact(plane_len).map_err(|_| {
+            ImageError::InvalidMetadata("Selected sky plane mask exceeds available memory".into())
+        })?;
+        let block = (64 * 1024_usize).div_ceil(x_step.max(1));
         for row in 0..height {
             start[y] = selection.start[y] + row * y_step;
             for column in (0..width).step_by(block) {

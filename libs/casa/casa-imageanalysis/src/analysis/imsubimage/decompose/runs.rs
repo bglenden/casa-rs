@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use ndarray::{Dimension, IxDyn, Slice};
+use ndarray::{IxDyn, Slice};
 
 use casa_images::ImageError;
 
@@ -30,7 +30,9 @@ pub(super) fn locate(
     connection: usize,
 ) -> Result<Vec<Bounds>, ImageError> {
     let strides = pixel_strides(&plan.shape)?;
-    let first_axis = plan.kept_axes[0];
+    let Some(&first_axis) = plan.kept_axes.first() else {
+        return Ok(Vec::new());
+    };
     let mut strips = Vec::new();
     visit_selection(reader, plan, |position, pixels, mask| {
         let mut lines = pixels.shape().to_vec();
@@ -41,20 +43,23 @@ pub(super) fn locate(
                 .zip(&strides[1..])
                 .map(|(&axis, &step)| (position[axis] + index[axis]) * step)
                 .sum();
-            let mut point = index.slice().to_vec();
-            let values = pixels.slice_each_axis(|axis| {
+            let slice_line = |axis: ndarray::AxisDescription| {
                 let id = axis.axis.index();
                 if id == first_axis {
                     Slice::from(..)
                 } else {
-                    Slice::from(point[id]..point[id] + 1)
+                    Slice::from(index[id]..index[id] + 1)
                 }
-            });
+            };
+            let values = pixels.slice_each_axis(slice_line);
+            let valid_line = mask.as_ref().map(|mask| mask.slice_each_axis(slice_line));
+            let mut valid_iter = valid_line.as_ref().map(|valid| valid.iter().copied());
             let mut first = None;
             for (sample, &value) in values.iter().enumerate() {
-                point[first_axis] = sample;
-                let accepted =
-                    value >= threshold && mask.as_ref().is_none_or(|mask| mask[IxDyn(&point)]);
+                let valid = valid_iter
+                    .as_mut()
+                    .is_none_or(|iter| iter.next().unwrap_or(false));
+                let accepted = value.is_finite() && value >= threshold && valid;
                 match (first, accepted) {
                     (None, true) => first = Some(sample),
                     (Some(start), false) => {

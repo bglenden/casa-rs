@@ -54,10 +54,10 @@ impl Measurement {
             }
         }
         if let Some(Value::Record(spectrum)) = record.get_mut("spectrum") {
-            spectrum.upsert(
-                "channel",
-                Value::Scalar(ScalarValue::Int32(self.channel as i32)),
-            );
+            let channel = i32::try_from(self.channel).map_err(|_| {
+                ImageError::InvalidMetadata("Fitted channel index exceeds i32 range".into())
+            })?;
+            spectrum.upsert("channel", Value::Scalar(ScalarValue::Int32(channel)));
         }
         if let Some(Value::Record(shape)) = record.get_mut("shape") {
             display_gaussian(shape);

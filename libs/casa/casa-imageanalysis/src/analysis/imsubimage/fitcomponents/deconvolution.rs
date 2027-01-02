@@ -21,13 +21,20 @@ pub(super) fn deconvolve(
             gaussian: None,
             is_point: true,
         },
-        Some((_, true)) => Deconvolved {
+        Some((source, false))
+            if source.major.is_finite()
+                && source.minor.is_finite()
+                && source.major > 0.
+                && source.minor > 0. =>
+        {
+            Deconvolved {
+                gaussian: Some((source, deconvolved_errors(source, convolved, beam, errors))),
+                is_point: false,
+            }
+        }
+        Some(_) => Deconvolved {
             gaussian: upper_limit(convolved, beam, errors),
             is_point: true,
-        },
-        Some((source, false)) => Deconvolved {
-            gaussian: Some((source, deconvolved_errors(source, convolved, beam, errors))),
-            is_point: false,
         },
     }
 }
@@ -41,6 +48,9 @@ fn upper_limit(
     beam: GaussianBeam,
     errors: &Uncertainty,
 ) -> Option<(GaussianBeam, Uncertainty)> {
+    if !errors.major.is_finite() || !errors.minor.is_finite() || !errors.angle.is_finite() {
+        return None;
+    }
     let major = convolved.major + errors.major;
     let minor = convolved.minor + errors.minor;
     let largest = [-1., 1.]
@@ -48,7 +58,9 @@ fn upper_limit(
         .filter_map(|sign| {
             constrained_axes(major, minor, convolved.position_angle + sign * errors.angle)
                 .fitted_deconvolution(beam)
-                .and_then(|(shape, point)| (!point).then_some(shape))
+                .and_then(|(shape, point)| {
+                    (!point && shape.major.is_finite() && shape.minor.is_finite()).then_some(shape)
+                })
         })
         .reduce(|a, b| GaussianBeam::new(a.major.max(b.major), a.minor.max(b.minor), 0.))?;
     let tiny = 1e-60 * PI / (180. * 3600.);
@@ -90,4 +102,32 @@ fn deconvolved_errors(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_images::GaussianBeam;
+
+    use super::super::uncertainty::Uncertainty;
+    use super::deconvolve;
+
+    #[test]
+    fn exact_beam_minor_boundary_returns_point_upper_limit() {
+        let arcsec = std::f64::consts::PI / 648_000.0;
+        let convolved = GaussianBeam::new(6.0 * arcsec, 4.0 * arcsec, 0.0);
+        let beam = GaussianBeam::new(4.0 * arcsec, 4.0 * arcsec, 0.0);
+        let errors = Uncertainty {
+            peak: 0.5,
+            flux: 1.0,
+            direction: [0.2 * arcsec, 0.2 * arcsec],
+            major: 0.5 * arcsec,
+            minor: 0.3 * arcsec,
+            angle: 0.1,
+        };
+        let dec = deconvolve(convolved, beam, &errors);
+        assert!(dec.is_point);
+        let (shape, upper) = dec.gaussian.expect("upper limit gaussian");
+        assert!(shape.major > 0.0 && shape.minor > 0.0);
+        assert!(upper.major > 0.0 && upper.minor > 0.0);
+    }
 }
