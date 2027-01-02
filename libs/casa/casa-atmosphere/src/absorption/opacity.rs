@@ -134,7 +134,11 @@ impl<C: AbsorptionChannel> AbsorptionProfile<C> {
 
     /// The ratio of `water_column_m` to the profile's own column.
     fn water_scale(&self, water_column_m: f64) -> f64 {
-        water_column_m / self.ground_water_column_m
+        if water_column_m == 0.0 {
+            0.0
+        } else {
+            water_column_m / self.ground_water_column_m
+        }
     }
 
     /// The wavelength of `channel`, metres.
@@ -311,5 +315,30 @@ impl AbsorptionProfile<ChannelAbsorption> {
     #[must_use]
     pub fn absorber_path_length_m(&self, channel: usize, absorber: Absorber) -> f64 {
         self.path_length_m(channel, self.absorber_phase_delay_deg(channel, absorber))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{AbsorptionProfile, AtmosphereProfile, ProfileParameters, SpectralGrid};
+
+    #[test]
+    fn dry_profile_wet_accessors_return_zero_instead_of_nan_at_zero_water() {
+        let atmosphere = AtmosphereProfile::new(&ProfileParameters {
+            relative_humidity_percent: 0.0,
+            ..ProfileParameters::default()
+        })
+        .expect("dry profile");
+        let grid = SpectralGrid::single(183.31e9).expect("grid");
+        let profile = AbsorptionProfile::new_totals(atmosphere, grid);
+        assert_eq!(profile.ground_water_column_m(), 0.0);
+        assert_eq!(profile.wet_opacity(0, 0.0), 0.0);
+        assert_eq!(profile.h2o_lines_opacity(0, 0.0), 0.0);
+        assert_eq!(profile.h2o_continuum_opacity(0, 0.0), 0.0);
+        assert_eq!(profile.dispersive_h2o_phase_delay_deg(0, 0.0), 0.0);
+        assert_eq!(profile.non_dispersive_h2o_phase_delay_deg(0, 0.0), 0.0);
+        assert_eq!(profile.dispersive_h2o_path_length_m(0, 0.0), 0.0);
+        assert_eq!(profile.non_dispersive_h2o_path_length_m(0, 0.0), 0.0);
+        assert!(profile.dry_opacity(0) > 0.0);
     }
 }

@@ -139,6 +139,12 @@ impl SpectralGrid {
             ));
         }
         let offset = reference_frequency_hz - channel_separation_hz * reference_channel as f64;
+        let last = offset + (num_channels - 1) as f64 * channel_separation_hz;
+        if !offset.is_finite() || !last.is_finite() {
+            return Err(AtmosphereError::InvalidParameter(
+                "channel frequencies overflow finite range".into(),
+            ));
+        }
         let frequencies_hz = (0..num_channels)
             .map(|i| offset + i as f64 * channel_separation_hz)
             .collect();
@@ -239,5 +245,34 @@ impl SpectralGrid {
                 .sum::<usize>()
                 + channel,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_regular_rejects_overflowing_channel_frequencies() {
+        let mut grid = SpectralGrid::new();
+        // `offset` overflows to +inf.
+        assert!(grid.add_regular(2, 1, 1.0e308, -1.0e308).is_err());
+        // Final channel overflows to +inf.
+        assert!(grid.add_regular(2, 0, 1.0e308, 1.0e308).is_err());
+        // `(num_channels - 1) * sep` overflows to -inf.
+        assert!(grid.add_regular(3, 0, 1.0e308, -1.0e308).is_err());
+        assert!(grid.windows().is_empty());
+    }
+
+    #[test]
+    fn channel_width_and_wide_explicit_channels_handle_boundaries() {
+        let single = SpectralGrid::single(100.0e9).expect("single");
+        assert_eq!(single.windows()[0].channel_width_hz(0), None);
+        assert_eq!(single.windows()[0].channel_width_hz(1), None);
+        assert_eq!(single.flat_index(1, 0), None);
+
+        let mut grid = SpectralGrid::new();
+        grid.add_channels(&[-1.0e308, 1.0e308], 0).expect("wide");
+        assert_eq!(grid.windows()[0].channel_separation_hz(), 0.0);
     }
 }

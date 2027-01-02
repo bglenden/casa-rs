@@ -206,15 +206,18 @@ impl AtmosphereProfile {
     /// # Errors
     ///
     /// [`AtmosphereError::InvalidParameter`] if a parameter is not finite,
-    /// the ground pressure, temperature or scale height is not positive, or
-    /// the top of the profile is not above the site.
+    /// the ground pressure, temperature or scale height is not positive, the
+    /// altitude is at or below the centre of the Earth, the top of the profile
+    /// overflows or is not above the site, saturation vapour pressure exceeds
+    /// ground pressure, or tropospheric stepping yields a non-positive or
+    /// non-finite level temperature or height.
     pub fn new(parameters: &ProfileParameters) -> Result<Self, AtmosphereError> {
         let mut parameters = parameters.clone();
         validate(&parameters)?;
         if !(5.0..=12.5).contains(&parameters.pressure_step_hpa) {
             parameters.pressure_step_hpa = 10.0;
         }
-        let levels = Levels::build(&parameters);
+        let levels = Levels::build(&parameters)?;
         Ok(levels.into_profile(parameters))
     }
 
@@ -317,7 +320,7 @@ impl AtmosphereProfile {
     }
 }
 
-fn validate(parameters: &ProfileParameters) -> Result<(), AtmosphereError> {
+pub(crate) fn validate(parameters: &ProfileParameters) -> Result<(), AtmosphereError> {
     let values = [
         ("altitude_m", parameters.altitude_m),
         ("ground_pressure_hpa", parameters.ground_pressure_hpa),
@@ -353,9 +356,16 @@ fn validate(parameters: &ProfileParameters) -> Result<(), AtmosphereError> {
             )));
         }
     }
-    if parameters.top_altitude_km * 1000.0 <= parameters.altitude_m {
+    if 1.0 + (parameters.altitude_m / 1000.0) / EARTH_RADIUS_KM <= 0.0 {
         return Err(AtmosphereError::InvalidParameter(format!(
-            "top_altitude_km {} is not above the site at {} m",
+            "altitude_m {} is at or below the centre of the Earth",
+            parameters.altitude_m
+        )));
+    }
+    let top_m = parameters.top_altitude_km * 1000.0;
+    if !top_m.is_finite() || top_m <= parameters.altitude_m {
+        return Err(AtmosphereError::InvalidParameter(format!(
+            "top_altitude_km {} is not finite and above the site at {} m",
             parameters.top_altitude_km, parameters.altitude_m
         )));
     }
@@ -393,9 +403,23 @@ const SURFACE_GRAVITY: f64 = 9.80665;
 // ATM fixes the factor between consecutive pressure steps (05JUN2024).
 const PRESSURE_STEP_FACTOR: f64 = 1.075;
 
+/// The reference level nearest to, and well below, `next` (`ATMProfile.cc`:
+/// `fabs(next > 1.05 * px[k])` evaluates `next > 1.05 * px[k]` first).
+fn nearest_reference_level(px: &[f64; 20], next: f64) -> usize {
+    let mut reference_level = 0usize;
+    let mut nearest = 20000.0;
+    for (k, &level) in px.iter().enumerate() {
+        if next > 1.05 * level && (next - level).abs() <= nearest {
+            reference_level = k;
+            nearest = (next - level).abs();
+        }
+    }
+    reference_level
+}
+
 impl Levels {
     /// The level loop of ATM's `mkAtmProfile`.
-    fn build(parameters: &ProfileParameters) -> Self {
+    fn build(parameters: &ProfileParameters) -> Result<Self, AtmosphereError> {
         let (reference, ozone_model, mut pressure_limit) = parameters.atmosphere.model();
         let (px, tx) = (&PX[reference - 1], &TX[reference - 1]);
         let altitude_km = parameters.altitude_m / 1000.0;
@@ -408,9 +432,25 @@ impl Levels {
             parameters.relative_humidity_percent,
             parameters.ground_pressure_hpa,
         );
+        if !ground_water.is_finite() || ground_water < 0.0 {
+            return Err(AtmosphereError::InvalidParameter(
+                "ground water vapour density is not finite and non-negative \
+                 (saturation vapour pressure exceeds ground pressure)"
+                    .into(),
+            ));
+        }
         let sea_level_water = ground_water * (altitude_km / scale_height_km).exp();
-        let water_at =
-            |height_m: f64| sea_level_water * (-height_m / (1000.0 * scale_height_km)).exp();
+        let water_at = |height_m: f64| {
+            if ground_water == 0.0 {
+                0.0
+            } else if sea_level_water.is_finite() {
+                sea_level_water * (-height_m / (1000.0 * scale_height_km)).exp()
+            } else {
+                // Overflow-free equivalent when altitude / scale_height > 709.
+                ground_water
+                    * ((parameters.altitude_m - height_m) / (1000.0 * scale_height_km)).exp()
+            }
+        };
 
         let mut levels = Self {
             pressure: vec![parameters.ground_pressure_hpa],
@@ -428,22 +468,24 @@ impl Levels {
         loop {
             i += 1;
             let next = levels.pressure[i - 1] - step * PRESSURE_STEP_FACTOR.powf((i - 1) as f64);
+            if !next.is_finite() || next >= levels.pressure[i - 1] {
+                return Err(AtmosphereError::InvalidParameter(
+                    "pressure stepping overflowed or stagnated".into(),
+                ));
+            }
             if next <= pressure_limit {
                 if troposphere {
-                    // The reference level nearest to, and well below, the
-                    // next tropospheric pressure.
-                    let mut nearest = 20000.0;
-                    for (k, &level) in px.iter().enumerate() {
-                        if next.abs() > 1.05 * level && (next - level).abs() <= nearest {
-                            reference_level = k;
-                            nearest = (next - level).abs();
-                        }
-                    }
+                    reference_level = nearest_reference_level(px, next);
                     let k = reference_level.saturating_sub(1);
                     levels.pressure.push(px[k]);
                     levels.temperature.push(tx[k]);
-                    let dh = levels.step_height(i, gravity);
-                    levels.height.push(levels.height[i - 1] + dh);
+                    let height = levels.height[i - 1] + levels.step_height(i, gravity);
+                    if !height.is_finite() {
+                        return Err(AtmosphereError::InvalidParameter(
+                            "stratosphere handoff height is not finite".into(),
+                        ));
+                    }
+                    levels.height.push(height);
                 } else {
                     reference_level += 1;
                     levels.pressure.push(px[reference_level - 1]);
@@ -466,15 +508,13 @@ impl Levels {
                     break;
                 }
             } else {
-                levels.pressure.push(next);
-                gravity = SURFACE_GRAVITY
-                    * (1.0 + (levels.height[i - 1] / 1000.0) / EARTH_RADIUS_KM).powf(-2.0);
-                let dh = levels.step_height(i, gravity);
-                levels.height.push(levels.height[i - 1] + dh);
-                levels
-                    .temperature
-                    .push(levels.temperature[i - 1] + parameters.lapse_rate_k_per_km * dh / 1000.0);
-                levels.water.push(water_at(levels.height[i]));
+                levels.push_troposphere_level(
+                    i,
+                    next,
+                    parameters.lapse_rate_k_per_km,
+                    &water_at,
+                    &mut gravity,
+                )?;
                 if levels.temperature[i] <= tx[4] && levels.pressure[i] <= px[4] {
                     pressure_limit = levels.pressure[i];
                 }
@@ -487,7 +527,45 @@ impl Levels {
         levels.temperature.truncate(i);
         levels.height.truncate(i);
         levels.water.truncate(i);
-        levels
+        Ok(levels)
+    }
+
+    fn push_troposphere_level(
+        &mut self,
+        i: usize,
+        next_pressure: f64,
+        lapse_rate_k_per_km: f64,
+        water_at: &impl Fn(f64) -> f64,
+        gravity: &mut f64,
+    ) -> Result<(), AtmosphereError> {
+        self.pressure.push(next_pressure);
+        let radius_factor = 1.0 + (self.height[i - 1] / 1000.0) / EARTH_RADIUS_KM;
+        if !radius_factor.is_finite() || radius_factor <= 0.0 {
+            return Err(AtmosphereError::InvalidParameter(
+                "tropospheric level height reached or fell below the centre of the Earth".into(),
+            ));
+        }
+        *gravity = SURFACE_GRAVITY * radius_factor.powf(-2.0);
+        let dh = self.step_height(i, *gravity);
+        let height = self.height[i - 1] + dh;
+        let temperature = self.temperature[i - 1] + lapse_rate_k_per_km * dh / 1000.0;
+        let water = water_at(height);
+        if !(dh.is_finite()
+            && height.is_finite()
+            && temperature.is_finite()
+            && temperature > 0.0
+            && water.is_finite()
+            && water >= 0.0)
+        {
+            return Err(AtmosphereError::InvalidParameter(format!(
+                "tropospheric level {i} became unphysical (height={height} m, T={temperature} K, \
+                 water={water} g/m^3)"
+            )));
+        }
+        self.height.push(height);
+        self.temperature.push(temperature);
+        self.water.push(water);
+        Ok(())
     }
 
     /// The hypsometric height of the step from level `i - 1` to level `i`.
@@ -552,5 +630,113 @@ impl Levels {
             parameters,
             layers,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_scale_height_does_not_overflow_water_to_nan() {
+        let humid = AtmosphereProfile::new(&ProfileParameters {
+            water_vapour_scale_height_km: 0.001,
+            ..ProfileParameters::default()
+        })
+        .expect("tiny scale height should stay finite");
+        assert!(!humid.layers().is_empty());
+        assert!(humid.ground_water_column_m().is_finite());
+        assert!(humid.layers().iter().all(|l| l.thickness_m.is_finite()
+            && l.temperature_k.is_finite()
+            && l.water_vapour_kg_m3.is_finite()
+            && l.water_vapour_kg_m3 >= 0.0));
+        // Layer 0 top water decays as exp(-thickness / 1 m) from ground water.
+        let l0 = &humid.layers()[0];
+        let expected_top = l0.bottom_water_vapour_kg_m3 * (-l0.thickness_m).exp();
+        assert!((l0.top_water_vapour_kg_m3 - expected_top).abs() <= 1e-15);
+
+        // Zero humidity with tiny scale height must stay 0, never 0 * inf = NaN.
+        let dry = AtmosphereProfile::new(&ProfileParameters {
+            relative_humidity_percent: 0.0,
+            water_vapour_scale_height_km: 0.001,
+            ..ProfileParameters::default()
+        })
+        .expect("dry tiny scale height");
+        assert_eq!(dry.ground_water_column_m(), 0.0);
+        assert!(
+            dry.layers()
+                .iter()
+                .all(|l| l.water_vapour_kg_m3 == 0.0 && l.thickness_m.is_finite())
+        );
+    }
+
+    #[test]
+    fn unphysical_boiling_lapse_and_extreme_parameters_are_rejected() {
+        let base = ProfileParameters::default();
+        for bad in [
+            // Saturation vapour pressure exceeds ground pressure -> factor < 0.
+            ProfileParameters {
+                ground_temperature_k: 400.0,
+                ..base.clone()
+            },
+            // Steep negative lapse drives tropospheric temperature <= 0 K.
+            ProfileParameters {
+                lapse_rate_k_per_km: -2_000.0,
+                ..base.clone()
+            },
+            // Huge positive lapse overflows temperature to +inf.
+            ProfileParameters {
+                lapse_rate_k_per_km: 1.0e308,
+                ..base.clone()
+            },
+            // Site at or below Earth's centre.
+            ProfileParameters {
+                altitude_m: -EARTH_RADIUS_KM * 1000.0,
+                ..base.clone()
+            },
+            // Top altitude overflows metres conversion.
+            ProfileParameters {
+                top_altitude_km: 1.0e308,
+                ..base.clone()
+            },
+            // Huge ground pressure overflows exponential pressure stepping.
+            ProfileParameters {
+                ground_pressure_hpa: 1.0e308,
+                ..base
+            },
+        ] {
+            assert!(
+                AtmosphereProfile::new(&bad).is_err(),
+                "expected invalid parameter rejection for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn negative_next_pressure_does_not_match_positive_reference_levels() {
+        // Matches upstream ATMProfile.cc fabs(next > 1.05 * px[k]): negative
+        // `next` never selects a positive reference level, falling back to k=0.
+        assert_eq!(nearest_reference_level(&PX[0], -5.0), 0);
+        let profile = AtmosphereProfile::new(&ProfileParameters {
+            altitude_m: 35_000.0,
+            ground_pressure_hpa: 5.0,
+            ground_temperature_k: 240.0,
+            top_altitude_km: 48.0,
+            ..ProfileParameters::default()
+        })
+        .expect("low pressure profile");
+        assert!((profile.layers()[0].pressure_hpa - (5.0 * PX[0][0]).sqrt()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn thin_top_profile_produces_zero_layers_cleanly() {
+        let profile = AtmosphereProfile::new(&ProfileParameters {
+            altitude_m: 5_000.0,
+            top_altitude_km: 5.001,
+            ..ProfileParameters::default()
+        })
+        .expect("thin top");
+        assert!(profile.layers().is_empty());
+        assert_eq!(profile.ground_water_column_m(), 0.0);
     }
 }

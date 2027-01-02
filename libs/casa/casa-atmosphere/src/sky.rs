@@ -63,25 +63,28 @@ impl Sky {
         }
     }
 
-    /// ATM's checks before radiative transfer: a non-negative water column,
-    /// an airmass of at least 1 and a spillover between 0 and 350 K, and
-    /// (for a single channel) a coupling between 0 and 1.
+    /// ATM's checks before radiative transfer: a finite non-negative water
+    /// column, a finite airmass of at least 1, a finite background temperature
+    /// of at least 0 K, a spillover between 0 and 350 K, and a finite coupling
+    /// (between 0 and 1 for a single channel).
     fn validate(&self, check_coupling: bool) -> Result<(), AtmosphereError> {
         let invalid = |what: String| Err(AtmosphereError::InvalidParameter(what));
-        if self.water_column_m.is_nan() || self.water_column_m < 0.0 {
+        if !self.water_column_m.is_finite() || self.water_column_m < 0.0 {
             return invalid(format!(
-                "water column {} m is negative",
+                "water column {} m is negative or not finite",
                 self.water_column_m
             ));
         }
-        if check_coupling && !(0.0..=1.0).contains(&self.sky_coupling) {
+        if !self.sky_coupling.is_finite()
+            || (check_coupling && !(0.0..=1.0).contains(&self.sky_coupling))
+        {
             return invalid(format!(
                 "sky coupling {} is outside 0 to 1",
                 self.sky_coupling
             ));
         }
-        if self.airmass.is_nan() || self.airmass < 1.0 {
-            return invalid(format!("airmass {} is below 1", self.airmass));
+        if !self.airmass.is_finite() || self.airmass < 1.0 {
+            return invalid(format!("airmass {} is below 1 or not finite", self.airmass));
         }
         if !(0.0..=350.0).contains(&self.spill_temperature_k) {
             return invalid(format!(
@@ -89,22 +92,54 @@ impl Sky {
                 self.spill_temperature_k
             ));
         }
+        if !self.background_temperature_k.is_finite() || self.background_temperature_k < 0.0 {
+            return invalid(format!(
+                "background temperature {} K is negative or not finite",
+                self.background_temperature_k
+            ));
+        }
         Ok(())
     }
 }
 
-/// The Planck occupation 1/(e^(hν/kT) − 1) at `frequency_ghz`.
+/// The Planck occupation 1/(e^(hν/kT) − 1) at `frequency_ghz`, using `exp_m1`
+/// to avoid catastrophic cancellation at low frequencies.
 fn occupation(frequency_ghz: f64, temperature_k: f64) -> f64 {
-    1.0 / ((H_OVER_K * frequency_ghz / temperature_k).exp() - 1.0)
+    1.0 / (H_OVER_K * frequency_ghz / temperature_k).exp_m1()
+}
+
+/// Equivalent blackbody temperature from Planck occupation, using `ln_1p` to
+/// avoid cancellation in the Rayleigh–Jeans limit.
+fn tebb_from_radiance(frequency_ghz: f64, radiance: f64) -> f64 {
+    H_OVER_K * frequency_ghz / (1.0 / radiance).ln_1p()
+}
+
+/// Rayleigh–Jeans temperature from Planck occupation.
+fn trj_from_radiance(frequency_ghz: f64, radiance: f64) -> f64 {
+    H_OVER_K * frequency_ghz * radiance
 }
 
 impl<C: AbsorptionChannel> AbsorptionProfile<C> {
+    /// Ratio of requested `water_column_m` to the profile's own ground water
+    /// column, returning `0.0` for a dry line of sight and refusing to scale
+    /// a zero-water profile to a positive water column.
+    fn water_ratio(&self, water_column_m: f64) -> Result<f64, AtmosphereError> {
+        if water_column_m == 0.0 {
+            Ok(0.0)
+        } else if self.ground_water_column_m() == 0.0 {
+            Err(AtmosphereError::InvalidParameter(format!(
+                "cannot scale a dry profile (0 m ground water) to {water_column_m} m"
+            )))
+        } else {
+            Ok(water_column_m / self.ground_water_column_m())
+        }
+    }
+
     /// The radiance (Planck occupation) the receiver sees in `channel`:
     /// ATM's `RT` before it converts to a temperature.
-    fn radiance(&self, channel: usize, sky: &Sky) -> f64 {
+    fn radiance(&self, channel: usize, sky: &Sky, ratio: f64) -> f64 {
         let column = &self.channels()[channel];
         let frequency_ghz = 1.0e-9 * column.frequency_hz();
-        let ratio = sky.water_column_m / self.ground_water_column_m();
         let airmass = sky.airmass;
         let mut radiance = 0.0;
         let mut opacity = 0.0;
@@ -114,7 +149,7 @@ impl<C: AbsorptionChannel> AbsorptionProfile<C> {
                 (totals.wet_absorption() * ratio + totals.dry_absorption()) * layer.thickness_m;
             radiance += occupation(frequency_ghz, layer.temperature_k)
                 * (-opacity * airmass).exp()
-                * (1.0 - (-airmass * tau).exp());
+                * -(-airmass * tau).exp_m1();
             opacity += tau;
         }
         sky.sky_coupling
@@ -129,17 +164,20 @@ impl<C: AbsorptionChannel> AbsorptionProfile<C> {
     ///
     /// # Errors
     ///
-    /// [`AtmosphereError::InvalidParameter`] for a negative water column,
-    /// an airmass below 1, a coupling outside 0 to 1 or a spillover
-    /// outside 0 to 350 K, where ATM returns −999 K.
+    /// [`AtmosphereError::InvalidParameter`] for a negative or non-finite
+    /// water column, an airmass below 1 or non-finite, a coupling outside 0
+    /// to 1, a spillover outside 0 to 350 K, a negative or non-finite
+    /// background temperature, or a positive water column on a dry profile
+    /// (where ATM returns −999 K or NaN).
     pub fn tebb_sky(&self, channel: usize, sky: &Sky) -> Result<f64, AtmosphereError> {
         sky.validate(true)?;
-        Ok(self.tebb(channel, sky))
+        let ratio = self.water_ratio(sky.water_column_m)?;
+        Ok(self.tebb(channel, sky, ratio))
     }
 
-    fn tebb(&self, channel: usize, sky: &Sky) -> f64 {
+    fn tebb(&self, channel: usize, sky: &Sky, ratio: f64) -> f64 {
         let frequency_ghz = 1.0e-9 * self.channels()[channel].frequency_hz();
-        H_OVER_K * frequency_ghz / (1.0 + 1.0 / self.radiance(channel, sky)).ln()
+        tebb_from_radiance(frequency_ghz, self.radiance(channel, sky, ratio))
     }
 
     /// The sky's Rayleigh–Jeans temperature in `channel`, kelvin (ATM's
@@ -150,28 +188,31 @@ impl<C: AbsorptionChannel> AbsorptionProfile<C> {
     /// As [`AbsorptionProfile::tebb_sky`].
     pub fn trj_sky(&self, channel: usize, sky: &Sky) -> Result<f64, AtmosphereError> {
         sky.validate(true)?;
-        Ok(self.trj(channel, sky))
+        let ratio = self.water_ratio(sky.water_column_m)?;
+        Ok(self.trj(channel, sky, ratio))
     }
 
-    fn trj(&self, channel: usize, sky: &Sky) -> f64 {
+    fn trj(&self, channel: usize, sky: &Sky, ratio: f64) -> f64 {
         let frequency_ghz = 1.0e-9 * self.channels()[channel].frequency_hz();
-        H_OVER_K * frequency_ghz * self.radiance(channel, sky)
+        trj_from_radiance(frequency_ghz, self.radiance(channel, sky, ratio))
     }
 
     /// The equivalent blackbody temperature averaged over spectral window
     /// `window`, kelvin (ATM's `getAverageTebbSky`): the mean of the
-    /// channels' temperatures. Like ATM, it does not check the coupling.
+    /// channels' temperatures. Like ATM, it does not restrict finite coupling
+    /// to 0..=1.
     ///
     /// # Errors
     ///
-    /// As [`AbsorptionProfile::tebb_sky`], less the coupling check.
+    /// As [`AbsorptionProfile::tebb_sky`], less the 0..=1 coupling range check.
     ///
     /// # Panics
     ///
     /// If `window` is not a window of the grid.
     pub fn average_tebb_sky(&self, window: usize, sky: &Sky) -> Result<f64, AtmosphereError> {
         sky.validate(false)?;
-        Ok(self.channel_mean(window, |channel| self.tebb(channel, sky)))
+        let ratio = self.water_ratio(sky.water_column_m)?;
+        Ok(self.channel_mean(window, |channel| self.tebb(channel, sky, ratio)))
     }
 
     /// The Rayleigh–Jeans temperature averaged over spectral window
@@ -186,7 +227,8 @@ impl<C: AbsorptionChannel> AbsorptionProfile<C> {
     /// If `window` is not a window of the grid.
     pub fn average_trj_sky(&self, window: usize, sky: &Sky) -> Result<f64, AtmosphereError> {
         sky.validate(false)?;
-        Ok(self.channel_mean(window, |channel| self.trj(channel, sky)))
+        let ratio = self.water_ratio(sky.water_column_m)?;
+        Ok(self.channel_mean(window, |channel| self.trj(channel, sky, ratio)))
     }
 
     /// Channel `channel`'s line of sight under `sky`'s conditions, prepared
@@ -202,15 +244,9 @@ impl<C: AbsorptionChannel> AbsorptionProfile<C> {
             ..*sky
         }
         .validate(true)?;
+        let ratio = self.water_ratio(sky.water_column_m)?;
         let column = &self.channels()[channel];
         let frequency_ghz = 1.0e-9 * column.frequency_hz();
-        // A dry line of sight has zero wet opacity even when the reference
-        // profile also has zero water.
-        let ratio = if sky.water_column_m == 0.0 {
-            0.0
-        } else {
-            sky.water_column_m / self.ground_water_column_m()
-        };
         let (opacity, occupations) = self
             .atmosphere()
             .layers()
@@ -274,7 +310,7 @@ impl SkyColumn {
     /// The heap bytes a column of `layers` layers keeps.
     #[must_use]
     pub const fn heap_bytes(layers: usize) -> u64 {
-        (2 * layers * size_of::<f64>()) as u64
+        (layers as u64).saturating_mul(2 * size_of::<f64>() as u64)
     }
 
     /// The zenith opacity of the whole column.
@@ -288,8 +324,15 @@ impl SkyColumn {
         let mut radiance = 0.0;
         let mut transmission = 1.0;
         for (&tau, &occupation) in self.opacity.iter().zip(&self.occupation) {
-            let layer = (-airmass * tau).exp();
-            radiance += occupation * transmission * (1.0 - layer);
+            let x = airmass * tau;
+            let (atten, layer) = if x < 0.5 {
+                let atten = -(-x).exp_m1();
+                (atten, 1.0 - atten)
+            } else {
+                let layer = (-x).exp();
+                (1.0 - layer, layer)
+            };
+            radiance += occupation * transmission * atten;
             transmission *= layer;
         }
         self.sky_coupling * (radiance + self.background * transmission)
@@ -301,7 +344,7 @@ impl SkyColumn {
     /// The caller supplies an airmass of at least one.
     #[must_use]
     pub fn trj(&self, airmass: f64) -> f64 {
-        H_OVER_K * self.frequency_ghz * self.radiance(airmass)
+        trj_from_radiance(self.frequency_ghz, self.radiance(airmass))
     }
 
     /// The sky's equivalent blackbody temperature at `airmass`, kelvin, as
@@ -309,6 +352,142 @@ impl SkyColumn {
     /// (ATM refuses one below 1).
     #[must_use]
     pub fn tebb(&self, airmass: f64) -> f64 {
-        H_OVER_K * self.frequency_ghz / (1.0 + 1.0 / self.radiance(airmass)).ln()
+        tebb_from_radiance(self.frequency_ghz, self.radiance(airmass))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AtmosphereProfile, ChannelTotals, ProfileParameters, SpectralGrid};
+
+    fn dry_profile() -> AbsorptionProfile<ChannelTotals> {
+        let atmosphere = AtmosphereProfile::new(&ProfileParameters {
+            relative_humidity_percent: 0.0,
+            ..ProfileParameters::default()
+        })
+        .expect("dry profile");
+        let mut grid = SpectralGrid::new();
+        grid.add_channels(&[90.0e9, 183.31e9], 0).expect("grid");
+        AbsorptionProfile::new_totals(atmosphere, grid)
+    }
+
+    #[test]
+    fn dry_profile_sky_temperatures_match_sky_column_and_reject_positive_water() {
+        let profile = dry_profile();
+        let zero = Sky::zenith(0.0);
+        for channel in 0..2 {
+            let column = profile.sky_column(channel, &zero).expect("dry column");
+            let tebb = profile.tebb_sky(channel, &zero).expect("dry tebb");
+            let trj = profile.trj_sky(channel, &zero).expect("dry trj");
+            assert!(tebb.is_finite() && trj.is_finite());
+            assert!((tebb / column.tebb(1.0) - 1.0).abs() < 1e-13);
+            assert!((trj / column.trj(1.0) - 1.0).abs() < 1e-13);
+        }
+        assert!(
+            profile
+                .average_tebb_sky(0, &zero)
+                .expect("avg tebb")
+                .is_finite()
+        );
+        assert!(
+            profile
+                .average_trj_sky(0, &zero)
+                .expect("avg trj")
+                .is_finite()
+        );
+
+        // Scaling a 0-water reference profile to a positive water column must error.
+        let wet = Sky::zenith(1.0e-3);
+        assert!(profile.tebb_sky(0, &wet).is_err());
+        assert!(profile.trj_sky(0, &wet).is_err());
+        assert!(profile.average_tebb_sky(0, &wet).is_err());
+        assert!(profile.average_trj_sky(0, &wet).is_err());
+        assert!(profile.sky_column(0, &wet).is_err());
+    }
+
+    #[test]
+    fn sky_validation_rejects_non_finite_and_negative_background() {
+        let atmosphere = AtmosphereProfile::new(&ProfileParameters::default()).expect("profile");
+        let profile =
+            AbsorptionProfile::new_totals(atmosphere, SpectralGrid::single(230.0e9).expect("grid"));
+        let good = Sky::zenith(1.0e-3);
+        for bad in [
+            Sky {
+                water_column_m: f64::INFINITY,
+                ..good
+            },
+            Sky {
+                airmass: f64::INFINITY,
+                ..good
+            },
+            Sky {
+                background_temperature_k: f64::NAN,
+                ..good
+            },
+            Sky {
+                background_temperature_k: f64::INFINITY,
+                ..good
+            },
+            Sky {
+                background_temperature_k: -1.0,
+                ..good
+            },
+            Sky {
+                sky_coupling: f64::NAN,
+                ..good
+            },
+            Sky {
+                sky_coupling: f64::INFINITY,
+                ..good
+            },
+        ] {
+            assert!(profile.tebb_sky(0, &bad).is_err(), "{bad:?}");
+            assert!(profile.trj_sky(0, &bad).is_err(), "{bad:?}");
+            assert!(profile.average_tebb_sky(0, &bad).is_err(), "{bad:?}");
+            assert!(profile.average_trj_sky(0, &bad).is_err(), "{bad:?}");
+        }
+
+        // 0 K background and 0 K spillover are physically valid finite limits.
+        let cold = Sky {
+            background_temperature_k: 0.0,
+            spill_temperature_k: 0.0,
+            ..good
+        };
+        assert!(
+            profile
+                .tebb_sky(0, &cold)
+                .expect("0 K bg/spill")
+                .is_finite()
+        );
+    }
+
+    #[test]
+    fn low_frequency_planck_roundtrip_avoids_cancellation() {
+        // Zero-layer atmosphere: sky temperature must equal background temperature
+        // even at 1 kHz (where h*nu/kT ~ 1.76e-8 would cancel severely in exp()-1).
+        let atmosphere = AtmosphereProfile::new(&ProfileParameters {
+            altitude_m: 5_000.0,
+            top_altitude_km: 5.001,
+            ..ProfileParameters::default()
+        })
+        .expect("zero-layer profile");
+        let grid = SpectralGrid::single(1_000.0).expect("1 kHz");
+        let profile = AbsorptionProfile::new_totals(atmosphere, grid);
+        let sky = Sky::zenith(0.0);
+        let tebb = profile.tebb_sky(0, &sky).expect("tebb");
+        assert!(
+            (tebb / sky.background_temperature_k - 1.0).abs() < 1e-13,
+            "1 kHz tebb={tebb} vs {}",
+            sky.background_temperature_k
+        );
+        let col = profile.sky_column(0, &sky).expect("col");
+        assert!((col.tebb(1.0) / sky.background_temperature_k - 1.0).abs() < 1e-13);
+    }
+
+    #[test]
+    fn sky_column_heap_bytes_saturates() {
+        assert_eq!(SkyColumn::heap_bytes(0), 0);
+        assert_eq!(SkyColumn::heap_bytes(usize::MAX), u64::MAX);
     }
 }
