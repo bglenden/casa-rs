@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use casa_core::quanta::time::utc_now_iso8601;
 use casa_ms::observation_io::creation::{
-    CreationInput, Ledger, Loss, Replacement, catalogue_bytes, grid_bytes, lockstep, losses,
-    merge_bound, name_msv4_entities, pointing_plan,
+    CreationInput, Ledger, Loss, Msv4Replacement, Stage, catalogue_bytes, grid_bytes, lockstep,
+    losses, merge_bound, name_msv4_entities, pointing_plan,
 };
 use casa_ms::observation_io::{
     Msv2Observation, Msv4Codec, Msv4Observation, Msv4ProcessingSetWriter, Msv4StorageOptions,
@@ -21,7 +21,7 @@ use casa_ms::observation_io::{
 use casa_observation::{
     AntennaId, AntennaPointing, Catalogue, FieldId, MergeTolerance, Observation, ObservationError,
     ObservationId, PartitionEntry, PartitionId, Roles, ScanEntry, ScanId, TimeBaselineGrid,
-    VisibilityUnits, merge,
+    VisibilityUnits, WindowId, merge,
 };
 use casa_tables::Table;
 
@@ -109,6 +109,7 @@ struct IncomingSession {
 
 pub(super) fn write_msv4(
     request: &ConcatRequest,
+    concatvis: &Path,
     raw_inputs: Vec<CreationInput>,
     existing_output: Option<PathBuf>,
     tolerance: MergeTolerance,
@@ -116,13 +117,8 @@ pub(super) fn write_msv4(
 ) -> Result<ConcatReport, ObservationError> {
     let replacing = existing_output
         .as_deref()
-        .map(|_| Replacement::hold(&request.concatvis))
+        .map(|_| Msv4Replacement::hold(concatvis))
         .transpose()?;
-    let target = if replacing.is_some() {
-        unused_sibling(&request.concatvis)?
-    } else {
-        request.concatvis.clone()
-    };
 
     let mut ledger = Ledger::new(memory_bytes);
     let opened = open_and_order_inputs(raw_inputs, existing_output, &mut ledger)?;
@@ -136,7 +132,7 @@ pub(super) fn write_msv4(
         .saturating_add(scan_offsets_bound(&opened))
         .saturating_add(output_extra_bound(&opened));
     ledger.admit("the MSv4 concat output plan", plan_bound)?;
-    let plan = build_output_plan(&opened, &request.concatvis, tolerance)?;
+    let plan = build_output_plan(&opened, concatvis, tolerance)?;
     ledger.trim(
         "the MSv4 concat output plan",
         plan_bound,
@@ -170,26 +166,31 @@ pub(super) fn write_msv4(
         &mut ledger,
     )?;
 
+    let stage = replacing
+        .as_ref()
+        .map(|_| Stage::reserve(concatvis, "concat"))
+        .transpose()?;
+    let target = stage.as_ref().map_or(concatvis, Stage::path);
+
     let creator = format!("casa-rs concat {}", env!("CARGO_PKG_VERSION"));
     let creation_date = utc_now_iso8601();
-    let set = Msv4ProcessingSetWriter::create(&target)?;
     let mut total_batches = 0usize;
     let mut total_samples = 0usize;
     let mut total_rows = 0usize;
 
     let write_result =
         (|| -> Result<(), ObservationError> {
+            let set = Msv4ProcessingSetWriter::create(target)?;
             for (spec, part_plan) in plan.partitions.iter().zip(&partition_plans) {
                 let src = &opened[spec.input_index];
                 let obs = src.observation.as_obs();
                 let merged_map = &plan.merged_inputs[spec.input_index];
                 let in_cat = src.catalogue.as_ref();
                 let in_entry = in_cat.partition(spec.input_partition);
-                let first_group = &in_entry
-                    .data_groups
+                let first_group = part_plan
+                    .read_groups
                     .first()
-                    .ok_or_else(|| invalid("concat input partition has no data group"))?
-                    .name;
+                    .ok_or_else(|| invalid("concat input partition has no data group"))?;
                 let in_grid_bound = grid_bytes(part_plan.extents[0], part_plan.extents[1]);
                 let in_grid = ledger.during("an input partition's grid", in_grid_bound, |_| {
                     obs.grid(spec.input_partition, first_group)
@@ -245,7 +246,7 @@ pub(super) fn write_msv4(
                     );
                     ledger.during("MSv4 concat pointing write", pointing_ws, |_| {
                         series.antennas =
-                            remap_pointing_antennas(series.antennas, &merged_map.antennas);
+                            remap_pointing_antennas(series.antennas, &merged_map.antennas)?;
                         writer.write_pointing(out_catalogue.as_ref(), &series)
                     })?;
                 }
@@ -288,17 +289,24 @@ pub(super) fn write_msv4(
             Ok(())
         })();
 
+    // Release input directory handles before exchanging and removing the replaced store.
+    drop(pointings);
+    drop(opened);
+
     if let Err(err) = write_result {
-        if replacing.is_some() {
-            let _ = std::fs::remove_dir_all(&target);
+        if let Some(stage) = stage {
+            stage.remove();
         }
         return Err(err);
     }
 
-    if let Some(replacement) = replacing
-        && let Some(leftover) = replacement.publish(&target)?
+    if let (Some(replacement), Some(stage)) = (replacing, stage)
+        && let Some(leftover) = replacement.publish(stage)?
     {
-        let _ = std::fs::remove_dir_all(leftover);
+        losses.push(format!(
+            "previous output retained at {}",
+            leftover.display()
+        ));
     }
 
     Ok(ConcatReport {
@@ -528,6 +536,9 @@ fn preflight_partitions(
         if extents[0] == 0 {
             return Err(invalid("concat input partition has no integrations"));
         }
+        if extents[1] == 0 || extents[2] == 0 || extents[3] == 0 {
+            return Err(invalid("concat input partition has an empty axis"));
+        }
         let chunks = resolved_xradio_chunks(extents);
         let registry_added = if seen_windows.insert(out_entry.spectral_window.clone()) {
             registry_window_bytes(out_entry)
@@ -643,6 +654,7 @@ fn build_output_plan(
 
     let mut out_scans: Vec<ScanEntry> = Vec::new();
     let mut scan_lookup: BTreeMap<(i32, Vec<String>), ScanId> = BTreeMap::new();
+    let mut canonical_windows: BTreeMap<WindowId, (Vec<f64>, Vec<f64>)> = BTreeMap::new();
     let mut out_partitions: Vec<PartitionEntry> = Vec::with_capacity(total_partitions);
     let mut specs = Vec::with_capacity(total_partitions);
     let mut counter = 0usize;
@@ -651,15 +663,23 @@ fn build_output_plan(
         let map = &merged.inputs[input_index];
         let cat = input.catalogue.as_ref();
         for id in cat.partition_ids() {
-            let offset = scan_offsets[input_index][cat.partition(id).observation.0 as usize];
+            let obs_idx = cat.partition(id).observation.0 as usize;
+            let offset = *scan_offsets[input_index]
+                .get(obs_idx)
+                .ok_or_else(|| invalid("partition observation ID out of range"))?;
+            let out_pid = PartitionId(
+                u32::try_from(out_partitions.len())
+                    .map_err(|_| invalid("output partition count overflows u32"))?,
+            );
             let (part_entry, spec) = convert_partition_entry(PartitionConvertCtx {
                 input_index,
                 id,
-                out_pid: PartitionId(out_partitions.len() as u32),
+                out_pid,
                 cat,
                 map,
                 offset,
                 window_names: &window_names,
+                canonical_windows: &mut canonical_windows,
                 groups: &groups,
                 stem: &stem,
                 counter,
@@ -676,7 +696,10 @@ fn build_output_plan(
 
     // Ensure every merged window whose partitions share a name has consistent reference frequency.
     for partition in &mut out_partitions {
-        let window = &mut merged.windows[partition.window.0 as usize];
+        let window = merged
+            .windows
+            .get_mut(partition.window.0 as usize)
+            .ok_or_else(|| invalid("merged window ID out of range"))?;
         window.name = partition.spectral_window.clone();
     }
 
@@ -711,6 +734,7 @@ struct PartitionConvertCtx<'a> {
     map: &'a casa_observation::InputMap,
     offset: i32,
     window_names: &'a [String],
+    canonical_windows: &'a mut BTreeMap<WindowId, (Vec<f64>, Vec<f64>)>,
     groups: &'a [String],
     stem: &'a str,
     counter: usize,
@@ -720,18 +744,38 @@ struct PartitionConvertCtx<'a> {
     losses: &'a mut Vec<String>,
 }
 
+fn checked_get<T: Copy>(slice: &[T], index: usize, what: &str) -> Result<T, ObservationError> {
+    slice
+        .get(index)
+        .copied()
+        .ok_or_else(|| invalid(format!("{what} index {index} is out of range")))
+}
+
+fn checked_scan(base: Option<i32>, offset: i32) -> Result<i32, ObservationError> {
+    let number =
+        base.ok_or_else(|| invalid("a scan without a casacore number cannot be offset in concat"))?;
+    number
+        .checked_add(offset)
+        .ok_or_else(|| invalid("offset scan number overflows i32"))
+}
+
 fn convert_partition_entry(
     ctx: PartitionConvertCtx<'_>,
 ) -> Result<(PartitionEntry, PartitionSpec), ObservationError> {
     let entry = ctx.cat.partition(ctx.id);
-    let merged_window = ctx.map.windows[entry.window.0 as usize];
+    if entry.data_group("base").is_none() {
+        return Err(invalid("concat input partition lacks base data group"));
+    }
+    let merged_window = checked_get(&ctx.map.windows, entry.window.0 as usize, "window")?;
 
     let mut part_scans = Vec::new();
     for &scan_id in &entry.scans {
-        let orig = &ctx.cat.scans[scan_id.0 as usize];
-        let num = orig.number.ok_or_else(|| {
-            invalid("a scan without a casacore number cannot be offset in concat")
-        })? + ctx.offset;
+        let orig = ctx
+            .cat
+            .scans
+            .get(scan_id.0 as usize)
+            .ok_or_else(|| invalid("partition scan ID is out of range"))?;
+        let num = checked_scan(orig.number, ctx.offset)?;
         let intents = scan_intents_key(orig, entry);
         let key = (num, intents.clone());
         let out_scan_id = *ctx.scan_lookup.entry(key).or_insert_with(|| {
@@ -752,8 +796,8 @@ fn convert_partition_entry(
     let mut fields: Vec<FieldId> = entry
         .fields
         .iter()
-        .map(|f| ctx.map.fields[f.0 as usize])
-        .collect();
+        .map(|f| checked_get(&ctx.map.fields, f.0 as usize, "field"))
+        .collect::<Result<_, _>>()?;
     fields.sort_unstable();
     fields.dedup();
 
@@ -761,8 +805,8 @@ fn convert_partition_entry(
         .baselines
         .iter()
         .map(|b| {
-            let a1 = ctx.map.antennas[b.antenna1.0 as usize];
-            let a2 = ctx.map.antennas[b.antenna2.0 as usize];
+            let a1 = checked_get(&ctx.map.antennas, b.antenna1.0 as usize, "antenna")?;
+            let a2 = checked_get(&ctx.map.antennas, b.antenna2.0 as usize, "antenna")?;
             if a1 > a2 {
                 return Err(ObservationError::Unsupported {
                     what: "combining a baseline whose antennas the merge puts in the other order",
@@ -778,13 +822,18 @@ fn convert_partition_entry(
     let receptors = entry
         .receptors
         .iter()
-        .map(|(a, r)| (ctx.map.antennas[a.0 as usize], r.clone()))
-        .collect();
+        .map(|(a, r)| {
+            Ok((
+                checked_get(&ctx.map.antennas, a.0 as usize, "antenna")?,
+                r.clone(),
+            ))
+        })
+        .collect::<Result<_, ObservationError>>()?;
     let states = entry
         .states
         .iter()
-        .map(|s| ctx.map.states[s.0 as usize])
-        .collect();
+        .map(|s| checked_get(&ctx.map.states, s.0 as usize, "state"))
+        .collect::<Result<_, _>>()?;
 
     let (_, initial) = entry
         .initialization_group()
@@ -796,30 +845,59 @@ fn convert_partition_entry(
             // The dataset writer checks that all groups share flags, weights
             // and UVW. Only a group we synthesize inherits those roles.
             if let Some((_, existing)) = entry.data_group(group) {
-                return existing.clone();
+                return Ok(existing.clone());
             }
             let mut generated = initial.clone();
             generated.name.clone_from(group);
             let reason = if group == "corrected" {
                 "corrected data group of an input without it (base is written)"
-            } else {
+            } else if group == "model" {
                 generated.units = VisibilityUnits::Jansky;
                 "model data group of an input without it (CASA initial model is written)"
+            } else {
+                return Err(invalid(format!(
+                    "concat input partition lacks required data group {group}"
+                )));
             };
             ctx.losses.push(Loss::Defaulted(reason.into()).to_string());
-            generated
+            Ok(generated)
         })
-        .collect();
+        .collect::<Result<Vec<_>, ObservationError>>()?;
 
-    let spw_name = ctx.window_names[merged_window.0 as usize].clone();
+    let spw_name = ctx
+        .window_names
+        .get(merged_window.0 as usize)
+        .ok_or_else(|| invalid("merged window name index is out of range"))?
+        .clone();
+    // Canonicalize merged-window channel coordinates to the first contributor so
+    // inputs matched within freqtol share identical MSv4 window metadata.
+    let (frequencies_hz, channel_widths_hz) = ctx
+        .canonical_windows
+        .entry(merged_window)
+        .or_insert_with(|| {
+            (
+                entry.frequencies_hz.clone(),
+                entry.channel_widths_hz.clone(),
+            )
+        })
+        .clone();
+    let observation = checked_get(
+        &ctx.map.observations,
+        entry.observation.0 as usize,
+        "observation",
+    )?;
+    let processor = entry
+        .processor
+        .map(|p| checked_get(&ctx.map.processors, p.0 as usize, "processor"))
+        .transpose()?;
     let out_entry = PartitionEntry {
         window: merged_window,
         spectral_window: spw_name,
-        observation: ctx.map.observations[entry.observation.0 as usize],
+        observation,
         feeds: entry.feeds,
-        processor: entry.processor.map(|p| ctx.map.processors[p.0 as usize]),
-        frequencies_hz: entry.frequencies_hz.clone(),
-        channel_widths_hz: entry.channel_widths_hz.clone(),
+        processor,
+        frequencies_hz,
+        channel_widths_hz,
         frequency_frame: entry.frequency_frame,
         time_scale: entry.time_scale,
         time_origin: entry.time_origin,
@@ -846,7 +924,7 @@ fn convert_partition_entry(
 }
 
 fn unique_window_names(windows: &[casa_observation::WindowEntry]) -> Vec<String> {
-    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut used: BTreeSet<String> = BTreeSet::new();
     let mut names = Vec::with_capacity(windows.len());
     for (idx, w) in windows.iter().enumerate() {
         let base = if w.name.is_empty() {
@@ -854,15 +932,25 @@ fn unique_window_names(windows: &[casa_observation::WindowEntry]) -> Vec<String>
         } else {
             w.name.clone()
         };
-        let count = seen.entry(base.clone()).or_default();
-        if *count == 0 {
-            names.push(base);
+        let chosen = if used.insert(base.clone()) {
+            base
         } else {
-            names.push(format!("{base}_{idx}"));
-        }
-        *count += 1;
+            let mut suffix = idx;
+            loop {
+                let candidate = format!("{base}_{suffix}");
+                if used.insert(candidate.clone()) {
+                    break candidate;
+                }
+                suffix += 1;
+            }
+        };
+        names.push(chosen);
     }
     names
+}
+
+fn clamped_scan_offset(offset: i64) -> i32 {
+    offset.clamp(0, i64::from(i32::MAX)) as i32
 }
 
 fn compute_scan_offsets(
@@ -876,11 +964,19 @@ fn compute_scan_offsets(
         let map = &merged.inputs[index];
         let mut own: Vec<Option<[i32; 2]>> = vec![None; catalogue.observations.len()];
         for entry in &catalogue.partitions {
+            let obs_idx = entry.observation.0 as usize;
+            let range = own
+                .get_mut(obs_idx)
+                .ok_or_else(|| invalid("partition observation ID is out of range"))?;
             for scan in &entry.scans {
-                let number = catalogue.scans[scan.0 as usize].number.ok_or_else(|| {
-                    invalid("a scan without a casacore number cannot be offset in concat")
-                })?;
-                let range = &mut own[entry.observation.0 as usize];
+                let number = catalogue
+                    .scans
+                    .get(scan.0 as usize)
+                    .ok_or_else(|| invalid("partition scan ID is out of range"))?
+                    .number
+                    .ok_or_else(|| {
+                        invalid("a scan without a casacore number cannot be offset in concat")
+                    })?;
                 *range = Some(range.map_or([number, number], |[low, high]| {
                     [low.min(number), high.max(number)]
                 }));
@@ -896,21 +992,36 @@ fn compute_scan_offsets(
                 .min()
                 .unwrap_or(0);
             let incoming: Vec<IncomingSession> = (0..own.len())
-                .map(|session| IncomingSession {
-                    own: session as i32,
-                    written: map.observations[session].0 as i32,
-                    counterpart: map.counterparts[session],
+                .map(|session| {
+                    let own_id = i32::try_from(session)
+                        .map_err(|_| invalid("observation session index overflows i32"))?;
+                    let written_obs = checked_get(&map.observations, session, "observation")?;
+                    let written = i32::try_from(written_obs.0)
+                        .map_err(|_| invalid("merged observation ID overflows i32"))?;
+                    let counterpart = checked_get(&map.counterparts, session, "counterpart")?;
+                    Ok(IncomingSession {
+                        own: own_id,
+                        written,
+                        counterpart,
+                    })
                 })
-                .collect();
+                .collect::<Result<_, ObservationError>>()?;
             offsets_for_input(&destination, &incoming, smallest)
         };
         for session in &input.appearance {
             let session = session.0 as usize;
-            let Some([low, high]) = own[session] else {
+            let Some([low, high]) = own.get(session).copied().flatten() else {
                 continue;
             };
-            let written = map.observations[session].0 as i32;
-            let range = [low + offset[session], high + offset[session]];
+            let written = i32::try_from(checked_get(&map.observations, session, "observation")?.0)
+                .map_err(|_| invalid("merged observation ID overflows i32"))?;
+            let shift = checked_get(&offset, session, "scan offset")?;
+            let range = [
+                low.checked_add(shift)
+                    .ok_or_else(|| invalid("offset scan number overflows i32"))?,
+                high.checked_add(shift)
+                    .ok_or_else(|| invalid("offset scan number overflows i32"))?,
+            ];
             match destination.iter_mut().find(|known| known.id == written) {
                 Some(known) => {
                     known.scans = [known.scans[0].min(range[0]), known.scans[1].max(range[1])];
@@ -935,8 +1046,8 @@ fn offsets_for_input(
         .iter()
         .map(|session| session.scans[1])
         .fold(0, i32::max);
-    let default = (largest + 1 - smallest).max(0);
-    let matched: Vec<i32> = incoming
+    let default = clamped_scan_offset(i64::from(largest) + 1 - i64::from(smallest));
+    let matched: BTreeSet<i32> = incoming
         .iter()
         .filter(|session| session.counterpart)
         .map(|session| session.written)
@@ -944,11 +1055,11 @@ fn offsets_for_input(
     let mut by_id = BTreeMap::new();
     for (index, session) in destination.iter().enumerate() {
         let offset = if index != 0 && matched.contains(&session.id) {
-            destination[index - 1].scans[1] + 1 - smallest
+            i64::from(destination[index - 1].scans[1]) + 1 - i64::from(smallest)
         } else {
-            session.scans[0] - 1
+            i64::from(session.scans[0]) - 1
         };
-        by_id.insert(session.id, offset.max(0));
+        by_id.insert(session.id, clamped_scan_offset(offset));
     }
     incoming
         .iter()
@@ -998,22 +1109,27 @@ fn remap_grid(
     let baselines = in_grid
         .baselines
         .iter()
-        .map(|b| casa_observation::OrderedBaseline {
-            antenna1: map.antennas[b.antenna1.0 as usize],
-            antenna2: map.antennas[b.antenna2.0 as usize],
+        .map(|b| {
+            Ok(casa_observation::OrderedBaseline {
+                antenna1: checked_get(&map.antennas, b.antenna1.0 as usize, "antenna")?,
+                antenna2: checked_get(&map.antennas, b.antenna2.0 as usize, "antenna")?,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, ObservationError>>()?;
     let field_per_time = in_grid
         .field_per_time
         .iter()
-        .map(|f| map.fields[f.0 as usize])
-        .collect();
+        .map(|f| checked_get(&map.fields, f.0 as usize, "field"))
+        .collect::<Result<Vec<_>, _>>()?;
     let scan_per_time = in_grid
         .scan_per_time
         .iter()
         .map(|s| {
-            let orig = &in_cat.scans[s.0 as usize];
-            let num = orig.number.expect("checked scan number") + scan_offset;
+            let orig = in_cat
+                .scans
+                .get(s.0 as usize)
+                .ok_or_else(|| invalid("grid scan ID is out of range"))?;
+            let num = checked_scan(orig.number, scan_offset)?;
             let key = (num, scan_intents_key(orig, in_entry));
             scan_lookup
                 .get(&key)
@@ -1035,10 +1151,10 @@ fn remap_grid(
 fn remap_pointing_antennas(
     antennas: BTreeMap<AntennaId, AntennaPointing>,
     map: &[AntennaId],
-) -> BTreeMap<AntennaId, AntennaPointing> {
+) -> Result<BTreeMap<AntennaId, AntennaPointing>, ObservationError> {
     antennas
         .into_iter()
-        .map(|(id, samples)| (map[id.0 as usize], samples))
+        .map(|(id, samples)| Ok((checked_get(map, id.0 as usize, "antenna")?, samples)))
         .collect()
 }
 
@@ -1046,12 +1162,13 @@ fn partition_read_groups(
     in_entry: &PartitionEntry,
     groups: &[String],
 ) -> Result<Vec<String>, ObservationError> {
+    if in_entry.data_group("base").is_none() {
+        return Err(invalid("concat input partition lacks base data group"));
+    }
     let mut read = Vec::new();
     for group in groups {
         if in_entry.data_group(group).is_some() {
             read.push(group.clone());
-        } else if group == "corrected" && in_entry.data_group("base").is_none() {
-            return Err(invalid("concat input partition lacks base data group"));
         }
     }
     if read.is_empty() {
@@ -1062,15 +1179,232 @@ fn partition_read_groups(
     Ok(read)
 }
 
-fn unused_sibling(path: &Path) -> Result<PathBuf, ObservationError> {
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .ok_or_else(|| invalid(format!("concatvis {} names no file", path.display())))?;
-    let parent = path.parent().unwrap_or_else(|| Path::new(""));
-    let pid = std::process::id();
-    (0..1000)
-        .map(|n| parent.join(format!(".{name}.concat-{pid}-{n}")))
-        .find(|candidate| std::fs::symlink_metadata(candidate).is_err())
-        .ok_or_else(|| invalid(format!("no unused staging name beside {}", path.display())))
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::measures::direction::DirectionRef;
+    use casa_core::measures::frequency::FrequencyRef;
+    use casa_core::measures::{EpochRef, MjdHighPrec};
+    use casa_observation::{DataGroupEntry, UvwFrame, WindowEntry};
+
+    fn window(name: &str) -> WindowEntry {
+        WindowEntry {
+            name: name.into(),
+            ..WindowEntry::default()
+        }
+    }
+
+    #[test]
+    fn unique_window_names_avoids_suffix_collisions() {
+        let names = unique_window_names(&[window(""), window("spw_0"), window("spw_0_1")]);
+        let unique: BTreeSet<&String> = names.iter().collect();
+        assert_eq!(unique.len(), 3, "colliding window names: {names:?}");
+
+        let names2 = unique_window_names(&[window("spw"), window("spw_2"), window("spw")]);
+        let unique2: BTreeSet<&String> = names2.iter().collect();
+        assert_eq!(unique2.len(), 3, "colliding window names: {names2:?}");
+    }
+
+    #[test]
+    fn offsets_for_input_clamps_extreme_scan_bounds_without_overflow() {
+        let min_dest = [ScanSession {
+            id: 0,
+            scans: [i32::MIN, 5],
+        }];
+        assert_eq!(
+            offsets_for_input(
+                &min_dest,
+                &[IncomingSession {
+                    own: 1,
+                    written: 0,
+                    counterpart: true,
+                }],
+                1
+            ),
+            vec![0]
+        );
+        let max_dest = [
+            ScanSession {
+                id: 0,
+                scans: [1, i32::MAX],
+            },
+            ScanSession {
+                id: 1,
+                scans: [1, 2],
+            },
+        ];
+        assert_eq!(
+            offsets_for_input(
+                &max_dest,
+                &[
+                    IncomingSession {
+                        own: 0,
+                        written: 1,
+                        counterpart: true,
+                    },
+                    IncomingSession {
+                        own: 0,
+                        written: 2,
+                        counterpart: false,
+                    },
+                ],
+                i32::MIN
+            ),
+            vec![i32::MAX, i32::MAX]
+        );
+    }
+
+    #[test]
+    fn partition_read_groups_rejects_missing_base_even_when_corrected_exists() {
+        let entry = PartitionEntry {
+            window: WindowId(0),
+            spectral_window: "spw_0".into(),
+            observation: ObservationId(0),
+            feeds: None,
+            processor: None,
+            frequencies_hz: vec![1.0e9],
+            channel_widths_hz: vec![1.0e6],
+            frequency_frame: FrequencyRef::TOPO,
+            time_scale: EpochRef::UTC,
+            time_origin: MjdHighPrec::new(0.0, 0.0),
+            baselines: vec![],
+            correlations: vec![],
+            receptors: BTreeMap::new(),
+            fields: vec![],
+            scans: vec![],
+            states: vec![],
+            data_groups: vec![DataGroupEntry {
+                name: "corrected".into(),
+                visibilities: "VISIBILITY_CORRECTED".into(),
+                flags: "FLAG".into(),
+                weights: "WEIGHT".into(),
+                uvw: "UVW".into(),
+                units: VisibilityUnits::Jansky,
+                uvw_frame: UvwFrame {
+                    effective: DirectionRef::J2000,
+                    stored_label: None,
+                },
+            }],
+            intents: vec![],
+        };
+        let err = partition_read_groups(&entry, &["base".into(), "corrected".into()])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("lacks base data group"), "{err}");
+    }
+
+    #[test]
+    fn msv4_concat_merges_windows_shifted_within_freqtol_without_registry_conflict() {
+        use casa_core::{ArrayValue, ScalarValue, Value};
+        use casa_ms::MeasurementSet;
+        use casa_tables::{RowRange, TableOptions};
+
+        let root = tempfile::tempdir().unwrap();
+        let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../casacore/casa-ms/tests/fixtures/ms_trial/ms_trial.ms.tgz");
+        let a_dir = root.path().join("a");
+        let b_dir = root.path().join("b");
+        std::fs::create_dir_all(&a_dir).unwrap();
+        std::fs::create_dir_all(&b_dir).unwrap();
+        for dir in [&a_dir, &b_dir] {
+            tar::Archive::new(flate2::read::GzDecoder::new(
+                std::fs::File::open(&archive).unwrap(),
+            ))
+            .unpack(dir)
+            .unwrap();
+        }
+        let a = a_dir.join("ms_trial.ms");
+        let b = b_dir.join("ms_trial.ms");
+
+        // Shift b's times by +3600s and channel frequencies by +0.25 Hz (within 1 Hz freqtol).
+        let expected_freqs: Vec<f64> = {
+            let spw = Table::open(TableOptions::new(a.join("SPECTRAL_WINDOW"))).unwrap();
+            match spw
+                .cell_accessor(0, "CHAN_FREQ")
+                .unwrap()
+                .array()
+                .unwrap()
+                .clone()
+            {
+                ArrayValue::Float64(arr) => arr.into_raw_vec_and_offset().0,
+                other => panic!("expected Float64 CHAN_FREQ, got {other:?}"),
+            }
+        };
+        {
+            let mut spw = Table::open(TableOptions::new(b.join("SPECTRAL_WINDOW"))).unwrap();
+            let mut shifted = match spw
+                .cell_accessor(0, "CHAN_FREQ")
+                .unwrap()
+                .array()
+                .unwrap()
+                .clone()
+            {
+                ArrayValue::Float64(arr) => arr,
+                other => panic!("expected Float64 CHAN_FREQ, got {other:?}"),
+            };
+            shifted.mapv_inplace(|f| f + 0.25);
+            spw.fill_column_range(
+                "CHAN_FREQ",
+                RowRange::new(0, 1),
+                Value::Array(ArrayValue::Float64(shifted)),
+            )
+            .unwrap();
+            spw.save(TableOptions::new(b.join("SPECTRAL_WINDOW")))
+                .unwrap();
+
+            let mut ms = MeasurementSet::open(&b).unwrap();
+            let nrows = ms.main_table().row_count();
+            for row in 0..nrows {
+                let t = match ms
+                    .main_table()
+                    .cell_accessor(row, "TIME")
+                    .unwrap()
+                    .scalar()
+                    .unwrap()
+                {
+                    ScalarValue::Float64(v) => v + 3600.0,
+                    _ => panic!("expected Float64 TIME"),
+                };
+                let main = ms.main_table_mut();
+                main.fill_column_range(
+                    "TIME",
+                    RowRange::new(row, row + 1),
+                    Value::Scalar(ScalarValue::Float64(t)),
+                )
+                .unwrap();
+                main.fill_column_range(
+                    "TIME_CENTROID",
+                    RowRange::new(row, row + 1),
+                    Value::Scalar(ScalarValue::Float64(t)),
+                )
+                .unwrap();
+            }
+            ms.save().unwrap();
+        }
+
+        let out = root.path().join("merged_freqtol.ps.zarr");
+        let req = ConcatRequest {
+            vis: vec![a, b],
+            concatvis: out.clone(),
+            freqtol: serde_json::json!(""),
+            dirtol: serde_json::json!(""),
+            respectname: false,
+            timesort: false,
+            copypointing: false,
+            visweightscale: vec![],
+            forcesingleephemfield: serde_json::json!(""),
+            outformat: "msv4".into(),
+        };
+        let report = super::super::concat(&req).unwrap();
+        assert_eq!(report.rows, 240);
+        let obs = Msv4Observation::open(&out).unwrap();
+        assert_eq!(obs.catalogue().partitions.len(), 2);
+        assert_eq!(obs.catalogue().windows.len(), 1);
+        assert_eq!(
+            obs.catalogue().partitions[0].spectral_window,
+            obs.catalogue().partitions[1].spectral_window
+        );
+        assert_eq!(obs.catalogue().partitions[0].frequencies_hz, expected_freqs);
+        assert_eq!(obs.catalogue().partitions[1].frequencies_hz, expected_freqs);
+    }
 }

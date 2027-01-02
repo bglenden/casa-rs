@@ -20,7 +20,7 @@ pub(in crate::concat) fn required(
     inputs: &[CreationInput],
     ranges: &std::collections::BTreeMap<std::path::PathBuf, casa_ms::MeasurementSetTimeRange>,
 ) -> Result<bool, ObservationError> {
-    if request.forcesingleephemfield != "" {
+    if super::super::has_forced_ephem_fields(&request.forcesingleephemfield) {
         return Ok(true);
     }
     let mut previous = Vec::new();
@@ -45,7 +45,7 @@ pub(in crate::concat) fn required(
         {
             return Ok(true);
         }
-        if request.copypointing && path.join("POINTING/table.dat").is_file() {
+        if request.copypointing && path.join("POINTING").join("table.dat").is_file() {
             let pointing = held_subtable_reader(&path.join("POINTING")).map_err(storage)?;
             if pointing.row_count() > 0
                 && pointing.schema().is_some_and(|schema| {
@@ -59,7 +59,9 @@ pub(in crate::concat) fn required(
                 return Ok(true);
             }
         }
-        let range = &ranges[path];
+        let range = ranges
+            .get(path)
+            .ok_or_else(|| invalid("missing time range for physical concat input"))?;
         let names = fields
             .column_accessor("NAME")
             .and_then(|c| c.scalar_cells_owned())
@@ -156,7 +158,7 @@ impl<'a> Source<'a> {
     }
 }
 
-fn supported(name: &str) -> bool {
+pub(super) fn supported(name: &str) -> bool {
     casa_ms::observation_io::creation::is_asdm_managed_table(name)
         || matches!(
             name,
