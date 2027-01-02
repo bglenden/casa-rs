@@ -16,10 +16,12 @@
 //! MAIN by the losses' inventory.
 
 use casa_core::{ArrayValue, ScalarValue, Value};
+use casa_observation::ObservationError;
 
 use super::Loss;
 use crate::MeasurementSet;
 use crate::observation_io::msv2::catalogue::{schedule_identifiers, schedule_lines};
+use crate::observation_io::update::storage;
 use crate::schema::{SubtableId, optional_columns, required_columns};
 
 /// What the writer writes of a subtable's columns.
@@ -154,6 +156,9 @@ const WRITTEN: &[Written] = &[
 fn as_written(table: SubtableId, column: &str, value: &Value) -> bool {
     match (table, column, value) {
         (SubtableId::Observation, "SCHEDULE", Value::Array(ArrayValue::String(lines))) => {
+            if lines.ndim() != 1 {
+                return false;
+            }
             let lines: Vec<String> = lines.iter().cloned().collect();
             let (scheduling, execution) = schedule_identifiers(&lines);
             schedule_lines(scheduling.as_deref(), execution.as_deref()) == lines
@@ -163,11 +168,15 @@ fn as_written(table: SubtableId, column: &str, value: &Value) -> bool {
         }
         (SubtableId::Feed, "POL_RESPONSE", Value::Array(ArrayValue::Complex32(response))) => {
             let shape = response.shape();
-            response.indexed_iter().all(|(index, value)| {
-                let diagonal = shape.len() == 2 && index[0] == index[1];
-                let expected = if diagonal { 1.0 } else { 0.0 };
-                value.re == expected && value.im == 0.0
-            }) || response.iter().all(|value| value.norm_sqr() == 0.0)
+            let square = shape.len() == 2 && shape[0] == shape[1];
+            (square
+                && response.indexed_iter().all(|(index, value)| {
+                    let expected = if index[0] == index[1] { 1.0 } else { 0.0 };
+                    value.re == expected && value.im == 0.0
+                }))
+                || response
+                    .iter()
+                    .all(|value| value.re == 0.0 && value.im == 0.0)
         }
         _ => default(value),
     }
@@ -182,7 +191,9 @@ fn default(value: &Value) -> bool {
             ArrayValue::Int32(values) => values.iter().all(|value| *value == 0 || *value == -1),
             ArrayValue::Float32(values) => values.iter().all(|value| *value == 0.0),
             ArrayValue::Float64(values) => values.iter().all(|value| *value == 0.0),
-            ArrayValue::Complex32(values) => values.iter().all(|value| value.norm_sqr() == 0.0),
+            ArrayValue::Complex32(values) => values
+                .iter()
+                .all(|value| value.re == 0.0 && value.im == 0.0),
             ArrayValue::String(values) => values.iter().all(String::is_empty),
             // Another element type is not one MSv2's default is known for,
             // so it is not taken for one.
@@ -206,7 +217,10 @@ fn default_scalar(scalar: &ScalarValue) -> bool {
 
 /// Note in `losses` each column of `ms`'s written subtables that holds what
 /// the writer does not write.
-pub(super) fn inventory(ms: &MeasurementSet, losses: &mut Vec<Loss>) {
+pub(super) fn inventory(
+    ms: &MeasurementSet,
+    losses: &mut Vec<Loss>,
+) -> Result<(), ObservationError> {
     for written in WRITTEN {
         let Some(table) = ms.subtable(written.id) else {
             continue;
@@ -221,6 +235,7 @@ pub(super) fn inventory(ms: &MeasurementSet, losses: &mut Vec<Loss>) {
                 .any(|definition| definition.name == name)
         };
         let rows = table.row_accessor();
+        let mut checked: Vec<&str> = Vec::new();
         for column in schema.columns() {
             let name = column.name();
             if written.carried.contains(&name) {
@@ -236,17 +251,38 @@ pub(super) fn inventory(ms: &MeasurementSet, losses: &mut Vec<Loss>) {
                 }
                 continue;
             }
-            let held = (0..rows.row_count()).any(|row| {
-                rows.row(row)
-                    .ok()
-                    .and_then(|record| record.get(name))
+            checked.push(name);
+        }
+        if checked.is_empty() || rows.row_count() == 0 {
+            continue;
+        }
+        let mut held = vec![false; checked.len()];
+        let mut remaining = checked.len();
+        for row in 0..rows.row_count() {
+            let record = rows.row(row).map_err(storage)?;
+            for (name, found) in checked.iter().zip(&mut held) {
+                if *found {
+                    continue;
+                }
+                if record
+                    .get(name)
                     .is_some_and(|value| !as_written(written.id, name, value))
-            });
-            if held {
+                {
+                    *found = true;
+                    remaining -= 1;
+                }
+            }
+            if remaining == 0 {
+                break;
+            }
+        }
+        for (name, found) in checked.into_iter().zip(held) {
+            if found {
                 losses.push(Loss::Column(format!("{} {name}", written.id.name())));
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -255,7 +291,7 @@ mod tests {
     use ndarray::ArrayD;
     use num_complex::Complex32;
 
-    use super::as_written;
+    use super::{as_written, default};
     use crate::schema::SubtableId;
 
     #[test]
@@ -307,6 +343,35 @@ mod tests {
             SubtableId::Feed,
             "BEAM_ID",
             &Value::Scalar(ScalarValue::Int32(-1))
+        ));
+    }
+
+    #[test]
+    fn subnormal_complex_non_square_pol_response_and_2d_schedule_are_not_default() {
+        // |1e-25|^2 underflows f32 norm_sqr() to 0.0, but the cell is non-zero.
+        let tiny = Complex32::new(1e-25, 0.0);
+        assert_eq!(tiny.norm_sqr(), 0.0);
+        let zero = Complex32::new(0.0, 0.0);
+        let one = Complex32::new(1.0, 0.0);
+        let tiny_array = Value::Array(ArrayValue::Complex32(
+            ArrayD::from_shape_vec(vec![2, 2], vec![tiny, zero, zero, zero]).expect("shape"),
+        ));
+        assert!(!as_written(SubtableId::Feed, "POL_RESPONSE", &tiny_array));
+        assert!(!default(&tiny_array));
+
+        let non_square = Value::Array(ArrayValue::Complex32(
+            ArrayD::from_shape_vec(vec![2, 3], vec![one, zero, zero, zero, one, zero])
+                .expect("shape"),
+        ));
+        assert!(!as_written(SubtableId::Feed, "POL_RESPONSE", &non_square));
+
+        let schedule_2d = Value::Array(ArrayValue::String(
+            ArrayD::from_shape_vec(vec![1, 1], vec![String::new()]).expect("shape"),
+        ));
+        assert!(!as_written(
+            SubtableId::Observation,
+            "SCHEDULE",
+            &schedule_2d
         ));
     }
 }

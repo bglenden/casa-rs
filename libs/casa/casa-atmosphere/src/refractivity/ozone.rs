@@ -14,8 +14,8 @@ use super::tables::{
     o3, o3_16o16o17o, o3_16o16o18o, o3_16o17o16o, o3_16o18o16o, o3_v1, o3_v2, o3_v3,
 };
 use super::{
-    AirLines, Exponent, H_OVER_K, PI, PICUBE8DIV3HCESU, WindowTables, ZERO, by_pressure, window,
-    window_range,
+    AirLines, Exponent, H_OVER_K, PI, PICUBE8DIV3HCESU, WindowTables, ZERO, by_pressure,
+    frequency_bin, window, window_range,
 };
 use num_complex::Complex64;
 
@@ -36,55 +36,65 @@ fn isotope_scaled(sum: Complex64, nu: f64, tt: f64, q: f64) -> Complex64 {
 /// Unlike every other catalogue, ATM takes this one's window table entries
 /// as 0-based line indices at the frequency bin itself (no `− 1` and no
 /// neighbouring bins).
-pub(super) fn o3(tt: f64, pp: f64, nu: f64, vp: usize) -> Complex64 {
-    let mut sum = ZERO;
-    if nu < 1599.999 {
-        let (starts, ends): WindowTables<'_> = by_pressure(
-            pp,
-            (&o3::INI1[..], &o3::IFIN1[..]),
-            (&o3::INI2[..], &o3::IFIN2[..]),
-            (&o3::INI3[..], &o3::IFIN3[..]),
-        );
-        let bin = vp.min(ends.len() - 1);
-        if let Some(range) = window_range(i64::from(starts[bin]), i64::from(ends[bin])) {
-            let lines = AirLines {
-                frequency: &o3::FRE,
-                intensity: &o3::FLIN,
-                energy: &o3::EL,
-                broadening: &o3::BRDO3AIR,
-                exponent: Exponent::PerLine(&o3::TEXPO3),
-            };
-            sum = lines.sum(nu, tt, pp, 48.0, range);
-        }
+pub(super) fn o3(tt: f64, pp: f64, nu: f64) -> Complex64 {
+    if nu >= 1599.999 {
+        return ZERO;
     }
-    main_scaled(sum, nu, tt, 0.649698902072 * tt * tt.sqrt())
+    let (starts, ends) = by_pressure(
+        pp,
+        (&o3::INI1, &o3::IFIN1),
+        (&o3::INI2, &o3::IFIN2),
+        (&o3::INI3, &o3::IFIN3),
+    );
+    let bin = frequency_bin(nu).min(ends.len() - 1);
+    let Some(range) = window_range(i64::from(starts[bin]), i64::from(ends[bin])) else {
+        return ZERO;
+    };
+    let lines = AirLines {
+        frequency: &o3::FRE,
+        intensity: &o3::FLIN,
+        energy: &o3::EL,
+        broadening: &o3::BRDO3AIR,
+        exponent: Exponent::PerLine(&o3::TEXPO3),
+    };
+    main_scaled(
+        lines.sum(nu, tt, pp, 48.0, range),
+        nu,
+        tt,
+        0.649698902072 * tt * tt.sqrt(),
+    )
 }
 
 /// (16)O3 in the ν1 state (source 18), below 999.99 GHz.
-pub(super) fn o3_nu1(tt: f64, pp: f64, nu: f64, vp: usize) -> Complex64 {
-    let mut sum = ZERO;
-    if nu < 999.99
-        && let Some(range) = window(vp, 2, (&o3_v1::INI1, &o3_v1::IFIN1))
-    {
-        let lines = AirLines {
-            frequency: &o3_v1::FRE,
-            intensity: &o3_v1::FLIN,
-            energy: &o3_v1::EL,
-            broadening: &o3_v1::BRDO3AIR,
-            exponent: Exponent::PerLine(&o3_v1::TEXPO3),
-        };
-        sum = lines.sum(nu, tt, pp, 48.0, range);
+pub(super) fn o3_nu1(tt: f64, pp: f64, nu: f64) -> Complex64 {
+    if nu >= 999.99 {
+        return ZERO;
     }
-    main_scaled(sum, nu, tt, 0.6531261 * tt * tt.sqrt())
+    let Some(range) = window(frequency_bin(nu), 2, (&o3_v1::INI1, &o3_v1::IFIN1)) else {
+        return ZERO;
+    };
+    let lines = AirLines {
+        frequency: &o3_v1::FRE,
+        intensity: &o3_v1::FLIN,
+        energy: &o3_v1::EL,
+        broadening: &o3_v1::BRDO3AIR,
+        exponent: Exponent::PerLine(&o3_v1::TEXPO3),
+    };
+    main_scaled(
+        lines.sum(nu, tt, pp, 48.0, range),
+        nu,
+        tt,
+        0.6531261 * tt * tt.sqrt(),
+    )
 }
 
 /// (16)O3 in the ν2 state (source 17), up to 999.9 GHz. ATM's window for
 /// this state spans four bins either side.
-pub(super) fn o3_nu2(tt: f64, pp: f64, nu: f64, vp: usize) -> Complex64 {
+pub(super) fn o3_nu2(tt: f64, pp: f64, nu: f64) -> Complex64 {
     if nu > 999.9 {
         return ZERO;
     }
-    let Some(range) = window(vp, 4, (&o3_v2::INI1, &o3_v2::IFIN1)) else {
+    let Some(range) = window(frequency_bin(nu), 4, (&o3_v2::INI1, &o3_v2::IFIN1)) else {
         return ZERO;
     };
     let lines = AirLines {
@@ -103,11 +113,11 @@ pub(super) fn o3_nu2(tt: f64, pp: f64, nu: f64, vp: usize) -> Complex64 {
 }
 
 /// (16)O3 in the ν3 state (source 19), up to 999.9 GHz.
-pub(super) fn o3_nu3(tt: f64, pp: f64, nu: f64, vp: usize) -> Complex64 {
+pub(super) fn o3_nu3(tt: f64, pp: f64, nu: f64) -> Complex64 {
     if nu > 999.9 {
         return ZERO;
     }
-    let Some(range) = window(vp, 2, (&o3_v3::INI1, &o3_v3::IFIN1)) else {
+    let Some(range) = window(frequency_bin(nu), 2, (&o3_v3::INI1, &o3_v3::IFIN1)) else {
         return ZERO;
     };
     let lines = AirLines {
@@ -136,12 +146,12 @@ struct Isotopologue<'a> {
 impl Isotopologue<'_> {
     /// ATM's isotopologue sum: up to 999.9 GHz, with pressure-dependent
     /// windows two bins either side.
-    fn refractivity(&self, tt: f64, pp: f64, nu: f64, vp: usize) -> Complex64 {
+    fn refractivity(&self, tt: f64, pp: f64, nu: f64) -> Complex64 {
         if nu > 999.9 {
             return ZERO;
         }
         let [high, mid, low] = self.tables;
-        let Some(range) = window(vp, 2, by_pressure(pp, high, mid, low)) else {
+        let Some(range) = window(frequency_bin(nu), 2, by_pressure(pp, high, mid, low)) else {
             return ZERO;
         };
         let q = self.q_per_t15 * tt * tt.sqrt();
@@ -150,7 +160,7 @@ impl Isotopologue<'_> {
 }
 
 /// (16)O(16)O(18)O (source 20).
-pub(super) fn o3_668(tt: f64, pp: f64, nu: f64, vp: usize) -> Complex64 {
+pub(super) fn o3_668(tt: f64, pp: f64, nu: f64) -> Complex64 {
     use o3_16o16o18o as t;
     Isotopologue {
         lines: AirLines {
@@ -168,11 +178,11 @@ pub(super) fn o3_668(tt: f64, pp: f64, nu: f64, vp: usize) -> Complex64 {
         mmol: 50.0,
         q_per_t15: 1.387429043,
     }
-    .refractivity(tt, pp, nu, vp)
+    .refractivity(tt, pp, nu)
 }
 
 /// (16)O(16)O(17)O (source 21).
-pub(super) fn o3_667(tt: f64, pp: f64, nu: f64, vp: usize) -> Complex64 {
+pub(super) fn o3_667(tt: f64, pp: f64, nu: f64) -> Complex64 {
     use o3_16o16o17o as t;
     Isotopologue {
         lines: AirLines {
@@ -190,11 +200,11 @@ pub(super) fn o3_667(tt: f64, pp: f64, nu: f64, vp: usize) -> Complex64 {
         mmol: 49.0,
         q_per_t15: 1.344455353,
     }
-    .refractivity(tt, pp, nu, vp)
+    .refractivity(tt, pp, nu)
 }
 
 /// (16)O(18)O(16)O (source 22).
-pub(super) fn o3_686(tt: f64, pp: f64, nu: f64, vp: usize) -> Complex64 {
+pub(super) fn o3_686(tt: f64, pp: f64, nu: f64) -> Complex64 {
     use o3_16o18o16o as t;
     Isotopologue {
         lines: AirLines {
@@ -212,11 +222,11 @@ pub(super) fn o3_686(tt: f64, pp: f64, nu: f64, vp: usize) -> Complex64 {
         mmol: 50.0,
         q_per_t15: 0.678068387,
     }
-    .refractivity(tt, pp, nu, vp)
+    .refractivity(tt, pp, nu)
 }
 
 /// (16)O(17)O(16)O (source 23).
-pub(super) fn o3_676(tt: f64, pp: f64, nu: f64, vp: usize) -> Complex64 {
+pub(super) fn o3_676(tt: f64, pp: f64, nu: f64) -> Complex64 {
     use o3_16o17o16o as t;
     Isotopologue {
         lines: AirLines {
@@ -234,5 +244,5 @@ pub(super) fn o3_676(tt: f64, pp: f64, nu: f64, vp: usize) -> Complex64 {
         mmol: 49.0,
         q_per_t15: 0.664313224,
     }
-    .refractivity(tt, pp, nu, vp)
+    .refractivity(tt, pp, nu)
 }

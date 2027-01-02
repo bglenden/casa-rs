@@ -2,39 +2,15 @@
 
 use super::*;
 
-pub(super) fn compute_shadowed_antennas(
-    record: &LogicalRecord,
-    n_antennas: usize,
-) -> Result<Vec<bool>, VlaError> {
-    let mut shadowed = vec![false; n_antennas];
-    for ant1 in 0..n_antennas {
-        let ada1 = record.ada(ant1).map_err(|error| {
-            VlaError::import(format!("decode ADA {ant1} for shadowing: {error}"))
-        })?;
-        for ant2 in (ant1 + 1)..n_antennas {
-            let ada2 = record.ada(ant2).map_err(|error| {
-                VlaError::import(format!("decode ADA {ant2} for shadowing: {error}"))
-            })?;
-            let du = ada1
-                .u_meters()
-                .map_err(|error| VlaError::import(format!("decode u: {error}")))?
-                - ada2
-                    .u_meters()
-                    .map_err(|error| VlaError::import(format!("decode u: {error}")))?;
-            let dv = ada1
-                .v_meters()
-                .map_err(|error| VlaError::import(format!("decode v: {error}")))?
-                - ada2
-                    .v_meters()
-                    .map_err(|error| VlaError::import(format!("decode v: {error}")))?;
+pub(super) fn compute_shadowed_antennas(antenna_uvw: &[[f64; 3]]) -> Vec<bool> {
+    let mut shadowed = vec![false; antenna_uvw.len()];
+    for ant1 in 0..antenna_uvw.len() {
+        let [u1, v1, w1] = antenna_uvw[ant1];
+        for (ant2, &[u2, v2, w2]) in antenna_uvw.iter().enumerate().skip(ant1 + 1) {
+            let du = u1 - u2;
+            let dv = v1 - v2;
             if du * du + dv * dv < 625.0 {
-                let dw = ada1
-                    .w_meters()
-                    .map_err(|error| VlaError::import(format!("decode w: {error}")))?
-                    - ada2
-                        .w_meters()
-                        .map_err(|error| VlaError::import(format!("decode w: {error}")))?;
-                if dw > 0.0 {
+                if w1 - w2 > 0.0 {
                     shadowed[ant2] = true;
                 } else {
                     shadowed[ant1] = true;
@@ -42,7 +18,7 @@ pub(super) fn compute_shadowed_antennas(
             }
         }
     }
-    Ok(shadowed)
+    shadowed
 }
 
 pub(super) fn product_flagging(
@@ -123,12 +99,12 @@ pub(super) fn visibility_weight_sigma(
     _is_scaled_by_nominal_sensitivity: bool,
 ) -> (f32, f32) {
     let nominal_weight = (integration_seconds * 0.12 / 10_000.0 * channel_width_hz) as f32;
-    if nominal_weight <= 0.0 {
+    if !nominal_weight.is_finite() || nominal_weight <= 0.0 {
         return (0.0, 0.0);
     }
     let mut weight = nominal_weight;
     let mut sigma = 1.0 / nominal_weight.sqrt();
-    if apply_tsys && baseline_sensitivity > 1.0e-10 {
+    if apply_tsys && baseline_sensitivity.is_finite() && baseline_sensitivity > 1.0e-10 {
         weight /= baseline_sensitivity;
         sigma *= baseline_sensitivity.sqrt();
     }
@@ -140,15 +116,12 @@ pub(super) fn baseline_sensitivity(
     ant1: usize,
     ant2: usize,
     usage: IfUsage,
-    revision: u16,
 ) -> Option<f32> {
     let a1 = record.ada(ant1).ok()?;
     let a2 = record.ada(ant2).ok()?;
-    let s1 = nominal_sensitivity_or_default(&a1, usage.ant1);
-    let s2 = nominal_sensitivity_or_default(&a2, usage.ant2);
-    let _scaled = a1.nominal_sensitivity_applied(usage.ant1, revision).ok()?
-        || a2.nominal_sensitivity_applied(usage.ant2, revision).ok()?;
-    Some(s1 * s2)
+    let product = nominal_sensitivity_or_default(&a1, usage.ant1)
+        * nominal_sensitivity_or_default(&a2, usage.ant2);
+    product.is_finite().then_some(product)
 }
 
 pub(super) fn nominal_sensitivity_or_default(
@@ -157,7 +130,7 @@ pub(super) fn nominal_sensitivity_or_default(
 ) -> f32 {
     ada.nominal_sensitivity(if_id)
         .ok()
-        .filter(|value| *value > 1.0e-10)
+        .filter(|value| value.is_finite() && *value > 1.0e-10)
         .unwrap_or(0.333)
 }
 
@@ -233,6 +206,30 @@ pub(super) fn swap_rl_lr(corr_types: &[i32]) -> Vec<i32> {
         .collect()
 }
 
+fn validate_matrix_reorder_dims(
+    shape: &[usize],
+    current: &[i32],
+    target: &[i32],
+    label: &str,
+) -> Result<(usize, usize, usize), VlaError> {
+    let [n_corr, n_chan] = *shape else {
+        return Err(VlaError::import(format!(
+            "{label} must be 2-dimensional, got shape {shape:?}"
+        )));
+    };
+    if current.len() != n_corr || target.len() != n_corr {
+        return Err(VlaError::import(format!(
+            "{label} correlation axis length {n_corr} does not match current={} target={}",
+            current.len(),
+            target.len()
+        )));
+    }
+    let total = n_corr
+        .checked_mul(n_chan)
+        .ok_or_else(|| VlaError::import(format!("{label} element count overflow")))?;
+    Ok((n_corr, n_chan, total))
+}
+
 pub(super) fn reorder_complex_array(
     value: &ArrayValue,
     current: &[i32],
@@ -241,26 +238,38 @@ pub(super) fn reorder_complex_array(
     let ArrayValue::Complex32(array) = value else {
         return Err(VlaError::import("expected Complex32 data array"));
     };
-    let shape = array.shape();
-    let n_corr = *shape
-        .first()
-        .ok_or_else(|| VlaError::import("complex array missing correlation axis"))?;
-    let n_chan = *shape
-        .get(1)
-        .ok_or_else(|| VlaError::import("complex array missing channel axis"))?;
-    let source = array
-        .as_slice_memory_order()
-        .ok_or_else(|| VlaError::import("complex array is not contiguous in memory order"))?;
+    let (n_corr, n_chan, total) =
+        validate_matrix_reorder_dims(array.shape(), current, target, "complex array")?;
     let reorder_map = reorder_index_map(current, target, "source array")?;
-    let mut reordered = vec![Complex32::new(0.0, 0.0); n_corr * n_chan];
+    let mut reordered = vec![Complex32::new(0.0, 0.0); total];
     for (new_index, &old_index) in reorder_map.iter().enumerate() {
         for chan in 0..n_chan {
-            reordered[new_index + chan * n_corr] = source[old_index + chan * n_corr].conj();
+            reordered[new_index + chan * n_corr] = array[[old_index, chan]].conj();
         }
     }
     Ok(ArrayValue::Complex32(
         ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), reordered)
             .map_err(|error| VlaError::import(format!("shape reordered complex array: {error}")))?,
+    ))
+}
+
+fn reorder_bool_matrix(
+    array: &ArrayD<bool>,
+    n_corr: usize,
+    n_chan: usize,
+    total: usize,
+    index_map: &[usize],
+    label: &str,
+) -> Result<ArrayValue, VlaError> {
+    let mut reordered = vec![false; total];
+    for (new_index, &old_index) in index_map.iter().enumerate() {
+        for chan in 0..n_chan {
+            reordered[new_index + chan * n_corr] = array[[old_index, chan]];
+        }
+    }
+    Ok(ArrayValue::Bool(
+        ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), reordered)
+            .map_err(|error| VlaError::import(format!("shape reordered {label} array: {error}")))?,
     ))
 }
 
@@ -275,36 +284,25 @@ pub(super) fn reorder_flag_array_for_swapped_baseline(
     let ArrayValue::Bool(flag_array) = flag else {
         return Err(VlaError::import("expected Bool flag array"));
     };
-    let shape = flag_array.shape();
-    let n_corr = *shape
-        .first()
-        .ok_or_else(|| VlaError::import("flag array missing correlation axis"))?;
-    let n_chan = *shape
-        .get(1)
-        .ok_or_else(|| VlaError::import("flag array missing channel axis"))?;
-    let source = flag_array
-        .as_slice_memory_order()
-        .ok_or_else(|| VlaError::import("flag array is not contiguous in memory order"))?;
+    let (n_corr, n_chan, total) =
+        validate_matrix_reorder_dims(flag_array.shape(), current, target, "flag array")?;
     let old_lr_index = current
         .iter()
         .position(|code| *code == 7)
         .ok_or_else(|| VlaError::import("swapped flag array missing LR correlation"))?;
     let reorder_map = reorder_index_map(current, target, "flag array")?;
-    let mut reordered = vec![false; n_corr * n_chan];
-    for (new_index, &mapped_index) in reorder_map.iter().enumerate() {
-        let old_index = if target[new_index] == 6 {
-            old_lr_index
-        } else {
-            mapped_index
-        };
-        for chan in 0..n_chan {
-            reordered[new_index + chan * n_corr] = source[old_index + chan * n_corr];
-        }
-    }
-    Ok(ArrayValue::Bool(
-        ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), reordered)
-            .map_err(|error| VlaError::import(format!("shape reordered flag array: {error}")))?,
-    ))
+    let index_map: Vec<usize> = reorder_map
+        .into_iter()
+        .enumerate()
+        .map(|(new_index, mapped_index)| {
+            if target[new_index] == 6 {
+                old_lr_index
+            } else {
+                mapped_index
+            }
+        })
+        .collect();
+    reorder_bool_matrix(flag_array, n_corr, n_chan, total, &index_map, "flag")
 }
 
 pub(super) fn reorder_bool_array_generic(
@@ -316,27 +314,10 @@ pub(super) fn reorder_bool_array_generic(
     let ArrayValue::Bool(array) = value else {
         return Err(VlaError::import(format!("expected Bool {label} array")));
     };
-    let shape = array.shape();
-    let n_corr = *shape
-        .first()
-        .ok_or_else(|| VlaError::import(format!("{label} array missing correlation axis")))?;
-    let n_chan = *shape
-        .get(1)
-        .ok_or_else(|| VlaError::import(format!("{label} array missing channel axis")))?;
-    let source = array.as_slice_memory_order().ok_or_else(|| {
-        VlaError::import(format!("{label} array is not contiguous in memory order"))
-    })?;
+    let (n_corr, n_chan, total) =
+        validate_matrix_reorder_dims(array.shape(), current, target, label)?;
     let reorder_map = reorder_index_map(current, target, label)?;
-    let mut reordered = vec![false; n_corr * n_chan];
-    for (new_index, &old_index) in reorder_map.iter().enumerate() {
-        for chan in 0..n_chan {
-            reordered[new_index + chan * n_corr] = source[old_index + chan * n_corr];
-        }
-    }
-    Ok(ArrayValue::Bool(
-        ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), reordered)
-            .map_err(|error| VlaError::import(format!("shape reordered {label} array: {error}")))?,
-    ))
+    reorder_bool_matrix(array, n_corr, n_chan, total, &reorder_map, label)
 }
 
 pub(super) fn flag_row_value(flag: &ArrayValue) -> Result<bool, VlaError> {
@@ -351,19 +332,29 @@ pub(super) fn reorder_vector_array(
     current: &[i32],
     target: &[i32],
 ) -> Result<ArrayValue, VlaError> {
-    let source = match value {
-        ArrayValue::Float32(array) => array
-            .as_slice_memory_order()
-            .ok_or_else(|| VlaError::import("vector array is not contiguous in memory order"))?,
-        _ => return Err(VlaError::import("expected Float32 vector array")),
+    let ArrayValue::Float32(array) = value else {
+        return Err(VlaError::import("expected Float32 vector array"));
     };
+    let [n_corr] = *array.shape() else {
+        return Err(VlaError::import(format!(
+            "vector array must be 1-dimensional, got shape {:?}",
+            array.shape()
+        )));
+    };
+    if current.len() != n_corr || target.len() != n_corr {
+        return Err(VlaError::import(format!(
+            "vector array length {n_corr} does not match current={} target={}",
+            current.len(),
+            target.len()
+        )));
+    }
     let reorder_map = reorder_index_map(current, target, "vector")?;
-    let mut reordered = vec![0.0_f32; source.len()];
+    let mut reordered = vec![0.0_f32; n_corr];
     for (new_index, &old_index) in reorder_map.iter().enumerate() {
-        reordered[new_index] = source[old_index];
+        reordered[new_index] = array[[old_index]];
     }
     Ok(ArrayValue::Float32(
-        ArrayD::from_shape_vec(IxDyn(&[reordered.len()]).f(), reordered)
+        ArrayD::from_shape_vec(IxDyn(&[n_corr]).f(), reordered)
             .map_err(|error| VlaError::import(format!("shape reordered vector array: {error}")))?,
     ))
 }
@@ -405,4 +396,93 @@ pub(super) fn corr_product_array(corr_types: &[i32]) -> Result<ArrayValue, VlaEr
         ArrayD::from_shape_vec(IxDyn(&[2, corr_types.len()]).f(), values)
             .map_err(|error| VlaError::import(format!("shape CORR_PRODUCT array: {error}")))?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reorder_helpers_handle_c_order_arrays_and_reject_mismatched_shapes() {
+        // C-order [2, 2] matrix: [[(1,1), (2,2)], [(3,3), (4,4)]]
+        let c_order_complex = ArrayValue::Complex32(
+            ArrayD::from_shape_vec(
+                IxDyn(&[2, 2]),
+                vec![
+                    Complex32::new(1.0, 1.0),
+                    Complex32::new(2.0, 2.0),
+                    Complex32::new(3.0, 3.0),
+                    Complex32::new(4.0, 4.0),
+                ],
+            )
+            .unwrap(),
+        );
+        let ArrayValue::Complex32(reordered) =
+            reorder_complex_array(&c_order_complex, &[6, 7], &[7, 6]).unwrap()
+        else {
+            panic!("expected Complex32");
+        };
+        assert_eq!(reordered[[0, 0]], Complex32::new(3.0, -3.0));
+        assert_eq!(reordered[[0, 1]], Complex32::new(4.0, -4.0));
+        assert_eq!(reordered[[1, 0]], Complex32::new(1.0, -1.0));
+        assert_eq!(reordered[[1, 1]], Complex32::new(2.0, -2.0));
+
+        let c_order_bool = ArrayValue::Bool(
+            ArrayD::from_shape_vec(IxDyn(&[2, 2]), vec![true, false, false, true]).unwrap(),
+        );
+        let ArrayValue::Bool(reordered_bool) =
+            reorder_bool_array_generic(&c_order_bool, &[5, 8], &[8, 5], "flag").unwrap()
+        else {
+            panic!("expected Bool");
+        };
+        assert!(!reordered_bool[[0, 0]]);
+        assert!(reordered_bool[[0, 1]]);
+        assert!(reordered_bool[[1, 0]]);
+        assert!(!reordered_bool[[1, 1]]);
+
+        // Mismatched correlation lengths and wrong ndim return errors instead of panicking.
+        assert!(reorder_complex_array(&c_order_complex, &[5, 6, 7], &[5, 6, 7]).is_err());
+        assert!(reorder_bool_array_generic(&c_order_bool, &[5], &[5], "flag").is_err());
+        let cube = ArrayValue::Bool(ArrayD::from_elem(IxDyn(&[2, 1, 1]), false));
+        assert!(reorder_bool_array_generic(&cube, &[5, 8], &[8, 5], "flag").is_err());
+        let vec_f32 =
+            ArrayValue::Float32(ArrayD::from_shape_vec(IxDyn(&[2]), vec![1.0, 2.0]).unwrap());
+        assert!(reorder_vector_array(&vec_f32, &[5, 6, 7], &[5, 6, 7]).is_err());
+        let mat_f32 = ArrayValue::Float32(ArrayD::from_elem(IxDyn(&[2, 1]), 1.0));
+        assert!(reorder_vector_array(&mat_f32, &[5, 8], &[8, 5]).is_err());
+    }
+
+    #[test]
+    fn visibility_weight_sigma_rejects_nonfinite_inputs_and_sensitivity() {
+        assert_eq!(
+            visibility_weight_sigma(f64::INFINITY, 10.0, 1.0, true, false),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            visibility_weight_sigma(f64::NAN, 10.0, 1.0, true, false),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            visibility_weight_sigma(1.0e6, -5.0, 1.0, true, false),
+            (0.0, 0.0)
+        );
+        // Non-finite baseline sensitivity must not corrupt finite weight/sigma.
+        let (w_inf, s_inf) = visibility_weight_sigma(1.0e6, 10.0, f32::INFINITY, true, false);
+        let (w_no_tsys, s_no_tsys) = visibility_weight_sigma(1.0e6, 10.0, 1.0, false, false);
+        assert_eq!((w_inf, s_inf), (w_no_tsys, s_no_tsys));
+    }
+
+    #[test]
+    fn compute_shadowed_antennas_marks_back_dish_and_tie_consistently() {
+        let uvw = [
+            [0.0, 0.0, 10.0],
+            [10.0, 0.0, 5.0],  // within 25 m of ant 0, lower w -> shadowed
+            [100.0, 0.0, 0.0], // far away -> unshadowed
+            [105.0, 0.0, 0.0], // within 25 m of ant 2, dw == 0 -> ant 2 shadowed
+        ];
+        assert_eq!(
+            compute_shadowed_antennas(&uvw),
+            vec![false, true, true, false]
+        );
+    }
 }

@@ -98,7 +98,7 @@ pub(super) fn read(table: &Table, root: &Path) -> Result<Vec<GainSampleRow>, Flu
             };
             if gains.shape() != flags.shape()
                 || gains.is_empty()
-                || gains.ndim() > 2
+                || !matches!(gains.ndim(), 1 | 2)
                 || (gains.ndim() == 2 && gains.shape()[1] != 1)
             {
                 return Err(FluxScaleError::UnsupportedInput {
@@ -157,4 +157,56 @@ fn packed(
         return Ok(None);
     };
     Ok(Some((gains.into_values(), flags.into_values(), shape[0])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::{Complex32, PrimitiveType, RecordValue, ScalarValue, Value};
+    use casa_tables::{ColumnSchema, TableSchema};
+    use ndarray::{ArrayD, IxDyn};
+
+    #[test]
+    fn rejects_zero_dimensional_gain_and_flag_cells() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("FIELD_ID", PrimitiveType::Int32),
+            ColumnSchema::scalar("SPECTRAL_WINDOW_ID", PrimitiveType::Int32),
+            ColumnSchema::scalar("ANTENNA1", PrimitiveType::Int32),
+            ColumnSchema::scalar("ANTENNA2", PrimitiveType::Int32),
+            ColumnSchema::scalar("TIME", PrimitiveType::Float64),
+            ColumnSchema::scalar("INTERVAL", PrimitiveType::Float64),
+            ColumnSchema::scalar("SCAN_NUMBER", PrimitiveType::Int32),
+            ColumnSchema::array_variable("CPARAM", PrimitiveType::Complex32, None),
+            ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, None),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema_memory(schema);
+        let mut row = RecordValue::new(Vec::new());
+        for (col, val) in [
+            ("FIELD_ID", 0),
+            ("SPECTRAL_WINDOW_ID", 0),
+            ("ANTENNA1", 0),
+            ("ANTENNA2", -1),
+            ("SCAN_NUMBER", 1),
+        ] {
+            row.upsert(col, Value::Scalar(ScalarValue::Int32(val)));
+        }
+        row.upsert("TIME", Value::Scalar(ScalarValue::Float64(10.0)));
+        row.upsert("INTERVAL", Value::Scalar(ScalarValue::Float64(1.0)));
+        row.upsert(
+            "CPARAM",
+            Value::Array(ArrayValue::Complex32(
+                ArrayD::from_shape_vec(IxDyn(&[]), vec![Complex32::new(1.0, 0.0)]).unwrap(),
+            )),
+        );
+        row.upsert(
+            "FLAG",
+            Value::Array(ArrayValue::Bool(
+                ArrayD::from_shape_vec(IxDyn(&[]), vec![false]).unwrap(),
+            )),
+        );
+        table.add_row(row).unwrap();
+        let err = read(&table, Path::new("zero-d.gcal")).unwrap_err();
+        assert!(matches!(err, FluxScaleError::UnsupportedInput { .. }));
+    }
 }

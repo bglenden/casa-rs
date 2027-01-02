@@ -152,7 +152,7 @@ impl TabularSpectrum {
     /// # Errors
     ///
     /// [`ComponentError::Spectrum`] when the frequencies and fluxes differ in
-    /// length (`TabularSpectrum::setValues`).
+    /// length (`TabularSpectrum::setValues`) or any frequency is non-finite.
     pub fn new(
         frame: FrequencyRef,
         frequencies_hz: Vec<f64>,
@@ -166,6 +166,15 @@ impl TabularSpectrum {
                     frequencies_hz.len(),
                     stokes_flux.len()
                 ),
+            });
+        }
+        if frequencies_hz
+            .iter()
+            .any(|frequency| !frequency.is_finite())
+        {
+            return Err(ComponentError::Spectrum {
+                spectrum: "tabular",
+                reason: "tabulated frequencies must be finite".to_string(),
             });
         }
         let range_hz = if frequencies_hz.is_empty() {
@@ -457,11 +466,13 @@ impl SpectralModel {
     ///
     /// # Errors
     ///
-    /// [`ComponentError::BadError`] when the error is negative or not a
-    /// frequency (`SpectralModel::badError`).
+    /// [`ComponentError::BadError`] when the error is non-finite, negative or
+    /// not a frequency (`SpectralModel::badError`).
     pub fn set_reference_frequency_error(&mut self, error: Quantity) -> Result<(), ComponentError> {
-        let hz = Unit::new("Hz").expect("Hz is a unit");
-        if !error.unit().conformant(&hz) || error.value() < 0.0 {
+        if error.unit().val().dim != FREQUENCY_DIM
+            || !error.value().is_finite()
+            || error.value() < 0.0
+        {
             return Err(ComponentError::BadError {
                 what: "reference frequency error",
                 kind: "frequency",
@@ -616,10 +627,10 @@ fn same_unit(left: &Unit, right: &Unit) -> bool {
 }
 
 fn non_negative_error(spectrum: &'static str, error: f64) -> Result<f64, ComponentError> {
-    if error < 0.0 {
+    if !error.is_finite() || error < 0.0 {
         Err(ComponentError::Spectrum {
             spectrum,
-            reason: format!("the errors must be non-negative, got {error}"),
+            reason: format!("the errors must be finite and non-negative, got {error}"),
         })
     } else {
         Ok(error)
@@ -672,5 +683,31 @@ mod tests {
             .expect("setErrors");
         assert_eq!(polynomial.coefficients(), [1.0, 2.0]);
         assert_eq!(polynomial.errors(), [0.1, 0.2]);
+    }
+
+    #[test]
+    fn non_finite_errors_and_tabulated_frequencies_are_refused() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(SpectralIndex::new(-0.7).with_error(bad).is_err());
+            assert!(
+                PowerLogPolynomial::new(vec![-0.5])
+                    .with_errors(vec![bad])
+                    .is_err()
+            );
+            let mut model = SpectralModel::constant(MFrequency::new(1.4e9, FrequencyRef::LSRK));
+            assert!(
+                model
+                    .set_reference_frequency_error(Quantity::new(bad, "Hz").unwrap())
+                    .is_err()
+            );
+            assert!(
+                TabularSpectrum::new(
+                    FrequencyRef::LSRK,
+                    vec![1.0e9, bad],
+                    vec![[1.0; 4], [2.0; 4]],
+                )
+                .is_err()
+            );
+        }
     }
 }

@@ -11,9 +11,8 @@
 
 use super::tables::{hdo, hh16o, hh16o_v2, hh17o, hh18o};
 use super::{
-    H_OVER_K, PI, PICUBE8DIV3HCESU, WindowTables, ZERO, by_pressure, frequency_bin,
-    line_broadening_rare_water, line_broadening_water, line_shape, window, window_bounds,
-    window_range,
+    H_OVER_K, PI, PICUBE8DIV3HCESU, ZERO, by_pressure, frequency_bin, line_broadening_rare_water,
+    line_broadening_water, line_shape, window, window_bounds, window_range,
 };
 use num_complex::Complex64;
 use std::ops::RangeInclusive;
@@ -50,23 +49,13 @@ fn scaled(sum: Complex64, nu: f64, mu: f64, q: f64) -> Complex64 {
     sum * (nu / PI) * (PICUBE8DIV3HCESU * mu.powf(2.0) / q) * 1e-4
 }
 
-/// The three pressure-dependent window tables of a catalogue.
-fn pressure_tables<'a>(
-    pp: f64,
-    high: (&'a [u16], &'a [u16]),
-    mid: (&'a [u16], &'a [u16]),
-    low: (&'a [u16], &'a [u16]),
-) -> WindowTables<'a> {
-    by_pressure(pp, high, mid, low)
-}
-
 /// H2(16)O from the ground vibrational state (source 11). Above
 /// 1595.9 GHz ATM sums the whole catalogue.
 pub(super) fn h2o(tt: f64, pp: f64, eh2o: f64, nu: f64) -> Complex64 {
     let range = if nu > 1595.9 {
         Some(0..=hh16o::FRE.len() - 1)
     } else {
-        let tables = pressure_tables(
+        let tables = by_pressure(
             pp,
             (&hh16o::INI1, &hh16o::IFIN1),
             (&hh16o::INI2, &hh16o::IFIN2),
@@ -98,7 +87,7 @@ pub(super) fn h2o_bending(tt: f64, pp: f64, eh2o: f64, nu: f64) -> Complex64 {
     if nu > 999.9 {
         return ZERO;
     }
-    let tables = pressure_tables(
+    let tables = by_pressure(
         pp,
         (&hh16o_v2::INI1, &hh16o_v2::IFIN1),
         (&hh16o_v2::INI2, &hh16o_v2::IFIN2),
@@ -189,7 +178,7 @@ pub(super) fn h2o_isotope17(tt: f64, pp: f64, eh2o: f64, nu: f64) -> Complex64 {
     if nu > 999.9 {
         return ZERO;
     }
-    let tables = pressure_tables(
+    let tables = by_pressure(
         pp,
         (&hh17o::INI1, &hh17o::IFIN1),
         (&hh17o::INI2, &hh17o::IFIN2),
@@ -226,13 +215,13 @@ pub(super) fn hdo(tt: f64, pp: f64, nu: f64) -> Complex64 {
         return ZERO;
     }
     let vp = frequency_bin(nu);
-    let first = pressure_tables(
+    let first = by_pressure(
         pp,
         (&hdo::INI11, &hdo::IFIN11),
         (&hdo::INI21, &hdo::IFIN21),
         (&hdo::INI31, &hdo::IFIN31),
     );
-    let second = pressure_tables(
+    let second = by_pressure(
         pp,
         (&hdo::INI12, &hdo::IFIN12),
         (&hdo::INI22, &hdo::IFIN22),

@@ -93,7 +93,7 @@ impl AtmosphereSession {
     /// already within the thresholds. The result says if the profile changed.
     ///
     /// # Errors
-    /// A requested rebuild has invalid physical parameters.
+    /// Invalid physical parameters in `requested` or a failed profile rebuild.
     pub fn update_profile(
         &mut self,
         requested: &ProfileParameters,
@@ -102,17 +102,18 @@ impl AtmosphereSession {
             return Ok(false);
         };
         let current = profile.parameters();
+        let effective = ProfileParameters {
+            altitude_m: requested.altitude_m,
+            ground_pressure_hpa: requested.ground_pressure_hpa,
+            ground_temperature_k: requested.ground_temperature_k,
+            lapse_rate_k_per_km: requested.lapse_rate_k_per_km,
+            relative_humidity_percent: requested.relative_humidity_percent,
+            water_vapour_scale_height_km: requested.water_vapour_scale_height_km,
+            ..current.clone()
+        };
+        crate::profile::validate(&effective)?;
         let changed = site_changed(current, requested);
         if changed {
-            let effective = ProfileParameters {
-                altitude_m: requested.altitude_m,
-                ground_pressure_hpa: requested.ground_pressure_hpa,
-                ground_temperature_k: requested.ground_temperature_k,
-                lapse_rate_k_per_km: requested.lapse_rate_k_per_km,
-                relative_humidity_percent: requested.relative_humidity_percent,
-                water_vapour_scale_height_km: requested.water_vapour_scale_height_km,
-                ..current.clone()
-            };
             let updated = AtmosphereProfile::new(&effective)?;
             if let Some(spectrum) = &mut self.spectrum {
                 spectrum.absorption =
@@ -142,4 +143,157 @@ fn site_changed(current: &ProfileParameters, requested: &ProfileParameters) -> b
             - current.water_vapour_scale_height_km * 1000.0)
             .abs()
             > 20.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn configured_session() -> AtmosphereSession {
+        let mut session = AtmosphereSession::default();
+        let profile = AtmosphereProfile::new(&ProfileParameters::default()).expect("profile");
+        session.set_profile(profile);
+        assert!(session.set_grid(SpectralGrid::single(230.0e9).expect("grid")));
+        let sky = session.sky_mut().expect("sky");
+        sky.water_column_m = 5.0e-3;
+        sky.airmass = 1.7;
+        session
+    }
+
+    #[test]
+    fn update_profile_rejects_nan_and_invalid_within_threshold_without_mutating_sky() {
+        let mut session = configured_session();
+        let base = ProfileParameters::default();
+        for bad in [
+            ProfileParameters {
+                altitude_m: f64::NAN,
+                ..base.clone()
+            },
+            ProfileParameters {
+                ground_pressure_hpa: f64::NAN,
+                ..base.clone()
+            },
+            ProfileParameters {
+                ground_temperature_k: f64::NAN,
+                ..base.clone()
+            },
+            ProfileParameters {
+                lapse_rate_k_per_km: f64::NAN,
+                ..base.clone()
+            },
+            ProfileParameters {
+                relative_humidity_percent: f64::NAN,
+                ..base.clone()
+            },
+            ProfileParameters {
+                water_vapour_scale_height_km: f64::NAN,
+                ..base.clone()
+            },
+            ProfileParameters {
+                ground_temperature_k: 400.0,
+                ..base
+            },
+        ] {
+            assert!(session.update_profile(&bad).is_err(), "{bad:?}");
+            // Failed update must leave user water column and airmass untouched.
+            let sky = &session.spectrum().expect("spectrum").sky;
+            assert_eq!(sky.water_column_m, 5.0e-3);
+            assert_eq!(sky.airmass, 1.7);
+        }
+
+        // Invalid value within threshold (delta 0.7 m <= 1.0 m, yet altitude > top).
+        let mut high_site = AtmosphereSession::default();
+        high_site.set_profile(
+            AtmosphereProfile::new(&ProfileParameters {
+                altitude_m: 47_999.5,
+                top_altitude_km: 48.0,
+                ..ProfileParameters::default()
+            })
+            .expect("high site"),
+        );
+        assert!(
+            high_site
+                .update_profile(&ProfileParameters {
+                    altitude_m: 48_000.2,
+                    ..ProfileParameters::default()
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn update_profile_respects_thresholds_and_preserves_airmass() {
+        let mut session = configured_session();
+        let ground = session.profile().expect("profile").ground_water_column_m();
+        // Within threshold: no rebuild, but user water resets and airmass persists.
+        let changed = session
+            .update_profile(&ProfileParameters {
+                ground_temperature_k: 270.1,
+                ..ProfileParameters::default()
+            })
+            .expect("within threshold");
+        assert!(!changed);
+        assert_eq!(
+            session
+                .profile()
+                .expect("p")
+                .parameters()
+                .ground_temperature_k,
+            270.0
+        );
+        assert_eq!(session.spectrum().expect("s").sky.water_column_m, ground);
+        assert_eq!(session.spectrum().expect("s").sky.airmass, 1.7);
+
+        // Above threshold: rebuilds profile & absorption, preserves airmass.
+        let changed = session
+            .update_profile(&ProfileParameters {
+                ground_temperature_k: 272.0,
+                ..ProfileParameters::default()
+            })
+            .expect("above threshold");
+        assert!(changed);
+        assert_eq!(
+            session
+                .profile()
+                .expect("p")
+                .parameters()
+                .ground_temperature_k,
+            272.0
+        );
+        assert_eq!(session.spectrum().expect("s").sky.airmass, 1.7);
+    }
+
+    #[test]
+    fn uninitialized_session_and_append_window_errors_are_atomic() {
+        let mut empty = AtmosphereSession::default();
+        assert!(!empty.set_grid(SpectralGrid::new()));
+        assert_eq!(
+            empty.update_profile(&ProfileParameters::default()),
+            Ok(false)
+        );
+        assert_eq!(empty.append_window(1, 0, 100.0e9, 0.0), Ok(None));
+
+        let mut session = configured_session();
+        assert!(session.append_window(0, 0, 100.0e9, 0.0).is_err());
+        assert_eq!(
+            session
+                .spectrum()
+                .expect("s")
+                .absorption
+                .grid()
+                .windows()
+                .len(),
+            1
+        );
+        assert_eq!(session.spectrum().expect("s").sky.airmass, 1.7);
+
+        let index = session
+            .append_window(2, 0, 345.0e9, 1.0e9)
+            .expect("append")
+            .expect("index");
+        assert_eq!(index, 1);
+        assert_eq!(session.spectrum().expect("s").sky.airmass, 1.0);
+        session.close();
+        assert!(session.profile().is_none() && session.spectrum().is_none());
+    }
 }

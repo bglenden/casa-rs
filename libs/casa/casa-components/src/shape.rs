@@ -32,10 +32,13 @@
 use std::f64::consts::PI;
 
 use casa_core::measures::direction::MDirection;
-use casa_core::quanta::{Quantity, Unit};
+use casa_core::quanta::{Dimension, Quantity, Unit, UnitDim};
 
 use crate::component_type::ShapeType;
 use crate::error::ComponentError;
+
+/// Dimensions of an angle, independent of user unit overrides.
+const ANGLE_DIM: UnitDim = UnitDim::basis(Dimension::Angle);
 
 /// The errors of a reference direction, as two angles.
 ///
@@ -102,8 +105,9 @@ impl Ellipse {
     ///
     /// # Errors
     ///
-    /// [`ComponentError::Axes`] when an axis is not positive or the minor
-    /// axis is longer than the major axis.
+    /// [`ComponentError::Axes`] when an axis is not finite and positive, the
+    /// minor axis is longer than the major axis, or the position angle is not
+    /// finite.
     pub fn new(
         major_axis: f64,
         minor_axis: f64,
@@ -113,18 +117,23 @@ impl Ellipse {
             shape: "elliptical",
             reason,
         };
-        // Written so that NaN axes fail, as casacore's `width <= 0` and
-        // `AlwaysAssert(major > 0 && minor > 0 && major >= minor)` fail them.
-        let positive = major_axis > 0.0 && minor_axis > 0.0;
-        if !positive {
+        let positive_finite = major_axis.is_finite()
+            && minor_axis.is_finite()
+            && major_axis > 0.0
+            && minor_axis > 0.0;
+        if !positive_finite {
             return Err(invalid(format!(
-                "the axes must be positive, got {major_axis} and {minor_axis} rad"
+                "the axes must be finite and positive, got {major_axis} and {minor_axis} rad"
             )));
         }
-        let ordered = major_axis >= minor_axis;
-        if !ordered {
+        if major_axis < minor_axis {
             return Err(invalid(format!(
                 "the major axis {major_axis} rad is shorter than the minor axis {minor_axis} rad"
+            )));
+        }
+        if !position_angle.is_finite() {
+            return Err(invalid(format!(
+                "the position angle must be finite, got {position_angle} rad"
             )));
         }
         Ok(Self {
@@ -428,7 +437,7 @@ pub(crate) fn same_direction(left: &MDirection, right: &MDirection) -> bool {
 /// casacore's `Gaussian2DParam`: refuse |pa| > 2π, and report the angle in
 /// [0, π) (`fmod(pa, π)`, plus π when negative).
 fn gaussian_position_angle(position_angle: f64) -> Result<f64, ComponentError> {
-    if position_angle.abs() > 2.0 * PI {
+    if !position_angle.is_finite() || position_angle.abs() > 2.0 * PI {
         return Err(ComponentError::Axes {
             shape: "Gaussian",
             reason: format!(
@@ -437,7 +446,12 @@ fn gaussian_position_angle(position_angle: f64) -> Result<f64, ComponentError> {
         });
     }
     let reduced = position_angle % PI;
-    Ok(if reduced < 0.0 { reduced + PI } else { reduced })
+    let shifted = if reduced < 0.0 { reduced + PI } else { reduced };
+    Ok(if shifted == 0.0 || shifted >= PI {
+        0.0
+    } else {
+        shifted
+    })
 }
 
 fn first_three(what: &'static str, values: &[f64]) -> Result<[f64; 3], ComponentError> {
@@ -455,10 +469,9 @@ fn radians(value: f64) -> Quantity {
     Quantity::with_unit(value, Unit::new("rad").expect("rad is a unit"))
 }
 
-/// `ComponentShape::badError`: an error must be an angle and not negative.
+/// `ComponentShape::badError`: an error must be a finite non-negative angle.
 fn check_angle_error(what: &'static str, error: &Quantity) -> Result<(), ComponentError> {
-    let angle = Unit::new("rad").expect("rad is a unit");
-    if !error.unit().conformant(&angle) || error.value() < 0.0 {
+    if error.unit().val().dim != ANGLE_DIM || !error.value().is_finite() || error.value() < 0.0 {
         return Err(ComponentError::BadError {
             what,
             kind: "angle",
@@ -501,6 +514,24 @@ mod tests {
         )
         .expect("gaussian");
         assert!((negative.parameters()[2] - 150.0_f64.to_radians()).abs() < 1e-15);
+        // Tiny negative angles must wrap to 0 rather than rounding up to π,
+        // and -π / -2π must normalize to +0.0.
+        for edge in [-1.0e-20, -PI, -2.0 * PI, 0.0, PI, 2.0 * PI] {
+            let reduced = ComponentShape::new(
+                north(),
+                ShapeKind::Gaussian {
+                    axes: Ellipse::new(2.0e-4, 1.0e-4, edge).expect("axes"),
+                    errors: EllipseErrors::default(),
+                },
+            )
+            .expect("edge gaussian")
+            .parameters()[2];
+            assert!(
+                (0.0..PI).contains(&reduced) && !reduced.is_sign_negative(),
+                "edge={edge} -> {reduced}"
+            );
+            assert_eq!(reduced, 0.0, "edge={edge}");
+        }
         assert!(
             ComponentShape::new(
                 north(),
@@ -527,10 +558,15 @@ mod tests {
     }
 
     #[test]
-    fn axes_must_be_positive_and_ordered() {
+    fn axes_must_be_positive_finite_and_ordered() {
         assert!(Ellipse::new(0.0, 0.0, 0.0).is_err());
         assert!(Ellipse::new(1.0, 2.0, 0.0).is_err());
         assert!(Ellipse::new(f64::NAN, 1.0, 0.0).is_err());
+        assert!(Ellipse::new(f64::INFINITY, 1.0, 0.0).is_err());
+        assert!(Ellipse::new(f64::INFINITY, f64::INFINITY, 0.0).is_err());
+        assert!(Ellipse::new(1.0, 1.0, f64::NAN).is_err());
+        assert!(Ellipse::new(1.0, 1.0, f64::INFINITY).is_err());
+        assert!(Ellipse::new(1.0, 1.0, f64::NEG_INFINITY).is_err());
         assert!(Ellipse::new(1.0, 1.0, 0.0).is_ok());
     }
 
@@ -559,12 +595,21 @@ mod tests {
     }
 
     #[test]
-    fn direction_errors_must_be_non_negative_angles() {
+    fn direction_errors_must_be_finite_non_negative_angles() {
         let arcsec = Quantity::new(0.5, "arcsec").expect("arcsec");
         assert!(DirectionError::new(arcsec.clone(), arcsec.clone()).is_ok());
         assert!(
             DirectionError::new(Quantity::new(1.0, "Hz").expect("Hz"), arcsec.clone()).is_err()
         );
-        assert!(DirectionError::new(arcsec, Quantity::new(-1.0, "rad").expect("rad")).is_err());
+        assert!(
+            DirectionError::new(arcsec.clone(), Quantity::new(-1.0, "rad").expect("rad")).is_err()
+        );
+        assert!(
+            DirectionError::new(Quantity::new(f64::NAN, "rad").expect("rad"), arcsec.clone())
+                .is_err()
+        );
+        assert!(
+            DirectionError::new(arcsec, Quantity::new(f64::INFINITY, "rad").expect("rad")).is_err()
+        );
     }
 }

@@ -19,21 +19,10 @@ pub(super) fn copy_metadata(source: &Path, stage: &Path) -> Result<(), FluxScale
     let failed =
         |error: casa_tables::TableError| crate::output_merge::invalid(stage, error.to_string());
     let main = Table::open_metadata_only(TableOptions::new(source)).map_err(failed)?;
-    let owner = crate::paths::subtable_owner(&main, source)
-        .map_err(|error| crate::output_merge::invalid(source, error.to_string()))?;
     for name in ["ANTENNA", "FIELD", "OBSERVATION", "SPECTRAL_WINDOW"] {
-        let reference = match main.keywords().get(name) {
-            Some(Value::TableRef(value) | Value::Scalar(ScalarValue::String(value))) => Some(value),
-            _ => None,
-        };
-        let path = reference
-            .map(|value| casa_tables::add_directory(value, &owner))
-            .filter(|path| path.exists())
-            .unwrap_or_else(|| source.join(name));
+        let path = super::resolve_subtable_path(&main, source, name);
         let table = Table::open(TableOptions::new(path)).map_err(failed)?;
-        table
-            .save(TableOptions::new(stage.join(name)))
-            .map_err(failed)?;
+        super::save_clean_subtable(&table, &stage.join(name))?;
     }
     collapse_spectral_windows(stage)
 }
@@ -44,8 +33,6 @@ pub(super) fn copy_metadata_from_ms(
     ms: &casa_ms::MeasurementSet,
     stage: &Path,
 ) -> Result<(), FluxScaleError> {
-    let failed =
-        |error: casa_tables::TableError| crate::output_merge::invalid(stage, error.to_string());
     for (id, name) in [
         (casa_ms::SubtableId::Antenna, "ANTENNA"),
         (casa_ms::SubtableId::Field, "FIELD"),
@@ -55,9 +42,7 @@ pub(super) fn copy_metadata_from_ms(
         let table = ms.subtable(id).ok_or_else(|| {
             crate::output_merge::invalid(stage, format!("MeasurementSet has no {name} subtable"))
         })?;
-        table
-            .save(TableOptions::new(stage.join(name)))
-            .map_err(failed)?;
+        super::save_clean_subtable(table, &stage.join(name))?;
     }
     collapse_spectral_windows(stage)
 }
@@ -116,6 +101,7 @@ fn collapse_spectral_windows(stage: &Path) -> Result<(), FluxScaleError> {
     let mut table = Table::open(TableOptions::new(&path)).map_err(failed)?;
     for row in 0..table.row_count() {
         let mut width = 0.;
+        let mut num_chan = 1_i32;
         for column in ["CHAN_FREQ", "CHAN_WIDTH", "RESOLUTION", "EFFECTIVE_BW"] {
             let ArrayValue::Float64(values) = table
                 .cell_accessor(row, column)
@@ -129,6 +115,9 @@ fn collapse_spectral_windows(stage: &Path) -> Result<(), FluxScaleError> {
                 .into());
             };
             if values.is_empty() {
+                if column == "CHAN_FREQ" {
+                    num_chan = 0;
+                }
                 continue;
             }
             let sum = values.iter().sum::<f64>();
@@ -147,7 +136,7 @@ fn collapse_spectral_windows(stage: &Path) -> Result<(), FluxScaleError> {
         }
         table
             .cell_accessor_mut(row, "NUM_CHAN")
-            .and_then(|mut cell| cell.set(Value::Scalar(ScalarValue::Int32(1))))
+            .and_then(|mut cell| cell.set(Value::Scalar(ScalarValue::Int32(num_chan))))
             .map_err(failed)?;
         table
             .cell_accessor_mut(row, "TOTAL_BANDWIDTH")
@@ -167,43 +156,59 @@ pub(super) fn populate(
 ) -> Result<(), FluxScaleError> {
     let invalid =
         |error: casa_tables::TableError| crate::output_merge::invalid(root, error.to_string());
-    let shape = rows[0].gains.raw_dim();
+    let shape = rows
+        .first()
+        .ok_or_else(|| {
+            crate::output_merge::invalid(root, "incremental fluxscale requires at least one row")
+        })?
+        .gains
+        .raw_dim();
     let time = reference_time(rows, masks);
-    let antennas = Table::open(TableOptions::new(root.join("ANTENNA")))
-        .map_err(invalid)?
-        .row_count();
-    let windows = Table::open(TableOptions::new(root.join("SPECTRAL_WINDOW")))
-        .map_err(invalid)?
-        .row_count();
+    let antennas = i32::try_from(
+        Table::open(TableOptions::new(root.join("ANTENNA")))
+            .map_err(invalid)?
+            .row_count(),
+    )
+    .map_err(|_| crate::output_merge::invalid(root, "ANTENNA row count exceeds i32::MAX"))?;
+    let windows = i32::try_from(
+        Table::open(TableOptions::new(root.join("SPECTRAL_WINDOW")))
+            .map_err(invalid)?
+            .row_count(),
+    )
+    .map_err(|_| {
+        crate::output_merge::invalid(root, "SPECTRAL_WINDOW row count exceeds i32::MAX")
+    })?;
+    let has_col = |name: &str| table.schema().is_some_and(|s| s.contains_column(name));
+    let int_cols = [
+        ("FIELD_ID", has_col("FIELD_ID")),
+        ("SPECTRAL_WINDOW_ID", has_col("SPECTRAL_WINDOW_ID")),
+        ("ANTENNA1", has_col("ANTENNA1")),
+        ("ANTENNA2", has_col("ANTENNA2")),
+        ("SCAN_NUMBER", has_col("SCAN_NUMBER")),
+        ("OBSERVATION_ID", has_col("OBSERVATION_ID")),
+        ("ARRAY_ID", has_col("ARRAY_ID")),
+    ];
+    let float_cols = [
+        ("TIME", has_col("TIME"), time),
+        ("INTERVAL", has_col("INTERVAL"), 0.),
+        ("TIME_EXTRA_PREC", has_col("TIME_EXTRA_PREC"), 0.),
+    ];
     let fields = rows.iter().map(|row| row.field_id).collect::<BTreeSet<_>>();
     for spw in 0..windows {
         for &field in &fields {
             let factor = estimates
-                .get(&(field, spw as i32))
+                .get(&(field, spw))
                 .map_or(1., |estimate| estimate.correction_factor);
             for antenna in 0..antennas {
                 let mut row = RecordValue::new(Vec::new());
-                for (column, value) in [
-                    ("FIELD_ID", field),
-                    ("SPECTRAL_WINDOW_ID", spw as i32),
-                    ("ANTENNA1", antenna as i32),
-                    ("ANTENNA2", -1),
-                    ("SCAN_NUMBER", -1),
-                    ("OBSERVATION_ID", 0),
-                    ("ARRAY_ID", 0),
-                ] {
-                    if table
-                        .schema()
-                        .is_some_and(|schema| schema.contains_column(column))
-                    {
-                        row.upsert(column, Value::Scalar(ScalarValue::Int32(value)));
+                let int_values = [field, spw, antenna, -1, -1, 0, 0];
+                for ((column, present), value) in int_cols.iter().zip(int_values) {
+                    if *present {
+                        row.upsert(*column, Value::Scalar(ScalarValue::Int32(value)));
                     }
                 }
-                for (column, value) in [("TIME", time), ("INTERVAL", 0.), ("TIME_EXTRA_PREC", 0.)] {
-                    if table
-                        .schema()
-                        .is_some_and(|schema| schema.contains_column(column))
-                    {
+                for (column, present, value) in float_cols {
+                    if present {
                         row.upsert(column, Value::Scalar(ScalarValue::Float64(value)));
                     }
                 }
@@ -244,7 +249,7 @@ fn reference_time(rows: &[GainSampleRow], masks: &SampleMasks) -> f64 {
             .then(a.field_id.cmp(&b.field_id))
             .then(a.antenna_id.cmp(&b.antenna_id))
     });
-    let (mut previous_field, mut time) = (-1, 0.);
+    let (mut previous_field, mut time) = (i32::MIN, 0.);
     for row in selected {
         // Upstream assigns its whole mgreft vector on every increasing FIELD_ID.
         if row.field_id > previous_field {
@@ -253,4 +258,100 @@ fn reference_time(rows: &[GainSampleRow], masks: &SampleMasks) -> f64 {
         previous_field = row.field_id;
     }
     time
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::PrimitiveType;
+    use casa_tables::{ColumnSchema, TableSchema};
+
+    fn make_spw_table(path: &Path, freqs: &[Vec<f64>]) {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("NUM_CHAN", PrimitiveType::Int32),
+            ColumnSchema::scalar("TOTAL_BANDWIDTH", PrimitiveType::Float64),
+            ColumnSchema::array_variable("CHAN_FREQ", PrimitiveType::Float64, None),
+            ColumnSchema::array_variable("CHAN_WIDTH", PrimitiveType::Float64, None),
+            ColumnSchema::array_variable("RESOLUTION", PrimitiveType::Float64, None),
+            ColumnSchema::array_variable("EFFECTIVE_BW", PrimitiveType::Float64, None),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema_memory(schema);
+        for chans in freqs {
+            let widths = vec![1.0e6; chans.len()];
+            let mut row = RecordValue::new(Vec::new());
+            row.upsert(
+                "NUM_CHAN",
+                Value::Scalar(ScalarValue::Int32(chans.len() as i32)),
+            );
+            row.upsert(
+                "TOTAL_BANDWIDTH",
+                Value::Scalar(ScalarValue::Float64(widths.iter().sum())),
+            );
+            row.upsert(
+                "CHAN_FREQ",
+                Value::Array(ArrayValue::from_f64_vec(chans.clone())),
+            );
+            for col in ["CHAN_WIDTH", "RESOLUTION", "EFFECTIVE_BW"] {
+                row.upsert(col, Value::Array(ArrayValue::from_f64_vec(widths.clone())));
+            }
+            table.add_row(row).unwrap();
+        }
+        table.save(TableOptions::new(path)).unwrap();
+    }
+
+    #[test]
+    fn copy_metadata_removes_stale_files_and_collapses_empty_spw_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.ms");
+        let stage = dir.path().join("stage.cal");
+        std::fs::create_dir_all(&stage).unwrap();
+
+        let dummy_schema =
+            TableSchema::new(vec![ColumnSchema::scalar("NAME", PrimitiveType::String)]).unwrap();
+        let main = Table::with_schema_memory(dummy_schema.clone());
+        main.save(TableOptions::new(&source)).unwrap();
+        for name in ["ANTENNA", "FIELD", "OBSERVATION"] {
+            let sub = Table::with_schema_memory(dummy_schema.clone());
+            sub.save(TableOptions::new(source.join(name))).unwrap();
+        }
+        make_spw_table(
+            &source.join("SPECTRAL_WINDOW"),
+            &[vec![100.0e9, 102.0e9], vec![]],
+        );
+
+        // Pre-populate stage/SPECTRAL_WINDOW with a stale storage manager file.
+        std::fs::create_dir_all(stage.join("SPECTRAL_WINDOW")).unwrap();
+        std::fs::write(stage.join("SPECTRAL_WINDOW").join("table.f9"), b"stale").unwrap();
+
+        copy_metadata(&source, &stage).unwrap();
+        assert!(!stage.join("SPECTRAL_WINDOW").join("table.f9").exists());
+
+        let spw = Table::open(TableOptions::new(stage.join("SPECTRAL_WINDOW"))).unwrap();
+        assert_eq!(
+            spw.cell_accessor(0, "NUM_CHAN").unwrap().value().unwrap(),
+            Some(&Value::Scalar(ScalarValue::Int32(1)))
+        );
+        assert_eq!(
+            spw.cell_accessor(1, "NUM_CHAN").unwrap().value().unwrap(),
+            Some(&Value::Scalar(ScalarValue::Int32(0)))
+        );
+    }
+
+    #[test]
+    fn populate_rejects_empty_rows_without_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut table = Table::with_schema_memory(
+            TableSchema::new(vec![ColumnSchema::scalar("TIME", PrimitiveType::Float64)]).unwrap(),
+        );
+        let err = populate(
+            &mut table,
+            dir.path(),
+            &[],
+            &HashMap::new(),
+            &SampleMasks::all(0),
+        )
+        .unwrap_err();
+        assert!(matches!(err, FluxScaleError::CalibrationTable(_)));
+    }
 }

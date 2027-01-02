@@ -89,24 +89,34 @@ impl Input {
     ) -> Result<Self, ObservationError> {
         let weight_scale = weight_scale(input)?;
         let path = input.path.clone();
-        if path.join("zarr.json").is_file() {
+        if crate::observation_io::is_msv4_store(&path) {
             return msv4(path, weight_scale, ledger);
         }
-        let mut granted = 0;
+        let mut granted = 0usize;
         let observation =
-            Msv2Observation::open_granted(&path, &OpenOptions::default(), &mut |total| {
+            match Msv2Observation::open_granted(&path, &OpenOptions::default(), &mut |total| {
                 if total > granted {
                     ledger.admit("an input's opening", total - granted)?;
                     granted = total;
                 }
                 Ok(())
-            })?;
+            }) {
+                Ok(observation) => observation,
+                Err(error) => {
+                    ledger.release(granted);
+                    return Err(error);
+                }
+            };
         // The opening keeps its tables (their descriptions and the
         // subtables' loaded rows), its index and its catalogue.
-        let kept = observation.tables_bytes()
-            + observation.index_bytes()
-            + catalogue_bytes(observation.catalogue());
-        ledger.trim("an input's opening", granted, kept)?;
+        let kept = observation
+            .tables_bytes()
+            .saturating_add(observation.index_bytes())
+            .saturating_add(catalogue_bytes(observation.catalogue()));
+        if let Err(error) = ledger.trim("an input's opening", granted, kept) {
+            ledger.release(granted);
+            return Err(error);
+        }
         let catalogue = observation.catalogue();
         let mut first = vec![None; catalogue.observations.len()];
         for id in catalogue.partition_ids() {
@@ -115,9 +125,16 @@ impl Input {
                 *known = Some(known.map_or(row, |earlier: u32| earlier.min(row)));
             }
         }
+        let appearance = match in_order(&first, u32::cmp) {
+            Ok(appearance) => appearance,
+            Err(error) => {
+                ledger.release(kept);
+                return Err(error);
+            }
+        };
         Ok(Self {
             path,
-            appearance: in_order(&first),
+            appearance,
             opening: Opening::Msv2(Box::new(observation)),
             weight_scale,
         })
@@ -129,53 +146,88 @@ impl Input {
 /// then trimmed to what it keeps.
 #[cfg(feature = "msv4")]
 fn msv4(path: PathBuf, weight_scale: f32, ledger: &mut Ledger) -> Result<Input, ObservationError> {
-    let mut granted = 0;
-    let mut grant = |total| {
-        if total > granted {
-            ledger.admit("an input's opening", total - granted)?;
-            granted = total;
+    let mut granted = 0usize;
+    let opened = (|| {
+        let mut grant = |total| {
+            if total > granted {
+                ledger.admit("an input's opening", total - granted)?;
+                granted = total;
+            }
+            Ok(())
+        };
+        let observation =
+            Msv4Observation::open_granted(&path, &OpenOptions::default(), &mut grant)?;
+        #[cfg(unix)]
+        let observation = {
+            let mut observation = observation;
+            let held = observation.held_bytes();
+            observation.use_declared_observation_telescopes(&mut |extra| {
+                grant(held.saturating_add(extra))
+            })?;
+            observation
+        };
+        Ok(observation)
+    })();
+    let observation = match opened {
+        Ok(observation) => observation,
+        Err(error) => {
+            ledger.release(granted);
+            return Err(error);
         }
-        Ok(())
-    };
-    let observation = Msv4Observation::open_granted(&path, &OpenOptions::default(), &mut grant)?;
-    #[cfg(unix)]
-    let observation = {
-        let mut observation = observation;
-        let held = observation.held_bytes();
-        observation
-            .use_declared_observation_telescopes(&mut |extra| grant(held.saturating_add(extra)))?;
-        observation
     };
     // The catalogue is shared with the opening, not copied.
     let catalogue = Arc::clone(observation.catalogue());
     let kept = observation.held_bytes();
-    ledger.trim("an input's opening", granted, kept)?;
-    let mut first: Vec<Option<f64>> = vec![None; catalogue.observations.len()];
-    for id in catalogue.partition_ids() {
-        let entry = catalogue.partition(id);
-        let Some(group) = entry.data_groups.first() else {
-            continue;
-        };
-        let bytes = grid_bytes(
-            Sizing::of(&observation, id, slice::from_ref(&group.name), WEIGHTS)?.times,
-            entry.baselines.len(),
-        );
-        ledger.admit("a partition's grid", bytes)?;
-        let grid = observation.grid(id, &group.name);
-        ledger.release(bytes);
-        let grid = grid?;
-        let Some(time) = grid.times_s.first() else {
-            continue;
-        };
-        let origin = grid.time_origin;
-        let time = (origin.day() + origin.frac()) * SECONDS_PER_DAY + time;
-        if let Some(known) = first.get_mut(entry.observation.0 as usize) {
-            *known = Some(known.map_or(time, |earlier: f64| earlier.min(time)));
-        }
+    if let Err(error) = ledger.trim("an input's opening", granted, kept) {
+        ledger.release(granted);
+        return Err(error);
     }
+    let appearance = (|| -> Result<Vec<ObservationId>, ObservationError> {
+        let mut first: Vec<Option<f64>> = vec![None; catalogue.observations.len()];
+        for id in catalogue.partition_ids() {
+            let entry = catalogue.partition(id);
+            let Some(group) = entry.data_groups.first() else {
+                continue;
+            };
+            let bytes = grid_bytes(
+                Sizing::of(&observation, id, slice::from_ref(&group.name), WEIGHTS)?.times,
+                entry.baselines.len(),
+            );
+            let earliest = ledger.during("a partition's grid", bytes, |_| {
+                let grid = observation.grid(id, &group.name)?;
+                let origin = grid.time_origin;
+                let origin_s = (origin.day() + origin.frac()) * SECONDS_PER_DAY;
+                let mut earliest: Option<f64> = None;
+                for &offset in &grid.times_s {
+                    let time = origin_s + offset;
+                    if !time.is_finite() {
+                        return Err(request_error(format!(
+                            "partition {} has a non-finite grid timestamp",
+                            entry.spectral_window
+                        )));
+                    }
+                    earliest = Some(earliest.map_or(time, |known| known.min(time)));
+                }
+                Ok(earliest)
+            })?;
+            if let (Some(time), Some(known)) =
+                (earliest, first.get_mut(entry.observation.0 as usize))
+            {
+                *known = Some(known.map_or(time, |earlier: f64| earlier.min(time)));
+            }
+        }
+        in_order(&first, f64::total_cmp)
+    })();
+    let appearance = match appearance {
+        Ok(appearance) => appearance,
+        Err(error) => {
+            ledger.release(kept);
+            return Err(error);
+        }
+    };
     Ok(Input {
         path,
-        appearance: in_order(&first),
+        appearance,
         opening: Opening::Msv4(Box::new(observation)),
         weight_scale,
     })
@@ -195,17 +247,24 @@ fn msv4(
 
 /// Sessions in the order of `first` (each one's first appearance), those
 /// without one last, in ID order.
-fn in_order<T: PartialOrd + Copy>(first: &[Option<T>]) -> Vec<ObservationId> {
+fn in_order<T: Copy>(
+    first: &[Option<T>],
+    cmp: impl Fn(&T, &T) -> std::cmp::Ordering,
+) -> Result<Vec<ObservationId>, ObservationError> {
     let mut sessions: Vec<usize> = (0..first.len()).collect();
     sessions.sort_by(|a, b| match (first[*a], first[*b]) {
-        (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+        (Some(x), Some(y)) => cmp(&x, &y).then_with(|| a.cmp(b)),
         (Some(_), None) => std::cmp::Ordering::Less,
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => a.cmp(b),
     });
     sessions
         .into_iter()
-        .map(|session| ObservationId(session as u32))
+        .map(|session| {
+            u32::try_from(session)
+                .map(ObservationId)
+                .map_err(|_| request_error("observation session index overflows u32"))
+        })
         .collect()
 }
 
@@ -227,11 +286,44 @@ fn weight_scale(input: &CreationInput) -> Result<f32, ObservationError> {
 mod tests {
     use casa_observation::ObservationId;
 
-    use super::in_order;
+    use super::{CreationInput, Input, Ledger, in_order};
 
     #[test]
     fn sessions_follow_their_first_appearance() {
-        let order = in_order(&[Some(30), None, Some(10), Some(20)]);
+        let order = in_order(&[Some(30u32), None, Some(10), Some(20)], u32::cmp).expect("order");
         assert_eq!(order, [2, 3, 0, 1].map(ObservationId));
+    }
+
+    #[test]
+    fn in_order_uses_total_order_for_floats_and_breaks_ties_by_id() {
+        let order = in_order(
+            &[Some(10.0), Some(f64::NAN), Some(10.0), None, Some(-5.0)],
+            f64::total_cmp,
+        )
+        .expect("order");
+        assert_eq!(order, [4, 0, 2, 1, 3].map(ObservationId));
+    }
+
+    #[test]
+    fn open_releases_ledger_on_overbudget_failure() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let ms = root.path().join("tiny.ms");
+        let mut request = casa_simulation::synthetic::ObservationRequest::vla_ppdisk(
+            root.path().join("unused.fits"),
+            &ms,
+            casa_simulation::synthetic::tutorial_vla_a_antennas()[..4].to_vec(),
+        );
+        request.duration_seconds = 10.0;
+        request.integration_seconds = 10.0;
+        request.predict_model = false;
+        request.spectral_windows[0].channel_count = 2;
+        request.spectral_windows[0].channel_width_hz = 1.0e6;
+        casa_simulation::synthetic::generate_unflagged(&request).expect("generate ms");
+
+        // Tight budget admits the initial opening step and then fails a later grant.
+        let mut ledger = Ledger::new(4096);
+        let result = Input::open(&CreationInput::new(&ms), &mut ledger);
+        assert!(result.is_err());
+        assert_eq!(ledger.held(), 0, "failed open must not leak ledger bytes");
     }
 }

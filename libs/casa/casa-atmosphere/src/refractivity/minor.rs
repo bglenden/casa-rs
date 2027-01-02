@@ -102,9 +102,9 @@ pub(super) fn n2o(tt: f64, pp: f64, nu: f64) -> Complex64 {
     };
     let tables = by_pressure(
         pp,
-        (&n2o::INI1[..], &n2o::IFIN1[..]),
-        (&n2o::INI2[..], &n2o::IFIN2[..]),
-        (&n2o::INI3[..], &n2o::IFIN3[..]),
+        (&n2o::INI1, &n2o::IFIN1),
+        (&n2o::INI2, &n2o::IFIN2),
+        (&n2o::INI3, &n2o::IFIN3),
     );
     let Some(range) = window(frequency_bin(nu), 2, tables) else {
         return ZERO;
@@ -127,9 +127,9 @@ pub(super) fn co(tt: f64, pp: f64, nu: f64) -> Complex64 {
     };
     let tables = by_pressure(
         pp,
-        (&co::INI1[..], &co::IFIN1[..]),
-        (&co::INI2[..], &co::IFIN2[..]),
-        (&co::INI3[..], &co::IFIN3[..]),
+        (&co::INI1, &co::IFIN1),
+        (&co::INI2, &co::IFIN2),
+        (&co::INI3, &co::IFIN3),
     );
     let Some(range) = window(frequency_bin(nu), 2, tables) else {
         return ZERO;

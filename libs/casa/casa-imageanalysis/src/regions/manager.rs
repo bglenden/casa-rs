@@ -86,34 +86,55 @@ impl RegionManager {
         comment: &str,
     ) -> Result<RecordValue, ImageError> {
         let mode = AbsRelMode::parse(absrel)?;
+        if blc.iter().chain(trc).chain(inc).any(|v| !v.is_finite()) {
+            return Err(ImageError::InvalidMetadata(
+                "box coordinates and increments must be finite".into(),
+            ));
+        }
         let blc_in = if blc.is_empty() { &[0.0][..] } else { blc };
         let trc_in = if trc.is_empty() { &[-1.0][..] } else { trc };
         let ndim = blc_in.len().max(trc_in.len()).max(inc.len()).max(1);
-        let single_default =
-            blc_in.len() == 1 && trc_in.len() == 1 && !frac && mode == AbsRelMode::Abs;
+        let blc_single_default =
+            !frac && mode == AbsRelMode::Abs && blc_in.len() == 1 && blc_in[0] < 0.0;
+        let trc_single_default =
+            !frac && mode == AbsRelMode::Abs && trc_in.len() == 1 && trc_in[0] < 0.0;
 
-        let map_bound = |vals: &[f64], is_blc: bool| -> Vec<f32> {
+        let map_bound = |vals: &[f64], is_single_default: bool| -> Result<Vec<f32>, ImageError> {
             (0..ndim)
                 .map(|i| {
-                    let v = vals
-                        .get(i)
-                        .copied()
-                        .unwrap_or(if is_blc { 0.0 } else { -1.0 });
-                    if single_default && v < 0.0 {
-                        SLICER_DEFAULT_SENTINEL
-                    } else if mode == AbsRelMode::Abs && !frac {
+                    let Some(&v) = vals.get(i) else {
+                        return Ok(SLICER_DEFAULT_SENTINEL);
+                    };
+                    if is_single_default {
+                        return Ok(SLICER_DEFAULT_SENTINEL);
+                    }
+                    let mapped = if mode == AbsRelMode::Abs && !frac {
                         (v + 1.0) as f32
                     } else {
                         v as f32
+                    };
+                    if !mapped.is_finite() {
+                        return Err(ImageError::InvalidMetadata(
+                            "box coordinate overflows f32".into(),
+                        ));
                     }
+                    Ok(mapped)
                 })
                 .collect()
         };
         let inc_vec: Vec<f32> = (0..ndim)
-            .map(|i| inc.get(i).copied().unwrap_or(1.0) as f32)
-            .collect();
-        let blc_out = map_bound(blc_in, true);
-        let trc_out = map_bound(trc_in, false);
+            .map(|i| {
+                let mapped = inc.get(i).copied().unwrap_or(1.0) as f32;
+                if !mapped.is_finite() {
+                    return Err(ImageError::InvalidMetadata(
+                        "box increment overflows f32".into(),
+                    ));
+                }
+                Ok(mapped)
+            })
+            .collect::<Result<_, _>>()?;
+        let blc_out = map_bound(blc_in, blc_single_default)?;
+        let trc_out = map_bound(trc_in, trc_single_default)?;
         let flags = vec![frac; ndim];
         let ar = vec![mode as i32; ndim];
         Ok(lc_slicer_record(
@@ -139,7 +160,7 @@ impl RegionManager {
         absrel: &[String],
         comment: &str,
     ) -> Result<RecordValue, ImageError> {
-        let (system, rec) = self.resolve_coords_and_cache(csys)?;
+        let (system, rec) = self.resolve_coords(csys)?;
         let n_axes = blc.len().max(trc.len());
         let axes = resolve_pixel_axes(pixel_axes, n_axes, system.n_pixel_axes())?;
         if (!blc.is_empty() && blc.len() != axes.len())
@@ -147,6 +168,18 @@ impl RegionManager {
         {
             return Err(ImageError::InvalidMetadata(
                 "WCBox blc, trc, and pixelaxes lengths must match".into(),
+            ));
+        }
+        if absrel.len() > 1 && absrel.len() != axes.len() {
+            return Err(ImageError::InvalidMetadata(format!(
+                "WCBox absrel length ({}) must be 0, 1, or match pixelaxes length ({})",
+                absrel.len(),
+                axes.len()
+            )));
+        }
+        if blc.iter().chain(trc).any(|q| !q.value().is_finite()) {
+            return Err(ImageError::InvalidMetadata(
+                "WCBox coordinates must be finite".into(),
             ));
         }
         let mut modes = Vec::with_capacity(axes.len());
@@ -176,14 +209,9 @@ impl RegionManager {
                 .collect()
         };
         let absrel_codes: Vec<i32> = modes.into_iter().map(|m| m as i32).collect();
-        Ok(wc_box_record(
-            &blc_pairs,
-            &trc_pairs,
-            &axes,
-            &absrel_codes,
-            &rec,
-            comment,
-        ))
+        let out = wc_box_record(&blc_pairs, &trc_pairs, &axes, &absrel_codes, &rec, comment);
+        self.cache_if_supplied(csys, system, rec);
+        Ok(out)
     }
 
     /// Construct a world-coordinate `WCPolygon` (`rg.wpolygon`).
@@ -203,7 +231,17 @@ impl RegionManager {
             ));
         }
         let axes_vec = resolve_pixel_axes(pixel_axes, 2, system.n_pixel_axes())?;
-        let axes = [axes_vec[0], axes_vec[1]];
+        let [ax0, ax1] = axes_vec.as_slice() else {
+            return Err(ImageError::InvalidMetadata(
+                "WCPolygon - you must give 2 pixel axes".into(),
+            ));
+        };
+        if ax0 == ax1 {
+            return Err(ImageError::InvalidMetadata(
+                "WCPolygon - you have specified the same pixel axis twice !".into(),
+            ));
+        }
+        let axes = [*ax0, *ax1];
         let mode = AbsRelMode::parse(absrel)?;
         let convert_series = |qs: &[Quantity]| -> Result<(Vec<f64>, String), ImageError> {
             let target_unit = qs[0].unit().clone();
@@ -216,6 +254,11 @@ impl RegionManager {
                     q.get_value_in(&target_unit)
                         .map_err(|err| ImageError::InvalidMetadata(err.to_string()))?
                 };
+                if !v.is_finite() {
+                    return Err(ImageError::InvalidMetadata(
+                        "WCPolygon coordinates must be finite".into(),
+                    ));
+                }
                 if unit_name == "pix" && mode == AbsRelMode::Abs {
                     v += 1.0;
                 }
@@ -277,8 +320,10 @@ impl RegionManager {
         shape: &[usize],
         options: &FromBcsOptions<'_>,
     ) -> Result<RecordValue, ImageError> {
-        let (system, rec) = self.resolve_coords_and_cache(csys)?;
-        from_bcs(&system, Some(&rec), shape, options)
+        let (system, rec) = self.resolve_coords(csys)?;
+        let out = from_bcs(&system, Some(&rec), shape, options)?;
+        self.cache_if_supplied(csys, system, rec);
+        Ok(out)
     }
 
     /// Parse inline CRTF text (`rg.fromtext`).
@@ -374,22 +419,16 @@ impl RegionManager {
         ))
     }
 
-    fn resolve_coords_and_cache(
+    fn cache_if_supplied(
         &mut self,
         csys: Option<&RecordValue>,
-    ) -> Result<(CoordinateSystem, RecordValue), ImageError> {
-        if let Some(rec) = csys.filter(|r| !r.is_empty()) {
-            let sys = CoordinateSystem::from_record(rec)?;
-            self.coords = Some(sys.clone());
-            self.coords_record = Some(rec.clone());
-            return Ok((sys, rec.clone()));
+        system: CoordinateSystem,
+        rec: RecordValue,
+    ) {
+        if csys.is_some_and(|r| !r.is_empty()) {
+            self.coords = Some(system);
+            self.coords_record = Some(rec);
         }
-        if let (Some(sys), Some(rec)) = (&self.coords, &self.coords_record) {
-            return Ok((sys.clone(), rec.clone()));
-        }
-        Err(ImageError::InvalidMetadata(
-            "CoordinateSystem record is empty and no default coordinates are set".into(),
-        ))
     }
 }
 

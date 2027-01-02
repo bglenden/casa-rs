@@ -39,15 +39,24 @@ impl Flux {
     ///
     /// CASA requires imaginary Stokes values to be within 1e-13 of zero and
     /// squared Stokes I to be at least the sum of squared Q, U, and V. It does
-    /// not reject a negative I on its own.
+    /// not reject a negative I on its own. Non-finite Stokes values are
+    /// unphysical, and magnitudes are scaled before squaring so extreme values
+    /// do not overflow or underflow.
     #[must_use]
     pub fn is_physical(&self) -> bool {
         let [i, q, u, v] = to_stokes(*self.values(), self.polarisation());
-        if ![i, q, u, v].iter().all(|value| value.im.abs() <= 1e-13) {
+        if ![i, q, u, v]
+            .iter()
+            .all(|value| value.re.is_finite() && value.im.abs() <= 1e-13)
+        {
             return false;
         }
-        (i.re * i.re).partial_cmp(&(q.re * q.re + u.re * u.re + v.re * v.re))
-            != Some(std::cmp::Ordering::Less)
+        let scale = i.re.abs().max(q.re.abs()).max(u.re.abs()).max(v.re.abs());
+        if scale == 0.0 {
+            return true;
+        }
+        let (si, sq, su, sv) = (i.re / scale, q.re / scale, u.re / scale, v.re / scale);
+        si * si >= sq * sq + su * su + sv * sv
     }
 
     /// The flux as real Stokes I, Q, U and V in Jy: `convertUnit("Jy")`, then
@@ -132,61 +141,56 @@ impl SpectralModel {
     /// # Errors
     ///
     /// [`ComponentError::Spectrum`] for a tabular spectrum casa-rs does not
-    /// evaluate (see the module documentation), repeated frequencies in
-    /// the selected interpolation pair, or a nonpositive reference frequency.
+    /// evaluate (see the module documentation), repeated or non-finite
+    /// frequencies in the tabulation, or a non-positive or non-finite
+    /// reference/query frequency for a spectral index or power-log polynomial.
     pub fn sample_stokes(
         &self,
         frequency_hz: f64,
         iquv: [f64; 4],
     ) -> Result<[f64; 4], ComponentError> {
         let nu0 = self.reference_frequency().hz();
-        let positive = |spectrum: &'static str| {
-            if nu0 > 0.0 {
-                Ok(nu0)
+        let positive = |spectrum: &'static str, hz: f64, label: &str| {
+            if hz.is_finite() && hz > 0.0 {
+                Ok(hz)
             } else {
                 Err(ComponentError::Spectrum {
                     spectrum,
-                    reason: format!("the reference frequency {nu0} Hz is not positive"),
+                    reason: format!("the {label} {hz} Hz must be finite and positive"),
                 })
             }
         };
         Ok(match self.kind() {
             SpectralKind::Constant => iquv,
             SpectralKind::SpectralIndex(index) => {
-                let nu0 = positive("spectral index")?;
+                let nu0 = positive("spectral index", nu0, "reference frequency")?;
+                let nu = positive("spectral index", frequency_hz, "frequency")?;
                 let [a0, a1, a2, a3] =
                     index
                         .stokes_indices()
                         .unwrap_or([index.index(), 0.0, 0.0, 0.0]);
-                let ratio = frequency_hz / nu0;
+                let ratio = nu / nu0;
                 let [i, q, u, v] = iquv;
                 let (mut q, mut u) = (q * ratio.powf(a0 + a1), u * ratio.powf(a0 + a1));
                 if a2 != 0.0 {
-                    let nu = frequency_hz;
-                    let two_alpha = 2.0
-                        * a2
-                        * SPEED_OF_LIGHT_M_PER_S
-                        * SPEED_OF_LIGHT_M_PER_S
-                        * (nu0 * nu0 - nu * nu)
-                        / (nu * nu * nu0 * nu0);
+                    let lambda = SPEED_OF_LIGHT_M_PER_S / nu;
+                    let lambda0 = SPEED_OF_LIGHT_M_PER_S / nu0;
+                    let two_alpha = 2.0 * a2 * (lambda - lambda0) * (lambda + lambda0);
                     let (sin, cos) = two_alpha.sin_cos();
                     (q, u) = (cos * q - sin * u, sin * q + cos * u);
                 }
                 [i * ratio.powf(a0), q, u, v * ratio.powf(a0 + a3)]
             }
             SpectralKind::PowerLogPolynomial(polynomial) => {
-                let nu0 = positive("power-log-polynomial")?;
-                let x = frequency_hz / nu0;
+                let nu0 = positive("power-log-polynomial", nu0, "reference frequency")?;
+                let nu = positive("power-log-polynomial", frequency_hz, "frequency")?;
+                let x = nu / nu0;
                 let log_x = x.ln();
-                let mut exponent = 0.0;
-                for (power, coefficient) in polynomial.coefficients().iter().enumerate() {
-                    exponent += match power {
-                        0 => *coefficient,
-                        1 => coefficient * log_x,
-                        2 => coefficient * log_x * log_x,
-                        _ => coefficient * log_x.powi(power as i32),
-                    };
-                }
+                let exponent = polynomial
+                    .coefficients()
+                    .iter()
+                    .rev()
+                    .fold(0.0, |acc, &coefficient| acc * log_x + coefficient);
                 let [i, q, u, v] = iquv;
                 [i * x.powf(exponent), q, u, v]
             }
@@ -208,6 +212,11 @@ fn tabular_stokes(
         spectrum: "tabular",
         reason,
     };
+    if !frequency_hz.is_finite() {
+        return Err(refused(format!(
+            "the frequency {frequency_hz} Hz must be finite"
+        )));
+    }
     if table.frame() != reference_frame {
         return Err(refused(format!(
             "a reference frequency in {reference_frame:?} and a tabulation in {:?}: casa-rs \
@@ -221,6 +230,9 @@ fn tabular_stokes(
             "{} tabulated frequencies; linear interpolation needs two",
             frequencies.len()
         )));
+    }
+    if frequencies.iter().any(|frequency| !frequency.is_finite()) {
+        return Err(refused("tabulated frequencies must be finite".into()));
     }
     // `binarySearchBrackets`, which takes the tabulation in either order,
     // then the bracketing pair, or the end pair.
@@ -237,7 +249,7 @@ fn tabular_stokes(
     let (x1, x2) = (frequencies[upper - 1], frequencies[upper]);
     // InterpolateArray1D::linear checks nearAbs only on the selected pair.
     let spacing = x2 - x1;
-    if spacing.abs() <= NEAR_ABS {
+    if !spacing.is_finite() || spacing.abs() <= NEAR_ABS {
         return Err(refused(
             "Interpolate1D::operator() data has repeated x values".into(),
         ));
@@ -410,19 +422,42 @@ impl BaselineTransform {
     ///
     /// # Errors
     ///
-    /// [`ComponentError::Visibility`] when a real-order Bessel evaluation
-    /// fails or cannot be normalized without losing its result.
+    /// [`ComponentError::Visibility`] when the baseline or frequency is not
+    /// finite, the disk Fourier radius is negative, or a real-order Bessel
+    /// evaluation fails or cannot be normalized without losing its result.
     pub fn at_frequency(&self, frequency_hz: f64) -> Result<f64, ComponentError> {
         Ok(match self.0 {
             AtBaseline::One => 1.0,
             AtBaseline::Gaussian(per_hz_squared) => {
-                (-per_hz_squared * frequency_hz * frequency_hz).exp()
+                if !per_hz_squared.is_finite() || !frequency_hz.is_finite() {
+                    return Err(ComponentError::Visibility {
+                        shape: "Gaussian",
+                        reason: "the baseline and frequency must be finite".into(),
+                    });
+                }
+                if per_hz_squared == 0.0 {
+                    1.0
+                } else {
+                    (-per_hz_squared * frequency_hz * frequency_hz).exp()
+                }
             }
             AtBaseline::Disk { per_hz, limb } => {
                 let r = per_hz * frequency_hz;
                 match limb {
                     Some(limb) => limb.at_radius(r)?,
-                    None => 2.0 * libm::j1(r) / r,
+                    None => {
+                        if !r.is_finite() || r < 0.0 {
+                            return Err(ComponentError::Visibility {
+                                shape: "disk",
+                                reason: "the Fourier radius must be finite and nonnegative".into(),
+                            });
+                        }
+                        if r <= 1.0e-8 {
+                            1.0 - r * r / 8.0
+                        } else {
+                            2.0 * libm::j1(r) / r
+                        }
+                    }
                 }
             }
         })
@@ -493,3 +528,208 @@ impl SkyComponent {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod review_tests {
+    use casa_core::measures::direction::{DirectionRef, MDirection};
+    use casa_core::measures::frequency::{FrequencyRef, MFrequency};
+
+    use super::*;
+    use crate::{PowerLogPolynomial, SpectralIndex};
+
+    const ARCSEC: f64 = std::f64::consts::PI / 180.0 / 3600.0;
+
+    fn dir() -> MDirection {
+        MDirection::from_angles(1.0, -0.4, DirectionRef::J2000)
+    }
+
+    #[test]
+    fn is_physical_rejects_non_finite_and_extreme_unphysical_stokes() {
+        assert!(!Flux::stokes_jy(f64::NAN, 0.0, 0.0, 0.0).is_physical());
+        assert!(!Flux::stokes_jy(1.0, f64::NAN, 0.0, 0.0).is_physical());
+        assert!(!Flux::stokes_jy(f64::INFINITY, 0.0, 0.0, 0.0).is_physical());
+        assert!(!Flux::stokes_jy(f64::NEG_INFINITY, 0.0, 0.0, 0.0).is_physical());
+        // Extreme magnitudes where squaring overflows or underflows:
+        assert!(!Flux::stokes_jy(1.0e200, 1.0e200, 1.0e200, 0.0).is_physical());
+        assert!(Flux::stokes_jy(2.0e200, 1.0e200, 1.0e200, 0.0).is_physical());
+        assert!(!Flux::stokes_jy(1.0e-200, 1.0e-200, 1.0e-200, 0.0).is_physical());
+        assert!(Flux::stokes_jy(2.0e-200, 1.0e-200, 1.0e-200, 0.0).is_physical());
+        assert!(Flux::stokes_jy(0.0, 0.0, 0.0, 0.0).is_physical());
+    }
+
+    #[test]
+    fn disk_and_gaussian_visibilities_handle_zero_subnormal_and_non_finite_limits() {
+        let axes = Ellipse::new(3.0 * ARCSEC, 1.5 * ARCSEC, 0.4).unwrap();
+        let disk = ComponentShape::new(
+            dir(),
+            ShapeKind::Disk {
+                axes,
+                errors: Default::default(),
+            },
+        )
+        .unwrap();
+        // Zero frequency on a non-zero baseline must give the zero-spacing limit 1.0.
+        assert_eq!(disk.visibility_scale([100.0, 25.0, 0.0], 0.0).unwrap(), 1.0);
+        // Tiny baseline above MIN_POSITIVE whose r underflows to 0.0 must also give 1.0.
+        assert_eq!(
+            disk.visibility_scale([1.0e-305, 0.0, 0.0], 1.0).unwrap(),
+            1.0
+        );
+        // Small radius matches Maclaurin series 1 - r^2/8 cleanly.
+        let r_small = 1.0e-10;
+        let u_small =
+            r_small * SPEED_OF_LIGHT_M_PER_S / (std::f64::consts::PI * 1.5 * ARCSEC * 1.0e9);
+        let circular = ComponentShape::new(
+            dir(),
+            ShapeKind::Disk {
+                axes: Ellipse::new(1.5 * ARCSEC, 1.5 * ARCSEC, 0.0).unwrap(),
+                errors: Default::default(),
+            },
+        )
+        .unwrap();
+        let small = circular
+            .visibility_scale([u_small, 0.0, 0.0], 1.0e9)
+            .unwrap();
+        assert!((small - (1.0 - r_small * r_small / 8.0)).abs() < 1e-15);
+        // Negative frequency or non-finite baseline/frequency returns Visibility error.
+        assert!(disk.visibility_scale([100.0, 0.0, 0.0], -1.0e9).is_err());
+        assert!(disk.visibility_scale([f64::NAN, 0.0, 0.0], 1.0e9).is_err());
+        assert!(
+            disk.visibility_scale([100.0, 0.0, 0.0], f64::INFINITY)
+                .is_err()
+        );
+
+        let gaussian = ComponentShape::new(
+            dir(),
+            ShapeKind::Gaussian {
+                axes,
+                errors: Default::default(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            gaussian.visibility_scale([0.0, 0.0, 0.0], 1.0e200).unwrap(),
+            1.0
+        );
+        assert!(
+            gaussian
+                .visibility_scale([f64::NAN, 0.0, 0.0], 1.0e9)
+                .is_err()
+        );
+        assert!(
+            gaussian
+                .visibility_scale([100.0, 0.0, 0.0], f64::INFINITY)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn oblique_pa_agrees_across_gaussian_disk_and_limb_darkened_disk() {
+        let pa = 30.0_f64.to_radians();
+        let (major, minor) = (4.0 * ARCSEC, 1.0 * ARCSEC);
+        let axes = Ellipse::new(major, minor, pa).unwrap();
+        let (sin_pa, cos_pa) = pa.sin_cos();
+        let freq = 230.0e9;
+        let baseline = 40.0;
+        // Baseline aligned with the sky major axis (PA = 30 deg: u = b sin pa, v = b cos pa)
+        // is MORE resolved (lower visibility) than baseline aligned with minor axis.
+        let along_major = [baseline * sin_pa, baseline * cos_pa, 0.0];
+        let along_minor = [baseline * cos_pa, -baseline * sin_pa, 0.0];
+
+        let gaussian = ComponentShape::new(
+            dir(),
+            ShapeKind::Gaussian {
+                axes,
+                errors: Default::default(),
+            },
+        )
+        .unwrap();
+        let g_maj = gaussian.visibility_scale(along_major, freq).unwrap();
+        let g_min = gaussian.visibility_scale(along_minor, freq).unwrap();
+        assert!(g_maj < g_min, "Gaussian PA=30: maj={g_maj} min={g_min}");
+        let wavelength = SPEED_OF_LIGHT_M_PER_S / freq;
+        let g_maj_expected = (-(std::f64::consts::PI.powi(2) / (4.0 * std::f64::consts::LN_2))
+            * (major * baseline / wavelength).powi(2))
+        .exp();
+        assert!((g_maj - g_maj_expected).abs() < 1e-13);
+
+        let disk = ComponentShape::new(
+            dir(),
+            ShapeKind::Disk {
+                axes,
+                errors: Default::default(),
+            },
+        )
+        .unwrap();
+        let ldisk = SkyComponent::new(
+            Flux::stokes_jy(1.0, 0.0, 0.0, 0.0),
+            ComponentShape::new(
+                dir(),
+                ShapeKind::LimbDarkenedDisk {
+                    axes,
+                    errors: Default::default(),
+                },
+            )
+            .unwrap(),
+            SpectralModel::constant(MFrequency::new(freq, FrequencyRef::LSRK)),
+        )
+        .with_optional_parameters(vec![0.0]);
+        let d_maj = disk.visibility_scale(along_major, freq).unwrap();
+        let d_min = disk.visibility_scale(along_minor, freq).unwrap();
+        let l_maj = ldisk
+            .visibility(along_major, freq, Polarisation::Stokes)
+            .unwrap()[0]
+            .re;
+        let l_min = ldisk
+            .visibility(along_minor, freq, Polarisation::Stokes)
+            .unwrap()[0]
+            .re;
+        assert!(d_maj < d_min, "Disk PA=30: maj={d_maj} min={d_min}");
+        assert!((d_maj - l_maj).abs() < 1e-13);
+        assert!((d_min - l_min).abs() < 1e-13);
+    }
+
+    #[test]
+    fn sample_stokes_rejects_non_positive_and_non_finite_frequencies() {
+        let iquv = [2.0, 0.2, 0.1, 0.05];
+        for kind in [
+            SpectralKind::SpectralIndex(SpectralIndex::new(-0.7)),
+            SpectralKind::PowerLogPolynomial(PowerLogPolynomial::new(vec![-0.5, 0.2, -0.1, 0.05])),
+        ] {
+            for bad_nu0 in [0.0, -1.0e9, f64::NAN, f64::INFINITY] {
+                let model =
+                    SpectralModel::new(MFrequency::new(bad_nu0, FrequencyRef::LSRK), kind.clone());
+                assert!(model.sample_stokes(1.4e9, iquv).is_err(), "nu0={bad_nu0}");
+            }
+            let model = SpectralModel::new(MFrequency::new(1.4e9, FrequencyRef::LSRK), kind);
+            for bad_nu in [0.0, -1.0e9, f64::NAN, f64::INFINITY] {
+                assert!(model.sample_stokes(bad_nu, iquv).is_err(), "nu={bad_nu}");
+            }
+        }
+        // Degree-4 PLP Horner check.
+        let plp = SpectralModel::new(
+            MFrequency::new(100.0e9, FrequencyRef::LSRK),
+            SpectralKind::PowerLogPolynomial(PowerLogPolynomial::new(vec![-0.5, 0.2, -0.1, 0.04])),
+        );
+        let x = 1.25_f64;
+        let ln_x = x.ln();
+        let expected_i = 2.0 * x.powf(-0.5 + 0.2 * ln_x - 0.1 * ln_x.powi(2) + 0.04 * ln_x.powi(3));
+        let sampled = plp.sample_stokes(125.0e9, iquv).unwrap();
+        assert!((sampled[0] - expected_i).abs() < 1e-13);
+
+        // Tabular non-finite query frequency must error.
+        let tab = SpectralModel::new(
+            MFrequency::new(1.4e9, FrequencyRef::LSRK),
+            SpectralKind::Tabular(
+                TabularSpectrum::new(
+                    FrequencyRef::LSRK,
+                    vec![1.0e9, 2.0e9],
+                    vec![[1.0; 4], [2.0; 4]],
+                )
+                .unwrap(),
+            ),
+        );
+        assert!(tab.sample_stokes(f64::NAN, iquv).is_err());
+        assert!(tab.sample_stokes(f64::INFINITY, iquv).is_err());
+    }
+}

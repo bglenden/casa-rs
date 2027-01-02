@@ -33,22 +33,20 @@ pub(super) struct MinorGases {
 /// Chajnantor models, N2O above 30 km, and HCl and HCN above fixed levels
 /// (ATM's 2024 fits to Chajnantor spectra).
 pub(super) fn minor_gases(height_km: f64, reference: usize, ozone_model: u32) -> MinorGases {
-    if !(0.0..=120.0).contains(&height_km) {
+    if !(0.0..120.0).contains(&height_km) {
         return MinorGases::default();
     }
-    // The first tabulated level above the height, and its neighbours.
+    // The first tabulated level above the height, and its neighbours. Since
+    // 0.0 <= height_km < 120.0 and ALT[0] == 0.0, `above` lies in 1..=49.
     let Some(above) = ALT.iter().position(|&level| height_km < level) else {
         return MinorGases::default();
     };
-    let (i1, i2, i3) = match above {
-        0 => (0, 1, 2),
-        49 => (47, 48, 49),
-        k => (k - 1, k, k + 1),
+    let (i1, i2, i3) = if above == 49 {
+        (47, 48, 49)
+    } else {
+        (above - 1, above, above + 1)
     };
     let (x1, x2, x3) = (ALT[i1], ALT[i2], ALT[i3]);
-    if x1 == 0.0 && x2 == 0.0 && x3 == 0.0 {
-        return MinorGases::default();
-    }
     let at = |table: &[f64; 50]| parabola(height_km, x1, x2, x3, table[i1], table[i2], table[i3]);
     let r = reference - 1;
     // Air density in g/m³.
@@ -116,4 +114,20 @@ fn parabola(x: f64, x1: f64, x2: f64, x3: f64, y1: f64, y2: f64, y3: f64) -> f64
     b /= x2 - x1;
     let a = y1 - c * x1 * x1 - b * x1;
     a + b * x + c * x.powf(2.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minor_gases_handle_altitude_boundaries() {
+        for outside in [-0.1, 120.0, 150.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(minor_gases(outside, 1, 1), MinorGases::default());
+        }
+        let sea_level = minor_gases(0.0, 1, 1);
+        assert!(sea_level.o3 > 0.0 && sea_level.co > 0.0 && sea_level.n2o > 0.0);
+        let upper = minor_gases(119.5, 1, 1);
+        assert!(upper.co.is_finite() && upper.co > 0.0);
+    }
 }

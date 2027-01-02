@@ -19,16 +19,16 @@ pub enum AbsRelMode {
 }
 
 impl AbsRelMode {
-    /// Parse a CASA `absrel` string (`"abs"`, `"relref"`, `"relcen"`), matching prefixes.
+    /// Parse a CASA `absrel` string (`"abs"`, `"relref"`, `"relcen"`), matching unambiguous prefixes.
     pub fn parse(text: &str) -> Result<Self, ImageError> {
         let lower = text.trim().to_ascii_lowercase();
-        if lower.is_empty() || lower == "abs" || lower == "a" || "abs".starts_with(&lower) {
+        if lower.is_empty() || "abs".starts_with(&lower) {
             return Ok(Self::Abs);
         }
-        if lower == "relref" || lower == "r" || lower.starts_with("relr") {
+        if lower == "r" || (lower.len() >= 4 && "relref".starts_with(&lower)) {
             return Ok(Self::RelRef);
         }
-        if lower == "relcen" || lower == "c" || lower.starts_with("relc") {
+        if lower == "c" || (lower.len() >= 4 && "relcen".starts_with(&lower)) {
             return Ok(Self::RelCen);
         }
         Err(ImageError::InvalidMetadata(format!(
@@ -52,17 +52,24 @@ impl AbsRelMode {
 /// Sentinel stored in `LCSlicer` when an endpoint defaults (CASA's `-2147483648.0`).
 pub const SLICER_DEFAULT_SENTINEL: f32 = i32::MIN as f32;
 
-/// Check whether `record` defines a CASA region (`isRegion` + `name`).
+/// Check whether `record` defines a CASA region (`isRegion` in `1..=3` + non-empty `name`).
 pub fn validate_region_record(record: &RecordValue) -> Result<i32, ImageError> {
     let Some(Value::Scalar(ScalarValue::Int32(kind))) = record.get("isRegion") else {
         return Err(ImageError::InvalidMetadata(
             "ImageRegion::fromRecord - record does not define a region".into(),
         ));
     };
-    if !matches!(
-        record.get("name"),
-        Some(Value::Scalar(ScalarValue::String(_)))
-    ) {
+    if !matches!(*kind, 1..=3) {
+        return Err(ImageError::InvalidMetadata(format!(
+            "ImageRegion::fromRecord - unsupported region type {kind}"
+        )));
+    }
+    let Some(Value::Scalar(ScalarValue::String(name))) = record.get("name") else {
+        return Err(ImageError::InvalidMetadata(
+            "ImageRegion::fromRecord - record does not define a region".into(),
+        ));
+    };
+    if name.is_empty() {
         return Err(ImageError::InvalidMetadata(
             "ImageRegion::fromRecord - record does not define a region".into(),
         ));
@@ -337,9 +344,26 @@ pub fn wc_compound_record(
             "{name} requires at least one child region"
         )));
     }
+    let nr = i32::try_from(children.len())
+        .map_err(|_| ImageError::InvalidMetadata(format!("{name} has too many child regions")))?;
     let mut regions_fields = Vec::with_capacity(children.len() + 1);
+    let mut expected_kind: Option<i32> = None;
     for (idx, child) in children.iter().enumerate() {
-        validate_region_record(child)?;
+        let kind = validate_region_record(child)?;
+        if kind == 3 {
+            return Err(ImageError::InvalidMetadata(
+                "WCCompound::WCCompound - an LCSlicer object cannot be part of an WCCompound"
+                    .into(),
+            ));
+        }
+        if let Some(prev) = expected_kind
+            && prev != kind
+        {
+            return Err(ImageError::InvalidMetadata(format!(
+                "{name} cannot mix pixel (LC) and world (WC) regions"
+            )));
+        }
+        expected_kind = Some(kind);
         regions_fields.push(RecordField::new(
             format!("*{}", idx + 1),
             Value::Record(child.clone()),
@@ -347,18 +371,9 @@ pub fn wc_compound_record(
     }
     regions_fields.push(RecordField::new(
         "nr",
-        Value::Scalar(ScalarValue::Int32(children.len() as i32)),
+        Value::Scalar(ScalarValue::Int32(nr)),
     ));
-    let is_region = if children.iter().all(|c| {
-        matches!(
-            c.get("isRegion"),
-            Some(Value::Scalar(ScalarValue::Int32(1)))
-        )
-    }) {
-        1
-    } else {
-        2
-    };
+    let is_region = expected_kind.unwrap_or(2);
     let effective_name = if is_region == 1 {
         name.replacen("WC", "LC", 1)
     } else {
@@ -381,8 +396,19 @@ pub fn wc_concatenation_record(
     children: &[RecordValue],
     comment: &str,
 ) -> Result<RecordValue, ImageError> {
-    validate_region_record(box_rec)?;
+    let box_kind = validate_region_record(box_rec)?;
+    if box_kind == 3 {
+        return Err(ImageError::InvalidMetadata(
+            "WCCompound::WCCompound - an LCSlicer object cannot be part of an WCCompound".into(),
+        ));
+    }
     let mut out = wc_compound_record("WCConcatenation", children, comment)?;
+    let compound_kind = validate_region_record(&out)?;
+    if box_kind != compound_kind {
+        return Err(ImageError::InvalidMetadata(
+            "WCConcatenation box and child regions must share pixel/world region kind".into(),
+        ));
+    }
     out.upsert("box", Value::Record(box_rec.clone()));
     Ok(out)
 }

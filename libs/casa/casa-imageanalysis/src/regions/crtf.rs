@@ -89,7 +89,7 @@ pub fn from_text(
 
     for (line_no, raw_line) in text.lines().enumerate() {
         let line = strip_inline_comment(raw_line).trim();
-        if line.is_empty() || line.starts_with("#CRTF") {
+        if line.is_empty() {
             continue;
         }
         if let Some(rest) = strip_keyword_ci(line, "global") {
@@ -259,6 +259,7 @@ fn build_spatial_wc_record(
         "centerbox" => build_crtf_centerbox(args, &ctx),
         "rotbox" => build_crtf_rotbox(args, &ctx),
         "circle" => build_crtf_circle(args, &ctx),
+        "annulus" => build_crtf_annulus(args, &ctx),
         "ellipse" => build_crtf_ellipse(args, &ctx),
         "poly" | "polygon" => build_crtf_polygon(args, &ctx),
         _ => Err(ctx.bad(&format!("unsupported CRTF keyword {keyword:?}"))),
@@ -409,12 +410,53 @@ fn build_crtf_circle(args: &[&str], ctx: &SpatialCtx<'_>) -> Result<RecordValue,
     let (r_val, r_unit) = crtf_radius_quantity(args[1], ctx.dir)?;
     Ok(wc_circle_record(
         [(center[0], "rad"), (center[1], "rad")],
-        (r_val, &r_unit),
+        (r_val.abs(), &r_unit),
         ctx.plane,
         1,
         ctx.csys_record,
         "",
     ))
+}
+
+fn build_crtf_annulus(args: &[&str], ctx: &SpatialCtx<'_>) -> Result<RecordValue, ImageError> {
+    if args.len() != 2 {
+        return Err(ctx.bad("CRTF annulus expects center and [inner_radius, outer_radius]"));
+    }
+    let center = point_world_rad(
+        args[0],
+        ctx.csys,
+        ctx.dir,
+        ctx.src_frame,
+        ctx.target_frame,
+        ctx.plane,
+    )?;
+    let [in_str, out_str] = p0_str_pair(args[1])?;
+    let r_in = crtf_radius_quantity(in_str, ctx.dir)?;
+    let r_out = crtf_radius_quantity(out_str, ctx.dir)?;
+    let (in_cmp, out_cmp) = compare_radii(&r_in, &r_out, ctx)?;
+    if in_cmp < 0.0 || out_cmp <= 0.0 {
+        return Err(ctx.bad("CRTF annulus radii must be non-negative with positive outer radius"));
+    }
+    if in_cmp >= out_cmp {
+        return Err(ctx.bad("Inner radius must be less than outer radius"));
+    }
+    let outer = wc_circle_record(
+        [(center[0], "rad"), (center[1], "rad")],
+        (r_out.0, &r_out.1),
+        ctx.plane,
+        1,
+        ctx.csys_record,
+        "",
+    );
+    let inner = wc_circle_record(
+        [(center[0], "rad"), (center[1], "rad")],
+        (r_in.0, &r_in.1),
+        ctx.plane,
+        1,
+        ctx.csys_record,
+        "",
+    );
+    wc_compound_record("WCDifference", &[outer, inner], "")
 }
 
 fn build_crtf_ellipse(args: &[&str], ctx: &SpatialCtx<'_>) -> Result<RecordValue, ImageError> {
@@ -430,17 +472,49 @@ fn build_crtf_ellipse(args: &[&str], ctx: &SpatialCtx<'_>) -> Result<RecordValue
         ctx.target_frame,
     )?;
     let [maj_str, min_str] = p0_str_pair(args[1])?;
-    let maj = crtf_radius_quantity(maj_str, ctx.dir)?;
-    let min = crtf_radius_quantity(min_str, ctx.dir)?;
+    let r0 = crtf_radius_quantity(maj_str, ctx.dir)?;
+    let r1 = crtf_radius_quantity(min_str, ctx.dir)?;
+    let r0 = (r0.0.abs(), r0.1);
+    let r1 = (r1.0.abs(), r1.1);
+    let (c0, c1) = compare_radii(&r0, &r1, ctx)?;
+    let (maj, min, theta) = if c0 < c1 {
+        (r1, r0, pa_target)
+    } else {
+        (r0, r1, FRAC_PI_2 + pa_target)
+    };
     Ok(wc_ellipse_record(
         [(center[0], "rad"), (center[1], "rad")],
         [(maj.0, &maj.1), (min.0, &min.1)],
-        FRAC_PI_2 + pa_target,
+        theta,
         ctx.plane,
         1,
         ctx.csys_record,
         "",
     ))
+}
+
+fn compare_radii(
+    a: &(f64, String),
+    b: &(f64, String),
+    ctx: &SpatialCtx<'_>,
+) -> Result<(f64, f64), ImageError> {
+    if a.1 == b.1 {
+        return Ok((a.0, b.0));
+    }
+    let rad = Unit::new("rad").expect("built-in rad");
+    let to_rad = |val: f64, unit_name: &str| -> Result<f64, ImageError> {
+        if unit_name == "pix" {
+            let scale = ctx.scale_rad_per_px().map(|s| s[0]).ok_or_else(|| {
+                ctx.bad("pixel radius requires direction coordinate to compare with world radius")
+            })?;
+            return Ok(val * scale);
+        }
+        let u = Unit::new(unit_name).map_err(|e| ctx.bad(&e.to_string()))?;
+        Quantity::with_unit(val, u)
+            .get_value_in(&rad)
+            .map_err(|e| ctx.bad(&e.to_string()))
+    };
+    Ok((to_rad(a.0, &a.1)?, to_rad(b.0, &b.1)?))
 }
 
 fn build_crtf_polygon(args: &[&str], ctx: &SpatialCtx<'_>) -> Result<RecordValue, ImageError> {
@@ -605,6 +679,11 @@ pub(crate) fn parse_spectral_range_endpoints(
     nchan: usize,
     override_vel: Option<(f64, DopplerRef)>,
 ) -> Result<[usize; 2], ImageError> {
+    if nchan == 0 {
+        return Err(ImageError::CasaSelection(
+            "spectral axis has length 0".into(),
+        ));
+    }
     let inner = range_text
         .trim()
         .strip_prefix('[')
@@ -622,9 +701,14 @@ pub(crate) fn parse_spectral_range_endpoints(
     }
     let idx0 = spectral_endpoint_to_channel(parts[0], csys, spec_axis, override_vel)?;
     let idx1 = spectral_endpoint_to_channel(parts[1], csys, spec_axis, override_vel)?;
+    if !idx0.is_finite() || !idx1.is_finite() {
+        return Err(ImageError::CasaSelection(format!(
+            "non-finite spectral range {range_text:?}"
+        )));
+    }
     let lo_f = idx0.min(idx1);
     let hi_f = idx0.max(idx1);
-    let max_idx = nchan.saturating_sub(1) as f64;
+    let max_idx = (nchan - 1) as f64;
     if hi_f < -0.5 || lo_f > max_idx + 0.5 {
         return Err(ImageError::CasaSelection(format!(
             "spectral range {range_text:?} does not intersect image channels 0..{nchan}"
@@ -678,9 +762,14 @@ fn spectral_endpoint_to_channel(
             let v_mps = q
                 .get_value_in(&m_per_s)
                 .map_err(|err| ImageError::CasaSelection(err.to_string()))?;
+            if !v_mps.is_finite() {
+                return Err(ImageError::CasaSelection(format!(
+                    "non-finite velocity endpoint {trimmed:?}"
+                )));
+            }
             let (rf, vel_type) =
                 override_vel.unwrap_or((spec.rest_frequency(), spec.velocity_convention()));
-            if rf <= 0.0 {
+            if !rf.is_finite() || rf <= 0.0 {
                 return Err(ImageError::CasaSelection(
                     "velocity spectral range requires a positive rest frequency".into(),
                 ));
@@ -690,9 +779,9 @@ fn spectral_endpoint_to_channel(
             let lam = q
                 .get_value_in(&metre)
                 .map_err(|err| ImageError::CasaSelection(err.to_string()))?;
-            if lam <= 0.0 {
+            if !lam.is_finite() || lam <= 0.0 {
                 return Err(ImageError::CasaSelection(
-                    "wavelength must be positive".into(),
+                    "wavelength must be positive and finite".into(),
                 ));
             }
             299_792_458.0 / lam
@@ -702,7 +791,18 @@ fn spectral_endpoint_to_channel(
             )));
         }
     };
-    Ok(spec.to_pixel(&[freq_hz])?[0])
+    if !freq_hz.is_finite() {
+        return Err(ImageError::CasaSelection(format!(
+            "non-finite spectral frequency for endpoint {trimmed:?}"
+        )));
+    }
+    let ch = spec.to_pixel(&[freq_hz])?[0];
+    if !ch.is_finite() {
+        return Err(ImageError::CasaSelection(format!(
+            "non-finite channel coordinate for endpoint {trimmed:?}"
+        )));
+    }
+    Ok(ch)
 }
 
 fn apply_qualifiers(
@@ -741,6 +841,11 @@ fn apply_qualifiers(
                         "line# {line_no}: restfreq must be a frequency quantity, got {val:?}"
                     ))
                 })?;
+                if !hz.is_finite() || hz <= 0.0 {
+                    return Err(ImageError::InvalidMetadata(format!(
+                        "line# {line_no}: restfreq must be positive and finite, got {val:?}"
+                    )));
+                }
                 defaults.restfreq_hz = Some(hz);
             }
             "veltype" => {
@@ -853,21 +958,37 @@ fn pixel_pair_to_world_rad(
     let world = csys.to_world(&pix)?;
     let units = csys.world_axis_units();
     let rad = Unit::new("rad").expect("built-in rad");
-    let to_rad = |pax: usize| -> Result<f64, ImageError> {
+    let to_rad = |pax: usize| -> Result<(f64, bool), ImageError> {
         let wax = csys
             .pixel_axis_to_world_axis(pax)
             .ok_or_else(|| ImageError::InvalidMetadata("missing world axis".into()))?;
         let unit =
             Unit::new(&units[wax]).map_err(|e| ImageError::InvalidMetadata(e.to_string()))?;
-        if unit.conformant(&rad) {
-            Quantity::with_unit(world[wax], unit)
+        let (val, is_angular) = if unit.conformant(&rad) {
+            let v = Quantity::with_unit(world[wax], unit)
                 .get_value_in(&rad)
-                .map_err(|e| ImageError::InvalidMetadata(e.to_string()))
+                .map_err(|e| ImageError::InvalidMetadata(e.to_string()))?;
+            (v, true)
         } else {
-            Ok(world[wax])
+            (world[wax], false)
+        };
+        if !val.is_finite() {
+            return Err(ImageError::InvalidMetadata(
+                "non-finite world coordinate converted from CRTF pixel".into(),
+            ));
         }
+        Ok((val, is_angular))
     };
-    Ok([wrap_signed_lon_rad(to_rad(plane[0])?), to_rad(plane[1])?])
+    let (lon, lon_is_angular) = to_rad(plane[0])?;
+    let (lat, _) = to_rad(plane[1])?;
+    Ok([
+        if lon_is_angular {
+            wrap_signed_lon_rad(lon)
+        } else {
+            lon
+        },
+        lat,
+    ])
 }
 
 fn wrap_signed_lon_rad(lon: f64) -> f64 {
@@ -986,13 +1107,30 @@ fn crtf_radius_quantity(
         if let Some(d) = dir {
             let unit = &d.world_units()[0];
             let (_, increments) = d.reference_and_increment_in_world_units();
-            return Ok((pix * increments[0].abs(), unit.clone()));
+            let val = pix * increments[0].abs();
+            if !val.is_finite() {
+                return Err(ImageError::InvalidMetadata(format!(
+                    "non-finite CRTF radius {text:?}"
+                )));
+            }
+            return Ok((val, unit.clone()));
         }
         return Ok((pix, "pix".into()));
     }
     let q = Quantity::read(trimmed).map_err(|err| {
         ImageError::InvalidMetadata(format!("invalid CRTF radius {text:?}: {err}"))
     })?;
+    let rad = Unit::new("rad").expect("built-in rad");
+    if q.unit().name().is_empty() || !q.unit().conformant(&rad) {
+        return Err(ImageError::InvalidMetadata(format!(
+            "Quantity {trimmed} is not an angular measure nor is it in pixel units."
+        )));
+    }
+    if !q.value().is_finite() {
+        return Err(ImageError::InvalidMetadata(format!(
+            "non-finite CRTF radius {text:?}"
+        )));
+    }
     Ok((q.value(), q.unit().name().to_owned()))
 }
 
@@ -1002,7 +1140,13 @@ fn extent_to_rad(text: &str, scale_rad_per_px: Option<f64>) -> Result<f64, Image
         let scale = scale_rad_per_px.ok_or_else(|| {
             ImageError::InvalidMetadata("pixel size requires direction coordinate".into())
         })?;
-        return Ok(pix * scale);
+        let val = pix * scale;
+        if !val.is_finite() {
+            return Err(ImageError::InvalidMetadata(format!(
+                "non-finite CRTF extent {text:?}"
+            )));
+        }
+        return Ok(val);
     }
     parse_world_angle(trimmed)
 }
@@ -1044,8 +1188,32 @@ pub fn parse_world_angle(text: &str) -> Result<f64, ImageError> {
     }
     let q = Quantity::read(trimmed)
         .map_err(|e| ImageError::InvalidMetadata(format!("invalid CRTF angle {text:?}: {e}")))?;
-    mvangle_radians(&q)
-        .map_err(|e| ImageError::InvalidMetadata(format!("invalid CRTF angle {text:?}: {e}")))
+    let rad = mvangle_radians(&q)
+        .map_err(|e| ImageError::InvalidMetadata(format!("invalid CRTF angle {text:?}: {e}")))?;
+    if !rad.is_finite() {
+        return Err(ImageError::InvalidMetadata(format!(
+            "non-finite angle {text:?}"
+        )));
+    }
+    Ok(rad)
+}
+
+fn parse_unsigned_sexagesimal_part(part: &str, label: &str, full: &str) -> Result<f64, ImageError> {
+    let trimmed = part.trim();
+    if trimmed.starts_with('+') || trimmed.starts_with('-') {
+        return Err(ImageError::InvalidMetadata(format!(
+            "unexpected sign in HMS {label} {full:?}"
+        )));
+    }
+    let val: f64 = trimmed
+        .parse()
+        .map_err(|e| ImageError::InvalidMetadata(format!("invalid HMS {label} {full:?}: {e}")))?;
+    if !val.is_finite() || val < 0.0 {
+        return Err(ImageError::InvalidMetadata(format!(
+            "invalid HMS {label} {full:?}"
+        )));
+    }
+    Ok(val)
 }
 
 fn parse_colon_hms(text: &str) -> Result<f64, ImageError> {
@@ -1054,20 +1222,20 @@ fn parse_colon_hms(text: &str) -> Result<f64, ImageError> {
     if !(2..=3).contains(&parts.len()) {
         return Err(ImageError::InvalidMetadata(format!("invalid HMS {text:?}")));
     }
-    let h: f64 = parts[0]
-        .parse()
-        .map_err(|e| ImageError::InvalidMetadata(format!("invalid HMS hours {text:?}: {e}")))?;
-    let m: f64 = parts[1]
-        .parse()
-        .map_err(|e| ImageError::InvalidMetadata(format!("invalid HMS minutes {text:?}: {e}")))?;
-    let s: f64 = if parts.len() == 3 {
-        parts[2].parse().map_err(|e| {
-            ImageError::InvalidMetadata(format!("invalid HMS seconds {text:?}: {e}"))
-        })?
+    let h = parse_unsigned_sexagesimal_part(parts[0], "hours", text)?;
+    let m = parse_unsigned_sexagesimal_part(parts[1], "minutes", text)?;
+    let s = if parts.len() == 3 {
+        parse_unsigned_sexagesimal_part(parts[2], "seconds", text)?
     } else {
         0.0
     };
-    Ok((sign * (h + m / 60.0 + s / 3600.0) * 15.0).to_radians())
+    let rad = (sign * (h + m / 60.0 + s / 3600.0) * 15.0).to_radians();
+    if !rad.is_finite() {
+        return Err(ImageError::InvalidMetadata(format!(
+            "non-finite HMS {text:?}"
+        )));
+    }
+    Ok(rad)
 }
 
 fn is_dot_dms(text: &str) -> bool {
@@ -1087,7 +1255,13 @@ fn parse_dot_dms(text: &str) -> Result<f64, ImageError> {
     let s: f64 = parts[2]
         .parse()
         .map_err(|e| ImageError::InvalidMetadata(format!("invalid DMS arcsec {text:?}: {e}")))?;
-    Ok((sign * (d + m / 60.0 + s / 3600.0)).to_radians())
+    let rad = (sign * (d + m / 60.0 + s / 3600.0)).to_radians();
+    if !rad.is_finite() {
+        return Err(ImageError::InvalidMetadata(format!(
+            "non-finite DMS {text:?}"
+        )));
+    }
+    Ok(rad)
 }
 
 fn strip_sign(text: &str) -> (f64, &str) {
@@ -1127,7 +1301,8 @@ fn strip_inline_comment(line: &str) -> &str {
 }
 
 fn strip_keyword_ci<'a>(line: &'a str, kw: &str) -> Option<&'a str> {
-    if line.len() < kw.len() || !line[..kw.len()].eq_ignore_ascii_case(kw) {
+    let prefix = line.get(..kw.len())?;
+    if !prefix.eq_ignore_ascii_case(kw) {
         return None;
     }
     let rest = &line[kw.len()..];
@@ -1140,14 +1315,18 @@ fn strip_keyword_ci<'a>(line: &'a str, kw: &str) -> Option<&'a str> {
 
 fn split_shape_and_qualifiers(body: &str) -> (&str, &str) {
     let mut depth = 0i32;
+    let mut seen_open = false;
     let mut in_sq = false;
     let mut in_dq = false;
     for (idx, ch) in body.char_indices() {
         match ch {
             '\'' if !in_dq => in_sq = !in_sq,
             '"' if !in_sq => in_dq = !in_dq,
-            '[' if !in_sq && !in_dq => depth += 1,
-            ']' if !in_sq && !in_dq => {
+            '[' if !in_sq && !in_dq => {
+                depth += 1;
+                seen_open = true;
+            }
+            ']' if !in_sq && !in_dq && seen_open => {
                 depth = (depth - 1).max(0);
                 if depth == 0 {
                     let after = body[idx + 1..].trim_start();

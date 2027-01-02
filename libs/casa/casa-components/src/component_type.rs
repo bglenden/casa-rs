@@ -201,6 +201,13 @@ mod tests {
         // canonical name contains.
         assert!(ShapeType::parse_casa("limb-darkened disk").is_err());
         assert!(ShapeType::parse_casa("ring").is_err());
+        // Verified on CASA 6.7.7-19: empty string matches the first enum
+        // ("Point"), while whitespace or non-prefix substrings fail because
+        // capitalisation upper-cases only the first character of each word.
+        assert_eq!(ShapeType::parse_casa(""), Ok(ShapeType::Point));
+        assert!(ShapeType::parse_casa(" ").is_err());
+        assert!(ShapeType::parse_casa("oint").is_err());
+        assert!(ShapeType::parse_casa("auss").is_err());
         for shape in ShapeType::ALL {
             assert_eq!(ShapeType::parse_casa(shape.casa_name()), Ok(shape));
         }

@@ -110,8 +110,10 @@ fn run_tool_statistics(
     }
     let model = prepare_model(ms, column, options, selection.as_ref(), model_input)?;
     let layout = resolve_table_layout(ms)?;
+    let weighting = column.weighting(options.use_weights);
     let packed = allow_packed
         && !options.legacy
+        && weighting == Weighting::Unweighted
         && time_average.is_none()
         && model.is_none()
         && (matches!(column, Column::Complex(name, _) if name != "FLOAT_DATA")
@@ -132,7 +134,7 @@ fn run_tool_statistics(
         grid: BTreeMap::new(),
         cube: CubeReduction {
             use_flags: options.use_flags,
-            weighting: column.weighting(options.use_weights),
+            weighting,
             legacy: options.legacy,
         },
         column,
@@ -398,8 +400,8 @@ impl Reduction<'_> {
                 for window in rows.chunk_by(|left, right| same_group(left, right, descriptions)) {
                     let id = window[0].data_description;
                     let axes = cached_sample_axes(&mut self.grid, self.ms, self.selection, id)?;
-                    if self.packed
-                        && let Some(buffers) = packed::reduce(
+                    let progress = if self.packed {
+                        packed::reduce(
                             &self.cube,
                             self.layout.packed_target(table),
                             window,
@@ -408,16 +410,16 @@ impl Reduction<'_> {
                             dataset,
                             moments,
                         )?
-                    {
-                        dataset += buffers;
                     } else {
-                        for chunk in window
-                            .chunk_by(|left, right| same_group(left, right, &[Axis::Integration]))
-                        {
-                            self.cube
-                                .reduce(&input, chunk, axes, self.column, dataset, moments)?;
-                            dataset += 1;
-                        }
+                        packed::PackedProgress::NONE
+                    };
+                    dataset += progress.consumed_datasets;
+                    for chunk in window[progress.consumed_rows..]
+                        .chunk_by(|left, right| same_group(left, right, &[Axis::Integration]))
+                    {
+                        self.cube
+                            .reduce(&input, chunk, axes, self.column, dataset, moments)?;
+                        dataset += 1;
                     }
                 }
             }
@@ -835,5 +837,213 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn default_opts(column: &str, complex_value: &str) -> ToolStatisticsOptions {
+        ToolStatisticsOptions {
+            column: column.into(),
+            complex_value: complex_value.into(),
+            use_flags: true,
+            use_weights: false,
+            selection: MsSelection::new(),
+            reporting_axes: "ddid".into(),
+            time_average: false,
+            time_bin: "0s".into(),
+            time_span: String::new(),
+            max_uvw_distance: 0.0,
+            quantiles: true,
+            legacy: false,
+        }
+    }
+
+    fn scalar_f64(record: &RecordValue, group: &str, field: &str) -> f64 {
+        let Some(Value::Record(stats)) = record.get(group) else {
+            panic!("missing group {group}");
+        };
+        let Some(Value::Scalar(ScalarValue::Float64(val))) = stats.get(field) else {
+            panic!("missing Float64 field {field}");
+        };
+        *val
+    }
+
+    #[test]
+    fn uvrange_hypot_and_time_average_validation_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = build_two_scan_ms(dir.path());
+        let mut ms = MeasurementSet::open(&src).unwrap();
+        for row in 0..ms.main_table().row_count() {
+            ms.main_table_mut()
+                .cell_accessor_mut(row, "UVW")
+                .unwrap()
+                .set(Value::Array(ArrayValue::Float64(
+                    ArrayD::from_shape_vec(vec![3], vec![3.0e200, 4.0e200, 0.0]).unwrap(),
+                )))
+                .unwrap();
+        }
+        ms.save().unwrap();
+        let ms = MeasurementSet::open(&src).unwrap();
+
+        let uv = tool_statistics(&ms, &default_opts("UVRANGE", ""), &NoModel).unwrap();
+        let mean = scalar_f64(&uv, "DATA_DESC_ID=0", "mean");
+        assert!(mean.is_finite());
+        assert!((mean - 5.0e200).abs() / 5.0e200 < 1e-12);
+
+        let mut bad_unit = default_opts("DATA", "real");
+        bad_unit.time_average = true;
+        bad_unit.time_bin = "10m".into();
+        assert!(tool_statistics(&ms, &bad_unit, &NoModel).is_err());
+
+        let mut nan_uvw = default_opts("DATA", "real");
+        nan_uvw.time_average = true;
+        nan_uvw.time_bin = "10s".into();
+        nan_uvw.max_uvw_distance = f64::NAN;
+        assert!(tool_statistics(&ms, &nan_uvw, &NoModel).is_err());
+
+        let mut empty_bin = default_opts("DATA", "real");
+        empty_bin.time_average = true;
+        empty_bin.time_bin = String::new();
+        assert!(tool_statistics(&ms, &empty_bin, &NoModel).is_ok());
+    }
+
+    #[test]
+    fn empty_weight_spectrum_fallback_nan_weights_small_sigma_and_nan_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("weights_nan.ms");
+        let mut ms = MeasurementSet::create(
+            &path,
+            MeasurementSetBuilder::new()
+                .with_main_column(OptionalMainColumn::Data)
+                .with_main_column(OptionalMainColumn::CorrectedData)
+                .with_main_column(OptionalMainColumn::WeightSpectrum),
+        )
+        .unwrap();
+        populate_two_scan_subtables(&mut ms);
+        let schema = ms.main_table().schema().unwrap().clone();
+        let all_cols: Vec<&ColumnDef> = schema::main_table::REQUIRED_COLUMNS
+            .iter()
+            .chain(schema::main_table::OPTIONAL_COLUMNS.iter())
+            .collect();
+        for (row_idx, (re_val, weight_val, sigma_val)) in [
+            (f32::NAN, f32::NAN, 1e-25_f32),
+            (10.0_f32, 1.0_f32, 1.0_f32),
+            (20.0_f32, 2.0_f32, 1.0_f32),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut data_vals = vec![Complex32::new(re_val, 0.0); 8];
+            let mut flags = vec![true; 8];
+            flags[0] = false;
+            if row_idx == 0 {
+                data_vals[0] = Complex32::new(f32::NAN, 0.0);
+            }
+            let corr_vals = vec![Complex32::new((row_idx + 1) as f32 * 10.0, 0.0); 8];
+            let data = ArrayValue::Complex32(
+                ArrayD::from_shape_vec(IxDyn(&[2, 4]).f(), data_vals).unwrap(),
+            );
+            let corr = ArrayValue::Complex32(
+                ArrayD::from_shape_vec(IxDyn(&[2, 4]).f(), corr_vals).unwrap(),
+            );
+            let flag_arr =
+                ArrayValue::Bool(ArrayD::from_shape_vec(IxDyn(&[2, 4]).f(), flags).unwrap());
+            let empty_ws =
+                ArrayValue::Float32(ArrayD::from_shape_vec(IxDyn(&[0, 0]), vec![]).unwrap());
+            let fields: Vec<RecordField> = schema
+                .columns()
+                .iter()
+                .map(|col| {
+                    let val = match col.name() {
+                        "ANTENNA1" => Value::Scalar(ScalarValue::Int32(0)),
+                        "ANTENNA2" => Value::Scalar(ScalarValue::Int32(1)),
+                        "TIME" | "TIME_CENTROID" => {
+                            Value::Scalar(ScalarValue::Float64(59_000.0 * 86_400.0))
+                        }
+                        "EXPOSURE" | "INTERVAL" => Value::Scalar(ScalarValue::Float64(10.0)),
+                        "SCAN_NUMBER" => Value::Scalar(ScalarValue::Int32(1)),
+                        "DATA" => Value::Array(data.clone()),
+                        "CORRECTED_DATA" => Value::Array(corr.clone()),
+                        "FLAG" => Value::Array(flag_arr.clone()),
+                        "WEIGHT_SPECTRUM" => Value::Array(empty_ws.clone()),
+                        "WEIGHT" => Value::Array(ArrayValue::Float32(
+                            ArrayD::from_shape_vec(vec![2], vec![weight_val, 1.0]).unwrap(),
+                        )),
+                        "SIGMA" => Value::Array(ArrayValue::Float32(
+                            ArrayD::from_shape_vec(vec![2], vec![sigma_val, 1.0]).unwrap(),
+                        )),
+                        _ => {
+                            let def = all_cols.iter().find(|c| c.name == col.name()).unwrap();
+                            match def.column_kind {
+                                ColumnKind::Scalar => match def.data_type {
+                                    casa_core::PrimitiveType::Int32 => {
+                                        Value::Scalar(ScalarValue::Int32(0))
+                                    }
+                                    casa_core::PrimitiveType::Float64 => {
+                                        Value::Scalar(ScalarValue::Float64(0.0))
+                                    }
+                                    casa_core::PrimitiveType::Bool => {
+                                        Value::Scalar(ScalarValue::Bool(false))
+                                    }
+                                    casa_core::PrimitiveType::String => {
+                                        Value::Scalar(ScalarValue::String(String::new()))
+                                    }
+                                    _ => Value::Scalar(ScalarValue::Float64(0.0)),
+                                },
+                                ColumnKind::FixedArray { shape } => {
+                                    Value::Array(ArrayValue::Float64(
+                                        ArrayD::from_shape_vec(
+                                            shape.to_vec(),
+                                            vec![0.0; shape.iter().product()],
+                                        )
+                                        .unwrap(),
+                                    ))
+                                }
+                                ColumnKind::VariableArray { ndim } => match def.data_type {
+                                    casa_core::PrimitiveType::Bool => {
+                                        Value::Array(ArrayValue::Bool(
+                                            ArrayD::from_shape_vec(vec![1; ndim], vec![false])
+                                                .unwrap(),
+                                        ))
+                                    }
+                                    _ => Value::Array(ArrayValue::Float32(
+                                        ArrayD::from_shape_vec(vec![1; ndim], vec![0.0]).unwrap(),
+                                    )),
+                                },
+                            }
+                        }
+                    };
+                    RecordField::new(col.name(), val)
+                })
+                .collect();
+            ms.main_table_mut()
+                .add_row(RecordValue::new(fields))
+                .unwrap();
+        }
+        ms.save().unwrap();
+        let ms = MeasurementSet::open(&path).unwrap();
+
+        // Empty WEIGHT_SPECTRUM falls back to WEIGHT and skips NaN weight (matches CASA).
+        let mut corr_opts = default_opts("CORRECTED_DATA", "real");
+        corr_opts.use_weights = true;
+        let corr = tool_statistics(&ms, &corr_opts, &NoModel).unwrap();
+        assert_eq!(scalar_f64(&corr, "DATA_DESC_ID=0", "npts"), 2.0);
+        assert!((scalar_f64(&corr, "DATA_DESC_ID=0", "sumOfWeights") - 3.0).abs() < 1e-12);
+        assert!((scalar_f64(&corr, "DATA_DESC_ID=0", "mean") - 80.0 / 3.0).abs() < 1e-12);
+
+        // DATA with NaN in row 0 has deterministic finite min/max and NaN quantiles.
+        let data_opts = default_opts("DATA", "real");
+        let packed = run_tool_statistics(&ms, &data_opts, &NoModel, true).unwrap();
+        let non_packed = run_tool_statistics(&ms, &data_opts, &NoModel, false).unwrap();
+        assert_eq!(scalar_f64(&packed, "DATA_DESC_ID=0", "min"), 10.0);
+        assert_eq!(scalar_f64(&packed, "DATA_DESC_ID=0", "max"), 20.0);
+        assert!(scalar_f64(&packed, "DATA_DESC_ID=0", "median").is_nan());
+        assert_eq!(scalar_f64(&non_packed, "DATA_DESC_ID=0", "min"), 10.0);
+        assert_eq!(scalar_f64(&non_packed, "DATA_DESC_ID=0", "max"), 20.0);
+        assert!(scalar_f64(&non_packed, "DATA_DESC_ID=0", "median").is_nan());
+
+        // Weighted DATA with sigma=1e-25 stays finite in sumOfWeights (no f32 overflow to inf).
+        let mut sig_opts = default_opts("DATA", "real");
+        sig_opts.use_weights = true;
+        let sig = tool_statistics(&ms, &sig_opts, &NoModel).unwrap();
+        assert!(scalar_f64(&sig, "DATA_DESC_ID=0", "sumOfWeights").is_finite());
     }
 }

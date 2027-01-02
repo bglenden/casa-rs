@@ -17,11 +17,18 @@ pub(super) fn validate(request: &FluxScaleRequest) -> Result<(), FluxScaleError>
     let Some(path) = &request.options.listfile else {
         return Ok(());
     };
+    let mut linked = super::linked_subtable_paths(&request.input_table);
+    if let Some(vis) = &request.options.measurement_set
+        && !casa_ms::observation_io::is_msv4_store(vis)
+    {
+        linked.extend(super::linked_subtable_paths(vis));
+    }
     let mut products = vec![
         request.input_table.as_path(),
         request.output_table.as_path(),
     ];
     products.extend(request.options.measurement_set.as_deref());
+    products.extend(linked.iter().map(std::path::PathBuf::as_path));
     validate_products(path, products)
 }
 
@@ -70,21 +77,13 @@ pub(super) fn write(
                 );
             }
         }
-        if field
+        let valid_windows = field
             .spw_results
             .values()
             .filter(|result| result.fluxd[0] > 0.)
-            .count()
-            > 1
-        {
-            let order = super::fit::effective_order(
-                request.options.fitorder,
-                field
-                    .spw_results
-                    .values()
-                    .filter(|result| result.fluxd[0] > 0.)
-                    .count(),
-            );
+            .count();
+        if valid_windows > 1 {
+            let order = super::fit::effective_order(request.options.fitorder, valid_windows);
             let _ = write!(
                 text,
                 "# Fitted spectrum for {} with fitorder={order}: Flux density = {} +/- {} (freq={} GHz) spidx:",
@@ -118,4 +117,46 @@ pub(super) fn write(
 
 fn number(value: f64) -> String {
     format!("{value:.5e}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::{PrimitiveType, Value};
+    use casa_tables::{ColumnSchema, Table, TableOptions, TableSchema};
+
+    #[test]
+    fn validate_refuses_listfile_inside_linked_external_subtable() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in.gcal");
+        let external_field = dir.path().join("external_FIELD");
+        let schema =
+            TableSchema::new(vec![ColumnSchema::scalar("NAME", PrimitiveType::String)]).unwrap();
+        Table::with_schema_memory(schema.clone())
+            .save(TableOptions::new(&external_field))
+            .unwrap();
+        let mut main = Table::with_schema_memory(schema);
+        main.keywords_mut().upsert(
+            "FIELD",
+            Value::table_ref(external_field.display().to_string()),
+        );
+        main.save(TableOptions::new(&input)).unwrap();
+
+        let request = FluxScaleRequest {
+            options: super::super::FluxScaleOptions {
+                listfile: Some(external_field.join("table.dat")),
+                ..Default::default()
+            },
+            input_table: input,
+            output_table: dir.path().join("out.gcal"),
+            reference_fields: vec!["FLUX".into()],
+            transfer_fields: Vec::new(),
+            refspwmap: Vec::new(),
+            gainthreshold: None,
+            incremental: false,
+            append: false,
+        };
+        let err = validate(&request).unwrap_err();
+        assert!(matches!(err, FluxScaleError::PrepareOutput { .. }));
+    }
 }

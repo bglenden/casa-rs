@@ -52,16 +52,21 @@ pub(super) fn plan_import_main_arrays(
             let baselines = cross_baselines
                 .checked_add(if options.autocorr { antenna_count } else { 0 })
                 .ok_or_else(|| VlaError::import("MAIN baseline count overflow"))?;
+            if baselines == 0 {
+                continue;
+            }
             let groups = collect_cda_groups(&record, &mut frequency_tolerance)?;
             for (descriptor, cda_ids) in groups {
-                let correlation_count =
-                    correlation_types_for_group(&record, &cda_ids, antenna_count)?.len();
+                let correlation_count = correlation_types_for_group(&record, &cda_ids)?.len();
                 if correlation_count == 0 || descriptor.num_chan == 0 {
                     continue;
                 }
-                *visibility_shapes
+                let shape_rows = visibility_shapes
                     .entry((correlation_count, descriptor.num_chan))
-                    .or_default() += baselines;
+                    .or_default();
+                *shape_rows = shape_rows
+                    .checked_add(baselines)
+                    .ok_or_else(|| VlaError::import("MAIN row count overflow"))?;
                 row_count = row_count
                     .checked_add(baselines)
                     .ok_or_else(|| VlaError::import("MAIN row count overflow"))?;

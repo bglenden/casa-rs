@@ -49,7 +49,13 @@ impl Column {
         legacy: bool,
     ) -> MsResult<(String, Option<Self>)> {
         let upper = name.to_ascii_uppercase();
-        let label = upper.split("_DATA").next().unwrap_or(&upper);
+        let label = match upper.as_str() {
+            "DATA" => "DATA",
+            "CORRECTED" | "CORRECTED_DATA" => "CORRECTED",
+            "MODEL" | "MODEL_DATA" => "MODEL",
+            "FLOAT" | "FLOAT_DATA" if !legacy => "FLOAT",
+            other => other,
+        };
         let column = match label {
             "DATA" | "CORRECTED" | "MODEL" => {
                 let stored = match label {
@@ -175,6 +181,44 @@ impl Axis {
             Self::Integration => "TIME",
             Self::Scan => "SCAN_NUMBER",
             Self::Subscan => "STATE_ID",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_parse_accepts_canonical_aliases_and_rejects_malformed_data_suffixes() {
+        assert_eq!(Column::parse("data", "amp", false).unwrap().0, "DATA");
+        assert_eq!(
+            Column::parse("corrected_data", "real", false).unwrap().0,
+            "CORRECTED"
+        );
+        assert_eq!(
+            Column::parse("model_data", "phase", true).unwrap().0,
+            "MODEL"
+        );
+        assert_eq!(Column::parse("float_data", "", false).unwrap().0, "FLOAT");
+        assert!(Column::parse("float_data", "", true).is_err());
+
+        for bad in [
+            "DATA_DATA",
+            "TIME_DATA",
+            "FLAG_DATA",
+            "CORRECTED_DATA_EXTRA",
+            "MODEL_DATA_FOO",
+            "WEIGHT_SPECTRUM_DATA",
+        ] {
+            assert!(
+                Column::parse(bad, "amp", false).is_err(),
+                "{bad} must be rejected"
+            );
+            assert!(
+                Column::parse(bad, "amp", true).is_err(),
+                "{bad} must be rejected in legacy mode"
+            );
         }
     }
 }

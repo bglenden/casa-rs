@@ -28,7 +28,7 @@ pub(super) fn derive_selected_estimates(
                 row.field_id,
                 row.spw_id,
                 row.antenna_id,
-                row.time_seconds.to_bits(),
+                canonical_time_bits(row.time_seconds),
             ))
         {
             return Err(FluxScaleError::UnsupportedInput {
@@ -59,10 +59,10 @@ pub(super) fn derive_selected_estimates(
         if let Some(reference) = references.get(&(reference_spw, antenna, polarization)) {
             let reference = reference.sum / reference.count as f64;
             if reference > 0.0 {
-                ratios
-                    .entry((field, spw))
-                    .or_default()
-                    .push((mean.sum / mean.count as f64) / reference);
+                let ratio = (mean.sum / mean.count as f64) / reference;
+                if ratio.is_finite() {
+                    ratios.entry((field, spw)).or_default().push(ratio);
+                }
             }
         }
     }
@@ -70,28 +70,29 @@ pub(super) fn derive_selected_estimates(
     for (key @ (field_id, spw_id), mut values) in ratios {
         values.sort_by(f64::total_cmp);
         let ratio = median(&values);
-        if !(ratio.is_finite() && ratio > 0.0) {
+        let flux_density_jy = ratio * ratio;
+        let correction_factor = (1.0 / ratio) as f32;
+        if !(ratio.is_finite()
+            && ratio > 0.0
+            && flux_density_jy.is_finite()
+            && correction_factor.is_finite()
+            && correction_factor > 0.0)
+        {
             return Err(FluxScaleError::UnstableScaleFactor { field_id, spw_id });
         }
         let count = values.len();
         let error = if count > 1 {
-            let mean = values.iter().sum::<f64>() / count as f64;
-            let variance = values
-                .iter()
-                .map(|value| (value - mean).powi(2))
-                .sum::<f64>()
-                / (count - 1) as f64;
             // CASA's reported flux error is 2*stddev(ratio)/sqrt(nPA-1).
-            2.0 * variance.sqrt() / ((count - 1) as f64).sqrt()
+            2.0 * sample_stddev(&values) / ((count - 1) as f64).sqrt()
         } else {
             0.0
         };
         estimates.insert(
             key,
             FluxScaleEstimate {
-                flux_density_jy: ratio * ratio,
+                flux_density_jy,
                 flux_density_error_jy: error,
-                correction_factor: (1.0 / ratio) as f32,
+                correction_factor,
                 num_sol: count,
             },
         );
@@ -107,6 +108,49 @@ pub(super) fn derive_selected_estimates(
     Ok(estimates)
 }
 
+pub(super) fn canonical_time_bits(time_seconds: f64) -> u64 {
+    if time_seconds == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        time_seconds.to_bits()
+    }
+}
+
+fn finite_amplitude(gain: casa_core::Complex32) -> Option<f64> {
+    if !gain.re.is_finite() || !gain.im.is_finite() {
+        return None;
+    }
+    let amplitude = f64::from(gain.norm());
+    amplitude.is_finite().then_some(amplitude)
+}
+
+fn sample_stddev(values: &[f64]) -> f64 {
+    let count = values.len();
+    let mean = values.iter().sum::<f64>() / count as f64;
+    if mean.is_finite() {
+        let variance = values
+            .iter()
+            .map(|value| (value - mean).powi(2))
+            .sum::<f64>()
+            / (count - 1) as f64;
+        if variance.is_finite() {
+            return variance.sqrt();
+        }
+    }
+    // Fall back to max-abs scaling when extreme finite values overflow sum or squaring.
+    let scale = values.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    if !(scale.is_finite() && scale > 0.0) {
+        return 0.0;
+    }
+    let scaled_mean = values.iter().map(|v| v / scale).sum::<f64>() / count as f64;
+    let scaled_variance = values
+        .iter()
+        .map(|v| (v / scale - scaled_mean).powi(2))
+        .sum::<f64>()
+        / (count - 1) as f64;
+    scaled_variance.sqrt() * scale
+}
+
 fn time_mean_gains(
     rows: &[GainSampleRow],
     threshold: Option<f64>,
@@ -119,11 +163,11 @@ fn time_mean_gains(
             continue;
         }
         for (gain, flagged) in row.gains.iter().zip(&row.flags) {
-            if !flagged {
+            if !flagged && let Some(amplitude) = finite_amplitude(*gain) {
                 amplitudes
                     .entry((row.field_id, row.spw_id))
                     .or_default()
-                    .push(f64::from(gain.norm()));
+                    .push(amplitude);
             }
         }
     }
@@ -140,14 +184,14 @@ fn time_mean_gains(
             continue;
         }
         for (polarization, (gain, flagged)) in row.gains.iter().zip(&row.flags).enumerate() {
-            let amplitude = f64::from(gain.norm());
-            if *flagged
-                || threshold.is_some_and(|threshold| {
-                    !medians
-                        .get(&(row.field_id, row.spw_id))
-                        .is_some_and(|median| within_threshold(amplitude, *median, threshold))
-                })
-            {
+            let Some(amplitude) = (!flagged).then(|| finite_amplitude(*gain)).flatten() else {
+                continue;
+            };
+            if threshold.is_some_and(|threshold| {
+                !medians
+                    .get(&(row.field_id, row.spw_id))
+                    .is_some_and(|median| within_threshold(amplitude, *median, threshold))
+            }) {
                 continue;
             }
             let mean = means
@@ -163,8 +207,12 @@ fn time_mean_gains(
 fn within_threshold(amplitude: f64, median: f64, threshold: f64) -> bool {
     let threshold = threshold as f32;
     let lower = if threshold < 1. { 1. - threshold } else { 0. };
-    amplitude >= f64::from(lower * median as f32)
-        && amplitude <= (1. + f64::from(threshold)) * median
+    let upper = if threshold.is_finite() {
+        (1. + f64::from(threshold)) * median
+    } else {
+        f64::INFINITY
+    };
+    amplitude >= f64::from(lower * median as f32) && amplitude <= upper
 }
 
 fn median(values: &[f64]) -> f64 {
@@ -193,6 +241,7 @@ pub(super) fn mapped_reference_spw(spw: i32, mapping: &[i32]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::GainCell;
     use super::*;
     use casa_core::Complex32;
     use ndarray::{ArrayD, IxDyn};
@@ -267,5 +316,112 @@ mod tests {
             (result.flux_density_error_jy - fixture.expected.flux_density_error_jy).abs() < 1e-6
         );
         assert_eq!(result.num_sol, fixture.expected.num_sol);
+    }
+
+    fn sample_row(
+        row_index: usize,
+        field_id: i32,
+        spw_id: i32,
+        antenna_id: i32,
+        time_seconds: f64,
+        gains: Vec<Complex32>,
+    ) -> GainSampleRow {
+        let len = gains.len();
+        GainSampleRow {
+            row_index,
+            field_id,
+            spw_id,
+            antenna_id,
+            antenna2_id: -1,
+            time_seconds,
+            interval_seconds: 10.0,
+            scan_number: 1,
+            gains: GainCell::from_slice(&gains, true),
+            flags: GainCell::from_slice(&vec![false; len], true),
+        }
+    }
+
+    #[test]
+    fn unflagged_non_finite_gains_are_skipped_without_poisoning_error_or_count() {
+        let rows = vec![
+            sample_row(0, 0, 0, 0, 10.0, vec![Complex32::new(1.0, 0.0)]),
+            sample_row(1, 0, 0, 1, 10.0, vec![Complex32::new(1.0, 0.0)]),
+            sample_row(2, 0, 0, 2, 10.0, vec![Complex32::new(1.0, 0.0)]),
+            sample_row(3, 0, 0, 3, 10.0, vec![Complex32::new(1.0, 0.0)]),
+            sample_row(4, 0, 0, 4, 10.0, vec![Complex32::new(1.0, 0.0)]),
+            sample_row(5, 1, 0, 0, 20.0, vec![Complex32::new(2.0, 0.0)]),
+            sample_row(6, 1, 0, 1, 20.0, vec![Complex32::new(2.2, 0.0)]),
+            sample_row(7, 1, 0, 2, 20.0, vec![Complex32::new(f32::NAN, 0.0)]),
+            sample_row(8, 1, 0, 3, 20.0, vec![Complex32::new(f32::INFINITY, 0.0)]),
+            sample_row(9, 1, 0, 4, 20.0, vec![Complex32::new(3.0e38, 3.0e38)]),
+        ];
+        let estimates = derive_selected_estimates(
+            &rows,
+            &BTreeSet::from([0]),
+            &BTreeSet::from([1]),
+            Some(0.5),
+            &[],
+            &super::super::selection::SampleMasks::all(rows.len()),
+        )
+        .unwrap();
+        let est = &estimates[&(1, 0)];
+        assert_eq!(est.num_sol, 2);
+        assert!((est.flux_density_jy - 4.41).abs() < 1e-5, "{est:?}");
+        assert!(est.flux_density_error_jy.is_finite() && est.flux_density_error_jy > 0.0);
+        assert!(est.correction_factor.is_finite() && est.correction_factor > 0.0);
+    }
+
+    #[test]
+    fn extreme_ratios_that_overflow_or_underflow_f32_factor_are_rejected() {
+        for (ref_amp, trans_amp) in [(1.0e20_f32, 1.0e-20_f32), (1.0e-25_f32, 1.0e25_f32)] {
+            let rows = vec![
+                sample_row(0, 0, 0, 0, 10.0, vec![Complex32::new(ref_amp, 0.0)]),
+                sample_row(1, 1, 0, 0, 20.0, vec![Complex32::new(trans_amp, 0.0)]),
+            ];
+            let err = derive_selected_estimates(
+                &rows,
+                &BTreeSet::from([0]),
+                &BTreeSet::from([1]),
+                None,
+                &[],
+                &super::super::selection::SampleMasks::all(rows.len()),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    FluxScaleError::UnstableScaleFactor {
+                        field_id: 1,
+                        spw_id: 0
+                    }
+                ),
+                "unexpected error for ({ref_amp}, {trans_amp}): {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn huge_finite_gainthreshold_handles_zero_median_without_nan() {
+        assert!(within_threshold(0.0, 0.0, 1.0e100));
+        assert!(within_threshold(5.0, 0.0, 1.0e100));
+    }
+
+    #[test]
+    fn duplicate_zero_timestamps_with_opposite_signs_are_rejected() {
+        let rows = vec![
+            sample_row(0, 0, 0, 0, 0.0, vec![Complex32::new(1.0, 0.0)]),
+            sample_row(1, 0, 0, 0, -0.0, vec![Complex32::new(1.0, 0.0)]),
+            sample_row(2, 1, 0, 0, 10.0, vec![Complex32::new(2.0, 0.0)]),
+        ];
+        let err = derive_selected_estimates(
+            &rows,
+            &BTreeSet::from([0]),
+            &BTreeSet::from([1]),
+            None,
+            &[],
+            &super::super::selection::SampleMasks::all(rows.len()),
+        )
+        .unwrap_err();
+        assert!(matches!(err, FluxScaleError::UnsupportedInput { .. }));
     }
 }

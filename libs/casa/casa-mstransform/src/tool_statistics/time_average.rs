@@ -4,7 +4,7 @@ use std::ops::{AddAssign, Div, Mul};
 
 use casa_core::ArrayValue;
 use casa_core::quanta::Quantity;
-use casa_core::quanta::casacore::{casacore_unit, get_value};
+use casa_core::quanta::casacore::{casacore_unit, get_values_in_place};
 use casa_tables::Table;
 use ndarray::ArrayD;
 use num_complex::Complex32;
@@ -41,19 +41,12 @@ impl TimeAverage {
                 options.column.to_ascii_uppercase()
             )));
         }
-        let time_bin = Quantity::read(&options.time_bin)
-            .map_err(|error| MsError::InvalidInput(error.to_string()))?;
-        let seconds_unit =
-            casacore_unit("s").map_err(|error| MsError::InvalidInput(error.to_string()))?;
-        let seconds = get_value(&time_bin, &seconds_unit);
-        if !seconds.is_finite() {
-            return Err(MsError::InvalidInput(format!(
-                "invalid time averaging interval {}",
-                options.time_bin
-            )));
+        if options.max_uvw_distance.is_nan() {
+            return Err(MsError::InvalidInput(
+                "max_uvw_distance must not be NaN".into(),
+            ));
         }
-        // CASA treats negative and zero width as one buffer per integration.
-        let seconds = seconds.max(0.0);
+        let seconds = parse_time_bin_seconds(&options.time_bin)?;
         let weighting = if options.use_weights && matches!(column, Column::Complex("MODEL_DATA", _))
         {
             let schema = ms.main_table().schema();
@@ -86,7 +79,9 @@ impl TimeAverage {
     }
 
     pub(super) fn report_chunks<'a>(&self, mut rows: &'a [Row], axes: &[Axis]) -> Vec<&'a [Row]> {
-        let reporting = &axes[..axes.len() - 1];
+        let Some((_, reporting)) = axes.split_last() else {
+            return Vec::new();
+        };
         let mut chunks = Vec::new();
         while let Some(first) = rows.first() {
             let same_bin = |row: &Row| {
@@ -224,10 +219,10 @@ impl TimeAverage {
                 else {
                     return Err(shape_error("UVW"));
                 };
-                let Some(&[u, v, w]) = cell.as_slice() else {
+                if cell.shape() != [3] {
                     return Err(shape_error("UVW"));
-                };
-                [u, v, w]
+                }
+                [cell[[0]], cell[[1]], cell[[2]]]
             };
             // Rows in this call already belong to one reporting bin and
             // one ARRAY/FIELD/DATA_DESC group.
@@ -248,6 +243,32 @@ impl TimeAverage {
             None,
         ))
     }
+}
+
+fn parse_time_bin_seconds(raw: &str) -> MsResult<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(0.0);
+    }
+    let time_bin =
+        Quantity::read(trimmed).map_err(|error| MsError::InvalidInput(error.to_string()))?;
+    let seconds = if time_bin.unit().name().is_empty() {
+        time_bin.value()
+    } else {
+        let seconds_unit =
+            casacore_unit("s").map_err(|error| MsError::InvalidInput(error.to_string()))?;
+        let mut values = [time_bin.value()];
+        get_values_in_place(&mut values, time_bin.unit(), &seconds_unit, true)
+            .map_err(|_| MsError::InvalidInput(format!("invalid time averaging interval {raw}")))?;
+        values[0]
+    };
+    if !seconds.is_finite() {
+        return Err(MsError::InvalidInput(format!(
+            "invalid time averaging interval {raw}"
+        )));
+    }
+    // CASA treats negative and zero width as one buffer per integration.
+    Ok(seconds.max(0.0))
 }
 
 struct GroupCells<'a> {
@@ -271,12 +292,20 @@ impl<'a> GroupCells<'a> {
                 let slot = row.physical;
                 let physical = rows[slot].physical;
                 let value = required(cells, slot, physical, name)?;
+                let value_shape = match value {
+                    ArrayValue::Complex32(data) if data.ndim() == 2 => data.shape(),
+                    ArrayValue::Float32(data) if data.ndim() == 2 => data.shape(),
+                    _ => return Err(shape_error(name)),
+                };
                 let flags = if flags.is_empty() {
                     None
                 } else {
                     let ArrayValue::Bool(flags) = required(flags, slot, physical, "FLAG")? else {
                         return Err(shape_error("FLAG"));
                     };
+                    if flags.shape() != value_shape {
+                        return Err(shape_error("FLAG"));
+                    }
                     Some(flags)
                 };
                 Ok(Self { slot, value, flags })
@@ -312,6 +341,9 @@ where
         }
         let weight = weights.row(cell.slot).get(position[0], position[1])? as f32;
         let value = project(cell.value).ok_or_else(|| shape_error("visibility"))?;
+        if weight.is_nan() || weight <= 0.0 {
+            continue;
+        }
         sum += value * weight;
         sum_weights += weight;
     }
@@ -327,4 +359,117 @@ fn shape_error(column: &str) -> MsError {
     MsError::InvalidInput(format!(
         "invalid {column} cell shape in statistics time averaging"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool_statistics::cube::WeightCells;
+    use ndarray::IxDyn;
+
+    #[test]
+    fn parse_time_bin_enforces_conformant_time_units() {
+        assert_eq!(parse_time_bin_seconds("").unwrap(), 0.0);
+        assert_eq!(parse_time_bin_seconds("0s").unwrap(), 0.0);
+        assert_eq!(parse_time_bin_seconds("-5s").unwrap(), 0.0);
+        assert_eq!(parse_time_bin_seconds("20").unwrap(), 20.0);
+        assert_eq!(parse_time_bin_seconds("30s").unwrap(), 30.0);
+        assert!((parse_time_bin_seconds("2min").unwrap() - 120.0).abs() < 1e-12);
+        assert!((parse_time_bin_seconds("00:00:20").unwrap() - 20.0).abs() < 1e-9);
+        assert!(parse_time_bin_seconds("10m").is_err());
+        assert!(parse_time_bin_seconds("10Hz").is_err());
+    }
+
+    #[test]
+    fn average_skips_nan_and_non_positive_weights() {
+        let c0 = ArrayValue::Float32(ArrayD::from_shape_vec(IxDyn(&[1, 1]), vec![10.0]).unwrap());
+        let c1 = ArrayValue::Float32(ArrayD::from_shape_vec(IxDyn(&[1, 1]), vec![20.0]).unwrap());
+        let c2 = ArrayValue::Float32(ArrayD::from_shape_vec(IxDyn(&[1, 1]), vec![30.0]).unwrap());
+        let c3 = ArrayValue::Float32(ArrayD::from_shape_vec(IxDyn(&[1, 1]), vec![40.0]).unwrap());
+        let group = [
+            GroupCells {
+                slot: 0,
+                value: &c0,
+                flags: None,
+            },
+            GroupCells {
+                slot: 1,
+                value: &c1,
+                flags: None,
+            },
+            GroupCells {
+                slot: 2,
+                value: &c2,
+                flags: None,
+            },
+            GroupCells {
+                slot: 3,
+                value: &c3,
+                flags: None,
+            },
+        ];
+        let weights = WeightCells::from_test_vectors(
+            Weighting::VisibilityWeight,
+            vec![
+                Some(ArrayValue::Float32(
+                    ArrayD::from_shape_vec(IxDyn(&[1]), vec![f32::NAN]).unwrap(),
+                )),
+                Some(ArrayValue::Float32(
+                    ArrayD::from_shape_vec(IxDyn(&[1]), vec![-5.0]).unwrap(),
+                )),
+                Some(ArrayValue::Float32(
+                    ArrayD::from_shape_vec(IxDyn(&[1]), vec![1.0]).unwrap(),
+                )),
+                Some(ArrayValue::Float32(
+                    ArrayD::from_shape_vec(IxDyn(&[1]), vec![3.0]).unwrap(),
+                )),
+            ],
+        );
+        let (mean, sum_w, flagged) = average(&group, [0, 0], &weights, |data| match data {
+            ArrayValue::Float32(a) => a.get([0, 0]).copied(),
+            _ => None,
+        })
+        .unwrap();
+        assert!(!flagged);
+        assert_eq!(sum_w, 4.0);
+        assert!((mean - 37.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn group_cells_read_rejects_mismatched_flag_shape() {
+        let rows = [Row {
+            physical: 0,
+            array: 0,
+            field: 0,
+            data_description: 0,
+            scan: 1,
+            state: 0,
+            time: 100.0,
+            interval: 10.0,
+            flag: false,
+            antenna1: 0,
+            antenna2: 1,
+        }];
+        let sample = TimeSample {
+            row: 0,
+            description: 0,
+            chunk: TimeChunk([0; 8]),
+            time: 100.0,
+            antenna_pair: [0, 1],
+            uvw: [0.0; 3],
+        };
+        let groups = group_baselines(vec![sample], 10.0, 0.0, &[0], None);
+        let cells = [Some(ArrayValue::Float32(
+            ArrayD::from_shape_vec(IxDyn(&[2, 4]), vec![1.0; 8]).unwrap(),
+        ))];
+        let bad_flags = [Some(ArrayValue::Bool(
+            ArrayD::from_shape_vec(IxDyn(&[2, 2]), vec![false; 4]).unwrap(),
+        ))];
+        assert!(GroupCells::read(&groups[0], &rows, &cells, &bad_flags, "FLOAT_DATA").is_err());
+
+        let good_flags = [Some(ArrayValue::Bool(
+            ArrayD::from_shape_vec(IxDyn(&[2, 4]), vec![false; 8]).unwrap(),
+        ))];
+        assert!(GroupCells::read(&groups[0], &rows, &cells, &good_flags, "FLOAT_DATA").is_ok());
+    }
 }

@@ -301,7 +301,7 @@ impl AbsorptionChannel for ChannelAbsorption {
         self.layers[layer].totals()
     }
     fn heap_bytes(layers: usize) -> u64 {
-        (layers * size_of::<LayerAbsorption>()) as u64
+        (layers as u64).saturating_mul(size_of::<LayerAbsorption>() as u64)
     }
 }
 
@@ -316,7 +316,7 @@ impl AbsorptionChannel for ChannelTotals {
         self.layers[layer]
     }
     fn heap_bytes(layers: usize) -> u64 {
-        (layers * size_of::<LayerTotals>()) as u64
+        (layers as u64).saturating_mul(size_of::<LayerTotals>() as u64)
     }
 }
 
@@ -508,10 +508,12 @@ impl<C: AbsorptionChannel> AbsorptionProfile<C> {
     #[must_use]
     pub fn shape_bytes(windows: usize, channels: usize, layers: usize) -> u64 {
         let channels = channels as u64;
-        channels * (size_of::<C>() as u64 + C::heap_bytes(layers))
-            + channels * size_of::<f64>() as u64
-            + (windows * size_of::<SpectralWindow>()) as u64
-            + (layers * size_of::<Layer>()) as u64
+        let per_channel = (size_of::<C>() as u64).saturating_add(C::heap_bytes(layers));
+        channels
+            .saturating_mul(per_channel)
+            .saturating_add(channels.saturating_mul(size_of::<f64>() as u64))
+            .saturating_add((windows as u64).saturating_mul(size_of::<SpectralWindow>() as u64))
+            .saturating_add((layers as u64).saturating_mul(size_of::<Layer>() as u64))
     }
 
     /// The atmosphere.
@@ -537,5 +539,28 @@ impl<C: AbsorptionChannel> AbsorptionProfile<C> {
     #[must_use]
     pub fn ground_water_column_m(&self) -> f64 {
         self.ground_water_column_m
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_admission_estimators_saturate_instead_of_overflowing() {
+        assert_eq!(ChannelAbsorption::heap_bytes(usize::MAX), u64::MAX);
+        assert_eq!(ChannelTotals::heap_bytes(usize::MAX), u64::MAX);
+        assert_eq!(
+            AbsorptionProfile::<ChannelAbsorption>::shape_bytes(usize::MAX, 1, 1),
+            u64::MAX
+        );
+        assert_eq!(
+            AbsorptionProfile::<ChannelTotals>::shape_bytes(1, usize::MAX, 27),
+            u64::MAX
+        );
+        assert_eq!(
+            AbsorptionProfile::<ChannelTotals>::shape_bytes(1, 1, usize::MAX),
+            u64::MAX
+        );
     }
 }

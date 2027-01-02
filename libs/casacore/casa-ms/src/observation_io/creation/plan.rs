@@ -6,7 +6,7 @@
 //! while MSv4 inputs and flagged-padding writes iterate output partitions in
 //! time and baseline order).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use casa_core::measures::EpochRef;
@@ -95,7 +95,7 @@ enum Publication {
     New(PathBuf),
     /// Exchanged with the MeasurementSet it replaces, whose lock the plan
     /// holds.
-    Replace(Replacement),
+    Replace(Box<Replacement>),
 }
 
 impl CreationPlan {
@@ -170,28 +170,7 @@ impl CreationPlan {
         destination: Destination,
         intervals: BTreeMap<String, super::AveragedIntervals>,
     ) -> Result<Self, ObservationError> {
-        if inputs.is_empty() {
-            return Err(request_error("a MeasurementSet is created from an input"));
-        }
-        let publication = match destination {
-            Destination::New(path) => {
-                if path.symlink_metadata().is_ok() {
-                    return Err(request_error(format!(
-                        "{} already exists; a new MeasurementSet is created at a free path",
-                        path.display()
-                    )));
-                }
-                Publication::New(path)
-            }
-            // A plan writes an MSv2, so it replaces only an MSv2.
-            Destination::Replace(path) if crate::observation_io::is_msv4_store(&path) => {
-                return Err(request_error(format!(
-                    "{} is an MSv4, which a MeasurementSet v2 cannot replace",
-                    path.display()
-                )));
-            }
-            Destination::Replace(path) => Publication::Replace(Replacement::hold(&path)?),
-        };
+        let publication = prepare_publication(inputs, options, destination)?;
         let mut ledger = Ledger::new(options.memory_bytes);
         // The plan keeps a copy of the HISTORY rows to write.
         ledger.admit("the HISTORY rows", history_bytes(&options.history))?;
@@ -199,26 +178,7 @@ impl CreationPlan {
             .iter()
             .map(|input| Input::open(input, &mut ledger))
             .collect::<Result<Vec<_>, _>>()?;
-        if !intervals.is_empty() {
-            if inputs.len() != 1
-                || options.padding != PaddingRows::Omitted
-                || inputs[0]
-                    .observation()
-                    .catalogue()
-                    .partition_ids()
-                    .into_iter()
-                    .filter_map(|id| inputs[0].dataset(id))
-                    .filter(|name| intervals.contains_key(*name))
-                    .count()
-                    != intervals.len()
-            {
-                return Err(request_error(
-                    "averaged intervals require matching staged datasets and padding omitted",
-                ));
-            }
-            let retained = interval_storage_bytes(&intervals);
-            ledger.admit("averaged intervals", retained + super::averaged::BUFFER)?;
-        }
+        admit_intervals(&inputs, options.padding, &intervals, &mut ledger)?;
         let groups = selected_groups(&inputs, options.data_groups.as_deref())?;
         let names = groups
             .iter()
@@ -265,13 +225,11 @@ impl CreationPlan {
                 what: "combining fields that follow an ephemeris from several inputs",
             });
         }
-        let merging = merge_bound(
-            inputs
-                .iter()
-                .map(|input| catalogue_bytes(input.observation().catalogue()))
-                .sum(),
-        )
-        .saturating_add(combine::observation_order_bytes(&inputs));
+        let catalogues_bytes = inputs.iter().fold(0usize, |total, input| {
+            total.saturating_add(catalogue_bytes(input.observation().catalogue()))
+        });
+        let merging =
+            merge_bound(catalogues_bytes).saturating_add(combine::observation_order_bytes(&inputs));
         ledger.admit("merging the catalogues", merging)?;
         let combined = combine::combine(&inputs, &groups, &options.tolerance)?;
         ledger.trim("the merged catalogue", merging, combined_bytes(&combined))?;
@@ -314,6 +272,11 @@ impl CreationPlan {
         found.sort();
         found.dedup();
         losses::refuse_unaccepted(&found, &options.accept)?;
+        if names.len() != combined.units.len() {
+            return Err(request_error(
+                "selected data columns do not match combined visibility units",
+            ));
+        }
         let mut columns: Vec<(OptionalMainColumn, Option<String>)> = names
             .into_iter()
             .zip(&combined.units)
@@ -333,7 +296,7 @@ impl CreationPlan {
                 columns.push((column, None));
             }
         }
-        let output = written(&combined, &layout, read_back);
+        let output = written(&combined, &layout, read_back)?;
         ledger.trim("the written catalogue", promised, catalogue_bytes(&output))?;
         let occupancy = grids.occupancy(
             &inputs,
@@ -341,7 +304,12 @@ impl CreationPlan {
             (options.padding, options.batch_bytes),
             &mut ledger,
         )?;
-        if occupancy.rows.iter().sum::<usize>() == 0 {
+        let total_rows = occupancy
+            .rows
+            .iter()
+            .try_fold(0usize, |total, &rows| total.checked_add(rows))
+            .ok_or_else(|| request_error("planned MSv2 row count overflows usize"))?;
+        if total_rows == 0 {
             return Err(request_error(
                 "the inputs hold nothing to write as an MSv2 row",
             ));
@@ -440,21 +408,33 @@ impl CreationPlan {
         // The inputs' read handles go first: a replaced MeasurementSet's
         // directory is exchanged and deleted.
         drop(inputs);
-        let published = created.and_then(|report| match publication {
-            Publication::New(path) => stage.publish_new(&path).map(|()| report),
-            Publication::Replace(replacing) => replacing
-                .publish(stage.path())
-                .map(|leftover| CreationReport { leftover, ..report }),
-        });
-        match published {
-            Ok(report) => {
-                stage.release();
-                Ok(CreationReport { losses, ..report })
-            }
+        let report = match created {
+            Ok(report) => report,
             Err(error) => {
                 // The stage, which the plan reserved, is the only output.
                 stage.remove();
-                Err(error)
+                return Err(error);
+            }
+        };
+        match publication {
+            Publication::New(path) => match stage.publish_new(&path) {
+                Ok(()) => {
+                    stage.release();
+                    Ok(CreationReport { losses, ..report })
+                }
+                Err(error) => {
+                    stage.remove();
+                    Err(error)
+                }
+            },
+            Publication::Replace(replacing) => {
+                replacing
+                    .publish_stage(stage)
+                    .map(|leftover| CreationReport {
+                        losses,
+                        leftover,
+                        ..report
+                    })
             }
         }
     }
@@ -462,6 +442,12 @@ impl CreationPlan {
     /// Create the MeasurementSet at `staging`: its subtables, then MAIN's
     /// rows from a lockstep read of every input partition.
     fn create(&self, staging: &Path) -> Result<CreationReport, ObservationError> {
+        if self.inputs.len() != self.pointing.len() || self.inputs.len() != self.combined.rows.len()
+        {
+            return Err(request_error(
+                "creation plan inputs, pointing plans, and row maps are out of sync",
+            ));
+        }
         let catalogue = &self.combined.catalogue;
         let optional: Vec<OptionalMainColumn> =
             self.columns.iter().map(|(column, _)| *column).collect();
@@ -540,16 +526,29 @@ impl CreationPlan {
                     &mut main,
                     (self.batch_bytes, self.direct_buffer_bytes),
                 )?;
-                report.partitions += msv2.catalogue().partitions.len();
-                report.batches += read.batches;
-                report.samples += read.samples;
+                add_report_counts(
+                    &mut report,
+                    msv2.catalogue().partitions.len(),
+                    read.batches,
+                    read.samples,
+                )?;
                 continue;
             }
             let observation = input.observation();
             let mut ids = observation.catalogue().partition_ids();
+            if map.partitions.len() < ids.len() {
+                return Err(request_error(
+                    "input row map has fewer placements than partitions",
+                ));
+            }
             ids.sort_by_key(|id| map.partitions[id.0 as usize].output);
             for id in ids {
-                let placement = &map.partitions[id.0 as usize];
+                let placement = map.partitions.get(id.0 as usize).ok_or_else(|| {
+                    request_error(format!("missing placement for partition {}", id.0))
+                })?;
+                let first_group = placement.groups.first().ok_or_else(|| {
+                    request_error(format!("partition {} selects no data group", id.0))
+                })?;
                 let per_row = match (&placement.state, input.msv2()) {
                     (StateIds::PerRow(_), Some(msv2)) => Some(msv2),
                     _ => None,
@@ -574,7 +573,7 @@ impl CreationPlan {
                             let weight_column = observation
                                 .catalogue()
                                 .partition(id)
-                                .data_group(&placement.groups[0])
+                                .data_group(first_group)
                                 .map_or("WEIGHT", |(_, group)| group.weights.as_str());
                             stored.read(source, &batches[0], weight_column)?;
                             Some(&stored)
@@ -587,9 +586,7 @@ impl CreationPlan {
                 if let Some(reader) = timing {
                     reader.finish()?;
                 }
-                report.partitions += 1;
-                report.batches += read.batches;
-                report.samples += read.samples;
+                add_report_counts(&mut report, 1, read.batches, read.samples)?;
             }
         }
         let finished = main.finish(&mut ms, generated_pointing.subtables());
@@ -601,16 +598,116 @@ impl CreationPlan {
     }
 }
 
-fn interval_storage_bytes(intervals: &BTreeMap<String, super::AveragedIntervals>) -> usize {
-    intervals
-        .iter()
-        .map(|(name, timing)| {
-            // Include room for partially occupied tree nodes.
-            name.capacity()
-                + timing.path.as_os_str().len()
-                + 3 * size_of::<(String, super::AveragedIntervals)>()
+fn prepare_publication(
+    inputs: &[CreationInput],
+    options: &CreationOptions,
+    destination: Destination,
+) -> Result<Publication, ObservationError> {
+    if inputs.is_empty() {
+        return Err(request_error("a MeasurementSet is created from an input"));
+    }
+    for entry in &options.history {
+        if !entry.time_s.is_finite() {
+            return Err(request_error("HISTORY TIME is not finite"));
+        }
+    }
+    match destination {
+        Destination::New(path) => {
+            let path = super::replace::clean_destination(&path)?;
+            if path.symlink_metadata().is_ok() {
+                return Err(request_error(format!(
+                    "{} already exists; a new MeasurementSet is created at a free path",
+                    path.display()
+                )));
+            }
+            Ok(Publication::New(path))
+        }
+        Destination::Replace(path) => {
+            let path = super::replace::clean_destination(&path)?;
+            let is_link = path
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.file_type().is_symlink());
+            // A plan writes an MSv2, so it replaces only an MSv2 (symlinks
+            // are rejected as links by Replacement::hold).
+            if !is_link && crate::observation_io::is_msv4_store(&path) {
+                return Err(request_error(format!(
+                    "{} is an MSv4, which a MeasurementSet v2 cannot replace",
+                    path.display()
+                )));
+            }
+            Ok(Publication::Replace(Box::new(Replacement::hold(&path)?)))
+        }
+    }
+}
+
+fn admit_intervals(
+    inputs: &[Input],
+    padding: PaddingRows,
+    intervals: &BTreeMap<String, super::AveragedIntervals>,
+    ledger: &mut Ledger,
+) -> Result<(), ObservationError> {
+    if intervals.is_empty() {
+        return Ok(());
+    }
+    let datasets: BTreeSet<&str> = inputs
+        .first()
+        .map(|input| {
+            input
+                .observation()
+                .catalogue()
+                .partition_ids()
+                .into_iter()
+                .filter_map(|id| input.dataset(id))
+                .collect()
         })
-        .sum::<usize>()
+        .unwrap_or_default();
+    if inputs.len() != 1
+        || padding != PaddingRows::Omitted
+        || !intervals
+            .keys()
+            .all(|name| datasets.contains(name.as_str()))
+    {
+        return Err(request_error(
+            "averaged intervals require matching staged datasets and padding omitted",
+        ));
+    }
+    let retained = interval_storage_bytes(intervals);
+    ledger.admit(
+        "averaged intervals",
+        retained.saturating_add(super::averaged::BUFFER),
+    )
+}
+
+fn add_report_counts(
+    report: &mut CreationReport,
+    partitions: usize,
+    batches: usize,
+    samples: usize,
+) -> Result<(), ObservationError> {
+    report.partitions = report
+        .partitions
+        .checked_add(partitions)
+        .ok_or_else(|| request_error("creation report partition count overflows usize"))?;
+    report.batches = report
+        .batches
+        .checked_add(batches)
+        .ok_or_else(|| request_error("creation report batch count overflows usize"))?;
+    report.samples = report
+        .samples
+        .checked_add(samples)
+        .ok_or_else(|| request_error("creation report sample count overflows usize"))?;
+    Ok(())
+}
+
+fn interval_storage_bytes(intervals: &BTreeMap<String, super::AveragedIntervals>) -> usize {
+    intervals.iter().fold(0usize, |total, (name, timing)| {
+        // Include room for partially occupied tree nodes.
+        total.saturating_add(
+            name.capacity()
+                .saturating_add(timing.path.as_os_str().len())
+                .saturating_add(size_of::<(String, super::AveragedIntervals)>().saturating_mul(3)),
+        )
+    })
 }
 
 fn scan_inputs(
@@ -630,7 +727,7 @@ fn scan_inputs(
                 losses::inventory_msv2(path, msv2, groups, losses::Store::Msv2)
             })?);
         } else {
-            let scans = losses::scan_bytes(catalogue);
+            let scans = losses::msv4_scan_bytes(path);
             found.extend(ledger.during("an input's loss scans", scans, |_| {
                 losses::inventory(path, catalogue, groups, losses::Store::Msv2)
             })?);
@@ -759,43 +856,86 @@ fn written(
     combined: &Combined,
     layout: &msv2_tables::Layout,
     (subtables, uvw_frame): (Catalogue, casa_observation::UvwFrame),
-) -> Catalogue {
+) -> Result<Catalogue, ObservationError> {
     let mut catalogue = Catalogue {
         scans: combined.catalogue.scans.clone(),
         partitions: combined.catalogue.partitions.clone(),
         ..subtables
     };
+    if catalogue.fields.len() != combined.catalogue.fields.len() {
+        return Err(request_error(
+            "rehearsed FIELD count does not match merged catalogue",
+        ));
+    }
+    let count = catalogue.partitions.len();
+    if layout.spectral_window.len() != count
+        || layout.data_description.len() != count
+        || layout.intent_states.len() != count
+        || combined.contributors.len() != count
+        || combined.modes.len() != count
+    {
+        return Err(request_error(
+            "rehearsed partition layout does not match combined partitions",
+        ));
+    }
     // The ephemerides fields follow are written as tables of their own
     // beside the subtables rehearsed (`msv2_ephemeris`).
     for (field, merged) in catalogue.fields.iter_mut().zip(&combined.catalogue.fields) {
         field.ephemeris.clone_from(&merged.ephemeris);
     }
     for (output, entry) in catalogue.partitions.iter_mut().enumerate() {
-        entry.window = casa_observation::WindowId(
-            u32::try_from(layout.spectral_window[output]).expect("a written window row"),
-        );
+        let window_row = u32::try_from(layout.spectral_window[output]).map_err(|_| {
+            request_error(format!(
+                "invalid written SPECTRAL_WINDOW row {} for partition {output}",
+                layout.spectral_window[output]
+            ))
+        })?;
+        entry.window = casa_observation::WindowId(window_row);
         // Every row is written with feeds 0, which `refuse_unwritable` has
         // checked an MSv2 input states.
         entry.feeds = Some([0, 0]);
         for group in &mut entry.data_groups {
             group.uvw_frame = uvw_frame;
         }
-        let mut states: Vec<casa_observation::StateId> = combined.contributors[output]
-            .iter()
-            .flat_map(
-                |(input, id)| match &combined.rows[*input].partitions[id.0 as usize].state {
-                    StateIds::One(state) => vec![*state],
-                    StateIds::Intents => layout.intent_states[output].into_iter().collect(),
-                    StateIds::PerRow(states) => states.clone(),
-                },
-            )
-            .filter_map(|state| u32::try_from(state).ok().map(casa_observation::StateId))
-            .collect();
+        let mut states: Vec<casa_observation::StateId> = Vec::new();
+        for &(input, id) in &combined.contributors[output] {
+            let placement = combined
+                .rows
+                .get(input)
+                .and_then(|row| row.partitions.get(id.0 as usize))
+                .ok_or_else(|| {
+                    request_error(format!(
+                        "contributor ({input}, {}) missing from combined row maps",
+                        id.0
+                    ))
+                })?;
+            match &placement.state {
+                StateIds::One(state) => {
+                    if let Ok(state) = u32::try_from(*state) {
+                        states.push(casa_observation::StateId(state));
+                    }
+                }
+                StateIds::Intents => {
+                    if let Some(state) = layout.intent_states[output]
+                        && let Ok(state) = u32::try_from(state)
+                    {
+                        states.push(casa_observation::StateId(state));
+                    }
+                }
+                StateIds::PerRow(row_states) => {
+                    for &state in row_states {
+                        if let Ok(state) = u32::try_from(state) {
+                            states.push(casa_observation::StateId(state));
+                        }
+                    }
+                }
+            }
+        }
         states.sort_unstable();
         states.dedup();
         entry.states = states;
     }
-    let mut order: Vec<usize> = (0..catalogue.partitions.len()).collect();
+    let mut order: Vec<usize> = (0..count).collect();
     order.sort_by(|a, b| {
         (
             layout.data_description[*a],
@@ -808,12 +948,19 @@ fn written(
                 catalogue.partitions[*b].observation,
             ))
     });
-    let partitions = std::mem::take(&mut catalogue.partitions);
+    let mut slots: Vec<Option<_>> = std::mem::take(&mut catalogue.partitions)
+        .into_iter()
+        .map(Some)
+        .collect();
     catalogue.partitions = order
         .into_iter()
-        .map(|index| partitions[index].clone())
-        .collect();
-    catalogue
+        .map(|index| {
+            slots[index]
+                .take()
+                .ok_or_else(|| request_error("duplicate partition index during output ordering"))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(catalogue)
 }
 
 /// An in-memory MeasurementSet holding no rows and the subtables an MSv2
@@ -852,24 +999,93 @@ pub(in crate::observation_io) fn prescribed_calibration_subtables(
 }
 
 #[cfg(feature = "msv4")]
+fn catalogue_spans(
+    observation: &dyn casa_observation::Observation,
+    catalogue: &Catalogue,
+) -> Result<super::msv2_rows::Spans, ObservationError> {
+    if catalogue.partitions.is_empty() {
+        return Ok(super::msv2_rows::Spans {
+            time_range: [0.0, 0.0],
+            observation_ranges: vec![[0.0, 0.0]; catalogue.observations.len()],
+            field_first: vec![None; catalogue.fields.len()],
+        });
+    }
+    let common = std::iter::once("base")
+        .chain(
+            catalogue.partitions[0]
+                .data_groups
+                .iter()
+                .map(|group| group.name.as_str()),
+        )
+        .find(|name| {
+            catalogue
+                .partitions
+                .iter()
+                .all(|entry| entry.data_group(name).is_some())
+        });
+    if let Some(group) = common {
+        return occupancy::spans(observation, group);
+    }
+    const SECONDS_PER_DAY: f64 = 86_400.0;
+    const EMPTY: [f64; 2] = [f64::INFINITY, f64::NEG_INFINITY];
+    let mut range = EMPTY;
+    let mut sessions = vec![EMPTY; catalogue.observations.len()];
+    let mut field_first: Vec<Option<f64>> = vec![None; catalogue.fields.len()];
+    for id in catalogue.partition_ids() {
+        let entry = catalogue.partition(id);
+        let Some(group) = entry.data_groups.first() else {
+            continue;
+        };
+        let grid = observation.grid(id, &group.name)?;
+        if grid.times_s.is_empty() {
+            continue;
+        }
+        let origin = grid.time_origin;
+        let origin_s = (origin.day() + origin.frac()) * SECONDS_PER_DAY;
+        let mut min_t = f64::INFINITY;
+        let mut max_t = f64::NEG_INFINITY;
+        for (t, &offset) in grid.times_s.iter().enumerate() {
+            let time = origin_s + offset;
+            if !time.is_finite() {
+                return Err(request_error(format!(
+                    "partition {} has a non-finite grid timestamp",
+                    entry.spectral_window
+                )));
+            }
+            min_t = min_t.min(time);
+            max_t = max_t.max(time);
+            if let Some(field) = grid.field_per_time.get(t)
+                && let Some(first) = field_first.get_mut(field.0 as usize)
+            {
+                *first = Some(first.map_or(time, |known| known.min(time)));
+            }
+        }
+        range = [range[0].min(min_t), range[1].max(max_t)];
+        let half = if grid.interval_s.is_finite() {
+            grid.interval_s / 2.0
+        } else {
+            0.0
+        };
+        if let Some(known) = sessions.get_mut(entry.observation.0 as usize) {
+            *known = [known[0].min(min_t - half), known[1].max(max_t + half)];
+        }
+    }
+    let spanned = |span: [f64; 2]| if span[0] > span[1] { [0.0, 0.0] } else { span };
+    Ok(super::msv2_rows::Spans {
+        time_range: spanned(range),
+        observation_ranges: sessions.into_iter().map(spanned).collect(),
+        field_first,
+    })
+}
+
+#[cfg(feature = "msv4")]
 fn build_catalogue_subtables(
     observation: &dyn casa_observation::Observation,
     preserve_scans: bool,
 ) -> Result<(MeasurementSet, Vec<(i32, i32)>), ObservationError> {
     let catalogue = observation.catalogue();
     refuse_unwritable(catalogue, preserve_scans)?;
-    let spans = match catalogue
-        .partitions
-        .first()
-        .and_then(|entry| entry.data_groups.first())
-    {
-        Some(group) => occupancy::spans(observation, &group.name)?,
-        None => super::msv2_rows::Spans {
-            time_range: [0.0, 0.0],
-            observation_ranges: vec![[0.0, 0.0]; catalogue.observations.len()],
-            field_first: vec![None; catalogue.fields.len()],
-        },
-    };
+    let spans = catalogue_spans(observation, catalogue)?;
     let mut ms =
         MeasurementSet::create_memory(msv2_tables::builder(catalogue, &[])).map_err(storage)?;
     let intents = super::msv2_identity::intent_partitions(catalogue);
@@ -882,4 +1098,84 @@ fn build_catalogue_subtables(
             .zip(layout.data_description)
             .collect(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use casa_observation::{MergeTolerance, ObservationError};
+
+    use super::{
+        CreationInput, CreationOptions, CreationPlan, Destination, HistoryRow, PaddingRows,
+    };
+
+    fn test_options(history: Vec<HistoryRow>) -> CreationOptions {
+        CreationOptions {
+            copy_pointing: false,
+            data_groups: None,
+            accept: Vec::new(),
+            batch_bytes: 1 << 20,
+            memory_bytes: 1 << 24,
+            padding: PaddingRows::Omitted,
+            tolerance: MergeTolerance::default(),
+            history,
+            creation_date: "2027-01-01T00:00:00".to_string(),
+        }
+    }
+
+    #[test]
+    fn new_rejects_dangling_symlink_with_trailing_slash_dot_paths_and_non_finite_history() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let missing_input = [CreationInput::new(root.path().join("missing.ms"))];
+
+        // Dangling symlink passed with a trailing slash must still be caught as existing.
+        let dangling = root.path().join("dangling.ms");
+        std::os::unix::fs::symlink(root.path().join("nowhere"), &dangling).expect("symlink");
+        let dangling_slash = PathBuf::from(format!("{}/", dangling.display()));
+        let err = CreationPlan::new(
+            &missing_input,
+            &test_options(Vec::new()),
+            Destination::New(dangling_slash),
+        )
+        .err()
+        .expect("dangling symlink with trailing slash must fail upfront");
+        assert!(
+            err.to_string().contains("already exists"),
+            "unexpected error: {err}"
+        );
+
+        // Trailing `.` destination must fail upfront before opening any input.
+        let err = CreationPlan::new(
+            &missing_input,
+            &test_options(Vec::new()),
+            Destination::New(root.path().join("out.ms/.")),
+        )
+        .err()
+        .expect("dot destination must fail upfront");
+        assert!(matches!(err, ObservationError::InvalidRequest { .. }));
+
+        // Non-finite HISTORY TIME must fail upfront during planning.
+        let bad_history = vec![HistoryRow {
+            time_s: f64::NAN,
+            observation: -1,
+            message: "msg".into(),
+            priority: "NORMAL".into(),
+            origin: "test".into(),
+            application: "casa-rs".into(),
+            parameters: Vec::new(),
+            command: Vec::new(),
+        }];
+        let err = CreationPlan::new(
+            &missing_input,
+            &test_options(bad_history),
+            Destination::New(root.path().join("fresh.ms")),
+        )
+        .err()
+        .expect("non-finite history time must fail upfront");
+        assert!(
+            err.to_string().contains("HISTORY TIME"),
+            "unexpected error: {err}"
+        );
+    }
 }

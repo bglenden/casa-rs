@@ -63,6 +63,9 @@ pub(super) fn spectral_fit(windows: &[WindowFlux]) -> SpectralFit {
     }
 }
 
+/// Upper bound on requested log-frequency polynomial degree to prevent OOM allocations.
+pub(super) const MAX_FITORDER: i32 = 64;
+
 pub(super) fn effective_order(requested: i32, windows: usize) -> usize {
     let requested = if requested < 0 { 1 } else { requested as usize };
     requested.min(windows.saturating_sub(1))
@@ -76,7 +79,7 @@ pub(super) fn spectral_fit_order(windows: &[WindowFlux], requested: i32) -> Spec
         );
         1
     } else {
-        requested as usize
+        (requested.min(MAX_FITORDER)) as usize
     };
     if requested == 1 {
         return spectral_fit(windows);
@@ -106,25 +109,100 @@ pub(super) fn spectral_fit_order(windows: &[WindowFlux], requested: i32) -> Spec
     result
 }
 
-fn polynomial_fit(windows: &[WindowFlux], order: usize) -> SpectralFit {
-    let mean_log_frequency = windows
+fn mean_log_frequency(windows: &[WindowFlux]) -> Option<f64> {
+    if windows.is_empty()
+        || windows
+            .iter()
+            .any(|window| !(window.frequency_hz.is_finite() && window.frequency_hz > 0.0))
+    {
+        return None;
+    }
+    let mean = windows
         .iter()
         .map(|window| window.frequency_hz.log10())
         .sum::<f64>()
         / windows.len() as f64;
+    mean.is_finite().then_some(mean)
+}
+
+fn valid_weighted_point(window: &WindowFlux) -> Option<(f64, f64)> {
+    if !(window.frequency_hz.is_finite()
+        && window.frequency_hz > 0.0
+        && window.flux_density_jy.is_finite()
+        && window.flux_density_jy > 0.0
+        && window.flux_density_error_jy.is_finite()
+        && window.flux_density_error_jy > 0.0)
+    {
+        return None;
+    }
+    let sigma = window.flux_density_error_jy / window.flux_density_jy;
+    let weight = 1.0 / (sigma * sigma);
+    (sigma.is_finite() && sigma > 0.0 && weight.is_finite() && weight > 0.0)
+        .then(|| (window.flux_density_jy.log10(), weight))
+}
+
+fn nan_fit(ref_frequency_hz: f64, size: usize) -> SpectralFit {
+    SpectralFit {
+        ref_frequency_hz,
+        fluxd: f64::NAN,
+        fluxd_err: 0.0,
+        spidx: vec![f64::NAN; size],
+        spidx_err: vec![f64::NAN; size],
+        covariance: vec![vec![f64::NAN; size]; size],
+    }
+}
+
+fn distinct_frequency_count(points: &[(Vec<f64>, f64, f64)], order: usize) -> usize {
+    if order == 0 {
+        return usize::from(!points.is_empty());
+    }
+    let mut xs = points.iter().map(|point| point.0[1]).collect::<Vec<_>>();
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    xs.len()
+}
+
+fn invert_normal_matrix(normal: &[f64], size: usize, column_norms: Option<&[f64]>) -> Vec<f64> {
+    let Some(norms) = column_norms else {
+        return casa_numerics::invert_symmetric_positive_definite(normal, size)
+            .unwrap_or_else(|| vec![f64::NAN; size * size]);
+    };
+    let mut scaled = vec![0.0; size * size];
+    for i in 0..size {
+        for j in 0..size {
+            scaled[i * size + j] = normal[i * size + j] / (norms[i] * norms[j]);
+        }
+    }
+    let Some(mut inverse) = casa_numerics::invert_symmetric_positive_definite(&scaled, size) else {
+        return vec![f64::NAN; size * size];
+    };
+    for i in 0..size {
+        for j in 0..size {
+            inverse[i * size + j] /= norms[i] * norms[j];
+        }
+    }
+    if inverse.iter().all(|value| value.is_finite()) {
+        inverse
+    } else {
+        vec![f64::NAN; size * size]
+    }
+}
+
+fn polynomial_fit(windows: &[WindowFlux], order: usize) -> SpectralFit {
     let size = order + 1;
+    let Some(mean_log_frequency) = mean_log_frequency(windows) else {
+        return nan_fit(0.0, size);
+    };
     let mut points = windows
         .iter()
         .filter_map(|window| {
-            let sigma = window.flux_density_error_jy / window.flux_density_jy;
+            let (y, weight) = valid_weighted_point(window)?;
             let x = window.frequency_hz.log10() - mean_log_frequency;
-            (sigma != 0.).then(|| {
-                let mut basis = vec![1.; size];
-                for index in 1..size {
-                    basis[index] = basis[index - 1] * x;
-                }
-                (basis, window.flux_density_jy.log10(), 1. / (sigma * sigma))
-            })
+            let mut basis = vec![1.; size];
+            for index in 1..size {
+                basis[index] = basis[index - 1] * x;
+            }
+            Some((basis, y, weight))
         })
         .collect::<Vec<_>>();
     let mut normal = vec![0.; size * size];
@@ -136,16 +214,19 @@ fn polynomial_fit(windows: &[WindowFlux], order: usize) -> SpectralFit {
         }
     }
     // The SVD's absolute cutoff can discard a determined high power on
-    // a narrow band. Normalize the weighted columns for the solve only.
-    // Windows are frequency-sorted. Preserve the original minimum-norm
-    // convention when repeated frequencies leave the fit underdetermined.
+    // a narrow band. Normalize the weighted columns for both the solve
+    // and Cholesky covariance inversion while preserving the original
+    // minimum-norm convention when repeated frequencies are underdetermined.
     let normalize = order > 1
-        && points.chunk_by(|a, b| a.0[1] == b.0[1]).count() >= size
-        && (0..size).all(|i| normal[i * size + i] > 0.);
-    let column_norm = |i: usize| normal[i * size + i].sqrt();
-    if normalize {
-        for i in 0..size {
-            let norm = column_norm(i);
+        && distinct_frequency_count(&points, order) >= size
+        && (0..size).all(|i| normal[i * size + i].is_finite() && normal[i * size + i] > 0.);
+    let column_norms = normalize.then(|| {
+        (0..size)
+            .map(|i| normal[i * size + i].sqrt())
+            .collect::<Vec<_>>()
+    });
+    if let Some(norms) = &column_norms {
+        for (i, &norm) in norms.iter().enumerate() {
             for (basis, _, _) in &mut points {
                 basis[i] /= norm;
             }
@@ -153,8 +234,7 @@ fn polynomial_fit(windows: &[WindowFlux], order: usize) -> SpectralFit {
     }
     let mut coefficients = casa_numerics::solve_weighted_least_squares(&points, size)
         .unwrap_or_else(|| vec![f64::NAN; size]);
-    let covariance = casa_numerics::invert_symmetric_positive_definite(&normal, size)
-        .unwrap_or_else(|| vec![f64::NAN; size * size]);
+    let covariance = invert_normal_matrix(&normal, size, column_norms.as_deref());
     let chi_square = points
         .iter()
         .map(|(basis, y, weight)| {
@@ -175,9 +255,9 @@ fn polynomial_fit(windows: &[WindowFlux], order: usize) -> SpectralFit {
     let errors = (0..size)
         .map(|index| covariance[index * size + index].sqrt() * unit_error)
         .collect::<Vec<_>>();
-    if normalize {
-        for (i, coefficient) in coefficients.iter_mut().enumerate() {
-            *coefficient /= column_norm(i);
+    if let Some(norms) = &column_norms {
+        for (coefficient, &norm) in coefficients.iter_mut().zip(norms) {
+            *coefficient /= norm;
         }
     }
     let fluxd = 10_f64.powf(coefficients[0]);
@@ -196,61 +276,79 @@ fn polynomial_fit(windows: &[WindowFlux], order: usize) -> SpectralFit {
 }
 
 fn fit(windows: &[WindowFlux]) -> SpectralFit {
-    let mean_log_frequency = windows
-        .iter()
-        .map(|window| window.frequency_hz.log10())
-        .sum::<f64>()
-        / windows.len() as f64;
-    // `(x, y, weight)` of each window with an error.
+    let Some(mean_log_frequency) = mean_log_frequency(windows) else {
+        return nan_fit(0.0, 2);
+    };
+    let ref_frequency_hz = 10.0_f64.powf(mean_log_frequency);
+    // `(x, y, weight)` of each window with a valid positive error.
     let points = windows
         .iter()
         .filter_map(|window| {
-            let sigma = window.flux_density_error_jy / window.flux_density_jy;
-            (sigma != 0.0).then(|| {
-                (
-                    window.frequency_hz.log10() - mean_log_frequency,
-                    window.flux_density_jy.log10(),
-                    1.0 / (sigma * sigma),
-                )
-            })
+            let (y, weight) = valid_weighted_point(window)?;
+            Some((window.frequency_hz.log10() - mean_log_frequency, y, weight))
         })
         .collect::<Vec<_>>();
-    let (mut n00, mut n01, mut n11, mut r0, mut r1) = (0.0, 0.0, 0.0, 0.0, 0.0);
-    for &(x, y, weight) in &points {
-        n00 += weight;
-        n01 += weight * x;
-        n11 += weight * x * x;
-        r0 += weight * y;
-        r1 += weight * x * y;
+    let has_distinct_x = points.len() >= 2 && points.iter().any(|point| point.0 != points[0].0);
+    let max_weight = points.iter().map(|point| point.2).fold(0.0_f64, f64::max);
+    if !has_distinct_x || !(max_weight.is_finite() && max_weight > 0.0) {
+        return nan_fit(ref_frequency_hz, 2);
     }
-    let determinant = n00 * n11 - n01 * n01;
-    let covariance = if determinant > 0.0 {
-        [
-            [n11 / determinant, -n01 / determinant],
-            [-n01 / determinant, n00 / determinant],
-        ]
-    } else {
-        [[f64::NAN; 2]; 2]
-    };
-    let a0 = covariance[0][0] * r0 + covariance[0][1] * r1;
-    let a1 = covariance[1][0] * r0 + covariance[1][1] * r1;
-    let chi_square = points
+    // Scale weights by `max_weight` and center `x` at the weighted mean so the
+    // determinant `sum_u * s_xx` cannot cancel spuriously or overflow `f64`.
+    let mut sum_u = 0.0;
+    let mut sum_ux = 0.0;
+    let mut sum_uy = 0.0;
+    for &(x, y, weight) in &points {
+        let u = weight / max_weight;
+        sum_u += u;
+        sum_ux += u * x;
+        sum_uy += u * y;
+    }
+    let x_bar = sum_ux / sum_u;
+    let y_bar = sum_uy / sum_u;
+    let mut s_xx = 0.0;
+    let mut s_xy = 0.0;
+    for &(x, y, weight) in &points {
+        let u = weight / max_weight;
+        let dx = x - x_bar;
+        s_xx += u * dx * dx;
+        s_xy += u * dx * (y - y_bar);
+    }
+    if !(s_xx.is_finite() && s_xx > 0.0) {
+        return nan_fit(ref_frequency_hz, 2);
+    }
+    let a1 = s_xy / s_xx;
+    let a0 = y_bar - a1 * x_bar;
+    let c00_norm = 1.0 / sum_u + (x_bar * x_bar) / s_xx;
+    let c01_norm = -x_bar / s_xx;
+    let c11_norm = 1.0 / s_xx;
+    let covariance = [
+        [c00_norm / max_weight, c01_norm / max_weight],
+        [c01_norm / max_weight, c11_norm / max_weight],
+    ];
+    if ![a0, a1, covariance[0][0], covariance[0][1], covariance[1][1]]
         .iter()
-        .map(|&(x, y, weight)| weight * (y - a0 - a1 * x).powi(2))
+        .all(|v| v.is_finite())
+    {
+        return nan_fit(ref_frequency_hz, 2);
+    }
+    let chi_square_norm = points
+        .iter()
+        .map(|&(x, y, weight)| (weight / max_weight) * (y - a0 - a1 * x).powi(2))
         .sum::<f64>();
     let free = points.len().saturating_sub(2);
-    let unit_error = if free > 0 {
-        (chi_square / free as f64).sqrt()
+    let unit_error_norm = if free > 0 {
+        (chi_square_norm / free as f64).sqrt()
     } else {
         0.0
     };
     let spidx_err = vec![
-        covariance[0][0].sqrt() * unit_error,
-        covariance[1][1].sqrt() * unit_error,
+        c00_norm.sqrt() * unit_error_norm,
+        c11_norm.sqrt() * unit_error_norm,
     ];
     let fluxd = 10.0_f64.powf(a0);
     SpectralFit {
-        ref_frequency_hz: 10.0_f64.powf(mean_log_frequency),
+        ref_frequency_hz,
         fluxd,
         fluxd_err: if spidx_err[0] > 0.0 {
             std::f64::consts::LN_10 * fluxd * spidx_err[0]
@@ -465,5 +563,133 @@ mod tests {
         let fit = spectral_fit(&same);
         assert!(fit.spidx.iter().all(|value| value.is_nan()), "{fit:?}");
         assert!(fit.fluxd.is_nan(), "{fit:?}");
+    }
+
+    #[test]
+    fn singular_repeated_frequencies_with_zero_error_window_return_nan() {
+        // Window 0 has zero error (excluded from fit) yet shifts mean_log_frequency away
+        // from 120 GHz; naive n00*n11 - n01^2 cancels to a tiny positive value (~5.7e-14).
+        let windows = [
+            WindowFlux {
+                frequency_hz: 100.0e9,
+                flux_density_jy: 1.0,
+                flux_density_error_jy: 0.0,
+            },
+            WindowFlux {
+                frequency_hz: 120.0e9,
+                flux_density_jy: 1.3,
+                flux_density_error_jy: 0.07,
+            },
+            WindowFlux {
+                frequency_hz: 120.0e9,
+                flux_density_jy: 1.9,
+                flux_density_error_jy: 0.11,
+            },
+        ];
+        let fit = spectral_fit(&windows);
+        assert!(fit.fluxd.is_nan(), "{fit:?}");
+        assert!(fit.spidx.iter().all(|v| v.is_nan()), "{fit:?}");
+        assert!(
+            fit.covariance.iter().flatten().all(|v| v.is_nan()),
+            "{fit:?}"
+        );
+    }
+
+    #[test]
+    fn extreme_small_sigma_avoids_determinant_overflow() {
+        let windows = [
+            WindowFlux {
+                frequency_hz: 100.0e9,
+                flux_density_jy: 1.0,
+                flux_density_error_jy: 1.0e-80,
+            },
+            WindowFlux {
+                frequency_hz: 200.0e9,
+                flux_density_jy: 4.0,
+                flux_density_error_jy: 4.0e-80,
+            },
+        ];
+        let fit = spectral_fit(&windows);
+        close(fit.fluxd, 2.0);
+        close(fit.spidx[1], 2.0);
+        assert_eq!(fit.spidx_err, [0.0, 0.0]);
+        assert!(fit.covariance.iter().flatten().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn non_finite_and_non_positive_inputs_do_not_poison_fit() {
+        let with_bad_errors = [
+            PROBED[0],
+            PROBED[1],
+            WindowFlux {
+                frequency_hz: 125.0e9,
+                flux_density_jy: 2.0,
+                flux_density_error_jy: f64::NAN,
+            },
+            WindowFlux {
+                frequency_hz: 130.0e9,
+                flux_density_jy: 2.5,
+                flux_density_error_jy: -0.1,
+            },
+            WindowFlux {
+                frequency_hz: 135.0e9,
+                flux_density_jy: 3.0,
+                flux_density_error_jy: f64::INFINITY,
+            },
+        ];
+        let fit = spectral_fit(&with_bad_errors);
+        assert!(fit.fluxd.is_finite() && fit.fluxd > 0.0, "{fit:?}");
+        assert!(fit.spidx.iter().all(|v| v.is_finite()), "{fit:?}");
+        assert_eq!(fit.spidx_err, [0.0, 0.0]);
+
+        let bad_freq = [
+            WindowFlux {
+                frequency_hz: 0.0,
+                flux_density_jy: 1.0,
+                flux_density_error_jy: 0.1,
+            },
+            PROBED[0],
+        ];
+        for order in [0, 1, 2] {
+            let fit = spectral_fit_order(&bad_freq, order);
+            assert!(fit.fluxd.is_nan(), "order={order}: {fit:?}");
+            assert!(fit.spidx[0].is_nan(), "order={order}: {fit:?}");
+        }
+    }
+
+    #[test]
+    fn narrow_band_equilibrated_covariance_works_on_unsorted_windows() {
+        let step = 1e-6;
+        // Pass unsorted frequencies to verify distinct-frequency counting is order-independent.
+        let windows = [2., -2., 0., -1., 1.].map(|u: f64| {
+            let flux = 10_f64.powf(0.3 - 0.02 * u + 0.005 * u.powi(4));
+            WindowFlux {
+                frequency_hz: 1e11 * 10_f64.powf(step * u),
+                flux_density_jy: flux,
+                flux_density_error_jy: flux * 0.05,
+            }
+        });
+        let fit = spectral_fit_order(&windows, 4);
+        close(fit.fluxd, 10_f64.powf(0.3));
+        assert!(
+            (fit.spidx[4] * step.powi(4) - 0.005).abs() < 1e-8,
+            "{}",
+            fit.spidx[4] * step.powi(4)
+        );
+        assert!(
+            fit.covariance.iter().flatten().all(|v| v.is_finite()),
+            "{:?}",
+            fit.covariance
+        );
+        for (i, row) in fit.covariance.iter().enumerate() {
+            assert!(row[i] > 0.0, "diag[{i}]={}", row[i]);
+        }
+    }
+
+    #[test]
+    fn huge_fitorder_is_clamped_without_oom() {
+        let fit = spectral_fit_order(&PROBED, i32::MAX);
+        assert_eq!(fit.spidx.len(), (MAX_FITORDER + 1) as usize);
+        assert_eq!(fit.spidx_err.len(), (MAX_FITORDER + 1) as usize);
     }
 }

@@ -28,6 +28,14 @@ pub(super) fn normalize_longitude_radians(value: f64) -> f64 {
     if wrapped == -PI { PI } else { wrapped }
 }
 
+pub(super) fn canonical_f64_bits(value: f64) -> u64 {
+    if value == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
+
 pub(super) fn direction_measure_ref(epoch: DirectionEpoch) -> &'static str {
     match epoch {
         DirectionEpoch::J2000 => "J2000",
@@ -37,11 +45,7 @@ pub(super) fn direction_measure_ref(epoch: DirectionEpoch) -> &'static str {
     }
 }
 
-pub(super) fn set_direction_measure_reference(
-    table: &mut Table,
-    column: &str,
-    epoch: DirectionEpoch,
-) -> Result<(), VlaError> {
+fn set_measure_reference(table: &mut Table, column: &str, reference: &str) -> Result<(), VlaError> {
     let mut keywords = table.column_keywords(column).cloned().unwrap_or_default();
     let Some(Value::Record(mut measinfo)) = keywords.get("MEASINFO").cloned() else {
         return Err(VlaError::import(format!(
@@ -50,13 +54,19 @@ pub(super) fn set_direction_measure_reference(
     };
     measinfo.upsert(
         "Ref",
-        Value::Scalar(ScalarValue::String(
-            direction_measure_ref(epoch).to_string(),
-        )),
+        Value::Scalar(ScalarValue::String(reference.to_string())),
     );
     keywords.upsert("MEASINFO", Value::Record(measinfo));
     table.set_column_keywords(column, keywords);
     Ok(())
+}
+
+pub(super) fn set_direction_measure_reference(
+    table: &mut Table,
+    column: &str,
+    epoch: DirectionEpoch,
+) -> Result<(), VlaError> {
+    set_measure_reference(table, column, direction_measure_ref(epoch))
 }
 
 pub(super) fn set_epoch_measure_reference(
@@ -64,19 +74,7 @@ pub(super) fn set_epoch_measure_reference(
     column: &str,
     epoch_ref: EpochRef,
 ) -> Result<(), VlaError> {
-    let mut keywords = table.column_keywords(column).cloned().unwrap_or_default();
-    let Some(Value::Record(mut measinfo)) = keywords.get("MEASINFO").cloned() else {
-        return Err(VlaError::import(format!(
-            "{column} column is missing MEASINFO keywords"
-        )));
-    };
-    measinfo.upsert(
-        "Ref",
-        Value::Scalar(ScalarValue::String(epoch_ref.to_string())),
-    );
-    keywords.upsert("MEASINFO", Value::Record(measinfo));
-    table.set_column_keywords(column, keywords);
-    Ok(())
+    set_measure_reference(table, column, &epoch_ref.to_string())
 }
 
 pub(super) fn set_flag_category_names(table: &mut Table) -> Result<(), VlaError> {
@@ -101,35 +99,32 @@ pub(super) fn make_row_from_columns(
     columns: &[casa_ms::ColumnDef],
     overrides: &[(&str, Value)],
 ) -> Result<RecordValue, VlaError> {
-    let column_names: Vec<&str> = columns.iter().map(|column| column.name).collect();
-    let all_columns: Vec<_> = columns.iter().collect();
-    make_row_from_names(&column_names, &all_columns, overrides)
-}
-
-pub(super) fn make_row_from_names(
-    schema_column_names: &[&str],
-    all_columns: &[&casa_ms::ColumnDef],
-    overrides: &[(&str, Value)],
-) -> Result<RecordValue, VlaError> {
-    let mut fields = Vec::with_capacity(schema_column_names.len());
-    for &column_name in schema_column_names {
-        if let Some((_, value)) = overrides.iter().find(|(name, _)| *name == column_name) {
-            fields.push(RecordField::new(column_name, value.clone()));
-            continue;
-        }
-        let definition = all_columns
-            .iter()
-            .copied()
-            .find(|candidate| candidate.name == column_name)
-            .ok_or_else(|| {
-                VlaError::import(format!("missing column definition for {column_name}"))
-            })?;
-        fields.push(RecordField::new(
-            column_name,
-            default_value_for_column(definition)?,
-        ));
+    let mut fields = Vec::with_capacity(columns.len());
+    for column in columns {
+        let value =
+            if let Some((_, value)) = overrides.iter().find(|(name, _)| *name == column.name) {
+                value.clone()
+            } else {
+                default_value_for_column(column)?
+            };
+        fields.push(RecordField::new(column.name, value));
     }
     Ok(RecordValue::new(fields))
+}
+
+fn default_array<T: Clone>(
+    shape: &[usize],
+    fill: T,
+    column_name: &str,
+) -> Result<ArrayD<T>, VlaError> {
+    let total = shape
+        .iter()
+        .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
+        .ok_or_else(|| {
+            VlaError::import(format!("default array shape overflow for {column_name}"))
+        })?;
+    ArrayD::from_shape_vec(IxDyn(shape).f(), vec![fill; total])
+        .map_err(|error| VlaError::import(format!("shape default array {column_name}: {error}")))
 }
 
 pub(super) fn default_value_for_column(column: &casa_ms::ColumnDef) -> Result<Value, VlaError> {
@@ -150,94 +145,37 @@ pub(super) fn default_value_for_column(column: &casa_ms::ColumnDef) -> Result<Va
                 )));
             }
         }),
-        ColumnKind::FixedArray { shape } => {
-            let total: usize = shape.iter().product();
-            Value::Array(match column.data_type {
-                PrimitiveType::Float64 => ArrayValue::Float64(
-                    ArrayD::from_shape_vec(IxDyn(shape).f(), vec![0.0; total]).map_err(
-                        |error| {
-                            VlaError::import(format!(
-                                "shape default array {}: {error}",
-                                column.name
-                            ))
-                        },
-                    )?,
-                ),
-                PrimitiveType::Complex32 => ArrayValue::Complex32(
-                    ArrayD::from_shape_vec(IxDyn(shape).f(), vec![Complex32::new(0.0, 0.0); total])
-                        .map_err(|error| {
-                            VlaError::import(format!(
-                                "shape default array {}: {error}",
-                                column.name
-                            ))
-                        })?,
-                ),
-                _ => {
-                    return Err(VlaError::import(format!(
-                        "no default fixed-array value for {}",
-                        column.name
-                    )));
-                }
-            })
-        }
+        ColumnKind::FixedArray { shape } => Value::Array(match column.data_type {
+            PrimitiveType::Float64 => ArrayValue::Float64(default_array(shape, 0.0, column.name)?),
+            PrimitiveType::Complex32 => {
+                ArrayValue::Complex32(default_array(shape, Complex32::new(0.0, 0.0), column.name)?)
+            }
+            _ => {
+                return Err(VlaError::import(format!(
+                    "no default fixed-array value for {}",
+                    column.name
+                )));
+            }
+        }),
         ColumnKind::VariableArray { ndim } => {
             let shape = vec![1; ndim];
-            let total: usize = shape.iter().product();
             Value::Array(match column.data_type {
-                PrimitiveType::Bool => ArrayValue::Bool(
-                    ArrayD::from_shape_vec(IxDyn(&shape).f(), vec![false; total]).map_err(
-                        |error| {
-                            VlaError::import(format!(
-                                "shape default array {}: {error}",
-                                column.name
-                            ))
-                        },
-                    )?,
-                ),
-                PrimitiveType::Float32 => ArrayValue::Float32(
-                    ArrayD::from_shape_vec(IxDyn(&shape).f(), vec![0.0; total]).map_err(
-                        |error| {
-                            VlaError::import(format!(
-                                "shape default array {}: {error}",
-                                column.name
-                            ))
-                        },
-                    )?,
-                ),
-                PrimitiveType::Float64 => ArrayValue::Float64(
-                    ArrayD::from_shape_vec(IxDyn(&shape).f(), vec![0.0; total]).map_err(
-                        |error| {
-                            VlaError::import(format!(
-                                "shape default array {}: {error}",
-                                column.name
-                            ))
-                        },
-                    )?,
-                ),
-                PrimitiveType::Int32 => ArrayValue::Int32(
-                    ArrayD::from_shape_vec(IxDyn(&shape).f(), vec![0; total]).map_err(|error| {
-                        VlaError::import(format!("shape default array {}: {error}", column.name))
-                    })?,
-                ),
-                PrimitiveType::String => ArrayValue::String(
-                    ArrayD::from_shape_vec(IxDyn(&shape).f(), vec![String::new(); total]).map_err(
-                        |error| {
-                            VlaError::import(format!(
-                                "shape default array {}: {error}",
-                                column.name
-                            ))
-                        },
-                    )?,
-                ),
-                PrimitiveType::Complex32 => ArrayValue::Complex32(
-                    ArrayD::from_shape_vec(
-                        IxDyn(&shape).f(),
-                        vec![Complex32::new(0.0, 0.0); total],
-                    )
-                    .map_err(|error| {
-                        VlaError::import(format!("shape default array {}: {error}", column.name))
-                    })?,
-                ),
+                PrimitiveType::Bool => ArrayValue::Bool(default_array(&shape, false, column.name)?),
+                PrimitiveType::Float32 => {
+                    ArrayValue::Float32(default_array(&shape, 0.0, column.name)?)
+                }
+                PrimitiveType::Float64 => {
+                    ArrayValue::Float64(default_array(&shape, 0.0, column.name)?)
+                }
+                PrimitiveType::Int32 => ArrayValue::Int32(default_array(&shape, 0, column.name)?),
+                PrimitiveType::String => {
+                    ArrayValue::String(default_array(&shape, String::new(), column.name)?)
+                }
+                PrimitiveType::Complex32 => ArrayValue::Complex32(default_array(
+                    &shape,
+                    Complex32::new(0.0, 0.0),
+                    column.name,
+                )?),
                 _ => {
                     return Err(VlaError::import(format!(
                         "no default variable-array value for {}",

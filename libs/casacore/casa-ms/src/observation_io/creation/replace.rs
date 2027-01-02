@@ -25,7 +25,9 @@
 //! products (`casa-imaging-products`' writer); the two could share one
 //! function if that crate's dependency policy (ADR-0016) took this one's.
 
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -37,8 +39,131 @@ use casa_tables::{
 
 use crate::observation_io::update::{Intent, request_error, storage};
 
-/// A MeasurementSet held for replacement: its path, and for a
-/// MeasurementSet v2 the write lock held on its MAIN until publication.
+/// Normalize a target directory path by stripping benign trailing slashes and
+/// rejecting paths that end in `.`, `..`, root `/`, or empty. Stripping
+/// trailing slashes ensures Unix `lstat` (`fs::symlink_metadata`) never
+/// follows a symlink at the destination.
+pub(super) fn clean_destination(path: &Path) -> Result<PathBuf, ObservationError> {
+    let mut bytes = path.as_os_str().as_bytes();
+    while bytes.len() > 1 && bytes.ends_with(b"/") {
+        bytes = &bytes[..bytes.len() - 1];
+    }
+    if bytes.is_empty()
+        || bytes == b"/"
+        || bytes == b"."
+        || bytes == b".."
+        || bytes.ends_with(b"/.")
+        || bytes.ends_with(b"/..")
+    {
+        return Err(request_error("a MeasurementSet's path ends in a name"));
+    }
+    let cleaned = PathBuf::from(OsStr::from_bytes(bytes));
+    if cleaned.file_name().is_none() {
+        return Err(request_error("a MeasurementSet's path ends in a name"));
+    }
+    Ok(cleaned)
+}
+
+enum PublishOutcome {
+    Published(Option<PathBuf>),
+    SafeToRemoveStage(ObservationError),
+    PreserveStage(ObservationError),
+}
+
+fn changed_error(destination: &Path, kind: &str) -> ObservationError {
+    ObservationError::Conflict {
+        reason: format!(
+            "{} changed during {kind} replacement",
+            destination.display(),
+        ),
+    }
+}
+
+fn same_inode(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+fn exchange_bound_directory(
+    destination: &Path,
+    original: fs::File,
+    lock: Option<TableWriteLock>,
+    replacement: &Path,
+    kind: &str,
+    check_whole: bool,
+    mut exchange: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> PublishOutcome {
+    let replacement = match clean_destination(replacement) {
+        Ok(path) => path,
+        Err(error) => return PublishOutcome::SafeToRemoveStage(error),
+    };
+    let (original_meta, candidate, candidate_meta) = match (|| {
+        let original_meta = original.metadata().map_err(storage)?;
+        if !same_directory(destination, &original_meta)
+            || lock
+                .as_ref()
+                .is_some_and(|held| !held.matches_table_path(destination))
+        {
+            return Err(changed_error(destination, kind));
+        }
+        if check_whole {
+            refuse_unless_whole(destination)?;
+        }
+        let candidate = open_directory_identity(&replacement).map_err(storage)?;
+        let candidate_meta = candidate.metadata().map_err(storage)?;
+        if !same_directory(&replacement, &candidate_meta) {
+            return Err(request_error(format!(
+                "{} is not a directory to publish",
+                replacement.display()
+            )));
+        }
+        if same_inode(&candidate_meta, &original_meta) {
+            return Err(request_error(format!(
+                "cannot replace {} with itself",
+                destination.display()
+            )));
+        }
+        exchange(&replacement, destination).map_err(storage)?;
+        Ok((original_meta, candidate, candidate_meta))
+    })() {
+        Ok(triple) => triple,
+        Err(error) => return PublishOutcome::SafeToRemoveStage(error),
+    };
+    if same_directory(&replacement, &original_meta) {
+        // A lock was taken on the old MAIN, now at `replacement`.
+        if let Some(lock) = lock {
+            let _ = lock.release();
+        }
+        drop(original);
+        let leftover = fs::remove_dir_all(&replacement)
+            .is_err()
+            .then_some(replacement);
+        return PublishOutcome::Published(leftover);
+    }
+    if let Some(lock) = lock {
+        let _ = lock.release();
+    }
+    // A change in the last window before exchange may have displaced
+    // a foreign store. Roll back only while our new directory is still
+    // at the destination. Never clean up an unverified staged directory.
+    if let Ok(live_candidate) = candidate.metadata()
+        && same_directory(destination, &live_candidate)
+        && exchange(&replacement, destination).is_ok()
+        && same_directory(&replacement, &candidate_meta)
+    {
+        return PublishOutcome::SafeToRemoveStage(changed_error(destination, kind));
+    }
+    PublishOutcome::PreserveStage(ObservationError::Conflict {
+        reason: format!(
+            "{} changed during {kind} replacement and could not be restored; any displaced directory was preserved at {}",
+            destination.display(),
+            replacement.display(),
+        ),
+    })
+}
+
+/// A MeasurementSet held for replacement: its path, an open handle pinning its
+/// directory identity, and for a MeasurementSet v2 the write lock held on its
+/// MAIN until publication (or for an MSv4, this process's write intent).
 ///
 /// What replaces it is written beside it, on the same filesystem, and the
 /// two directories are exchanged in one atomic call ([`Replacement::publish`]),
@@ -49,6 +174,8 @@ use crate::observation_io::update::{Intent, request_error, storage};
 pub struct Replacement {
     destination: PathBuf,
     lock: Option<TableWriteLock>,
+    _intent: Option<Intent>,
+    original: fs::File,
 }
 
 impl Replacement {
@@ -63,24 +190,45 @@ impl Replacement {
     ///
     /// [`ObservationError::InvalidRequest`] for what is no MeasurementSet, a
     /// link, or an MSv2 another process writes;
+    /// [`ObservationError::Conflict`] when an MSv4 is already held in this
+    /// process or the destination changes while being bound;
     /// [`ObservationError::Unsupported`] for a filesystem without the
     /// exchange.
     pub fn hold(destination: &Path) -> Result<Self, ObservationError> {
-        refuse_unless_whole(destination)?;
-        probe(destination)?;
-        let lock = if crate::observation_io::is_msv4_store(destination) {
+        let destination = clean_destination(destination)?;
+        refuse_unless_whole(&destination)?;
+        let is_msv4 = crate::observation_io::is_msv4_store(&destination);
+        let intent = is_msv4.then(|| Intent::take(&destination)).transpose()?;
+        let original = open_directory_identity(&destination).map_err(storage)?;
+        let original_meta = original.metadata().map_err(storage)?;
+        if !same_directory(&destination, &original_meta)
+            || crate::observation_io::is_msv4_store(&destination) != is_msv4
+            || !crate::observation_io::is_measurement_set(&destination)
+        {
+            return Err(changed_error(&destination, "MeasurementSet"));
+        }
+        probe(&destination)?;
+        let lock = if is_msv4 {
             None
         } else {
-            Some(TableWriteLock::acquire(destination, 1).map_err(|error| {
+            let lock = TableWriteLock::acquire(&destination, 1).map_err(|error| {
                 request_error(format!(
                     "{} is held for writing elsewhere and cannot be replaced: {error}",
                     destination.display()
                 ))
-            })?)
+            })?;
+            if !lock.matches_table_path(&destination)
+                || !same_directory(&destination, &original_meta)
+            {
+                return Err(changed_error(&destination, "MeasurementSet"));
+            }
+            Some(lock)
         };
         Ok(Self {
-            destination: destination.to_path_buf(),
+            destination,
             lock,
+            _intent: intent,
+            original,
         })
     }
 
@@ -93,22 +241,61 @@ impl Replacement {
     /// Exchange the complete store at `replacement`, beside the one held, for
     /// it in one atomic call, then delete the old store, which `replacement`
     /// then names; its path when it could not be deleted. What is at the
-    /// held path is checked again just before the exchange.
+    /// held path is checked again just before the exchange, and only the bound
+    /// directory is deleted afterwards.
     ///
     /// # Errors
     ///
-    /// When the held path no longer holds a whole MeasurementSet, or the
-    /// exchange fails; either changes nothing.
+    /// When the held path changed or no longer holds a whole MeasurementSet,
+    /// `replacement` is not a distinct directory, or the exchange fails;
+    /// either changes nothing or rolls back without deleting a displaced
+    /// foreign directory.
     pub fn publish(self, replacement: &Path) -> Result<Option<PathBuf>, ObservationError> {
-        refuse_unless_whole(&self.destination)?;
-        exchange_directories(replacement, &self.destination).map_err(storage)?;
-        // A lock was taken on the old MAIN, now at `replacement`.
-        if let Some(lock) = self.lock {
-            let _ = lock.release();
+        match self.publish_using(replacement, exchange_directories) {
+            PublishOutcome::Published(leftover) => Ok(leftover),
+            PublishOutcome::SafeToRemoveStage(error) | PublishOutcome::PreserveStage(error) => {
+                Err(error)
+            }
         }
-        Ok(fs::remove_dir_all(replacement)
-            .is_err()
-            .then(|| replacement.to_path_buf()))
+    }
+
+    /// Exchange `stage` for the held MeasurementSet, removing `stage` on
+    /// pre-exchange or rolled-back failure and preserving `stage` if a
+    /// displaced foreign directory could not be restored.
+    pub(super) fn publish_stage(self, stage: Stage) -> Result<Option<PathBuf>, ObservationError> {
+        match self.publish_using(stage.path(), exchange_directories) {
+            PublishOutcome::Published(leftover) => {
+                stage.release();
+                Ok(leftover)
+            }
+            PublishOutcome::SafeToRemoveStage(error) => {
+                stage.remove();
+                Err(error)
+            }
+            PublishOutcome::PreserveStage(error) => Err(error),
+        }
+    }
+
+    fn publish_using(
+        self,
+        replacement: &Path,
+        exchange: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+    ) -> PublishOutcome {
+        let Self {
+            destination,
+            lock,
+            _intent,
+            original,
+        } = self;
+        exchange_bound_directory(
+            &destination,
+            original,
+            lock,
+            replacement,
+            "MeasurementSet",
+            true,
+            exchange,
+        )
     }
 }
 
@@ -116,8 +303,8 @@ impl Replacement {
 /// keeps its identity from being reused if the pathname changes.
 pub struct Msv4Replacement {
     destination: PathBuf,
-    original: fs::File,
     _intent: Intent,
+    original: fs::File,
 }
 
 impl Msv4Replacement {
@@ -130,19 +317,26 @@ impl Msv4Replacement {
     /// the filesystem cannot exchange directories. An in-process update
     /// session or another replacement already owns the store.
     pub fn hold(destination: &Path) -> Result<Self, ObservationError> {
-        let intent = Intent::take(destination)?;
-        let original = open_directory_identity(destination).map_err(storage)?;
-        if !matches_msv4(destination, &original.metadata().map_err(storage)?) {
+        let destination = clean_destination(destination)?;
+        if fs::symlink_metadata(&destination).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(request_error(format!(
+                "{} is not an MSv4 processing set to replace: it is a link",
+                destination.display(),
+            )));
+        }
+        let intent = Intent::take(&destination)?;
+        let original = open_directory_identity(&destination).map_err(storage)?;
+        if !matches_msv4(&destination, &original.metadata().map_err(storage)?) {
             return Err(request_error(format!(
                 "{} is not an MSv4 processing set to replace",
                 destination.display(),
             )));
         }
-        probe(destination)?;
+        probe(&destination)?;
         Ok(Self {
-            destination: destination.to_path_buf(),
-            original,
+            destination,
             _intent: intent,
+            original,
         })
     }
 
@@ -157,21 +351,21 @@ impl Msv4Replacement {
     pub fn hold_opened(
         observation: &crate::observation_io::Msv4Observation,
     ) -> Result<Self, ObservationError> {
-        let destination = observation.path();
-        let intent = Intent::take(destination)?;
+        let destination = clean_destination(observation.path())?;
+        let intent = Intent::take(&destination)?;
         let original = observation.held_directory().try_clone().map_err(storage)?;
         let replacement = Self {
-            destination: destination.to_path_buf(),
-            original,
+            destination,
             _intent: intent,
+            original,
         };
         if !same_directory(
-            destination,
+            &replacement.destination,
             &replacement.original.metadata().map_err(storage)?,
         ) {
-            return Err(replacement.changed());
+            return Err(changed_error(&replacement.destination, "MSv4"));
         }
-        probe(destination)?;
+        probe(&replacement.destination)?;
         Ok(replacement)
     }
 
@@ -189,57 +383,31 @@ impl Msv4Replacement {
     fn publish_using(
         self,
         stage: Stage,
-        mut exchange: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+        exchange: impl FnMut(&Path, &Path) -> std::io::Result<()>,
     ) -> Result<Option<PathBuf>, ObservationError> {
-        let exchanged = (|| {
-            let original = self.original.metadata().map_err(storage)?;
-            let candidate = open_directory_identity(stage.path()).map_err(storage)?;
-            if !same_directory(&self.destination, &original) {
-                return Err(self.changed());
+        let Self {
+            destination,
+            _intent,
+            original,
+        } = self;
+        match exchange_bound_directory(
+            &destination,
+            original,
+            None,
+            stage.path(),
+            "MSv4",
+            false,
+            exchange,
+        ) {
+            PublishOutcome::Published(leftover) => {
+                stage.release();
+                Ok(leftover)
             }
-            exchange(stage.path(), &self.destination).map_err(storage)?;
-            Ok((original, candidate))
-        })();
-        let (original, candidate) = match exchanged {
-            Ok(pair) => pair,
-            Err(error) => {
+            PublishOutcome::SafeToRemoveStage(error) => {
                 stage.remove();
-                return Err(error);
+                Err(error)
             }
-        };
-        if same_directory(stage.path(), &original) {
-            let leftover = fs::remove_dir_all(stage.path())
-                .is_err()
-                .then(|| stage.path().to_path_buf());
-            stage.release();
-            return Ok(leftover);
-        }
-        // A change in the last window before exchange may have displaced
-        // a foreign store. Roll back only while our new directory is still
-        // at the destination. Never clean up an unverified staged directory.
-        if let Ok(candidate) = candidate.metadata()
-            && same_directory(&self.destination, &candidate)
-            && exchange(stage.path(), &self.destination).is_ok()
-            && same_directory(stage.path(), &candidate)
-        {
-            stage.remove();
-            return Err(self.changed());
-        }
-        Err(ObservationError::Conflict {
-            reason: format!(
-                "{} changed during MSv4 replacement and could not be restored; any displaced directory was preserved at {}",
-                self.destination.display(),
-                stage.path().display(),
-            ),
-        })
-    }
-
-    fn changed(&self) -> ObservationError {
-        ObservationError::Conflict {
-            reason: format!(
-                "{} changed during MSv4 replacement",
-                self.destination.display(),
-            ),
+            PublishOutcome::PreserveStage(error) => Err(error),
         }
     }
 }
@@ -251,9 +419,7 @@ fn matches_msv4(path: &Path, expected: &fs::Metadata) -> bool {
 }
 
 fn same_directory(path: &Path, expected: &fs::Metadata) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|actual| {
-        actual.is_dir() && actual.dev() == expected.dev() && actual.ino() == expected.ino()
-    })
+    fs::symlink_metadata(path).is_ok_and(|actual| actual.is_dir() && same_inode(&actual, expected))
 }
 
 /// Refuse to replace what is at `destination` unless it is a whole
@@ -281,11 +447,12 @@ impl Stage {
     /// Reserve a directory beside `destination` for `purpose`, created
     /// atomically: a name already taken, by anything, is passed over.
     pub fn reserve(destination: &Path, purpose: &str) -> Result<Self, ObservationError> {
+        let destination = clean_destination(destination)?;
         let name = destination
             .file_name()
             .ok_or_else(|| request_error("a MeasurementSet's path ends in a name"))?;
         for attempt in 0..1000 {
-            let reserved = beside(destination, &format!("{purpose}-{attempt}"))?;
+            let reserved = beside(&destination, &format!("{purpose}-{attempt}"))?;
             match fs::create_dir(&reserved) {
                 Ok(()) => {
                     let measurement_set = reserved.join(name);
@@ -312,7 +479,8 @@ impl Stage {
     /// Publish the staged MeasurementSet at `destination`, a new path,
     /// without replacing anything that appeared there.
     pub fn publish_new(&self, destination: &Path) -> Result<(), ObservationError> {
-        rename_without_replacing(&self.measurement_set, destination).map_err(|error| {
+        let destination = clean_destination(destination)?;
+        rename_without_replacing(&self.measurement_set, &destination).map_err(|error| {
             request_error(format!(
                 "the MeasurementSet could not be published at {}: {error}",
                 destination.display()
@@ -347,7 +515,13 @@ fn beside(path: &Path, purpose: &str) -> Result<PathBuf, ObservationError> {
 /// removed.
 fn probe(destination: &Path) -> Result<(), ObservationError> {
     let first = Stage::reserve(destination, "casa-rs-probe")?;
-    let second = Stage::reserve(destination, "casa-rs-probe")?;
+    let second = match Stage::reserve(destination, "casa-rs-probe") {
+        Ok(second) => second,
+        Err(error) => {
+            first.remove();
+            return Err(error);
+        }
+    };
     let exchanged = exchange_directories(&first.reserved, &second.reserved);
     first.remove();
     second.remove();
@@ -419,6 +593,98 @@ mod tests {
                 );
                 assert!(!staged.parent().unwrap().exists());
             }
+        }
+    }
+
+    #[test]
+    fn trailing_slash_symlink_and_dot_paths_are_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let store = root.path().join("real.ps.zarr");
+        msv4(&store, "original");
+        let link = root.path().join("link.ps.zarr");
+        std::os::unix::fs::symlink(&store, &link).unwrap();
+        let link_with_slash = PathBuf::from(format!("{}/", link.display()));
+
+        assert!(matches!(
+            Replacement::hold(&link_with_slash),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+        assert!(matches!(
+            Msv4Replacement::hold(&link_with_slash),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+        assert!(clean_destination(&store.join(".")).is_err());
+        assert!(clean_destination(&store.join("..")).is_err());
+        assert!(clean_destination(Path::new("/")).is_err());
+        assert_eq!(
+            clean_destination(&PathBuf::from(format!("{}///", store.display()))).unwrap(),
+            store
+        );
+    }
+
+    #[test]
+    fn replacement_rejects_self_replace_and_preserves_store() {
+        let root = tempfile::tempdir().unwrap();
+        let store = root.path().join("self.ps.zarr");
+        msv4(&store, "precious");
+        let held = Replacement::hold(&store).unwrap();
+        let err = held
+            .publish(&store)
+            .expect_err("self-replace must be refused");
+        assert!(matches!(err, ObservationError::InvalidRequest { .. }));
+        assert_eq!(
+            fs::read_to_string(store.join("marker")).unwrap(),
+            "precious"
+        );
+    }
+
+    #[test]
+    fn replacement_detects_displaced_foreign_store_and_preserves_on_rollback_failure() {
+        for rollback_fails in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let destination = root.path().join("target.ps.zarr");
+            let earlier = root.path().join("moved.ps.zarr");
+            msv4(&destination, "original");
+            let held = Replacement::hold(&destination).unwrap();
+            let stage = Stage::reserve(&destination, "test").unwrap();
+            let staged = stage.path().to_owned();
+            msv4(&staged, "candidate");
+            let mut calls = 0;
+            let outcome = held.publish_using(&staged, |from, to| {
+                calls += 1;
+                if calls == 1 {
+                    fs::rename(to, &earlier)?;
+                    msv4(to, "foreign");
+                } else if rollback_fails {
+                    return Err(std::io::Error::other("injected rollback failure"));
+                }
+                exchange_directories(from, to)
+            });
+            assert_eq!(calls, 2);
+            if rollback_fails {
+                assert!(matches!(
+                    outcome,
+                    PublishOutcome::PreserveStage(ObservationError::Conflict { .. })
+                ));
+                assert_eq!(
+                    fs::read_to_string(staged.join("marker")).unwrap(),
+                    "foreign"
+                );
+            } else {
+                assert!(matches!(
+                    outcome,
+                    PublishOutcome::SafeToRemoveStage(ObservationError::Conflict { .. })
+                ));
+                assert_eq!(
+                    fs::read_to_string(destination.join("marker")).unwrap(),
+                    "foreign"
+                );
+                stage.remove();
+            }
+            assert_eq!(
+                fs::read_to_string(earlier.join("marker")).unwrap(),
+                "original"
+            );
         }
     }
 }

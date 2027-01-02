@@ -148,8 +148,6 @@ pub fn specific_refractivity(
         water_vapour_pressure_hpa,
         frequency_ghz,
     );
-    let ratios = IsotopicRatios::at(tt);
-    let vp = frequency_bin(nu);
     match species {
         Species::Co => minor::co(tt, pp, nu),
         Species::N2o => minor::n2o(tt, pp, nu),
@@ -159,23 +157,40 @@ pub fn specific_refractivity(
         Species::Hcn => minor::hcn(tt, pp, nu),
         Species::WaterContinuum => water::continuum(tt, pp, eh2o, nu),
         Species::DryContinuum => water::dry_continuum(tt, pp, eh2o, nu),
-        Species::O2 => oxygen::o2(tt, pp, eh2o, nu) * ratios.o2,
-        Species::O2Vibrational => oxygen::o2_vibrational(tt, pp, eh2o, nu) * ratios.o2_vibrational,
-        Species::O2Isotope18 => oxygen::o2_isotope18(tt, pp, eh2o, nu) * ratios.o2_isotope18,
-        Species::O2Isotope17 => oxygen::o2_isotope17(nu) * ratios.o2_isotope17,
-        Species::H2o => water::h2o(tt, pp, eh2o, nu) * ratios.h2o,
-        Species::H2oBending => water::h2o_bending(tt, pp, eh2o, nu) * ratios.h2o_bending,
-        Species::H2oIsotope18 => water::h2o_isotope18(tt, pp, eh2o, nu) * ratios.h2o_isotope18,
-        Species::H2oIsotope17 => water::h2o_isotope17(tt, pp, eh2o, nu) * ratios.h2o_isotope17,
-        Species::Hdo => water::hdo(tt, pp, nu) * ratios.hdo,
-        Species::O3 => ozone::o3(tt, pp, nu, vp) * ratios.o3,
-        Species::O3Nu2 => ozone::o3_nu2(tt, pp, nu, vp) * ratios.o3_nu2,
-        Species::O3Nu1 => ozone::o3_nu1(tt, pp, nu, vp) * ratios.o3_nu1,
-        Species::O3Nu3 => ozone::o3_nu3(tt, pp, nu, vp) * ratios.o3_nu3,
-        Species::O3Isotope668 => ozone::o3_668(tt, pp, nu, vp) * ratios.o3_668,
-        Species::O3Isotope667 => ozone::o3_667(tt, pp, nu, vp) * ratios.o3_667,
-        Species::O3Isotope686 => ozone::o3_686(tt, pp, nu, vp) * ratios.o3_686,
-        Species::O3Isotope676 => ozone::o3_676(tt, pp, nu, vp) * ratios.o3_676,
+        Species::O2 => oxygen::o2(tt, pp, eh2o, nu) * ((1.0 - (-TEX_O2VIB / tt).exp()) / O2_PARENT),
+        Species::O2Vibrational => {
+            oxygen::o2_vibrational(tt, pp, eh2o, nu) * ((-TEX_O2VIB / tt).exp() / O2_PARENT)
+        }
+        Species::O2Isotope18 => {
+            oxygen::o2_isotope18(tt, pp, eh2o, nu) * (2.0 * ABUN_18O / O2_PARENT)
+        }
+        // ATM returns zero for (16)O(17)O before summing its catalogue
+        // (`tables::o2_16o17o`); see `docs/CASA (C++) bugs.md`.
+        Species::O2Isotope17 => ZERO,
+        Species::H2o => {
+            water::h2o(tt, pp, eh2o, nu) * ((1.0 - (-TEX_H2OVIB / tt).exp()) / H2O_PARENT)
+        }
+        Species::H2oBending => {
+            water::h2o_bending(tt, pp, eh2o, nu) * ((-TEX_H2OVIB / tt).exp() / H2O_PARENT)
+        }
+        Species::H2oIsotope18 => water::h2o_isotope18(tt, pp, eh2o, nu) * (ABUN_18O / H2O_PARENT),
+        Species::H2oIsotope17 => water::h2o_isotope17(tt, pp, eh2o, nu) * (ABUN_17O / H2O_PARENT),
+        Species::Hdo => water::hdo(tt, pp, nu) * (2.0 * ABUN_D / H2O_PARENT),
+        Species::O3 => {
+            ozone::o3(tt, pp, nu)
+                * ((1.0
+                    - (-TEX_O3NU1 / tt).exp()
+                    - (-TEX_O3NU2 / tt).exp()
+                    - (-TEX_O3NU3 / tt).exp())
+                    / O3_PARENT)
+        }
+        Species::O3Nu2 => ozone::o3_nu2(tt, pp, nu) * ((-TEX_O3NU2 / tt).exp() / O3_PARENT),
+        Species::O3Nu1 => ozone::o3_nu1(tt, pp, nu) * ((-TEX_O3NU1 / tt).exp() / O3_PARENT),
+        Species::O3Nu3 => ozone::o3_nu3(tt, pp, nu) * ((-TEX_O3NU3 / tt).exp() / O3_PARENT),
+        Species::O3Isotope668 => ozone::o3_668(tt, pp, nu) * (2.0 * ABUN_18O / O3_PARENT),
+        Species::O3Isotope667 => ozone::o3_667(tt, pp, nu) * (2.0 * ABUN_17O / O3_PARENT),
+        Species::O3Isotope686 => ozone::o3_686(tt, pp, nu) * (ABUN_18O / O3_PARENT),
+        Species::O3Isotope676 => ozone::o3_676(tt, pp, nu) * (ABUN_17O / O3_PARENT),
     }
 }
 
@@ -267,69 +282,23 @@ pub fn density_refractivity(
         * number_density_per_m3
 }
 
-/// The fractions of the parent gas in each isotopologue and vibrational
-/// state at temperature `tt`, as ATM computes them.
-///
-/// Two of ATM's fractions are corrected (`docs/CASA (C++) bugs.md`): its
-/// H2(17)O fraction uses the (18)O abundance, and its HDO fraction's
-/// denominator reads `2-0*abun_d` (that is, 2) where `2.0*abun_d` was meant.
-/// Here H2(17)O takes the (17)O abundance, and HDO the water parent's
-/// denominator, as H2(18)O does.
-struct IsotopicRatios {
-    o2: f64,
-    o2_vibrational: f64,
-    o2_isotope18: f64,
-    o2_isotope17: f64,
-    h2o: f64,
-    h2o_bending: f64,
-    h2o_isotope18: f64,
-    h2o_isotope17: f64,
-    hdo: f64,
-    o3: f64,
-    o3_nu1: f64,
-    o3_nu2: f64,
-    o3_nu3: f64,
-    o3_668: f64,
-    o3_667: f64,
-    o3_686: f64,
-    o3_676: f64,
-}
-
-impl IsotopicRatios {
-    fn at(tt: f64) -> Self {
-        const ABUN_18O: f64 = 0.0020439;
-        const ABUN_17O: f64 = 0.0003750;
-        const ABUN_D: f64 = 0.000298444;
-        const TEX_H2OVIB: f64 = 2322.92;
-        const TEX_O2VIB: f64 = 2239.273;
-        const TEX_O3NU2: f64 = 1009.50;
-        const TEX_O3NU1: f64 = 1588.41;
-        const TEX_O3NU3: f64 = 1500.48;
-        let o3_parent = 1.0 + 3.0 * (ABUN_18O + ABUN_17O);
-        let o2_parent = 1.0 + 2.0 * (ABUN_18O + ABUN_17O);
-        let h2o_parent = 1.0 + ABUN_18O + ABUN_17O + 2.0 * ABUN_D;
-        Self {
-            o3: (1.0 - (-TEX_O3NU1 / tt).exp() - (-TEX_O3NU2 / tt).exp() - (-TEX_O3NU3 / tt).exp())
-                / o3_parent,
-            o3_nu1: (-TEX_O3NU1 / tt).exp() / o3_parent,
-            o3_nu2: (-TEX_O3NU2 / tt).exp() / o3_parent,
-            o3_nu3: (-TEX_O3NU3 / tt).exp() / o3_parent,
-            o3_668: 2.0 * ABUN_18O / o3_parent,
-            o3_667: 2.0 * ABUN_17O / o3_parent,
-            o3_686: ABUN_18O / o3_parent,
-            o3_676: ABUN_17O / o3_parent,
-            o2: (1.0 - (-TEX_O2VIB / tt).exp()) / o2_parent,
-            o2_vibrational: (-TEX_O2VIB / tt).exp() / o2_parent,
-            o2_isotope18: 2.0 * ABUN_18O / o2_parent,
-            o2_isotope17: 2.0 * ABUN_17O / o2_parent,
-            h2o: (1.0 - (-TEX_H2OVIB / tt).exp()) / (1.0 + ABUN_18O + ABUN_17O + 2.0 * ABUN_D),
-            h2o_bending: (-TEX_H2OVIB / tt).exp() / (1.0 + ABUN_18O + ABUN_17O + 2.0 * ABUN_D),
-            h2o_isotope18: ABUN_18O / h2o_parent,
-            h2o_isotope17: ABUN_17O / h2o_parent,
-            hdo: 2.0 * ABUN_D / h2o_parent,
-        }
-    }
-}
+// Isotopic abundances and vibrational excitation temperatures (K) used for
+// parent-gas fractions. Two of ATM's fractions are corrected
+// (`docs/CASA (C++) bugs.md`): its H2(17)O fraction uses the (18)O abundance,
+// and its HDO fraction's denominator reads `2-0*abun_d` (that is, 2) where
+// `2.0*abun_d` was meant. Here H2(17)O takes `ABUN_17O`, and HDO takes
+// `H2O_PARENT`, as H2(18)O does.
+const ABUN_18O: f64 = 0.0020439;
+const ABUN_17O: f64 = 0.0003750;
+const ABUN_D: f64 = 0.000298444;
+const TEX_H2OVIB: f64 = 2322.92;
+const TEX_O2VIB: f64 = 2239.273;
+const TEX_O3NU2: f64 = 1009.50;
+const TEX_O3NU1: f64 = 1588.41;
+const TEX_O3NU3: f64 = 1500.48;
+const O3_PARENT: f64 = 1.0 + 3.0 * (ABUN_18O + ABUN_17O);
+const O2_PARENT: f64 = 1.0 + 2.0 * (ABUN_18O + ABUN_17O);
+const H2O_PARENT: f64 = 1.0 + ABUN_18O + ABUN_17O + 2.0 * ABUN_D;
 
 // Constants ATM's line sums share.
 /// π as ATM writes it, to ten digits; the port keeps it so its numbers are
@@ -348,12 +317,12 @@ const H_OVER_K: f64 = 0.047992745509;
 /// in, which selects the window of catalogue lines to sum (`vpIndex`).
 #[must_use]
 pub(crate) fn frequency_bin(frequency_ghz: f64) -> usize {
-    if frequency_ghz < 1.0 {
-        0
-    } else {
+    if frequency_ghz >= 1.0 {
         // C's round() rounds halves away from zero, as f64::round does.
-        let bin = ((frequency_ghz + 1.0) / 2.0).round() as i64;
-        usize::try_from(bin - 1).unwrap_or(0)
+        // Saturating cast avoids wrapping large frequencies to bin 0 on 32-bit.
+        (((frequency_ghz + 1.0) / 2.0).round() as usize).saturating_sub(1)
+    } else {
+        0
     }
 }
 
@@ -383,7 +352,7 @@ fn window_bounds(
     first: i64,
 ) -> (i64, i64) {
     let last = ends.len() - 1;
-    let end = i64::from(ends[(vp + half_width).min(last)]) - 1;
+    let end = i64::from(ends[vp.saturating_add(half_width).min(last)]) - 1;
     let start = if vp > half_width {
         i64::from(starts[(vp - half_width).min(last)]) - 1
     } else {
@@ -409,7 +378,12 @@ pub(crate) fn window_range(start: i64, end: i64) -> Option<std::ops::RangeInclus
 /// ATM's pressure-dependent choice among its three window tables: the
 /// narrow windows below 25 hPa, the middle ones below 300 hPa, the wide
 /// ones above.
-fn by_pressure<T>(pp: f64, high: T, mid: T, low: T) -> T {
+fn by_pressure<'a>(
+    pp: f64,
+    high: WindowTables<'a>,
+    mid: WindowTables<'a>,
+    low: WindowTables<'a>,
+) -> WindowTables<'a> {
     if pp < 25.0 {
         low
     } else if pp < 300.0 {
@@ -553,5 +527,41 @@ fn doppler_combined(dv0: f64, doppler: f64) -> f64 {
         0.535 * dv0 + (0.217 * dv0.powf(2.0) + 0.6931 * doppler.powf(2.0)).sqrt()
     } else {
         dv0
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    #[test]
+    fn frequency_bin_and_window_bounds_saturate_on_extreme_inputs() {
+        assert_eq!(frequency_bin(f64::NAN), 0);
+        assert_eq!(frequency_bin(f64::NEG_INFINITY), 0);
+        assert!(frequency_bin(f64::INFINITY) > 0);
+        assert!(frequency_bin(1.0e30) > 0);
+
+        let starts = [1_u16, 2, 3];
+        let ends = [2_u16, 3, 4];
+        assert_eq!(window(usize::MAX, 60, (&starts, &ends)), Some(2..=3));
+    }
+
+    #[test]
+    fn ozone_cutoffs_and_empty_windows_return_exact_zero_even_at_infinite_nu() {
+        for species in [Species::O3, Species::O3Nu1, Species::O2Isotope17] {
+            assert_eq!(
+                specific_refractivity(species, 270.0, 560.0, 1.0, 2_000.0),
+                ZERO
+            );
+            assert_eq!(
+                specific_refractivity(species, 270.0, 560.0, 1.0, f64::INFINITY),
+                ZERO
+            );
+        }
+        // Empty O2 window above 1599.9 GHz and low-pressure gaps stay finite/zero.
+        assert_eq!(
+            specific_refractivity(Species::O2, 270.0, 10.0, 0.0, 1_700.0),
+            ZERO
+        );
     }
 }

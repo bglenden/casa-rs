@@ -88,12 +88,7 @@ pub(super) fn save(
     }
     let mut output = Table::open_metadata_for_construction(TableOptions::new(source), rows.len())
         .map_err(failed)?;
-    for name in crate::constants::STANDARD_SUBTABLE_KEYWORDS {
-        output.keywords_mut().upsert(
-            *name,
-            Value::table_ref(casa_tables::strip_directory(&stage.join(name), stage)),
-        );
-    }
+    super::set_subtable_keywords(&mut output, stage);
     output
         .prepare_write()
         .save_with_column_overrides(
@@ -125,6 +120,7 @@ fn copy_and_scale(
     {
         return Ok(false);
     }
+    let mut copied = Vec::new();
     for entry in std::fs::read_dir(source)
         .map_err(|e| crate::output_merge::invalid(source, e.to_string()))?
     {
@@ -143,21 +139,32 @@ fn copy_and_scale(
             .into());
         }
         if kind.is_file() {
-            let destination = stage.join(entry.file_name());
+            let destination_path = stage.join(entry.file_name());
             let mut source = std::fs::File::open(entry.path())
                 .map_err(|e| crate::output_merge::invalid(source, e.to_string()))?;
             // Create owned, writable output files even when the source is
             // read-only. io::copy retains the kernel file-copy fast path.
-            let mut destination = std::fs::File::create(destination)
+            let mut destination = std::fs::File::create(&destination_path)
                 .map_err(|e| crate::output_merge::invalid(stage, e.to_string()))?;
             std::io::copy(&mut source, &mut destination)
                 .map_err(|e| crate::output_merge::invalid(stage, e.to_string()))?;
+            copied.push(destination_path);
         }
     }
     let mut output = Table::open(TableOptions::new(stage)).map_err(failed)?;
     // CASA may publish appended rows only in the source's sync data. That
-    // lock file is not copied; rebuild columns if table.dat trails it.
+    // lock file is not copied; remove staged files and rebuild if table.dat trails it.
     if output.row_count() != rows.len() {
+        drop(output);
+        for path in copied {
+            std::fs::remove_file(&path)
+                .map_err(|e| crate::output_merge::invalid(&path, e.to_string()))?;
+        }
+        let lock = stage.join("table.lock");
+        if lock.exists() {
+            std::fs::remove_file(&lock)
+                .map_err(|e| crate::output_merge::invalid(&lock, e.to_string()))?;
+        }
         return Ok(false);
     }
     let mut changed = Vec::new();
@@ -189,14 +196,82 @@ fn copy_and_scale(
             .and_then(|mut patch| patch.save_selected_rows(&["CPARAM"], &changed))
             .map_err(failed)?;
     }
-    for name in crate::constants::STANDARD_SUBTABLE_KEYWORDS {
-        output.keywords_mut().upsert(
-            *name,
-            Value::table_ref(casa_tables::strip_directory(&stage.join(name), stage)),
-        );
-    }
+    super::set_subtable_keywords(&mut output, stage);
     output
         .save_metadata_only(TableOptions::new(stage))
         .map_err(failed)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::{Complex32, PrimitiveType, RecordValue, ScalarValue};
+    use casa_tables::{ColumnSchema, TableSchema};
+
+    #[test]
+    fn copy_and_scale_fallback_removes_orphaned_copied_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.gcal");
+        let stage = dir.path().join("stage.gcal");
+        std::fs::create_dir_all(&stage).unwrap();
+
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("TIME", PrimitiveType::Float64),
+            ColumnSchema::array_variable("CPARAM", PrimitiveType::Complex32, None),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema_memory(schema);
+        let mut row = RecordValue::new(Vec::new());
+        row.upsert("TIME", Value::Scalar(ScalarValue::Float64(10.0)));
+        row.upsert(
+            "CPARAM",
+            Value::Array(ArrayValue::Complex32(ndarray::ArrayD::from_elem(
+                ndarray::IxDyn(&[1, 1]),
+                Complex32::new(1.0, 0.0),
+            ))),
+        );
+        table.add_row(row).unwrap();
+        table
+            .save(TableOptions::new(&source).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+        // Plant an extra top-level file mimicking a secondary storage manager file.
+        std::fs::write(source.join("table.f1"), b"extra-ssm-payload").unwrap();
+
+        let input = Table::open(TableOptions::new(&source)).unwrap();
+        // Pass 2 rows against a 1-row table.dat to trigger the stale-control fallback.
+        let dummy_rows = vec![
+            GainSampleRow {
+                row_index: 0,
+                field_id: 1,
+                spw_id: 0,
+                antenna_id: 0,
+                antenna2_id: -1,
+                time_seconds: 10.0,
+                interval_seconds: 1.0,
+                scan_number: 1,
+                gains: super::super::GainCell::from_slice(&[Complex32::new(1.0, 0.0)], true),
+                flags: super::super::GainCell::from_slice(&[false], true),
+            },
+            GainSampleRow {
+                row_index: 1,
+                field_id: 1,
+                spw_id: 0,
+                antenna_id: 1,
+                antenna2_id: -1,
+                time_seconds: 10.0,
+                interval_seconds: 1.0,
+                scan_number: 1,
+                gains: super::super::GainCell::from_slice(&[Complex32::new(1.0, 0.0)], true),
+                flags: super::super::GainCell::from_slice(&[false], true),
+            },
+        ];
+        let applied =
+            copy_and_scale(&input, &source, &stage, &dummy_rows, &HashMap::new()).unwrap();
+        assert!(!applied);
+        assert!(
+            std::fs::read_dir(&stage).unwrap().next().is_none(),
+            "stage must have no orphaned copied files after fallback"
+        );
+    }
 }

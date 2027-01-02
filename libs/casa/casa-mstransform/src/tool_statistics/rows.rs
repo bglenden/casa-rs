@@ -86,7 +86,27 @@ pub(super) fn read_rows(table: &Table, selected: Option<&[usize]>) -> MsResult<V
     let Some(RequiredScalarColumnValues::Bool(flags)) = values.get("FLAG_ROW") else {
         return Err(column_type("FLAG_ROW", "booleans"));
     };
-    Ok((0..times.len())
+    let len = times.len();
+    if [
+        arrays.len(),
+        fields.len(),
+        data_descriptions.len(),
+        scans.len(),
+        states.len(),
+        intervals.len(),
+        flags.len(),
+        antenna1.len(),
+        antenna2.len(),
+    ]
+    .into_iter()
+    .any(|column_len| column_len != len)
+        || selected.is_some_and(|rows| rows.len() != len)
+    {
+        return Err(MsError::InvalidInput(
+            "MAIN scalar column lengths do not match selected rows".into(),
+        ));
+    }
+    Ok((0..len)
         .map(|index| Row {
             physical: selected.map_or(index, |rows| rows[index]),
             array: arrays[index],
