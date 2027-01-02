@@ -1,0 +1,608 @@
+{
+  "schema_version": 1,
+  "implementation": "CASA",
+  "version": "6.7.7-19",
+  "official_dmg_sha256": "61bada1a6c0e2a0e7eca8e95e2e35f7afc0929a60636fd48323e1c9c617a77e3",
+  "official_dmg_build": "26.0-arm64-py312",
+  "recipe_commit": "e1c199f8d743383ef96b7b5325a0123019dd5246",
+  "registry_sha256": "442583ac9bd3dcab17eddd633e4f4db1bdc33a1a4e60f0b382c7d3ac01a3c4de",
+  "recipe_archive_sha256": "9978ed482c960924dc08aa81ba0ce006c488ded4a699c4103030577c1b607d26",
+  "timing_boundary": "monotonic _run_engine elapsed seconds; macOS /usr/bin/time -lp metrics separately; quiet serial guides, staging excluded",
+  "run_id": "casa-6.7.7-19-m2-2027-01-02-reconciled",
+  "capture_date_utc": "2027-01-01/2027-01-02",
+  "status": "reconciled_standalone_timings_not_qualified_oracle",
+  "host": {
+    "platform": "macOS 27.2.1 arm64",
+    "chip": "Apple M2",
+    "machine": "Mac mini",
+    "unified_memory_bytes": 25769803776,
+    "cpu_count": 8,
+    "storage": "external USB SSD; direct APFS and no-space APFS sparsebundle (per guide)"
+  },
+  "measures_readme_sha256": "e847e0b4ad2dc5686b8b323bb53c0c525fd157af8d442baf29a136163b0251b5",
+  "total_monotonic_wall_seconds": 53257.89999404177,
+  "guide_count": 27,
+  "guide_results": [
+    {
+      "id": "alma_first_look_image_analysis",
+      "script_sha256": "ac3eaa8a20123ef7db40f38c921dd7ad5ca4c6cf67ba782bc8946bc2668e20ed",
+      "returncode": 0,
+      "wall_seconds_monotonic": 5.920723541639745,
+      "time_metrics": {
+        "real": 5.66,
+        "user": 5.26,
+        "sys": 0.26,
+        "maximum resident set size": 257654784.0,
+        "swaps": 0.0
+      },
+      "plot_count": 0,
+      "summary_present": true,
+      "storage_topology": "direct APFS external USB SSD",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "alma_first_look_imaging",
+      "script_sha256": "91599a25196ea90bb7d3ce2d2637329f18131116f009b9d3fff86d12c3712365",
+      "returncode": 0,
+      "wall_seconds_monotonic": 38.79438512492925,
+      "time_metrics": {
+        "real": 38.78,
+        "user": 31.28,
+        "sys": 2.46,
+        "maximum resident set size": 326500352.0,
+        "swaps": 0.0
+      },
+      "plot_count": 2,
+      "summary_present": true,
+      "storage_topology": "direct APFS external USB SSD",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "alma_first_look_selfcal",
+      "script_sha256": "aa704de565414206baf5a6e075ac78efeed8d2e8e136391b67639a878ec03f2c",
+      "returncode": 0,
+      "wall_seconds_monotonic": 126.78328262455761,
+      "time_metrics": {
+        "real": 126.77,
+        "user": 101.05,
+        "sys": 7.76,
+        "maximum resident set size": 539344896.0,
+        "swaps": 0.0
+      },
+      "plot_count": 4,
+      "summary_present": true,
+      "storage_topology": "direct APFS external USB SSD",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "alma_automasking_twhya",
+      "script_sha256": "6aebedda933ecbda414cbb474321e8c34f00f3b3f7a0cd00e2d3c8150d80724c",
+      "returncode": 0,
+      "wall_seconds_monotonic": 99.56909549981356,
+      "time_metrics": {
+        "real": 99.56,
+        "user": 59.72,
+        "sys": 143.14,
+        "maximum resident set size": 578109440.0,
+        "swaps": 0.0
+      },
+      "plot_count": 0,
+      "summary_present": true,
+      "storage_topology": "direct APFS external USB SSD",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "alma_sunspot_band6_feathering",
+      "script_sha256": "85d89c180154edb305cff867ef3b2355d8897e27a0b214ae45e7f45f44aa5847",
+      "returncode": 0,
+      "wall_seconds_monotonic": 1588.888117583003,
+      "time_metrics": {
+        "real": 1588.87,
+        "user": 1536.26,
+        "sys": 75.74,
+        "maximum resident set size": 940113920.0,
+        "swaps": 0.0
+      },
+      "plot_count": 1,
+      "summary_present": true,
+      "storage_topology": "direct APFS external USB SSD",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "alma_m100_data_weights",
+      "script_sha256": "1b063ccbc01d2a0d40b03e462972880ac4c22632109693d713e277afa3998e63",
+      "returncode": 0,
+      "wall_seconds_monotonic": 916.5549331670627,
+      "time_metrics": {
+        "real": 916.54,
+        "user": 210.27,
+        "sys": 49.4,
+        "maximum resident set size": 4426661888.0,
+        "swaps": 0.0
+      },
+      "plot_count": 25,
+      "summary_present": true,
+      "storage_topology": "APFS sparsebundle-backed local volume on same physical external USB SSD; virtual block/filesystem layer differs from primary direct APFS",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "alma_m100_band3_combine",
+      "script_sha256": "c9b9125eed8e11a8fc20266a24412fec794219de7549a31994153c22da5d4e3e",
+      "returncode": 0,
+      "wall_seconds_monotonic": 657.0606525423937,
+      "time_metrics": {
+        "real": 657.05,
+        "user": 505.58,
+        "sys": 121.69,
+        "maximum resident set size": 4586962944.0,
+        "swaps": 0.0
+      },
+      "plot_count": 0,
+      "summary_present": true,
+      "storage_topology": "APFS sparsebundle-backed local volume on same physical external USB SSD; virtual block/filesystem layer differs from primary direct APFS",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-final-retries/alma_m100_band3_combine/"
+    },
+    {
+      "id": "alma_first_look_line_imaging",
+      "script_sha256": "47918310307449d51c4a914584e18bc01ee925a35585929e4e77944dd897d473",
+      "returncode": 0,
+      "wall_seconds_monotonic": 22.257749832700938,
+      "time_metrics": {
+        "real": 22.2,
+        "user": 16.12,
+        "sys": 3.61,
+        "maximum resident set size": 430555136.0,
+        "swaps": 0.0
+      },
+      "plot_count": 2,
+      "summary_present": true,
+      "storage_topology": "direct APFS external USB SSD",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "alma_antennae_band7_imaging",
+      "script_sha256": "606a81d4f388859218f2510d55b128fb41f0d6d807314609fdde82c04cce103a",
+      "returncode": 0,
+      "wall_seconds_monotonic": 653.9527614167891,
+      "time_metrics": {
+        "real": 653.94,
+        "user": 538.02,
+        "sys": 48.89,
+        "maximum resident set size": 4485300224.0,
+        "swaps": 0.0
+      },
+      "plot_count": 10,
+      "summary_present": true,
+      "storage_topology": "direct APFS external USB SSD",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "alma_iras16293_band9_imaging",
+      "script_sha256": "4c6b3427481957f9b43696cc95944723cdbb806dd7f415a0f0debdd2a9baa258",
+      "returncode": 0,
+      "wall_seconds_monotonic": 207.03480262495577,
+      "time_metrics": {
+        "real": 207.0,
+        "user": 118.33,
+        "sys": 33.22,
+        "maximum resident set size": 3440459776.0,
+        "swaps": 0.0
+      },
+      "plot_count": 8,
+      "summary_present": true,
+      "storage_topology": "direct APFS external USB SSD",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "alma_3c286_band6_polarization",
+      "script_sha256": "999004b2cd5da19acd498b3d63efa6c4aa7e7ef82fa3510bb82cba64745de5df",
+      "returncode": 0,
+      "wall_seconds_monotonic": 2101.6846374580637,
+      "time_metrics": {
+        "real": 2101.67,
+        "user": 1967.67,
+        "sys": 201.19,
+        "maximum resident set size": 951238656.0,
+        "swaps": 0.0
+      },
+      "plot_count": 5,
+      "summary_present": true,
+      "storage_topology": "direct APFS external USB SSD",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "vla_self_calibration",
+      "script_sha256": "36e07519341b1ce4fa2057de3473188a3eda741b6946779ee9d59ffafd805677",
+      "returncode": 0,
+      "wall_seconds_monotonic": 1846.216249041725,
+      "time_metrics": {
+        "real": 1846.2,
+        "user": 1630.67,
+        "sys": 167.93,
+        "maximum resident set size": 8303394816.0,
+        "swaps": 0.0
+      },
+      "plot_count": 24,
+      "summary_present": true,
+      "storage_topology": "direct APFS external USB SSD",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "vla_w49a_data_combination",
+      "script_sha256": "d05c3d6a97b61aafeb54876fdaf133c365298554d9135dd860d5678fca311267",
+      "returncode": 0,
+      "wall_seconds_monotonic": 511.9532235832885,
+      "time_metrics": {
+        "real": 511.69,
+        "user": 471.34,
+        "sys": 32.16,
+        "maximum resident set size": 1746092032.0,
+        "swaps": 0.0
+      },
+      "plot_count": 13,
+      "summary_present": true,
+      "storage_topology": "APFS sparsebundle-backed local volume on same physical external USB SSD; virtual block/filesystem layer differs from primary direct APFS",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "vla_g55_flagging",
+      "script_sha256": "8e518be99dbad7fb95aab9e931c8f684d127515fb151179f9fc723565b2e384d",
+      "returncode": 0,
+      "wall_seconds_monotonic": 755.0318846250884,
+      "time_metrics": {
+        "real": 755.02,
+        "user": 713.34,
+        "sys": 26.41,
+        "maximum resident set size": 986742784.0,
+        "swaps": 0.0
+      },
+      "plot_count": 10,
+      "summary_present": true,
+      "storage_topology": "direct APFS external USB SSD",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "vla_g192_bandpass_slope",
+      "script_sha256": "07449afff208c23a580146733765058688b90d3a672e434dcb852dc4fd206853",
+      "returncode": 0,
+      "wall_seconds_monotonic": 421.49626037478447,
+      "time_metrics": {
+        "real": 421.48,
+        "user": 306.94,
+        "sys": 98.43,
+        "maximum resident set size": 872251392.0,
+        "swaps": 0.0
+      },
+      "plot_count": 22,
+      "summary_present": true,
+      "storage_topology": "direct APFS external USB SSD",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "vla_3c129_pband_continuum",
+      "script_sha256": "452e5769502ce6aa7e9d95d553677805ce253807ab8cbc356bbdb404a4e9b065",
+      "returncode": 0,
+      "wall_seconds_monotonic": 20455.01584258303,
+      "time_metrics": {
+        "real": 20454.76,
+        "user": 18905.1,
+        "sys": 534.74,
+        "maximum resident set size": 9653207040,
+        "swaps": 0,
+        "instructions retired": 338022866756626,
+        "cycles elapsed": 65841393177575,
+        "peak memory footprint": 7360645264
+      },
+      "plot_count": 23,
+      "summary_present": true,
+      "storage_topology": "external APFS SSD via space-free paths",
+      "offline_vla_response_replay": true,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-corrected-vla/vla_3c129_pband_continuum/",
+      "superseded_wall_seconds_monotonic": 19651.009358624928,
+      "superseded_archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/",
+      "timing_started_utc": "2027-01-01T21:42:45.299960+00:00",
+      "calibration_verification": {
+        "nrows": 27,
+        "max_abs_FPARAM": 0.006800000090152025,
+        "VLATrDelCorr": null
+      },
+      "gain_or_apply_log_evidence_count": 8,
+      "receipt_manifest_sha256": "ac891ba18f5fa3142d3b4e80815cc0d806ec6cb5b63aa251a0d58ec5910e654a"
+    },
+    {
+      "id": "vla_mg0414_pband_line",
+      "script_sha256": "6500c3b7c1689fd4093d55641030ba916558898f81c3afd7314fbf0503fa1835",
+      "returncode": 0,
+      "wall_seconds_monotonic": 4266.4694610843435,
+      "time_metrics": {
+        "real": 4266.41,
+        "user": 2654.34,
+        "sys": 234.61,
+        "maximum resident set size": 3307044864,
+        "swaps": 0,
+        "instructions retired": 46175782415160,
+        "cycles elapsed": 9670924138515,
+        "peak memory footprint": 1635356056
+      },
+      "plot_count": 14,
+      "summary_present": true,
+      "storage_topology": "external APFS SSD via space-free paths",
+      "offline_vla_response_replay": true,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-corrected-vla/vla_mg0414_pband_line/",
+      "superseded_wall_seconds_monotonic": 4003.2587966248393,
+      "superseded_archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/",
+      "timing_started_utc": "2027-01-02T03:23:57.381172+00:00",
+      "calibration_verification": {
+        "nrows": 27,
+        "max_abs_FPARAM": 0.05000000074505806,
+        "VLATrDelCorr": 1.0,
+        "actual_delay_correction_on": true
+      },
+      "gain_or_apply_log_evidence_count": 12,
+      "receipt_manifest_sha256": "56ab4dda2935c004f383af5ec6b028b637bdfdb4ca989075164f2b178069e614"
+    },
+    {
+      "id": "vla_g55_imaging",
+      "script_sha256": "ce98b28dcf7e7920c688b3133b4158d70b202621757996d86325e59ce42fe58d",
+      "returncode": 0,
+      "wall_seconds_monotonic": 1808.35255008284,
+      "time_metrics": {
+        "real": 1808.34,
+        "user": 1687.3,
+        "sys": 73.03,
+        "maximum resident set size": 1783119872.0,
+        "swaps": 0.0
+      },
+      "plot_count": 0,
+      "summary_present": true,
+      "storage_topology": "direct APFS external USB SSD",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "vla_sgra_source_subtraction",
+      "script_sha256": "c219d2dc8e5c40611415f0fd1d635533d512e3490902f4f5c9d787ad3d660824",
+      "returncode": 0,
+      "wall_seconds_monotonic": 464.79405966680497,
+      "time_metrics": {
+        "real": 464.78,
+        "user": 409.26,
+        "sys": 22.21,
+        "maximum resident set size": 909033472.0,
+        "swaps": 0.0
+      },
+      "plot_count": 3,
+      "summary_present": true,
+      "storage_topology": "direct APFS external USB SSD",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "sim_alma_ppdisk",
+      "script_sha256": "a57ff87f1575dd989ac2577384c7fec42c57e7ee9a2d8fdade8e94928988c083",
+      "returncode": 0,
+      "wall_seconds_monotonic": 13.42545395810157,
+      "time_metrics": {
+        "real": 13.41,
+        "user": 10.4,
+        "sys": 7.95,
+        "maximum resident set size": 357679104.0,
+        "swaps": 0.0
+      },
+      "plot_count": 4,
+      "summary_present": true,
+      "storage_topology": "APFS sparsebundle-backed local volume on same physical external USB SSD; virtual block/filesystem layer differs from primary direct APFS",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "sim_vla_ppdisk",
+      "script_sha256": "4161883dcf32d14a67df1ecde2e53536c5aefefcef0229507e4f1a4218eebd08",
+      "returncode": 0,
+      "wall_seconds_monotonic": 390.19615766685456,
+      "time_metrics": {
+        "real": 390.18,
+        "user": 369.52,
+        "sys": 55.68,
+        "maximum resident set size": 3336617984.0,
+        "swaps": 0.0
+      },
+      "plot_count": 29,
+      "summary_present": true,
+      "storage_topology": "APFS sparsebundle-backed local volume on same physical external USB SSD; virtual block/filesystem layer differs from primary direct APFS",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "sim_alma_simalma",
+      "script_sha256": "1682cf5f19bb99e782ae48ba0611dd483dee5f9383ca8b601ed974376e32c229",
+      "returncode": 0,
+      "wall_seconds_monotonic": 36.91842808295041,
+      "time_metrics": {
+        "real": 36.91,
+        "user": 27.23,
+        "sys": 8.83,
+        "maximum resident set size": 624443392.0,
+        "swaps": 0.0
+      },
+      "plot_count": 14,
+      "summary_present": true,
+      "storage_topology": "APFS sparsebundle-backed local volume on same physical external USB SSD; virtual block/filesystem layer differs from primary direct APFS",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "sim_aca",
+      "script_sha256": "ca4582ce8fdd9598181253b0b229a870989b16b4087dc68b9c51b5b2c2009d61",
+      "returncode": 0,
+      "wall_seconds_monotonic": 29.064562333282083,
+      "time_metrics": {
+        "real": 29.05,
+        "user": 21.57,
+        "sys": 3.78,
+        "maximum resident set size": 653672448.0,
+        "swaps": 0.0
+      },
+      "plot_count": 8,
+      "summary_present": true,
+      "storage_topology": "APFS sparsebundle-backed local volume on same physical external USB SSD; virtual block/filesystem layer differs from primary direct APFS",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "alma_m100_band3_singledish",
+      "script_sha256": "8c16b8882ec9b1436fc163e6aceb4d990c7d756ca14dc86a058f3aa2c541b1fd",
+      "returncode": 0,
+      "wall_seconds_monotonic": 939.1551856673323,
+      "time_metrics": {
+        "real": 939.14,
+        "user": 383.35,
+        "sys": 92.49,
+        "maximum resident set size": 2066530304.0,
+        "swaps": 0.0
+      },
+      "plot_count": 7,
+      "summary_present": true,
+      "storage_topology": "APFS sparsebundle-backed local volume on same physical external USB SSD; virtual block/filesystem layer differs from primary direct APFS",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-final-retries/alma_m100_band3_singledish/"
+    },
+    {
+      "id": "vla_3c75_polarization",
+      "script_sha256": "a9314d4e63b0fb124b8d7ccda3b5e4d52a9e09d48200183c2b48ec129c93c0f2",
+      "returncode": 0,
+      "wall_seconds_monotonic": 13719.312944500241,
+      "time_metrics": {
+        "real": 13719.31,
+        "user": 12223.13,
+        "sys": 577.77,
+        "maximum resident set size": 2811084800.0,
+        "swaps": 0.0
+      },
+      "plot_count": 31,
+      "summary_present": true,
+      "storage_topology": "direct APFS external USB SSD",
+      "offline_vla_response_replay": false,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    },
+    {
+      "id": "vla_3c391_continuum_mosaic",
+      "script_sha256": "2e4ee1fc8ffb89ad0e8cccf079bafe1e391bd07e14ff1b5c6e845a43469c1a8e",
+      "returncode": 0,
+      "wall_seconds_monotonic": 786.8754811668769,
+      "time_metrics": {
+        "real": 786.58,
+        "user": 724.81,
+        "sys": 22.11,
+        "maximum resident set size": 803995648.0,
+        "swaps": 0.0
+      },
+      "plot_count": 0,
+      "summary_present": true,
+      "storage_topology": "APFS sparsebundle-backed local volume on same physical external USB SSD; virtual block/filesystem layer differs from primary direct APFS",
+      "offline_vla_response_replay": true,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-final-retries/vla_3c391_continuum_mosaic/"
+    },
+    {
+      "id": "vla_irc10216_spectral_line",
+      "script_sha256": "120538218430ba29d20554f7ccfa2c0822e9da53ff3406df42525eac427391ca",
+      "returncode": 0,
+      "wall_seconds_monotonic": 395.1211082083173,
+      "time_metrics": {
+        "real": 394.63,
+        "user": 278.77,
+        "sys": 306.06,
+        "maximum resident set size": 1302822912.0,
+        "swaps": 0.0
+      },
+      "plot_count": 22,
+      "summary_present": true,
+      "storage_topology": "APFS sparsebundle-backed local volume on same physical external USB SSD; virtual block/filesystem layer differs from primary direct APFS",
+      "offline_vla_response_replay": true,
+      "task_gaps": {},
+      "nonblank_errors": [],
+      "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/m2-20270101-resumed/"
+    }
+  ],
+  "archive_relative_to_shared_nas_home": "casa-rs/tutorial-data/oracles/casa-6.7.7-19/timing-baselines/",
+  "archive_manifests": [
+    "m2-20270101-corrected-vla/summary.json",
+    "m2-20270101-corrected-vla/run-manifest.json",
+    "m2-20270101-resumed/successful-timings.json",
+    "m2-20270101-final-retries/successful-timings.json"
+  ],
+  "notes": [
+    "Only the selected standalone CASA timings are summed. The original 3C129 and MG0414 observations lacked antenna-position correction and are superseded, not added to this total. Both corrected guides verify nonzero 27-row antenna position calibration and gain/apply references; MG0414 verifies actual VLATrDelCorr=1. Frozen VLA HTTP replay excludes live network latency.",
+    "Official release binary, not a locally compiled CASA. Matched CASA source remains unavailable; no substituted source build used.",
+    "No new native scientific parity qualification or baseline pin change. Do not infer hardware or version speedup from differing storage topology, frozen measures or unmatched inputs.",
+    "Input hashes in the original M4 record are retained for that host; the mini manifest and per-guide receipts carry its input provenance. No unknown hash is fabricated.",
+    "Mini earlier partial runs due to path spaces, file-descriptor limit or staging failures are excluded. The successful manifest and receipt archive preserve the per-guide recovery history; see documented upstream CASA path-space bug."
+  ]
+}
